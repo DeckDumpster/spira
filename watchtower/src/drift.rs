@@ -1,6 +1,7 @@
-//! `--drift-check` — untracked or modified files in the production checkout, or installed units
-//! and drop-ins this install's manifest does not ship. One incident per class, deduped by ref,
-//! and not fenrir-exempt: drift that never clears should escalate the longer nobody has looked.
+//! `--drift-check` — untracked or modified files in the production checkout, installed units and
+//! drop-ins this install's manifest does not ship, or a declared bulk disk without its per-device
+//! dirty cap (`bdi-drift`). One incident per class, deduped by ref, and not fenrir-exempt: drift
+//! that never clears should escalate the longer nobody has looked.
 
 use crate::incident::{self, Finding};
 use crate::log::log;
@@ -38,12 +39,19 @@ fn bump(state: &std::path::Path, unreadable: bool) -> u32 {
     n
 }
 
-pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path) {
+/// The declared bulk disks and the cap each must carry, as the config holds them.
+pub struct BdiCfg {
+    pub capped: String,
+    pub max_ratio: String,
+    pub sysfs: std::path::PathBuf,
+}
+
+pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg) {
     if !incident::is_usable(incident_sh) {
         log("watchtower: drift-check skipped — incident.sh not readable");
         return;
     }
-    let classes: [(&str, &str, String); 2] = [
+    let classes: [(&str, &str, String); 3] = [
         (
             "checkout-drift",
             "checkout",
@@ -54,6 +62,7 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
             "units",
             "UNIT DRIFT: the installed unit directory carries files this install does not ship".to_string(),
         ),
+        ("bdi-drift", "bdi", "BDI DRIFT: a declared bulk disk is missing its per-device dirty cap".to_string()),
     ];
     for (cause, what, title) in classes {
         let state = run_dir.join("conditions").join(format!("drift-unreadable-{what}.count"));
@@ -64,6 +73,7 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
         }
         let probe = match what {
             "units" => probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir())),
+            "bdi" => install::bdi_drift::bdi_drift(&bdi.capped, &bdi.max_ratio, &bdi.sysfs),
             _ if repo.is_empty() => Probe::Unreadable,
             _ => checkout(repo),
         };
@@ -105,6 +115,29 @@ mod tests {
         assert_eq!(checkout_target(Some("r".into()), Some("rel".into())).as_deref(), Some("r"));
         assert_eq!(checkout_target(None, Some("rel".into())).as_deref(), Some("rel"));
         assert_eq!(checkout_target(Some(String::new()), None), None);
+    }
+
+    #[test_id(thyte7s)]
+    #[test]
+    fn an_uncapped_declared_disk_files_one_bdi_drift_incident() {
+        let d = testkit::TempDir::new("wt-bdi-drift");
+        let disk = d.join("sysfs/8:32");
+        std::fs::create_dir_all(&disk).unwrap();
+        std::fs::write(disk.join("strict_limit"), "0\n").unwrap();
+        std::fs::write(disk.join("max_ratio"), "100\n").unwrap();
+        let (inc, calls) = (d.join("inc.sh"), d.join("calls"));
+        std::fs::write(&inc, format!("echo \"ref=$SPIRA_INCIDENT_REF|$2\" >> {0}\ncat >> {0}\n", calls.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let user = d.join("home");
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str()), ("HOME", user.to_str())]);
+        let cfg = BdiCfg { capped: "8:32".into(), max_ratio: "7".into(), sysfs: d.join("sysfs") };
+        spira_config::process::with_fresh(|| run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg));
+        let got = std::fs::read_to_string(&calls).unwrap_or_default();
+        let refs: Vec<&str> = got.lines().filter(|l| l.starts_with("ref=")).collect();
+        assert_eq!(refs, ["ref=incident:bdi-drift|BDI DRIFT: a declared bulk disk is missing its per-device dirty cap"], "{got}");
+        assert!(got.contains("UNCAPPED 8:32 (bdi 8:32: strict_limit=0 max_ratio=100, want 1 and 7)"), "{got}");
     }
 
     use install::unit_drift::units_drift_with;

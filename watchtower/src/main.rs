@@ -399,6 +399,7 @@ fn main() {
                 &reg("SPIRA_HOME_REPO"),
                 &resolved_incident_sh(),
                 &run,
+                &drift::BdiCfg { capped: reg("SPIRA_BDI_CAPPED"), max_ratio: reg("SPIRA_BDI_MAX_RATIO"), sysfs: reg("SPIRA_BDI_SYSFS").into() },
             );
         }
         Some(other) => {
