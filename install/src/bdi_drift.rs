@@ -4,13 +4,15 @@
 
 use crate::checkout_drift::Probe;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const DEV_BLOCK: &str = "/sys/dev/block";
+fn sys_dev_block() -> PathBuf {
+    Path::new(system_paths::SYS).join("dev/block")
+}
 
 /// `capped` is space-separated mount points or `MAJ:MIN` ids; `sysfs` is the bdi directory.
 pub fn bdi_drift(capped: &str, max_ratio: &str, sysfs: &Path) -> Probe {
-    bdi_drift_with(capped, max_ratio, sysfs, Path::new(DEV_BLOCK))
+    bdi_drift_with(capped, max_ratio, sysfs, &sys_dev_block())
 }
 
 fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, dev_block: &Path) -> Probe {
@@ -187,13 +189,13 @@ mod tests {
     #[test_id(tghbwm2)]
     #[test]
     fn a_path_entry_resolves_to_the_whole_disk_sys_dev_block_names() {
-        let dev_block = Path::new(DEV_BLOCK);
+        let dev_block = sys_dev_block();
         if !dev_block.is_dir() {
-            eprintln!("skipped: {DEV_BLOCK} is absent");
+            eprintln!("skipped: {} is absent", dev_block.display());
             return;
         }
-        let here = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let here = std::fs::canonicalize(testkit::manifest_dir()).unwrap();
+        let mounts = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("mountinfo")).unwrap();
         let mounted = mounts
             .lines()
             .filter_map(|l| {
@@ -207,6 +209,6 @@ mod tests {
         let node = std::fs::canonicalize(dev_block.join(mounted)).unwrap();
         let disk = if node.join("partition").exists() { node.parent().unwrap().to_path_buf() } else { node };
         let want = std::fs::read_to_string(disk.join("dev")).unwrap();
-        assert_eq!(disk_of(here.to_str().unwrap(), dev_block).as_deref(), Some(want.trim()));
+        assert_eq!(disk_of(here.to_str().unwrap(), &dev_block).as_deref(), Some(want.trim()));
     }
 }

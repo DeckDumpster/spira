@@ -133,7 +133,7 @@ mod tests {
         let user = d.join("home");
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str()), ("HOME", user.to_str())]);
         let cfg = BdiCfg { capped: "8:32".into(), max_ratio: "7".into(), sysfs: d.join("sysfs") };
-        spira_config::process::with_fresh(|| run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg));
+        spira_config::process::with_fresh(|| run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg)).unwrap();
         let got = std::fs::read_to_string(&calls).unwrap_or_default();
         let refs: Vec<&str> = got.lines().filter(|l| l.starts_with("ref=")).collect();
         assert_eq!(refs, ["ref=incident:bdi-drift|BDI DRIFT: a declared bulk disk is missing its per-device dirty cap"], "{got}");
