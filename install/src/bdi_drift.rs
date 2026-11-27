@@ -3,19 +3,17 @@
 //! never writes it: installing the rule is the operator's.
 
 use crate::checkout_drift::Probe;
+use runtime::usage::whole_disk;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn sys_dev_block() -> PathBuf {
-    Path::new(system_paths::SYS).join("dev/block")
-}
 
 /// `capped` is space-separated mount points or `MAJ:MIN` ids; `sysfs` is the bdi directory.
 pub fn bdi_drift(capped: &str, max_ratio: &str, sysfs: &Path) -> Probe {
-    bdi_drift_with(capped, max_ratio, sysfs, &sys_dev_block())
+    bdi_drift_with(capped, max_ratio, sysfs, Path::new(system_paths::SYS))
 }
 
-fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, dev_block: &Path) -> Probe {
+fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, sys: &Path) -> Probe {
     let entries: Vec<&str> = capped.split_whitespace().collect();
     if entries.is_empty() {
         return Probe::Clean;
@@ -25,12 +23,12 @@ fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, dev_block: &Path)
     }
     let mut found = String::new();
     for entry in entries {
-        let Some(id) = disk_of(entry, dev_block) else { return Probe::Unreadable };
+        let Some(id) = disk_of(entry, sys) else { return Probe::Unreadable };
         let read = |file: &str| std::fs::read_to_string(sysfs.join(&id).join(file)).map(|v| v.trim().to_string());
         let (Ok(strict), Ok(ratio)) = (read("strict_limit"), read("max_ratio")) else { return Probe::Unreadable };
         if strict != "1" || ratio != max_ratio {
             found.push_str(&format!("UNCAPPED {entry} (bdi {id}: strict_limit={strict} max_ratio={ratio}, want 1 and {max_ratio})\n"));
-            found.push_str(&rule(&id, max_ratio, dev_block));
+            found.push_str(&rule(&id, max_ratio, sys));
         }
     }
     if found.is_empty() {
@@ -41,8 +39,8 @@ fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, dev_block: &Path)
 }
 
 /// A disk known to be uncapped is reported even when no rule can be written for it.
-fn rule(id: &str, max_ratio: &str, dev_block: &Path) -> String {
-    let uevent = std::fs::read_to_string(dev_block.join(id).join("uevent")).unwrap_or_default();
+fn rule(id: &str, max_ratio: &str, sys: &Path) -> String {
+    let uevent = std::fs::read_to_string(sys.join("dev/block").join(id).join("uevent")).unwrap_or_default();
     match uevent.lines().find_map(|l| l.strip_prefix("DEVNAME=")) {
         Some(name) => format!("ACTION==\"add|change\", SUBSYSTEM==\"block\", KERNEL==\"{name}\", ATTR{{bdi/strict_limit}}=\"1\", ATTR{{bdi/max_ratio}}=\"{max_ratio}\"\n"),
         None => format!("(no udev rule line: no DEVNAME for {id})\n"),
@@ -53,31 +51,13 @@ fn is_number(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Dirty pages are accounted per disk, so a partition answers with its parent. A device-mapper
-/// volume has no `partition` file and keeps its own id.
-fn whole_disk(id: &str, dev_block: &Path) -> Option<String> {
-    let node = dev_block.join(id);
-    if !node.is_dir() {
-        return None;
-    }
-    if !node.join("partition").exists() {
-        return Some(id.to_string());
-    }
-    let parent = std::fs::canonicalize(node).ok()?.parent()?.join("dev");
-    Some(std::fs::read_to_string(parent).ok()?.trim().to_string())
-}
-
-fn disk_of(entry: &str, dev_block: &Path) -> Option<String> {
+/// Dirty pages are accounted per disk, so a mounted partition answers with its parent.
+fn disk_of(entry: &str, sys: &Path) -> Option<String> {
     if entry.split_once(':').is_some_and(|(major, minor)| is_number(major) && is_number(minor)) {
         return Some(entry.to_string());
     }
-    let (major, minor) = major_minor(std::fs::metadata(entry).ok()?.dev());
-    whole_disk(&format!("{major}:{minor}"), dev_block)
-}
-
-/// The Linux `dev_t` layout, as glibc's `major`/`minor` read it.
-fn major_minor(dev: u64) -> (u64, u64) {
-    (((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff), (dev & 0xff) | ((dev >> 12) & !0xff))
+    let dev = std::fs::metadata(entry).ok()?.dev();
+    whole_disk(sys, &format!("{}:{}", libc::major(dev), libc::minor(dev))).map(|(id, _)| id)
 }
 
 #[cfg(test)]
@@ -93,9 +73,10 @@ mod tests {
         d
     }
 
-    fn block_device(dev_block: &Path, id: &str, name: &str) {
-        std::fs::create_dir_all(dev_block.join(id)).unwrap();
-        std::fs::write(dev_block.join(id).join("uevent"), format!("MAJOR=8\nDEVNAME={name}\nDEVTYPE=disk\n")).unwrap();
+    fn block_device(sys: &Path, id: &str, name: &str) {
+        let node = sys.join("dev/block").join(id);
+        std::fs::create_dir_all(&node).unwrap();
+        std::fs::write(node.join("uevent"), format!("MAJOR=8\nDEVNAME={name}\nDEVTYPE=disk\n")).unwrap();
     }
 
     #[test_id(thrflkd)]
@@ -161,35 +142,13 @@ mod tests {
         assert_eq!(bdi_drift("  ", "5", d.path()), Probe::Clean);
     }
 
-    #[test_id(te0y5wp)]
-    #[test]
-    fn a_partition_resolves_to_its_whole_disk_and_an_unpartitioned_device_to_itself() {
-        let sys = testkit::TempDir::new("bdi-partition");
-        let (devices, dev) = (sys.path().join("devices/sdq"), sys.path().join("dev-block"));
-        std::fs::create_dir_all(devices.join("sdq1")).unwrap();
-        std::fs::create_dir_all(&dev).unwrap();
-        std::fs::write(devices.join("dev"), "8:32\n").unwrap();
-        std::fs::write(devices.join("sdq1/partition"), "1\n").unwrap();
-        std::os::unix::fs::symlink(devices.join("sdq1"), dev.join("8:33")).unwrap();
-        std::fs::create_dir(dev.join("253:0")).unwrap();
-        assert_eq!(whole_disk("8:33", &dev).as_deref(), Some("8:32"));
-        assert_eq!(whole_disk("253:0", &dev).as_deref(), Some("253:0"));
-        assert_eq!(whole_disk("0:99", &dev), None, "an anonymous filesystem has no block device");
-    }
-
-    #[test_id(t3u2cfn)]
-    #[test]
-    fn a_device_number_splits_into_major_and_minor_beyond_eight_bits() {
-        assert_eq!(major_minor(0x0820), (8, 32));
-        assert_eq!(major_minor(0x0011_032c), (259, 300));
-    }
-
     /// Skipped only where `/sys/dev/block` is absent: there is no kernel answer to compare with.
     /// The oracle for the entry's own device is the kernel's mount table, not the probe's stat.
     #[test_id(tghbwm2)]
     #[test]
     fn a_path_entry_resolves_to_the_whole_disk_sys_dev_block_names() {
-        let dev_block = sys_dev_block();
+        let sys = Path::new(system_paths::SYS);
+        let dev_block = sys.join("dev/block");
         if !dev_block.is_dir() {
             eprintln!("skipped: {} is absent", dev_block.display());
             return;
@@ -209,6 +168,6 @@ mod tests {
         let node = std::fs::canonicalize(dev_block.join(mounted)).unwrap();
         let disk = if node.join("partition").exists() { node.parent().unwrap().to_path_buf() } else { node };
         let want = std::fs::read_to_string(disk.join("dev")).unwrap();
-        assert_eq!(disk_of(here.to_str().unwrap(), &dev_block).as_deref(), Some(want.trim()));
+        assert_eq!(disk_of(here.to_str().unwrap(), sys).as_deref(), Some(want.trim()));
     }
 }

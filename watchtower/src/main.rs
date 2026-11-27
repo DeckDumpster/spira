@@ -399,7 +399,10 @@ fn main() {
                 &reg("SPIRA_HOME_REPO"),
                 &resolved_incident_sh(),
                 &run,
-                &drift::BdiCfg { capped: reg("SPIRA_BDI_CAPPED"), max_ratio: reg("SPIRA_BDI_MAX_RATIO"), sysfs: reg("SPIRA_BDI_SYSFS").into() },
+                &drift::BdiCfg::read(|k| Ok(reg(k))).unwrap_or_else(|e| {
+                    eprintln!("watchtower: FATAL: {e}");
+                    std::process::exit(1);
+                }),
             );
         }
         Some(other) => {

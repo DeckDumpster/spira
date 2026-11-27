@@ -46,6 +46,13 @@ pub struct BdiCfg {
     pub sysfs: std::path::PathBuf,
 }
 
+impl BdiCfg {
+    /// The one reading both callers use; `get`'s refusal names the missing key.
+    pub fn read(get: impl Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+        Ok(BdiCfg { capped: get("SPIRA_BDI_CAPPED")?, max_ratio: get("SPIRA_BDI_MAX_RATIO")?, sysfs: get("SPIRA_BDI_SYSFS")?.into() })
+    }
+}
+
 pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg) {
     if !incident::is_usable(incident_sh) {
         log("watchtower: drift-check skipped — incident.sh not readable");
@@ -127,13 +134,17 @@ mod tests {
         std::fs::write(disk.join("max_ratio"), "100\n").unwrap();
         let (inc, calls) = (d.join("inc.sh"), d.join("calls"));
         std::fs::write(&inc, format!("echo \"ref=$SPIRA_INCIDENT_REF|$2\" >> {0}\ncat >> {0}\n", calls.display())).unwrap();
-        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let sysfs = d.join("sysfs").display().to_string();
+        let toml = spira_config::process::fixture_toml(&d, &[("SPIRA_BDI_CAPPED", "8:32"), ("SPIRA_BDI_MAX_RATIO", "7"), ("SPIRA_BDI_SYSFS", &sysfs)]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let user = d.join("home");
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str()), ("HOME", user.to_str())]);
-        let cfg = BdiCfg { capped: "8:32".into(), max_ratio: "7".into(), sysfs: d.join("sysfs") };
-        spira_config::process::with_fresh(|| run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg)).unwrap();
+        spira_config::process::with_fresh(|| {
+            let cfg = BdiCfg::read(spira_config::process::cfg).unwrap();
+            run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg);
+        })
+        .unwrap();
         let got = std::fs::read_to_string(&calls).unwrap_or_default();
         let refs: Vec<&str> = got.lines().filter(|l| l.starts_with("ref=")).collect();
         assert_eq!(refs, ["ref=incident:bdi-drift|BDI DRIFT: a declared bulk disk is missing its per-device dirty cap"], "{got}");
