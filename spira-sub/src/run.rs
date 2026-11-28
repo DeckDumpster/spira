@@ -20,7 +20,7 @@ use spira_pub::link::{sleep_until_readable, Dial};
 use spira_pub::SocketWatch;
 use spira_store::lc_call::LcClient;
 
-use crate::core::{Core, Mode, Out, Saved, TopicRow, LIVENESS};
+use crate::core::{Core, Mode, Out, Owed, Saved, TopicRow, LIVENESS};
 use crate::protocol::{Delivery, Reading, ReadingState, Reply, Request, SUPERSEDED};
 
 /// The most a command waits for the broker to acknowledge what it asked of it.
@@ -128,6 +128,8 @@ struct State {
     entered: (ReadingState, u64),
     /// The reading payload this connection has been given.
     told: Option<String>,
+    /// What a replay has sent and is yet to be logged.
+    owed: Owed,
 }
 
 /// How the set file's new text reaches disk.
@@ -201,7 +203,7 @@ fn unsaved(live: &str, why: &str) -> Reply {
 impl State {
     fn new(core: Core) -> State {
         let entered = (ReadingState::Gone, core.now_ms());
-        State { core, client: None, connection: 0, up: None, kept: false, asked: 0, acked: 0, readers: Vec::new(), next_reader: 0, record_failing: false, last_ack_ms: None, entered, told: None }
+        State { core, client: None, connection: 0, up: None, kept: false, asked: 0, acked: 0, readers: Vec::new(), next_reader: 0, record_failing: false, last_ack_ms: None, entered, told: None, owed: Owed::default() }
     }
 
     fn acking_reader(&self) -> bool {
@@ -518,8 +520,19 @@ impl Server {
         let mode = state.mode();
         let mut replay = state.core.attach(mode);
         replay.changed |= changed_reader;
+        state.owed.add(replay.owed);
         self.apply(&mut state, replay);
+        // Mid-burst, the rest of the replay has yet to come from the broker.
+        if state.up.is_none() {
+            self.say_owed(&mut state);
+        }
         (id, rx)
+    }
+
+    /// Logs, and returns, why the state values replayed since the last such line were owed.
+    fn say_owed(&self, state: &mut State) -> Option<String> {
+        let owed = std::mem::take(&mut state.owed);
+        (owed.total() > 0).then(|| owed.to_string()).inspect(|line| say(&self.name, line))
     }
 
     fn detach(&self, id: u64) {
@@ -672,16 +685,30 @@ impl Server {
     /// that held a copy before `up` came back is taken to have kept its state: a restarted one
     /// whose publishers have not republished must prune nothing. `up` itself comes back
     /// flagged retained, so only its payload tells it from the copy held before.
-    fn end_of_retained(&self, state: &mut State, payload: &[u8], retain: bool) {
+    fn end_of_retained(&self, state: &mut State, payload: &[u8], retain: bool) -> Option<String> {
         if state.up.as_ref().is_some_and(|up| up.as_bytes() == payload) {
             state.up = None;
-            if state.kept {
-                let out = state.core.synced();
-                self.apply(state, out);
-            }
-        } else if retain {
-            state.kept = true;
+            let out = if state.kept { state.core.synced() } else { state.core.broker_is_new() };
+            self.apply(state, out);
+            // A reader that attached before the burst was replayed by it.
+            return self.say_owed(state);
         }
+        state.kept |= retain;
+        None
+    }
+
+    /// One publish from the broker; returns the replay line when it ended a burst that had one.
+    fn received(&self, topic: &str, payload: &[u8], retain: bool) -> Option<String> {
+        let mut state = self.lock();
+        let line = if topic == self.own_topic() { self.end_of_retained(&mut state, payload, retain) } else { None };
+        let mode = state.mode();
+        let out = state.core.message(topic, payload, retain, mode);
+        // Only what the connection's retained burst sends is a replay.
+        if state.up.is_some() {
+            state.owed.add(out.owed);
+        }
+        self.apply(&mut state, out);
+        line
     }
 
     /// Drives one connection until it ends, and says why.
@@ -694,13 +721,7 @@ impl Server {
                     if topic == self.reading_topic() {
                         continue;
                     }
-                    let mut state = self.lock();
-                    if topic == self.own_topic() {
-                        self.end_of_retained(&mut state, &p.payload, p.retain);
-                    }
-                    let mode = state.mode();
-                    let out = state.core.message(&topic, &p.payload, p.retain, mode);
-                    self.apply(&mut state, out);
+                    self.received(&topic, &p.payload, p.retain);
                 }
                 Ok(Ok(Event::Incoming(Packet::SubAck(_) | Packet::UnsubAck(_)))) => {
                     self.lock().acked += 1;
@@ -861,14 +882,14 @@ mod tests {
     #[test_id(traucfi)]
     #[test]
     fn only_a_broker_that_held_this_subscriber_before_up_came_back_prunes() {
-        let dir = TempDir::new("sub-kept");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
-        core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
-        core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
-        let server = server(&dir, core);
-        let mut state = server.lock();
         let digests = |state: &State| state.core.saved().subs[0].delivered.len();
         for (held_before, left) in [(false, 1), (true, 0)] {
+            let dir = TempDir::new("sub-kept");
+            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+            core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
+            core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
+            let server = server(&dir, core);
+            let mut state = server.lock();
             state.core.reconnected();
             (state.up, state.kept) = (Some("up".to_string()), false);
             if held_before {
@@ -879,6 +900,25 @@ mod tests {
             server.end_of_retained(&mut state, b"up", true);
             assert_eq!(digests(&state), left, "held before: {held_before}");
         }
+    }
+
+    #[test_id(ty9wmim)]
+    #[test]
+    fn a_reader_attached_before_the_retained_burst_has_its_replay_counted_in_one_line_when_the_burst_ends() {
+        let dir = TempDir::new("sub-burst");
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        core.add("bead/+/state", "", false, Mode::Nobody).unwrap();
+        let server = server(&dir, core);
+        server.lock().up = Some("up".to_string());
+        let (_, _reader) = server.attach(Request::Receive { session: None }, None);
+
+        assert_eq!(server.received("bead/sp-a/state", br#"{"state":"A"}"#, true), None);
+        assert_eq!(server.received("bead/sp-b/state", br#"{"state":"B"}"#, true), None);
+        let line = server.received("subscriber/t", b"up", true).expect("the burst's end says what it replayed");
+
+        assert_eq!(line, "replayed 2 state value(s): 2 never acked, 0 changed, 0 reader's session changed, 0 cleared");
+        server.received("bead/sp-c/state", br#"{"state":"C"}"#, true);
+        assert_eq!(server.lock().owed.total(), 0, "a live publish is no replay");
     }
 
     /// A store answering each `topics` call with the next of `pages`, keeping what it was asked.

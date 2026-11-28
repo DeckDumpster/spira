@@ -49,7 +49,12 @@ pub struct Receiving {
 
 /// Attaches to a `run` that is up as the reader that acks. An earlier such reader is cut off.
 pub fn receive(socket: &Path) -> Result<Receiving, String> {
-    match open(socket, &Request::Receive { session: None }) {
+    receive_for(socket, None)
+}
+
+/// [`receive`] for the session the deliveries are for: it is not sent again what that one acked.
+pub fn receive_for(socket: &Path, session: Option<&str>) -> Result<Receiving, String> {
+    match open(socket, &Request::Receive { session: session.map(str::to_string) }) {
         Ok((Reply::Done { .. }, stream)) => Receiving::over(stream),
         Ok((other, _)) => Err(format!("receive was refused: {other:?}")),
         Err(e) => Err(format!("no answer on {}: {e}; is `spira-sub run` up?", socket.display())),

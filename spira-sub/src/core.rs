@@ -44,6 +44,57 @@ pub struct Saved {
     /// The session the `delivered` digests were given to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Topics given before the broker restarted and not said to the new one since: its holding
+    /// none of them is no sign they were cleared.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unrepeated: BTreeSet<String>,
+}
+
+/// Why a state value goes to a reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    NeverAcked,
+    Changed,
+    SessionChanged,
+    Cleared,
+}
+
+/// State lines, counted by why each was owed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Owed {
+    pub never_acked: usize,
+    pub changed: usize,
+    pub session_changed: usize,
+    pub cleared: usize,
+}
+
+impl Owed {
+    fn count(&mut self, why: Why) {
+        *match why {
+            Why::NeverAcked => &mut self.never_acked,
+            Why::Changed => &mut self.changed,
+            Why::SessionChanged => &mut self.session_changed,
+            Why::Cleared => &mut self.cleared,
+        } += 1;
+    }
+
+    pub fn add(&mut self, other: Owed) {
+        self.never_acked += other.never_acked;
+        self.changed += other.changed;
+        self.session_changed += other.session_changed;
+        self.cleared += other.cleared;
+    }
+
+    pub fn total(&self) -> usize {
+        self.never_acked + self.changed + self.session_changed + self.cleared
+    }
+}
+
+impl std::fmt::Display for Owed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Owed { never_acked, changed, session_changed, cleared } = self;
+        write!(f, "replayed {} state value(s): {never_acked} never acked, {changed} changed, {session_changed} reader's session changed, {cleared} cleared", self.total())
+    }
 }
 
 pub(crate) struct Sub {
@@ -58,6 +109,8 @@ pub(crate) struct Sub {
     unacked_given: BTreeMap<String, (u64, String)>,
     /// The unacked line that spends this `--once` or `--at`: it sends nothing more meanwhile.
     spent_by: Option<u64>,
+    /// Per topic whose digest was taken back, why, until it is sent again.
+    forgotten: BTreeMap<String, Why>,
 }
 
 /// Who a line would reach, which decides when it counts as delivered.
@@ -141,6 +194,8 @@ pub struct Out {
     pub changed: bool,
     /// What the caller of an add should know about the filter it gave.
     pub warning: Option<String>,
+    /// The state lines among `lines`.
+    pub owed: Owed,
 }
 
 pub struct Core {
@@ -154,6 +209,8 @@ pub struct Core {
     echoes: (String, Vec<u8>, usize),
     /// The state topics that hold a value as far as this connection has heard.
     heard: BTreeSet<String>,
+    /// See [`Saved::unrepeated`].
+    unrepeated: BTreeSet<String>,
     /// The current value of every `publisher/<name>`.
     pub(crate) publishers: BTreeMap<String, Value>,
     /// The topic record as last read.
@@ -189,8 +246,13 @@ fn key_ordered(value: &Value) -> Value {
     }
 }
 
+/// Of the value as the reader is shown it, so one that prints the same line is no news.
 fn digest(value: &Value) -> String {
-    format!("{:x}", Sha256::digest(key_ordered(value).to_string()))
+    let mut shown = key_ordered(value);
+    if let Value::Object(map) = &mut shown {
+        map.retain(|_, v| !v.is_null());
+    }
+    format!("{:x}", Sha256::digest(shown.to_string()))
 }
 
 /// The next multiple of the interval, so equal intervals fall due together.
@@ -203,7 +265,13 @@ const NOT_BATCHED: &str = "delivers at once, so it cannot be batched";
 
 impl Sub {
     fn new(entry: Entry) -> Sub {
-        Sub { entry, last_fired_ms: None, pending: BTreeMap::new(), since_ms: 0, due_ms: None, unacked_given: BTreeMap::new(), spent_by: None }
+        Sub { entry, last_fired_ms: None, pending: BTreeMap::new(), since_ms: 0, due_ms: None, unacked_given: BTreeMap::new(), spent_by: None, forgotten: BTreeMap::new() }
+    }
+
+    /// The topics this holds something of, given or about to be.
+    fn state_topics(&self) -> impl Iterator<Item = &String> {
+        let pending = self.pending.iter().filter(|(_, (_, state))| *state).map(|(t, _)| t);
+        self.entry.delivered.keys().chain(self.unacked_given.keys()).chain(pending)
     }
 
     fn filter(&self) -> Option<&str> {
@@ -228,6 +296,8 @@ impl Sub {
             if self.already_given(topic, value) {
                 return None;
             }
+            let held = self.entry.delivered.contains_key(topic) || self.unacked_given.contains_key(topic);
+            out.owed.count(self.forgotten.remove(topic).unwrap_or(if held { Why::Changed } else { Why::NeverAcked }));
             if mode == Mode::Acking {
                 self.unacked_given.insert(topic.to_string(), (seq, digest(value)));
                 // Which value the reader holds is unknown until the ack, so an older one kept
@@ -263,11 +333,15 @@ impl Sub {
     /// The topic holds no value any more: there is none to batch, and its next one is news.
     fn clear(&mut self, topic: &str, out: &mut Out) {
         self.pending.remove(topic);
-        self.unacked_given.remove(topic);
+        let unacked = self.unacked_given.remove(topic).is_some();
         if self.pending.is_empty() {
             self.due_ms = None;
         }
-        out.changed |= self.entry.delivered.remove(topic).is_some();
+        let delivered = self.entry.delivered.remove(topic).is_some();
+        if unacked || delivered {
+            self.forgotten.insert(topic.to_string(), Why::Cleared);
+        }
+        out.changed |= delivered;
     }
 
     /// A line for each gone publisher the filter depends on but does not itself select.
@@ -296,11 +370,11 @@ impl Core {
         let subs = saved.subs.into_iter().map(Sub::new).collect();
         // Seqs start at the clock, so a transcript row from an earlier `run` names none of ours.
         let ledger = Ledger { last: clock.now_ms(), ..Ledger::default() };
-        Core { clock, next: saved.next.max(1), session: saved.session, subs, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
+        Core { clock, next: saved.next.max(1), session: saved.session, subs, unrepeated: saved.unrepeated, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
     }
 
     pub fn saved(&self) -> Saved {
-        Saved { next: self.next, subs: self.subs.iter().map(|s| s.entry.clone()).collect(), session: self.session.clone() }
+        Saved { next: self.next, subs: self.subs.iter().map(|s| s.entry.clone()).collect(), session: self.session.clone(), unrepeated: self.unrepeated.clone() }
     }
 
     pub fn len(&self) -> usize {
@@ -347,19 +421,28 @@ impl Core {
     }
 
     /// The broker has sent all it retains and kept it since the last connection, so a state
-    /// topic not heard was cleared in between. Wrong to call for a restarted broker, whose
-    /// publishers have yet to say their values again.
+    /// topic not heard was cleared in between, unless it is still [`Saved::unrepeated`]. Wrong
+    /// to call for a restarted broker: see [`Core::broker_is_new`].
     pub fn synced(&mut self) -> Out {
         let mut out = Out::default();
         for sub in &mut self.subs {
-            let pending = sub.pending.iter().filter(|(_, (_, state))| *state).map(|(t, _)| t);
-            let unheard: BTreeSet<String> = sub.entry.delivered.keys().chain(sub.unacked_given.keys()).chain(pending).filter(|t| !self.heard.contains(*t)).cloned().collect();
+            let unheard: BTreeSet<String> = sub.state_topics().filter(|t| !self.heard.contains(*t) && !self.unrepeated.contains(*t)).cloned().collect();
             for topic in unheard {
                 sub.clear(&topic, &mut out);
             }
         }
         self.current.retain(|topic, _| self.heard.contains(topic));
         out
+    }
+
+    /// The broker has sent all it retains and holds nothing from before this connection: what
+    /// it did not send, its publishers have yet to say again. A later connection to it will
+    /// find it kept, so this is remembered until each topic is heard.
+    pub fn broker_is_new(&mut self) -> Out {
+        let unheard: BTreeSet<String> = self.subs.iter().flat_map(Sub::state_topics).filter(|t| !self.heard.contains(*t)).cloned().collect();
+        let changed = unheard != self.unrepeated;
+        self.unrepeated = unheard;
+        Out { changed, ..Out::default() }
     }
 
     /// Every topic filter the set holds.
@@ -497,6 +580,8 @@ impl Core {
     pub fn message(&mut self, topic: &str, payload: &[u8], retained: bool, mode: Mode) -> Out {
         let mut out = Out::default();
         let liveness = topic.starts_with("publisher/");
+        // Said or cleared, the broker now knows what the topic holds.
+        out.changed |= (retained || payload.is_empty()) && self.unrepeated.remove(topic);
         if payload.is_empty() {
             self.heard.remove(topic);
             self.current.remove(topic);
@@ -554,8 +639,8 @@ impl Core {
             return Out::default();
         }
         for sub in &mut self.subs {
-            sub.entry.delivered.clear();
-            sub.unacked_given.clear();
+            let taken_back = std::mem::take(&mut sub.entry.delivered).into_keys().chain(std::mem::take(&mut sub.unacked_given).into_keys());
+            sub.forgotten.extend(taken_back.map(|topic| (topic, Why::SessionChanged)));
         }
         self.session = session;
         Out { changed: true, ..Out::default() }
@@ -595,6 +680,7 @@ impl Core {
             out.receipts.extend(due.receipts);
             out.unsubscribe.extend(due.unsubscribe);
             out.changed |= due.changed;
+            out.owed.add(due.owed);
         }
         out
     }
@@ -1530,5 +1616,69 @@ mod tests {
         assert!(c.ack(only_seq(&batch)).changed, "the shared batch is still acked for the one left");
         assert!(c.saved().subs[0].delivered.contains_key("bead/sp-a/state"));
         assert_eq!(c.unacked(), 0);
+    }
+
+    #[test_id(trn1a9i)]
+    #[test]
+    fn an_attach_counts_each_state_value_it_replays_by_why_it_is_owed() {
+        let (mut c, _) = core();
+        c.add("bead/+/state", "", false, Mode::Acking).unwrap();
+        c.reader_session(Some("a".to_string()));
+        let acked = say_acking(&mut c, "bead/sp-changed/state", json!({"state": "A"}));
+        c.ack(only_seq(&acked));
+        say_acking(&mut c, "bead/sp-unacked/state", json!({"state": "A"}));
+        c.released();
+        c.message("bead/sp-changed/state", br#"{"state":"B"}"#, true, Mode::Nobody);
+
+        let out = c.attach(Mode::Acking);
+
+        assert_eq!(out.owed, Owed { never_acked: 1, changed: 1, ..Owed::default() });
+        for receipt in &out.receipts {
+            c.ack(receipt.seq);
+        }
+        assert_eq!(c.attach(Mode::Acking).owed, Owed::default(), "nothing is owed once acked");
+
+        c.reader_session(Some("b".to_string()));
+        let out = c.attach(Mode::Acking);
+        assert_eq!(out.owed, Owed { session_changed: 2, ..Owed::default() });
+        for receipt in &out.receipts {
+            c.ack(receipt.seq);
+        }
+
+        c.released();
+        c.message("bead/sp-changed/state", b"", true, Mode::Nobody);
+        c.message("bead/sp-changed/state", br#"{"state":"B"}"#, true, Mode::Nobody);
+        assert_eq!(c.attach(Mode::Acking).owed, Owed { cleared: 1, ..Owed::default() });
+    }
+
+    #[test_id(t2iaxrg)]
+    #[test]
+    fn a_payload_that_only_gains_or_loses_a_null_field_prints_the_same_line_and_is_not_news() {
+        let (mut c, _) = core();
+        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        assert_eq!(say(&mut c, "bead/sp-a/state", json!({"state": "A", "from": null})).lines, ["[sub:s1] bead/sp-a/state state=A"]);
+        assert!(say(&mut c, "bead/sp-a/state", json!({"state": "A"})).lines.is_empty());
+        assert!(say(&mut c, "bead/sp-a/state", json!({"state": "A", "actor": null})).lines.is_empty());
+        assert_eq!(say(&mut c, "bead/sp-a/state", json!({"state": "A", "from": "READY"})).lines.len(), 1, "positive control");
+    }
+
+    #[test_id(tm2ii01)]
+    #[test]
+    fn what_a_new_broker_has_not_been_told_again_survives_a_restarted_core_syncing_against_it() {
+        let (mut c, clock) = core();
+        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        say(&mut c, "bead/sp-a/state", json!({"state": "A"}));
+        c.reconnected();
+        assert!(c.broker_is_new().changed);
+
+        let mut restarted = recorded(&clock, c.saved());
+        restarted.reconnected();
+        restarted.synced();
+        assert!(say(&mut restarted, "bead/sp-a/state", json!({"state": "A"})).lines.is_empty(), "said again late: not news");
+        assert!(restarted.saved().unrepeated.is_empty(), "heard: the broker holds it now");
+
+        restarted.reconnected();
+        restarted.synced();
+        assert_eq!(say(&mut restarted, "bead/sp-a/state", json!({"state": "A"})).lines.len(), 1, "a kept broker holding nothing was cleared");
     }
 }
