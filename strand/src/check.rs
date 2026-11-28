@@ -6,8 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use spira_pub::report::{Reporter, FLUSH};
-use spira_pub::{Class, PubError};
+use spira_pub::report::Reporter;
 
 use crate::classify::{Facts, Partition, Store};
 use crate::config::Config;
@@ -28,6 +27,8 @@ pub struct Classified {
     pub rows: Vec<PartRow>,
     pub watching: Vec<String>,
     pub live: Vec<String>,
+    /// Whether this run looked for unrostered beads: where it did not, an absent row ends nothing.
+    pub unrostered_judged: bool,
 }
 
 /// Rows from a saved classifier TSV (`--from <f|->`), attributed to SPIRA_LABELS or `-`.
@@ -38,7 +39,7 @@ pub fn from_tsv(cfg: &Config, text: &str) -> Classified {
         .filter_map(Row::from_tsv)
         .map(|row| PartRow { part: part.clone(), row })
         .collect();
-    Classified { rows, watching: vec![part], live: Vec::new() }
+    Classified { rows, watching: vec![part], live: Vec::new(), unrostered_judged: false }
 }
 
 fn world_state(run_dir: &std::path::Path) -> Option<&'static str> {
@@ -163,7 +164,7 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         .collect();
     if parts.is_empty() {
         warn("WARN no persona in the runes declares a partition — no work is being watched for strands");
-        return Ok(Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new() });
+        return Ok(Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false });
     }
 
     let store = Store::new(probe::load_store(&spira_store::lc_call::LcClient::configured()?)?);
@@ -176,10 +177,12 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
     let throttle = probe::throttle(cfg);
     let uncalled = probe::scheduler_uncalled();
 
+    let mut lc_read = true;
     let lc_rows = match spira_store::lc_state::list_live() {
         Ok(rows) => rows,
         Err(e) => {
             warn(&format!("WARN the lifecycle rows could not be read ({e}) — no bead is counted as moving by WORKING, parked or poisoned"));
+            lc_read = false;
             Vec::new()
         }
     };
@@ -231,6 +234,7 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
     rows.extend(task_silent(&run_dir, "gate.worker", ungated.len(), "SUBMITTED bead(s) ungated"));
     rows.extend(task_silent(&run_dir, "batcher.local", certified, "CERTIFIED bead(s) waiting for a round"));
     rows.extend(scheduler_silent(&run_dir, spira_config::process::cfg_parse("SPIRA_TRANSITIONS_PERIOD")?));
+    let mut unrostered_judged = false;
     if cfg.labels.is_none() {
         let claimable: std::collections::HashSet<String> = lc_rows
             .iter()
@@ -238,15 +242,18 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             .map(|r| r.bead_id.clone())
             .collect();
         match crate::unrostered::personas(cfg) {
-            Ok(ps) => rows.extend(
-                crate::unrostered::rows(&claimable, &store, &ps, &cfg.shared_exclude())
-                    .into_iter()
-                    .map(|row| PartRow { part: crate::unrostered::PART.to_string(), row }),
-            ),
+            Ok(ps) => {
+                unrostered_judged = lc_read;
+                rows.extend(
+                    crate::unrostered::rows(&claimable, &store, &ps, &cfg.shared_exclude())
+                        .into_iter()
+                        .map(|row| PartRow { part: crate::unrostered::PART.to_string(), row }),
+                )
+            }
             Err(e) => warn(&format!("WARN the persona runes could not be read ({e}) — unrostered READY beads are not checked")),
         }
     }
-    Ok(Classified { rows, watching, live })
+    Ok(Classified { rows, watching, live, unrostered_judged })
 }
 
 // ------------------------------------------------------------------------------------------
@@ -438,6 +445,12 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
     let now = timefmt::now();
     let st = state::load(&state_path);
     let (aged, mut keep) = state::apply(&st, &c.rows, now);
+    if !c.unrostered_judged {
+        let unrostered = format!("{}:", crate::unrostered::PART);
+        for (key, entry) in st.iter().filter(|(k, _)| k.starts_with(&unrostered)) {
+            keep.entry(key.clone()).or_insert(*entry);
+        }
+    }
     if !dry {
         if let Err(e) = state::save(&state_path, &keep) {
             warn(&format!("check: cannot write {}: {e}", state_path.display()));
@@ -727,16 +740,6 @@ fn alarm_topic(episode: &str) -> String {
     format!("alarm/strand/{}", spira_pub::segment(&format!("{CONDITION_PREFIX}{episode}")))
 }
 
-/// `value` retained on `topic`, or the topic's value forgotten.
-fn publish_alarm(reporter: &Reporter, topic: &str, value: Option<&serde_json::Value>) -> Result<(), PubError> {
-    let publisher = reporter.bus.publisher(&reporter.name)?;
-    match value {
-        Some(value) => publisher.publish(Class::State, topic, value)?,
-        None => publisher.clear(topic)?,
-    }
-    publisher.flush(FLUSH)
-}
-
 /// Raises, or says again, the retained alarm of the episode `key`. `false` is one the broker did
 /// not take.
 fn hold_alarm(state_path: &Path, reporter: &Reporter, key: &str, line: &str) -> bool {
@@ -747,7 +750,7 @@ fn hold_alarm(state_path: &Path, reporter: &Reporter, key: &str, line: &str) -> 
     }
     let since = state::load(state_path).get(key).map_or_else(timefmt::now, |e| e.first);
     let value = serde_json::json!({ "text": line, "since": since, "at": since });
-    let sent = publish_alarm(reporter, &alarm_topic(key), Some(&value));
+    let sent = reporter.retain(&alarm_topic(key), Some(&value));
     if let Err(e) = &sent {
         warn(&format!("check: the unrostered row reached no one: {e}"));
     }
@@ -763,7 +766,7 @@ fn clear_ended_alarms(state_path: &Path, reporter: &Reporter, standing: &state::
     };
     let listed = alarms.len();
     alarms.retain(|key| {
-        standing.contains_key(key) || publish_alarm(reporter, &alarm_topic(key), None).inspect_err(|e| warn(&format!("check: the alarm of ended {key} not cleared: {e}"))).is_err()
+        standing.contains_key(key) || reporter.retain(&alarm_topic(key), None).inspect_err(|e| warn(&format!("check: the alarm of ended {key} not cleared: {e}"))).is_err()
     });
     if alarms.len() != listed {
         if let Err(e) = save_alarms(state_path, &alarms) {
@@ -778,7 +781,7 @@ fn clear_ended_alarms(state_path: &Path, reporter: &Reporter, standing: &state::
 pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
     let standing: HashSet<String> = c.rows.iter().map(|r| state::key(&r.part, &r.row.kind, &r.row.id)).collect();
     let listed = cfg.state_path().and_then(|p| load_alarms(&p).ok()).unwrap_or_default();
-    let ended = listed.iter().filter(|k| !standing.contains(*k)).map(|k| format!("{}\talarm\t{k}\tended: its alarm is to be cleared", crate::unrostered::PART));
+    let ended = listed.iter().filter(|k| c.unrostered_judged && !standing.contains(*k)).map(|k| format!("{}\talarm\t{k}\tended: its alarm is to be cleared", crate::unrostered::PART));
     c.rows.iter().filter(|r| r.row.disp != Disposition::Info).map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail)).chain(ended).collect()
 }
 
@@ -850,11 +853,12 @@ mod tests {
     fn an_ended_alarm_still_to_be_cleared_is_work_for_a_pass_with_nothing_stranded() {
         let run = testkit::TempDir::new("strand-check-ended");
         let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
-        let quiet = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new() };
+        let quiet = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: true };
         assert!(observed(&cfg, &quiet).is_empty());
         std::fs::write(run.join(ALARMS_FILE), "unrostered:unrostered:sp-x\n").unwrap();
         let said = observed(&cfg, &quiet);
         assert!(said.len() == 1 && said[0].contains("sp-x"), "{said:?}");
+        assert!(observed(&cfg, &Classified { unrostered_judged: false, ..quiet }).is_empty(), "a run that did not look ends nothing");
     }
 
     fn no_door() -> Result<spira_store::lc_call::LcClient, String> {
@@ -870,7 +874,7 @@ mod tests {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stale-blocked", "sp-x", Disposition::Act, "d".into(), "a".into()) }];
         let door = std::sync::Arc::new(Content::new(vec![]));
-        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new() }, false, &mut |_, _, _, _, _| true);
+        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true }, false, &mut |_, _, _, _, _| true);
         assert_eq!(rc, 0);
         assert_eq!(door.requests(), vec![vec!["content".to_string(), "recompute-blocked".to_string()]]);
     }
@@ -878,7 +882,7 @@ mod tests {
     fn escalating_fixture(run: &Path, disp: Disposition) -> (Config, Classified) {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stuck", "sp-x", disp, "d".into(), "a".into()) }];
-        (cfg, Classified { rows, watching: Vec::new(), live: Vec::new() })
+        (cfg, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true })
     }
 
     // covers: UC-ops-detection-remediation-21

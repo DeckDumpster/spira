@@ -181,6 +181,20 @@ fn a_held_round_page_stands_through_a_halt_and_the_grace_after_it() {
     assert_eq!(moved(&r).len(), 1, "{:?}", moved(&r));
 }
 
+#[test_id(t50nnju)]
+#[test]
+fn more_refused_records_than_the_store_column_holds_are_counted_not_dropped() {
+    let mut s = quiet();
+    s.records = Records { clear: vec![], held: (0..2000).map(|n| format!("q/b/rec-{n} names round b-{n}, which is OPEN")).collect() };
+    let (r, _w) = world(s);
+    let said = moved(&r);
+    assert_eq!(said.len(), 1, "{}", said.len());
+    let input = r.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| q.input.len()).max().unwrap();
+    assert!(input < 40_000, "{input}");
+    let text = &said[0].set["all"].text;
+    assert!(text.contains("rec-0 ") && text.ends_with(" more"), "{}", &text[text.len() - 80..]);
+}
+
 #[test_id(tv6zp55)]
 #[test]
 fn blind_is_a_condition_on_all_once_paged_and_keeps_the_standing_ones_until_a_good_read() {

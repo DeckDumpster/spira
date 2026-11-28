@@ -362,7 +362,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     standing.extend(diluted.iter().map(|r| Standing { id: format!("diluted/{}", r.repo), subject: r.repo.clone(), line: diluted_line(r, cfg) }));
     standing.extend(stuck.iter().map(|u| Standing { id: unlanded_id(&u.batch), subject: u.repo.clone(), line: unlanded_line(u) }));
     standing.extend(snap.records.held.iter().map(|h| Standing { id: watch_topics::digest_id("held/", h), subject: "all".into(), line: format!("P0 round record refused clearing: {h}") }));
-    next.conditions = watch_topics::keep(&carry.conditions, standing);
+    next.conditions = watch_topics::bounded(watch_topics::keep(&carry.conditions, standing));
     Verdict { carry: next, acts }
 }
 

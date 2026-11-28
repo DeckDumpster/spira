@@ -21,13 +21,22 @@ fn escalate(d: &testkit::TempDir, writer: &Reporter) -> i32 {
 }
 
 fn check(d: &testkit::TempDir, writer: &Reporter, rows: Vec<PartRow>) -> i32 {
+    pass(d, writer, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true })
+}
+
+fn pass(d: &testkit::TempDir, writer: &Reporter, c: Classified) -> i32 {
     let cfg = Config { run: Some(d.path().to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
     let door = Err("no store in this test".to_string());
-    check_into(&cfg, &door, writer, Classified { rows, watching: Vec::new(), live: Vec::new() }, false)
+    check_into(&cfg, &door, writer, c, false)
 }
 
 const LINE: &str = "[strand] Spira: sp-x is stranded (unrostered): no persona — roster it";
 const TOPIC: &str = "alarm/strand/strand:unrostered:unrostered:sp-x";
+
+/// When the episode was marked escalated; 0 while it is not.
+fn escalated(d: &testkit::TempDir) -> i64 {
+    strand::state::load(&d.path().join("strands.json"))["unrostered:unrostered:sp-x"].escalated
+}
 
 /// The one retained alarm: its payload.
 fn alarm(broker: &Broker) -> Value {
@@ -62,8 +71,10 @@ fn an_episode_first_raised_with_the_broker_down_is_retained_by_the_next_pass() {
     let (mut broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-owed"));
     broker.stop();
     assert_eq!(escalate(&d, &on(&broker)), 0, "a stopped broker costs the check nothing");
+    assert_eq!(escalated(&d), 0, "a refused publish leaves the episode unmarked");
     broker.restart();
     assert_eq!(escalate(&d, &on(&broker)), 0);
+    assert!(escalated(&d) > 0, "positive control: a taken publish marks it");
     assert_eq!(alarm(&broker)["text"].as_str(), Some(LINE));
     broker.restart();
     assert_eq!(escalate(&d, &on(&broker)), 0);
@@ -84,4 +95,18 @@ fn a_pass_without_the_episode_clears_its_alarm_and_a_refused_clear_is_tried_agai
 
     assert_eq!(check(&d, &writer, vec![]), 0);
     assert_eq!(broker.retained("alarm/#"), vec![]);
+}
+
+#[test_id(tlkpe8y)]
+#[test]
+fn a_pass_that_did_not_look_for_unrostered_beads_clears_nothing() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-unjudged"));
+    let writer = on(&broker);
+    assert_eq!(escalate(&d, &writer), 0);
+    let (first, marked) = (alarm(&broker), escalated(&d));
+
+    assert_eq!(pass(&d, &writer, Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false }), 0);
+
+    assert_eq!(alarm(&broker), first);
+    assert_eq!(escalated(&d), marked, "the episode goes on");
 }

@@ -150,8 +150,7 @@ impl Run<'_> {
         if let Err(e) = remember_within(&log, &since, &format!("{} {refused}", util::iso_utc(now))) {
             self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
         }
-        let reporter = spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() };
-        if let Err(e) = reporter.report(&format!("[dwarf] {refused}"), u64::try_from(now).unwrap_or(0)) {
+        if let Err(e) = self.reporter().report(&format!("[dwarf] {refused}"), u64::try_from(now).unwrap_or(0)) {
             self.log(&format!("{}: {e}", self.f()));
         }
         self.judge_submit_blocked();
@@ -164,10 +163,15 @@ impl Run<'_> {
         let now = self.now();
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
         let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
+        let reporter = self.reporter();
         let judged = rewrite_locked(&log, |held| {
             let refusals = lines_where(held.lines().filter(|l| page_line(l).is_none() && l.split(' ').next().is_some_and(|at| at >= since.as_str())));
             let page = page_over(&refusals, &since).map(|new| held.lines().find(|l| page_line(l).is_some()).map_or_else(|| format!("{} {new}", util::iso_utc(now)), str::to_string));
-            if let Err(e) = self.publish_submit_blocked(page.as_deref().and_then(page_line)) {
+            let value = page.as_deref().and_then(page_line).map(|(stamp, text)| {
+                let since = strand::timefmt::parse_rfc3339(stamp).unwrap_or_default();
+                serde_json::json!({ "level": "P0", "text": text, "since": since, "at": since })
+            });
+            if let Err(e) = reporter.retain(SUBMIT_BLOCKED_TOPIC, value.as_ref()) {
                 self.log(&format!("{}: {SUBMIT_BLOCKED_TOPIC} not published: {e}", self.f()));
             }
             refusals + &lines_where(page.as_deref().into_iter())
@@ -177,16 +181,8 @@ impl Run<'_> {
         }
     }
 
-    fn publish_submit_blocked(&self, page: Option<(&str, &str)>) -> Result<(), spira_pub::PubError> {
-        let publisher = self.bus.publisher("dwarf")?;
-        match page {
-            Some((stamp, text)) => {
-                let since = strand::timefmt::parse_rfc3339(stamp).unwrap_or_default();
-                publisher.publish(spira_pub::Class::State, SUBMIT_BLOCKED_TOPIC, &serde_json::json!({ "level": "P0", "text": text, "since": since, "at": since }))?
-            }
-            None => publisher.clear(SUBMIT_BLOCKED_TOPIC)?,
-        }
-        publisher.flush(spira_pub::report::FLUSH)
+    fn reporter(&self) -> spira_pub::report::Reporter {
+        spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() }
     }
 
     /// The session's `TMPDIR`: inside its worktree, where the worktree reap already cleans.

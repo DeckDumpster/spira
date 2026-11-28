@@ -372,7 +372,11 @@ fn dwarf_at(dir: &Path, socket: &Path, at: i64, act: impl FnOnce(&mut Run)) {
 
 /// `report_refused_submit` for `bead` at `NOW`.
 fn refuse(dir: &Path, socket: &Path, bead: &str) {
-    dwarf_at(dir, socket, 0, |r| r.report_refused_submit(bead, REFUSED));
+    refuse_at(dir, socket, 0, bead);
+}
+
+fn refuse_at(dir: &Path, socket: &Path, at: i64, bead: &str) {
+    dwarf_at(dir, socket, at, |r| r.report_refused_submit(bead, REFUSED));
 }
 
 /// A whole teardown, with no refusal of its own, at `NOW + at`.
@@ -458,4 +462,18 @@ fn a_teardown_after_the_window_clears_the_page() {
     assert_eq!(standing(&broker).len(), 1, "the window's last second still holds it");
     teardown(dir.path(), broker.socket(), 601);
     assert_eq!(standing(&broker), vec![]);
+}
+
+#[test_id(thh59mi)]
+#[test]
+fn a_page_that_outlives_its_own_stamp_keeps_its_first_words_and_since() {
+    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-long"));
+    refuse_at(dir.path(), broker.socket(), 0, "sp-a");
+    refuse_at(dir.path(), broker.socket(), 100, "sp-b");
+    let first = standing(&broker);
+    assert_eq!(first.len(), 1, "{first:?}");
+    refuse_at(dir.path(), broker.socket(), 500, "sp-c");
+    refuse_at(dir.path(), broker.socket(), 750, "sp-d");
+    teardown(dir.path(), broker.socket(), 760);
+    assert_eq!(standing(&broker), first);
 }
