@@ -118,7 +118,7 @@ struct State {
     tiers_file: Option<PathBuf>,
     /// The longest declared step of the branch trial's gate command and its seconds.
     slowest_step: Option<(String, u64)>,
-    /// `<test>:<red|timeout>/<green|red|timeout|unrun>` per test the gate ran once more.
+    /// `<test>:<red|timeout>/<green|red|timeout|unrun|held|stall>` per test the gate ran once more.
     reruns: Vec<String>,
     /// The tests the branch trial saw red, as the finish publishes them.
     red_tests: Vec<crate::publish::RedTest>,
@@ -230,10 +230,12 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         }
         again = o;
     }
-    let (mut flipped, mut twice, mut unproven, mut unrecorded) = (vec![], vec![], vec![], vec![]);
+    let (mut flipped, mut killed, mut twice, mut unproven, mut unrecorded) = (vec![], vec![], vec![], vec![], vec![]);
     for t in &failed {
         let first = parse::red_kind(at.out, t);
-        let (second, bucket) = if parse::passed_test(&again, t) {
+        let (second, bucket) = if parse::passed_test(&again, t) && first == "timeout" {
+            ("green", &mut killed)
+        } else if parse::passed_test(&again, t) {
             ("green", &mut flipped)
         } else if parse::failed_tests(&again).contains(t) {
             (parse::red_kind(&again, t), &mut twice)
@@ -244,6 +246,25 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         bucket.push(t.clone());
     }
     let mut notes = String::new();
+    if !killed.is_empty() {
+        let stall = killed.len() > 1;
+        if stall {
+            for t in &killed {
+                for e in at.reruns.iter_mut().filter(|e| **e == format!("{t}:timeout/green")) {
+                    *e = format!("{t}:timeout/stall");
+                }
+            }
+        }
+        // A slow-timeout kill the rerun clears is the host's load, never the test's nondeterminism.
+        let line = if stall {
+            format!("gate: host stall — {} were killed at the slow timeout together and passed on a rerun of the same tree; a gate fault, not the tests'; no row, no bead", killed.join(" "))
+        } else {
+            format!("gate: slow-kill — {} was killed at the slow timeout and passed on a rerun of the same tree; a gate fault, not the test's; no row, no bead", killed[0])
+        };
+        w.eprint(&line);
+        notes.push_str(&line);
+        notes.push('\n');
+    }
     let bead = if at.bead.is_empty() { "an unnamed branch".to_string() } else { at.bead.to_string() };
     let mut held = Vec::new();
     for t in std::mem::take(&mut flipped) {

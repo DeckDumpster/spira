@@ -3964,6 +3964,38 @@ fn a_test_that_times_out_twice_is_red_twice_under_the_same_nextest_config() {
     assert_eq!(with_config.len(), 2, "{cmds:?}");
 }
 
+#[test_id(t3t9txf)]
+#[test]
+fn a_slow_timeout_kill_cleared_by_its_rerun_is_a_gate_fault_and_never_reaches_file_flip_fix() {
+    let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(f.stderr().contains("gate: slow-kill — t::t0aaaaa"), "{}", f.stderr());
+    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/green"), "{}", meter(&f));
+}
+
+#[test_id(t7qmerp)]
+#[test]
+fn several_slow_timeout_kills_in_one_run_are_a_host_stall_that_disables_nothing() {
+    let f = rerun_fake(&many_reds("TIMEOUT", 4), Some(&many_reds("PASS", 4)));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(f.stderr().contains("gate: host stall — t::t000001 t::t000002 t::t000003 t::t000004 "), "{}", f.stderr());
+    assert!(!f.stderr().contains("held back"), "{}", f.stderr());
+    assert!(meter(&f).contains("t::t000004:timeout/stall"), "{}", meter(&f));
+}
+
+#[test_id(tklnfq1)]
+#[test]
+fn a_slow_kill_beside_an_assertion_flip_disables_only_the_flip() {
+    let first = "     TIMEOUT [  10.010s] (1/2) bin/t t::t0aaaaa\n        FAIL [   0.010s] (2/2) bin/t t::t0bbbbb\n     Summary [  10.010s] 2 tests run: 0 passed, 2 failed, 0 skipped\n";
+    let again = "        PASS [   0.010s] (1/2) bin/t t::t0aaaaa\n        PASS [   0.010s] (2/2) bin/t t::t0bbbbb\n";
+    let f = rerun_fake(first, Some(again));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(rows, ["test:t0bbbbb"]);
+}
+
 #[test_id(t9pu12h)]
 #[test]
 fn a_flip_whose_row_is_refused_is_no_verdict_flip_unrecorded() {
