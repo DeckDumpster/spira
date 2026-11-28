@@ -141,7 +141,8 @@ jobs:
         timeout-minutes: 60
         env:
           SHA: ${{ steps.recipe.outputs.sha }}
-          ROUND_AMI_WAIT_MAX: 3300
+          # Counts sleeps only; the polls' own calls must also fit inside the session.
+          ROUND_AMI_WAIT_MAX: 3000
         run: |
           set -euo pipefail
           ami="$(aws ec2 create-image --instance-id "${{ steps.setup.outputs.id }}" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
