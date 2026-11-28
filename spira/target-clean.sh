@@ -170,8 +170,9 @@ extras() {
 # printed whole: a line inside one is no comment.
 canonical_cargo_config() {
   awk -v multiline='"""|\047\047\047' '
-    { raw = raw $0 "\n"; if ($0 ~ multiline) whole = 1; sub(/[[:space:]]+$/, "") }
+    { raw = raw $0 "\n"; sub(/[[:space:]]+$/, "") }
     /^$/ || /^[[:space:]]*#/ { next }
+    $0 ~ multiline { whole = 1 }
     /^[[:space:]]*\[/ {
       in_target = /^[[:space:]]*\[[[:space:]]*target[[:space:]]*\./
       header = in_target ? $0 "\n" : ""

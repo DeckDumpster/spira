@@ -685,6 +685,53 @@ fn a_root_package_manifest_that_differs_still_cleans_the_workspace_at_lease() {
     assert_eq!(a.inputs, ["Cargo.toml"]);
 }
 
+/// The acts of a clean after the tree's `.cargo/<name>` goes from `before` to `after`.
+fn acts_after_a_cargo_config_edit(case: &str, name: &str, before: &str, after: &str) -> Vec<(String, String)> {
+    let b = setup(case);
+    let d = b.base.join("dir.1");
+    let config = b.tree.join(".cargo").join(name);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, before).unwrap();
+    clean_tree(&b, &d);
+    std::fs::write(&config, after).unwrap();
+    clean_tree(&b, &d);
+    report(&d).acts.into_iter().map(|a| (a.branch, a.cause)).collect()
+}
+
+fn wiped() -> Vec<(String, String)> {
+    vec![("whole-workspace".into(), "build-input-changed".into())]
+}
+
+#[test_id(tgg5yzl)]
+#[test]
+fn a_runner_key_outside_a_target_table_still_cleans_the_workspace() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-env-runner", "config.toml", "[env]\nrunner = \"a\"\n", "[env]\nrunner = \"b\"\n");
+    assert_eq!(acts, wiped());
+}
+
+#[test_id(tgydl63)]
+#[test]
+fn the_extensionless_cargo_config_is_judged_without_its_target_runner_too() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-config-no-ext", "config", "[env]\nX = \"1\"\n", "# c\n[env]\nX = \"1\"  \n\n[target.t]\nrunner = \"r\"\n");
+    assert_eq!(acts, []);
+}
+
+#[test_id(tfjxllp)]
+#[test]
+fn a_comment_like_line_changed_inside_a_multi_line_string_still_cleans_the_workspace() {
+    for (case, q) in [("bdcli-multiline-basic", "\"\"\""), ("bdcli-multiline-literal", "'''")] {
+        let text = |line: &str| format!("[env]\nX = {q}\n# {line}\n{q}\n");
+        assert_eq!(acts_after_a_cargo_config_edit(case, "config.toml", &text("a"), &text("b")), wiped(), "{q}");
+    }
+}
+
+#[test_id(t8m77od)]
+#[test]
+fn triple_quotes_in_a_comment_leave_the_cargo_config_judged_canonically() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-comment-quotes", "config.toml", "# \"\"\"\n[env]\n", "# \"\"\"\n[env]\n[target.t]\nrunner = \"r\"\n");
+    assert_eq!(acts, []);
+}
+
 /// Rewrites the tree as a glob workspace holding `crates/<c>` for each of `names`.
 fn glob_tree(b: &Box_, manifest: &str, names: &[&str]) {
     std::fs::write(b.tree.join("Cargo.toml"), manifest).unwrap();
