@@ -34,6 +34,8 @@ pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -1418,7 +1420,7 @@ pub struct PendingWrite {
 
 /// Cleans up the temp file when a `PendingWrite` is dropped without being committed — a
 /// validation failure between `atomic_write_start` and `atomic_write_commit` should not
-/// leave a stray `.tmp.<pid>` file beside the destination. A no-op once committed: the
+/// leave a stray `.tmp.` file beside the destination. A no-op once committed: the
 /// rename has already moved the temp file away, so removing its old path finds nothing.
 impl Drop for PendingWrite {
     fn drop(&mut self) {
@@ -1438,12 +1440,20 @@ pub fn atomic_write_start(path: &std::path::Path, contents: &str) -> std::io::Re
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("spira-config-out");
-    let tmp = dir.join(format!(".{name}.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, contents)?;
-    Ok(PendingWrite {
-        tmp,
-        dest: path.to_path_buf(),
-    })
+    // Two pending writes sharing a temp file publish one's text with the other's tail.
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let tmp = dir.join(format!(".{name}.tmp.{}.{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+            Ok(mut file) => {
+                let pending = PendingWrite { tmp, dest: path.to_path_buf() };
+                file.write_all(contents.as_bytes())?;
+                return Ok(pending);
+            }
+        }
+    }
 }
 
 /// The one step that makes a [`PendingWrite`] visible at its destination.
@@ -1457,6 +1467,41 @@ pub fn atomic_write_commit(pending: PendingWrite) -> std::io::Result<()> {
 /// file that was never actually invalid.
 pub fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
     atomic_write_commit(atomic_write_start(path, contents)?)
+}
+
+/// An exclusive claim on rewriting one config file, held from reading the old text through
+/// the last rename. Not re-entrant: a second claim in the same thread waits forever.
+pub struct ConfigLock(std::fs::File);
+
+impl ConfigLock {
+    #[cfg(test)]
+    fn file(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        // SAFETY: flock on a descriptor we own. Explicit, because a child forked meanwhile
+        // holds the descriptor, and so the lock, until its exec.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+/// Waits for the [`ConfigLock`] on `path`. The lock is a sibling file that is never removed:
+/// `path` itself is replaced by every write, and unlinking the sibling would let two holders in.
+pub fn lock_config(path: &std::path::Path) -> std::io::Result<ConfigLock> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("spira-config-out");
+    let sibling = path.with_file_name(format!(".{name}.lock"));
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(sibling)?;
+    // SAFETY: flock on a descriptor we own; released when the ConfigLock is dropped.
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(ConfigLock(file))
 }
 
 /// Copies `path` to a sibling `.bak.<unix-seconds>.<pid>` file before a writer replaces it —
@@ -1828,6 +1873,7 @@ pub fn unset_paths_in_file(file: &std::path::Path, paths: &[&str]) -> Result<(),
 
 /// Sets and clears in one write.
 pub(crate) fn edit_paths_in_file(file: &std::path::Path, sets: &[(&str, &str)], unsets: &[&str]) -> Result<(), String> {
+    let _lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before = if text.trim().is_empty() { SpiraToml::default() } else { validate(&text)? };
     let mut doc = before.clone();
@@ -1853,6 +1899,7 @@ fn commit_edit(file: &std::path::Path, old: &str, new: &str) -> Result<(), Strin
 /// Removes each `[<table>.<name>]` table (`publish.<name>`) from `file` in one write; other
 /// tables stay as written. Returns whether any was there.
 pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name: &str) -> Result<bool, String> {
+    let _lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if text.trim().is_empty() {
         return Ok(false);

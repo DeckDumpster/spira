@@ -731,6 +731,55 @@
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test_id(tlrul09)]
+    #[test]
+    fn two_pending_writes_to_one_path_never_share_a_temp_file() {
+        let tmp = testkit::TempDir::new("spira-config-test-twice");
+        let dest = tmp.path().join("spira.toml");
+        std::fs::write(&dest, "original").unwrap();
+
+        let long = atomic_write_start(&dest, "a much longer replacement\n").expect("first temp write");
+        let short = atomic_write_start(&dest, "short\n").expect("second temp write");
+        atomic_write_commit(long).expect("first commit succeeds");
+        atomic_write_commit(short).expect("second commit succeeds");
+
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "short\n");
+    }
+
+    /// Whether the kernel lists a flock request queued behind the one held on `file`.
+    fn flock_has_a_waiter(file: &std::fs::File) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let inode = format!(":{}", file.metadata().unwrap().ino());
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
+    }
+
+    #[test_id(t2imup5)]
+    #[test]
+    fn a_config_edit_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
+        let tmp = testkit::TempDir::new("spira-config-test-lock");
+        let path = tmp.path().join("spira.toml");
+        let repo = "[repo.r]\npath = \"/x\"\nmode = \"queue.local\"\n";
+        std::fs::write(&path, repo).unwrap();
+        let held = lock_config(&path).unwrap();
+
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || set_paths_in_file(&path, &[("repo.r.base", "local/main")])
+        });
+        while !writer.is_finished() && !flock_has_a_waiter(held.file()) {
+            std::thread::yield_now();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), repo, "written while the lock was held");
+        write_atomic(&path, &format!("{repo}format = \"held\"\n")).unwrap();
+        drop(held);
+        writer.join().unwrap().unwrap();
+
+        let doc = load(&path).unwrap();
+        assert_eq!(get_path(&doc, "repo.r.base").as_deref(), Some("local/main"));
+        assert_eq!(get_path(&doc, "repo.r.format").as_deref(), Some("held"));
+    }
+
     #[test_id(thw9r5b)]
     #[test]
     fn backup_existing_copies_the_old_file_and_is_a_noop_when_absent() {
