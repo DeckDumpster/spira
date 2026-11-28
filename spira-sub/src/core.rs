@@ -52,7 +52,7 @@ pub struct Saved {
 
 /// Why a state value goes to a reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Why {
+enum Why {
     NeverAcked,
     Changed,
     SessionChanged,
