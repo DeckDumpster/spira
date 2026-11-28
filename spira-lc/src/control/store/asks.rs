@@ -102,17 +102,17 @@ impl<B: Backend> Store<B> {
         req: &Request,
     ) -> Result<AskClose> {
         match self.plan_close_ask(id, kind, actor, message_id, at, req)? {
-            Ok(c) => self.commit_close(id, c, req),
+            Ok(planned) => self.commit_close(planned, req),
             Err(done) => Ok(done),
         }
     }
 
     /// Commits a planned close: `LostRace` when the ask or its work bead moved since its read.
-    fn commit_close(&self, id: &str, c: Cascade, req: &Request) -> Result<AskClose> {
+    fn commit_close(&self, (c, closed): (Cascade, AskRecord), req: &Request) -> Result<AskClose> {
         Ok(match self.commit(c, req, "close-ask")? {
             Ran::Done { rev, applied } if applied.iter().all(|a| *a) => {
                 if let Some(bridge) = self.bridge.get() {
-                    bridge.ask_closed(rev, id);
+                    bridge.ask_closed(rev, &closed);
                 }
                 AskClose::Closed
             }
@@ -120,7 +120,8 @@ impl<B: Backend> Store<B> {
         })
     }
 
-    /// The close as one cascade, or what ended it before anything was planned.
+    /// The close as one cascade and the record it writes, or what ended it before anything was
+    /// planned.
     fn plan_close_ask(
         &self,
         id: &str,
@@ -129,7 +130,7 @@ impl<B: Backend> Store<B> {
         message_id: &str,
         at: i64,
         req: &Request,
-    ) -> Result<std::result::Result<Cascade, AskClose>> {
+    ) -> Result<std::result::Result<(Cascade, AskRecord), AskClose>> {
         let key = keys::ask(id);
         let mut c = Cascade::new();
         let Some(mut rec) = c.get::<B, AskRecord>(self, &key)? else {
@@ -168,7 +169,7 @@ impl<B: Backend> Store<B> {
         if let Some(w) = work {
             let _ = self.bead_step(&mut c, &w, lift, actor, at)?;
         }
-        Ok(Ok(c))
+        Ok(Ok((c, rec)))
     }
 }
 
