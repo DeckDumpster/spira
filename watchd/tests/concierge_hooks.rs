@@ -19,7 +19,8 @@ fn session_start(env: &[(&str, &str)]) -> String {
     }
     std::fs::copy(hook_path("session.sh"), d.join("hooks/session.sh")).unwrap();
     std::fs::write(d.join("conf.sh"), "").unwrap();
-    std::fs::write(d.join("inbox"), "").unwrap();
+    std::fs::write(d.join("concierge-inbox.log"), "").unwrap();
+    std::fs::write(d.join("fixture.toml"), "").unwrap();
     testkit::write_exe(d.join("bin/watchd"), "#!/bin/sh\n[ \"$1\" = status ] && echo NAME\nexit 0\n");
     let mut command = Command::new("bash");
     command
@@ -27,7 +28,8 @@ fn session_start(env: &[(&str, &str)]) -> String {
         .env_clear()
         .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
         .env("SPIRA_RUN", d.join("run"))
-        .env("SPIRA_CONCIERGE_INBOX", d.join("inbox"))
+        .env("SPIRA_CONCIERGE_INBOX", d.join("concierge-inbox.log"))
+        .env("SPIRA_TOML", d.join("fixture.toml"))
         .envs(env.iter().copied())
         .stdin(Stdio::null());
     let out = command.output().unwrap();
@@ -35,15 +37,33 @@ fn session_start(env: &[(&str, &str)]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// What the Concierge must hold on its stream.
+const STANDING: [&str; 7] = ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", "round/#", "session/+/age/#", "test/+/red"];
+
 #[test_id(t616ksq)]
 #[test]
 fn the_concierges_session_start_names_the_event_stream_and_no_one_shot_waiter() {
     let out = session_start(&[("SPIRA_CONCIERGE", "1")]);
-    for want in ["spira-sub follow --as concierge", "spira-sub add|drop|list", "concierge/inbox", "watchd drain concierge-inbox --all"] {
+    for gone in ["concierge/inbox", "concierge-inbox", "SPIRA_CONCIERGE_INBOX", "watchd drain", "watchd next"] {
+        assert!(!out.contains(gone), "{gone}: {out}");
+    }
+    for want in ["spira-sub follow --as concierge", "spira-sub list", "spira-sub add <filter>", "spira-sub add|drop|list", "fixture.toml"] {
         assert!(out.contains(want), "{want}: {out}");
     }
-    assert!(!out.contains("watchd next"), "{out}");
+    let demanded = format!("for each of {} it does not show", STANDING.join(", "));
+    assert!(out.contains(&demanded), "{demanded}: {out}");
     assert!(!session_start(&[]).contains("spira-sub"), "another session is told nothing of it");
+}
+
+#[test_id(t8t4cru)]
+#[test]
+fn the_concierge_rune_lists_the_standing_subscriptions_the_hook_demands() {
+    let rune = std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/concierge.md")).unwrap();
+    let section = rune.split("### Watching: one event stream").nth(1).unwrap().split("\n### ").next().unwrap();
+    let block = section.split("Your standing subscriptions").nth(1).unwrap().split("```").nth(1).unwrap();
+    let listed: Vec<&str> = block.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    assert_eq!(listed, STANDING, "{section}");
+    assert!(section.contains("stay retained until their owner clears them"), "{section}");
 }
 
 /// One `event script` line per hook `concierge.sh`'s `session_settings` gives the session.

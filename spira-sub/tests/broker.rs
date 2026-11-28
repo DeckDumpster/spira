@@ -109,14 +109,18 @@ impl World {
 
     /// `follow`, returned once it says it is attached.
     fn follow(&self) -> Follow {
-        let mut command = self.command(&["follow"]);
+        let follow = self.start_follow(&["follow"]);
+        follow.noted("following");
+        follow
+    }
+
+    fn start_follow(&self, args: &[&str]) -> Follow {
+        let mut command = self.command(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = ChildGuard::spawn(&mut command);
         let (stdout, stderr) = child.pipes();
         let (lines, notes) = (pipe(stdout.unwrap()), pipe(stderr.unwrap()));
-        let follow = Follow { _child: child, lines, notes };
-        follow.noted("following");
-        follow
+        Follow { _child: child, lines, notes }
     }
 }
 
@@ -767,4 +771,28 @@ fn a_gone_receivers_timer_goes_to_a_follow_which_spends_on_send_beside_a_new_rec
     assert_eq!(replayed.expect("the stream ended").text, "[sub:s1] release/active release=r1");
     assert_eq!(follow.next(), "[sub:s1] release/active release=r1");
     assert!(world.ok(&["list"]).contains("no subscriptions"), "spent on send, though a receiver is attached");
+}
+
+#[test_id(tz2ltzi)]
+#[test]
+fn a_follow_attaching_to_the_concierges_standing_filters_is_handed_every_open_condition_ask_mail_and_alarm() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    record(world.dir.path(), &["watch/+/+", "ask/+", "mail/concierge/+", "alarm/+", "round/+/+", "session/+/age/+", "test/+/red"].map(|family| (family, "")));
+    let _run = world.run(broker.socket());
+    let p = publisher("t", broker.socket());
+    for topic in ["watch/x/all", "ask/sp-a", "mail/concierge/m1", "alarm/k"] {
+        publish(&p, topic, json!({"n": 1}));
+    }
+    // The retained values of the first four precede the later adds' acks, so `run` holds them
+    // before any reader is there.
+    for filter in ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", "round/#", "session/+/age/#", "test/+/red"] {
+        world.ok(&["add", filter]);
+    }
+
+    let follow = world.start_follow(&["follow", "--as", "concierge"]);
+
+    let mut seen: Vec<String> = (0..4).map(|_| follow.next()).collect();
+    seen.sort();
+    assert_eq!(seen, ["[sub:s1] watch/x/all n=1", "[sub:s2] ask/sp-a n=1", "[sub:s3] mail/concierge/m1 n=1", "[sub:s4] alarm/k n=1"]);
 }
