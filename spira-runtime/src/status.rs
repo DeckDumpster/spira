@@ -43,7 +43,7 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
         })
         .collect();
     let classes: Vec<_> = s.classes.iter().map(|c| serde_json::json!({ "class": c.class, "depth": c.depth, "refusals": c.refusals })).collect();
-    serde_json::json!({ "schema": SCHEMA, "at": s.at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
+    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
 }
 
 pub struct Control {
