@@ -1174,26 +1174,25 @@ pub fn migrate_goal_to_id_prefix(text: &str) -> Result<Option<(String, String)>,
 /// migrate` is meant to run unconditionally, ahead of every `validate`, same as this crate's
 /// other idempotent seams (`spira_toml_resolve`'s auto-convert).
 pub fn migrate_goal_to_id_prefix_in_file(file: &std::path::Path) -> Result<Option<String>, String> {
-    let _lock = match lock_config(file) {
-        Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
+    let pending = || {
+        let text = match std::fs::read_to_string(file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        migrate_goal_to_id_prefix(&text)
     };
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
-    };
-    if text.trim().is_empty() {
+    // A no-op needs only read access.
+    if pending()?.is_none() {
         return Ok(None);
     }
-    match migrate_goal_to_id_prefix(&text)? {
-        Some((out, msg)) => {
-            write_atomic(file, &out).map_err(|e| format!("{}: {e}", file.display()))?;
-            Ok(Some(msg))
-        }
-        None => Ok(None),
-    }
+    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let Some((out, msg)) = pending()? else { return Ok(None) };
+    write_locked(&lock, file, &out)?;
+    Ok(Some(msg))
 }
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name
@@ -1485,6 +1484,12 @@ pub fn lock_config(path: &std::path::Path) -> std::io::Result<ConfigLock> {
     std::fs::metadata(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("spira-config-out");
     admission::Mutex::lock(dir, &format!(".{name}.lock")).map(ConfigLock)
+}
+
+/// [`write_atomic`] for a read-modify-write: it takes the claim, so the claim cannot have
+/// been dropped before the write.
+fn write_locked(_held: &ConfigLock, file: &std::path::Path, text: &str) -> Result<(), String> {
+    write_atomic(file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Copies `path` to a sibling `.bak.<unix-seconds>.<pid>` file before a writer replaces it —
@@ -1856,7 +1861,7 @@ pub fn unset_paths_in_file(file: &std::path::Path, paths: &[&str]) -> Result<(),
 
 /// Sets and clears in one write.
 pub(crate) fn edit_paths_in_file(file: &std::path::Path, sets: &[(&str, &str)], unsets: &[&str]) -> Result<(), String> {
-    let _lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before = if text.trim().is_empty() { SpiraToml::default() } else { validate(&text)? };
     let mut doc = before.clone();
@@ -1867,22 +1872,22 @@ pub(crate) fn edit_paths_in_file(file: &std::path::Path, sets: &[(&str, &str)], 
         doc = unset_path(&doc, path)?;
     }
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
-    commit_edit(file, &text, &out)
+    commit_edit(&lock, file, &text, &out)
 }
 
 /// The last step of every library write: validate, stage the repo-map mirror (whose refusal
 /// refuses the whole write), then replace the config and the map.
-fn commit_edit(file: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+fn commit_edit(lock: &ConfigLock, file: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
     validate(new)?;
     let mirror = repos::stage_mirror(file, old, new, None)?;
-    write_atomic(file, new).map_err(|e| format!("{}: {e}", file.display()))?;
+    write_locked(lock, file, new)?;
     mirror.map_or(Ok(()), |m| m.commit_or_restore(file, old))
 }
 
 /// Removes each `[<table>.<name>]` table (`publish.<name>`) from `file` in one write; other
 /// tables stay as written. Returns whether any was there.
 pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name: &str) -> Result<bool, String> {
-    let _lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if text.trim().is_empty() {
         return Ok(false);
@@ -1898,7 +1903,7 @@ pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name
     }
     let doc: SpiraToml = serde_json::from_value(json).map_err(|e| e.to_string())?;
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
-    commit_edit(file, &text, &out)?;
+    commit_edit(&lock, file, &text, &out)?;
     Ok(true)
 }
 

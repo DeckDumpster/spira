@@ -2,7 +2,6 @@
 
 #[macro_use]
 extern crate spira_test_id;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -15,12 +14,6 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     c
 }
 
-fn has_a_waiter(lock: &Path) -> bool {
-    let inode = format!(":{}", std::fs::metadata(lock).unwrap().ino());
-    let locks = std::fs::read_to_string(Path::new(system_paths::PROC).join("locks")).unwrap();
-    locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
-}
-
 /// Runs the verb while this process holds the lock, writes as the holder, then releases it.
 fn verb_behind_the_lock(before: &str, args: &[&str]) -> String {
     let d = testkit::TempDir::new("config-lock-cli");
@@ -29,7 +22,7 @@ fn verb_behind_the_lock(before: &str, args: &[&str]) -> String {
     let held = spira_config::lock_config(&target).unwrap();
 
     let mut child = command(d.path(), args).arg(&target).stdout(Stdio::null()).spawn().unwrap();
-    while child.try_wait().unwrap().is_none() && !has_a_waiter(&d.path().join(".target.toml.lock")) {
+    while child.try_wait().unwrap().is_none() && !testkit::flock_has_waiter(&d.path().join(".target.toml.lock")) {
         std::thread::yield_now();
     }
     assert_eq!(std::fs::read_to_string(&target).unwrap(), before, "written while the lock was held");

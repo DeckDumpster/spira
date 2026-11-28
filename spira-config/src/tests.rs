@@ -746,15 +746,6 @@
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "short\n");
     }
 
-    /// Whether the kernel lists a flock request queued behind the one held on `path`'s lock.
-    fn lock_has_a_waiter(path: &std::path::Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let inode = format!(":{}", std::fs::metadata(path.with_file_name(format!(".{name}.lock"))).unwrap().ino());
-        let locks = std::fs::read_to_string(std::path::Path::new(system_paths::PROC).join("locks")).unwrap();
-        locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
-    }
-
     /// Runs `edit` on another thread while this one holds the lock on a config of `before`,
     /// requires the file to stay as written, writes `held` as the holder, then lets `edit` go.
     fn edit_behind_the_lock(before: &str, held: &str, edit: fn(&std::path::Path)) -> String {
@@ -767,7 +758,7 @@
             let path = path.clone();
             move || edit(&path)
         });
-        while !writer.is_finished() && !lock_has_a_waiter(&path) {
+        while !writer.is_finished() && !testkit::flock_has_waiter(&path.with_file_name(".spira.toml.lock")) {
             std::thread::yield_now();
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "written while the lock was held");
@@ -805,6 +796,17 @@
         let held = format!("{before}max_dwarves = 3\n");
         let after = edit_behind_the_lock(before, &held, |p| assert!(migrate_goal_to_id_prefix_in_file(p).unwrap().is_some()));
         assert!(after.contains("id_prefix") && after.contains("max_dwarves = 3"), "{after}");
+    }
+
+    #[test_id(tq9aagi)]
+    #[test]
+    fn a_migration_with_nothing_to_do_leaves_no_lock_file_behind() {
+        let tmp = testkit::TempDir::new("spira-config-test-noop-migrate");
+        let path = tmp.path().join("spira.toml");
+        assert_eq!(migrate_goal_to_id_prefix_in_file(&path), Ok(None));
+        std::fs::write(&path, "[spira]\nid_prefix = \"sp\"\n").unwrap();
+        assert_eq!(migrate_goal_to_id_prefix_in_file(&path), Ok(None));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test_id(thw9r5b)]
