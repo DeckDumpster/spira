@@ -136,7 +136,7 @@ fn conditions_check(n: i64, run: &Path) -> Result<String, String> {
         meminfo_path: watchtower::process::meminfo_path().to_string_lossy().into_owned(),
         disk_floor_pct: reg_i64("SPIRA_DISK_FLOOR_PCT")?,
         disk_fill_hours: reg_i64("SPIRA_DISK_FILL_HOURS")?,
-        disk_watch_paths: probes::watch_paths(run, &reg("SPIRA_DISK_WATCH_PATHS")?, &reg("SPIRA_DWARF_BUILD_BASE")?, &reg("SPIRA_HAND_TARGET_ROOTS")?),
+        disk_watch_paths: probes::watch_paths(run, &reg("SPIRA_DISK_WATCH_PATHS")?, &reg("SPIRA_DWARF_BUILD_BASE")?, &reg("SPIRA_HAND_TARGET_ROOTS")?, &reg("SPIRA_DOLT_DATA")?),
         disk_state: run.join("conditions").join("disk-fill.state"),
         psi_dir: getenv("SPIRA_PSI_DIR").unwrap_or_else(|| system_paths::PROC_PRESSURE.into()),
         psi_full_avg60: spira_config::process::cfg_parse::<f64>("SPIRA_PSI_FULL_AVG60")?,

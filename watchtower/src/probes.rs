@@ -500,10 +500,11 @@ pub const ROOT_PATH: &str = "/";
 pub const DEFAULT_TMP_PATH: &str = system_paths::TMP;
 pub const DEFAULT_PSI_DIR: &str = system_paths::PROC_PRESSURE;
 
-/// Root, the run directory, the build pool and the roots hand builds leave targets under, then
-/// the operator's extra paths.
-pub fn watch_paths(run: &Path, extra: &str, build_base: &str, hand_roots: &str) -> Vec<String> {
-    [ROOT_PATH, &run.to_string_lossy()].into_iter().chain(build_base.split_whitespace()).chain(hand_roots.split_whitespace()).chain(extra.split_whitespace()).map(String::from).collect()
+/// Root, the run directory, the build pool, the roots hand builds leave targets under and the
+/// store's data directory (empty when the store is managed independently), then the operator's
+/// extra paths.
+pub fn watch_paths(run: &Path, extra: &str, build_base: &str, hand_roots: &str, store_data: &str) -> Vec<String> {
+    [ROOT_PATH, &run.to_string_lossy()].into_iter().chain(build_base.split_whitespace()).chain(hand_roots.split_whitespace()).chain(store_data.split_whitespace()).chain(extra.split_whitespace()).map(String::from).collect()
 }
 
 pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) -> Reading {
@@ -1283,7 +1284,7 @@ mod tests {
     fn a_hand_build_root_on_its_own_disk_pages_at_the_floor_and_names_it() {
         let d = testkit::TempDir::new("wt-disk-hand");
         let mut c = cfg(&d);
-        c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "srv/scratch");
+        c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "srv/scratch", "");
         let read = |p: &str| if p == "srv/scratch" { fs(3, 6, 99) } else { fs(1, 400, 20) };
         let s = standing(disk_room(&c, 1_000, &read));
         assert_eq!(s.len(), 1, "{s:?}");
@@ -1291,10 +1292,29 @@ mod tests {
         assert!(s[0].title.contains("srv/scratch") && s[0].title.contains("1% free"), "{}", s[0].title);
     }
 
+    #[test_id(t787ivk)]
+    #[test]
+    fn the_store_data_directory_on_its_own_disk_pages_at_the_floor_and_names_it() {
+        let d = testkit::TempDir::new("wt-disk-store");
+        let mut c = cfg(&d);
+        c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "", "srv/spira-dolt");
+        let read = |p: &str| if p == "srv/spira-dolt" { fs(3, 6, 99) } else { fs(1, 400, 20) };
+        let s = standing(disk_room(&c, 1_000, &read));
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].key, "disk-free-srv_spira-dolt");
+        assert!(s[0].title.contains("srv/spira-dolt"), "{}", s[0].title);
+    }
+
+    #[test_id(tntnmy9)]
+    #[test]
+    fn an_unmanaged_store_with_no_data_directory_adds_no_watched_path() {
+        assert_eq!(watch_paths(Path::new("r"), "", "", "", ""), ["/", "r"]);
+    }
+
     #[test_id(tzk3rip)]
     #[test]
-    fn watch_paths_always_name_root_run_build_pool_and_hand_roots_before_the_extras() {
-        assert_eq!(watch_paths(Path::new("r"), "nix/store x", "b c", "h i"), ["/", "r", "b", "c", "h", "i", "nix/store", "x"]);
+    fn watch_paths_always_name_root_run_build_pool_hand_roots_and_store_data_before_the_extras() {
+        assert_eq!(watch_paths(Path::new("r"), "nix/store x", "b c", "h i", "s/data"), ["/", "r", "b", "c", "h", "i", "s/data", "nix/store", "x"]);
     }
 
     #[test_id(tjrtv0m)]
