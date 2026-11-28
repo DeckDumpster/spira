@@ -96,7 +96,7 @@ fn found(cfg: &BrainDirty, snap: &Snapshot, now: u64) -> Vec<(String, String)> {
 /// What the topic holds: every finding of the snapshot, each keeping the line it was first held
 /// with, so its age does not republish it.
 fn standing(cfg: &BrainDirty, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
-    watch_topics::cap(found(cfg, snap, now).into_iter().map(|(key, msg)| watch.kept(&key, "all", || msg)).collect(), "all")
+    found(cfg, snap, now).into_iter().map(|(key, msg)| watch.kept(&key, "all", || msg)).collect()
 }
 
 impl BrainDirty {

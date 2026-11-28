@@ -191,7 +191,7 @@ fn topics(next: &mut Carry, ev: &Event, cmds: &[Command]) -> Vec<Command> {
         out.extend(said.iter().map(|line| watch_topics::report(NAME, line, ev.at)));
         out.extend(watch_topics::say_again(NAME, &next.watch.published, ev.at));
     }
-    let page = next.paged.then(|| next.watch.find("unreachable", "all").cloned().or_else(|| said.first().map(|line| next.watch.kept("unreachable", "all", || line.to_string())))).flatten();
+    let page = next.paged.then(|| next.watch.kept("unreachable", "all", || said.first().map_or_else(|| format!("margin feed unreachable since {}", iso8601(next.unreachable.unwrap_or(ev.at) / 1000)), |l| l.to_string())));
     out.extend(next.watch.pass(NAME, page.into_iter().collect(), ev.at));
     out.into_iter().map(Command::Effect).collect()
 }

@@ -347,6 +347,10 @@ fn standing(watch: &Watched, snap: &Snapshot, acts: &[EffectSpec], left: Option<
         Some(t) => watch.kept(&format!("root/{}", t.bead_repo), &t.bead_repo, || said(a)),
         None => watch.kept("rate-limit", "all", || said(a)),
     }).collect();
+    let fetched = bad_root.is_none() && snap.pages.values().any(|p| matches!(p, Pages::Issues(_)));
+    if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
+        held.extend(watch.find("rate-limit", "all").cloned());
+    }
     held.extend(left.map(|(beads, a)| watch.kept(&format!("unclaimable/{:016x}", runtime::event::fnv1a(&beads.join(","))), "all", || said(a))));
     held
 }
@@ -700,5 +704,46 @@ mod tests {
         let (accept, hidden) = trust_answers(&http, api, "acme/widgets", &[contributor("rgantt")], Some(&vec![]));
         assert!(accept.is_empty());
         assert_eq!(hidden.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod topic_tests {
+    use super::*;
+    use crate::watch_topics;
+
+    fn snap(root_ok: bool, pages: Pages) -> Snapshot {
+        let target = Target { slug: "o/r".into(), bead_repo: "r".into(), root_ok };
+        Snapshot { halted: false, targets: vec![target], store: vec![], now: 100_000, pages: BTreeMap::from([("o/r".to_string(), pages)]), accept: vec![], contributor_hidden: vec![] }
+    }
+
+    #[test_id(tk2uzrp)]
+    #[test]
+    fn an_unresolved_bead_repo_publishes_the_condition_on_its_topic() {
+        let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+        let world = serde_json::to_string(&snap(false, Pages::Issues(vec![]))).unwrap();
+        let rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["r"]));
+        assert!(change.set["r"].text.starts_with("gh-intake: repo:r does not resolve"), "{change:?}");
+    }
+
+    #[test_id(tzvuk5x)]
+    #[test]
+    fn a_rate_limit_outlives_a_failed_fetch_and_ends_at_a_good_one() {
+        let pass = |watch: &mut Watched, carry: &Carry, pages: Pages| {
+            let snap = snap(true, pages);
+            let (_, acts) = decide(carry, &snap);
+            let held = standing(watch, &snap, &acts, None);
+            watch.pass(NAME, held, 1);
+        };
+        let stale = Carry { last_ok_hour: Some(0), ..Carry::default() };
+        let mut watch = Watched::default();
+        pass(&mut watch, &stale, Pages::RateLimited { reset: 0 });
+        assert!(watch.published["all"].text.contains("rate limit"), "{watch:?}");
+        pass(&mut watch, &stale, Pages::Error("502".into()));
+        assert!(watch.published.contains_key("all"), "{watch:?}");
+        pass(&mut watch, &stale, Pages::Issues(vec![]));
+        assert!(watch.published.is_empty(), "{watch:?}");
     }
 }

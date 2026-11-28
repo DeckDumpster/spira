@@ -47,11 +47,15 @@ pub struct Standing {
 /// `now`, each condition that was already in `before` keeping its line.
 pub fn keep(before: &[Standing], mut now: Vec<Standing>) -> Vec<Standing> {
     for c in &mut now {
-        if let Some(held) = before.iter().find(|b| b.id == c.id && b.subject == c.subject) {
+        if let Some(held) = held_as(before, &c.id, &c.subject) {
             c.line.clone_from(&held.line);
         }
     }
     now
+}
+
+fn held_as<'a>(held: &'a [Standing], id: &str, subject: &str) -> Option<&'a Standing> {
+    held.iter().find(|h| h.id == id && h.subject == subject)
 }
 
 /// Puts `c` ahead of the rest unless a condition of its id is already held.
@@ -95,6 +99,9 @@ pub struct Watched {
     /// What holds, each with the line it is said with.
     pub held: Vec<Standing>,
     pub published: Published,
+    /// For a row that reads only what moved: whether it has read everything once for these.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
 }
 
 impl Watched {
@@ -105,7 +112,7 @@ impl Watched {
 
     /// The condition `id` on `subject` if it is already held.
     pub fn find(&self, id: &str, subject: &str) -> Option<&Standing> {
-        self.held.iter().find(|h| h.id == id && h.subject == subject)
+        held_as(&self.held, id, subject)
     }
 
     /// What `row`'s observe is asked with: see [`carried`].
@@ -113,25 +120,46 @@ impl Watched {
         carried(row, &self.published)
     }
 
-    /// The pass at `now_ms` over everything that holds: see [`stand`].
+    /// The pass at `now_ms` over everything that holds, [`bounded`]: see [`stand`].
     pub fn pass(&mut self, row: &str, held: Vec<Standing>, now_ms: u64) -> Option<EffectSpec> {
-        self.held = held;
+        self.held = bounded(held);
         stand(row, &mut self.published, &self.held, now_ms)
     }
 }
 
-/// The most conditions a row whose count has no bound of its own carries on one subject.
-pub const MOST_CONDITIONS: usize = 20;
+/// What a row's conditions may weigh. The carry holds each line twice, in `held` and joined in
+/// `published`, and is one row of the store's 65,535-byte column.
+const HELD_BYTES: usize = 16 * 1024;
+const LINE_BYTES: usize = 1024;
 
-/// `held`, all on `subject`, cut to [`MOST_CONDITIONS`] with a last one counting the rest, so
-/// the carry stays well inside the store's column.
-pub fn cap(mut held: Vec<Standing>, subject: &str) -> Vec<Standing> {
-    let over = held.len().saturating_sub(MOST_CONDITIONS);
-    if over > 0 {
-        held.truncate(MOST_CONDITIONS);
-        held.push(Standing { id: format!("more/{over}"), subject: subject.into(), line: format!("and {over} more") });
+fn cut(line: &mut String, most: usize) {
+    if line.len() > most {
+        let end = (0..=most).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
+        line.truncate(end);
+        line.push('…');
     }
-    held
+}
+
+/// `held` inside [`HELD_BYTES`]: long lines are cut, and the conditions past the bound become a
+/// last one counting them, on their subject if they share one, else on `all`.
+fn bounded(held: Vec<Standing>) -> Vec<Standing> {
+    let (mut kept, mut over, mut spent) = (vec![], Vec::<Standing>::new(), 0);
+    for mut c in held {
+        cut(&mut c.line, LINE_BYTES);
+        // The JSON around a condition and its published value.
+        let cost = c.id.len() + 2 * (c.subject.len() + c.line.len()) + 128;
+        if over.is_empty() && spent + cost <= HELD_BYTES {
+            spent += cost;
+            kept.push(c);
+        } else {
+            over.push(c);
+        }
+    }
+    if let Some(first) = over.first() {
+        let subject = if over.iter().all(|c| c.subject == first.subject) { first.subject.clone() } else { "all".into() };
+        kept.push(Standing { id: format!("more/{}", over.len()), subject, line: format!("and {} more", over.len()) });
+    }
+    kept
 }
 
 /// An inbox line less its leading `<iso>` stamp and `[tag]`, whichever it has.
@@ -451,13 +479,18 @@ mod tests {
         assert_eq!(unstamped("OVER r: 3"), "OVER r: 3");
     }
 
-    #[test_id(th4pkhs)]
+    #[test_id(t329bzl)]
     #[test]
-    fn conditions_past_the_most_are_counted_not_carried() {
-        let held = |n: usize| (0..n).map(|i| Standing { id: i.to_string(), subject: "all".into(), line: "x".into() }).collect::<Vec<_>>();
-        assert_eq!(cap(held(MOST_CONDITIONS), "all").len(), MOST_CONDITIONS);
-        let cut = cap(held(MOST_CONDITIONS + 7), "all");
-        assert_eq!((cut.len(), cut.last().unwrap().line.as_str()), (MOST_CONDITIONS + 1, "and 7 more"));
+    fn conditions_past_the_byte_bound_are_counted_and_the_carry_stays_inside_the_column() {
+        let many: Vec<Standing> = (0..2000).map(|i| Standing { id: format!("sp-{i}"), subject: format!("sp-{i}"), line: "é".repeat(2000) }).collect();
+        let mut watch = Watched::default();
+        let change = watch.pass("r", many, 1000).expect("a change");
+        let carried = serde_json::to_string(&watch).unwrap().len();
+        assert!(carried < 40_000 && change.input.len() < 40_000, "{carried} {}", change.input.len());
+        let last = watch.held.last().unwrap();
+        assert_eq!((last.subject.as_str(), last.line.starts_with("and 19")), ("all", true), "{last:?}");
+        let few = vec![Standing { id: "a".into(), subject: "r".into(), line: "x".into() }];
+        assert_eq!(bounded(few.clone()), few, "under the bound nothing is touched");
     }
 
     #[test_id(tk2kbpc)]

@@ -84,7 +84,12 @@ fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, say: &[String]) -> V
         let subject = if name == REPO_MAP_KEY { "all" } else { name };
         Some(watch.kept(&format!("{word}/{name}"), subject, || say.iter().find(|l| l.starts_with(&head)).cloned().unwrap_or_else(|| format!("{head}{fallback}"))))
     });
-    held.collect()
+    let mut held: Vec<_> = held.collect();
+    if snap.repos.iter().any(|(n, _)| n == REPO_MAP_KEY) {
+        // The map could not be read, so no repo was measured and none of their conditions ended.
+        held.extend(watch.held.iter().filter(|h| h.subject != "all" && !snap.repos.iter().any(|(n, _)| *n == h.subject)).cloned());
+    }
+    held
 }
 
 impl PublishBacklog {
@@ -342,5 +347,17 @@ mod tests {
         let first = watch_topics::asked(&rig).remove(0);
         assert_eq!((first.row.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["r"]));
         assert!(first.set["r"].text.starts_with("OVER r: 99 unpublished commit(s)"), "{first:?}");
+    }
+
+    #[test_id(tmgqg25)]
+    #[test]
+    fn an_unreadable_repo_map_ends_no_repos_condition() {
+        let next = Carry { standing: BTreeMap::from([("r".to_string(), Standing::Over)]), ..Carry::default() };
+        let mut watch = Watched::default();
+        let held = standing(&next, &watch, &snap(measured(99, 1_801)), &["OVER r: first".to_string()]);
+        watch.pass(NAME, held, 1);
+        let unmapped = Snapshot { repos: vec![(REPO_MAP_KEY.to_string(), Read::Blind("gone".into()))] };
+        assert_eq!(standing(&next, &watch, &unmapped, &[]), watch.held);
+        assert_eq!(standing(&next, &watch, &Snapshot::default(), &[]), vec![], "a repo that left the map is gone");
     }
 }

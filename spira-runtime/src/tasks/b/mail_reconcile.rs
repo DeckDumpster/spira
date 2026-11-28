@@ -385,3 +385,27 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
 const ROW_PARTS: &[runtime::rows::Part] = &[];
 
 super::hosted!(MailReconcile);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reports_of(reply: &Reply) -> Vec<crate::watch_topics::Change> {
+        let snap = Snapshot { replies: vec![reply.clone()] };
+        let (_, acts) = decide(&Cfg::new(), &Carry::default(), &Input::Observed(snap), 5_000).unwrap();
+        acts.iter().filter(|a| a.name == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+    }
+
+    #[test_id(ta1hju7)]
+    #[test]
+    fn a_refused_close_publishes_one_event_and_a_retried_row_none() {
+        let orig = Orig { bead: "sp-q".into(), kind: "question".into(), ..Orig::default() };
+        let mut reply = Reply { key: "m1".into(), orig: Some(orig), done: BTreeSet::from(["close:refused".to_string()]), ..Reply::default() };
+        let [change] = &reports_of(&reply)[..] else { panic!("one publish: {:?}", reports_of(&reply)) };
+        let event = change.event.as_ref().expect("an event");
+        assert_eq!((change.row.as_str(), change.set.len()), (NAME, 0));
+        assert!(event.text.starts_with("Mail reply to sp-q refused as a close: "), "{event:?}");
+        reply.fails.insert("refused-inbox".into(), 1);
+        assert_eq!(reports_of(&reply), vec![]);
+    }
+}

@@ -340,6 +340,48 @@ fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
     assert_eq!(broker.retained("watch/#"), vec![]);
 }
 
+/// The observes whose own answer needs a store or a config this fixture lacks: what each was
+/// asked with is published either way. One per way a row's observe input is built: the core
+/// table, a family table, and the family-B kit.
+#[test_id(thatdrl)]
+#[test]
+fn a_new_process_says_each_observes_carried_condition_again() {
+    use spira_runtime::tasks::b::asks_verify;
+    use spira_runtime::tasks::e::watch_off_box as off_box;
+    let _env = testkit::env_read();
+    for (row, observe) in [("brain-dirty", spira_runtime::watchers::brain_dirty::OBSERVE), ("writer-grants", grants::OBSERVE), ("off-box", off_box::OBSERVE), (asks_verify::NAME, asks_verify::OBSERVE)] {
+        let broker = Broker::up();
+        let fx = service(&broker);
+        let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
+        let published = [("all".to_string(), condition("carried"))].into();
+        let asked = spira_runtime::watch_topics::carried(row, &published);
+        let _ = fx.run("o", &EffectSpec::probe(observe, asked, 1000));
+        flush(&fx);
+        let d = watching.recv();
+        assert_eq!((d.topic, payload(&String::from_utf8_lossy(&d.payload))["text"].clone()), (format!("watch/{row}/all"), json!("carried")), "{observe}");
+    }
+}
+
+fn condition(text: &str) -> spira_runtime::watch_topics::Condition {
+    spira_runtime::watch_topics::Condition { level: "P2".into(), text: text.into(), since: 1, at: 1 }
+}
+
+/// A row with no observe says what it holds again as a `watch.publish` of its own.
+#[test_id(t7ni0yc)]
+#[test]
+fn a_new_process_says_a_held_condition_again_for_a_row_with_no_observe() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let fx = service(&broker);
+    let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let published = [("all".to_string(), condition("carried"))].into();
+    let again = spira_runtime::watch_topics::say_again("overrides", &published, 1_000).expect("something is held");
+    assert_eq!(fx.run("k", &again), Ok("held again".to_string()));
+    flush(&fx);
+    assert_eq!(watching.recv().topic, "watch/overrides/all");
+    assert_eq!(broker.retained("watch/#").len(), 1);
+}
+
 /// Restarts the broker, which keeps nothing, and requires every value `row` held to come back.
 fn comes_back_after_a_broker_restart(row: &Row, broker: &mut Broker, subjects: usize) {
     let mut before = broker.retained(&row.filter());

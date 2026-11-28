@@ -107,7 +107,7 @@ fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Sta
         let first = next.since.get(&p.rel).map_or(now, |s| s.0);
         watch.kept(&format!("{}/{}", p.rel, p.status), "all", || uncovered_line(p, now.saturating_sub(first)))
     });
-    watch_topics::cap(pages.collect(), "all")
+    pages.collect()
 }
 
 impl DesignAsks {

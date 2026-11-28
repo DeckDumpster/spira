@@ -260,17 +260,20 @@ fn harness_red(carry: &Carry, state: State, error: &str) -> (Carry, Vec<EffectSp
     line.input = serde_json::to_string(&LedgerLine { what: "done".into(), detail: "harness-red".into(), rc: Some(1), run_id: carry.run_id.clone(), why: Some(why.clone()), error: Some(error.to_string()) }).unwrap_or_default();
     let mut acts = vec![line, spec(CLEANUP, format!("ops/{}/cleanup", run_of(carry)), &carry.run_id, HOST_DEADLINE_MS)];
     if red == RED_ASK_AT {
-        let text = format!("[persona.ops] the ops sweep has failed to start {RED_ASK_AT} times running: {why} (run/ops.log, run/dwarf-ledger.log)");
+        let text = red_line(&why);
         acts.push(EffectSpec::keyed(INBOX_APPEND, format!("ops/harness-red/{:x}", runtime::event::fnv1a(&why)), text, HOST_DEADLINE_MS));
     }
     (Carry { state, red, red_why: Some(why), ..carry.clone() }, acts)
 }
 
 /// What the topic holds: the reds, once enough have come running to have been said.
-fn standing(watch: &Watched, next: &Carry, acts: &[EffectSpec]) -> Vec<Standing> {
-    let Some(why) = next.red_why.as_deref().filter(|_| next.red >= RED_ASK_AT) else { return vec![] };
-    let said = || acts.iter().find(|a| a.name == INBOX_APPEND).map(|a| watch_topics::unstamped(&a.input).to_string());
-    watch.find(why, "all").cloned().or_else(|| said().map(|line| watch.kept(why, "all", || line))).into_iter().collect()
+fn standing(watch: &Watched, next: &Carry) -> Vec<Standing> {
+    let why = next.red_why.as_deref().filter(|_| next.red >= RED_ASK_AT);
+    why.map(|why| watch.kept(why, "all", || watch_topics::unstamped(&red_line(why)).to_string())).into_iter().collect()
+}
+
+fn red_line(why: &str) -> String {
+    format!("[persona.ops] the ops sweep has failed to start {RED_ASK_AT} times running: {why} (run/ops.log, run/dwarf-ledger.log)")
 }
 
 fn with(carry: &Carry, state: State) -> Carry {
@@ -448,7 +451,7 @@ impl Handler for PersonaOps {
             Ok((mut next, mut acts)) => {
                 // `decide` builds some carries from nothing; the topics outlive them.
                 next.watch = carry.watch.clone();
-                let held = standing(&carry.watch, &next, &acts);
+                let held = standing(&carry.watch, &next);
                 acts.extend(next.watch.pass(NAME, held, ev.at));
                 if next.state == State::Preparing && next.run_id.is_none() {
                     next.run_id = Some(format!("r{}", ev.at));
@@ -653,4 +656,40 @@ pub fn run_cleanup(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let (days, max) = (num("SPIRA_OPS_SWEEP_KEEP_DAYS")?, num("SPIRA_RESULTS_PRUNE_MAX")?);
     let gone = dwarf::ops_sweep::prune(&run, RUNE, id, days, max as usize, now_secs() as u64);
     Ok(format!("cleaned; pruned {} ({} over-age left)", gone.removed, gone.left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::watch_topics;
+
+    #[test_id(txtyrmx)]
+    #[test]
+    fn enough_reds_running_publish_the_condition_on_its_topic() {
+        let world = Snapshot { halted: false, rune_present: true, prompt_head: "SWEEP:x".into(), prompt: String::new(), live: 0, max: 1, draining: false, pause: Pause::Open };
+        let world = serde_json::to_string(&world).unwrap();
+        let task = PersonaOps { interval_ms: 1000, config: BTreeMap::new() };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
+            .double(OBSERVE, move |_| Ok(world.clone()))
+            .double(INTAKE_INSTALL, |_| Ok(String::new()))
+            .double(BRIEF, |_| Err("no rune".into()))
+            .double(LEDGER, |_| Ok(String::new()))
+            .double(CLEANUP, |_| Ok(String::new()));
+        let (_, stream, kind) = PersonaOps::boot();
+        rig.tick(stream, kind).unwrap();
+        assert_eq!(watch_topics::asked(&rig), vec![], "one red is not yet said");
+        for _ in 1..RED_ASK_AT {
+            rig.advance(1000).unwrap();
+        }
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
+        assert!(change.set["all"].text.contains("failed to start 3 times running: no rune"), "{change:?}");
+    }
+
+    #[test_id(tlxaxc2)]
+    #[test]
+    fn reds_counted_before_the_topics_are_still_published() {
+        let old = Carry { red: RED_ASK_AT + 4, red_why: Some("no rune".into()), ..Carry::default() };
+        assert!(standing(&old.watch, &old)[0].line.contains("no rune"));
+    }
 }

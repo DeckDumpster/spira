@@ -69,7 +69,7 @@ fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
     if snap.checked_at.is_none() {
         return watch.held.clone();
     }
-    watch_topics::cap(found(snap).into_iter().map(|(key, msg)| watch.kept(&key, "all", || msg)).collect(), "all")
+    found(snap).into_iter().map(|(key, msg)| watch.kept(&key, "all", || msg)).collect()
 }
 
 impl WriterGrants {

@@ -116,7 +116,7 @@
 //! per-class switch inside Act mode.
 //!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reconciler_engine::core::{record_remedy, step, HysteresisState, RawStatus, Verdict};
 use runtime::event::*;
@@ -439,6 +439,7 @@ struct Pass<'a> {
     acts: Vec<Act>,
     /// Each shadow line of this pass, by the key it was judged under.
     would_said: Vec<(String, String)>,
+    judged: BTreeSet<String>,
     labels: String,
 }
 
@@ -454,6 +455,7 @@ impl Pass<'_> {
     /// `key` judged by one engine step; the verdict, and whether this tick is the streak's first
     /// gap or the one its remedy was found to have failed on (the ticks a remedy is made on).
     fn judge(&mut self, key: &str, raw: RawStatus, grace: u64) -> (Verdict, bool) {
+        self.judged.insert(key.to_string());
         let prev = self.next.keys.get(key).cloned().unwrap_or_default();
         let (v, h) = step(self.now, raw, grace, prev.hysteresis.clone());
         if !v.is_gap {
@@ -555,26 +557,48 @@ fn unobservable(why: impl Into<String>) -> RawStatus {
 
 /// The nine detectors over the snapshot, each key's hysteresis advanced once.
 pub fn decide(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
-    let (mut next, mut acts, would) = detect(policy, carry, snap);
-    let held = standing(&carry.watch, &next, would);
+    let (mut next, mut acts, judged) = detect(policy, carry, snap);
+    let held = standing(policy, &carry.watch, &next, judged);
     acts.extend(next.watch.pass(NAME, held, snap.now_ms).map(Act::from));
     (next, acts)
 }
 
-/// What the topics hold: each key still in its gap, with the last shadow line said of it.
-fn standing(watch: &Watched, next: &Carry, would: Vec<(String, String)>) -> Vec<Standing> {
-    let open = |id: &str| next.keys.get(id).is_some_and(|k| k.phase != Phase::Satisfied);
-    let mut held: BTreeMap<String, Standing> = watch.held.iter().filter(|h| open(&h.id)).map(|h| (h.id.clone(), h.clone())).collect();
-    for (key, line) in would {
+/// What one pass judged, for the topics.
+struct Judged {
+    /// Each shadow line, by the key it was said of.
+    would_said: Vec<(String, String)>,
+    keys: BTreeSet<String>,
+}
+
+/// Whether the topic still holds `key`: in its gap, and still judged. A pass stops judging a
+/// batch's keys when the batch closes and a pool's when the repo leaves; a repo's base it only
+/// skips while it cannot read it.
+fn open(next: &Carry, judged: &BTreeSet<String>, key: &str) -> bool {
+    let skipped = key.starts_with("base-red:") && key != "base-red:gh-budget";
+    next.keys.get(key).is_some_and(|k| k.phase != Phase::Satisfied) && (skipped || judged.contains(key))
+}
+
+/// What the topics hold: each open key, with the last shadow line said of it. A shadow key
+/// remedied with no line held was said before the topics were carried.
+fn standing(policy: &Policy, watch: &Watched, next: &Carry, judged: Judged) -> Vec<Standing> {
+    let line_of = |key: &str, line: String| {
         let subject = key.split_once(':').map_or("all", |(_, repo)| repo).to_string();
-        held.insert(key.clone(), Standing { id: key, subject, line });
+        (key.to_string(), Standing { id: key.to_string(), subject, line })
+    };
+    let mut held: BTreeMap<String, Standing> = watch.held.iter().filter(|h| open(next, &judged.keys, &h.id)).map(|h| (h.id.clone(), h.clone())).collect();
+    for (key, k) in &next.keys {
+        let class = key.split(':').next().unwrap_or(key);
+        if matches!(k.phase, Phase::Remedied | Phase::Inferred) && policy.stage(class) == Stage::Shadow && open(next, &judged.keys, key) && !held.contains_key(key) {
+            held.extend([line_of(key, format!("CZAR-WOULD: {class} — {key} is still in its gap"))]);
+        }
     }
+    held.extend(judged.would_said.into_iter().map(|(key, line)| line_of(&key, line)));
     held.into_values().collect()
 }
 
-fn detect(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Vec<(String, String)>) {
+fn detect(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Judged) {
     let now = snap.now_ms / 1000;
-    let mut p = Pass { policy, now, iso: czar_pass::iso_of(now), next: carry.clone(), acts: vec![], would_said: vec![], labels: String::new() };
+    let mut p = Pass { policy, now, iso: czar_pass::iso_of(now), next: carry.clone(), acts: vec![], would_said: vec![], judged: BTreeSet::new(), labels: String::new() };
     // The probe reads the landing outcomes after the carried cursor; the cursor moves to the last.
     let cursor = carry.cursor_ms.unwrap_or(0);
     p.next.mark = snap.mark.clone();
@@ -723,8 +747,8 @@ fn detect(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, 
         let grace = policy.reconciler_grace_secs;
         p.run("reconciler-stale", "reconciler-stale", raw, grace, |_| Remedy::File(czar_pass::Filing::queue("reconciler-stale", "reconciler-stale", "RECONCILER: no pass completed — reconciler is not running", &format!("The reconciler has not completed a pass within {grace}s.\n"), "")));
     }
-    let Pass { next, acts, would_said, .. } = p;
-    (next, acts, would_said)
+    let Pass { next, acts, would_said, judged, .. } = p;
+    (next, acts, Judged { would_said, keys: judged })
 }
 
 /// The labels a filing carries: the scope label, then the czar's (`infer`'s `labels`).
@@ -1361,5 +1385,26 @@ mod tests {
         let [change] = &published[..] else { panic!("one publish: {acts:?}") };
         assert_eq!(change.row, NAME);
         assert!(change.set["all"].text.contains("CZAR-WOULD: deadlock inference"), "{change:?}");
+    }
+
+    #[test_id(tqvzlmy)]
+    #[test]
+    fn a_batchs_topic_is_cleared_when_the_batch_closes_and_a_blind_base_keeps_its_own() {
+        let k = |phase| KeyState { phase, ..KeyState::default() };
+        let next = Carry { keys: BTreeMap::from([("ci-red:r".to_string(), k(Phase::Inferred)), ("base-red:r".to_string(), k(Phase::Inferred))]), ..Carry::default() };
+        let mut watch = Watched::default();
+        let said = |keys: &[&str]| Judged { would_said: keys.iter().map(|k| (k.to_string(), format!("line {k}"))).collect(), keys: keys.iter().map(|k| k.to_string()).collect() };
+        let held = standing(&policy(), &watch, &next, said(&["ci-red:r", "base-red:r"]));
+        watch.pass(NAME, held, 1);
+        let held = standing(&policy(), &watch, &next, Judged { would_said: vec![], keys: BTreeSet::new() });
+        assert_eq!(held.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["base-red:r"]);
+        let open_batch = BTreeMap::from([("r".to_string(), Read::Observed(Some(Batch::default())))]);
+        let red = Ci { conclusion: Some("failure".into()), completed_at_ms: Some(NOW - 10_000_000), ..Ci::default() };
+        let gap = Snapshot { open_batch, ci: BTreeMap::from([("r".to_string(), Read::Observed(red))]), now_ms: NOW, ..Snapshot::default() };
+        let (carry, _) = decide(&policy(), &Carry::default(), &gap);
+        assert!(carry.watch.published.contains_key("r"), "{:?}", carry.watch);
+        let closed = Snapshot { open_batch: BTreeMap::from([("r".to_string(), Read::Observed(None))]), now_ms: NOW + 30_000, ..Snapshot::default() };
+        let (carry, _) = decide(&policy(), &carry, &closed);
+        assert!(!carry.watch.published.contains_key("r"), "{:?}", carry.watch);
     }
 }

@@ -229,8 +229,10 @@ const NOREF: &str = "noref";
 fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
     let mut held = vec![];
     for repo in &snap.repos {
+        let violations_held = || watch.held.iter().filter(|h| h.subject == repo.name && h.id != NOREF).cloned();
         let Some(ref_) = &repo.ref_ else {
             held.push(watch.kept(NOREF, &repo.name, || noref_line(&repo.name)));
+            held.extend(violations_held());
             continue;
         };
         match &repo.workflows {
@@ -238,7 +240,7 @@ fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
                 let found = workflows.iter().flat_map(|(path, text)| violations(&format!("{}:{path}", repo.name), text));
                 held.extend(found.map(|v| watch.kept(&v, &repo.name, || violation_line(&v, ref_))));
             }
-            None => held.extend(watch.held.iter().filter(|h| h.subject == repo.name && h.id != NOREF).cloned()),
+            None => held.extend(violations_held()),
         }
     }
     held
@@ -361,10 +363,12 @@ impl Handler for WatchCiSpill {
         }
         if ev.kind.tag == TICK {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
+            // Until the topics have been read from every repo once, none counts as seen.
+            let seen = if carry.watch.seeded { carry.seen } else { BTreeMap::new() };
             let input = if carry.watch.published.is_empty() {
-                serde_json::to_string(&carry.seen).unwrap_or_default()
+                serde_json::to_string(&seen).unwrap_or_default()
             } else {
-                watch_topics::asked_with(serde_json::json!({ "seen": carry.seen }), INBOX_TAG, &carry.watch.published)
+                watch_topics::asked_with(serde_json::json!({ "seen": seen }), INBOX_TAG, &carry.watch.published)
             };
             return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
@@ -375,6 +379,7 @@ impl Handler for WatchCiSpill {
             let (mut next, mut acts) = decide(carry, snap, now, config);
             let held = standing(&carry.watch, snap);
             acts.extend(next.watch.pass(INBOX_TAG, held, now));
+            next.watch.seeded = true;
             (next, acts)
         })
     }
@@ -422,5 +427,20 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (INBOX_TAG, vec!["d"]));
         assert_eq!(change.set["d"].text, noref_line("d"));
+    }
+
+    #[test_id(t777bix)]
+    #[test]
+    fn a_ref_that_goes_and_comes_back_at_the_same_sha_keeps_the_violations() {
+        let spilling = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n";
+        let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: Some(vec![(W.into(), spilling.into())]) }] };
+        let mut watch = Watched::default();
+        watch.pass(INBOX_TAG, standing(&watch, &read), 1);
+        let blind = Snapshot { repos: vec![Repo { name: "r".into(), ..Repo::default() }] };
+        watch.pass(INBOX_TAG, standing(&watch, &blind), 2);
+        let back = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
+        watch.pass(INBOX_TAG, standing(&watch, &back), 3);
+        assert!(watch.published["r"].text.contains("provision has no spill"), "{watch:?}");
+        assert!(!watch.published["r"].text.contains("no resolvable landing ref"), "{watch:?}");
     }
 }

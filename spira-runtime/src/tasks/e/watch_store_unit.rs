@@ -85,19 +85,23 @@ impl From<Journaled> for Stored {
     }
 }
 
-/// What the topic holds: the down line, from the pass that sent it.
-fn standing(watch: &Watched, unit: Carry, acts: &[EffectSpec]) -> Vec<Standing> {
-    if unit != Carry::Down {
-        return vec![];
+fn down_line(unit: &str, state: &str) -> String {
+    format!("{unit} is '{state}': the bead store is down. Run: systemctl --user start {unit}")
+}
+
+/// What the topic holds: the down line, from the pass that first held it.
+fn standing(watch: &Watched, carry: Carry, snap: &Snapshot) -> Vec<Standing> {
+    match snap {
+        Snapshot::NotInstalled => watch.held.clone(),
+        Snapshot::Unit { unit, state, .. } if carry == Carry::Down => vec![watch.kept("down", "all", || down_line(unit, state))],
+        Snapshot::Unit { .. } => vec![],
     }
-    let sent = || acts.iter().find(|a| a.name == INBOX_APPEND).map(|a| watch_topics::unstamped(&a.input).to_string());
-    watch.find("down", "all").cloned().or_else(|| sent().map(|line| watch.kept("down", "all", || line))).into_iter().collect()
 }
 
 fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<EffectSpec>) {
     let (unit, mut acts) = decide(&stored.unit, snap, now_ms);
     let mut next = Stored { unit, watch: stored.watch.clone() };
-    let held = standing(&stored.watch, unit, &acts);
+    let held = standing(&stored.watch, unit, snap);
     acts.extend(next.watch.pass(INBOX_TAG, held, now_ms));
     (next, acts)
 }
@@ -109,7 +113,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect
         (Carry::Down, false) => return (Carry::Down, vec![]),
         (_, true) if *carry != Carry::Down => return (Carry::Ok, vec![]),
         (_, true) => (Carry::Ok, "bead store running", format!("{unit} is '{state}': the bead store is back"), false),
-        (_, false) => (Carry::Down, "bead store not running", format!("{unit} is '{state}': the bead store is down. Run: systemctl --user start {unit}"), true),
+        (_, false) => (Carry::Down, "bead store not running", down_line(unit, state), true),
     };
     let alert = Alert::of(MAILBOX, FROM, prefix, "note", &line);
     let alert = if urgent { alert.urgent() } else { alert };
@@ -262,5 +266,14 @@ mod tests {
         let old: Stored = serde_json::from_str(&serde_json::to_string(&Carry::Down).unwrap()).unwrap();
         assert_eq!(old, Stored { unit: Carry::Down, watch: Watched::default() });
         assert_eq!(serde_json::from_str::<Stored>(&serde_json::to_string(&old).unwrap()).unwrap(), old);
+    }
+
+    #[test_id(tel3ayg)]
+    #[test]
+    fn a_unit_already_down_in_an_old_state_is_published_without_a_second_page() {
+        let old: Stored = serde_json::from_str(&serde_json::to_string(&Carry::Down).unwrap()).unwrap();
+        let (_, acts) = pass(&old, &unit("failed", false), 1);
+        assert_eq!(names(&acts), vec![WATCH_PUBLISH]);
+        assert!(acts[0].input.contains("the bead store is down"), "{}", acts[0].input);
     }
 }

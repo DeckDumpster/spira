@@ -268,11 +268,12 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>) {
 /// What the topics hold: each filing still alarmed and unapplied, under its host, with the
 /// line that raised it.
 fn standing(watch: &Watched, next: &Carry, acts: &[EffectSpec]) -> Vec<Standing> {
-    let held = next.alarmed.difference(&next.applied).filter_map(|at| {
+    let held = next.alarmed.difference(&next.applied).map(|at| {
         let host = at.split('/').next().unwrap_or(at);
         let prefix = format!("{at}/");
-        let raised = || acts.iter().find(|a| a.name == INBOX && a.key.starts_with(&prefix)).map(|a| watch_topics::unstamped(&a.input).to_string());
-        watch.find(at, host).cloned().or_else(|| raised().map(|line| watch.kept(at, host, || line)))
+        let raised = acts.iter().find(|a| a.name == INBOX && a.key.starts_with(&prefix));
+        // An alarm raised before the topics were carried has no line to take.
+        watch.kept(at, host, || raised.map_or_else(|| format!("filings-collect: ALARM {at}"), |a| watch_topics::unstamped(&a.input).to_string()))
     });
     held.collect()
 }
@@ -419,5 +420,35 @@ impl Handler for IntakeFilings {
             }
             commands(&carry, &next, STATE, acts)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::watch_topics;
+
+    fn unparsable() -> Snapshot {
+        let outboxed = Outboxed { name: "a.json".into(), filing: Err("bad".into()) };
+        let host = Host { name: "h".into(), ssh: "h".into(), home: "/h".into() };
+        Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]), open: BTreeMap::new() }
+    }
+
+    #[test_id(tu27wvi)]
+    #[test]
+    fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
+        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new() };
+        let rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["h"]));
+        assert_eq!(change.set["h"].text, "filings-collect: ALARM h/a.json: cannot parse the filing: bad");
+    }
+
+    #[test_id(t174clh)]
+    #[test]
+    fn an_alarm_raised_before_the_topics_is_still_published() {
+        let old = Carry { alarmed: BTreeSet::from(["h/a.json".to_string()]), ..Carry::default() };
+        let (next, acts) = decide(&old, &unparsable());
+        assert_eq!(standing(&old.watch, &next, &acts).iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["filings-collect: ALARM h/a.json"]);
     }
 }

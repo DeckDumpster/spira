@@ -217,11 +217,16 @@ pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: 
 
 /// What the topic holds: each RED the carry stands in, with the line that opened it.
 fn standing(watch: &Watched, next: &Carry, acts: &[EffectSpec], now_ms: u64) -> Vec<Standing> {
-    let reds = [(next.red, "red", ""), (next.snapshot_red, "snapshot", "snapshot/"), (next.blind_red, "blind", "blind/")];
-    let held = reds.into_iter().filter(|(open, ..)| *open).filter_map(|(_, id, key)| {
+    let reds = [
+        (next.red, "red", "", "RED: control-store revisions are waiting without upload"),
+        (next.snapshot_red, "snapshot", "snapshot/", "RED: a staged control-store snapshot is waiting without upload"),
+        (next.blind_red, "blind", "blind/", "CANNOT TELL: the off-box copy cannot be measured"),
+    ];
+    let held = reds.into_iter().filter(|(open, ..)| *open).map(|(_, id, key, unsaid)| {
         let key = format!("{NAME}/{key}{now_ms}");
-        let opened = || acts.iter().find(|a| a.key == key).map(|a| watch_topics::unstamped(&a.input).to_string());
-        watch.find(id, "all").cloned().or_else(|| opened().map(|line| watch.kept(id, "all", || line)))
+        // A RED paged before the topics were carried has no line to take.
+        let opened = || acts.iter().find(|a| a.key == key).map_or_else(|| unsaid.to_string(), |a| watch_topics::unstamped(&a.input).to_string());
+        watch.kept(id, "all", opened)
     });
     held.collect()
 }
@@ -307,5 +312,13 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (INBOX_TAG, vec!["all"]));
         assert!(change.set["all"].text.starts_with("RED: the oldest staged control-store snapshot"), "{change:?}");
+    }
+
+    #[test_id(tme90g8)]
+    #[test]
+    fn a_red_paged_before_the_topics_is_still_published() {
+        let next = Carry { red: true, ..Carry::default() };
+        let held = standing(&Watched::default(), &next, &[], 1);
+        assert_eq!(held.iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["RED: control-store revisions are waiting without upload"]);
     }
 }
