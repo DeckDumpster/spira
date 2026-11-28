@@ -84,11 +84,28 @@ fn refresh_due(alert_rows: &[&str], closed_rows: &[&str]) -> Vec<String> {
     let h = t::handler::<H>(SET);
     let now = 7_200_000;
     let mut carry = keyed(Phase::Firing, 2);
-    carry.keys.get_mut(KEY).unwrap().refreshed = Some(now - 3_601_000);
-    let owned = |rows: &[&str]| rows.iter().map(|k| k.to_string()).collect();
-    let snap = Snapshot { alert_rows: owned(alert_rows), closed_rows: owned(closed_rows), ..stalled(now) };
+    let key = carry.keys.get_mut(KEY).unwrap();
+    (key.refreshed, key.row_flaps) = (Some(now - 3_601_000), Some(0));
+    let alert_rows = alert_rows.iter().map(|k| k.to_string()).collect();
+    let closed_rows = closed_rows.iter().map(|k| (k.to_string(), 1)).collect();
+    let snap = Snapshot { alert_rows, closed_rows, ..stalled(now) };
     let (_, acts) = task::decide(&h.cfg, &carry, &Input::Observed(snap), now).unwrap();
-    acts.into_iter().filter(|a| a.name == task::REFRESH).map(|a| a.key).collect()
+    refreshes(&acts)
+}
+
+fn refreshes(acts: &[spira_runtime::tasks::b::kit::Act]) -> Vec<String> {
+    acts.iter().filter(|a| a.name == task::REFRESH).map(|a| a.key.clone()).collect()
+}
+
+#[test_id(tk5o2ja)]
+#[test]
+fn a_carry_with_no_row_flaps_still_reads_and_still_skips_a_closed_row() {
+    let h = t::handler::<H>(SET);
+    let now = 7_200_000;
+    let carry: Carry = serde_json::from_value(serde_json::json!({ "keys": { KEY: { "phase": "firing", "seen": 2, "unseen": 0, "first": null, "flaps": 1, "refreshed": now - 3_601_000, "bead": null } } })).unwrap();
+    let snap = Snapshot { closed_rows: BTreeMap::from([(KEY.to_string(), 1)]), ..stalled(now) };
+    let (next, acts) = task::decide(&h.cfg, &carry, &Input::Observed(snap), now).unwrap();
+    assert_eq!((refreshes(&acts), next.keys[KEY].refreshed), (Vec::<String>::new(), Some(now)));
 }
 
 #[test_id(twnq78p)]
@@ -135,7 +152,7 @@ struct Conditions;
 
 impl spira_store::lc_call::Transport for Conditions {
     fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-        let out = if argv.first().map(String::as_str) == Some("condition") && argv.get(1).map(String::as_str) == Some("list") { "{\"conditions\":[{\"key\":\"hand-cleared\",\"status\":\"False\"}]}" } else { "" };
+        let out = if argv.first().map(String::as_str) == Some("condition") && argv.get(1).map(String::as_str) == Some("list") { "{\"conditions\":[{\"key\":\"hand-cleared\",\"status\":\"False\",\"flaps\":3}]}" } else { "" };
         Ok(spira_store::lc_call::Reply { code: 0, out: out.into(), err: String::new(), read_ended: false })
     }
 }
@@ -165,7 +182,7 @@ fn observed(run: &std::path::Path) -> Snapshot {
 fn the_observe_lists_a_row_at_false_as_closed_and_not_as_raised() {
     let run = testkit::TempDir::new("heimdall-closed-rows");
     let snap = observed(run.path());
-    assert_eq!((snap.closed_rows, snap.alert_rows), (vec!["hand-cleared".to_string()], vec![]));
+    assert_eq!((snap.closed_rows, snap.alert_rows), (BTreeMap::from([("hand-cleared".to_string(), 3)]), vec![]));
 }
 
 /// The raises of the second pass that sees `snap`, which `SPIRA_HEIMDALL_CONFIRM` makes the first to confirm.
@@ -540,6 +557,7 @@ struct Row {
 struct Held {
     rows: std::sync::Mutex<BTreeMap<String, Row>>,
     down: std::sync::atomic::AtomicBool,
+    refuse_sets: std::sync::atomic::AtomicBool,
 }
 
 impl Held {
@@ -552,8 +570,8 @@ impl Held {
     fn firing(&self) -> Vec<String> {
         self.rows.lock().unwrap().iter().filter(|(_, r)| r.firing).map(|(k, _)| k.clone()).collect()
     }
-    fn closed(&self) -> Vec<String> {
-        self.rows.lock().unwrap().iter().filter(|(_, r)| !r.firing).map(|(k, _)| k.clone()).collect()
+    fn closed(&self) -> BTreeMap<String, u64> {
+        self.rows.lock().unwrap().iter().filter(|(_, r)| !r.firing).map(|(k, r)| (k.clone(), r.flaps)).collect()
     }
     fn alerts(&self) -> usize {
         self.rows.lock().unwrap().values().filter(|r| r.kind == heimdall::conditions::ALERT).count()
@@ -563,6 +581,9 @@ impl Held {
     }
     fn down(&self) -> bool {
         self.down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn refuse_sets(&self, refuse: bool) {
+        self.refuse_sets.store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
     fn clear_by_hand(&self, key: &str) {
         self.rows.lock().unwrap().get_mut(key).expect("a row to clear").firing = false;
@@ -577,6 +598,9 @@ impl spira_store::lc_call::Transport for Held {
         let flag = |name: &str| argv.iter().position(|a| a == name).and_then(|i| argv.get(i + 1)).cloned().unwrap_or_default();
         let mut rows = self.rows.lock().unwrap();
         match (argv.get(1).map(String::as_str), argv.get(2)) {
+            (Some("set"), Some(_)) if self.refuse_sets.load(std::sync::atomic::Ordering::SeqCst) => {
+                return Ok(spira_store::lc_call::Reply { code: 1, out: String::new(), err: "set refused".into(), read_ended: false });
+            }
             (Some("set"), Some(key)) => {
                 let row = rows.entry(key.clone()).or_default();
                 let firing = flag("--status") == "True";
@@ -619,14 +643,14 @@ impl Passes {
     fn tick(&mut self, snap: impl FnOnce(u64) -> Snapshot) -> Vec<String> {
         self.now += TICK;
         let up = !self.store.down();
-        let snap = Snapshot { db_reachable: up, alert_rows: if up { self.store.firing() } else { Vec::new() }, closed_rows: if up { self.store.closed() } else { Vec::new() }, ..snap(self.now) };
+        let snap = Snapshot { db_reachable: up, alert_rows: if up { self.store.firing() } else { Vec::new() }, closed_rows: if up { self.store.closed() } else { BTreeMap::new() }, ..snap(self.now) };
         let h = t::handler::<H>(self.set);
         let (next, acts) = task::decide(&h.cfg, &self.carry, &Input::Observed(snap), self.now).unwrap();
         self.carry = next;
         let lc = spira_store::lc_call::LcClient::over(self.store.clone() as std::sync::Arc<dyn spira_store::lc_call::Transport>, true);
         for a in &acts {
             match a.name.as_str() {
-                task::RAISE | task::REFRESH => drop(task::raise(&lc, &a.input).unwrap()),
+                task::RAISE | task::REFRESH => self.errors.extend(task::raise(&lc, &a.input).err()),
                 task::CLEAR => drop(task::clear(&lc, &a.input).unwrap()),
                 task::FALLBACK => drop(task::fallback(self.dir.path(), &a.input).unwrap()),
                 task::BROKER => {
@@ -653,6 +677,42 @@ impl Passes {
     fn raise_keys(&self) -> Vec<&str> {
         self.wrote.iter().map(String::as_str).filter(|k| k.contains("/raise/")).collect()
     }
+}
+
+/// `KEY` raised and cleared, leaving its row at False, then sighted twice again.
+fn returned_after_a_clear(refuse_the_re_raise: bool) -> Passes {
+    let mut r = Passes::new();
+    r.ticks(2, stalled);
+    r.ticks(2, quiet);
+    assert_eq!(r.store.state(KEY), Some((false, 1)));
+    r.store.refuse_sets(refuse_the_re_raise);
+    r.ticks(2, stalled);
+    r.store.refuse_sets(false);
+    assert_eq!(r.raise_keys().len(), 2, "positive control: the return was raised: {:?}", r.wrote);
+    r
+}
+
+/// More ticks than `SPIRA_HEIMDALL_REFRESH` lasts.
+const PAST_REFRESH: usize = (3_600_000 / TICK) as usize + 1;
+
+#[test_id(ta8lnyx)]
+#[test]
+fn a_failed_re_raise_over_an_old_false_row_is_retried_by_its_refresh() {
+    let mut r = returned_after_a_clear(true);
+    assert_eq!(r.store.state(KEY), Some((false, 1)), "positive control: the re-raise did not land");
+    r.ticks(PAST_REFRESH, stalled);
+    assert_eq!(r.store.state(KEY), Some((true, 2)));
+}
+
+#[test_id(ttrxde3)]
+#[test]
+fn a_hand_clear_of_a_landed_re_raise_is_not_reopened_by_a_refresh() {
+    let mut r = returned_after_a_clear(false);
+    assert_eq!(r.store.state(KEY), Some((true, 2)));
+    r.store.clear_by_hand(KEY);
+    r.ticks(PAST_REFRESH, stalled);
+    assert_eq!(r.store.state(KEY), Some((false, 2)));
+    assert!(!r.wrote.iter().any(|k| k.contains("/refresh/")), "{:?}", r.wrote);
 }
 
 fn gate_row(bead: &str, status: &str, reason: &str, unit: &str, line: &str) -> serde_json::Value {

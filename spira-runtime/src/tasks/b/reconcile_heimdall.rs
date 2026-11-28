@@ -48,7 +48,7 @@
 //! |---|---|---|---|---|
 //! | `reconcile.heimdall.raise` → `condition set <key> --type Alert --status True --owner heimdall` | store | 10 s | `heimdall/<key>/raise/<flaps>`, because the store counts flaps | any write while `db_reachable=false` |
 //! | `reconcile.heimdall.clear` → `condition clear <key>` | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success) |
-//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key in `closed_rows`: a row listed at False (closed by hand) |
+//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key in `closed_rows` whose row's flaps exceed the `row_flaps` recorded at its raise: that raise landed and the row was closed by hand since |
 //! | `reconcile.heimdall.fallback` → write `$SPIRA_RUN/heimdall.alerts.json` while the store is unreachable (`heimdall::fallback`); the observe removes it | host | 2 s | `heimdall/fallback/<now>` | nothing |
 //!
 //! A `condition list` that times out is *saturated*, not unreachable (`heimdall::conditions::Failure`).
@@ -151,8 +151,9 @@ pub struct Snapshot {
     pub db_reachable: bool,
     /// Keys of the conditions the store holds raised with owner heimdall.
     pub alert_rows: Vec<String>,
-    /// Keys of heimdall-owned conditions the store lists at a status other than True.
-    pub closed_rows: Vec<String>,
+    /// Heimdall-owned conditions the store lists at a status other than True, with each
+    /// row's flap count.
+    pub closed_rows: BTreeMap<String, u64>,
     /// `sweep.export_beads`' last outcome age, replacing the mirror file's mtime.
     pub mirror_age_secs: Option<u64>,
     pub world_halted: bool,
@@ -220,6 +221,10 @@ pub struct KeyState {
     pub flaps: u32,
     pub refreshed: Option<u64>,
     pub bead: Option<String>,
+    /// The store's flap count for the key's row as listed when its raise was decided; 0
+    /// with no closed row.
+    #[serde(default)]
+    pub row_flaps: Option<u64>,
 }
 
 /// `heimdall::state::State`, journaled only when it changes.
@@ -260,9 +265,9 @@ fn to_heimdall(k: &KeyState) -> heimdall::state::KeyState {
     heimdall::state::KeyState { state: if firing { "firing" } else { "clear" }.into(), seen: k.seen.into(), unseen: k.unseen.into(), since: 0, first: k.first.map_or(0, |ms| (ms / 1000) as i64), flaps: k.flaps.into(), bead: k.bead.clone().unwrap_or_default(), refreshed: k.refreshed.map_or(0, |ms| (ms / 1000) as i64) }
 }
 
-fn from_heimdall(h: &heimdall::state::KeyState, phase: Phase) -> KeyState {
+fn from_heimdall(h: &heimdall::state::KeyState, phase: Phase, row_flaps: Option<u64>) -> KeyState {
     let ms = |s: i64| (s > 0).then_some(s as u64 * 1000);
-    KeyState { phase, seen: h.seen.max(0) as u32, unseen: h.unseen.max(0) as u32, first: ms(h.first), flaps: h.flaps.max(0) as u32, refreshed: ms(h.refreshed), bead: Some(h.bead.clone()).filter(|b| !b.is_empty()) }
+    KeyState { phase, seen: h.seen.max(0) as u32, unseen: h.unseen.max(0) as u32, first: ms(h.first), flaps: h.flaps.max(0) as u32, refreshed: ms(h.refreshed), bead: Some(h.bead.clone()).filter(|b| !b.is_empty()), row_flaps }
 }
 
 /// The readings `heimdall::hosted::classify` takes, from the snapshot. A strand is
@@ -320,8 +325,10 @@ fn unread(snap: &Snapshot, key: &str) -> bool {
 /// A raise is a journaled effect; a refresh rewrites an alert already raised and goes as a
 /// memory-only probe, its time carried. With the store unreachable nothing is written to it:
 /// a pass that would raise is refused naming `unreachable`, and any other writes the fallback
-/// channel. See Act for what the alarms do meanwhile. A raise that fails is retried by the next refresh
-/// if its key has no row; over an older row at False it reads as closed by hand.
+/// channel. See Act for what the alarms do meanwhile. A raise that fails or is lost is
+/// retried by the next refresh: a closed row reads as closed by hand only once its flaps exceed
+/// the key's `row_flaps`, which the store bumps when a raise lands. A key carried with no
+/// `row_flaps` cannot be told apart, and its closed row is skipped.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let snap = match input {
         Input::Observed(s) => s,
@@ -379,6 +386,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     let mut acts: Vec<Act> = announce.into_iter().chain(owed).collect();
     for st in heimdall::hosted::step(now, confirm, clear_n, refresh, true, &firing, &prior) {
         let was = carry.keys.get(&st.key).map(|k| k.phase).unwrap_or_default();
+        let row_flaps = carry.keys.get(&st.key).and_then(|k| k.row_flaps);
+        let closed = snap.closed_rows.get(&st.key).copied();
+        let closed_by_hand = closed.is_some_and(|now_at| row_flaps.is_none_or(|raised_at| now_at > raised_at));
         let is_firing = by_key.contains_key(st.key.as_str());
         let write = |k: &heimdall::state::KeyState| -> Write {
             let f = by_key.get(st.key.as_str());
@@ -388,18 +398,18 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             heimdall::reconcile::Trigger::ConfirmRaise => {
                 let k = st.on_success(now);
                 acts.push(act(RAISE, format!("heimdall/{}/raise/{}", st.key, k.flaps), &write(&k), WRITE_DEADLINE_MS, false)?);
-                from_heimdall(&k, Phase::Firing)
+                from_heimdall(&k, Phase::Firing, Some(closed.unwrap_or(0)))
             }
             heimdall::reconcile::Trigger::ConfirmClear => {
                 let k = st.on_success(now);
                 acts.push(act(CLEAR, format!("heimdall/{}/clear/{}", st.key, k.flaps), &Clear { key: st.key.clone(), reason: heimdall::alerts::clear_reason_with(&when(k.first), k.flaps, clear_n) }, WRITE_DEADLINE_MS, false)?);
-                from_heimdall(&k, Phase::Cleared)
+                from_heimdall(&k, Phase::Cleared, row_flaps)
             }
-            heimdall::reconcile::Trigger::Refresh if snap.closed_rows.contains(&st.key) => from_heimdall(&st.on_refresh_skip_closed(now), Phase::Firing),
+            heimdall::reconcile::Trigger::Refresh if closed_by_hand => from_heimdall(&st.on_refresh_skip_closed(now), Phase::Firing, row_flaps),
             heimdall::reconcile::Trigger::Refresh => {
                 let k = st.on_success(now);
                 acts.push(act(REFRESH, format!("heimdall/{}/refresh/{}", st.key, k.refreshed), &write(&k), WRITE_DEADLINE_MS, true)?);
-                from_heimdall(&k, Phase::Firing)
+                from_heimdall(&k, Phase::Firing, row_flaps)
             }
             heimdall::reconcile::Trigger::None => {
                 let phase = match (st.counters.state == "firing", is_firing) {
@@ -408,7 +418,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                     (false, true) => Phase::Seen,
                     (false, false) => Phase::Quiet,
                 };
-                from_heimdall(&st.counters, phase)
+                from_heimdall(&st.counters, phase, row_flaps)
             }
         };
         if ks.phase == Phase::Quiet && ks.flaps == 0 && was != Phase::Cleared {
@@ -460,10 +470,10 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, c
     let (db_reachable, alert_rows, closed_rows) = match ops.list() {
         Ok(rows) => {
             let (firing, closed): (Vec<_>, Vec<_>) = rows.into_iter().partition(|c| c.firing());
-            (true, firing.into_iter().map(|c| c.key).collect(), closed.into_iter().map(|c| c.key).collect())
+            (true, firing.into_iter().map(|c| c.key).collect(), closed.into_iter().map(|c| (c.key, c.flaps)).collect())
         }
-        Err(Failure::Saturated) => (true, vec![], vec![]),
-        Err(Failure::Other) => (false, vec![], vec![]),
+        Err(Failure::Saturated) => (true, vec![], BTreeMap::new()),
+        Err(Failure::Other) => (false, vec![], BTreeMap::new()),
     };
     if db_reachable {
         heimdall::alerts::maintain_probe(&ops);
