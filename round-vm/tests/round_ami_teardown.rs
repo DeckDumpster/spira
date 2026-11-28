@@ -203,6 +203,33 @@ fn images_are_deregistered_before_their_snapshots_are_deleted_and_awaited_within
     assert!(at("deadline=$((SECONDS + ") < at("ec2 delete-snapshot") && step.contains("[ \"$SECONDS\" -lt \"$deadline\" ]"), "the wait for a pending snapshot has no deadline: {step}");
 }
 
+#[test_id(t22iyt6)]
+#[test]
+fn every_found_leftover_reaches_its_removal_loop() {
+    let step = unkept_step();
+    let lines: Vec<&str> = step.lines().map(str::trim).collect();
+    let line = |want: &str| lines.iter().position(|l| *l == want).unwrap_or_else(|| panic!("{UNKEPT:?} has no line {want}"));
+    for feeds in [r#"doomed_images+=("$id")"#, "candidates+=(${snaps//,/ })", r#"candidates+=("$id")"#, r#"doomed_snaps+=("$id")"#] {
+        line(feeds);
+    }
+    for (list, removal) in [("doomed_images", r#"deregister-image --image-id "$id""#), ("doomed_snaps", r#"delete-snapshot --snapshot-id "$id""#)] {
+        let head = line(&format!(r#"for id in "${{{list}[@]}}"; do"#));
+        assert!(lines.get(head + 1..head + 3).is_some_and(|body| body.iter().any(|l| l.contains(removal))), "the {list} loop does not call {removal}");
+    }
+    line(r#"for id in "${candidates[@]}"; do"#);
+}
+
+#[test_id(tt0qp73)]
+#[test]
+fn nothing_is_removed_when_the_kept_image_is_not_listed() {
+    let step = unkept_step();
+    let at = |needle: &str| step.find(needle).unwrap_or_else(|| panic!("{UNKEPT:?} has no {needle:?}"));
+    let guard = at(r#"[ -z "$KEPT" ] || [ -n "$kept_seen" ]"#);
+    assert!(at("kept_seen=1") < guard && guard < at("ec2 deregister-image") && guard < at("ec2 delete-snapshot"), "the guard does not precede every removal: {step}");
+    let handler = step[guard..].lines().next().unwrap_or_default();
+    assert!(handler.contains("|| { echo") && handler.trim_end().ends_with(">&2; exit 1; }"), "the guard does not fail the step: {handler}");
+}
+
 #[test_id(tng1x2c)]
 #[test]
 fn no_failed_listing_or_removal_reads_as_success() {
