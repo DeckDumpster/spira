@@ -66,6 +66,13 @@ fn record_release(run_dir: &Path, commit: &str) -> Result<(), String> {
     release::machine::save(&run_dir.join("release"), &record)
 }
 
+/// The commit the walked release was built from. There is no fallback commit.
+fn walked_commit(release: &Path) -> Result<String, String> {
+    release::manifest::Manifest::load(release)
+        .map(|m| m.commit)
+        .map_err(|e| format!("{}: {e}", release.join(release::manifest::FILE).display()))
+}
+
 /// `SPIRA_TASK_MODES` over the whole registry: any other task acting would run a lifecycle request
 /// a second time beside `work-run`, or work the loop on the world's behalf.
 fn task_modes() -> String {
@@ -91,8 +98,7 @@ fn runtime_settings(world: &Path) -> Vec<(String, String)> {
 pub fn up(world: &Path, fixture: &str, steps: &dyn Steps) -> Result<(), String> {
     world::make_pilgrim_world(world)?;
     let release = world.join("release");
-    let manifest = release::manifest::Manifest::load(&release)?;
-    record_release(&world.join("run"), &manifest.commit)?;
+    record_release(&world.join("run"), &walked_commit(&release)?)?;
     let mut settings = runtime_settings(world);
     settings.push(("spira.loom_addr".to_string(), free_addr()?));
     steps.config_set_all(&release, &world.join("config/sim.toml"), &settings)?;
@@ -343,6 +349,15 @@ mod tests {
         let settings = runtime_settings(Path::new("w"));
         assert!(settings.contains(&("spira.units".to_string(), "process".to_string())), "{settings:?}");
         assert!(settings.contains(&("spira.task_modes".to_string(), task_modes())));
+    }
+
+    #[test_id(tthgkyg)]
+    #[test]
+    fn a_manifest_that_does_not_parse_is_refused_naming_its_path() {
+        let t = testkit::TempDir::new("pw-manifest");
+        std::fs::write(t.join("MANIFEST"), "built yesterday\n").unwrap();
+        let e = walked_commit(t.path()).unwrap_err();
+        assert!(e.contains(&t.join("MANIFEST").display().to_string()), "{e}");
     }
 
     struct Idle;

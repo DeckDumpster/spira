@@ -682,16 +682,13 @@ pub fn start_broker(world: &Path, program: &str) -> Result<(), String> {
     let socket = broker_socket(world);
     let socket = socket.to_str().ok_or_else(|| format!("{} is not UTF-8", socket.display()))?;
     release::broker::place_conf(&world.join("release/systemd"), socket, &run_dir)?;
-    let notify_path = run_dir.join(BROKER_NOTIFY);
-    let _ = std::fs::remove_file(&notify_path);
-    let notify = UnixDatagram::bind(&notify_path).map_err(at(&notify_path))?;
-    notify.set_read_timeout(Some(Duration::from_millis(20))).map_err(at(&notify_path))?;
+    let notify = Readiness::bind(run_dir.join(BROKER_NOTIFY))?;
     let log_path = world.join(BROKER_LOG);
     let log = std::fs::File::create(&log_path).map_err(at(&log_path))?;
     let mut child = Command::new(&argv[0]) // batch-job: the world's broker lives as long as the world, and down stops it
         .args(&argv[1..])
         .env_clear()
-        .env("NOTIFY_SOCKET", &notify_path)
+        .env("NOTIFY_SOCKET", &notify.path)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
@@ -699,19 +696,39 @@ pub fn start_broker(world: &Path, program: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", argv[0]))?;
     std::fs::write(broker_pid_file(world), child.id().to_string()).map_err(at(world))?;
     std::fs::write(world.join(BROKER_PROGRAM), program).map_err(at(world))?;
-    let said = |what: String| format!("{what}: {}", std::fs::read_to_string(&log_path).unwrap_or_default().trim());
-    let start = Instant::now();
-    let mut buf = [0u8; 64];
-    loop {
-        if notify.recv(&mut buf).is_ok_and(|n| &buf[..n] == b"READY=1") {
-            let _ = std::fs::remove_file(&notify_path);
-            return Ok(());
-        }
-        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-            return Err(said(format!("the world's mosquitto exited before it was ready: {st}")));
-        }
-        if start.elapsed() > BROKER_READY_DEADLINE {
-            return Err(said(format!("the world's mosquitto was not ready within {}s", BROKER_READY_DEADLINE.as_secs())));
+    notify.wait(&mut child, "mosquitto", BROKER_READY_DEADLINE, &log_path)
+}
+
+/// The `sd_notify` socket a world process reports `READY=1` on.
+struct Readiness {
+    path: PathBuf,
+    socket: UnixDatagram,
+}
+
+impl Readiness {
+    fn bind(path: PathBuf) -> Result<Readiness, String> {
+        let _ = std::fs::remove_file(&path);
+        let socket = UnixDatagram::bind(&path).map_err(at(&path))?;
+        socket.set_read_timeout(Some(Duration::from_millis(20))).map_err(at(&path))?;
+        Ok(Readiness { path, socket })
+    }
+
+    /// Returns on `READY=1`; refuses, quoting `log`, when `child` exits first or says nothing in time.
+    fn wait(self, child: &mut std::process::Child, what: &str, within: Duration, log: &Path) -> Result<(), String> {
+        let said = |why: String| format!("the world's {what} {why}: {}", std::fs::read_to_string(log).unwrap_or_default().trim());
+        let start = Instant::now();
+        let mut buf = [0u8; 64];
+        loop {
+            if self.socket.recv(&mut buf).is_ok_and(|n| &buf[..n] == b"READY=1") {
+                let _ = std::fs::remove_file(&self.path);
+                return Ok(());
+            }
+            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                return Err(said(format!("exited before it was ready: {st}")));
+            }
+            if start.elapsed() > within {
+                return Err(said(format!("was not ready within {}s", within.as_secs())));
+            }
         }
     }
 }
@@ -776,6 +793,9 @@ fn stop_runner(world: &Path) {
 
 const RUNTIME_PID: &str = "runtime.pid";
 const RUNTIME_LOG: &str = "runtime.log";
+const RUNTIME_READY_DEADLINE: Duration = Duration::from_secs(30); // batch-job: serve boot to its READY=1, past its own 20s boot deadline
+/// Under the run dir, and no longer than the broker socket's name.
+const RUNTIME_NOTIFY: &str = "rt.ready";
 /// The world runtime's unit backend: child processes, so no unit reaches the host's systemd.
 pub const RUNTIME_UNITS: &str = "process";
 
@@ -810,7 +830,8 @@ fn runtime_env(world: &Path, caller_path: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Checks the runtime's config, then starts the world's `spira-runtime serve` and records its PID.
+/// Checks the runtime's config, then starts the world's `spira-runtime serve`, records its PID
+/// and returns once it reports ready: its unit manager and control socket come after the check.
 pub fn start_runtime(world: &Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let xdg = runtime_dir(world);
@@ -818,18 +839,21 @@ pub fn start_runtime(world: &Path) -> Result<(), String> {
     let argv = runtime_argv(world);
     let env = runtime_env(world, &std::env::var("PATH").unwrap_or_default());
     run(Command::new(&argv[0]).arg("check-config").env_clear().envs(env.iter().map(|(k, v)| (*k, v))), CALL_DEADLINE)?;
+    let notify = Readiness::bind(world.join("run").join(RUNTIME_NOTIFY))?;
     let log_path = world.join(RUNTIME_LOG);
     let log = std::fs::File::create(&log_path).map_err(at(&log_path))?;
-    let child = Command::new(&argv[0]) // batch-job: the world's runtime lives as long as the world, and down stops it
+    let mut child = Command::new(&argv[0]) // batch-job: the world's runtime lives as long as the world, and down stops it
         .args(&argv[1..])
         .env_clear()
         .envs(env)
+        .env("NOTIFY_SOCKET", &notify.path)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .spawn()
         .map_err(|e| format!("{}: {e}", argv[0]))?;
-    std::fs::write(runtime_pid_file(world), child.id().to_string()).map_err(at(world))
+    std::fs::write(runtime_pid_file(world), child.id().to_string()).map_err(at(world))?;
+    notify.wait(&mut child, "spira-runtime", RUNTIME_READY_DEADLINE, &log_path)
 }
 
 /// Stops the recorded PID only while it is still this world's runtime; a plain world records none.

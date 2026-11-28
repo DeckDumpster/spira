@@ -386,7 +386,7 @@ fn a_pilgrim_worlds_own_runtime_publishes_a_stall_and_clears_it_and_down_stops_i
     let records = dir.join("run/release/machine");
     assert!(!pid_file.exists() && !records.exists(), "a plain world has no runtime and no release record");
 
-    let quick = [("spira.transitions_period", "1"), ("spira.transitions_working_min", "1"), ("spira.transitions_task_bound", "1"), ("spira.transitions_submit_bound", "2")];
+    let quick = [("spira.transitions_period", "1"), ("spira.transitions_working_min", "1"), ("spira.transitions_task_bound", "1"), ("spira.transitions_submit_bound", "2"), ("spira.runtime_mail_reconcile_secs", "1")];
     let quick: Vec<(String, String)> = quick.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     ProcessSteps.config_set_all(&dir.join("release"), &dir.join("config/sim.toml"), &quick).unwrap();
     pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
@@ -412,6 +412,13 @@ fn a_pilgrim_worlds_own_runtime_publishes_a_stall_and_clears_it_and_down_stops_i
     fixture_says("no value named the stall", &|v| v.contains("P0 STALL WORKING→SUBMITTED (fixture)"));
     pilgrim::close(&dir, &bead, "walked").unwrap();
     fixture_says("the drained stall was never cleared", &str::is_empty);
+
+    let mut unread = broker::Subscriber::to(&world::broker_socket(&dir), &["mail/#"]);
+    let sent = pilgrim::exec(&dir, "printf '## Note\\nwalked.\\n' | mail send concierge --from 'pilgrim <pilgrim@sim.invalid>' --kind note --subject 'walk note'").unwrap();
+    assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
+    let got = unread.recv();
+    let value = String::from_utf8_lossy(&got.payload);
+    assert!(got.topic.starts_with("mail/concierge/") && value.contains("walk note"), "{}: {value}", got.topic);
 
     world::down(&dir, &ProcessSteps).unwrap();
     assert!(!Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), "runtime pid {pid} outlived the world");
