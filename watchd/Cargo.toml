@@ -40,5 +40,6 @@ spira-world = { path = "../spira-world" }
 tsd = { path = "../tsd" }
 
 [dev-dependencies]
+serde_json = "1"
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

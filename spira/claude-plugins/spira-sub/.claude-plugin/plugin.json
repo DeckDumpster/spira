@@ -1,0 +1,5 @@
+{
+  "name": "spira-sub",
+  "version": "1.0.0",
+  "description": "Pushes subscription deliveries into the Concierge session."
+}

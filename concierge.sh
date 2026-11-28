@@ -301,13 +301,15 @@ tmux_shim_dir() { printf '%s' "$SPIRA_RUN/concierge-tmux-shim"; }
 
 # The session's own hooks: PreToolUse refuses a raw PR against a registered repo
 # (hooks/concierge-raw-pr-fence.sh) and shows the statutes governing a decision command
-# first (hooks/statute-check-hook.sh).
+# first (hooks/statute-check-hook.sh). The channel plugin is installed disabled and enabled
+# only here, so no other session on the box starts its server.
 session_settings() {
     python3 -c '
 import json, sys
 h = lambda p, t: [{"hooks": [{"type": "command", "command": p, "timeout": t}]}]
 print(json.dumps({"hooks": {
-    "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}]}}))' \
+    "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}]},
+    "enabledPlugins": {"spira-sub@spira": True}}))' \
         "$SPIRA_RELEASE/spira/hooks"
 }
 
@@ -510,6 +512,8 @@ start)
             printf 'exec claude --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
             [ -n "$MODEL" ] && printf -- '--model %q ' "$MODEL"
             [ -n "${1:-}" ] && printf -- '--resume %q ' "$1"
+            # --channels takes a list: another flag must follow it, or it takes the prompt too.
+            printf -- '--channels plugin:spira-sub@spira '
             printf -- '--append-system-prompt %q' "$(cat "$BRIEF")"
             if [ -z "${1:-}" ] && [ -n "$OPENING_PROMPT" ]; then
                 printf ' %q' "$OPENING_PROMPT"

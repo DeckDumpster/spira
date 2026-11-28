@@ -1785,6 +1785,42 @@ fn dovecot_dropin_missing_warns_and_present_is_ok() {
     assert_eq!(levels(&check_dovecot_dropin(&f)), vec![Level::Ok]);
 }
 
+#[test_id(tehibem)]
+#[test]
+fn the_channel_is_ok_only_where_the_managed_settings_admit_the_plugin() {
+    let judged = |text: Option<&str>| {
+        let f = Fake::default();
+        if let Some(text) = text {
+            f.contents.borrow_mut().insert(PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS), text.to_string());
+        }
+        check_channel_managed_settings(&f)
+    };
+    for planted in [
+        None,
+        Some(r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}]}"#),
+        Some(r#"{"channelsEnabled": false, "allowedChannelPlugins": [{"marketplace": "spira", "plugin": "spira-sub"}]}"#),
+        Some("{not json"),
+    ] {
+        let out = judged(planted);
+        assert_eq!(levels(&out), vec![Level::Fail], "{planted:?}");
+        let detail = out[0].detail.as_deref().unwrap();
+        assert!(detail.contains("\"allowedChannelPlugins\"") && detail.contains("sudo "), "{detail}");
+        assert!(detail.contains(system_paths::CLAUDE_MANAGED_SETTINGS), "{detail}");
+    }
+    let admitting = r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}, {"marketplace": "spira", "plugin": "spira-sub"}]}"#;
+    assert_eq!(levels(&judged(Some(admitting))), vec![Level::Ok]);
+}
+
+#[test_id(t7luptv)]
+#[test]
+fn installing_only_warns_of_the_managed_settings_so_the_phase_that_prints_them_is_reached() {
+    let f = Fake::default();
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    let out = check_channel_managed_settings(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    assert!(out[0].detail.as_deref().unwrap().contains("sudo "), "{out:?}");
+}
+
 #[test_id(tdqrrqb)]
 #[test]
 fn doctor_without_spira_toml_refuses_naming_it() {

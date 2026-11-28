@@ -9,6 +9,8 @@
 //!
 //! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
 //!                       [--no-session-hook] [--system-user] [--proc-starts]
+//!   --ephemeral skips the session hook and the channel plugin, which both write the client's
+//!   own user settings.
 //!   --system-user is standalone: root, phase 6.5 only.
 //!   --proc-starts is standalone: root, installs and starts spira-proc-starts.service only.
 
@@ -17,6 +19,7 @@
 extern crate spira_test_id;
 use install::bootstrap::{self, nonempty_env, refuse_root_owner};
 use install::checks;
+use install::claude_channel;
 use install::install_units::{self, Ctx};
 use install::systemctl::RealSystemctl;
 use install::telemetry::Endpoint;
@@ -598,6 +601,41 @@ fn warn(s: &str) {
 fn tool_status(name: &str, args: &[&str]) -> i32 {
     // batch-job: this runs whatever its caller names, as long as that takes
     Command::new(name).args(args).status().map(|s| s.code().unwrap_or(1)).unwrap_or(127)
+}
+
+struct ChannelPlugin<'a> {
+    ephemeral: bool,
+    dry: bool,
+    releases: &'a str,
+    /// The client's program, when it is on `PATH`.
+    claude: Option<&'a str>,
+    managed: &'a Path,
+}
+
+/// The channel plugin, then what root still has to write for the client to register it; the
+/// managed file is only ever read. Whether anything changed.
+fn channel_plugin_phase(it: ChannelPlugin, warn: &mut dyn FnMut(&str)) -> Result<bool, String> {
+    if it.ephemeral {
+        skip("channel plugin skipped (--ephemeral)");
+        return Ok(false);
+    }
+    if it.releases.is_empty() {
+        return Err("SPIRA_RELEASES is not set".into());
+    }
+    let mode = if it.dry {
+        claude_channel::Mode::Dry
+    } else {
+        info("installing the spira-sub channel plugin");
+        claude_channel::Mode::Run { claude_on_path: it.claude.is_some() }
+    };
+    let ran = claude_channel::phase(Path::new(it.releases), mode, &mut would, &mut |argv| {
+        tool_status(it.claude.unwrap_or("claude"), &argv.iter().map(String::as_str).collect::<Vec<_>>())
+    })?;
+    let admitted = std::fs::read_to_string(it.managed).is_ok_and(|text| spira_config::claude_channel::admits_spira_sub(&text).is_ok());
+    if !admitted {
+        warn(&spira_config::claude_channel::how_to_admit(&it.managed.display().to_string()));
+    }
+    Ok(ran)
 }
 
 /// Every `*.toml` directly inside `dir`, sorted — the operator's own fragments, composed after
@@ -1290,6 +1328,22 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         changes += 1;
+    }
+
+    let (releases, claude) = (nonempty_env("SPIRA_RELEASES").unwrap_or_default(), which_prog("claude"));
+    let channel = ChannelPlugin {
+        ephemeral: opts.ephemeral,
+        dry: opts.dry,
+        releases: &releases,
+        claude: claude.as_deref(),
+        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+    };
+    match channel_plugin_phase(channel, &mut warn) {
+        Ok(ran) => changes += u32::from(ran),
+        Err(why) => {
+            eprintln!("install: phase hooks failed — {why}");
+            return ExitCode::from(2);
+        }
     }
 
     if let Some(glob) = nonempty_env("SPIRA_ALERT_GLOB") {
@@ -2555,5 +2609,46 @@ mod proc_starts_phase_tests {
         assert!(e.contains("systemctl failed"), "{e}");
         assert_eq!(proc_starts_exit(&e), 2);
         assert_eq!(calls.len(), 2, "nothing runs after the failure: {calls:?}");
+    }
+}
+
+#[cfg(test)]
+mod channel_plugin_tests {
+    use super::*;
+
+    /// The phase against a `claude` that records each call and exits `rc`: its result, what the
+    /// client was asked, and what was warned.
+    fn ran(ephemeral: bool, rc: u8, managed: Option<&str>) -> (Result<bool, String>, String, String) {
+        let td = testkit::TempDir::new("channel-phase");
+        let (stub, calls, file) = (td.path().join("claude"), td.path().join("calls"), td.path().join("managed.json"));
+        testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
+        if let Some(text) = managed {
+            std::fs::write(&file, text).unwrap();
+        }
+        let mut warned = String::new();
+        let it = ChannelPlugin { ephemeral, dry: false, releases: "releases", claude: stub.to_str(), managed: &file };
+        let result = channel_plugin_phase(it, &mut |line| warned.push_str(line));
+        (result, std::fs::read_to_string(calls).unwrap_or_default(), warned)
+    }
+
+    #[test_id(tw8873k)]
+    #[test]
+    fn the_client_is_asked_all_three_and_an_unadmitting_file_is_answered_with_the_command() {
+        let (result, calls, warned) = ran(false, 0, None);
+        assert_eq!(result, Ok(true));
+        let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), want);
+        assert!(warned.contains("sudo install") && warned.contains("\"channelsEnabled\": true"), "{warned}");
+        let (_, _, quiet) = ran(false, 0, Some(spira_config::claude_channel::MANAGED_SETTINGS_JSON));
+        assert_eq!(quiet, "");
+    }
+
+    #[test_id(t1d85fp)]
+    #[test]
+    fn a_refusing_client_fails_the_phase_and_an_ephemeral_install_asks_it_nothing() {
+        let (result, calls, _) = ran(false, 1, None);
+        assert!(result.unwrap_err().contains("plugin marketplace add"));
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert_eq!(ran(true, 0, None), (Ok(false), String::new(), String::new()));
     }
 }

@@ -827,22 +827,26 @@ impl World {
     /// `spira-sub channel` with a fake MCP client that has initialized it.
     fn channel(&self, env: &[(&str, &str)]) -> Channel {
         let mut command = self.command(&["channel"]);
-        command.envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = Server(command.spawn().unwrap());
-        let lines = pipe(child.0.stdout.take().unwrap());
-        let notes = pipe(child.0.stderr.take().unwrap());
-        let mut stdin = child.0.stdin.take().unwrap();
-        for message in [
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}}}),
-            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        ] {
-            writeln!(stdin, "{message}").unwrap();
-        }
-        let mut channel = Channel { child, stdin: Some(stdin), lines, notes, initialized: Value::Null };
-        channel.initialized = channel.message();
-        channel
+        command.envs(env.iter().copied());
+        Channel::initialize(command)
     }
 
+    /// The server the shipped plugin declares, started as the client starts it: its command
+    /// found on `PATH`, here the built binary's directory.
+    fn shipped_channel(&self, env: &[(&str, &str)]) -> Channel {
+        let path = testkit::manifest_dir().join("../spira/claude-plugins/spira-sub/.mcp.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let declared: Value = serde_json::from_str(&text).unwrap();
+        let servers = declared["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1, "{declared}");
+        let server = &servers["spira-sub"];
+        assert!(!text.contains("\"/"), "the cached copy must name no path: {text}");
+        let mut command = Command::new(server["command"].as_str().unwrap());
+        command.args(server["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()));
+        let bin = testkit::bin_exe("spira-sub");
+        command.env_clear().envs(self.env.clone()).env("PATH", Path::new(&bin).parent().unwrap()).envs(env.iter().copied());
+        Channel::initialize(command)
+    }
     /// A channel that is the Concierge's, past the greeting its attach is sent; with that seq.
     fn concierge(&self) -> (Channel, String) {
         let channel = self.channel(&[("SPIRA_CONCIERGE", "1")]);
@@ -888,6 +892,25 @@ struct Channel {
     lines: Receiver<String>,
     notes: Receiver<String>,
     initialized: Value,
+}
+
+impl Channel {
+    fn initialize(mut command: Command) -> Channel {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = Server(command.spawn().unwrap());
+        let lines = pipe(child.0.stdout.take().unwrap());
+        let notes = pipe(child.0.stderr.take().unwrap());
+        let mut stdin = child.0.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+        let mut channel = Channel { child, stdin: Some(stdin), lines, notes, initialized: Value::Null };
+        channel.initialized = channel.message();
+        channel
+    }
 }
 
 #[derive(Debug)]
@@ -954,6 +977,30 @@ fn a_publish_reaches_the_concierge_session_as_one_channel_notification_with_its_
     let pushed = channel.delivery();
     assert_eq!((pushed.sub.as_str(), pushed.content.as_str()), ("s1", "[sub:s1] release/active release=r1"));
     assert!(pushed.seq.parse::<u64>().is_ok() && pushed.seq != greeting, "{pushed:?}");
+}
+
+#[test_id(tk0taoy)]
+#[test]
+fn the_shipped_plugins_server_feeds_the_concierge_and_attaches_nothing_elsewhere() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let (_run, logged) = world.run_noted(broker.socket());
+    let inside = world.shipped_channel(&[("SPIRA_CONCIERGE", "1")]);
+    assert_eq!(inside.initialized["result"]["capabilities"], json!({"experimental": {"claude/channel": {}}}));
+    assert!(inside.delivery().content.contains("channel attached"));
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    assert_eq!(inside.delivery().content, "[sub:s1] release/active release=r1");
+    assert_eq!(inside.close(), Some(0));
+    while !logged.recv_timeout(FAILSAFE).expect("run never dropped the reader").contains("receiving reader went") {}
+
+    let outside = world.shipped_channel(&[]);
+
+    assert!(outside.initialized["result"]["capabilities"].get("experimental").is_none(), "{}", outside.initialized);
+    outside.noted("no delivery is taken");
+    assert!(world.screen().contains("readers 0"), "{}", world.screen());
+    assert_eq!(outside.close(), Some(0));
 }
 
 #[test_id(tgna6wj)]

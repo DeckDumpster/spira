@@ -47,6 +47,7 @@ pub mod bounded;
 pub mod branch_key;
 pub mod broker;
 pub mod cite;
+pub mod claude_channel;
 pub mod build;
 pub mod build_dir;
 pub mod runes;
