@@ -303,40 +303,112 @@ fn a_render_that_is_not_held_is_refused_by_name_and_nothing_is_written() {
     assert_eq!(std::fs::read_dir(wiki.path()).unwrap().count(), 0);
 }
 
-/// The first WRITE is never answered and times out; the rig then answers the later ones.
-fn after_a_timed_out_write(answers: Vec<Snapshot>) -> TaskRig {
-    let rig = |asked: std::sync::Arc<std::sync::atomic::AtomicUsize>| {
-        let answer = move |_: &str| Ok(json(&answers[asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(answers.len() - 1)]));
-        TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, answer).double(task::WRITE, |sha| Ok(sha.to_string())).double(task::COMMIT, |sha| Ok(sha.to_string())).double(task::PUBLISH, |sha| Ok(sha.to_string()))
-    };
-    let mut r = rig(Default::default()).hanging(task::WRITE);
+/// A world whose probe renders `sp-a` and `sp-b` against the mirror on disk, and whose WRITE is
+/// the real one on the same holder.
+#[derive(Clone)]
+struct Mirror {
+    wiki: std::sync::Arc<testkit::TempDir>,
+    held: std::sync::Arc<ExportRender>,
+}
+
+impl Mirror {
+    fn new(tag: &str) -> Self {
+        Mirror { wiki: std::sync::Arc::new(testkit::TempDir::new(tag)), held: Default::default() }
+    }
+
+    fn root(&self) -> String {
+        self.wiki.path().to_str().unwrap().to_string()
+    }
+
+    fn probe(&self) -> Snapshot {
+        let on_disk = std::fs::read(self.wiki.path().join(task::REL)).map(|b| task::sha_hex(&b)).unwrap_or_default();
+        task::probed(dump(&["sp-a", "sp-b"], 0), on_disk, String::new(), &self.held)
+    }
+
+    fn write(&self, sha: &str) -> Result<String, String> {
+        task::write(&lc_double(), &self.root(), &self.held, sha, 0)
+    }
+
+    fn rig(&self) -> TaskRig {
+        let (probe, write) = (self.clone(), self.clone());
+        TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(json(&probe.probe()))).double(task::WRITE, move |sha| write.write(sha)).double(task::COMMIT, |sha| Ok(sha.to_string())).double(task::PUBLISH, |sha| Ok(sha.to_string()))
+    }
+}
+
+/// The first WRITE is never answered and times out; `meanwhile` is what its abandoned runner does.
+fn next_tick_after_a_timed_out_write(mirror: &Mirror, meanwhile: impl FnOnce(&str)) -> TaskRig {
+    let mut r = mirror.rig().hanging(task::WRITE);
     let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.advance(30_000).unwrap();
     assert!(r.journaled().iter().any(|e| e.kind.tag == runtime::event::EFFECT_TIMED_OUT), "the hung write times out at its deadline");
+    meanwhile(&r.requested().iter().find(|q| q.name == task::WRITE).unwrap().input.clone());
     r.reopen(t::handler::<H>(SET).registration()).unwrap();
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     r
 }
 
-fn assert_next_tick_finishes(mut r: TaskRig) {
-    let (_, stream, _) = H::boot();
-    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
-    t::assert_ported(&r, task::STREAM);
+fn assert_finished(mirror: &Mirror, r: &TaskRig) {
+    t::assert_ported(r, task::STREAM);
     let asked: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).filter(|n| *n != task::OBSERVE).collect();
     assert_eq!(asked, [task::WRITE, task::WRITE, task::COMMIT, task::PUBLISH]);
-    assert_eq!(t::recorded::<H>(&r).unwrap().phase, Phase::Published);
+    assert_eq!(t::recorded::<H>(r).unwrap().phase, Phase::Published);
+    let written = std::fs::read(mirror.wiki.path().join(task::REL)).unwrap();
+    assert_eq!(Some(task::sha_hex(&written)), t::recorded::<H>(r).unwrap().sha);
 }
 
 #[test_id(tbh6egj)]
 #[test]
 fn a_timed_out_write_is_asked_again_on_the_next_tick_and_reaches_published() {
-    let changed = seen(&["sp-a", "sp-b"], 2, "old");
-    assert_next_tick_finishes(after_a_timed_out_write(vec![changed]));
+    let mirror = Mirror::new("export-beads-timeout");
+    let r = next_tick_after_a_timed_out_write(&mirror, |_| {});
+    assert_finished(&mirror, &r);
 }
 
 #[test_id(tp1gbkt)]
 #[test]
 fn a_timed_out_write_that_finished_late_is_still_written_committed_and_published() {
-    let ids = ["sp-a", "sp-b"];
-    assert_next_tick_finishes(after_a_timed_out_write(vec![seen(&ids, 2, "old"), current(&ids, 2)]));
+    let mirror = Mirror::new("export-beads-late");
+    let r = next_tick_after_a_timed_out_write(&mirror, |sha| {
+        mirror.write(sha).unwrap();
+    });
+    assert_finished(&mirror, &r);
+}
+
+#[test_id(tlwugpg)]
+#[test]
+fn a_failed_write_keeps_its_render_for_the_retry() {
+    let mirror = Mirror::new("export-beads-failed");
+    let sha = mirror.probe().render_sha;
+    let out = mirror.wiki.path().join(task::REL);
+    std::fs::create_dir_all(out.join("in-the-way")).unwrap();
+    mirror.write(&sha).unwrap_err();
+    std::fs::remove_dir_all(&out).unwrap();
+    assert_eq!(mirror.write(&sha), Ok(sha));
+}
+
+#[test_id(toeaq0c)]
+#[test]
+fn an_older_writes_release_keeps_the_render_a_later_probe_left() {
+    let held = ExportRender::default();
+    let later = Render::new("later\n".into(), 1, String::new());
+    held.hold(later.clone());
+    held.release("an older sha");
+    assert!(held.get(&later.sha).is_some());
+}
+
+#[test_id(ttmmk1e)]
+#[test]
+fn a_refused_render_and_an_unchanged_passs_touch_each_drop_the_held_render() {
+    let mirror = Mirror::new("export-beads-drop");
+    let sha = mirror.probe().render_sha;
+    assert!(mirror.held.get(&sha).is_some());
+    task::probed(dump(&[], 0), String::new(), String::new(), &mirror.held);
+    assert!(mirror.held.get(&sha).is_none(), "a refusal drops it");
+    mirror.probe();
+    mirror.write(&sha).unwrap();
+    mirror.probe();
+    assert!(mirror.held.get(&sha).is_some());
+    task::touch(&mirror.root(), &mirror.held).unwrap();
+    assert!(mirror.held.get(&sha).is_none(), "touch drops it");
 }

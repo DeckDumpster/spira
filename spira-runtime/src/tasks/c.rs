@@ -181,7 +181,7 @@ pub static TASKS: &[Task] = &[
             (sweep_export_beads::WRITE, |e, _, s| sweep_export_beads::write(&crate::tasks::b::lc(e), &spira_config::process::cfg("SPIRA_WIKI")?, &e.export_render, &s.input, crate::tasks::c::mail_tidy::wall_secs())),
             (sweep_export_beads::COMMIT, |_, _, s| sweep_export_beads::commit(&runtime::ports::SysProc, &spira_config::process::cfg("SPIRA_WIKI")?, &spira_config::process::cfg("SPIRA_EXPORT_GIT_RETRY_WAIT")?, &s.input, crate::tasks::c::mail_tidy::wall_secs())),
             (sweep_export_beads::PUBLISH, |_, _, s| sweep_export_beads::publish(&runtime::ports::SysProc, &spira_config::process::cfg("SPIRA_WIKI")?, &s.input)),
-            (sweep_export_beads::TOUCH, |_, _, _| sweep_export_beads::touch(&spira_config::process::cfg("SPIRA_WIKI")?)),
+            (sweep_export_beads::TOUCH, |e, _, _| sweep_export_beads::touch(&spira_config::process::cfg("SPIRA_WIKI")?, &e.export_render)),
         ],
         keys: &[sweep_export_beads::KEYS],
         build: build::<SweepExportBeads>,

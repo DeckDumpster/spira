@@ -27,7 +27,8 @@
 //!
 //! The probe renders the mirror itself. The text stays in the runtime's [`ExportRender`], keyed by
 //! its sha, so no effect input, journal row or log record carries it; the answer names the sha, or
-//! the refusal (`no-sp`, `shrink`).
+//! the refusal (`no-sp`, `shrink`). A successful write, a refusal and an unchanged pass's `touch`
+//! drop it.
 //!
 //! - content = store verb `content list --id <chunk> --all --limit 0 --json`, one query per `CONTENT_CHUNK` ids of the union of the lifecycle ids and the ids already mirrored (300 s in all); `lifecycle` = `list --bare --after <id> --limit <n>`
 //!   pages, one request each (`:29`, 120 s); `memories` = `content memories --json` (`:30`, 60 s, absent → `{}`);
@@ -214,7 +215,7 @@ impl ExportRender {
     }
 
     /// Drops the held render only while it is still `sha`: a later probe's render stays.
-    fn release(&self, sha: &str) {
+    pub fn release(&self, sha: &str) {
         let mut slot = self.slot();
         if slot.as_ref().is_some_and(|r| r.sha == sha) {
             *slot = None;
@@ -514,8 +515,10 @@ pub fn publish(proc: &dyn Proc, wiki: &str, sha: &str) -> Result<String, String>
     Err(format!("git push refused or failed: {last}"))
 }
 
-/// The runner of [`TOUCH`]: the mirror's mtime bumped.
-pub fn touch(wiki: &str) -> Result<String, String> {
+/// The runner of [`TOUCH`]: the mirror's mtime bumped. Only a pass with nothing left to write asks
+/// for it, so the held render is dropped.
+pub fn touch(wiki: &str, held: &ExportRender) -> Result<String, String> {
+    held.clear();
     let out = std::path::Path::new(wiki).join(REL);
     std::fs::OpenOptions::new().append(true).open(&out).and_then(|f| f.set_modified(std::time::SystemTime::now())).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok("touched".into())
