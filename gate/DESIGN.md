@@ -504,7 +504,13 @@ not a retry: it is the one discriminating run `law-a-flipping-test-is-disabled-b
 prescribes, once per gate, and both results are recorded against the tree.
 
 Each failing test is judged on the rerun output: **flip** (a `PASS [` / `... ok` line for it),
-**red-twice** (named failing again), **unproven** (neither; treated as red).
+**slow-kill** (a flip whose first red was a nextest `TIMEOUT`), **red-twice** (named failing
+again), **unproven** (neither; treated as red).
+
+* A slow-kill is the host's load, not the test's nondeterminism: no fix bead, no registry row,
+  not counted against the flip cap, and the verdict stands without it. It is a gate fault
+  (`law-gate-earns-its-place`), counted as `spira_gate_test_reruns{result="slow-kill"}`; two or
+  more in one run are a host stall (`result="host-stall"`, rerun entry `<test>:timeout/stall`).
 
 * A flip with a test id (`ports::flip_test_id`) gets what the round gives one
   (`flip.rs`, shared with `batcher-cut`): a fix bead filed `--for batcher`, then a seven-day
