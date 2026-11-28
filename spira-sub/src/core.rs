@@ -1169,6 +1169,16 @@ mod tests {
         assert!(c.flush_due(Mode::Spending).lines.is_empty());
     }
 
+    #[test_id(tshkvms)]
+    #[test]
+    fn a_pending_chatter_line_outlives_a_clear_of_its_topic() {
+        let (mut c, clock) = core();
+        batched(&mut c, "progress/+");
+        chat(&mut c, "progress/sp-a", json!({"note": "n"}));
+        c.message("progress/sp-a", b"", false, Mode::Spending);
+        assert_eq!(at_due(&mut c, &clock).lines, ["[batch] n=1 since 1970-01-01T00:16:40Z\n[sub:s1] progress/sp-a note=n"]);
+    }
+
     #[test_id(t0aftrt)]
     #[test]
     fn a_cleared_topic_leaves_its_batch_and_its_next_value_is_news() {
