@@ -122,6 +122,11 @@ pub struct Ctx<'a> {
     pub incident_sh: &'a str,
 }
 
+/// No lock is stalling the queue: ends the alarm that named the holders.
+pub fn unstalled(incident_sh: &str, run_dir: &Path) {
+    incident::clear_ended(incident_sh, run_dir, |r| r == "incident:queue-lock-holders");
+}
+
 /// Called only once a stall is established. Files nothing when no lock is held: then the
 /// stall is not a lock stall and the throttle's own finding stands alone.
 pub fn run(now: i64, stalled_for: &str, ctx: &Ctx) {
@@ -129,6 +134,7 @@ pub fn run(now: i64, stalled_for: &str, ctx: &Ctx) {
     let hs = holders(ctx.proc_root, &locks, now);
     if hs.is_empty() {
         log(&format!("watchtower: lock-holders-check — stalled ({stalled_for}) but none of {} lock files is held", locks.len()));
+        unstalled(ctx.incident_sh, ctx.run);
         return;
     }
     let suspects = hs.iter().filter(|h| h.suspect()).count();

@@ -123,6 +123,42 @@ fn alarm_if_due_with(run_dir: &std::path::Path, now: i64, f: &Finding, call: imp
     call(f)
 }
 
+/// The references the intake holds an alarm for, read from its state file.
+pub fn noted(run_dir: &std::path::Path) -> Vec<String> {
+    ::incident::alarm::references(&std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default())
+}
+
+/// Tells the intake (`incident.sh alarm --clear`) that each held reference `ended` picks has
+/// ended. A detector calls it only on a positive reading: a probe that could not read ends
+/// nothing. Nothing is started when none is held, and a clear that fails leaves the reference
+/// held, for the next pass. False when one failed.
+pub fn clear_ended(incident_sh: &str, run_dir: &std::path::Path, ended: impl Fn(&str) -> bool) -> bool {
+    clear_ended_with(run_dir, ended, |reference| clear(incident_sh, reference))
+}
+
+fn clear_ended_with(run_dir: &std::path::Path, ended: impl Fn(&str) -> bool, mut call: impl FnMut(&str) -> Result<(), String>) -> bool {
+    let mut all = true;
+    for reference in noted(run_dir).iter().filter(|r| ended(r)) {
+        if let Err(e) = call(reference) {
+            crate::log::log(&format!("watchtower: {reference} ended but was not cleared: {e}"));
+            all = false;
+        }
+    }
+    all
+}
+
+/// `incident.sh alarm --clear <reference>`, held by the intake or not.
+pub fn clear(incident_sh: &str, reference: &str) -> Result<(), String> {
+    if !is_usable(incident_sh) {
+        return Err(format!("{incident_sh} is not readable"));
+    }
+    // FORK-EDGE: the same shim `run_verb` runs
+    let mut cmd = spira_config::bounded::bounded("bash");
+    cmd.envs(spira_config::release_env::child_path_env_for_process().map_err(|e| e.to_string())?);
+    let status = cmd.arg(incident_sh).args(["alarm", "--clear", reference]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| e.to_string())?;
+    status.success().then_some(()).ok_or_else(|| format!("incident alarm --clear: {status}"))
+}
+
 #[derive(Debug, PartialEq)]
 pub enum AlarmOutcome {
     Noted,
@@ -270,5 +306,23 @@ mod tests {
     #[test]
     fn is_usable_false_for_a_missing_path() {
         assert!(!is_usable("does/not/exist/incident.sh"));
+    }
+
+    #[test_id(teul6ln)]
+    #[test]
+    fn only_a_held_reference_that_ended_is_cleared_and_a_failed_clear_is_said() {
+        let d = testkit::TempDir::new("wt-clear-ended");
+        std::fs::write(d.join("incident-alarms.tsv"), "incident:a\t1\t1\ta\nincident:b\t1\t1\tb\n").unwrap();
+        let mut asked = Vec::new();
+        let mut ask = |ended: &str, answer: Result<(), String>| {
+            clear_ended_with(d.path(), |r| r == ended, |r| {
+                asked.push(r.to_string());
+                answer.clone()
+            })
+        };
+        assert!(ask("incident:never-held", Ok(())));
+        assert!(ask("incident:b", Ok(())));
+        assert!(!ask("incident:a", Err("broker down".into())));
+        assert_eq!(asked, ["incident:b", "incident:a"], "nothing is started for a reference the intake does not hold");
     }
 }

@@ -106,7 +106,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("watch.skew", &["watch.skew.observe", "watch.skew.escalate", "watch.skew.log", "watch.skew.refresh"]),
     ("watch.refusals", &["watch.refusals.observe", "watch.refusals.file"]),
     ("watch.runtime", &["watch.runtime.observe", "watch.runtime.file_bump", "watch.runtime.metrics", "watch.runtime.log"]),
-    ("watch.tower", &["watch.tower.observe", "watch.tower.prompt", "watch.tower.alarm", "watch.tower.drain_check", "watch.tower.log"]),
+    ("watch.tower", &["watch.tower.observe", "watch.tower.prompt", "watch.tower.alarm", "watch.tower.clear", "watch.tower.drain_check", "watch.tower.log"]),
     ("watch.mend", &["watch.mend.observe", "watch.mend.log_append", "watch.mend.lift_stop"]),
     ("broker.exec", &["broker.exec.observe", "broker.exec.run"]),
     ("lc.ship", &["lc.ship.observe", "lc.ship.drain", "lc.ship.drain_snapshot"]),

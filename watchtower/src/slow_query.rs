@@ -80,6 +80,7 @@ pub fn run(run_dir: &Path, log_path: &Path, db: &str, home_repo: &str, incident_
     let shapes = group(&text);
     if shapes.is_empty() {
         log("watchtower: slow-query-check — nothing new");
+        incident::clear_ended(incident_sh, run_dir, |r| r == "incident:slow-query");
         return;
     }
     if !incident::is_usable(incident_sh) {

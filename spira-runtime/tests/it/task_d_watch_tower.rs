@@ -30,6 +30,7 @@ fn rig(seed: u64, world: World) -> TaskRig {
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
         .double(PROMPT, |_| Ok("{}".into()))
         .double(ALARM, |_| Ok("{}".into()))
+        .double(CLEAR, |_| Ok("{}".into()))
         .double(DRAIN_CHECK, |_| Ok("{}".into()))
         .double(LOG, |l| Ok(l.into()));
     r.tick(stream, kind).unwrap();
@@ -159,4 +160,21 @@ fn a_carry_from_before_invocations_loads_and_restarts_the_unit_age() {
     let (next, acts) = decide(&old, &snap, 1000 * 1000 + 40 * 60_000, &config());
     assert!(acts.iter().all(|a| a.name != ALARM));
     assert_eq!(next.failed_units["spira-gate-prod.service"].first_seen, 1000 + 40 * 60);
+}
+
+#[test_id(t339p1i)]
+#[test]
+fn a_condition_read_as_ended_is_cleared_and_its_return_is_raised_at_once() {
+    let w = Arc::new(Mutex::new(failing()));
+    let mut r = rig(1, w.clone());
+    r.advance(2 * CADENCE_MS).unwrap();
+    assert_eq!((asked(&r, ALARM).len(), asked(&r, CLEAR).len()), (1, 0));
+    let reference = "incident:failed-unit-spira-gate-prod.service".to_string();
+    *w.lock().unwrap() = Snapshot { ended: vec![reference.clone()], ..nominal() };
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(asked(&r, CLEAR), [reference]);
+    *w.lock().unwrap() = failing();
+    r.advance(2 * CADENCE_MS).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(asked(&r, ALARM).len(), 2, "well inside the reminder window");
 }

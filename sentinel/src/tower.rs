@@ -39,11 +39,11 @@ pub fn run(check: &str) -> Result<String, String> {
         "throttle-check" => throttle_check(n, &run)?,
         "czar-outcome-check" => {
             let cfg = czar_outcome::Cfg { outcome_mins: reg_i64("SPIRA_CZAR_OUTCOME_MINS")?, unclaimed_mins: reg_i64("SPIRA_CZAR_UNCLAIMED_MINS")?, label: reg("SPIRA_CZAR_LABEL")?, lookback_hours: reg_i64("SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS")? };
-            czar_outcome::run(n, &client()?, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &cfg);
+            czar_outcome::run(n, &client()?, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &cfg);
         }
         "pr-stall-check" => {
             let cfg = pr_stall::Cfg { stall_secs: reg_i64("SPIRA_PR_STALL_MINS")? * 60, gh_bin: reg("SPIRA_GH")?, gh_timeout: Duration::from_secs(getenv_i64("GH_TIMEOUT", 120) as u64) };
-            pr_stall::run(n, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &cfg);
+            pr_stall::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &cfg);
         }
         "lock-holders-check" => return lock_holders_check(n, &run),
         "release-skew-check" => {
@@ -60,7 +60,7 @@ pub fn run(check: &str) -> Result<String, String> {
         }
         "sccache-wedge-check" => {
             let cfg = sccache_wedge::Cfg { sccache: getenv("SPIRA_SCCACHE_BIN").unwrap_or_else(|| "sccache".into()), stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, cmd_timeout_secs: getenv_i64("SPIRA_SCCACHE_CMD_TIMEOUT", 30).max(1) as u64 };
-            sccache_wedge::run(n, Path::new(system_paths::PROC), &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &cfg);
+            sccache_wedge::run(n, Path::new(system_paths::PROC), &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &cfg);
         }
         "load-fence-check" => {
             let cfg = load_fence::Cfg {
@@ -77,7 +77,7 @@ pub fn run(check: &str) -> Result<String, String> {
         }
         "dolt-drop-check" => {
             let log = getenv("SPIRA_DOLT_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("dolt-beads.log"));
-            dolt_drop::run(&log, &getenv("SPIRA_DB").unwrap_or_default(), &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".into()), &resolved_incident_sh(), getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5).max(1) as usize, getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30).max(1) as usize);
+            dolt_drop::run(&log, &run, &getenv("SPIRA_DB").unwrap_or_default(), &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".into()), &resolved_incident_sh(), getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5).max(1) as usize, getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30).max(1) as usize);
         }
         "drift-check" => {
             drift::run(n, &drift::checkout_target(getenv("SPIRA_REPO"), getenv("SPIRA_RELEASE")).unwrap_or_default(), &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &resolved_incident_sh(), &run);
@@ -95,7 +95,7 @@ fn throttle_check(n: i64, run: &Path) -> Result<(), String> {
     let repo = getenv("SPIRA_TC_REPO").or_else(|| getenv("SPIRA_REPO"));
     let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| repo.as_deref().and_then(git::spira_landref));
     let override_off = reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")? == "off";
-    let ctx = throttle::Ctx { db: &db, home_repo: &home_repo, incident_sh: &inc, stamp: &stamp, override_off, repo: repo.as_deref(), land_ref: land_ref.as_deref(), land_ref_default_for_log: "origin/main" };
+    let ctx = throttle::Ctx { run, db: &db, home_repo: &home_repo, incident_sh: &inc, stamp: &stamp, override_off, repo: repo.as_deref(), land_ref: land_ref.as_deref(), land_ref_default_for_log: "origin/main" };
     throttle::run(n, &cfg, &ctx);
     Ok(())
 }
@@ -109,6 +109,7 @@ fn lock_holders_check(n: i64, run: &Path) -> Result<String, String> {
     };
     let since = throttle::minutes_since_last_landed(n);
     if depth == 0 || since.is_some_and(|m| m < stall_mins) {
+        lock_holders::unstalled(&resolved_incident_sh(), run);
         return Ok(format!("watchtower: lock-holders-check — no stall (depth={depth} since_land={}m)", throttle::disp(since)));
     }
     let queue_dir = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);

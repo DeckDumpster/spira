@@ -26,7 +26,8 @@ pub fn peak(by: &BTreeMap<String, usize>, window: usize) -> Option<(String, usiz
     by.iter().rev().take(window).max_by_key(|(_, c)| **c).map(|(m, c)| (m.clone(), *c))
 }
 
-pub fn run(log_path: &Path, db: &str, home_repo: &str, incident_sh: &str, window: usize, threshold: usize) {
+pub fn run(log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, window: usize, threshold: usize) {
+    let ended = || incident::clear_ended(incident_sh, run_dir, |r| r == "incident:dolt-client-drop-burst");
     let Ok(bytes) = std::fs::read(log_path) else {
         log("watchtower: dolt-drop-check — no dolt log");
         return;
@@ -35,10 +36,12 @@ pub fn run(log_path: &Path, db: &str, home_repo: &str, incident_sh: &str, window
     let text = String::from_utf8_lossy(&bytes[start..]).into_owned();
     let Some((minute, n)) = peak(&per_minute(&text), window) else {
         log("watchtower: dolt-drop-check — no drop warnings");
+        ended();
         return;
     };
     if n < threshold {
         log(&format!("watchtower: dolt-drop-check — peak {n}/min below {threshold}"));
+        ended();
         return;
     }
     if !incident::is_usable(incident_sh) {

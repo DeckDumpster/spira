@@ -84,10 +84,14 @@ fn sccache(cfg: &Cfg, arg: &str) -> String {
     }
 }
 
-pub fn run(now: i64, proc_root: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
+pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
     let s = scan(proc_root, now);
     if !wedged(&s, cfg.stale_secs) {
         log(&format!("watchtower: sccache-wedge-check — ok ({} client(s), {} rustc)", s.clients.len(), s.rustc));
+        // A process table that cannot be read scans as healthy, and ends nothing.
+        if fs::read_dir(proc_root).is_ok() {
+            incident::clear_ended(incident_sh, run_dir, |r| r == "incident:sccache-wedge");
+        }
         return;
     }
     let oldest = s.clients.iter().map(|c| c.age_s).max().unwrap_or(0);

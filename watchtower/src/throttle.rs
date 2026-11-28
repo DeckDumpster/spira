@@ -109,6 +109,7 @@ pub fn disp(v: Option<i64>) -> String {
 }
 
 pub struct Ctx<'a> {
+    pub run: &'a Path,
     pub db: &'a str,
     pub home_repo: &'a str,
     pub incident_sh: &'a str,
@@ -119,6 +120,11 @@ pub struct Ctx<'a> {
     pub land_ref_default_for_log: &'a str,
 }
 
+/// Ends each `incident:queue-throttle-<name>` alarm the intake holds.
+fn end(ctx: &Ctx, names: &[&str]) {
+    incident::clear_ended(ctx.incident_sh, ctx.run, |r| r.strip_prefix("incident:queue-throttle-").is_some_and(|n| names.contains(&n)));
+}
+
 /// Gathers, decides and performs the side effects (stamp write/remove, incident filing),
 /// logging exactly the lines the bash logged. `world.halted` and the incident.sh presence
 /// guard are checked by the caller (`main.rs`) — shared by all four checks.
@@ -126,6 +132,7 @@ pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
     if ctx.override_off {
         let _ = std::fs::remove_file(ctx.stamp);
         log("watchtower: throttle-check — override=off, admission not throttled");
+        end(ctx, &["engaged", "stall"]);
         return;
     }
 
@@ -136,7 +143,15 @@ pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
     let since_land = minutes_since_last_landed(now);
     let already_throttled = ctx.stamp.is_file();
 
-    match decide(depth, since_land, already_throttled, cfg) {
+    let decided = decide(depth, since_land, already_throttled, cfg);
+    match decided {
+        Primary::HighDepthDrainOk { .. } => end(ctx, &["stall", "lifted"]),
+        Primary::HighDepthDrainZero => {}
+        Primary::Lift => end(ctx, &["engaged", "stall"]),
+        Primary::NoAction { throttled: true } => end(ctx, &["stall"]),
+        Primary::NoAction { throttled: false } => end(ctx, &["engaged", "stall"]),
+    }
+    match decided {
         Primary::HighDepthDrainOk {
             already_throttled: true,
         } => {
@@ -363,6 +378,7 @@ mod tests {
         let stamp = dir.path().join("queue-throttled");
         std::fs::write(&stamp, "since=x\n").unwrap();
         let ctx = Ctx {
+            run: dir.path(),
             db: "",
             home_repo: "",
             incident_sh: "",
