@@ -1903,6 +1903,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("forge ami-log", &["builder"]),
     ("forge ami-push", &["builder"]),
     ("forge ami-delete", &["builder"]),
+    ("forge ami-at", &["builder"]),
     ("hel --dry-run", &["ops", "czar"]),
     ("mender start", &["mender"]),
     ("mender pack", &["mender"]),
@@ -2449,6 +2450,10 @@ pub enum ForgeOp {
     Delete { branch: String },
 }
 
+fn is_hex_tip(tip: &str) -> bool {
+    (7..=64).contains(&tip.len()) && tip.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 pub fn forge_op(bound: &str, args: &[String]) -> Result<ForgeOp, (i32, String)> {
     let candidate = |b: &str| -> Result<String, (i32, String)> {
         let prefix = format!("spira-round-candidate/{bound}-");
@@ -2460,9 +2465,11 @@ pub fn forge_op(bound: &str, args: &[String]) -> Result<ForgeOp, (i32, String)> 
         ["ami-dispatch", b] => Ok(ForgeOp::Verb { verb: "ami-dispatch", args: vec![candidate(b)?] }),
         ["ami-dispatch", b, "force"] => Ok(ForgeOp::Verb { verb: "ami-dispatch", args: vec![candidate(b)?, "force".to_string()] }),
         ["ami-delete", b] => Ok(ForgeOp::Delete { branch: candidate(b)? }),
-        ["ami-push", b, tip] if (7..=64).contains(&tip.len()) && tip.chars().all(|c| c.is_ascii_hexdigit()) => Ok(ForgeOp::Push { branch: candidate(b)?, tip: tip.to_string() }),
+        ["ami-push", b, tip] if is_hex_tip(tip) => Ok(ForgeOp::Push { branch: candidate(b)?, tip: tip.to_string() }),
         ["ami-log", run, n] if run.chars().all(|c| c.is_ascii_digit()) && n.chars().all(|c| c.is_ascii_digit()) => Ok(ForgeOp::Verb { verb: "ami-log", args: vec![run.to_string(), n.to_string()] }),
-        _ => Err(usage("forge", "want ami-result|ami-delete <candidate-branch>, ami-dispatch <candidate-branch> [force], ami-push <candidate-branch> <tip>, or ami-log <run-id> <lines>")),
+        // The prefix comes from the bound bead, so a caller can list no other bead's runs.
+        ["ami-at", tip] if is_hex_tip(tip) => Ok(ForgeOp::Verb { verb: "ami-at", args: vec![format!("spira-round-candidate/{bound}-"), tip.to_string()] }),
+        _ => Err(usage("forge", "want ami-result|ami-delete <candidate-branch>, ami-dispatch <candidate-branch> [force], ami-push <candidate-branch> <tip>, ami-log <run-id> <lines>, or ami-at <tip>")),
     }
 }
 
@@ -3412,6 +3419,23 @@ mod tests {
             assert!(super::forge_op("sp-95s21z.2", &refused).is_err(), "{refused:?}");
         }
         let op = super::op_key("forge", &v(&["ami-result", own]));
+        assert!(super::permitted(&op, Some("builder"), false).is_ok());
+        assert!(super::permitted(&op, Some("groomer"), false).is_err());
+    }
+
+    #[test_id(t0vph7m)]
+    #[test]
+    fn ami_at_lists_runs_under_the_bound_beads_prefix_only() {
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::forge_op("sp-95s21z.2", &v(&["ami-at", "0123456789abcdef"])).unwrap(),
+            super::ForgeOp::Verb { verb: "ami-at", args: v(&["spira-round-candidate/sp-95s21z.2-", "0123456789abcdef"]) }
+        );
+        for refused in [v(&["ami-at"]), v(&["ami-at", "main"]), v(&["ami-at", "012345"]), v(&["ami-at", "--limit"]), v(&["ami-at", "spira-round-candidate/sp-other-", "0123456789abcdef"])] {
+            let (_, said) = super::forge_op("sp-95s21z.2", &refused).unwrap_err();
+            assert!(said.contains("or ami-at <tip>"), "{refused:?}: {said}");
+        }
+        let op = super::op_key("forge", &v(&["ami-at", "0123456789abcdef"]));
         assert!(super::permitted(&op, Some("builder"), false).is_ok());
         assert!(super::permitted(&op, Some("groomer"), false).is_err());
     }

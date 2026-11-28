@@ -1,5 +1,0 @@
-removed_tasks = ["round-duty", "asks"]
-removed = ["spira.runtime_asks_secs", "spira.runtime_round_duty_secs", "spira.round_min", "spira.round_due_remind", "spira.round_idle_cut", "spira.halt_page_after", "spira.design_asks_repeat"]
-
-[replaced.spira]
-mail_readers = "concierge="

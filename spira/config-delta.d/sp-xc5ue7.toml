@@ -1,3 +1,0 @@
-# Reaches only a config that lacks the key; a live value stands.
-[spira]
-watchdog_bound_secs = 180

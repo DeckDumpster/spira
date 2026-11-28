@@ -11,7 +11,7 @@ use spira_pub::link::sleep_until_readable;
 
 use crate::client::{self, Acker, Receiving};
 use crate::protocol::Delivery;
-use crate::transcript::Watching;
+use crate::transcript::{self, Watching};
 
 /// The newest revision answered. A server on 2026-07-28 or later is silently not registered as
 /// a channel.
@@ -141,6 +141,7 @@ fn relay(receiving: &mut Receiving, unacked: &Mutex<Unacked>, out: &Out<impl Wri
 
 /// Starts the two threads that feed the session: one reads `run`, one watches the transcript.
 fn attach(session: Session, out: Out<impl Write + Send + 'static>, note: Note, ended: Sender<Result<(), String>>) -> Result<(), String> {
+    let run = session.run.clone();
     let watching = Watching::new(session.run, session.projects)?;
     let fd = watching.fd();
     let unacked = Arc::new(Mutex::new(Unacked { watching, acker: None }));
@@ -153,7 +154,8 @@ fn attach(session: Session, out: Out<impl Write + Send + 'static>, note: Note, e
         unacked.ack(acked, &noting);
     })?;
     aside("spira-sub-deliveries", move || {
-        let refused = client::serve_channel(&session.socket, &mut |n| note(n), &mut |receiving| relay(receiving, &unacked, &out, &note, &ended));
+        let recorded = || transcript::read_record(&run).map(|r| r.id);
+        let refused = client::serve_channel(&session.socket, recorded, &mut |n| note(n), &mut |receiving| relay(receiving, &unacked, &out, &note, &ended));
         // Superseded, it stays up for the client: only stdin closing ends it.
         if let Err(why) = refused {
             let _ = ended.send(Err(why));

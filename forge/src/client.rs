@@ -195,6 +195,7 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, cmd: &str, repo: &Path, args: &[St
         "dispatch" => crate::cmds::dispatch(gh, repo, workflow, arg(args, 0), arg(args, 1)),
         "ami-runs" => ami_runs(gh, repo),
         "ami-result" => ami_result(gh, repo, arg(args, 0)),
+        "ami-at" => ami_at(gh, repo, arg(args, 0), arg(args, 1)),
         "ami-log" => ami_log(gh, repo, arg(args, 0), arg(args, 1).parse().unwrap_or(40)),
         "ami-dispatch" => ami_dispatch(gh, repo, arg(args, 0), arg(args, 1)),
         "variable-set" => variable_set(gh, repo, arg(args, 0), input.unwrap_or_default()),

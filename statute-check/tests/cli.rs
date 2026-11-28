@@ -41,7 +41,7 @@ fn an_unattributed_suite_red_in_two_rounds_is_governed_by_the_flipping_test_stat
     let (code, out) = check(&["suite red unattributed in two rounds with different members"]);
     assert_eq!(code, 0);
     assert!(out.contains("law-a-flipping-test-is-disabled-by-a-registry-row\n"), "{out}");
-    assert!(out.contains("A test that fails then passes on an unchanged tree is disabled"), "full text follows the slug");
+    assert!(out.contains("that fails then passes on an unchanged tree is disabled"), "full text follows the slug");
 }
 
 #[test_id(tejf6m0)]
@@ -68,7 +68,7 @@ fn the_first_queue_rework_is_refused_with_the_law_and_the_retry_passes_with_it_a
     let first: serde_json::Value = serde_json::from_str(&hook(&d, &env, cmd)).unwrap();
     assert_eq!(first["decision"], "block");
     let reason = first["reason"].as_str().unwrap();
-    for want in ["law-a-flipping-test-is-disabled-by-a-registry-row", "law-a-provisional-member-leaves-on-its-gate-red"] {
+    for want in ["law-a-flipping-test-is-disabled-by-a-registry-row", "law-a-round-lands-only-on-a-green-pass"] {
         assert!(reason.contains(want), "{want} missing: {reason}");
     }
     assert!(!reason.contains("law-never-derive-an-id-from-output"), "an unrelated statute is not shown");

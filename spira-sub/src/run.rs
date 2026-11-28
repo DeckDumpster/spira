@@ -469,7 +469,7 @@ impl Server {
                 self.sample(&state, Happened::Held);
                 return Reply::Done { out: String::new(), warning: None };
             }
-            Request::Follow | Request::Receive | Request::Channel => return Reply::Refused(format!("{} is not a one-reply command", request.name())),
+            Request::Follow | Request::Receive { .. } | Request::Channel { .. } => return Reply::Refused(format!("{} is not a one-reply command", request.name())),
             Request::Ack { .. } => return Reply::Refused("ack is sent on the receive stream that carried the delivery".to_string()),
         };
         let confirmed = match ticket {
@@ -502,13 +502,18 @@ impl Server {
         }
         state.next_reader += 1;
         let id = state.next_reader;
-        // What the replay holds has been given to nobody, so every reader gets it.
+        // The replay goes to every reader, even a `follow` that had what a new session is owed.
         state.readers.push(Reader { id, lines: tx, receiving, socket });
-        if request == Request::Channel {
+        if matches!(request, Request::Channel { .. }) {
             state.greet(&self.name);
         }
+        let changed_reader = match request {
+            Request::Receive { session } | Request::Channel { session } => state.core.reader_session(session).changed,
+            _ => false,
+        };
         let mode = state.mode();
-        let replay = state.core.attach(mode);
+        let mut replay = state.core.attach(mode);
+        replay.changed |= changed_reader;
         self.apply(&mut state, replay);
         (id, rx)
     }
@@ -562,7 +567,7 @@ impl Server {
         };
         let receiving = match request {
             Request::Follow => false,
-            Request::Receive | Request::Channel => true,
+            Request::Receive { .. } | Request::Channel { .. } => true,
             other => {
                 let answer = self.command(other);
                 return reply(&mut stream, &answer);
@@ -894,7 +899,7 @@ mod tests {
         let due = || server.lock().reading_due_ms();
         assert_eq!(due(), None, "nobody attached");
 
-        let (_, lines) = server.attach(Request::Channel, None);
+        let (_, lines) = server.attach(Request::Channel { session: None }, None);
         assert_eq!(due(), Some(1_900_000), "the greeting is owed");
         let greeting: Delivery = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
         server.ack(greeting.seq);
@@ -923,7 +928,7 @@ mod tests {
             let out = state.core.message("release/active", format!(r#"{{"release":"{release}"}}"#).as_bytes(), true, mode);
             server.apply(&mut state, out);
         };
-        let (_, receiver) = server.attach(Request::Receive, None);
+        let (_, receiver) = server.attach(Request::Receive { session: None }, None);
         counted();
 
         say("r1");

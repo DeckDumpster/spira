@@ -109,6 +109,20 @@ fn a_restarted_notifier_republishes_every_tracked_pr_to_a_broker_that_kept_nothi
     assert_eq!(retained_state(&broker, "pr/r/7").0, "OPENED");
 }
 
+#[test_id(tqjvoha)]
+#[test]
+fn a_restarted_notifier_republishes_the_failing_checks_of_a_red_pr() {
+    let red = forge(RepoObs { open: Some(vec![OpenPr { number: 7, status: "red".into(), title: "t7".into(), fail: "build".into() }]), ..RepoObs::default() });
+    let carry = serde_json::to_string(&decide(&PrNotify { interval_ms: 1, deploy_giveup_secs: 100 }, &Carry::default(), &red, 50).0).unwrap();
+    let broker = Broker::up();
+    let restarted = topics(broker.socket());
+    restarted.track(&carry);
+    restarted.flush(FLUSH).unwrap();
+    let held = broker.retained("pr/r/7");
+    let said: serde_json::Value = serde_json::from_str(&held.first().expect("nothing retained on pr/r/7").1).unwrap();
+    assert_eq!((said["state"].as_str(), said["fail"].as_str()), (Some("FAIL RED"), Some("build")), "{said}");
+}
+
 #[test_id(t1bu1wm)]
 #[test]
 fn with_the_broker_stopped_the_notifier_asks_for_what_it_asked_for_before() {
