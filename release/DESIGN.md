@@ -260,6 +260,13 @@ After a successful flip `activate` runs the new release's own `bin/unit-ensure`,
 and enables the units the release adds (`switch` only rewrites units already on disk). Its
 failure is an activation error, never a silent miss; the release stays active.
 
+Once restarts have settled, a release that ships
+`spira/claude-plugins/.claude-plugin/marketplace.json` has its own
+`bin/spira-install --channel-plugin` run, which installs the `spira-sub` channel plugin into the
+coding agent client (`spira-install` is run rather than linked: `install` depends on `release`).
+A failure is a `release: WARN:` line and never undoes the activation; `doctor` fails until the
+client lists the plugin. `install-tarball` does not run it.
+
 ### Retiring a key or a task
 
 `spira-config retire spira.<key> --bead <id>` and `spira-config retire --task <name> --bead <id>`, run in the worktree,

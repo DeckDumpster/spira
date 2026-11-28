@@ -18,6 +18,8 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const CURRENT: &str = "current";
+/// Where a release that ships the channel plugin lists it.
+const MARKETPLACE_MANIFEST: &str = "spira/claude-plugins/.claude-plugin/marketplace.json";
 const HISTORY: &str = "history";
 const HOTFIX: &str = "hotfix";
 /// History is a rollback stack, not an audit log: the oldest entries go past this depth.
@@ -121,10 +123,12 @@ pub struct Ctx<'a> {
     pub warm_wait: Duration,
     /// The pause between warm-up attempts.
     pub warm_pause: Duration,
-    /// Where the lines that state a measurement go.
+    /// Where the lines that state a measurement, and a post-activation warning, go.
     pub report: &'a dyn Fn(&str),
     /// Installs the units the new release adds: [`ensure_new_units`], which runs its `unit-ensure`.
     pub unit_ensure: &'a dyn Fn(&Config, &str) -> Result<(), String>,
+    /// Gives the client the channel plugin the new release ships: [`install_channel_plugin`].
+    pub channel_plugin: &'a dyn Fn(&Config, &str) -> Result<(), String>,
     /// Collects the envs a switch supersedes; `None` collects nothing.
     pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
@@ -614,6 +618,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
     if install_new {
         start_changed_triggers(ctx, &rendered, &roots, &mut out);
+        give_channel_plugin(ctx, &rel, sha);
     }
     Ok(out)
 }
@@ -633,6 +638,17 @@ fn start_changed_triggers(ctx: &Ctx, rendered: &[(String, String, String, bool)]
             Ok(()) => out.started.push(format!("{unit} ({why})")),
             Err(e) => eprintln!("release: WARN: could not start {unit} ({why}): {e}"),
         }
+    }
+}
+
+/// Runs `ctx.channel_plugin` for a release that ships the plugin's marketplace; a failure is
+/// warned of and never undoes the activation.
+fn give_channel_plugin(ctx: &Ctx, rel: &Path, sha: &str) {
+    if !rel.join(MARKETPLACE_MANIFEST).is_file() {
+        return;
+    }
+    if let Err(e) = (ctx.channel_plugin)(ctx.cfg, sha) {
+        (ctx.report)(&format!("release: WARN: {sha} is active; the spira-sub channel plugin was not installed: {e}"));
     }
 }
 
@@ -1026,24 +1042,42 @@ fn switch_with_config(ctx: &Ctx, sha: &str, txn: Option<&Txn>, install_new: bool
 /// has nothing to install them with and is skipped.
 pub fn ensure_new_units(cfg: &Config, sha: &str) -> Result<(), String> {
     let rel = verify::release_dir(cfg, sha)?;
-    let bin = rel.join("bin/unit-ensure");
-    if !fsutil::is_executable(&bin) {
+    if !fsutil::is_executable(&rel.join("bin/unit-ensure")) {
         return Ok(());
     }
-    // batch-job: installs and starts whatever units are new, bounded at 120 s by timeout(1)
+    let status = run_new_release(cfg, &rel, "unit-ensure", "--retire")?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!("{sha}: unit-ensure could not install its new units ({status})"))
+}
+
+/// Gives the client the channel plugin through the release's own `spira-install`, which this
+/// crate cannot link: `install` depends on it.
+pub fn install_channel_plugin(cfg: &Config, sha: &str) -> Result<(), String> {
+    let rel = verify::release_dir(cfg, sha)?;
+    let status = run_new_release(cfg, &rel, "spira-install", "--channel-plugin")?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!("{sha}: spira-install --channel-plugin failed ({status})"))
+}
+
+/// Runs the release's own `bin/<tool> <arg>` under its pre-activate environment, printing
+/// what it says.
+fn run_new_release(cfg: &Config, rel: &Path, tool: &str, arg: &str) -> Result<std::process::ExitStatus, String> {
+    let bin = rel.join("bin").join(tool);
+    // batch-job: installs what the new release adds, bounded at 120 s by timeout(1)
     let mut cmd = Command::new("timeout");
-    cmd.arg("120").arg(&bin).arg("--retire").env_remove("SPIRA_REPO");
-    for (k, v) in verify::pre_activate_env(cfg, &rel)? {
+    cmd.arg("120").arg(&bin).arg(arg).env_remove("SPIRA_REPO");
+    for (k, v) in verify::pre_activate_env(cfg, rel)? {
         cmd.env(k, v);
     }
     let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
     for l in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
         eprintln!("release: {l}");
     }
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(format!("{sha}: unit-ensure could not install its new units ({})", out.status))
+    Ok(out.status)
 }
 
 /// The unit whose `RefuseManualStop=yes` denies a restart job; `systemctl kill` plus its

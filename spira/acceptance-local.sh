@@ -277,7 +277,7 @@ testenv container up --name "$CNAME" --checkout "$_al_mount" >&2 || {
 testenv container exec --name "$CNAME" --user root bash -c '
 set -e
 install -D -m 0644 /workspace/spira/claude-plugins/managed-settings.json /etc/claude-code/managed-settings.json
-printf "#!/bin/sh\n[ \"\$1\" = plugin ] && exit 0\nexit 127\n" > /usr/local/bin/claude
+install -m 0755 /workspace/spira/acceptance-claude-stub.sh /usr/local/bin/claude
 ' || {
     printf 'acceptance-local: could not give the container a claude client and its managed settings\n' >&2
     exit 2

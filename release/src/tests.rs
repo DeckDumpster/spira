@@ -514,7 +514,7 @@ fn world_rolling_back_to_a() -> World {
 fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
     activate::rollback(&ctx)
 }
 
@@ -605,7 +605,7 @@ fn broker_running(w: &World) -> FakeSystemctl {
 fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
     activate::activate(&ctx, sha, None)
 }
 
@@ -647,7 +647,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
     };
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
     assert_eq!(activate::activate(&ctx, B, None).unwrap().restarted, [BROKER]);
 }
 
@@ -726,7 +726,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
     activate::rollback(&ctx)
 }
 
@@ -736,7 +736,7 @@ fn activate_publishing(w: &World, sc: &FakeSystemctl, sha: &str, socket: &Path) 
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
     activate::activate(&ctx, sha, None)
 }
 
@@ -833,7 +833,7 @@ fn world_activating_over_a_landed_hotfix() -> World {
 fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker };
     activate::activate(&ctx, A, None)
 }
 
@@ -1456,8 +1456,57 @@ fn activate_reading_within(w: &World, sc: &FakeSystemctl, reads: &FakeReads, ste
 
 fn activate_reporting(w: &World, sc: &FakeSystemctl, reads: &FakeReads, steady: Duration, warm_wait: Duration, report: &dyn Fn(&str)) -> Result<activate::Switched, String> {
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker };
     activate::activate(&ctx, A, None)
+}
+
+fn no_channel_plugin(_: &Config, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
+const MARKETPLACE_FILE: &str = "spira/claude-plugins/.claude-plugin/marketplace.json";
+
+/// Activates `A`, shipping `files` besides a changed unit, with `answer` as what the channel
+/// plugin step returns: the activation, each sha the step was handed, and what was reported.
+fn activate_shipping(files: &[&str], answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
+    let w = world_activating_a_changed_unit();
+    release_gains(&w, A, files);
+    let (sc, reads, nix) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), FakeNix::default());
+    let (asked, said) = (RefCell::new(vec![]), RefCell::new(vec![]));
+    let channel_plugin = |_: &Config, sha: &str| {
+        asked.borrow_mut().push(sha.to_string());
+        answer.map_err(str::to_string)
+    };
+    let report = |line: &str| said.borrow_mut().push(line.to_string());
+    let ctx = activate::Ctx { channel_plugin: &channel_plugin, report: &report, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let out = activate::activate(&ctx, A, None);
+    let current = activate::current(&w.cfg);
+    (out, asked.into_inner(), said.into_inner(), current)
+}
+
+#[test_id(tay6uhu)]
+#[test]
+fn activating_a_release_that_ships_the_channel_plugin_installs_it_once() {
+    let (out, asked, _, _) = activate_shipping(&[MARKETPLACE_FILE], Ok(()));
+    out.unwrap();
+    assert_eq!(asked, [A], "the plugin step runs once, for the activated release");
+}
+
+#[test_id(t7mdezx)]
+#[test]
+fn a_release_that_ships_no_channel_plugin_runs_no_plugin_step() {
+    let (out, asked, _, _) = activate_shipping(&[], Ok(()));
+    out.unwrap();
+    assert_eq!(asked, Vec::<String>::new());
+}
+
+#[test_id(tvudcw9)]
+#[test]
+fn a_failed_plugin_step_is_warned_of_and_the_activation_stands() {
+    let (out, _, said, current) = activate_shipping(&[MARKETPLACE_FILE], Err("claude exited 3"));
+    out.unwrap();
+    assert_eq!(current.as_deref(), Some(A));
+    assert!(said.iter().any(|l| l.starts_with("release: WARN: ") && l.contains("claude exited 3")), "{said:?}");
 }
 
 fn recorded_state(w: &World) -> Option<String> {
@@ -2794,7 +2843,7 @@ fn world_activating_a_flake_release() -> World {
 }
 
 fn ctx_with_nix<'a>(w: &'a World, sc: &'a FakeSystemctl, nix: &'a FakeNix, reads: &'a FakeReads) -> activate::Ctx<'a> {
-    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker }
+    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker }
 }
 
 fn activate_with_nix(w: &World, sc: &FakeSystemctl, nix: &FakeNix) -> Result<activate::Switched, String> {

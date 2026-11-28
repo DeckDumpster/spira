@@ -104,6 +104,7 @@ pub fn run(w: &dyn World) -> i32 {
             lines: {
                 let mut v = check_concierge_singleton(w);
                 v.extend(check_channel_managed_settings(w));
+                v.extend(check_channel_plugin_installed(w));
                 v
             },
         },
@@ -949,6 +950,25 @@ pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
             let msg = format!("{path} does not admit the spira-sub channel: {why}");
             let detail = spira_config::claude_channel::how_to_admit(path);
             // The install preflight must pass: the phase after it installs the plugin the file admits.
+            vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }]
+        }
+    }
+}
+
+/// The client's own answer: the managed file admitting the channel says nothing about whether
+/// the plugin is there to use it.
+pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
+    let releases = PathBuf::from(w.env("SPIRA_RELEASES").unwrap_or_default());
+    let marketplace = spira_config::claude_channel::marketplace_dir(&releases);
+    if !w.dir_exists(&marketplace) {
+        return Vec::new();
+    }
+    match w.claude_plugin_list().and_then(|list| spira_config::claude_channel::installed_from_current(&list, &releases)) {
+        Ok(()) => vec![ok(format!("the client has the spira-sub channel plugin from {}", marketplace.display()))],
+        Err(why) => {
+            let msg = format!("the client does not have the spira-sub channel plugin: {why}");
+            let detail = format!("Install it: {} --channel-plugin", releases.join("current/bin/spira-install").display());
+            // As for the managed settings: install's preflight must reach the phase that installs it.
             vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }]
         }
     }

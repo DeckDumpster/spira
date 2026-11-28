@@ -9,10 +9,13 @@
 //!
 //! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
 //!                       [--no-session-hook] [--system-user] [--proc-starts]
+//!                       [--channel-plugin]
 //!   --ephemeral skips the session hook and the channel plugin, which both write the client's
 //!   own user settings.
 //!   --system-user is standalone: root, phase 6.5 only.
 //!   --proc-starts is standalone: root, installs and starts spira-proc-starts.service only.
+//!   --channel-plugin is standalone: unprivileged, installs the spira-sub channel plugin only;
+//!   exits 2 when the client refuses. `release activate` runs it. --dry-run (--dry) prints.
 
 #[cfg(test)]
 #[macro_use]
@@ -37,19 +40,21 @@ struct Opts {
     no_session_hook: bool,
     system_user: bool,
     proc_starts: bool,
+    channel_plugin: bool,
 }
 
-fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { instance: None, dry: false, ephemeral: false, laptop: false, skip_build: false, no_session_hook: false, system_user: false, proc_starts: false };
-    for a in std::env::args().skip(1) {
+fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, String> {
+    let mut o = Opts { instance: None, dry: false, ephemeral: false, laptop: false, skip_build: false, no_session_hook: false, system_user: false, proc_starts: false, channel_plugin: false };
+    for a in args {
         match a.as_str() {
-            "--dry-run" => o.dry = true,
+            "--dry-run" | "--dry" => o.dry = true,
             "--ephemeral" => o.ephemeral = true,
             "--laptop" => o.laptop = true,
             "--skip-build" => o.skip_build = true,
             "--no-session-hook" => o.no_session_hook = true,
             "--system-user" => o.system_user = true,
             "--proc-starts" => o.proc_starts = true,
+            "--channel-plugin" => o.channel_plugin = true,
             s if s.starts_with("--") => return Err(format!("unknown flag: {s}")),
             s if o.instance.is_none() => o.instance = Some(s.to_string()),
             s => return Err(format!("extra argument: {s}")),
@@ -175,6 +180,16 @@ fn aerc_install_can_be_skipped(current: Option<&str>) -> bool {
     current.is_some_and(|s| aerc_reports_version(s, AERC_VERSION))
 }
 
+/// Puts `<home>/.local/bin`, where the client and the fetched tools live, ahead on `PATH`.
+fn put_local_bin_on_path(home: &str) -> PathBuf {
+    let bin = Path::new(home).join(".local/bin");
+    let path = std::env::var("PATH").unwrap_or_default();
+    if !path.split(':').any(|p| Path::new(p) == bin) {
+        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+    }
+    bin
+}
+
 /// Phase -1: put ~/.local/bin on PATH (for the doctor this process runs next), set dolt's
 /// metrics.disabled, and fetch every dependency doctor would otherwise FAIL on
 /// (law-install-installs-every-dependency, operator ruling 2026-10-03: install provides every
@@ -183,11 +198,7 @@ fn aerc_install_can_be_skipped(current: Option<&str>) -> bool {
 /// AERC_VERSION's comment — never built here, never a network fetch).
 fn dependencies(dry: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "HOME is unset".to_string())?;
-    let bin = Path::new(&home).join(".local/bin");
-    let path = std::env::var("PATH").unwrap_or_default();
-    if !path.split(':').any(|p| Path::new(p) == bin) {
-        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
-    }
+    let bin = put_local_bin_on_path(&home);
 
     let release_root = spira_config::release_env::release_root_for_process()?;
     build_spira_env(dry, &home, Some(&release_root))?;
@@ -704,7 +715,7 @@ fn main() -> ExitCode {
 }
 
 fn run_main() -> (ExitCode, Endpoint) {
-    let opts = match parse_args() {
+    let opts = match parse_args_from(std::env::args().skip(1)) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("install: {e}");
@@ -721,8 +732,30 @@ fn run_main() -> (ExitCode, Endpoint) {
     }
 }
 
+/// `--channel-plugin`: the channel plugin phase and nothing else; its exit code.
+fn standalone_channel_plugin(opts: &Opts, releases: &str, claude: Option<&str>, managed: &Path, warn: &mut dyn FnMut(&str)) -> u8 {
+    let it = ChannelPlugin { ephemeral: opts.ephemeral, dry: opts.dry, releases, claude, managed };
+    match channel_plugin_phase(it, warn) {
+        Ok(_) => 0,
+        Err(why) => {
+            eprintln!("install: phase channel plugin failed — {why}");
+            2
+        }
+    }
+}
+
 /// Every mode that runs in the declared environment.
 fn run_declared(opts: Opts) -> ExitCode {
+    if opts.channel_plugin {
+        let Ok(home) = std::env::var("HOME") else {
+            eprintln!("install: HOME is unset");
+            return ExitCode::from(2);
+        };
+        put_local_bin_on_path(&home);
+        let (releases, claude) = (nonempty_env("SPIRA_RELEASES").unwrap_or_default(), which_prog("claude"));
+        let managed = Path::new(system_paths::CLAUDE_MANAGED_SETTINGS);
+        return ExitCode::from(standalone_channel_plugin(&opts, &releases, claude.as_deref(), managed, &mut warn));
+    }
     let requested = opts.instance.clone().or_else(|| nonempty_env("SPIRA_INSTANCE"));
     let ephemeral = opts.ephemeral && requested.is_none();
     if let Some(p) = nonempty_env("CONFIGURE_PROD") {
@@ -2629,6 +2662,27 @@ mod channel_plugin_tests {
         let it = ChannelPlugin { ephemeral, dry: false, releases: "releases", claude: stub.to_str(), managed: &file };
         let result = channel_plugin_phase(it, &mut |line| warned.push_str(line));
         (result, std::fs::read_to_string(calls).unwrap_or_default(), warned)
+    }
+
+    /// `--channel-plugin` as a caller spells it, against a `claude` that records and exits `rc`.
+    fn standalone(flags: &[&str], rc: u8) -> (u8, String) {
+        let td = testkit::TempDir::new("channel-mode");
+        let (stub, calls) = (td.path().join("claude"), td.path().join("calls"));
+        testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
+        let opts = parse_args_from(flags.iter().map(|f| f.to_string())).unwrap();
+        assert!(opts.channel_plugin, "{flags:?}");
+        let code = standalone_channel_plugin(&opts, "releases", stub.to_str(), &td.path().join("managed.json"), &mut |_| {});
+        (code, std::fs::read_to_string(calls).unwrap_or_default())
+    }
+
+    #[test_id(tz52gji)]
+    #[test]
+    fn the_standalone_mode_asks_the_client_the_three_commands_and_exits_2_when_it_refuses() {
+        let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
+        let (code, calls) = standalone(&["--channel-plugin"], 0);
+        assert_eq!((code, calls.lines().collect::<Vec<_>>()), (0, want.iter().map(String::as_str).collect()));
+        assert_eq!(standalone(&["--channel-plugin"], 1).0, 2);
+        assert_eq!(standalone(&["--channel-plugin", "--dry"], 1), (0, String::new()));
     }
 
     #[test_id(tw8873k)]

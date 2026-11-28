@@ -1,14 +1,14 @@
 //! The install phase that gives the coding agent client the `spira-sub` channel plugin. It is
 //! left disabled for the user; only the Concierge's own session settings enable it.
 
-use spira_config::claude_channel::PLUGIN_ID;
+use spira_config::claude_channel::{marketplace_dir, PLUGIN_ID};
 use std::path::Path;
 
 /// `claude`'s arguments, in order. The client copies the plugin and keeps the marketplace path
 /// as given, so the path goes through `current` and never names one release. A re-run succeeds:
 /// `add` accepts a present marketplace, and `install` re-enables, so `disable` has work to do.
 pub fn commands(releases: &Path) -> [Vec<String>; 3] {
-    let marketplace = releases.join(release::activate::CURRENT).join("spira/claude-plugins").display().to_string();
+    let marketplace = marketplace_dir(releases).display().to_string();
     let argv = |words: &[&str]| words.iter().chain(&["--scope", "user"]).map(|w| w.to_string()).collect::<Vec<_>>();
     [
         argv(&["plugin", "marketplace", "add", &marketplace]),

@@ -65,6 +65,7 @@ pub struct Fake {
     pub env_files: RefCell<Vec<String>>,
     pub tool_versions: RefCell<BTreeMap<PathBuf, String>>,
     pub submission: RefCell<Option<String>>,
+    pub plugin_list: RefCell<Result<String, String>>,
     pub root_scan: RefCell<crate::ports::RootScan>,
     pub root_targets: RefCell<Vec<PathBuf>>,
 }
@@ -124,6 +125,7 @@ impl Default for Fake {
             env_files: RefCell::new(Vec::new()),
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
+            plugin_list: RefCell::new(Err("no fixture".into())),
             root_scan: RefCell::new(crate::ports::RootScan::Seen(Vec::new())),
             root_targets: RefCell::new(Vec::new()),
         }
@@ -137,6 +139,9 @@ impl Fake {
 }
 
 impl World for Fake {
+    fn claude_plugin_list(&self) -> Result<String, String> {
+        self.plugin_list.borrow().clone()
+    }
     fn env(&self, k: &str) -> Option<String> {
         self.env.borrow().get(k).cloned()
     }
@@ -1860,6 +1865,61 @@ fn installing_only_warns_of_the_managed_settings_so_the_phase_that_prints_them_i
     let out = check_channel_managed_settings(&f);
     assert_eq!(levels(&out), vec![Level::Warn]);
     assert!(out[0].detail.as_deref().unwrap().contains("sudo "), "{out:?}");
+}
+
+const PLUGIN_ENTRY: &str = r#"[{"id": "spira-sub@spira", "scope": "user", "enabled": false,
+    "readFromFolder": "rels/current/spira/claude-plugins/spira-sub"}]"#;
+
+/// A host whose current release ships the plugin and whose managed settings admit it.
+fn concierge_host(list: Result<&str, &str>) -> Fake {
+    let f = Fake::default();
+    f.set("SPIRA_RELEASES", "rels");
+    f.dirs.borrow_mut().push(PathBuf::from("rels/current/spira/claude-plugins"));
+    f.contents.borrow_mut().insert(PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS), spira_config::claude_channel::MANAGED_SETTINGS_JSON.to_string());
+    *f.plugin_list.borrow_mut() = list.map(str::to_string).map_err(str::to_string);
+    f
+}
+
+/// What `run` prints under the "concierge" heading.
+fn concierge_section(f: &Fake) -> Vec<String> {
+    run(f);
+    let out = f.stdout.borrow();
+    let at = out.iter().position(|l| l == "concierge").expect("a concierge section");
+    out[at + 1..].iter().take_while(|l| !l.is_empty()).cloned().collect()
+}
+
+#[test_id(tk54lfg)]
+#[test]
+fn an_admitted_channel_whose_plugin_the_client_lacks_fails_the_concierge_section() {
+    let said = concierge_section(&concierge_host(Ok("[]"))).join("\n");
+    assert!(said.contains("FAIL") && said.contains("rels/current/bin/spira-install --channel-plugin"), "{said}");
+}
+
+#[test_id(t3xe1vd)]
+#[test]
+fn the_channel_plugin_is_ok_only_where_the_client_lists_it_from_the_current_release() {
+    let out = check_channel_plugin_installed(&concierge_host(Ok(PLUGIN_ENTRY)));
+    assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
+    for (list, why) in [
+        (Ok("[]".to_string()), "no spira-sub@spira entry"),
+        (Ok(PLUGIN_ENTRY.replace("rels/current/", "rels/0123abc/")), "rels/0123abc/"),
+        (Err("claude is not on PATH"), "claude is not on PATH"),
+    ] {
+        let out = check_channel_plugin_installed(&concierge_host(list.as_deref().map_err(|e| *e)));
+        assert_eq!(levels(&out), vec![Level::Fail], "{list:?}");
+        assert!(out[0].msg.contains(why), "{list:?}: {}", out[0].msg);
+        assert!(out[0].detail.as_deref().unwrap().contains("rels/current/bin/spira-install --channel-plugin"), "{out:?}");
+    }
+}
+
+#[test_id(tfo1j84)]
+#[test]
+fn installing_only_warns_of_a_missing_channel_plugin_and_a_release_without_one_says_nothing() {
+    let f = concierge_host(Ok("[]"));
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    assert_eq!(levels(&check_channel_plugin_installed(&f)), vec![Level::Warn]);
+    f.dirs.borrow_mut().clear();
+    assert!(check_channel_plugin_installed(&f).is_empty());
 }
 
 #[test_id(tdqrrqb)]

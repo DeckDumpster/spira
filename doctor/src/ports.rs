@@ -111,6 +111,10 @@ pub trait World {
     /// `bash <concierge.sh> _stray-holders` -> PIDs, one per line, empty when none.
     fn concierge_stray_holders(&self, concierge_sh: &Path) -> Vec<String>;
 
+    // ---- concierge channel plugin ----
+    /// `claude plugin list --json`'s stdout; Err names a client that is not on `PATH`, or how it failed.
+    fn claude_plugin_list(&self) -> Result<String, String>;
+
     // ---- compilation cache ----
     /// `sccache --help`'s stdout, verbatim; `None` if `sccache` could not be run at all
     /// (absent is reported separately via [`World::which`] — this is "it ran, here is what

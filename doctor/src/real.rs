@@ -135,6 +135,16 @@ impl World for Real {
         is_exec(Path::new(p))
     }
 
+    fn claude_plugin_list(&self) -> Result<String, String> {
+        let claude = self.which("claude").ok_or("claude is not on PATH")?;
+        let out = spira_config::bounded::bounded(claude).args(["plugin", "list", "--json"]).stdin(Stdio::null()).output();
+        let out = out.map_err(|e| format!("claude plugin list --json could not run: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("claude plugin list --json failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     fn deps_list_release(&self) -> Vec<String> {
         self.seam("spira_deps_list release", &[]).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
     }
