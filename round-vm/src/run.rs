@@ -4216,7 +4216,7 @@ mod tests {
         let from = REMOTE_SCRIPT.find("\nphase build\n").unwrap();
         let to = from + REMOTE_SCRIPT[from..].find("\nphase unit-build\n").unwrap();
         assert!(REMOTE_SCRIPT[from..to].contains("if ! cargo build -j \"$(nproc)\" -q --profile release --workspace --config profile.release.incremental=false; then"));
-        for gone in ["/artifacts", concat!("art_", "fetch"), concat!("art_", "store"), "curl -sS -f --max-time 600 -o /dev/null -T"] {
+        for gone in ["/artifacts", concat!("art_", "fetch"), concat!("art_", "store"), "curl -sS -f --max-time 600 -o /dev/null -T"] { // not a path: URL and shell fragments
             assert!(!REMOTE_SCRIPT.contains(gone), "the round script still holds {gone:?}");
         }
     }
