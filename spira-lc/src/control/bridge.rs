@@ -52,11 +52,11 @@ fn incident_message(key: &str, row: Option<&IncidentRow>) -> Message {
     Message { topic: topics::incident(&spira_pub::segment(&reference)), payload }
 }
 
-/// The store's ask row holds no subject, class or default: they are its bead's, so each is null.
+/// The store's ask row holds no class or default: they are its bead's, so each is null.
 fn ask_message(a: &AskRecord) -> Message {
     Message {
         topic: topics::ask(&a.row.ask_id),
-        payload: json!({ "state": a.row.state.as_str(), "subject": null, "class": null, "work_bead": a.row.work_bead, "default": null, "at": a.opened_at }),
+        payload: json!({ "state": a.row.state.as_str(), "subject": a.subject, "class": null, "work_bead": a.row.work_bead, "default": null, "at": a.opened_at }),
     }
 }
 
@@ -390,11 +390,22 @@ mod tests {
         assert!(ledger.cleared().is_empty());
     }
 
+    #[test_id(tw2wnwd)]
+    #[test]
+    fn an_ask_message_carries_the_asks_subject_or_null() {
+        let said = |subject: Option<&str>| {
+            let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: subject.map(str::to_string), opened_at: 100, closed_at: None };
+            ask_message(&ask).payload["subject"].clone()
+        };
+        assert_eq!(said(Some("s")), json!("s"));
+        assert_eq!(said(None), Value::Null);
+    }
+
     #[test_id(tnovinb)]
     #[test]
     fn a_cleared_ask_topic_is_said_again_on_connect_and_an_older_open_one_does_not_replace_it() {
         let mut ledger = Ledger::default();
-        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), opened_at: 100, closed_at: None };
+        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: None };
         assert!(ledger.admits(4, &Message { topic: topics::ask("sp-a"), payload: Value::Null }));
         assert!(!ledger.admits(3, &ask_message(&ask)));
         assert_eq!(ledger.cleared(), ["ask/sp-a"]);

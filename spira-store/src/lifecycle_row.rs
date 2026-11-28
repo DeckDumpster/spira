@@ -22,16 +22,19 @@ pub fn lc_bin() -> Result<String, String> {
 
 /// An ask is its own lifecycle machine, never a bead row: `spira-lc create-ask` opens it
 /// (idempotent), naming the work bead whose `ask` hold its close lifts.
-pub fn create_ask_with(bin: &str, id: &str, work_bead: &str) -> Result<(), String> {
+pub fn create_ask_with(bin: &str, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
     let mut args = vec!["create-ask", id];
     if !work_bead.is_empty() {
         args.extend(["--work-bead", work_bead]);
     }
+    if !subject.is_empty() {
+        args.extend(["--subject", subject]);
+    }
     lc_status(bin, &args)
 }
 
-pub fn create_ask(id: &str, work_bead: &str) -> Result<(), String> {
-    create_ask_with(&lc_bin()?, id, work_bead)
+pub fn create_ask(id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+    create_ask_with(&lc_bin()?, id, work_bead, subject)
 }
 
 /// How an ask closes (`spira-lc close-ask --exit`).

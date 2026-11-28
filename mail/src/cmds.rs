@@ -1477,7 +1477,7 @@ mod probe_tests {
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]);
         let ask = SendArgs { bead: "sp-w1", ..ask_args() };
         send(&bd, &ask_env(t.path()), &ask, ASK_BODY.into()).unwrap();
-        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), "sp-w1".to_string())]);
+        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), "sp-w1".to_string(), "Grant it?".to_string())]);
         assert!(!closed(&bd));
     }
 
@@ -1513,7 +1513,7 @@ mod probe_tests {
         let out = send(&bd, &ask_env(t.path()), &ask_args(), ASK_BODY.into()).unwrap();
         assert_eq!(out.x_bead.as_deref(), Some("sp-new1"));
         assert_eq!(mailbox_entries(t.path()), 1);
-        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), String::new())]);
+        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), String::new(), "Grant it?".to_string())]);
     }
 
     #[test_id(t8uhdzk)]

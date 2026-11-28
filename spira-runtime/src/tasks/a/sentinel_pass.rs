@@ -1321,7 +1321,7 @@ mod land_ask_tests {
         fn close(&self, _id: &str, _reason: &str) -> Result<(), spira_store::lc_call::LcError> {
             Ok(())
         }
-        fn ensure_ask(&self, _id: &str, _work_bead: &str) -> Result<(), String> {
+        fn ensure_ask(&self, _id: &str, _work_bead: &str, _subject: &str) -> Result<(), String> {
             Ok(())
         }
     }

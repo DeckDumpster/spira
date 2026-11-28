@@ -75,7 +75,7 @@ mod tests {
         fn close(&self, id: &str, _reason: &str) -> Result<(), spira_store::lc_call::LcError> {
             Err(spira_store::lc_call::LcError::Fault(format!("no store in this test: close {id}")))
         }
-        fn ensure_ask(&self, id: &str, _work: &str) -> Result<(), String> {
+        fn ensure_ask(&self, id: &str, _work: &str, _subject: &str) -> Result<(), String> {
             Err(format!("no store in this test: ask {id}"))
         }
     }
