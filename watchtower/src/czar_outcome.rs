@@ -10,6 +10,7 @@ use crate::incident::{self, Finding};
 use spira_store::lc_call::LcClient;
 use crate::log::{log, parse_iso_utc};
 use serde::Deserialize;
+use std::path::Path;
 use spira_store::lc_state;
 use std::collections::HashMap;
 
@@ -161,7 +162,7 @@ fn query_bd(lc: &LcClient, label: &str, now: i64, lookback_hours: i64) -> Result
     Ok(merged)
 }
 
-pub fn run(now: i64, lc: &LcClient, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
+pub fn run(now: i64, lc: &LcClient, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
     if !incident::is_usable(incident_sh) {
         log(&format!(
             "watchtower: czar-outcome-check skipped — {} not readable",
@@ -169,18 +170,25 @@ pub fn run(now: i64, lc: &LcClient, db: &str, home_repo: &str, incident_sh: &str
         ));
         return;
     }
-    check(now, lc, db, home_repo, cfg, &mut |f| {
+    let standing = check(now, lc, db, home_repo, cfg, &mut |f| {
         incident::alarm(incident_sh, f);
     });
+    if let Some(standing) = standing {
+        incident::clear_ended(incident_sh, run_dir, |r| {
+            (r.starts_with("incident:czar-unclaimed-") || r.starts_with("incident:czar-not-cleared-")) && !standing.iter().any(|s| s == r)
+        });
+    }
 }
 
-/// The check with its raise handed in: each finding the classifier returns, as the alarm it files.
-fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &mut dyn FnMut(&Finding)) {
+/// The check with its raise handed in: each finding the classifier returns, as the alarm it
+/// files. The references raised are what stands; `None` when the beads could not be read.
+fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &mut dyn FnMut(&Finding)) -> Option<Vec<String>> {
+    let mut standing = Vec::new();
     let beads = match query_beads(lc, &cfg.label, now, cfg.lookback_hours) {
         Ok(b) => b,
         Err(e) => {
             log(&format!("watchtower: czar-outcome-check cannot read the trigger beads ({e}) — skipped"));
-            return;
+            return None;
         }
     };
     for finding in classify(now, cfg.outcome_mins, cfg.unclaimed_mins, &beads) {
@@ -199,6 +207,7 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
                 .priority(1)
                 .reference(format!("incident:czar-unclaimed-{id}"))
                 .cause("czar-unclaimed");
+                standing.extend(f.reference.clone());
                 raise(&f);
                 log(&format!(
                     "watchtower: czar-outcome-check filed unclaimed escalation for {id}"
@@ -218,6 +227,7 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
                 .priority(1)
                 .reference(format!("incident:czar-not-cleared-{id}"))
                 .cause("czar-not-cleared");
+                standing.extend(f.reference.clone());
                 raise(&f);
                 log(&format!(
                     "watchtower: czar-outcome-check filed not-cleared escalation for {id}"
@@ -226,6 +236,7 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
         }
     }
     log("watchtower: czar-outcome-check complete");
+    Some(standing)
 }
 
 #[cfg(test)]

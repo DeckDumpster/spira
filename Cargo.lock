@@ -1006,6 +1006,7 @@ version = "1.0.0"
 dependencies = [
  "ports",
  "regex",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-pub",
@@ -1042,6 +1043,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-desired-state",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "spira-world",

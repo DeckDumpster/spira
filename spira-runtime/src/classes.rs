@@ -373,6 +373,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("watch.throughput.file", Store),
     ("watch.throughput.clear", Host),
     ("watch.tower.alarm", Store),
+    ("watch.tower.clear", Store),
     ("watch.tower.drain_check", Store),
     ("watch.tower.log", Host),
     ("watch.tower.observe", Host),

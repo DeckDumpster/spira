@@ -62,6 +62,7 @@
 //! - **`watch.tower.alarm`** is one per escalation. It is today's `bash incident.sh alarm <title> -` (`incident.rs:107-148`), a deduplicated Concierge-inbox note, never a bead. References: `incident:failed-unit-<unit>`, `hel-oldest-unsent`, `hel-unadopted-refs`, `hotfix-<sha>`, `hel-batched-stranded`, `queue-batched-too-long`, `hel-closed-stranded`, `dedup-meter-nonzero`, `gate-silent`, `gate-slow`, `idle-while-ready:<rune>`, and the unreferenced `DRAINING: world.sh calls gated` (`escalate.rs:61-380`).
 //!   - Failed-unit alarms first ask `bdq list --external-ref incident:failed-unit-<unit>` plus the lifecycle row (`escalate.rs:46-59`). That becomes the `content` verb plus `LcClient`, read in observe.
 //!   - It becomes a library call into `incident` (plan §2). The inbox line format is incident's, `(unverified)` here.
+//! - **`watch.tower.clear`** is one per ended condition the intake still holds: `incident alarm --clear <reference>`, which clears the retained `alarm/<reference>`. Only a positive reading ends one (`escalate::ended`).
 //! - **`watch.tower.drain_check`** is today's `world drain-check` (`escalate.rs:100-108`).
 //! - **`watch.tower.log`** keeps `<ISO> spira: watchtower: <msg>` (`log.rs:1-7`) in `run/watchtower.log` (unit stdout) for the swept/nominal/slow-probe lines (`mod.rs:33-77`).
 //!
@@ -106,9 +107,10 @@ pub const STATE: EventKindTag = "watch.tower.state";
 pub const OBSERVE: &str = "watch.tower.observe";
 pub const PROMPT: &str = "watch.tower.prompt";
 pub const ALARM: &str = "watch.tower.alarm";
+pub const CLEAR: &str = "watch.tower.clear";
 pub const DRAIN_CHECK: &str = "watch.tower.drain_check";
 pub const LOG: &str = "watch.tower.log";
-pub const EFFECTS: &[&str] = &[OBSERVE, PROMPT, ALARM, DRAIN_CHECK, LOG];
+pub const EFFECTS: &[&str] = &[OBSERVE, PROMPT, ALARM, CLEAR, DRAIN_CHECK, LOG];
 /// The toml keys the sweep reads (`main.rs:167-210`). The ~25 env-only `getenv` keys the contract
 /// lists (`SPIRA_WATCH_GATE_*`, `SPIRA_DISK_WARN_PCT`, …) are not registered and join when S10
 /// registers them.
@@ -203,6 +205,10 @@ pub struct Snapshot {
     /// The threshold escalations (`escalate::thresholds`) the gathered data raises.
     #[serde(default)]
     pub escalations: Vec<watchtower::incident::Finding>,
+    /// The references the intake holds whose condition this sweep positively read as ended
+    /// (`escalate::ended`).
+    #[serde(default)]
+    pub ended: Vec<String>,
 }
 
 /// A failed unit's first-seen second and failing invocation. A carry from before invocations
@@ -290,6 +296,14 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     let now = now_ms / 1000;
     let mut next = carry.clone();
     let mut acts = vec![];
+    // Requested every sweep until the intake has forgotten it, so a clear that failed is sent
+    // again. Forgotten here too, so a condition that returns is raised at once.
+    for reference in &snap.ended {
+        acts.push(spec(CLEAR, format!("watch.tower:clear:{reference}:{now_ms}"), reference.clone(), STORE_DEADLINE_MS));
+        next.alarmed.remove(reference);
+        // A finding with no reference is carried under its title.
+        next.alarmed.remove(reference.strip_prefix("incident:").unwrap_or(reference));
+    }
     if is_nominal(snap, cfg.snap_stale_s, cfg.noverdict_max) {
         let nv_worst = snap.noverdict.values().max().copied().unwrap_or(0);
         let line = format!("SWEEP:NOMINAL lapsed={} snap_age={}s nv_worst={nv_worst}\n", snap.lapsed.len(), snap.snap_age_s.unwrap_or(0));
@@ -312,7 +326,8 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         if next.alarmed.get(&reference).is_some_and(|at| now.saturating_sub(*at) < REMIND_S) {
             return;
         }
-        let key = format!("watch.tower:{reference}:{}", now / REMIND_S);
+        // By the second it was asked: one that ended and returned inside a window is a new ask.
+        let key = format!("watch.tower:{reference}:{now}");
         next.alarmed.insert(reference, now);
         acts.push(spec(ALARM, key, serde_json::to_string(&f).unwrap_or_default(), STORE_DEADLINE_MS));
     };
@@ -383,6 +398,7 @@ pub fn observe() -> Result<String, String> {
         lapsed_now: Some(d.lapsed_now.clone()),
         rendered: Some(watchtower::sweep::render::render(&d)),
         escalations,
+        ended: watchtower::incident::noted(&cfg.spira_run).into_iter().filter(|r| watchtower::sweep::escalate::ended(&d, &cfg, r)).collect(),
         ..Snapshot::default()
     };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
@@ -415,6 +431,11 @@ pub fn alarm(input: &str) -> Result<String, String> {
         watchtower::incident::AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
         watchtower::incident::AlarmOutcome::Failed => Err(format!("incident alarm failed for {}", f.title)),
     }
+}
+
+/// `incident alarm --clear`: the sweep saw the reference's condition end.
+pub fn clear(reference: &str) -> Result<String, String> {
+    watchtower::incident::clear(&watchtower::process::resolved_incident_sh(), reference).map(|()| format!("cleared {reference}"))
 }
 
 /// `world drain-check`: the drain's own cap and owner checks.

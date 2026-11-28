@@ -180,6 +180,29 @@ pub fn record_lines(inbox: &Path, lines: &[&str], cursor: &Path, publisher: impl
     written
 }
 
+/// How long a writer that is about to exit gives the broker to take what it published.
+pub const FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A report's level: the most urgent priority word in its text, else `P2`.
+pub fn level(text: &str) -> &str {
+    text.split_whitespace().filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3")).min().unwrap_or("P2")
+}
+
+/// One report of a single act: the payload of `watch/<writer>/event`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub level: String,
+    pub text: String,
+    /// Epoch seconds.
+    pub at: u64,
+}
+
+impl Report {
+    pub fn new(text: &str, at: u64) -> Report {
+        Report { level: level(text).to_string(), text: text.to_string(), at }
+    }
+}
+
 /// One writer of the inbox: where it writes and the name it publishes as.
 #[derive(Debug, Clone)]
 pub struct Sink {
@@ -204,6 +227,26 @@ impl Sink {
     /// [`record`] of one finished line.
     pub fn record(&self, line: &str) -> Result<(), String> {
         self.record_lines(&[line])
+    }
+
+    /// One report as chatter on `watch/<name>/event`. A failure is logged here or by the
+    /// publisher, and is never the writer's.
+    pub fn report(&self, text: &str, at: u64) {
+        if self.bus == Bus::Off {
+            return;
+        }
+        let topic = format!("watch/{}/event", self.name);
+        let value = serde_json::json!(Report::new(text, at));
+        match self.bus.publisher(&self.name) {
+            Ok(p) => {
+                if p.publish(Class::Chatter, &topic, &value).is_ok() {
+                    if let Err(e) = p.flush(FLUSH) {
+                        eprintln!("{topic} not delivered: {e}");
+                    }
+                }
+            }
+            Err(e) => eprintln!("{topic} not published: {e}"),
+        }
     }
 
     /// [`record_lines`] of finished lines.

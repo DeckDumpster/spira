@@ -125,6 +125,7 @@ fn main() {
                 }
             }
             let ctx = throttle::Ctx {
+                run: &run,
                 db: &db,
                 home_repo: &home_repo,
                 incident_sh: &inc,
@@ -150,6 +151,7 @@ fn main() {
             czar_outcome::run(
                 n,
                 &required_client(),
+                &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
                 &resolved_incident_sh(),
@@ -168,6 +170,7 @@ fn main() {
             );
             pr_stall::run(
                 n,
+                &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
                 &resolved_incident_sh(),
@@ -189,6 +192,7 @@ fn main() {
             };
             let since = throttle::minutes_since_last_landed(n);
             if depth == 0 || since.map(|m| m < stall_mins).unwrap_or(false) {
+                lock_holders::unstalled(&resolved_incident_sh(), &run);
                 log::log(&format!("watchtower: lock-holders-check — no stall (depth={depth} since_land={}m)", throttle::disp(since)));
                 return;
             }
@@ -264,6 +268,7 @@ fn main() {
             sccache_wedge::run(
                 n,
                 std::path::Path::new(system_paths::PROC),
+                &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
                 &resolved_incident_sh(),
@@ -357,6 +362,7 @@ fn main() {
             let log_path = getenv("SPIRA_DOLT_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("dolt-beads.log"));
             dolt_drop::run(
                 &log_path,
+                &run,
                 &getenv("SPIRA_DB").unwrap_or_default(),
                 &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".to_string()),
                 &resolved_incident_sh(),
@@ -378,6 +384,7 @@ fn main() {
                 }
             };
             slow_query::run(
+                n,
                 &run,
                 &log_path,
                 &reg("SPIRA_DB"),

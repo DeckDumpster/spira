@@ -4,6 +4,7 @@
 //!   incident systemd <unit>           file an incident for a failed systemd user unit
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
 //!   incident alarm <title> [-|<file>]  note a detector's condition in the Concierge inbox, no bead
+//!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
 //!   incident settle                   close incidents whose fixes landed and whose detector is quiet
@@ -63,6 +64,24 @@ fn cmd_alarm(env: &Env, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Cl
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `incident alarm --clear <reference>`: the detector saw its condition end.
+fn cmd_alarm_clear(env: &Env, reference: &str) -> ExitCode {
+    let state_path = env.spira_run_path("incident-alarms.tsv");
+    let cleared = Sink::configured("incident").and_then(|sink| {
+        with_incident_lock(&env.lock_path, env.lock_wait_s, || incident::alarm::clear(&sink, &state_path, reference)).unwrap_or_else(|| Err("another intake held the lock".into()))
+    });
+    match cleared {
+        Ok(()) => {
+            println!("cleared");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("incident: alarm --clear: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -326,9 +345,16 @@ fn main() -> ExitCode {
 
     if args.first().map(String::as_str) == Some("alarm") {
         let Some(title) = args.get(1) else {
-            eprintln!("usage: incident alarm <title> [-|<file>]");
+            eprintln!("usage: incident alarm <title> [-|<file>] | incident alarm --clear <reference>");
             return ExitCode::from(2);
         };
+        if title == "--clear" {
+            let (Some(reference), None) = (args.get(2), args.get(3)) else {
+                eprintln!("usage: incident alarm --clear <reference>");
+                return ExitCode::from(2);
+            };
+            return cmd_alarm_clear(&env_cfg, reference);
+        }
         let bd = match RealBd::from_env() {
             Ok(b) => b,
             Err(e) => {
@@ -411,7 +437,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident floor-cleared            exit 0 once the goodput rate is back at its floor\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident floor-cleared            exit 0 once the goodput rate is back at its floor\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
             ExitCode::from(1)
         }
     }

@@ -98,6 +98,28 @@ pub fn silence(gate_log_text: &str, submitted_beads: &[crate::lc::BeadRow], now:
     Some(Silence { submitted, last_gate: last_gate.map(str::to_string) })
 }
 
+/// The gates in the window that carry a test clock, sorted.
+fn test_clocks(gate_log_text: &str, now: i64, window_s: i64) -> Vec<i64> {
+    let since = fmt_iso(now - window_s);
+    let mut clocks: Vec<i64> = gate_log_text
+        .lines()
+        .filter(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts))
+        })
+        .filter_map(|l| field_seconds(l, " test_clock="))
+        .collect();
+    clocks.sort_unstable();
+    clocks
+}
+
+/// Whether the window holds enough gates for [`slow`] to judge: with fewer, its `None` says
+/// nothing.
+pub fn judged(gate_log_text: &str, now: i64, window_s: i64, min_rows: usize) -> bool {
+    test_clocks(gate_log_text, now, window_s).len() >= min_rows.max(1)
+}
+
 pub struct Slow {
     pub p90: i64,
     pub rows: usize,
@@ -114,20 +136,10 @@ fn field_seconds(line: &str, key: &str) -> Option<i64> {
 /// `min_rows` rows. Build time is not charged to that clock and raises nothing; a row with no
 /// `test_clock=` predates the field and is not a measurement.
 pub fn slow(gate_log_text: &str, now: i64, window_s: i64, deadline_s: i64, min_rows: usize) -> Option<Slow> {
-    let since = fmt_iso(now - window_s);
-    let mut clocks: Vec<i64> = gate_log_text
-        .lines()
-        .filter(|l| {
-            l.split_whitespace()
-                .next()
-                .is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts))
-        })
-        .filter_map(|l| field_seconds(l, " test_clock="))
-        .collect();
+    let clocks = test_clocks(gate_log_text, now, window_s);
     if clocks.len() < min_rows.max(1) {
         return None;
     }
-    clocks.sort_unstable();
     let rank = (clocks.len() * 9).div_ceil(10);
     let p90 = clocks[rank - 1];
     (p90 >= deadline_s).then_some(Slow { p90, rows: clocks.len() })

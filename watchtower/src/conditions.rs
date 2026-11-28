@@ -38,13 +38,15 @@ pub struct Ctx<'a> {
     /// `SPIRA_CONDITIONS_MAX_FILE`: the alarms one pass raises across all its probes.
     pub max_file: usize,
     pub alarm: &'a dyn Fn(&str, &Finding) -> incident::AlarmOutcome,
+    /// Ends the alarm a cleared condition raised, if the intake holds one; false to try again.
+    pub clear: &'a dyn Fn(&str, &Path, &str) -> bool,
     pub filed: std::cell::Cell<usize>,
     pub deferred: std::cell::RefCell<Vec<String>>,
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(run: &'a Path, db: &'a str, home_repo: &'a str, incident_sh: &'a str, lc: &'a spira_store::lc_call::LcClient, lc_bin: &'a str, max_file: usize) -> Self {
-        Ctx { run, db, home_repo, incident_sh, lc, lc_bin, max_file, alarm: &incident::alarm_outcome, filed: Default::default(), deferred: Default::default() }
+        Ctx { run, db, home_repo, incident_sh, lc, lc_bin, max_file, alarm: &incident::alarm_outcome, clear: &clear_alarm, filed: Default::default(), deferred: Default::default() }
     }
 
     /// Names the conditions the cap held back, in one line, once the pass's probes have run.
@@ -54,6 +56,10 @@ impl<'a> Ctx<'a> {
             log(&format!("watchtower: conditions: {} filed this pass; left for the next: {}", self.max_file, held.join(", ")));
         }
     }
+}
+
+fn clear_alarm(incident_sh: &str, run: &Path, reference: &str) -> bool {
+    incident::clear_ended(incident_sh, run, |r| r == reference)
 }
 
 fn safe(key: &str) -> String {
@@ -162,6 +168,7 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
     for k in names(&filed_dir).difference(&standing) {
         let marker = filed_dir.join(k);
         let Ok(reference) = std::fs::read_to_string(&marker) else { continue };
+        let cleared = (ctx.clear)(ctx.incident_sh, ctx.run, reference.trim());
         let ids = match open_beads_on(ctx.lc, reference.trim()) {
             Ok(ids) => ids,
             Err(e) => {
@@ -170,7 +177,7 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
             }
         };
         let all_closed = ids.iter().all(|id| close_bead(ctx, id, &format!("The condition {} no longer holds; watchtower resolved this incident.", reference.trim())));
-        if all_closed {
+        if all_closed && cleared {
             let _ = std::fs::remove_file(&marker);
             let _ = std::fs::remove_file(unread_dir.join(k));
             log(&format!("watchtower: conditions: cleared {} ({probe})", reference.trim()));
@@ -318,5 +325,29 @@ mod tests {
         c.sustain_secs = 600;
         reconcile(100, &ctx, "p", Reading::Standing(vec![c]));
         assert!(raised(d.path()).is_empty());
+    }
+
+    #[test_id(teko3i3)]
+    #[test]
+    fn a_condition_that_stops_standing_clears_its_alarm_until_the_clear_is_taken() {
+        let d = testkit::TempDir::new("wt-cond-clear");
+        let inc = recording_incident(d.path());
+        let rec = record(d.path());
+        let asked = std::cell::RefCell::new(Vec::new());
+        let taken = std::cell::Cell::new(false);
+        let clear = |_: &str, _: &Path, r: &str| {
+            asked.borrow_mut().push(r.to_string());
+            taken.get()
+        };
+        let (_, lc) = scripted_by(&[("content ref", 0, "[]"), ("list --ids", 0, "[]")]);
+        let ctx = || Ctx { alarm: &rec, clear: &clear, ..Ctx::new(d.path(), "db", "spira", &inc, &lc, "bin", 5) };
+        reconcile(100, &ctx(), "p", Reading::Standing(vec![stand("a")]));
+        reconcile(200, &ctx(), "p", Reading::Unknown);
+        assert!(asked.borrow().is_empty(), "a standing or unread condition clears nothing");
+        reconcile(300, &ctx(), "p", Reading::Standing(vec![]));
+        taken.set(true);
+        reconcile(400, &ctx(), "p", Reading::Standing(vec![]));
+        reconcile(500, &ctx(), "p", Reading::Standing(vec![]));
+        assert_eq!(*asked.borrow(), ["incident:a", "incident:a"], "asked again only while it was not taken");
     }
 }

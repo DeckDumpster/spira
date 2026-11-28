@@ -59,6 +59,8 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
         let state = run_dir.join("conditions").join(format!("drift-unreadable-{what}.count"));
         if what == "checkout" && !repo.is_empty() && is_retired_release(repo) {
             bump(&state, false);
+            let retired = [format!("incident:{cause}"), format!("incident:drift-unreadable-{what}")];
+            incident::clear_ended(incident_sh, run_dir, |r| retired.iter().any(|x| x == r));
             log(&format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout"));
             continue;
         }
@@ -68,6 +70,9 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
             _ => checkout(repo),
         };
         let n = bump(&state, matches!(probe, Probe::Unreadable));
+        if !matches!(probe, Probe::Unreadable) {
+            incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:drift-unreadable-{what}"));
+        }
         match probe {
             Probe::Drift(out) => {
                 let mut f = Finding::new(db, home_repo, &title, &out)
@@ -89,7 +94,9 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
                     log(&format!("watchtower: drift-check filed {what} unreadable escalation"));
                 }
             }
-            Probe::Clean => {}
+            Probe::Clean => {
+                incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:{cause}"));
+            }
         }
     }
     log("watchtower: drift-check complete");
