@@ -16,6 +16,10 @@ usage: spira-sub run --as <name>
 verbs
   run      holds the broker connection and serves the control socket, until killed. The unit
            spira-sub-<name>-<instance>.service runs it; subscriber/<name> reads gone once it ends.
+           subscriber/<name>/reading says whether the session takes what it is sent: reading,
+           unconfirmed (a delivery to an acking reader unacked for 15 minutes) or gone (no
+           acking reader). Once subscriber/<name> reads gone, so has the reader. No
+           subscription of this run is delivered its own reading topic.
   add      subscribes, and prints the new subscription's id. The current value of every
            matching state topic is delivered at once, or in the first batch.
   set      changes whether one subscription is delivered at once or batched; its id stays.

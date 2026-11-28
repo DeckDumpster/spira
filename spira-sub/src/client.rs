@@ -15,8 +15,13 @@ use crate::render;
 const REPLY_DEADLINE: Duration = Duration::from_secs(5);
 
 fn open(socket: &Path, request: &Request) -> std::io::Result<(Reply, BufReader<UnixStream>)> {
+    open_within(socket, request, REPLY_DEADLINE)
+}
+
+fn open_within(socket: &Path, request: &Request, deadline: Duration) -> std::io::Result<(Reply, BufReader<UnixStream>)> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(REPLY_DEADLINE))?;
+    stream.set_read_timeout(Some(deadline))?;
+    stream.set_write_timeout(Some(deadline))?;
     writeln!(stream, "{}", serde_json::to_string(request)?)?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -26,7 +31,12 @@ fn open(socket: &Path, request: &Request) -> std::io::Result<(Reply, BufReader<U
 
 /// One command and its reply.
 pub fn call(socket: &Path, request: &Request) -> Result<Reply, String> {
-    open(socket, request)
+    call_within(socket, request, REPLY_DEADLINE)
+}
+
+/// [`call`] for a caller with a deadline of its own: the most each write and read waits.
+pub fn call_within(socket: &Path, request: &Request, deadline: Duration) -> Result<Reply, String> {
+    open_within(socket, request, deadline)
         .map(|(reply, _)| reply)
         .map_err(|e| format!("no answer on {}: {e}; is `spira-sub run` up?", socket.display()))
 }

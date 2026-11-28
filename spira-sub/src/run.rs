@@ -21,7 +21,7 @@ use spira_pub::SocketWatch;
 use spira_store::lc_call::LcClient;
 
 use crate::core::{Core, Mode, Out, Saved, TopicRow, LIVENESS};
-use crate::protocol::{Delivery, Reply, Request, SUPERSEDED};
+use crate::protocol::{Delivery, Reading, ReadingState, Reply, Request, SUPERSEDED};
 
 /// The most a command waits for the broker to acknowledge what it asked of it.
 const ACK_DEADLINE: Duration = Duration::from_secs(3);
@@ -38,6 +38,8 @@ const CHANNEL: usize = 1 << 12;
 const FAREWELL_DEADLINE: Duration = Duration::from_secs(3);
 /// Deliveries a reader may fall behind before it is cut off; it re-attaches.
 const BACKLOG: usize = 1 << 16;
+/// How long a line may wait for its ack before the session reads unconfirmed.
+const UNCONFIRMED_AFTER: Duration = Duration::from_secs(15 * 60);
 
 pub const DELIVERIES: &str = "spira_sub_deliveries";
 pub const SUBSCRIPTIONS: &str = "spira_sub_subscriptions";
@@ -121,6 +123,11 @@ struct State {
     next_reader: u64,
     /// The last read of the topic record failed, and has been logged.
     record_failing: bool,
+    last_ack_ms: Option<u64>,
+    /// The reading state as last judged, and when it was entered.
+    entered: (ReadingState, u64),
+    /// The reading payload this connection has been given.
+    told: Option<String>,
 }
 
 struct Server {
@@ -189,7 +196,35 @@ fn unsaved(live: &str, why: &str) -> Reply {
 
 impl State {
     fn new(core: Core) -> State {
-        State { core, client: None, connection: 0, up: None, kept: false, asked: 0, acked: 0, readers: Vec::new(), next_reader: 0, record_failing: false }
+        let entered = (ReadingState::Gone, core.now_ms());
+        State { core, client: None, connection: 0, up: None, kept: false, asked: 0, acked: 0, readers: Vec::new(), next_reader: 0, record_failing: false, last_ack_ms: None, entered, told: None }
+    }
+
+    fn acking_reader(&self) -> bool {
+        self.readers.iter().any(|r| r.receiving)
+    }
+
+    /// When the longest-waiting line makes an attached reader unconfirmed.
+    fn unconfirmed_at(&self) -> Option<u64> {
+        let oldest = self.core.oldest_unacked_ms().filter(|_| self.acking_reader())?;
+        Some(oldest.saturating_add(UNCONFIRMED_AFTER.as_millis() as u64))
+    }
+
+    /// Whether the session is reading, as of the clock.
+    fn reading(&self) -> Reading {
+        let now = self.core.now_ms();
+        let (state, entered) = match self.unconfirmed_at() {
+            _ if !self.acking_reader() => (ReadingState::Gone, now),
+            Some(at) if at <= now => (ReadingState::Unconfirmed, at),
+            _ => (ReadingState::Reading, now),
+        };
+        let since_ms = if state == self.entered.0 { self.entered.1 } else { entered };
+        Reading { state, since_ms, last_ack_ms: self.last_ack_ms, unacked: self.core.unacked() }
+    }
+
+    /// When the timing thread must next judge the reading state; none once it is not `reading`.
+    fn reading_due_ms(&self) -> Option<u64> {
+        self.unconfirmed_at().filter(|_| self.entered.0 == ReadingState::Reading)
     }
 
     /// A plain `follow` spends on send whoever else is attached.
@@ -300,8 +335,24 @@ impl Server {
         for filter in &out.unsubscribe {
             ticket = state.ask(filter, false).or(ticket);
         }
+        self.tell_reading(state);
         self.changed.notify_all();
         Applied { ticket, unsaved }
+    }
+
+    /// Judges the reading state and publishes it, retained, when this connection lacks it.
+    fn tell_reading(&self, state: &mut State) {
+        let reading = state.reading();
+        state.entered = (reading.state, reading.since_ms);
+        let Some(client) = &state.client else { return };
+        let payload = serde_json::to_string(&reading).expect("strings and numbers serialise");
+        if state.told.as_ref() == Some(&payload) {
+            return;
+        }
+        match client.try_publish(self.reading_topic(), QoS::AtLeastOnce, true, payload.clone()) {
+            Ok(()) => state.told = Some(payload),
+            Err(e) => say(&self.name, &format!("cannot say whether the session is reading: {e}")),
+        }
     }
 
     /// Waits for the broker's acknowledgement; false when it did not come.
@@ -398,11 +449,21 @@ impl Server {
                 };
             }
             Request::List => {
-                let screen = state.core.list(&self.name, state.client.is_some(), state.readers.len());
+                let screen = state.core.list(&self.name, state.client.is_some(), state.readers.len(), state.reading().state);
                 return Reply::Done { out: screen, warning: None };
             }
+            Request::Reading => {
+                let reading = state.reading();
+                // The timing thread cannot see a stepped clock until something wakes it.
+                self.changed.notify_all();
+                return Reply::Done { out: serde_json::to_string(&reading).expect("strings and numbers serialise"), warning: None };
+            }
             Request::Hello => {
-                if !state.greet(&self.name) {
+                let greeted = state.greet(&self.name);
+                self.tell_reading(&mut state);
+                // The greeting starts a deadline the timing thread must wake for.
+                self.changed.notify_all();
+                if !greeted {
                     return Reply::Failed(format!("no acking reader attached to {}", self.name));
                 }
                 self.sample(&state, Happened::Held);
@@ -460,6 +521,7 @@ impl Server {
                 say(&self.name, "the receiving reader went; what it had not acked waits again");
             }
             self.sample(&state, Happened::Held);
+            self.tell_reading(&mut state);
             // A timer it had not acked is due again.
             self.changed.notify_all();
         }
@@ -472,6 +534,7 @@ impl Server {
             return;
         }
         let out = state.core.ack(seq);
+        state.last_ack_ms = Some(state.core.now_ms());
         self.apply(&mut state, out);
         self.sample(&state, Happened::Delivered(1));
     }
@@ -533,12 +596,13 @@ impl Server {
         Ok(())
     }
 
-    /// Fires `--at` timers and due batches: asleep for good while there is none pending, or
-    /// nobody to tell.
+    /// Fires `--at` timers and due batches, and judges a reading deadline: asleep for good
+    /// while there is none pending, or nobody to tell.
     fn timers(&self) {
         let mut state = self.lock();
         loop {
-            let due = state.core.next_due_ms().filter(|_| state.mode() != Mode::Nobody);
+            let timers = state.core.next_due_ms().filter(|_| state.mode() != Mode::Nobody);
+            let due = [timers, state.reading_due_ms()].into_iter().flatten().min();
             let now = state.core.now_ms();
             state = match due {
                 Some(at) if at <= now => {
@@ -567,6 +631,10 @@ impl Server {
         format!("subscriber/{}", self.name)
     }
 
+    fn reading_topic(&self) -> String {
+        format!("{}/reading", self.own_topic())
+    }
+
     /// Takes the whole set to the new connection and then says it is up. The broker works
     /// through these in order, so `up` coming back ends the retained values they bring.
     fn connected(&self, client: Client, now_ms: u64) {
@@ -586,6 +654,8 @@ impl Server {
         if let Err(e) = client.try_publish(self.own_topic(), QoS::AtLeastOnce, true, up) {
             say(&self.name, &format!("cannot say it is up: {e}"));
         }
+        state.told = None;
+        self.tell_reading(&mut state);
         self.changed.notify_all();
     }
 
@@ -611,6 +681,10 @@ impl Server {
             match connection.recv() {
                 Ok(Ok(Event::Incoming(Packet::Publish(p)))) => {
                     let topic = String::from_utf8_lossy(&p.topic);
+                    // Delivered, it would count as pending, change, and be delivered again for ever.
+                    if topic == self.reading_topic() {
+                        continue;
+                    }
                     let mut state = self.lock();
                     if topic == self.own_topic() {
                         self.end_of_retained(&mut state, &p.payload, p.retain);
@@ -809,6 +883,28 @@ mod tests {
             let page = self.pages.lock().unwrap().pop_front().expect("a page for every call");
             page.map(|out| Answer { out, ..Answer::default() })
         }
+    }
+
+    #[test_id(txdty3d)]
+    #[test]
+    fn the_timing_thread_has_a_reading_deadline_only_while_a_reading_session_owes_an_ack() {
+        let dir = TempDir::new("sub-reading-due");
+        let clock = VirtualClock::new(1_000_000);
+        let server = server(&dir, Core::new(Arc::new(clock.clone()), Saved::default()));
+        let due = || server.lock().reading_due_ms();
+        assert_eq!(due(), None, "nobody attached");
+
+        let (_, lines) = server.attach(Request::Channel, None);
+        assert_eq!(due(), Some(1_900_000), "the greeting is owed");
+        let greeting: Delivery = serde_json::from_str(&lines.try_recv().unwrap()).unwrap();
+        server.ack(greeting.seq);
+        assert_eq!(due(), None, "nothing is owed");
+
+        server.command(Request::Hello);
+        clock.advance(900_000);
+        let mut state = server.lock();
+        server.tell_reading(&mut state);
+        assert_eq!((state.reading().state, state.reading_due_ms()), (ReadingState::Unconfirmed, None), "once judged unconfirmed it is not woken for again");
     }
 
     #[test_id(totfrfr)]
