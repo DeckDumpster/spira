@@ -68,7 +68,8 @@ pub struct PrResult {
     pub fail: String,
 }
 
-/// What a hand-off already told of one PR, so the poll does not tell it again.
+/// What hand-offs told of one PR: it refuses a repeated one, and [`carried_topics`] reads it
+/// until the poll catches up.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Heard {
     pub opened: bool,
@@ -295,12 +296,9 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
     for p in open {
         let old = prev.get(&p.number);
         let heard = rc.said.entry(p.number).or_default();
-        if old.is_none() {
-            heard.opened = false;
-        }
         if old.is_none_or(|o| o.status != p.status) {
             say.change(repo, p.number, open_state(&p.status), "");
-            heard.red = if p.status == "red" { heard.red.saturating_sub(1) } else { 0 };
+            heard.red = 0;
         }
         if *heard == Heard::default() {
             rc.said.remove(&p.number);
@@ -782,7 +780,7 @@ mod tests {
 
     #[test_id(tc4gyc8)]
     #[test]
-    fn a_red_said_by_hand_off_suppresses_one_poll_red_and_a_held_title_wins() {
+    fn a_red_hand_off_is_refused_again_once_the_poll_holds_the_pr_red() {
         let mut c = Carry::default();
         assert_eq!(heard(&mut c, &result(7, "red")), Some("FAIL RED"));
         let (c, say) = decide(&cfg(), &c, &one(open(vec![pr(7, "red", "x")])), 1000);

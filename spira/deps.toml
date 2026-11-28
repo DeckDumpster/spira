@@ -645,7 +645,7 @@ version_probe = "readlink -f \"$(command -v target-reap)\""
 [[dep]]
 name = "spira-pub"
 tier = "release"
-purpose = "Spira's spira-pub binary, from the release's bin/: overrides.sh and a dwarf's teardown report on the broker"
+purpose = "Spira's spira-pub binary, from the release's bin/: overrides.sh reports a retirement on the broker"
 version_min = ""
 version_probe = "readlink -f \"$(command -v spira-pub)\""
 

@@ -208,6 +208,7 @@ fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send
         pid: std::process::id(),
         own_unit: String::new(),
         t0: NOW,
+        bus: spira_pub::report::Bus::Off,
         claim_bin: "spira-claim".into(),
         stop: Arc::new(Stop::default()),
         hb_shutdown: Arc::new(AtomicBool::new(false)),

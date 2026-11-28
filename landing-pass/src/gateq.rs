@@ -56,12 +56,11 @@ pub struct Done {
     pub gate: String,
 }
 
-/// The hold a tip earns by ending without a verdict twice, and the line saying so.
+/// The hold a tip earns by ending without a verdict twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hold {
     pub bead: String,
     pub reason: String,
-    pub line: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,7 +431,6 @@ impl GateQueue {
         }
         let hold = Hold {
             bead: job.bead.clone(),
-            line: format!("gate: {} ended without a verdict twice on {} ({reason}): {}", job.bead, job.tip, job.deaths.join("; ")),
             reason: format!("gate: no verdict twice on {} ({reason})", job.tip),
         };
         let filed = if reason == BUILD_STALL {
@@ -566,9 +564,9 @@ mod tests {
         assert_eq!(q.find("r", "spira/sp-a", "t1"), Some(Where::Inbox));
     }
 
-    #[test_id(t8gydd9)]
+    #[test_id(t5ozr2h)]
     #[test]
-    fn a_second_verdictless_run_of_one_tip_holds_the_bead_with_one_line_naming_tip_reason_and_both_runs() {
+    fn a_second_verdictless_run_of_one_tip_holds_the_bead_naming_tip_and_reason() {
         let d = tmpdir("settle-hold");
         let q = GateQueue::new(&d);
         let mut job = Job::new("r", "spira/sp-a", "sp-a", "t1", false);
@@ -577,9 +575,7 @@ mod tests {
         let claimed = q.claim(0).unwrap();
         let Settled::Held(h) = q.settle(0, &stalled(&claimed)).unwrap() else { panic!("not held") };
         assert_eq!(h.bead, "sp-a");
-        for want in ["t1", "build-stall", "ran=297s rc=75 died phases=build:200", "ran=2000ms"] {
-            assert!(h.line.contains(want), "{want}: {}", h.line);
-        }
+        assert_eq!(h.reason, "gate: no verdict twice on t1 (build-stall)");
         assert_eq!(q.find("r", "spira/sp-a", "t1"), Some(Where::Done));
     }
 

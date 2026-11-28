@@ -94,6 +94,20 @@ impl std::fmt::Display for Kept {
     }
 }
 
+/// Appends `line` to `log`, dropping what was stamped before `since`; what the log then holds.
+pub(crate) fn remember_within(log: &Path, since: &str, line: &str) -> std::io::Result<String> {
+    use std::io::{Read, Seek, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(log)?;
+    f.lock()?;
+    let mut held = String::new();
+    f.read_to_string(&mut held)?;
+    let kept: String = held.lines().filter(|l| l.split(' ').next().is_some_and(|at| at >= since)).chain([line]).map(|l| format!("{l}\n")).collect();
+    f.rewind()?;
+    f.set_len(0)?;
+    f.write_all(kept.as_bytes())?;
+    Ok(kept)
+}
+
 impl Run<'_> {
     /// A refused `work submit` ends a session with nothing the dwarf can do: say so on
     /// `watch/dwarf/event` (once for the bead), and page once when a second bead says it inside
@@ -102,23 +116,21 @@ impl Run<'_> {
         let Some(refusal) = submit_refusal(reason) else { return };
         let now = self.now();
         let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
-        let say = |line: String| {
-            let stamped = format!("{} {line}", util::iso_utc(now));
-            let kept = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{stamped}\n").as_bytes()));
-            if let Err(e) = kept {
-                self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
-            }
-            let report = spira_pub::report::Report::new(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0));
-            let o = self.d.exec.exec("spira-pub", &s(&["--as", "dwarf", "--topic", "watch/dwarf/event", "--class", "chatter"]), Some(serde_json::to_vec(&report).unwrap_or_default()), None);
-            if !o.success() {
-                self.log(&format!("{}: watch/dwarf/event not published (rc={}): {}", self.f(), o.code, o.first_err_line()));
-            }
-        };
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
-        say(format!("{SUBMIT_REFUSED} {bead}: {refusal}"));
-        let seen = std::fs::read_to_string(&log).unwrap_or_default();
+        let reporter = spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() };
+        let say = |line: String| -> String {
+            let kept = remember_within(&log, &since, &format!("{} {line}", util::iso_utc(now)));
+            if let Err(e) = reporter.report(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0)) {
+                self.log(&format!("{}: {e}", self.f()));
+            }
+            kept.unwrap_or_else(|e| {
+                self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
+                String::new()
+            })
+        };
+        let seen = say(format!("{SUBMIT_REFUSED} {bead}: {refusal}"));
         let others = others_refused(&seen, &since, bead);
-        let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED) && l.split(' ').next().is_some_and(|st| st >= since.as_str()));
+        let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED));
         if !others.is_empty() && !paged {
             say(format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60));
         }

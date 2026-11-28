@@ -61,7 +61,7 @@ pub struct Task {
     /// each effect on the plane `signal` gives it. A row says which, explicitly.
     pub plane: runtime::Plane,
     /// The task's effects on the signal plane: those whose only act is to page, send mail or
-    /// append to the inbox, run through a halt; every other effect is held. No signal effect
+    /// publish a signal, run through a halt; every other effect is held. No signal effect
     /// may write the lifecycle store, start a unit or touch git ([`signal_violations`]).
     pub signal: &'static [&'static str],
     /// The first tick, handed to `Engine::start` each time the process starts: (id, stream, kind).

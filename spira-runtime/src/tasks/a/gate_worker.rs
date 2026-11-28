@@ -816,7 +816,7 @@ mod hold_tests {
     use std::cell::RefCell;
 
     fn held() -> landing_pass::gateq::Hold {
-        landing_pass::gateq::Hold { bead: "sp-a".into(), reason: "gate: no verdict twice on t1 (build-stall)".into(), line: "gate: sp-a ended without a verdict twice on t1".into() }
+        landing_pass::gateq::Hold { bead: "sp-a".into(), reason: "gate: no verdict twice on t1 (build-stall)".into() }
     }
 
     #[test_id(tzppt8m)]

@@ -140,6 +140,7 @@ pub(crate) mod verdict_run {
             pid: 1,
             own_unit: String::new(),
             t0: 0,
+            bus: spira_pub::report::Bus::Off,
             claim_bin: String::new(),
             stop,
             hb_shutdown: Arc::new(AtomicBool::new(false)),
@@ -473,29 +474,23 @@ pub(crate) mod verdict_run {
         assert_eq!(ready_set_call(Some("1")), crate::seam::ready_set_argv("builder", true));
     }
 
-    struct Appends(Mutex<Vec<String>>);
-    impl Exec for Appends {
-        fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, _: Option<&Path>) -> Out {
-            if prog == "spira-pub" {
-                assert_eq!(args, ["--as", "dwarf", "--topic", "watch/dwarf/event", "--class", "chatter"]);
-                let report: spira_pub::report::Report = serde_json::from_slice(&stdin.unwrap()).unwrap();
-                self.0.lock().unwrap().push(report.text);
-            }
+    struct Quiet;
+    impl Exec for Quiet {
+        fn exec(&self, _: &str, _: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
             Out::ok("")
         }
     }
 
-    /// The reports `report_refused_submit` publishes for `bead` at `now`, over a refused-submit
-    /// log already holding `logged`.
+    /// The lines `report_refused_submit` reports for `bead` at `now`, over a refused-submit log
+    /// already holding `logged`: what it adds to that log.
     fn refused_submit(bead: &str, now: i64, logged: &str, reason: &str) -> Vec<String> {
         let dir = testkit::TempDir::new("dwarf-refused");
-        std::fs::write(dir.path().join("dwarf-submit-refused.log"), logged).unwrap();
+        let log = dir.path().join("dwarf-submit-refused.log");
+        std::fs::write(&log, logged).unwrap();
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
-        let exec = Appends(Default::default());
-        with_run_over(vars, &NoBd, Dirty(vec![]), &exec, &move || now, &Seams(Default::default()), "", |r| r.report_refused_submit(bead, reason));
-        let got = exec.0.lock().unwrap().clone();
-        got
+        with_run_over(vars, &NoBd, Dirty(vec![]), &Quiet, &move || now, &Seams(Default::default()), "", |r| r.report_refused_submit(bead, reason));
+        std::fs::read_to_string(&log).unwrap().lines().filter(|l| !logged.lines().any(|was| was == *l)).map(str::to_string).collect()
     }
 
     #[test_id(ttzu41x)]
@@ -1045,6 +1040,17 @@ pub(crate) mod verdict_run {
         assert_eq!(refused_submit("sp-a", T0, &same, REFUSED).len(), 1);
         let old = format!("{} [dwarf] SUBMIT REFUSED sp-b: work submit refuses\n", crate::util::iso_utc(T0 - 700));
         assert_eq!(refused_submit("sp-a", T0, &old, REFUSED).len(), 1);
+    }
+
+    #[test_id(tk1klkf)]
+    #[test]
+    fn the_refused_submit_log_keeps_only_the_lines_inside_the_window() {
+        let dir = testkit::TempDir::new("dwarf-refused-window");
+        let log = dir.path().join("log");
+        std::fs::write(&log, "2026-01-01T00:00:00Z old\n2026-01-01T00:10:00Z held\n").unwrap();
+        let kept = crate::teardown::remember_within(&log, "2026-01-01T00:05:00Z", "2026-01-01T00:12:00Z new").unwrap();
+        assert_eq!(kept, "2026-01-01T00:10:00Z held\n2026-01-01T00:12:00Z new\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), kept);
     }
 
     struct CountingBd(Mutex<Vec<String>>);
@@ -1625,6 +1631,7 @@ pub(crate) mod verdict_run {
             pid: 1,
             own_unit: String::new(),
             t0: 0,
+            bus: spira_pub::report::Bus::Off,
             claim_bin: String::new(),
             stop: Arc::new(Stop::default()),
             hb_shutdown: Arc::new(AtomicBool::new(false)),

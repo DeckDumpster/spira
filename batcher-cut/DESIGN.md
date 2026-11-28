@@ -255,7 +255,8 @@ reads the kind, never the message:
 - `Infra` (a round with no verdict: certify exiting 4, a corpus run that ended in a harness
   fault) backs the repo off 600 s; the second in a row writes `stopped`;
 - `StaleImage` counts toward neither;
-- an open round at the start of a pass has no driver: paged once per batch, never re-cut;
-- an `Outcome::OpenFailed` (set by the runtime's rounds task) pages every time and pauses nothing.
+- an open round at the start of a pass has no driver: re-driven once after a wait, else filed
+  as one incident per batch, never re-cut;
+- an `Outcome::OpenFailed` (set by the runtime's rounds task) pauses nothing.
 
 Tests: `pace::tests`, one fixture per rule.

@@ -46,3 +46,20 @@ fn an_escalation_is_one_unretained_report() {
     assert!(value["at"].as_u64().is_some_and(|at| at > 0), "{value}");
     assert_eq!(broker.retained("watch/#"), vec![]);
 }
+
+#[test_id(tcqzrxs)]
+#[test]
+fn an_escalation_the_broker_did_not_take_is_reported_by_a_later_pass_once() {
+    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-owed"));
+    broker.stop();
+    assert_eq!(escalate(&d, &on(&broker)), 0);
+    broker.restart();
+    let mut live = Subscriber::to_v5(broker.socket(), &["watch/#"]);
+
+    assert_eq!(escalate(&d, &on(&broker)), 0);
+    assert_eq!(live.recv().topic, "watch/strand/event");
+
+    assert_eq!(escalate(&d, &on(&broker)), 0);
+    on(&broker).report("the end", 1).unwrap();
+    assert!(String::from_utf8_lossy(&live.recv().payload).contains("the end"), "a delivered escalation is not said again");
+}

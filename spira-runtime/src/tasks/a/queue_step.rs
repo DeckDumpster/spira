@@ -448,7 +448,7 @@ pub struct RepoCarry {
     /// The repo's mode when the judgement started (`queue.local` cuts and publishes, a forge repo cuts).
     #[serde(default)]
     pub mode: String,
-    /// The publish PR whose red was handed to the inbox, while it stays red.
+    /// The publish PR whose red was handed on, while it stays red.
     #[serde(default)]
     pub red_said: Option<u64>,
     /// The batch whose failed judgement was told, so its re-driven legs mail no more.
