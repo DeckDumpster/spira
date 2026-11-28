@@ -257,8 +257,6 @@ SPIRA_GATE_TIERS suite-select/src/gate.rs
 SPIRA_GOAL spira-config/src/convert.rs
 SPIRA_GUARD_BIN gate/src/compose.rs
 SPIRA_HEALTH_TICK cockpit/ops/src/health_main.rs
-SPIRA_HEIMDALL_SENTINEL_LOG heimdall/src/main.rs
-SPIRA_HEIMDALL_TAIL_BYTES heimdall/src/main.rs
 SPIRA_HISTORY_READ_TTL cockpit-collect/src/io.rs
 SPIRA_HOLD_HEARTBEAT spira/hold.sh
 SPIRA_HOME archivist/src/main.rs
@@ -280,7 +278,6 @@ SPIRA_HOME dwarf/src/seam.rs
 SPIRA_HOME gate-worker/src/main.rs
 SPIRA_HOME gate/src/real.rs
 SPIRA_HOME groomer/src/main.rs
-SPIRA_HOME heimdall/src/main.rs
 SPIRA_HOME hel/src/main.rs
 SPIRA_HOME hel/src/verbs.rs
 SPIRA_HOME install/src/bin/install.rs
@@ -628,7 +625,6 @@ SPIRA_STATUS_SEAM spira/lib.sh
 SPIRA_STRAND_GRACE strand/src/config.rs
 SPIRA_SUPERVISE_BIN spira-config/src/convert.rs
 SPIRA_SYSTEMCTL doctor/src/real.rs
-SPIRA_SYSTEMCTL heimdall/src/main.rs
 SPIRA_SYSTEMCTL install/src/systemctl.rs
 SPIRA_SYSTEMCTL loom/src/lib.rs
 SPIRA_SYSTEMCTL release/src/systemctl.rs

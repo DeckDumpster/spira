@@ -89,12 +89,12 @@ statement = "The Mimir brief encodes the five-step pass, the threshold, the outp
 [[use_case]]
 id = "UC-ops-detection-remediation-18"
 tier = "T1"
-statement = "The Heimdall classifier: a healthy loop (including a replay of a real log) fires nothing; wedged passes or a dead timer raise `sentinel-stalled` with evidence naming the cause; an unreadable log is `sentinel-unobservable`; halt or drain suppresses the alarm; call starvation needs sustained passes and excludes governor/capacity withholds and dwarves at cap; DB, mirror, ghost-lease and restart-loop alerts are distinct and do not mask each other; the old `ready=` spelling still parses."
+statement = "The Heimdall classifier: a sentinel task that is unarmed or has not fired within the threshold raises `sentinel-stale` unless the world is halted or draining; an idle live builder raises `builder-still` naming its bead and command; a gate no-verdict streak fires at the configured count."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-19"
 tier = "T2"
-statement = "Heimdall reconcile: an alert must be seen twice before it raises a bead and clear twice before the bead closes; there is one bead per cause, and a return reopens the same bead with a single `flaps:N` label; an operator-closed alert is never reopened; when the DB is down or write-failing, alerts go to a fallback file and the heartbeat says so; a lock timeout reports `saturated`; extra probe beads are closed, not leaked."
+statement = "Heimdall reconcile: an alert must be seen twice before it raises and clear twice before it clears; there is one condition per cause, and a return reopens it as one more flap; an operator-closed alert is not reopened while another alert stands; with the store down the firing alerts go to a fallback file, which goes when the store answers."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-20"

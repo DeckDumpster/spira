@@ -93,10 +93,10 @@ The format is `<YYYY-MM-DDTHH:MM:SSZ> spira: <msg>` (lib.sh `log`), in UTC.
 
 | line | parsed by |
 |---|---|
-| `state: open=<n> plan_ready=<n> in_progress=<n> dwarves=<n> runes=[<f …>]` | strand (`: state: open=` marks a pass start, `probe::PASS_MARKER`), heimdall/src/judge.rs, cockpit-collect metrics:64,75, runes/czar.md |
+| `state: open=<n> plan_ready=<n> in_progress=<n> dwarves=<n> runes=[<f …>]` | strand (`: state: open=` marks a pass start, `probe::PASS_MARKER`), cockpit-collect metrics:64,75, runes/czar.md |
 | `CHECK7 <rune>: not evaluated (pass budget exhausted)` (the seam emits it) | strand probe.rs:363, strand.sh:369 |
 | `ACT <msg>` for every act/progress (`called a <f> dwarf`, `invoked reflection`, `poisoned <id> after <n> attempts`, `reclaimed <n> stale lease(s)`, …) | cockpit-collect metrics:65,69, cockpit.sh:626 |
-| `pass complete — <a> action(s), <p> progress` | heimdall/src/judge.rs |
+| `pass complete — <a> action(s), <p> progress` | people reading the log |
 | untimestamped `RECLAIMED`, `SENT`, `HELD`, `KEEP`, `FAILED` lines passed through from strand and hel | cockpit.sh:637, cockpit-collect metrics:236 |
 
 Every other message is kept word for word as well, because the bash suites and the operator

@@ -12,7 +12,7 @@
 //!   `OnUnitActiveSec`; there is also an `OnActiveSec` anchor.)
 //! - **Contract:** interval 6 h, first tick 10 min after boot; no catch-up rule (monotonic). If a
 //!   missed window matters, heimdall's `mirror-stale` alarm already says so
-//!   (`heimdall/src/judge.rs:313-326`).
+//!   (`heimdall::hosted::classify`).
 //! - **Single-flight:** yes. No `world guard`.
 //!
 //! ## Observe
@@ -55,7 +55,7 @@
 //! `write` writes `spira.jsonl` atomically (`:62`) and `manifest.md` (`:68-80`); `commit` stages and
 //! commits both (`:97-99`); `publish` pull-rebases and pushes the brain remote. `touch` exists
 //! because an unchanged pass still bumps the mirror's mtime (`:58`), which is what heimdall's
-//! `mirror-stale` reads (`heimdall/src/main.rs:161`).
+//! `mirror-stale` reads.
 //!
 //! ## Silence
 //!

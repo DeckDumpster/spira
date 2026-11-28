@@ -186,15 +186,18 @@ type World = std::sync::Arc<std::sync::Mutex<Snapshot>>;
 
 /// The task as the service runs it, its alarm effect going through the real runner to `broker`.
 fn alarming(broker: &testkit::broker::Broker) -> (runtime::taskrig::TaskRig, World) {
+    // Halted, so the unarmed sentinel is not a second alarm.
+    alarming_with(broker, MIRROR_SET, Snapshot { world_halted: true, ..serde_json::from_str(&mirror_stale()).unwrap() })
+}
+
+fn alarming_with(broker: &testkit::broker::Broker, set: &[(&str, &str)], snap: Snapshot) -> (runtime::taskrig::TaskRig, World) {
     use runtime::host::EffectRunner;
     let fx = spira_runtime::Effects::default();
     let options = spira_pub::Options::new(broker.socket(), std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), Box::new(runtime::ports::SeededRng::new(1)));
     assert!(fx.heimdall_alarms.set(Some(heimdall::alarm::Announcer::new(spira_pub::Publisher::with("heimdall", options).unwrap()))).is_ok());
-    // Halted, so the unarmed sentinel is not a second alarm.
-    let snap = Snapshot { world_halted: true, ..serde_json::from_str(&mirror_stale()).unwrap() };
     let world: World = std::sync::Arc::new(std::sync::Mutex::new(snap));
     let seen = world.clone();
-    let mut r = runtime::taskrig::TaskRig::new(1, t::handler::<H>(MIRROR_SET).registration())
+    let mut r = runtime::taskrig::TaskRig::new(1, t::handler::<H>(set).registration())
         .unwrap()
         .double(task::OBSERVE, move |_| Ok(json(&seen.lock().unwrap())))
         .double(task::RAISE, |i| Ok(i.into()))
@@ -488,4 +491,520 @@ fn decide_leaves_the_carry_alone_for_a_lost_write_as_for_a_failed_one() {
         let failed = Input::Outcome { effect: effect.into(), ok: false, body: "k: why".into() };
         assert_eq!(task::decide(&h.cfg, &Carry::default(), &failed, 1).unwrap(), (Carry::default(), vec![]), "{effect}");
     }
+}
+
+const PASS_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "3600"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_RESTARTS", "3")];
+
+#[derive(Clone, Debug, Default)]
+struct Row {
+    kind: String,
+    firing: bool,
+    flaps: u64,
+    message: String,
+}
+
+/// The store's heimdall conditions, as `condition set|clear` leave them.
+#[derive(Default)]
+struct Held {
+    rows: std::sync::Mutex<BTreeMap<String, Row>>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl Held {
+    fn row(&self, key: &str) -> Option<Row> {
+        self.rows.lock().unwrap().get(key).cloned()
+    }
+    fn state(&self, key: &str) -> Option<(bool, u64)> {
+        self.row(key).map(|r| (r.firing, r.flaps))
+    }
+    fn firing(&self) -> Vec<String> {
+        self.rows.lock().unwrap().iter().filter(|(_, r)| r.firing).map(|(k, _)| k.clone()).collect()
+    }
+    fn alerts(&self) -> usize {
+        self.rows.lock().unwrap().values().filter(|r| r.kind == heimdall::conditions::ALERT).count()
+    }
+    fn set_down(&self, down: bool) {
+        self.down.store(down, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn down(&self) -> bool {
+        self.down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn clear_by_hand(&self, key: &str) {
+        self.rows.lock().unwrap().get_mut(key).expect("a row to clear").firing = false;
+    }
+}
+
+impl spira_store::lc_call::Transport for Held {
+    fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        if self.down() {
+            return Err("the lifecycle service is not answering".into());
+        }
+        let flag = |name: &str| argv.iter().position(|a| a == name).and_then(|i| argv.get(i + 1)).cloned().unwrap_or_default();
+        let mut rows = self.rows.lock().unwrap();
+        match (argv.get(1).map(String::as_str), argv.get(2)) {
+            (Some("set"), Some(key)) => {
+                let row = rows.entry(key.clone()).or_default();
+                let firing = flag("--status") == "True";
+                row.flaps += u64::from(firing && !row.firing);
+                (row.kind, row.firing, row.message) = (flag("--type"), firing, flag("--message"));
+            }
+            (Some("clear"), Some(key)) => {
+                if let Some(row) = rows.get_mut(key) {
+                    row.firing = false;
+                }
+            }
+            other => return Err(format!("unexpected condition verb {other:?}")),
+        }
+        Ok(spira_store::lc_call::Reply { code: 0, out: String::new(), err: String::new(), read_ended: false })
+    }
+}
+
+/// One tick after another: `decide`, then each of its writes through the task's real runner,
+/// the next snapshot's `alert_rows` read back from what they left.
+struct Passes {
+    set: &'static [(&'static str, &'static str)],
+    carry: Carry,
+    store: std::sync::Arc<Held>,
+    now: u64,
+    page: Option<mail::env::Env>,
+    dir: testkit::TempDir,
+    /// The write keys, and the fallback document's runner outcome, of every tick so far.
+    wrote: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl Passes {
+    fn new() -> Passes {
+        Passes::with(PASS_SET)
+    }
+    fn with(set: &'static [(&'static str, &'static str)]) -> Passes {
+        Passes { set, carry: Carry::default(), store: Default::default(), now: 7_200_000, page: None, dir: testkit::TempDir::new("heimdall-passes"), wrote: Vec::new(), errors: Vec::new() }
+    }
+
+    fn tick(&mut self, snap: impl FnOnce(u64) -> Snapshot) -> Vec<String> {
+        self.now += TICK;
+        let up = !self.store.down();
+        let snap = Snapshot { db_reachable: up, alert_rows: if up { self.store.firing() } else { Vec::new() }, ..snap(self.now) };
+        let h = t::handler::<H>(self.set);
+        let (next, acts) = task::decide(&h.cfg, &self.carry, &Input::Observed(snap), self.now).unwrap();
+        self.carry = next;
+        let lc = spira_store::lc_call::LcClient::over(self.store.clone() as std::sync::Arc<dyn spira_store::lc_call::Transport>, true);
+        for a in &acts {
+            match a.name.as_str() {
+                task::RAISE | task::REFRESH => drop(task::raise(&lc, &a.input).unwrap()),
+                task::CLEAR => drop(task::clear(&lc, &a.input).unwrap()),
+                task::FALLBACK => drop(task::fallback(self.dir.path(), &a.input).unwrap()),
+                task::BROKER => {
+                    let body = task::broker(&lc, self.page.clone().ok_or_else(|| "no mail in this rig".to_string()), &a.input).unwrap();
+                    let done: heimdall::broker::Done = serde_json::from_str(&body).unwrap();
+                    self.errors.extend(done.errors);
+                    let outcome = Input::Outcome { effect: task::BROKER.into(), ok: true, body };
+                    self.carry = task::decide(&h.cfg, &self.carry, &outcome, self.now).unwrap().0;
+                }
+                _ => {}
+            }
+        }
+        let keys: Vec<String> = acts.iter().map(|a| a.key.clone()).collect();
+        self.wrote.extend(keys.clone());
+        keys
+    }
+
+    fn ticks(&mut self, n: usize, snap: impl Fn(u64) -> Snapshot) {
+        for _ in 0..n {
+            self.tick(&snap);
+        }
+    }
+
+    fn raise_keys(&self) -> Vec<&str> {
+        self.wrote.iter().map(String::as_str).filter(|k| k.contains("/raise/")).collect()
+    }
+}
+
+fn gate_row(bead: &str, status: &str, reason: &str, unit: &str, line: &str) -> serde_json::Value {
+    serde_json::json!({ "bead": bead, "status": status, "reason": reason, "red_unit": unit, "red_line": line })
+}
+
+fn reds(beads: &[&str], line: &str) -> Vec<serde_json::Value> {
+    beads.iter().map(|b| gate_row(b, "FAIL", "branch-red", "unit-tests", line)).collect()
+}
+
+fn no_verdicts(beads: &[&str], reason: &str) -> Vec<serde_json::Value> {
+    beads.iter().map(|b| gate_row(b, "NO_VERDICT", reason, "", "")).collect()
+}
+
+fn gated(rows: &[serde_json::Value]) -> impl Fn(u64) -> Snapshot + '_ {
+    move |now| Snapshot { gate_runs: vec![("spira".into(), rows.to_vec())], ..quiet(now) }
+}
+
+fn gate_unread(now: u64) -> Snapshot {
+    Snapshot { gate_runs_unread: true, ..quiet(now) }
+}
+
+const STREAK: &str = "gate-red-streak/spira";
+const NOVERDICT: &str = "gate-noverdict-streak/spira";
+const CARGO: &str = "bwrap: execvp cargo: No such file or directory";
+
+#[test_id(t52y8wm)]
+#[test]
+fn a_shared_red_on_four_beads_raises_one_streak_condition_and_a_pass_clears_it() {
+    let mut r = Passes::new();
+    let mut rows = reds(&["a", "b", "c", "d"], CARGO);
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.store.state(STREAK), Some((true, 1)));
+    let message = r.store.row(STREAK).unwrap().message;
+    for needle in ["stopped by a red shared across branches", "a, b, c, d", "unit-tests", CARGO] {
+        assert!(message.contains(needle), "{needle} missing from {message}");
+    }
+    rows.insert(0, gate_row("e", "FAIL", "branch-red", "unit-tests", CARGO));
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "a fifth identical red raises nothing new");
+    assert_eq!((r.store.alerts(), r.raise_keys().len()), (1, 1));
+    rows.insert(0, gate_row("f", "PASS", "", "", ""));
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.store.state(STREAK), Some((false, 1)));
+}
+
+#[test_id(twtmgy5)]
+#[test]
+fn four_no_verdicts_with_one_reason_on_four_beads_raise_once_and_a_pass_clears_it() {
+    let mut r = Passes::new();
+    let mut rows = no_verdicts(&["a", "b", "c", "d"], "fence-silent");
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.store.state(NOVERDICT), Some((true, 1)));
+    let message = r.store.row(NOVERDICT).unwrap().message;
+    for needle in ["reason=fence-silent", "a, b, c, d"] {
+        assert!(message.contains(needle), "{needle} missing from {message}");
+    }
+    rows.insert(0, gate_row("e", "NO_VERDICT", "fence-silent", "", ""));
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.raise_keys().len(), 1, "a fifth does not raise again");
+    rows.insert(0, gate_row("p", "PASS", "", "", ""));
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.store.state(NOVERDICT), Some((false, 1)));
+    r.ticks(2, gated(&no_verdicts(&["f", "g", "h", "i"], "fence-silent")));
+    assert_eq!(r.store.state(NOVERDICT), Some((true, 2)));
+}
+
+#[test_id(t7j846y)]
+#[test]
+fn a_no_verdict_streak_holds_through_an_unreadable_gate_section() {
+    let mut r = Passes::new();
+    r.ticks(2, gated(&no_verdicts(&["a", "b", "c", "d"], "x")));
+    assert_eq!(r.store.state(NOVERDICT), Some((true, 1)));
+    r.ticks(3, gate_unread);
+    assert_eq!(r.store.state(NOVERDICT), Some((true, 1)));
+}
+
+#[test_id(tqcmz0g)]
+#[test]
+fn no_verdicts_that_do_not_share_a_reason_or_four_beads_raise_nothing() {
+    let mut r = Passes::new();
+    r.ticks(3, gated(&no_verdicts(&["a", "b", "c"], "x")));
+    let mut rows = no_verdicts(&["a", "b", "c", "d"], "x");
+    rows[1] = gate_row("c", "NO_VERDICT", "y", "", "");
+    r.ticks(3, gated(&rows));
+    r.ticks(3, gated(&no_verdicts(&["a", "a", "a", "a"], "x")));
+    assert_eq!(r.store.state(NOVERDICT), None);
+    let mut rows = no_verdicts(&["a", "b", "c", "d"], "x");
+    rows.insert(2, gate_row("z", "FAIL", "branch-red", "u", "l"));
+    r.ticks(2, gated(&rows));
+    assert_eq!(r.store.state(NOVERDICT), Some((true, 1)), "a FAIL between does not break it");
+}
+
+#[test_id(tj50xij)]
+#[test]
+fn a_red_that_is_not_one_shared_red_on_four_beads_raises_nothing() {
+    let mut r = Passes::new();
+    r.ticks(3, gated(&reds(&["a", "b", "c", "a"], CARGO)));
+    assert_eq!(r.store.state(STREAK), None, "three beads is not four");
+    let mut rows = reds(&["a", "b", "c", "d"], CARGO);
+    rows[2] = gate_row("c", "FAIL", "branch-red", "unit-tests", "another line");
+    r.ticks(3, gated(&rows));
+    assert_eq!(r.store.state(STREAK), None, "two lines are two reds");
+    let mut rows = reds(&["a", "b", "c", "d"], CARGO);
+    rows[1] = gate_row("b", "NO_VERDICT", "died", "", "");
+    r.ticks(3, gated(&rows));
+    assert_eq!(r.store.state(STREAK), None, "a no-verdict is not a red");
+}
+
+#[test_id(tnkchae)]
+#[test]
+fn a_streak_holds_through_a_no_verdict_and_an_unreadable_section_and_clears_only_on_a_pass() {
+    let mut r = Passes::new();
+    let mut rows = reds(&["a", "b", "c", "d"], CARGO);
+    r.ticks(2, gated(&rows));
+    rows.insert(0, gate_row("e", "NO_VERDICT", "died", "", ""));
+    r.ticks(3, gated(&rows));
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "a no-verdict is not a PASS");
+    r.ticks(3, gate_unread);
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "an unreadable section is not a PASS");
+}
+
+// covers: UC-ops-detection-remediation-19
+#[test_id(tlqn5pw)]
+#[test]
+fn a_confirmed_condition_raises_one_alert_whose_message_leads_with_the_title() {
+    let mut r = Passes::new();
+    r.ticks(2, stalled);
+    assert_eq!(r.store.state(KEY), Some((true, 1)));
+    let row = r.store.row(KEY).unwrap();
+    assert_eq!(row.kind, heimdall::conditions::ALERT);
+    assert!(row.message.starts_with("The Spira sentinel has not fired in "), "{}", row.message);
+    r.tick(stalled);
+    assert_eq!(r.store.state(KEY), Some((true, 1)), "a condition that keeps holding is still one firing");
+    assert_eq!((r.store.alerts(), r.raise_keys().len()), (1, 1));
+}
+
+// covers: UC-ops-detection-remediation-19
+#[test_id(tzyjnhy)]
+#[test]
+fn a_returning_condition_reopens_the_same_alert_as_one_more_flap() {
+    let mut r = Passes::new();
+    r.ticks(2, stalled);
+    r.ticks(2, quiet);
+    r.ticks(2, stalled);
+    assert_eq!(r.store.state(KEY), Some((true, 2)));
+    assert_eq!(r.store.alerts(), 1, "a flap does not accumulate alerts");
+    assert_eq!(r.raise_keys(), [format!("heimdall/{KEY}/raise/1"), format!("heimdall/{KEY}/raise/2")]);
+}
+
+// covers: UC-ops-detection-remediation-19
+#[test_id(t5y8ha6)]
+#[test]
+fn an_alert_closed_by_hand_is_not_reopened_while_it_still_fires() {
+    const REFRESHING: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "60"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_MIRROR_STALE", "90000")];
+    let both = |now| Snapshot { mirror_age_secs: Some(200_000), ..stalled(now) };
+    let mut r = Passes::with(REFRESHING);
+    r.ticks(2, both);
+    r.store.clear_by_hand(KEY);
+    let before = r.wrote.len();
+    r.ticks(2, both);
+    assert_eq!(r.store.state(KEY), Some((false, 1)));
+    assert!(r.wrote[before..].iter().any(|k| k.starts_with("heimdall/mirror-stale/refresh/")), "positive control: the standing alert is refreshed: {:?}", r.wrote);
+    assert!(!r.wrote[before..].iter().any(|k| k.starts_with(&format!("heimdall/{KEY}/"))), "{:?}", r.wrote);
+}
+
+// covers: UC-ops-detection-remediation-19
+#[test_id(tufyoib)]
+#[test]
+fn an_unreachable_store_falls_back_to_the_file_channel_and_the_file_goes_when_it_answers() {
+    let mut r = Passes::new();
+    r.store.set_down(true);
+    r.tick(stalled);
+    let file = r.dir.join("heimdall.alerts.json");
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(doc["db_reachable"], false);
+    assert_eq!(doc["alerts"][0]["key"], KEY);
+
+    observed(r.dir.path());
+
+    assert!(!file.exists(), "the fallback survived the store answering the observe");
+}
+
+#[test_id(tomj8ir)]
+#[test]
+fn a_restart_loop_is_confirmed_stays_one_firing_clears_and_reopens_the_same_alert() {
+    const LOOPING: &str = "restart-loop:a.service";
+    let looping = |delta: u64| move |now| Snapshot { restart_alerts: vec![("a.service".into(), delta)], ..quiet(now) };
+    let mut r = Passes::new();
+    r.ticks(2, looping(3));
+    assert_eq!(r.store.state(LOOPING), None, "a delta at the threshold fires nothing");
+    r.tick(looping(10));
+    assert_eq!(r.store.state(LOOPING), None, "one sighting does not fire");
+    r.tick(looping(10));
+    assert_eq!(r.store.state(LOOPING), Some((true, 1)));
+    r.tick(looping(10));
+    assert_eq!(r.store.state(LOOPING), Some((true, 1)), "a second pass on a standing loop is no new firing");
+    r.ticks(2, quiet);
+    assert_eq!(r.store.state(LOOPING), Some((false, 1)));
+    r.ticks(2, looping(8));
+    assert_eq!(r.store.state(LOOPING), Some((true, 2)));
+}
+
+/// A pass that connects to `broker` first, as the observe does.
+fn connecting(bus: &heimdall::broker::Bus) -> impl Fn(u64) -> Snapshot + '_ {
+    move |now| Snapshot { broker: heimdall::broker::check(bus), ..quiet(now) }
+}
+
+/// Passes that can mail the operator, under a statute registry that would refuse the page
+/// unless the pager says it has considered it, and with a database the page must not need.
+fn paging() -> Passes {
+    let mut r = Passes::new();
+    let guards = r.dir.join("guards");
+    std::fs::write(&guards, "law-planted | refuse | broker\n").unwrap();
+    r.page = Some(mail::env::Env { statute_guards: guards.display().to_string(), db: "a-database-the-page-must-not-need".into(), ..page_env(r.dir.path()) });
+    r
+}
+
+fn mails(r: &Passes) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(r.dir.join("mail/operator/new")) else { return Vec::new() };
+    entries.map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect()
+}
+
+const BROKER_KEY: &str = heimdall::broker::KEY;
+
+#[test_id(t0770en)]
+#[test]
+fn the_broker_page_is_an_urgent_alert_naming_when_the_outage_began_and_why() {
+    let mut broker = testkit::broker::Broker::up();
+    let bus = heimdall::broker::Bus::At(broker.socket().to_path_buf());
+    let mut r = paging();
+    broker.stop();
+    let first_down = (r.now + TICK) / 1000;
+
+    r.ticks(2, connecting(&bus));
+
+    let mails = mails(&r);
+    assert_eq!(mails.len(), 1, "{:?}", r.errors);
+    for needle in [
+        "\nSubject: The broker is down: the Concierge cannot see watchers, asks or mail\n",
+        "\nX-Spira-Kind: alert\n",
+        "\nX-Spira-Urgent: yes\n",
+        &format!("Down since: {}", spira_runtime::watchers::iso8601(first_down)),
+        "The last connect error was: ",
+    ] {
+        assert!(mails[0].contains(needle), "{needle:?} missing from {}", mails[0]);
+    }
+    let message = r.store.row(BROKER_KEY).unwrap().message;
+    assert!(message.starts_with("The broker is down"), "{message}");
+}
+
+#[test_id(tal7zjy)]
+#[test]
+fn with_the_store_also_down_the_operator_is_still_mailed_and_the_condition_follows_the_store() {
+    let mut broker = testkit::broker::Broker::up();
+    let bus = heimdall::broker::Bus::At(broker.socket().to_path_buf());
+    let mut r = paging();
+    broker.stop();
+    r.store.set_down(true);
+    r.ticks(2, connecting(&bus));
+    assert_eq!(mails(&r).len(), 1, "{:?}", r.errors);
+    let fallback = std::fs::read_to_string(r.dir.join("heimdall.alerts.json")).unwrap();
+    assert!(fallback.contains(BROKER_KEY), "{fallback}");
+
+    r.store.set_down(false);
+    r.tick(connecting(&bus));
+    assert_eq!(r.store.state(BROKER_KEY), Some((true, 1)));
+    assert_eq!(mails(&r).len(), 1);
+
+    r.store.set_down(true);
+    broker.restart();
+    r.tick(connecting(&bus));
+    r.store.set_down(false);
+    assert_eq!(r.store.state(BROKER_KEY), Some((true, 1)), "positive control: the clear did not reach the store");
+    r.tick(connecting(&bus));
+    assert_eq!(r.store.state(BROKER_KEY), Some((false, 1)), "a clear the store missed is sent again");
+}
+
+#[test_id(t9t76g0)]
+#[test]
+fn a_mail_that_fails_is_reported_leaves_the_condition_standing_and_is_sent_by_a_later_pass() {
+    let mut broker = testkit::broker::Broker::up();
+    let bus = heimdall::broker::Bus::At(broker.socket().to_path_buf());
+    let mut r = paging();
+    broker.stop();
+    std::fs::write(r.dir.join("mail"), "a file where the mail root goes").unwrap();
+    r.ticks(2, connecting(&bus));
+    assert_eq!(r.store.state(BROKER_KEY), Some((true, 1)));
+    assert!(r.errors.iter().any(|l| l.contains("could not mail the operator")), "{:?}", r.errors);
+
+    std::fs::remove_file(r.dir.join("mail")).unwrap();
+    r.tick(connecting(&bus));
+    assert_eq!(mails(&r).len(), 1);
+}
+
+const ALARM_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "3600"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_RESTARTS", "3")];
+const RESTARTS_ALARM: &str = "alarm/restart-loop:a.service";
+const STREAK_ALARM: &str = "alarm/gate-red-streak-spira";
+
+fn halted() -> Snapshot {
+    Snapshot { world_halted: true, db_reachable: true, mirror_age_secs: Some(10), ..Snapshot::default() }
+}
+
+fn restarting(world: &World, delta: Option<u64>) {
+    world.lock().unwrap().restart_alerts = delta.map(|d| ("a.service".to_string(), d)).into_iter().collect();
+}
+
+#[test_id(tabwjbu)]
+#[test]
+fn an_alert_that_keeps_firing_is_one_retained_value_a_subscriber_hears_once_until_it_passes() {
+    let broker = testkit::broker::Broker::up();
+    let mut raw = testkit::broker::Subscriber::to(broker.socket(), &["alarm/#"]);
+    let mut subscriber = spira_sub::core::Core::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), spira_sub::core::Saved::default());
+    let (mut r, world) = alarming_with(&broker, ALARM_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
+
+    for delta in [6, 7] {
+        restarting(&world, Some(delta));
+        pass(&mut r);
+    }
+
+    let held = alarms(&broker);
+    assert_eq!(held.len(), 1, "{held:?}");
+    let (topic, value) = &held[0];
+    assert_eq!((topic.as_str(), &value["text"]), (RESTARTS_ALARM, &serde_json::json!("a.service restarted 5 time(s) in the last 60m")));
+    assert!(value["since"].is_i64() && value["since"] == value["at"], "{value}");
+    subscriber.add("alarm/+", "", false, spira_sub::core::Mode::Spending).unwrap();
+
+    restarting(&world, None);
+    pass(&mut r);
+
+    assert_eq!(alarms(&broker), vec![]);
+    let (mut values, mut heard) = (0, Vec::new());
+    loop {
+        let got = raw.recv();
+        assert_eq!(got.topic, RESTARTS_ALARM);
+        if got.payload.is_empty() {
+            break;
+        }
+        values += 1;
+        heard.extend(subscriber.message(&got.topic, &got.payload, true, spira_sub::core::Mode::Spending).lines);
+    }
+    assert!(values >= 3, "each firing tick sends the value: {values}");
+    assert_eq!(heard.len(), 1, "{heard:?}");
+}
+
+fn sorted_alarms(broker: &testkit::broker::Broker) -> Vec<(String, serde_json::Value)> {
+    let mut held = alarms(broker);
+    held.sort_by(|a, b| a.0.cmp(&b.0));
+    held
+}
+
+#[test_id(tg1fciw)]
+#[test]
+fn two_alerts_are_two_topics_and_each_clears_on_its_own() {
+    let broker = testkit::broker::Broker::up();
+    let (mut r, world) = alarming_with(&broker, ALARM_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
+    world.lock().unwrap().gate_runs = vec![("spira".into(), reds(&["a", "b", "c", "d"], CARGO))];
+    pass(&mut r);
+
+    let held = sorted_alarms(&broker);
+    let topics: Vec<&str> = held.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(topics, [STREAK_ALARM, RESTARTS_ALARM], "a key's / does not split its topic");
+    let since = |held: &[(String, serde_json::Value)], i: usize| held[i].1["since"].as_u64().unwrap();
+    let (streak_since, restarts_since) = (since(&held, 0), since(&held, 1));
+    assert_eq!(streak_since - restarts_since, TICK / 1000);
+
+    restarting(&world, None);
+    pass(&mut r);
+    assert_eq!(sorted_alarms(&broker).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [STREAK_ALARM]);
+
+    restarting(&world, Some(5));
+    pass(&mut r);
+    assert_eq!(since(&sorted_alarms(&broker), 1), restarts_since + 3 * TICK / 1000, "an alert that returns first fired when it returned");
+}
+
+#[test_id(tejkjox)]
+#[test]
+fn with_the_broker_stopped_the_tick_completes_and_carries_the_alarm() {
+    let mut broker = testkit::broker::Broker::up();
+    let (mut r, world) = alarming_with(&broker, ALARM_SET, halted());
+    broker.stop();
+    world.lock().unwrap().gate_runs = vec![("spira".into(), no_verdicts(&["a", "b", "c", "d"], "fence-silent"))];
+
+    pass(&mut r);
+    pass(&mut r);
+
+    let carry = t::recorded::<H>(&r).expect("the carry");
+    assert_eq!(carry.keys[NOVERDICT].phase, Phase::Firing, "the condition is raised: {carry:?}");
+    assert_eq!(standing(&carry), [(NOVERDICT, false)]);
 }

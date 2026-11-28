@@ -132,6 +132,7 @@ pub fn body_at(key: &str, when: &str, flaps: i64, evidence: &str) -> String {
 mod tests {
     use super::*;
 
+    // covers: UC-ops-detection-remediation-18
     #[test_id(tzteh3r)]
     #[test]
     fn a_no_verdict_streak_fires_at_the_configured_count() {
@@ -146,6 +147,7 @@ mod tests {
         assert!(keys(4).is_empty());
     }
 
+    // covers: UC-ops-detection-remediation-18
     #[test_id(tcu8d3n)]
     #[test]
     fn an_idle_builder_past_the_threshold_fires_naming_bead_and_command() {
@@ -157,6 +159,7 @@ mod tests {
 
     const TH: Thresholds = Thresholds { pass_stale: 900, mirror_stale: 90_000, restart_threshold: 5, restart_window: 3600, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
 
+    // covers: UC-ops-detection-remediation-18
     #[test_id(tg86ckg)]
     #[test]
     fn a_stale_sentinel_fires_unless_the_world_is_halted() {
