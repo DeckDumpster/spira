@@ -345,7 +345,6 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     std::fs::create_dir_all(d.join("hooks")).unwrap();
     std::fs::copy(repo().join("spira/hooks/session.sh"), d.join("hooks/session.sh")).unwrap();
     std::fs::write(d.join("conf.sh"), "").unwrap();
-    std::fs::write(d.join("inbox"), "").unwrap();
     testkit::write_exe(d.join("bin/watchd"), "#!/bin/sh\necho 'manifest unreadable' >&2\nexit 1\n");
     let run = |concierge: Option<&str>, prod: &Path, payload: &str| {
         let mut cmd = Command::new("bash");
@@ -353,8 +352,7 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
         cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
             .env("SPIRA_HOME", d)
             .env("SPIRA_PROD", prod)
-            .env("SPIRA_RUN", d.join("run"))
-            .env("SPIRA_CONCIERGE_INBOX", d.join("inbox"));
+            .env("SPIRA_RUN", d.join("run"));
         if let Some(c) = concierge {
             cmd.env("SPIRA_CONCIERGE", c);
         }
