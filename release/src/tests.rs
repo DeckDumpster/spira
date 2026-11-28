@@ -1651,6 +1651,7 @@ fn a_server_unit_that_fails_to_restart_does_not_fail_the_cache_backends_restart(
     let out = activate_with(&w, &sc).unwrap();
     assert!(out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
     assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
+    assert_eq!(activate::cycle_cache_server(&sc), Some(format!("release: {SERVER} did not restart: {SERVER}: simulated restart failure")));
 }
 
 fn change_new_release_file(w: &World, path: &str, content: &str) {
