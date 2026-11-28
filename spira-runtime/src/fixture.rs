@@ -64,6 +64,7 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
             "SPIRA_VIEW" => "bin/view",
             "SPIRA_VIEW_SESSION" => "pit",
             "SPIRA_RUNTIME_SOCKET" => "d/control.sock",
+            "SPIRA_UNITS" => "scripted",
             "SPIRA_VICTORIALOGS_URL" => "http://127.0.0.1:19428",
             "SPIRA_POOL_CAP_STORE" => "41",
             "SPIRA_POOL_CAP_UNIT" => "42",

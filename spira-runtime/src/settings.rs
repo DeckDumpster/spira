@@ -53,6 +53,8 @@ pub struct Settings {
     pub world: World,
     pub task_modes: std::collections::BTreeMap<String, runtime::Mode>,
     pub control_socket: PathBuf,
+    /// The unit backend, as the config names it; `runtime::units::from_value` refuses an unknown one.
+    pub units: String,
     /// Effects of each class running at once (S3).
     pub pool_caps: runtime::pools::PoolCaps,
     /// Every key a row of `tasks::all()` declares, with the value `from_lookup` read for it: what
@@ -120,6 +122,7 @@ impl Settings {
         "SPIRA_POOL_CAP_HOST",
         "SPIRA_POOL_CAP_CONTAINER",
         "SPIRA_RUNTIME_BROKER_CAP",
+        runtime::units::UNITS_KEY,
     ];
 
     /// Every key `from_lookup` may read, each once: the service's, its real sources'
@@ -282,6 +285,7 @@ impl Settings {
             pool_caps: pool_caps(&get)?,
             task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
             control_socket: PathBuf::from(control_socket),
+            units: get(runtime::units::UNITS_KEY)?,
             pr_notify,
             cr_cadence,
             forge,
@@ -330,7 +334,7 @@ impl Settings {
 
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     pub fn hash(&self) -> String {
-        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.pr_notify, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs);
+        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.pr_notify, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs, self.units);
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
         format!("{h:016x}")
     }
@@ -403,6 +407,25 @@ mod tests {
         let base = lookup("7");
         let dir = move |k: &str| if k == "SPIRA_BROKER_GH_CONFIG_DIR" { Ok("gh/conf".to_string()) } else { base(k) };
         assert_eq!(Settings::from_lookup(&dir).unwrap().forge.gh_config_dir, "gh/conf");
+    }
+
+    #[test_id(t7lyykc)]
+    #[test]
+    fn the_units_key_is_pinned_from_the_config_door_and_checked_at_start() {
+        assert!(Settings::keys().contains(&"SPIRA_UNITS"), "check-config must check SPIRA_UNITS: {:?}", Settings::keys());
+        let base = lookup("7");
+        let process = move |k: &str| if k == "SPIRA_UNITS" { Ok("process".to_string()) } else { base(k) };
+        let s = Settings::from_lookup(&process).unwrap();
+        assert_eq!(s.units, "process");
+        let env = |k: &str| (k == "SPIRA_UNITS").then(|| "scripted".to_string());
+        assert_eq!(s.clone().with_environment(&env).unwrap().units, "process", "the environment does not pick the backend");
+        let base = lookup("7");
+        let scripted = move |k: &str| if k == "SPIRA_UNITS" { Ok("scripted".to_string()) } else { base(k) };
+        assert_ne!(s.hash(), Settings::from_lookup(&scripted).unwrap().hash(), "the backend is part of the pinned configuration");
+        let base = lookup("7");
+        let refusing = move |k: &str| if k == "SPIRA_UNITS" { Err(format!("{k} refused")) } else { base(k) };
+        let e = Settings::from_lookup(&refusing).unwrap_err();
+        assert!(e.contains("unregistered or unresolved config keys:") && e.contains("SPIRA_UNITS"), "{e}");
     }
 
     #[test_id(tfekkkx)]

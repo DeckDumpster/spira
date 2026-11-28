@@ -816,8 +816,8 @@ fn runtime_argv(world: &Path) -> Vec<String> {
     vec![world.join("release/bin/spira-runtime").display().to_string(), "serve".to_string()]
 }
 
-/// The whole environment of the world's runtime. `runtime::units::from_env` reads the backend
-/// from `SPIRA_UNITS` here, not from the config.
+/// The whole environment of the world's runtime. `serve` takes its backend from `sim.toml`;
+/// `SPIRA_UNITS` here is for the host probes it runs in-process (`runtime::units::host`).
 fn runtime_env(world: &Path, caller_path: &str) -> Vec<(&'static str, String)> {
     let at = |sub: &str| world.join(sub).display().to_string();
     vec![
@@ -1640,7 +1640,7 @@ mod locator_tests {
         assert_eq!(get("SPIRA_RELEASE"), "tmp/pw/release");
         assert_eq!(get("HOME"), "tmp/pw/home");
         assert_eq!(get("XDG_RUNTIME_DIR"), "tmp/pw/xdg");
-        assert_eq!(get("SPIRA_UNITS"), "process", "the runtime reads its unit backend from the environment");
+        assert_eq!(get("SPIRA_UNITS"), "process", "the in-process host probes read the unit backend from the environment");
         assert_eq!(get("PATH"), "tmp/pw/bin:tmp/pw/release/bin:tmp/pw/release/spira:usr/bin");
     }
 

@@ -2164,8 +2164,8 @@ mod systemd {
 // Selection by config: the double other crates' tests run against.
 
 /// The config key that picks the backend, registered in `spira/conf.d/SPIRA_UNITS` as required
-/// (the shipped default is `systemd`). A binary wired to [`from_env`] resolves it through the
-/// config door; a caller holding the value hands it to [`from_value`]. Values: `scripted`,
+/// (the shipped default is `systemd`). `spira-runtime` reads it through the config door, in its
+/// `Settings`, and hands it to [`from_value`]; [`from_env`] reads the process environment. Values: `scripted`,
 /// `process`, `systemd`; any other is refused. A test that hands [`from_value`] no value gets the
 /// platform's own (systemd on Linux, child processes elsewhere).
 pub const UNITS_KEY: &str = "SPIRA_UNITS";
