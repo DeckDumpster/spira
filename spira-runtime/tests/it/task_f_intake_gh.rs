@@ -166,3 +166,81 @@ fn a_boot_files_a_new_issue_rather_than_baselining_it_away() {
 fn a_boot_keeps_the_last_good_fetch_so_a_long_rate_limit_still_alarms() {
     boot_matches(|| baselined(rate_limited_for_hours));
 }
+
+fn trusted(number: u64) -> Accept {
+    Accept { slug: "o/r".into(), number, actor: None, has_access: true, hidden: false }
+}
+
+fn a_trusted_issue(_: u64) -> Snapshot {
+    snap(vec![issue(1, "ryan"), issue(2, "ryan")], vec![trusted(2)])
+}
+
+fn holding(mut world: Snapshot, ext_ref: &str) -> Snapshot {
+    world.store.push(KnownRef { id: "sp-2".into(), ext_ref: ext_ref.into(), labels: vec!["spira".into()] });
+    world
+}
+
+fn asking(numbers: &[u64]) -> Carry {
+    serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1] }, "filing": { "o/r": numbers } })).unwrap()
+}
+
+fn names(acts: &[runtime::event::EffectSpec]) -> Vec<&str> {
+    acts.iter().map(|a| a.name.as_str()).collect()
+}
+
+fn kept(carry: &Carry, field: &str) -> serde_json::Value {
+    serde_json::to_value(carry).unwrap()[field]["o/r"].clone()
+}
+
+#[test_id(tdc23ek)]
+#[test]
+fn a_filing_that_failed_is_asked_for_again_and_its_issue_stays_unseen() {
+    let mut r = baselined(a_trusted_issue).double(FILE_WORK, |_| Err("could not create a bead for github:o/r#2".into()));
+    r.advance(2 * CADENCE_MS).unwrap();
+    running(&r);
+    let asked = r.requested().iter().filter(|q| q.name == FILE_WORK && q.input.contains("github:o/r#2")).count();
+    let seen = r.journal.state().into_iter().find(|((t, k), _)| t == NAME && k == "seen/o/r").map(|(_, v)| v).unwrap();
+    assert_eq!(asked, 2, "seen/o/r holds {seen}");
+    assert!(!seen.contains('2'), "{seen}");
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
+    assert!(rows.iter().any(|k| k == "filing/o/r"), "{rows:?}");
+}
+
+#[test_id(ti5uhnl)]
+#[test]
+fn a_filing_the_store_holds_settles_without_a_second_bead_or_a_note() {
+    for (ext_ref, world) in [("github:o/r#2", a_trusted_issue(0)), ("github-untrusted:o/r#2", a_new_issue(0))] {
+        let (next, acts, _) = decide(&asking(&[2]), &holding(world, ext_ref));
+        assert!(acts.is_empty(), "{ext_ref}: {:?}", names(&acts));
+        assert_eq!(kept(&next, "seen"), serde_json::json!([1, 2]), "{ext_ref}");
+        assert_eq!(kept(&next, "filing"), serde_json::Value::Null, "{ext_ref}");
+    }
+}
+
+#[test_id(tccjvwj)]
+#[test]
+fn a_failed_untrusted_filing_is_asked_for_again_without_a_second_digest() {
+    let (next, acts, _) = decide(&asking(&[2]), &a_new_issue(0));
+    assert_eq!(names(&acts), [FILE_UNTRUSTED]);
+    assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
+    assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
+}
+
+#[test_id(t8qn950)]
+#[test]
+fn an_issue_closed_before_its_filing_showed_is_forgotten() {
+    let world = snap(vec![issue(1, "ryan"), issue(3, "ryan")], vec![trusted(3)]);
+    let (next, acts, _) = decide(&asking(&[2, 3]), &world);
+    assert_eq!(names(&acts), [FILE_WORK]);
+    assert_eq!(kept(&next, "filing"), serde_json::json!([3]));
+    assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
+}
+
+#[test_id(t4eba0a)]
+#[test]
+fn a_promotion_whose_work_filing_has_not_shown_is_asked_for_again_beside_its_untrusted_record() {
+    let (next, acts, _) = decide(&asking(&[2]), &holding(a_trusted_issue(0), "github-untrusted:o/r#2"));
+    assert_eq!(names(&acts), [CLOSE_PROMOTED, FILE_WORK]);
+    assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
+    assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
+}
