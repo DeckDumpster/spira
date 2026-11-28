@@ -182,6 +182,85 @@ fn a_mapper_root_and_a_partition_elsewhere_are_two_disks() {
     assert_eq!(read_disks(mounts, plant_sys), Ok(vec!["dm-0".to_string(), "sdb".to_string()]));
 }
 
+/// [`plant_sys`] plus sdb2 (8:18), and for each `(dm, MAJ:MIN, slaves)` the mapper device with
+/// the `slaves/` links sysfs gives it; a slave is a partition or an earlier mapper device.
+fn plant_mapped(sys: &Path, mapped: &[(&str, &str, &[&str])]) {
+    plant_sys(sys);
+    let sdb2 = sys.join("devices/pci0/block/sdb/sdb2");
+    write(&sdb2.join("dev"), "8:18\n");
+    write(&sdb2.join("partition"), "2\n");
+    symlink("../../devices/pci0/block/sdb/sdb2", sys.join("dev/block/8:18")).unwrap();
+    for (name, majmin, slaves) in mapped {
+        let dm = sys.join("devices/virtual/block").join(name);
+        write(&dm.join("dev"), &format!("{majmin}\n"));
+        let link = sys.join("dev/block").join(majmin);
+        if !link.is_symlink() {
+            symlink(format!("../../devices/virtual/block/{name}"), link).unwrap();
+        }
+        std::fs::create_dir_all(dm.join("slaves")).unwrap();
+        for slave in *slaves {
+            let target = match slave.strip_prefix("dm-") {
+                Some(_) => format!("../../{slave}"),
+                None => format!("../../../../pci0/block/{}/{slave}", slave.trim_end_matches(char::is_numeric)),
+            };
+            symlink(target, dm.join("slaves").join(slave)).unwrap();
+        }
+    }
+}
+
+const MAPPER_ROOT: &str = "25 1 252:0 / / rw - ext4 /dev/mapper/vg-lv rw\n";
+
+#[test_id(tm3kvcq)]
+#[test]
+fn a_mapper_root_and_boot_on_the_disk_under_it_are_one_disk() {
+    let mounts = format!("{MAPPER_ROOT}26 25 8:18 / /boot rw - ext4 /dev/sdb2 rw\n");
+    assert_eq!(read_disks(&mounts, |sys| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"])])), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(tb5q9vd)]
+#[test]
+fn stacked_mapper_devices_resolve_to_the_disk_at_the_bottom() {
+    let mounts = "25 1 252:1 / / rw - ext4 /dev/mapper/root rw\n26 25 8:18 / /boot rw - ext4 /dev/sdb2 rw\n";
+    let luks_on_lvm = |sys: &Path| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"]), ("dm-1", "252:1", &["dm-0"])]);
+    assert_eq!(read_disks(mounts, luks_on_lvm), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(t09z144)]
+#[test]
+fn a_mapper_device_across_two_disks_counts_both() {
+    assert_eq!(read_disks(MAPPER_ROOT, |sys| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1", "sdc1"])])), Ok(vec!["sdb".to_string(), "sdc".to_string()]));
+}
+
+#[test_id(twxe2o1)]
+#[test]
+fn a_mapper_root_and_a_partition_of_another_disk_are_two_physical_disks() {
+    let mounts = format!("{MAPPER_ROOT}30 25 8:33 / /srv/ssd-a rw - ext4 /dev/sdc1 rw\n");
+    assert_eq!(read_disks(&mounts, |sys| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"])])), Ok(vec!["sdb".to_string(), "sdc".to_string()]));
+}
+
+#[test_id(t65k375)]
+#[test]
+fn a_slaves_directory_that_cannot_be_read_cannot_be_counted() {
+    // A file where the directory should be fails the read for every user, root included.
+    let plant = |sys: &Path| {
+        plant_sys(sys);
+        write(&sys.join("devices/virtual/block/dm-0/slaves"), "");
+    };
+    let why = read_disks(MAPPER_ROOT, plant).unwrap_err();
+    assert!(why.contains("block/dm-0/slaves"), "{why}");
+}
+
+#[test_id(tgpnjjt)]
+#[test]
+fn a_slave_whose_device_cannot_be_read_cannot_be_counted() {
+    let plant = |sys: &Path| {
+        plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"])]);
+        std::fs::remove_file(sys.join("devices/pci0/block/sdb/sdb1/dev")).unwrap();
+    };
+    let why = read_disks(MAPPER_ROOT, plant).unwrap_err();
+    assert!(why.contains("slaves/sdb1/dev"), "{why}");
+}
+
 #[test_id(tt79sop)]
 #[test]
 fn a_loop_mounted_image_is_not_a_disk() {
