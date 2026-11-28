@@ -475,6 +475,24 @@ mod tests {
         assert_eq!(f.reads.get(), READ_FAILS);
     }
 
+    #[test_id(tnhlkh9)]
+    #[test]
+    fn reads_failing_after_the_push_refuse_and_remove_the_branch() {
+        let f = fake(&["round-vm/ami-setup.sh"], vec![Some(Build::NotStarted), Some(Build::Running("7".into())), None]);
+        assert!(gate(&f, "sp-x", "abc", 1, 5400).unwrap_err().contains("reads in a row failed"));
+        let b = "spira-round-candidate/sp-x-abc-1";
+        assert_eq!(f.calls.borrow().join(";"), format!("push {b};dispatch {b};delete {b}"));
+    }
+
+    #[test_id(ttael6v)]
+    #[test]
+    fn a_tolerated_failed_read_waits_a_poll_and_stays_inside_the_wait_bound() {
+        let f = fake(&["round-vm/ami-setup.sh"], vec![Some(Build::NotStarted), None]);
+        let e = gate(&f, "sp-x", "abc", 1, POLL_SECS).unwrap_err();
+        assert!(e.contains("did not finish within"), "{e}");
+        assert_eq!((f.reads.get(), f.clock.get()), (2, POLL_SECS));
+    }
+
     #[test_id(t2tvgth)]
     #[test]
     fn a_build_that_never_finishes_refuses_at_the_wait_bound() {
