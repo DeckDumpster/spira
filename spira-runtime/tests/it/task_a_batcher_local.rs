@@ -90,6 +90,7 @@ fn t5_a_sifted_pool_is_fetched_then_assembled() {
 fn t5_a_stopped_repo_holds_without_a_write() {
     let held = Snapshot { repos: [("spira".to_string(), Repo { stopped: true, ..busy().repos["spira"].clone() })].into(), now_ms: NOW, ..Default::default() };
     let (carry, acts) = decide(&Carry::default(), &held);
+    let acts = besides_the_alarm(acts);
     assert!(acts.is_empty(), "{acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Held);
 }
@@ -894,6 +895,7 @@ fn paused_on(base: &str) -> Carry {
 #[test]
 fn sp_8nlvra_a_paused_repo_is_held_and_names_the_pause() {
     let (carry, acts) = decide(&Carry::default(), &paused("b0"));
+    let acts = besides_the_alarm(acts);
     assert!(acts.is_empty(), "{acts:?}");
     let rc = &carry.repos["spira"];
     assert_eq!(rc.state, State::Held);
@@ -926,6 +928,7 @@ fn sp_s9qcq8_a_stopped_repo_still_holds_an_open_round() {
     let mut snap = paused_with_undriven_round();
     snap.repos.get_mut("spira").unwrap().stopped = true;
     let (_, acts) = decide(&Carry::default(), &snap);
+    let acts = besides_the_alarm(acts);
     assert!(acts.is_empty(), "{acts:?}");
 }
 
@@ -939,10 +942,12 @@ fn pause_on(mut snap: Snapshot) -> Snapshot {
 fn sp_s9qcq8_a_paused_repo_lands_an_open_green_round_and_attributes_an_open_red_one() {
     let (carry, snap) = green_orphan();
     let (carry, acts) = decide(&carry, &pause_on(snap));
+    let acts = besides_the_alarm(acts);
     assert_eq!(effects(&acts), [LC_CERTIFY, LAND], "{acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Landing);
     let (carry, snap) = red_orphan();
     let (carry, acts) = decide(&carry, &pause_on(snap));
+    let acts = besides_the_alarm(acts);
     assert_eq!(effects(&acts), [CORPUS], "{acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Attributing);
 }
@@ -1034,6 +1039,7 @@ fn sp_qmd5g4_the_lift_bound_is_read_from_its_key() {
 fn sp_qmd5g4_a_red_pause_inside_its_bound_stays_held() {
     let (carry, snap) = expiring(300, 0);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
+    let acts = besides_the_alarm(acts);
     assert!(acts.is_empty(), "{acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Held);
 }
@@ -1043,6 +1049,7 @@ fn sp_qmd5g4_a_red_pause_inside_its_bound_stays_held() {
 fn sp_qmd5g4_a_second_red_after_a_lift_stays_paused_however_long_it_stands() {
     let (carry, snap) = expiring(100_000, 1);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
+    let acts = besides_the_alarm(acts);
     assert_eq!(effects(&acts), [PAUSE_ASK], "it asks, and cuts nothing: {acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Held);
 }
@@ -1063,6 +1070,7 @@ fn sp_plukb4_a_pause_held_past_its_bound_with_its_lift_spent_asks_once_per_pause
     let t = NOW / 1000;
     let (carry, snap) = unattended(t);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
+    let acts = besides_the_alarm(acts);
     assert_eq!(effects(&acts), [PAUSE_ASK], "{acts:?}");
     assert!(acts[0].input.contains("PAUSE UNATTENDED spira:"), "{}", acts[0].input);
     for want in ["held 401s", "1 certified waiting", "the_failing_test", "panicked at"] {
@@ -1075,6 +1083,7 @@ fn sp_plukb4_a_pause_held_past_its_bound_with_its_lift_spent_asks_once_per_pause
     assert!(acts.is_empty(), "the same pause is not asked about again: {acts:?}");
     let (_, snap2) = unattended(t + 5000);
     let (_, acts) = decide_with(&pinned_lift(400), &carry, &snap2);
+    let acts = besides_the_alarm(acts);
     assert_eq!(effects(&acts), [PAUSE_ASK], "a new pause asks afresh: {acts:?}");
 }
 
@@ -1084,6 +1093,7 @@ fn sp_plukb4_an_unattended_pause_with_no_work_waiting_or_a_hold_pages_nothing() 
     let (carry, mut snap) = unattended(NOW / 1000);
     snap.repos.get_mut("spira").unwrap().pool.clear();
     let (_, acts) = decide_with(&pinned_lift(400), &carry, &snap);
+    let acts = besides_the_alarm(acts);
     assert!(acts.is_empty(), "{acts:?}");
     let (carry, mut snap) = unattended(NOW / 1000);
     snap.repos.get_mut("spira").unwrap().paused = Some("hold: operator maintenance".into());
@@ -1215,6 +1225,7 @@ fn sp_banzvc_the_landing_that_lifts_a_red_pause_leaves_an_owned_stop_in_force() 
     r.stopped = true;
     r.stop_why = Some("concierge: fixes unlanded (until: bead:sp-x=LANDED)".into());
     let (carry, acts) = decide(&paused_on("b0"), &s);
+    let acts = besides_the_alarm(acts);
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
     assert_eq!(names, [PAUSE], "the pause lifts and nothing is cut: {acts:?}");
     let rc = &carry.repos["spira"];
@@ -2305,6 +2316,11 @@ fn opened_unanswered() -> Carry {
     rc.batch = None;
     rc.leg = None;
     c
+}
+
+/// The acts other than the hold's own announcement, which `pause_tests::announced` covers.
+fn besides_the_alarm(acts: Vec<Act>) -> Vec<Act> {
+    acts.into_iter().filter(|a| a.effect != PAUSE_ALARM && a.effect != PAUSE_CLEAR).collect()
 }
 
 fn effects(acts: &[Act]) -> Vec<&str> {

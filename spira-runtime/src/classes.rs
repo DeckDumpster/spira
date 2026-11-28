@@ -48,6 +48,8 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("batcher.local.observe", Store),
     ("batcher.local.pause", Store),
     ("batcher.local.pause_ask", Store),
+    ("batcher.local.pause_alarm", Store),
+    ("batcher.local.pause_clear", Store),
     ("batcher.local.promote", Git),
     ("batcher.local.rebase_stale", Unit),
     ("batcher.local.keep_certify_output", Host),
