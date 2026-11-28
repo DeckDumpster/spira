@@ -266,6 +266,53 @@ fn a_landing_stall_is_one_retained_value_for_its_repo_while_it_holds_and_none_on
     holds_once_then_clears(row, &broker, watching, &throughput_world(true), &throughput_world(false), Said { topic: "watch/throughput/spira", level: "P0", text_has: "P0 spira: landing stalled" });
 }
 
+/// A round that passed past grace, and a round record refused clearing.
+fn stuck_round_world(round: bool, record: bool) -> String {
+    let unlanded = throughput::Unlanded { repo: "spira".into(), batch: "b-1".into(), state: "GREEN".into(), age_s: 900 };
+    let held = "q/b/rec names round b-1, which is OPEN".to_string();
+    let records = throughput::Records { clear: vec![], held: if record { vec![held] } else { vec![] } };
+    serde_json::to_string(&throughput::Snapshot { readable: true, unlanded: if round { vec![unlanded] } else { vec![] }, records, ..Default::default() }).unwrap()
+}
+
+#[test_id(t2j4sx6)]
+#[test]
+fn a_passed_round_not_landed_is_one_retained_value_for_its_repo_until_it_lands() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let row = throughput_row(service(&broker));
+    holds_once_then_clears(row, &broker, watching, &stuck_round_world(true, false), &stuck_round_world(false, false), Said { topic: "watch/throughput/spira", level: "P0", text_has: "round b-1 passed" });
+}
+
+#[test_id(t4tmrva)]
+#[test]
+fn a_round_record_refused_clearing_is_one_retained_value_until_the_record_clears() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let row = throughput_row(service(&broker));
+    holds_once_then_clears(row, &broker, watching, &stuck_round_world(false, true), &stuck_round_world(false, false), Said { topic: "watch/throughput/all", level: "P0", text_has: "round record refused clearing" });
+}
+
+#[test_id(tnierbs)]
+#[test]
+fn a_round_page_first_held_with_the_broker_down_reaches_a_subscriber_that_attaches_after_it_returns() {
+    let _env = testkit::env_read();
+    let mut broker = Broker::up();
+    let mut row = throughput_row(service(&broker));
+    broker.stop();
+    row.pass(&stuck_round_world(true, true));
+    broker.restart();
+    let mut watching = Subscriber::to(broker.socket(), &[&row.filter()]);
+    let mut got = std::collections::BTreeMap::new();
+    while got.len() < 2 {
+        let d = watching.recv();
+        got.insert(d.topic, payload(&String::from_utf8_lossy(&d.payload))["text"].as_str().unwrap().to_string());
+    }
+    assert!(got["watch/throughput/spira"].contains("round b-1 passed"), "{got:?}");
+    assert!(got["watch/throughput/all"].contains("round record refused clearing"), "{got:?}");
+}
+
 #[test_id(t7uj3b4)]
 #[test]
 fn a_suspect_is_one_retained_value_while_the_sweep_finds_it_and_none_once_it_does_not() {

@@ -67,6 +67,7 @@ state; see §4 R7).
 | pass truncation | `$SPIRA_RUN/sentinel.log`: after the last `: state: open=` line (the sentinel's pass-start marker), a `CHECK7 <rune>: not evaluated` for a rune of the partition | |
 | harness pulse (report header) | `systemctl --user is-active <unit>` for `spira-sentinel[-<instance>].timer`; mtime of sentinel.log | `?` unit ⇒ `unknown` |
 | episode state | `$SPIRA_RUN/strands.json` | §3.3 |
+| listed alarms | `$SPIRA_RUN/strand-alarms` | §2.4 |
 
 ### 2.4 Outputs and side effects
 
@@ -92,7 +93,21 @@ Mechanical fixes, unchanged in effect:
 |---|---|---|
 | `stale-blocked` | `bd recompute-blocked` | `RECOMPUTED is_blocked — <id> stuck with every blocker closed` |
 
-Escalation: `$SPIRA_HOME/mail send operator --from 'Strand check <strand@spira>'
+An `unrostered` row is not mailed and does not wait out the grace. It is the retained value
+`{text, since, at}` on `alarm/strand/<segment of strand:<partition>:<kind>:<id>>`, published by
+strand itself. It is published again on every pass while the episode stands, and cleared by the
+first pass after the episode ends. A refused publish leaves the episode unmarked; a refused
+clear is tried again on the next pass. A run that did not look for unrostered beads
+(`--from`, a `SPIRA_LABELS`-narrowed run, an unreadable roster of runes or lifecycle rows)
+ends no unrostered episode, and says each listed alarm again.
+
+`$SPIRA_RUN/strand-alarms` lists the alarms that may be on the broker, as a JSON object of
+episode key to line. It is replaced atomically. An episode is listed before its first publish
+and unlisted once the broker has taken its clear. A list that cannot be parsed is an error:
+nothing is raised or cleared over it. An owed clear counts as work in `strand::check::observed`,
+so the sentinel runs a pass for it.
+
+Escalation of every other row: `$SPIRA_HOME/mail send operator --from 'Strand check <strand@spira>'
 --subject <title> --kind alert` under the operator override, body on **stdin**; titles exactly as
 before (`Spira: <id> is stranded (<kind>)`, `Spira: the [<part>] queue is stranded
 (<kind>)`, `Spira: <id> keeps losing its dwarf — the host, not the bead`). The body is the
@@ -181,7 +196,8 @@ Kinds: `deferred-unescalated`(escalate) · `starved`(escalate) ·
 ```
 
 Unchanged. Rewritten whole each `check` pass with exactly the rows seen this pass (a cleared
-strand starts a fresh episode). **Not** rewritten when the store could not be read (R7).
+strand starts a fresh episode). A run that did not look for unrostered beads keeps their
+episodes. **Not** rewritten when the store could not be read (R7).
 
 ### 3.4 Report output
 

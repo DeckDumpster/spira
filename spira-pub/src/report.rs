@@ -68,6 +68,17 @@ impl Reporter {
         Reporter { bus: Bus::Configured, name: name.to_string() }
     }
 
+    /// `value` retained on `topic`, or with none the topic's value forgotten; `Ok` once the
+    /// broker has taken it.
+    pub fn retain(&self, topic: &str, value: Option<&serde_json::Value>) -> Result<(), PubError> {
+        let publisher = self.bus.publisher(&self.name)?;
+        match value {
+            Some(value) => publisher.publish(Class::State, topic, value)?,
+            None => publisher.clear(topic)?,
+        }
+        publisher.flush(FLUSH)
+    }
+
     /// One report as chatter on `watch/<name>/event`. `Err` is a report the broker did not take;
     /// it is already logged.
     pub fn report(&self, text: &str, at: u64) -> Result<(), String> {

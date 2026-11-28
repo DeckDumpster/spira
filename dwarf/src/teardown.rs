@@ -17,8 +17,9 @@ use crate::util;
 /// Two refused submits from different beads inside this many seconds are one page.
 const SUBMIT_BLOCKED_WINDOW_S: i64 = 600;
 const SUBMIT_REFUSED: &str = "SUBMIT REFUSED";
-const SUBMIT_BLOCKED: &str = "SUBMIT BLOCKED";
-/// The refusals said so far, under the run directory.
+const SUBMIT_BLOCKED: &str = "P0 SUBMIT BLOCKED";
+const SUBMIT_BLOCKED_TOPIC: &str = "watch/dwarf/submit-blocked";
+/// The refusals inside the window and the page standing over them, under the run directory.
 const SUBMIT_REFUSED_LOG: &str = "dwarf-submit-refused.log";
 
 /// The dwarf's own last word when it names a refused `work submit`: its first line.
@@ -94,53 +95,94 @@ impl std::fmt::Display for Kept {
     }
 }
 
-/// Appends `line` to `log`, dropping what was stamped before `since`; what the log then holds.
-pub(crate) fn remember_within(log: &Path, since: &str, line: &str) -> std::io::Result<String> {
+/// The stamp and text of a page line of the refused-submit log.
+fn page_line(line: &str) -> Option<(&str, &str)> {
+    line.split_once(' ').filter(|(_, rest)| rest.starts_with(SUBMIT_BLOCKED))
+}
+
+/// The page over the refusals in `log` stamped at or after `since`, if two beads or more are
+/// among them.
+fn page_over(log: &str, since: &str) -> Option<String> {
+    let (bead, refusal) = log.lines().rev().find_map(|l| {
+        let (stamp, rest) = l.split_once(' ')?;
+        let who = rest.strip_prefix(SUBMIT_REFUSED)?.trim().split_once(": ")?;
+        (stamp >= since).then_some(who)
+    })?;
+    let others = others_refused(log, since, bead);
+    (!others.is_empty()).then(|| format!("{SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60))
+}
+
+/// Replaces what `log` holds with what `edit` makes of it, under the log's lock.
+fn rewrite_locked(log: &Path, edit: impl FnOnce(&str) -> String) -> std::io::Result<String> {
     use std::io::{Read, Seek, Write};
     let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(log)?;
     f.lock()?;
     let mut held = String::new();
     f.read_to_string(&mut held)?;
-    let kept: String = held.lines().filter(|l| l.split(' ').next().is_some_and(|at| at >= since)).chain([line]).map(|l| format!("{l}\n")).collect();
-    f.rewind()?;
-    f.set_len(0)?;
-    f.write_all(kept.as_bytes())?;
+    let kept = edit(&held);
+    if kept != held {
+        f.rewind()?;
+        f.set_len(0)?;
+        f.write_all(kept.as_bytes())?;
+    }
     Ok(kept)
+}
+
+fn lines_where<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    lines.map(|l| format!("{l}\n")).collect()
+}
+
+/// Appends `line` to `log`, dropping what was stamped before `since`; what the log then holds.
+/// A page outlives its stamp: only [`Run::judge_submit_blocked`] ends it.
+pub(crate) fn remember_within(log: &Path, since: &str, line: &str) -> std::io::Result<String> {
+    rewrite_locked(log, |held| lines_where(held.lines().filter(|l| page_line(l).is_some() || l.split(' ').next().is_some_and(|at| at >= since)).chain([line])))
 }
 
 impl Run<'_> {
     /// A refused `work submit` ends a session with nothing the dwarf can do: say so on
-    /// `watch/dwarf/event` (once for the bead), and page once when a second bead says it inside
-    /// the window.
+    /// `watch/dwarf/event` (once for the bead), and judge the page again.
     pub fn report_refused_submit(&self, bead: &str, reason: &str) {
         let Some(refusal) = submit_refusal(reason) else { return };
         let now = self.now();
         let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
-        let reporter = spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() };
-        let publish = |line: &str| -> bool {
-            let sent = reporter.report(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0));
-            sent.map_err(|e| self.log(&format!("{}: {e}", self.f()))).is_ok()
-        };
-        let remember = |line: &str| -> String {
-            remember_within(&log, &since, &format!("{} {line}", util::iso_utc(now))).unwrap_or_else(|e| {
-                self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
-                String::new()
-            })
-        };
         let refused = format!("{SUBMIT_REFUSED} {bead}: {refusal}");
-        let seen = remember(&refused);
-        publish(&refused);
-        let others = others_refused(&seen, &since, bead);
-        let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED));
-        if others.is_empty() || paged {
-            return;
+        if let Err(e) = remember_within(&log, &since, &format!("{} {refused}", util::iso_utc(now))) {
+            self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
         }
-        let page = format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60);
-        // A page the broker did not take stays owed: the next refusal in the window sends it.
-        if publish(&page) {
-            remember(&page);
+        if let Err(e) = self.reporter().report(&format!("[dwarf] {refused}"), u64::try_from(now).unwrap_or(0)) {
+            self.log(&format!("{}: {e}", self.f()));
         }
+        self.judge_submit_blocked();
+    }
+
+    /// The page, retained on its topic while two beads or more were refused inside the window and
+    /// cleared once they were not. Said again on every call, so a broker that missed it is told;
+    /// the log's lock is held across the publish, so no stale reading clears a newer page.
+    fn judge_submit_blocked(&self) {
+        let now = self.now();
+        let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
+        let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
+        let reporter = self.reporter();
+        let judged = rewrite_locked(&log, |held| {
+            let refusals = lines_where(held.lines().filter(|l| page_line(l).is_none() && l.split(' ').next().is_some_and(|at| at >= since.as_str())));
+            let page = page_over(&refusals, &since).map(|new| held.lines().find(|l| page_line(l).is_some()).map_or_else(|| format!("{} {new}", util::iso_utc(now)), str::to_string));
+            let value = page.as_deref().and_then(page_line).map(|(stamp, text)| {
+                let since = strand::timefmt::parse_rfc3339(stamp).unwrap_or_default();
+                serde_json::json!({ "level": "P0", "text": text, "since": since, "at": since })
+            });
+            if let Err(e) = reporter.retain(SUBMIT_BLOCKED_TOPIC, value.as_ref()) {
+                self.log(&format!("{}: {SUBMIT_BLOCKED_TOPIC} not published: {e}", self.f()));
+            }
+            refusals + &lines_where(page.as_deref().into_iter())
+        });
+        if let Err(e) = judged {
+            self.log(&format!("{}: {} not judged: {e}", self.f(), log.display()));
+        }
+    }
+
+    fn reporter(&self) -> spira_pub::report::Reporter {
+        spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() }
     }
 
     /// The session's `TMPDIR`: inside its worktree, where the worktree reap already cleans.
@@ -341,6 +383,7 @@ impl Run<'_> {
         self.remove_tmpdir();
         let _ = std::fs::remove_file(self.run_dir().join("dwarf").join(format!("{id}.lease")));
         self.restore_world();
+        self.judge_submit_blocked();
         let _ = std::env::set_current_dir(&self.s.repo);
 
         // The bead's state is its lifecycle row's, never bd's status (design §3.4, sp-mve9i):

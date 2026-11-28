@@ -69,6 +69,11 @@ fn changes(r: &TaskRig) -> Vec<Change> {
     r.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
 }
 
+/// The publishes that move a condition.
+fn moved(r: &TaskRig) -> Vec<Change> {
+    changes(r).into_iter().filter(|c| !c.set.is_empty() || !c.clear.is_empty()).collect()
+}
+
 /// The one-off reports published, which no topic holds.
 fn reports(r: &TaskRig) -> Vec<String> {
     changes(r).into_iter().filter_map(|c| c.event.map(|e| e.text)).collect()
@@ -135,23 +140,59 @@ fn one_repos_conditions_join_in_line_order_under_the_most_urgent_level_and_keep_
     assert_eq!(changes(&r).len(), 2, "a standing breach whose counts move is the same condition");
 }
 
-#[test_id(t1gqpuc)]
+#[test_id(ts9fueu)]
 #[test]
-fn a_passed_round_a_refused_record_and_a_dependency_wait_are_no_conditions() {
+fn a_passed_round_and_a_refused_record_are_conditions_and_a_dependency_wait_is_a_report() {
     let mut s = quiet();
     s.unlanded = vec![Unlanded { repo: "alpha".into(), batch: "b-1".into(), state: "GREEN".into(), age_s: 900 }];
     s.records = Records { clear: vec![], held: vec!["q/b/rec names round b-1, which is OPEN".into()] };
     s.landings = vec![RepoLanding { beads: vec!["sp-w".into()], ..stalled_repo("beta") }];
     s.states = [("sp-dep".to_string(), "WORKING".to_string())].into();
     let (stream, state) = (spira_runtime::tasks::a::batcher_local::STREAM, spira_runtime::tasks::a::batcher_local::STATE);
-    let mut r = unticked(Arc::new(Mutex::new(s)));
+    let w = Arc::new(Mutex::new(s.clone()));
+    let mut r = unticked(w.clone());
     r.tick(stream, runtime::event::EventKind::new(state, r#"{"repos":{"beta":{"state":"Idle","blocked":{"sp-w":"sp-dep"}}}}"#)).unwrap();
     let mut r = start(r);
     r.advance(2 * CADENCE_MS).unwrap();
-    for said in ["round b-1 passed", "round record refused clearing", "beta: landing waits on a dependency"] {
-        assert!(reports(&r).iter().any(|l| l.contains(said)), "{said} is reported: {:?}", reports(&r));
-    }
-    assert!(changes(&r).iter().all(|c| c.set.is_empty() && c.clear.is_empty()), "{:?}", changes(&r));
+    let said = moved(&r);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(subjects(&said[0]), (vec!["all", "alpha"], vec![]), "{said:?}");
+    assert!(said[0].set["alpha"].text.starts_with("P0 alpha: round b-1 passed 900s ago"), "{said:?}");
+    assert_eq!(said[0].set["all"].text, "P0 round record refused clearing: q/b/rec names round b-1, which is OPEN");
+    assert!(reports(&r).iter().any(|l| l.contains("beta: landing waits on a dependency")), "{:?}", reports(&r));
+    assert!(reports(&r).iter().all(|l| !l.contains("round")), "{:?}", reports(&r));
+
+    s.unlanded[0].age_s = 960;
+    pass(&mut r, &w, s.clone());
+    assert_eq!(moved(&r).len(), 1, "an age that moves is the same condition: {:?}", moved(&r));
+    pass(&mut r, &w, quiet());
+    assert_eq!(subjects(moved(&r).last().unwrap()), (vec![], vec!["all", "alpha"]));
+}
+
+#[test_id(t31j9w8)]
+#[test]
+fn a_held_round_page_stands_through_a_halt_and_the_grace_after_it() {
+    let mut s = quiet();
+    s.unlanded = vec![Unlanded { repo: "alpha".into(), batch: "b-1".into(), state: "GREEN".into(), age_s: 900 }];
+    let (mut r, w) = world(s.clone());
+    let halted = Snapshot { halt: Some(spira_runtime::watchers::halt::Halt::default()), ..s.clone() };
+    pass(&mut r, &w, halted);
+    pass(&mut r, &w, s);
+    assert_eq!(moved(&r).len(), 1, "{:?}", moved(&r));
+}
+
+#[test_id(t50nnju)]
+#[test]
+fn more_refused_records_than_the_store_column_holds_are_counted_not_dropped() {
+    let mut s = quiet();
+    s.records = Records { clear: vec![], held: (0..2000).map(|n| format!("q/b/rec-{n} names round b-{n}, which is OPEN")).collect() };
+    let (r, _w) = world(s);
+    let said = moved(&r);
+    assert_eq!(said.len(), 1, "{}", said.len());
+    let input = r.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| q.input.len()).max().unwrap();
+    assert!(input < 40_000, "{input}");
+    let text = &said[0].set["all"].text;
+    assert!(text.contains("rec-0 ") && text.ends_with(" more"), "{}", &text[text.len() - 80..]);
 }
 
 #[test_id(tv6zp55)]

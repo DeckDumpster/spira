@@ -527,7 +527,7 @@ fn filed_and_said() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&filed_and_said(), NAME);
-    assert_eq!(rows, ["blind", "blind_since_ms", "conditions", "halted", "held", "published/alpha", "resumed_at", "stalled/alpha", "unlanded"]);
+    assert_eq!(rows, ["blind", "blind_since_ms", "conditions", "halted", "published/alpha", "resumed_at", "stalled/alpha"]);
 }
 
 #[test_id(t94hd7b)]

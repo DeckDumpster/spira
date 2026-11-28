@@ -7,8 +7,7 @@
 use std::path::Path;
 
 use serde_json::json;
-use spira_pub::report::{Reporter, FLUSH};
-use spira_pub::{Class, PubError};
+use spira_pub::report::Reporter;
 
 use crate::intake::now_epoch;
 
@@ -82,7 +81,7 @@ pub fn note(reporter: &Reporter, state_path: &Path, reference: &str, title: &str
         row.text = flat(title);
     }
     let value = json!({ "text": row.text, "since": row.since, "at": row.since });
-    if let Err(e) = publish(reporter, &topic(reference), Some(&value)) {
+    if let Err(e) = reporter.retain(&topic(reference), Some(&value)) {
         let why = format!("{} not published: {e}", topic(reference));
         if due {
             return Err(why);
@@ -100,7 +99,7 @@ pub fn note(reporter: &Reporter, state_path: &Path, reference: &str, title: &str
 /// once. A clear the broker did not take leaves the entry, for the detector to try again. The
 /// caller holds the incident lock.
 pub fn clear(reporter: &Reporter, state_path: &Path, reference: &str) -> Result<(), String> {
-    publish(reporter, &topic(reference), None).map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
+    reporter.retain(&topic(reference), None).map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
     let state = match std::fs::read_to_string(state_path) {
         Ok(state) => state,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -109,16 +108,6 @@ pub fn clear(reporter: &Reporter, state_path: &Path, reference: &str) -> Result<
     let mut kept = rows(&state);
     kept.retain(|r| r.reference != reference);
     std::fs::write(state_path, render(&kept)).map_err(|e| format!("{}: {e}", state_path.display()))
-}
-
-/// `value` retained on `topic`, or the topic's value forgotten.
-fn publish(reporter: &Reporter, topic: &str, value: Option<&serde_json::Value>) -> Result<(), PubError> {
-    let publisher = reporter.bus.publisher(&reporter.name)?;
-    match value {
-        Some(value) => publisher.publish(Class::State, topic, value)?,
-        None => publisher.clear(topic)?,
-    }
-    publisher.flush(FLUSH)
 }
 
 fn flat(s: &str) -> String {

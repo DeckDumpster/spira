@@ -158,7 +158,7 @@ pub fn counted(c: &Standing) -> Option<usize> {
 
 /// `held` inside [`HELD_BYTES`]: long lines are cut, and the conditions past the bound become a
 /// last one counting them, on their subject if they share one, else on `all`.
-fn bounded(held: Vec<Standing>) -> Vec<Standing> {
+pub(crate) fn bounded(held: Vec<Standing>) -> Vec<Standing> {
     let (mut kept, mut over, mut spent) = (vec![], Vec::<Standing>::new(), 0);
     for mut c in held {
         cut(&mut c.line, LINE_BYTES);

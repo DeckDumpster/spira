@@ -338,8 +338,8 @@ fn a_broker_restarted_during_a_session_is_told_the_session_state_again() {
 
 const REFUSED: &str = "The work is finished and checked, but work submit refuses: spira-lc content: cannot tell\nmore";
 
-/// `report_refused_submit` for `bead` at `NOW`, in the run directory `dir`, publishing on `socket`.
-fn refuse(dir: &Path, socket: &Path, bead: &str) {
+/// A dwarf over the run directory `dir` at `NOW + at`, publishing on `socket`.
+fn dwarf_at(dir: &Path, socket: &Path, at: i64, act: impl FnOnce(&mut Run)) {
     let doc = spira_config::validate(&spira_config::process::complete_fixture_text()).unwrap();
     let mut vars: BTreeMap<String, String> = spira_config::spira_string_map(&doc).into_iter().map(|(k, v)| (format!("SPIRA_{k}"), v)).collect();
     vars.insert("SPIRA_RUN".into(), dir.display().to_string());
@@ -348,8 +348,8 @@ fn refuse(dir: &Path, socket: &Path, bead: &str) {
     let env = Env::new(BTreeMap::new(), BTreeMap::new());
     let git_port = RealGit { env: &env };
     let session = Session { during: Box::new(|| {}), panicked: Mutex::new(None) };
-    let now = || NOW;
-    let r = Run {
+    let now = move || NOW + at;
+    let mut r = Run {
         d: Deps { bd: &Beads, seam: &store, git: &git_port, exec: &store, launcher: &session, sink: &sink, env: &env, clock: &now, sleep: &|_| {} },
         ledger: Ledger { path: dir.join("dwarf-ledger.log"), dry: true },
         conf,
@@ -363,11 +363,34 @@ fn refuse(dir: &Path, socket: &Path, bead: &str) {
         claim_bin: String::new(),
         stop: Arc::new(Stop::default()),
         hb_shutdown: Arc::new(AtomicBool::new(false)),
-        hb_done: Arc::new(AtomicBool::new(false)),
+        hb_done: Arc::new(AtomicBool::new(true)),
         rune_file: PathBuf::new(),
         s: State::default(),
     };
-    r.report_refused_submit(bead, REFUSED);
+    act(&mut r);
+}
+
+/// `report_refused_submit` for `bead` at `NOW`.
+fn refuse(dir: &Path, socket: &Path, bead: &str) {
+    refuse_at(dir, socket, 0, bead);
+}
+
+fn refuse_at(dir: &Path, socket: &Path, at: i64, bead: &str) {
+    dwarf_at(dir, socket, at, |r| r.report_refused_submit(bead, REFUSED));
+}
+
+/// A whole teardown, with no refusal of its own, at `NOW + at`.
+fn teardown(dir: &Path, socket: &Path, at: i64) {
+    dwarf_at(dir, socket, at, |r| {
+        r.teardown(0);
+    });
+}
+
+const BLOCKED: &str = "watch/dwarf/submit-blocked";
+
+/// What a subscriber arriving now is handed for the dwarf's conditions.
+fn standing(broker: &Broker) -> Vec<(String, Value)> {
+    broker.retained("watch/dwarf/#").into_iter().map(|(t, v)| (t, serde_json::from_str(&v).unwrap())).collect()
 }
 
 /// What `watch/dwarf/event` carries while `act` runs, closed off by a report of the test's own.
@@ -384,17 +407,24 @@ fn logged(dir: &Path, bead: &str, ago: i64) {
     std::fs::write(dir.join("dwarf-submit-refused.log"), line).unwrap();
 }
 
-#[test_id(tpdv1wr)]
+#[test_id(tp4g23q)]
 #[test]
-fn two_beads_refused_inside_ten_minutes_are_one_p0_page() {
+fn two_beads_refused_inside_ten_minutes_are_one_retained_p0_page_in_its_first_words() {
     let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-two"));
     logged(dir.path(), "sp-b", 300);
     let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-a"));
-    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said.len(), 1, "the page is no report: {said:?}");
     assert!(said[0].contains("SUBMIT REFUSED sp-a"), "{said:?}");
-    assert!(said[1].contains("P0 SUBMIT BLOCKED") && said[1].contains("sp-a") && said[1].contains("sp-b"), "{said:?}");
-    let later = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-c"));
-    assert_eq!(later.len(), 1, "one page for the stall: {later:?}");
+    let first = standing(&broker);
+    let [(topic, value)] = first.as_slice() else { panic!("one retained value: {first:?}") };
+    assert_eq!(topic, BLOCKED);
+    let text = value["text"].as_str().unwrap();
+    assert!(text.starts_with("P0 SUBMIT BLOCKED") && text.contains("sp-a") && text.contains("sp-b"), "{value}");
+    assert_eq!((value["level"].as_str(), value["since"].as_i64(), value["at"].as_i64()), (Some("P0"), Some(NOW), Some(NOW)), "{value}");
+    assert_eq!(value.as_object().unwrap().len(), 4, "{value}");
+
+    refuse(dir.path(), broker.socket(), "sp-c");
+    assert_eq!(standing(&broker), first, "one page for the stall, in its first words");
 }
 
 #[test_id(txjv53k)]
@@ -408,14 +438,42 @@ fn the_same_bead_or_an_old_line_is_not_a_second_bead() {
     }
 }
 
-#[test_id(ti8v8gm)]
+#[test_id(t0iob5k)]
 #[test]
-fn a_page_the_broker_did_not_take_is_sent_at_the_next_refusal() {
+fn a_page_the_broker_missed_is_retained_by_a_later_teardown_with_no_refusal() {
     let (mut broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-owed"));
     broker.stop();
     refuse(dir.path(), broker.socket(), "sp-a");
     refuse(dir.path(), broker.socket(), "sp-b");
     broker.restart();
-    let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-c"));
-    assert!(said.iter().any(|l| l.contains("P0 SUBMIT BLOCKED")), "{said:?}");
+    assert_eq!(standing(&broker), vec![]);
+    teardown(dir.path(), broker.socket(), 60);
+    let held = standing(&broker);
+    assert!(matches!(held.as_slice(), [(t, v)] if t == BLOCKED && v["since"] == NOW), "{held:?}");
+}
+
+#[test_id(t4a7jrs)]
+#[test]
+fn a_teardown_after_the_window_clears_the_page() {
+    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-past"));
+    refuse(dir.path(), broker.socket(), "sp-a");
+    refuse(dir.path(), broker.socket(), "sp-b");
+    teardown(dir.path(), broker.socket(), 600);
+    assert_eq!(standing(&broker).len(), 1, "the window's last second still holds it");
+    teardown(dir.path(), broker.socket(), 601);
+    assert_eq!(standing(&broker), vec![]);
+}
+
+#[test_id(thh59mi)]
+#[test]
+fn a_page_that_outlives_its_own_stamp_keeps_its_first_words_and_since() {
+    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-long"));
+    refuse_at(dir.path(), broker.socket(), 0, "sp-a");
+    refuse_at(dir.path(), broker.socket(), 100, "sp-b");
+    let first = standing(&broker);
+    assert_eq!(first.len(), 1, "{first:?}");
+    refuse_at(dir.path(), broker.socket(), 500, "sp-c");
+    refuse_at(dir.path(), broker.socket(), 750, "sp-d");
+    teardown(dir.path(), broker.socket(), 760);
+    assert_eq!(standing(&broker), first);
 }

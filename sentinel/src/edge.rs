@@ -17,12 +17,13 @@ fn ready_in_process(labels: &str, exclude: &[String]) -> Result<std::collections
     strand::probe::ready_ids(&o.out).map_err(|e| format!("spira-claim ready-count {labels}: {e}"))
 }
 
-/// CHECK 2b's read: every stranded item strand would act on or escalate, `<part>\t<kind>\t<id>\t<detail>`.
+/// CHECK 2b's read: every stranded item strand would act on or escalate, and every ended alarm it
+/// has yet to clear, `<part>\t<kind>\t<id>\t<detail>`.
 /// `Err` is an input strand could not read: no "nothing stranded" is concluded from it.
 pub fn strand_observe() -> Result<Vec<String>, String> {
     let cfg = strand_cfg()?;
     let c = strand::check::classify_live(&cfg, &ready_in_process)?;
-    Ok(c.rows.iter().filter(|r| r.row.disp != strand::model::Disposition::Info).map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail)).collect())
+    Ok(strand::check::observed(&cfg, &c))
 }
 
 /// CHECK 2b's act: `strand check`, in-process — the episode state, the mechanical fixes and the
@@ -57,5 +58,23 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_LC_BIN", lc.to_str()), ("SPIRA_LC_SOCKET", None)]);
         let e = ready_in_process("spira,plan", &["x".to_string()]).unwrap_err();
         assert!(e.contains("ready-count spira,plan"), "{e}");
+    }
+
+    #[test_id(ta6ys60)]
+    #[test]
+    fn the_observe_lists_an_ended_alarm_so_that_a_pass_runs_to_clear_it() {
+        let t = testkit::TempDir::new("edge-observe-ended");
+        let lc = t.join("spira-lc");
+        testkit::write_exe(&lc, "#!/bin/sh\ncase \"$1\" in\nclaimable) echo '{\"beads\":[]}';;\n*) echo '[]';;\nesac\n");
+        let systemctl = t.join("systemctl");
+        testkit::write_exe(&systemctl, "#!/bin/sh\n");
+        std::fs::create_dir(t.join("runes")).unwrap();
+        std::fs::write(t.join("runes/builder.rune"), "RUNE_LABELS=\"spira,plan\"\n").unwrap();
+        std::fs::write(t.join("strand-alarms"), r#"{"unrostered:unrostered:sp-x":"the line"}"#).unwrap();
+        let (run, runes) = (t.display().to_string(), t.join("runes").display().to_string());
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run), ("SPIRA_RUNES_DIR", &runes)]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&run)), ("SPIRA_LC_BIN", lc.to_str()), ("SPIRA_LC_SOCKET", None), ("SPIRA_LABELS", None), ("SPIRA_RUNES_DIR", None), ("SPIRA_SYSTEMCTL", systemctl.to_str())]);
+        let said = strand_observe().unwrap();
+        assert!(said.iter().any(|l| l.starts_with("unrostered\talarm\tunrostered:unrostered:sp-x\t")), "{said:?}");
     }
 }

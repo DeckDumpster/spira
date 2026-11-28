@@ -18,12 +18,12 @@
 //!
 //! Two more per-repo conditions page and stop nothing. A repo whose rounds pass CI far more often
 //! than they land (landed under `SPIRA_THROUGHPUT_RATIO_MIN_PCT` per cent of passing runs, once
-//! there are `SPIRA_THROUGHPUT_RATIO_MIN_RUNS` of them) is held, and a round that passed and
-//! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds is reported. Round record files naming a round
+//! there are `SPIRA_THROUGHPUT_RATIO_MIN_RUNS` of them) is held, and so is a round that passed and
+//! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds. Round record files naming a round
 //! the store has ended, or never held, are removed each tick (`CLEAR`); a file naming a round the
-//! store holds open, or cannot answer for, is refused clearing and reported by name once. A bare
+//! store holds open, or cannot answer for, is refused clearing and held by name. A bare
 //! `forge-state` file (`pending`, naming no round) is live while the store holds an open batch for
-//! its repo, and refused and reported by name when it holds none or cannot say.
+//! its repo, and refused and held by name when it holds none or cannot say.
 //!
 //! A waiting bead's entry time is the `since` column of its lifecycle row, as `spira-lc list
 //! --state WORKING,SUBMITTED,CERTIFIED,IN_DELIVERY` (its WORKING rows are only blockers' states) prints it (a string of digits); the bead machine stamps
@@ -34,10 +34,11 @@
 //! files nothing, and holds BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, until the next good read; inside an activation's store-restart window (`SPIRA_ACTIVATION_STORE_BOUND`) the tick says nothing. A git ref read is
 //! retried once in the same pass; store reads are not.
 //!
-//! A filed stall episode, an undated waiting bead, an abandon-count breach and a ratio breach are
-//! held on `watch/throughput/<repo>`, and BLIND on `watch/throughput/all`, each in the words it
-//! was first held with. An unlanded passed round, a refused record and a dependency wait are
-//! reports on `watch/throughput/event`, not conditions.
+//! A filed stall episode, an undated waiting bead, an abandon-count breach, a ratio breach and an
+//! unlanded passed round are held on `watch/throughput/<repo>`, BLIND and a refused record on
+//! `watch/throughput/all`, each in the words it was first held with. Conditions past the stored
+//! row's bound are counted (`and N more`), not named. A dependency wait is a report on
+//! `watch/throughput/event`, not a condition.
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -207,8 +208,6 @@ pub struct Carry {
     pub blind_since_ms: Option<u64>,
     /// Repo → the last landing of the stall episode already filed.
     pub stalled: BTreeMap<String, u64>,
-    pub unlanded: Vec<String>,
-    pub held: Vec<String>,
     /// What holds the stall conditions while the work plane is halted; empty when it is not.
     pub halted: String,
     /// The last time a halt was seen: no wait counts from before it.
@@ -261,6 +260,14 @@ fn stall_id(repo: &str) -> String {
 
 fn blind_condition(line: String) -> Standing {
     Standing { id: "blind".into(), subject: "all".into(), line }
+}
+
+fn unlanded_id(batch: &str) -> String {
+    format!("unlanded/{batch}")
+}
+
+fn unlanded_line(u: &Unlanded) -> String {
+    format!("P0 {}: round {} passed {}s ago and has not landed (still {})", u.repo, u.batch, u.age_s, u.state)
 }
 
 fn undated_line(l: &RepoLanding) -> String {
@@ -341,24 +348,12 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
 
     let starving: Vec<&RepoRounds> = snap.repos.iter().filter(|r| r.abandoned_recent >= cfg.abandon_count && r.landed_recent == 0).collect();
     let diluted: Vec<&RepoRounds> = snap.repos.iter().filter(|r| r.green_runs >= cfg.ratio_min_runs && r.landed * 100 < r.green_runs * cfg.ratio_min_pct).collect();
-    let stuck: Vec<&Unlanded> = snap.unlanded.iter().filter(|u| u.age_s >= cfg.passed_grace_s && past_halt(carry, now_ms, cfg.passed_grace_s)).collect();
-    for u in &stuck {
-        if !carry.unlanded.contains(&u.batch) {
-            acts.push(report(now_ms, &format!("P0 {}: round {} passed {}s ago and has not landed (still {})", u.repo, u.batch, u.age_s, u.state)));
-        }
-    }
-    next.unlanded = stuck.iter().map(|u| u.batch.clone()).collect();
+    // The grace after a halt holds back a new page, never one already standing.
+    let stuck: Vec<&Unlanded> = snap.unlanded.iter().filter(|u| u.age_s >= cfg.passed_grace_s).filter(|u| past_halt(carry, now_ms, cfg.passed_grace_s) || carry.conditions.iter().any(|c| c.id == unlanded_id(&u.batch))).collect();
 
     if !snap.records.clear.is_empty() {
         acts.push(EffectSpec::keyed(CLEAR, format!("{NAME}:clear:{now_ms}"), serde_json::to_string(&snap.records.clear).unwrap_or_default(), DEADLINE_MS));
     }
-    for h in &snap.records.held {
-        if !carry.held.contains(h) {
-            acts.push(report(now_ms, &format!("P0 round record refused clearing: {h}")));
-        }
-    }
-    next.held = snap.records.held.clone();
-
     let mut standing: Vec<Standing> = vec![];
     for l in snap.landings.iter().filter(|l| next.stalled.contains_key(&l.repo)) {
         standing.push(Standing { id: stall_id(&l.repo), subject: l.repo.clone(), line: stall_filing(l, snap.repos.iter().find(|r| r.repo == l.repo), now_ms, cfg).line });
@@ -366,7 +361,9 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     standing.extend(snap.landings.iter().filter(|l| undated(l)).map(|l| Standing { id: format!("undated/{}", l.repo), subject: l.repo.clone(), line: undated_line(l) }));
     standing.extend(starving.iter().map(|r| Standing { id: format!("starved/{}", r.repo), subject: r.repo.clone(), line: starved_line(r, cfg) }));
     standing.extend(diluted.iter().map(|r| Standing { id: format!("diluted/{}", r.repo), subject: r.repo.clone(), line: diluted_line(r, cfg) }));
-    next.conditions = watch_topics::keep(&carry.conditions, standing);
+    standing.extend(stuck.iter().map(|u| Standing { id: unlanded_id(&u.batch), subject: u.repo.clone(), line: unlanded_line(u) }));
+    standing.extend(snap.records.held.iter().map(|h| Standing { id: watch_topics::digest_id("held/", h), subject: "all".into(), line: format!("P0 round record refused clearing: {h}") }));
+    next.conditions = watch_topics::bounded(watch_topics::keep(&carry.conditions, standing));
     Verdict { carry: next, acts }
 }
 
@@ -392,7 +389,7 @@ impl WatchThroughput {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("unlanded"), runtime::rows::Part::Field("held"), runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
 
 impl Handler for WatchThroughput {
     fn interests(&self) -> &[EventKindTag] {
