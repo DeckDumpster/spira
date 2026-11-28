@@ -6,7 +6,7 @@
 //! only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
 //! for one snapshot; the decision over snapshot and carried state is `decide`, which does no IO.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::event::*;
 use runtime::rows::Part;
@@ -186,6 +186,8 @@ pub struct Change {
     pub sha: String,
     /// The failing check names, empty unless `state` is `FAIL RED`.
     pub fail: String,
+    /// When the state began, for a change that is not a new state.
+    pub since: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -196,13 +198,17 @@ pub struct Said {
 
 impl Said {
     fn change(&mut self, repo: &str, pr: u64, state: &'static str, sha: &str, fail: &str) {
-        self.changes.push(Change { repo: repo.into(), pr, state, sha: sha.into(), fail: fail.into() });
+        self.changes.push(Change { repo: repo.into(), pr, state, sha: sha.into(), fail: fail.into(), since: None });
+    }
+
+    fn renamed(&mut self, repo: &str, pr: u64, fail: &str, since: u64) {
+        self.changes.push(Change { repo: repo.into(), pr, state: "FAIL RED", sha: String::new(), fail: fail.into(), since: Some(since) });
     }
 
     /// The topics to publish as of `at`: each changed PR's latest state, since the topic keeps
     /// only one.
     pub fn topics(&self, at: u64) -> Topics {
-        self.changes.iter().map(|c| topic(&c.repo, c.pr, c.state, &c.sha, at, &c.fail)).collect()
+        self.changes.iter().map(|c| topic(&c.repo, c.pr, c.state, &c.sha, c.since.unwrap_or(at), &c.fail)).collect()
     }
 }
 
@@ -301,6 +307,10 @@ fn follow_tip(obs: &RepoObs, now: u64, rc: &mut RepoCarry) {
     rc.tip = tip.clone();
 }
 
+fn names(fail: &str) -> BTreeSet<&str> {
+    fail.split(',').collect()
+}
+
 fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut RepoCarry, say: &mut Said) {
     let prev = std::mem::take(&mut rc.prs);
     rc.said.retain(|n, _| prev.contains_key(n) || open.iter().any(|p| p.number == *n));
@@ -308,16 +318,19 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
     for p in open {
         let old = prev.get(&p.number);
         let heard = rc.said.entry(p.number).or_default();
-        if old.is_none_or(|o| o.status != p.status) {
+        let same = old.filter(|o| o.status == p.status);
+        let at = same.filter(|o| o.at > 0).map_or(now, |o| o.at);
+        if same.is_none() {
             let fail = if p.status == "red" { p.fail.as_str() } else { "" };
             say.change(repo, p.number, open_state(&p.status), "", fail);
             heard.red = 0;
             heard.fail.clear();
+        } else if p.status == "red" && same.is_some_and(|o| names(&o.fail) != names(&p.fail)) {
+            say.renamed(repo, p.number, &p.fail, at);
         }
         if *heard == Heard::default() {
             rc.said.remove(&p.number);
         }
-        let at = old.filter(|o| o.status == p.status && o.at > 0).map_or(now, |o| o.at);
         cur.insert(p.number, Tracked { status: p.status.clone(), title: p.title.clone(), at, fail: p.fail.clone() });
     }
     for (m, t) in &prev {
@@ -802,6 +815,16 @@ mod tests {
         assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "gate", "the poll has not caught up");
         let (c, _) = decide(&cfg(), &c, &one(open(vec![pr(7, "red", "build")])), 1180);
         assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "build");
+    }
+
+    #[test_id(tss0t8x)]
+    #[test]
+    fn a_pr_still_red_is_republished_only_when_the_set_of_failing_checks_changes() {
+        let (c, _) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(7, "red", "build")])), 1000);
+        let (c, say) = decide(&cfg(), &c, &one(open(vec![pr(7, "red", "build,lint")])), 1090);
+        let want = Topics::from([("pr/r/7".to_string(), json!({ "state": "FAIL RED", "sha": "", "at": 1000, "fail": "build,lint" }))]);
+        assert_eq!((say.topics(1090), carried_topics(&c)), (want.clone(), want));
+        assert_eq!(decide(&cfg(), &c, &one(open(vec![pr(7, "red", "lint,build")])), 1180).1, Said::default(), "a reordering is no change");
     }
 
     #[test_id(tb653em)]
