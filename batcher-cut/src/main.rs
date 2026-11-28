@@ -2846,6 +2846,41 @@ mod tests {
         assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
     }
 
+    #[test_id(txzu9dk)]
+    #[test]
+    fn a_pass_red_only_in_workspace_build_is_a_red_the_round_can_attribute() {
+        let dir = testkit::TempDir::new("batcher-cut-red-build");
+        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
+        assert!(why.contains("no workspace-build output"), "{why}");
+        std::fs::write(dir.path().join("workspace-build.out"), "error[E0063]: x\n").unwrap();
+        assert_eq!(blocks_attribution(&[], &[], &[], Some(dir.path())), None);
+    }
+
+    #[test_id(t4l2ed1)]
+    #[test]
+    fn a_one_member_round_red_only_in_workspace_build_sends_it_back_with_the_first_error() {
+        use batcher_cut::replay_run::{bare_members, Fixture, ReplayEdge};
+        let d = testkit::TempDir::new("batcher-cut-sole-build");
+        let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
+        std::fs::create_dir(d.path().join("results")).unwrap();
+        put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
+        put("results/workspace-build.out", "error[E0063]: missing field `subject`\n   --> lc/src/a.rs:1:2\nerror[E0425]: second\n   --> lc/src/b.rs:1:2\n");
+        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["lc/src/a.rs"]}],"red_suites":["workspace-build"],"place":null,"round_commit_paths":[],"tree_suites":[]}"#);
+        put("expect.json", r#"{"ejected":["sp-a"],"survivors":[]}"#);
+        let scratch = testkit::TempDir::new("batcher-cut-sole-build-run");
+        let fx = Fixture::load(d.path(), scratch.path()).unwrap();
+        let pass = fx.results().display().to_string();
+        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+        let o = parse(&argv).unwrap();
+        let mut edge = ReplayEdge::new(&fx, false);
+        let budget = batcher::attrib::Budget::with_default(2, None);
+        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![]), "", budget).unwrap();
+        assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Emptied(_))), "{line}");
+        let done = edge.done.borrow();
+        assert_eq!(done.ejected, ["sp-a"], "{line}");
+        assert!(done.evidence[0].1.starts_with("error[E0063] "), "{:?}", done.evidence);
+    }
+
     #[test_id(tt91g2o)]
     #[test]
     fn named_suites_narrow_the_corpus_and_drop_names_the_tree_lacks() {

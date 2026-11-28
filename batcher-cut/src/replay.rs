@@ -21,6 +21,9 @@ pub struct Member {
     pub id: String,
     pub tip: String,
     pub changed: Vec<String>,
+    /// The member's `+` lines as [`crate::io::added_lines`] prints them.
+    #[serde(default)]
+    pub added: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +46,7 @@ pub struct RoundFixture {
 pub trait Git {
     fn has_commit(&self, sha: &str) -> bool;
     fn changed_paths(&self, base: &str, tip: &str) -> Result<Vec<String>, String>;
+    fn added_lines(&self, base: &str, tip: &str) -> String;
     fn commit_paths(&self, shas: &[String]) -> Vec<String>;
     fn suites(&self, head: &str) -> Result<Vec<String>, String>;
 }
@@ -98,6 +102,14 @@ fn scrub_text(file: &str, text: &str, n: &Names, surviving: &regex::bytes::Regex
     Ok(out)
 }
 
+/// Each line scrubbed without its `+`, which the mail pattern would take as an address's start
+/// and attribution reads as the mark of an added line.
+fn scrub_added(id: &str, added: &str, n: &Names, surviving: &regex::bytes::Regex) -> Result<String, String> {
+    let bodies: String = added.lines().map(|l| format!("{}\n", l.strip_prefix('+').unwrap_or(l))).collect();
+    let clean = scrub_text(&format!("added lines of {id}"), &bodies, n, surviving)?;
+    Ok(clean.lines().map(|l| format!("+{l}\n")).collect())
+}
+
 fn field(v: &serde_json::Value, k: &str) -> Result<String, String> {
     v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("the lifecycle row has no {k}"))
 }
@@ -140,7 +152,8 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
             return Err(format!("tip {tip} of {id} is unreadable in the repository"));
         }
         let changed = git.changed_paths(&base, &tip)?;
-        members.push(Member { id, tip, changed });
+        let added = git.added_lines(&base, &tip);
+        members.push(Member { id, tip, changed, added });
     }
     let deny_file = results.join("deny-list");
     if !deny_file.is_file() {
@@ -190,9 +203,19 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
         round_commit_paths: git.commit_paths(&commits),
         tree_suites: git.suites(&head)?,
     };
+    // Added lines are scrubbed apart from the JSON: there they are one escaped string, which a
+    // replacement can leave unparseable.
+    let mut added = vec![];
+    for m in &mut round.members {
+        added.push(scrub_added(&m.id, &std::mem::take(&mut m.added), names, &surviving)?);
+    }
     let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())?;
     let json = scrub_text("round.json", &json, names, &surviving)?;
     round = serde_json::from_str(&json).map_err(|e| format!("round.json after scrubbing: {e}"))?;
+    for (m, a) in round.members.iter_mut().zip(added) {
+        m.added = a;
+    }
+    let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())? + "\n";
     files.push(("round.json".into(), json));
     Ok(Built { round, files })
 }
@@ -236,6 +259,9 @@ impl Git for RepoGit<'_> {
     fn changed_paths(&self, base: &str, tip: &str) -> Result<Vec<String>, String> {
         crate::io::changed_paths_checked(self.0, base, tip)
     }
+    fn added_lines(&self, base: &str, tip: &str) -> String {
+        crate::io::added_lines(self.0, base, tip)
+    }
     fn commit_paths(&self, shas: &[String]) -> Vec<String> {
         crate::vm::own_commit_paths(&self.0.path, shas)
     }
@@ -270,6 +296,9 @@ mod tests {
         }
         fn changed_paths(&self, _: &str, tip: &str) -> Result<Vec<String>, String> {
             Ok(vec![format!("src/{tip}.rs")])
+        }
+        fn added_lines(&self, _: &str, tip: &str) -> String {
+            format!("+@{tip}.io\n+    pub {tip}: String, // on box-17\n")
         }
         fn commit_paths(&self, shas: &[String]) -> Vec<String> {
             shas.iter().map(|s| format!("spira/{s}.sh")).collect()
@@ -339,6 +368,9 @@ mod tests {
         assert_eq!(built.round.place.as_deref(), Some("ec2"));
         assert_eq!(built.round.round_commit_paths, ["spira/c1.sh"]);
         assert_eq!(built.round.members[1].changed, ["src/tipb.rs"]);
+        assert_eq!(built.round.members[1].added, "+@tipb.io\n+    pub tipb: String, // on <host>\n");
+        let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
+        assert_eq!(serde_json::from_str::<RoundFixture>(json).unwrap(), built.round);
     }
 
     #[test_id(tvnk53f)]

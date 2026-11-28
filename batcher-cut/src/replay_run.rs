@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use batcher::attrib::{Job, JobResult};
+use batcher::buildattr::MemberDiff;
 use batcher::core::{Id, Member};
 use batcher::drive::{DeadlineRed, FilterRed, MainKind, MainPoll, RoundOps, RoundRunner};
 use serde::Deserialize;
@@ -88,6 +89,8 @@ fn stage_results(from: &Path, to: &Path) -> Result<(), String> {
 #[derive(Debug, Default)]
 pub struct Done {
     pub ejected: Vec<String>,
+    /// Each ejection that carried its own evidence, as `(member, line)`.
+    pub evidence: Vec<(String, String)>,
     pub head: String,
 }
 
@@ -99,7 +102,7 @@ pub struct ReplayEdge<'a> {
 
 impl<'a> ReplayEdge<'a> {
     pub fn new(fixture: &'a Fixture, confirmed: bool) -> ReplayEdge<'a> {
-        let done = Done { ejected: vec![], head: fixture.round.head.clone() };
+        let done = Done { head: fixture.round.head.clone(), ..Done::default() };
         ReplayEdge { fixture, done: Rc::new(RefCell::new(done)), confirmed }
     }
 }
@@ -132,7 +135,8 @@ impl Edge for ReplayEdge<'_> {
             Some(rows) => crate::endpass::returns(crate::endpass::parse_rows(rows)?),
             None => vec![],
         };
-        let ops = ReplayOps { changed, done: self.done.clone(), rebuilds: 0, returned };
+        let added = self.fixture.round.members.iter().map(|m| (m.id.clone(), m.added.clone())).collect();
+        let ops = ReplayOps { changed, added, done: self.done.clone(), rebuilds: 0, returned };
         Ok((runner, ops))
     }
 
@@ -255,6 +259,7 @@ impl RoundRunner for ReplayRunner {
 
 pub struct ReplayOps {
     changed: BTreeMap<String, Vec<String>>,
+    added: BTreeMap<String, String>,
     done: Rc<RefCell<Done>>,
     rebuilds: usize,
     returned: Vec<batcher::mender::Failure>,
@@ -277,6 +282,10 @@ impl RoundOps for ReplayOps {
         }
         Ok(())
     }
+    fn eject_on(&mut self, member: &Member, filter: &str, line: &str, _: &[String], owner: bool) -> Result<(), String> {
+        self.done.borrow_mut().evidence.push((member.id.clone(), line.to_string()));
+        self.eject(member, &[filter.to_string()], owner)
+    }
     fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
         self.rebuilds += 1;
         self.done.borrow_mut().head = format!("rebuilt-{}-{}", self.rebuilds, survivors.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join("+"));
@@ -289,6 +298,12 @@ impl RoundOps for ReplayOps {
         Ok(None)
     }
     fn judge(&mut self, _: &[String], _: &[Id]) {}
+    fn diffs(&self, members: &[Id]) -> Vec<MemberDiff> {
+        members
+            .iter()
+            .map(|id| MemberDiff { id: id.clone(), paths: self.changed.get(id).cloned().unwrap_or_default(), added: self.added.get(id).cloned().unwrap_or_default() })
+            .collect()
+    }
     fn incident(&mut self, _: &str, _: &[String]) {}
     fn touching(&self, suite: &str, members: &[Id]) -> Vec<Id> {
         let path = format!("spira/{suite}");

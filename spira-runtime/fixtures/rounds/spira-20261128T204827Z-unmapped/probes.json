@@ -1,0 +1,36 @@
+[
+ {
+  "call": "builds",
+  "members": [
+   "sp-9miclf",
+   "sp-xc5ue7.1",
+   "sp-depqab.1"
+  ],
+  "green": true
+ },
+ {
+  "call": "builds",
+  "members": [
+   "sp-9miclf",
+   "sp-xc5ue7.1",
+   "sp-depqab.1",
+   "sp-2yw3uq"
+  ],
+  "green": false
+ },
+ {
+  "call": "builds",
+  "members": [
+   "sp-2yw3uq"
+  ],
+  "green": true
+ },
+ {
+  "call": "builds",
+  "members": [
+   "sp-9miclf",
+   "sp-2yw3uq"
+  ],
+  "green": false
+ }
+]
