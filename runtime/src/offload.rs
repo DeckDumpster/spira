@@ -97,6 +97,15 @@ pub struct ThreadJobs {
     tx: SyncSender<Run>,
     queued: Arc<AtomicUsize>,
     cap: usize,
+    /// Each worker's kernel thread id, by worker index.
+    #[cfg(test)]
+    tids: Vec<Option<u32>>,
+}
+
+/// The calling thread's kernel id, from the `<pid>/task/<tid>` that `thread-self` links to.
+fn own_tid() -> Option<u32> {
+    let link = std::fs::read_link(std::path::Path::new(system_paths::PROC).join("thread-self")).ok()?;
+    link.file_name()?.to_str()?.parse().ok()
 }
 
 impl ThreadJobs {
@@ -105,11 +114,12 @@ impl ThreadJobs {
         let rx: Arc<Mutex<Receiver<Run>>> = Arc::new(Mutex::new(rx));
         let queued = Arc::new(AtomicUsize::new(0));
         // std names a thread from inside it, so a spawned worker is not yet a named one.
-        let (started, running) = channel::<()>();
-        for i in 0..workers.max(1) {
+        let (started, running) = channel::<(usize, Option<u32>)>();
+        let workers = workers.max(1);
+        for i in 0..workers {
             let (rx, queued, started) = (rx.clone(), queued.clone(), started.clone());
             std::thread::Builder::new().name(format!("offload-{i}")).spawn(move || {
-                let _ = started.send(());
+                let _ = started.send((i, own_tid()));
                 // A kept sender would make `new` wait for ever on a sibling that died unsent.
                 drop(started);
                 loop {
@@ -122,10 +132,18 @@ impl ThreadJobs {
             .expect("an offload worker thread starts");
         }
         drop(started);
-        for _ in 0..workers.max(1) {
-            running.recv().expect("an offload worker thread starts");
+        let mut tids = vec![None; workers];
+        for _ in 0..workers {
+            let (i, tid) = running.recv().expect("an offload worker thread starts");
+            tids[i] = tid;
         }
-        ThreadJobs { tx, queued, cap }
+        ThreadJobs {
+            tx,
+            queued,
+            cap,
+            #[cfg(test)]
+            tids,
+        }
     }
 }
 
@@ -365,16 +383,63 @@ mod tests {
         assert_eq!(b.held_for(), Duration::ZERO);
     }
 
+    /// The workers not carrying their own name, each read by that worker's thread id: a listing
+    /// of the task directory skips live threads when others exit during it.
+    fn misnamed(jobs: &ThreadJobs) -> Vec<String> {
+        let tasks = std::path::Path::new(system_paths::PROC).join("self").join("task");
+        let check = |(i, tid): (usize, &Option<u32>)| {
+            let want = format!("offload-{i}");
+            let Some(tid) = tid else { return Some(format!("{want}: no thread id reported")) };
+            match std::fs::read_to_string(tasks.join(tid.to_string()).join("comm")) {
+                Ok(got) if got.trim() == want => None,
+                Ok(got) => Some(format!("{want}: named {:?}", got.trim())),
+                Err(e) => Some(format!("{want}: {e}")),
+            }
+        };
+        jobs.tids.iter().enumerate().filter_map(check).collect()
+    }
+
     #[test_id(tyzibnt)]
     #[test]
     fn a_thread_pool_is_returned_with_every_worker_named() {
         const POOL: usize = 64;
-        let _jobs = ThreadJobs::new(POOL, 1);
-        let tasks = std::path::Path::new(system_paths::PROC).join("self").join("task");
-        let names: std::collections::BTreeSet<String> =
-            std::fs::read_dir(tasks).unwrap().flatten().filter_map(|t| std::fs::read_to_string(t.path().join("comm")).ok()).map(|n| n.trim().to_string()).collect();
-        let missing: Vec<String> = (0..POOL).map(|i| format!("offload-{i}")).filter(|n| !names.contains(n)).collect();
-        assert!(missing.is_empty(), "workers not named when the pool was returned: {missing:?}");
+        let jobs = ThreadJobs::new(POOL, 1);
+        assert_eq!(jobs.tids.len(), POOL);
+        let wrong = misnamed(&jobs);
+        assert!(wrong.is_empty(), "workers not named when the pool was returned: {wrong:?}");
+    }
+
+    #[test_id(tl3o4ul)]
+    #[test]
+    fn the_name_check_reports_a_wrong_name_an_unreadable_thread_and_a_silent_worker() {
+        let mut jobs = ThreadJobs::new(5, 1);
+        jobs.tids.swap(0, 1);
+        jobs.tids[2] = Some(u32::MAX);
+        jobs.tids[3] = None;
+        let wrong = misnamed(&jobs);
+        let want = ["offload-0: named \"offload-1\"", "offload-1: named \"offload-0\"", "offload-2: ", "offload-3: no thread id reported"];
+        assert_eq!(wrong.len(), want.len(), "{wrong:?}");
+        assert!(wrong.iter().zip(want).all(|(got, want)| got.starts_with(want)), "{wrong:?}");
+    }
+
+    #[test_id(thl4b0q)]
+    #[test]
+    fn worker_names_read_while_other_threads_exit_are_all_found() {
+        const POOL: usize = 64;
+        const ROUNDS: usize = 10;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::spawn(|| ()).join().unwrap();
+                }
+            })
+        };
+        let red = (1..=ROUNDS).map(|round| (round, misnamed(&ThreadJobs::new(POOL, 1)))).find(|(_, wrong)| !wrong.is_empty());
+        stop.store(true, Ordering::SeqCst);
+        churn.join().unwrap();
+        assert!(red.is_none(), "(round, workers not named): {red:?}");
     }
 
     fn sim(seed: u64) -> (VirtualClock, Arc<SimFs>, Arc<SimJobs>, Arc<Pool>) {
