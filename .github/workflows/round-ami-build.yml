@@ -49,9 +49,10 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spira-round-candidate/')
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 130
     env:
       AWS_REGION: ${{ vars.ROUND_AMI_REGION }}
+      RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
 
@@ -88,10 +89,11 @@ jobs:
           git archive --format=tar.gz -o "$RUNNER_TEMP/tree.tgz" HEAD
           aws s3 cp "$RUNNER_TEMP/tree.tgz" "s3://${{ vars.ROUND_AMI_STAGING_BUCKET }}/round-ami/${{ github.run_id }}.tgz"
 
-      - name: Build, image and tag
+      # With "Image and tag", shorter than the job, so a hung build leaves the cleanup their time.
+      - name: Launch and set up the build instance
+        id: setup
         if: steps.have.outputs.fresh != '1'
-        env:
-          SHA: ${{ steps.recipe.outputs.sha }}
+        timeout-minutes: 50
         run: |
           set -euo pipefail
           base="$(aws ssm get-parameter --name "${{ vars.ROUND_AMI_BASE_PARAM }}" --query Parameter.Value --output text)"
@@ -102,9 +104,9 @@ jobs:
             --iam-instance-profile "Name=${{ vars.ROUND_AMI_INSTANCE_PROFILE }}" \
             --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=100,VolumeType=gp3}' \
             --instance-initiated-shutdown-behavior terminate \
-            --tag-specifications "ResourceType=instance,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round-build}]" \
+            --tag-specifications "ResourceType=instance,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round-build},{Key=spira:round-build-run,Value=$RUN_TAG}]" \
             --query 'Instances[0].InstanceId' --output text)"
-          trap 'aws ec2 terminate-instances --instance-ids "$id" >/dev/null || true' EXIT
+          echo "id=$id" >> "$GITHUB_OUTPUT"
           aws ec2 wait instance-status-ok --instance-ids "$id"
 
           toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
@@ -126,13 +128,69 @@ jobs:
           done
           [ "$st" = Success ] || { echo "round image setup did not finish" >&2; exit 1; }
 
-          ami="$(aws ec2 create-image --instance-id "$id" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
+      # Setup and the image together outlast one role session.
+      - name: Refresh the role session for the image
+        if: steps.have.outputs.fresh != '1'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      - name: Image and tag
+        if: steps.have.outputs.fresh != '1'
+        timeout-minutes: 60
+        env:
+          SHA: ${{ steps.recipe.outputs.sha }}
+          # Counts sleeps only; the polls' own calls must also fit inside the session.
+          ROUND_AMI_WAIT_MAX: 3000
+        run: |
+          set -euo pipefail
+          ami="$(aws ec2 create-image --instance-id "${{ steps.setup.outputs.id }}" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
             --tag-specifications \
               "ResourceType=image,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round},{Key=recipe-sha,Value=$SHA}]" \
               "ResourceType=snapshot,Tags=[{Key=spill:owner,Value=round}]" \
             --query ImageId --output text)"
           bash round-vm/wait-image.sh "$ami"
           echo "built $ami recipe-sha=$SHA"
+
+      # The build can outlast its role session, so cleanup takes a new one.
+      - name: Refresh the role session
+        if: always() && steps.have.outputs.fresh != '1'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      # The one owner of termination. It finds instances by the run's tag, not by a shell
+      # variable, so it covers every instance the run launched however the build ended.
+      - name: Remove the build instances
+        if: always() && steps.have.outputs.fresh != '1'
+        run: |
+          set -euo pipefail
+          found="$(aws ec2 describe-instances --filters "Name=tag:spira:round-build-run,Values=$RUN_TAG" \
+            --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text)" \
+            || { echo "cannot list the build instances tagged spira:round-build-run=$RUN_TAG; any may still be running" >&2; exit 1; }
+          doomed=()
+          unfinished=()
+          while read -r id state; do
+            [ -n "$id" ] || continue
+            echo "found build instance $id ($state)"
+            case "$state" in
+              pending|running|stopping|stopped) doomed+=("$id"); unfinished+=("$id") ;;
+              terminated) ;;
+              *) unfinished+=("$id") ;;
+            esac
+          done <<<"$found"
+          if [ "${#doomed[@]}" != 0 ]; then
+            aws ec2 terminate-instances --instance-ids "${doomed[@]}" \
+              --query 'TerminatingInstances[].[InstanceId,CurrentState.Name]' --output text \
+              || { echo "cannot terminate build instances: ${doomed[*]}" >&2; exit 1; }
+          fi
+          if [ "${#unfinished[@]}" != 0 ]; then
+            aws ec2 wait instance-terminated --instance-ids "${unfinished[@]}" \
+              || { echo "build instances not confirmed terminated: ${unfinished[*]}" >&2; exit 1; }
+          fi
+          echo "no build instance left for run $RUN_TAG"
 
       - name: Remove the staged tree
         if: always() && steps.have.outputs.fresh != '1'
