@@ -76,8 +76,8 @@
 //! Any other (state, event) pair is refused naming the state (T3).
 //!
 //! A verdict leg or a re-run leaves its batch unsettled: later observes act on what it came to. A
-//! record carrying `judgement` is left alone in both modes, and one batch's verdict legs start at
-//! least `CADENCE_MS` apart.
+//! record carrying `judgement` is left alone in both modes. One batch's verdict legs (judgement or
+//! flip) start at least `CADENCE_MS` apart, and so do its harness-fault re-runs.
 //!
 //! ## Act
 //!
@@ -436,6 +436,11 @@ pub struct RepoCarry {
     /// The batch that last leg was for, as `id:version`; kept after the leg ends to space the next.
     #[serde(default)]
     pub leg_batch: Option<String>,
+    /// The batch whose harness fault was last acted on, and when.
+    #[serde(default)]
+    pub fault_batch: Option<String>,
+    #[serde(default)]
+    pub fault_at_ms: u64,
     /// The base the judged batch was read on, for the cut its green judgement wants.
     #[serde(default)]
     pub base: String,
@@ -552,6 +557,11 @@ impl Machine<'_> {
         Some(Act::new(crate::watchers::pr_notify::PR_RESULT, format!("{}/{}/red", self.repo, rec.pr)).with_input(serde_json::to_string(&body).unwrap_or_default()))
     }
 
+    /// Whether this batch was last driven at `at_ms` too recently: a settle wake comes far sooner than the cadence.
+    fn too_soon(&self, last: &Option<String>, at_ms: u64) -> bool {
+        *last == self.rc.batch && self.now_ms.saturating_sub(at_ms) < CADENCE_MS
+    }
+
     fn step_of(&self) -> Step {
         let (batch, version) = self.rc.batch.as_deref().and_then(|b| b.rsplit_once(':')).map_or((String::new(), 0), |(b, v)| (b.to_string(), v.parse().unwrap_or(0)));
         Step { batch, version, ..Step::on(self.repo, &self.mode) }
@@ -652,6 +662,14 @@ impl Machine<'_> {
         let at = Step { pr: b.pr, branch: b.branch.clone(), head: b.sealed_head.clone(), members: b.members.clone(), ..self.step_of() };
         let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
         if b.flip == Flip::VerdictPass && (b.batcher_owned || repo.pr_state == PrState::Merged) {
+            if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+                self.rc.last_check = repo.check;
+                return;
+            }
+            self.rc.leg_at_ms = self.now_ms;
+            self.rc.leg_batch = self.rc.batch.clone();
             self.go(Trigger::FlipDue);
             self.acts.push(Step { key: format!("{}/flip/{}", b.id, self.now_ms), ..at }.act(RECONCILE));
             self.rc.last_check = repo.check;
@@ -687,8 +705,12 @@ impl Machine<'_> {
                 self.go(Trigger::CheckGreenBaseMoved);
                 self.acts.push(Step { key: format!("{}/{}", self.repo, self.now_ms), ..at }.act(SWEEP));
             }
-            // A settle wake comes far sooner than the cadence.
-            Check::Red if self.rc.leg_batch == self.rc.batch && self.now_ms.saturating_sub(self.rc.leg_at_ms) < CADENCE_MS => {
+            Check::Red if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) => {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
+            // The forge may not show the last re-run yet: neither spend a retry nor give up.
+            Check::HarnessFault if self.too_soon(&self.rc.fault_batch, self.rc.fault_at_ms) => {
                 self.rc.batch = None;
                 self.go(Trigger::Nothing);
             }
@@ -704,6 +726,8 @@ impl Machine<'_> {
             }
             Check::HarnessFault => {
                 self.go(Trigger::CheckHarnessFault);
+                self.rc.fault_at_ms = self.now_ms;
+                self.rc.fault_batch = self.rc.batch.clone();
                 if queue::ops::verdict::classify_fault_rerun(u64::from(self.rc.fault_retries), policy.infra_retries) {
                     self.rc.fault_retries += 1;
                     self.acts.push(Step { key: format!("{}/{}", self.repo, b.branch), ..at }.act(RERUN));
@@ -949,6 +973,26 @@ pub mod edge {
         Some(text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect())
     }
 
+    fn flip_record_of(r: &store_view::Record) -> super::FlipRecord {
+        super::FlipRecord { rerun: r.get("flip_rerun").is_some(), owed: r.get("flip_tests").is_some(), judged: r.get("judgement").is_some() }
+    }
+
+    /// The store's round record as the snapshot carries it; `flip` is the forge's check to say.
+    pub fn open_batch_of(r: store_view::Record) -> OpenBatch {
+        OpenBatch {
+            version: r.get("version").and_then(|v| v.parse().ok()).unwrap_or_default(),
+            pr: r.get("pr").and_then(|v| v.trim_start_matches('#').parse().ok()),
+            branch: r.get("branch").unwrap_or_default().to_string(),
+            sealed_head: r.get("head").unwrap_or_default().to_string(),
+            members: r.get("members").unwrap_or_default().split([' ', ',']).filter(|m| !m.is_empty()).map(|m| m.split([':', '@']).next().unwrap_or(m).to_string()).collect(),
+            batcher_owned: r.get("owner") == Some("batcher"),
+            owner: r.get("owner").unwrap_or_default().to_string(),
+            flip: super::Flip::No,
+            judged: flip_record_of(&r).judged,
+            id: r.id,
+        }
+    }
+
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
     pub fn observe(e: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
@@ -964,22 +1008,9 @@ pub mod edge {
         for name in reg.names().into_iter().filter(|n| reg.land_queued(n)) {
             let dir = root(&reg, &name)?;
             let mode = reg.land(&name);
-            let mut flip_record = super::FlipRecord::default();
-            let mut open_batch = view.batch_view(&name).map_err(|e| e.to_string())?.value.open.map(|r| {
-                flip_record = super::FlipRecord { rerun: r.get("flip_rerun").is_some(), owed: r.get("flip_tests").is_some(), judged: r.get("judgement").is_some() };
-                OpenBatch {
-                version: r.get("version").and_then(|v| v.parse().ok()).unwrap_or_default(),
-                pr: r.get("pr").and_then(|v| v.trim_start_matches('#').parse().ok()),
-                branch: r.get("branch").unwrap_or_default().to_string(),
-                sealed_head: r.get("head").unwrap_or_default().to_string(),
-                members: r.get("members").unwrap_or_default().split([' ', ',']).filter(|m| !m.is_empty()).map(|m| m.split([':', '@']).next().unwrap_or(m).to_string()).collect(),
-                batcher_owned: r.get("owner") == Some("batcher"),
-                owner: r.get("owner").unwrap_or_default().to_string(),
-                flip: super::Flip::No,
-                judged: flip_record.judged,
-                id: r.id,
-                }
-            });
+            let record = view.batch_view(&name).map_err(|e| e.to_string())?.value.open;
+            let flip_record = record.as_ref().map(flip_record_of).unwrap_or_default();
+            let mut open_batch = record.map(open_batch_of);
             let (mut pr_state, mut check) = (PrState::None, Check::None);
             if let Some(b) = &mut open_batch {
                 if let Some(pr) = b.pr.map(|p| p.to_string()) {

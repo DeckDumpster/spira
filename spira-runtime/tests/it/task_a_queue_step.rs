@@ -219,6 +219,55 @@ fn a_landed_batch_is_not_acted_on_again() {
     assert_eq!(decide_with(&Policy::default(), &landed, &busy(), T0 + CADENCE_MS).1, Vec::<Act>::new());
 }
 
+#[test_id(ti6ckan)]
+#[test]
+fn a_wake_after_a_failed_verdict_leg_waits_out_the_cadence() {
+    use runtime::units::{Exit, UnitHandle, UnitRan};
+    let (judging, _) = decide_with(&Policy::default(), &Carry::default(), &red(), T0);
+    let key = judging.repos["spira"].leg.clone().expect("a leg in flight");
+    let ran = UnitRan { handle: UnitHandle::of(NAME, &key).unwrap(), exit: Exit::Code(1), duration_ms: 5 };
+    let (failed, _) = on_ran(&judging, &ran, T0 + 5).expect("its own leg");
+    let (carry, early) = judges_at(&failed, T0 + 30_000);
+    assert!(!early);
+    assert!(judges_at(&carry, T0 + CADENCE_MS).1);
+}
+
+#[test_id(t8fml7n)]
+#[test]
+fn a_wake_inside_the_cadence_starts_no_second_flip_verdict_leg() {
+    let snap = flipping(Check::Red, PrState::Open, Flip::VerdictPass);
+    let (carry, first) = decide_with(&Policy::default(), &Carry::default(), &snap, T0);
+    assert_eq!(effects(&first), [RECONCILE]);
+    let (carry, early) = decide_with(&Policy::default(), &carry, &snap, T0 + 30_000);
+    assert_eq!(early, Vec::<Act>::new());
+    assert_eq!(effects(&decide_with(&Policy::default(), &carry, &snap, T0 + CADENCE_MS).1), [RECONCILE]);
+}
+
+/// A wake can read the fault before the forge shows the re-run: it must not spend a retry.
+#[test_id(tem0np2)]
+#[test]
+fn a_fault_still_showing_inside_the_cadence_is_not_rerun_or_given_up_on() {
+    let fault = with(Repo { check: Check::HarnessFault, ..busy().repos["spira"].clone() });
+    for ok in [true, false] {
+        let (carry, early) = decide_with(&Policy::default(), &after_a_rerun(ok), &fault, T0 + 30_000);
+        assert_eq!(early, Vec::<Act>::new(), "ok={ok}");
+        assert_eq!(carry.repos["spira"].fault_retries, 1, "ok={ok}");
+        let (_, later) = decide_with(&Policy::default(), &carry, &fault, T0 + CADENCE_MS);
+        assert_eq!(effects(&later), [RERUN], "ok={ok}");
+    }
+}
+
+#[test_id(tdairlr)]
+#[test]
+fn the_probe_marks_a_local_records_judgement() {
+    let record = |extra: &[(&str, &str)]| {
+        let fields = [("owner", "batcher"), ("members", "sp-a:t1")].iter().chain(extra).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        store_view::Record { id: "batch-7".into(), state: "OPEN".into(), fields }
+    };
+    assert!(edge::open_batch_of(record(&[("judgement", "j-1")])).judged);
+    assert!(!edge::open_batch_of(record(&[])).judged);
+}
+
 #[test_id(thf1sv9)]
 #[test]
 fn the_judgement_leg_is_the_queues_verdict_pass_for_the_repo() {
@@ -237,8 +286,8 @@ fn flipping(check: Check, pr_state: PrState, flip: Flip) -> Snapshot {
 fn a_batch_the_flip_rerun_speaks_for_goes_to_the_verdict_leg_each_tick_neither_pushed_nor_judged() {
     for (check, pr) in [(Check::Red, PrState::Open), (Check::Green, PrState::Open), (Check::None, PrState::Merged)] {
         let snap = flipping(check, pr, Flip::VerdictPass);
-        let (carry, first) = decide_with(&Policy::default(), &Carry::default(), &snap, 1);
-        let (_, again) = decide_with(&Policy::default(), &carry, &snap, 2);
+        let (carry, first) = decide_with(&Policy::default(), &Carry::default(), &snap, CADENCE_MS);
+        let (_, again) = decide_with(&Policy::default(), &carry, &snap, 2 * CADENCE_MS);
         for acts in [&first, &again] {
             assert_eq!(effects(acts), [RECONCILE], "{check:?} {pr:?}");
         }
