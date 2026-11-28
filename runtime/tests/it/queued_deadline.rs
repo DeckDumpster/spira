@@ -100,7 +100,7 @@ fn started(r: &Host, name: &str) -> bool {
     r.started.lock().unwrap().contains_key(name)
 }
 
-async fn until(what: &str, f: impl Fn() -> bool) {
+pub(crate) async fn until(what: &str, f: impl Fn() -> bool) {
     for _ in 0..3000 {
         if f() {
             return;

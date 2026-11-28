@@ -1,7 +1,7 @@
 //! spira-watchdog (S15): one pass per invocation, run by the platform's timer. It asks the
-//! scheduler for its last turn (`scheduler status` on the control socket) and the service
-//! manager for the scheduler unit's facts (the `Units` port); when the scheduler is absent or its
-//! last turn is older than the bound, it opens an incident. While the incident is open every
+//! scheduler for its last committed turn (`scheduler status` on the control socket) and the
+//! service manager for the scheduler unit's facts (the `Units` port); when the scheduler is absent
+//! or that turn is older than the bound, it opens an incident. While the incident is open every
 //! pass whose backoff is due starts the unit again (`reset-failed` then `start` for a unit that
 //! is not running, so systemd's start limit never ends the retries; `restart` for a wedged one),
 //! reports once on `watch/spira-watchdog/event` when the starts have not brought it back, with
@@ -78,11 +78,11 @@ impl Config {
     }
 }
 
-/// What the scheduler says of its own last turn.
+/// What the scheduler says of its own last committed turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading {
     Turn { at_ms: u64 },
-    /// It answers but has not finished a turn since it started.
+    /// It answers but has not committed a turn since it started.
     NoTurnYet,
     /// No answer on the socket.
     Unreachable(String),
@@ -95,19 +95,20 @@ pub trait StatusSource {
 /// `scheduler status` on the runtime's control socket.
 pub struct SocketStatus(pub PathBuf);
 
-/// The `at` of a `scheduler status` document.
-pub fn turn_of(doc: &str) -> Result<u64, String> {
+/// The last committed turn a `scheduler status` document reports. `at` is not read: it moves on
+/// turns that failed.
+pub fn turn_of(doc: &str) -> Result<Reading, String> {
     let v: serde_json::Value = serde_json::from_str(doc).map_err(|e| format!("scheduler status is not JSON: {e}"))?;
-    v.get("at").and_then(serde_json::Value::as_u64).ok_or_else(|| "scheduler status carries no `at`".to_string())
+    match v.get("passed_at") {
+        Some(serde_json::Value::Null) => Ok(Reading::NoTurnYet),
+        p => p.and_then(serde_json::Value::as_u64).map(|at_ms| Reading::Turn { at_ms }).ok_or_else(|| "scheduler status carries no `passed_at`".to_string()),
+    }
 }
 
 impl StatusSource for SocketStatus {
     fn read(&self) -> Reading {
         match runtime::socket::lc_call(&self.0, &["scheduler", "status"]) {
-            Ok(doc) => match turn_of(&doc) {
-                Ok(at_ms) => Reading::Turn { at_ms },
-                Err(e) => Reading::Unreachable(e),
-            },
+            Ok(doc) => turn_of(&doc).unwrap_or_else(Reading::Unreachable),
             Err(e) if e.0.contains("no turn has run yet") => Reading::NoTurnYet,
             Err(e) => Reading::Unreachable(e.0),
         }
@@ -170,7 +171,7 @@ pub fn decide(now_ms: u64, bound_ms: u64, unit: &str, facts: &UnitFacts, reading
             },
         },
         UnitState::Active => match reading {
-            Reading::Turn { at_ms } if stale(*at_ms) => Verdict::Wedged(format!("last turn {}s ago, bound {bound}s", age(*at_ms))),
+            Reading::Turn { at_ms } if stale(*at_ms) => Verdict::Wedged(format!("last committed turn {}s ago, bound {bound}s", age(*at_ms))),
             Reading::Turn { .. } => Verdict::Healthy,
             Reading::NoTurnYet => match facts.since_ms {
                 Some(t) if stale(t) => Verdict::Wedged(format!("no turn in the {}s since {unit} started, bound {bound}s", age(t))),
@@ -876,9 +877,38 @@ mod tests {
     #[test_id(tr4v73h)]
     #[test]
     fn a_status_document_yields_its_turn_time() {
-        assert_eq!(turn_of(r#"{"schema":1,"at":1234,"halted":false,"tasks":[]}"#), Ok(1234));
-        assert!(turn_of(r#"{"schema":1}"#).is_err());
+        assert_eq!(turn_of(&status_doc(9999, "1234")), Ok(Reading::Turn { at_ms: 1234 }));
+        assert_eq!(turn_of(r#"{"schema":1,"at":1234}"#), Err("scheduler status carries no `passed_at`".to_string()));
         assert!(turn_of("nope").is_err());
+    }
+
+    /// The shape of `spira_runtime::status::document`; spira-runtime depends on this crate.
+    fn status_doc(at: u64, passed_at: &str) -> String {
+        format!(r#"{{"schema":1,"at":{at},"passed_at":{passed_at},"halted":false,"held":0,"tasks":[],"classes":[]}}"#)
+    }
+
+    #[test_id(tkmn6po)]
+    #[test]
+    fn turns_that_all_fail_raise_the_alarm_and_a_committed_turn_clears_it() {
+        let tmp = testkit::TempDir::new("watchdog");
+        let c = Config { bound_ms: 180_000, ..cfg(tmp.path()) };
+        let now = 1_000_000;
+        let read = |doc: String| turn_of(&doc).unwrap();
+        let w = World::new(now, active(0), read(status_doc(now, &(now - 181_000).to_string())));
+        let o = w.pass(&c);
+        assert!(matches!(&o, Outcome::Down { reason, .. } if reason == "last committed turn 181s ago, bound 180s"), "{o}");
+        assert!(c.incident.exists());
+        w.clock.advance(60_000);
+        let later = w.clock.now_ms();
+        *w.status.0.borrow_mut() = read(status_doc(later, &later.to_string()));
+        assert_eq!(w.pass(&c), Outcome::Recovered { since_ms: now });
+        assert!(!c.incident.exists());
+    }
+
+    #[test_id(t8nipp7)]
+    #[test]
+    fn a_scheduler_that_never_committed_a_turn_reads_as_no_turn_yet() {
+        assert_eq!(turn_of(&status_doc(1_000, "null")), Ok(Reading::NoTurnYet));
     }
 
     #[test_id(tbw2cdw)]

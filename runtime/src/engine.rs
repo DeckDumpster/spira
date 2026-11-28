@@ -197,6 +197,8 @@ pub struct ShipStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SchedulerStatus {
     pub at: u64,
+    /// When `run_slice` last returned `Ok`, so no commit was left to retry; `at` moves on failed turns too.
+    pub passed_at: Option<u64>,
     #[serde(flatten)]
     pub ship: Option<ShipStatus>,
     pub halted: bool,
@@ -206,6 +208,10 @@ pub struct SchedulerStatus {
 }
 
 pub use crate::status_board::StatusBoard;
+
+/// The longest effect input, in bytes: a journal turn must commit inside spira-lc's 3 s service
+/// deadline, and a bigger payload goes by path.
+pub const EFFECT_INPUT_MAX: usize = 1 << 20;
 
 pub type Classifier = Arc<dyn Fn(&EffectSpec) -> String + Send + Sync>;
 
@@ -315,6 +321,7 @@ pub struct Engine {
     refusals: BTreeMap<String, u64>,
     classifier: Option<Classifier>,
     board: Option<Arc<StatusBoard>>,
+    passed_at: Option<u64>,
     /// Events in the projection ahead of their own dispatch: what a handler wrote on its own
     /// stream, placed right after the event that caused it.
     early: BTreeSet<EventId>,
@@ -483,6 +490,7 @@ impl Engine {
             refusals: BTreeMap::new(),
             classifier: None,
             board: None,
+            passed_at: None,
             early: BTreeSet::new(),
             written: vec![],
             requesters: BTreeMap::new(),
@@ -674,7 +682,7 @@ impl Engine {
             let c = self.class_of(&p.spec);
             classes.entry(c.clone()).or_insert_with(|| ClassStatus { class: c, depth: 0, refusals: 0 }).depth += 1;
         }
-        SchedulerStatus { at: self.clock.now_ms(), ship: self.ship_status(), halted: self.halted, held: self.held.len(), tasks, classes: classes.into_values().collect() }
+        SchedulerStatus { at: self.clock.now_ms(), passed_at: self.passed_at, ship: self.ship_status(), halted: self.halted, held: self.held.len(), tasks, classes: classes.into_values().collect() }
     }
 
     fn ship_status(&self) -> Option<ShipStatus> {
@@ -819,9 +827,39 @@ impl Engine {
         Ok(())
     }
 
+    /// Refuses an input over [`EFFECT_INPUT_MAX`]: `task` hears a failed outcome, and neither
+    /// it nor the request it answers is journaled.
+    fn refuse_input(&mut self, task: &str, stream: &StreamKey, spec: EffectSpec, cause: &Event, at: u64) -> Result<()> {
+        let bytes = spec.input.len();
+        let w = self.unit("effect.refused", Some(cause));
+        w.set("handler", task);
+        w.set("effect.kind", spec.name.as_str());
+        w.set("effect.key", spec.key.as_str());
+        w.set("effect.refusal", "input_over_bound");
+        w.set("effect.input_bytes", bytes as u64);
+        w.set("effect.input_max", EFFECT_INPUT_MAX as u64);
+        w.set("outcome", "refused");
+        self.finish(&w);
+        let detail = format!("{task}: effect {} input is {bytes} bytes, over the {EFFECT_INPUT_MAX}-byte bound", spec.name);
+        let deadline_at = at.saturating_add(spec.deadline_ms);
+        let spec = EffectSpec { input: String::new(), ..spec };
+        let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(task.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
+        let req = self.local_event(stream, EventKind::new(EFFECT_REQUESTED, &body), at, Some(cause));
+        self.push_local(&req);
+        self.requesters.insert(req.id.0.clone(), task.into());
+        let failed = self.local_event(stream, EventKind::new(EFFECT_FAILED, &detail), at, Some(&req));
+        self.enqueue_local(failed);
+        self.tracks.entry(task.into()).or_default().outcome = Some(LastOutcome::Failed);
+        Ok(())
+    }
+
     /// Request `spec` for `task`, once per `(task, key)` at a time: a second request while one is
-    /// in flight is refused and reported, not requested. `None` when refused.
+    /// in flight is refused and reported, not requested, and so is an oversize input. `None` when refused.
     fn request(&mut self, task: &str, stream: &StreamKey, id: String, spec: EffectSpec, cause: &Event, at: u64) -> Result<Option<Event>> {
+        if spec.input.len() > EFFECT_INPUT_MAX {
+            self.refuse_input(task, stream, spec, cause, at)?;
+            return Ok(None);
+        }
         let flying = self.pending.values().find(|p| p.task == task && p.spec.key == spec.key && p.key != id && !self.memory_only.contains(&p.key)).map(|p| p.key.clone());
         if let Some(first) = flying {
             let w = self.unit("effect.refused", Some(cause));
@@ -1055,7 +1093,8 @@ impl Engine {
                     let mine = own && e.stream == ev.stream;
                     self.wrote(mine, e, false);
                 }
-                Command::Effect(spec) if mode == Mode::Act && self.halted && reg.plane_of(&spec.name) == Plane::Work => {
+                // An oversize write is not held either: the held list is journaled.
+                Command::Effect(spec) if mode == Mode::Act && self.halted && reg.plane_of(&spec.name) == Plane::Work && spec.input.len() <= EFFECT_INPUT_MAX => {
                     let body = serde_json::to_string(&HeldBody { stream: ev.stream.clone(), task: handler.into(), spec }).map_err(|e| RuntimeError::new(e.to_string()))?;
                     let held = self.append_derived(id, &StreamKey(HALT_STREAM.into()), EventKind::new(EFFECT_HELD, &body), ev, ev.at)?;
                     *admitted -= 1;
@@ -1553,6 +1592,9 @@ impl Engine {
         self.rss.reset();
         let end = self.clock.now_ms().saturating_add(budget_ms);
         let run = self.tick().and_then(|_| self.pump_until(Some(end)));
+        if run.is_ok() {
+            self.passed_at = Some(self.clock.now_ms());
+        }
         self.publish();
         run?;
         Ok(!self.queue.is_empty())
