@@ -1731,6 +1731,38 @@ fn sp_tjrjca_a_green_round_refused_base_moved_is_certified_again_and_landed() {
     assert!(!acts.iter().any(|a| a.effect == ABANDON), "{acts:?}");
 }
 
+/// A red that ends the re-certify pauses on the ref land reported, so the pause holds until a
+/// landing passes it.
+#[test_id(tm4joa2)]
+#[test]
+fn sp_bt1o7y_1_1_1_a_red_recertify_after_base_moved_pauses_on_the_ref_land_reported() {
+    let mut c = landing();
+    c.repos.get_mut("spira").unwrap().landing_base = "b1".into();
+    let moved = serde_json::to_string(&Landed { base_moved: Some("b2".into()), ..Landed::default() }).unwrap();
+    let (carry, acts) = on_outcome(&c, LAND, true, &moved, &Leg { batch: "r9".into(), ..Leg::on("spira") }, NOW);
+    assert_eq!(carry.repos["spira"].landing_base, "b2");
+    let certify: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == CERTIFY).unwrap_or_else(|| panic!("no certify: {acts:?}")).input).unwrap();
+
+    let out = runtime::units::RanOutput::captured(THREE_REDS.as_bytes(), b"");
+    let (carry, acts) = on_ran_with(&carry, &red_ran(&certify.unit), &out, NOW).expect("the certify leg");
+    let attribute: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == CORPUS).unwrap_or_else(|| panic!("no attribution: {acts:?}")).input).unwrap();
+    let blocked = batcher_cut::attribute::Attribution::Blocked("unattributed red test-a.sh".into()).line();
+    let out = runtime::units::RanOutput::captured(blocked.as_bytes(), b"");
+    let (carry, acts) = on_ran_with(&carry, &ran_of(&attribute.unit), &out, NOW).expect("the attribution leg");
+    assert!(acts.iter().any(|a| a.effect == PAUSE), "a blocked attribution pauses: {acts:?}");
+    assert_eq!(carry.repos["spira"].paused_on.as_deref(), Some("b2"));
+
+    let (carry, acts) = decide(&carry, &paused("b2"));
+    assert!(!acts.iter().any(|a| a.effect == PAUSE), "nothing landed after the red: {acts:?}");
+    let rc = &carry.repos["spira"];
+    assert_eq!((rc.state, rc.paused_on.as_deref()), (State::Held, Some("b2")));
+
+    let (carry, acts) = decide(&carry, &paused("b3"));
+    let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
+    assert_eq!(names, [PAUSE, FETCH, ASSEMBLE], "{acts:?}");
+    assert_eq!(carry.repos["spira"].paused_on, None);
+}
+
 /// `carry`, refused base-moved onto `b2` and then certified red: the bases of the certify leg and
 /// of the attribution leg that follows it.
 fn bases_after_a_red_recertify(carry: &Carry) -> (String, String) {
@@ -1867,10 +1899,13 @@ fn a_base_moved_or_refused_land_closes_no_local_reds() {
 #[test]
 fn sp_tjrjca_base_moved_twice_on_one_base_is_red() {
     let mut c = landing();
-    c.repos.get_mut("spira").unwrap().recertified_on = Some("b2".into());
+    let rc = c.repos.get_mut("spira").unwrap();
+    rc.recertified_on = Some("b2".into());
+    rc.landing_base = "b1".into();
     let moved = serde_json::to_string(&Landed { base_moved: Some("b2".into()), ..Landed::default() }).unwrap();
-    let (_, acts) = on_outcome(&c, LAND, true, &moved, &Leg { batch: "r9".into(), ..Leg::on("spira") }, NOW);
+    let (carry, acts) = on_outcome(&c, LAND, true, &moved, &Leg { batch: "r9".into(), ..Leg::on("spira") }, NOW);
     assert!(acts.iter().any(|a| a.effect == ABANDON) && !acts.iter().any(|a| a.effect == CERTIFY), "{acts:?}");
+    assert_eq!(carry.repos["spira"].paused_on.as_deref(), Some("b2"));
 }
 
 /// A leg unit gets the base environment a dwarf gets (sp-8nlvra follow-up): without

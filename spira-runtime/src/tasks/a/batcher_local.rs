@@ -805,7 +805,8 @@ pub struct RepoCarry {
     /// The round was cut on the head of a round still open; it is gone when that one is voided.
     #[serde(default)]
     pub stacked: bool,
-    /// The landing ref the round was cut against, which `base` is not for a stacked round.
+    /// The landing ref the round was cut against, which `base` is not for a stacked round; a
+    /// base-moved re-certify moves it to the ref land reported.
     #[serde(default)]
     pub landing_base: String,
     /// Since when the round has waited, unmoved, on the outcome of an effect it issued.
@@ -2779,6 +2780,7 @@ impl Machine<'_> {
     /// asks for `round certify`. The green round is certified again — once per base — and lands
     /// on its own green; base-moved again on the same base is a red.
     fn base_moved(&mut self, base: &str) {
+        self.rc.landing_base = base.to_string();
         if self.rc.recertified_on.as_deref() == Some(base) {
             self.go(Trigger::LandRefused);
             self.red(&format!("NOT LANDED: base-moved again on {base} after the round was certified on it once"));
