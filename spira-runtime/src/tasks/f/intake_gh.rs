@@ -25,7 +25,9 @@
 //! records its open issues as seen and files nothing; a ref already tracked gets a note; trusted
 //! authors, own-bot acceptance or `spira:accept` from someone with access become work; everything
 //! else gets an untrusted record; one digest mail per slug; a rate-limit deferral alarms after
-//! 3 h. Carried state is `intake.gh.state { seen, last_ok_hour }`. Fixtures port
+//! 3 h. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
+//! and is asked for again each tick it stays open, with no second digest or unverifiable mail.
+//! Carried state is `intake.gh.state { seen, filing, last_ok_hour }`. Fixtures port
 //! `gh-intake/src/tests.rs` (13 cases) and `spira/test-gh-intake.sh`.
 //!
 //! # Act
@@ -52,7 +54,8 @@
 //! # Silence
 //!
 //! An idle tick (no new issues, every number seen) emits only the probe, and no
-//! `intake.gh.state` when the seen sets and `last_ok` (carried at hour granularity) are unchanged.
+//! `intake.gh.state` when the `seen` and `filing` sets and `last_ok` (carried at hour granularity)
+//! are unchanged.
 //!
 //! # Replaces
 //!
@@ -153,12 +156,14 @@ pub struct Snapshot {
     pub contributor_hidden: Vec<(String, String, bool)>,
 }
 
-/// `intake.gh.state`: the issue numbers handled per slug (the first read's baseline and every
-/// number acted on since), and the last good fetch, by hour.
+/// `intake.gh.state`: per slug, `seen` holds the numbers settled (the first read's baseline, a
+/// tracked ref, a filing the store shows) and `filing` those asked for whose ref the store has
+/// not shown; and the last good fetch, by hour.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub seen: BTreeMap<String, Vec<u64>>,
+    pub filing: BTreeMap<String, Vec<u64>>,
     pub last_ok_hour: Option<u64>,
     pub watch: Watched,
 }
@@ -238,8 +243,8 @@ fn find<'a>(store: &'a [KnownRef], ext_ref: &str) -> Option<&'a KnownRef> {
 /// `logic::ingest_repo`'s rules, in its order, over answers the probe already has. Two
 /// differences, both forced by the seen file becoming carried state: the first read of a slug
 /// is the read with no carried set (the old file's absence), so it baselines even when the
-/// store already holds refs for it; and every number acted on joins the set, so a tracked ref
-/// is noted once, not every tick.
+/// store already holds refs for it; and a settled number joins the set, so a tracked ref is
+/// noted once, not every tick. An effect's outcome settles nothing: only the store's ref does.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option<String>) {
     let mut next = carry.clone();
     let mut acts = vec![];
@@ -282,6 +287,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             continue;
         };
         let mut handled = skip.clone();
+        // Rebuilt from this page, so a number no longer open drops out.
+        let asked = next.filing.remove(&t.slug).unwrap_or_default();
+        let mut filing = vec![];
         let mut new_untrusted = vec![];
         let mut unverifiable: Vec<String> = vec![];
         let mut note_unverifiable = |login: &str, acts: &mut Vec<EffectSpec>| {
@@ -291,11 +299,14 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             }
         };
         for issue in open.into_iter().filter(|i| !skip.contains(&i.number)) {
-            handled.push(issue.number);
+            let retry = asked.contains(&issue.number);
             let ext_ref = format!("github:{}#{}", t.slug, issue.number);
             let uref = format!("github-untrusted:{}#{}", t.slug, issue.number);
             if let Some(existing) = find(&work, &ext_ref) {
-                acts.push(act(NOTE_SEEN, format!("{}/{ext_ref}", existing.id), &Note { id: existing.id.clone(), text: gh::seen_again_note(&ext_ref, issue.number) }, NOTE_DEADLINE_MS));
+                if !retry {
+                    acts.push(act(NOTE_SEEN, format!("{}/{ext_ref}", existing.id), &Note { id: existing.id.clone(), text: gh::seen_again_note(&ext_ref, issue.number) }, NOTE_DEADLINE_MS));
+                }
+                handled.push(issue.number);
                 continue;
             }
             let accept = snap.accept.iter().find(|a| a.slug == t.slug && a.number == issue.number);
@@ -308,20 +319,25 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 let own_bot = actor.is_empty() && issue.author == "github-actions[bot]";
                 let body = gh::work_body(&ext_ref, &issue.author, own_bot, &issue.body);
                 acts.push(act(FILE_WORK, ext_ref.clone(), &Filing { title: issue.title.clone(), ext_ref, bead_repo: t.bead_repo.clone(), body }, STORE_DEADLINE_MS));
+                filing.push(issue.number);
                 continue;
             }
-            if accept.is_some_and(|a| a.hidden) && !actor.is_empty() {
+            if !retry && accept.is_some_and(|a| a.hidden) && !actor.is_empty() {
                 note_unverifiable(&actor, &mut acts);
             }
             if find(&untrusted, &uref).is_some() {
+                handled.push(issue.number);
                 continue;
             }
-            if snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
+            if !retry && snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
                 note_unverifiable(&issue.author, &mut acts);
             }
             let body = gh::untrusted_body(&uref, &issue.author, &issue.body);
             acts.push(act(FILE_UNTRUSTED, uref.clone(), &Filing { title: issue.title.clone(), ext_ref: uref, bead_repo: t.bead_repo.clone(), body }, STORE_DEADLINE_MS));
-            new_untrusted.push((issue.number, issue.author.clone(), issue.title.clone(), issue.body.clone()));
+            filing.push(issue.number);
+            if !retry {
+                new_untrusted.push((issue.number, issue.author.clone(), issue.title.clone(), issue.body.clone()));
+            }
         }
         if !new_untrusted.is_empty() {
             acts.push(act(DIGEST, format!("{}/{}", t.slug, new_untrusted.iter().map(|n| n.0.to_string()).collect::<Vec<_>>().join(",")), &Digest { slug: t.slug.clone(), items: new_untrusted }, NOTE_DEADLINE_MS));
@@ -329,6 +345,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         handled.sort_unstable();
         handled.dedup();
         next.seen.insert(t.slug.clone(), handled);
+        if !filing.is_empty() {
+            next.filing.insert(t.slug.clone(), filing);
+        }
     }
     (next, acts, refused)
 }
@@ -390,7 +409,7 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
