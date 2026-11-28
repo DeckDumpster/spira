@@ -416,7 +416,7 @@ mod tests {
     fn a_closed_ask_and_the_clear_at_its_revision_are_both_news_and_the_topic_ends_cleared() {
         let mut ledger = Ledger::default();
         let (outbox, rx) = sync_channel(BACKLOG);
-        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), opened_at: 100, closed_at: Some(140) };
+        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: Some(140) };
         Outbox(outbox).ask_closed(4, &ask);
         let said: Vec<_> = rx.try_iter().collect();
         assert_eq!(said.iter().map(|(_, m)| m.payload.is_null()).collect::<Vec<_>>(), [false, true]);
