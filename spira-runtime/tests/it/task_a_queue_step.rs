@@ -276,6 +276,12 @@ fn each_batch_has_its_own_harness_fault_reruns() {
     let (carry, acts) = decide_with(&policy, &carry, &next, T0 + 2 * CADENCE_MS);
     assert_eq!(effects(&acts), [RERUN], "{acts:?}");
     assert_eq!(carry.repos["spira"].fault_retries, 1);
+    let step: Step = serde_json::from_str(&acts[0].input).unwrap();
+    let (carry, _) = on_outcome(&carry, RERUN, true, "{}", &step, T0 + 2 * CADENCE_MS + 5);
+    let resealed = fault(OpenBatch { id: "batch-8".into(), version: 4, ..batch() });
+    let (carry, acts) = decide_with(&policy, &carry, &resealed, T0 + 3 * CADENCE_MS);
+    assert_eq!(effects(&acts), [RERUN], "a re-sealed version is a new batch: {acts:?}");
+    assert_eq!(carry.repos["spira"].fault_retries, 1);
 }
 
 #[test_id(tdairlr)]
