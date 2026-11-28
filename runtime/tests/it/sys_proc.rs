@@ -32,11 +32,46 @@ fn a_program_that_outlives_its_deadline_is_killed_and_named() {
     assert!(e.contains("exceeded"), "{e}");
 }
 
-#[test_id(tf0p68s)]
+/// Whether `pid` dies within the cap; a zombie counts as dead.
+fn gone(pid: &str) -> bool {
+    let pid: u32 = pid.trim().parse().expect("the script reported a pid");
+    (0..3000).any(|_| {
+        let alive = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))
+            .map(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z'))
+            .unwrap_or(false);
+        if alive {
+            std::thread::sleep(Duration::from_millis(10)); // clock-safe: cap on waiting for init to reap the killed group
+        }
+        !alive
+    })
+}
+
+#[test_id(twwahes)]
 #[test]
-fn a_grandchild_holding_the_pipe_open_does_not_outlive_the_deadline() {
-    let mut s = spec("sleep 30 & echo started");
+fn a_missed_deadline_kills_the_childs_whole_process_group() {
+    let dir = testkit::TempDir::new("sys-proc-group");
+    let file = dir.join("pid");
+    let mut s = spec(&format!("sleep 300 & echo $! > '{}'; wait", file.display()));
     s.deadline = Duration::from_millis(300);
     let e = SysProc.run(&s).unwrap_err();
     assert!(e.contains("exceeded"), "{e}");
+    let pid = std::fs::read_to_string(&file).unwrap();
+    assert!(gone(&pid), "backgrounded sleep {pid} survived the deadline");
+}
+
+#[test_id(t0dh7vp)]
+#[test]
+fn a_child_that_exits_while_a_background_process_holds_its_pipes_returns_its_status_and_output() {
+    let out = SysProc.run(&spec("sleep 300 & echo started")).unwrap();
+    assert_eq!(out.code, Some(0));
+    assert_eq!(out.stdout, b"started\n");
+}
+
+#[test_id(t67oj3r)]
+#[test]
+fn what_an_exited_child_left_running_in_its_group_is_killed() {
+    let out = SysProc.run(&spec("sleep 300 & echo $!; exit 3")).unwrap();
+    assert_eq!(out.code, Some(3));
+    let pid = String::from_utf8(out.stdout).unwrap();
+    assert!(gone(&pid), "backgrounded sleep {pid} outlived the call");
 }

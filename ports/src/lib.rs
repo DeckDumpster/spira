@@ -10,10 +10,12 @@ pub mod net;
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Milliseconds on one timeline: wall (since the epoch) or virtual (since zero).
@@ -93,13 +95,80 @@ pub struct ProcOutput {
     pub stderr: Vec<u8>,
 }
 
-/// Running a program. `Err` is a failure to run it (spawn failed, deadline passed); a program
-/// that ran and exited non-zero is an `Ok` with its code.
+/// Running a program. `Err` is a failure to run it (spawn failed, deadline passed with the
+/// program still running); a program that exited, whatever its code, is an `Ok` with that code.
 pub trait Proc: Send + Sync {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String>;
 }
 
+/// Runs the program as the leader of a new process group, and owns that group:
+///
+/// - a deadline that passes with the program still running kills the group, and is an `Err`;
+/// - when the program exits, what is left of the group is killed, so nothing it started
+///   outlives the call;
+/// - an exited program is never an `Err`.
+///
+/// Only a process that left the group (`setsid`) survives. If one still holds stdout or stderr
+/// at the deadline, the call returns the output read so far, and the thread draining that pipe
+/// lingers, discarding what it reads, until the holder closes it.
 pub struct SysProc;
+
+/// After the group is killed, how long the drains get to reach EOF even past the deadline, so a
+/// program that exits at the deadline does not lose output already in its pipes.
+const DRAIN_GRACE: Duration = Duration::from_millis(100);
+
+type Captured = Arc<Mutex<Option<Vec<u8>>>>;
+
+/// Reads `pipe` to EOF into a buffer the caller may take before then; `None` means taken.
+fn drain(mut pipe: impl Read + Send + 'static) -> (Captured, JoinHandle<()>) {
+    let captured: Captured = Arc::new(Mutex::new(Some(Vec::new())));
+    let into = captured.clone();
+    let reader = std::thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(buf) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    (captured, reader)
+}
+
+fn take(captured: &Captured) -> Vec<u8> {
+    captured.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+}
+
+/// Whether the child has exited, leaving it unreaped: until it is reaped its pid, which is its
+/// group's id, cannot be reused.
+fn exited(child: &Child) -> std::io::Result<bool> {
+    // SAFETY: `siginfo_t` is plain data, valid zeroed, and `waitid` writes only into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } == 0 {
+        // SAFETY: `si_pid` is set for a waited child and stays zero when none has exited.
+        return Ok(unsafe { info.si_pid() } != 0);
+    }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == ErrorKind::Interrupted {
+        Ok(false)
+    } else {
+        Err(e)
+    }
+}
+
+/// SIGKILLs the child's group and reaps the child; only valid while the child is unreaped.
+fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
+    // SAFETY: no memory is involved.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    child.wait()
+}
 
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
@@ -108,6 +177,7 @@ impl Proc for SysProc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", spec.prog))?;
         let mut stdin = child.stdin.take().ok_or("no stdin pipe")?;
@@ -117,33 +187,31 @@ impl Proc for SysProc {
         });
         // Drained while the child runs: a child writing past the pipe buffer blocks until read,
         // and a wait that reads only after exit reports that stall as a missed deadline.
-        let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
-        };
-        let out = drain(Box::new(child.stdout.take().ok_or("no stdout pipe")?));
-        let err = drain(Box::new(child.stderr.take().ok_or("no stderr pipe")?));
+        let (out, out_reader) = drain(child.stdout.take().ok_or("no stdout pipe")?);
+        let (err, err_reader) = drain(child.stderr.take().ok_or("no stderr pipe")?);
         let started = Instant::now();
-        let mut status = None;
         loop {
-            if status.is_none() {
-                status = child.try_wait().map_err(|e| e.to_string())?;
+            match exited(&child) {
+                Ok(true) => break,
+                Ok(false) if started.elapsed() < spec.deadline => std::thread::sleep(Duration::from_millis(2)),
+                Ok(false) => {
+                    let _ = kill_group_and_reap(&mut child);
+                    return Err(format!("{} exceeded its {:?} deadline", spec.prog, spec.deadline));
+                }
+                Err(e) => {
+                    let _ = kill_group_and_reap(&mut child);
+                    return Err(format!("wait for {}: {e}", spec.prog));
+                }
             }
-            if status.is_some() && out.is_finished() && err.is_finished() {
-                break;
-            }
-            if started.elapsed() >= spec.deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{} exceeded its {:?} deadline", spec.prog, spec.deadline));
-            }
+        }
+        let status = kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
+        let reaped = Instant::now();
+        while !(out_reader.is_finished() && err_reader.is_finished())
+            && (started.elapsed() < spec.deadline || reaped.elapsed() < DRAIN_GRACE)
+        {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let status = status.expect("loop exits with a status");
-        Ok(ProcOutput { code: status.code(), stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+        Ok(ProcOutput { code: status.code(), stdout: take(&out), stderr: take(&err) })
     }
 }
 
@@ -152,7 +220,7 @@ impl Proc for SysProc {
 pub struct CountingProc {
     inner: Option<Arc<dyn Proc>>,
     spawned: AtomicU64,
-    seen: std::sync::Mutex<Vec<String>>,
+    seen: Mutex<Vec<String>>,
 }
 
 impl CountingProc {
