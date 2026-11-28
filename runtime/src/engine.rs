@@ -197,7 +197,7 @@ pub struct ShipStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SchedulerStatus {
     pub at: u64,
-    /// When the last `run_slice` whose every commit succeeded ended; `at` moves on failed turns too.
+    /// When `run_slice` last returned `Ok`, so no commit was left to retry; `at` moves on failed turns too.
     pub passed_at: Option<u64>,
     #[serde(flatten)]
     pub ship: Option<ShipStatus>,

@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use runtime::engine::EFFECT_INPUT_MAX;
 use runtime::host::{serve_with, EffectRunner, ServeOpts, Submit};
-use runtime::journal::{Boot, FaultyJournal, Journal, Poison, Turn};
+use runtime::journal::{Boot, FaultyJournal, Journal, Poison, StateRow, Turn, HALTED_KEY, HELD_KEY, SCHEDULER_TASK};
 use runtime::pools::PoolCaps;
 use runtime::ports::{Clock, VirtualClock};
 use runtime::*;
 use tokio::sync::mpsc;
+
+use crate::queued_deadline::until;
 
 const BIG: usize = 100 << 20;
 /// What spira-lc's deadline amounts to: a turn encoding past this never commits.
@@ -43,10 +45,13 @@ impl Journal for Deadlined {
     }
 }
 
+/// Each outcome heard, and the effect name its request in the view gives.
+type Heard = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
 /// Asks once for an effect of `len` bytes on `go`, and keeps what it hears of it.
 struct Asker {
     len: usize,
-    failed: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    failed: Heard,
 }
 
 impl Handler for Asker {
@@ -91,17 +96,6 @@ fn refusals(sink: &MemSink) -> Vec<Fields> {
     sink.records().into_iter().filter(|r| r.get("unit").is_some_and(|u| *u == "effect.refused".into())).collect()
 }
 
-/// A 30 s hang cap on a wait for another thread.
-async fn wait_for(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..3000 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await; // clock-safe: a hang cap on a wait for the host's own progress
-    }
-    panic!("never saw {what}");
-}
-
 #[test_id(tjzetei)]
 #[tokio::test]
 async fn a_hundred_megabyte_input_is_refused_and_the_other_task_keeps_ticking() {
@@ -121,13 +115,13 @@ async fn a_hundred_megabyte_input_is_refused_and_the_other_task_keeps_ticking() 
     let (tx, rx) = mpsc::channel::<Submit>(4);
     let serving = tokio::spawn(serve_with(engine, Arc::new(clock.clone()), Arc::new(Succeeds(ran.clone())), PoolCaps::default(), rx, opts));
     tx.send(Submit::new("b1", "b", EventKind::new("arm", ""))).await.unwrap();
-    wait_for("b arm", || !mem.commits().is_empty() || !sink.records().is_empty()).await;
+    until("b arm", || !mem.commits().is_empty() || !sink.records().is_empty()).await;
     tx.send(Submit::new("a1", "a", EventKind::new("go", ""))).await.unwrap();
     for second in 1..=10 {
         clock.advance(1000);
-        wait_for(&format!("tick {second} of task.b"), || beats.load(Ordering::SeqCst) >= second).await;
+        until(&format!("tick {second} of task.b"), || beats.load(Ordering::SeqCst) >= second).await;
     }
-    wait_for("task.a's failed outcome", || !failed.lock().unwrap().is_empty()).await;
+    until("task.a's failed outcome", || !failed.lock().unwrap().is_empty()).await;
     drop(tx);
     tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().expect("a clean stop");
 
@@ -144,7 +138,7 @@ async fn a_hundred_megabyte_input_is_refused_and_the_other_task_keeps_ticking() 
     assert!(mem.log().iter().all(|e| e.kind.body.len() < EFFECT_INPUT_MAX), "no history event holds the input");
 }
 
-fn asking(len: usize) -> (Arc<MemJournal>, Engine, Arc<MemSink>, Arc<Mutex<Vec<(String, Option<String>)>>>) {
+fn asking(len: usize) -> (Arc<MemJournal>, Engine, Arc<MemSink>, Heard) {
     let (j, sink, failed) = (MemJournal::new(), MemSink::new(), Arc::new(Mutex::new(vec![])));
     let regs = vec![Registration::new("task.a", Asker { len, failed: failed.clone() }).with_mode(Mode::Act)];
     let e = Engine::open(j.clone(), Arc::new(VirtualClock::new(0)), regs, 1).unwrap().with_sink(sink.clone());
@@ -178,6 +172,27 @@ fn a_halted_scheduler_refuses_an_oversize_write_rather_than_holding_it() {
     assert_eq!(failed.lock().unwrap().len(), 1);
     assert!(e.status().tasks[0].in_flight.is_empty() && e.pending_effects().is_empty());
     assert!(j.commits().iter().all(|t| serde_json::to_vec(t).unwrap().len() < EFFECT_INPUT_MAX));
+}
+
+#[test_id(tz2wfg6)]
+#[test]
+fn a_resume_refuses_an_oversize_write_already_in_the_held_list() {
+    let (j, sink, failed) = (MemJournal::new(), MemSink::new(), Heard::default());
+    let spec = EffectSpec { name: "write".into(), input: "x".repeat(EFFECT_INPUT_MAX + 1), deadline_ms: 30_000, key: "w".into() };
+    let body = serde_json::json!({ "stream": "a", "task": "task.a", "spec": spec }).to_string();
+    let held = Event { id: EventId("held-1".into()), stream: StreamKey(HALT_STREAM.into()), kind: EventKind::new(EFFECT_HELD, &body), at: 0, cause: None, correlation: CorrelationId("c".into()) };
+    let row = |skey: &str, value: String| StateRow { task: SCHEDULER_TASK.into(), skey: skey.into(), value, at: 0 };
+    j.commit(&Turn { state: vec![row(HALTED_KEY, "1".into()), row(HELD_KEY, serde_json::to_string(&[held]).unwrap())], ..Turn::default() }).unwrap();
+    let regs = vec![Registration::new("task.a", Asker { len: 0, failed: failed.clone() }).with_mode(Mode::Act)];
+    let mut e = Engine::open(j.clone(), Arc::new(VirtualClock::new(0)), regs, 1).unwrap().with_sink(sink.clone());
+    assert_eq!(e.status().held, 1, "the old write is held");
+    e.submit("r1", HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, "")).unwrap();
+    e.run_until_idle().unwrap();
+    assert_eq!(e.status().held, 0);
+    assert!(e.pending_effects().is_empty());
+    assert_eq!(refusals(&sink).len(), 1);
+    assert_eq!(failed.lock().unwrap().len(), 1);
+    assert!(j.commits().iter().skip(1).all(|t| serde_json::to_vec(t).unwrap().len() < EFFECT_INPUT_MAX));
 }
 
 struct Echo;
