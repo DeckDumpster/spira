@@ -59,8 +59,8 @@
 //! ## Silence
 //!
 //! An unchanged pass emits only `touch`; T2 allows exactly one per tick (4 per day). heimdall's
-//! `mirror-stale` does not read the mtime: it reads this task's last success from
-//! `scheduler status` (S13).
+//! `mirror-stale` reads the mirror's mtime, so `touch` stays: a refused pass emits none, and the
+//! mirror ages.
 //!
 //! ## Replaces
 //!

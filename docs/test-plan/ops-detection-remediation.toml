@@ -89,7 +89,7 @@ statement = "The Mimir brief encodes the five-step pass, the threshold, the outp
 [[use_case]]
 id = "UC-ops-detection-remediation-18"
 tier = "T1"
-statement = "The Heimdall classifier: a sentinel task that is unarmed or has not fired within the threshold raises `sentinel-stale` unless the world is halted or draining; a live builder whose command tree has started nothing and written nothing past the threshold, whatever CPU it uses, raises `builder-still` naming its bead, command, running time and silence; a gate no-verdict streak fires at the configured count."
+statement = "The Heimdall classifier: a sentinel task that is unarmed or has not fired within the threshold raises `sentinel-stale` unless the world is halted or draining; a live builder whose command tree has started nothing and written nothing past the threshold, whatever CPU it uses, raises `builder-still` naming its bead, command, running time and silence; a beads mirror under a configured wiki that is missing, or not rewritten or touched within the threshold, raises `mirror-stale`; a gate no-verdict streak fires at the configured count."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-19"

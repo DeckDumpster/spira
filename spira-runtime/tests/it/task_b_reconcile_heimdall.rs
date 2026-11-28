@@ -177,8 +177,73 @@ fn observed(run: &std::path::Path) -> Snapshot {
 
 fn observed_through(store: std::sync::Arc<dyn spira_store::lc_call::Transport>, run: &std::path::Path) -> Snapshot {
     let lc = spira_store::lc_call::LcClient::over(store, true);
+    observe_with(&lc, run, "")
+}
+
+fn observe_with(lc: &spira_store::lc_call::LcClient, run: &std::path::Path, wiki: &str) -> Snapshot {
     let sock = run.join("no-scheduler.sock");
-    serde_json::from_str(&task::observe(&lc, run, sock.to_str().unwrap(), &heimdall::broker::Bus::Off, NOW_MS).unwrap()).unwrap()
+    serde_json::from_str(&task::observe(lc, run, wiki, sock.to_str().unwrap(), &heimdall::broker::Bus::Off, NOW_MS).unwrap()).unwrap()
+}
+
+/// What the observe reads with `wiki` configured.
+fn observed_wiki(wiki: &str) -> Snapshot {
+    let run = testkit::TempDir::new("heimdall-mirror-run");
+    observe_with(&spira_store::lc_call::LcClient::over(std::sync::Arc::new(Conditions), true), run.path(), wiki)
+}
+
+/// A wiki whose mirror was last written or touched `age` seconds before now.
+fn wiki_with_mirror(age: u64) -> testkit::TempDir {
+    let wiki = testkit::TempDir::new("heimdall-mirror-wiki");
+    let mirror = wiki.join(spira_runtime::tasks::c::sweep_export_beads::REL);
+    std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
+    std::fs::write(&mirror, "{}\n").unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW_MS / 1000 - age);
+    std::fs::OpenOptions::new().append(true).open(&mirror).unwrap().set_modified(at).unwrap();
+    wiki
+}
+
+/// The raises, as `(idempotency key, title)`, of the second pass that sees `snap`.
+fn mirror_raises(snap: Snapshot) -> Vec<(String, String)> {
+    let h = t::handler::<H>(MIRROR_SET);
+    // Halted, so the unarmed sentinel is not a second raise.
+    let snap = Snapshot { world_halted: true, ..snap };
+    let (carry, _) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap.clone()), NOW_MS).unwrap();
+    let (_, acts) = task::decide(&h.cfg, &carry, &Input::Observed(snap), NOW_MS + TICK).unwrap();
+    acts.into_iter().filter(|a| a.name == task::RAISE).map(|a| (a.key, serde_json::from_str::<task::Write>(&a.input).unwrap().title)).collect()
+}
+
+#[test_id(tnlbpx6)]
+#[test]
+fn a_mirror_file_older_than_the_threshold_raises_mirror_stale() {
+    let wiki = wiki_with_mirror(200_000);
+    let snap = observed_wiki(wiki.path().to_str().unwrap());
+    assert_eq!(snap.mirror_age_secs, Some(200_000));
+    assert_eq!(mirror_raises(snap), [("heimdall/mirror-stale/raise/1".to_string(), "The beads mirror has not been rewritten in 55.6h".to_string())]);
+}
+
+#[test_id(te4b3tk)]
+#[test]
+fn a_mirror_touched_a_minute_ago_raises_nothing() {
+    let wiki = wiki_with_mirror(60);
+    let snap = observed_wiki(wiki.path().to_str().unwrap());
+    assert_eq!(snap.mirror_age_secs, Some(60));
+    assert_eq!(mirror_raises(snap), []);
+}
+
+#[test_id(tgngwr0)]
+#[test]
+fn a_configured_wiki_with_no_mirror_file_raises_that_none_has_been_written() {
+    let wiki = testkit::TempDir::new("heimdall-mirror-none");
+    let snap = observed_wiki(wiki.path().to_str().unwrap());
+    assert_eq!(mirror_raises(snap), [("heimdall/mirror-stale/raise/1".to_string(), "The beads exporter is configured but has written no mirror".to_string())]);
+}
+
+#[test_id(tofwa5y)]
+#[test]
+fn an_empty_wiki_judges_no_mirror() {
+    let snap = observed_wiki("");
+    assert_eq!(snap.mirror_age_secs, None);
+    assert_eq!(mirror_raises(snap), []);
 }
 
 #[test_id(ttwavwa)]
@@ -410,13 +475,29 @@ fn a_source_that_could_not_be_read_neither_clears_nor_moves_its_alarm() {
     let held = |key: &str| (key.to_string(), heimdall::alarm::Raised { since: 7, text: "held".into(), clearing: false });
     let carry = Carry { alarms: ["sentinel-stale", "mirror-stale", "lease-unreclaimed"].into_iter().map(held).collect(), ..Carry::default() };
 
-    // No scheduler answers on the control socket, so neither of its tasks can be judged.
+    // No scheduler answers on the control socket and no wiki is configured, so neither check can run.
     let (next, _) = task::decide(&h.cfg, &carry, &Input::Observed(observed(run.path())), NOW_MS).unwrap();
 
     assert_eq!(next.alarms, carry.alarms);
     std::fs::remove_file(run.join("strands.json")).unwrap();
     let (next, _) = task::decide(&h.cfg, &carry, &Input::Observed(observed(run.path())), NOW_MS).unwrap();
     assert_eq!(standing(&next), [("lease-unreclaimed", true), ("mirror-stale", false), ("sentinel-stale", false)], "no strands file is no strands");
+}
+
+#[test_id(ti86rce)]
+#[test]
+fn a_mirror_that_cannot_be_stat_ed_is_not_missing_and_holds_its_alarm() {
+    let dir = testkit::TempDir::new("heimdall-mirror-unstatable");
+    let wiki = dir.join("a-file-not-a-directory");
+    std::fs::write(&wiki, "").unwrap();
+    let snap = observed_wiki(wiki.to_str().unwrap());
+    assert_eq!((snap.mirror_age_secs, snap.mirror_missing), (None, false));
+
+    let held = heimdall::alarm::Raised { since: 7, text: "held".into(), clearing: false };
+    let carry = Carry { alarms: BTreeMap::from([("mirror-stale".to_string(), held)]), ..Carry::default() };
+    let h = t::handler::<H>(MIRROR_SET);
+    let (next, _) = task::decide(&h.cfg, &carry, &Input::Observed(Snapshot { world_halted: true, ..snap }), NOW_MS).unwrap();
+    assert_eq!(next.alarms, carry.alarms);
 }
 
 /// A store that takes every write and keeps each `condition` argv.
@@ -472,7 +553,7 @@ fn the_hosted_pass_connects_to_the_broker_and_pages_once_per_outage_through_its_
         .unwrap()
         .double(task::OBSERVE, move |_| {
             let sock = run.join("no-scheduler.sock");
-            let seen: Snapshot = serde_json::from_str(&task::observe(&observe_lc, &run, sock.to_str().unwrap(), &bus, NOW_MS)?).map_err(|e| e.to_string())?;
+            let seen: Snapshot = serde_json::from_str(&task::observe(&observe_lc, &run, "", sock.to_str().unwrap(), &bus, NOW_MS)?).map_err(|e| e.to_string())?;
             Ok(json(&Snapshot { world_halted: true, ..seen }))
         })
         .double(task::ALARMS, |_| Ok("[]".into()))
@@ -536,13 +617,17 @@ fn a_broker_outage_alone_with_the_store_unreachable_is_listed_in_the_fallback_fr
 #[test]
 fn the_service_routes_hand_the_observe_its_broker_and_the_page_the_operators_mail() {
     use runtime::host::EffectRunner;
+    // The observe's route reads `SPIRA_WIKI`.
+    spira_runtime::fixture::fixture_config_door();
     let mut broker = testkit::broker::Broker::up();
     let dir = testkit::TempDir::new("heimdall-routes");
     let mut fx = spira_runtime::Effects { broker: heimdall::broker::Bus::At(broker.socket().to_path_buf()), mail: Some(std::sync::Arc::new(page_env(dir.path()))), ..spira_runtime::Effects::default() };
     fx.world.run_dir = dir.path().to_path_buf();
     let run = |name: &str, input: &str| fx.run("key", &runtime::event::EffectSpec::probe(name, input, 30_000)).unwrap();
     let sock = dir.join("no-scheduler.sock");
-    let seen = || serde_json::from_str::<Snapshot>(&run(task::OBSERVE, sock.to_str().unwrap())).unwrap().broker;
+    let observed = || serde_json::from_str::<Snapshot>(&run(task::OBSERVE, sock.to_str().unwrap())).unwrap();
+    let seen = || observed().broker;
+    assert!(observed().mirror_missing, "the route hands over the configured wiki, which holds no mirror");
     assert_eq!(seen(), heimdall::broker::Reading::Up);
     broker.stop();
     assert!(matches!(seen(), heimdall::broker::Reading::Down(_)));

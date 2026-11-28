@@ -25,9 +25,9 @@ run, no fetch. The observe and every effect carry a deadline.
 
 **The tick** runs every `SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS` (2 min), single-flight:
 
-1. `reconcile.heimdall.observe`, a probe, takes one snapshot: the sentinel and export tasks
-   from `scheduler status`, the store's heimdall conditions (the read probe, followed by the
-   write probe), the gate rows, the world stamps, the strands file, each live builder's still
+1. `reconcile.heimdall.observe`, a probe, takes one snapshot: the sentinel task from
+   `scheduler status`, the beads mirror file's mtime under `SPIRA_WIKI`, the store's heimdall
+   conditions (the read probe, followed by the write probe), the gate rows, the world stamps, the strands file, each live builder's still
    file, and one connect to the broker.
 2. `decide` classifies it (`hosted::classify`) and steps each key's debounce
    (`hosted::step`). It is pure: the clock and the snapshot go in; the next carry and the
@@ -108,6 +108,7 @@ times out is saturation, not an unreachable store.
 |---|---|---|
 | `$SPIRA_RUN/heimdall.alerts.json` | w/rm | the fallback channel |
 | `$SPIRA_RUN/strands.json` | r | strand's episode JSON |
+| `$SPIRA_WIKI/raw/spira-beads/spira.jsonl` | stat | the beads mirror; its mtime is the reading, and its absence under a configured wiki is one too |
 | `$SPIRA_RUN/dwarf/<bead>.still` | r | a live builder's silent command tree: `since`, `at`, `command`, `command_secs` |
 | `$SPIRA_RUN/world.halted`, `world.draining` | r | presence is the reading |
 

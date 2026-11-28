@@ -160,7 +160,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
-            (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &s.input, &e.broker, now_ms())),
+            (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &spira_config::process::cfg("SPIRA_WIKI")?, &s.input, &e.broker, now_ms())),
             (reconcile_heimdall::RAISE, |e, _, s| reconcile_heimdall::raise(&lc(e), &s.input)),
             (reconcile_heimdall::CLEAR, |e, _, s| reconcile_heimdall::clear(&lc(e), &s.input)),
             (reconcile_heimdall::REFRESH, |e, _, s| reconcile_heimdall::raise(&lc(e), &s.input)),
