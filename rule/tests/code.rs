@@ -228,6 +228,10 @@ fn a_pointer_chain_that_ends_nowhere_or_loops_is_refused() {
     let hops = "[[merged]]\nfrom = \"law-a\"\ninto = \"law-gone\"\nreason = \"r\"\non = \"d\"\n";
     let p = ptrs(&format!("[[moved]]\nsection = \"1.9\"\nslug = \"law-a\"\non = \"d\"\n{hops}"));
     assert_eq!(check_pointers(&toc, &p), ["pointers.toml: names law-a, which is not in toc.toml", "pointers.toml: names law-gone, which is not in toc.toml"], "every target on a dead chain is refused");
+    for raw in ["three", "1.1"] {
+        let p = ptrs(&format!("[[moved]]\nsection = \"1.9\"\nslug = \"{raw}\"\non = \"d\"\n"));
+        assert_eq!(check_pointers(&toc, &p), [format!("pointers.toml: names {raw}, which is not in toc.toml")], "a target is a slug, not a lookup argument");
+    }
     let looped = ptrs("[[retired]]\nslug = \"law-a\"\nreason = \"r\"\nreplaced_by = \"law-b\"\non = \"d\"\n[[retired]]\nslug = \"law-b\"\nreason = \"r\"\nreplaced_by = \"law-a\"\non = \"d\"\n");
     assert_eq!(check_pointers(&toc, &looped), ["pointers.toml: pointers form a cycle: law-a -> law-b -> law-a", "pointers.toml: pointers form a cycle: law-b -> law-a -> law-b"]);
 }
