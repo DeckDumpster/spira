@@ -437,6 +437,30 @@ fn an_unresolvable_repo_map_entry_is_refused() {
     assert!(report.err.iter().any(|l| l.contains("does not resolve to a checkout")));
 }
 
+#[test_id(tol5fml)]
+#[test]
+fn an_empty_bead_repo_is_refused_by_key_before_anything_is_read_or_filed() {
+    let cfg = Config { bead_repo: String::new(), ..base_cfg() };
+    let http = FakeHttp::default();
+    http.set(
+        &issues_url(&cfg, 1),
+        200,
+        r#"[{"number":1,"title":"crash on save","body":"x","user":{"login":"alice"},"labels":[],"author_association":"OWNER"}]"#,
+    );
+    let bd = FakeBd::default();
+    bd.seed("some-other-ref", "sp-existing", &["spira"]);
+    // The registry answers the home checkout for an empty name, so resolving cannot catch it.
+    let repo = FakeRepo { root: Some("repos/home".to_string()), registered: vec![] };
+    let mail = FakeMail::default();
+
+    let report = run(&http, &bd, &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
+
+    assert_eq!(report.code, 1, "stdout: {:?}", report.out);
+    assert!(report.err.iter().any(|l| l.contains("SPIRA_GH_INTAKE_BEAD_REPO")), "{:?}", report.err);
+    assert!(http.calls.borrow().is_empty(), "nothing was fetched");
+    assert!(!bd.calls.borrow().iter().any(|c| c.starts_with("create")), "{:?}", bd.calls.borrow());
+}
+
 #[test_id(tunmlu8)]
 #[test]
 fn no_configured_repo_and_none_registered_is_a_real_no_op() {
