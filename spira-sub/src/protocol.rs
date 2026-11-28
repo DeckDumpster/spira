@@ -18,8 +18,43 @@ pub enum Request {
     Channel,
     /// Queues one "channel attached" delivery for the attached acking reader.
     Hello,
+    /// Whether a session is reading: answered with a [`Reading`] as JSON.
+    Reading,
     /// Said on the `receive` stream that carried the delivery.
     Ack { seq: u64 },
+}
+
+/// Whether the session behind the acking reader takes what it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingState {
+    Reading,
+    /// A line has waited past its deadline for the attached reader's ack.
+    Unconfirmed,
+    /// No acking reader is attached.
+    Gone,
+}
+
+impl ReadingState {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReadingState::Reading => "reading",
+            ReadingState::Unconfirmed => "unconfirmed",
+            ReadingState::Gone => "gone",
+        }
+    }
+}
+
+/// What `subscriber/<name>/reading` holds, and a `reading` request is answered with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    pub state: ReadingState,
+    /// When `state` was entered.
+    pub since_ms: u64,
+    /// The latest ack this `run` took.
+    pub last_ack_ms: Option<u64>,
+    /// Lines waiting for an ack.
+    pub unacked: usize,
 }
 
 /// The last line to an acking reader whose place a newer one took. One that came back would
@@ -49,6 +84,7 @@ impl Request {
             Request::Receive => "receive",
             Request::Channel => "channel",
             Request::Hello => "hello",
+            Request::Reading => "reading",
             Request::Ack { .. } => "ack",
         }
     }

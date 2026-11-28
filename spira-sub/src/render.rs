@@ -5,6 +5,7 @@ use spira_pub::topics;
 use spira_world::clock::format_age;
 
 use crate::core::Core;
+use crate::protocol::ReadingState;
 
 /// The `list` screen's width: a phone held upright.
 const WIDTH: usize = 40;
@@ -85,7 +86,7 @@ fn wrap(out: &mut String, lead: &str, text: &str) {
     out.push('\n');
 }
 
-pub(crate) fn list(core: &Core, name: &str, connected: bool, readers: usize) -> String {
+pub(crate) fn list(core: &Core, name: &str, connected: bool, readers: usize, reading: ReadingState) -> String {
     let mut out = String::new();
     let broker = if connected { "up" } else { "DOWN" };
     let undelivered = |n: usize| if n == 0 { String::new() } else { format!(", {n} undelivered") };
@@ -94,6 +95,7 @@ pub(crate) fn list(core: &Core, name: &str, connected: bool, readers: usize) -> 
         n => format!(", undelivered {n}"),
     };
     wrap(&mut out, "", &format!("{name}: broker {broker}, readers {readers}{waiting}"));
+    wrap(&mut out, "", &format!("reading: {}", reading.name()));
     if core.is_empty() {
         out.push_str("no subscriptions\n");
         return out;

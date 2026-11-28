@@ -1172,3 +1172,106 @@ fn the_concierges_channel_is_refused_by_name_when_the_transcript_root_is_not_con
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(2) && err.to_ascii_lowercase().contains("token_projects"), "{:?} {err}", out.status.code());
 }
+
+const READING_TOPIC: &str = "subscriber/concierge/reading";
+const FIFTEEN_MINUTES_MS: u64 = 15 * 60 * 1000;
+
+impl World {
+    fn socket(&self) -> PathBuf {
+        spira_sub::run::socket_path(&self.dir.join("c"), "concierge")
+    }
+
+    /// `run` on a thread of this process, timed by `clock`; returned once it reads up. It ends
+    /// with the test process.
+    fn run_in_process(&self, broker: &Path, clock: &VirtualClock) {
+        let mut watching = Subscriber::to(broker, &["subscriber/concierge"]);
+        let options = spira_sub::run::Options { name: "concierge".into(), broker: broker.to_path_buf(), control_dir: self.dir.join("c"), clock: Arc::new(clock.clone()), metrics: None };
+        std::thread::spawn(move || spira_sub::run::run(options));
+        until(&mut watching, "up");
+    }
+
+    /// What `run` answers a `reading` request.
+    fn asked_reading(&self) -> Value {
+        match spira_sub::client::call(&self.socket(), &Request::Reading).unwrap() {
+            Reply::Done { out, .. } => serde_json::from_str(&out).unwrap(),
+            other => panic!("reading was not answered: {other:?}"),
+        }
+    }
+}
+
+/// The first value on the reading topic that says `state` with `unacked` lines pending.
+fn reading_of(watching: &mut Subscriber, state: &str, unacked: u64) -> Value {
+    loop {
+        let value: Value = serde_json::from_slice(&watching.recv().payload).unwrap();
+        if value["state"] == state && value["unacked"] == unacked {
+            return value;
+        }
+    }
+}
+
+#[test_id(t2ys36u)]
+#[test]
+fn a_delivery_left_unacked_for_fifteen_minutes_reads_unconfirmed_until_its_row_and_a_killed_channel_reads_gone() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    world.append("sess-a", "{\"type\":\"assistant\"}");
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    let clock = VirtualClock::new(1_000_000);
+    let mut watching = Subscriber::to(broker.socket(), &[READING_TOPIC]);
+    world.run_in_process(broker.socket(), &clock);
+    assert_eq!(reading_of(&mut watching, "gone", 0), json!({"state": "gone", "since_ms": 1_000_000, "last_ack_ms": null, "unacked": 0}));
+
+    clock.advance(1_000);
+    let (channel, greeting) = world.concierge();
+    assert_eq!(reading_of(&mut watching, "reading", 1), json!({"state": "reading", "since_ms": 1_001_000, "last_ack_ms": null, "unacked": 1}));
+    world.append("sess-a", &channel_row(&greeting, "sess-a"));
+    assert_eq!(reading_of(&mut watching, "reading", 0)["last_ack_ms"], 1_001_000);
+
+    clock.advance(1_000);
+    // Not `ok`: this `run` has no store, so it warns that it cannot check the filter.
+    let (code, _, err) = world.call(&["add", "release/active", "--once"]);
+    assert_eq!(code, Some(0), "{err}");
+    let pushed = channel.delivery();
+    reading_of(&mut watching, "reading", 1);
+    clock.advance(FIFTEEN_MINUTES_MS - 1);
+    assert_eq!(world.asked_reading()["state"], "reading", "a millisecond short of the deadline");
+    assert!(world.screen().contains("\nreading: reading\n"), "{}", world.screen());
+
+    clock.advance(1);
+    let answered = world.asked_reading();
+    let published = reading_of(&mut watching, "unconfirmed", 1);
+
+    assert_eq!(published, json!({"state": "unconfirmed", "since_ms": 1_002_000 + FIFTEEN_MINUTES_MS, "last_ack_ms": 1_001_000, "unacked": 1}));
+    assert_eq!(answered, published);
+    assert!(world.screen().contains("\nreading: unconfirmed\n"), "{}", world.screen());
+
+    clock.advance(5_000);
+    world.append("sess-a", &channel_row(&pushed.seq, "sess-a"));
+    let back = reading_of(&mut watching, "reading", 0);
+    assert_eq!(back, json!({"state": "reading", "since_ms": 1_007_000 + FIFTEEN_MINUTES_MS, "last_ack_ms": 1_007_000 + FIFTEEN_MINUTES_MS, "unacked": 0}));
+
+    clock.advance(1_000);
+    drop(channel);
+    let gone = reading_of(&mut watching, "gone", 0);
+    assert_eq!(gone["since_ms"], 1_008_000 + FIFTEEN_MINUTES_MS);
+    assert_eq!(world.asked_reading(), gone);
+}
+
+#[test_id(tgvsgkc)]
+#[test]
+fn a_subscription_that_covers_the_reading_topic_is_not_handed_its_own_verdict() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    record(world.dir.path(), &[("subscriber/concierge/reading", ""), ("release/active", "")]);
+    let _run = world.run(broker.socket());
+    world.ok(&["add", "subscriber/+/reading"]);
+    world.ok(&["add", "release/active"]);
+    let receiving = world.receive();
+
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+
+    // Had the verdict been delivered, it would be ahead of this: it was published on attach.
+    let (_, first) = next_of(receiving);
+    assert_eq!(first.expect("the stream ended").text, "[sub:s2] release/active release=r1");
+}

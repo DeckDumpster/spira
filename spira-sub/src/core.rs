@@ -10,6 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use spira_pub::topics;
 
+use crate::protocol::ReadingState;
 use crate::render;
 
 /// The filter every client holds for itself: publisher liveness.
@@ -75,11 +76,17 @@ pub struct Receipt {
     pub held: bool,
 }
 
-/// The seq of every line made, and the subscriptions of each one still to be acked.
+/// A line still to be acked: its subscriptions, and when it was sent.
+struct Waiting {
+    subs: Vec<String>,
+    sent_ms: u64,
+}
+
+/// The seq of every line made, and each one still to be acked.
 #[derive(Default)]
 struct Ledger {
     last: u64,
-    unacked: BTreeMap<u64, Vec<String>>,
+    unacked: BTreeMap<u64, Waiting>,
 }
 
 impl Ledger {
@@ -91,17 +98,17 @@ impl Ledger {
     /// A dropped subscription's lines are no longer waited for: nothing would send them again.
     /// A line that never named one, a greeting, stays waited for.
     fn forget(&mut self, id: &str) {
-        self.unacked.retain(|_, subs| {
+        self.unacked.retain(|_, Waiting { subs, .. }| {
             let named = !subs.is_empty();
             subs.retain(|s| s != id);
             !(named && subs.is_empty())
         });
     }
 
-    fn send(&mut self, mode: Mode, seq: u64, subs: Vec<String>, text: String, out: &mut Out) {
+    fn send(&mut self, mode: Mode, now: u64, seq: u64, subs: Vec<String>, text: String, out: &mut Out) {
         let held = mode == Mode::Acking;
         if held {
-            self.unacked.insert(seq, subs.clone());
+            self.unacked.insert(seq, Waiting { subs: subs.clone(), sent_ms: now });
         }
         out.lines.push(text);
         out.receipts.push(Receipt { seq, subs, held });
@@ -267,7 +274,7 @@ impl Sub {
             if is_gone(value) && !topics::filter_selects(&filter, topic) && depends_on(record, &filter, topic.trim_start_matches("publisher/")) {
                 let seq = ledger.next();
                 if let Some(line) = self.deliver(topic, value, true, now, mode, seq, out) {
-                    ledger.send(mode, seq, vec![self.entry.id.clone()], line, out);
+                    ledger.send(mode, now, seq, vec![self.entry.id.clone()], line, out);
                 }
             }
         }
@@ -425,7 +432,7 @@ impl Core {
                 for (topic, (value, state)) in sub.take_pending() {
                     let seq = self.ledger.next();
                     if let Some(line) = sub.deliver(&topic, &value, state, now, mode, seq, &mut out) {
-                        self.ledger.send(mode, seq, vec![id.to_string()], line, &mut out);
+                        self.ledger.send(mode, now, seq, vec![id.to_string()], line, &mut out);
                     }
                 }
             }
@@ -527,7 +534,7 @@ impl Core {
             }
             let seq = self.ledger.next();
             let Some(line) = sub.deliver(topic, &value, state, now, mode, seq, &mut out) else { continue };
-            self.ledger.send(mode, seq, vec![sub.entry.id.clone()], line, &mut out);
+            self.ledger.send(mode, now, seq, vec![sub.entry.id.clone()], line, &mut out);
             if direct && sub.entry.once && sub.spend(mode, seq) {
                 spent.push(at);
             }
@@ -555,7 +562,7 @@ impl Core {
                 }
                 let seq = self.ledger.next();
                 let Some(line) = sub.deliver(topic, value, true, now, mode, seq, &mut out) else { continue };
-                self.ledger.send(mode, seq, vec![sub.entry.id.clone()], line, &mut out);
+                self.ledger.send(mode, now, seq, vec![sub.entry.id.clone()], line, &mut out);
                 if sub.entry.once {
                     if sub.spend(mode, seq) {
                         spent.push(at);
@@ -594,7 +601,7 @@ impl Core {
             for (topic, (value, state)) in sub.take_pending() {
                 let seq = self.ledger.next();
                 if let Some(line) = sub.deliver(&topic, &value, state, now, mode, seq, &mut out) {
-                    self.ledger.send(mode, seq, vec![sub.entry.id.clone()], line, &mut out);
+                    self.ledger.send(mode, now, seq, vec![sub.entry.id.clone()], line, &mut out);
                 }
             }
         }
@@ -615,7 +622,7 @@ impl Core {
         if !block.is_empty() {
             let header = render::batch_line(block.len(), since);
             block.insert(0, header);
-            self.ledger.send(mode, batch_seq, held_by, block.join("\n"), &mut out);
+            self.ledger.send(mode, now, batch_seq, held_by, block.join("\n"), &mut out);
         }
         out
     }
@@ -632,7 +639,7 @@ impl Core {
             let Some(due) = sub.entry.at_ms.filter(|due| *due <= now && sub.spent_by.is_none()) else { continue };
             let seq = self.ledger.next();
             let line = render::at_line(&sub.entry.id, due, &sub.entry.note);
-            self.ledger.send(mode, seq, vec![sub.entry.id.clone()], line, &mut out);
+            self.ledger.send(mode, now, seq, vec![sub.entry.id.clone()], line, &mut out);
             if sub.spend(mode, seq) {
                 spent.push(at);
             }
@@ -645,7 +652,8 @@ impl Core {
     /// waited for whoever else is attached.
     pub fn hello(&mut self, subscriber: &str) -> (u64, String) {
         let seq = self.ledger.next();
-        self.ledger.unacked.insert(seq, Vec::new());
+        let sent_ms = self.now_ms();
+        self.ledger.unacked.insert(seq, Waiting { subs: Vec::new(), sent_ms });
         (seq, render::attached(subscriber))
     }
 
@@ -659,16 +667,21 @@ impl Core {
         self.ledger.unacked.len()
     }
 
+    /// When the line that has waited longest for its ack was sent.
+    pub fn oldest_unacked_ms(&self) -> Option<u64> {
+        self.ledger.unacked.values().map(|w| w.sent_ms).min()
+    }
+
     /// The lines waiting for an ack that carry something of `id`'s.
     pub(crate) fn unacked_of(&self, id: &str) -> usize {
-        self.ledger.unacked.values().filter(|subs| subs.iter().any(|s| s == id)).count()
+        self.ledger.unacked.values().filter(|w| w.subs.iter().any(|s| s == id)).count()
     }
 
     /// The line `seq` reached its reader: what it gave is now given, and what it spent is
     /// dropped. Nothing happens for a seq that is not waiting.
     pub fn ack(&mut self, seq: u64) -> Out {
         let mut out = Out::default();
-        let Some(subs) = self.ledger.unacked.remove(&seq) else { return out };
+        let Some(Waiting { subs, .. }) = self.ledger.unacked.remove(&seq) else { return out };
         let mut spent = Vec::new();
         for (at, sub) in self.subs.iter_mut().enumerate().filter(|(_, s)| subs.contains(&s.entry.id)) {
             let delivered = &mut sub.entry.delivered;
@@ -699,8 +712,8 @@ impl Core {
     }
 
     /// The `list` screen.
-    pub fn list(&self, name: &str, connected: bool, readers: usize) -> String {
-        render::list(self, name, connected, readers)
+    pub fn list(&self, name: &str, connected: bool, readers: usize, reading: ReadingState) -> String {
+        render::list(self, name, connected, readers, reading)
     }
 }
 
@@ -1012,12 +1025,12 @@ mod tests {
             clock.advance(1000);
         }
         assert_eq!(c.next_due_ms(), Some(1_200_000), "a multiple of the interval");
-        assert!(c.list("concierge", true, 1).contains("batch 10m, 1 pending"));
+        assert!(c.list("concierge", true, 1, ReadingState::Gone).contains("batch 10m, 1 pending"));
         clock.advance_to(1_199_999);
         assert_eq!(c.flush_due(Mode::Spending), Out::default());
         assert_eq!(at_due(&mut c, &clock).lines, ["[batch] n=1 since 1970-01-01T00:16:40Z\n[sub:s1] bead/sp-a/state state=S10"]);
         assert_eq!(c.next_due_ms(), None);
-        assert!(!c.list("concierge", true, 1).contains("pending"));
+        assert!(!c.list("concierge", true, 1, ReadingState::Gone).contains("pending"));
     }
 
     #[test_id(tbujcct)]
@@ -1179,7 +1192,7 @@ mod tests {
         say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 1}));
         say(&mut c, "session/sp-a/age/15m", json!({"sessions": 1}));
         clock.advance(120_000);
-        let screen = c.list("concierge", true, 1);
+        let screen = c.list("concierge", true, 1, ReadingState::Gone);
         assert!(screen.lines().all(|l| l.chars().count() <= 40), "{screen}");
         for want in ["s1 bead/+/state", "once", "fired 2m ago", "fired never", "lc-serve up", "on demand", "s3 at 1970-01-01T00:16:41Z"] {
             assert!(screen.contains(want), "{want}: {screen}");
@@ -1192,9 +1205,9 @@ mod tests {
         let (mut c, _) = core();
         c.add("bead/+/state", "", false, Mode::Spending).unwrap();
         say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 1}));
-        assert!(c.list("concierge", true, 1).contains("lc-serve up"), "positive control");
+        assert!(c.list("concierge", true, 1, ReadingState::Gone).contains("lc-serve up"), "positive control");
         c.reconnected();
-        let screen = c.list("concierge", true, 1);
+        let screen = c.list("concierge", true, 1, ReadingState::Gone);
         assert!(!screen.contains("lc-serve up"), "{screen}");
     }
 
@@ -1271,7 +1284,7 @@ mod tests {
         assert_eq!(sent.lines, ["[sub:s1] bead/sp-a/state state=LANDED — landed?"]);
         assert_eq!(c.saved().subs.len(), 1, "no reader has confirmed anything");
         assert!(sent.unsubscribe.is_empty() && !sent.changed, "{sent:?}");
-        let screen = c.list("concierge", true, 1);
+        let screen = c.list("concierge", true, 1, ReadingState::Gone);
         assert!(screen.contains("1 undelivered"), "{screen}");
         for state in ["LANDED", "DONE"] {
             assert!(say_acking(&mut c, "bead/sp-a/state", json!({"state": state})).lines.is_empty(), "{state}: it waits to be spent");
@@ -1359,7 +1372,7 @@ mod tests {
         let seq = only_seq(&sent);
         assert_eq!(sent.receipts[0].subs, ["s1", "s2"]);
         assert_eq!((c.unacked(), c.unacked_of("s1"), c.unacked_of("s2")), (1, 1, 1));
-        let screen = c.list("pane", true, 1);
+        let screen = c.list("pane", true, 1, ReadingState::Gone);
         assert!(screen.replace("\n    ", "").starts_with("pane: broker up, readers 1, undelivered 1\n"), "{screen}");
         assert!(screen.lines().all(|l| l.chars().count() <= 40), "{screen}");
         assert!(c.saved().subs.iter().all(|s| s.delivered.is_empty()));
