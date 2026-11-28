@@ -1425,3 +1425,249 @@ fn a_subscription_that_covers_the_reading_topic_is_not_handed_its_own_verdict() 
     let (_, first) = next_of(receiving);
     assert_eq!(first.expect("the stream ended").text, "[sub:s2] release/active release=r1");
 }
+
+const AGE: &str = "session/sp-a/age/30m";
+const BEAD: &str = "bead/sp-a/state";
+
+/// What the publisher on the two watched topics says, now and after every reconnect.
+fn watched_values(bead: Value) -> [(&'static str, Value); 2] {
+    [(BEAD, bead), (AGE, json!({"at": 7, "sessions": 1}))]
+}
+
+impl World {
+    /// The acking reader of `session`.
+    fn receive_for(&self, session: &str) -> Receiving {
+        spira_sub::client::receive_for(&self.socket(), Some(session)).unwrap()
+    }
+
+    /// Subscribes the two watched filters and a third that the marker is published on.
+    fn watch_two_and_a_marker(&self) {
+        for filter in ["bead/+/state", "session/+/age/+", "release/active"] {
+            assert_eq!(self.call(&["add", filter]).0, Some(0));
+        }
+    }
+
+    /// The acking reader of "sess-a", past a delivery of each of `topics`, all acked and saved.
+    fn acked_by_sess_a(&self, p: &Publisher, values: &[(&str, Value)]) -> Receiving {
+        let mut receiving = self.receive_for("sess-a");
+        for (topic, value) in values {
+            publish(p, topic, value.clone());
+            let (mut back, next) = next_of(receiving);
+            back.ack(next.expect("the stream ended").seq).unwrap();
+            receiving = back;
+            self.until_set(topic, "given", |set| set.contains(&format!("\"{topic}\":")));
+        }
+        receiving
+    }
+
+    /// Returns once `run` holds what the broker retained when it was asked: an add's
+    /// acknowledgement comes behind every earlier subscribe's retained values.
+    fn caught_up(&self) {
+        assert_eq!(self.call(&["add", "round/#"]).0, Some(0));
+    }
+}
+
+/// What `receiving` is sent ahead of a value on the third topic published only now.
+fn sent_before_the_marker(mut receiving: Receiving, p: &Publisher, release: &str) -> (Receiving, Vec<String>) {
+    publish(p, "release/active", json!({"release": release}));
+    let mut sent = Vec::new();
+    loop {
+        let (back, next) = next_of(receiving);
+        receiving = back;
+        let mut delivery = next.expect("the stream ended");
+        receiving.ack(delivery.seq).unwrap();
+        if delivery.text.contains("release/active") {
+            sent.sort();
+            return (receiving, sent);
+        }
+        sent.push(std::mem::take(&mut delivery.text));
+    }
+}
+
+/// `run` stopped, once the broker has said it is gone.
+fn stop_run(broker: &Path, run: ChildGuard) {
+    let mut watching = Subscriber::to(broker, &["subscriber/concierge"]);
+    drop(run);
+    until(&mut watching, "gone");
+}
+
+/// What the acking reader of `session` is sent on re-attaching to a restarted `run`, after
+/// `meanwhile` was published with none up. "sess-a" had acked [`watched_values`] of `bead`.
+fn replayed_after_a_run_restart(bead: Value, meanwhile: &[(&str, Value)], session: &str) -> Vec<String> {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let run = world.run(broker.socket());
+    world.watch_two_and_a_marker();
+    let p = publisher("t", broker.socket());
+    let first = world.acked_by_sess_a(&p, &watched_values(bead));
+    stop_run(broker.socket(), run);
+    drop(first);
+    for (topic, value) in meanwhile {
+        publish(&p, topic, value.clone());
+    }
+
+    let _again = world.run(broker.socket());
+    world.caught_up();
+
+    sent_before_the_marker(world.receive_for(session), &p, "r1").1
+}
+
+#[test_id(trjbrev)]
+#[test]
+fn a_restarted_run_replays_nothing_its_session_acked() {
+    assert_eq!(replayed_after_a_run_restart(json!({"state": "WORKING", "at": 7}), &[], "sess-a"), Vec::<String>::new());
+}
+
+#[test_id(tv65p8a)]
+#[test]
+fn a_republish_that_leaves_out_an_acked_null_field_is_not_news() {
+    let without = [(BEAD, json!({"state": "WORKING", "at": 7}))];
+    assert_eq!(replayed_after_a_run_restart(json!({"state": "WORKING", "from": null, "at": 7}), &without, "sess-a"), Vec::<String>::new());
+}
+
+#[test_id(trqfn8v)]
+#[test]
+fn a_value_changed_while_run_was_down_is_delivered_once_on_re_attach() {
+    let changed = [(BEAD, json!({"state": "LANDED", "at": 8}))];
+    assert_eq!(replayed_after_a_run_restart(json!({"state": "WORKING", "at": 7}), &changed, "sess-a"), ["[sub:s1] bead/sp-a/state state=LANDED at=8"]);
+}
+
+#[test_id(ttxkgf8)]
+#[test]
+fn a_restarted_run_replays_another_session_every_current_value() {
+    assert_eq!(
+        replayed_after_a_run_restart(json!({"state": "WORKING", "at": 7}), &[], "sess-b"),
+        ["[sub:s1] bead/sp-a/state state=WORKING at=7", "[sub:s2] session/sp-a/age/30m at=7 sessions=1"]
+    );
+}
+
+#[test_id(t8r2k75)]
+#[test]
+fn a_value_sent_and_never_acked_is_delivered_again_to_the_same_session() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let run = world.run(broker.socket());
+    world.watch_two_and_a_marker();
+    let p = publisher("t", broker.socket());
+    let first = world.acked_by_sess_a(&p, &watched_values(json!({"state": "WORKING", "at": 7}))[..1]);
+    publish(&p, AGE, json!({"at": 7, "sessions": 1}));
+    let (first, unacked) = next_of(first);
+    assert!(unacked.is_some_and(|d| d.text.contains(AGE)));
+    stop_run(broker.socket(), run);
+    drop(first);
+
+    let (_again, logged) = world.run_noted(broker.socket());
+    world.caught_up();
+
+    let (_, sent) = sent_before_the_marker(world.receive_for("sess-a"), &p, "r1");
+    assert_eq!(sent, ["[sub:s2] session/sp-a/age/30m at=7 sessions=1"]);
+    let why = loop {
+        let line = logged.recv_timeout(FAILSAFE).expect("run never counted its replay");
+        if line.contains("replayed") {
+            break line;
+        }
+    };
+    assert!(why.ends_with("replayed 1 state value(s): 1 never acked, 0 changed, 0 reader's session changed, 0 cleared"), "{why}");
+}
+
+/// A publisher that says `values` again on every connect to a broker.
+fn republishing(broker: &Path, values: [(&'static str, Value); 2]) -> Publisher {
+    let p = publisher("bridge", broker);
+    p.on_connect(move |again| {
+        for (topic, value) in &values {
+            again.publish(spira_pub::Class::State, topic, value).unwrap();
+        }
+    });
+    p.connect().unwrap();
+    p
+}
+
+#[test_id(thrjbyp)]
+#[test]
+fn a_restarted_broker_whose_publishers_say_their_values_again_replays_nothing() {
+    let mut broker = Broker::up();
+    let world = World::new(broker.socket());
+    let _run = world.run(broker.socket());
+    world.watch_two_and_a_marker();
+    let values = watched_values(json!({"state": "WORKING", "at": 7}));
+    let bridge = republishing(broker.socket(), values.clone());
+    let live = world.acked_by_sess_a(&bridge, &values);
+
+    broker.restart();
+    until(&mut Subscriber::to(broker.socket(), &["subscriber/concierge"]), "up");
+    await_retained(broker.socket(), &[BEAD, AGE]);
+    world.caught_up();
+
+    let marker = publisher("g", broker.socket());
+    let (live, sent) = sent_before_the_marker(live, &marker, "r1");
+    assert_eq!(sent, Vec::<String>::new());
+    drop(live);
+    assert_eq!(sent_before_the_marker(world.receive_for("sess-a"), &marker, "r2").1, Vec::<String>::new());
+}
+
+/// Returns once the broker retains a value on each of `topics`.
+fn await_retained(broker: &Path, topics: &[&str]) {
+    let mut watching = Subscriber::to(broker, topics);
+    let mut owed: Vec<&str> = topics.to_vec();
+    while !owed.is_empty() {
+        let got = watching.recv();
+        owed.retain(|t| *t != got.topic);
+    }
+}
+
+/// An activation restarts the broker and then `run`, so the new `run` meets a broker that has
+/// held the old one's `up` and not yet every publisher's value.
+#[test_id(tuck3t9)]
+#[test]
+fn a_run_restarted_after_the_broker_keeps_what_a_late_publisher_has_yet_to_say_again() {
+    let mut broker = Broker::up();
+    let world = World::new(broker.socket());
+    let run = world.run(broker.socket());
+    world.watch_two_and_a_marker();
+    let values = watched_values(json!({"state": "WORKING", "at": 7}));
+    let first = world.acked_by_sess_a(&publisher("t", broker.socket()), &values);
+    drop(first);
+
+    broker.restart();
+    until(&mut Subscriber::to(broker.socket(), &["subscriber/concierge"]), "up");
+    // The old `run` has seen the new broker's whole retained burst before it goes.
+    world.caught_up();
+    stop_run(broker.socket(), run);
+    let _again = world.run(broker.socket());
+    world.caught_up();
+    let reader = world.receive_for("sess-a");
+    let late = publisher("late", broker.socket());
+    for (topic, value) in &values {
+        publish(&late, topic, value.clone());
+    }
+
+    assert_eq!(sent_before_the_marker(reader, &late, "r1").1, Vec::<String>::new());
+}
+
+/// More values than the broker keeps in flight, so most of the retained burst is queued
+/// behind it, and `up` behind that.
+#[test_id(tub8lm9)]
+#[test]
+fn a_restarted_run_replays_nothing_of_a_retained_burst_longer_than_the_brokers_window() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let run = world.run(broker.socket());
+    world.watch_two_and_a_marker();
+    let p = publisher("t", broker.socket());
+    let mut first = world.receive_for("sess-a");
+    let topics: Vec<String> = (0..300).map(|n| format!("bead/sp-{n}/state")).collect();
+    for topic in &topics {
+        publish(&p, topic, json!({"state": "WORKING"}));
+        let (mut back, next) = next_of(first);
+        back.ack(next.expect("the stream ended").seq).unwrap();
+        first = back;
+    }
+    world.until_set("every digest", "written", |set| topics.iter().all(|t| set.contains(&format!("\"{t}\":"))));
+    stop_run(broker.socket(), run);
+    drop(first);
+
+    let _again = world.run(broker.socket());
+    world.caught_up();
+
+    assert_eq!(sent_before_the_marker(world.receive_for("sess-a"), &p, "r1").1, Vec::<String>::new());
+}
