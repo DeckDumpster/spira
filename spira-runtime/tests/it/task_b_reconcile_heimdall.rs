@@ -172,7 +172,11 @@ fn still_builder(run: &std::path::Path, lease_ahead: i64, quiet: i64) {
 }
 
 fn observed(run: &std::path::Path) -> Snapshot {
-    let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Conditions), true);
+    observed_through(std::sync::Arc::new(Conditions), run)
+}
+
+fn observed_through(store: std::sync::Arc<dyn spira_store::lc_call::Transport>, run: &std::path::Path) -> Snapshot {
+    let lc = spira_store::lc_call::LcClient::over(store, true);
     let sock = run.join("no-scheduler.sock");
     serde_json::from_str(&task::observe(&lc, run, sock.to_str().unwrap(), &heimdall::broker::Bus::Off, NOW_MS).unwrap()).unwrap()
 }
@@ -183,6 +187,16 @@ fn the_observe_lists_a_row_at_false_as_closed_and_not_as_raised() {
     let run = testkit::TempDir::new("heimdall-closed-rows");
     let snap = observed(run.path());
     assert_eq!((snap.closed_rows, snap.alert_rows), (BTreeMap::from([("hand-cleared".to_string(), 3)]), vec![]));
+}
+
+#[test_id(t5bfcbj)]
+#[test]
+fn the_observe_reports_a_timed_out_list_as_unread_and_the_store_as_reachable() {
+    let run = testkit::TempDir::new("heimdall-saturated");
+    let store = Held::default();
+    store.saturate_list(true);
+    let snap = observed_through(std::sync::Arc::new(store), run.path());
+    assert_eq!((snap.db_reachable, snap.conditions_unread), (true, true));
 }
 
 /// The raises of the second pass that sees `snap`, which `SPIRA_HEIMDALL_CONFIRM` makes the first to confirm.
@@ -552,12 +566,18 @@ struct Row {
     message: String,
 }
 
+/// A reply `heimdall::conditions` reads as saturated.
+fn timed_out() -> spira_store::lc_call::Reply {
+    spira_store::lc_call::Reply { code: 124, out: String::new(), err: "timed out".into(), read_ended: false }
+}
+
 /// The store's heimdall conditions, as `condition set|clear` leave them.
 #[derive(Default)]
 struct Held {
     rows: std::sync::Mutex<BTreeMap<String, Row>>,
     down: std::sync::atomic::AtomicBool,
     refuse_sets: std::sync::atomic::AtomicBool,
+    saturate_list: std::sync::atomic::AtomicBool,
 }
 
 impl Held {
@@ -585,6 +605,12 @@ impl Held {
     fn refuse_sets(&self, refuse: bool) {
         self.refuse_sets.store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
+    fn saturate_list(&self, saturate: bool) {
+        self.saturate_list.store(saturate, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn saturated(&self) -> bool {
+        self.saturate_list.load(std::sync::atomic::Ordering::SeqCst)
+    }
     fn clear_by_hand(&self, key: &str) {
         self.rows.lock().unwrap().get_mut(key).expect("a row to clear").firing = false;
     }
@@ -598,6 +624,7 @@ impl spira_store::lc_call::Transport for Held {
         let flag = |name: &str| argv.iter().position(|a| a == name).and_then(|i| argv.get(i + 1)).cloned().unwrap_or_default();
         let mut rows = self.rows.lock().unwrap();
         match (argv.get(1).map(String::as_str), argv.get(2)) {
+            (Some("list"), _) if self.saturated() => return Ok(timed_out()),
             (Some("set"), Some(_)) if self.refuse_sets.load(std::sync::atomic::Ordering::SeqCst) => {
                 return Ok(spira_store::lc_call::Reply { code: 1, out: String::new(), err: "set refused".into(), read_ended: false });
             }
@@ -643,7 +670,9 @@ impl Passes {
     fn tick(&mut self, snap: impl FnOnce(u64) -> Snapshot) -> Vec<String> {
         self.now += TICK;
         let up = !self.store.down();
-        let snap = Snapshot { db_reachable: up, alert_rows: if up { self.store.firing() } else { Vec::new() }, closed_rows: if up { self.store.closed() } else { BTreeMap::new() }, ..snap(self.now) };
+        let unread = up && self.store.saturated();
+        let listed = up && !unread;
+        let snap = Snapshot { db_reachable: up, conditions_unread: unread, alert_rows: if listed { self.store.firing() } else { Vec::new() }, closed_rows: if listed { self.store.closed() } else { BTreeMap::new() }, ..snap(self.now) };
         let h = t::handler::<H>(self.set);
         let (next, acts) = task::decide(&h.cfg, &self.carry, &Input::Observed(snap), self.now).unwrap();
         self.carry = next;
@@ -726,6 +755,67 @@ fn a_hand_clear_of_a_landed_re_raise_is_not_reopened_by_a_refresh() {
     r.ticks(PAST_REFRESH, stalled);
     assert_eq!(r.store.state(KEY), Some((false, 2)));
     assert!(!r.wrote.iter().any(|k| k.contains("/refresh/")), "{:?}", r.wrote);
+}
+
+#[test_id(tauw3we)]
+#[test]
+fn a_re_raise_due_on_a_timed_out_list_that_then_fails_is_retried_over_the_old_false_row() {
+    let mut r = Passes::new();
+    r.ticks(2, stalled);
+    r.ticks(2, quiet);
+    r.tick(stalled);
+    assert_eq!(r.store.state(KEY), Some((false, 1)));
+    r.store.refuse_sets(true);
+    r.store.saturate_list(true);
+    r.tick(stalled);
+    r.store.saturate_list(false);
+    r.tick(stalled);
+    assert_eq!((r.raise_keys().len(), r.store.state(KEY)), (2, Some((false, 1))), "positive control: the return was raised and did not land: {:?}", r.wrote);
+    r.store.refuse_sets(false);
+    r.ticks(PAST_REFRESH, stalled);
+    assert_eq!(r.store.state(KEY), Some((true, 2)));
+}
+
+#[test_id(tsuwsxx)]
+#[test]
+fn a_refresh_due_on_a_timed_out_list_does_not_rewrite_a_hand_cleared_alert() {
+    let mut r = returned_after_a_clear(false);
+    r.store.clear_by_hand(KEY);
+    r.store.saturate_list(true);
+    r.ticks(PAST_REFRESH, stalled);
+    r.store.saturate_list(false);
+    r.tick(stalled);
+    assert_eq!(r.store.state(KEY), Some((false, 2)));
+    assert!(!r.wrote.iter().any(|k| k.contains("/refresh/")), "{:?}", r.wrote);
+}
+
+#[test_id(t1fexx8)]
+#[test]
+fn a_raise_held_on_a_timed_out_list_lands_on_the_next_listed_pass() {
+    let mut r = Passes::new();
+    r.tick(stalled);
+    r.store.saturate_list(true);
+    r.ticks(2, stalled);
+    assert_eq!(r.raise_keys(), Vec::<&str>::new(), "held while the list is unread");
+    r.store.saturate_list(false);
+    r.ticks(2, stalled);
+    assert_eq!(r.raise_keys(), [format!("heimdall/{KEY}/raise/1")]);
+    assert_eq!(r.store.state(KEY), Some((true, 1)));
+}
+
+#[test_id(txlsyi7)]
+#[test]
+fn a_sighting_on_a_held_refresh_still_breaks_the_run_of_misses_that_would_clear() {
+    let mut r = Passes::new();
+    r.ticks(2, stalled);
+    r.store.saturate_list(true);
+    r.ticks(PAST_REFRESH, stalled);
+    r.tick(quiet);
+    r.tick(stalled);
+    r.tick(quiet);
+    assert_eq!(r.store.state(KEY), Some((true, 1)), "{:?}", r.wrote);
+    r.tick(quiet);
+    assert_eq!(r.store.state(KEY), Some((false, 1)), "two misses running still clear on a timed-out list");
 }
 
 fn gate_row(bead: &str, status: &str, reason: &str, unit: &str, line: &str) -> serde_json::Value {

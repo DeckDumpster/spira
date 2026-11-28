@@ -21,7 +21,7 @@
 //! |---|---|
 //! | `sentinel`, `sentinel_unread` | the `sentinel.pass` task's row of `scheduler status` (S13) |
 //! | `restart_alerts` | empty until `UnitFacts` carries `NRestarts` |
-//! | `db_reachable`, `alert_rows`, `closed_rows` | the store's `condition list --owner heimdall` |
+//! | `db_reachable`, `conditions_unread`, `alert_rows`, `closed_rows` | the store's `condition list --owner heimdall` |
 //! | `mirror_age_secs` | the `sweep.export_beads` task's last success |
 //! | `world_halted`, `world_draining` | the run-dir stamps' presence |
 //! | `strands`, `strands_unread` | `$SPIRA_RUN/strands.json` |
@@ -51,7 +51,7 @@
 //! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key in `closed_rows` whose row's flaps exceed the `row_flaps` recorded at its raise: that raise landed and the row was closed by hand since |
 //! | `reconcile.heimdall.fallback` → write `$SPIRA_RUN/heimdall.alerts.json` while the store is unreachable (`heimdall::fallback`); the observe removes it | host | 2 s | `heimdall/fallback/<now>` | nothing |
 //!
-//! A `condition list` that times out is *saturated*, not unreachable (`heimdall::conditions::Failure`).
+//! A `condition list` that times out is *saturated*, not unreachable (`heimdall::conditions::Failure`): the store stays reachable, `conditions_unread` is set, and a raise or refresh that comes due is held for the next pass whose list answers.
 //!
 //! | `reconcile.heimdall.alarms` → retained `alarm/<key>` on the broker, as `heimdall` (`heimdall::alarm`); a memory-only probe, sent on each tick that is not refused while an alarm or an undelivered clear is carried, and republished when its publisher reconnects | host | 10 s | `heimdall/alarms/<now>` | nothing: an unreachable broker is logged and is not the effect's failure |
 //!
@@ -149,6 +149,9 @@ pub struct Snapshot {
     /// (unit, restarts in the window) from `unit.facts` for the P6 units that remain.
     pub restart_alerts: Vec<(String, u64)>,
     pub db_reachable: bool,
+    /// The condition list timed out; `alert_rows` and `closed_rows` say nothing.
+    #[serde(default)]
+    pub conditions_unread: bool,
     /// Keys of the conditions the store holds raised with owner heimdall.
     pub alert_rows: Vec<String>,
     /// Heimdall-owned conditions the store lists at a status other than True, with each
@@ -327,9 +330,9 @@ fn unread(snap: &Snapshot, key: &str) -> bool {
 /// a pass that would raise is refused naming `unreachable`, and any other writes the fallback
 /// channel. See Act for what the alarms do meanwhile. A raise that fails or is lost is
 /// retried by the next refresh: a closed row reads as closed by hand only once its flaps exceed
-/// the key's `row_flaps`, which the store bumps when a raise lands. Two cases cannot be told
-/// apart over an older row, and it is skipped: a key carried with no `row_flaps`, and a raise
-/// decided on a pass whose list timed out, which records 0.
+/// the key's `row_flaps`, which the store bumps when a raise lands. A key carried with no
+/// `row_flaps` cannot be told apart over an older row, and it is skipped. Both writes are decided
+/// against the listed rows, so with the list unread (`conditions_unread`) they are held.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let snap = match input {
         Input::Observed(s) => s,
@@ -396,6 +399,13 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             Write { key: st.key.clone(), title: f.map(|f| f.title.clone()).unwrap_or_default(), body: heimdall::hosted::body_at(&st.key, &when(k.first), k.flaps, f.map_or("", |f| f.evidence.as_str())) }
         };
         let ks = match st.trigger {
+            // The carried state, not `st.counters`: those already hold the raise's `first` and flap.
+            heimdall::reconcile::Trigger::ConfirmRaise if snap.conditions_unread => {
+                next.keys.extend(carry.keys.get(&st.key).map(|k| (st.key.clone(), k.clone())));
+                continue;
+            }
+            // The counters keep this sighting, so misses either side of it do not add up to a clear.
+            heimdall::reconcile::Trigger::Refresh if snap.conditions_unread => from_heimdall(&st.counters, Phase::Firing, row_flaps),
             heimdall::reconcile::Trigger::ConfirmRaise => {
                 let k = st.on_success(now);
                 acts.push(act(RAISE, format!("heimdall/{}/raise/{}", st.key, k.flaps), &write(&k), WRITE_DEADLINE_MS, false)?);
@@ -468,13 +478,13 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, c
     let sentinel_unread = task(SENTINEL_TASK).is_none();
     let mirror_age_secs = task(EXPORT_TASK).filter(|t| t["last_outcome"] == "succeeded").and_then(|t| t["last_fired_at"].as_u64()).map(|at| now_ms.saturating_sub(at) / 1000);
     let ops = LcConditions { client: lc.clone() };
-    let (db_reachable, alert_rows, closed_rows) = match ops.list() {
+    let (db_reachable, conditions_unread, alert_rows, closed_rows) = match ops.list() {
         Ok(rows) => {
             let (firing, closed): (Vec<_>, Vec<_>) = rows.into_iter().partition(|c| c.firing());
-            (true, firing.into_iter().map(|c| c.key).collect(), closed.into_iter().map(|c| (c.key, c.flaps)).collect())
+            (true, false, firing.into_iter().map(|c| c.key).collect(), closed.into_iter().map(|c| (c.key, c.flaps)).collect())
         }
-        Err(Failure::Saturated) => (true, vec![], BTreeMap::new()),
-        Err(Failure::Other) => (false, vec![], BTreeMap::new()),
+        Err(Failure::Saturated) => (true, true, vec![], BTreeMap::new()),
+        Err(Failure::Other) => (false, false, vec![], BTreeMap::new()),
     };
     if db_reachable {
         heimdall::alerts::maintain_probe(&ops);
@@ -486,7 +496,7 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, c
     };
     let strands = strands.iter().filter_map(|(k, v)| k.strip_prefix("ghost:").map(|id| format!("{id}\t{}", v["first"].as_i64().or_else(|| v["first"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0)))).collect();
     let gate_runs = heimdall::gather::gate_runs(lc);
-    let snap = Snapshot { sentinel, restart_alerts: vec![], db_reachable, alert_rows, closed_rows, mirror_age_secs, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), strands, gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, strands_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
+    let snap = Snapshot { sentinel, restart_alerts: vec![], db_reachable, conditions_unread, alert_rows, closed_rows, mirror_age_secs, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), strands, gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, strands_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
