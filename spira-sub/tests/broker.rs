@@ -109,14 +109,18 @@ impl World {
 
     /// `follow`, returned once it says it is attached.
     fn follow(&self) -> Follow {
-        let mut command = self.command(&["follow"]);
+        let follow = self.start_follow(&["follow"]);
+        follow.noted("following");
+        follow
+    }
+
+    fn start_follow(&self, args: &[&str]) -> Follow {
+        let mut command = self.command(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = ChildGuard::spawn(&mut command);
         let (stdout, stderr) = child.pipes();
         let (lines, notes) = (pipe(stdout.unwrap()), pipe(stderr.unwrap()));
-        let follow = Follow { _child: child, lines, notes };
-        follow.noted("following");
-        follow
+        Follow { _child: child, lines, notes }
     }
 }
 
@@ -786,11 +790,7 @@ fn a_follow_attaching_to_the_concierges_standing_filters_is_handed_every_open_co
         world.ok(&["add", filter]);
     }
 
-    let mut command = world.command(&["follow", "--as", "concierge"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = ChildGuard::spawn(&mut command);
-    let (stdout, stderr) = child.pipes();
-    let follow = Follow { _child: child, lines: pipe(stdout.unwrap()), notes: pipe(stderr.unwrap()) };
+    let follow = world.start_follow(&["follow", "--as", "concierge"]);
 
     let mut seen: Vec<String> = (0..4).map(|_| follow.next()).collect();
     seen.sort();

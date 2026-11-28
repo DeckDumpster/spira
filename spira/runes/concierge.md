@@ -104,7 +104,7 @@ Your standing subscriptions, held at all times:
 
 ```
 watch/#             a watcher's standing condition; its one-shot reports on watch/<row>/event
-ask/#               an open ask: state, subject, class, work bead, default
+ask/#               an open ask: state, work bead, opening time; read the ask for its question
 mail/concierge/#    an unread message to you: sender, subject, kind
 alarm/#             a firing alert
 round/#             an open landing round's latest event

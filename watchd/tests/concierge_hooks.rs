@@ -50,9 +50,8 @@ fn the_concierges_session_start_names_the_event_stream_and_no_one_shot_waiter() 
     for want in ["spira-sub follow --as concierge", "spira-sub list", "spira-sub add <filter>", "spira-sub add|drop|list", "fixture.toml"] {
         assert!(out.contains(want), "{want}: {out}");
     }
-    for filter in STANDING {
-        assert!(out.contains(&format!(" {filter},")) || out.contains(&format!(" {filter} ")), "{filter}: {out}");
-    }
+    let demanded = format!("for each of {} it does not show", STANDING.join(", "));
+    assert!(out.contains(&demanded), "{demanded}: {out}");
     assert!(!session_start(&[]).contains("spira-sub"), "another session is told nothing of it");
 }
 
@@ -61,13 +60,10 @@ fn the_concierges_session_start_names_the_event_stream_and_no_one_shot_waiter() 
 fn the_concierge_rune_lists_the_standing_subscriptions_the_hook_demands() {
     let rune = std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/concierge.md")).unwrap();
     let section = rune.split("### Watching: one event stream").nth(1).unwrap().split("\n### ").next().unwrap();
-    for filter in STANDING {
-        assert!(section.lines().any(|l| l.starts_with(&format!("{filter} "))), "{filter}: {section}");
-    }
+    let block = section.split("Your standing subscriptions").nth(1).unwrap().split("```").nth(1).unwrap();
+    let listed: Vec<&str> = block.lines().filter_map(|l| l.split_whitespace().next()).collect();
+    assert_eq!(listed, STANDING, "{section}");
     assert!(section.contains("stay retained until their owner clears them"), "{section}");
-    for unsubscribed in ["pr/#", "gate/#"] {
-        assert!(!section.lines().any(|l| l.starts_with(&format!("{unsubscribed} "))), "{unsubscribed}: {section}");
-    }
 }
 
 /// One `event script` line per hook `concierge.sh`'s `session_settings` gives the session.
