@@ -44,6 +44,11 @@ pub struct Standing {
     pub line: String,
 }
 
+/// A condition's id for free `text`, such as an error: an id is never cut, so it must be short.
+pub fn digest_id(prefix: &str, text: &str) -> String {
+    format!("{prefix}{:016x}", fnv1a(text))
+}
+
 /// `now`, each condition that was already in `before` keeping its line.
 pub fn keep(before: &[Standing], mut now: Vec<Standing>) -> Vec<Standing> {
     for c in &mut now {
@@ -528,6 +533,24 @@ pub(crate) fn fired(registration: runtime::event::Registration, boot: (&str, &st
     let mut rig = runtime::taskrig::TaskRig::new(1, registration).unwrap().double(observe, move |_| Ok(world.clone()));
     rig.tick(boot.1, boot.2).unwrap();
     rig
+}
+
+/// Requires the next observe `rig`'s task asks for to carry what `change` set, which is what a
+/// new process says it again from.
+#[cfg(test)]
+pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, observe: &str, change: &Change) {
+    let seen = rig.requested().len();
+    // One timer at a time: a fixture may tick every millisecond.
+    for _ in 0..2000 {
+        let Some(at) = rig.engine().next_timer_at() else { break };
+        rig.advance(at.saturating_sub(rig.now())).unwrap();
+        if let Some(next) = rig.requested()[seen..].iter().find(|q| q.name == observe) {
+            let input: Value = serde_json::from_str(&next.input).unwrap_or_default();
+            assert_eq!((&input["prefix"], &input["published"]), (&json!(change.prefix), &json!(change.set)), "{observe}: {}", next.input);
+            return;
+        }
+    }
+    panic!("{observe}: not asked again");
 }
 
 #[cfg(test)]

@@ -216,9 +216,10 @@ mod tests {
     #[test]
     fn a_stale_path_publishes_the_condition_on_its_topic() {
         let world = serde_json::to_string(&Snapshot { not_repo: true, ..snap(&[]) }).unwrap();
-        let rig = watch_topics::fired(cfg().registration(), BrainDirty::boot(), OBSERVE, world);
+        let mut rig = watch_topics::fired(cfg().registration(), BrainDirty::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 }

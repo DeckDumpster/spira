@@ -427,10 +427,11 @@ mod tests {
     fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
         let snap = Snapshot { repos: vec![Repo { name: "d".into(), ..Repo::default() }] };
         let task = WatchCiSpill::new(Config { repo_map: String::new(), inbox: String::new() });
-        let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let mut rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{INBOX_TAG}"), vec!["d"]));
         assert_eq!(change.set["d"].text, noref_line("d"));
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(t777bix)]

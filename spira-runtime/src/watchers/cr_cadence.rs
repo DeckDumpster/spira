@@ -122,7 +122,7 @@ fn standing(cfg: &CrCadence, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<
 /// What the topics hold after an open ended: `failure` replaces whatever the last one said.
 fn after_open(watch: &Watched, failure: Option<(&str, &str)>) -> Vec<Standing> {
     let mut held: Vec<Standing> = watch.held.iter().filter(|h| !h.id.starts_with(OPEN_FAILED)).cloned().collect();
-    held.extend(failure.map(|(why, line)| watch.kept(&format!("{OPEN_FAILED}{why}"), "all", || line.to_string())));
+    held.extend(failure.map(|(why, line)| watch.kept(&watch_topics::digest_id(OPEN_FAILED, why), "all", || line.to_string())));
     held
 }
 
@@ -320,6 +320,7 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["cr-004"]));
         assert_eq!(change.set["cr-004"].text, "CR 004 open 8 days");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(tqutl6a)]
@@ -363,5 +364,16 @@ mod tests {
         assert!(watch.published.contains_key("all"));
         watch.pass(NAME, after_open(&watch, None), 2);
         assert!(watch.published.is_empty());
+    }
+
+    #[test_id(tbfsq1k)]
+    #[test]
+    fn a_failed_open_with_a_very_long_error_still_holds_its_own_condition() {
+        let why = "e".repeat(40_000);
+        let mut watch = Watched::default();
+        watch.pass(NAME, after_open(&Watched::default(), Some((&why, "cr open failed"))), 1);
+        assert_eq!(watch.published["all"].text, "cr open failed");
+        let owed = snap(vec![rev(1, Kind::Scheduled, State::Closed)]);
+        assert_eq!(standing(&cfg(), &watch, &owed, DUE), watch.held, "the next look still finds it");
     }
 }

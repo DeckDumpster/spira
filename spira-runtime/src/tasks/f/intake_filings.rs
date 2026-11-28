@@ -438,10 +438,11 @@ mod tests {
     #[test]
     fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
         let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new() };
-        let rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
+        let mut rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["h"]));
         assert_eq!(change.set["h"].text, "filings-collect: ALARM h/a.json: cannot parse the filing: bad");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(t174clh)]

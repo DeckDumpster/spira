@@ -130,9 +130,10 @@ mod tests {
     fn a_missing_grant_publishes_the_condition_on_its_topic() {
         let snap = Snapshot { checked_at: Some(1), writer: true, missing: vec!["beads".into()], error: None };
         let task = WriterGrants { interval_ms: 1000 };
-        let rig = watch_topics::fired(task.registration(), WriterGrants::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let mut rig = watch_topics::fired(task.registration(), WriterGrants::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.contains("lacks write grants on beads"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 }

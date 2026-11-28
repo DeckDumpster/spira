@@ -515,4 +515,17 @@ mod tests {
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["sp-e"]));
         assert!(change.set["sp-e"].text.starts_with("MISLABELLED sp-e (epic)"), "{change:?}");
     }
+
+    #[test_id(txrqp5s)]
+    #[test]
+    fn the_next_tick_asks_the_observe_with_what_is_held() {
+        let snap = Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())], ..Snapshot::default() };
+        let world = serde_json::to_string(&snap).unwrap();
+        let mut rig = crate::tasks::b::kit::testing::rig::<AsksVerify>(1, &[(CADENCE_KEY, "60")], &world);
+        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
+        let held = crate::watch_topics::asked(&rig)[0].set.clone();
+        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
+        let asked = rig.requested().iter().rfind(|q| q.name == OBSERVE).map(|q| q.input.clone());
+        assert_eq!(asked, Some(crate::watch_topics::carried(NAME, &held)));
+    }
 }

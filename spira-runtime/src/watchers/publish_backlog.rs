@@ -347,6 +347,7 @@ mod tests {
         let first = watch_topics::asked(&rig).remove(0);
         assert_eq!((first.prefix.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
         assert!(first.set["r"].text.starts_with("OVER r: 99 unpublished commit(s)"), "{first:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, &first);
     }
 
     #[test_id(tmgqg25)]

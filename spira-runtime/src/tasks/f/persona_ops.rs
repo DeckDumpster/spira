@@ -684,6 +684,7 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.contains("failed to start 3 times running: no rune"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(tlxaxc2)]

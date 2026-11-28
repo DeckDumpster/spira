@@ -94,7 +94,7 @@ impl Handler for Overrides {
         };
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let (mut next, say) = decide(&carry, failure.as_deref());
-        let failing = (!next.said.is_empty()).then(|| carry.watch.kept(&next.said, "all", || failed_line(&next.said)));
+        let failing = (!next.said.is_empty()).then(|| carry.watch.kept(&watch_topics::digest_id("failed/", &next.said), "all", || failed_line(&next.said)));
         let change = next.watch.pass(NAME, failing.into_iter().collect(), ev.at);
         ctx.event().set("overrides.failed", u64::from(failure.is_some()));
         let mut cmds = vec![];
@@ -216,5 +216,21 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert_eq!(change.set["all"].text, "overrides: apply pass failed: bead sp-x is not in the store");
+    }
+
+    #[test_id(th1vacl)]
+    #[test]
+    fn the_next_tick_says_a_held_failure_again_however_long_its_error() {
+        let why = "e".repeat(40_000);
+        let failing = why.clone();
+        let mut rig = runtime::taskrig::TaskRig::new(1, Overrides { interval_ms: 3_600_000 }.registration()).unwrap().double(APPLY, move |_| Err(failing.clone()));
+        let (_, stream, kind) = Overrides::boot();
+        rig.tick(stream, kind).unwrap();
+        let [first] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        let text = first.set["all"].text.clone();
+        assert!(text.starts_with("overrides: apply pass failed: eee"), "{}", &text[..40]);
+        rig.advance(3_600_000).unwrap();
+        let again: Vec<String> = rig.requested().iter().filter(|q| q.name == crate::watchers::WATCH_PUBLISH && watch_topics::carries(&q.input)).map(|q| q.input.clone()).collect();
+        assert_eq!(again, [watch_topics::carried(NAME, &[("all".to_string(), first.set["all"].clone())].into())]);
     }
 }

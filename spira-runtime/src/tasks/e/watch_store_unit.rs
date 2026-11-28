@@ -258,6 +258,7 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{INBOX_TAG}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("dolt-beads.service is 'inactive': the bead store is down"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(t8wssx4)]

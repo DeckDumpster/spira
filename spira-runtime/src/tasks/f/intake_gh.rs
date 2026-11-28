@@ -351,7 +351,7 @@ fn standing(watch: &Watched, snap: &Snapshot, acts: &[EffectSpec], left: Option<
     if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
         held.extend(watch.find("rate-limit", "all").cloned());
     }
-    held.extend(left.map(|(beads, a)| watch.kept(&format!("unclaimable/{:016x}", runtime::event::fnv1a(&beads.join(","))), "all", || said(a))));
+    held.extend(left.map(|(beads, a)| watch.kept(&crate::watch_topics::digest_id("unclaimable/", &beads.join(",")), "all", || said(a))));
     held
 }
 
@@ -722,10 +722,11 @@ mod topic_tests {
     fn an_unresolved_bead_repo_publishes_the_condition_on_its_topic() {
         let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
         let world = serde_json::to_string(&snap(false, Pages::Issues(vec![]))).unwrap();
-        let rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
+        let mut rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
         assert!(change.set["r"].text.starts_with("gh-intake: repo:r does not resolve"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(tzvuk5x)]

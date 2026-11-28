@@ -336,4 +336,18 @@ mod tests {
         topics(&mut next, &boot, &cmds);
         assert_eq!(next.watch.published["all"].text, "margin feed unreachable since 1970-01-01T00:00:01Z");
     }
+
+    #[test_id(t4apnd1)]
+    #[test]
+    fn a_restarted_task_says_the_held_page_again() {
+        let mut rig = rig();
+        let down = serde_json::to_string(&Unreachable { since_ms: 0, error: "refused".into() }).unwrap();
+        rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_UNREACHABLE, &down)).unwrap();
+        rig.advance(UNREACHABLE_PAGE_MS).unwrap();
+        let page = watch_topics::asked(&rig)[0].set.clone();
+        let (_, stream, kind) = MarginComments::boot();
+        rig.tick(stream, kind).unwrap();
+        let again: Vec<String> = rig.requested().iter().filter(|q| q.name == crate::watchers::WATCH_PUBLISH && watch_topics::carries(&q.input)).map(|q| q.input.clone()).collect();
+        assert_eq!(again, [watch_topics::carried(NAME, &page)]);
+    }
 }

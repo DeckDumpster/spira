@@ -1417,4 +1417,13 @@ mod tests {
         let judged = Judged { would_said: vec![(GH_BUDGET_KEY.to_string(), "spent".to_string())], keys: BTreeSet::new() };
         assert_eq!(standing(&policy(), &Watched::default(), &Carry::default(), judged)[0].subject, "all");
     }
+
+    #[test_id(tduu3h9)]
+    #[test]
+    fn the_next_tick_asks_the_observe_with_the_held_line() {
+        let snap = Snapshot { landing_events: Read::Observed(vec![LandingEvent { kind: DEADLOCK_EVENT.into(), repo: "r".into(), at_ms: NOW }]), now_ms: NOW, ..Snapshot::default() };
+        let mut rig = watch_topics::fired(Czar::new(policy()).registration(), Czar::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let held = watch_topics::asked(&rig).remove(0);
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, &held);
+    }
 }

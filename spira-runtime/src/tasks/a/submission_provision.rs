@@ -297,7 +297,7 @@ fn observed_standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
 /// What the topic holds once a renewal has answered: the operator's note, or none.
 fn renewed_standing(watch: &Watched, note: Option<&str>) -> Vec<Standing> {
     let mut held: Vec<Standing> = watch.held.iter().filter(|h| !h.id.starts_with(OPERATOR)).cloned().collect();
-    held.extend(note.map(|n| watch.kept(&format!("{OPERATOR}{n}"), "all", || n.to_string())));
+    held.extend(note.map(|n| watch.kept(&crate::watch_topics::digest_id(OPERATOR, n), "all", || n.to_string())));
     held
 }
 
@@ -683,6 +683,7 @@ mod tests {
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
     #[test_id(tv1qm8s)]

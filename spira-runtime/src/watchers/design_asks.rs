@@ -100,7 +100,7 @@ const FAILED: &str = "failed/";
 fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
     if let Some(why) = &snap.failure {
         let mut held: Vec<Standing> = watch.held.iter().filter(|h| !h.id.starts_with(FAILED)).cloned().collect();
-        held.push(watch.kept(&format!("{FAILED}{why}"), "all", || failed_line(why)));
+        held.push(watch.kept(&crate::watch_topics::digest_id(FAILED, why), "all", || failed_line(why)));
         return held;
     }
     let pages = uncovered(snap).map(|p| {
@@ -243,9 +243,10 @@ mod tests {
     #[test]
     fn an_uncovered_draft_publishes_the_condition_on_its_topic() {
         let world = serde_json::to_string(&snap(vec![page(REL, "draft")], "")).unwrap();
-        let rig = watch_topics::fired(cfg().registration(), DesignAsks::boot(), OBSERVE, world);
+        let mut rig = watch_topics::fired(cfg().registration(), DesignAsks::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with(&format!("DESIGN WITHOUT ASK: {REL} is draft")), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 }
