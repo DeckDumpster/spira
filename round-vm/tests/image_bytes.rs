@@ -8,6 +8,8 @@ const AMI_SETUP: &str = include_str!("../ami-setup.sh");
 const GUEST: &str = include_str!("../../spira/round-image-preflight-guest.sh");
 const SSM: &str = include_str!("../ssm-commands.jq");
 const WORKFLOW: &str = include_str!("../../.github/workflows/round-ami-build.yml");
+const ATTEMPT: &str = include_str!("../setup-attempt.sh");
+const WAIT_SETUP: &str = include_str!("../wait-setup.sh");
 
 fn code(script: &str) -> Vec<&str> {
     script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
@@ -66,8 +68,10 @@ fn a_successful_setup_prints_its_byte_report_to_the_ssm_output() {
 #[test_id(ts4p8rc)]
 #[test]
 fn the_workflow_prints_the_report_when_the_setup_succeeds() {
-    let w = code(WORKFLOW);
+    line_with(&code(WORKFLOW), "run: bash round-vm/setup-attempt.sh");
+    line_with(&code(ATTEMPT), r#"bash round-vm/wait-setup.sh "$cid" "$id""#);
+    let w = code(WAIT_SETUP);
     let success = line_with(&w, "Success)");
     let end = success + w[success..].iter().position(|l| l.ends_with(";;")).expect("the Success arm ends");
-    line_with(&w[success..=end], "--query StandardOutputContent --output text");
+    line_with(&w[success..=end], "invocation StandardOutputContent");
 }

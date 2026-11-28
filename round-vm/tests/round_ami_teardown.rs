@@ -4,16 +4,25 @@
 #[macro_use]
 extern crate spira_test_id;
 const WORKFLOW: &str = include_str!("../../.github/workflows/round-ami-build.yml");
+const ATTEMPT: &str = include_str!("../setup-attempt.sh");
+const RUNS_ATTEMPT: &str = "run: bash round-vm/setup-attempt.sh";
 const RUN_TAG_KEY: &str = "spira:round-build-run";
 const BUILD: &str = "name: Launch and set up the build instance";
+const RETRY: &str = "name: Set up again on a new instance";
 const IMAGE: &str = "name: Image and tag";
 const INSTANCES: &str = "name: Remove the build instances";
 const STAGED: &str = "name: Remove the staged tree";
 
-/// The job's steps, comment lines dropped and continued shell lines joined.
+fn code(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+    lines.join("\n").replace("\\\n", " ")
+}
+
+/// The job's steps, comment lines dropped and continued shell lines joined, each run of the
+/// attempt script replaced by the script.
 fn steps() -> Vec<String> {
-    let code: Vec<&str> = WORKFLOW.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
-    let code = code.join("\n").replace("\\\n", " ");
+    assert!(WORKFLOW.contains(RUNS_ATTEMPT), "no step runs the attempt script");
+    let code = code(WORKFLOW).replace(RUNS_ATTEMPT, &format!("{RUNS_ATTEMPT}\n{}", code(ATTEMPT)));
     let (_, body) = code.split_once("\n    steps:\n").expect("the job has steps");
     format!("\n{body}").split("\n      - ").skip(1).map(str::to_string).collect()
 }
@@ -97,8 +106,8 @@ fn the_build_times_out_before_the_job_does() {
     let minutes = |text: &str, indent: &str| -> Option<u32> { text.lines().find_map(|l| l.strip_prefix(indent)?.strip_prefix("timeout-minutes: ")?.parse().ok()) };
     let job = minutes(WORKFLOW, "    ").expect("the job has a timeout");
     let steps = steps();
-    let [setup, image] = [BUILD, IMAGE].map(|name| minutes(&steps[step_named(&steps, name)], "        ").unwrap_or_else(|| panic!("{name:?} has no timeout of its own")));
-    assert!(job >= setup + image + 20, "job {job} min leaves the cleanup steps no room after {setup} + {image} min of build");
+    let [setup, retry, image] = [BUILD, RETRY, IMAGE].map(|name| minutes(&steps[step_named(&steps, name)], "        ").unwrap_or_else(|| panic!("{name:?} has no timeout of its own")));
+    assert!(job >= setup + retry + image + 20, "job {job} min leaves the cleanup steps no room after {setup} + {retry} + {image} min of build");
 }
 
 #[test_id(t99ile0)]
@@ -107,8 +116,9 @@ fn the_image_is_made_and_awaited_on_a_session_taken_after_setup() {
     let steps = steps();
     let with = |needle: &str| steps.iter().position(|s| s.contains(needle)).unwrap_or_else(|| panic!("no step has {needle:?}"));
     let [send, create, wait] = ["ssm send-command", "ec2 create-image", "round-vm/wait-image.sh"].map(with);
+    let retry = step_named(&steps, RETRY);
     let session = |s: &String| s.contains("aws-actions/configure-aws-credentials@v4");
-    let fresh = (send + 1..create.min(wait)).find(|&i| session(&steps[i])).unwrap_or_else(|| panic!("no configure-aws-credentials step sits between send-command and create-image"));
+    let fresh = (retry + 1..create.min(wait)).find(|&i| session(&steps[i])).unwrap_or_else(|| panic!("no configure-aws-credentials step sits between send-command and create-image"));
     assert!(!steps[send].contains("ec2 create-image"), "one step both sets up and makes the image");
     assert!(steps[fresh].lines().any(|l| l.trim() == "if: steps.have.outputs.fresh != '1'"), "a failed setup must go straight to cleanup: {}", steps[fresh]);
     let first = steps.iter().find(|s| session(s)).expect("the job takes a role session");
@@ -116,7 +126,8 @@ fn the_image_is_made_and_awaited_on_a_session_taken_after_setup() {
     let max: u32 = steps[wait].lines().find_map(|l| l.trim().strip_prefix("ROUND_AMI_WAIT_MAX: ")?.parse().ok()).expect("the wait step sets ROUND_AMI_WAIT_MAX");
     assert!(max < 3600, "a {max}s wait outlasts the one-hour session");
     assert!(steps[send].contains(r#"echo "id=$id" >> "$GITHUB_OUTPUT""#) && steps[send].lines().any(|l| l.trim() == "id: setup"), "setup does not hand on its instance");
-    assert!(steps[create].contains(r#"--instance-id "${{ steps.setup.outputs.id }}""#), "the image is not taken of the instance setup launched");
+    assert!(steps[retry].lines().any(|l| l.trim() == "id: retry"), "the retry does not hand on its instance");
+    assert!(steps[create].contains(r#"--instance-id "${{ steps.retry.outputs.id || steps.setup.outputs.id }}""#), "the image is not taken of the instance that was set up");
     assert!(create < step_named(&steps, INSTANCES) && (create + 1..step_named(&steps, INSTANCES)).any(|i| session(&steps[i]) && always(&steps[i])), "cleanup takes no session of its own after the image");
 }
 
