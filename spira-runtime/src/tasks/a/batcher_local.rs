@@ -4142,6 +4142,25 @@ pub mod edge {
         fn a_saved_round_whose_lint_named_members_ejects_every_one_it_named() {
             replay("spira-20261122T065604Z");
         }
+
+        #[test_id(t491v84)]
+        #[test]
+        fn a_saved_round_red_only_in_workspace_build_holds_the_caller_behind_the_member_it_lacks_and_certifies_the_rest() {
+            replay("spira-20261128T204827Z");
+            let scratch = testkit::TempDir::new("saved-round");
+            let fx = fixture("spira-20261128T204827Z", &scratch);
+            let (_, _, edge) = attribute(&fx);
+            let done = edge.done.borrow();
+            let [(id, why)] = &done.evidence[..] else { panic!("{:?}", done.evidence) };
+            assert_eq!(id, "sp-9miclf");
+            assert!(why.starts_with("held behind sp-2yw3uq: error[E0063] at spira-lc/src/control/bridge.rs:419:"), "{why}");
+        }
+
+        #[test_id(t2k6pms)]
+        #[test]
+        fn a_saved_build_red_whose_error_names_no_member_ejects_the_one_bisection_names() {
+            replay("spira-20261128T204827Z-unmapped");
+        }
     }
 
     #[cfg(test)]

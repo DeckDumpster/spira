@@ -39,13 +39,13 @@ pub fn named_suites(all: Vec<String>, named: Option<&str>) -> Vec<String> {
     all.into_iter().filter(|s| want.contains(&s.as_str())).collect()
 }
 
-/// Why attribution cannot start: no shell suite to attribute and no red test tier in the pass either.
+/// Why attribution cannot start: no shell suite to attribute and no red in the pass either.
 pub fn blocks_attribution(suites: &[String], red_phases: &[String], red_filters: &[String], pass: Option<&Path>) -> Option<String> {
-    if !suites.is_empty() || !red_phases.is_empty() || !red_filters.is_empty() {
+    if !suites.is_empty() || !red_phases.is_empty() || !red_filters.is_empty() || pass.and_then(vm::prior_build_output_in).is_some() {
         return None;
     }
     let at = pass.map(|p| format!(" in {}", p.display())).unwrap_or_default();
-    Some(format!("the pass names no red the round can attribute: no shell suite, no red unit-tests or integration-tests and no red lint or fence{at}"))
+    Some(format!("the pass names no red the round can attribute: no shell suite, no red unit-tests or integration-tests, no red lint or fence and no workspace-build output{at}"))
 }
 
 /// A member the pool holds no row for, attributed as an unstacked one at the given tip.
