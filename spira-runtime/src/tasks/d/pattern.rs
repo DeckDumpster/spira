@@ -71,8 +71,8 @@ pub fn calendar(spec: &str) -> Calendar {
     Calendar::parse(spec).unwrap_or_else(|e| panic!("calendar literal {spec:?}: {e}"))
 }
 
-/// `<UTC ISO> [watch:<tag>] <line>`, the house inbox line every watchd row wrote.
-pub fn inbox_line(now_ms: u64, tag: &str, line: &str) -> String {
+/// `<UTC ISO> [watch:<tag>] <line>`, a line of a watch row's own log.
+pub fn stamped(now_ms: u64, tag: &str, line: &str) -> String {
     format!("{} [watch:{tag}] {line}", iso8601(now_ms / 1000))
 }
 
@@ -111,7 +111,7 @@ mod tests {
 
     #[test_id(t8c4xhr)]
     #[test]
-    fn the_inbox_line_is_the_house_format() {
-        assert_eq!(inbox_line(1_793_166_343_000, "warm-full", "x"), "2026-10-28T05:45:43Z [watch:warm-full] x");
+    fn the_stamped_line_is_the_house_format() {
+        assert_eq!(stamped(1_793_166_343_000, "warm-full", "x"), "2026-10-28T05:45:43Z [watch:warm-full] x");
     }
 }

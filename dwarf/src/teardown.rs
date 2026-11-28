@@ -18,6 +18,8 @@ use crate::util;
 const SUBMIT_BLOCKED_WINDOW_S: i64 = 600;
 const SUBMIT_REFUSED: &str = "SUBMIT REFUSED";
 const SUBMIT_BLOCKED: &str = "SUBMIT BLOCKED";
+/// The refusals said so far, under the run directory.
+const SUBMIT_REFUSED_LOG: &str = "dwarf-submit-refused.log";
 
 /// The dwarf's own last word when it names a refused `work submit`: its first line.
 fn submit_refusal(reason: &str) -> Option<&str> {
@@ -27,10 +29,10 @@ fn submit_refusal(reason: &str) -> Option<&str> {
 }
 
 /// The beads, other than `bead`, with a refused-submit line stamped at or after `since` in the
-/// inbox text; ISO UTC stamps of one width order as strings.
-fn others_refused(inbox: &str, since: &str, bead: &str) -> Vec<String> {
+/// refused-submit log; ISO UTC stamps of one width order as strings.
+fn others_refused(log: &str, since: &str, bead: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for line in inbox.lines() {
+    for line in log.lines() {
         let Some((stamp, rest)) = line.split_once(' ') else { continue };
         let Some(who) = rest.split_once(SUBMIT_REFUSED).and_then(|(_, r)| r.trim().split(':').next()) else { continue };
         if stamp >= since && who != bead && !who.is_empty() && !out.iter().any(|o| o == who) {
@@ -92,26 +94,52 @@ impl std::fmt::Display for Kept {
     }
 }
 
+/// Appends `line` to `log`, dropping what was stamped before `since`; what the log then holds.
+pub(crate) fn remember_within(log: &Path, since: &str, line: &str) -> std::io::Result<String> {
+    use std::io::{Read, Seek, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(log)?;
+    f.lock()?;
+    let mut held = String::new();
+    f.read_to_string(&mut held)?;
+    let kept: String = held.lines().filter(|l| l.split(' ').next().is_some_and(|at| at >= since)).chain([line]).map(|l| format!("{l}\n")).collect();
+    f.rewind()?;
+    f.set_len(0)?;
+    f.write_all(kept.as_bytes())?;
+    Ok(kept)
+}
+
 impl Run<'_> {
-    /// A refused `work submit` ends a session with nothing the dwarf can do: say so in the inbox
-    /// (one line for the bead), and page once when a second bead says it inside the window.
-    pub(crate) fn report_refused_submit(&self, bead: &str, reason: &str) {
+    /// A refused `work submit` ends a session with nothing the dwarf can do: say so on
+    /// `watch/dwarf/event` (once for the bead), and page once when a second bead says it inside
+    /// the window.
+    pub fn report_refused_submit(&self, bead: &str, reason: &str) {
         let Some(refusal) = submit_refusal(reason) else { return };
         let now = self.now();
-        let inbox = self.conf.s("SPIRA_CONCIERGE_INBOX");
-        let append = |line: String| {
-            let o = self.d.exec.exec("inbox-triage", &s(&["append", &format!("[dwarf] {line}")]), None, None);
-            if !o.success() {
-                self.log(&format!("{}: inbox-triage append refused (rc={}): {}", self.f(), o.code, o.first_err_line()));
-            }
-        };
+        let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
-        append(format!("{SUBMIT_REFUSED} {bead}: {refusal}"));
-        let seen = std::fs::read_to_string(&inbox).unwrap_or_default();
+        let reporter = spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() };
+        let publish = |line: &str| -> bool {
+            let sent = reporter.report(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0));
+            sent.map_err(|e| self.log(&format!("{}: {e}", self.f()))).is_ok()
+        };
+        let remember = |line: &str| -> String {
+            remember_within(&log, &since, &format!("{} {line}", util::iso_utc(now))).unwrap_or_else(|e| {
+                self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
+                String::new()
+            })
+        };
+        let refused = format!("{SUBMIT_REFUSED} {bead}: {refusal}");
+        let seen = remember(&refused);
+        publish(&refused);
         let others = others_refused(&seen, &since, bead);
-        let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED) && l.split(' ').next().is_some_and(|st| st >= since.as_str()));
-        if !others.is_empty() && !paged {
-            append(format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60));
+        let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED));
+        if others.is_empty() || paged {
+            return;
+        }
+        let page = format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60);
+        // A page the broker did not take stays owed: the next refusal in the window sends it.
+        if publish(&page) {
+            remember(&page);
         }
     }
 

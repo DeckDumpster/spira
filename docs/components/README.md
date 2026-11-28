@@ -7,7 +7,7 @@ registered in `spira/conf.d/`. A "shim" is a `spira/*.sh` file that sources `con
 `exec`s the Rust binary of the same job.
 
 Crates that are libraries only: `lifecycle` (pure state machines), `spira-otel`, `batcher`
-(the round decisions; its I/O is `batcher-cut`), `migration-numbers`, `inbox-rules`,
+(the round decisions; its I/O is `batcher-cut`), `migration-numbers`,
 `reconciler-engine` and `testkit` (a dev-dependency). `spira-world` is a library that builds
 `world`, `dwarves` and `slay`.
 

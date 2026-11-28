@@ -68,7 +68,6 @@
 //! | `czar.rerun_workflow` | forge | 60 s | `<repo>:<run-id>` | shadow; a second try in the same streak (`remedy_failed`, `cp:700`, `1008`) |
 //! | `czar.restart_landing` | unit | 10 s | `spira-landing:<streak since>` | shadow; second try in a streak. **Moot after the move**: `landing` is a task |
 //! | `czar.status` | host | 5 s | `<key>:<tick at>` | nothing; the tsd push `append_status` per key per pass (`cp:292`) becomes an in-process metrics push |
-//! | `inbox.append` | host | 10 s | line text | — replaces the `czar.log` CLASS/CZAR-WOULD lines (`cp:261-281`, `312-320`) only for gaps; the per-pass CLASS line becomes a metric, not a journal write |
 //!
 //! After an act-stage inference the code also runs `sentinel --call czar` (`cp:426-433`). In the
 //! scheduler that is an `Emit(call.requested {rune: czar})` the `sentinel-call` task consumes, not an
@@ -139,7 +138,6 @@ pub const FILE_BASE_RED: &str = "czar.file_base_red";
 pub const RERUN_WORKFLOW: &str = "czar.rerun_workflow";
 pub const RESTART_LANDING: &str = "czar.restart_landing";
 pub const STATUS: &str = "czar.status";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
 pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
 
 pub const CADENCE_MS: u64 = 30_000;
@@ -147,9 +145,9 @@ pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 /// A batch that closed without landing never produces the base run that settles it; the entry expires instead.
 pub const BASE_PENDING_MAX_AGE_MS: u64 = 6 * 3_600_000;
 
-pub const ACTS: &[(&str, u64)] = &[(FILE_INCIDENT, 30_000), (FILE_BASE_RED, 30_000), (RERUN_WORKFLOW, 60_000), (RESTART_LANDING, 10_000), (STATUS, 5_000), (INBOX_APPEND, 10_000), (WATCH_PUBLISH, 10_000)];
+pub const ACTS: &[(&str, u64)] = &[(FILE_INCIDENT, 30_000), (FILE_BASE_RED, 30_000), (RERUN_WORKFLOW, 60_000), (RESTART_LANDING, 10_000), (STATUS, 5_000), (WATCH_PUBLISH, 10_000)];
 pub const EMITS: &[EventKindTag] = &[CALL_REQUESTED];
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE_INCIDENT, FILE_BASE_RED, RERUN_WORKFLOW, RESTART_LANDING, STATUS, INBOX_APPEND, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE_INCIDENT, FILE_BASE_RED, RERUN_WORKFLOW, RESTART_LANDING, STATUS, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_LOOP_STALL_SECS",
     "SPIRA_RUNTIME_SOCKET",
@@ -514,7 +512,6 @@ impl Pass<'_> {
     fn would(&mut self, class: &str, key: &str, kind: &str, desc: &str) {
         let line = czar_pass::would_line(&self.iso, class, kind, desc);
         self.would_said.push((key.to_string(), watch_topics::unstamped(&line).to_string()));
-        self.acts.push(Act::new(INBOX_APPEND, &line).with_input(line));
     }
 
     fn status(&mut self, key: &str, v: &Verdict, before: Option<&KeyState>) {

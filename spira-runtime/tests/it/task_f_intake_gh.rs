@@ -92,7 +92,7 @@ fn t3_every_legal_transition_is_taken_and_an_illegal_one_is_refused_naming_the_s
 #[test_id(t4yvpiw)]
 #[test]
 fn t3_the_carry_read_is_the_carry_recorded() {
-    let (next, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan"), issue(2, "x")], vec![]));
+    let (next, _, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan"), issue(2, "x")], vec![]));
     assert_eq!(next.seen.get("o/r"), Some(&vec![1, 2]), "the first read records the open issues as seen");
     let back: Carry = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
     assert_eq!(back, next);
@@ -122,10 +122,10 @@ fn t4_the_module_launches_no_process() {
 #[test_id(tucvf48)]
 #[test]
 fn t5_parity_the_first_read_files_nothing_and_a_trusted_issue_becomes_work() {
-    let (seeded, acts) = decide(&Carry::default(), &snap(vec![issue(1, "ryan")], vec![]));
+    let (seeded, acts, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan")], vec![]));
     assert!(acts.is_empty(), "the first read of a slug files nothing: {acts:?}");
     let accepted = vec![Accept { slug: "o/r".into(), number: 2, actor: Some("ryan".into()), has_access: true, hidden: false }];
-    let (_, acts) = decide(&seeded, &snap(vec![issue(1, "ryan"), issue(2, "stranger")], accepted));
+    let (_, acts, _) = decide(&seeded, &snap(vec![issue(1, "ryan"), issue(2, "stranger")], accepted));
     assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [FILE_WORK]);
     assert!(acts[0].input.contains("github:o/r#2"), "{}", acts[0].input);
 }

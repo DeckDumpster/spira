@@ -272,11 +272,6 @@ impl Forge {
         api_budget::flush(self.metrics_endpoint.as_deref());
     }
 
-    /// A list the forge may have cut short at one page reads as not answered, never as the whole.
-    fn listed(&self, caller: &str, path: &str) -> Option<Vec<Value>> {
-        self.get(caller, path)?.as_array().filter(|a| a.len() < PAGE_SIZE).cloned()
-    }
-
     /// One PR by number with its checks classified: `Some(None)` once it is no longer open, `None`
     /// when the forge could not say. Its checks are read only while it is open.
     pub fn open_pr(&self, slug: &str, n: u64) -> Option<Option<(OpenPr, String)>> {
@@ -377,18 +372,6 @@ impl Forge {
         Ok(lines)
     }
 
-    /// `spira/*` branches ahead of `base` that none of `open_heads` is the head of.
-    pub fn stray_branches(&self, slug: &str, base: &str, open_heads: &[String]) -> Option<Vec<String>> {
-        let branches = self.listed("stray_branches", &format!("/repos/{slug}/branches?{PAGE}"))?; // not a path: GitHub API route or JSON pointer
-        let mut out = vec![];
-        for b in branches.iter().filter_map(|b| b["name"].as_str()).filter(|b| b.starts_with("spira/")) {
-            let ahead = self.get("stray_branches", &format!("/repos/{slug}/compare/{base}...{b}"))?["ahead_by"].as_u64()?; // not a path: GitHub API route or JSON pointer
-            if ahead > 0 && !open_heads.iter().any(|h| h == b) {
-                out.push(b.to_string());
-            }
-        }
-        Some(out)
-    }
 }
 
 #[cfg(test)]
@@ -533,20 +516,6 @@ pub(crate) mod tests {
 
     pub(crate) fn forge_at(api: String) -> Forge {
         Forge { api, token: "t".into(), ..Forge::default() }
-    }
-
-    // covers: UC-operator-channel-38
-    #[test_id(tj88cmg)]
-    #[test]
-    fn a_branch_is_a_stray_only_when_it_is_a_spira_branch_ahead_of_base_with_no_open_pr() {
-        let branches = r#"[{"name":"main"},{"name":"spira/stray"},{"name":"spira/merged"},{"name":"spira/wip"},{"name":"feature/x"}]"#;
-        let ahead = |n: u64| answer("200 OK", "", &format!(r#"{{"ahead_by":{n}}}"#));
-        let (api, seen) = stub(vec![answer("200 OK", "", branches), ahead(2), ahead(0), ahead(1)]);
-        let out = forge_at(api).stray_branches("o/r", "main", &["spira/wip".to_string()]);
-        assert_eq!(out, Some(vec!["spira/stray".to_string()]));
-        let seen = seen.join().unwrap();
-        assert!(seen[1].contains("/compare/main...spira/stray"), "{}", seen[1]); // not a path: request URL path
-        assert_eq!(seen.len(), 4, "only spira/* branches are compared");
     }
 
     fn runs_of(ids: &[u64]) -> String {

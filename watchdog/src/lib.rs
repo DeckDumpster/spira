@@ -4,8 +4,8 @@
 //! last turn is older than the bound, it opens an incident. While the incident is open every
 //! pass whose backoff is due starts the unit again (`reset-failed` then `start` for a unit that
 //! is not running, so systemd's start limit never ends the retries; `restart` for a wedged one),
-//! pages the Concierge inbox once when the starts have not brought it back, with the unit's own
-//! last log lines, and reports the scheduler down rather than success. While the scheduler is
+//! reports once on `watch/spira-watchdog/event` when the starts have not brought it back, with
+//! the unit's own last log lines, and reports the scheduler down rather than success. While the scheduler is
 //! down it also holds `alarm/watchdog` on the broker.
 
 #[cfg(test)]
@@ -22,16 +22,14 @@ use serde::{Deserialize, Serialize};
 
 pub use alarm::{publisher, watch};
 
-/// The page is one line appended to the Concierge's durable inbox
-/// (law-concierge-signals-ride-watchd-rows): a file append and a bounded publish, so it needs
-/// neither the store nor the scheduler, which is what is down when it is sent.
-pub struct InboxPager(pub inbox_rules::Sink);
+/// The page is one report on `watch/spira-watchdog/event`: a bounded publish, so it needs neither
+/// the store nor the scheduler, which is what is down when it is sent.
+pub struct TopicPager(pub spira_pub::report::Reporter);
 
-impl Pager for InboxPager {
+impl Pager for TopicPager {
     fn page(&self, subject: &str, body: &str) -> Result<(), String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let line = inbox_rules::line(&tsd::iso_utc(now), &format!("{subject}: {body}"));
-        self.0.record(&line).map(|_| ())
+        self.0.report(&format!("{subject}: {body}"), now)
     }
 }
 
@@ -403,7 +401,7 @@ fn subject(cfg: &Config) -> String {
     format!("spira-watchdog: scheduler {} is DOWN", cfg.unit)
 }
 
-/// One line: the inbox is line-oriented. The evidence is the unit's own words — its state and
+/// One line. The evidence is the unit's own words — its state and
 /// result as the service manager reports them, then the last lines it wrote to its log.
 fn body(cfg: &Config, reason: &str, i: &Incident, d: &runtime::units::UnitDetail) -> String {
     let word = |o: &Option<String>| o.clone().unwrap_or_else(|| "?".into());
@@ -716,7 +714,7 @@ mod tests {
     impl Pager for Bodies {
         fn page(&self, subject: &str, body: &str) -> Result<(), String> {
             if *self.1.borrow() {
-                return Err("inbox unwritable".into());
+                return Err("broker unreachable".into());
             }
             self.0.borrow_mut().push(format!("{subject}\n{body}"));
             Ok(())

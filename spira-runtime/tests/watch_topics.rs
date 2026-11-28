@@ -24,7 +24,7 @@ use spira_runtime::watchers::claim_count as claims;
 use spira_runtime::watchers::supersede_duty as supersede;
 use spira_runtime::watchers::wake_audit;
 use spira_runtime::watchers::writer_grants as grants;
-use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
+use spira_runtime::watchers::WATCH_PUBLISH;
 use spira_runtime::Effects;
 use testkit::broker::{Broker, Delivered, Subscriber};
 
@@ -65,7 +65,6 @@ impl Row {
         let mut rig = TaskRig::new(1, registration)
             .unwrap()
             .double(observe, move |_| Ok(seen.lock().unwrap().clone()))
-            .double(INBOX_APPEND, |l| Ok(l.into()))
             .double(transitions::LOG_APPEND, |l| Ok(l.into()))
             .double(throughput::FILE, |_| Ok("filed".into()))
             // The other writes of a row that has any; its conditions are what is asserted here.
@@ -101,8 +100,8 @@ fn stale() -> String {
 /// The row's boot reads the world before the test has said anything: it reads stale, the one
 /// verdict that arms the next pass.
 fn ami_row(fx: Arc<Effects>) -> Row {
-    let config = ami::Config { spill: "ec2".into(), inbox: "q/inbox".into() };
-    Row::boot(ami::INBOX_TAG, ami::OBSERVE, ami::CADENCE_MS, ami::WatchAmiStale::new(config).registration(), ami::WatchAmiStale::boot(), stale(), fx)
+    let config = ami::Config { spill: "ec2".into() };
+    Row::boot(ami::ROW, ami::OBSERVE, ami::CADENCE_MS, ami::WatchAmiStale::new(config).registration(), ami::WatchAmiStale::boot(), stale(), fx)
 }
 
 fn claim_world(rows: &[(&str, u32)]) -> String {
@@ -134,11 +133,11 @@ fn perf_world(lc_list_ms: u64) -> String {
 }
 
 fn perf_task() -> perf::WatchPerf {
-    perf::WatchPerf::new(perf::Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, inbox: "q/inbox".into(), metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() })
+    perf::WatchPerf::new(perf::Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() })
 }
 
 fn perf_row(fx: Arc<Effects>) -> Row {
-    Row::boot(perf::INBOX_TAG, perf::OBSERVE, perf::CADENCE_MS, perf_task().registration(), perf::WatchPerf::boot(), perf_world(40), fx)
+    Row::boot(perf::ROW, perf::OBSERVE, perf::CADENCE_MS, perf_task().registration(), perf::WatchPerf::boot(), perf_world(40), fx)
 }
 
 fn supersede_world(requested: bool) -> String {
@@ -323,7 +322,6 @@ fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
     let runner = fx.clone();
     let mut rig = TaskRig::new(1, wake_audit::WakeAudit { interval_ms: 60_000 }.registration())
         .unwrap()
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(WATCH_PUBLISH, move |input| runner.run("k", &EffectSpec::keyed(WATCH_PUBLISH, "k", input, 10_000)));
     let (_, stream, boot) = wake_audit::WakeAudit::boot();
     rig.tick(stream, boot).unwrap();
@@ -360,9 +358,9 @@ fn a_new_process_says_each_observes_carried_condition_again() {
         (czar::NAME, czar::OBSERVE),
         (submission_provision::NAME, submission_provision::OBSERVE),
         (asks_verify::NAME, asks_verify::OBSERVE),
-        (off_box::INBOX_TAG, off_box::OBSERVE),
-        (ci_spill::INBOX_TAG, ci_spill::OBSERVE),
-        (store_unit::INBOX_TAG, store_unit::OBSERVE),
+        (off_box::ROW, off_box::OBSERVE),
+        (ci_spill::ROW, ci_spill::OBSERVE),
+        (store_unit::ROW, store_unit::OBSERVE),
         (intake_gh::NAME, intake_gh::OBSERVE),
         (intake_filings::NAME, intake_filings::OBSERVE),
         (persona_ops::NAME, persona_ops::OBSERVE),
@@ -621,7 +619,6 @@ fn asks_for_a_lost_clear_again(row: &str, subject: &str, registration: impl Fn()
     let mut rig = TaskRig::new(1, registration())
         .unwrap()
         .double(observe, move |_| Ok(seen.lock().unwrap().clone()))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(supersede::ACT, |_| Ok(String::new()))
         .double(perf::LOG, |l| Ok(l.into()))
         .double(perf::SLOW_SAMPLE, |l| Ok(l.into()))
@@ -650,7 +647,7 @@ fn a_bead_sweep_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
 #[test]
 fn a_perf_watch_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     let _env = testkit::env_read();
-    asks_for_a_lost_clear_again(perf::INBOX_TAG, "lc-list", || perf_task().registration(), perf::WatchPerf::boot(), perf::OBSERVE, perf_world(900), perf_world(40), perf::CADENCE_MS);
+    asks_for_a_lost_clear_again(perf::ROW, "lc-list", || perf_task().registration(), perf::WatchPerf::boot(), perf::OBSERVE, perf_world(900), perf_world(40), perf::CADENCE_MS);
 }
 
 #[test_id(tp99ins)]
@@ -703,7 +700,6 @@ fn a_clear_lost_with_a_stopping_runtime_is_asked_for_again_after_the_restart() {
     let mut rig = TaskRig::new(1, registration())
         .unwrap()
         .double(claims::OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(WATCH_PUBLISH, move |input| runner.run("k", &EffectSpec::keyed(WATCH_PUBLISH, "k", input, 10_000)))
         .hanging(WATCH_PUBLISH);
     let (_, stream, boot) = claims::ClaimCount::boot();

@@ -14,13 +14,12 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["mail/integration", "spira-pub/integration", "inbox-rules/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["mail/integration", "spira-pub/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spira-store = { path = "../spira-store" }
-inbox-rules = { path = "../inbox-rules" }
 spira-pub = { path = "../spira-pub" }
 mail = { path = "../mail" }
 

@@ -35,17 +35,15 @@
 //!
 //! Two steps, both pure:
 //!
-//! 1. `decide(&Snapshot) -> Vec<Check{id, cmd}>` — one check per ask; plus one inbox line per
-//!    mislabelled epic **only when the set changes** (carried `mislabelled_seen`), replacing
-//!    the every-15-min `MISLABELLED` stdout (`verify-asks.sh:124-142`).
+//! 1. `decide(&Snapshot) -> Vec<Check{id, cmd}>` — one check per ask; each mislabelled epic is a
+//!    condition on the topic, replacing the every-15-min `MISLABELLED` stdout
+//!    (`verify-asks.sh:124-142`).
 //! 2. On a check's outcome: `rc == 0` → `Close{id, reason: "Verified already done — its own
 //!    VERIFY check now passes: <cmd> → exit 0. Evidence: <first 400 bytes>"}`
 //!    (`verify-asks.sh:59-68`); then for each work bead not terminal (`LANDED|SUPERSEDED|
 //!    DROPPED|DONE`, `:79`) a `Withdraw{work, actor: claude}` (`:75-87`). `rc != 0` → nothing.
 //!
-//! Carried state: `mislabelled_seen`.
-//!
-//! A `close`, `withdraw` or `note` lost at a restart is asked again as it was.
+//! A `close` or `withdraw` lost at a restart is asked again as it was.
 //!
 //! ## Act
 //!
@@ -54,7 +52,6 @@
 //! | `asks.verify.check` | host | 120 s (`SPIRA_VERIFY_TIMEOUT`, `:59`) | `<ask id>/<hash(cmd)>/<tick>` | an empty command; it is read-only by convention only (`:24-26`) — a child `bash -c`, the one fork that stays |
 //! | `asks.verify.close` | store | 15 s | `<ask id>/close` | an already-closed ask (lifecycle exit is quiet); actor fixed `claude` (`:67`) |
 //! | `asks.verify.withdraw` | store | 15 s | `<work id>/withdraw/<ask id>` | terminal work bead; exit 1/3 quiet, other exit → warning line (`:81-85`) |
-//! | `asks.verify.note` | host | 10 s | `mislabelled/<sorted ids hash>` | unchanged set; becomes `inbox.append` |
 //!
 //! `check` runs under the S3 `host` class cap; a 120 s check must not hold a `store` permit.
 //!
@@ -67,7 +64,7 @@
 //!
 //! An idle tick (no ask carries VERIFY, or every check fails, and the mislabelled set is
 //! unchanged) emits the observe probe and the check effects' outcomes only — no journaled
-//! `Emit`, no inbox line. Today it prints a summary and the `(none yet …)` hint every pass
+//! `Emit`. Today it prints a summary and the `(none yet …)` hint every pass
 //! (`verify-asks.sh:144-145`); dropped. Open question: a check per ask per tick is itself
 //! traffic — `check` outcomes should be `Probe`-class (unjournaled) when `rc != 0`.
 //!
@@ -107,8 +104,7 @@ pub const OBSERVE: &str = "asks.verify.observe";
 pub const CHECK: &str = "asks.verify.check";
 pub const CLOSE: &str = "asks.verify.close";
 pub const WITHDRAW: &str = "asks.verify.withdraw";
-pub const NOTE: &str = "asks.verify.note";
-pub const EFFECTS: &[&str] = &[OBSERVE, CHECK, CLOSE, WITHDRAW, NOTE, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, CHECK, CLOSE, WITHDRAW, WATCH_PUBLISH];
 
 /// Work-bead states a withdraw skips.
 pub const TERMINAL: &[&str] = &["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
@@ -172,7 +168,6 @@ pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub mislabelled_seen: BTreeSet<String>,
     pub asks: BTreeMap<String, Phase>,
     /// Each ask in flight as last observed: its command (the close reason quotes it) and the
     /// work beads, already filtered to the non-terminal ones, a satisfied close withdraws.
@@ -234,15 +229,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     match input {
         Input::Fire => {}
         Input::Observed(s) => {
-            let seen: BTreeSet<String> = s.mislabelled.iter().map(|m| m.0.clone()).collect();
-            if seen != carry.mislabelled_seen {
-                let fresh: Vec<String> = s.mislabelled.iter().filter(|m| !carry.mislabelled_seen.contains(&m.0)).map(mislabelled_line).collect();
-                if !fresh.is_empty() {
-                    let note = Job { reason: fresh.join("\n"), ..Job::default() };
-                    acts.push(act(NOTE, format!("mislabelled/{:016x}", fnv1a(&note.reason)), &note, 10_000, false));
-                }
-                next.mislabelled_seen = seen;
-            }
             let held = s.mislabelled.iter().map(|m| carry.watch.kept(&m.0, &m.0, || mislabelled_line(m))).collect();
             acts.extend(next.watch.pass(NAME, held, now_ms).map(Act::from));
             let present: BTreeSet<&str> = s.asks.iter().map(|a| a.id.as_str()).collect();
@@ -306,9 +292,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             next.asks.remove(&id);
             next.checks.remove(&id);
         }
-        Input::Outcome { effect, .. } if effect == NOTE || effect == OBSERVE => {}
+        Input::Outcome { effect, .. } if effect == OBSERVE => {}
         Input::Outcome { effect, .. } => return Err(format!("{NAME}: no outcome of {effect} is expected")),
-        Input::Lost(a) if [CLOSE, WITHDRAW, NOTE].contains(&a.name.as_str()) => acts.push(a.clone()),
+        Input::Lost(a) if [CLOSE, WITHDRAW].contains(&a.name.as_str()) => acts.push(a.clone()),
         Input::Lost(_) => {}
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     }
@@ -409,17 +395,11 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
                 Some(w) => Err(format!("{}/{}: {w}", j.id, j.work)),
             }
         }
-        NOTE => {
-            for line in j.reason.lines() {
-                e.world.inbox_append(line)?;
-            }
-            Ok("noted".into())
-        }
         other => Err(format!("{NAME}: no runner for {other}")),
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("mislabelled_seen"), runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }, runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 super::hosted!(AsksVerify);
 

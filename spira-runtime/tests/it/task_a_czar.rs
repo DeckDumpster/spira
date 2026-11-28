@@ -80,13 +80,13 @@ fn t3_the_recorded_carry_is_the_carry_read() {
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
 
-/// `cp:312-320`: in shadow a deadlock is a `CZAR-WOULD` line, never an incident.
+/// `cp:312-320`: in shadow a deadlock is a would-line on its topic, never an incident.
 #[test_id(t39hxdm)]
 #[test]
 fn t5_a_shadow_deadlock_is_a_would_line_and_files_nothing() {
     let (carry, acts) = decide(&policy(Stage::Shadow), &Carry::default(), &busy());
     assert_eq!(carry.keys.get("deadlock").map(|k| k.phase), Some(Phase::Gap));
-    assert!(acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("CZAR-WOULD")), "{acts:?}");
+    assert!(acts.iter().any(|a| a.effect == WATCH_PUBLISH && a.input.contains("deadlock")), "{acts:?}");
     assert!(acts.iter().all(|a| a.effect != FILE_INCIDENT), "{acts:?}");
 }
 

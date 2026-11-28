@@ -1,4 +1,4 @@
-//! `watch.off_box`: the Concierge's inbox hears when the control store's newest off-box revision
+//! `watch.off_box`: the row's topic says when the control store's newest off-box revision
 //! falls behind, measured from what was uploaded.
 
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,7 @@ fn rig(world: &World) -> TaskRig {
 
 fn rig_with(world: &World, cfg: Config) -> TaskRig {
     let w = world.clone();
-    let mut r = TaskRig::new(1, WatchOffBox::new(cfg).registration()).unwrap().double(OBSERVE, move |_| w.lock().unwrap().clone().map(|s| serde_json::to_string(&s).unwrap())).double("inbox.append", |_| Ok(String::new()));
+    let mut r = TaskRig::new(1, WatchOffBox::new(cfg).registration()).unwrap().double(OBSERVE, move |_| w.lock().unwrap().clone().map(|s| serde_json::to_string(&s).unwrap())).double(spira_runtime::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
     let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -41,7 +41,7 @@ fn rig_with(world: &World, cfg: Config) -> TaskRig {
 }
 
 fn lines(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == "inbox.append").map(|q| q.input.clone()).collect()
+    crate::published(r).into_iter().flat_map(|c| c.set.into_values().map(|v| v.text).chain(c.clear.into_iter().map(|s| format!("CLEAR {s}"))).collect::<Vec<_>>()).collect()
 }
 
 fn run_for(r: &mut TaskRig, secs: u64) {
@@ -72,7 +72,7 @@ fn a_stalled_uploader_pages_once_with_the_wait_the_revision_and_the_error_and_on
     }
     let said = lines(&r);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("[watch:off-box] RED: ") && said[0].contains("1859605") && said[0].contains(KEY_ERROR) && said[0].contains(&format!("past {BOUND_S}s")), "{said:?}");
+    assert!(said[0].contains("RED: ") && said[0].contains("1859605") && said[0].contains(KEY_ERROR) && said[0].contains(&format!("past {BOUND_S}s")), "{said:?}");
     for _ in 0..80 {
         grow(&world, 10);
         r.advance(CADENCE_MS).unwrap();
@@ -86,7 +86,7 @@ fn a_stalled_uploader_pages_once_with_the_wait_the_revision_and_the_error_and_on
     r.advance(CADENCE_MS).unwrap();
     let said = lines(&r);
     assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said[1].contains("CLEAR: ") && said[1].contains(&head.to_string()), "{said:?}");
+    assert_eq!(said[1], "CLEAR all", "{said:?}");
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 2);
 }
@@ -131,19 +131,19 @@ fn an_observe_failing_past_the_bound_says_cannot_tell_with_the_probes_error_once
     run_for(&mut r, 60);
     let said = lines(&r);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("[watch:off-box] CANNOT TELL: ") && said[0].contains("lc-serve: connection refused"), "{said:?}");
+    assert!(said[0].contains("CANNOT TELL: ") && said[0].contains("lc-serve: connection refused"), "{said:?}");
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 1);
     *world.lock().unwrap() = Ok(seen(7, 7, None));
     r.advance(CADENCE_MS).unwrap();
-    assert!(lines(&r).last().is_some_and(|l| l.contains("CLEAR: ")), "{:?}", lines(&r));
+    assert!(lines(&r).last().is_some_and(|l| l.starts_with("CLEAR ")), "{:?}", lines(&r));
 }
 
 #[test_id(t8skra3)]
 #[test]
 fn an_observe_that_times_out_past_the_bound_says_cannot_tell_too() {
     let world: World = Arc::new(Mutex::new(Ok(seen(1, 1, None))));
-    let mut r = TaskRig::new(1, registration()).unwrap().timing_out().double("inbox.append", |_| Ok(String::new()));
+    let mut r = TaskRig::new(1, registration()).unwrap().timing_out().double(spira_runtime::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
     let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     run_for(&mut r, BOUND_S + 60);
@@ -167,7 +167,7 @@ fn a_restart_mid_red_neither_pages_again_nor_loses_the_crossing() {
     assert_eq!(lines(&r).len(), 1, "{:?}", lines(&r));
     *world.lock().unwrap() = Ok(seen(1_859_610, 1_859_610, None));
     r.advance(CADENCE_MS).unwrap();
-    assert!(lines(&r).last().is_some_and(|l| l.contains("CLEAR: ")), "the red survived the restart: {:?}", lines(&r));
+    assert!(lines(&r).last().is_some_and(|l| l.starts_with("CLEAR ")), "the red survived the restart: {:?}", lines(&r));
 }
 
 #[test_id(trqodug)]
@@ -200,7 +200,7 @@ fn a_staged_snapshot_past_its_bound_pages_with_its_own_wording_and_clears() {
     assert_eq!(lines(&r).len(), 1);
     *world.lock().unwrap() = stale(None);
     r.advance(CADENCE_MS).unwrap();
-    assert!(lines(&r).last().is_some_and(|l| l.contains("CLEAR: ") && l.contains("snapshot")), "{:?}", lines(&r));
+    assert!(lines(&r).last().is_some_and(|l| l == "CLEAR all"), "{:?}", lines(&r));
 }
 
 #[test_id(ti1k80d)]
@@ -288,8 +288,9 @@ fn removing_the_destination_clears_both_open_pages() {
     *world.lock().unwrap() = Ok(Snapshot::NoDestination);
     r.advance(CADENCE_MS).unwrap();
     let said = lines(&r);
-    assert_eq!(said.len(), 4, "{said:?}");
-    assert!(said[2..].iter().all(|l| l.contains("CLEAR: ")) && said[2..].iter().any(|l| l.contains("snapshot")), "{said:?}");
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[1].contains("snapshot"), "both are held on the one subject: {said:?}");
+    assert_eq!(said[2], "CLEAR all", "{said:?}");
 }
 
 const SHAPE_MAX_AGE_S: u64 = 60;
@@ -378,10 +379,10 @@ fn a_standing_red_survives_an_err_and_blindness_says_cannot_tell_once_across_a_r
     *world.lock().unwrap() = Ok(seen(1_859_610, 1_859_610, None));
     r.advance(CADENCE_MS).unwrap();
     let said = lines(&r);
-    assert_eq!(said.len(), 4, "{said:?}");
-    assert!(said[2..].iter().all(|l| l.contains("CLEAR: ")), "{said:?}");
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said[2], "CLEAR all", "{said:?}");
     run_for(&mut r, 600);
-    assert_eq!(lines(&r).len(), 4);
+    assert_eq!(lines(&r).len(), 3);
 }
 
 #[test_id(tntjdq8)]

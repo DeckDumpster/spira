@@ -160,6 +160,8 @@ pub struct Run<'a> {
     pub t0: i64,
     /// `spira-claim`, by name on the launcher's PATH; a field so a test can point it at a fixture.
     pub claim_bin: String,
+    /// Where reports are published; a field so a test can keep them off any broker.
+    pub bus: spira_pub::report::Bus,
     pub stop: Arc<Stop>,
     pub hb_shutdown: Arc<AtomicBool>,
     pub hb_done: Arc<AtomicBool>,

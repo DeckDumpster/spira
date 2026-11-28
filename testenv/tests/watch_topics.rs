@@ -2,12 +2,9 @@
 //! An over-cap kill as one chatter report on `watch/testenv-cap/event`, against a real broker.
 #[macro_use]
 extern crate spira_test_id;
-#[path = "../../inbox-rules/tests/support/announced.rs"]
-#[allow(dead_code)]
-mod support;
 
 use serde_json::Value;
-use support::sink;
+use spira_pub::report::{Bus, Reporter};
 use testenv::cap::{report, Breach, Proc};
 use testkit::broker::{Broker, Subscriber};
 
@@ -18,22 +15,22 @@ fn breach() -> Breach {
     Breach { proc, tier: "suite", cap: 50 }
 }
 
+fn on(broker: &Broker) -> Reporter {
+    Reporter { bus: Bus::At(broker.socket().to_path_buf()), name: "testenv-cap".into() }
+}
+
 #[test_id(t2mcpo5)]
 #[test]
 fn an_over_cap_kill_is_one_unretained_report() {
-    let (mut broker, control) = (Broker::up(), testkit::TempDir::new("testenv-cap-topic-control"));
-    let inbox = sink(&control, &broker, "testenv-cap");
+    let mut broker = Broker::up();
     broker.stop();
-    report(&inbox, &breach());
-    let written = std::fs::read_to_string(&inbox.inbox).unwrap();
-    assert!(written.ends_with(&format!("Z {LINE}\n")), "{written}");
+    report(&on(&broker), &breach());
     broker.restart();
 
-    let d = testkit::TempDir::new("testenv-cap-topic");
-    let inbox = sink(&d, &broker, "testenv-cap");
+    let writer = on(&broker);
     let mut live = Subscriber::to_v5(broker.socket(), &["watch/#"]);
 
-    report(&inbox, &breach());
+    report(&writer, &breach());
 
     let got = live.recv();
     assert_eq!((got.topic.as_str(), got.retain), ("watch/testenv-cap/event", false));

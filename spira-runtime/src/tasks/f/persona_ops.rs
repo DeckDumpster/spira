@@ -53,14 +53,14 @@
 //!
 //! # Topics
 //!
-//! The harness-red line is said once per run of reds, so it is a condition, retained on
+//! The harness-red line is a condition, retained on
 //! `watch/persona.ops/all` until a session starts or the failing line changes.
 //!
 //! # Silence
 //!
 //! The idle tick is Observing → Idle on `SWEEP:NOMINAL`, halted, rune absent, or a snapshot head
 //! already swept (its session started): the probe only,
-//! no ledger line, no inbox line, no Emit. Today's nominal `ops.log` line is dropped.
+//! no ledger line, no Emit. Today's nominal `ops.log` line is dropped.
 //!
 //! # Replaces
 //!
@@ -99,10 +99,9 @@ pub const INTAKE_INSTALL: &str = "persona.ops.intake_install";
 pub const BRIEF: &str = "persona.ops.brief";
 pub const LEDGER: &str = "persona.ops.ledger";
 pub const CLEANUP: &str = "persona.ops.cleanup";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
-pub const EFFECTS: &[&str] = &[OBSERVE, INTAKE_INSTALL, BRIEF, UNIT_START, UNIT_STOP, LEDGER, CLEANUP, INBOX_APPEND, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, INTAKE_INSTALL, BRIEF, UNIT_START, UNIT_STOP, LEDGER, CLEANUP, WATCH_PUBLISH];
 
-/// Consecutive harness-reds with one failing line before the Concierge is asked.
+/// Consecutive harness-reds with one failing line before it is held on the topic.
 pub const RED_ASK_AT: u32 = 3;
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_PERSONA_OPS_SECS";
@@ -252,28 +251,24 @@ fn fresh(carry: &Carry, state: State) -> Carry {
 }
 
 /// A sweep that failed before its session started: the ledger line carrying why, the brief
-/// files' removal, and one line to the Concierge when the same why has come `RED_ASK_AT` times running.
+/// files' removal.
 fn harness_red(carry: &Carry, state: State, error: &str) -> (Carry, Vec<EffectSpec>) {
     let why = error.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(error).to_string();
     let red = if carry.red_why.as_deref() == Some(why.as_str()) { carry.red + 1 } else { 1 };
     let mut line = ledger(carry, "done", "harness-red", Some(1));
     line.input = serde_json::to_string(&LedgerLine { what: "done".into(), detail: "harness-red".into(), rc: Some(1), run_id: carry.run_id.clone(), why: Some(why.clone()), error: Some(error.to_string()) }).unwrap_or_default();
-    let mut acts = vec![line, spec(CLEANUP, format!("ops/{}/cleanup", run_of(carry)), &carry.run_id, HOST_DEADLINE_MS)];
-    if red == RED_ASK_AT {
-        let text = red_line(&why);
-        acts.push(EffectSpec::keyed(INBOX_APPEND, format!("ops/harness-red/{:x}", runtime::event::fnv1a(&why)), text, HOST_DEADLINE_MS));
-    }
+    let acts = vec![line, spec(CLEANUP, format!("ops/{}/cleanup", run_of(carry)), &carry.run_id, HOST_DEADLINE_MS)];
     (Carry { state, red, red_why: Some(why), ..carry.clone() }, acts)
 }
 
-/// What the topic holds: the reds, once enough have come running to have been said.
+/// What the topic holds: the reds, once enough have come running.
 fn standing(watch: &Watched, next: &Carry) -> Vec<Standing> {
     let why = next.red_why.as_deref().filter(|_| next.red >= RED_ASK_AT);
-    why.map(|why| watch.kept(why, "all", || watch_topics::unstamped(&red_line(why)).to_string())).into_iter().collect()
+    why.map(|why| watch.kept(why, "all", || red_line(why))).into_iter().collect()
 }
 
 fn red_line(why: &str) -> String {
-    format!("[persona.ops] the ops sweep has failed to start {RED_ASK_AT} times running: {why} (run/ops.log, run/dwarf-ledger.log)")
+    format!("the ops sweep has failed to start {RED_ASK_AT} times running: {why} (run/ops.log, run/dwarf-ledger.log)")
 }
 
 fn with(carry: &Carry, state: State) -> Carry {
@@ -319,7 +314,7 @@ pub fn decide(carry: &Carry, input: &Input) -> Result<(Carry, Vec<EffectSpec>), 
                 (next, vec![EffectSpec::keyed(INTAKE_INSTALL, format!("ops/{}/intake", run_of(carry)), String::new(), PREPARE_DEADLINE_MS)])
             }
         }
-        Input::Succeeded { effect, .. } | Input::Failed { effect, .. } if effect == LEDGER || effect == INBOX_APPEND || effect == UNIT_STOP || (effect == INTAKE_INSTALL && s != State::Preparing) => (carry.clone(), vec![]),
+        Input::Succeeded { effect, .. } | Input::Failed { effect, .. } if effect == LEDGER || effect == UNIT_STOP || (effect == INTAKE_INSTALL && s != State::Preparing) => (carry.clone(), vec![]),
         Input::Succeeded { effect, .. } | Input::Failed { effect, .. } if effect == INTAKE_INSTALL => {
             let ask = BriefAsk { prompt: String::new(), run_id: carry.run_id.clone().unwrap_or_default() };
             (with(carry, go("prepared")?), vec![spec(BRIEF, format!("ops/{}/brief", run_of(carry)), &ask, BRIEF_DEADLINE_MS)])
@@ -419,7 +414,7 @@ impl PersonaOps {
 
     /// A write's input with the pinned config beside the act, so its runner reads no config.
     fn pinned(&self, a: EffectSpec) -> EffectSpec {
-        if a.name == UNIT_START || a.name == UNIT_STOP || a.name == INBOX_APPEND || a.name == WATCH_PUBLISH {
+        if a.name == UNIT_START || a.name == UNIT_STOP || a.name == WATCH_PUBLISH {
             return a;
         }
         let act: serde_json::Value = serde_json::from_str(&a.input).unwrap_or(serde_json::Value::String(a.input.clone()));
@@ -459,7 +454,7 @@ impl Handler for PersonaOps {
                 if next.state == State::Running && carry.state == State::Starting {
                     next.started_at = Some(ev.at);
                 }
-                let acts: Vec<EffectSpec> = acts.into_iter().map(|a| self.with_run(a, &next)).map(|a| stamped(a, ev.at)).collect();
+                let acts: Vec<EffectSpec> = acts.into_iter().map(|a| self.with_run(a, &next)).collect();
                 let (probes, writes): (Vec<EffectSpec>, Vec<EffectSpec>) = acts.into_iter().partition(|a| a.name == OBSERVE);
                 let recorded = if next.state == State::Observing { persisted.clone() } else { next.clone() };
                 let mut out = commands(&persisted, &recorded, STATE, writes.into_iter().map(|a| self.pinned(a)).collect());
@@ -480,14 +475,6 @@ impl Handler for PersonaOps {
         }
         out
     }
-}
-
-/// An inbox line carries the time the handler saw its cause; `decide` is pure over the carry.
-fn stamped(a: EffectSpec, at_ms: u64) -> EffectSpec {
-    if a.name != INBOX_APPEND {
-        return a;
-    }
-    EffectSpec { input: format!("{} {}", batcher_cut::io::utc_stamp(at_ms / 1000), a.input), ..a }
 }
 
 impl PersonaOps {

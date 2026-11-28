@@ -27,7 +27,7 @@ use testkit::TempDir;
 const FAILSAFE: Duration = Duration::from_secs(30);
 const CADENCE_MS: u64 = 60_000;
 const PUBLISH: &str = "mail.publish";
-const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "60"), ("SPIRA_MAIL_READERS", "concierge=inbox-append.sh")];
+const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "60"), ("SPIRA_MAIL_READERS", "concierge=")];
 
 /// The service's effect runner on the maildir under `dir`, publishing to `broker`.
 fn service(dir: &Path, broker: &Broker) -> Arc<Effects> {

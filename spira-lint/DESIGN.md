@@ -215,8 +215,8 @@ New (sp-ivfu3); no bash fence precedes it.
 resolving `spira.run` through `spira_config`: right under a systemd unit, which always
 sets `SPIRA_RUN` itself, and silently wrong — reading and writing the wrong run
 directory — from a bare operator shell. This is the fourth copy of
-law-a-binary-resolves-the-config-it-reads in one day (target-reap, inbox-triage, doctor,
-now these), so per the harness's own escalation ladder it gets a MECHANISM instead of
+law-a-binary-resolves-the-config-it-reads in one day (target-reap, doctor,
+and these among them), so per the harness's own escalation ladder it gets a MECHANISM instead of
 another one-off fix.
 
 **Scope.** Every `*.rs` in the walk except `target/`.

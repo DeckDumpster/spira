@@ -170,7 +170,6 @@ dependencies = [
  "batcher",
  "forge",
  "gate",
- "inbox-rules",
  "libc",
  "lifecycle",
  "regex",
@@ -869,7 +868,6 @@ dependencies = [
 name = "heimdall"
 version = "1.0.0"
 dependencies = [
- "inbox-rules",
  "mail",
  "serde",
  "serde_json",
@@ -1002,39 +1000,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "inbox-rules"
-version = "1.0.0"
-dependencies = [
- "ports",
- "regex",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
-name = "inbox-triage"
-version = "1.0.0"
-dependencies = [
- "inbox-rules",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-test-id",
- "spira-world",
- "testkit",
-]
-
-[[package]]
 name = "incident"
 version = "1.0.0"
 dependencies = [
  "bead",
- "inbox-rules",
  "mail",
  "reconciler-engine",
  "regex",
@@ -1485,7 +1454,6 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "perf-watch"
 version = "1.0.0"
 dependencies = [
- "inbox-rules",
  "serde_json",
  "spira-config",
  "spira-otel",
@@ -2591,7 +2559,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "inbox-rules",
  "incident",
  "inotify",
  "install",
@@ -2840,13 +2807,13 @@ name = "strand"
 version = "1.0.0"
 dependencies = [
  "hel",
- "inbox-rules",
  "libc",
  "regex",
  "runtime",
  "serde",
  "serde_json",
  "spira-config",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "testkit",
@@ -2936,7 +2903,6 @@ name = "testenv"
 version = "1.0.0"
 dependencies = [
  "gate",
- "inbox-rules",
  "libc",
  "ports",
  "regex",
@@ -2945,6 +2911,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "suite-select",
@@ -3419,7 +3386,6 @@ dependencies = [
 name = "watchd"
 version = "1.0.0"
 dependencies = [
- "inbox-rules",
  "libc",
  "mail",
  "regex",
@@ -3438,7 +3404,6 @@ dependencies = [
 name = "watchdog"
 version = "0.1.0"
 dependencies = [
- "inbox-rules",
  "runtime",
  "serde",
  "serde_json",

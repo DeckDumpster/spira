@@ -756,7 +756,7 @@ pub fn complete(e: &crate::Effects, input: &str) -> Result<String, String> {
                 .map_err(|e| e.to_string())
                 .and_then(|r| if r.code == 0 { Ok(()) } else { Err(format!("spira-lc hold exited {}: {}", r.code, r.why())) })
         };
-        word = hold_verdictless(h, hold, |line| e.world.inbox_append(line));
+        word = hold_verdictless(h, hold);
     }
     let (out, rc) = leg_paths(&e.world.run_dir.display().to_string(), f.slot, "gate", &f.job);
     let _ = std::fs::remove_file(out);
@@ -764,16 +764,13 @@ pub fn complete(e: &crate::Effects, input: &str) -> Result<String, String> {
     Ok(format!("{} → {word}", f.job.key()))
 }
 
-/// Hold the bead and say so in the inbox, once. A hold that could not be placed is named in
-/// the same line: the filed verdict is already in, so the failure is reported, never retried.
-fn hold_verdictless(h: &landing_pass::gateq::Hold, hold: impl FnOnce(&str, &str) -> Result<(), String>, say: impl FnOnce(&str) -> Result<String, String>) -> String {
-    let placed = hold(&h.bead, &h.reason);
-    let line = match &placed {
-        Ok(()) => h.line.clone(),
-        Err(why) => format!("{} — the hold was NOT placed: {why}", h.line),
-    };
-    let said = say(&line).unwrap_or_else(|e| format!("inbox line not written: {e}"));
-    format!("held ({}; {said})", placed.err().unwrap_or_else(|| "hold placed".into()))
+/// Hold the bead. A hold that could not be placed is named in the answer: the filed verdict is
+/// already in, so the failure is reported, never retried.
+fn hold_verdictless(h: &landing_pass::gateq::Hold, hold: impl FnOnce(&str, &str) -> Result<(), String>) -> String {
+    match hold(&h.bead, &h.reason) {
+        Ok(()) => "held (hold placed)".to_string(),
+        Err(why) => format!("held ({why})"),
+    }
 }
 
 /// A slot's claims go back to the inbox.
@@ -819,27 +816,22 @@ mod hold_tests {
     use std::cell::RefCell;
 
     fn held() -> landing_pass::gateq::Hold {
-        landing_pass::gateq::Hold { bead: "sp-a".into(), reason: "gate: no verdict twice on t1 (build-stall)".into(), line: "gate: sp-a ended without a verdict twice on t1".into() }
+        landing_pass::gateq::Hold { bead: "sp-a".into(), reason: "gate: no verdict twice on t1 (build-stall)".into() }
     }
 
-    #[test_id(tt91yvt)]
+    #[test_id(tzppt8m)]
     #[test]
-    fn a_second_verdictless_run_places_the_wait_hold_and_writes_one_inbox_line() {
+    fn a_second_verdictless_run_places_the_wait_hold() {
         let holds = RefCell::new(Vec::new());
-        let lines = RefCell::new(Vec::new());
-        let word = hold_verdictless(&held(), |b, w| { holds.borrow_mut().push((b.to_string(), w.to_string())); Ok(()) }, |l| { lines.borrow_mut().push(l.to_string()); Ok("appended".into()) });
+        let word = hold_verdictless(&held(), |b, w| { holds.borrow_mut().push((b.to_string(), w.to_string())); Ok(()) });
         assert_eq!(*holds.borrow(), [("sp-a".to_string(), "gate: no verdict twice on t1 (build-stall)".to_string())]);
-        assert_eq!(*lines.borrow(), ["gate: sp-a ended without a verdict twice on t1"]);
         assert!(word.contains("hold placed"), "{word}");
     }
 
-    #[test_id(tqfhyfv)]
+    #[test_id(tjh5dxm)]
     #[test]
-    fn a_hold_that_could_not_be_placed_is_named_in_the_inbox_line() {
-        let lines = RefCell::new(Vec::new());
-        let word = hold_verdictless(&held(), |_, _| Err("socket gone".into()), |l| { lines.borrow_mut().push(l.to_string()); Ok("appended".into()) });
-        assert_eq!(lines.borrow().len(), 1);
-        assert!(lines.borrow()[0].contains("NOT placed: socket gone"), "{:?}", lines.borrow());
+    fn a_hold_that_could_not_be_placed_is_named_in_the_answer() {
+        let word = hold_verdictless(&held(), |_, _| Err("socket gone".into()));
         assert!(word.contains("socket gone"), "{word}");
     }
 }

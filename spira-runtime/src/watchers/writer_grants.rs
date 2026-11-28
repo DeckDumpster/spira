@@ -1,15 +1,13 @@
-//! WRITER GRANTS for the Concierge inbox: lc-serve's content writer lacks a write grant the code
+//! WRITER GRANTS: lc-serve's content writer lacks a write grant the code
 //! needs, or the grants cannot be read. Each tick asks lc-serve for the verdict its startup check
-//! kept; the decision over that and the keys already said is `decide`, which does no IO.
+//! kept.
 //! Topic: a condition, retained on `watch/writer-grants/all` while a grant is lacking or unreadable.
-
-use std::collections::BTreeSet;
 
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use super::{answers_observe, carried, iso8601, INBOX_APPEND};
+use super::{answers_observe, carried};
 use crate::watch_topics::{self, Standing, Watched};
 
 pub const STREAM: &str = "watch.writer-grants";
@@ -18,7 +16,7 @@ pub const STATE: EventKindTag = "writer-grants.state";
 pub const OBSERVE: &str = "writer-grants.observe";
 pub const NAME: &str = "writer-grants";
 
-const ROW_PARTS: &[Part] = &[Part::Field("said"), Part::Field("watch")];
+const ROW_PARTS: &[Part] = &[Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 10_000;
 const CANNOT: &str = "cannot";
@@ -37,25 +35,14 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 
-/// Carried between ticks: the failure modes now said and still true, and what is held on the broker.
+/// Carried between ticks: what is held on the broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub said: BTreeSet<String>,
     pub watch: Watched,
 }
 
-pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<String>) {
-    if snap.checked_at.is_none() {
-        return (carry.clone(), vec![]);
-    }
-    let lines = found(snap);
-    let said = lines.iter().map(|(k, _)| k.clone()).collect();
-    let say = lines.into_iter().filter(|(k, _)| !carry.said.contains(k)).map(|(_, m)| m).collect();
-    (Carry { said, watch: carry.watch.clone() }, say)
-}
-
-/// Every failure mode a verdict shows, by the key it is said once under.
+/// Every failure mode a verdict shows, by the key its condition is held under.
 fn found(snap: &Snapshot) -> Vec<(String, String)> {
     let mut lines: Vec<(String, String)> = snap.missing.iter().map(|t| (format!("missing:{t}"), format!("WRITER GRANTS: the content writer lacks write grants on {t}: run spira-lc admin-provision-writer"))).collect();
     if let Some(e) = &snap.error {
@@ -107,12 +94,11 @@ impl Handler for WriterGrants {
             ctx.event().set("writer_grants.skipped", ev.kind.tag.as_str());
             return vec![];
         };
-        let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE);
-        let (mut next, say) = decide(&carry, &snap);
+        let mut next = carry.clone();
         let change = next.watch.pass(NAME, standing(&carry.watch, &snap), ev.at);
-        ctx.event().set("writer_grants.said", say.len() as u64);
-        let mut cmds: Vec<Command> = say.into_iter().map(|m| Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", now, runtime::event::fnv1a(&m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), DEADLINE_MS))).collect();
+        ctx.event().set("writer_grants.held", next.watch.held.len() as u64);
+        let mut cmds = vec![];
         if next != carry {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }

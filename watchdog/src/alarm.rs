@@ -1,5 +1,5 @@
 //! The scheduler's incident as the retained `alarm/watchdog`. It publishes in-process, never
-//! through the scheduler, which is what is down, and apart from the inbox pager.
+//! through the scheduler, which is what is down, and apart from the pager.
 
 use std::time::Duration;
 

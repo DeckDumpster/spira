@@ -10,7 +10,7 @@ use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use super::{carried, iso8601, INBOX_APPEND};
+use super::carried;
 use crate::watch_topics::{self, Watched};
 
 pub const STREAM: &str = "watch.publish-backlog";
@@ -20,7 +20,7 @@ pub const STATE: EventKindTag = "publish-backlog.state";
 pub const OBSERVE: &str = "publish-backlog.observe";
 pub const NAME: &str = "publish-backlog";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "standing", drop: &[] }, Part::Map { name: "blind_since", drop: &[] }, Part::Map { name: "doubt", drop: &[] }, Part::Field("watch")];
+const ROW_PARTS: &[Part] = &[Part::Map { name: "standing", drop: &[] }, Part::Map { name: "doubt", drop: &[] }, Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 60_000;
 const PUBLISH_CYCLE_SECS: u64 = crate::tasks::a::publish::CADENCE_MS / 1000;
@@ -64,15 +64,13 @@ pub enum Standing {
 pub struct Carry {
     pub standing: BTreeMap<String, Standing>,
     #[serde(default)]
-    pub blind_since: BTreeMap<String, u64>,
-    #[serde(default)]
     pub doubt: BTreeMap<String, u64>,
     #[serde(default)]
     pub watch: Watched,
 }
 
-/// What the topics hold after the pass that left `next` and said `say`: each repo standing
-/// over or blind, with the line that announced it.
+/// What the topics hold after the pass that left `next`: each repo standing over or blind, with
+/// the line of the crossing that put it there (`say`).
 fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, say: &[String]) -> Vec<watch_topics::Standing> {
     let held = snap.repos.iter().filter_map(|(name, _)| {
         let (word, fallback) = match next.standing.get(name)? {
@@ -101,15 +99,11 @@ impl PublishBacklog {
             let (count, arrival, stale) = match read {
                 Read::Blind(why) => {
                     if prev != Standing::Blind {
-                        match c.doubt.remove(name) {
-                            None => {
-                                c.doubt.insert(name.clone(), now);
-                            }
-                            Some(first) => {
-                                say.push(format!("BLIND {name}: the backlog watcher cannot measure — {why}"));
-                                c.standing.insert(name.clone(), Standing::Blind);
-                                c.blind_since.insert(name.clone(), first);
-                            }
+                        if c.doubt.remove(name).is_none() {
+                            c.doubt.insert(name.clone(), now);
+                        } else {
+                            say.push(format!("BLIND {name}: the backlog watcher cannot measure — {why}"));
+                            c.standing.insert(name.clone(), Standing::Blind);
                         }
                     }
                     continue;
@@ -119,8 +113,6 @@ impl PublishBacklog {
             c.doubt.remove(name);
             if prev == Standing::Blind {
                 c.standing.remove(name);
-                let spell = c.blind_since.remove(name).map_or(String::new(), |t| format!(" after {}s blind", now.saturating_sub(t)));
-                say.push(format!("SIGHTED {name}: the backlog watcher can measure again{spell}"));
             }
             let tip = stale.map_or(String::new(), |a| format!("; measured against a forge tip {a}s old"));
             let age = arrival.map_or(0, |t| now.saturating_sub(t));
@@ -128,8 +120,6 @@ impl PublishBacklog {
             let was_over = prev == Standing::Over;
             if over && !was_over {
                 say.push(format!("OVER {name}: {count} unpublished commit(s), oldest {age}s old (threshold {} commits older than {}s / {}s) — the publish queue is falling behind{tip}", self.max_count, PUBLISH_CYCLE_SECS, self.max_age_secs));
-            } else if !over && was_over {
-                say.push(format!("CLEAR {name}: back under threshold ({count} unpublished, oldest {age}s{tip})"));
             }
             c.standing.insert(name.clone(), if over { Standing::Over } else { Standing::Ok });
         }
@@ -185,9 +175,6 @@ impl Handler for PublishBacklog {
         if next.doubt.keys().any(|r| !carry.doubt.contains_key(r)) {
             cmds.push(Command::Timer { at: ev.at + self.recheck_ms, kind: EventKind::new(RECHECK, "") });
         }
-        for m in say {
-            cmds.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", now, runtime::event::fnv1a(&m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), DEADLINE_MS)));
-        }
         cmds.extend(change.map(Command::Effect));
         cmds
     }
@@ -222,7 +209,8 @@ mod tests {
         let (c, say) = w.decide(&c, &snap(measured(60, 9_000)), NOW);
         assert!(say.is_empty(), "a backlog that stays over is not a siren: {say:?}");
         let (c, say) = w.decide(&c, &snap(measured(3, 20)), NOW);
-        assert_eq!(say, ["CLEAR r: back under threshold (3 unpublished, oldest 20s)"]);
+        assert!(say.is_empty(), "{say:?}");
+        assert_eq!(c.standing["r"], Standing::Ok);
         assert!(w.decide(&c, &snap(measured(3, 20)), NOW).1.is_empty());
     }
 
@@ -249,9 +237,9 @@ mod tests {
         assert!(say[0].starts_with("OVER r: 1 unpublished commit(s), oldest 10801s old"), "{say:?}");
     }
 
-    #[test_id(tc1c5to)]
+    #[test_id(t2u27r9)]
     #[test]
-    fn a_repo_that_cannot_be_measured_is_blind_once_and_sighted_once_and_forgets_it_was_over() {
+    fn a_repo_that_cannot_be_measured_is_blind_once_and_forgets_it_was_over() {
         let w = watcher();
         let (c, _) = w.decide(&Carry::default(), &snap(measured(99, 1_801)), NOW);
         let (c, say) = w.decide(&c, &snap(Read::Blind("no reflog".into())), NOW);
@@ -260,9 +248,8 @@ mod tests {
         assert_eq!(say, ["BLIND r: the backlog watcher cannot measure — no reflog"]);
         assert!(w.decide(&c, &snap(Read::Blind("no reflog".into())), NOW).1.is_empty());
         let (_, say) = w.decide(&c, &snap(measured(99, 1_801)), NOW);
-        assert_eq!(say.len(), 2, "{say:?}");
-        assert_eq!(say[0], "SIGHTED r: the backlog watcher can measure again after 0s blind");
-        assert!(say[1].starts_with("OVER r:"), "blindness resets the standing: {say:?}");
+        assert_eq!(say.len(), 1, "{say:?}");
+        assert!(say[0].starts_with("OVER r:"), "blindness resets the standing: {say:?}");
     }
 
     #[test_id(ttu2rf3)]
@@ -275,7 +262,7 @@ mod tests {
         assert!(say.is_empty(), "{say:?}");
         assert_eq!(c.standing["r"], Standing::Over);
         let (c, say) = w.decide(&c, &snap(measured(99, 1_802)), NOW + 2);
-        assert!(say.is_empty(), "no SIGHTED and no second OVER: {say:?}");
+        assert!(say.is_empty(), "no second OVER: {say:?}");
         assert!(c.doubt.is_empty());
     }
 
@@ -291,47 +278,14 @@ mod tests {
         assert!(say.is_empty(), "{say:?}");
     }
 
-    #[test_id(t5j5u8f)]
-    #[test]
-    fn a_blind_spell_is_counted_from_the_first_failure() {
-        let w = watcher();
-        let blind = || snap(Read::Blind("deadline".into()));
-        let (c, _) = w.decide(&Carry::default(), &blind(), NOW);
-        let (c, say) = w.decide(&c, &blind(), NOW + 60);
-        assert_eq!(say.len(), 1, "{say:?}");
-        let (_, say) = w.decide(&c, &snap(measured(0, 0)), NOW + 100);
-        assert_eq!(say, ["SIGHTED r: the backlog watcher can measure again after 100s blind"]);
-    }
-
     #[test_id(tc28mis)]
     #[test]
     fn a_stale_forge_tip_is_named_with_its_age_in_the_line_it_qualifies() {
         let w = watcher();
         let stale = Read::Measured { count: 51, arrival: Some(NOW - 1_801), forge_tip_age_secs: Some(777) };
-        let (c, say) = w.decide(&Carry::default(), &snap(stale), NOW);
+        let (_, say) = w.decide(&Carry::default(), &snap(stale), NOW);
         assert_eq!(say.len(), 1);
         assert!(say[0].ends_with("falling behind; measured against a forge tip 777s old"), "{say:?}");
-        let clear = Read::Measured { count: 1, arrival: Some(NOW - 5), forge_tip_age_secs: Some(900) };
-        let (_, say) = w.decide(&c, &snap(clear), NOW);
-        assert_eq!(say, ["CLEAR r: back under threshold (1 unpublished, oldest 5s; measured against a forge tip 900s old)"]);
-    }
-
-    #[test_id(td2pkor)]
-    #[test]
-    fn a_carry_from_before_blind_since_existed_still_decodes_and_sights_without_a_duration() {
-        let old: Carry = serde_json::from_str(r#"{"standing":{"r":"Blind"}}"#).unwrap();
-        let (_, say) = watcher().decide(&old, &snap(measured(0, 0)), NOW);
-        assert_eq!(say, ["SIGHTED r: the backlog watcher can measure again"]);
-    }
-
-    #[test_id(t927s61)]
-    #[test]
-    fn a_sighted_line_says_how_long_the_watcher_was_blind() {
-        let w = watcher();
-        let (c, _) = w.decide(&Carry::default(), &snap(Read::Blind("fetch timed out".into())), NOW);
-        let (c, _) = w.decide(&c, &snap(Read::Blind("fetch timed out".into())), NOW + 60);
-        let (_, say) = w.decide(&c, &snap(measured(0, 0)), NOW + 125);
-        assert_eq!(say, ["SIGHTED r: the backlog watcher can measure again after 125s blind"]);
     }
 
     #[test_id(tc7hjyl)]

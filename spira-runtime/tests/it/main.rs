@@ -18,6 +18,16 @@ fn published(r: &runtime::taskrig::TaskRig) -> Vec<spira_runtime::watch_topics::
     r.requested().iter().filter(|q| q.name == spira_runtime::watchers::WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
 }
 
+/// What a rig's row has said on its topics, in order: each value it set and each report. A
+/// republish of what is already held says nothing.
+fn said(r: &runtime::taskrig::TaskRig) -> Vec<String> {
+    let asked = r.requested().iter().filter(|q| q.name == spira_runtime::watchers::WATCH_PUBLISH && !spira_runtime::watch_topics::carries(&q.input));
+    asked
+        .map(|q| serde_json::from_str::<spira_runtime::watch_topics::Change>(&q.input).unwrap())
+        .flat_map(|c| c.set.into_values().map(|v| v.text).chain(c.event.map(|e| e.text)).collect::<Vec<_>>())
+        .collect()
+}
+
 mod boot_stagger;
 mod check_config;
 mod concierge_wake_one_try;
@@ -118,10 +128,8 @@ mod task_g_submission;
 mod task_g_unit_ran;
 mod unit_ran_routing;
 mod view_parity;
-mod world_inbox_announce;
 mod world_claim_count;
 mod world_supersede;
-mod watcher_asks;
 mod watcher_bead_sweep;
 mod watcher_brain_dirty;
 mod watcher_design_asks;
@@ -133,7 +141,6 @@ mod watcher_publish_backlog;
 mod watcher_readiness_dependents;
 mod watcher_reconciler;
 mod watcher_reconciler_flow;
-mod watcher_round_duty;
 mod watcher_claim_count;
 mod watcher_margin_comments;
 mod watcher_supersede_duty;

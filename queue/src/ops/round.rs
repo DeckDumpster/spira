@@ -1,6 +1,6 @@
 //! `queue round`: the round lifecycle the batcher and the Concierge share, under queue.local.
 //! A round is one record (`<queue_dir>/<repo>/round`), one worktree and one spira-lc batch;
-//! the verbs differ from a hand's scratch scripts in that spira-lc, loom and round-duty can
+//! the verbs differ from a hand's scratch scripts in that spira-lc and loom can
 //! all see the round (DESIGN.md §2.2).
 
 use std::cell::Cell;

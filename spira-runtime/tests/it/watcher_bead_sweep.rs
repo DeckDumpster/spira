@@ -4,7 +4,7 @@ use runtime::taskrig::TaskRig;
 
 use super::published;
 use spira_runtime::watchers::bead_sweep::*;
-use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 fn sweep() -> BeadSweep {
     BeadSweep { interval_ms: 60_000, ask_label: "ask".into(), home_repo: "spira".into(), hold_min: 30, rework_min: 5, cert_min: 5, wait_min: 45, batch_min: 60, stop_review_secs: 3600 }
@@ -14,7 +14,6 @@ fn rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
     let mut r = TaskRig::new(1, sweep().registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(WATCH_PUBLISH, |l| Ok(l.into()));
     let (_, stream, kind) = BeadSweep::boot();
     r.tick(stream, kind).unwrap();
@@ -62,9 +61,9 @@ fn each_finding_is_held_under_the_item_it_names_and_all_when_it_names_none() {
 }
 
 /// The repair's report is an event, not a finding the next pass still sees.
-#[test_id(tpra1n1)]
+#[test_id(twok50o)]
 #[test]
-fn a_repaired_line_is_said_to_the_inbox_and_held_as_no_condition() {
+fn a_repaired_line_is_reported_and_held_as_no_condition() {
     let bead = Bead { id: "sp-n".into(), status: "open".into(), ..Bead::default() };
     let held = Row { id: "sp-p".into(), state: "READY".into(), holds: vec!["poison".into()], ..Row::default() };
     let world = Arc::new(Mutex::new(Snapshot { rows: vec![held], content: vec![bead], ..Snapshot::default() }));
@@ -72,12 +71,11 @@ fn a_repaired_line_is_said_to_the_inbox_and_held_as_no_condition() {
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
         .double(REPAIR, |_| Ok(serde_json::to_string(&Repaired { ids: vec!["sp-n".into()], ..Repaired::default() }).unwrap()))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(WATCH_PUBLISH, |l| Ok(l.into()));
     let (_, stream, kind) = BeadSweep::boot();
     r.tick(stream, kind).unwrap();
     r.run_until_idle().unwrap();
-    let said: Vec<_> = r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect();
+    let said: Vec<String> = published(&r).iter().filter_map(|c| c.event.as_ref().map(|e| e.text.clone())).collect();
     assert!(said.iter().any(|l| l.contains("REPAIRED sp-n")), "{said:?}");
     let subjects: Vec<String> = published(&r).iter().flat_map(|c| c.set.keys().cloned()).collect();
     assert_eq!(subjects, ["sp-p"]);

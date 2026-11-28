@@ -14,7 +14,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{Reads, Task};
-use crate::watchers::{answers_observe, INBOX_APPEND};
+use crate::watchers::answers_observe;
 
 pub mod incident_file;
 pub mod intake_filings;
@@ -190,12 +190,9 @@ pub static TASKS: &[Task] = &[
     },
 ];
 
-/// The rows of this family not yet ported, in the design's catalogue order. `inbox.append` and
-/// the `unit.*` effects both persona rows emit are served by `tasks::SHARED`.
+/// The rows of this family not yet ported, in the design's catalogue order. The `unit.*` effects
+/// both persona rows emit are served by `tasks::SHARED`.
 pub static PENDING: &[Task] = &[];
-
-/// The shared effect every family-F task that writes the Concierge inbox emits.
-pub const INBOX: &str = INBOX_APPEND;
 
 /// One legal edge of a task's state machine: in `from`, on `on`, the task moves to `to` and asks
 /// for `effects`. A task's `TRANSITIONS` is the whole table; any (state, on) pair not in it is
@@ -220,8 +217,7 @@ pub struct Bead {
     pub repo: Option<String>,
 }
 
-/// A stateless trigger's decision over one snapshot: skip with a reason (a wide-event field,
-/// never an inbox line), or file one bead.
+/// A stateless trigger's decision over one snapshot: skip with a reason (a wide-event field), or file one bead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decision {
     Skip(String),

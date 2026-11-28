@@ -30,20 +30,10 @@
 //! |---|---|---|---|---|
 //! | `watch.testenv_cap.observe` | host | 5 s | (probe) | — |
 //! | `watch.testenv_cap.kill` | host | 5 s | `testenv_cap/kill/<pid>/<start_ticks>` | a pid whose argv or start ticks no longer match what was judged (`cap::kill_verified`, `cap.rs:339-342`) — returns `refused: identity changed`, kills nothing |
-//! | `inbox.append` (shared) | host | 10 s | `testenv_cap/<pid>/<start_ticks>` | — |
+//! | `watch.publish` (shared) | host | 10 s | pass + input | — |
 //! | `watch.testenv_cap.metric` | host (metrics push) | 5 s | same | — (`testenv::telemetry::push_over_cap`, `telemetry.rs:54`) |
 //!
-//! `inbox.append` and `metric` are emitted on the **outcome** of `kill` (`effect.succeeded` with `killed`), never alongside it, matching today's order (`cap_main.rs:50-53`): no line for a refused kill.
-//!
-//! Inbox line, exactly as today (`testenv/src/cap_main.rs:23-37`):
-//!
-//! ```text
-//! <YYYY-MM-DDTHH:MM:SSZ> testenv over-cap killed: pid <pid> tier=<suite|gate> wall=<age>s cap=<cap>s cmd=<argv joined by space>
-//! ```
-//!
-//! Note: unlike every script row, this line carries **no** `[watch:testenv-cap]` tag. Keep it byte-identical for parity, or add the tag and update `inbox-rules`/drop rules that may match the bare text (decision; unverified whether any rule does).
-//!
-//! Today the line goes to stdout → `run/watchd/testenv-cap.log` (`cap_main.rs:31`) and straight into `SPIRA_CONCIERGE_INBOX` (`:33-37`). `run/watchd/testenv-cap.log` is 0 bytes (last touched 2026-10-16): no kill since. Readers: none by name in the release or `run/concierge-notes`; watchd's generic walkers only; no cursor exists. Dropped.
+//! The report and `metric` are emitted on the **outcome** of `kill` (`effect.succeeded` with `killed`), never alongside it: nothing is said of a refused kill.
 //!
 //! Health (`testenv-cap health`, `cap_main.rs:62-68`: the four cap keys parse) → S13 `scheduler status`, plus S10 refusing a bad key at load, which makes the parse check redundant.
 //!
@@ -60,7 +50,7 @@
 //! - `spira-watch-testenv-cap-prod.service`; row `spira/watchers:175`.
 //! - Children: none forked; the in-process `kill(2)` calls move from the bin into the `kill` runner.
 //! - Files retired: `run/watchd/testenv-cap.{log,restarts}`.
-//! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT` (`cap_main.rs:15-18`), `SPIRA_CONCIERGE_INBOX` (`:45`), `SPIRA_RUN` (the ledger directory).
+//! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT` (`cap_main.rs:15-18`), `SPIRA_RUN` (the ledger directory).
 //!
 //! ## Reverse
 //!
@@ -74,7 +64,7 @@ use spira_config::process::{cfg, cfg_parse};
 
 use crate::tasks::d::pattern;
 use crate::watch_topics;
-use crate::watchers::{answered_spec, iso8601, INBOX_APPEND, WATCH_PUBLISH};
+use crate::watchers::{answered_spec, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.testenv_cap";
 pub const STREAM: &str = "watch.testenv_cap";
@@ -84,10 +74,10 @@ pub const STATE: EventKindTag = "watch.testenv_cap.state";
 pub const OBSERVE: &str = "watch.testenv_cap.observe";
 pub const KILL: &str = "watch.testenv_cap.kill";
 pub const METRIC: &str = "watch.testenv_cap.metric";
-pub const EFFECTS: &[&str] = &[OBSERVE, KILL, INBOX_APPEND, METRIC, WATCH_PUBLISH];
-/// The row's topic name; its line carries no tag.
+pub const EFFECTS: &[&str] = &[OBSERVE, KILL, METRIC, WATCH_PUBLISH];
+/// The row's topic name.
 pub const ROW: &str = "testenv-cap";
-pub const KEYS: &[&str] = &["SPIRA_TESTENV_SUITE_CAP", "SPIRA_TESTENV_GATE_CAP", "SPIRA_TESTENV_LOAD_WAIT", "SPIRA_TESTENV_SLOT_WAIT", "SPIRA_CONCIERGE_INBOX", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &["SPIRA_TESTENV_SUITE_CAP", "SPIRA_TESTENV_GATE_CAP", "SPIRA_TESTENV_LOAD_WAIT", "SPIRA_TESTENV_SLOT_WAIT", "SPIRA_RUN"];
 /// `--interval 15`.
 pub const CADENCE_MS: u64 = 15_000;
 const OBSERVE_DEADLINE_MS: u64 = 5_000;
@@ -100,7 +90,6 @@ pub struct Config {
     pub gate_cap_s: u64,
     pub load_wait_s: u64,
     pub slot_wait_s: u64,
-    pub inbox: String,
     pub run: PathBuf,
 }
 
@@ -111,7 +100,6 @@ impl Config {
             gate_cap_s: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
             load_wait_s: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,
             slot_wait_s: cfg_parse("SPIRA_TESTENV_SLOT_WAIT")?,
-            inbox: cfg("SPIRA_CONCIERGE_INBOX")?,
             run: PathBuf::from(cfg("SPIRA_RUN")?),
         })
     }
@@ -133,7 +121,7 @@ pub struct Snapshot {
     pub procs: Vec<Proc>,
 }
 
-/// What `kill` is asked to verify and kill, and what the line and the metric say after it.
+/// What `kill` is asked to verify and kill, and what the report and the metric say after it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kill {
     pub proc: Proc,
@@ -146,7 +134,6 @@ pub const KILLED: &str = "killed";
 /// The outcome `kill` answers when the pid no longer is the run that was judged.
 pub const REFUSED: &str = "refused: identity changed";
 const ACT_DEADLINE_MS: u64 = 5_000;
-const INBOX_DEADLINE_MS: u64 = 10_000;
 
 fn to_cap(p: &Proc) -> testenv::cap::Proc {
     testenv::cap::Proc { pid: p.pid, start_ticks: p.start_ticks, argv: p.argv.clone(), age_secs: p.age_secs, ledgered: p.ledgered }
@@ -166,19 +153,20 @@ pub fn decide(snap: &Snapshot, cfg: &Config) -> Vec<EffectSpec> {
         .collect()
 }
 
-/// `report`'s line (`testenv/src/cap_main.rs:23-37`): no `[watch:…]` tag, as today.
-pub fn line(k: &Kill, now_ms: u64) -> String {
-    format!("{} testenv over-cap killed: pid {} tier={} wall={}s cap={}s cmd={}", iso8601(now_ms / 1000), k.proc.pid, k.tier, k.proc.age_secs, k.cap_s, k.proc.argv.join(" "))
+/// `report`'s line (`testenv/src/cap_main.rs`).
+pub fn line(k: &Kill) -> String {
+    format!("testenv over-cap killed: pid {} tier={} wall={}s cap={}s cmd={}", k.proc.pid, k.tier, k.proc.age_secs, k.cap_s, k.proc.argv.join(" "))
 }
 
-/// On a `kill` that answered `killed`: the inbox line and the metric; nothing for a refused kill.
-pub fn killed(kill: &EffectSpec, outcome: &str, now_ms: u64, _cfg: &Config) -> Vec<EffectSpec> {
+/// On a `kill` that answered `killed`: the report and the metric; nothing for a refused kill.
+pub fn killed(kill: &EffectSpec, outcome: &str, now_ms: u64) -> Vec<EffectSpec> {
     if outcome != KILLED {
         return vec![];
     }
     let Ok(k) = serde_json::from_str::<Kill>(&kill.input) else { return vec![] };
     let id = format!("{}/{}", k.proc.pid, k.proc.start_ticks);
-    vec![EffectSpec::keyed(INBOX_APPEND, format!("testenv_cap/{id}"), line(&k, now_ms), INBOX_DEADLINE_MS), EffectSpec::keyed(METRIC, format!("testenv_cap/metric/{id}"), k.tier, ACT_DEADLINE_MS)]
+    let report = watch_topics::report(ROW, &line(&k), now_ms);
+    vec![report, EffectSpec::keyed(METRIC, format!("testenv_cap/metric/{id}"), k.tier, ACT_DEADLINE_MS)]
 }
 
 /// The runs procfs shows, filtered to `testenv` runs (`cap::live`, `cap::is_run`).
@@ -239,11 +227,8 @@ impl Handler for WatchTestenvCap {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, self.config.as_ref().map(|c| c.run.to_string_lossy().into_owned()).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        if let (Some(kill), Ok(config)) = (answered_spec(view, ev).filter(|s| s.name == KILL && ev.kind.tag == EFFECT_SUCCEEDED), &self.config) {
-            let mut acts = killed(&kill, &ev.kind.body, ev.at, config);
-            let report = acts.iter().find(|a| a.name == INBOX_APPEND).map(|a| watch_topics::report(ROW, watch_topics::unstamped(&a.input), ev.at));
-            acts.extend(report);
-            return acts.into_iter().map(Command::Effect).collect();
+        if let Some(kill) = answered_spec(view, ev).filter(|s| s.name == KILL && ev.kind.tag == EFFECT_SUCCEEDED && self.config.is_ok()) {
+            return killed(&kill, &ev.kind.body, ev.at).into_iter().map(Command::Effect).collect();
         }
         pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |_: &(), snap: &Snapshot, _, config: &Config| ((), decide(snap, config)))
     }
@@ -256,7 +241,7 @@ mod tests {
     #[test_id(t3qxz6q)]
     #[test]
     fn a_killed_run_publishes_one_event() {
-        let config = Config { suite_cap_s: 10, gate_cap_s: 10, load_wait_s: 0, slot_wait_s: 0, inbox: String::new(), run: PathBuf::new() };
+        let config = Config { suite_cap_s: 10, gate_cap_s: 10, load_wait_s: 0, slot_wait_s: 0, run: PathBuf::new() };
         let over = Proc { pid: 7, start_ticks: 1, argv: vec!["testenv".into()], age_secs: 1_000, ledgered: false };
         let world = serde_json::to_string(&Snapshot { procs: vec![over] }).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, WatchTestenvCap::new(config).registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(KILL, |_| Ok(KILLED.into()));

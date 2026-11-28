@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use inbox_rules::Sink;
+use spira_pub::report::Reporter;
 
 use crate::classify::{Facts, Partition, Store};
 use crate::config::Config;
@@ -404,15 +404,16 @@ pub fn decide(r: &AgedRow, dry: bool, strand_grace: i64) -> Step {
 }
 
 pub fn check(cfg: &Config, c: Classified, dry: bool) -> i32 {
-    check_into(cfg, &spira_store::lc_call::LcClient::configured(), &Sink::configured("strand"), c, dry)
+    check_into(cfg, &spira_store::lc_call::LcClient::configured(), &Reporter::new("strand"), c, dry)
 }
 
-/// [`check`] over a given store door and Concierge inbox.
-pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, inbox: &Result<Sink, String>, c: Classified, dry: bool) -> i32 {
-    check_raising(cfg, door, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, inbox, part, kind, id, detail, action))
+/// [`check`] over a given store door and reporter.
+pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool) -> i32 {
+    check_raising(cfg, door, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, reporter, part, kind, id, detail, action))
 }
 
-type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) + 'a;
+/// `false` is an escalation that reached no one: the episode stays unescalated for the next pass.
+type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) -> bool + 'a;
 
 fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, c: Classified, dry: bool, raise: &mut Raise) -> i32 {
     let Some(state_path) = cfg.state_path() else {
@@ -475,7 +476,9 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
                         warn(&format!("check: [{}] lane liveness unreadable at raise time — escalating on the classification", r.part));
                     }
                 }
-                raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action);
+                if !raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action) {
+                    continue;
+                }
                 mark(&state_path, &mut keep, &r.part, &r.row, Mark::Escalated);
                 println!("STRANDED {} {} — {}", r.row.kind, r.row.id, detail);
                 handled += 1;
@@ -690,31 +693,22 @@ fn tail_lines(path: Option<&Path>, n: usize) -> String {
     }
 }
 
-fn inbox_line(title: &str, detail: &str, action: &str) -> String {
-    format!("[strand] {title}: {detail} — {action}")
+fn report_line(title: &str, detail: &str, action: &str) -> String {
+    format!("[strand] {title}: {detail} — {action}").replace('\n', " ")
 }
 
-fn escalate_to_inbox(inbox: &Result<Sink, String>, title: &str, detail: &str, action: &str) {
-    let sink = match inbox {
-        Ok(sink) => sink,
-        Err(e) => {
-            warn(&format!("check: the concierge inbox cannot be written ({e}) — the unrostered row reached no one"));
-            return;
-        }
-    };
-    let now = timefmt::now();
-    let text = inbox_line(title, detail, action).replace('\n', " ");
-    if let Err(e) = sink.record(&format!("{} {text}", timefmt::utc_stamp(now))) {
-        warn(&format!("check: the concierge inbox: {e}"));
+fn report_escalation(reporter: &Reporter, title: &str, detail: &str, action: &str) -> bool {
+    let sent = reporter.report(&report_line(title, detail, action), u64::try_from(timefmt::now()).unwrap_or(0));
+    if let Err(e) = &sent {
+        warn(&format!("check: the unrostered row reached no one: {e}"));
     }
-    sink.report(&text, u64::try_from(now).unwrap_or(0));
+    sent.is_ok()
 }
 
-fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, id: &str, detail: &str, action: &str) {
+fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
     let title = title_for(part, kind, id);
     if part == crate::unrostered::PART {
-        escalate_to_inbox(inbox, &title, detail, action);
-        return;
+        return report_escalation(reporter, &title, detail, action);
     }
     let bead = if id.is_empty() || id == "-" { None } else { match spira_store::lc_call::LcClient::configured() {
             Ok(lc) => probe::show(&lc, id),
@@ -743,6 +737,7 @@ fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, 
         Some(body.as_bytes()),
         &[OPERATOR_CONSIDERED],
     );
+    true
 }
 
 #[cfg(test)]
@@ -763,8 +758,8 @@ mod tests {
 
     #[test_id(t576zgl)]
     #[test]
-    fn the_inbox_line_names_the_row_and_its_action() {
-        let l = inbox_line("Spira: sp-x is stranded (unrostered)", "no persona", "roster it");
+    fn the_report_line_names_the_row_and_its_action() {
+        let l = report_line("Spira: sp-x is stranded (unrostered)", "no persona", "roster it");
         assert!(l.contains("sp-x") && l.contains("no persona") && l.contains("roster it"), "{l}");
     }
 
@@ -781,7 +776,7 @@ mod tests {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stale-blocked", "sp-x", Disposition::Act, "d".into(), "a".into()) }];
         let door = std::sync::Arc::new(Content::new(vec![]));
-        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), Classified { rows, watching: Vec::new(), live: Vec::new() }, false, &mut |_, _, _, _, _| {});
+        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), Classified { rows, watching: Vec::new(), live: Vec::new() }, false, &mut |_, _, _, _, _| true);
         assert_eq!(rc, 0);
         assert_eq!(door.requests(), vec![vec!["content".to_string(), "recompute-blocked".to_string()]]);
     }
@@ -805,6 +800,7 @@ mod tests {
             // The first runner is inside its critical section, holding the lock, right now.
             let (cfg2, c2) = escalating_fixture(&run, Disposition::Escalate);
             inner_rc = Some(check_raising(&cfg2, &no_door(), c2, false, &mut |_, _, _, _, _| panic!("a declined runner raised an escalation")));
+            true
         });
         assert_eq!(rc, 0);
         assert_eq!(inner_rc, Some(0), "the second runner declines cleanly");

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-pub use inbox_rules::Bus;
+pub use spira_pub::report::Bus;
 use serde::{Deserialize, Serialize};
 use spira_pub::PubError;
 

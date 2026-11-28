@@ -214,7 +214,7 @@ shrink-only allow ledgers live beside them. By theme:
   language runtime per repository (`one-runtime`); no download-and-run installs; every
   unattended call has a deadline (`call-deadline`) and every wait is on an object, not a clock
   (`time-only-wait`); payloads go on stdin (`payload-argv-lint`); hash-ordered output is
-  sorted; tmux calls are scoped (`tmux-scope-fence`); the Concierge is signalled by inbox,
+  sorted; tmux calls are scoped (`tmux-scope-fence`); the Concierge is signalled by topics and mail,
   never keystrokes (`concierge-send-keys-fence`).
 - *Test hygiene:* tier budgets, `wall-clock-budget`, `tmp-leak`, `env-set-var-leak`,
   `chmod-exec-leak`, `testdb-mode-lint`, `plan-lint`, `plan-matrix`,

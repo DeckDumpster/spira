@@ -3,7 +3,17 @@
 //! being appended to while this runs). File IO lives in `fs_ops.rs`; this module is the pure
 //! part, heavily unit tested because it is the part every command's correctness rests on.
 
-pub use inbox_rules::{clamp_pos, parse_cursor};
+/// A cursor file's first token; empty or non-numeric is no cursor.
+pub fn parse_cursor(content: &str) -> Option<i64> {
+    content.split_whitespace().next()?.parse::<i64>().ok()
+}
+
+/// A raw cursor held to `[0, total]`: a missing or negative one is the start, one past the end
+/// (rotation, truncation, a hand edit) the end.
+pub fn clamp_pos(raw: Option<i64>, total: u64) -> u64 {
+    raw.map_or(0, |p| u64::try_from(p).map_or(0, |p| p.min(total)))
+}
+
 pub use spira_world::clock::format_age;
 
 #[cfg(test)]

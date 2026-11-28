@@ -5,7 +5,7 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::publish_backlog::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 fn registration() -> runtime::Registration {
     PublishBacklog { interval_ms: 60_000, recheck_ms: 7_000, max_count: 50, max_age_secs: 10_800 }.registration()
@@ -16,7 +16,7 @@ fn read(r: Read) -> Snapshot {
 }
 
 fn rig_reading(world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(INBOX_APPEND, |l| Ok(l.into()))
+    TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(WATCH_PUBLISH, |l| Ok(l.into()))
 }
 
 fn blind_then_measurable() -> TaskRig {
@@ -43,20 +43,18 @@ fn over_then_under() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&blind_then_measurable(), NAME);
-    for k in ["standing/r", "blind_since/r"] {
-        assert!(rows.iter().any(|r| r == k), "{k} missing from {rows:?}");
-    }
+    assert!(rows.iter().any(|r| r == "standing/r"), "{rows:?}");
 }
 
-#[test_id(tqt2et5)]
+#[test_id(t252sxn)]
 #[test]
-fn a_boot_says_sighted_after_the_blind_spell_it_began_before() {
+fn a_boot_keeps_the_blind_standing_it_began_before() {
     kit::assert_boot_matches_an_unstopped_run(blind_then_measurable, registration, STREAM, EventKind::new(TICK, ""));
 }
 
-#[test_id(ts0bkun)]
+#[test_id(tryxzkc)]
 #[test]
-fn a_boot_says_clear_for_a_backlog_that_was_over_before_it() {
+fn a_boot_clears_the_topic_of_a_backlog_that_was_over_before_it() {
     kit::assert_boot_matches_an_unstopped_run(over_then_under, registration, STREAM, EventKind::new(TICK, ""));
 }
 
@@ -75,8 +73,9 @@ fn lines_and_calls(answers: impl Fn(usize) -> Read + Send + Sync + 'static) -> (
             c.push(seen.lock().unwrap().as_ref().unwrap().now_ms());
             Ok(serde_json::to_string(&read(answers(c.len() - 1))).unwrap())
         })
-        .double(INBOX_APPEND, move |line| {
-            l.lock().unwrap().push(line.to_string());
+        .double(WATCH_PUBLISH, move |line| {
+            let change: spira_runtime::watch_topics::Change = serde_json::from_str(line).unwrap();
+            l.lock().unwrap().extend(change.set.values().map(|v| v.text.clone()));
             Ok(line.into())
         });
     *clock.lock().unwrap() = Some(rig.clock.clone());
@@ -94,7 +93,7 @@ fn a_read_that_fails_once_is_remeasured_and_pages_nothing() {
     assert_eq!(calls.len(), 2, "the failed read is measured again");
     assert!(calls[1] - calls[0] <= 7_000, "{calls:?}");
     let lines = lines.lock().unwrap();
-    assert!(!lines.iter().any(|l| l.contains("BLIND") || l.contains("SIGHTED")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("BLIND")), "{lines:?}");
 }
 
 #[test_id(tbi1vk2)]
@@ -146,5 +145,5 @@ fn an_over_repo_that_fails_once_is_rechecked_and_keeps_its_standing_silently() {
     assert!(calls.lock().unwrap().len() >= 3, "the failure after the OVER is rechecked");
     let lines = lines.lock().unwrap();
     assert_eq!(lines.iter().filter(|l| l.contains("OVER")).count(), 1, "{lines:?}");
-    assert!(!lines.iter().any(|l| l.contains("BLIND") || l.contains("SIGHTED") || l.contains("CLEAR")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("BLIND")), "{lines:?}");
 }

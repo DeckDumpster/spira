@@ -61,7 +61,7 @@ pub struct Task {
     /// each effect on the plane `signal` gives it. A row says which, explicitly.
     pub plane: runtime::Plane,
     /// The task's effects on the signal plane: those whose only act is to page, send mail or
-    /// append to the inbox, run through a halt; every other effect is held. No signal effect
+    /// publish a signal, run through a halt; every other effect is held. No signal effect
     /// may write the lifecycle store, start a unit or touch git ([`signal_violations`]).
     pub signal: &'static [&'static str],
     /// The first tick, handed to `Engine::start` each time the process starts: (id, stream, kind).
@@ -94,45 +94,43 @@ impl Task {
 /// The service's own tasks: the heartbeat and the watchers under `watchers/`.
 pub static CORE: &[Task] = &[
     Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
-    Task { name: round_duty::NAME, reads: Reads::Polled(&["lifecycle/", "readiness/", "batches/"]), plane: runtime::Plane::Work, signal: &[], boot: round_duty::RoundDuty::boot, cadence_ms: |s| s.round_duty.interval_ms, effects: &[round_duty::OBSERVE, INBOX_APPEND], runners: &[(round_duty::OBSERVE, |e, _, s| e.world.round_snapshot(&s.input))], keys: &[&["SPIRA_RUNTIME_ROUND_DUTY_SECS", "SPIRA_ROUND_MIN", "SPIRA_ROUND_MAX_OPEN", "SPIRA_ROUND_DUE_REMIND", "SPIRA_ROUND_IDLE_CUT", "SPIRA_ROUND_LEASE_TTL_SECS", "SPIRA_HALT_PAGE_AFTER", "SPIRA_ACTIVATION_STORE_BOUND"]], build: |s| s.round_duty.clone().registration() },
-    Task { name: pr_notify::NAME, reads: Reads::Polled(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, INBOX_APPEND, pr_notify::PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
-    Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, INBOX_APPEND, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
+    Task { name: pr_notify::NAME, reads: Reads::Polled(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, pr_notify::PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
+    Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.cr_cadence_snapshot(&s.input)
     }), (cr_cadence::OPEN, |e, _, _| e.world.cr_open())], keys: &[&["SPIRA_RUNTIME_CR_CADENCE_SECS", "SPIRA_CR_TZ", "SPIRA_CR_OPEN_HOUR", "SPIRA_CR_STALE_DAYS"]], build: |s| s.cr_cadence.clone().registration() },
-    Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, INBOX_APPEND, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(&s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(&s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
-    Task { name: asks::NAME, reads: Reads::Polled(&["planning/", "lifecycle/", "history/"]), plane: runtime::Plane::Work, signal: &[], boot: asks::Asks::boot, cadence_ms: |s| s.asks.interval_ms, effects: &[asks::OBSERVE, INBOX_APPEND], runners: &[(asks::OBSERVE, |e, _, s| e.world.asks_snapshot(&s.input))], keys: &[&["SPIRA_RUNTIME_ASKS_SECS"]], build: |s| s.asks.clone().registration() },
-    Task { name: design_asks::NAME, reads: Reads::Polled(&["planning/", "lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: design_asks::DesignAsks::boot, cadence_ms: |s| s.design_asks.interval_ms, effects: &[design_asks::OBSERVE, INBOX_APPEND, WATCH_PUBLISH], runners: &[(design_asks::OBSERVE, |e, _, s| {
+    Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(&s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(&s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: design_asks::NAME, reads: Reads::Polled(&["planning/", "lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: design_asks::DesignAsks::boot, cadence_ms: |s| s.design_asks.interval_ms, effects: &[design_asks::OBSERVE, WATCH_PUBLISH], runners: &[(design_asks::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.design_asks_snapshot()
-    })], keys: &[&["SPIRA_RUNTIME_DESIGN_ASKS_SECS", "SPIRA_DESIGN_ASKS_REPEAT"]], build: |s| s.design_asks.clone().registration() },
-    Task { name: brain_dirty::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: brain_dirty::BrainDirty::boot, cadence_ms: |s| s.brain_dirty.interval_ms, effects: &[brain_dirty::OBSERVE, INBOX_APPEND, WATCH_PUBLISH], runners: &[(brain_dirty::OBSERVE, |e, _, s| {
+    })], keys: &[&["SPIRA_RUNTIME_DESIGN_ASKS_SECS"]], build: |s| s.design_asks.clone().registration() },
+    Task { name: brain_dirty::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: brain_dirty::BrainDirty::boot, cadence_ms: |s| s.brain_dirty.interval_ms, effects: &[brain_dirty::OBSERVE, WATCH_PUBLISH], runners: &[(brain_dirty::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.brain_dirty_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]], build: |s| s.brain_dirty.clone().registration() },
-    Task { name: writer_grants::NAME, reads: Reads::Undeclarable("the verdict is lc-serve's in-memory writer grants, read with no store call"), plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, effects: &[writer_grants::OBSERVE, INBOX_APPEND, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
+    Task { name: writer_grants::NAME, reads: Reads::Undeclarable("the verdict is lc-serve's in-memory writer grants, read with no store call"), plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
-    Task { name: wake_audit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, effects: &[INBOX_APPEND, WATCH_PUBLISH], runners: &[], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
-    Task { name: supersede_duty::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, INBOX_APPEND, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
+    Task { name: wake_audit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, effects: &[WATCH_PUBLISH], runners: &[], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: supersede_duty::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
         let asked: supersede_duty::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(&asked.watch);
         e.world.supersede_snapshot(&serde_json::to_string(&asked.known).unwrap_or_default())
     }), (supersede_duty::ACT, |e, _, s| e.world.supersede_act(&s.input))], keys: &[&["SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS"]], build: |s| s.supersede_duty.clone().registration() },
-    Task { name: claim_count::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: claim_count::ClaimCount::boot, cadence_ms: |s| s.claim_count.interval_ms, effects: &[claim_count::OBSERVE, INBOX_APPEND, WATCH_PUBLISH], runners: &[(claim_count::OBSERVE, |e, _, s| {
+    Task { name: claim_count::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: claim_count::ClaimCount::boot, cadence_ms: |s| s.claim_count.interval_ms, effects: &[claim_count::OBSERVE, WATCH_PUBLISH], runners: &[(claim_count::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.claim_count_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]], build: |s| s.claim_count.clone().registration() },
-    Task { name: bead_sweep::NAME, reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: bead_sweep::BeadSweep::boot, cadence_ms: |s| s.bead_sweep.interval_ms, effects: &[bead_sweep::OBSERVE, bead_sweep::REPAIR, INBOX_APPEND, WATCH_PUBLISH], runners: &[(bead_sweep::OBSERVE, |e, _, s| {
+    Task { name: bead_sweep::NAME, reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: bead_sweep::BeadSweep::boot, cadence_ms: |s| s.bead_sweep.interval_ms, effects: &[bead_sweep::OBSERVE, bead_sweep::REPAIR, WATCH_PUBLISH], runners: &[(bead_sweep::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.sweep_snapshot()
     }), (bead_sweep::REPAIR, |e, _, s| e.world.sweep_repair(&s.input))], keys: &[&["SPIRA_RUNTIME_BEAD_SWEEP_SECS", "SPIRA_BEAD_SWEEP_HOLD_MIN", "SPIRA_BEAD_SWEEP_REWORK_MIN", "SPIRA_BEAD_SWEEP_CERT_MIN", "SPIRA_BEAD_SWEEP_WAIT_MIN", "SPIRA_BEAD_SWEEP_BATCH_MIN", "SPIRA_SCOPED_STOP_REVIEW_SECS"]], build: |s| s.bead_sweep.clone().registration() },
-    Task { name: publish_backlog::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: publish_backlog::PublishBacklog::boot, cadence_ms: |s| s.publish_backlog.interval_ms, effects: &[publish_backlog::OBSERVE, INBOX_APPEND, WATCH_PUBLISH], runners: &[(publish_backlog::OBSERVE, |e, _, s| {
+    Task { name: publish_backlog::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: publish_backlog::PublishBacklog::boot, cadence_ms: |s| s.publish_backlog.interval_ms, effects: &[publish_backlog::OBSERVE, WATCH_PUBLISH], runners: &[(publish_backlog::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.publish_backlog_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
-    Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, effects: &[overrides::APPLY, INBOX_APPEND, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
+    Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
     Task { name: reconciler::NAME, reads: Reads::Polled(&["lifecycle/", "readiness/", "batches/", "planning/", "gates/"]), plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
@@ -201,10 +199,9 @@ pub fn clashes(families: &[&[Task]]) -> Vec<String> {
     out
 }
 
-/// Effects more than one task emits: the inbox line, and the unit manager's verbs
+/// Effects more than one task emits: the watch publish, and the unit manager's verbs
 /// (`runtime::units::EFFECTS`), each run on `Effects::units`.
 pub static SHARED: &[(&str, Runner)] = &[
-    (INBOX_APPEND, |e, _, s| e.world.inbox_append(&s.input)),
     (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
     (units::UNIT_START, |e, _, s| e.unit(s)),
     (units::UNIT_STOP, |e, _, s| e.unit(s)),
@@ -213,16 +210,15 @@ pub static SHARED: &[(&str, Runner)] = &[
     (units::UNIT_START_INSTALLED, |e, _, s| e.unit(s)),
 ];
 
-/// Effects that run through a halt whichever task asks for them: the inbox line is how a
-/// stopped world still reaches the operator, and a watch topic is the same condition.
-pub const SIGNAL_EFFECTS: &[&str] = &[INBOX_APPEND, WATCH_PUBLISH];
+/// Effects that run through a halt whichever task asks for them: a watch topic is how a stopped
+/// world still reaches the Concierge.
+pub const SIGNAL_EFFECTS: &[&str] = &[WATCH_PUBLISH];
 
 /// Every effect on the signal plane, with what its runner touches. Reviewed by hand against
-/// the runner: each pages, sends mail, wakes a reader or appends to the inbox (or, for a
+/// the runner: each pages, sends mail, wakes a reader or publishes (or, for a
 /// `Signal` task, reads), and none writes the lifecycle store, starts a unit or touches git.
 /// A signal effect missing here is one [`signal_violations`] reports.
 pub const SIGNAL_SAFE: &[(&str, &str)] = &[
-    (INBOX_APPEND, "appends a line to the Concierge's inbox file (World::inbox_append)"),
     (WATCH_PUBLISH, "publishes a watch row's conditions to watch/<row>/<subject> on the broker"),
     (g::mail_wake::OBSERVE, "reads each mailbox's unread age (mail unread-age, ls)"),
     (g::mail_wake::WAKE, "runs the mailbox reader's own wake command through the process port"),
@@ -321,7 +317,7 @@ mod tests {
     #[test]
     fn every_watcher_module_and_the_heartbeat_have_a_row() {
         let names = watcher_names();
-        assert!(names.len() >= 14 && names.contains(&"asks".to_string()), "the source scan must find the watchers: {names:?}");
+        assert!(names.len() >= 14 && names.contains(&"design-asks".to_string()), "the source scan must find the watchers: {names:?}");
         let rows: Vec<&str> = all().map(|t| t.name).collect();
         let missing: Vec<&String> = names.iter().filter(|n| !rows.contains(&n.as_str())).collect();
         assert!(missing.is_empty(), "watchers with no task row: {missing:?}");
@@ -715,8 +711,8 @@ mod tests {
         let cadence = |name: &str| (all().find(|t| t.name == name).unwrap().cadence_ms)(&s);
         let only = wake(claim_count::NAME).expect("claim-count declares its reads");
         assert_eq!((only.polls, only.min_gap_ms), (false, cadence(claim_count::NAME)));
-        let polled = wake(asks::NAME).expect("asks declares its reads");
-        assert_eq!((polled.polls, polled.min_gap_ms), (true, cadence(asks::NAME)));
+        let polled = wake(design_asks::NAME).expect("design-asks declares its reads");
+        assert_eq!((polled.polls, polled.min_gap_ms), (true, cadence(design_asks::NAME)));
         assert_eq!(wake(writer_grants::NAME), None);
         assert_eq!(wake(heartbeat::NAME), None);
     }

@@ -8,7 +8,6 @@ use spira_config::process::cfg;
 use crate::forge::Forge;
 use crate::watchers::cr_cadence::CrCadence;
 use crate::watchers::pr_notify::PrNotify;
-use crate::watchers::asks::Asks;
 use crate::watchers::design_asks::DesignAsks;
 use crate::watchers::brain_dirty::BrainDirty;
 use crate::watchers::claim_count::ClaimCount;
@@ -20,7 +19,6 @@ use crate::watchers::overrides::Overrides;
 use crate::watchers::readiness_dependents::ReadinessDependents;
 use crate::watchers::reconciler_flow::ReconcilerFlow;
 use crate::watchers::reconciler::Reconciler;
-use crate::watchers::round_duty::RoundDuty;
 use crate::watchers::view::View;
 use crate::world::World;
 
@@ -37,11 +35,9 @@ pub struct Settings {
     pub lc_socket: PathBuf,
     /// Where every event is shipped; required, so a runtime that could not ship refuses to start.
     pub victorialogs_url: String,
-    pub round_duty: RoundDuty,
     pub pr_notify: PrNotify,
     pub cr_cadence: CrCadence,
     pub forge: Forge,
-    pub asks: Asks,
     pub design_asks: DesignAsks,
     pub brain_dirty: BrainDirty,
     pub writer_grants: WriterGrants,
@@ -105,7 +101,6 @@ impl Settings {
         "SPIRA_QUEUE_DIR",
         "SPIRA_REPO_MAP",
         "SPIRA_HOME_REPO",
-        "SPIRA_CONCIERGE_INBOX",
         "SPIRA_MAIL",
         "SPIRA_ASK_LABEL",
         "SPIRA_WIKI",
@@ -200,26 +195,14 @@ impl Settings {
         }
         let run_dir = PathBuf::from(get("SPIRA_RUN")?);
         let secs = |key: &str| -> Result<u64, String> { num(key, &get(key)?) };
-        let round_duty = RoundDuty {
-            interval_ms: secs("SPIRA_RUNTIME_ROUND_DUTY_SECS")? * 1000,
-            min: secs("SPIRA_ROUND_MIN")?,
-            max_open: secs("SPIRA_ROUND_MAX_OPEN")?,
-            remind_secs: secs("SPIRA_ROUND_DUE_REMIND")?,
-            idle_cut_secs: secs("SPIRA_ROUND_IDLE_CUT")?,
-            lease_ttl_secs: secs("SPIRA_ROUND_LEASE_TTL_SECS")?,
-            halt_page_secs: secs("SPIRA_HALT_PAGE_AFTER")?,
-            activation_bound_s: secs("SPIRA_ACTIVATION_STORE_BOUND")?,
-            run_dir: run_dir.clone(),
-        };
         let home_repo = get("SPIRA_HOME_REPO")?;
         if home_repo.is_empty() {
-            return Err("SPIRA_HOME_REPO is empty — round-duty cannot tell which repo's rounds are its own".into());
+            return Err("SPIRA_HOME_REPO is empty — no task can tell which repo is the home one".into());
         }
         let pr_notify = PrNotify { interval_ms: secs("SPIRA_RUNTIME_PR_NOTIFY_SECS")? * 1000, deploy_giveup_secs: secs("SPIRA_PR_DEPLOY_GIVEUP")? };
         let cr_cadence = CrCadence { interval_ms: secs("SPIRA_RUNTIME_CR_CADENCE_SECS")? * 1000, stale_days: secs("SPIRA_CR_STALE_DAYS")? };
         let forge = Forge { api: get("SPIRA_GH_API")?, token: get("SPIRA_BROKER_GH_TOKEN")?, gh_config_dir: get("SPIRA_BROKER_GH_CONFIG_DIR")?, gh: get("SPIRA_GH")?, metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()) };
-        let asks = Asks { interval_ms: secs("SPIRA_RUNTIME_ASKS_SECS")? * 1000 };
-        let design_asks = DesignAsks { interval_ms: secs("SPIRA_RUNTIME_DESIGN_ASKS_SECS")? * 1000, repeat_secs: secs("SPIRA_DESIGN_ASKS_REPEAT")? };
+        let design_asks = DesignAsks { interval_ms: secs("SPIRA_RUNTIME_DESIGN_ASKS_SECS")? * 1000 };
         let brain_dirty = BrainDirty { interval_ms: secs("SPIRA_RUNTIME_BRAIN_DIRTY_SECS")? * 1000, age_secs: secs("SPIRA_BRAIN_DIRTY_AGE")? };
         let writer_grants = WriterGrants { interval_ms: secs("SPIRA_RUNTIME_WRITER_GRANTS_SECS")? * 1000 };
         let supersede_duty = SupersedeDuty { interval_ms: secs("SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS")? * 1000 };
@@ -270,7 +253,6 @@ impl Settings {
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: PathBuf::from(get("SPIRA_REPO_MAP")?),
             home_repo,
-            inbox: PathBuf::from(get("SPIRA_CONCIERGE_INBOX")?),
             lc_socket: PathBuf::from(&socket),
             mail: PathBuf::from(get("SPIRA_MAIL")?),
             ask_label: get("SPIRA_ASK_LABEL")?,
@@ -300,11 +282,9 @@ impl Settings {
             pool_caps: pool_caps(&get)?,
             task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
             control_socket: PathBuf::from(control_socket),
-            round_duty,
             pr_notify,
             cr_cadence,
             forge,
-            asks,
             design_asks,
             brain_dirty,
             writer_grants,
@@ -350,7 +330,7 @@ impl Settings {
 
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     pub fn hash(&self) -> String {
-        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.round_duty, self.pr_notify, self.forge, self.asks, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs);
+        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.pr_notify, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs);
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
         format!("{h:016x}")
     }
@@ -542,12 +522,12 @@ mod tests {
     fn each_task_takes_the_mode_the_table_gives_it_and_a_task_left_out_refuses_the_load() {
         let s = Settings::from_lookup(&lookup("7")).unwrap();
         let modes: Vec<(String, runtime::Mode)> = crate::registrations(&s).into_iter().map(|r| (r.name, r.mode)).filter(|(_, m)| *m == runtime::Mode::Observe).collect();
-        assert_eq!(modes, [("asks".to_string(), runtime::Mode::Observe), ("view".to_string(), runtime::Mode::Observe)]);
+        assert_eq!(modes, [("design-asks".to_string(), runtime::Mode::Observe), ("view".to_string(), runtime::Mode::Observe)]);
         assert_eq!(s.control_socket, PathBuf::from("d/control.sock"));
         let base = lookup("7");
         let short = move |k: &str| if k == crate::modes::KEY { Ok("heartbeat=act".to_string()) } else { base(k) };
         let e = Settings::from_lookup(&short).unwrap_err();
-        assert!(e.contains(crate::modes::KEY) && e.contains("round-duty"), "{e}");
+        assert!(e.contains(crate::modes::KEY) && e.contains("pr-notify"), "{e}");
     }
 
     #[test_id(ttlktrm)]

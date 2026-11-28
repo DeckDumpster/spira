@@ -20,7 +20,7 @@ fn rig(units: &Arc<ScriptedUnits>) -> TaskRig {
     let config = Config { unit: UNIT.into(), installed: true };
     let u = units.clone();
     let (_, stream, kind) = WatchStoreUnit::boot();
-    let mut r = TaskRig::new(1, WatchStoreUnit::pinned().registration()).unwrap().double(OBSERVE, move |_| serde_json::to_string(&observe_with(&config, Some(&*u))).map_err(|e| e.to_string())).double(MAIL, |_| Ok("msg-1".into())).double("inbox.append", |l| Ok(l.into()));
+    let mut r = TaskRig::new(1, WatchStoreUnit::pinned().registration()).unwrap().double(OBSERVE, move |_| serde_json::to_string(&observe_with(&config, Some(&*u))).map_err(|e| e.to_string())).double(MAIL, |_| Ok("msg-1".into())).double(spira_runtime::watchers::WATCH_PUBLISH, |l| Ok(l.into()));
     r.tick(stream, kind).unwrap();
     r.advance(BOOT_DELAY_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -46,15 +46,15 @@ fn the_row_is_registered_and_its_boot_waits_two_minutes_for_the_first_read() {
 
 #[test_id(tq328z2)]
 #[test]
-fn a_tick_over_an_inactive_unit_appends_one_inbox_line_asks_one_alert_and_starts_no_program() {
+fn a_tick_over_an_inactive_unit_publishes_one_condition_asks_one_alert_and_starts_no_program() {
     let units = scripted(UnitState::Inactive);
     let mut r = rig(&units);
-    assert_eq!(asked(&r, "inbox.append").len(), 1);
+    assert_eq!(crate::said(&r).len(), 1);
     let mail = asked(&r, MAIL);
     assert_eq!(mail.len(), 1);
     assert!(mail[0].contains("is 'inactive': the bead store is down. Run: systemctl --user start dolt-beads.service") && mail[0].contains("\"urgent\":true"), "{mail:?}");
     r.advance(2 * CADENCE_MS).unwrap();
-    assert_eq!((asked(&r, "inbox.append").len(), asked(&r, MAIL).len()), (1, 1), "a standing outage alarms once");
+    assert_eq!((crate::said(&r).len(), asked(&r, MAIL).len()), (1, 1), "a standing outage alarms once");
     assert!(units.calls().is_empty(), "the task only reads: {:?}", units.calls());
     assert_eq!(acc::launcher(&acc::module_source("e/watch_store_unit.rs")), None);
 }
@@ -63,7 +63,7 @@ fn a_tick_over_an_inactive_unit_appends_one_inbox_line_asks_one_alert_and_starts
 #[test]
 fn an_active_unit_leaves_the_journal_and_the_effects_untouched() {
     let r = rig(&scripted(UnitState::Active));
-    assert_eq!((asked(&r, "inbox.append").len(), asked(&r, MAIL).len()), (0, 0));
+    assert_eq!((crate::said(&r).len(), asked(&r, MAIL).len()), (0, 0));
 }
 
 #[test_id(tbgvkj2)]

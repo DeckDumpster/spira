@@ -6,7 +6,7 @@ use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::claim_count::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 
 fn registration() -> runtime::Registration {
@@ -54,20 +54,15 @@ fn claims_of(r: &LifecycleRow) -> Claims {
 
 type Live = Arc<Mutex<Vec<LifecycleRow>>>;
 
-fn rig(live: &Live) -> (TaskRig, Arc<Mutex<Vec<String>>>) {
-    let (rows, lines) = (live.clone(), Arc::new(Mutex::new(vec![])));
-    let sink = lines.clone();
-    let rig = TaskRig::new(1, registration())
+fn rig(live: &Live) -> TaskRig {
+    let rows = live.clone();
+    TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, move |_| {
             let live: Vec<Claims> = rows.lock().unwrap().iter().filter(|r| !r.state.is_terminal() && r.builder_claims >= 1).map(claims_of).collect();
             Ok(serde_json::to_string(&Snapshot { rows: live }).unwrap())
         })
-        .double(INBOX_APPEND, move |l| {
-            sink.lock().unwrap().push(l.to_string());
-            Ok(l.into())
-        });
-    (rig, lines)
+        .double(WATCH_PUBLISH, |l| Ok(l.into()))
 }
 
 fn tick(rig: &mut TaskRig) {
@@ -81,12 +76,11 @@ fn start(rig: &mut TaskRig) {
 
 #[test_id(tjpe2g4)]
 #[test]
-fn an_unlanded_item_is_paged_at_its_fourth_and_eighth_builder_claim_with_how_each_session_ended() {
+fn an_unlanded_item_is_held_from_its_fourth_builder_claim_with_how_each_session_ended() {
     let a = LifecycleRow::filed("sp-a");
     let live: Live = Arc::new(Mutex::new(vec![a.clone(), LifecycleRow::filed("sp-landed")]));
-    let (mut rig, lines) = rig(&live);
+    let mut rig = rig(&live);
     start(&mut rig);
-    let seen = |n: usize| assert_eq!(lines.lock().unwrap().len(), n, "{:?}", lines.lock().unwrap());
 
     let (mut row, mut landed) = (a, LifecycleRow::filed("sp-landed"));
     for n in 1..=8u32 {
@@ -102,39 +96,38 @@ fn an_unlanded_item_is_paged_at_its_fourth_and_eighth_builder_claim_with_how_eac
             live.lock().unwrap()[1] = landed.clone();
         }
         tick(&mut rig);
+        let said = crate::said(&rig);
         match n {
+            1..=3 => assert!(said.is_empty(), "{said:?}"),
             4 => {
-                seen(1);
-                let line = lines.lock().unwrap()[0].clone();
-                assert!(line.contains("[watch:claim-count]") && line.contains("sp-a") && line.contains("4 times"), "{line}");
+                let line = said.last().expect("held at the fourth claim");
+                assert!(line.contains("sp-a") && line.contains("4 times"), "{line}");
                 for end in ["#1 Submit by dwarf-a -> GateRed:no-rebase by sift", "#2 Release+ask by dwarf-a -> -", "#3 Submit by dwarf-a -> GateRed:suites-failed by gate"] {
                     assert!(line.contains(end), "{end} not in {line}");
                 }
             }
             8 => {
-                seen(2);
-                let line = lines.lock().unwrap()[1].clone();
+                let line = said.last().expect("held at the eighth claim");
                 assert!(line.contains("sp-a") && line.contains("8 times"), "{line}");
                 assert!(line.contains("#4 HolderDead/lapsed by sentinel -> -"), "{line}");
                 assert_eq!(line.matches(" -> ").count(), 7, "{line}");
                 assert!(!line.contains("newest 8 kept"), "{line}");
             }
-            5..=7 => seen(1),
-            _ => seen(0),
+            _ => {}
         }
         if n < 8 {
             row = end_session(&row, n);
             live.lock().unwrap()[0] = row.clone();
         }
     }
-    assert!(!lines.lock().unwrap().iter().any(|l| l.contains("sp-landed")), "a landed item is never paged");
+    assert!(!crate::said(&rig).iter().any(|l| l.contains("sp-landed")), "a landed item is never held");
 }
 
 #[test_id(tcn0zbi)]
 #[test]
-fn a_fourth_claim_taken_between_ticks_is_paged_at_the_next_tick_once() {
+fn a_fourth_claim_taken_between_ticks_is_published_at_the_next_tick_once() {
     let live: Live = Arc::new(Mutex::new(vec![]));
-    let (mut rig, lines) = rig(&live);
+    let mut rig = rig(&live);
     start(&mut rig);
     let mut row = LifecycleRow::filed("sp-late");
     for n in 1..=4 {
@@ -144,15 +137,15 @@ fn a_fourth_claim_taken_between_ticks_is_paged_at_the_next_tick_once() {
         }
     }
     live.lock().unwrap().push(row);
-    assert!(lines.lock().unwrap().is_empty(), "nothing is said before a tick");
+    assert!(crate::said(&rig).is_empty(), "nothing is said before a tick");
     tick(&mut rig);
     tick(&mut rig);
-    let said = lines.lock().unwrap().clone();
+    let said = crate::said(&rig);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("sp-late") && said[0].contains("4 times"), "{said:?}");
 }
 
-fn two_items_one_paged() -> TaskRig {
+fn two_items_one_held() -> TaskRig {
     let mut a = LifecycleRow::filed("sp-paged");
     let mut b = LifecycleRow::filed("sp-near");
     for n in 1..=3 {
@@ -164,7 +157,7 @@ fn two_items_one_paged() -> TaskRig {
         }
     }
     let live: Live = Arc::new(Mutex::new(vec![]));
-    let (mut rig, _) = rig(&live);
+    let mut rig = rig(&live);
     start(&mut rig);
     live.lock().unwrap().extend([a.clone(), b]);
     tick(&mut rig);
@@ -176,14 +169,14 @@ fn two_items_one_paged() -> TaskRig {
 #[test_id(t8jjj89)]
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
-    let read = kit::assert_kept_as_rows(&two_items_one_paged(), NAME);
-    assert!(read.iter().any(|k| k == "paged/sp-paged"), "{read:?}");
+    let read = kit::assert_kept_as_rows(&two_items_one_held(), NAME);
+    assert!(read.iter().any(|k| k == "published/sp-paged"), "{read:?}");
 }
 
 #[test_id(tjxuu7z)]
 #[test]
-fn a_boot_neither_pages_a_paged_item_again_nor_misses_a_crossing() {
-    kit::assert_boot_matches_an_unstopped_run(two_items_one_paged, registration, STREAM, EventKind::new(TICK, ""));
+fn a_boot_neither_republishes_a_held_item_nor_misses_a_change() {
+    kit::assert_boot_matches_an_unstopped_run(two_items_one_held, registration, STREAM, EventKind::new(TICK, ""));
 }
 
 #[test_id(tsp6r5x)]
@@ -191,7 +184,7 @@ fn a_boot_neither_pages_a_paged_item_again_nor_misses_a_crossing() {
 fn the_kept_ends_cutoff_is_the_lifecycle_rows_and_a_longer_walk_says_so() {
     let mut row = LifecycleRow::filed("sp-long");
     let live: Live = Arc::new(Mutex::new(vec![]));
-    let (mut rig, lines) = rig(&live);
+    let mut rig = rig(&live);
     start(&mut rig);
     for n in 1..=12 {
         row = claim(&row);
@@ -204,7 +197,7 @@ fn the_kept_ends_cutoff_is_the_lifecycle_rows_and_a_longer_walk_says_so() {
     }
     live.lock().unwrap()[0] = row;
     tick(&mut rig);
-    let said = lines.lock().unwrap().clone();
+    let said = crate::said(&rig);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("12 times") && said[0].ends_with("(newest 8 kept)"), "{said:?}");
     assert_eq!(said[0].matches(" -> ").count(), lifecycle::bead::SESSION_ENDS_KEPT, "{said:?}");
@@ -212,10 +205,10 @@ fn the_kept_ends_cutoff_is_the_lifecycle_rows_and_a_longer_walk_says_so() {
 
 #[test_id(tiaw2is)]
 #[test]
-fn a_failed_observe_pages_nothing_and_the_crossing_is_paged_once_when_it_recovers() {
+fn a_failed_observe_publishes_nothing_and_the_crossing_is_published_once_when_it_recovers() {
     let mut row = LifecycleRow::filed("sp-flaky");
     let live: Live = Arc::new(Mutex::new(vec![]));
-    let (mut rig, lines) = rig(&live);
+    let mut rig = rig(&live);
     let (rows, failing) = (live.clone(), Arc::new(Mutex::new(false)));
     let fail = failing.clone();
     rig = rig.double(OBSERVE, move |_| {
@@ -235,9 +228,9 @@ fn a_failed_observe_pages_nothing_and_the_crossing_is_paged_once_when_it_recover
     live.lock().unwrap().push(row);
     *failing.lock().unwrap() = true;
     tick(&mut rig);
-    assert!(lines.lock().unwrap().is_empty(), "a failed observe pages nothing");
+    assert!(crate::said(&rig).is_empty(), "a failed observe publishes nothing");
     *failing.lock().unwrap() = false;
     tick(&mut rig);
     tick(&mut rig);
-    assert_eq!(lines.lock().unwrap().len(), 1, "{:?}", lines.lock().unwrap());
+    assert_eq!(crate::said(&rig).len(), 1, "{:?}", crate::said(&rig));
 }

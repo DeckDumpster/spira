@@ -2,7 +2,7 @@
 //!
 //! watchd row `pass-rate` (`spira/watchers:161`), target `@SPIRA_HOME@/pass-rate.sh watch --interval 900`; pattern P1 (§3 of [[scheduler-consolidation-2026-11-03]]).
 //!
-//! Catalogue differs: the script does **not** write the Concierge inbox. It mails the crossing to the `concierge` mailbox (`spira/pass-rate.sh:182-191`, `mail send concierge --kind event`) and prints the line to stdout. Its children are `lib.sh`, `mail`, `awk`, `date`. The Act below keeps a mail effect for parity and offers `inbox.append` as the convergent alternative — a decision, flagged.
+//! Catalogue differs: the script mails the crossing to the `concierge` mailbox (`spira/pass-rate.sh:182-191`, `mail send concierge --kind event`) and prints the line to stdout. Its children are `lib.sh`, `mail`, `awk`, `date`.
 //!
 //! ## Tick
 //!
@@ -34,11 +34,8 @@
 //! |---|---|---|---|---|
 //! | `watch.pass_rate.observe` | host | 10 s | (probe) | — |
 //! | `watch.pass_rate.mail` | store (mail writes through the bead store) | 10 s | `pass_rate/<state event id>` | an empty subject |
-//! | `inbox.append` (shared, alternative) | host | 10 s | same | — |
 //!
 //! Mail today (`pass-rate.sh:184-190`): mailbox `concierge`, From `Pass Rate <pass-rate@spira>`, Subject `pass-rate: <line>`, kind `event`, body `## Event\n<line>`. The runtime's existing `concierge_note` (`spira-runtime/src/lib.rs:78`) fixes kind `note` and its own From, so it cannot carry this unchanged; `watch.pass_rate.mail` is its own runner on `mail::cmds::send`.
-//!
-//! If the inbox route is chosen instead, the line is the stdout text with the house prefix: `<YYYY-MM-DDTHH:MM:SSZ> [watch:pass-rate] <line>` (the line as printed at `:183`).
 //!
 //! Today the stdout copy lands in `run/watchd/pass-rate.log` (`:183`). Readers of that log: none by name in the release or `run/concierge-notes`; watchd's generic walkers only; no cursor exists. Dropped.
 //!
@@ -73,8 +70,6 @@ pub const TICK: EventKindTag = "watch.pass_rate.tick";
 pub const STATE: EventKindTag = "watch.pass_rate.state";
 pub const OBSERVE: &str = "watch.pass_rate.observe";
 pub const MAIL: &str = "watch.pass_rate.mail";
-/// The mail route, kept for parity; the `inbox.append` alternative is Ryan's decision and is not
-/// declared until it is taken.
 pub const EFFECTS: &[&str] = &[OBSERVE, MAIL];
 pub const KEYS: &[&str] = &["SPIRA_BATCH_LEDGER", "SPIRA_PASS_RATE_WINDOW", "SPIRA_PASS_RATE_MAX_PCT"];
 /// `--interval 900`.

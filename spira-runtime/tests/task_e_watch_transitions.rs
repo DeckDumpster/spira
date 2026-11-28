@@ -14,7 +14,7 @@ use spira_runtime::tasks::a::{batcher_forge, batcher_local};
 use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::e::watch_transitions::*;
 use spira_runtime::watch_topics::Change;
-use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 const MIN: u64 = 60;
 const HOUR: u64 = 3_600;
@@ -83,14 +83,24 @@ fn todays_case(now: u64) -> Snapshot {
 
 fn rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
     let (_, stream, kind) = WatchTransitions::boot();
-    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into()));
+    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
     r
 }
 
+/// The condition values published, in order; a value said again to a new process is not repeated.
 fn lines(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+    r.requested().iter().filter(|q| q.name == WATCH_PUBLISH && !spira_runtime::watch_topics::carries(&q.input)).flat_map(|q| serde_json::from_str::<Change>(&q.input).unwrap().set.into_values().map(|v| v.text)).collect()
+}
+
+/// What `acts` would set on the row's topics.
+fn said_in(acts: &[runtime::event::EffectSpec]) -> Vec<String> {
+    acts.iter().filter(|a| a.name == WATCH_PUBLISH).flat_map(|a| serde_json::from_str::<Change>(&a.input).unwrap().set.into_values().map(|v| v.text)).collect()
+}
+
+fn blind_held(c: &Carry) -> bool {
+    c.conditions.iter().any(|c| c.id == "blind")
 }
 
 fn log_lines(r: &TaskRig) -> Vec<String> {
@@ -115,7 +125,7 @@ fn rig_at(make: impl Fn(u64) -> Snapshot) -> (TaskRig, Arc<Mutex<Snapshot>>) {
         s.activated_at = s.activated_at.map(shift);
         Ok(serde_json::to_string(&s).unwrap())
     })
-    .double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into()));
+    .double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.advance(T0 * 1000).unwrap();
     r.tick(stream, kind).unwrap();
     (r, w)
@@ -145,7 +155,7 @@ fn a_stall_pages_once_while_it_stands_and_says_when_it_clears() {
     assert_eq!(stalls(&r).len(), first, "a standing stall is not paged again");
     *w.lock().unwrap() = healthy(T0);
     r.advance(300_000).unwrap();
-    assert!(lines(&r).iter().any(|l| l.contains("STALL CLEARED WORKING→SUBMITTED spira")), "{:?}", lines(&r));
+    assert!(changes(&r).last().unwrap().clear.contains(&"spira".to_string()), "{:?}", changes(&r));
 }
 
 #[test_id(t6oww7a)]
@@ -155,13 +165,13 @@ fn a_healthy_flow_raises_no_stall() {
     r.advance(12 * 300_000).unwrap();
     assert_eq!(stalls(&r), Vec::<String>::new());
     let tables = |v: Vec<String>| v.into_iter().filter(|l| l.contains("[watch:transitions] WAIT ")).count();
-    assert_eq!(tables(lines(&r)), 0, "a quiet pass wakes nobody");
+    assert_eq!(tables(lines(&r)), 0, "a quiet pass publishes no table");
     assert_eq!(tables(log_lines(&r)), 13, "one table line per period");
 }
 
 #[test_id(takgfwp)]
 #[test]
-fn a_row_over_its_bound_wakes_the_inbox_once_per_episode() {
+fn a_row_over_its_bound_is_published_once_per_episode() {
     let late = |now: u64| {
         let mut s = healthy(now);
         s.beads.iter_mut().find(|b| b.id == "sp-d1").unwrap().since = now - 61 * MIN;
@@ -179,18 +189,6 @@ fn a_row_over_its_bound_wakes_the_inbox_once_per_episode() {
     *w.lock().unwrap() = late(T0);
     r.advance(300_000).unwrap();
     assert_eq!(overs(&r).len(), 2, "back inside, then over again: one more wake");
-}
-
-#[test_id(tzk71vr)]
-#[test]
-fn the_first_sighted_pass_after_blind_reaches_the_inbox() {
-    let (mut r, w) = rig_at(|_| blind("spira-lc dwell: locked"));
-    r.advance(300_000).unwrap();
-    let tables = |r: &TaskRig| lines(r).into_iter().filter(|l| l.contains("[watch:transitions] WAIT ") && !l.contains("WAIT BLIND")).count();
-    assert_eq!(tables(&r), 0);
-    *w.lock().unwrap() = healthy(T0);
-    r.advance(2 * 300_000).unwrap();
-    assert_eq!(tables(&r), 1, "{:?}", lines(&r));
 }
 
 #[test_id(t2uo0z1)]
@@ -211,7 +209,7 @@ fn an_unreadable_store_reports_blind_and_pages_never_clear() {
 #[test]
 fn an_observe_that_fails_is_blind_too() {
     let (_, stream, kind) = WatchTransitions::boot();
-    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, |_| Err("lc-serve: connection refused".into())).double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into()));
+    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, |_| Err("lc-serve: connection refused".into())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.tick(stream, kind).unwrap();
     let all = lines(&r);
     assert!(all.iter().any(|l| l.contains("P0 BLIND") && l.contains("connection refused")), "{all:?}");
@@ -1020,7 +1018,7 @@ fn halted(snap: Snapshot, since: u64) -> Snapshot {
 }
 
 fn pages(acts: &[runtime::event::EffectSpec]) -> Vec<String> {
-    acts.iter().filter(|a| a.name == INBOX_APPEND).map(|a| a.input.clone()).filter(|l| l.contains("P0 ")).collect()
+    said_in(acts).into_iter().filter(|l| l.contains("P0 ")).collect()
 }
 
 #[test_id(tbh0jqg)]
@@ -1194,7 +1192,7 @@ fn a_second_unreadable_tick_does_not_page_again_and_a_readable_one_clears_blind(
 #[test]
 fn a_timed_out_observe_pages_blind_once_and_the_next_timed_out_one_does_not() {
     let (_, stream, kind) = WatchTransitions::boot();
-    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().timing_out().double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into()));
+    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().timing_out().double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.advance(T0 * 1000).unwrap();
     r.tick(stream, kind).unwrap();
     r.advance(300_000).unwrap();
@@ -1532,7 +1530,7 @@ fn dependency_rig(make: impl Fn(u64) -> Snapshot, carry: Option<&str>) -> TaskRi
         s.activated_at = s.activated_at.map(shift);
         Ok(serde_json::to_string(&s).unwrap())
     })
-    .double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into()));
+    .double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()));
     r.advance(T0 * 1000).unwrap();
     if let Some(body) = carry {
         r.tick(batcher_local::STREAM, EventKind::new(batcher_local::STATE, body)).unwrap();
@@ -1652,10 +1650,9 @@ fn unreadable_during(activation: Option<spira_runtime::watchers::Activation>) ->
 fn an_unreadable_store_inside_an_activation_window_waits_and_does_not_page() {
     let a = spira_runtime::watchers::Activation { sha: "0123456789abcdef0123".into(), since: T0 - 10 };
     let (next, acts) = decide(&Carry::default(), &unreadable_during(Some(a)), T0 * 1000, &config());
-    let said: Vec<&str> = acts.iter().filter(|a| a.name == INBOX_APPEND).map(|a| a.input.as_str()).collect();
-    assert!(!said.iter().any(|t| t.contains("P0 BLIND")), "{said:?}");
-    assert_eq!(said.iter().filter(|t| t.contains("WAIT BLIND: store restarting") && t.contains("0123456789ab") && t.contains("bound 75s")).count(), 1, "{said:?}");
-    assert!(!next.blind);
+    assert!(said_in(&acts).is_empty(), "{acts:?}");
+    assert_eq!(acts.iter().filter(|a| a.name == LOG_APPEND && a.input.contains("WAIT BLIND: store restarting") && a.input.contains("0123456789ab") && a.input.contains("bound 75s")).count(), 1, "{acts:?}");
+    assert!(!blind_held(&next));
 }
 
 fn maintained(pid: u32) -> spira_world::freeze::Maintenance {
@@ -1667,10 +1664,9 @@ fn maintained(pid: u32) -> spira_world::freeze::Maintenance {
 fn an_unreadable_store_under_live_maintenance_waits_and_does_not_page() {
     let snap = Snapshot { maintenance: Some(maintained(std::process::id())), ..blind("spira-lc dwell: cannot tell: deadline") };
     let (next, acts) = decide(&Carry::default(), &snap, T0 * 1000, &config());
-    let said: Vec<&str> = acts.iter().map(|a| a.input.as_str()).collect();
-    assert!(!said.iter().any(|t| t.contains("P0")), "{said:?}");
-    assert_eq!(said.iter().filter(|t| t.contains("WAIT BLIND: store stopped for maintenance by concierge since") && t.contains("compact the store")).count(), 1, "{said:?}");
-    assert!(!next.blind);
+    assert!(said_in(&acts).is_empty(), "{acts:?}");
+    assert_eq!(acts.iter().filter(|a| a.name == LOG_APPEND && a.input.contains("WAIT BLIND: store stopped for maintenance by concierge since") && a.input.contains("compact the store")).count(), 1, "{acts:?}");
+    assert!(!blind_held(&next));
 }
 
 #[test_id(tivttow)]
@@ -1678,9 +1674,9 @@ fn an_unreadable_store_under_live_maintenance_waits_and_does_not_page() {
 fn an_unreadable_store_under_orphaned_maintenance_pages_once_naming_thaw_store() {
     let snap = Snapshot { maintenance: Some(maintained(u32::MAX)), ..blind("spira-lc dwell: cannot tell: deadline") };
     let (next, acts) = decide(&Carry::default(), &snap, T0 * 1000, &config());
-    let pages: Vec<&str> = acts.iter().filter(|a| a.name == INBOX_APPEND).map(|a| a.input.as_str()).filter(|t| t.contains("P0 BLIND") && t.contains("orphaned") && t.contains("world thaw-store")).collect();
+    let pages: Vec<String> = said_in(&acts).into_iter().filter(|t| t.contains("P0 BLIND") && t.contains("orphaned") && t.contains("world thaw-store")).collect();
     assert_eq!(pages.len(), 1, "{acts:?}");
-    assert!(!next.blind);
+    assert!(!blind_held(&next));
     let (_, again) = decide(&next, &snap, (T0 + 15) * 1000, &config());
     assert!(again.iter().all(|a| !a.input.contains("P0")), "paged once");
 }
@@ -1690,7 +1686,7 @@ fn an_unreadable_store_under_orphaned_maintenance_pages_once_naming_thaw_store()
 fn an_unreadable_store_outside_any_activation_window_pages_blind() {
     let (next, acts) = decide(&Carry::default(), &unreadable_during(None), T0 * 1000, &config());
     assert!(acts.iter().any(|a| a.input.contains("P0 BLIND")));
-    assert!(next.blind);
+    assert!(blind_held(&next));
 }
 
 #[test_id(t8yekzf)]
@@ -1710,7 +1706,7 @@ fn over_names_each_judged_row_past_its_bound_and_never_ready_or_rework() {
 }
 
 fn over_submitted(acts: &[runtime::event::EffectSpec]) -> Vec<String> {
-    acts.iter().filter(|a| a.name == INBOX_APPEND).map(|a| a.input.clone()).filter(|l| l.contains("OVER SUBMITTED")).collect()
+    said_in(acts).into_iter().filter(|l| l.contains("OVER SUBMITTED")).collect()
 }
 
 fn wait_world(now: u64, state: &str, since: u64, rounds_open: u64, gate: Option<Gating>) -> Snapshot {
@@ -1972,7 +1968,7 @@ fn healthy_rig(cfg: Config) -> TaskRig {
         let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"].as_u64().unwrap();
         Ok(serde_json::to_string(&healthy(now)).unwrap())
     })
-    .double(INBOX_APPEND, |_| Ok("appended".into()))
+    .double(WATCH_PUBLISH, |_| Ok("published".into()))
     .double(LOG_APPEND, |_| Ok("appended".into()))
 }
 
@@ -1984,7 +1980,7 @@ fn start(mut r: TaskRig) -> TaskRig {
 }
 
 fn timing_out_rig(cfg: Config) -> TaskRig {
-    TaskRig::new(1, WatchTransitions::new(cfg).registration()).unwrap().timing_out().double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into()))
+    TaskRig::new(1, WatchTransitions::new(cfg).registration()).unwrap().timing_out().double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into()))
 }
 
 fn blind_pages(r: &TaskRig) -> Vec<String> {
@@ -1992,7 +1988,7 @@ fn blind_pages(r: &TaskRig) -> Vec<String> {
 }
 
 fn restart_waits(r: &TaskRig) -> Vec<String> {
-    lines(r).into_iter().filter(|l| l.contains("WAIT BLIND: store restarting")).collect()
+    log_lines(r).into_iter().filter(|l| l.contains("WAIT BLIND: store restarting")).collect()
 }
 
 #[test_id(tc0vbpa)]
@@ -2014,7 +2010,7 @@ fn a_timed_out_observe_inside_an_activation_window_waits_and_the_next_period_pas
 #[test]
 fn a_failed_observe_inside_an_activation_window_waits() {
     let dir = run_with_record(T0 - 10);
-    let r = start(TaskRig::new(1, WatchTransitions::new(restart_config(&dir)).registration()).unwrap().double(OBSERVE, |_| Err("store unavailable".into())).double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into())));
+    let r = start(TaskRig::new(1, WatchTransitions::new(restart_config(&dir)).registration()).unwrap().double(OBSERVE, |_| Err("store unavailable".into())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into())));
     assert!(blind_pages(&r).is_empty(), "{:?}", lines(&r));
     assert_eq!(restart_waits(&r).len(), 1, "{:?}", lines(&r));
 }
@@ -2045,7 +2041,8 @@ fn a_timed_out_observe_under_a_live_maintenance_waits_without_a_page() {
     std::fs::write(spira_world::freeze::maintenance_path(dir.path()), serde_json::to_string(&held).unwrap()).unwrap();
     let r = start(timing_out_rig(restart_config(&dir)));
     assert!(blind_pages(&r).is_empty(), "{:?}", lines(&r));
-    assert!(lines(&r).iter().any(|l| l.contains("WAIT BLIND: store stopped for maintenance")), "{:?}", lines(&r));
+    assert!(lines(&r).is_empty(), "{:?}", lines(&r));
+    assert!(log_lines(&r).iter().any(|l| l.contains("WAIT BLIND: store stopped for maintenance")), "{:?}", log_lines(&r));
 }
 
 #[test_id(t8j2pfo)]
@@ -2096,7 +2093,7 @@ fn an_ask_the_store_cannot_date_pages_blind_once_per_episode_and_a_beating_owner
 /// A rig whose world's times stand still while the clock runs, so its evidence ages pass by pass.
 fn standing_rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
     let (_, stream, kind) = WatchTransitions::boot();
-    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into())).double(WATCH_PUBLISH, |_| Ok("published".into()));
+    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(LOG_APPEND, |_| Ok("appended".into())).double(WATCH_PUBLISH, |_| Ok("published".into()));
     r.clock.advance_to(T0 * 1000);
     r.tick(stream, kind).unwrap();
     r
@@ -2269,7 +2266,7 @@ fn an_ask_the_store_cannot_date_is_held_on_its_repo_until_it_is_dated() {
 fn a_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     let w = Arc::new(Mutex::new(unsubmitted(&["spira"])));
     let seen = w.clone();
-    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(INBOX_APPEND, |_| Ok("appended".into())).double(LOG_APPEND, |_| Ok("appended".into())).hanging(WATCH_PUBLISH);
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into())).hanging(WATCH_PUBLISH);
     r.clock.advance_to(T0 * 1000);
     let (_, stream, kind) = WatchTransitions::boot();
     r.tick(stream, kind).unwrap();

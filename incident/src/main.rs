@@ -3,7 +3,7 @@
 //!
 //!   incident systemd <unit>           file an incident for a failed systemd user unit
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
-//!   incident alarm <title> [-|<file>]  note a detector's condition in the Concierge inbox, no bead
+//!   incident alarm <title> [-|<file>]  publish a detector's condition, no bead
 //!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
 //!   incident retry [<reference>]      make refused and unread rows pending again
 //!   incident list                     open incidents, then the unfiled rows
@@ -23,7 +23,7 @@ extern crate spira_test_id;
 use std::io::Read;
 use std::process::ExitCode;
 
-use inbox_rules::Sink;
+use spira_pub::report::Reporter;
 use incident::ports::{Bd, Clock, Mailer};
 use incident::real::{RealBd, RealClock, RealMailer};
 use incident::intake::*;
@@ -31,24 +31,18 @@ use incident::run;
 
 fn cmd_alarm(env: &Env, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Clock, title: &str) -> ExitCode {
     let reference = env.repo_override_ref().unwrap_or_else(|| format!("incident:{title}"));
-    let sink = match Sink::configured("incident") {
-        Ok(sink) => sink,
-        Err(e) => {
-            eprintln!("incident: {e} — refusing");
-            return ExitCode::FAILURE;
-        }
-    };
+    let reporter = Reporter::new("incident");
     let state_path = env.spira_run_path("incident-alarms.tsv");
     let was_due = std::cell::Cell::new(false);
     let noted = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
-        let noted = incident::alarm::note(&sink, &state_path, &reference, title);
+        let noted = incident::alarm::note(&reporter, &state_path, &reference, title);
         was_due.set(!matches!(noted, Ok(false)));
         noted.map_err(|e| eprintln!("incident: {e}")).is_ok()
     });
     if was_due.get() || noted.is_none() {
         let outcome = match noted {
-            Some(true) => tsd::alarm::Outcome::Delivered { id: format!("inbox:{reference}") },
-            Some(false) => tsd::alarm::Outcome::Failed { reason: format!("the note was not written to {}", sink.inbox.display()) },
+            Some(true) => tsd::alarm::Outcome::Delivered { id: incident::alarm::topic(&reference) },
+            Some(false) => tsd::alarm::Outcome::Failed { reason: format!("{} was not published", incident::alarm::topic(&reference)) },
             None => tsd::alarm::Outcome::Failed { reason: "another intake held the lock".into() },
         };
         let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. }).then(|| note_of(title, incident::alarm::line(title, &reference).as_bytes()));
@@ -70,9 +64,8 @@ fn cmd_alarm(env: &Env, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Cl
 /// `incident alarm --clear <reference>`: the detector saw its condition end.
 fn cmd_alarm_clear(env: &Env, reference: &str) -> ExitCode {
     let state_path = env.spira_run_path("incident-alarms.tsv");
-    let cleared = Sink::configured("incident").and_then(|sink| {
-        with_incident_lock(&env.lock_path, env.lock_wait_s, || incident::alarm::clear(&sink, &state_path, reference)).unwrap_or_else(|| Err("another intake held the lock".into()))
-    });
+    let reporter = Reporter::new("incident");
+    let cleared = with_incident_lock(&env.lock_path, env.lock_wait_s, || incident::alarm::clear(&reporter, &state_path, reference)).unwrap_or_else(|| Err("another intake held the lock".into()));
     match cleared {
         Ok(()) => {
             println!("cleared");

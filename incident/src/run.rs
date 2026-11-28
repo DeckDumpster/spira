@@ -178,7 +178,7 @@ pub fn file_one(
 
 /// Whether a due alarm's firing is filed: its reference has a bead nobody is working (closed,
 /// landed), so the recurrence needs an open owner carrying its evidence. A reference with no
-/// bead, or an open one, stays an inbox note only, and so does one the dedup cannot read.
+/// bead, or an open one, stays an alarm topic only, and so does one the dedup cannot read.
 pub fn alarm_wants_filing(bd: &dyn Bd, clock: &dyn Clock, cfg: &FileConfig, reference: &str) -> bool {
     let bounded = decide::bound_ref(reference);
     !matches!(dedup_incident(bd, cfg.db, &bounded, alarm_lookback(cfg.dedup_lookback_days), clock.now()), Ok(Some(DedupHit::Open { .. })) | Ok(None) | Err(_))
@@ -913,7 +913,7 @@ mod tests {
 
     #[test_id(tanf5d3)]
     #[test]
-    fn an_alarm_with_no_bead_history_stays_an_inbox_note() {
+    fn an_alarm_with_no_bead_history_stays_a_topic_only() {
         let bd = FakeBd::new();
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_792_800_000);

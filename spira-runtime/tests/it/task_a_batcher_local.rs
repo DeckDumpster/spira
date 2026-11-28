@@ -293,7 +293,7 @@ fn an_unconverged_attribution_abandons_the_round_with_cause_attribution_not_conv
 /// A leg whose reruns faulted is not a red: no abandon, no pause, and the page says so.
 #[test_id(t2iznh8)]
 #[test]
-fn sp_xslgtq_a_faulted_attribution_leaves_the_round_open_and_pages_attribution_faulted() {
+fn sp_xslgtq_a_faulted_attribution_leaves_the_round_open() {
     use batcher_cut::attribute::Attribution;
     let why = "attribution faulted: its reruns of test-sim-scenarios.sh could not run";
     let line = Attribution::Faulted(why.into()).line();
@@ -302,8 +302,6 @@ fn sp_xslgtq_a_faulted_attribution_leaves_the_round_open_and_pages_attribution_f
     let (_, acts) = on_ran_with(&driving(State::Attributing, "spira.a2"), &ran, &out, NOW).expect("its own leg");
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
     assert!(!names.contains(&ABANDON) && !names.contains(&PAUSE) && !names.contains(&CERTIFY), "{names:?}");
-    let page = acts.iter().find(|a| a.effect == INBOX_APPEND).unwrap_or_else(|| panic!("no page: {names:?}"));
-    assert!(page.input.contains("ATTRIBUTION FAULTED") && page.input.contains("test-sim-scenarios.sh") && !page.input.contains("unattributed"), "{}", page.input);
 }
 
 /// Certifying × `unit.ran` red: the guilty are ejected from the round by the certify output
@@ -1008,7 +1006,7 @@ fn sp_qmd5g4_a_red_pause_past_its_bound_is_lifted_and_cuts_with_no_landing() {
     let (carry, snap) = expiring(500, 0);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
-    assert_eq!(names, [PAUSE, INBOX_APPEND, FETCH, ASSEMBLE], "{acts:?}");
+    assert_eq!(names, [PAUSE, FETCH, ASSEMBLE], "{acts:?}");
     let lift: Leg = serde_json::from_str(&acts[0].input).unwrap();
     assert_eq!(lift.bead, "lift", "{lift:?}");
     assert!(lift.why.contains("500s") && lift.why.contains("400s"), "{}", lift.why);
@@ -1045,7 +1043,7 @@ fn sp_qmd5g4_a_red_pause_inside_its_bound_stays_held() {
 fn sp_qmd5g4_a_second_red_after_a_lift_stays_paused_however_long_it_stands() {
     let (carry, snap) = expiring(100_000, 1);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
-    assert_eq!(effects(&acts), [INBOX_APPEND, PAUSE_ASK], "it pages and asks, and cuts nothing: {acts:?}");
+    assert_eq!(effects(&acts), [PAUSE_ASK], "it asks, and cuts nothing: {acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Held);
 }
 
@@ -1061,23 +1059,23 @@ fn unattended(since: u64) -> (Carry, Snapshot) {
 
 #[test_id(tj209i3)]
 #[test]
-fn sp_plukb4_a_pause_held_past_its_bound_with_its_lift_spent_pages_and_asks_once_per_pause() {
+fn sp_plukb4_a_pause_held_past_its_bound_with_its_lift_spent_asks_once_per_pause() {
     let t = NOW / 1000;
     let (carry, snap) = unattended(t);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
-    assert_eq!(effects(&acts), [INBOX_APPEND, PAUSE_ASK], "{acts:?}");
+    assert_eq!(effects(&acts), [PAUSE_ASK], "{acts:?}");
     assert!(acts[0].input.contains("PAUSE UNATTENDED spira:"), "{}", acts[0].input);
     for want in ["held 401s", "1 certified waiting", "the_failing_test", "panicked at"] {
         assert!(acts[0].input.contains(want), "{want}: {}", acts[0].input);
     }
-    assert_eq!(acts[1].key, format!("spira:pause:{t}"));
-    assert!(acts[1].input.contains("MOOT-WHEN: batcher pause-show --repo spira"), "{}", acts[1].input);
-    assert!(acts[1].input.contains(&t.to_string()), "the predicate names this pause's since: {}", acts[1].input);
+    assert_eq!(acts[0].key, format!("spira:pause:{t}"));
+    assert!(acts[0].input.contains("MOOT-WHEN: batcher pause-show --repo spira"), "{}", acts[0].input);
+    assert!(acts[0].input.contains(&t.to_string()), "the predicate names this pause's since: {}", acts[0].input);
     let (carry, acts) = decide_with(&pinned_lift(400), &carry, &snap);
-    assert!(acts.is_empty(), "the same pause is not paged again: {acts:?}");
+    assert!(acts.is_empty(), "the same pause is not asked about again: {acts:?}");
     let (_, snap2) = unattended(t + 5000);
     let (_, acts) = decide_with(&pinned_lift(400), &carry, &snap2);
-    assert_eq!(effects(&acts), [INBOX_APPEND, PAUSE_ASK], "a new pause pages afresh: {acts:?}");
+    assert_eq!(effects(&acts), [PAUSE_ASK], "a new pause asks afresh: {acts:?}");
 }
 
 #[test_id(tz5hrwe)]
@@ -1435,19 +1433,14 @@ fn image_ran(carry: &Carry, unit: &str, code: i32, said: &str) -> (Carry, Vec<Ac
 
 #[test_id(tb7g8z3)]
 #[test]
-fn sp_4pne6q_a_failed_image_build_marks_the_want_failed_and_pages_the_hand_build_once() {
+fn sp_4pne6q_a_failed_image_build_marks_the_want_failed_and_starts_nothing() {
     let (carry, unit) = building();
     assert_eq!(unit, "spira.image-tagz");
     let (next, acts) = image_ran(&carry, &unit, 3, "STEP 4/9\nerror: no such package\n");
     assert_eq!(image_wants(&next)["tagz"]["failed"], true);
-    let lines: Vec<&Act> = acts.iter().filter(|a| a.effect == INBOX_APPEND).collect();
-    assert_eq!(lines.len(), 1, "{acts:?}");
-    for want in ["tagz", "sp-b", "sp-c", "exit 3", "error: no such package", spira_config::recipe::HAND_BUILD] {
-        assert!(lines[0].input.contains(want), "{want}: {}", lines[0].input);
-    }
-    assert_eq!(acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), [IMAGE_CLEAN, INBOX_APPEND], "nothing is started");
+    assert_eq!(acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), [IMAGE_CLEAN], "nothing is started");
     let (_, again) = image_ran(&next, &unit, 3, "");
-    assert!(!again.iter().any(|a| a.effect == INBOX_APPEND || a.effect == BUILD), "a second delivery pages nothing: {again:?}");
+    assert!(!again.iter().any(|a| a.effect == BUILD), "a second delivery starts nothing: {again:?}");
 }
 
 #[test_id(tciy8zr)]
@@ -1468,9 +1461,8 @@ fn sp_4pne6q_a_build_that_could_not_start_is_failed_and_one_lost_at_a_restart_is
     let (carry, _) = building();
     let (_, acts) = refusing_image(&opening(), &[("sp-b", "tagz")]);
     let leg = builds(&acts).remove(0);
-    let (failed, acts) = on_outcome(&carry, BUILD, false, "no unit manager configured", &leg, NOW);
+    let (failed, _) = on_outcome(&carry, BUILD, false, "no unit manager configured", &leg, NOW);
     assert_eq!(image_wants(&failed)["tagz"]["failed"], true);
-    assert!(acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("no unit manager")), "{acts:?}");
     let (lost, acts) = on_outcome(&carry, BUILD, false, runtime::engine::LOST_AT_RESTART, &leg, NOW);
     assert_eq!(builds(&acts), [leg], "the effect is idempotent over a running unit");
     assert_eq!(image_wants(&lost)["tagz"]["failed"], false);
@@ -1487,22 +1479,18 @@ fn sp_4pne6q_a_build_past_the_wall_with_no_result_is_stopped_and_failed() {
     let (next, acts) = decide(&carry_idle(&carry), &at(wall + 1));
     assert!(acts.iter().any(|a| a.effect == runtime::units::UNIT_STOP), "{acts:?}");
     assert!(acts.iter().any(|a| a.effect == IMAGE_CLEAN), "{acts:?}");
-    assert!(acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("tagz")), "{acts:?}");
     assert_eq!(image_wants(&next)["tagz"]["failed"], true);
 }
 
 #[test_id(tu9kif6)]
 #[test]
-fn sp_4pne6q_a_green_build_whose_tag_the_store_never_holds_is_failed_and_paged() {
+fn sp_4pne6q_a_green_build_whose_tag_the_store_never_holds_is_failed() {
     let (carry, unit) = building();
     let (green, _) = image_ran(&carry, &unit, 0, "");
     let late = Snapshot { now_ms: NOW + Policy::default().wall_ms + LEG_GRACE_MS + 1, ..observing(&[]) };
     let (next, acts) = decide(&carry_idle(&green), &late);
-    assert!(acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("tagz") && a.input.contains("does not hold")), "{acts:?}");
     assert!(!acts.iter().any(|a| a.effect == runtime::units::UNIT_STOP || a.effect == BUILD), "nothing runs to stop: {acts:?}");
     assert_eq!(image_wants(&next)["tagz"]["failed"], true);
-    let (_, again) = decide(&carry_idle(&next), &late);
-    assert!(!again.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("tagz")), "{again:?}");
 }
 
 /// `carry` with its round gone and only what the repo shares left, its members' refusals kept.
@@ -1619,55 +1607,13 @@ fn sp_822b8l_an_open_refusing_every_member_abandons_nothing() {
     assert_eq!((rc.state, rc.refused.len()), (State::Idle, 3));
 }
 
-/// Fails the open `n` times, each from a fresh `Opened` state carrying the previous pace.
-fn fail_opens(bodies: &[&str]) -> (Carry, Vec<Vec<String>>) {
-    let mut carry = opening();
-    let mut all = Vec::new();
-    for body in bodies {
-        let (next, acts) = on_outcome(&carry, ROUND_OPEN, false, body, &open_leg(), NOW);
-        all.push(pages(&acts).into_iter().map(|a| a.input.clone()).collect());
-        let mut again = opening();
-        again.repos.get_mut("spira").unwrap().pace = next.repos["spira"].pace.clone();
-        carry = again;
-    }
-    (carry, all)
-}
-
-#[test_id(tl09qdg)]
-#[test]
-fn sp_64x7v2_one_failed_open_does_not_page_and_a_later_open_keeps_the_count_at_zero() {
-    let (carry, all) = fail_opens(&[""]);
-    assert!(all[0].is_empty(), "{all:?}");
-    let ok = serde_json::to_string(&Opened { batch: "r9".into(), ..Opened::default() }).unwrap();
-    let (carry, _) = on_outcome(&carry, ROUND_OPEN, true, &ok, &open_leg(), NOW);
-    assert_eq!(carry.repos["spira"].pace.open_failed, 0);
-}
-
-#[test_id(tgdxksi)]
-#[test]
-fn sp_64x7v2_three_failed_opens_in_a_row_page_once_with_the_last_body() {
-    let lock = "spira: another operation holds the lock";
-    let (_, all) = fail_opens(&["a", "b", lock]);
-    assert!(all[0].is_empty() && all[1].is_empty(), "{all:?}");
-    assert_eq!(all[2].len(), 1, "{all:?}");
-    assert!(all[2][0].contains(lock), "{all:?}");
-}
-
-#[test_id(t8l169s)]
-#[test]
-fn sp_64x7v2_a_timed_out_open_page_says_it_timed_out_and_never_shows_empty_parens() {
-    let (_, all) = fail_opens(&["", "", ""]);
-    assert!(all[2][0].contains("did not answer within 30s") && !all[2][0].contains("()"), "{all:?}");
-}
-
 // --- sp-xmqd8k: a refused landing of a green round leaves the round open ---
 
 /// A landing refused for one member's change is not a red round: the round stays open with all
-/// its members, the land output is kept, no pause is written, and the page carries the refusing
-/// line and the verbs that settle it.
+/// its members, the land output is kept and no pause is written.
 #[test_id(tvs8x8p)]
 #[test]
-fn sp_xmqd8k_a_refused_landing_leaves_the_green_round_open_and_pages_the_refusing_line() {
+fn sp_xmqd8k_a_refused_landing_leaves_the_green_round_open_and_keeps_its_output() {
     let refusal = "queue.sh land-local: release c1ad5ddc failed to build or verify\nrelease: spira.task_modes names watch.perf_happy=observe, which this release does not register";
     let land = Leg { batch: "r9".into(), ..Leg::on("spira") };
     let (carry, acts) = on_outcome(&landing(), LAND, false, refusal, &land, NOW);
@@ -1676,9 +1622,6 @@ fn sp_xmqd8k_a_refused_landing_leaves_the_green_round_open_and_pages_the_refusin
     let kept = &acts.iter().find(|a| a.effect == KEEP_CERTIFY_OUTPUT).unwrap_or_else(|| panic!("output not kept: {acts:?}")).input;
     let kept: Leg = serde_json::from_str(kept).unwrap();
     assert_eq!((kept.key.as_str(), kept.why.as_str()), ("run/rounds/r9.land-1.out", refusal));
-    let page = &acts.iter().find(|a| a.effect == INBOX_APPEND).unwrap_or_else(|| panic!("no page: {acts:?}")).input;
-    assert!(page.contains("which this release does not register"), "the refusing line: {page}");
-    assert!(page.contains("queue round eject r9 <member>") && page.contains("certify") && page.contains("land"), "the next verbs: {page}");
     let rc = carry.repos.get("spira").cloned().unwrap_or_default();
     assert_eq!(rc.state, State::Idle);
     assert!(rc.paused_on.is_none(), "no pause");
@@ -2068,15 +2011,6 @@ fn sp_pi2ojm_an_opened_round_the_queue_does_not_hold_yet_is_left_waiting() {
     assert_eq!(carry.repos["spira"].state, State::Opened);
 }
 
-#[test_id(tstdd1e)]
-#[test]
-fn sp_64x7v2_adopting_a_late_opened_round_resets_the_failed_open_count() {
-    let mut carry = opened_unadvanced();
-    carry.repos.get_mut("spira").unwrap().pace.open_failed = 2;
-    let (carry, _) = decide(&carry, &queue_holds("r9", &["sp-a", "sp-b"]));
-    assert_eq!(carry.repos["spira"].pace.open_failed, 0);
-}
-
 #[test_id(tmkg1ez)]
 #[test]
 fn sp_pi2ojm_the_late_round_open_outcome_after_the_adoption_launches_no_second_leg() {
@@ -2119,33 +2053,14 @@ fn failed_assemble(carry: &Carry, err: &str) -> (Carry, Vec<Act>) {
     on_outcome(&carry, ASSEMBLE, false, err, &leg, NOW)
 }
 
-fn pages(acts: &[Act]) -> Vec<&Act> {
-    acts.iter().filter(|a| a.effect == INBOX_APPEND).collect()
-}
-
 #[test_id(tr04h4c)]
 #[test]
 fn a_failed_assemble_names_its_error_in_skip_why_from_the_first_tick() {
-    let (carry, acts) = failed_assemble(&Carry::default(), LEFTOVER);
+    let (carry, _) = failed_assemble(&Carry::default(), LEFTOVER);
     let why = carry.repos["spira"].skip_why.as_deref().expect("the failure is carried");
     assert!(why.contains(LEFTOVER), "{why}");
-    assert!(pages(&acts).is_empty(), "one failure is not yet a page");
     let (carry, _) = decide(&carry, &busy());
     assert!(carry.repos["spira"].skip_why.as_deref().unwrap_or("").contains(LEFTOVER), "the next cut does not wipe it before it runs");
-}
-
-#[test_id(tsdmrs9)]
-#[test]
-fn the_same_assemble_failure_three_ticks_running_pages_once_with_the_error() {
-    let (c1, a1) = failed_assemble(&Carry::default(), LEFTOVER);
-    let (c2, a2) = failed_assemble(&c1, LEFTOVER);
-    assert!(pages(&a1).is_empty() && pages(&a2).is_empty());
-    let (c3, a3) = failed_assemble(&c2, LEFTOVER);
-    let paged = pages(&a3);
-    assert_eq!(paged.len(), 1, "{a3:?}");
-    assert!(paged[0].input.contains(LEFTOVER), "{}", paged[0].input);
-    let (_, a4) = failed_assemble(&c3, LEFTOVER);
-    assert!(pages(&a4).is_empty(), "a fourth tick does not page again");
 }
 
 #[test_id(tlyp33r)]
@@ -2153,8 +2068,7 @@ fn the_same_assemble_failure_three_ticks_running_pages_once_with_the_error() {
 fn a_different_assemble_failure_restarts_the_count() {
     let (c1, _) = failed_assemble(&Carry::default(), LEFTOVER);
     let (c2, _) = failed_assemble(&c1, LEFTOVER);
-    let (c3, a3) = failed_assemble(&c2, "git worktree add exited 128: something else");
-    assert!(pages(&a3).is_empty(), "{a3:?}");
+    let (c3, _) = failed_assemble(&c2, "git worktree add exited 128: something else");
     assert!(c3.repos["spira"].skip_why.as_deref().unwrap().contains("something else"));
 }
 
@@ -2588,12 +2502,11 @@ fn sp_k7ltss_a_green_round_above_another_open_round_waits() {
 
 #[test_id(t4l4rwi)]
 #[test]
-fn sp_3uxw41_a_member_blocked_on_an_unlanded_dep_records_nothing_admissible() {
+fn sp_3uxw41_a_member_blocked_on_an_unlanded_dep_is_not_cut() {
     let blocked = Member { deps: vec!["sp-base".into()], ..member("sp-a", "t1") };
     let s = Snapshot { repos: [("spira".to_string(), Repo { blockers: vec!["sp-base".into()], ..repo(vec![blocked]) })].into(), now_ms: NOW, ..Default::default() };
-    let (carry, acts) = decide(&Carry::default(), &s);
+    let (_, acts) = decide(&Carry::default(), &s);
     assert!(!effects(&acts).contains(&ASSEMBLE), "{acts:?}");
-    assert_eq!(carry.repos["spira"].admissible, Vec::<String>::new());
 }
 
 #[test_id(tih6lgk)]
@@ -2618,25 +2531,6 @@ fn a_pass_with_an_empty_pool_clears_the_carried_dependency_refusals() {
     let empty = Snapshot { repos: [("spira".to_string(), repo(vec![]))].into(), now_ms: NOW, ..Default::default() };
     let (carry, _) = decide(&carry, &empty);
     assert!(carry.repos.get("spira").is_none_or(|rc| rc.blocked.is_empty()), "{:?}", carry.repos);
-}
-
-#[test_id(txk164f)]
-#[test]
-fn sp_3uxw41_an_unblocked_sifted_member_with_no_round_open_is_admissible() {
-    let s = Snapshot { repos: [("spira".to_string(), repo(vec![member("sp-a", "t1")]))].into(), now_ms: NOW, ..Default::default() };
-    let (carry, _) = decide(&Carry::default(), &s);
-    assert_eq!(carry.repos["spira"].admissible, ["sp-a"]);
-}
-
-#[test_id(t871cno)]
-#[test]
-fn sp_3uxw41_a_repo_with_its_rounds_at_max_open_records_nothing_admissible() {
-    let mut s = Snapshot { repos: [("spira".to_string(), repo(vec![member("sp-c", "t3")]))].into(), now_ms: NOW, ..Default::default() };
-    s.repos.get_mut("spira").unwrap().open_round = Some(Round { id: "r9".into(), members: vec!["sp-a".into()], head: "h0".into(), worktree: "w".into(), driven: true, phase: "certifying".into(), ..Round::default() });
-    let mut before = driving(State::Certifying, "spira.c3");
-    before.repos.get_mut("spira").unwrap().admissible = vec!["sp-c".into()];
-    let (carry, _) = decide(&before, &s);
-    assert_eq!(carry.repos["spira"].admissible, Vec::<String>::new(), "a stale answer is cleared");
 }
 
 // --- sp-29matj: a round whose pass ended with no verdict and no pass running is ended ---
@@ -2718,7 +2612,6 @@ fn sp_we0r0p_two_recorded_red_rounds_in_a_row_do_not_stop_the_lane_as_having_no_
     for id in ["r8", "r9"] {
         let snap = red_snap(id, &["sp-2ykfhe", "sp-4wxapo"], &["test-repo-check-killed.sh"], NOW);
         let (next, acts) = play_red_round(&carry, &snap);
-        assert!(!acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("ROUNDS STOPPED")), "{id}: {acts:?}");
         assert!(!acts.iter().any(|a| a.effect == PAUSE && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "stop")), "{id}: {acts:?}");
         carry = driverless_carry();
         carry.repos.get_mut("spira").unwrap().pace = next.repos["spira"].pace.clone();
@@ -2739,8 +2632,6 @@ fn sp_we0r0p_a_head_that_is_red_and_legless_again_after_its_attribution_ends_the
     let abandon: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ABANDON).unwrap_or_else(|| panic!("no abandon: {acts:?}")).input).unwrap();
     assert!(abandon.why.contains("test-repo-check-killed.sh"), "{}", abandon.why);
     assert!(acts.iter().any(|a| a.effect == PAUSE), "{acts:?}");
-    let page = acts.iter().find(|a| a.effect == INBOX_APPEND).unwrap_or_else(|| panic!("no page: {acts:?}"));
-    assert!(page.input.contains("ROUND RED") && page.input.contains("test-repo-check-killed.sh"), "{}", page.input);
     assert_eq!(next.repos["spira"].pace.infra, 0);
 }
 
@@ -2934,18 +2825,6 @@ fn a_landed_round_wakes_publish_and_a_base_moved_or_refused_land_does_not() {
     assert!(wakes(&on_outcome(&landing(), LAND, false, "refused", &land, NOW).1).is_empty());
 }
 
-#[test_id(tlk77d5)]
-#[test]
-fn a_refused_landing_page_lands_again_before_a_conditional_eject() {
-    let refusal = "queue.sh land-local: release c1ad5ddc failed to build or verify\nrelease: pre-activate: FAIL deps: bd: probe error: timed out after 10 seconds; refused";
-    let land = Leg { batch: "r9".into(), ..Leg::on("spira") };
-    let (_, acts) = on_outcome(&landing(), LAND, false, refusal, &land, NOW);
-    let page = &acts.iter().find(|a| a.effect == INBOX_APPEND).unwrap_or_else(|| panic!("no page: {acts:?}")).input;
-    let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("{s:?} missing: {page}"));
-    assert!(at("queue round land r9") < at("only if the refusing line names a member's change"), "{page}");
-    assert!(at("only if the refusing line names a member's change") < at("queue round eject r9 <member>"), "{page}");
-}
-
 #[test_id(t70zf3w)]
 #[test]
 fn sp_4pne6q_a_moved_base_neither_forgets_a_failed_tag_nor_builds_it_again() {
@@ -2981,7 +2860,7 @@ fn sp_4pne6q_a_tick_reads_a_building_image_through_unit_facts() {
     r.tick(STREAM, EventKind::new(STATE, &serde_json::to_string(&carry_idle(&carry)).unwrap())).unwrap();
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     let asked: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).collect();
-    assert!(asked.contains(&UNIT_FACTS) && asked.contains(&INBOX_APPEND) && asked.contains(&IMAGE_CLEAN), "{asked:?}");
+    assert!(asked.contains(&UNIT_FACTS) && asked.contains(&IMAGE_CLEAN), "{asked:?}");
 }
 
 #[test_id(t52r8ul)]

@@ -7,10 +7,7 @@
 //! **Code vs catalogue.** (1) The pass is per `land == queue` repo: *settle, then cut* (`batcher-cut/src/main.rs:1183-1189`).
 //! Settle forks `queue verdict <repo>` and waits on CI (`main.rs:1256-1264`) — the same machine as [[queue-step]],
 //! so this task must hand off to it, not run it. (2) The forge child is `forge pr-arm-queue` (`io.rs:1501-1515`);
-//! the PR itself is opened by `queue batch open` (`io.rs:577-580`). (3) With `SPIRA_BATCHER_FORGE_ENABLE=0`
-//! the pass returns at `main.rs:1306` before `page_held` (`main.rs:1315-1318`), so **`rounds-forge` never
-//! writes the BATCHES HELD line** its config doc promises (`spira/conf.d/SPIRA_BATCHER_FORGE_ENABLE:4`); only the
-//! retired combined `rounds` pass did. The task should restore it.
+//! the PR itself is opened by `queue batch open` (`io.rs:577-580`).
 //!
 //! ## Tick
 //!
@@ -32,20 +29,19 @@
 //!   An open batch means *no cut* (`main.rs:285-288`).
 //! - **Config (S10):** registry `land/root/landref/forge` (`main.rs:142-167`), `SPIRA_LOOM_ADDR` (`main.rs:1132`).
 //! - Git edge reads: branch tips (`io.rs:394`), `confirm_base` and `foreign_beads` (`io.rs:625-692`).
-//! - Carried, not observed: the held-page marker `run/rounds-held/<repo>` (`main.rs:1238-1253`), base-moved, conflict streaks.
+//! - Carried, not observed: base-moved, conflict streaks.
 //!
 //! ## Decide
 //!
 //! Same pure core as [[batcher-local]] (`batcher/src/core.rs:44-717`, `drive.rs:296`) minus pacing, plus
-//! `pr_record` / `opened_event` (`batcher/src/core.rs`) and the held-page rule: page once per change of the
-//! waiting set (certified and provisional) while disabled (`main.rs:1235-1254`). Carry: per repo machine state, held set,
+//! `pr_record` / `opened_event` (`batcher/src/core.rs`). Carry: per repo machine state,
 //! base-moved, conflict streaks. Fixtures: as [[batcher-local]], plus `main.rs` `drive_pass`/`plan` tests.
 //!
 //! **States:** `Idle`, `Disabled`, `Settling`, `Assembling`, `Corpus`, `Attributing`, `Opening`, `Open`.
 //!
 //! | State | Event | → State |
 //! |---|---|---|
-//! | Idle | observe: forge disabled | Disabled (`inbox.append` once per waiting set) |
+//! | Idle | observe: forge disabled | Disabled |
 //! | Disabled | observe: enabled | Idle |
 //! | Assembling | observe: assemble not in flight | Idle |
 //! | Opening | observe: batch_open not in flight | Idle |
@@ -86,14 +82,13 @@
 //! | `batcher.forge.batch_open` | forge | 120 s (unverified) | repo + head | moved member, foreign commits, batch already open (`io.rs:577-586`); runs no capture |
 //! | `batcher.forge.file` (judgement / incident) | store | 30 s | judgement ref | duplicate (`io.rs:2129`, `main.rs:461`) |
 //! | `batcher.forge.verdict_write` | store | 5 s | repo + at | — (`io.rs:1434`) |
-//! | `inbox.append` | store | 10 s | line | — |
 //!
 //! `batch.settle_wanted` is an Emit, not an effect: settlement belongs to [[queue-step]].
 //!
 //! ## Silence
 //!
-//! Idle tick with the left-out set unchanged, an open batch already being settled, or a disabled repo
-//! whose waiting set has not changed: the probe only.
+//! Idle tick with the left-out set unchanged, an open batch already being settled, or a disabled repo: the
+//! probe only.
 //!
 //! ## Replaces
 //!
@@ -118,7 +113,7 @@ use batcher_cut::attribute::Attribution;
 use runtime::units::{Exit, RanOutput, UnitRan};
 use serde::{Deserialize, Serialize};
 
-use super::batcher_local::{P2, digest, green, handle_p2, interests, left_out_note, page_line, select_split, table_step, unit_key, Assembled, On, Leg, Policy, ATTRIBUTE, leg_deadline_ms, flying_by_repo};
+use super::batcher_local::{P2, digest, green, handle_p2, interests, left_out_note, select_split, table_step, unit_key, Assembled, On, Leg, Policy, ATTRIBUTE, leg_deadline_ms, flying_by_repo};
 use super::kit::{self, Act, Cadence, Shape};
 
 pub use super::batcher_local::Member;
@@ -142,7 +137,6 @@ pub const SHOTS: &str = "batcher.forge.shots";
 pub const BATCH_OPEN: &str = "batcher.forge.batch_open";
 pub const FILE: &str = "batcher.forge.file";
 pub const VERDICT_WRITE: &str = "batcher.forge.verdict_write";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
 pub const NOTE_LEFT_OUT: &str = "batcher.forge.note_left_out";
 
 pub const CADENCE_MS: u64 = 30_000;
@@ -158,13 +152,12 @@ pub const ACTS: &[(&str, u64)] = &[
     (BATCH_OPEN, 120_000),
     (FILE, 30_000),
     (VERDICT_WRITE, 5_000),
-    (INBOX_APPEND, 10_000),
     (NOTE_LEFT_OUT, 60_000),
 ];
 pub const EMITS: &[EventKindTag] = &[SETTLE_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, ARM, FETCH, ASSEMBLE, CORPUS, WITHDRAW, SHOTS, BATCH_OPEN, FILE, VERDICT_WRITE, NOTE_LEFT_OUT, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, ARM, FETCH, ASSEMBLE, CORPUS, WITHDRAW, SHOTS, BATCH_OPEN, FILE, VERDICT_WRITE, NOTE_LEFT_OUT];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -304,8 +297,6 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 pub struct RepoCarry {
     pub state: State,
     pub round_key: Option<String>,
-    /// The waiting set last paged while disabled: page once per change of it.
-    pub held: Vec<String>,
     pub base_moved: Option<(String, u64)>,
     pub conflict_streaks: BTreeMap<String, u32>,
     /// Round keys whose cut assembled nothing: not re-cut until the pool changes.
@@ -407,7 +398,7 @@ impl Machine<'_> {
     /// Back to Idle with the round forgotten.
     fn reset(&mut self) {
         let kept = std::mem::take(&mut self.rc);
-        self.rc = RepoCarry { state: kept.state, held: kept.held, base_moved: kept.base_moved, conflict_streaks: kept.conflict_streaks, held_keys: kept.held_keys, left_noted: kept.left_noted, ..RepoCarry::default() };
+        self.rc = RepoCarry { state: kept.state, base_moved: kept.base_moved, conflict_streaks: kept.conflict_streaks, held_keys: kept.held_keys, left_noted: kept.left_noted, ..RepoCarry::default() };
     }
 
     /// The open batch holding this round's members; its `pr` is 0 until it has one.
@@ -439,18 +430,10 @@ impl Machine<'_> {
         }
         if !enabled && matches!(self.rc.state, State::Idle | State::Disabled) {
             self.go(Trigger::ForgeDisabled);
-            // `page_held` (`main.rs:1235-1254`): once per change of the waiting set, the whole pool.
-            let waiting: Vec<String> = repo.pool.iter().map(|m| m.id.clone()).collect();
-            if !waiting.is_empty() && waiting != self.rc.held {
-                let text = format!("BATCHES HELD {}: SPIRA_BATCHER_FORGE_ENABLE=0 with certified or provisional work waiting: {}", self.repo, waiting.join(","));
-                self.acts.push(Act::new(INBOX_APPEND, text.clone()).with_input(page_line(self.now_ms, &text)));
-            }
-            self.rc.held = waiting;
             return;
         }
         if self.rc.state == State::Disabled {
             self.go(Trigger::ForgeEnabled);
-            self.rc.held.clear();
         }
         match self.rc.state {
             State::Idle => self.idle(policy, repo),

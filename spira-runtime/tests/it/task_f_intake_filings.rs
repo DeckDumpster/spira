@@ -91,7 +91,7 @@ fn t3_seen_applied_acked_is_legal_and_acking_an_unapplied_filing_is_refused_nami
 #[test_id(tt60ugp)]
 #[test]
 fn t3_an_apply_is_recorded_before_the_ack_and_reads_back_as_recorded() {
-    let (next, acts) = decide(&Carry::default(), &snap(vec![filing("f1.json")], &[]));
+    let (next, acts, _) = decide(&Carry::default(), &snap(vec![filing("f1.json")], &[]));
     assert_eq!(names(&acts), [FILE]);
     assert!(next.applied.contains("h/f1.json"), "the apply is carried: {next:?}");
     let back: Carry = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
@@ -123,7 +123,7 @@ fn t4_the_module_launches_no_process() {
 #[test]
 fn t5_parity_an_applied_filing_is_never_applied_twice() {
     let carry = Carry { applied: ["h/f1.json".to_string()].into(), ..Carry::default() };
-    let (_, acts) = decide(&carry, &snap(vec![filing("f1.json")], &[]));
+    let (_, acts, _) = decide(&carry, &snap(vec![filing("f1.json")], &[]));
     assert_eq!(names(&acts), [ACK], "only acknowledged");
 }
 
@@ -131,10 +131,10 @@ fn t5_parity_an_applied_filing_is_never_applied_twice() {
 #[test]
 fn t5_parity_a_closed_bead_gets_a_new_bead_and_an_open_one_an_append() {
     let carry = Carry { beads: [("h/bug".to_string(), "sp-1".to_string())].into(), ..Carry::default() };
-    let (_, acts) = decide(&carry, &snap(vec![filing("f2.json")], &[("sp-1", false)]));
+    let (_, acts, _) = decide(&carry, &snap(vec![filing("f2.json")], &[("sp-1", false)]));
     assert_eq!(names(&acts), [FILE]);
     assert!(acts[0].input.contains("Collected from h: f2.json"), "{}", acts[0].input);
-    let (_, acts) = decide(&carry, &snap(vec![filing("f2.json")], &[("sp-1", true)]));
+    let (_, acts, _) = decide(&carry, &snap(vec![filing("f2.json")], &[("sp-1", true)]));
     assert_eq!(names(&acts), [APPEND]);
 }
 

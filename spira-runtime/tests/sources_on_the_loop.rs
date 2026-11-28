@@ -50,7 +50,7 @@ async fn no_source_has_a_thread_and_twenty_concurrent_tls_sessions_add_none() {
     let mail = dir.path().join("mail");
     let cfg = move |k: &str| -> Result<String, String> {
         Ok(match k {
-            "SPIRA_MAIL_READERS" => "concierge=inbox-append.sh".into(),
+            "SPIRA_MAIL_READERS" => "concierge=".into(),
             "SPIRA_MAIL" => mail.display().to_string(),
             "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_ARCHIVIST_IDLE" => "1".into(),
             _ => String::new(),

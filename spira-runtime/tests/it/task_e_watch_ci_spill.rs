@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex};
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::e::watch_ci_spill::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 const WF: &str = ".github/workflows/ci.yml";
 const MISSING: &str = "jobs:\n  test:\n    steps:\n      - uses: org/actions/provision@v1\n        with:\n          size: large\n";
 const COMPLIANT: &str = "jobs:\n  test:\n    steps:\n      - uses: org/actions/provision@v1\n        with:\n          spill: ec2-only\n";
 
 fn config() -> Config {
-    Config { repo_map: "fixture/repos".into(), inbox: "q/inbox".into() }
+    Config { repo_map: "fixture/repos".into() }
 }
 
 fn repo(sha: &str, workflow: &str) -> Repo {
@@ -27,14 +27,14 @@ fn world(repos: Vec<Repo>) -> Arc<Mutex<Snapshot>> {
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
     let (_, stream, kind) = WatchCiSpill::boot();
-    let mut r = TaskRig::new(seed, WatchCiSpill::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(INBOX_APPEND, |l| Ok(l.into()));
+    let mut r = TaskRig::new(seed, WatchCiSpill::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(WATCH_PUBLISH, |l| Ok(l.into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
     r
 }
 
 fn said(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+    crate::said(r)
 }
 
 fn carry(r: &TaskRig) -> Carry {
@@ -66,15 +66,15 @@ fn t2_repos_at_their_seen_sha_journal_nothing() {
 
 #[test_id(t1rasqa)]
 #[test]
-fn t3_a_repo_is_seen_at_its_sha_and_a_violation_is_said_once() {
+fn t3_a_repo_is_seen_at_its_sha_and_a_violation_is_published_once() {
     let w = world(vec![repo("a1", MISSING)]);
     let mut r = rig(1, w.clone());
     assert_eq!(carry(&r).seen.get("spira").map(String::as_str), Some("a1"), "unseen → seen(sha)");
-    assert_eq!(said(&r).len(), 1, "violation absent → said");
+    assert_eq!(said(&r).len(), 1, "violation absent → published");
     *w.lock().unwrap() = Snapshot { repos: vec![repo("a2", MISSING)] };
     r.advance(CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
-    assert_eq!(said(&r).len(), 1, "said → said records nothing");
+    assert_eq!(said(&r).len(), 1, "held → held publishes nothing");
     assert_eq!(carry(&r).seen.get("spira").map(String::as_str), Some("a2"));
 }
 
@@ -96,9 +96,9 @@ fn t5_the_lines_are_the_ones_ci_spill_guard_wrote() {
     assert!(violations(WF, COMPLIANT).is_empty());
     assert_eq!(violations(WF, MISSING).len(), 1);
     let r = rig(1, world(vec![repo("a1", MISSING)]));
-    assert_eq!(said(&r), ["1970-01-01T00:00:00Z [watch:ci-spill-guard] CI SPILL: law-buy-capacity-rather-than-wait: spira:.github/workflows/ci.yml:4: provision has no spill: input; override: spill: ec2-only (at local/main)"]);
+    assert_eq!(said(&r), ["CI SPILL: law-buy-capacity-rather-than-wait: spira:.github/workflows/ci.yml:4: provision has no spill: input; override: spill: ec2-only (at local/main)"]);
     let r = rig(1, world(vec![Repo { name: "deck".into(), ref_: None, sha: None, workflows: None }]));
-    assert_eq!(said(&r), ["1970-01-01T00:00:00Z [watch:ci-spill-guard] CI SPILL: deck has no resolvable landing ref; its workflows are unchecked"]);
+    assert_eq!(said(&r), ["CI SPILL: deck has no resolvable landing ref; its workflows are unchecked"]);
 }
 
 #[test_id(tro0cix)]
@@ -110,7 +110,6 @@ fn t7_the_shell_loop_it_replaced_is_gone() {
     for kept in ["scan)", "--gate)"] {
         assert!(arm(kept), "the {kept} arm is gone");
     }
-    assert!(!script.contains("SPIRA_CONCIERGE_INBOX"), "the script writes the inbox; only `inbox.append` may");
     for gone in ["watch)", "pass)", "health)"] {
         assert!(!arm(gone), "the {gone} arm is still dispatched");
     }
@@ -129,7 +128,7 @@ fn violation_said() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&violation_said(), NAME);
-    assert_eq!(rows, ["said", "seen/spira", "watch"]);
+    assert_eq!(rows, ["seen/spira", "watch"]);
 }
 
 #[test_id(t3fuo5f)]

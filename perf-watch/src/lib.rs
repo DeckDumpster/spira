@@ -5,7 +5,6 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use inbox_rules::Sink;
 use spira_otel::metrics::{MetricsSink, Point};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -272,41 +271,7 @@ pub fn alarm_key(line: &str) -> String {
     line.split_whitespace().take(3).collect::<Vec<_>>().join(" ").trim_end_matches(':').to_string()
 }
 
-/// The Concierge inbox line for one alarm: `<UTC ISO time> [watch:perf-watch] <alarm>`.
-pub fn inbox_line(epoch: u64, alarm: &str) -> String {
-    let (days, rem) = (epoch / 86400, epoch % 86400);
-    let z = days as i64 + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z [watch:perf-watch] {alarm}\n", rem / 3600, rem % 3600 / 60, rem % 60)
-}
-
-pub fn append_inbox(sink: &Sink, line: &str) {
-    if sink.inbox.as_os_str().is_empty() {
-        return;
-    }
-    if let Err(e) = sink.record(line.strip_suffix('\n').unwrap_or(line)) {
-        eprintln!("perf-watch: {e}");
-    }
-}
-
-/// The sink for a run: the configured inbox, unless `--inbox` names another file. That one is
-/// not the Concierge inbox, so nothing is announced for it.
-pub fn inbox_sink(mut configured: Sink, named: Option<std::path::PathBuf>) -> Sink {
-    if let Some(path) = named.filter(|p| *p != configured.inbox) {
-        configured.inbox = path;
-        configured.bus = inbox_rules::Bus::Off;
-    }
-    configured
-}
-
-/// A plain append of a finished line to a log that is not the inbox.
+/// A plain append of a finished line to a log.
 pub fn append_line(path: &str, line: &str) {
     if path.is_empty() {
         return;
@@ -460,50 +425,23 @@ mod tests {
         (lines, r.asked_stats)
     }
 
-    #[test_id(tm9rj3r)]
+    #[test_id(tdiyp5g)]
     #[test]
-    fn inbox_line_stamps_utc_and_tags_the_watcher() {
-        assert_eq!(inbox_line(1_791_748_794, "PERF SLOW x 9ms"), "2026-10-11T19:59:54Z [watch:perf-watch] PERF SLOW x 9ms\n");
-        assert_eq!(inbox_line(0, "a"), "1970-01-01T00:00:00Z [watch:perf-watch] a\n");
-    }
-
-    #[test_id(taabh1i)]
-    #[test]
-    fn a_standing_alarm_is_one_inbox_row_and_returns_after_the_remind_interval() {
+    fn a_standing_alarm_is_printed_once_and_returns_after_the_remind_interval() {
         let clock = Stub { now: Cell::new(0), epoch: Cell::new(1_000_000) };
         let probes = parse_probes(PROBES).unwrap();
         let cfg = Settings { budget_ms: 500, interval_secs: 0, remind_secs: 1800 };
-        let dir = testkit::TempDir::new("perf-inbox");
-        let inbox = dir.path().join("inbox");
-        let sink = Sink { inbox: inbox.clone(), cursor: dir.path().join("cursor"), bus: inbox_rules::Bus::Off, name: "perf-watch".into() };
         let mut health = Health::default();
-        let pass_at = |epoch: u64, health: &mut Health| {
+        let mut pass_at = |epoch: u64| {
             clock.epoch.set(epoch);
             let mut r = Scripted { clock: &clock, costs: [("list".to_string(), 730), ("show".to_string(), 1), ("gone".to_string(), 0)].into(), stats: STATS.into(), asked_stats: false };
-            let out = run_pass(&cfg, &probes, &["stats".to_string()], health, &clock, &mut r).unwrap();
-            for l in &out.lines {
-                append_inbox(&sink, &inbox_line(epoch, l));
-            }
-            *health = out.health;
+            let out = run_pass(&cfg, &probes, &["stats".to_string()], &health, &clock, &mut r).unwrap();
+            health = out.health;
+            out.lines.len()
         };
-        let rows = || std::fs::read_to_string(&inbox).unwrap_or_default().lines().count();
-        pass_at(1_000_000, &mut health);
-        pass_at(1_000_300, &mut health);
-        assert_eq!(rows(), 1, "a standing alarm is one row, not one per pass");
-        pass_at(1_001_900, &mut health);
-        assert_eq!(rows(), 2, "still over the limit 30 minutes on, it is raised again");
-    }
-
-    #[test_id(tduekw2)]
-    #[test]
-    fn only_the_configured_inbox_is_announced() {
-        let configured = Sink { inbox: "concierge".into(), cursor: "cursor".into(), bus: inbox_rules::Bus::Configured, name: "perf-watch".into() };
-        for named in [None, Some("concierge".into())] {
-            let same = inbox_sink(configured.clone(), named);
-            assert_eq!((same.inbox.to_str(), &same.bus), (Some("concierge"), &inbox_rules::Bus::Configured));
-        }
-        let other = inbox_sink(configured, Some("scratch".into()));
-        assert_eq!((other.inbox.to_str(), &other.bus), (Some("scratch"), &inbox_rules::Bus::Off));
+        assert_eq!(pass_at(1_000_000), 1);
+        assert_eq!(pass_at(1_000_300), 0, "a standing alarm is one line, not one per pass");
+        assert_eq!(pass_at(1_001_900), 1, "still over the limit 30 minutes on, it is raised again");
     }
 
     #[test_id(tw6opme)]

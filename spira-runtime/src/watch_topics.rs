@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use inbox_rules::level;
-pub use inbox_rules::Report;
+use spira_pub::report::level;
+pub use spira_pub::report::Report;
 use spira_pub::{Class, Publisher};
 
 use crate::watchers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
@@ -179,7 +179,7 @@ fn bounded(held: Vec<Standing>) -> Vec<Standing> {
     kept
 }
 
-/// An inbox line less its leading `<iso>` stamp and `[tag]`, whichever it has.
+/// A stamped line less its leading `<iso>` stamp and `[tag]`, whichever it has.
 pub fn unstamped(line: &str) -> &str {
     let stamped = line.split_once(' ').filter(|(first, _)| first.ends_with('Z') && first.starts_with(|c: char| c.is_ascii_digit()));
     let line = stamped.map_or(line, |(_, rest)| rest);

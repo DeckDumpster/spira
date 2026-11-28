@@ -102,8 +102,7 @@ impl Finding {
     }
 }
 
-/// Hands a detector's condition to the Concierge inbox as one deduplicated note
-/// (`incident.sh alarm`), never a bead. 
+/// Holds a detector's condition on its alarm topic (`incident.sh alarm`), never a bead.
 pub fn alarm(incident_sh: &str, f: &Finding) -> bool {
     run_verb(incident_sh, "alarm", f).is_some()
 }
@@ -166,8 +165,8 @@ pub enum AlarmOutcome {
     Failed,
 }
 
-/// `alarm`, reporting whether a new inbox note was written or the condition was already
-/// noted within the reminder interval.
+/// `alarm`, reporting whether the condition was newly noted or was already noted within the
+/// reminder interval.
 pub fn alarm_outcome(incident_sh: &str, f: &Finding) -> AlarmOutcome {
     match run_verb(incident_sh, "alarm", f) {
         None => AlarmOutcome::Failed,

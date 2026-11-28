@@ -17,7 +17,7 @@ fn asked(r: &TaskRig, effect: &str) -> usize {
 mod bead_sweep {
     use super::*;
     use spira_runtime::watchers::bead_sweep::*;
-    use spira_runtime::watchers::INBOX_APPEND;
+    use spira_runtime::watchers::WATCH_PUBLISH;
 
     fn sweep() -> BeadSweep {
         BeadSweep { interval_ms: 1000, ask_label: "ask".into(), home_repo: "spira".into(), hold_min: 30, rework_min: 5, cert_min: 5, wait_min: 45, batch_min: 60, stop_review_secs: 3600 }
@@ -28,7 +28,7 @@ mod bead_sweep {
     }
 
     fn rig(world: Arc<Mutex<Vec<Row>>>) -> TaskRig {
-        TaskRig::new(1, sweep().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { rows: world.lock().unwrap().clone(), ..Snapshot::default() }).unwrap())).double(INBOX_APPEND, |_| Ok(String::new()))
+        TaskRig::new(1, sweep().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { rows: world.lock().unwrap().clone(), ..Snapshot::default() }).unwrap())).double(WATCH_PUBLISH, |_| Ok(String::new()))
     }
 
     fn start(r: &mut TaskRig) {
@@ -55,10 +55,10 @@ mod bead_sweep {
         let world = Arc::new(Mutex::new(vec![poisoned("sp-a")]));
         let mut r = rig(world.clone());
         start(&mut r);
-        assert_eq!(asked(&r, INBOX_APPEND), 1);
+        assert_eq!(asked(&r, WATCH_PUBLISH), 1);
         *world.lock().unwrap() = vec![poisoned("sp-a"), poisoned("sp-b")];
         restart(&mut r);
-        assert_eq!(asked(&r, INBOX_APPEND), 2, "sp-a said again, or sp-b missed");
+        assert_eq!(asked(&r, WATCH_PUBLISH), 2, "sp-a published again, or sp-b missed");
     }
 
     #[test_id(toee2h3)]
@@ -73,6 +73,6 @@ mod bead_sweep {
         restart(&mut r);
         *world.lock().unwrap() = vec![poisoned("sp-a")];
         r.advance(1000).unwrap();
-        assert_eq!(asked(&r, INBOX_APPEND), 2);
+        assert_eq!(asked(&r, WATCH_PUBLISH), 3, "set, cleared, set again");
     }
 }

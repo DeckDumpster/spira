@@ -38,8 +38,8 @@
 //!
 //! Today the line goes to `run/escape-census.log`. The contract keeps the log as the read contract
 //! (appended by the effect). **Proposed:** since the header calls MAPPING GAP trending to zero
-//! "the convergence metric" (`:13-14`) but nothing reads the log, either route the line to the
-//! inbox (`inbox.append`) or retire the unit (P5). Default here: keep the log append, flag for Ryan.
+//! "the convergence metric" (`:13-14`) but nothing reads the log, either publish the line
+//! or retire the unit (P5). Default here: keep the log append, flag for Ryan.
 //!
 //! ## Silence
 //!

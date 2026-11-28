@@ -15,7 +15,7 @@
 //!
 //! - A `Timer` fires every 300 s; the first fire is at boot + 300 s.
 //! - Single-flight.
-//! - Today every log row is polled. A later wake on `inbox.append` / log-append effects is possible but not required.
+//! - Today every log row is polled. A later wake on log-append effects is possible but not required.
 //!
 //! ## Observe
 //!

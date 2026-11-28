@@ -208,7 +208,6 @@ pub static TASKS: &[Task] = &[
             (asks_verify::CHECK, |e, _, s| asks_verify::run(e, s)),
             (asks_verify::CLOSE, |e, _, s| asks_verify::run(e, s)),
             (asks_verify::WITHDRAW, |e, _, s| asks_verify::run(e, s)),
-            (asks_verify::NOTE, |e, _, s| asks_verify::run(e, s)),
         ],
         keys: &[asks_verify::KEYS],
         build: build::<AsksVerify>,

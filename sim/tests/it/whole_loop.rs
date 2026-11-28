@@ -83,7 +83,6 @@ struct Lc {
     dwarves: BTreeMap<String, u64>,
     items: BTreeMap<String, String>,
     released: std::collections::BTreeSet<String>,
-    pages: Vec<String>,
 }
 
 impl Lc {
@@ -459,15 +458,6 @@ fn doubles(w: &Arc<World>) -> Doubles {
             f(&w, input)
         })
     };
-    let d = d.double(bl::INBOX_APPEND, {
-        let w = w.clone();
-        move |line| {
-            if let Some((_, page)) = line.split_once("[watch:rounds] ") {
-                w.lc.lock().unwrap_or_else(|e| e.into_inner()).pages.push(page.to_string());
-            }
-            Ok(String::new())
-        }
-    });
     let d = on(d, sc::OBSERVE, |w, _| sentinel_observe(w));
     let d = on(d, sc::UNIT_START, sentinel_unit_start);
     let d = on(d, sift::OBSERVE, |w, _| sift_observe(w));
@@ -500,8 +490,6 @@ struct Run {
     effects: Vec<(String, Vec<String>)>,
     /// Every request id a committed turn resolved, in order.
     resolved: Vec<String>,
-    /// The batcher's pages, without their stamp.
-    pages: Vec<String>,
     /// The store-class effects the cold store refused, by name.
     cold_refused: Vec<String>,
 }
@@ -622,7 +610,6 @@ impl Rig {
             round_open: lc.round.is_some(),
             effects: effects_of(&journal.history()),
             resolved: self.mem.commits().into_iter().flat_map(|t| t.resolved).collect(),
-            pages: lc.pages.clone(),
             cold_refused: self.world.cold_refused.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
@@ -944,28 +931,26 @@ fn the_checks_see_an_effect_lost_at_a_restart() {
 // --- the restart every landing performs: scheduler and lifecycle store restarted together ---------
 
 /// What the loop does once recovered: where the uninterrupted run ends, no round abandoned or
-/// re-driven, no page the uninterrupted run did not raise, and no effect left without an outcome.
+/// re-driven, and no effect left without an outcome.
 fn assert_recovers(base: &Run, r: &Run, at: &str) {
     if let Err(why) = converged(r, base) {
         panic!("{at}: {why}");
     }
-    assert_eq!(r.pages, base.pages, "{at}: no page the uninterrupted run did not raise");
     for name in [bl::WITHDRAW, bl::ABANDON, bl::PAUSE, bl::REDRIVE] {
         assert!(!r.asked.iter().any(|n| n == name), "{at}: {name} was asked: {}", dump(r));
     }
     assert_no_process(r);
 }
 
-/// J1: the store applied `land` and the scheduler died before it heard: the round ends landed with no page.
+/// J1: the store applied `land` and the scheduler died before it heard: the round ends landed.
 #[test_id(tn8ed8r)]
 #[test]
-fn a_restart_after_land_applied_ends_the_round_landed_without_a_landing_refused_page() {
+fn a_restart_after_land_applied_ends_the_round_landed() {
     let base = run(12, GREEN2());
     let r = run_interrupted(12, GREEN2(), Interrupt { crash: Some(Crash { double: "batcher_land", after: LAND_WRITES }), ..Interrupt::default() });
     assert!(r.crashed.is_some(), "the scheduler died after land applied");
     let lost = r.trace.iter().filter(|e| e.1 == bl::STREAM && e.2 == runtime::EFFECT_TIMED_OUT && e.3 == runtime::engine::LOST_AT_RESTART).count();
     assert!(lost >= 1, "the restart closed the unanswered land as lost at restart: {}", dump(&r));
-    assert!(!r.pages.iter().any(|p| p.contains("LANDING REFUSED")), "{:?}", r.pages);
     assert_recovers(&base, &r, "crash after land applied");
     for b in BEADS {
         assert_eq!(r.states[b], BeadState::Landed, "{b}: {}", dump(&r));

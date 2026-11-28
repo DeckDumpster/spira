@@ -1,5 +1,5 @@
 //! `queue round` (DESIGN.md §2.2): one world of fakes, a real scratch directory for the
-//! round record, the markers round-duty reads and the certificate land-local checks.
+//! round record, the markers it writes and the certificate land-local checks.
 
 use super::*;
 
@@ -134,7 +134,7 @@ fn open_certify_land_is_one_round_the_whole_way() {
     );
     assert!(
         marker(&t, &batch, "running").exists(),
-        "round-duty sees a round in flight"
+        "a round is in flight"
     );
 
     let out = t.io.out.borrow().len();

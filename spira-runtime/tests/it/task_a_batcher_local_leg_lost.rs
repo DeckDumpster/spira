@@ -120,7 +120,7 @@ fn a_round_open_with_no_driver_after_its_one_redrive_is_abandoned_not_paged() {
     }
     assert_eq!(all.iter().filter(|a| *a == REDRIVE).count(), 1, "re-driven once: {all:?}");
     assert_eq!(all.iter().filter(|a| *a == ABANDON).count(), 1, "then abandoned: {all:?}");
-    assert!(!all.contains(&INBOX_APPEND.to_string()) && !all.contains(&FILE.to_string()), "an abandoned round pages nobody as open: {all:?}");
+    assert!(!all.contains(&FILE.to_string()), "an abandoned round is filed as nobody's: {all:?}");
 }
 
 #[test_id(tee5d5k)]
@@ -177,14 +177,12 @@ fn abandon_undriven(mut carry: Carry, id: &str, from: u64) -> (Carry, Vec<Act>, 
 
 #[test_id(ttpq7n2)]
 #[test]
-fn a_second_undriven_round_abandoned_in_a_row_writes_the_stop_before_it_pages() {
+fn a_second_undriven_round_abandoned_in_a_row_writes_the_stop() {
     let (carry, first, t) = abandon_undriven(Carry::default(), "r8", NOW);
     assert!(!names(&first).contains(&PAUSE), "{first:?}");
     let (_, second, _) = abandon_undriven(carry, "r9", t);
     let n = names(&second);
-    let stop = second.iter().position(|a| a.effect == PAUSE && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "stop")).unwrap_or_else(|| panic!("no stop written: {n:?}"));
-    let page = second.iter().position(|a| a.effect == INBOX_APPEND && a.input.contains("ROUNDS STOPPED spira:")).unwrap_or_else(|| panic!("no page: {n:?}"));
-    assert!(stop < page, "the stop is written before the page: {n:?}");
+    assert!(second.iter().any(|a| a.effect == PAUSE && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "stop")), "no stop written: {n:?}");
 }
 
 #[test_id(tf5r0a4)]
@@ -214,13 +212,12 @@ fn certify_faults(mut carry: Carry, id: &str, at: u64) -> (Carry, Vec<Act>) {
 
 #[test_id(tvqxvx3)]
 #[test]
-fn two_different_rounds_that_each_fault_still_write_the_stop_and_page() {
+fn two_different_rounds_that_each_fault_still_write_the_stop() {
     let (carry, first) = certify_faults(Carry::default(), "r8", NOW);
     assert!(!names(&first).contains(&PAUSE), "{first:?}");
     let (_, second) = certify_faults(carry, "r9", NOW + 5 * TICK);
     let n = names(&second);
     assert!(second.iter().any(|a| a.effect == PAUSE && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "stop")), "{n:?}");
-    assert!(second.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("ROUNDS STOPPED spira:")), "{n:?}");
 }
 
 #[test_id(t2sa4ug)]
@@ -228,7 +225,7 @@ fn two_different_rounds_that_each_fault_still_write_the_stop_and_page() {
 fn the_same_round_faulting_twice_counts_once_and_stops_nothing() {
     let (carry, _) = certify_faults(Carry::default(), "r9", NOW);
     let (carry, again) = certify_faults(carry, "r9", NOW + 5 * TICK);
-    assert!(!names(&again).contains(&PAUSE) && !names(&again).contains(&INBOX_APPEND), "{again:?}");
+    assert!(!names(&again).contains(&PAUSE), "{again:?}");
     assert_eq!(carry.repos["spira"].pace.infra, 1);
 }
 

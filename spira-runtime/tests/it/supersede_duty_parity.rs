@@ -1,7 +1,4 @@
-//! For one fixture world, supersede-duty.sh and the supersede-duty handler leave the same rows in
-//! the Concierge inbox and make the same writes. The script is the oracle: it runs unmodified
-//! against stubbed `spira-lc` and `bdq`; the handler runs on a virtual clock against a fake
-//! spira-lc socket serving the same state, `bd-supersede` and `bd-note` doors included.
+//! supersede-duty is hosted by spira-runtime, not by a watchd row.
 
 use std::fs;
 
@@ -12,7 +9,7 @@ fn the_watchers_manifest_no_longer_carries_the_row() {
         fs::read_to_string(testkit::manifest_dir().join("../spira/watchers"))
             .unwrap();
     assert!(
-        manifest.lines().any(|l| l.starts_with("concierge-inbox|")),
+        manifest.lines().any(|l| l.starts_with("perf-watch|")),
         "the scan must be able to see a row"
     );
     assert!(

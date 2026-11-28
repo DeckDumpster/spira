@@ -57,7 +57,7 @@
 //!   `mending` (`sift/src/machine.rs:18-31`); cap `SEND_BACK_CAP = 3` (`sl:16`). A conflict is never
 //!   counted (`sl:229-230`, `249`).
 //! - **Config pinned** (S10): `SPIRA_RUN`, `SPIRA_LC_TIMEOUT`, `SPIRA_WIKI`, `SPIRA_IDENTITY_PROJECTS`,
-//!   `SPIRA_CONCIERGE_INBOX` (`rs:33-49`); the repo registry (`rs:56`).
+//!   the repo registry (`rs:56`).
 //! - **Fixtures**: `sift/src/tests.rs` (29 tests), `sift/src/identity.rs` (6), `rs:677-738` (4).
 //!
 //! ## Act
@@ -70,7 +70,6 @@
 //! | `sift.record_pass` | store | 10 s | `<id>:<tip>:Sifted` | skipped when `sifted_tip == tip` (`rs:189-193`); a bead out of the pool states records none (`rs:643-652`); a moved tip (store) |
 //! | `sift.supersede` | store | 10 s | `<id>:superseded-by:<keeper>` | the store's close refusals; today `spira-lc close --superseded-by` via `spira-store/src/lifecycle_row.rs:293-318` |
 //! | `sift.record` | — (carry) | — | `<id>:<event>:<tip>` | a move the `Sifted` machine refuses (`sift/src/machine.rs:89-100`) — an `Emit`, not an effect |
-//! | `inbox.append` | host | 10 s | line text | — the `SIFT superseded / sent / REPEAT` lines, today appended straight to the inbox file (`rs:195-212`) |
 //!
 //! Store writes go through LcClient `event bead <id> --expect <state> --version <v> --actor sift`
 //! (`rs:603-622`), which is the refusal that matters: a moved bead fails the CAS.
@@ -86,7 +85,7 @@
 //! `spira-sift-prod.{service,timer}`; children per pass: `timeout spira-lc` list/show/plan/event/close
 //! (`rs:238-244`, ~2 + 2 per member), `timeout queue batch show` (`rs:517-523`), `bash bead.sh amend`
 //! (`rs:666`), git `for-each-ref`/`fetch`/`rev-parse`/`merge-tree`/`commit-tree`/`diff`/`patch-id`/`log`.
-//! The catalogue omits `bead.sh` and the direct inbox write. Retires `run/sift/{events,send-backs}`
+//! The catalogue omits `bead.sh`. Retires `run/sift/{events,send-backs}`
 //! into carried state.
 //!
 //! ## The port
@@ -130,18 +129,17 @@ pub const NOTE: &str = "sift.note";
 pub const SEND_BACK: &str = "sift.send_back";
 pub const RECORD_PASS: &str = "sift.record_pass";
 pub const SUPERSEDE: &str = "sift.supersede";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
 
 pub const CADENCE_MS: u64 = 60_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 120_000;
 /// `SEND_BACK_CAP` (`sift/src/lib.rs:16`).
 pub const SEND_BACK_CAP: u8 = sift::SEND_BACK_CAP as u8;
 
-pub const ACTS: &[(&str, u64)] = &[(FETCH_BASE, 60_000), (NOTE, 10_000), (SEND_BACK, 10_000), (RECORD_PASS, 10_000), (SUPERSEDE, 10_000), (INBOX_APPEND, 10_000)];
+pub const ACTS: &[(&str, u64)] = &[(FETCH_BASE, 60_000), (NOTE, 10_000), (SEND_BACK, 10_000), (RECORD_PASS, 10_000), (SUPERSEDE, 10_000)];
 /// `work.submitted` goes to both batchers when a pass is recorded: the bead is cuttable now.
 pub const EMITS: &[EventKindTag] = &[RECORD, kit::WORK_SUBMITTED];
-pub const EFFECTS: &[&str] = &[OBSERVE, FETCH_BASE, NOTE, SEND_BACK, RECORD_PASS, SUPERSEDE, INBOX_APPEND];
-pub const KEYS: &[&str] = &["SPIRA_RUN", "SPIRA_LC_TIMEOUT", "SPIRA_WIKI", "SPIRA_IDENTITY_PROJECTS", "SPIRA_CONCIERGE_INBOX", "SPIRA_REPO_MAP"];
+pub const EFFECTS: &[&str] = &[OBSERVE, FETCH_BASE, NOTE, SEND_BACK, RECORD_PASS, SUPERSEDE];
+pub const KEYS: &[&str] = &["SPIRA_RUN", "SPIRA_LC_TIMEOUT", "SPIRA_WIKI", "SPIRA_IDENTITY_PROJECTS", "SPIRA_REPO_MAP"];
 pub const UNREGISTERED: &[&str] = &[];
 
 pub const SHAPE: Shape = Shape { name: NAME, stream: STREAM, tick: TICK, state: STATE, observe: OBSERVE, observe_deadline_ms: OBSERVE_DEADLINE_MS };
@@ -366,11 +364,10 @@ impl sift::Store for CarryStore {
 }
 
 /// The screen's writes, recorded as acts in the order it made them.
-struct Recorded<'a> {
+struct Recorded {
     acts: Vec<Act>,
     tips: BTreeMap<String, String>,
     sifted: BTreeMap<String, String>,
-    stamp: &'a str,
 }
 
 /// What a store write's runner needs.
@@ -383,17 +380,15 @@ pub struct Write {
     pub keeper: String,
     /// The note the send-back stands on, recorded as its `send-back` fact once it is sent.
     pub brief: String,
-    /// The inbox line to write once the store has applied the send-back.
-    pub told: String,
 }
 
-impl Recorded<'_> {
+impl Recorded {
     fn push(&mut self, effect: &str, key: String, w: Write) {
         self.acts.push(Act::new(effect, key).with_input(serde_json::to_string(&w).unwrap_or_default()));
     }
 }
 
-impl sift::Acts for Recorded<'_> {
+impl sift::Acts for Recorded {
     fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
         let tip = self.tips.get(id).cloned().unwrap_or_default();
         self.push(NOTE, format!("{id}:{tip}:note"), Write { id: id.into(), tip, text: text.into(), ..Write::default() });
@@ -425,28 +420,6 @@ impl sift::Acts for Recorded<'_> {
         }
         Ok(())
     }
-
-    fn tell(&mut self, msg: &str) {
-        let line = format!("{} [watch:sift] {msg}", self.stamp);
-        if let Some(act) = self.acts.last_mut().filter(|a| a.effect == SEND_BACK) {
-            if let Ok(mut w) = serde_json::from_str::<Write>(&act.input) {
-                if msg.starts_with(&format!("SIFT sent {} ", w.id)) {
-                    w.told = line;
-                    act.input = serde_json::to_string(&w).unwrap_or_default();
-                    return;
-                }
-            }
-        }
-        self.acts.push(Act::new(INBOX_APPEND, &line).with_input(line));
-    }
-}
-
-/// `%Y%m%dT%H%M%SZ` of `ms`, the stamp the inbox's other writers use.
-fn stamp(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (y, m, d) = crate::watchers::civil((secs / 86_400) as i64);
-    let t = secs % 86_400;
-    format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z", t / 3600, t % 3600 / 60, t % 60)
 }
 
 /// `sift::screen` over the snapshot: supersede, send back, record a pass, or hold out. A repo
@@ -456,7 +429,6 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let store = CarryStore { carry: RefCell::new(carry.clone()) };
     let mut acts = vec![];
     for (name, repo) in &snap.repos {
-        let stamp = stamp(repo.read_at_ms);
         let pool = repo.pool();
         if pool.is_empty() {
             continue;
@@ -469,7 +441,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         let by_tip = pool.iter().chain(&open).map(|c| (c.tip.clone(), c.id.clone())).collect();
         let probe = SnapProbe { repo, by_tip };
         let sifted = repo.rows.iter().filter_map(|r| r.sifted_tip.clone().map(|t| (r.id.clone(), t))).collect();
-        let mut rec = Recorded { acts: vec![], tips: pool.iter().map(|c| (c.id.clone(), c.tip.clone())).collect(), sifted, stamp: &stamp };
+        let mut rec = Recorded { acts: vec![], tips: pool.iter().map(|c| (c.id.clone(), c.tip.clone())).collect(), sifted };
         let refused: BTreeMap<String, Option<(Sifted, String)>> = pool
             .iter()
             .filter(|c| repo.candidates.get(&c.id).is_some_and(|f| store.carry.borrow().sent.get(&c.id).is_some_and(|a| a.tip == c.tip && a.base == f.base)))
@@ -569,7 +541,6 @@ impl Handler for Sift {
             let Ok(w) = serde_json::from_str::<Write>(&spec.input) else { return vec![] };
             let ok = ev.kind.tag == EFFECT_SUCCEEDED;
             let why = if ev.kind.body.is_empty() { format!("timed out after {} ms", spec.deadline_ms) } else { ev.kind.body.clone() };
-            let line = |msg: String| Act::new(INBOX_APPEND, format!("{} {}", w.id, msg)).with_input(format!("{} [watch:sift] {msg}", stamp(ev.at)));
             let mut next = carry.clone();
             let settle = |next: &mut Carry, outcome: Outcome| {
                 if let Some(a) = next.sent.get_mut(&w.id).filter(|a| a.tip == w.tip) {
@@ -581,17 +552,14 @@ impl Handler for Sift {
                 match (held, ok) {
                     (Some(act), true) => vec![act],
                     (Some(_), false) => {
-                        settle(&mut next, Outcome::Failed(why.clone()));
-                        vec![line(format!("SIFT held {} at {}: evidence note failed: {why}", w.id, w.tip))]
+                        settle(&mut next, Outcome::Failed(why));
+                        vec![]
                     }
                     (None, _) => vec![],
                 }
-            } else if ok {
-                settle(&mut next, Outcome::Applied);
-                Some(w.told.clone()).filter(|t| !t.is_empty()).map(|t| Act::new(INBOX_APPEND, &t).with_input(t)).into_iter().collect()
             } else {
-                settle(&mut next, Outcome::Failed(why.clone()));
-                vec![line(format!("SIFT could not send {} to REWORK at {}: {why}", w.id, w.tip))]
+                settle(&mut next, if ok { Outcome::Applied } else { Outcome::Failed(why) });
+                vec![]
             };
             return kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
         }

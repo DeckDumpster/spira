@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use runtime::taskrig::{assert_deterministic, TaskRig, DAY_MS};
 use spira_runtime::tasks::e::watch_throughput::*;
 use spira_runtime::watch_topics::Change;
-use spira_runtime::watchers::{Activation, INBOX_APPEND, WATCH_PUBLISH};
+use spira_runtime::watchers::{Activation, WATCH_PUBLISH};
 
 const NOW: u64 = 3 * 86_400;
 
@@ -40,7 +40,6 @@ fn unticked(world: Arc<Mutex<Snapshot>>) -> TaskRig {
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
         .double(FILE, |_| Ok("filed".into()))
         .double(CLEAR, |_| Ok("cleared".into()))
-        .double(INBOX_APPEND, |_| Ok("appended".into()))
         .double(WATCH_PUBLISH, |_| Ok("published".into()));
     r.clock.advance_to(NOW * 1000);
     r
@@ -70,8 +69,9 @@ fn changes(r: &TaskRig) -> Vec<Change> {
     r.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
 }
 
-fn lines(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+/// The one-off reports published, which no topic holds.
+fn reports(r: &TaskRig) -> Vec<String> {
+    changes(r).into_iter().filter_map(|c| c.event.map(|e| e.text)).collect()
 }
 
 fn subjects(c: &Change) -> (Vec<&str>, Vec<&str>) {
@@ -89,8 +89,6 @@ fn a_stall_held_over_three_passes_is_one_publish_and_the_clearing_pass_clears_it
     let v = &said[0].set["alpha"];
     assert!(v.text.starts_with("P0 alpha: landing stalled"), "{v:?}");
     assert_eq!((v.level.as_str(), v.since, v.at), ("P0", NOW, NOW));
-    assert_eq!(lines(&r).len(), 1);
-    assert!(lines(&r)[0].ends_with(&v.text), "the topic says the inbox line, untagged: {:?}", lines(&r));
     r.advance(60 * CADENCE_MS).unwrap();
     assert_eq!(changes(&r).len(), 1, "an hour on it is still the one value");
     pass(&mut r, &w, quiet());
@@ -151,9 +149,9 @@ fn a_passed_round_a_refused_record_and_a_dependency_wait_are_no_conditions() {
     let mut r = start(r);
     r.advance(2 * CADENCE_MS).unwrap();
     for said in ["round b-1 passed", "round record refused clearing", "beta: landing waits on a dependency"] {
-        assert!(lines(&r).iter().any(|l| l.contains(said)), "{said} is still said: {:?}", lines(&r));
+        assert!(reports(&r).iter().any(|l| l.contains(said)), "{said} is reported: {:?}", reports(&r));
     }
-    assert_eq!(changes(&r), vec![]);
+    assert!(changes(&r).iter().all(|c| c.set.is_empty() && c.clear.is_empty()), "{:?}", changes(&r));
 }
 
 #[test_id(tv6zp55)]

@@ -6,7 +6,6 @@ DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_TASK_MODES:=
 asks.moot=act
 asks.verify=act
-asks=act
 batcher.forge=act
 batcher.local=act
 bead-sweep=act
@@ -56,7 +55,6 @@ reconcile.heimdall=act
 reconcile.section=act
 reconciler-flow=act
 reconciler=act
-round-duty=act
 roundvm.ami_prune=act
 roundvm.drain=act
 roundvm.section=act

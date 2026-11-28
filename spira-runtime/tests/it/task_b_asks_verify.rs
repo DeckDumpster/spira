@@ -58,14 +58,14 @@ fn t4_its_effects_are_runnable_and_the_handler_module_spawns_nothing() {
 
 #[test_id(tej7plz)]
 #[test]
-fn t5_a_satisfied_ask_closes_with_the_old_reason_and_a_mislabelled_epic_is_said_once() {
+fn t5_a_satisfied_ask_closes_with_the_old_reason_and_a_mislabelled_epic_is_published_once() {
     let h = t::handler::<H>(SET);
     let c = Carry { asks: BTreeMap::from([("sp-a".to_string(), Phase::Checking)]), ..Carry::default() };
     let (_, acts) = task::decide(&h.cfg, &c, &checked("sp-a", 0), TICK).unwrap();
     assert!(acts[0].input.contains("Verified already done") && acts[0].input.contains("exit 0"), "{acts:?}");
     let snap = Snapshot { asks: vec![], mislabelled: vec![("sp-e".into(), "epic".into(), "an epic with the ask label".into())], ..Snapshot::default() };
     let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap.clone()), TICK).unwrap();
-    assert_eq!(names(&acts).into_iter().filter(|n| *n != spira_runtime::watchers::WATCH_PUBLISH).collect::<Vec<_>>(), [task::NOTE]);
+    assert_eq!(names(&acts), [spira_runtime::watchers::WATCH_PUBLISH]);
     let (_, acts) = task::decide(&h.cfg, &c, &Input::Observed(snap), 2 * TICK).unwrap();
     assert!(acts.is_empty(), "an unchanged mislabelled set is silent: {acts:?}");
 }
@@ -79,14 +79,14 @@ fn mislabelled_epic() -> Snapshot {
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rig = t::rig::<H>(1, SET, &json(&mislabelled_epic()));
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&rig, task::NAME);
-    for want in ["mislabelled_seen", "asks/sp-a", "checks/sp-a"] {
+    for want in ["watch", "asks/sp-a", "checks/sp-a"] {
         assert!(rows.iter().any(|k| k == want), "{want} in {rows:?}");
     }
 }
 
 #[test_id(ti1yi9j)]
 #[test]
-fn a_boot_repeats_no_mislabelled_note_and_misses_none() {
+fn a_boot_repeats_no_mislabelled_publish_and_misses_none() {
     let both = Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "an epic with the ask label".into()), ("sp-f".into(), "epic".into(), "another".into())], ..mislabelled_epic() };
     t::assert_boot_matches_an_unstopped_run::<H>(SET, vec![json(&mislabelled_epic()), json(&both)], |_| {});
 }
@@ -128,13 +128,12 @@ fn failed(effect: &str, body: &str) -> Input<Snapshot> {
 
 #[test_id(tcfu2ue)]
 #[test]
-fn decide_asks_a_lost_close_withdraw_or_note_again_and_still_reads_a_failure_as_before() {
+fn decide_asks_a_lost_close_or_withdraw_again_and_still_reads_a_failure_as_before() {
     let h = t::handler::<H>(SET);
     let carry = |phase| Carry { asks: BTreeMap::from([("sp-a".to_string(), phase)]), ..Carry::default() };
-    for (effect, phase) in [(task::CLOSE, Phase::Satisfied), (task::WITHDRAW, Phase::Closed), (task::NOTE, Phase::Closed)] {
+    for (effect, phase) in [(task::CLOSE, Phase::Satisfied), (task::WITHDRAW, Phase::Closed)] {
         assert_eq!(task::decide(&h.cfg, &carry(phase), &lost(effect, "in"), TICK).unwrap(), (carry(phase), asked_again(effect, "in")), "{effect}");
     }
     assert_eq!(task::decide(&h.cfg, &carry(Phase::Satisfied), &failed(task::CLOSE, "sp-a: why"), TICK).unwrap(), (carry(Phase::StillOpen), vec![]));
     assert_eq!(task::decide(&h.cfg, &carry(Phase::Closed), &failed(task::WITHDRAW, "sp-a: why"), TICK).unwrap(), (Carry::default(), vec![]));
-    assert_eq!(task::decide(&h.cfg, &carry(Phase::Closed), &failed(task::NOTE, "sp-a: why"), TICK).unwrap(), (carry(Phase::Closed), vec![]));
 }
