@@ -103,7 +103,10 @@ the bead's brief requires.
 `gate_compile_check`, `store`, `duckdb`, `events_probe`, `failed_units`, `orphan_units`
 (same section, "systemd units"), `snapshot_fresh` ("the cockpit"), `operator_channel`,
 `concierge_singleton`. Each is a free function `check_<name>(&dyn World) -> Vec<Line>`,
-callable on its own — `run()` is only the printer and tallier.
+callable on its own — `run()` is only the printer and tallier. The "concierge" section also
+runs `channel_managed_settings` (the root-owned file admits the channel) and
+`channel_plugin_installed` (`claude plugin list --json` shows the plugin, read from the current
+release); neither answers for the other. Both only warn while install is running.
 
 ## 5. Schema
 

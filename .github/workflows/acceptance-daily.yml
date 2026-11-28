@@ -138,7 +138,7 @@ jobs:
         run: |
           sudo install -D -m 0644 spira/claude-plugins/managed-settings.json /etc/claude-code/managed-settings.json
           if ! command -v claude >/dev/null 2>&1; then
-            printf '#!/bin/sh\n[ "$1" = plugin ] && exit 0\nexit 127\n' | sudo install -m 0755 /dev/stdin /usr/local/bin/claude
+            sudo install -m 0755 spira/acceptance-claude-stub.sh /usr/local/bin/claude
           fi
 
       - uses: ./.github/actions/release-toolchain
