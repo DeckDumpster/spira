@@ -1,4 +1,5 @@
-//! A program whose output outgrows the pipe buffer still finishes inside its deadline.
+//! `SysProc` on real processes: pipes, deadlines and the process group it owns.
+//! Exception to law-a-unit-test-calls-no-binary: spawning `sh` is the code under test.
 
 use runtime::ports::{Proc, ProcSpec, SysProc};
 use std::time::Duration;
@@ -74,4 +75,20 @@ fn what_an_exited_child_left_running_in_its_group_is_killed() {
     assert_eq!(out.code, Some(3));
     let pid = String::from_utf8(out.stdout).unwrap();
     assert!(gone(&pid), "backgrounded sleep {pid} outlived the call");
+}
+
+#[test_id(tc4e6ia)]
+#[test]
+fn a_setsid_holder_of_the_pipes_survives_and_does_not_turn_the_exit_into_an_error() {
+    let dir = testkit::TempDir::new("sys-proc-setsid");
+    let file = dir.join("pid").display().to_string();
+    // sh exits only once the holder has written its pid, so it has left the group before the group is killed.
+    let mut s = spec(&format!("setsid sh -c 'echo $$ > {file}; exec sleep 300' & while [ ! -s {file} ]; do sleep 0.01; done; echo started; exit 3"));
+    s.deadline = Duration::from_secs(2);
+    let result = SysProc.run(&s);
+    // Succeeds only if the holder is still there to be killed.
+    let survived = SysProc.run(&spec(&format!("kill -9 $(cat {file})"))).unwrap().code == Some(0);
+    let out = result.unwrap();
+    assert_eq!((out.code, out.stdout.as_slice()), (Some(3), b"started\n".as_slice()));
+    assert!(survived, "the setsid holder did not outlive the call");
 }
