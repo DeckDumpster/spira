@@ -161,14 +161,14 @@ const STILL_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDAL
 const NOW_MS: u64 = 10_000_000_000;
 
 /// A builder `sp-a` whose lease runs `lease_ahead` seconds past now, with a still file whose
-/// transcript was last written `quiet` seconds ago.
+/// tree stopped moving `quiet` seconds ago.
 fn still_builder(run: &std::path::Path, lease_ahead: i64, quiet: i64) {
     let now = (NOW_MS / 1000) as i64;
     std::fs::create_dir_all(run.join("dwarf")).unwrap();
     let pidfile = run.join("dwarf-builder-sp-a.pid");
     std::fs::write(&pidfile, "1\n").unwrap();
     std::fs::write(hel::reap::lease_file(&pidfile), (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + lease_ahead).to_string()).unwrap();
-    std::fs::write(run.join("dwarf/sp-a.still"), serde_json::json!({ "since": now - quiet, "transcript": now - quiet, "last": "cargo test" }).to_string()).unwrap();
+    std::fs::write(run.join("dwarf/sp-a.still"), serde_json::json!({ "since": now - quiet, "at": now, "command": "cargo test", "command_secs": quiet + 30 }).to_string()).unwrap();
 }
 
 fn observed(run: &std::path::Path) -> Snapshot {

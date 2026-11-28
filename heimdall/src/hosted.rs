@@ -27,8 +27,21 @@ pub struct Readings {
     pub strands: Vec<String>,
     /// Per repo, its newest gate-run rows first.
     pub gate_runs: Vec<(String, Vec<serde_json::Value>)>,
-    /// (bead, last command, transcript's last write) of each live builder whose commands are idle.
-    pub stills: Vec<(String, String, i64)>,
+    /// Each live builder whose command tree has stopped moving.
+    pub stills: Vec<Still>,
+}
+
+/// A builder's `<bead>.still` file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Still {
+    pub bead: String,
+    /// The command line of the tree's newest process.
+    pub command: String,
+    /// When the tree last stopped moving, epoch seconds.
+    pub since: i64,
+    /// How long `command` had run when the file was last written.
+    pub command_secs: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,12 +104,13 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
             out.push(crate::streak::firing_noverdict(repo, &s));
         }
     }
-    for (bead, command, written) in &r.stills {
-        if r.now - written > th.still_secs {
+    for Still { bead, command, since, command_secs } in &r.stills {
+        if r.now - since > th.still_secs {
+            let (running, silent) = (age(*command_secs), age(r.now - since));
             out.push(Firing {
                 key: format!("builder-still:{bead}"),
-                title: format!("{bead}: a live builder has written nothing for {} and its commands use no CPU", age(r.now - written)),
-                evidence: format!("BEAD      {bead}\nLAST ACTION {command}\nSTILL     {} since the transcript was last written\nTHRESHOLD {}s\n\nThe lease renews while this holds, so only this alert says the session is not moving.", age(r.now - written), th.still_secs),
+                title: format!("{bead}: `{command}` has run {running} and its command tree has written nothing for {silent}"),
+                evidence: format!("BEAD      {bead}\nCOMMAND   {command}\nRUNNING   {running}\nNO OUTPUT {silent}\nTHRESHOLD {}s\n\nThe lease renews while this holds, so only this alert says the session is not moving.", th.still_secs),
             });
         }
     }
@@ -147,14 +161,30 @@ mod tests {
         assert!(keys(4).is_empty());
     }
 
+    fn still(bead: &str, command: &str, since: i64, command_secs: i64) -> Still {
+        Still { bead: bead.into(), command: command.into(), since, command_secs }
+    }
+
     // covers: UC-ops-detection-remediation-18
     #[test_id(tcu8d3n)]
     #[test]
-    fn an_idle_builder_past_the_threshold_fires_naming_bead_and_command() {
-        let r = Readings { now: 1_000, sentinel_armed: true, stills: vec![("sp-a".into(), "cargo test".into(), 800), ("sp-b".into(), "x".into(), 900)], ..Readings::default() };
-        let f = classify(&r, &TH);
+    fn a_silent_builder_past_the_threshold_fires_naming_the_command_and_both_ages() {
+        let binary = "target/debug/deps/spira_runtime-0123456789abcdef --lib";
+        let r = Readings { now: 10_000, sentinel_armed: true, stills: vec![still("sp-a", binary, 10_000 - 960, 1_860), still("sp-b", "x", 9_900, 100)], ..Readings::default() };
+        let f = classify(&r, &Thresholds { still_secs: 900, ..TH });
         assert_eq!(f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["builder-still:sp-a"]);
-        assert!(f[0].evidence.contains("LAST ACTION cargo test") && f[0].evidence.contains("sp-a") && f[0].title.contains("3m"), "{f:?}");
+        assert_eq!(f[0].title, format!("sp-a: `{binary}` has run 31m and its command tree has written nothing for 16m"));
+        for line in ["BEAD      sp-a", &format!("COMMAND   {binary}"), "RUNNING   31m", "NO OUTPUT 16m", "THRESHOLD 900s"] {
+            assert!(f[0].evidence.lines().any(|l| l == line), "{line}: {f:?}");
+        }
+    }
+
+    // covers: UC-ops-detection-remediation-18
+    #[test_id(tl11iup)]
+    #[test]
+    fn the_threshold_measures_the_silence_not_the_commands_age() {
+        let r = Readings { now: 10_000, sentinel_armed: true, stills: vec![still("sp-a", "cargo test", 10_000 - 600, 3_000)], ..Readings::default() };
+        assert_eq!(classify(&r, &Thresholds { still_secs: 900, ..TH }), []);
     }
 
     const TH: Thresholds = Thresholds { pass_stale: 900, mirror_stale: 90_000, restart_threshold: 5, restart_window: 3600, red_streak: 4, noverdict_streak: 4, still_secs: 180 };

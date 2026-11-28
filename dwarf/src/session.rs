@@ -202,10 +202,13 @@ pub trait Beat: Send + Sync {
     fn fuse(&self) -> String;
     /// `trace_last`, first `n` bytes.
     fn trace_last(&self, n: usize) -> String;
-    /// utime+stime, in clock ticks, summed over the descendants of `agent` (not `agent`
-    /// itself); `None` when it has none.
-    fn descendant_ticks(&self, agent: i32) -> Option<u64> {
-        descendant_ticks(agent)
+    /// The descendants of `agent` (not `agent` itself).
+    fn descendants(&self, agent: i32) -> Vec<Proc> {
+        descendants(agent)
+    }
+    /// How long `p` has been running at beat `now`, in seconds.
+    fn age_secs(&self, p: &Proc, _now: i64) -> i64 {
+        age_since_boot_ticks(p.start)
     }
     /// Renew the claim's lease to `lease_until` (epoch seconds), once per beat while the
     /// session runs: the lifecycle row's `spira-lc renew` (sp-2jf0a). False ends the
@@ -232,44 +235,80 @@ pub trait Beat: Send + Sync {
 /// capacity slot free within this window.
 const IDENTITY_TTL_FLOOR: i64 = 90;
 
-/// utime+stime of every descendant of `agent`, from `/proc/<pid>/stat`.
-pub fn descendant_ticks(agent: i32) -> Option<u64> {
-    fn walk(pid: u32, out: &mut Vec<u32>) {
+/// One process under the agent, as `/proc` tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: u32,
+    /// `stat` field 22: clock ticks after boot. With `pid`, names the process across reuse.
+    pub start: u64,
+    /// Bytes it has written, to files, pipes and sockets alike; `None` when unreadable.
+    pub wchar: Option<u64>,
+    pub argv: String,
+}
+
+const ARGV_MAX: usize = 200;
+
+/// `None` when the process is gone.
+fn read_proc(pid: u32) -> Option<Proc> {
+    let file = |name: &str| std::fs::read(format!("{}/{pid}/{name}", system_paths::PROC)).ok();
+    let stat = String::from_utf8_lossy(&file("stat")?).into_owned();
+    // Field 3 is the first after the parenthesised name.
+    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    let wchar = file("io").and_then(|io| String::from_utf8_lossy(&io).lines().find_map(|l| l.strip_prefix("wchar:")?.trim().parse().ok()));
+    let cmdline = file("cmdline").unwrap_or_default();
+    let mut argv: String = String::from_utf8_lossy(&cmdline).trim_end_matches('\0').chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut cut = ARGV_MAX.min(argv.len());
+    while !argv.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    argv.truncate(cut);
+    Some(Proc { pid, start, wchar, argv })
+}
+
+pub fn descendants(agent: i32) -> Vec<Proc> {
+    fn walk(pid: u32, out: &mut Vec<Proc>) {
         for c in spira_config::bounded::children(pid) {
-            out.push(c);
+            out.extend(read_proc(c));
             walk(c, out);
         }
     }
-    let mut pids = Vec::new();
-    walk(u32::try_from(agent).ok()?, &mut pids);
-    if pids.is_empty() {
-        return None;
+    let mut out = Vec::new();
+    if let Ok(pid) = u32::try_from(agent) {
+        walk(pid, &mut out);
     }
-    let ticks = |pid: &u32| -> Option<u64> {
-        let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-        let mut f = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
-        Some(f.next()?.parse::<u64>().ok()? + f.next()?.parse::<u64>().ok()?)
-    };
-    Some(pids.iter().filter_map(ticks).sum())
+    out
 }
 
-fn clock_ticks_per_sec() -> u64 {
+fn age_since_boot_ticks(start: u64) -> i64 {
     // SAFETY: sysconf reads a constant.
-    u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100).max(1)
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100).max(1);
+    let up = std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok().and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok());
+    up.map_or(0, |up| (up as i64 - (start / hz) as i64).max(0))
 }
 
-/// Under 5% of one core over `secs`.
-fn idle_over(ticks: u64, secs: u64, hz: u64) -> bool {
-    ticks * 20 < secs.max(1) * hz
+/// Whether the reading shows a new process, or output from one that was there before.
+fn tree_moved(before: &[Proc], now: &[Proc]) -> bool {
+    let (mut was, mut is) = (0u64, 0u64);
+    for p in now {
+        let Some(old) = before.iter().find(|o| (o.pid, o.start) == (p.pid, p.start)) else { return true };
+        if let (Some(a), Some(b)) = (old.wchar, p.wchar) {
+            was = was.saturating_add(a);
+            is = is.saturating_add(b);
+        }
+    }
+    is > was
+}
+
+/// `sleep <N>`, whole seconds.
+fn declared_sleep(argv: &str) -> Option<i64> {
+    let (prog, secs) = argv.split_once(' ')?;
+    (Path::new(prog).file_name()? == "sleep").then(|| secs.parse().ok())?
 }
 
 /// What the previous beat saw, to tell a still session from a quiet one.
 struct Seen {
-    ticks: Option<u64>,
-    at: i64,
+    procs: Vec<Proc>,
     progress: u64,
-    /// The beat epoch at which `progress` last moved.
-    moved: i64,
     since: Option<i64>,
 }
 
@@ -300,35 +339,35 @@ impl Heartbeat {
         self.run.join("dwarf").join(format!("{}.still", self.bead))
     }
 
-    /// The session is still when its descendants exist, its transcript has gained only client
-    /// heartbeats since the last beat, they used under 5% of a core in that time and it is not
-    /// in a harness wait. Not the mtime: the client's heartbeats move it while a command hangs.
+    /// The session is still when its descendants exist and, since the last beat, none is new,
+    /// none has written, the transcript has gained only client heartbeats, none is inside a
+    /// declared sleep and it is not in a harness wait. CPU is not an input: a hung test can spin
+    /// and a healthy wait can idle. Not the mtime: the client's heartbeats move it while a
+    /// command hangs.
     fn watch_still(&self, b: &dyn Beat, stop: &Stop, now: i64, seen: &mut Seen) {
         let progress = b.trace_progress();
-        let unwritten = progress == seen.progress;
-        let moved = if unwritten { seen.moved } else { now };
         let agent = stop.pgid.load(Ordering::SeqCst);
-        let ticks = if agent > 0 { b.descendant_ticks(agent) } else { None };
-        let idle = match (ticks, seen.ticks) {
-            (Some(t), Some(p)) if t >= p => idle_over(t - p, (now - seen.at).max(1) as u64, clock_ticks_per_sec()),
-            _ => false,
-        };
-        let still = idle && unwritten && stop.harness_wait.load(Ordering::SeqCst) == 0;
-        *seen = Seen { ticks, at: now, progress, moved, since: if still { seen.since.or(Some(now)) } else { None } };
+        let procs = if agent > 0 { b.descendants(agent) } else { Vec::new() };
+        let moved = progress != seen.progress || tree_moved(&seen.procs, &procs);
+        let sleeping = procs.iter().any(|p| declared_sleep(&p.argv).is_some_and(|n| b.age_secs(p, now) < n));
+        // The newest process is the one the command is waiting on: the test binary, not its shell.
+        let newest = procs.iter().max_by_key(|p| (!p.argv.is_empty(), p.start, p.pid));
+        let still = newest.filter(|_| !moved && !sleeping && stop.harness_wait.load(Ordering::SeqCst) == 0);
+        let since = still.map(|_| seen.since.unwrap_or(now));
         let file = self.still_file();
-        match seen.since {
-            Some(since) if since == now => {
-                let doc = serde_json::json!({ "since": since, "transcript": moved, "last": b.trace_last(200) });
-                if let Some(p) = file.parent() {
-                    let _ = std::fs::create_dir_all(p);
+        match (still, since) {
+            (Some(p), Some(since)) => {
+                let doc = serde_json::json!({ "since": since, "at": now, "command": p.argv, "command_secs": b.age_secs(p, now) });
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
                 }
                 let _ = util::write_atomic(&file, doc.to_string().as_bytes());
             }
-            Some(_) => {}
-            None => {
+            _ => {
                 let _ = std::fs::remove_file(&file);
             }
         }
+        *seen = Seen { procs, progress, since };
     }
 
     fn identity_pidfile(&self) -> PathBuf {
@@ -357,7 +396,7 @@ impl Heartbeat {
         self.write_lease(deadline);
         self.renew_identity(session_start);
         let _still = StillFile(self.still_file());
-        let mut seen = Seen { ticks: None, at: session_start, progress: b.trace_progress(), moved: session_start, since: None };
+        let mut seen = Seen { procs: Vec::new(), progress: b.trace_progress(), since: None };
         loop {
             let t = Instant::now();
             while t.elapsed() < self.every {
@@ -457,10 +496,9 @@ mod tests {
         dispositions: Mutex<Vec<(String, String)>>,
         /// The beat (1-based) from which `sent_back` answers `Some(..)` (0: never).
         sent_back_at: usize,
-        /// What each `descendant_ticks` call answers (the last repeats); empty: no descendants.
-        ticks: Mutex<Vec<Option<u64>>>,
-        /// Read the real process table instead of `ticks`.
-        real_ticks: bool,
+        /// What each `descendants` call answers (the last repeats); empty: no descendants. A
+        /// fake process's `start` is the beat epoch it started at.
+        procs: Mutex<Vec<Vec<Proc>>>,
         /// The still file's text as each renewal found it.
         still_seen: Mutex<Vec<Option<String>>>,
         run: PathBuf,
@@ -480,16 +518,16 @@ mod tests {
                 _ => Renewal::Refused,
             }
         }
-        fn descendant_ticks(&self, agent: i32) -> Option<u64> {
-            if self.real_ticks {
-                return descendant_ticks(agent);
-            }
-            let mut t = self.ticks.lock().unwrap();
-            if t.len() > 1 {
-                t.remove(0)
+        fn descendants(&self, _agent: i32) -> Vec<Proc> {
+            let mut p = self.procs.lock().unwrap();
+            if p.len() > 1 {
+                p.remove(0)
             } else {
-                t.first().copied().flatten()
+                p.first().cloned().unwrap_or_default()
             }
+        }
+        fn age_secs(&self, p: &Proc, now: i64) -> i64 {
+            now - p.start as i64
         }
         fn sent_back(&self) -> Option<String> {
             let n = *self.beats.lock().unwrap() as usize;
@@ -828,57 +866,106 @@ mod tests {
         Heartbeat { bead: "sp-a".into(), rune: "builder".into(), run: d.to_path_buf(), lease_s: 6000, every: Duration::from_millis(1), wall_min: 10_000 }
     }
 
-    fn idle_then(n: usize) -> Vec<Option<u64>> {
-        vec![Some(7); n]
+    fn proc(pid: u32, start: i64, wchar: u64, argv: &str) -> Proc {
+        Proc { pid, start: start as u64, wchar: Some(wchar), argv: argv.into() }
     }
 
-    #[test_id(tyxnk9r)]
-    #[test]
-    fn a_sleeping_child_of_the_agent_leaves_a_still_file_that_a_return_removes() {
-        let d = tmp("still-real");
-        let mut agent = std::process::Command::new("sh").args(["-c", "sleep 30 & echo up; wait"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(agent.stdout.take().unwrap()), &mut String::new()).unwrap();
-        let stop = Stop::default();
-        stop.pgid.store(agent.id() as i32, Ordering::SeqCst);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 4, real_ticks: true, run: d.to_path_buf(), ..Default::default() };
-        assert_eq!(still_hb(&d).run(&b, &stop, &AtomicBool::new(false)), None);
-        let _ = agent.kill();
-        let _ = agent.wait();
-        let seen = b.still_seen.lock().unwrap().clone();
-        let doc: serde_json::Value = serde_json::from_str(seen.last().unwrap().as_deref().expect("a sleeping child is still")).unwrap();
-        assert_eq!((doc["transcript"].as_i64(), doc["last"].as_str()), (Some(60), Some("{\"type\":\"assistant\"}")));
-        assert!(doc["since"].as_i64().unwrap() > 0);
-        assert!(!d.join("dwarf/sp-a.still").exists(), "the heartbeat's end removes it");
+    fn silent_tree() -> Vec<Vec<Proc>> {
+        vec![vec![proc(7, 60, 10, "target/debug/deps/hung-0123456789abcdef")]]
     }
 
-    #[test_id(tn6w0ea)]
-    #[test]
-    fn a_spinning_child_of_the_agent_is_read_as_cpu_and_counts_as_busy() {
-        let mut agent = std::process::Command::new("sh").args(["-c", "(while :; do :; done) & echo up; wait"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(agent.stdout.take().unwrap()), &mut String::new()).unwrap();
-        let pid = agent.id() as i32;
-        let first = loop {
-            match descendant_ticks(pid) {
-                Some(t) if t > 0 => break t,
-                _ => std::thread::yield_now(),
-            }
-        };
-        let _ = agent.kill();
-        let _ = agent.wait();
-        assert!(first > 0);
-        assert!(!idle_over(100, 1, 100), "a full core for a second is busy");
-        assert!(idle_over(499, 100, 100) && !idle_over(500, 100, 100), "5% of a core is the line");
-    }
+    /// The first beat's epoch: the fake clock steps 60s a call and the session start takes one.
+    const FIRST_BEAT: i64 = 120;
 
-    #[test_id(tf0u3kx)]
-    #[test]
-    fn a_busy_child_leaves_no_still_file() {
-        let d = tmp("still-busy");
+    /// Runs `beats` beats of a quiet transcript over the tree `at(beat epoch)` answers, and
+    /// returns each beat's epoch with the still file as that beat left it.
+    fn watch(name: &str, beats: usize, at: impl Fn(i64) -> Vec<Proc>) -> Vec<(i64, Option<serde_json::Value>)> {
+        let d = tmp(name);
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let busy = (0..8).map(|n| Some(n * 6000)).collect();
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 8, ticks: Mutex::new(busy), run: d.to_path_buf(), ..Default::default() };
+        let epochs: Vec<i64> = (0..beats as i64).map(|n| FIRST_BEAT + 60 * n).collect();
+        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: beats, procs: Mutex::new(epochs.iter().map(|&t| at(t)).collect()), run: d.to_path_buf(), ..Default::default() };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
-        assert!(b.still_seen.lock().unwrap().iter().all(Option::is_none));
+        let seen = b.still_seen.lock().unwrap();
+        assert_eq!(seen.len(), beats);
+        epochs.into_iter().zip(seen.iter().map(|s| s.as_deref().map(|s| serde_json::from_str(s).unwrap()))).collect()
+    }
+
+    fn files(seen: &[(i64, Option<serde_json::Value>)]) -> Vec<&serde_json::Value> {
+        seen.iter().filter_map(|(_, f)| f.as_ref()).collect()
+    }
+
+    #[test_id(tyi99lu)]
+    #[test]
+    fn a_long_test_run_that_keeps_starting_binaries_and_writing_leaves_no_still_file() {
+        let seen = watch("still-suites", 20, |t| {
+            let nth = (t - FIRST_BEAT) / 180;
+            vec![proc(10, FIRST_BEAT - 1200, t as u64, "cargo test -p a -p b"), proc(100 + nth as u32, FIRST_BEAT + 180 * nth, 5, "target/debug/deps/a-0123456789abcdef")]
+        });
+        assert_eq!(files(&seen), Vec::<&serde_json::Value>::new());
+    }
+
+    #[test_id(tjt538d)]
+    #[test]
+    fn a_load_wait_loop_leaves_no_still_file() {
+        let seen = watch("still-loadwait", 20, |t| vec![proc(10, FIRST_BEAT, 5, "bash -c while load>30; do sleep 10; done"), proc(t as u32, t, 0, "sleep 10")]);
+        assert_eq!(files(&seen), Vec::<&serde_json::Value>::new());
+    }
+
+    // The submit polls once a minute against a 30s beat, so every other beat finds it silent:
+    // each such still period ends at the next beat, before it has any age.
+    #[test_id(twcq8vg)]
+    #[test]
+    fn a_submit_polling_the_forge_never_builds_up_a_still_period() {
+        let seen = watch("still-submit", 50, |t| vec![proc(10, FIRST_BEAT, ((t - FIRST_BEAT) / 120) as u64, "work submit")]);
+        assert!(files(&seen).iter().all(|f| f["since"] == f["at"]), "{:?}", files(&seen));
+        assert!(seen.windows(2).all(|w| w[0].1.is_none() || w[1].1.is_none()), "the next beat removes the file");
+    }
+
+    #[test_id(t8xwmmw)]
+    #[test]
+    fn a_sleep_is_a_declared_wait_until_its_seconds_have_passed() {
+        let seen = watch("still-sleep", 51, |_| vec![proc(10, FIRST_BEAT, 5, "sleep 1500")]);
+        for (t, file) in &seen {
+            assert_eq!(file.is_some(), t - FIRST_BEAT >= 1500, "at age {}", t - FIRST_BEAT);
+        }
+        let (t, last) = seen.last().unwrap();
+        assert_eq!(t - FIRST_BEAT, 3000);
+        assert_eq!(last.as_ref().unwrap(), &serde_json::json!({ "since": FIRST_BEAT + 1500, "at": t, "command": "sleep 1500", "command_secs": 3000 }));
+    }
+
+    #[test_id(t9wr5dh)]
+    #[test]
+    fn a_silent_test_binary_is_still_and_the_file_names_it_and_both_ages() {
+        let binary = "target/debug/deps/spira_runtime-0123456789abcdef --lib";
+        // The shell pipeline started first; the binary is the newest and is what the file names.
+        let seen = watch("still-hung", 17, |_| vec![proc(10, FIRST_BEAT, 50, "cargo test -p spira-runtime --lib"), proc(11, FIRST_BEAT, 0, "grep test"), proc(12, FIRST_BEAT + 5, 9, binary)]);
+        assert_eq!(seen[0].1, None, "its first sighting is a new process");
+        let (t, last) = seen.last().unwrap();
+        assert_eq!(last.as_ref().unwrap(), &serde_json::json!({ "since": FIRST_BEAT + 60, "at": t, "command": binary, "command_secs": t - (FIRST_BEAT + 5) }));
+        assert!(t - (FIRST_BEAT + 60) >= 900);
+    }
+
+    #[test_id(t442n53)]
+    #[test]
+    fn the_heartbeats_end_removes_the_still_file() {
+        let d = tmp("still-end");
+        let stop = recording_stop(PLACEHOLDER_PGID);
+        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 4, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
+        still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
+        assert!(b.still_seen.lock().unwrap().last().unwrap().is_some());
+        assert!(!d.join("dwarf/sp-a.still").exists());
+    }
+
+    #[test_id(tds2j1d)]
+    #[test]
+    fn the_proc_reader_sees_this_process_write_and_keeps_its_start() {
+        let pid = std::process::id();
+        let before = read_proc(pid).unwrap();
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(system_paths::DEV_NULL).unwrap(), &[0u8; 4096]).unwrap();
+        let after = read_proc(pid).unwrap();
+        assert!(after.wchar.unwrap() >= before.wchar.unwrap() + 4096, "{before:?} {after:?}");
+        assert_eq!(after.start, before.start);
+        assert!(!after.argv.is_empty() && after.argv.len() <= ARGV_MAX && !after.argv.contains('\0'), "{after:?}");
     }
 
     #[test_id(t8mhq2w)]
@@ -897,7 +984,7 @@ mod tests {
         let d = tmp("still-hwait");
         let stop = recording_stop(PLACEHOLDER_PGID);
         let _wait = stop.harness_waiting(1);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 6, ticks: Mutex::new(idle_then(1)), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 6, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         assert!(b.still_seen.lock().unwrap().iter().all(Option::is_none));
     }
@@ -907,7 +994,7 @@ mod tests {
     fn a_transcript_write_removes_the_still_file() {
         let d = tmp("still-write");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5, 5, 5, 5, 9]), progress: Mutex::new(vec![5, 5, 5, 5, 9]), fuse: "?".into(), stop_after: 6, ticks: Mutex::new(idle_then(1)), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat { mtimes: Mutex::new(vec![5, 5, 5, 5, 9]), progress: Mutex::new(vec![5, 5, 5, 5, 9]), fuse: "?".into(), stop_after: 6, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         let seen: Vec<bool> = b.still_seen.lock().unwrap().iter().map(Option::is_some).collect();
         assert_eq!(seen, [false, true, true, false, true, true], "cleared by the write at beat 4, a fresh still period from beat 5: {seen:?}");
@@ -915,29 +1002,17 @@ mod tests {
 
     fn still_epochs(b: &FakeBeat) -> Vec<Option<i64>> {
         let seen = b.still_seen.lock().unwrap();
-        seen.iter().map(|s| s.as_deref().map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["transcript"].as_i64().unwrap())).collect()
+        seen.iter().map(|s| s.as_deref().map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["since"].as_i64().unwrap())).collect()
     }
 
-    #[test_id(ttfok8l)]
+    #[test_id(ta7d2hb)]
     #[test]
-    fn heartbeat_only_writes_leave_a_still_file_aged_from_the_last_progress() {
+    fn heartbeat_only_writes_leave_a_still_period_dated_from_its_first_beat() {
         let d = tmp("still-heartbeats");
         let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new((0..40).map(|n| 5 + 30 * n).collect()), progress: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 4, ticks: Mutex::new(idle_then(1)), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat { mtimes: Mutex::new((0..40).map(|n| 5 + 30 * n).collect()), progress: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 4, procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
-        // The first beat has no earlier CPU reading; the session started at epoch 60.
-        assert_eq!(still_epochs(&b), [None, Some(60), Some(60), Some(60)]);
-    }
-
-    #[test_id(tmki4mp)]
-    #[test]
-    fn a_still_file_is_aged_from_the_beat_that_last_saw_progress() {
-        let d = tmp("still-epoch");
-        let stop = recording_stop(PLACEHOLDER_PGID);
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), progress: Mutex::new(vec![5, 5, 9]), fuse: "?".into(), stop_after: 4, ticks: Mutex::new(idle_then(1)), run: d.to_path_buf(), ..Default::default() };
-        still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
-        // Progress moves at the second beat, epoch 180.
-        assert_eq!(still_epochs(&b), [None, None, Some(180), Some(180)]);
+        assert_eq!(still_epochs(&b), [None, Some(180), Some(180), Some(180)]);
     }
 
     #[test_id(tq2n8ds)]
@@ -946,7 +1021,7 @@ mod tests {
         let d = tmp("still-lapse");
         let stop = recording_stop(PLACEHOLDER_PGID);
         let hb = Heartbeat { lease_s: 150, ..still_hb(&d) };
-        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "0".into(), ticks: Mutex::new(idle_then(1)), run: d.to_path_buf(), ..Default::default() };
+        let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "0".into(), procs: Mutex::new(silent_tree()), run: d.to_path_buf(), ..Default::default() };
         assert_eq!(hb.run(&b, &stop, &AtomicBool::new(false)), Some(HbTick::Lapse));
         assert!(b.still_seen.lock().unwrap().iter().any(Option::is_some), "still before the lapse");
         assert!(!d.join("dwarf/sp-a.still").exists());
