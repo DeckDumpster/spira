@@ -148,9 +148,6 @@ pub struct RepoObs {
     pub strays: Option<Vec<String>>,
     #[serde(default)]
     pub slug: String,
-    /// The origin URL of a repo that is not on GitHub.
-    #[serde(default)]
-    pub origin: Option<String>,
     #[serde(default)]
     pub tip: Option<String>,
     /// Per commit, the repo's own `after_landing` text, shown and never parsed.
@@ -282,7 +279,7 @@ fn merged(repo: &str, n: u64, title: &str, f: &Final, now: u64, rc: &mut RepoCar
 /// Whether every PR that could have moved the tip is accounted for. A tip judged ahead of its
 /// merge would leave the verdict without its PR.
 fn prs_settled(obs: &RepoObs, rc: &RepoCarry) -> bool {
-    obs.origin.is_some() || obs.open.as_ref().is_some_and(|open| rc.prs.keys().all(|n| open.iter().any(|p| p.number == *n)))
+    obs.open.as_ref().is_some_and(|open| rc.prs.keys().all(|n| open.iter().any(|p| p.number == *n)))
 }
 
 /// Queues the deploy of a forge tip no merged PR brought: a direct push or a hand landing.
@@ -396,11 +393,10 @@ fn deploys(repo: &str, obs: &RepoObs, now: u64, giveup: u64, rc: &mut RepoCarry,
             }
             continue;
         }
-        match (&obs.origin, obs.runs.get(&d.sha)) {
-            (Some(url), _) => not_live(repo, &d, &format!("origin {url} is not a GitHub repository; no deploy run is observable"), obs, say),
-            (None, Some(DeployRun::Completed(run))) => completed(repo, &d, run, say),
-            (None, Some(DeployRun::NoWorkflow)) => not_live(repo, &d, &format!("no deploy.yml on {}", obs.slug), obs, say),
-            (None, Some(DeployRun::NotYet)) if waited > giveup => not_live(repo, &d, &format!("no completed deploy.yml run for {} after {waited}s", short(&d.sha)), obs, say),
+        match obs.runs.get(&d.sha) {
+            Some(DeployRun::Completed(run)) => completed(repo, &d, run, say),
+            Some(DeployRun::NoWorkflow) => not_live(repo, &d, &format!("no deploy.yml on {}", obs.slug), obs, say),
+            Some(DeployRun::NotYet) if waited > giveup => not_live(repo, &d, &format!("no completed deploy.yml run for {} after {waited}s", short(&d.sha)), obs, say),
             _ => {
                 rc.deploys.push(d);
                 continue;
@@ -467,6 +463,7 @@ pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carr
         }
         c.repos.insert(repo.clone(), rc);
     }
+    c.repos.retain(|repo, _| snap.repos.iter().any(|(observed, _)| observed == repo));
     (c, say)
 }
 
@@ -761,6 +758,15 @@ mod tests {
         assert!(say.lines.is_empty());
         let gone = RepoObs { strays: Some(vec![]), ..open(vec![]) };
         assert!(decide(&cfg(), &c, &one(gone), 1180).0.repos["r"].strays.is_empty());
+    }
+
+    #[test_id(thfg543)]
+    #[test]
+    fn the_carry_of_a_repo_no_longer_observed_is_dropped() {
+        let held = RepoCarry { tip: OLD.into(), ..RepoCarry::default() };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), held.clone()), ("gone".into(), held)]) };
+        let (c, _) = decide(&cfg(), &carry, &one(open(vec![])), 1000);
+        assert_eq!(c.repos.keys().collect::<Vec<_>>(), ["r"]);
     }
 
     fn result(pr: u64, what: &str) -> PrResult {
