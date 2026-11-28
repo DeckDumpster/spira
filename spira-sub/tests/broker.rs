@@ -1236,6 +1236,40 @@ fn a_channel_attached_again_for_the_same_session_is_sent_nothing_it_acked() {
     assert_eq!(sent_on_attach(&again, &p), Vec::<String>::new());
 }
 
+/// A channel for `sess-a` that has acked [`STANDING`] and is waiting out a `run` restart,
+/// during which `recorded` becomes the session. Returns what it is sent once `run` is back.
+fn sent_after_a_restart(recorded: &str) -> Vec<String> {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let run = world.run(broker.socket());
+    let p = publisher("t", broker.socket());
+    let channel = a_session_that_has_acked_the_standing_values(&world, &p, "sess-a");
+    let mut watching = Subscriber::to(broker.socket(), &["subscriber/concierge"]);
+    drop(run);
+    until(&mut watching, "gone");
+    world.record_session(recorded);
+
+    let _again = world.run(broker.socket());
+
+    assert!(channel.delivery().content.contains("channel attached"));
+    // Acknowledged after the restart's own subscribes, so the retained values have reached `run`.
+    assert_eq!(world.call(&["add", "round/#"]).0, Some(0));
+    sent_on_attach(&channel, &p)
+}
+
+#[test_id(thd9fc2)]
+#[test]
+fn a_channel_waiting_out_a_restarted_run_is_sent_nothing_it_acked() {
+    assert_eq!(sent_after_a_restart("sess-a"), Vec::<String>::new());
+}
+
+#[test_id(tqv0gq6)]
+#[test]
+fn a_channel_names_the_session_recorded_when_it_attaches_again_not_when_it_started() {
+    assert_eq!(sent_after_a_restart("sess-b"), ["[sub:s1] ask/sp-a n=1", "[sub:s2] mail/concierge/m1 n=1", "[sub:s3] watch/transitions/all n=1"]);
+}
+
 #[test_id(toaf7j8)]
 #[test]
 fn a_newer_channel_takes_over_and_the_one_before_stands_down_instead_of_taking_it_back() {

@@ -502,7 +502,7 @@ impl Server {
         }
         state.next_reader += 1;
         let id = state.next_reader;
-        // What the replay holds has been given to nobody, so every reader gets it.
+        // The replay goes to every reader, even a `follow` that had what a new session is owed.
         state.readers.push(Reader { id, lines: tx, receiving, socket });
         if matches!(request, Request::Channel { .. }) {
             state.greet(&self.name);
