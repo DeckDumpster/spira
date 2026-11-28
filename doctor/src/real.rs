@@ -823,3 +823,32 @@ mod door_tests {
         assert_eq!(calls.lines().collect::<Vec<_>>(), ["content list --limit 1 --json", "content list --limit 1 --json"]);
     }
 }
+
+// Exception to law-a-unit-test-calls-no-binary: spawning the client and reading its exit is the
+// code under test, so these spawn only the stub they write.
+#[cfg(test)]
+mod claude_plugin_list_tests {
+    use super::*;
+    use crate::ports::World;
+
+    /// A world whose `PATH` holds only `claude`, when `body` gives it one.
+    fn world(dir: &Path, body: Option<&str>) -> Real {
+        if let Some(body) = body {
+            testkit::write_exe(&dir.join("claude"), body);
+        }
+        let env = BTreeMap::from([("PATH".to_string(), dir.display().to_string())]);
+        Real { home: dir.to_path_buf(), env, lc: String::new(), child_env: Vec::new() }
+    }
+
+    #[test_id(t0zgwwq)]
+    #[test]
+    fn the_clients_plugin_list_is_read_and_a_client_that_fails_or_is_absent_is_named() {
+        let td = testkit::TempDir::new("doctor-plugin-list");
+        let absent = world(td.path(), None).claude_plugin_list().unwrap_err();
+        assert!(absent.contains("claude is not on PATH"), "{absent}");
+        let said = world(td.path(), Some("#!/bin/sh\necho \"[$*]\"\n")).claude_plugin_list();
+        assert_eq!(said.as_deref(), Ok("[plugin list --json]\n"));
+        let failed = world(td.path(), Some("#!/bin/sh\necho '[]'\necho broken >&2\nexit 3\n")).claude_plugin_list().unwrap_err();
+        assert!(failed.contains('3') && failed.contains("broken"), "{failed}");
+    }
+}

@@ -958,7 +958,11 @@ pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
 /// The client's own answer: the managed file admitting the channel says nothing about whether
 /// the plugin is there to use it.
 pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
-    let releases = PathBuf::from(w.env("SPIRA_RELEASES").unwrap_or_default());
+    // The install preflight must pass: install is what installs the plugin.
+    let judged = |msg: String, detail: String| vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }];
+    let Some(releases) = w.env("SPIRA_RELEASES").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+        return judged("cannot check the spira-sub channel plugin: SPIRA_RELEASES is not set".into(), "Set spira.releases in the config SPIRA_TOML names.".into());
+    };
     let marketplace = spira_config::claude_channel::marketplace_dir(&releases);
     if !w.dir_exists(&marketplace) {
         return Vec::new();
@@ -968,8 +972,7 @@ pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
         Err(why) => {
             let msg = format!("the client does not have the spira-sub channel plugin: {why}");
             let detail = format!("Install it: {} --channel-plugin", releases.join("current/bin/spira-install").display());
-            // As for the managed settings: install's preflight must reach the phase that installs it.
-            vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }]
+            judged(msg, detail)
         }
     }
 }

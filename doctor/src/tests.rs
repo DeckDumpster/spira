@@ -1922,6 +1922,16 @@ fn installing_only_warns_of_a_missing_channel_plugin_and_a_release_without_one_s
     assert!(check_channel_plugin_installed(&f).is_empty());
 }
 
+#[test_id(tly8g50)]
+#[test]
+fn an_unset_releases_directory_is_named_rather_than_read_as_a_relative_path() {
+    let f = concierge_host(Ok(PLUGIN_ENTRY));
+    f.set("SPIRA_RELEASES", "");
+    let out = check_channel_plugin_installed(&f);
+    assert_eq!(levels(&out), vec![Level::Fail]);
+    assert!(out[0].msg.contains("SPIRA_RELEASES is not set"), "{out:?}");
+}
+
 #[test_id(tdqrrqb)]
 #[test]
 fn doctor_without_spira_toml_refuses_naming_it() {

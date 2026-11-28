@@ -18,8 +18,6 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const CURRENT: &str = "current";
-/// Where a release that ships the channel plugin lists it.
-const MARKETPLACE_MANIFEST: &str = "spira/claude-plugins/.claude-plugin/marketplace.json";
 const HISTORY: &str = "history";
 const HOTFIX: &str = "hotfix";
 /// History is a rollback stack, not an audit log: the oldest entries go past this depth.
@@ -644,7 +642,7 @@ fn start_changed_triggers(ctx: &Ctx, rendered: &[(String, String, String, bool)]
 /// Runs `ctx.channel_plugin` for a release that ships the plugin's marketplace; a failure is
 /// warned of and never undoes the activation.
 fn give_channel_plugin(ctx: &Ctx, rel: &Path, sha: &str) {
-    if !rel.join(MARKETPLACE_MANIFEST).is_file() {
+    if !rel.join(spira_config::claude_channel::RELEASE_MARKETPLACE).join(".claude-plugin/marketplace.json").is_file() {
         return;
     }
     if let Err(e) = (ctx.channel_plugin)(ctx.cfg, sha) {

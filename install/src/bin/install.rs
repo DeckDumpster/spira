@@ -732,9 +732,29 @@ fn run_main() -> (ExitCode, Endpoint) {
     }
 }
 
-/// `--channel-plugin`: the channel plugin phase and nothing else; its exit code.
-fn standalone_channel_plugin(opts: &Opts, releases: &str, claude: Option<&str>, managed: &Path, warn: &mut dyn FnMut(&str)) -> u8 {
-    let it = ChannelPlugin { ephemeral: opts.ephemeral, dry: opts.dry, releases, claude, managed };
+/// What `--channel-plugin` reads from its host.
+struct ChannelHost<'a> {
+    home: Option<String>,
+    releases: String,
+    managed: &'a Path,
+    put_local_bin_on_path: &'a dyn Fn(&str),
+    /// Asked after `put_local_bin_on_path`: the client lives in that directory.
+    claude: &'a dyn Fn() -> Option<String>,
+}
+
+/// `--channel-plugin` runs the channel plugin phase and nothing else, giving its exit code;
+/// every other invocation goes to `rest`.
+fn channel_plugin_or(opts: Opts, host: ChannelHost, warn: &mut dyn FnMut(&str), rest: impl FnOnce(Opts) -> u8) -> u8 {
+    if !opts.channel_plugin {
+        return rest(opts);
+    }
+    let Some(home) = host.home else {
+        eprintln!("install: HOME is unset");
+        return 2;
+    };
+    (host.put_local_bin_on_path)(&home);
+    let claude = (host.claude)();
+    let it = ChannelPlugin { ephemeral: opts.ephemeral, dry: opts.dry, releases: &host.releases, claude: claude.as_deref(), managed: host.managed };
     match channel_plugin_phase(it, warn) {
         Ok(_) => 0,
         Err(why) => {
@@ -746,16 +766,24 @@ fn standalone_channel_plugin(opts: &Opts, releases: &str, claude: Option<&str>, 
 
 /// Every mode that runs in the declared environment.
 fn run_declared(opts: Opts) -> ExitCode {
-    if opts.channel_plugin {
-        let Ok(home) = std::env::var("HOME") else {
-            eprintln!("install: HOME is unset");
-            return ExitCode::from(2);
-        };
-        put_local_bin_on_path(&home);
-        let (releases, claude) = (nonempty_env("SPIRA_RELEASES").unwrap_or_default(), which_prog("claude"));
-        let managed = Path::new(system_paths::CLAUDE_MANAGED_SETTINGS);
-        return ExitCode::from(standalone_channel_plugin(&opts, &releases, claude.as_deref(), managed, &mut warn));
-    }
+    let host = ChannelHost {
+        home: std::env::var("HOME").ok(),
+        releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
+        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+        put_local_bin_on_path: &|home| {
+            put_local_bin_on_path(home);
+        },
+        claude: &|| which_prog("claude"),
+    };
+    let mut full = None;
+    let code = channel_plugin_or(opts, host, &mut warn, |opts| {
+        full = Some(install_or_system_user(opts));
+        0
+    });
+    full.unwrap_or_else(|| ExitCode::from(code))
+}
+
+fn install_or_system_user(opts: Opts) -> ExitCode {
     let requested = opts.instance.clone().or_else(|| nonempty_env("SPIRA_INSTANCE"));
     let ephemeral = opts.ephemeral && requested.is_none();
     if let Some(p) = nonempty_env("CONFIGURE_PROD") {
@@ -2664,25 +2692,39 @@ mod channel_plugin_tests {
         (result, std::fs::read_to_string(calls).unwrap_or_default(), warned)
     }
 
-    /// `--channel-plugin` as a caller spells it, against a `claude` that records and exits `rc`.
-    fn standalone(flags: &[&str], rc: u8) -> (u8, String) {
+    /// `flags` as a caller spells them, through the dispatch `run_declared` uses, against a
+    /// `claude` that records and exits `rc` and is found only once `~/.local/bin` is on `PATH`:
+    /// the exit code, what the client was asked, and whether the rest of install ran.
+    fn standalone(flags: &[&str], rc: u8) -> (u8, String, bool) {
         let td = testkit::TempDir::new("channel-mode");
         let (stub, calls) = (td.path().join("claude"), td.path().join("calls"));
         testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
         let opts = parse_args_from(flags.iter().map(|f| f.to_string())).unwrap();
-        assert!(opts.channel_plugin, "{flags:?}");
-        let code = standalone_channel_plugin(&opts, "releases", stub.to_str(), &td.path().join("managed.json"), &mut |_| {});
-        (code, std::fs::read_to_string(calls).unwrap_or_default())
+        let on_path = std::cell::RefCell::new(None);
+        let host = ChannelHost {
+            home: Some("home".into()),
+            releases: "releases".into(),
+            managed: &td.path().join("managed.json"),
+            put_local_bin_on_path: &|home| *on_path.borrow_mut() = Some(home.to_string()),
+            claude: &|| (on_path.borrow().as_deref() == Some("home")).then(|| stub.display().to_string()),
+        };
+        let mut rest = false;
+        let code = channel_plugin_or(opts, host, &mut |_| {}, |_| {
+            rest = true;
+            0
+        });
+        (code, std::fs::read_to_string(calls).unwrap_or_default(), rest)
     }
 
     #[test_id(tz52gji)]
     #[test]
     fn the_standalone_mode_asks_the_client_the_three_commands_and_exits_2_when_it_refuses() {
         let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
-        let (code, calls) = standalone(&["--channel-plugin"], 0);
-        assert_eq!((code, calls.lines().collect::<Vec<_>>()), (0, want.iter().map(String::as_str).collect()));
+        let (code, calls, rest) = standalone(&["--channel-plugin"], 0);
+        assert_eq!((code, calls.lines().collect::<Vec<_>>(), rest), (0, want.iter().map(String::as_str).collect(), false));
         assert_eq!(standalone(&["--channel-plugin"], 1).0, 2);
-        assert_eq!(standalone(&["--channel-plugin", "--dry"], 1), (0, String::new()));
+        assert_eq!(standalone(&["--channel-plugin", "--dry"], 1), (0, String::new(), false));
+        assert_eq!(standalone(&[], 0), (0, String::new(), true));
     }
 
     #[test_id(tw8873k)]

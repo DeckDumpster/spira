@@ -1509,6 +1509,22 @@ fn a_failed_plugin_step_is_warned_of_and_the_activation_stands() {
     assert!(said.iter().any(|l| l.starts_with("release: WARN: ") && l.contains("claude exited 3")), "{said:?}");
 }
 
+// Exception to law-a-unit-test-calls-no-binary: running the new release's own binary under its
+// environment is the code under test, so this spawns only the stub it writes into that release.
+#[test_id(ts1deyi)]
+#[test]
+fn the_real_plugin_step_runs_the_new_releases_installer_and_reports_its_failure() {
+    let w = world_activating_a_changed_unit();
+    let (rel, calls) = (w.cfg.releases.join(A), w.cfg.releases.join("calls"));
+    let installer = |rc: u8| exe(&rel.join("bin/spira-install"), &format!("#!/bin/sh\necho \"$* $SPIRA_RELEASE\" >> '{}'\nexit {rc}\n", calls.display()));
+    installer(0);
+    assert_eq!(activate::install_channel_plugin(&w.cfg, A), Ok(()));
+    assert_eq!(fs::read_to_string(&calls).unwrap(), format!("--channel-plugin {}\n", rel.display()));
+    installer(3);
+    let why = activate::install_channel_plugin(&w.cfg, A).unwrap_err();
+    assert!(why.contains("spira-install --channel-plugin") && why.contains('3'), "{why}");
+}
+
 fn recorded_state(w: &World) -> Option<String> {
     crate::machine::load(&w.cfg.state_dir().unwrap(), A).unwrap().and_then(|r| r.state()).map(|s| s.as_str().to_string())
 }

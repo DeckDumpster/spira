@@ -1,5 +1,6 @@
 //! The Concierge's channel plugin, and what the client's managed settings must say to admit it.
 
+use crate::release_skew::CURRENT;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -11,10 +12,13 @@ pub const PLUGIN_ID: &str = "spira-sub@spira";
 /// The least the managed settings file must say. A channel it does not admit is dropped silently.
 pub const MANAGED_SETTINGS_JSON: &str = include_str!("../../spira/claude-plugins/managed-settings.json");
 
+/// Where a release ships the channel plugin's marketplace, relative to its root.
+pub const RELEASE_MARKETPLACE: &str = "spira/claude-plugins";
+
 /// The marketplace folder the client is given. It goes through `current`, so it never names one
-/// release; `releases/current` is spelled out because `release` depends on this crate.
+/// release.
 pub fn marketplace_dir(releases: &Path) -> PathBuf {
-    releases.join("current/spira/claude-plugins")
+    releases.join(CURRENT).join(RELEASE_MARKETPLACE)
 }
 
 /// Whether `claude plugin list --json` output shows the plugin installed at user scope and read
