@@ -394,26 +394,24 @@ fn a_pilgrim_worlds_own_runtime_publishes_a_stall_and_clears_it_and_down_stops_i
     assert!(records.is_dir(), "no release record under {}", records.display());
     let pid: u32 = std::fs::read_to_string(&pid_file).expect("the world started no runtime").trim().parse().unwrap();
     let mut topics = broker::Subscriber::to(&world::broker_socket(&dir), &["watch/transitions/+"]);
-    let mut next_for_fixture = move || loop {
-        let got = topics.recv();
-        let value = String::from_utf8_lossy(&got.payload).into_owned();
-        assert!(!value.contains("BLIND"), "{}: {value}", got.topic);
-        if got.topic == "watch/transitions/fixture" {
-            return value;
+    let mut fixture_says = |what: &str, wanted: &dyn Fn(&str) -> bool| {
+        let deadline = std::time::Instant::now() + FAILSAFE;
+        loop {
+            let got = topics.recv();
+            let value = String::from_utf8_lossy(&got.payload).into_owned();
+            assert!(!value.contains("BLIND"), "{}: {value}", got.topic);
+            if got.topic == "watch/transitions/fixture" && wanted(&value) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: last was {}: {value}", got.topic); // clock-safe: caps the wait for a named delivery
         }
     };
 
     let bead = pilgrim::standing_bead(&dir).unwrap();
     pilgrim::claim(&dir, &bead).unwrap();
-    let deadline = std::time::Instant::now() + FAILSAFE;
-    while !next_for_fixture().contains("P0 STALL WORKING→SUBMITTED (fixture)") {
-        assert!(std::time::Instant::now() < deadline, "no value named the stall");
-    }
+    fixture_says("no value named the stall", &|v| v.contains("P0 STALL WORKING→SUBMITTED (fixture)"));
     pilgrim::close(&dir, &bead, "walked").unwrap();
-    let deadline = std::time::Instant::now() + FAILSAFE;
-    while !next_for_fixture().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the drained stall was never cleared");
-    }
+    fixture_says("the drained stall was never cleared", &str::is_empty);
 
     world::down(&dir, &ProcessSteps).unwrap();
     assert!(!Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), "runtime pid {pid} outlived the world");
