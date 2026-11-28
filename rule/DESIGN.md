@@ -157,8 +157,9 @@ file, and its pointer stays so the old name still resolves. Three entry kinds:
   (`code::store_pointers`), so a rename or retirement survives the loss of the branch that
   carried it. A successor the store holds and the toc does not yet list takes the old slug's
   section (`code::in_force`); otherwise the section is gone and the later ones renumber.
-  `check_pointers` requires what a pointer leads to (`replaced_by`, `into`, `moved.slug`) to be
-  in the toc, not the slug it leaves.
+  `check_pointers` requires a pointer's target (`replaced_by`, `into`, `moved.slug`) to resolve
+  to the toc, or to a retirement with no successor; a target that a later pointer carries on is
+  allowed. A cycle is refused. The slug a pointer leaves need not be in the toc.
 
 `code::resolve` takes `law-x`, `x`, `N.M` or `§N.M` (a current section wins over a moved
 entry), follows moved → merged → retired-with-replacement for as many hops as there are, one

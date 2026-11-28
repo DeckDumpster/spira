@@ -4,7 +4,7 @@
 extern crate spira_test_id;
 use std::collections::BTreeMap;
 
-use rule::code::{append, drift, generate, page_dates, require_dates, with_frontmatter, parse_pointers, parse_toc, record_moves, render_pointers, render_toc, resolve, write_tree, Merged, Moved, Pointers, Retired};
+use rule::code::{append, check_pointers, drift, generate, page_dates, require_dates, with_frontmatter, parse_pointers, parse_toc, record_moves, render_pointers, render_toc, resolve, write_tree, Merged, Moved, Pointers, Retired};
 
 const TOC: &str = r#"[[part]]
 number = 1
@@ -197,6 +197,43 @@ fn a_retired_slug_leaves_the_toc_and_its_pointer_stays_and_the_later_sections_mo
     let r = resolve(&toc, &p, "1.1").unwrap();
     assert_eq!(r.slug, "law-two", "a current section wins over a pointer");
     assert_eq!(resolve(&toc, &p, "law-one").unwrap().slug, "law-three");
+}
+
+#[test_id(tmlpluc)]
+#[test]
+fn a_pointer_to_a_slug_that_a_later_pointer_carries_on_is_accepted() {
+    let _env = testkit::env_read();
+    let toc = parse_toc("[[part]]\nnumber = 2\nname = \"Beta\"\nslug = \"beta\"\nscope = \"s\"\nslugs = [\"law-three\"]\n").unwrap();
+    let moved = "[[moved]]\nsection = \"1.1\"\nslug = \"law-two\"\non = \"d\"\n";
+    for onward in [
+        "[[retired]]\nslug = \"law-two\"\nreason = \"Restated.\"\nreplaced_by = \"law-three\"\non = \"e\"\n",
+        "[[merged]]\nfrom = \"law-two\"\ninto = \"law-three\"\nreason = \"Same rule.\"\non = \"e\"\n",
+    ] {
+        let p = ptrs(&format!("{moved}{onward}"));
+        assert_eq!(check_pointers(&toc, &p), Vec::<String>::new(), "{onward}");
+        let r = resolve(&toc, &p, "1.1").unwrap();
+        assert_eq!((r.slug.as_str(), r.hops.len()), ("law-three", 2), "{onward}");
+    }
+    let ended = ptrs(&format!("{moved}[[retired]]\nslug = \"law-two\"\nreason = \"Obsolete.\"\non = \"e\"\n"));
+    assert_eq!(check_pointers(&toc, &ended), Vec::<String>::new());
+}
+
+#[test_id(tjwandr)]
+#[test]
+fn a_pointer_chain_that_ends_nowhere_or_loops_is_refused() {
+    let _env = testkit::env_read();
+    let toc = parse_toc(TOC).unwrap();
+    let dropped = ptrs("[[moved]]\nsection = \"1.9\"\nslug = \"law-gone\"\non = \"d\"\n");
+    assert_eq!(check_pointers(&toc, &dropped), ["pointers.toml: names law-gone, which is not in toc.toml"]);
+    let hops = "[[merged]]\nfrom = \"law-a\"\ninto = \"law-gone\"\nreason = \"r\"\non = \"d\"\n";
+    let p = ptrs(&format!("[[moved]]\nsection = \"1.9\"\nslug = \"law-a\"\non = \"d\"\n{hops}"));
+    assert_eq!(check_pointers(&toc, &p), ["pointers.toml: names law-a, which is not in toc.toml", "pointers.toml: names law-gone, which is not in toc.toml"], "every target on a dead chain is refused");
+    for raw in ["three", "1.1"] {
+        let p = ptrs(&format!("[[moved]]\nsection = \"1.9\"\nslug = \"{raw}\"\non = \"d\"\n"));
+        assert_eq!(check_pointers(&toc, &p), [format!("pointers.toml: names {raw}, which is not in toc.toml")], "a target is a slug, not a lookup argument");
+    }
+    let looped = ptrs("[[retired]]\nslug = \"law-a\"\nreason = \"r\"\nreplaced_by = \"law-b\"\non = \"d\"\n[[retired]]\nslug = \"law-b\"\nreason = \"r\"\nreplaced_by = \"law-a\"\non = \"d\"\n");
+    assert_eq!(check_pointers(&toc, &looped), ["pointers.toml: pointers form a cycle: law-a -> law-b -> law-a", "pointers.toml: pointers form a cycle: law-b -> law-a -> law-b"]);
 }
 
 #[test_id(tsqu5c1)]
