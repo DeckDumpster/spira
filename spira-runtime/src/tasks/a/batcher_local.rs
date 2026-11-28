@@ -385,6 +385,9 @@ pub struct Repo {
     /// A hold file was there and could not be read: no hold may be judged gone.
     #[serde(default)]
     pub holds_unread: bool,
+    /// The stop is another's than the batcher's: deliberate state its owner knows of.
+    #[serde(default)]
+    pub persons_stop: bool,
     pub declares_own_testenv: bool,
     /// Why `round certify` would refuse the open round at once (`round_certifiable`), if it would.
     #[serde(default)]
@@ -761,9 +764,9 @@ pub struct RepoCarry {
     /// The base the red round was cut on, recorded when its pause is written: a landing past it lifts the pause.
     #[serde(default)]
     pub paused_on: Option<String>,
-    /// The round whose outcome asked for the hold not yet announced.
+    /// The round whose outcome last asked for a hold, until that hold is announced.
     #[serde(default)]
-    pub pause_round: Option<String>,
+    pub pause_cause: Option<PauseCause>,
     /// The hold announced on `alarm/round-pause:<repo>` and not yet cleared.
     #[serde(default)]
     pub pause_alarm: Option<PauseAlarm>,
@@ -808,6 +811,13 @@ pub struct RepoCarry {
     /// The batch the last reconcile dropped because the lifecycle had already settled it.
     #[serde(default)]
     pub reconciled: Option<String>,
+}
+
+/// A round and the text its hold was asked to carry: only a hold carrying it is the round's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseCause {
+    pub round: String,
+    pub why: String,
 }
 
 /// One announced hold.
@@ -1373,13 +1383,13 @@ fn pause_reference(repo: &str) -> String {
     format!("round-pause:{repo}")
 }
 
-fn pause_title(policy: &Policy, name: &str, repo: &Repo, round: Option<&str>, lifts: u32) -> String {
-    let reason = if repo.stopped { repo.stop_why.as_deref().unwrap_or("no reason recorded") } else { pause_reason(repo.paused.as_deref().unwrap_or_default()) };
+fn pause_title(policy: &Policy, name: &str, repo: &Repo, stopped: bool, round: Option<&str>, lifts: u32) -> String {
+    let reason = if stopped { repo.stop_why.as_deref().unwrap_or("no reason recorded") } else { pause_reason(repo.paused.as_deref().unwrap_or_default()) };
     let evidence = repo.pause_evidence.as_deref().map(|e| format!(" — {e}")).unwrap_or_default();
     let round = round.map_or_else(|| "no round recorded".to_string(), |r| format!("round {r}"));
-    let own_lift = !repo.stopped && lifts < pace::PAUSE_LIFTS_MAX;
+    let own_lift = !stopped && lifts < pace::PAUSE_LIFTS_MAX;
     let ends = if own_lift { format!("lifts itself once at +{}s", policy.pause_lift_s) } else { "lifts only by hand".to_string() };
-    let command = if repo.stopped { format!("queue round start {name} --by <owner> --reason <why>") } else { format!("batcher pause-lift --repo {name} --by concierge --reason \"<why>\"") };
+    let command = if stopped { format!("queue round start {name} --by <owner> --reason <why>") } else { format!("batcher pause-lift --repo {name} --by concierge --reason \"<why>\"") };
     pace::one_line(&format!("ROUND PAUSE {name}: {reason}{evidence}, {round}, {} certified waiting — {ends}; lift: {command}", repo.pool.len()))
 }
 
@@ -1634,7 +1644,7 @@ impl Machine<'_> {
     /// The hold an advance of `round` asks for.
     fn push_effects(&mut self, fx: &pace::Effects, detail: &str, round: &str) {
         if fx.pause || fx.stop {
-            self.rc.pause_round = Some(round.to_string()).filter(|r| !r.is_empty());
+            self.rc.pause_cause = (!round.is_empty()).then(|| PauseCause { round: round.to_string(), why: detail.to_string() });
             let leg = Leg { why: detail.to_string(), key: format!("{}:rounds", self.repo), bead: if fx.stop { "stop".into() } else { "pause".into() }, ..Leg::on(self.repo) };
             self.acts.push(leg.act(PAUSE));
         }
@@ -1682,7 +1692,7 @@ impl Machine<'_> {
             conflict_streaks: rc.conflict_streaks,
             held_keys: rc.held_keys,
             paused_on: rc.paused_on,
-            pause_round: rc.pause_round,
+            pause_cause: rc.pause_cause,
             pause_alarm: rc.pause_alarm,
             refused: rc.refused,
             images: rc.images,
@@ -2312,19 +2322,21 @@ impl Machine<'_> {
     }
 
     /// Raises the alarm of a hold of the batcher's own the first time it is observed, and clears
-    /// it once observed gone; a person's `hold:` is theirs and is never raised. `lifts` is the
+    /// it once observed gone; a person's `hold:` or stop is theirs and is never raised. `lifts` is the
     /// pause's self-lifts as of before this tick's cut. A pause this tick lifts holds nothing.
     fn announce_hold(&mut self, policy: &Policy, repo: &Repo, lifts: u32) {
         let lifting = self.acts.iter().any(|a| a.effect == PAUSE && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "lift"));
         let paused = repo.paused.as_deref().filter(|p| !p.starts_with("hold:"));
-        let hold = match (repo.stopped, paused) {
+        let hold = match (repo.stopped && !repo.persons_stop, paused) {
             (true, _) => Some((true, 0)),
             (false, Some(_)) => Some((false, repo.paused_since.unwrap_or_default())),
             (false, None) => None,
         };
         let standing = self.rc.pause_alarm.clone();
         let Some((stopped, since)) = hold else {
-            if standing.is_some() && !repo.holds_unread && !repo.in_flight.as_ref().is_some_and(|f| f.iter().any(|e| e == PAUSE_CLEAR)) {
+            // A clear that overtook an unanswered raise would leave its alarm standing.
+            let busy = repo.in_flight.as_ref().is_some_and(|f| f.iter().any(|e| e == PAUSE_CLEAR || e == PAUSE_ALARM));
+            if standing.is_some() && !repo.holds_unread && !busy {
                 let raised = standing.map(|a| a.key).unwrap_or_default();
                 let key = format!("{}:pause-clear:{}", self.repo, self.now_ms);
                 self.acts.push(Leg { key, bead: pause_reference(self.repo), why: raised, ..Leg::on(self.repo) }.act(PAUSE_CLEAR));
@@ -2340,8 +2352,13 @@ impl Machine<'_> {
         if !owed || (lifting && !stopped) {
             return;
         }
-        let round = self.rc.pause_round.take().or_else(|| standing.as_ref().filter(|_| same).and_then(|a| a.round.clone()));
-        let why = pause_title(policy, self.repo, repo, round.as_deref(), lifts);
+        let carries = |c: &PauseCause| match stopped {
+            true => repo.stop_why.as_deref().is_some_and(|w| w.contains(&c.why)),
+            false => paused.is_some_and(|text| text.trim() == c.why.trim()),
+        };
+        let caused = self.rc.pause_cause.take_if(|c| carries(c)).map(|c| c.round);
+        let round = caused.or_else(|| standing.as_ref().filter(|_| same).and_then(|a| a.round.clone()));
+        let why = pause_title(policy, self.repo, repo, stopped, round.as_deref(), lifts);
         let key = format!("{}:pause-alarm:{}", self.repo, self.now_ms);
         self.acts.push(Leg { key: key.clone(), bead: pause_reference(self.repo), why, replaces: standing.is_some(), ..Leg::on(self.repo) }.act(PAUSE_ALARM));
         self.rc.pause_alarm = Some(PauseAlarm { stopped, since, round, key, undelivered: false });
@@ -3646,12 +3663,12 @@ pub mod edge {
         });
         let open_round = open.next();
         let open_above: Vec<Round> = open.collect();
-        let Holds { stopped, stop_why, paused, paused_since, unread: holds_unread } = holds(&env.run, &repo.name);
+        let Holds { stopped, stop_why, paused, paused_since, unread: holds_unread, persons_stop } = holds(&env.run, &repo.name);
         let pause_evidence = paused.as_deref().filter(|p| !p.starts_with("hold:")).and_then(|_| io::red_test_line(&env.run));
         let cut_hold = cut_hold_in_force(&env.queue_dir, &repo.name);
         let unfit = open_round.as_ref().and_then(|r| r.unfit.clone());
         let base_sha = if open_round.is_some() { io::resolve_base_sha(repo).unwrap_or_default() } else { io::resolve_base_sha(repo)? };
-        Ok(Repo { pool, blockers, branch_tips, open_round, open_above, base_sha, stopped, stop_why, cut_hold, paused, paused_since, pause_evidence, holds_unread, unfit, left_out, ..Repo::default() })
+        Ok(Repo { pool, blockers, branch_tips, open_round, open_above, base_sha, stopped, stop_why, cut_hold, paused, paused_since, pause_evidence, holds_unread, persons_stop, unfit, left_out, ..Repo::default() })
     }
 
     pub fn refuse_if_cut_held(queue_dir: &std::path::Path, repo: &str) -> Result<(), String> {
@@ -3672,18 +3689,23 @@ pub mod edge {
         pub paused: Option<String>,
         pub paused_since: Option<u64>,
         pub unread: bool,
+        pub persons_stop: bool,
     }
 
     /// The repo's holds: the scoped stop of its `rounds` lane (and its reason), and the pace's
     /// pause file's text — each told apart, so the hold the pass names is the one that stands.
     pub(super) fn holds(run: &Path, repo: &str) -> Holds {
         let files = batcher_cut::pace::Files::new(run, repo);
-        let stop = spira_config::scoped_stop::stop_for(run, repo, "rounds").map(|s| format!("{}: {} (until: {})", s.owner, s.reason, s.until));
+        let record = spira_config::scoped_stop::stop_for(run, repo, "rounds");
+        let persons_stop = record.as_ref().is_some_and(|s| s.owner != batcher_cut::pace::PACE_OWNER);
+        let stop = record.map(|s| format!("{}: {} (until: {})", s.owner, s.reason, s.until));
         let read = std::fs::read_to_string(files.pause_file());
         let pause_unread = read.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
         let paused = files.pause_file().exists().then(|| read.unwrap_or_default());
-        let unread = pause_unread || spira_config::scoped_stop::repo_stops_strict(run).is_err();
-        Holds { stopped: stop.is_some(), stop_why: stop, paused, paused_since: files.pause_since(), unread }
+        // `repo_stops_strict` reads a directory it cannot list as empty.
+        let unlisted = std::fs::read_dir(spira_config::scoped_stop::dir(run)).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        let unread = pause_unread || unlisted || spira_config::scoped_stop::repo_stops_strict(run).is_err();
+        Holds { stopped: stop.is_some(), stop_why: stop, paused, paused_since: files.pause_since(), unread, persons_stop }
     }
 
     fn repo_of(env: &Env, leg: &Leg) -> Result<batcher_cut::io::Repo, String> {
@@ -3994,13 +4016,16 @@ pub mod edge {
 
     /// `incident alarm` on the hold's reference, as `watch.tower` raises its own.
     pub fn pause_alarm(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let leg = leg(spec)?;
-        if leg.replaces {
-            crate::tasks::d::watch_tower::clear(&leg.bead)?;
-        }
         let db = spira_config::process::cfg("SPIRA_DB")?;
-        let finding = watchtower::incident::Finding { actor: "batcher".into(), ..watchtower::incident::Finding::new(&db, &leg.repo, &leg.why, &leg.why) }.reference(leg.bead);
-        crate::tasks::d::watch_tower::alarm(&serde_json::to_string(&finding).map_err(|e| e.to_string())?)
+        raise_pause(&db, leg(spec)?, crate::tasks::d::watch_tower::clear, crate::tasks::d::watch_tower::alarm)
+    }
+
+    fn raise_pause(db: &str, leg: Leg, clear: impl FnOnce(&str) -> Result<String, String>, alarm: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+        if leg.replaces {
+            clear(&leg.bead)?;
+        }
+        let finding = watchtower::incident::Finding { actor: "batcher".into(), ..watchtower::incident::Finding::new(db, &leg.repo, &leg.why, &leg.why) }.reference(leg.bead);
+        alarm(&serde_json::to_string(&finding).map_err(|e| e.to_string())?)
     }
 
     pub fn pause_clear(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
@@ -4103,8 +4128,54 @@ pub mod edge {
             assert!(holds(d.path(), "spira").unread);
         }
 
+        #[test_id(tpsxip5)]
+        #[test]
+        fn a_stop_directory_that_cannot_be_listed_is_reported_unread() {
+            let d = testkit::TempDir::new("pause-holds-unlisted");
+            std::fs::write(d.path().join("scoped-stops"), "not a directory").unwrap();
+            assert!(holds(d.path(), "spira").unread);
+        }
+
+        #[test_id(tjbfx6w)]
+        #[test]
+        fn only_the_batchers_own_stop_is_read_as_its_own() {
+            let d = testkit::TempDir::new("pause-holds-owner");
+            batcher_cut::pace::Files::new(d.path(), "spira").stop_rounds("two infra faults", 1000).unwrap();
+            let own = holds(d.path(), "spira");
+            assert!(own.stopped && !own.persons_stop);
+            spira_config::scoped_stop::pause_repo(d.path(), "spira", &["rounds".to_string()], "concierge", "fixes unlanded", "a person lifts it", 1001).unwrap();
+            let theirs = holds(d.path(), "spira");
+            assert!(theirs.stopped && theirs.persons_stop);
+        }
+
+        #[test_id(thmr8jt)]
+        #[test]
+        fn a_raise_asks_for_the_reference_and_repo_and_clears_first_only_when_it_replaces() {
+            for replaces in [false, true] {
+                let calls = std::cell::RefCell::new(Vec::new());
+                let leg = Leg { why: "ROUND PAUSE other: x".into(), bead: "round-pause:other".into(), replaces, ..Leg::on("other") };
+                raise_pause("a-db", leg, |r| { calls.borrow_mut().push(format!("clear {r}")); Ok(String::new()) }, |input| {
+                    let f: watchtower::incident::Finding = serde_json::from_str(input).unwrap();
+                    calls.borrow_mut().push(format!("alarm {} {} {} {}", f.reference.unwrap_or_default(), f.repo, f.db, f.title));
+                    Ok(String::new())
+                })
+                .unwrap();
+                let alarm = "alarm round-pause:other other a-db ROUND PAUSE other: x".to_string();
+                let want = if replaces { vec!["clear round-pause:other".to_string(), alarm] } else { vec![alarm] };
+                assert_eq!(calls.into_inner(), want);
+            }
+        }
+
+        #[test_id(tpebos9)]
+        #[test]
+        fn a_raise_whose_clear_failed_raises_nothing() {
+            let leg = Leg { bead: "round-pause:spira".into(), replaces: true, ..Leg::on("spira") };
+            let said = raise_pause("a-db", leg, |_| Err("broker down".into()), |_| panic!("raised over a standing title"));
+            assert_eq!(said, Err("broker down".to_string()));
+        }
+
         mod announced {
-            use crate::tasks::a::batcher_local::{decide, decide_with, on_outcome, Carry, Leg, Member, Policy, Repo, Snapshot};
+            use crate::tasks::a::batcher_local::{decide, decide_with, on_outcome, on_ran_with, Carry, Leg, Member, Policy, Repo, RepoCarry, Snapshot, State, PAUSE};
             use crate::tasks::a::kit::Act;
 
             const NOW: u64 = 1_793_000_000_000;
@@ -4120,7 +4191,7 @@ pub mod edge {
                 let mut s = held(None);
                 let r = s.repos.get_mut("spira").unwrap();
                 r.stopped = true;
-                r.stop_why = Some("batcher: two infra faults (until: a person lifts it)".into());
+                r.stop_why = Some("batcher: two infra faults (until: the fault is fixed)".into());
                 s
             }
 
@@ -4141,8 +4212,60 @@ pub mod edge {
                 found.remove(0).1
             }
 
+            /// A round whose attribution ends blocked, which pauses: the carry after, and the pause's text.
+            fn ended_red() -> (Carry, String) {
+                let rc = RepoCarry { state: State::Attributing, round_key: Some("k".into()), batch: Some("spira-r9".into()), members: vec![("sp-0".into(), "t0".into())], wt: "w".into(), base: "b0".into(), leg: Some("spira.a2".into()), leg_at_ms: NOW, ..RepoCarry::default() };
+                let from = Carry { repos: [("spira".to_string(), rc)].into() };
+                let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::of("batcher.local", "spira.a2").unwrap(), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+                let line = batcher_cut::attribute::Attribution::Blocked("unattributed red test-x.sh".into()).line();
+                let (next, acts) = on_ran_with(&from, &ran, &runtime::units::RanOutput::captured(line.as_bytes(), b""), NOW).expect("its own leg");
+                let pause = acts.iter().find(|a| a.effect == PAUSE).unwrap_or_else(|| panic!("no pause: {acts:?}"));
+                (next, serde_json::from_str::<Leg>(&pause.input).unwrap().why)
+            }
+
             fn title(snap: &Snapshot, from: &Carry) -> String {
                 only(&decide(from, snap).1, "batcher.local.pause_alarm").why
+            }
+
+            #[test_id(tu6s5n9)]
+            #[test]
+            fn the_round_that_ended_red_is_named_when_its_pause_is_observed() {
+                let (after, why) = ended_red();
+                let said = title(&held(Some(&why)), &after);
+                assert!(said.contains("round spira-r9, 4 certified waiting"), "{said}");
+            }
+
+            #[test_id(t39e3ku)]
+            #[test]
+            fn a_round_whose_pause_was_never_seen_does_not_name_a_later_one() {
+                let (after, _) = ended_red();
+                let (unpaused, _) = decide(&after, &held(None));
+                let said = title(&held(Some("base:abc: the base is red")), &unpaused);
+                assert!(said.contains("no round recorded"), "{said}");
+            }
+
+            #[test_id(tksw2tj)]
+            #[test]
+            fn a_clear_waits_for_the_raise_still_unanswered() {
+                let (raised, _) = decide(&Carry::default(), &held(Some("red:1")));
+                let mut gone = held(None);
+                gone.repos.get_mut("spira").unwrap().in_flight = Some(vec!["batcher.local.pause_alarm".into()]);
+                let (still, acts) = decide(&raised, &gone);
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+                gone.repos.get_mut("spira").unwrap().in_flight = Some(vec![]);
+                only(&decide(&still, &gone).1, "batcher.local.pause_clear");
+            }
+
+            #[test_id(tbnnv0l)]
+            #[test]
+            fn a_persons_stop_is_not_raised_and_a_red_pause_under_it_is() {
+                let mut theirs = stopped();
+                theirs.repos.get_mut("spira").unwrap().persons_stop = true;
+                let (_, acts) = decide(&Carry::default(), &theirs);
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+                theirs.repos.get_mut("spira").unwrap().paused = Some("red:1".into());
+                let said = title(&theirs, &Carry::default());
+                assert!(said.contains("a red round") && said.contains("batcher pause-lift"), "{said}");
             }
 
             #[test_id(t57b3uz)]
@@ -4150,7 +4273,7 @@ pub mod edge {
             fn a_pause_first_observed_raises_one_alarm_naming_the_round_reason_pool_and_lift() {
                 let mut snap = held(Some("red:1793000000"));
                 snap.repos.get_mut("spira").unwrap().pause_evidence = Some("unit-tests failed: it::x\nthread panicked at src/x.rs:1:1".into());
-                let (_, acts) = decide(&carry(serde_json::json!({ "pause_round": "spira-r7" })), &snap);
+                let (_, acts) = decide(&carry(serde_json::json!({ "pause_cause": { "round": "spira-r7", "why": "red:1793000000" } })), &snap);
                 let leg = only(&acts, "batcher.local.pause_alarm");
                 assert_eq!(leg.bead, REFERENCE);
                 assert_eq!(leg.why, "ROUND PAUSE spira: a red round — unit-tests failed: it::x thread panicked at src/x.rs:1:1, round spira-r7, 4 certified waiting — lifts itself once at +900s; lift: batcher pause-lift --repo spira --by concierge --reason \"<why>\"");
@@ -4185,7 +4308,7 @@ pub mod edge {
             #[test]
             fn an_alarm_that_was_not_delivered_is_raised_again_with_its_round() {
                 let snap = held(Some("red:1"));
-                let (next, acts) = decide(&carry(serde_json::json!({ "pause_round": "spira-r7" })), &snap);
+                let (next, acts) = decide(&carry(serde_json::json!({ "pause_cause": { "round": "spira-r7", "why": "red:1" } })), &snap);
                 let leg = only(&acts, "batcher.local.pause_alarm");
                 let (failed, _) = on_outcome(&next, "batcher.local.pause_alarm", false, "broker down", &leg, NOW);
                 let later = Snapshot { now_ms: NOW + 30_000, ..snap };
