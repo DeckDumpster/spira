@@ -178,7 +178,7 @@ fn the_settings_the_launcher_and_the_shipped_manifests_name_one_plugin() {
     let id = format!("{}@{}", plugin["name"].as_str().unwrap(), market["name"].as_str().unwrap());
 
     let enabled: Vec<String> = session_settings()["enabledPlugins"].as_object().unwrap().keys().cloned().collect();
-    assert_eq!(enabled, [id.clone()]);
+    assert_eq!(enabled, std::slice::from_ref(&id));
     let script = std::fs::read_to_string(testkit::manifest_dir().join("../concierge.sh")).unwrap();
     let channels: Vec<&str> = script.split("--channels plugin:").skip(1).map(|rest| rest.split([' ', '\'']).next().unwrap()).collect();
     assert_eq!(channels, [id.as_str()]);

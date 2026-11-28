@@ -417,7 +417,7 @@ fn the_launcher_registers_the_channel_without_swallowing_the_opening_prompt() {
         let (text, argv) = fx.launched(resume);
         let at = argv.iter().position(|a| a == "--channels").unwrap_or_else(|| panic!("{resume:?}: no --channels in {argv:?}"));
         assert_eq!(argv[at + 1], "plugin:spira-sub@spira", "{resume:?}");
-        assert!(argv[at + 2].starts_with("--"), "{resume:?}: --channels takes a list, so a flag must end it: {:?}", &argv[at + 2]);
+        assert!(argv[at + 2].starts_with("--"), "{resume:?}: --channels takes a list, so a flag must end it: {:?}", argv[at + 2]);
         assert!(!text.contains("dangerously-load-development-channels"), "{resume:?}");
         match resume {
             None => assert_eq!(argv.last().unwrap(), "the opening prompt"),
