@@ -54,14 +54,13 @@
 //!
 //! `write` writes `spira.jsonl` atomically (`:62`) and `manifest.md` (`:68-80`); `commit` stages and
 //! commits both (`:97-99`); `publish` pull-rebases and pushes the brain remote. `touch` exists
-//! because an unchanged pass still bumps the mirror's mtime (`:58`), which is what heimdall's
-//! `mirror-stale` reads.
+//! because an unchanged pass still bumps the mirror's mtime (`:58`).
 //!
 //! ## Silence
 //!
-//! An unchanged pass emits only `touch`. **Proposed:** heimdall reads this task's last successful
-//! observe from `scheduler status` (S13) instead of the file's mtime; then `touch` goes and an idle
-//! tick is fully silent. Until then T2 allows exactly one `touch` per tick (4 per day).
+//! An unchanged pass emits only `touch`; T2 allows exactly one per tick (4 per day). heimdall's
+//! `mirror-stale` does not read the mtime: it reads this task's last success from
+//! `scheduler status` (S13).
 //!
 //! ## Replaces
 //!
@@ -424,7 +423,7 @@ pub fn publish(proc: &dyn Proc, wiki: &str, sha: &str) -> Result<String, String>
     Err(format!("git push refused or failed: {last}"))
 }
 
-/// The runner of [`TOUCH`]: the mirror's mtime bumped, which heimdall's `mirror-stale` reads.
+/// The runner of [`TOUCH`]: the mirror's mtime bumped.
 pub fn touch(wiki: &str) -> Result<String, String> {
     let out = std::path::Path::new(wiki).join(REL);
     std::fs::OpenOptions::new().append(true).open(&out).and_then(|f| f.set_modified(std::time::SystemTime::now())).map_err(|e| format!("{}: {e}", out.display()))?;

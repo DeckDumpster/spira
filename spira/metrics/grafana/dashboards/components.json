@@ -309,38 +309,6 @@
       ]
     },
     {
-      "id": 9,
-      "type": "timeseries",
-      "title": "heimdall alerts firing",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 32,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "max_over_time(spira_heimdall_firing_alerts[$__interval])",
-          "legendFormat": "firing",
-          "refId": "A"
-        }
-      ]
-    },
-    {
       "id": 10,
       "type": "timeseries",
       "title": "cockpit collection pass duration p90",
