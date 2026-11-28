@@ -913,7 +913,6 @@ fn a_mail_that_fails_is_reported_leaves_the_condition_standing_and_is_sent_by_a_
     assert_eq!(mails(&r).len(), 1);
 }
 
-const ALARM_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "3600"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_RESTARTS", "3")];
 const RESTARTS_ALARM: &str = "alarm/restart-loop:a.service";
 const STREAK_ALARM: &str = "alarm/gate-red-streak-spira";
 
@@ -931,7 +930,7 @@ fn an_alert_that_keeps_firing_is_one_retained_value_a_subscriber_hears_once_unti
     let broker = testkit::broker::Broker::up();
     let mut raw = testkit::broker::Subscriber::to(broker.socket(), &["alarm/#"]);
     let mut subscriber = spira_sub::core::Core::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), spira_sub::core::Saved::default());
-    let (mut r, world) = alarming_with(&broker, ALARM_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
+    let (mut r, world) = alarming_with(&broker, PASS_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
 
     for delta in [6, 7] {
         restarting(&world, Some(delta));
@@ -973,7 +972,7 @@ fn sorted_alarms(broker: &testkit::broker::Broker) -> Vec<(String, serde_json::V
 #[test]
 fn two_alerts_are_two_topics_and_each_clears_on_its_own() {
     let broker = testkit::broker::Broker::up();
-    let (mut r, world) = alarming_with(&broker, ALARM_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
+    let (mut r, world) = alarming_with(&broker, PASS_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
     world.lock().unwrap().gate_runs = vec![("spira".into(), reds(&["a", "b", "c", "d"], CARGO))];
     pass(&mut r);
 
@@ -997,7 +996,7 @@ fn two_alerts_are_two_topics_and_each_clears_on_its_own() {
 #[test]
 fn with_the_broker_stopped_the_tick_completes_and_carries_the_alarm() {
     let mut broker = testkit::broker::Broker::up();
-    let (mut r, world) = alarming_with(&broker, ALARM_SET, halted());
+    let (mut r, world) = alarming_with(&broker, PASS_SET, halted());
     broker.stop();
     world.lock().unwrap().gate_runs = vec![("spira".into(), no_verdicts(&["a", "b", "c", "d"], "fence-silent"))];
 

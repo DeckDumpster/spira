@@ -94,7 +94,7 @@ statement = "The Heimdall classifier: a sentinel task that is unarmed or has not
 [[use_case]]
 id = "UC-ops-detection-remediation-19"
 tier = "T2"
-statement = "Heimdall reconcile: an alert must be seen twice before it raises and clear twice before it clears; there is one condition per cause, and a return reopens it as one more flap; an operator-closed alert is not reopened while another alert stands; with the store down the firing alerts go to a fallback file, which goes when the store answers."
+statement = "Heimdall reconcile: an alert must be seen twice before it raises and clear twice before it clears; there is one condition per cause, and a return reopens it as one more flap; an operator-closed alert is never reopened; with the store down the firing alerts go to a fallback file, which goes when the store answers."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-20"
