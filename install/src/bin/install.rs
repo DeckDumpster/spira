@@ -899,8 +899,6 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let mut seed_deferred = false;
-    let mut db_fresh = false;
     let mut dolt_bg: Option<std::process::Child> = None;
     if !Path::new(&dolt_data).is_dir() {
         if opts.dry {
@@ -927,7 +925,6 @@ fn run_declared(opts: Opts) -> ExitCode {
         let bead_count = store_bead_count();
         skip(&format!("database exists at {db} ({bead_count} bead(s))"));
     } else {
-        db_fresh = true;
         if opts.dry {
             would(&format!("start dolt server and run: spira-lc admin-create-beads (the beads store at {db})"));
         } else {
@@ -1006,27 +1003,11 @@ fn run_declared(opts: Opts) -> ExitCode {
         eprintln!("install: could not set metrics.disabled — run: dolt config --global --add metrics.disabled true");
     }
 
-    if Path::new(&db).join(".beads").is_dir() || !opts.dry {
-        let server_up = tcp_up(dolt_port);
-        if opts.dry {
-            would("run: spira/seed.sh (skips statutes already in force)");
-        } else if install::guards::seed_when(db_fresh, server_up) == install::guards::SeedWhen::Defer {
-            seed_deferred = true;
-            info("seeding statutes after phase 4 — the database server is not running yet");
-        } else {
-            info("seeding statutes");
-            let (rc, out) = tool_output("seed.sh", &[], &[]);
-            print!("{out}");
-            if let Some(mut c) = dolt_bg.take() {
-                let _ = c.kill();
-            }
-            let close_wait: u64 = nonempty_env("SPIRA_INSTALL_DOLT_CLOSE_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
-            wait_tcp_down(dolt_port, close_wait);
-            if rc != 0 && db_fresh {
-                eprintln!("install: phase database failed — seed.sh failed — statutes not seeded on fresh database");
-                return ExitCode::from(2);
-            }
-        }
+    // The server spawned for the database init gives the port back to phase 4's unit.
+    if let Some(mut c) = dolt_bg.take() {
+        let _ = c.kill();
+        let close_wait: u64 = nonempty_env("SPIRA_INSTALL_DOLT_CLOSE_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
+        wait_tcp_down(dolt_port, close_wait);
     }
 
     // ---- phase 4: units -------------------------------------------------------------------
@@ -1146,7 +1127,7 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         info(&format!("dolt-beads.service listening on port {bp}"));
-        let db_max: u64 = nonempty_env("SPIRA_INSTALL_DB_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
+        let db_max = db_wait_secs();
         let answered = spira_store::lifecycle_row::lc_bin().and_then(|lc| {
             if install::orchestrate::wait_for_store(&HostDeps, &lc, db_max) {
                 Ok(())
@@ -1159,16 +1140,6 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         info("beads store accepting connections");
-    }
-
-    if seed_deferred {
-        info("seeding statutes (deferred from phase 3 — the database server is up now)");
-        let (rc, out) = tool_output("seed.sh", &[], &[]);
-        print!("{out}");
-        if rc != 0 {
-            eprintln!("install: phase units failed — seed.sh failed with the database server running");
-            return ExitCode::from(2);
-        }
     }
 
     // ---- phase 4.4: content reader --------------------------------------------------------
@@ -1229,6 +1200,17 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         info("lc-serve.service active on the control store");
+    }
+
+    // After 4.4 and 4.5: a statute is written through the service, as the content writer, into
+    // the control store, and none of the three exists before then.
+    if opts.dry {
+        would("run: spira/seed.sh (skips statutes already in force)");
+    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
+        info("statutes NOT seeded — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; run seed.sh once spira-lc answers");
+    } else if let Err(e) = seed_phase() {
+        eprintln!("install: phase units failed — {e}");
+        return ExitCode::from(2);
     }
 
     // Certify locks of rounds that ended while nothing removed them: swept once per registered
@@ -1548,7 +1530,11 @@ struct HostDeps;
 
 impl install::orchestrate::Deps for HostDeps {
     fn tool(&self, name: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
-        let o = spira_config::bounded::bounded(name).args(args).envs(env.iter().copied()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        // The client waits 5 s for an absent socket before it says why: the forwarded read
+        // needs longer than that to be heard.
+        // batch-job: one read of the store, bounded at 10 s.
+        let bound = if args == install::orchestrate::SERVICE_READ { "10" } else { spira_config::bounded::CALL_TIMEOUT_SECS };
+        let o = spira_config::bounded::bounded_for(name, bound).args(args).envs(env.iter().copied()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         if o.status.success() {
             Ok(text)
@@ -2030,6 +2016,23 @@ fn control_store_phase() -> Result<(), String> {
     }
     info(&format!("created the control store at {path}"));
     Ok(())
+}
+
+fn db_wait_secs() -> u64 {
+    nonempty_env("SPIRA_INSTALL_DB_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30)
+}
+
+fn seed_phase() -> Result<(), String> {
+    let lc = spira_store::lifecycle_row::lc_bin()?;
+    let unit = if spira_config::resolve::lc_system_mode() { "spira-lc.service" } else { "lc-serve.service" };
+    let socket = spira_config::process::cfg("SPIRA_LC_SOCKET")?;
+    let service = install::orchestrate::StoreService { unit, socket: &socket };
+    install::orchestrate::seed_statutes(&HostDeps, &lc, &service, db_wait_secs(), &mut || {
+        info("seeding statutes");
+        let (rc, out) = tool_output("seed.sh", &[], &[]);
+        print!("{out}");
+        rc
+    })
 }
 
 /// The reader `spira-lc content` logs in as, provisioned through the one door onto the store.

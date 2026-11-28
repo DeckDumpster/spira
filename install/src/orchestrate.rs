@@ -126,6 +126,39 @@ pub fn wait_for_store(deps: &dyn Deps, lc: &str, max_secs: u64) -> bool {
     }
 }
 
+/// A read `spira-lc` forwards to the service's socket, as every statute write is. [`STORE_PING`]
+/// is an admin verb that never goes there: it answers with the service down.
+pub const SERVICE_READ: [&str; 3] = ["content", "memories", "--json"];
+
+/// The unit that serves the store's socket, and that socket.
+pub struct StoreService<'a> {
+    pub unit: &'a str,
+    pub socket: &'a str,
+}
+
+/// Until `<lc> content memories --json` is answered, or `max_secs` pass.
+pub fn wait_for_service(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs: u64) -> Result<(), String> {
+    let start = deps.now_secs();
+    loop {
+        let Err(answer) = deps.tool(lc, &SERVICE_READ, &[]) else { return Ok(()) };
+        if deps.now_secs().saturating_sub(start) >= max_secs {
+            let said = Some(answer.trim()).filter(|a| !a.is_empty()).unwrap_or("nothing within the call's bound");
+            return Err(format!("{} did not answer spira-lc content memories on {} within {max_secs}s; it said: {said}", service.unit, service.socket));
+        }
+        deps.sleep_secs(1);
+    }
+}
+
+/// The install's one seed: `seed` runs `seed.sh`, and only once the service its writes go
+/// through answers.
+pub fn seed_statutes(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs: u64, seed: &mut dyn FnMut() -> i32) -> Result<(), String> {
+    wait_for_service(deps, lc, service, max_secs)?;
+    match seed() {
+        0 => Ok(()),
+        rc => Err(format!("seed.sh exited {rc} — statutes not seeded")),
+    }
+}
+
 const CREATE_TRIES: u32 = 3;
 
 /// Runs `spira-lc admin-create-beads` through `run` (its exit code and output). A refusal is
@@ -361,6 +394,43 @@ mod tests {
         let never = pinged(u64::MAX);
         assert!(!wait_for_store(&never, "lc", 5));
         assert_eq!(never.clock.get(), 5);
+    }
+
+    /// Runs [`seed_statutes`] against a service that answers from `ok_from` on: the result, when
+    /// the seed ran, and what the wait asked.
+    fn seeding(ok_from: u64, seed_code: i32) -> (Result<(), String>, Vec<u64>, Vec<String>, u64) {
+        let d = Pinged { ok_from, clock: Default::default(), asked: Default::default() };
+        let mut seeded = Vec::new();
+        let service = StoreService { unit: "lc-serve.service", socket: "run/lc.sock" };
+        let out = seed_statutes(&d, "lc", &service, 5, &mut || {
+            seeded.push(d.clock.get());
+            seed_code
+        });
+        (out, seeded, d.asked.into_inner(), d.clock.get())
+    }
+
+    #[test_id(tix93lv)]
+    #[test]
+    fn the_statutes_are_seeded_only_once_the_service_answers_a_forwarded_read() {
+        let (out, seeded, asked, _) = seeding(3, 0);
+        assert_eq!((out, seeded), (Ok(()), vec![3]));
+        assert!(asked.iter().all(|a| a == "lc content memories --json"), "an admin verb never reaches the socket: {asked:?}");
+    }
+
+    #[test_id(t9f1vwp)]
+    #[test]
+    fn a_service_that_never_answers_is_named_at_the_bound_and_nothing_is_seeded() {
+        let (out, seeded, _, waited) = seeding(u64::MAX, 0);
+        assert!(seeded.is_empty(), "{seeded:?}");
+        assert_eq!(waited, 5);
+        let why = out.unwrap_err();
+        assert!(why.contains("lc-serve.service") && why.contains("run/lc.sock") && why.contains("within 5s") && why.contains("connecting: refused"), "{why}");
+    }
+
+    #[test_id(tz9oyrm)]
+    #[test]
+    fn a_failed_seed_fails_the_install() {
+        assert!(seeding(0, 1).0.unwrap_err().contains("seed.sh exited 1"));
     }
 
     /// Runs [`create_beads`] over `answers`, in order: its result, how often it ran, how often it dropped.
