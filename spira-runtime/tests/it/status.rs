@@ -68,6 +68,9 @@ fn status_halt_and_resume_round_trip_over_the_socket() {
     let doc: serde_json::Value = serde_json::from_str(&lc_call(&path, &["scheduler", "status"]).unwrap()).unwrap();
     assert_eq!(doc["schema"], status::SCHEMA);
     assert_eq!(doc["at"], 40);
+    e.run_slice(100).unwrap();
+    let passed: serde_json::Value = serde_json::from_str(&lc_call(&path, &["scheduler", "status"]).unwrap()).unwrap();
+    assert_eq!(passed["passed_at"], 40, "the watchdog judges the scheduler by this field");
     assert_eq!(doc["halted"], false);
     let t = &doc["tasks"][0];
     assert_eq!(t["name"], "ticker");
