@@ -28,6 +28,11 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "dwarves_config_lock"
+path = "tests/dwarves_config_lock.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "world_planes"
 path = "tests/world_planes.rs"
 required-features = ["integration"]
