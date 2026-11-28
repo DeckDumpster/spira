@@ -1,6 +1,9 @@
 //! Keeps exactly one scheduled code review in a non-closed state: the morning after it closes, the next is
 //! staged. Each tick asks the world for the reviews and the epoch the next one is due; `decide` over
 //! snapshot and carried state only compares epochs and does no IO.
+//! Topics: conditions, retained on `watch/cr-cadence/cr-<n>` while a review is stale and
+//! `watch/cr-cadence/all` while opening the next fails; the staged review is an event on
+//! `watch/cr-cadence/event`.
 
 use std::collections::BTreeSet;
 
@@ -9,6 +12,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{answered_effect, answers_observe, carried, iso8601, INBOX_APPEND};
+use crate::watch_topics::{self, Standing, Watched};
 
 pub const STREAM: &str = "watch.cr-cadence";
 pub const TICK: EventKindTag = "cr-cadence.tick";
@@ -68,10 +72,12 @@ impl Snapshot {
 /// Carried between ticks as the body of the latest state event, and sent to each observe: `anchor` is
 /// when the row first looked, from which the first review is due when none has ever existed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Carry {
     pub anchor: Option<u64>,
     pub requested: Option<u64>,
     pub reported: BTreeSet<u32>,
+    pub watch: Watched,
 }
 
 fn live(r: &ReviewObs) -> bool {
@@ -87,13 +93,37 @@ pub fn decide(cfg: &CrCadence, carry: &Carry, snap: &Snapshot, now: u64) -> (Car
         next.requested = Some(snap.due_at);
     }
     let mut said = vec![];
-    for r in snap.reviews.iter().filter(|r| live(r)) {
-        let age = now.saturating_sub(r.staged_at / 1000);
-        if age > cfg.stale_days * DAY && next.reported.insert(r.number) {
-            said.push(format!("CR {:03} open {} days", r.number, age / DAY));
+    for (number, line) in stale(cfg, snap, now) {
+        if next.reported.insert(number) {
+            said.push(line);
         }
     }
     (next, open, said)
+}
+
+/// Each live review past the stale age, with its line.
+fn stale<'a>(cfg: &'a CrCadence, snap: &'a Snapshot, now: u64) -> impl Iterator<Item = (u32, String)> + 'a {
+    snap.reviews.iter().filter(|r| live(r)).filter_map(move |r| {
+        let age = now.saturating_sub(r.staged_at / 1000);
+        (age > cfg.stale_days * DAY).then(|| (r.number, format!("CR {:03} open {} days", r.number, age / DAY)))
+    })
+}
+
+const OPEN_FAILED: &str = "open-failed/";
+
+/// What the topics hold after a look: the stale reviews, and a failed open while the next review
+/// is still owed.
+fn standing(cfg: &CrCadence, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
+    let owed = snap.blocker.is_none() && now >= snap.due_at;
+    let failed = watch.held.iter().filter(|h| owed && h.id.starts_with(OPEN_FAILED)).cloned();
+    stale(cfg, snap, now).map(|(n, line)| watch.kept(&format!("stale/{n}"), &format!("cr-{n:03}"), || line)).chain(failed).collect()
+}
+
+/// What the topics hold after an open ended: `failure` replaces whatever the last one said.
+fn after_open(watch: &Watched, failure: Option<(&str, &str)>) -> Vec<Standing> {
+    let mut held: Vec<Standing> = watch.held.iter().filter(|h| !h.id.starts_with(OPEN_FAILED)).cloned().collect();
+    held.extend(failure.map(|(why, line)| watch.kept(&watch_topics::digest_id(OPEN_FAILED, why), "all", || line.to_string())));
+    held
 }
 
 /// `cr open`'s first line is `<NNN> <unit>`.
@@ -132,12 +162,16 @@ impl Handler for CrCadence {
         let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE_TAG);
         if ev.kind.tag == TICK {
-            let input = serde_json::to_string(&carry).unwrap_or_default();
+            let input = watch_topics::asked_with(serde_json::to_value(&carry).unwrap_or_default(), NAME, &carry.watch.published);
             return vec![Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS)), Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") }];
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
+            return vec![Command::Effect(again)];
         }
         if answers_observe(view, ev, OBSERVE) {
             let Some(snap) = (ev.kind.tag == EFFECT_SUCCEEDED).then(|| serde_json::from_str::<Snapshot>(&ev.kind.body).ok()).flatten() else { return vec![] };
-            let (next, open, said) = decide(self, &carry, &snap, now);
+            let (mut next, open, said) = decide(self, &carry, &snap, now);
+            let change = next.watch.pass(NAME, standing(self, &carry.watch, &snap, now), ev.at);
             ctx.event().set("cr_cadence.said", said.len() as u64);
             let mut cmds = vec![];
             if next != carry {
@@ -147,17 +181,28 @@ impl Handler for CrCadence {
                 cmds.push(Command::Effect(EffectSpec::keyed(OPEN, format!("{NAME}:open:{}", snap.due_at), String::new(), OPEN_DEADLINE_MS)));
             }
             cmds.extend(said.iter().map(|m| say(now, m)));
+            cmds.extend(change.map(Command::Effect));
             return cmds;
         }
         if answered_effect(view, ev).as_deref() != Some(OPEN) {
             return vec![];
         }
         if ev.kind.tag == EFFECT_SUCCEEDED {
-            return vec![say(now, &staged_line(&ev.kind.body))];
+            let staged = staged_line(&ev.kind.body);
+            let mut next = carry.clone();
+            let change = next.watch.pass(NAME, after_open(&carry.watch, None), ev.at);
+            let mut cmds = if next == carry { vec![] } else { vec![state(&next)] };
+            cmds.extend([say(now, &staged), Command::Effect(watch_topics::report(NAME, &staged, ev.at))]);
+            cmds.extend(change.map(Command::Effect));
+            return cmds;
         }
         let why = if ev.kind.tag == EFFECT_FAILED { ev.kind.body.trim() } else { "timed out" };
-        let retry = Carry { requested: None, ..carry };
-        vec![state(&retry), say(now, &format!("cr open --count 1 --scheduled failed: {why}"))]
+        let line = format!("cr open --count 1 --scheduled failed: {why}");
+        let mut retry = Carry { requested: None, ..carry.clone() };
+        let change = retry.watch.pass(NAME, after_open(&carry.watch, Some((why, &line))), ev.at);
+        let mut cmds = vec![state(&retry), say(now, &line)];
+        cmds.extend(change.map(Command::Effect));
+        cmds
     }
 }
 
@@ -260,5 +305,75 @@ mod tests {
     #[test]
     fn the_staged_line_names_the_review_cr_printed() {
         assert_eq!(staged_line("007 mod:cr\nseal with: cr seal --review 007 < comments.json\n"), "CR 007 staged (scheduled): seal with cr seal --review 007");
+    }
+
+    #[test_id(tkffaoo)]
+    #[test]
+    fn a_stale_review_publishes_the_condition_on_its_topic() {
+        let mut r = rev(4, Kind::OnDemand, State::Open);
+        r.staged_at = 0;
+        let world = serde_json::to_string(&Snapshot::new(vec![r], u64::MAX)).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        rig.clock.advance_to(8 * DAY * 1000 + 5000);
+        let (_, stream, kind) = CrCadence::boot();
+        rig.tick(stream, kind).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["cr-004"]));
+        assert_eq!(change.set["cr-004"].text, "CR 004 open 8 days");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    #[test_id(tqutl6a)]
+    #[test]
+    fn a_staged_review_publishes_one_event() {
+        let world = serde_json::to_string(&snap(vec![rev(1, Kind::Scheduled, State::Closed)])).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(OPEN, |_| Ok("007 mod:cr".into()));
+        rig.clock.advance_to(DUE * 1000);
+        let (_, stream, kind) = CrCadence::boot();
+        rig.tick(stream, kind).unwrap();
+        let events: Vec<_> = watch_topics::asked(&rig).into_iter().filter_map(|c| c.event).collect();
+        let [event] = &events[..] else { panic!("one event: {events:?}") };
+        assert_eq!(event.text, "CR 007 staged (scheduled): seal with cr seal --review 007");
+    }
+
+    #[test_id(tejn65y)]
+    #[test]
+    fn a_failed_open_is_held_while_the_review_is_owed_and_cleared_when_it_is_not() {
+        use std::sync::{Arc, Mutex};
+        let owed = snap(vec![rev(1, Kind::Scheduled, State::Closed)]);
+        let world = Arc::new(Mutex::new(serde_json::to_string(&owed).unwrap()));
+        let seen = world.clone();
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone())).double(OPEN, |_| Err("no unit left".into()));
+        rig.clock.advance_to(DUE * 1000);
+        let (_, stream, kind) = CrCadence::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(cfg().interval_ms * 2).unwrap();
+        let held: Vec<_> = watch_topics::asked(&rig).into_iter().filter(|c| c.event.is_none()).collect();
+        let [set] = &held[..] else { panic!("one set while it keeps failing: {held:?}") };
+        assert_eq!(set.set["all"].text, "cr open --count 1 --scheduled failed: no unit left");
+        *world.lock().unwrap() = serde_json::to_string(&snap(vec![rev(2, Kind::Scheduled, State::Open)])).unwrap();
+        rig.advance(cfg().interval_ms).unwrap();
+        assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
+    }
+
+    #[test_id(tm34h0p)]
+    #[test]
+    fn a_successful_open_clears_the_failure() {
+        let mut watch = Watched::default();
+        watch.pass(NAME, after_open(&Watched::default(), Some(("why", "line"))), 1);
+        assert!(watch.published.contains_key("all"));
+        watch.pass(NAME, after_open(&watch, None), 2);
+        assert!(watch.published.is_empty());
+    }
+
+    #[test_id(tbfsq1k)]
+    #[test]
+    fn a_failed_open_with_a_very_long_error_still_holds_its_own_condition() {
+        let why = "e".repeat(40_000);
+        let mut watch = Watched::default();
+        watch.pass(NAME, after_open(&Watched::default(), Some((&why, "cr open failed"))), 1);
+        assert_eq!(watch.published["all"].text, "cr open failed");
+        let owed = snap(vec![rev(1, Kind::Scheduled, State::Closed)]);
+        assert_eq!(standing(&cfg(), &watch, &owed, DUE), watch.held, "the next look still finds it");
     }
 }

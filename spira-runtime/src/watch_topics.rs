@@ -1,5 +1,6 @@
 //! Retained values under a topic prefix: the watch rows' conditions on `watch/<row>/<subject>`
-//! ([`settle`] is what a row's handler says changed) and unread mail on `mail/<mailbox>/<id>`.
+//! ([`settle`] is what a row's handler says changed) and unread mail on `mail/<mailbox>/<id>`;
+//! and the rows' one-shot reports, chatter on `watch/<row>/event` and never held.
 //! [`WatchTopics`] is the effects' publisher, off the loop. What it would republish to a broker
 //! that comes back is what each prefix's latest observe carried, with every publish since on top.
 
@@ -43,14 +44,23 @@ pub struct Standing {
     pub line: String,
 }
 
+/// A condition's id for free `text`, such as an error: an id is never cut, so it must be short.
+pub fn digest_id(prefix: &str, text: &str) -> String {
+    format!("{prefix}{:016x}", fnv1a(text))
+}
+
 /// `now`, each condition that was already in `before` keeping its line.
 pub fn keep(before: &[Standing], mut now: Vec<Standing>) -> Vec<Standing> {
     for c in &mut now {
-        if let Some(held) = before.iter().find(|b| b.id == c.id && b.subject == c.subject) {
+        if let Some(held) = held_as(before, &c.id, &c.subject) {
             c.line.clone_from(&held.line);
         }
     }
     now
+}
+
+fn held_as<'a>(held: &'a [Standing], id: &str, subject: &str) -> Option<&'a Standing> {
+    held.iter().find(|h| h.id == id && h.subject == subject)
 }
 
 /// Puts `c` ahead of the rest unless a condition of its id is already held.
@@ -87,6 +97,115 @@ pub fn stand(row: &str, published: &mut Published, held: &[Standing], now_ms: u6
     change.map(|c| effect(&c, now_ms))
 }
 
+/// A condition row's topics, carried beside its own state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watched {
+    /// What holds, each with the line it is said with.
+    pub held: Vec<Standing>,
+    pub published: Published,
+    /// For a row that reads only what moved: whether it has read everything once for these.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
+}
+
+impl Watched {
+    /// The condition `id` on `subject`: with the line it is already held with, else `line`.
+    pub fn kept(&self, id: &str, subject: &str, line: impl FnOnce() -> String) -> Standing {
+        self.find(id, subject).cloned().unwrap_or_else(|| Standing { id: id.into(), subject: subject.into(), line: line() })
+    }
+
+    /// The condition `id` on `subject` if it is already held.
+    pub fn find(&self, id: &str, subject: &str) -> Option<&Standing> {
+        held_as(&self.held, id, subject)
+    }
+
+    /// What `row`'s observe is asked with: see [`carried`].
+    pub fn input(&self, row: &str) -> String {
+        carried(row, &self.published)
+    }
+
+    /// The pass at `now_ms` over everything that holds, [`bounded`]: see [`stand`]. The caller
+    /// chooses each line, with [`kept`](Watched::kept) where the held one stands, since a row may
+    /// also replace one; [`keep`] is for a row that never does.
+    pub fn pass(&mut self, row: &str, held: Vec<Standing>, now_ms: u64) -> Option<EffectSpec> {
+        self.held = bounded(held);
+        stand(row, &mut self.published, &self.held, now_ms)
+    }
+}
+
+/// What a row's conditions may weigh. The carry holds each line twice, in `held` and joined in
+/// `published`, and is one row of the store's 65,535-byte column.
+const HELD_BYTES: usize = 16 * 1024;
+const LINE_BYTES: usize = 1024;
+
+fn cut(line: &mut String, most: usize) {
+    if line.len() > most {
+        let end = (0..=most).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
+        line.truncate(end);
+        line.push('…');
+    }
+}
+
+const MORE: &str = "more/";
+
+/// How many conditions `c` stands for, when it is the count of those past the bound.
+pub fn counted(c: &Standing) -> Option<usize> {
+    c.id.strip_prefix(MORE).and_then(|n| n.parse().ok())
+}
+
+/// `held` inside [`HELD_BYTES`]: long lines are cut, and the conditions past the bound become a
+/// last one counting them, on their subject if they share one, else on `all`.
+fn bounded(held: Vec<Standing>) -> Vec<Standing> {
+    let (mut kept, mut over, mut spent) = (vec![], Vec::<Standing>::new(), 0);
+    for mut c in held {
+        cut(&mut c.line, LINE_BYTES);
+        // The JSON around a condition and its published value.
+        let cost = c.id.len() + 2 * (c.subject.len() + c.line.len()) + 128;
+        if over.is_empty() && spent + cost <= HELD_BYTES {
+            spent += cost;
+            kept.push(c);
+        } else {
+            over.push(c);
+        }
+    }
+    if let Some(first) = over.first() {
+        let subject = if over.iter().all(|c| c.subject == first.subject) { first.subject.clone() } else { "all".into() };
+        let n: usize = over.iter().map(|c| counted(c).unwrap_or(1)).sum();
+        kept.push(Standing { id: format!("{MORE}{n}"), subject, line: format!("and {n} more") });
+    }
+    kept
+}
+
+/// An inbox line less its leading `<iso>` stamp and `[tag]`, whichever it has.
+pub fn unstamped(line: &str) -> &str {
+    let stamped = line.split_once(' ').filter(|(first, _)| first.ends_with('Z') && first.starts_with(|c: char| c.is_ascii_digit()));
+    let line = stamped.map_or(line, |(_, rest)| rest);
+    line.strip_prefix('[').and_then(|l| l.split_once("] ")).map_or(line, |(_, rest)| rest)
+}
+
+/// One report of a single act: the payload of `watch/<row>/event`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub level: String,
+    pub text: String,
+    /// Epoch seconds.
+    pub at: u64,
+}
+
+/// The effect that publishes `line` once to `watch/<row>/event`.
+pub fn report(row: &str, line: &str, now_ms: u64) -> EffectSpec {
+    let event = Report { level: level(line).to_string(), text: line.to_string(), at: now_ms / 1000 };
+    effect(&Change { prefix: prefix(row), set: Published::new(), clear: vec![], seq: 0, event: Some(event) }, now_ms)
+}
+
+/// The effect that says again whatever of `published` the publisher does not hold, for a row
+/// with no observe to carry it. `None` with nothing published.
+pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<EffectSpec> {
+    let input = carried(row, published);
+    (!input.is_empty()).then(|| EffectSpec::keyed(WATCH_PUBLISH, format!("watch/{row}/{now_ms}/held"), input, PUBLISH_DEADLINE_MS))
+}
+
 /// The input of one publish: the values to retain and the subjects to forget under `prefix`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Journaled<V>", bound(deserialize = "V: Deserialize<'de>"))]
@@ -98,6 +217,8 @@ pub struct Change<V = Condition> {
     /// Zero is unordered.
     #[serde(default, skip_serializing_if = "unordered")]
     pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Report>,
 }
 
 fn unordered(seq: &u64) -> bool {
@@ -115,11 +236,13 @@ struct Journaled<V> {
     clear: Vec<String>,
     #[serde(default)]
     seq: u64,
+    #[serde(default)]
+    event: Option<Report>,
 }
 
 impl<V> From<Journaled<V>> for Change<V> {
     fn from(j: Journaled<V>) -> Change<V> {
-        Change { prefix: j.row.map_or(j.prefix, |row| prefix(&row)), set: j.set, clear: j.clear, seq: j.seq }
+        Change { prefix: j.row.map_or(j.prefix, |row| prefix(&row)), set: j.set, clear: j.clear, seq: j.seq, event: j.event }
     }
 }
 
@@ -147,7 +270,7 @@ pub fn settle(row: &str, published: &Published, conditions: BTreeMap<String, Str
 /// (level, line).
 pub fn settle_levelled(row: &str, published: &Published, conditions: BTreeMap<String, (String, String)>, now_ms: u64) -> (Published, Option<Change>) {
     let now = now_ms / 1000;
-    let (mut next, mut change) = (Published::new(), Change { prefix: prefix(row), set: Published::new(), clear: Vec::new(), seq: 0 });
+    let (mut next, mut change) = (Published::new(), Change { prefix: prefix(row), set: Published::new(), clear: Vec::new(), seq: 0, event: None });
     for (subject, (level, text)) in conditions {
         let held = published.get(&subject);
         let value = match held {
@@ -182,8 +305,9 @@ pub fn split<V: Serialize>(change: Change<V>) -> Vec<Change<V>> {
     fn bytes(v: &impl Serialize) -> usize {
         serde_json::to_string(v).map_or(0, |s| s.len()) + 1
     }
-    let empty = || Change { prefix: change.prefix.clone(), set: BTreeMap::new(), clear: vec![], seq: change.seq };
+    let empty = || Change { prefix: change.prefix.clone(), set: BTreeMap::new(), clear: vec![], seq: change.seq, event: None };
     let (mut out, mut part, mut spent) = (vec![], empty(), 0);
+    part.event.clone_from(&change.event);
     let mut room_for = |part: &mut Change<V>, cost: usize| {
         if spent > 0 && spent + cost > CHANGE_BYTES {
             out.push(std::mem::replace(part, empty()));
@@ -213,6 +337,8 @@ pub fn effects(change: Change, now_ms: u64) -> Vec<EffectSpec> {
 pub fn again(view: &Projection, ev: &Event, published: &Published) -> Option<EffectSpec> {
     let lost = answered_spec(view, ev).filter(|s| s.name == WATCH_PUBLISH && lost_at_restart(ev))?;
     let mut change: Change = serde_json::from_str(&lost.input).ok()?;
+    // A report is chatter: a lost one is not said twice.
+    change.event = None;
     change.set.retain(|subject, value| published.get(subject) == Some(value));
     change.clear.retain(|subject| !published.contains_key(subject));
     (!change.set.is_empty() || !change.clear.is_empty()).then(|| effect(&change, ev.at))
@@ -252,6 +378,10 @@ pub fn carries(input: &str) -> bool {
 
 fn topic(prefix: &str, subject: &str) -> String {
     format!("{prefix}/{}", spira_pub::segment(subject))
+}
+
+fn event_topic(prefix: &str) -> String {
+    format!("{prefix}/event")
 }
 
 #[derive(Default)]
@@ -327,10 +457,21 @@ impl WatchTopics {
         self.sending.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: taken only by effects on the pool
     }
 
-    /// Publishes the [`Change`] in `input`. A broker that cannot be reached is logged by the
-    /// publisher and is not the effect's failure: the state goes out on reconnect.
+    /// Publishes the [`Change`] in `input`, or takes the carried state of a [`say_again`]. A
+    /// broker that cannot be reached is logged by the publisher and is not the effect's failure:
+    /// the state goes out on reconnect.
     pub fn publish(&self, input: &str) -> Result<String, String> {
-        let Change { prefix, mut set, mut clear, seq } = serde_json::from_str::<Change<Value>>(input).map_err(|e| e.to_string())?;
+        if carries(input) {
+            self.track(input);
+            return Ok("held again".to_string());
+        }
+        let Change { prefix, mut set, mut clear, seq, event } = serde_json::from_str::<Change<Value>>(input).map_err(|e| e.to_string())?;
+        if let Some(event) = event {
+            let sent = self.publisher.publish(Class::Chatter, &event_topic(&prefix), &json!(event)).is_ok();
+            if set.is_empty() && clear.is_empty() {
+                return Ok(format!("published {} report", u8::from(sent)));
+            }
+        }
         let _turn = self.turn();
         {
             // A clear is recorded before anything is sent, so a connect on the way cannot put
@@ -380,6 +521,38 @@ impl WatchTopics {
     }
 }
 
+/// The changes a rig's row has asked `watch.publish` for, in order.
+#[cfg(test)]
+pub(crate) fn asked(rig: &runtime::taskrig::TaskRig) -> Vec<Change> {
+    rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
+}
+
+/// A rig on `registration`, whose `observe` answers `world`, after the boot tick.
+#[cfg(test)]
+pub(crate) fn fired(registration: runtime::event::Registration, boot: (&str, &str, runtime::event::EventKind), observe: &str, world: String) -> runtime::taskrig::TaskRig {
+    let mut rig = runtime::taskrig::TaskRig::new(1, registration).unwrap().double(observe, move |_| Ok(world.clone()));
+    rig.tick(boot.1, boot.2).unwrap();
+    rig
+}
+
+/// Requires the next observe `rig`'s task asks for to carry what `change` set, which is what a
+/// new process says it again from.
+#[cfg(test)]
+pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, observe: &str, change: &Change) {
+    let seen = rig.requested().len();
+    // One timer at a time: a fixture may tick every millisecond.
+    for _ in 0..2000 {
+        let Some(at) = rig.engine().next_timer_at() else { break };
+        rig.advance(at.saturating_sub(rig.now())).unwrap();
+        if let Some(next) = rig.requested()[seen..].iter().find(|q| q.name == observe) {
+            let input: Value = serde_json::from_str(&next.input).unwrap_or_default();
+            assert_eq!((&input["prefix"], &input["published"]), (&json!(change.prefix), &json!(change.set)), "{observe}: {}", next.input);
+            return;
+        }
+    }
+    panic!("{observe}: not asked again");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,13 +568,36 @@ mod tests {
         assert!(specs.len() > 1 && specs.iter().all(|s| s.input.len() <= CHANGE_BYTES + 100), "{}", specs.len());
         let keys: BTreeSet<&str> = specs.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(keys.len(), specs.len());
-        let mut back = Change { prefix: whole.prefix.clone(), set: Published::new(), clear: vec![], seq: 0 };
+        let mut back = Change { prefix: whole.prefix.clone(), set: Published::new(), clear: vec![], seq: 0, event: None };
         for s in &specs {
             let part: Change = serde_json::from_str(&s.input).unwrap();
             back.set.extend(part.set);
             back.clear.extend(part.clear);
         }
         assert_eq!(back, whole);
+    }
+
+    #[test_id(t5pm5ay)]
+    #[test]
+    fn a_line_loses_its_stamp_and_tag_and_nothing_else() {
+        assert_eq!(unstamped("2026-10-28T05:45:43Z [watch:x] CLEAR: y [z]"), "CLEAR: y [z]");
+        assert_eq!(unstamped("2026-10-28T05:45:43Z testenv over-cap killed"), "testenv over-cap killed");
+        assert_eq!(unstamped("[persona.ops] the sweep"), "the sweep");
+        assert_eq!(unstamped("OVER r: 3"), "OVER r: 3");
+    }
+
+    #[test_id(t329bzl)]
+    #[test]
+    fn conditions_past_the_byte_bound_are_counted_and_the_carry_stays_inside_the_column() {
+        let many: Vec<Standing> = (0..2000).map(|i| Standing { id: format!("sp-{i}"), subject: format!("sp-{i}"), line: "é".repeat(2000) }).collect();
+        let mut watch = Watched::default();
+        let change = watch.pass("r", many, 1000).expect("a change");
+        let carried = serde_json::to_string(&watch).unwrap().len();
+        assert!(carried < 40_000 && change.input.len() < 40_000, "{carried} {}", change.input.len());
+        let last = watch.held.last().unwrap();
+        assert_eq!((last.subject.as_str(), last.line.starts_with("and 19")), ("all", true), "{last:?}");
+        let few = vec![Standing { id: "a".into(), subject: "r".into(), line: "x".into() }];
+        assert_eq!(bounded(few.clone()), few, "under the bound nothing is touched");
     }
 
     #[test_id(tk2kbpc)]

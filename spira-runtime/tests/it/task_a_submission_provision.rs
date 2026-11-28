@@ -92,7 +92,7 @@ fn t5_a_cert_due_renews() {
 #[test]
 fn t5_after_renewal_only_the_empty_values_are_set() {
     let snap = Snapshot { plan: Plan { cert: String::new(), key: String::new(), ..plan() }, ..idle() };
-    let (_, acts) = after_renewal(&Carry { state: State::Renewing, last_note: None }, &snap);
+    let (_, acts) = after_renewal(&Carry { state: State::Renewing, last_note: None, ..Carry::default() }, &snap);
     let mut set: Vec<&str> = acts.iter().filter(|a| a.effect == CONFIG_SET).map(|a| a.key.as_str()).collect();
     set.sort();
     assert_eq!(set.len(), 2, "{acts:?}");

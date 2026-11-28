@@ -79,6 +79,11 @@
 //! `timeout 5` (`spira-config/src/bounded.rs:7`, `mail/src/bead.rs:77`). Every store act
 //! marks its step on success, and `fail:<step>` on failure, so a re-offered effect is a no-op.
 //!
+//! ## Topics
+//!
+//! An inbox row reports one refused or abandoned step: an event on `watch/mail.reconcile/event`,
+//! published on the row's first try.
+//!
 //! ## Silence
 //!
 //! An idle tick (no reply in window without `complete`) emits only the observe probe. Today the
@@ -113,6 +118,7 @@ use serde_json::{json, Value};
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
 use crate::tasks::g::mail_arrived::ARRIVED;
 use crate::watch_topics::{self, Change};
+use crate::watchers::WATCH_PUBLISH;
 
 pub const NAME: &str = "mail.reconcile";
 pub const STREAM: &str = "task.mail.reconcile";
@@ -129,7 +135,7 @@ pub const ANSWER: &str = "mail.reconcile.answer";
 pub const INBOX: &str = "mail.reconcile.inbox";
 pub const MARK: &str = "mail.reconcile.mark";
 pub const PUBLISH: &str = "mail.publish";
-pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK, PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK, PUBLISH, WATCH_PUBLISH];
 
 /// `MAX_ATTEMPTS`: a step failing this often is abandoned.
 pub const MAX_ATTEMPTS: u32 = 30;
@@ -292,6 +298,7 @@ fn publication(published: &Mailboxes, unread: &Mailboxes, seq: u64, now_ms: u64)
                 set: is.iter().filter(|(id, v)| was.get(*id) != Some(*v)).map(|(id, v)| (id.clone(), v.clone())).collect(),
                 clear: was.keys().filter(|id| !is.contains_key(*id)).cloned().collect(),
                 seq,
+                event: None,
             };
             if change.set.is_empty() && change.clear.is_empty() {
                 return vec![];
@@ -380,6 +387,16 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
     acts
 }
 
+/// The report of each inbox row among `acts` whose write has not failed before: a retried row
+/// is not reported again.
+fn reports(r: &Reply, acts: &[Act], now_ms: u64) -> Vec<Act> {
+    let rows = acts.iter().filter(|a| a.name == INBOX).filter_map(|a| serde_json::from_str::<Job>(&a.input).ok());
+    rows.filter(|j| !r.fails.contains_key(&j.step)).map(|j| {
+        let spec = watch_topics::report(NAME, &format!("{}: {}", j.subject, j.text), now_ms);
+        Act::from(runtime::EffectSpec { key: format!("watch/{NAME}/{}/{}", j.key, j.step), ..spec })
+    }).collect()
+}
+
 /// `key/step` from an act's answer: its success body, or the head of its failure.
 fn key_step(body: &str) -> Option<(String, String, String)> {
     let (head, why) = body.split_once(": ").unwrap_or((body, ""));
@@ -408,7 +425,12 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             if let Some(r) = s.replies.iter().find(|r| r.done.contains("complete")) {
                 return Err(format!("{NAME}: reply {} is already in state complete; recording it again is refused", r.key));
             }
-            acts.extend(s.replies.iter().flat_map(|r| plan(r, retries)));
+            acts.extend(s.replies.iter().flat_map(|r| {
+                let mut acts = plan(r, retries);
+                let told = reports(r, &acts, now_ms);
+                acts.extend(told);
+                acts
+            }));
             Ok((next, acts))
         }
         Input::Outcome { effect, ok, body } if effect == PUBLISH => Ok((if *ok { carry.clone() } else { unknown(carry, body) }, vec![])),
@@ -527,3 +549,27 @@ super::hosted!(MailReconcile, extra = {
         probe_input(cfg, carry, false)
     }
 }, failure = failure);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reports_of(reply: &Reply) -> Vec<crate::watch_topics::Change> {
+        let snap = Snapshot { replies: vec![reply.clone()], ..Default::default() };
+        let (_, acts) = decide(&Cfg::new(), &Carry::default(), &Input::Observed(snap), 5_000).unwrap();
+        acts.iter().filter(|a| a.name == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+    }
+
+    #[test_id(ta1hju7)]
+    #[test]
+    fn a_refused_close_publishes_one_event_and_a_retried_row_none() {
+        let orig = Orig { bead: "sp-q".into(), kind: "question".into(), ..Orig::default() };
+        let mut reply = Reply { key: "m1".into(), orig: Some(orig), done: BTreeSet::from(["close:refused".to_string()]), ..Reply::default() };
+        let [change] = &reports_of(&reply)[..] else { panic!("one publish: {:?}", reports_of(&reply)) };
+        let event = change.event.as_ref().expect("an event");
+        assert_eq!((change.prefix.as_str(), change.set.len()), ("watch/mail.reconcile", 0));
+        assert!(event.text.starts_with("Mail reply to sp-q refused as a close: "), "{event:?}");
+        reply.fails.insert("refused-inbox".into(), 1);
+        assert_eq!(reports_of(&reply), vec![]);
+    }
+}

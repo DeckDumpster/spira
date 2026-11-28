@@ -36,6 +36,13 @@ impl Act {
     }
 }
 
+/// An effect built elsewhere, as an act; its deadline is the Act table's.
+impl From<EffectSpec> for Act {
+    fn from(spec: EffectSpec) -> Self {
+        Act { effect: spec.name, key: spec.key, input: spec.input }
+    }
+}
+
 /// The fixed names of one task: its stream, its tick, the tag its carry is emitted under, and
 /// its observe probe with that probe's deadline.
 pub struct Shape {

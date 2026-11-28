@@ -136,7 +136,7 @@ fn a_failed_open_is_said_with_cr_stderr_and_tried_again_at_the_next_tick() {
 fn the_row_is_registered_with_its_cadence_and_effects() {
     let t = spira_runtime::tasks::d::acceptance::row(NAME);
     let s = spira_runtime::tasks::d::acceptance::pinned_settings(&[]).expect("settings from the complete fixture");
-    assert_eq!((t.stream(), t.effects), (STREAM, &[OBSERVE, OPEN, INBOX_APPEND][..]));
+    assert_eq!((t.stream(), t.effects), (STREAM, &[OBSERVE, OPEN, INBOX_APPEND, spira_runtime::watchers::WATCH_PUBLISH][..]));
     assert_eq!((t.cadence_ms)(&s), 5000.max(s.cr_cadence.interval_ms));
     assert_eq!((s.cr_cadence.stale_days, s.world.cr_tz.as_str(), s.world.cr_open_hour.as_str()), (7, "Pacific/Auckland", "6"));
 }

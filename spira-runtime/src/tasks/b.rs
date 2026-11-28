@@ -201,7 +201,10 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<AsksVerify>,
         effects: asks_verify::EFFECTS,
         runners: &[
-            (asks_verify::OBSERVE, |e, _, _| asks_verify::observe(e, &e.world.ask_label)),
+            (asks_verify::OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                asks_verify::observe(e, &e.world.ask_label)
+            }),
             (asks_verify::CHECK, |e, _, s| asks_verify::run(e, s)),
             (asks_verify::CLOSE, |e, _, s| asks_verify::run(e, s)),
             (asks_verify::WITHDRAW, |e, _, s| asks_verify::run(e, s)),
@@ -278,8 +281,21 @@ pub mod kit {
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
 
-    use crate::watchers::{answered_effect, answered_spec, carried, lost_at_restart};
+    use crate::watch_topics::{self, Published};
+    use crate::watchers::{answered_effect, answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
     use crate::{Effects, Settings};
+
+    /// An effect built elsewhere, as a journaled act.
+    impl From<EffectSpec> for Act {
+        fn from(spec: EffectSpec) -> Self {
+            Act { name: spec.name, input: spec.input, deadline_ms: spec.deadline_ms, key: spec.key, probe: false }
+        }
+    }
+
+    /// What a carry holds on the broker: the `published` of its `watch`, when it has one.
+    fn published<C: Serialize>(carry: &C) -> Published {
+        serde_json::to_value(carry).ok().and_then(|v| serde_json::from_value(v["watch"]["published"].clone()).ok()).unwrap_or_default()
+    }
 
     /// A task's configured values, by key: every key of its row, read once at build.
     pub type Cfg = BTreeMap<String, String>;
@@ -428,8 +444,9 @@ pub mod kit {
             vec![]
         }
         /// The observe probe's input.
-        fn probe_input(cfg: &Cfg, _carry: &Self::Carry) -> String {
-            Self::SPEC.probe_input_key.and_then(|k| cfg.get(k)).cloned().unwrap_or_default()
+        fn probe_input(cfg: &Cfg, carry: &Self::Carry) -> String {
+            let held = || watch_topics::carried(Self::SPEC.name, &published(carry));
+            Self::SPEC.probe_input_key.map_or_else(held, |k| cfg.get(k).cloned().unwrap_or_default())
         }
         /// The body `decide` is handed for a failed or timed-out effect, given what was asked.
         fn failure_body(request: &EffectSpec, body: &str) -> String {
@@ -536,6 +553,10 @@ pub mod kit {
             }
             let Ok(snap) = serde_json::from_str::<T::Snapshot>(&ev.kind.body) else { return vec![] };
             return run(t, ctx, view, &stream, Input::Observed(snap), ev.at);
+        }
+        if asked == WATCH_PUBLISH {
+            // A topic's outcome is no input to `decide`; only a publish lost at a restart is owed.
+            return watch_topics::again(view, ev, &published(&carried::<T::Carry>(view, &stream, spec.state))).map(Command::Effect).into_iter().collect();
         }
         if !spec.effects.contains(&asked.as_str()) {
             return vec![];

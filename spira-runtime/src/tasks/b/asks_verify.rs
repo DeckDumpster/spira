@@ -58,6 +58,11 @@
 //!
 //! `check` runs under the S3 `host` class cap; a 120 s check must not hold a `store` permit.
 //!
+//! ## Topics
+//!
+//! A `MISLABELLED` line is a condition, retained on `watch/asks.verify/<id>` while the epic
+//! carries the ask label.
+//!
 //! ## Silence
 //!
 //! An idle tick (no ask carries VERIFY, or every check fails, and the mislabelled set is
@@ -90,6 +95,8 @@ use runtime::event::{fnv1a, EventKindTag};
 use serde::{Deserialize, Serialize};
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use crate::watch_topics::Watched;
+use crate::watchers::WATCH_PUBLISH;
 
 pub const NAME: &str = "asks.verify";
 pub const STREAM: &str = "task.asks.verify";
@@ -101,7 +108,7 @@ pub const CHECK: &str = "asks.verify.check";
 pub const CLOSE: &str = "asks.verify.close";
 pub const WITHDRAW: &str = "asks.verify.withdraw";
 pub const NOTE: &str = "asks.verify.note";
-pub const EFFECTS: &[&str] = &[OBSERVE, CHECK, CLOSE, WITHDRAW, NOTE];
+pub const EFFECTS: &[&str] = &[OBSERVE, CHECK, CLOSE, WITHDRAW, NOTE, WATCH_PUBLISH];
 
 /// Work-bead states a withdraw skips.
 pub const TERMINAL: &[&str] = &["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
@@ -170,6 +177,7 @@ pub struct Carry {
     /// Each ask in flight as last observed: its command (the close reason quotes it) and the
     /// work beads, already filtered to the non-terminal ones, a satisfied close withdraws.
     pub checks: BTreeMap<String, Ask>,
+    pub watch: Watched,
 }
 
 pub struct AsksVerify {
@@ -212,6 +220,10 @@ pub fn close_reason(cmd: &str, output: &str) -> String {
     format!("Verified already done — its own VERIFY check now passes: {cmd} → exit 0. Evidence: {}", &output[..end])
 }
 
+fn mislabelled_line((id, kind, title): &(String, String, String)) -> String {
+    format!("MISLABELLED {id} ({kind}) — {title}: an {kind} cannot be answered; strip the ask label or write the question")
+}
+
 /// One check per ask; on `rc == 0` a close then a withdraw per non-terminal work bead. The
 /// check is a probe (an `rc != 0` is the common answer and journals nothing); an ask that
 /// stays open re-checks each tick without a state change.
@@ -224,13 +236,15 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         Input::Observed(s) => {
             let seen: BTreeSet<String> = s.mislabelled.iter().map(|m| m.0.clone()).collect();
             if seen != carry.mislabelled_seen {
-                let fresh: Vec<String> = s.mislabelled.iter().filter(|m| !carry.mislabelled_seen.contains(&m.0)).map(|(id, kind, title)| format!("MISLABELLED {id} ({kind}) — {title}: an {kind} cannot be answered; strip the ask label or write the question")).collect();
+                let fresh: Vec<String> = s.mislabelled.iter().filter(|m| !carry.mislabelled_seen.contains(&m.0)).map(mislabelled_line).collect();
                 if !fresh.is_empty() {
                     let note = Job { reason: fresh.join("\n"), ..Job::default() };
                     acts.push(act(NOTE, format!("mislabelled/{:016x}", fnv1a(&note.reason)), &note, 10_000, false));
                 }
                 next.mislabelled_seen = seen;
             }
+            let held = s.mislabelled.iter().map(|m| carry.watch.kept(&m.0, &m.0, || mislabelled_line(m))).collect();
+            acts.extend(next.watch.pass(NAME, held, now_ms).map(Act::from));
             let present: BTreeSet<&str> = s.asks.iter().map(|a| a.id.as_str()).collect();
             next.asks.retain(|id, p| present.contains(id.as_str()) || matches!(p, Phase::Satisfied | Phase::Closed));
             next.checks.retain(|id, _| next.asks.contains_key(id) || present.contains(id.as_str()));
@@ -405,7 +419,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("mislabelled_seen"), runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("mislabelled_seen"), runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 super::hosted!(AsksVerify);
 
@@ -505,6 +519,30 @@ mod tests {
         let snap: Snapshot = serde_json::from_str(&observe_on(&LcClient::over(store.clone(), true), "needs-x").unwrap()).unwrap();
         assert_eq!(snap.asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["sp-open"]);
         assert!(store.requests().iter().all(|r| !spira_store::lc_call::reads_whole_history(r)), "{:?}", store.requests());
+    }
+
+    #[test_id(tfv3dap)]
+    #[test]
+    fn a_labelled_epic_publishes_the_condition_on_its_topic() {
+        let snap = Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())], ..Snapshot::default() };
+        let (_, acts) = decide(&cfg(), &Carry::default(), &Input::Observed(snap), 0).unwrap();
+        let published: Vec<crate::watch_topics::Change> = acts.iter().filter(|a| a.name == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+        let [change] = &published[..] else { panic!("one publish: {acts:?}") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["sp-e"]));
+        assert!(change.set["sp-e"].text.starts_with("MISLABELLED sp-e (epic)"), "{change:?}");
+    }
+
+    #[test_id(txrqp5s)]
+    #[test]
+    fn the_next_tick_asks_the_observe_with_what_is_held() {
+        let snap = Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())], ..Snapshot::default() };
+        let world = serde_json::to_string(&snap).unwrap();
+        let mut rig = crate::tasks::b::kit::testing::rig::<AsksVerify>(1, &[(CADENCE_KEY, "60")], &world);
+        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
+        let held = crate::watch_topics::asked(&rig)[0].set.clone();
+        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
+        let asked = rig.requested().iter().rfind(|q| q.name == OBSERVE).map(|q| q.input.clone());
+        assert_eq!(asked, Some(crate::watch_topics::carried(NAME, &held)));
     }
 
     /// The content fake, with `close` refused.

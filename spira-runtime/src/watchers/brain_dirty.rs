@@ -1,6 +1,7 @@
 //! BRAIN DIRTY for the Concierge inbox: a path under the wiki checkout left uncommitted past the
 //! age limit. Each tick asks the world for the wiki's dirty paths with their mtimes; the decision
 //! over that and the keys already said is `decide`, which does no IO.
+//! Topic: a condition, retained on `watch/brain-dirty/all` while any path is over the limit.
 
 use std::collections::BTreeSet;
 
@@ -9,6 +10,7 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answers_observe, carried, iso8601, INBOX_APPEND};
+use crate::watch_topics::{self, Standing, Watched};
 
 pub const STREAM: &str = "watch.brain-dirty";
 pub const TICK: EventKindTag = "brain-dirty.tick";
@@ -16,7 +18,7 @@ pub const STATE: EventKindTag = "brain-dirty.state";
 pub const OBSERVE: &str = "brain-dirty.observe";
 pub const NAME: &str = "brain-dirty";
 
-const ROW_PARTS: &[Part] = &[Part::Field("said")];
+const ROW_PARTS: &[Part] = &[Part::Field("said"), Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 10_000;
 const NOT_REPO: &str = "notrepo";
@@ -36,10 +38,13 @@ pub struct Snapshot {
     pub dirty: Vec<(String, u64)>,
 }
 
-/// Carried between ticks: every key already said, which is never forgotten.
+/// Carried between ticks: every key already said, which is never forgotten, and what is held
+/// on the broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Carry {
     pub said: BTreeSet<String>,
+    pub watch: Watched,
 }
 
 /// The paths of `git status --porcelain -z`: `XY path\0`, with a rename or copy followed by its
@@ -67,16 +72,31 @@ pub fn decide(cfg: &BrainDirty, carry: &Carry, snap: &Snapshot, now: u64) -> (Ca
             say.push(msg);
         }
     };
+    for (key, msg) in found(cfg, snap, now) {
+        once(key, msg);
+    }
+    (c, say)
+}
+
+/// Everything wrong in a snapshot, each by the key it is said once under.
+fn found(cfg: &BrainDirty, snap: &Snapshot, now: u64) -> Vec<(String, String)> {
+    let mut out = vec![];
     if snap.not_repo {
-        once(NOT_REPO.into(), format!("BRAIN DIRTY: SPIRA_WIKI ({}) is not a git repository; nothing it holds can be committed", snap.wiki));
+        out.push((NOT_REPO.into(), format!("BRAIN DIRTY: SPIRA_WIKI ({}) is not a git repository; nothing it holds can be committed", snap.wiki)));
     }
     for (path, mtime) in &snap.dirty {
         let age = now.saturating_sub(*mtime);
         if age > cfg.age_secs {
-            once(format!("{path}@{mtime}"), format!("BRAIN DIRTY: {path} has been uncommitted for {} min; commit it by explicit path (git -C {} add -- {path})", age / 60, snap.wiki));
+            out.push((format!("{path}@{mtime}"), format!("BRAIN DIRTY: {path} has been uncommitted for {} min; commit it by explicit path (git -C {} add -- {path})", age / 60, snap.wiki)));
         }
     }
-    (c, say)
+    out
+}
+
+/// What the topic holds: every finding of the snapshot, each keeping the line it was first held
+/// with, so its age does not republish it.
+fn standing(cfg: &BrainDirty, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
+    found(cfg, snap, now).into_iter().map(|(key, msg)| watch.kept(&key, "all", || msg)).collect()
 }
 
 impl BrainDirty {
@@ -100,9 +120,12 @@ impl Handler for BrainDirty {
         }
         if ev.kind.tag == TICK {
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, String::new(), DEADLINE_MS)),
+                Command::Probe(EffectSpec::probe(OBSERVE, carried::<Carry>(view, &ev.stream, STATE).watch.input(NAME), DEADLINE_MS)),
                 Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
             ];
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
@@ -113,12 +136,15 @@ impl Handler for BrainDirty {
         };
         let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE);
-        let (next, say) = decide(self, &carry, &snap, now);
+        let (mut next, say) = decide(self, &carry, &snap, now);
+        let held = standing(self, &carry.watch, &snap, now);
+        let change = next.watch.pass(NAME, held, ev.at);
         ctx.event().set("brain_dirty.said", say.len() as u64);
         let mut cmds: Vec<Command> = say.into_iter().map(|m| Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", now, runtime::event::fnv1a(&m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), DEADLINE_MS))).collect();
         if next != carry {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
+        cmds.extend(change.map(Command::Effect));
         cmds
     }
 }
@@ -184,5 +210,16 @@ mod tests {
         let (c, say) = decide(&cfg(), &Carry::default(), &s, 10_000);
         assert_eq!(say, ["BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository; nothing it holds can be committed"]);
         assert!(decide(&cfg(), &c, &s, 10_600).1.is_empty());
+    }
+
+    #[test_id(tqs384h)]
+    #[test]
+    fn a_stale_path_publishes_the_condition_on_its_topic() {
+        let world = serde_json::to_string(&Snapshot { not_repo: true, ..snap(&[]) }).unwrap();
+        let mut rig = watch_topics::fired(cfg().registration(), BrainDirty::boot(), OBSERVE, world);
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
+        assert!(change.set["all"].text.starts_with("BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 }

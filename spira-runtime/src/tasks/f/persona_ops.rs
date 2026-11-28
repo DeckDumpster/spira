@@ -51,6 +51,11 @@
 //! liveness comes from the unit. `unit.ran` arrives on the `units` stream and is recognised by
 //! `UnitRan::key_for(NAME)`; carrying the state back on [`STREAM`] is part of the port.
 //!
+//! # Topics
+//!
+//! The harness-red line is said once per run of reds, so it is a condition, retained on
+//! `watch/persona.ops/all` until a session starts or the failing line changes.
+//!
 //! # Silence
 //!
 //! The idle tick is Observing → Idle on `SWEEP:NOMINAL`, halted, rune absent, or a snapshot head
@@ -79,7 +84,8 @@ use runtime::units::{Exit, UnitHandle, UnitRan, UnitSpec, UnitState, UNIT_RAN, U
 use serde::{Deserialize, Serialize};
 
 use super::{commands, Transition};
-use crate::watchers::answered_effect;
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{answered_effect, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "persona.ops";
@@ -94,7 +100,7 @@ pub const BRIEF: &str = "persona.ops.brief";
 pub const LEDGER: &str = "persona.ops.ledger";
 pub const CLEANUP: &str = "persona.ops.cleanup";
 pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
-pub const EFFECTS: &[&str] = &[OBSERVE, INTAKE_INSTALL, BRIEF, UNIT_START, UNIT_STOP, LEDGER, CLEANUP, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, INTAKE_INSTALL, BRIEF, UNIT_START, UNIT_STOP, LEDGER, CLEANUP, INBOX_APPEND, WATCH_PUBLISH];
 
 /// Consecutive harness-reds with one failing line before the Concierge is asked.
 pub const RED_ASK_AT: u32 = 3;
@@ -166,6 +172,8 @@ pub struct Carry {
     /// The head of the last snapshot whose session started.
     #[serde(default)]
     pub swept_head: Option<String>,
+    #[serde(default)]
+    pub watch: Watched,
 }
 
 /// What the machine is handed: its tick, the observe answer, an effect's outcome by name, its
@@ -252,10 +260,20 @@ fn harness_red(carry: &Carry, state: State, error: &str) -> (Carry, Vec<EffectSp
     line.input = serde_json::to_string(&LedgerLine { what: "done".into(), detail: "harness-red".into(), rc: Some(1), run_id: carry.run_id.clone(), why: Some(why.clone()), error: Some(error.to_string()) }).unwrap_or_default();
     let mut acts = vec![line, spec(CLEANUP, format!("ops/{}/cleanup", run_of(carry)), &carry.run_id, HOST_DEADLINE_MS)];
     if red == RED_ASK_AT {
-        let text = format!("[persona.ops] the ops sweep has failed to start {RED_ASK_AT} times running: {why} (run/ops.log, run/dwarf-ledger.log)");
+        let text = red_line(&why);
         acts.push(EffectSpec::keyed(INBOX_APPEND, format!("ops/harness-red/{:x}", runtime::event::fnv1a(&why)), text, HOST_DEADLINE_MS));
     }
     (Carry { state, red, red_why: Some(why), ..carry.clone() }, acts)
+}
+
+/// What the topic holds: the reds, once enough have come running to have been said.
+fn standing(watch: &Watched, next: &Carry) -> Vec<Standing> {
+    let why = next.red_why.as_deref().filter(|_| next.red >= RED_ASK_AT);
+    why.map(|why| watch.kept(why, "all", || watch_topics::unstamped(&red_line(why)).to_string())).into_iter().collect()
+}
+
+fn red_line(why: &str) -> String {
+    format!("[persona.ops] the ops sweep has failed to start {RED_ASK_AT} times running: {why} (run/ops.log, run/dwarf-ledger.log)")
 }
 
 fn with(carry: &Carry, state: State) -> Carry {
@@ -401,7 +419,7 @@ impl PersonaOps {
 
     /// A write's input with the pinned config beside the act, so its runner reads no config.
     fn pinned(&self, a: EffectSpec) -> EffectSpec {
-        if a.name == UNIT_START || a.name == UNIT_STOP || a.name == INBOX_APPEND {
+        if a.name == UNIT_START || a.name == UNIT_STOP || a.name == INBOX_APPEND || a.name == WATCH_PUBLISH {
             return a;
         }
         let act: serde_json::Value = serde_json::from_str(&a.input).unwrap_or(serde_json::Value::String(a.input.clone()));
@@ -409,14 +427,19 @@ impl PersonaOps {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("run_id"), runtime::rows::Part::Field("name"), runtime::rows::Part::Field("started_at"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("red_why"), runtime::rows::Part::Field("head"), runtime::rows::Part::Field("swept_head")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("run_id"), runtime::rows::Part::Field("name"), runtime::rows::Part::Field("started_at"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("red_why"), runtime::rows::Part::Field("head"), runtime::rows::Part::Field("swept_head"), runtime::rows::Part::Field("watch")];
 
 impl Handler for PersonaOps {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, DEADLINE, UNIT_RAN, EFFECT_SUCCEEDED, EFFECT_FAILED]
+        &[TICK, DEADLINE, UNIT_RAN, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if ev.stream.0 == STREAM {
+            if let Some(again) = watch_topics::again(view, ev, &carry_of(view).watch.published) {
+                return vec![Command::Effect(again)];
+            }
+        }
         let Some(input) = Self::input(view, ev) else { return vec![] };
         let persisted = carry_of(view);
         // `Observing` is never journaled: the observe's answer is decided as if it were.
@@ -425,7 +448,11 @@ impl Handler for PersonaOps {
             _ => persisted.clone(),
         };
         let mut out = match decide(&carry, &input) {
-            Ok((mut next, acts)) => {
+            Ok((mut next, mut acts)) => {
+                // `decide` builds some carries from nothing; the topics outlive them.
+                next.watch = carry.watch.clone();
+                let held = standing(&carry.watch, &next);
+                acts.extend(next.watch.pass(NAME, held, ev.at));
                 if next.state == State::Preparing && next.run_id.is_none() {
                     next.run_id = Some(format!("r{}", ev.at));
                 }
@@ -436,7 +463,8 @@ impl Handler for PersonaOps {
                 let (probes, writes): (Vec<EffectSpec>, Vec<EffectSpec>) = acts.into_iter().partition(|a| a.name == OBSERVE);
                 let recorded = if next.state == State::Observing { persisted.clone() } else { next.clone() };
                 let mut out = commands(&persisted, &recorded, STATE, writes.into_iter().map(|a| self.pinned(a)).collect());
-                out.extend(probes.into_iter().map(|p| Command::Probe(EffectSpec { input: serde_json::json!({ "cfg": self.config }).to_string(), ..p })));
+                let asked = watch_topics::asked_with(serde_json::json!({ "cfg": self.config }), NAME, &recorded.watch.published);
+                out.extend(probes.into_iter().map(|p| Command::Probe(EffectSpec { input: asked.clone(), ..p })));
                 if next.state == State::Running && carry.state == State::Starting {
                     out.push(Command::Timer { at: ev.at + RUN_DEADLINE_MS, kind: EventKind::new(DEADLINE, "") });
                 }
@@ -518,6 +546,7 @@ fn unit_glob() -> String {
 /// `persona.ops.observe`: the halt, the rune, the watch tower's prompt, the live sessions
 /// (this task's own units), the drain and the account's pause.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+    e.watch_track(&s.input);
     #[derive(Deserialize)]
     struct In {
         cfg: BTreeMap<String, String>,
@@ -627,4 +656,41 @@ pub fn run_cleanup(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let (days, max) = (num("SPIRA_OPS_SWEEP_KEEP_DAYS")?, num("SPIRA_RESULTS_PRUNE_MAX")?);
     let gone = dwarf::ops_sweep::prune(&run, RUNE, id, days, max as usize, now_secs() as u64);
     Ok(format!("cleaned; pruned {} ({} over-age left)", gone.removed, gone.left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::watch_topics;
+
+    #[test_id(txtyrmx)]
+    #[test]
+    fn enough_reds_running_publish_the_condition_on_its_topic() {
+        let world = Snapshot { halted: false, rune_present: true, prompt_head: "SWEEP:x".into(), prompt: String::new(), live: 0, max: 1, draining: false, pause: Pause::Open };
+        let world = serde_json::to_string(&world).unwrap();
+        let task = PersonaOps { interval_ms: 1000, config: BTreeMap::new() };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
+            .double(OBSERVE, move |_| Ok(world.clone()))
+            .double(INTAKE_INSTALL, |_| Ok(String::new()))
+            .double(BRIEF, |_| Err("no rune".into()))
+            .double(LEDGER, |_| Ok(String::new()))
+            .double(CLEANUP, |_| Ok(String::new()));
+        let (_, stream, kind) = PersonaOps::boot();
+        rig.tick(stream, kind).unwrap();
+        assert_eq!(watch_topics::asked(&rig), vec![], "one red is not yet said");
+        for _ in 1..RED_ASK_AT {
+            rig.advance(1000).unwrap();
+        }
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
+        assert!(change.set["all"].text.contains("failed to start 3 times running: no rune"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    #[test_id(tlxaxc2)]
+    #[test]
+    fn reds_counted_before_the_topics_are_still_published() {
+        let old = Carry { red: RED_ASK_AT + 4, red_why: Some("no rune".into()), ..Carry::default() };
+        assert!(standing(&old.watch, &old)[0].line.contains("no rune"));
+    }
 }

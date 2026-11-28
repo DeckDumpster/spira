@@ -273,7 +273,7 @@ fn the_carry_is_kept_as_rows_and_a_boot_repeats_no_page() {
     let mut r = red();
     run_for(&mut r, BOUND_S + 30);
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
-    assert_eq!(rows, ["blind_red", "blind_since_ms", "red", "snapshot_red", "waiting"]);
+    assert_eq!(rows, ["blind_red", "blind_since_ms", "red", "snapshot_red", "waiting", "watch"]);
     spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(red, registration, STREAM, runtime::event::EventKind::new(TICK, ""));
 }
 

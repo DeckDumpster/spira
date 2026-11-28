@@ -2,6 +2,8 @@
 //! each run that found work on the sweep alone; this folds the reports and, on each tick, says
 //! what is new. `source`: the store.changed source lost a change, once per process. `reads`: a
 //! row's declared reads did not name what it decides from, each row named once per process.
+//! Topic: each line reports a change already missed, which nothing later ends: an event on
+//! `watch/wake-audit/event`.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +11,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{iso8601, INBOX_APPEND};
+use crate::watch_topics;
 
 pub const STREAM: &str = WAKE_AUDIT_STREAM;
 pub const TICK: EventKindTag = "wake-audit.tick";
@@ -93,12 +96,16 @@ impl Handler for WakeAudit {
         let lost: Vec<&SweepFound> = carry.found.values().filter(|f| f.lost).collect();
         let fresh: Vec<&SweepFound> = carry.found.values().filter(|f| !f.lost && !carry.named.contains(&f.task)).collect();
         let (page_source, page_reads) = (!carry.source_paged && !lost.is_empty(), !fresh.is_empty());
+        let mut page = |key: String, line: String| {
+            out.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, key, format!("{stamp} [watch:{NAME}] {line}"), APPEND_DEADLINE_MS)));
+            out.push(Command::Effect(watch_topics::report(NAME, &line, ev.at)));
+        };
         if page_source {
-            out.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:source"), format!("{stamp} [watch:{NAME}] {}", source_line(&lost)), APPEND_DEADLINE_MS)));
+            page(format!("{NAME}:source"), source_line(&lost));
         }
         if page_reads {
             let key = format!("{NAME}:reads:{}", fresh.iter().map(|f| f.task.as_str()).collect::<Vec<_>>().join(","));
-            out.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, key, format!("{stamp} [watch:{NAME}] {}", reads_line(&fresh)), APPEND_DEADLINE_MS)));
+            page(key, reads_line(&fresh));
         }
         if page_source || page_reads {
             let named: Vec<String> = fresh.iter().map(|f| f.task.clone()).collect();
@@ -127,8 +134,12 @@ mod tests {
         rig
     }
 
+    fn lines(rig: &TaskRig) -> Vec<&runtime::taskrig::Requested> {
+        rig.requested().iter().filter(|r| r.name == INBOX_APPEND).collect()
+    }
+
     fn keys(rig: &TaskRig) -> Vec<&str> {
-        rig.requested().iter().map(|r| r.key.as_str()).collect()
+        lines(rig).into_iter().map(|r| r.key.as_str()).collect()
     }
 
     #[test_id(tifpk5s)]
@@ -143,7 +154,7 @@ mod tests {
         assert!(rig.requested().is_empty(), "a finding only folds");
         rig.advance(60_000).unwrap();
         assert_eq!(keys(&rig), ["wake-audit:source"]);
-        let text = &rig.requested()[0].input;
+        let text = &lines(&rig)[0].input;
         for part in ["WAKE-MISSED store.changed:", "up to rev 9", "a (2), b (1), c (4)", "store_changed.rs"] {
             assert!(text.contains(part), "{part} missing from {text}");
         }
@@ -161,18 +172,18 @@ mod tests {
         rig.deliver(stream, found("a", 1, 8, false)).unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(keys(&rig), ["wake-audit:reads:a,b"]);
-        let text = &rig.requested()[0].input;
+        let text = &lines(&rig)[0].input;
         for part in ["WAKE-MISSED reads:", "rev 8", "a (1; reads lifecycle/, readiness/), b (2; reads lifecycle/, readiness/)", "tasks*.rs"] {
             assert!(text.contains(part), "{part} missing from {text}");
         }
         rig.deliver(stream, found("a", 2, 9, false)).unwrap();
         rig.deliver(stream, found("b", 3, 9, false)).unwrap();
         rig.advance(60_000).unwrap();
-        assert_eq!(rig.requested().len(), 1, "named rows are not named again");
+        assert_eq!(lines(&rig).len(), 1, "named rows are not named again");
         rig.deliver(stream, found("c", 1, 10, false)).unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(keys(&rig), ["wake-audit:reads:a,b", "wake-audit:reads:c"]);
-        assert!(!rig.requested()[1].input.contains("a ("));
+        assert!(!lines(&rig)[1].input.contains("a ("));
     }
 
     #[test_id(tq8c2dv)]
@@ -183,7 +194,7 @@ mod tests {
         let f = SweepFound { task: "a".into(), count: 1, rev: 8, reads: vec!["lifecycle/".into()], lost: false, changed: vec!["edges/".into(), "planning/".into()] };
         rig.deliver(stream, EventKind::new(WAKE_SWEEP_FOUND, &serde_json::to_string(&f).unwrap())).unwrap();
         rig.advance(60_000).unwrap();
-        let text = &rig.requested()[0].input;
+        let text = &lines(&rig)[0].input;
         assert!(text.contains("changed prefixes: edges/, planning/."), "{text}");
     }
 
@@ -207,7 +218,7 @@ mod tests {
         assert!(rig.requested().is_empty());
         rig.deliver(stream, found("a", 1, 5, true)).unwrap();
         rig.advance(60_000).unwrap();
-        assert_eq!(rig.requested().len(), 1, "the same tick pages when there is a finding");
+        assert_eq!(lines(&rig).len(), 1, "the same tick pages when there is a finding");
     }
 
     #[test_id(tn3wq7a)]
@@ -223,5 +234,17 @@ mod tests {
         rig.deliver(stream, found("a", 2, 6, true)).unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(keys(&rig), ["wake-audit:source", "wake-audit:source"]);
+    }
+
+    #[test_id(tas5x2m)]
+    #[test]
+    fn a_missed_wake_publishes_one_event() {
+        let mut rig = rig();
+        rig.deliver(WakeAudit::boot().1, found("a", 1, 5, true)).unwrap();
+        rig.advance(60_000).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        let event = change.event.as_ref().expect("an event");
+        assert_eq!((change.prefix.as_str(), change.set.len()), (&*format!("watch/{NAME}"), 0));
+        assert!(event.text.starts_with("WAKE-MISSED store.changed:"), "{event:?}");
     }
 }

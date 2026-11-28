@@ -43,6 +43,12 @@
 //!
 //! The post-check (`work bead(s) carry no <scope> label`) is the next tick's observe.
 //!
+//! # Topics
+//!
+//! Each refusal line is said again every tick while it is true, so it is a condition, retained
+//! on `watch/intake.gh/<repo>` for a bead repo that does not resolve and on
+//! `watch/intake.gh/all` for the rate limit and the unclaimable beads.
+//!
 //! # Silence
 //!
 //! An idle tick (no new issues, every number seen) emits only the probe, and no
@@ -66,7 +72,8 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{commands, Cycle, Transition, INBOX};
-use crate::watchers::{carried, iso8601};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{carried, iso8601, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "intake.gh";
@@ -81,7 +88,7 @@ pub const NOTE_SEEN: &str = "intake.gh.note_seen";
 pub const CLOSE_PROMOTED: &str = "intake.gh.close_promoted";
 pub const DIGEST: &str = "intake.gh.digest";
 pub const UNVERIFIABLE: &str = "intake.gh.unverifiable";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CLOSE_PROMOTED, DIGEST, UNVERIFIABLE, INBOX];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CLOSE_PROMOTED, DIGEST, UNVERIFIABLE, INBOX, WATCH_PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INTAKE_GH_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_PLAN_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
@@ -154,6 +161,7 @@ pub struct Snapshot {
 pub struct Carry {
     pub seen: BTreeMap<String, Vec<u64>>,
     pub last_ok_hour: Option<u64>,
+    pub watch: Watched,
 }
 
 /// One issue's life at intake.
@@ -327,6 +335,26 @@ pub fn unclaimable(snap: &Snapshot, scope: &str) -> Vec<String> {
     snap.store.iter().filter(|k| k.ext_ref.starts_with("github:") && !k.labels.iter().any(|l| l == scope)).map(|k| format!("{} {}", k.id, k.ext_ref)).collect()
 }
 
+/// What the topics hold after a pass over `snap` whose decision asked for `acts`, with `left`
+/// unclaimable. A halted pass judges nothing, so it ends nothing.
+fn standing(watch: &Watched, snap: &Snapshot, acts: &[EffectSpec], left: Option<(&[String], &EffectSpec)>) -> Vec<Standing> {
+    if snap.halted {
+        return watch.held.clone();
+    }
+    let bad_root = snap.targets.iter().find(|t| !t.root_ok);
+    let said = |a: &EffectSpec| watch_topics::unstamped(&a.input).to_string();
+    let mut held: Vec<Standing> = acts.iter().filter(|a| a.name == INBOX).map(|a| match bad_root {
+        Some(t) => watch.kept(&format!("root/{}", t.bead_repo), &t.bead_repo, || said(a)),
+        None => watch.kept("rate-limit", "all", || said(a)),
+    }).collect();
+    let fetched = bad_root.is_none() && snap.pages.values().any(|p| matches!(p, Pages::Issues(_)));
+    if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
+        held.extend(watch.find("rate-limit", "all").cloned());
+    }
+    held.extend(left.map(|(beads, a)| watch.kept(&crate::watch_topics::digest_id("unclaimable/", &beads.join(",")), "all", || said(a))));
+    held
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntakeGh {
     pub interval_ms: u64,
@@ -348,7 +376,7 @@ impl IntakeGh {
 
     /// A write's input with the pinned config beside the act, so its runner reads no config.
     fn pinned(&self, a: EffectSpec) -> EffectSpec {
-        if a.name == INBOX {
+        if a.name == INBOX || a.name == WATCH_PUBLISH {
             return a;
         }
         let act: serde_json::Value = serde_json::from_str(&a.input).unwrap_or(serde_json::Value::Null);
@@ -356,24 +384,30 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("last_ok_hour")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         let carry = carried::<Carry>(view, &ev.stream, STATE);
-        let input = || serde_json::json!({ "cfg": self.config, "seen": carry.seen }).to_string();
+        if ev.stream.0 == STREAM {
+            if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
+                return vec![Command::Effect(again)];
+            }
+        }
+        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen }), NAME, &carry.watch.published);
         CYCLE.handle(self.interval_ms, view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
-            let (next, mut acts) = decide(&carry, &snap);
+            let (mut next, mut acts) = decide(&carry, &snap);
             let scope = self.config.get("SPIRA_SCOPE_LABEL").map(String::as_str).unwrap_or("");
             let left = if scope.is_empty() || snap.halted { vec![] } else { unclaimable(&snap, scope) };
-            if !left.is_empty() {
-                acts.push(refusal(snap.now, &format!("{} work bead(s) carry no {scope} label and no rune can claim them: {}", left.len(), left.join(", "))));
-            }
+            let unclaimed = (!left.is_empty()).then(|| refusal(snap.now, &format!("{} work bead(s) carry no {scope} label and no rune can claim them: {}", left.len(), left.join(", "))));
+            let held = standing(&carry.watch, &snap, &acts, unclaimed.as_ref().map(|a| (left.as_slice(), a)));
+            acts.extend(unclaimed);
+            acts.extend(next.watch.pass(NAME, held, ev.at));
             commands(&carry, &next, STATE, acts.into_iter().map(|a| self.pinned(a)).collect())
         })
     }
@@ -418,6 +452,7 @@ struct ObserveInput {
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
 /// issue not yet handled, GitHub's trust answer.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+    e.watch_track(&s.input);
     use gh_intake::ports::Repo;
     let input: ObserveInput = serde_json::from_str(&s.input).map_err(|e| format!("{NAME}: unreadable input: {e}"))?;
     let cfg = &input.cfg;
@@ -669,5 +704,47 @@ mod tests {
         let (accept, hidden) = trust_answers(&http, api, "acme/widgets", &[contributor("rgantt")], Some(&vec![]));
         assert!(accept.is_empty());
         assert_eq!(hidden.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod topic_tests {
+    use super::*;
+    use crate::watch_topics;
+
+    fn snap(root_ok: bool, pages: Pages) -> Snapshot {
+        let target = Target { slug: "o/r".into(), bead_repo: "r".into(), root_ok };
+        Snapshot { halted: false, targets: vec![target], store: vec![], now: 100_000, pages: BTreeMap::from([("o/r".to_string(), pages)]), accept: vec![], contributor_hidden: vec![] }
+    }
+
+    #[test_id(tk2uzrp)]
+    #[test]
+    fn an_unresolved_bead_repo_publishes_the_condition_on_its_topic() {
+        let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+        let world = serde_json::to_string(&snap(false, Pages::Issues(vec![]))).unwrap();
+        let mut rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
+        assert!(change.set["r"].text.starts_with("gh-intake: repo:r does not resolve"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    #[test_id(tzvuk5x)]
+    #[test]
+    fn a_rate_limit_outlives_a_failed_fetch_and_ends_at_a_good_one() {
+        let pass = |watch: &mut Watched, carry: &Carry, pages: Pages| {
+            let snap = snap(true, pages);
+            let (_, acts) = decide(carry, &snap);
+            let held = standing(watch, &snap, &acts, None);
+            watch.pass(NAME, held, 1);
+        };
+        let stale = Carry { last_ok_hour: Some(0), ..Carry::default() };
+        let mut watch = Watched::default();
+        pass(&mut watch, &stale, Pages::RateLimited { reset: 0 });
+        assert!(watch.published["all"].text.contains("rate limit"), "{watch:?}");
+        pass(&mut watch, &stale, Pages::Error("502".into()));
+        assert!(watch.published.contains_key("all"), "{watch:?}");
+        pass(&mut watch, &stale, Pages::Issues(vec![]));
+        assert!(watch.published.is_empty(), "{watch:?}");
     }
 }

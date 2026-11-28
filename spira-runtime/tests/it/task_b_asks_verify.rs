@@ -65,7 +65,7 @@ fn t5_a_satisfied_ask_closes_with_the_old_reason_and_a_mislabelled_epic_is_said_
     assert!(acts[0].input.contains("Verified already done") && acts[0].input.contains("exit 0"), "{acts:?}");
     let snap = Snapshot { asks: vec![], mislabelled: vec![("sp-e".into(), "epic".into(), "an epic with the ask label".into())], ..Snapshot::default() };
     let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap.clone()), TICK).unwrap();
-    assert_eq!(names(&acts), [task::NOTE]);
+    assert_eq!(names(&acts).into_iter().filter(|n| *n != spira_runtime::watchers::WATCH_PUBLISH).collect::<Vec<_>>(), [task::NOTE]);
     let (_, acts) = task::decide(&h.cfg, &c, &Input::Observed(snap), 2 * TICK).unwrap();
     assert!(acts.is_empty(), "an unchanged mislabelled set is silent: {acts:?}");
 }

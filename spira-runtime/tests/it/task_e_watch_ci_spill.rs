@@ -129,7 +129,7 @@ fn violation_said() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&violation_said(), NAME);
-    assert_eq!(rows, ["said", "seen/spira"]);
+    assert_eq!(rows, ["said", "seen/spira", "watch"]);
 }
 
 #[test_id(t3fuo5f)]

@@ -1,4 +1,4 @@
-// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_ami_stale.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs
+// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_ami_stale.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
 //! The watch rows' topics on a real broker: each row's handler on the task rig, its
 //! `watch.publish` run by the service's own effect runner.
 #[macro_use]
@@ -22,6 +22,8 @@ use spira_runtime::world::World;
 use spira_runtime::watchers::bead_sweep as sweep;
 use spira_runtime::watchers::claim_count as claims;
 use spira_runtime::watchers::supersede_duty as supersede;
+use spira_runtime::watchers::wake_audit;
+use spira_runtime::watchers::writer_grants as grants;
 use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
 use spira_runtime::Effects;
 use testkit::broker::{Broker, Delivered, Subscriber};
@@ -293,6 +295,109 @@ fn a_supersede_request_is_one_retained_value_while_it_stands_and_none_once_it_is
     let watching = Subscriber::to(broker.socket(), &["watch/#"]);
     let row = supersede_row(service(&broker));
     holds_once_then_clears(row, &broker, watching, &supersede_world(true), &supersede_world(false), Said { topic: "watch/supersede-duty/sp-old", level: "P2", text_has: "SUPERSEDE REQUEST sp-old: successor sp-new" });
+}
+
+fn grants_world(missing: &[&str]) -> String {
+    let missing = missing.iter().map(|m| m.to_string()).collect();
+    serde_json::to_string(&grants::Snapshot { checked_at: Some(1), writer: true, missing, error: None }).unwrap()
+}
+
+#[test_id(tbkxtwu)]
+#[test]
+fn a_missing_writer_grant_is_one_retained_value_while_it_holds_and_none_once_granted() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let task = grants::WriterGrants { interval_ms: 60_000 };
+    let row = Row::boot(grants::NAME, grants::OBSERVE, 60_000, task.registration(), grants::WriterGrants::boot(), grants_world(&[]), service(&broker));
+    holds_once_then_clears(row, &broker, watching, &grants_world(&["beads"]), &grants_world(&[]), Said { topic: "watch/writer-grants/all", level: "P2", text_has: "lacks write grants on beads" });
+}
+
+#[test_id(tm1vdqx)]
+#[test]
+fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let fx = service(&broker);
+    let runner = fx.clone();
+    let mut rig = TaskRig::new(1, wake_audit::WakeAudit { interval_ms: 60_000 }.registration())
+        .unwrap()
+        .double(INBOX_APPEND, |l| Ok(l.into()))
+        .double(WATCH_PUBLISH, move |input| runner.run("k", &EffectSpec::keyed(WATCH_PUBLISH, "k", input, 10_000)));
+    let (_, stream, boot) = wake_audit::WakeAudit::boot();
+    rig.tick(stream, boot).unwrap();
+    let found = runtime::event::SweepFound { task: "a".into(), count: 1, rev: 5, reads: vec![], lost: true, changed: vec![] };
+    rig.deliver(stream, EventKind::new(runtime::event::WAKE_SWEEP_FOUND, &serde_json::to_string(&found).unwrap())).unwrap();
+    rig.advance(60_000).unwrap();
+    flush(&fx);
+
+    let d = watching.recv();
+    assert_eq!(d.topic, "watch/wake-audit/event");
+    let value = payload(&String::from_utf8_lossy(&d.payload));
+    assert!(value["text"].as_str().unwrap().starts_with("WAKE-MISSED store.changed:"), "{value}");
+    assert_eq!((value["level"].as_str(), value["at"].is_u64(), value.as_object().unwrap().len()), (Some("P2"), true, 3), "{value}");
+    assert_eq!(broker.retained("watch/#"), vec![]);
+}
+
+/// Every condition row's observe. Its own answer needs a store, a config or a program this
+/// fixture lacks: what it was asked with is published either way.
+#[test_id(thatdrl)]
+#[test]
+fn a_new_process_says_each_observes_carried_condition_again() {
+    use spira_runtime::tasks::a::{czar, submission_provision};
+    use spira_runtime::tasks::b::asks_verify;
+    use spira_runtime::tasks::e::{watch_ci_spill as ci_spill, watch_off_box as off_box, watch_store_unit as store_unit};
+    use spira_runtime::tasks::f::{intake_filings, intake_gh, persona_ops};
+    use spira_runtime::watchers::{brain_dirty, cr_cadence, design_asks, publish_backlog};
+    let _env = testkit::env_read();
+    let rows = [
+        ("brain-dirty", brain_dirty::OBSERVE),
+        ("writer-grants", grants::OBSERVE),
+        ("design-asks", design_asks::OBSERVE),
+        ("publish-backlog", publish_backlog::OBSERVE),
+        ("cr-cadence", cr_cadence::OBSERVE),
+        (czar::NAME, czar::OBSERVE),
+        (submission_provision::NAME, submission_provision::OBSERVE),
+        (asks_verify::NAME, asks_verify::OBSERVE),
+        (off_box::INBOX_TAG, off_box::OBSERVE),
+        (ci_spill::INBOX_TAG, ci_spill::OBSERVE),
+        (store_unit::INBOX_TAG, store_unit::OBSERVE),
+        (intake_gh::NAME, intake_gh::OBSERVE),
+        (intake_filings::NAME, intake_filings::OBSERVE),
+        (persona_ops::NAME, persona_ops::OBSERVE),
+    ];
+    for (row, observe) in rows {
+        let broker = Broker::up();
+        let fx = service(&broker);
+        let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
+        let published = [("all".to_string(), condition("carried"))].into();
+        let asked = spira_runtime::watch_topics::carried(row, &published);
+        let _ = fx.run("o", &EffectSpec::probe(observe, asked, 1000));
+        flush(&fx);
+        let d = watching.recv();
+        assert_eq!((d.topic, payload(&String::from_utf8_lossy(&d.payload))["text"].clone()), (format!("watch/{row}/all"), json!("carried")), "{observe}");
+    }
+}
+
+fn condition(text: &str) -> spira_runtime::watch_topics::Condition {
+    spira_runtime::watch_topics::Condition { level: "P2".into(), text: text.into(), since: 1, at: 1 }
+}
+
+/// A row with no observe says what it holds again as a `watch.publish` of its own.
+#[test_id(t7ni0yc)]
+#[test]
+fn a_new_process_says_a_held_condition_again_for_a_row_with_no_observe() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let fx = service(&broker);
+    let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let published = [("all".to_string(), condition("carried"))].into();
+    let again = spira_runtime::watch_topics::say_again("overrides", &published, 1_000).expect("something is held");
+    assert_eq!(fx.run("k", &again), Ok("held again".to_string()));
+    flush(&fx);
+    assert_eq!(watching.recv().topic, "watch/overrides/all");
+    assert_eq!(broker.retained("watch/#").len(), 1);
 }
 
 /// Restarts the broker, which keeps nothing, and requires every value `row` held to come back.

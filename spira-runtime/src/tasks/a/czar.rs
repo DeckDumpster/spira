@@ -92,6 +92,11 @@
 //! `run/reconciler-state.json`. The `--lint-default` verb (`cp:37-44`) is an operator tool and
 //! stays in the binary.
 //!
+//! ## Topics
+//!
+//! A `CZAR-WOULD` line is a condition, retained on `watch/czar/<repo>` (`watch/czar/all` for a
+//! class with no repo) until its key leaves the gap.
+//!
 //! ## The port
 //!
 //! `decide` judges each invariant with the `czar_pass` library's detectors (the binary's own,
@@ -111,7 +116,7 @@
 //! per-class switch inside Act mode.
 //!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reconciler_engine::core::{record_remedy, step, HysteresisState, RawStatus, Verdict};
 use runtime::event::*;
@@ -119,6 +124,7 @@ use serde::{Deserialize, Serialize};
 
 use super::batcher_local;
 use super::kit::{self, Act, Cadence, Shape};
+use crate::watch_topics::{self, Standing, Watched};
 use crate::Effects;
 
 pub const NAME: &str = "czar";
@@ -134,15 +140,16 @@ pub const RERUN_WORKFLOW: &str = "czar.rerun_workflow";
 pub const RESTART_LANDING: &str = "czar.restart_landing";
 pub const STATUS: &str = "czar.status";
 pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
+pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
 
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 /// A batch that closed without landing never produces the base run that settles it; the entry expires instead.
 pub const BASE_PENDING_MAX_AGE_MS: u64 = 6 * 3_600_000;
 
-pub const ACTS: &[(&str, u64)] = &[(FILE_INCIDENT, 30_000), (FILE_BASE_RED, 30_000), (RERUN_WORKFLOW, 60_000), (RESTART_LANDING, 10_000), (STATUS, 5_000), (INBOX_APPEND, 10_000)];
+pub const ACTS: &[(&str, u64)] = &[(FILE_INCIDENT, 30_000), (FILE_BASE_RED, 30_000), (RERUN_WORKFLOW, 60_000), (RESTART_LANDING, 10_000), (STATUS, 5_000), (INBOX_APPEND, 10_000), (WATCH_PUBLISH, 10_000)];
 pub const EMITS: &[EventKindTag] = &[CALL_REQUESTED];
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE_INCIDENT, FILE_BASE_RED, RERUN_WORKFLOW, RESTART_LANDING, STATUS, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE_INCIDENT, FILE_BASE_RED, RERUN_WORKFLOW, RESTART_LANDING, STATUS, INBOX_APPEND, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_LOOP_STALL_SECS",
     "SPIRA_RUNTIME_SOCKET",
@@ -411,6 +418,7 @@ pub struct Carry {
     /// Repos whose forge batch was open, with the epoch (ms) it was last seen: the base is read
     /// until a run completed after that epoch has a conclusion, or the entry is older than `BASE_PENDING_MAX_AGE_MS`.
     pub base_pending: BTreeMap<String, u64>,
+    pub watch: Watched,
 }
 
 /// Move `key` from `from` to `to`, or refuse naming the key and the phase.
@@ -429,6 +437,9 @@ struct Pass<'a> {
     iso: String,
     next: Carry,
     acts: Vec<Act>,
+    /// Each shadow line of this pass, by the key it was judged under.
+    would_said: Vec<(String, String)>,
+    judged: BTreeSet<String>,
     labels: String,
 }
 
@@ -444,6 +455,7 @@ impl Pass<'_> {
     /// `key` judged by one engine step; the verdict, and whether this tick is the streak's first
     /// gap or the one its remedy was found to have failed on (the ticks a remedy is made on).
     fn judge(&mut self, key: &str, raw: RawStatus, grace: u64) -> (Verdict, bool) {
+        self.judged.insert(key.to_string());
         let prev = self.next.keys.get(key).cloned().unwrap_or_default();
         let (v, h) = step(self.now, raw, grace, prev.hysteresis.clone());
         if !v.is_gap {
@@ -478,7 +490,7 @@ impl Pass<'_> {
                 if act {
                     self.acts.push(Act::new(RERUN_WORKFLOW, format!("{repo}:{run}")).with_input(serde_json::json!({"repo": repo, "run_id": run}).to_string()));
                 } else {
-                    self.would(class, "det", &desc);
+                    self.would(class, key, "det", &desc);
                 }
                 if let Some(k) = self.next.keys.get_mut(key) {
                     record_remedy(&mut k.hysteresis, self.now, &desc);
@@ -492,15 +504,16 @@ impl Pass<'_> {
                     self.acts.push(Act::new(effect, f.reference.clone()).with_input(serde_json::to_string(&f).unwrap_or_default()));
                     self.acts.push(Act::new(CALL_REQUESTED, "czar").with_input(serde_json::json!({"rune": "czar"}).to_string()));
                 } else {
-                    self.would(class, "inference", &f.subject);
+                    self.would(class, key, "inference", &f.subject);
                 }
                 self.set_phase(key, Phase::Inferred);
             }
         }
     }
 
-    fn would(&mut self, class: &str, kind: &str, desc: &str) {
+    fn would(&mut self, class: &str, key: &str, kind: &str, desc: &str) {
         let line = czar_pass::would_line(&self.iso, class, kind, desc);
+        self.would_said.push((key.to_string(), watch_topics::unstamped(&line).to_string()));
         self.acts.push(Act::new(INBOX_APPEND, &line).with_input(line));
     }
 
@@ -544,8 +557,51 @@ fn unobservable(why: impl Into<String>) -> RawStatus {
 
 /// The nine detectors over the snapshot, each key's hysteresis advanced once.
 pub fn decide(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
+    let (mut next, mut acts, judged) = detect(policy, carry, snap);
+    let held = standing(policy, &carry.watch, &next, judged);
+    acts.extend(next.watch.pass(NAME, held, snap.now_ms).map(Act::from));
+    (next, acts)
+}
+
+const GH_BUDGET_KEY: &str = "base-red:gh-budget";
+
+/// What one pass judged, for the topics.
+struct Judged {
+    /// Each shadow line, by the key it was said of.
+    would_said: Vec<(String, String)>,
+    keys: BTreeSet<String>,
+}
+
+/// Whether the topic still holds `key`: in its gap, and still judged. A pass stops judging a
+/// batch's keys when the batch closes and a pool's when the repo leaves; a repo's base it only
+/// skips while it cannot read it.
+fn open(next: &Carry, judged: &BTreeSet<String>, key: &str) -> bool {
+    let skipped = key.starts_with("base-red:") && key != GH_BUDGET_KEY;
+    next.keys.get(key).is_some_and(|k| k.phase != Phase::Satisfied) && (skipped || judged.contains(key))
+}
+
+/// What the topics hold: each open key, with the last shadow line said of it. A shadow key
+/// remedied with no line held was said before the topics were carried.
+fn standing(policy: &Policy, watch: &Watched, next: &Carry, judged: Judged) -> Vec<Standing> {
+    let line_of = |key: &str, line: String| {
+        let repo = key.split_once(':').map(|(_, repo)| repo).filter(|_| key != GH_BUDGET_KEY);
+        let subject = repo.unwrap_or("all").to_string();
+        (key.to_string(), Standing { id: key.to_string(), subject, line })
+    };
+    let mut held: BTreeMap<String, Standing> = watch.held.iter().filter(|h| open(next, &judged.keys, &h.id)).map(|h| (h.id.clone(), h.clone())).collect();
+    for (key, k) in &next.keys {
+        let class = key.split(':').next().unwrap_or(key);
+        if matches!(k.phase, Phase::Remedied | Phase::Inferred) && policy.stage(class) == Stage::Shadow && open(next, &judged.keys, key) && !held.contains_key(key) {
+            held.extend([line_of(key, format!("CZAR-WOULD: {class} — {key} is still in its gap"))]);
+        }
+    }
+    held.extend(judged.would_said.into_iter().map(|(key, line)| line_of(&key, line)));
+    held.into_values().collect()
+}
+
+fn detect(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Judged) {
     let now = snap.now_ms / 1000;
-    let mut p = Pass { policy, now, iso: czar_pass::iso_of(now), next: carry.clone(), acts: vec![], labels: String::new() };
+    let mut p = Pass { policy, now, iso: czar_pass::iso_of(now), next: carry.clone(), acts: vec![], would_said: vec![], judged: BTreeSet::new(), labels: String::new() };
     // The probe reads the landing outcomes after the carried cursor; the cursor moves to the last.
     let cursor = carry.cursor_ms.unwrap_or(0);
     p.next.mark = snap.mark.clone();
@@ -694,8 +750,8 @@ pub fn decide(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Ac
         let grace = policy.reconciler_grace_secs;
         p.run("reconciler-stale", "reconciler-stale", raw, grace, |_| Remedy::File(czar_pass::Filing::queue("reconciler-stale", "reconciler-stale", "RECONCILER: no pass completed — reconciler is not running", &format!("The reconciler has not completed a pass within {grace}s.\n"), "")));
     }
-    let Pass { next, acts, .. } = p;
-    (next, acts)
+    let Pass { next, acts, would_said, judged, .. } = p;
+    (next, acts, Judged { would_said, keys: judged })
 }
 
 /// The labels a filing carries: the scope label, then the czar's (`infer`'s `labels`).
@@ -746,11 +802,11 @@ pub struct ObserveIn {
     pub pinned: BTreeMap<String, String>,
 }
 
-pub const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "keys", drop: &[] }, runtime::rows::Part::Field("cursor_ms"), runtime::rows::Part::Field("mark"), runtime::rows::Part::Map { name: "base_pending", drop: &[] }];
+pub const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "keys", drop: &[] }, runtime::rows::Part::Field("cursor_ms"), runtime::rows::Part::Field("mark"), runtime::rows::Part::Map { name: "base_pending", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 impl Handler for Czar {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -760,7 +816,11 @@ impl Handler for Czar {
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
             let input = ObserveIn { carry: carry.clone(), pinned: self.pinned.clone() };
-            return kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default(), self.cadence.next_after(ev.at));
+            let input = watch_topics::asked_with(serde_json::to_value(&input).unwrap_or_default(), NAME, &carry.watch.published);
+            return kit::on_tick(&SHAPE, input, self.cadence.next_after(ev.at));
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
+            return vec![Command::Effect(again)];
         }
         let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else { return vec![] };
         let snap = with_batcher_holds(snap, &kit::carry::<batcher_local::Carry>(&batcher_local::SHAPE, view));
@@ -1317,5 +1377,53 @@ mod tests {
         assert_eq!(pool_filings(&a1) + pool_filings(&a2), 0);
         let status = a1.iter().chain(&a2).filter(|a| a.effect == STATUS && a.input.contains("pool-idle:fa")).map(|a| a.input.clone()).collect::<Vec<_>>();
         assert!(status.iter().any(|i| i.contains("\"unobservable\"")), "{status:?} {:?}", next.keys.get("pool-idle:fa"));
+    }
+
+    #[test_id(td0el8a)]
+    #[test]
+    fn a_shadow_line_publishes_the_condition_on_its_topic() {
+        let snap = Snapshot { landing_events: Read::Observed(vec![LandingEvent { kind: DEADLOCK_EVENT.into(), repo: "r".into(), at_ms: NOW }]), now_ms: NOW, ..Snapshot::default() };
+        let (_, acts) = decide(&policy(), &Carry::default(), &snap);
+        let published: Vec<watch_topics::Change> = acts.iter().filter(|a| a.effect == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+        let [change] = &published[..] else { panic!("one publish: {acts:?}") };
+        assert_eq!(change.prefix, format!("watch/{NAME}"));
+        assert!(change.set["all"].text.contains("CZAR-WOULD: deadlock inference"), "{change:?}");
+    }
+
+    #[test_id(tqvzlmy)]
+    #[test]
+    fn a_batchs_topic_is_cleared_when_the_batch_closes_and_a_blind_base_keeps_its_own() {
+        let k = |phase| KeyState { phase, ..KeyState::default() };
+        let next = Carry { keys: BTreeMap::from([("ci-red:r".to_string(), k(Phase::Inferred)), ("base-red:r".to_string(), k(Phase::Inferred))]), ..Carry::default() };
+        let mut watch = Watched::default();
+        let said = |keys: &[&str]| Judged { would_said: keys.iter().map(|k| (k.to_string(), format!("line {k}"))).collect(), keys: keys.iter().map(|k| k.to_string()).collect() };
+        let held = standing(&policy(), &watch, &next, said(&["ci-red:r", "base-red:r"]));
+        watch.pass(NAME, held, 1);
+        let held = standing(&policy(), &watch, &next, Judged { would_said: vec![], keys: BTreeSet::new() });
+        assert_eq!(held.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["base-red:r"]);
+        let open_batch = BTreeMap::from([("r".to_string(), Read::Observed(Some(Batch::default())))]);
+        let red = Ci { conclusion: Some("failure".into()), completed_at_ms: Some(NOW - 10_000_000), ..Ci::default() };
+        let gap = Snapshot { open_batch, ci: BTreeMap::from([("r".to_string(), Read::Observed(red))]), now_ms: NOW, ..Snapshot::default() };
+        let (carry, _) = decide(&policy(), &Carry::default(), &gap);
+        assert!(carry.watch.published.contains_key("r"), "{:?}", carry.watch);
+        let closed = Snapshot { open_batch: BTreeMap::from([("r".to_string(), Read::Observed(None))]), now_ms: NOW + 30_000, ..Snapshot::default() };
+        let (carry, _) = decide(&policy(), &carry, &closed);
+        assert!(!carry.watch.published.contains_key("r"), "{:?}", carry.watch);
+    }
+
+    #[test_id(tc3nhlv)]
+    #[test]
+    fn the_github_budgets_line_is_about_no_repo() {
+        let judged = Judged { would_said: vec![(GH_BUDGET_KEY.to_string(), "spent".to_string())], keys: BTreeSet::new() };
+        assert_eq!(standing(&policy(), &Watched::default(), &Carry::default(), judged)[0].subject, "all");
+    }
+
+    #[test_id(tduu3h9)]
+    #[test]
+    fn the_next_tick_asks_the_observe_with_the_held_line() {
+        let snap = Snapshot { landing_events: Read::Observed(vec![LandingEvent { kind: DEADLOCK_EVENT.into(), repo: "r".into(), at_ms: NOW }]), now_ms: NOW, ..Snapshot::default() };
+        let mut rig = watch_topics::fired(Czar::new(policy()).registration(), Czar::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let held = watch_topics::asked(&rig).remove(0);
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, &held);
     }
 }
