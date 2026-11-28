@@ -96,13 +96,18 @@ being judged.
 `--channels` takes a list, so another flag must follow it. `--debug-file` is that flag, and
 its log says whether the channel was registered or why it was skipped.
 
+The launch starts from an empty environment (`env -i`): tmux hands a new session the
+calling shell's environment, and a launch from the Concierge's own shell carries
+`SPIRA_CONCIERGE=1`, with which the session-start hook records the scratch session as the
+Concierge's (seen on the first launch of the 2026-11-28 run; the record was restored by hand).
+
 A pane keeps the history limit in force when it is **created**, and the no-keystroke check
 reads that history, so the limit is set first, on a tmux server of the run's own:
 
 ```sh
 tmux -L channel-wake start-server \; set-option -g history-limit 100000 \; set-option -g remain-on-exit on \; \
   new-session -d -s channel-wake -x 200 -y 50 -c "$SPIKE/project" \
-  env -u CLAUDECODE CHANNEL_SPIKE_BIN="$SPIKE/target/debug/channel-spike" CHANNEL_SPIKE_CONTROL_DIR="$SPIKE/control" \
+  env -i HOME="$HOME" USER="$USER" TERM=xterm-256color XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" PATH="$HOME/.local/bin:/usr/bin:/bin" CHANNEL_SPIKE_BIN="$SPIKE/target/debug/channel-spike" CHANNEL_SPIKE_CONTROL_DIR="$SPIKE/control" \
   claude --remote-control --channels plugin:spira-sub@spira --debug-file "$SPIKE/claude-debug.log"
 tmux -L channel-wake display-message -p -t channel-wake '#{history_limit}'   # must print 100000
 ```
@@ -186,8 +191,8 @@ jq -c --arg spike "$SPIKE" --arg home "$HOME" --arg sid "$(basename "$LOG" .json
   select(.type == "user" and .origin.kind? == "channel" and (tostring | contains("wake test 1")))
   | walk(if type == "string" then
       split($spike) | join("<scratch>") | split($home) | join("<home>") | split($sid) | join("<session>")
-    else . end)' "$LOG" > docs/spikes/channel-wake-proof/channel-row.jsonl
-test "$(wc -l < docs/spikes/channel-wake-proof/channel-row.jsonl)" = 1 && cat docs/spikes/channel-wake-proof/channel-row.jsonl
+    else . end)' "$LOG" > docs/spikes/channel-wake-proof/channel-row.json
+test "$(wc -l < docs/spikes/channel-wake-proof/channel-row.json)" = 1 && cat docs/spikes/channel-wake-proof/channel-row.json
 ```
 
 Read the line before committing it: no host path, user name, host name or session id may be
@@ -233,21 +238,21 @@ Filled in by whoever runs the proof, from the live run only.
 
 | | |
 |---|---|
-| Date of the run | |
-| Client version | |
-| Dialog at launch (yes/no) | |
-| Debug log's channel registration line | |
+| Date of the run | 2026-11-28 (launch 16:39:41Z) |
+| Client version | 2.1.332 (Claude Code) |
+| Dialog at launch (yes/no) | no |
+| Debug log's channel registration line | `2026-11-28T16:39:41.479Z [DEBUG] MCP server "plugin:spira-sub:spira-sub": Channel notifications registered` |
 
 | Event | Scheduled instant | Turn started (transcript) | Latency |
 |---|---|---|---|
-| 1, after 31 idle minutes | | | |
-| 2, after `/compact` | | | |
+| 1, after 31 idle minutes | 2026-11-28T17:11:03Z | 2026-11-28T17:11:04.950Z | 1.95 s |
+| 2, after `/compact` | 2026-11-28T17:19:52Z | 2026-11-28T17:19:54.641Z | 2.64 s |
 
 | | |
 |---|---|
-| Keystrokes sent to deliver either (pane history) | |
-| Phone screenshot (path under `docs/spikes/channel-wake-proof/`) | |
-| What the phone drew; can it be told from typing? | |
-| Transcript row (`docs/spikes/channel-wake-proof/channel-row.jsonl`) | |
+| Keystrokes sent to deliver either (pane history) | none; the only input line in the pane history is `/compact` |
+| Phone screenshot (path under `docs/spikes/channel-wake-proof/`) | `phone.png` |
+| What the phone drew; can it be told from typing? | The phone draws no row for a channel event: only the assistant's reply to it appears. The typed `/compact` is drawn as a user bubble. So an event cannot be mistaken for typing; the event's own text is visible on the phone only as far as the reply quotes it. The terminal draws it as `← spira-sub: [sub:s1] ...`. |
+| Transcript row (`docs/spikes/channel-wake-proof/channel-row.json`) | saved; `type` `user`, `isMeta` true, `origin` `{kind: channel, server: plugin:spira-sub:spira-sub}`, content `<channel source=... seq="1">` |
 
-**Verdict:**
+**Verdict:** PASS. The run used the release's own `channel-spike` binary in place of the step 3 build.
