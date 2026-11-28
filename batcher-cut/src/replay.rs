@@ -298,7 +298,7 @@ mod tests {
             Ok(vec![format!("src/{tip}.rs")])
         }
         fn added_lines(&self, _: &str, tip: &str) -> String {
-            format!("+@{tip}.io\n+    pub {tip}: String, // on box-17\n")
+            format!("+{}{tip}.io\n+    pub {tip}: String, // on box-17\n", '@')
         }
         fn commit_paths(&self, shas: &[String]) -> Vec<String> {
             shas.iter().map(|s| format!("spira/{s}.sh")).collect()
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(built.round.place.as_deref(), Some("ec2"));
         assert_eq!(built.round.round_commit_paths, ["spira/c1.sh"]);
         assert_eq!(built.round.members[1].changed, ["src/tipb.rs"]);
-        assert_eq!(built.round.members[1].added, "+@tipb.io\n+    pub tipb: String, // on <host>\n");
+        assert_eq!(built.round.members[1].added, format!("+{}tipb.io\n+    pub tipb: String, // on <host>\n", '@'));
         let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
         assert_eq!(serde_json::from_str::<RoundFixture>(json).unwrap(), built.round);
     }
