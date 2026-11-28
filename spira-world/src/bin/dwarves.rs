@@ -30,14 +30,18 @@ fn toml_path() -> Option<PathBuf> {
         .or_else(|| spira_config::discover(None))
 }
 
-fn load_doc() -> Result<(PathBuf, SpiraToml), String> {
-    let Some(path) = toml_path() else {
-        return Err("dwarves.sh: no config file found — SPIRA_TOML_FILE is unset and nothing on the \
+fn config_path() -> Result<PathBuf, String> {
+    toml_path().ok_or_else(|| {
+        "dwarves.sh: no config file found — SPIRA_TOML_FILE is unset and nothing on the \
             standard search path exists. Legacy spira.conf auto-conversion (conf.sh's \
             spira_toml_write_target) is out of this wave's scope; if this box genuinely predates \
             the toml cutover, run any conf.sh-sourcing tool once to convert it first."
-            .to_string());
-    };
+            .to_string()
+    })
+}
+
+fn load_doc() -> Result<(PathBuf, SpiraToml), String> {
+    let path = config_path()?;
     let doc = spira_config::load(&path).map_err(|e| format!("dwarves.sh: {e}"))?;
     Ok((path, doc))
 }
@@ -122,13 +126,8 @@ fn parse_n(s: Option<&String>, usage: &str) -> u32 {
 
 fn cmd_set(args: &[String]) -> i32 {
     let n = parse_n(args.first(), "usage: dwarves.sh set <n>   (a whole number; 0 stops calling entirely)");
-    let (path, doc) = match load_doc() {
-        Ok(v) => v,
-        Err(e) => die(&e),
-    };
-    let new = spira_config::set_path(&doc, "spira.max_live_dwarves", &n.to_string())
-        .unwrap_or_else(|e| die(&format!("could not write the fleet ceiling: {e}")));
-    if let Err(e) = spira_config::serialize_and_write(&path, &new) {
+    let path = config_path().unwrap_or_else(|e| die(&e));
+    if let Err(e) = spira_config::set_paths_in_file(&path, &[("spira.max_live_dwarves", &n.to_string())]) {
         die(&format!("could not write the fleet ceiling: {e}"));
     }
     println!("fleet ceiling set to {n} — in force on the next sentinel pass (<=2 min), no restart needed.");
@@ -139,13 +138,8 @@ fn cmd_set(args: &[String]) -> i32 {
 }
 
 fn cmd_unset() -> i32 {
-    let (path, doc) = match load_doc() {
-        Ok(v) => v,
-        Err(e) => die(&e),
-    };
-    let new = spira_config::unset_path(&doc, "spira.max_live_dwarves")
-        .unwrap_or_else(|e| die(&format!("could not remove the fleet ceiling: {e}")));
-    if let Err(e) = spira_config::serialize_and_write(&path, &new) {
+    let path = config_path().unwrap_or_else(|e| die(&e));
+    if let Err(e) = spira_config::unset_paths_in_file(&path, &["spira.max_live_dwarves"]) {
         die(&format!("could not remove the fleet ceiling: {e}"));
     }
     println!("fleet ceiling removed — the limit is again the task pool plus one per reactive rune.");
@@ -154,13 +148,8 @@ fn cmd_unset() -> i32 {
 
 fn cmd_pool(args: &[String]) -> i32 {
     let n = parse_n(args.first(), "usage: dwarves.sh pool <n>");
-    let (path, doc) = match load_doc() {
-        Ok(v) => v,
-        Err(e) => die(&e),
-    };
-    let new = spira_config::set_path(&doc, "spira.max_dwarves", &n.to_string())
-        .unwrap_or_else(|e| die(&format!("could not write the task pool: {e}")));
-    if let Err(e) = spira_config::serialize_and_write(&path, &new) {
+    let path = config_path().unwrap_or_else(|e| die(&e));
+    if let Err(e) = spira_config::set_paths_in_file(&path, &[("spira.max_dwarves", &n.to_string())]) {
         die(&format!("could not write the task pool: {e}"));
     }
     println!("task pool set to {n}. NOTE: reactive runes are planned ahead of it — `dwarves.sh set <n>` is the total.");
