@@ -774,6 +774,80 @@ fn stop_runner(world: &Path) {
     }
 }
 
+const RUNTIME_PID: &str = "runtime.pid";
+const RUNTIME_LOG: &str = "runtime.log";
+/// The world runtime's unit backend: child processes, so no unit reaches the host's systemd.
+pub const RUNTIME_UNITS: &str = "process";
+
+pub fn runtime_pid_file(world: &Path) -> PathBuf {
+    world.join(RUNTIME_PID)
+}
+
+/// The runtime's control socket: no longer than the broker's, so [`check_socket_path`] covers it.
+pub fn runtime_socket(world: &Path) -> PathBuf {
+    world.join("run/rt.sock")
+}
+
+fn runtime_dir(world: &Path) -> PathBuf {
+    world.join("xdg")
+}
+
+fn runtime_argv(world: &Path) -> Vec<String> {
+    vec![world.join("release/bin/spira-runtime").display().to_string(), "serve".to_string()]
+}
+
+/// The whole environment of the world's runtime. `runtime::units::from_env` reads the backend
+/// from `SPIRA_UNITS` here, not from the config.
+fn runtime_env(world: &Path, caller_path: &str) -> Vec<(&'static str, String)> {
+    let at = |sub: &str| world.join(sub).display().to_string();
+    vec![
+        ("PATH", world_path(world, caller_path)),
+        ("SPIRA_TOML", at("config/sim.toml")),
+        ("SPIRA_RELEASE", at("release")),
+        ("HOME", at(HOME)),
+        ("XDG_RUNTIME_DIR", runtime_dir(world).display().to_string()),
+        ("SPIRA_UNITS", RUNTIME_UNITS.to_string()),
+    ]
+}
+
+/// Checks the runtime's config, then starts the world's `spira-runtime serve` and records its PID.
+pub fn start_runtime(world: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let xdg = runtime_dir(world);
+    std::fs::DirBuilder::new().mode(0o700).create(&xdg).map_err(at(&xdg))?;
+    let argv = runtime_argv(world);
+    let env = runtime_env(world, &std::env::var("PATH").unwrap_or_default());
+    run(Command::new(&argv[0]).arg("check-config").env_clear().envs(env.iter().map(|(k, v)| (*k, v))), CALL_DEADLINE)?;
+    let log_path = world.join(RUNTIME_LOG);
+    let log = std::fs::File::create(&log_path).map_err(at(&log_path))?;
+    let child = Command::new(&argv[0]) // batch-job: the world's runtime lives as long as the world, and down stops it
+        .args(&argv[1..])
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    std::fs::write(runtime_pid_file(world), child.id().to_string()).map_err(at(world))
+}
+
+/// Stops the recorded PID only while it is still this world's runtime; a plain world records none.
+fn stop_runtime(world: &Path) -> Result<(), String> {
+    let Some(pid) = std::fs::read_to_string(runtime_pid_file(world)).ok().and_then(|p| p.trim().parse::<u32>().ok()) else { return Ok(()) };
+    let cmdline = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).unwrap_or_default();
+    if !alive(pid) || !is_argv(&cmdline, &runtime_argv(world)) {
+        eprintln!("sim: runtime pid {pid} is gone or is no longer this world's runtime; nothing signalled");
+        return Ok(());
+    }
+    terminate(pid, "spira-runtime")
+}
+
+/// `PATH` inside a world: its stand-ins, then its release, then the caller's.
+pub fn world_path(world: &Path, caller_path: &str) -> String {
+    format!("{}:{}:{}:{caller_path}", world.join("bin").display(), world.join("release/bin").display(), world.join("release/spira").display())
+}
+
 /// `spira-lc` against the world's own lifecycle store and nothing else: a cleared environment
 /// but for the world's release (where spira-lc locates its config registry), the world's
 /// `config/lc.toml` (complete, direct mode), and its private Dolt server's port.
@@ -1431,7 +1505,9 @@ pub fn down(dir: &Path, steps: &dyn Steps) -> Result<(), String> {
     if !is_world(dir) {
         return Err(format!("{} is not a sim world", dir.display()));
     }
-    // The serve goes first: it holds a connection to the fixture db_down removes.
+    // The runtime goes before the serve it reads through.
+    stop_runtime(dir)?;
+    // The serve goes before db_down: it holds a connection to the fixture that removes.
     if let Ok(pid) = std::fs::read_to_string(lc_pid_file(dir)) {
         let pid: u32 = pid.trim().parse().map_err(|e| format!("{}: {e}", lc_pid_file(dir).display()))?;
         steps.lc_stop(dir, pid)?;
@@ -1525,6 +1601,21 @@ mod locator_tests {
         std::fs::create_dir_all(spira_config::spira_env_bin(&home)).unwrap();
         std::fs::write(&want, "").unwrap();
         assert_eq!(broker_program(&home).unwrap(), want);
+    }
+
+    #[test_id(t4qwhtr)]
+    #[test]
+    fn a_worlds_runtime_serves_the_worlds_config_with_its_runtime_dir_inside_it() {
+        let w = Path::new("tmp/pw");
+        assert_eq!(runtime_argv(w), ["tmp/pw/release/bin/spira-runtime", "serve"]);
+        let env = runtime_env(w, "usr/bin");
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str()).unwrap_or_else(|| panic!("{k} unset: {env:?}"));
+        assert_eq!(get("SPIRA_TOML"), "tmp/pw/config/sim.toml");
+        assert_eq!(get("SPIRA_RELEASE"), "tmp/pw/release");
+        assert_eq!(get("HOME"), "tmp/pw/home");
+        assert_eq!(get("XDG_RUNTIME_DIR"), "tmp/pw/xdg");
+        assert_eq!(get("SPIRA_UNITS"), "process", "the runtime reads its unit backend from the environment");
+        assert_eq!(get("PATH"), "tmp/pw/bin:tmp/pw/release/bin:tmp/pw/release/spira:usr/bin");
     }
 
     #[test_id(tm3eksw)]

@@ -50,19 +50,55 @@ fn free_addr() -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Marks `world` a pilgrim world, seeds its store from `fixture`, and gives its Loom an address
-/// of its own, so `lc-view` and `loom` run through [`exec`] read this world's socket.
+const RELEASE_REASON: &str = "sim world up --pilgrim";
+/// The tasks a pilgrim world's runtime acts on; every other one only observes.
+const ACTING_TASKS: [&str; 2] = [spira_runtime::tasks::e::watch_transitions::NAME, spira_runtime::tasks::b::mail_reconcile::NAME];
+
+/// Records `commit` as the activated release under `run_dir`: without a record
+/// `watch.transitions` reads the store as BLIND.
+fn record_release(run_dir: &Path, commit: &str) -> Result<(), String> {
+    use release::machine::ReleaseState::*;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+    let mut record = release::machine::Release::new(commit);
+    for to in [Cut, Accepted, Published, Activated] {
+        record.record(to, RELEASE_REASON, at)?;
+    }
+    release::machine::save(&run_dir.join("release"), &record)
+}
+
+/// `SPIRA_TASK_MODES` over the whole registry: any other task acting would run a lifecycle request
+/// a second time beside `work-run`, or work the loop on the world's behalf.
+fn task_modes() -> String {
+    spira_runtime::tasks::all()
+        .chain(spira_runtime::tasks::pending())
+        .map(|t| format!("{}={}", t.name, if ACTING_TASKS.contains(&t.name) { "act" } else { "observe" }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What the world's runtime needs over the config the world was built with.
+fn runtime_settings(world: &Path) -> Vec<(String, String)> {
+    vec![
+        ("spira.units".to_string(), world::RUNTIME_UNITS.to_string()),
+        ("spira.task_modes".to_string(), task_modes()),
+        ("spira.runtime_socket".to_string(), world::runtime_socket(world).display().to_string()),
+    ]
+}
+
+/// Marks `world` a pilgrim world, records its release, seeds its store from `fixture`, gives its
+/// Loom an address of its own, so `lc-view` and `loom` run through [`exec`] read this world's
+/// socket, and starts the world's runtime.
 pub fn up(world: &Path, fixture: &str, steps: &dyn Steps) -> Result<(), String> {
     world::make_pilgrim_world(world)?;
     let release = world.join("release");
-    steps.config_set(
-        &release,
-        &world.join("config/sim.toml"),
-        "spira.loom_addr",
-        &free_addr()?,
-    )?;
+    let manifest = release::manifest::Manifest::load(&release)?;
+    record_release(&world.join("run"), &manifest.commit)?;
+    let mut settings = runtime_settings(world);
+    settings.push(("spira.loom_addr".to_string(), free_addr()?));
+    steps.config_set_all(&release, &world.join("config/sim.toml"), &settings)?;
     crate::pilgrim_land::install_tree(&world.join("work"), world::LANDING_BASE)?;
-    seed(world, fixture)
+    seed(world, fixture)?;
+    world::start_runtime(world)
 }
 
 use crate::world::{lc_socket, REPO_NAME};
@@ -267,6 +303,7 @@ pub fn loom_counts(floor: &serde_json::Value) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use release::machine::ReleaseState;
 
     #[test_id(t8cfjpj)]
     #[test]
@@ -274,6 +311,48 @@ mod tests {
         let seeds = parse_scenario(FIXTURE).unwrap().seeds;
         assert_eq!(seeds.len(), 1);
         assert_eq!(seed_steps(&seeds).unwrap().len(), 1);
+    }
+
+    #[test_id(t9tw8y6)]
+    #[test]
+    fn the_walked_releases_record_reads_back_activated_for_its_manifest_commit() {
+        let t = testkit::TempDir::new("pw-record");
+        let commit = format!("abc{}", "0".repeat(37));
+        record_release(t.path(), &commit).unwrap();
+        let got = release::machine::all(&t.join("release")).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0].sha.as_str(), got[0].state()), (commit.as_str(), Some(ReleaseState::Activated)));
+        let path: Vec<_> = got[0].events.iter().map(|e| (e.to, e.reason.as_str())).collect();
+        use ReleaseState::*;
+        assert_eq!(path, [Cut, Accepted, Published, Activated].map(|s| (s, "sim world up --pilgrim")));
+    }
+
+    #[test_id(tdf1oqa)]
+    #[test]
+    fn a_worlds_runtime_acts_only_on_the_two_publishing_tasks_and_names_every_task() {
+        let table = spira_runtime::modes::parse(&task_modes()).unwrap();
+        let all: Vec<_> = spira_runtime::tasks::all().map(|t| t.name).collect();
+        assert!(all.contains(&"broker.exec"), "{all:?}");
+        assert!(all.iter().chain(spira_runtime::tasks::pending().map(|t| &t.name)).all(|n| table.contains_key(*n)));
+        let regs = all.iter().map(|n| runtime::Registration::new(n, Idle)).collect();
+        let applied = spira_runtime::modes::apply(regs, &table).unwrap();
+        let mut acting: Vec<_> = applied.iter().filter(|r| r.mode == runtime::Mode::Act).map(|r| r.name.as_str()).collect();
+        acting.sort_unstable();
+        assert_eq!(acting, ["mail.reconcile", "watch.transitions"]);
+        assert_eq!(table.values().filter(|m| **m == runtime::Mode::Act).count(), 2, "a pending row never acts");
+        let settings = runtime_settings(Path::new("w"));
+        assert!(settings.contains(&("spira.units".to_string(), "process".to_string())), "{settings:?}");
+        assert!(settings.contains(&("spira.task_modes".to_string(), task_modes())));
+    }
+
+    struct Idle;
+    impl runtime::Handler for Idle {
+        fn interests(&self) -> &[runtime::EventKindTag] {
+            &[]
+        }
+        fn handle(&self, _: &runtime::Ctx, _: &runtime::Projection, _: &runtime::Event) -> Vec<runtime::Command> {
+            vec![]
+        }
     }
 
     #[test_id(tvgh0bq)]
