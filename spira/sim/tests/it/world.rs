@@ -154,6 +154,76 @@ fn the_worlds_real_broker_accepts_once_up_and_down_leaves_no_process_behind() {
     assert!(hung_up, "the world's broker still holds the connection: {end:?}");
 }
 
+#[test_id(tsgoeo7)]
+#[test]
+fn down_stops_the_worlds_processes_when_the_world_is_named_by_another_spelling_of_its_path() {
+    let t = testkit::TempDir::new("simsp");
+    let dir = t.join("w");
+    let systemd = dir.join("release/systemd");
+    std::fs::create_dir_all(&systemd).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    std::fs::write(dir.join(spira_sim::world::MARKER), "").unwrap();
+    std::fs::copy(testkit::manifest_dir().join("../../systemd/mosquitto.conf"), dir.join("release/systemd/mosquitto.conf")).unwrap();
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let mosquitto = std::env::split_paths(&path).map(|d| d.join("mosquitto")).find(|p| p.is_file()).expect("a mosquitto on PATH");
+    start_broker(&dir, mosquitto.to_str().expect("a UTF-8 path")).unwrap();
+    let pid: u32 = std::fs::read_to_string(broker_pid_file(&dir)).unwrap().parse().unwrap();
+    let alias = t.join("alias");
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+
+    down(&alias, &ProcessSteps).unwrap();
+
+    assert!(!Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), "broker pid {pid} outlived the world");
+    assert!(!dir.exists(), "the world itself is removed, not only the name it was given by");
+}
+
+#[test_id(tfkk4p0)]
+#[test]
+fn down_leaves_alone_a_process_under_the_recorded_runtime_pid_that_is_not_this_worlds_runtime() {
+    let t = testkit::TempDir::new("simrt");
+    let dir = t.join("w");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(spira_sim::world::MARKER), "").unwrap();
+    let other = testkit::ChildGuard::spawn(std::process::Command::new("sleep").arg("60"));
+    std::fs::write(spira_sim::world::runtime_pid_file(&dir), other.id().to_string()).unwrap();
+
+    down(&dir, &Fake::default()).unwrap();
+
+    assert!(testkit::alive(other.id()), "down signalled a process that is not the world's runtime");
+}
+
+/// A world whose release's `spira-runtime` is the shell `script`.
+fn world_with_runtime(t: &testkit::TempDir, script: &str) -> PathBuf {
+    let dir = t.join("w");
+    std::fs::create_dir_all(dir.join("release/bin")).unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    testkit::write_exe(dir.join("release/bin/spira-runtime"), script);
+    dir
+}
+
+#[test_id(tyepjq7)]
+#[test]
+fn a_runtime_config_that_check_config_rejects_fails_the_start_with_its_stderr() {
+    let t = testkit::TempDir::new("simrc");
+    let dir = world_with_runtime(&t, "#!/bin/sh\necho \"refusing: planted $1\" >&2\nexit 1\n");
+
+    let e = spira_sim::world::start_runtime(&dir).unwrap_err();
+
+    assert!(e.contains("refusing: planted check-config"), "{e}");
+    assert!(!spira_sim::world::runtime_pid_file(&dir).exists(), "nothing was started");
+}
+
+#[test_id(t42q55o)]
+#[test]
+fn a_runtime_that_exits_before_it_is_ready_fails_the_start_with_its_log() {
+    let t = testkit::TempDir::new("simre");
+    let dir = world_with_runtime(&t, "#!/bin/sh\n[ \"$1\" = check-config ] && exit 0\necho 'unit manager: planted' >&2\nexit 1\n");
+
+    let e = spira_sim::world::start_runtime(&dir).unwrap_err();
+
+    assert!(e.contains("unit manager: planted"), "{e}");
+}
+
 /// A directory shaped like `spira-releases/<sha>`.
 fn fake_release(t: &testkit::TempDir) -> PathBuf {
     let r = t.join("release-sha");

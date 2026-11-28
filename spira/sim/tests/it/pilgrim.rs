@@ -3,7 +3,7 @@
 //! `SPIRA_SIM_RELEASE` names, so it is `#[ignore]`d and run with `--ignored` where one exists.
 
 use spira_sim::pilgrim;
-use spira_sim::world::{self, lc_socket, ProcessSteps};
+use spira_sim::world::{self, lc_socket, ProcessSteps, Steps};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -366,6 +366,62 @@ fn a_pilgrim_world_with_no_active_release_is_refused_naming_the_key() {
 fn a_pilgrim_world_takes_its_tree_from_the_release_so_tree_is_a_usage_error() {
     let (code, err) = refused_pilgrim_up(&["--tree", "HEAD"], Some("release"));
     assert_eq!(code, Some(2), "{err}");
+}
+
+#[test_id(tticdkc)]
+#[test]
+#[ignore = "needs SPIRA_SIM_RELEASE and a Dolt fixture: run with --ignored"]
+fn a_pilgrim_worlds_own_runtime_publishes_a_stall_and_clears_it_and_down_stops_it() {
+    let release = std::env::var(world::RELEASE_ENV).unwrap_or_else(|_| panic!("{} is unset", world::RELEASE_ENV));
+    assert!(Path::new(&release).is_dir(), "{release}");
+    let t = testkit::TempDir::new("pw-rt");
+    let repo = t.join("repo");
+    world::fixture_repo(&testkit::manifest_dir().join("../.."), &repo).unwrap();
+    let dir = t.join("w");
+    let fixture = world::RepoSpec::parse(pilgrim::FIXTURE_REPO).unwrap();
+    world::up_repos(&repo, &dir, "HEAD", &|k| std::env::var(k).ok(), &ProcessSteps, std::slice::from_ref(&fixture), &|_| Ok(())).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let _down = Up(&dir);
+    let pid_file = dir.join("runtime.pid");
+    let records = dir.join("run/release/machine");
+    assert!(!pid_file.exists() && !records.exists(), "a plain world has no runtime and no release record");
+
+    let quick = [("spira.transitions_period", "1"), ("spira.transitions_working_min", "1"), ("spira.transitions_task_bound", "1"), ("spira.transitions_submit_bound", "2"), ("spira.runtime_mail_reconcile_secs", "1")];
+    let quick: Vec<(String, String)> = quick.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    ProcessSteps.config_set_all(&dir.join("release"), &dir.join("config/sim.toml"), &quick).unwrap();
+    pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
+
+    assert!(records.is_dir(), "no release record under {}", records.display());
+    let pid: u32 = std::fs::read_to_string(&pid_file).expect("the world started no runtime").trim().parse().unwrap();
+    let mut topics = broker::Subscriber::to(&world::broker_socket(&dir), &["watch/transitions/+"]);
+    let mut fixture_says = |what: &str, wanted: &dyn Fn(&str) -> bool| {
+        let deadline = std::time::Instant::now() + FAILSAFE;
+        loop {
+            let got = topics.recv();
+            let value = String::from_utf8_lossy(&got.payload).into_owned();
+            assert!(!value.contains("BLIND"), "{}: {value}", got.topic);
+            if got.topic == "watch/transitions/fixture" && wanted(&value) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: last was {}: {value}", got.topic); // clock-safe: caps the wait for a named delivery
+        }
+    };
+
+    let bead = pilgrim::standing_bead(&dir).unwrap();
+    pilgrim::claim(&dir, &bead).unwrap();
+    fixture_says("no value named the stall", &|v| v.contains("P0 STALL WORKING→SUBMITTED (fixture)"));
+    pilgrim::close(&dir, &bead, "walked").unwrap();
+    fixture_says("the drained stall was never cleared", &str::is_empty);
+
+    let mut unread = broker::Subscriber::to(&world::broker_socket(&dir), &["mail/#"]);
+    let sent = pilgrim::exec(&dir, "printf '## Note\\nwalked.\\n' | mail send concierge --from 'pilgrim <pilgrim@sim.invalid>' --kind note --subject 'walk note'").unwrap();
+    assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
+    let got = unread.recv();
+    let value = String::from_utf8_lossy(&got.payload);
+    assert!(got.topic.starts_with("mail/concierge/") && value.contains("walk note"), "{}: {value}", got.topic);
+
+    world::down(&dir, &ProcessSteps).unwrap();
+    assert!(!Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), "runtime pid {pid} outlived the world");
 }
 
 mod landing {

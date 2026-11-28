@@ -429,13 +429,7 @@ impl ProcessExec {
 
     pub fn command_with(&self, shell: &str, now_ms: u64, resolved: bool) -> Result<Command, String> {
         let mut cmd = sim::actor_command("sh", self.epoch + now_ms / 1000);
-        let path = format!(
-            "{}:{}:{}:{}",
-            self.world.join("bin").display(),
-            self.world.join("release/bin").display(),
-            self.world.join("release/spira").display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let path = crate::world::world_path(&self.world, &std::env::var("PATH").unwrap_or_default());
         cmd.arg("-c").arg(shell).current_dir(self.world.join("work")).env("PATH", path);
         if let Some(h) = std::env::var_os("HOME") {
             cmd.env("HOME", h);
