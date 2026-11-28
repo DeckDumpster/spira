@@ -15,41 +15,43 @@
 //!
 //! ## Observe
 //!
-//! `reconcile.heimdall.observe` is a Probe. Its snapshot is the existing `classify::Observation` (`heimdall/src/classify.rs`; built at `main.rs:227-248`). Each field must come from the component that owns it:
+//! `reconcile.heimdall.observe` is a Probe. Its snapshot is [`Snapshot`], each field from the component that owns it:
 //!
-//! | Field | Today (`path:line`) | Hosted source |
-//! |---|---|---|
-//! | `sentinel_log` tail, mtime | file read, 256 KiB (`main.rs:185`, `gather.rs:22`) | the `sentinel.pass` task's own status (S13), not its log |
-//! | `sentinel_timer` | `systemctl --user is-enabled/is-active` (`gather.rs:59-66,133`) | `scheduler status` → `sentinel.pass` armed/last-fired (S13) |
-//! | `restart_alerts` | `systemctl list-units` + `show NRestarts` (`gather.rs:68-96`, `main.rs:192-203`) | `unit.facts` (S6) for the P6 units that remain, plus per-task effect-failure counts from S13 |
-//! | `db_reachable`, `alert_rows` | `spira-lc condition list --owner heimdall`, timeout 10 s (`conditions.rs:70-92`, `main.rs:207-217`) | store verb `condition list` |
-//! | `mirror` | stat of `raw/spira-beads/spira.jsonl` (`gather.rs:155`, `main.rs:161,188`) | the `sweep.export_beads` task's last outcome |
-//! | `world_halted/draining` | run-dir stamps, with `date -d` forked to parse them (`gather.rs:180-205`) | the `world` status read, with time parsed in-process |
-//! | `strands` | `$SPIRA_RUN/strands.json` (`main.rs:190`) | unchanged file read (`unverified` who writes it) |
+//! | Field | Source |
+//! |---|---|
+//! | `sentinel`, `sentinel_unread` | the `sentinel.pass` task's row of `scheduler status` (S13) |
+//! | `restart_alerts` | empty until `UnitFacts` carries `NRestarts` |
+//! | `db_reachable`, `alert_rows` | the store's `condition list --owner heimdall` |
+//! | `mirror_age_secs` | the `sweep.export_beads` task's last success |
+//! | `world_halted`, `world_draining` | the run-dir stamps' presence |
+//! | `strands`, `strands_unread` | `$SPIRA_RUN/strands.json` |
+//! | `gate_runs`, `gate_runs_unread` | the `Gate/gate` section (`heimdall::gather::gate_runs`) |
+//! | `stills` | `$SPIRA_RUN/dwarf/<bead>.still` of each builder whose lease is live |
+//! | `broker` | one connect (`heimdall::broker::check`) |
 //!
-//! The write probe (`alerts::maintain_probe`, `alerts.rs:66-71`) calls `condition set heimdall-probe … --status False` on every pass. It stays part of observe: "the alert query is also the read probe" (`main.rs:205`).
+//! The write probe (`heimdall::alerts::maintain_probe`) writes `heimdall-write-probe` False on every pass whose list answered. It stays part of observe.
 //!
 //! ## Decide
 //!
-//! `decide(carry, snap) -> (Carry, Vec<Act>)` composes two functions that are already pure:
+//! `decide(cfg, carry, input, now_ms)` composes two pure functions:
 //!
-//! - `judge::classify(&obs)` (`judge.rs:171`)
-//! - `reconcile::step_keys(now, confirm=2, clear=2, refresh=3600, db_reachable, firing, prior)` (`reconcile.rs:93`)
+//! - `heimdall::hosted::classify(&readings, &thresholds)`
+//! - `heimdall::hosted::step`, which is `heimdall::reconcile::step_keys` with `confirm=2, clear=2, refresh=3600` and its counters saturated
 //!
-//! **Carry** is `heimdall::state::State`: `first_run`, per-key `KeyState{seen, unseen, state, first, flaps, refreshed, bead}`, restart baselines and `probe_id`. Today it is the file `$SPIRA_RUN/heimdall.state` (`main.rs:156,178-182,357`). It becomes a journaled `reconcile.heimdall.state` Emit, written only when it changes.
+//! With the gate rows unread, `heimdall::streak::hold` keeps a raised streak firing.
 //!
-//! **Fixtures** are the existing tests in `reconcile.rs`, `judge.rs`, `restart.rs` and `pass.rs`.
+//! **Carry** is [`Carry`]: per-key counters ([`KeyState`]), the alarms and the broker outage. It is the journaled `reconcile.heimdall.state` Emit, written only when it changes.
 //!
 //! ## Act
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `reconcile.heimdall.raise` → `condition set <key> --type alert --status True --owner heimdall` (`alerts.rs:42-45`) | store | 10 s (`SPIRA_HEIMDALL_BD_TIMEOUT`, `main.rs:95`) | `heimdall/<key>/raise/<flaps>`, because the store counts flaps (`alerts.rs:40-41`) | any write while `db_reachable=false` (`reconcile.rs:108`) |
-//! | `reconcile.heimdall.clear` → `condition clear <key>` (`alerts.rs:48-51`) | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success, `alerts.rs:49`) |
-//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key closed by hand (`main.rs:318-320`) |
-//! | `reconcile.heimdall.fallback` → write or remove `$SPIRA_RUN/heimdall.alerts.json` (`fallback.rs`, `main.rs:342-354`) | host | 2 s | the content hash of the doc | nothing |
+//! | `reconcile.heimdall.raise` → `condition set <key> --type Alert --status True --owner heimdall` | store | 10 s | `heimdall/<key>/raise/<flaps>`, because the store counts flaps | any write while `db_reachable=false` |
+//! | `reconcile.heimdall.clear` → `condition clear <key>` | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success) |
+//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key missing from a non-empty `alert_rows` (closed by hand) |
+//! | `reconcile.heimdall.fallback` → write `$SPIRA_RUN/heimdall.alerts.json` while the store is unreachable (`heimdall::fallback`); the observe removes it | host | 2 s | `heimdall/fallback/<now>` | nothing |
 //!
-//! Today a timeout (exit 124) is classed as *saturated*, not unreachable (`conditions.rs:61-67`). An effect `timed_out` keeps that meaning.
+//! A `condition list` that times out is *saturated*, not unreachable (`heimdall::conditions::Failure`).
 //!
 //! | `reconcile.heimdall.alarms` → retained `alarm/<key>` on the broker, as `heimdall` (`heimdall::alarm`); a memory-only probe, sent on each tick that is not refused while an alarm or an undelivered clear is carried, and republished when its publisher reconnects | host | 10 s | `heimdall/alarms/<now>` | nothing: an unreachable broker is logged and is not the effect's failure |
 //!
@@ -68,22 +70,9 @@
 //!
 //! The write probe writes on every pass, by design, so the probe stays an unjournaled Probe. The pass's liveness is `scheduler status` (S13); no per-pass file is written.
 //!
-//! ## Replaces
+//! ## Settings
 //!
-//! **Units and logs:** `spira-heimdall-prod.{service,timer}`, `StandardOutput=append:$SPIRA_RUN/heimdall.log`.
-//!
-//! **Children per pass** (catalogue: "(param runner)"):
-//!
-//! - `systemctl` ×4+: is-enabled, is-active, list-units, show
-//! - `spira-lc condition` ×2+: list, the probe set, plus one per raise or clear
-//! - `date` ×1–N (`gather.rs:183`, `util.rs:147`)
-//!
-//! **Keys pinned:**
-//!
-//! - registered: `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_WIKI`, `SPIRA_EXPORTER`, `SPIRA_INSTANCE`, `SPIRA_TZ`, `SPIRA_HEIMDALL_RESTARTS`, `SPIRA_HEIMDALL_RESTART_WINDOW`
-//! - ad hoc: `SPIRA_HEIMDALL_{BD_TIMEOUT,FALLBACK,SENTINEL_LOG,STRANDS,MIRROR,TAIL_BYTES,CONFIRM,CLEAR,REFRESH,PASS_STALE,STARVE_PASSES,MIRROR_STALE,GHOST_STALE}`, `SPIRA_SYSTEMCTL` (`main.rs:95-175`)
-//!
-//! All of these join `Settings::KEYS` (S10).
+//! [`KEYS`] lists them; all join `Settings::KEYS` (S10).
 //!
 //! ## Reverse
 //!

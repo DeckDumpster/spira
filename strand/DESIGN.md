@@ -48,7 +48,7 @@ state; see §4 R7).
 |---|---|---|
 | `spira/sentinel.sh:317` (CHECK 2b) | `"$SPIRA_HOME/strand.sh" check 2>&1` | stdout lines starting `RECLAIMED`, `RECOMPUTED`, `STRANDED`; exit status ignored |
 | `spira/cockpit.sh:2427` `strand_keys` | reads `$SPIRA_RUN/strands.json` | keys `<partition>:<kind>:<id>` split with `rsplit(":", 2)`; values carry `escalated` |
-| `heimdall/src/main.rs` (formerly `spira/heimdall.sh:108,518`, retired sp-zpaq0) | reads `$SPIRA_RUN/strands.json` (or `SPIRA_HEIMDALL_STRANDS`) | a JSON object |
+| the `reconcile.heimdall` task (`spira-runtime/src/tasks/b/reconcile_heimdall.rs`) | reads `$SPIRA_RUN/strands.json` | a JSON object; keys `ghost:<bead>` carrying `first` |
 | `cockpit/health.sh` | `SP_STRAND_GHOST`, `SP_STRANDS` from cockpit.sh | kind `ghost` spelled as before |
 | operator / concierge / runbooks | `strand.sh report [--json]` | the text and JSON shapes in §3.4 |
 | bash suites `test-strand-reclaim-n.sh`, `test-sentinel-store-reads.sh` (case 7), `test-unit-name.sh`, `test-closed-strand.sh` | run `strand.sh` | see §7 |
