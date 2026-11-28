@@ -189,8 +189,9 @@ pub fn work_bound(world: &Path, session: &[(&str, &str)], worktree: &Path, verb:
     Ok((status.code().unwrap_or(-1), stdout + &stderr))
 }
 
-/// `lc-view once` under the world's own config and socket.
+/// `lc-view once` under the world's own config and socket, over a document published just before.
 pub fn lc_view_once(world: &Path) -> Result<String, String> {
+    world::publish_view(world)?;
     let out = exec(world, "lc-view once")?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -204,6 +205,7 @@ pub fn lc_view_once(world: &Path) -> Result<String, String> {
 
 /// A Loom serving the world's store on an ephemeral port; killed when dropped.
 pub struct Loom {
+    world: std::path::PathBuf,
     child: Child,
     addr: String,
 }
@@ -235,7 +237,7 @@ impl Loom {
             .recv_timeout(LOOM_START)
             .map_err(|_| "loom did not say where it serves".to_string());
         match addr {
-            Ok(addr) => Ok(Loom { child, addr }),
+            Ok(addr) => Ok(Loom { world: world.to_path_buf(), child, addr }),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -249,6 +251,7 @@ impl Loom {
         let url = format!("http://{}/api/factory", self.addr);
         let deadline = Instant::now() + LOOM_START;
         loop {
+            world::publish_view(&self.world)?;
             let out = Command::new("curl")
                 .args(["-fsS", "--max-time", "30", &url])
                 .output()

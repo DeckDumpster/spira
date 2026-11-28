@@ -263,7 +263,7 @@ pub fn sim_env_text(dir: &Path, sim_exe: &Path, port: &str, fixture: &str) -> St
     let gh_state = dir.join("gh");
     let bin = dir.join("bin");
     format!(
-        "SPIRA_RUN={}\nSPIRA_HOME={}\nSPIRA_SIM_GATE_RUNNER={}\nSIM_GH_DIR={}\nSIM_BIN={}\nSIM_PROBE={}\n{}={}\nSPIRA_RELEASE={}\nSPIRA_LC_SOCKET={}\nSPIRA_LC_HOST=127.0.0.1\nSPIRA_LC_PORT={}\nSPIRA_LC_USER=root\nSIM_BEADS_DB={}\n{}={}\n{}={}\nSPIRA_BATCHER_POLL_SECS={}\nSPIRA_CALL={}\nSPIRA_LAUNCH={}\nSPIRA_LAUNCH_CTL={}\n{}={}\n",
+        "SPIRA_RUN={}\nSPIRA_HOME={}\nSPIRA_SIM_GATE_RUNNER={}\nSIM_GH_DIR={}\nSIM_BIN={}\nSIM_PROBE={}\n{}={}\nSPIRA_RELEASE={}\nSPIRA_LC_SOCKET={}\nSPIRA_LC_HOST=127.0.0.1\nSPIRA_LC_PORT={}\nSPIRA_LC_USER=root\nSIM_BEADS_DB={}\n{}={}\n{}={}\nSPIRA_BATCHER_POLL_SECS={}\nSPIRA_CALL={}\nSPIRA_LAUNCH={}\nSPIRA_LAUNCH_CTL={}\nXDG_RUNTIME_DIR={}\n{}={}\n",
         run_dir.display(),
         dir.join("release/spira").display(),
         runner.display(),
@@ -284,6 +284,7 @@ pub fn sim_env_text(dir: &Path, sim_exe: &Path, port: &str, fixture: &str) -> St
         bin.join(CALL_TOOL).display(),
         bin.join(LAUNCH_TOOL).display(),
         bin.join(LAUNCH_TOOL).display(),
+        runtime_dir(dir).display(),
         spira_config::process::TOML_ENV,
         dir.join("config/sim.toml").display()
     )
@@ -808,8 +809,28 @@ pub fn runtime_socket(world: &Path) -> PathBuf {
     world.join("run/rt.sock")
 }
 
-fn runtime_dir(world: &Path) -> PathBuf {
-    world.join("xdg")
+/// The one `XDG_RUNTIME_DIR` of a world, for its runtime and its commands, so neither reads or
+/// writes the caller's.
+pub fn runtime_dir(world: &Path) -> PathBuf {
+    world.join("run/xdg")
+}
+
+fn create_runtime_dir(world: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let xdg = runtime_dir(world);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&xdg).map_err(at(&xdg))
+}
+
+/// Writes the cockpit document `lc-view` and Loom draw, gathered from the world's own lifecycle
+/// socket: a world's runtime only observes the tiers that would write it.
+pub fn publish_view(world: &Path) -> Result<(), String> {
+    use cockpit_ops::lcgather;
+    let client = spira_store::lc_call::LcClient::socket(lc_socket(world));
+    let read = |args: &[&str]| cockpit_ops::lcio::answer(&client, args);
+    let run_dir = world.join("run");
+    let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: None, vm_status: None };
+    let now = spira_config::vtime::now_epoch() as i64;
+    lcgather::publish_once(&env, now, &spira_config::cockpit_view_dir(&runtime_dir(world)))
 }
 
 fn runtime_argv(world: &Path) -> Vec<String> {
@@ -833,9 +854,7 @@ fn runtime_env(world: &Path, caller_path: &str) -> Vec<(&'static str, String)> {
 /// Checks the runtime's config, then starts the world's `spira-runtime serve`, records its PID
 /// and returns once it reports ready: its unit manager and control socket come after the check.
 pub fn start_runtime(world: &Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    let xdg = runtime_dir(world);
-    std::fs::DirBuilder::new().mode(0o700).create(&xdg).map_err(at(&xdg))?;
+    create_runtime_dir(world)?;
     let argv = runtime_argv(world);
     let env = runtime_env(world, &std::env::var("PATH").unwrap_or_default());
     run(Command::new(&argv[0]).arg("check-config").env_clear().envs(env.iter().map(|(k, v)| (*k, v))), CALL_DEADLINE)?;
@@ -957,6 +976,7 @@ fn build(dir: &Path, repo: &Path, tree: &str, source: &ReleaseSource, steps: &dy
     let run_dir = dir.join("run");
     let config = dir.join("config");
     std::fs::create_dir_all(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
+    create_runtime_dir(dir)?;
     std::fs::create_dir_all(&config).map_err(|e| format!("{}: {e}", config.display()))?;
     // Held until the copy below is done, so no other world's prune removes it mid-copy.
     let held = ensure_seed(repo, tree)?;
@@ -1575,6 +1595,7 @@ mod locator_tests {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("PILGRIM_TOML"), Some("w/config/sim.toml".to_string()));
         assert_eq!(get("PILGRIM_LC_SOCKET"), Some(lc_socket(Path::new("w")).display().to_string()));
+        assert!(text.lines().any(|l| l == "XDG_RUNTIME_DIR=w/run/xdg"), "a world's commands read their own cockpit document: {text}");
     }
 
     #[test_id(tc0u75o)]
@@ -1639,7 +1660,7 @@ mod locator_tests {
         assert_eq!(get("SPIRA_TOML"), "tmp/pw/config/sim.toml");
         assert_eq!(get("SPIRA_RELEASE"), "tmp/pw/release");
         assert_eq!(get("HOME"), "tmp/pw/home");
-        assert_eq!(get("XDG_RUNTIME_DIR"), "tmp/pw/xdg");
+        assert_eq!(get("XDG_RUNTIME_DIR"), "tmp/pw/run/xdg");
         assert_eq!(get("SPIRA_UNITS"), "process", "the in-process host probes read the unit backend from the environment");
         assert_eq!(get("PATH"), "tmp/pw/bin:tmp/pw/release/bin:tmp/pw/release/spira:usr/bin");
     }

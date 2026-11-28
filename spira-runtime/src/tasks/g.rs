@@ -475,23 +475,14 @@ pub mod cockpit {
             Some(Vec::new())
         }
 
-        /// Writes the document when it shows something other than what the file does, else touches
-        /// it so its age is the age of the last pass. Nothing is written until both groups have read.
+        /// The tiers' two groups, written by [`lcgather::write_document`].
         pub fn publish(dir: &Path) -> Result<(), String> {
             if dir.as_os_str().is_empty() {
                 return Err(NO_RUNTIME_DIR.into());
             }
             let (fast, slow) = (held(&FAST_HELD), held(&SLOW_HELD));
             let (Some(fast), Some(slow)) = (fast.as_ref(), slow.as_ref()) else { return Ok(()) };
-            let Some(doc) = Held::document(fast, slow) else { return Ok(()) };
-            let path = cockpit_ops::lcview::document_path(dir);
-            let old = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<cockpit_ops::lcview::Snapshot>(&b).ok());
-            if old.as_ref().is_some_and(|o| lcgather::same_but_clock(o, &doc)) {
-                ctx_meter::status::touch(&path);
-            } else {
-                ctx_meter::status::put(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
-            }
-            Ok(())
+            lcgather::write_document(dir, fast, slow)
         }
     }
 

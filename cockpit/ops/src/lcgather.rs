@@ -57,6 +57,29 @@ impl Held {
     }
 }
 
+/// Writes the document the two groups make into `view_dir` when it shows something other than what
+/// the file does, else touches it so its age is the age of the last pass. Nothing is written until
+/// both groups have read.
+pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), String> {
+    let Some(doc) = Held::document(fast, slow) else { return Ok(()) };
+    let path = crate::lcview::document_path(view_dir);
+    let old = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
+    if old.as_ref().is_some_and(|o| same_but_clock(o, &doc)) {
+        ctx_meter::status::touch(&path);
+    } else {
+        ctx_meter::status::put(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
+    }
+    Ok(())
+}
+
+/// Both groups read once at `now` and written to `view_dir`, for a caller with no tiers of its own.
+pub fn publish_once(env: &Env, now: i64, view_dir: &Path) -> Result<(), String> {
+    let mut held = Held::default();
+    gather_fast(env, now, &mut held);
+    gather_slow(env, now, &mut held);
+    write_document(view_dir, &held, &held)
+}
+
 /// Whether `new` shows what `old` shows, the clock fields aside.
 pub fn same_but_clock(old: &Snapshot, new: &Snapshot) -> bool {
     let mut o = old.clone();
@@ -500,6 +523,22 @@ mod tests {
         assert_eq!(live.iter().map(|d| (d.unit.as_str(), d.pid)).collect::<Vec<_>>(), [("spira-dwarf-builder-1794000000.service", 9), (own, 4242)], "the live dwarves of either name, never a pass or a failed one");
         assert_eq!(live[1].started, 1_794_000_000);
         assert!(live_dwarves(&env(dir.path(), &lc)).is_err(), "no unit manager is an error, not no dwarves");
+    }
+
+    #[test_id(tqen8ui)]
+    #[test]
+    fn one_gather_writes_a_document_that_counts_the_stores_ready_bead_as_claimable() {
+        let dir = testkit::TempDir::new("lcgather-once");
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list", "--live"] => r#"[{"bead_id":"sp-seed","state":"READY","repo":"spira","title":"standing","claim_view":{"verdict":"claimable","blocker":null,"runes":["builder"]}}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
+        let view = dir.path().join("xdg/spira-cockpit");
+        publish_once(&env(dir.path(), &lc), 1_000, &view).unwrap();
+        let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
+        assert_eq!(doc.claimable, Some(vec!["sp-seed".to_string()]), "{:?}", doc.failed);
     }
 
     struct Counting(Mutex<Vec<String>>);
