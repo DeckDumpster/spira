@@ -26,7 +26,7 @@
 //! authors, own-bot acceptance or `spira:accept` from someone with access become work; everything
 //! else gets an untrusted record; one digest mail per slug; a rate-limit deferral alarms after
 //! 3 h. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
-//! and is asked for again each tick it stays open, with no second digest or unverifiable mail.
+//! and is asked for again each tick it stays open, with no second digest.
 //! Carried state is `intake.gh.state { seen, filing, last_ok_hour }`. Fixtures port
 //! `gh-intake/src/tests.rs` (13 cases) and `spira/test-gh-intake.sh`.
 //!
@@ -322,14 +322,14 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 filing.push(issue.number);
                 continue;
             }
-            if !retry && accept.is_some_and(|a| a.hidden) && !actor.is_empty() {
+            if accept.is_some_and(|a| a.hidden) && !actor.is_empty() {
                 note_unverifiable(&actor, &mut acts);
             }
             if find(&untrusted, &uref).is_some() {
                 handled.push(issue.number);
                 continue;
             }
-            if !retry && snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
+            if snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
                 note_unverifiable(&issue.author, &mut acts);
             }
             let body = gh::untrusted_body(&uref, &issue.author, &issue.body);
