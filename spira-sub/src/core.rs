@@ -41,6 +41,9 @@ pub struct Saved {
     /// The next id's number: an id is never reused, even across a restart.
     pub next: u64,
     pub subs: Vec<Entry>,
+    /// The session the `delivered` digests were given to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 pub(crate) struct Sub {
@@ -143,6 +146,7 @@ pub struct Out {
 pub struct Core {
     clock: Arc<dyn Clock>,
     next: u64,
+    session: Option<String>,
     pub(crate) subs: Vec<Sub>,
     /// The current value of every subscribed state topic.
     current: BTreeMap<String, Value>,
@@ -292,11 +296,11 @@ impl Core {
         let subs = saved.subs.into_iter().map(Sub::new).collect();
         // Seqs start at the clock, so a transcript row from an earlier `run` names none of ours.
         let ledger = Ledger { last: clock.now_ms(), ..Ledger::default() };
-        Core { clock, next: saved.next.max(1), subs, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
+        Core { clock, next: saved.next.max(1), session: saved.session, subs, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
     }
 
     pub fn saved(&self) -> Saved {
-        Saved { next: self.next, subs: self.subs.iter().map(|s| s.entry.clone()).collect() }
+        Saved { next: self.next, subs: self.subs.iter().map(|s| s.entry.clone()).collect(), session: self.session.clone() }
     }
 
     pub fn len(&self) -> usize {
@@ -541,6 +545,20 @@ impl Core {
         }
         self.discard(&spent, &mut out);
         out
+    }
+
+    /// Whose reader is about to attach. What was given counts only for the session it was
+    /// given to, so another one, or one that cannot be named, has been given nothing.
+    pub fn reader_session(&mut self, session: Option<String>) -> Out {
+        if session.is_some() && session == self.session {
+            return Out::default();
+        }
+        for sub in &mut self.subs {
+            sub.entry.delivered.clear();
+            sub.unacked_given.clear();
+        }
+        self.session = session;
+        Out { changed: true, ..Out::default() }
     }
 
     /// What a newly attached reader is told first: each subscribed state value not yet
@@ -1261,6 +1279,65 @@ mod tests {
         c.synced();
         assert!(c.attach(Mode::Spending).lines.is_empty());
         assert!(c.heard.is_empty());
+    }
+
+    /// A set given to `session`: two state values, each acked.
+    fn given_to(session: Option<&str>) -> (Core, Vec<String>) {
+        let (mut c, _) = core();
+        c.reader_session(session.map(str::to_string));
+        c.add("release/active", "", false, Mode::Acking).unwrap();
+        c.add("host/pressure", "", false, Mode::Acking).unwrap();
+        let mut lines = Vec::new();
+        for (topic, value) in [("release/active", json!({"release": "r1"})), ("host/pressure", json!({"level": "ok"}))] {
+            let sent = say_acking(&mut c, topic, value);
+            c.ack(only_seq(&sent));
+            lines.extend(sent.lines);
+        }
+        c.released();
+        (c, lines)
+    }
+
+    #[test_id(tj9fsvq)]
+    #[test]
+    fn a_reader_of_another_session_or_of_none_is_replayed_every_current_value() {
+        for (before, now) in [(Some("a"), Some("b")), (Some("a"), None), (None, Some("a")), (None, None)] {
+            let (mut c, lines) = given_to(before);
+            assert!(c.attach(Mode::Acking).lines.is_empty(), "positive control: all of it is given");
+            // One line still on its way counts as given too, until the reader changes.
+            let on_its_way = say_acking(&mut c, "release/active", json!({"release": "r1", "n": 2}));
+            assert_eq!(on_its_way.lines.len(), 1);
+
+            let out = c.reader_session(now.map(str::to_string));
+
+            assert!(out.changed && out.lines.is_empty(), "{before:?} -> {now:?}: {out:?}");
+            assert!(c.saved().subs.iter().all(|s| s.delivered.is_empty()), "{before:?} -> {now:?}");
+            assert_eq!(c.saved().session.as_deref(), now);
+            assert_eq!(c.attach(Mode::Acking).lines, [on_its_way.lines[0].clone(), lines[1].clone()], "{before:?} -> {now:?}");
+        }
+    }
+
+    #[test_id(tbh8df8)]
+    #[test]
+    fn a_reader_of_the_session_the_values_were_given_to_is_replayed_nothing() {
+        let (mut c, _) = given_to(Some("a"));
+        let before = c.saved();
+
+        assert_eq!(c.reader_session(Some("a".to_string())), Out::default());
+
+        assert_eq!(c.saved(), before);
+        assert!(c.attach(Mode::Acking).lines.is_empty());
+    }
+
+    #[test_id(t5bwg2y)]
+    #[test]
+    fn the_set_file_keeps_the_session_and_one_without_it_loads_as_none() {
+        let (c, _) = given_to(Some("sess-a"));
+        let text = serde_json::to_string(&c.saved()).unwrap();
+        assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), c.saved(), "{text}");
+        assert_eq!(c.saved().session.as_deref(), Some("sess-a"));
+        let old: Saved = serde_json::from_str(r#"{"next":2,"subs":[]}"#).unwrap();
+        assert_eq!(old.session, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("session"));
     }
 
     /// A state publish heard only by a reader that acks.

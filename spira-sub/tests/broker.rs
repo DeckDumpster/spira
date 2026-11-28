@@ -740,7 +740,7 @@ fn a_new_receiving_reader_cuts_off_the_one_before_and_anything_but_an_ack_ends_i
     assert_eq!(refused, Reply::Refused("ack is sent on the receive stream that carried the delivery".to_string()));
 
     let mut raw = UnixStream::connect(&socket).unwrap();
-    writeln!(raw, "{}", serde_json::to_string(&Request::Receive).unwrap()).unwrap();
+    writeln!(raw, "{}", serde_json::to_string(&Request::Receive { session: None }).unwrap()).unwrap();
     writeln!(raw, r#"{{"cmd":"list"}}"#).unwrap();
     raw.set_read_timeout(Some(FAILSAFE)).unwrap();
     std::io::copy(&mut raw, &mut std::io::sink()).expect("run never closed the stream");
@@ -857,15 +857,20 @@ impl World {
 
     /// Blocks until the set file no longer holds `what`: `run` has spent it.
     fn until_spent(&self, what: &str) {
+        self.until_set(what, "spent", |set| !set.contains(what));
+    }
+
+    /// Blocks until a write of the set file satisfies `done`.
+    fn until_set(&self, what: &str, becoming: &str, done: impl Fn(&str) -> bool) {
         let mut watch = inotify::Inotify::init().unwrap();
         watch.watches().add(self.dir.join("c"), inotify::WatchMask::MOVED_TO).unwrap();
         let mut buffer = [0u8; 4096];
-        while std::fs::read_to_string(self.set_file()).unwrap().contains(what) {
+        while !done(&std::fs::read_to_string(self.set_file()).unwrap()) {
             let fd = std::os::fd::AsRawFd::as_raw_fd(&watch);
             let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
             // SAFETY: one pollfd that lives across the call.
             let ready = unsafe { libc::poll(&mut poll, 1, i32::try_from(FAILSAFE.as_millis()).unwrap()) };
-            assert_eq!(ready, 1, "{what} was never spent");
+            assert_eq!(ready, 1, "{what} was never {becoming}");
             let _ = watch.read_events(&mut buffer).unwrap().count();
         }
     }
@@ -1165,6 +1170,70 @@ fn a_channel_waits_out_a_restarted_run_and_is_sent_what_it_had_not_acked_again()
     let replayed = channel.delivery();
     assert_eq!(replayed.content, first.content);
     assert!(replayed.seq > first.seq, "a seq is not used twice: {first:?} {replayed:?}");
+}
+
+const STANDING: [&str; 3] = ["ask/sp-a", "mail/concierge/m1", "watch/transitions/all"];
+
+/// [`STANDING`] published to the Concierge's three filters, and a channel for `session` that
+/// has been sent all of it and acked it, its greeting too.
+fn a_session_that_has_acked_the_standing_values(world: &World, p: &Publisher, session: &str) -> Channel {
+    for filter in ["ask/#", "mail/concierge/#", "watch/transitions/#"] {
+        assert_eq!(world.call(&["add", filter]).0, Some(0));
+    }
+    let (channel, greeting) = world.concierge();
+    world.append(session, &channel_row(&greeting, session));
+    for topic in STANDING {
+        publish(p, topic, json!({"n": 1}));
+        let pushed = channel.delivery();
+        world.append(session, &channel_row(&pushed.seq, session));
+    }
+    // Acks are taken in order, so the last digest written means all four were taken.
+    for topic in STANDING {
+        world.until_set(topic, "given", |set| set.contains(&format!("\"{topic}\":")));
+    }
+    assert!(!world.screen().contains("undelivered"), "{}", world.screen());
+    channel
+}
+
+/// What `channel` is sent behind its greeting and ahead of a value published only now, sorted.
+fn sent_on_attach(channel: &Channel, p: &Publisher) -> Vec<String> {
+    publish(p, "ask/sp-marker", json!({"n": 2}));
+    let mut sent: Vec<String> = std::iter::repeat_with(|| channel.delivery().content).take_while(|c| !c.contains("ask/sp-marker")).collect();
+    sent.sort();
+    sent
+}
+
+#[test_id(t01pqrf)]
+#[test]
+fn a_channel_for_a_new_session_is_sent_every_standing_value_an_earlier_session_acked() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let _run = world.run(broker.socket());
+    let p = publisher("t", broker.socket());
+    let first = a_session_that_has_acked_the_standing_values(&world, &p, "sess-a");
+    assert_eq!(first.close(), Some(0));
+
+    world.record_session("sess-b");
+    let (rotated, _) = world.concierge();
+
+    assert_eq!(sent_on_attach(&rotated, &p), ["[sub:s1] ask/sp-a n=1", "[sub:s2] mail/concierge/m1 n=1", "[sub:s3] watch/transitions/all n=1"]);
+}
+
+#[test_id(t4i8bfj)]
+#[test]
+fn a_channel_attached_again_for_the_same_session_is_sent_nothing_it_acked() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-b");
+    let _run = world.run(broker.socket());
+    let p = publisher("t", broker.socket());
+    let first = a_session_that_has_acked_the_standing_values(&world, &p, "sess-b");
+    assert_eq!(first.close(), Some(0));
+
+    let (again, _) = world.concierge();
+
+    assert_eq!(sent_on_attach(&again, &p), Vec::<String>::new());
 }
 
 #[test_id(toaf7j8)]

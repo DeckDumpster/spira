@@ -49,7 +49,7 @@ pub struct Receiving {
 
 /// Attaches to a `run` that is up as the reader that acks. An earlier such reader is cut off.
 pub fn receive(socket: &Path) -> Result<Receiving, String> {
-    match open(socket, &Request::Receive) {
+    match open(socket, &Request::Receive { session: None }) {
         Ok((Reply::Done { .. }, stream)) => Receiving::over(stream),
         Ok((other, _)) => Err(format!("receive was refused: {other:?}")),
         Err(e) => Err(format!("no answer on {}: {e}; is `spira-sub run` up?", socket.display())),
@@ -122,24 +122,26 @@ impl<'a> Attacher<'a> {
         Ok(Attacher { socket, watch: SocketWatch::new(socket), announced: false, waiting: false })
     }
 
-    /// The stream past `run`'s reply to `request`, however long that takes.
-    fn attach(&mut self, request: &Request, note: &mut impl FnMut(&str)) -> Result<BufReader<UnixStream>, String> {
+    /// The stream past `run`'s reply to `request`, however long that takes. `request` is asked
+    /// at each try, so what it says is as of the moment it is sent.
+    fn attach(&mut self, request: impl Fn() -> Request, note: &mut impl FnMut(&str)) -> Result<BufReader<UnixStream>, String> {
         loop {
             self.watch.arm()?;
             self.watch.drain();
             let started = Instant::now();
-            let attached = loop {
-                match open(self.socket, request) {
+            let (sent, attached) = loop {
+                let sent = request();
+                match open(self.socket, &sent) {
                     // The socket file appears a moment before it accepts.
                     Err(e) if self.announced && e.kind() == std::io::ErrorKind::ConnectionRefused && started.elapsed() < CONNECT_DEADLINE => {
                         std::thread::sleep(LISTEN_PAUSE)
                     }
-                    other => break other,
+                    other => break (sent, other),
                 }
             };
             match attached {
                 Ok((Reply::Done { .. }, reader)) => return Ok(reader),
-                Ok((other, _)) => return Err(format!("{} was refused: {other:?}", request.name())),
+                Ok((other, _)) => return Err(format!("{} was refused: {other:?}", sent.name())),
                 Err(e) => {
                     if !self.waiting {
                         note(&format!("no `spira-sub run` on {} ({e}); waiting for it", self.socket.display()));
@@ -170,7 +172,7 @@ impl<'a> Attacher<'a> {
 pub fn follow(socket: &Path, out: &mut impl Write, note: &mut impl FnMut(&str)) -> Result<(), String> {
     let mut attacher = Attacher::new(socket)?;
     loop {
-        let mut reader = attacher.attach(&Request::Follow, note)?;
+        let mut reader = attacher.attach(|| Request::Follow, note)?;
         note("following");
         reader.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
         let mut delivery = String::new();
@@ -194,10 +196,10 @@ pub fn follow(socket: &Path, out: &mut impl Write, note: &mut impl FnMut(&str)) 
 /// Attaches as the session's channel, waiting for `run` as [`follow`] does, and hands each
 /// stream to `serve`; after one ends, attaches again. Returns once a newer acking reader has
 /// taken its place, or on a refusal.
-pub fn serve_channel(socket: &Path, note: &mut impl FnMut(&str), serve: &mut impl FnMut(&mut Receiving)) -> Result<(), String> {
+pub fn serve_channel(socket: &Path, session: impl Fn() -> Option<String>, note: &mut impl FnMut(&str), serve: &mut impl FnMut(&mut Receiving)) -> Result<(), String> {
     let mut attacher = Attacher::new(socket)?;
     loop {
-        let reader = attacher.attach(&Request::Channel, note)?;
+        let reader = attacher.attach(|| Request::Channel { session: session() }, note)?;
         note("attached");
         let mut receiving = Receiving::over(reader)?;
         serve(&mut receiving);

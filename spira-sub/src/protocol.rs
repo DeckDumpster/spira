@@ -14,8 +14,9 @@ pub enum Request {
     Set { id: String, batch_s: Option<u64> },
     List,
     Follow,
-    Receive,
-    Channel,
+    /// `session` is the one the deliveries are for, when the reader knows it.
+    Receive { #[serde(default)] session: Option<String> },
+    Channel { #[serde(default)] session: Option<String> },
     /// Queues one "channel attached" delivery for the attached acking reader.
     Hello,
     /// Whether a session is reading: answered with a [`Reading`] as JSON.
@@ -81,8 +82,8 @@ impl Request {
             Request::Set { .. } => "set",
             Request::List => "list",
             Request::Follow => "follow",
-            Request::Receive => "receive",
-            Request::Channel => "channel",
+            Request::Receive { .. } => "receive",
+            Request::Channel { .. } => "channel",
             Request::Hello => "hello",
             Request::Reading => "reading",
             Request::Ack { .. } => "ack",
@@ -97,4 +98,15 @@ pub enum Reply {
     /// The request itself is wrong: asking again cannot help.
     Refused(String),
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t0fihzd)]
+    #[test]
+    fn a_channel_request_naming_no_session_parses_as_none() {
+        assert_eq!(serde_json::from_str::<Request>(r#"{"cmd":"channel"}"#).unwrap(), Request::Channel { session: None });
+    }
 }
