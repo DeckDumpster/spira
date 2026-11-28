@@ -1,1 +1,1 @@
-No new shell test suite: a test is written in Rust; a shell suite that exists is ported or deleted, never grown.
+No new shell test suite: a test is written in Rust; a shell suite that exists is ported or deleted, never grown. (sp-e4r3hv: a shell suite added after the ruling was green as root in a round and red as non-root on publish)
