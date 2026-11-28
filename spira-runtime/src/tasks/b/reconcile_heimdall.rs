@@ -325,7 +325,8 @@ fn unread(snap: &Snapshot, key: &str) -> bool {
 /// A raise is a journaled effect; a refresh rewrites an alert already raised and goes as a
 /// memory-only probe, its time carried. With the store unreachable nothing is written to it:
 /// a pass that would raise is refused naming `unreachable`, and any other writes the fallback
-/// channel. See Act for what the alarms do meanwhile. A raise that fails is retried by the next refresh.
+/// channel. See Act for what the alarms do meanwhile. A raise that fails is retried by the next refresh
+/// if its key has no row; over an older row at False it reads as closed by hand.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let snap = match input {
         Input::Observed(s) => s,
