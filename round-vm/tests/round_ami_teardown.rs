@@ -167,7 +167,8 @@ fn only_the_image_the_build_reported_is_kept() {
     let step = unkept_step();
     assert!(step.lines().any(|l| l.trim() == "KEPT: ${{ steps.build.outputs.ami }}"), "the kept image is not the build step's output: {step}");
     assert_eq!(step.matches("steps.").count(), 2, "something besides the build's output and the fresh-run guard decides what is kept: {step}");
-    for spared in [r#"if [ -n "$KEPT" ] && [ "$id" = "$KEPT" ]; then"#, r#"case " ${kept_snaps[*]} " in *" $id "*) continue ;; esac"#] {
+    assert!(step.contains("not_null(BlockDeviceMappings[].Ebs.SnapshotId, `[]`)"), "the image listing reads no snapshot mappings: {step}");
+    for spared in [r#"if [ -n "$KEPT" ] && [ "$id" = "$KEPT" ]; then"#, "kept_snaps+=(${snaps//,/ })", r#"case " ${kept_snaps[*]} " in *" $id "*) continue ;; esac"#] {
         assert!(step.lines().any(|l| l.trim() == spared), "no guard {spared}");
     }
     let steps = steps();
