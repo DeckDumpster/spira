@@ -21,6 +21,7 @@ pub const RECIPE_WORKFLOW: &str = ".github/workflows/round-ami-build.yml";
 
 pub const POLL_SECS: u64 = 60;
 pub const IDLE_POLLS: u32 = 3;
+pub const READ_FAILS: u32 = 3;
 const LOG_TAIL: usize = 20;
 
 pub fn touches_recipe(changed: &[String]) -> bool {
@@ -93,7 +94,8 @@ pub enum Verdict {
 
 /// `Ok` when the repository has no image recipe, the diff against its landing ref leaves the
 /// recipe alone, or the image build succeeded; `Err` is the refusal text. An unresolvable landing
-/// ref, an unreadable diff or forge and a build that never finishes all refuse.
+/// ref, an unreadable diff, [`READ_FAILS`] forge reads failing in a row and a build that never
+/// finishes all refuse.
 pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) -> Result<Verdict, String> {
     if !p.has_recipe() {
         return Ok(Verdict::Skipped);
@@ -109,9 +111,20 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
     let branch = candidate_branch(bead, tip, nonce);
     let began = p.now();
     let (mut pushed, mut dispatched, mut idle, mut announced) = (false, false, 0u32, false);
+    let mut unread = 0u32;
     let out = loop {
-        match p.result(&branch) {
-            Err(e) => break Err(format!("the forge cannot be read for the round image build: {e}")),
+        let read = p.result(&branch);
+        if read.is_ok() {
+            unread = 0;
+        }
+        match read {
+            Err(e) => {
+                unread += 1;
+                if unread >= READ_FAILS {
+                    break Err(format!("the forge cannot be read for the round image build: {e} ({unread} reads in a row failed)"));
+                }
+                p.say(&format!("work submit: a forge read for the round image build failed ({e}); reading again"));
+            }
             Ok(Build::Success(run)) => break Ok(Verdict::Built(run)),
             Ok(Build::Failure(run, steps)) => {
                 let step = steps.first().map(String::as_str).unwrap_or("<unknown step>");
@@ -186,6 +199,7 @@ mod tests {
         by_base: Vec<(String, Vec<String>)>,
         asked: RefCell<Vec<String>>,
         results: RefCell<Vec<Option<Build>>>,
+        reads: Cell<u32>,
         clock: Cell<u64>,
         calls: RefCell<Vec<String>>,
         events: RefCell<Vec<String>>,
@@ -200,6 +214,7 @@ mod tests {
             by_base: vec![],
             asked: RefCell::new(vec![]),
             results: RefCell::new(results),
+            reads: Cell::new(0),
             clock: Cell::new(0),
             calls: RefCell::new(vec![]),
             events: RefCell::new(vec![]),
@@ -236,6 +251,7 @@ mod tests {
             Ok(())
         }
         fn result(&self, _: &str) -> Result<Build, String> {
+            self.reads.set(self.reads.get() + 1);
             let mut r = self.results.borrow_mut();
             let next = if r.len() > 1 { r.remove(0) } else { r[0].clone() };
             next.ok_or_else(|| "route stub: the forge answered `?`".to_string())
@@ -418,6 +434,45 @@ mod tests {
     fn an_unreadable_forge_refuses_rather_than_passes() {
         let f = fake(&["round-vm/ami-setup.sh"], vec![None]);
         assert!(gate(&f, "sp-x", "abc", 1, 5400).unwrap_err().contains("forge cannot be read for the round image build: route stub: the forge answered `?`"));
+    }
+
+    #[test_id(t21yev7)]
+    #[test]
+    fn one_failed_forge_read_is_read_again_and_the_submit_ends_in_the_builds_verdict() {
+        let running = Some(Build::Running("7".into()));
+        let f = fake(
+            &["round-vm/ami-setup.sh"],
+            vec![Some(Build::NotStarted), running.clone(), None, running, Some(Build::Success("7".into()))],
+        );
+        assert_eq!(gate(&f, "sp-x", "abc", 1, 5400), Ok(Verdict::Built("7".into())));
+        assert_eq!(f.reads.get(), 5);
+        let b = "spira-round-candidate/sp-x-abc-1";
+        assert_eq!(f.calls.borrow().join(";"), format!("push {b};dispatch {b};delete {b}"));
+    }
+
+    #[test_id(tc4rd2v)]
+    #[test]
+    fn runs_of_failed_reads_short_of_the_limit_do_not_add_up_across_an_answer() {
+        let running = Some(Build::Running("7".into()));
+        let short_run = vec![None; READ_FAILS as usize - 1];
+        let mut results = vec![Some(Build::NotStarted), running.clone()];
+        for _ in 0..2 {
+            results.extend(short_run.clone());
+            results.push(running.clone());
+        }
+        results.push(Some(Build::Success("7".into())));
+        let f = fake(&["round-vm/ami-setup.sh"], results);
+        assert_eq!(gate(&f, "sp-x", "abc", 1, 5400), Ok(Verdict::Built("7".into())));
+    }
+
+    #[test_id(tpxoftb)]
+    #[test]
+    fn reads_that_keep_failing_refuse_naming_the_last_error_and_the_count() {
+        let f = fake(&["round-vm/ami-setup.sh"], vec![None]);
+        let e = gate(&f, "sp-x", "abc", 1, 5400).unwrap_err();
+        assert!(e.contains("route stub: the forge answered `?`"), "{e}");
+        assert!(e.contains("3 reads in a row failed"), "{e}");
+        assert_eq!(f.reads.get(), READ_FAILS);
     }
 
     #[test_id(t2tvgth)]
