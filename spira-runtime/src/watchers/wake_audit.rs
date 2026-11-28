@@ -244,7 +244,7 @@ mod tests {
         rig.advance(60_000).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         let event = change.event.as_ref().expect("an event");
-        assert_eq!((change.row.as_str(), change.set.len()), (NAME, 0));
+        assert_eq!((change.prefix.as_str(), change.set.len()), (&*format!("watch/{NAME}"), 0));
         assert!(event.text.starts_with("WAKE-MISSED store.changed:"), "{event:?}");
     }
 }

@@ -318,7 +318,7 @@ mod tests {
         let (_, stream, kind) = CrCadence::boot();
         rig.tick(stream, kind).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["cr-004"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["cr-004"]));
         assert_eq!(change.set["cr-004"].text, "CR 004 open 8 days");
     }
 

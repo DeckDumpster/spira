@@ -724,7 +724,7 @@ mod topic_tests {
         let world = serde_json::to_string(&snap(false, Pages::Issues(vec![]))).unwrap();
         let rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["r"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
         assert!(change.set["r"].text.starts_with("gh-intake: repo:r does not resolve"), "{change:?}");
     }
 

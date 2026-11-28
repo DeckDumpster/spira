@@ -309,7 +309,7 @@ mod tests {
         rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_UNREACHABLE, &down)).unwrap();
         rig.advance(UNREACHABLE_PAGE_MS).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("margin feed unreachable since "), "{change:?}");
     }
 

@@ -132,7 +132,7 @@ mod tests {
         let task = WriterGrants { interval_ms: 1000 };
         let rig = watch_topics::fired(task.registration(), WriterGrants::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.contains("lacks write grants on beads"), "{change:?}");
     }
 }

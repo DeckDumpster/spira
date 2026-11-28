@@ -345,7 +345,7 @@ mod tests {
         let (_, stream, kind) = PublishBacklog::boot();
         rig.tick(stream, kind).unwrap();
         let first = watch_topics::asked(&rig).remove(0);
-        assert_eq!((first.row.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["r"]));
+        assert_eq!((first.prefix.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
         assert!(first.set["r"].text.starts_with("OVER r: 99 unpublished commit(s)"), "{first:?}");
     }
 

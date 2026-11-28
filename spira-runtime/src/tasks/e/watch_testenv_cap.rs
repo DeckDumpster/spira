@@ -264,7 +264,7 @@ mod tests {
         rig.tick(stream, kind).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         let event = change.event.as_ref().expect("an event");
-        assert_eq!(change.row, ROW);
+        assert_eq!(change.prefix, format!("watch/{ROW}"));
         assert!(event.text.starts_with("testenv over-cap killed: pid 7 tier=suite"), "{event:?}");
     }
 }

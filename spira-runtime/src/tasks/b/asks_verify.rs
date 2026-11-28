@@ -512,7 +512,7 @@ mod tests {
         let (_, acts) = decide(&cfg(), &Carry::default(), &Input::Observed(snap), 0).unwrap();
         let published: Vec<crate::watch_topics::Change> = acts.iter().filter(|a| a.name == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
         let [change] = &published[..] else { panic!("one publish: {acts:?}") };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["sp-e"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["sp-e"]));
         assert!(change.set["sp-e"].text.starts_with("MISLABELLED sp-e (epic)"), "{change:?}");
     }
 }

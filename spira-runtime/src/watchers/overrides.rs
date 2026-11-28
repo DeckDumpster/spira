@@ -214,7 +214,7 @@ mod tests {
         let (_, stream, kind) = Overrides::boot();
         rig.tick(stream, kind).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert_eq!(change.set["all"].text, "overrides: apply pass failed: bead sp-x is not in the store");
     }
 }

@@ -1386,7 +1386,7 @@ mod tests {
         let (_, acts) = decide(&policy(), &Carry::default(), &snap);
         let published: Vec<watch_topics::Change> = acts.iter().filter(|a| a.effect == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
         let [change] = &published[..] else { panic!("one publish: {acts:?}") };
-        assert_eq!(change.row, NAME);
+        assert_eq!(change.prefix, format!("watch/{NAME}"));
         assert!(change.set["all"].text.contains("CZAR-WOULD: deadlock inference"), "{change:?}");
     }
 

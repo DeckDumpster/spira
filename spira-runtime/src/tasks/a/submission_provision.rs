@@ -681,7 +681,7 @@ mod tests {
         let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::boot(), OBSERVE, world);
         rig.advance(86_400_000).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
-        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
     }
 
