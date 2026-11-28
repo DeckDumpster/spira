@@ -484,6 +484,22 @@ fn a_source_that_could_not_be_read_neither_clears_nor_moves_its_alarm() {
     assert_eq!(standing(&next), [("lease-unreclaimed", true), ("mirror-stale", false), ("sentinel-stale", false)], "no strands file is no strands");
 }
 
+#[test_id(ti86rce)]
+#[test]
+fn a_mirror_that_cannot_be_stat_ed_is_not_missing_and_holds_its_alarm() {
+    let dir = testkit::TempDir::new("heimdall-mirror-unstatable");
+    let wiki = dir.join("a-file-not-a-directory");
+    std::fs::write(&wiki, "").unwrap();
+    let snap = observed_wiki(wiki.to_str().unwrap());
+    assert_eq!((snap.mirror_age_secs, snap.mirror_missing), (None, false));
+
+    let held = heimdall::alarm::Raised { since: 7, text: "held".into(), clearing: false };
+    let carry = Carry { alarms: BTreeMap::from([("mirror-stale".to_string(), held)]), ..Carry::default() };
+    let h = t::handler::<H>(MIRROR_SET);
+    let (next, _) = task::decide(&h.cfg, &carry, &Input::Observed(Snapshot { world_halted: true, ..snap }), NOW_MS).unwrap();
+    assert_eq!(next.alarms, carry.alarms);
+}
+
 /// A store that takes every write and keeps each `condition` argv.
 #[derive(Default)]
 struct Asked(std::sync::Mutex<Vec<String>>);
@@ -609,7 +625,9 @@ fn the_service_routes_hand_the_observe_its_broker_and_the_page_the_operators_mai
     fx.world.run_dir = dir.path().to_path_buf();
     let run = |name: &str, input: &str| fx.run("key", &runtime::event::EffectSpec::probe(name, input, 30_000)).unwrap();
     let sock = dir.join("no-scheduler.sock");
-    let seen = || serde_json::from_str::<Snapshot>(&run(task::OBSERVE, sock.to_str().unwrap())).unwrap().broker;
+    let observed = || serde_json::from_str::<Snapshot>(&run(task::OBSERVE, sock.to_str().unwrap())).unwrap();
+    let seen = || observed().broker;
+    assert!(observed().mirror_missing, "the route hands over the configured wiki, which holds no mirror");
     assert_eq!(seen(), heimdall::broker::Reading::Up);
     broker.stop();
     assert!(matches!(seen(), heimdall::broker::Reading::Down(_)));
