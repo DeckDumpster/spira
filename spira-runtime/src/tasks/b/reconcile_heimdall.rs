@@ -221,8 +221,8 @@ pub struct KeyState {
     pub flaps: u32,
     pub refreshed: Option<u64>,
     pub bead: Option<String>,
-    /// The store's flap count for the key's row as listed when its raise was decided; 0
-    /// with no closed row.
+    /// The closed row's flap count in the snapshot that decided the key's raise; 0 when that
+    /// snapshot held no closed row for it.
     #[serde(default)]
     pub row_flaps: Option<u64>,
 }
@@ -327,8 +327,9 @@ fn unread(snap: &Snapshot, key: &str) -> bool {
 /// a pass that would raise is refused naming `unreachable`, and any other writes the fallback
 /// channel. See Act for what the alarms do meanwhile. A raise that fails or is lost is
 /// retried by the next refresh: a closed row reads as closed by hand only once its flaps exceed
-/// the key's `row_flaps`, which the store bumps when a raise lands. A key carried with no
-/// `row_flaps` cannot be told apart, and its closed row is skipped.
+/// the key's `row_flaps`, which the store bumps when a raise lands. Two cases cannot be told
+/// apart over an older row, and it is skipped: a key carried with no `row_flaps`, and a raise
+/// decided on a pass whose list timed out, which records 0.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let snap = match input {
         Input::Observed(s) => s,

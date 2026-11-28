@@ -704,6 +704,19 @@ fn a_failed_re_raise_over_an_old_false_row_is_retried_by_its_refresh() {
     assert_eq!(r.store.state(KEY), Some((true, 2)));
 }
 
+#[test_id(tute51u)]
+#[test]
+fn a_retry_that_fails_too_is_retried_by_the_next_refresh() {
+    let mut r = returned_after_a_clear(true);
+    r.store.refuse_sets(true);
+    r.ticks(PAST_REFRESH, stalled);
+    assert!(r.wrote.iter().any(|k| k.contains("/refresh/")), "positive control: the first retry was tried: {:?}", r.wrote);
+    assert_eq!(r.store.state(KEY), Some((false, 1)));
+    r.store.refuse_sets(false);
+    r.ticks(PAST_REFRESH, stalled);
+    assert_eq!(r.store.state(KEY), Some((true, 2)));
+}
+
 #[test_id(ttrxde3)]
 #[test]
 fn a_hand_clear_of_a_landed_re_raise_is_not_reopened_by_a_refresh() {
