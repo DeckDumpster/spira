@@ -229,6 +229,20 @@ fn removing_the_still_file_clears_the_alert() {
     assert_eq!(carry.keys["builder-still:sp-a"].phase, Phase::Cleared);
 }
 
+#[test_id(toe3yy7)]
+#[test]
+fn the_observe_reads_every_field_of_a_still_file_and_skips_one_without_since() {
+    let run = testkit::TempDir::new("heimdall-still-fields");
+    still_builder(run.path(), 600, 200);
+    // A second live builder whose file is in a format that does not say when the silence began.
+    let pidfile = run.path().join("dwarf-builder-sp-b.pid");
+    std::fs::write(&pidfile, "1\n").unwrap();
+    std::fs::copy(hel::reap::lease_file(&run.path().join("dwarf-builder-sp-a.pid")), hel::reap::lease_file(&pidfile)).unwrap();
+    std::fs::write(run.path().join("dwarf/sp-b.still"), r#"{"since_epoch":1,"transcript":1,"last":"cargo test"}"#).unwrap();
+    let now = (NOW_MS / 1000) as i64;
+    assert_eq!(observed(run.path()).stills, [task::Still { bead: "sp-a".into(), command: "cargo test".into(), since: now - 200, command_secs: 230 }]);
+}
+
 const ALARM: &str = "alarm/mirror-stale";
 
 type World = std::sync::Arc<std::sync::Mutex<Snapshot>>;

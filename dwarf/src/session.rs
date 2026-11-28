@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use spira_config::admission::{Procs, RealProcs};
+
 use crate::decide::{hb_tick, HbTick};
 use crate::session_feed::{Renewal, SessionFeed};
 use crate::util;
@@ -206,9 +208,11 @@ pub trait Beat: Send + Sync {
     fn descendants(&self, agent: i32) -> Vec<Proc> {
         descendants(agent)
     }
-    /// How long `p` has been running at beat `now`, in seconds.
-    fn age_secs(&self, p: &Proc, _now: i64) -> i64 {
-        age_since_boot_ticks(p.start)
+    /// How long `p` has been running at beat `now`, in seconds; `None` when unreadable.
+    fn age_secs(&self, p: &Proc, _now: i64) -> Option<i64> {
+        // SAFETY: sysconf reads a constant.
+        let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+        age_from(&std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?, p.start, hz)
     }
     /// Renew the claim's lease to `lease_until` (epoch seconds), once per beat while the
     /// session runs: the lifecycle row's `spira-lc renew` (sp-2jf0a). False ends the
@@ -251,9 +255,7 @@ const ARGV_MAX: usize = 200;
 /// `None` when the process is gone.
 fn read_proc(pid: u32) -> Option<Proc> {
     let file = |name: &str| std::fs::read(format!("{}/{pid}/{name}", system_paths::PROC)).ok();
-    let stat = String::from_utf8_lossy(&file("stat")?).into_owned();
-    // Field 3 is the first after the parenthesised name.
-    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    let start = RealProcs.start_of(pid)?;
     let wchar = file("io").and_then(|io| String::from_utf8_lossy(&io).lines().find_map(|l| l.strip_prefix("wchar:")?.trim().parse().ok()));
     let cmdline = file("cmdline").unwrap_or_default();
     let mut argv: String = String::from_utf8_lossy(&cmdline).trim_end_matches('\0').chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
@@ -279,11 +281,10 @@ pub fn descendants(agent: i32) -> Vec<Proc> {
     out
 }
 
-fn age_since_boot_ticks(start: u64) -> i64 {
-    // SAFETY: sysconf reads a constant.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100).max(1);
-    let up = std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok().and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok());
-    up.map_or(0, |up| (up as i64 - (start / hz) as i64).max(0))
+/// Seconds since a process that started `start` ticks after boot, from `/proc/uptime`'s text.
+fn age_from(uptime: &str, start: u64, hz: u64) -> Option<i64> {
+    let up = uptime.split_whitespace().next()?.parse::<f64>().ok()? as i64;
+    Some((up - i64::try_from(start.checked_div(hz)?).ok()?).max(0))
 }
 
 /// Whether the reading shows a new process, or output from one that was there before.
@@ -349,7 +350,7 @@ impl Heartbeat {
         let agent = stop.pgid.load(Ordering::SeqCst);
         let procs = if agent > 0 { b.descendants(agent) } else { Vec::new() };
         let moved = progress != seen.progress || tree_moved(&seen.procs, &procs);
-        let sleeping = procs.iter().any(|p| declared_sleep(&p.argv).is_some_and(|n| b.age_secs(p, now) < n));
+        let sleeping = procs.iter().any(|p| declared_sleep(&p.argv).is_some_and(|n| b.age_secs(p, now).is_some_and(|age| age < n)));
         // The newest process is the one the command is waiting on: the test binary, not its shell.
         let newest = procs.iter().max_by_key(|p| (!p.argv.is_empty(), p.start, p.pid));
         let still = newest.filter(|_| !moved && !sleeping && stop.harness_wait.load(Ordering::SeqCst) == 0);
@@ -526,8 +527,8 @@ mod tests {
                 p.first().cloned().unwrap_or_default()
             }
         }
-        fn age_secs(&self, p: &Proc, now: i64) -> i64 {
-            now - p.start as i64
+        fn age_secs(&self, p: &Proc, now: i64) -> Option<i64> {
+            Some(now - p.start as i64)
         }
         fn sent_back(&self) -> Option<String> {
             let n = *self.beats.lock().unwrap() as usize;
@@ -884,7 +885,7 @@ mod tests {
         let stop = recording_stop(PLACEHOLDER_PGID);
         let epochs: Vec<i64> = (0..beats as i64).map(|n| FIRST_BEAT + 60 * n).collect();
         let b = FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: beats, procs: Mutex::new(epochs.iter().map(|&t| at(t)).collect()), run: d.to_path_buf(), ..Default::default() };
-        still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
+        Heartbeat { every: Duration::ZERO, ..still_hb(&d) }.run(&b, &stop, &AtomicBool::new(false));
         let seen = b.still_seen.lock().unwrap();
         assert_eq!(seen.len(), beats);
         epochs.into_iter().zip(seen.iter().map(|s| s.as_deref().map(|s| serde_json::from_str(s).unwrap()))).collect()
@@ -954,6 +955,26 @@ mod tests {
         still_hb(&d).run(&b, &stop, &AtomicBool::new(false));
         assert!(b.still_seen.lock().unwrap().last().unwrap().is_some());
         assert!(!d.join("dwarf/sp-a.still").exists());
+    }
+
+    #[test_id(tw9g4fw)]
+    #[test]
+    fn a_replaced_process_restarts_the_still_period_even_when_nothing_writes() {
+        // Replaced every 5 beats, flat bytes, no sleep; the second replacement reuses the pid.
+        let started = |t: i64| FIRST_BEAT + (t - FIRST_BEAT) / 300 * 300;
+        let seen = watch("still-replaced", 15, |t| vec![proc(10, FIRST_BEAT, 5, "cargo test"), proc(if started(t) == FIRST_BEAT { 11 } else { 12 }, started(t), 5, "target/debug/deps/a")]);
+        for (t, file) in &seen {
+            assert_eq!(file.as_ref().map(|f| f["since"].as_i64().unwrap()), (*t != started(*t)).then(|| started(*t) + 60), "at {t}");
+        }
+    }
+
+    #[test_id(t09i5ag)]
+    #[test]
+    fn an_age_is_uptime_less_the_start_and_unreadable_uptime_is_no_age() {
+        assert_eq!(age_from("5000.75 9000.00\n", 200_000, 100), Some(3000));
+        assert_eq!(age_from("10.00 1.00", 200_000, 100), Some(0), "a start after the reading");
+        assert_eq!(age_from("", 200_000, 100), None);
+        assert_eq!(age_from("5000.75", 200_000, 0), None);
     }
 
     #[test_id(tds2j1d)]

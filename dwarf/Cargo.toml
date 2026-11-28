@@ -50,3 +50,8 @@ required-features = ["integration"]
 name = "fences"
 path = "tests/fences.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "session_descendants"
+path = "tests/session_descendants.rs"
+required-features = ["integration"]
