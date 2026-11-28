@@ -1651,6 +1651,20 @@ mod tests {
         assert_eq!(c.attach(Mode::Acking).owed, Owed { cleared: 1, ..Owed::default() });
     }
 
+    #[test_id(trdzvev)]
+    #[test]
+    fn a_due_batch_replayed_by_an_attach_is_counted_too() {
+        let (mut c, clock) = core();
+        batched(&mut c, "bead/+/state");
+        c.message("bead/sp-a/state", br#"{"state":"A"}"#, true, Mode::Nobody);
+        clock.advance(3_600_000);
+
+        let out = c.attach(Mode::Acking);
+
+        assert_eq!(out.lines.len(), 1, "{:?}", out.lines);
+        assert_eq!(out.owed, Owed { never_acked: 1, ..Owed::default() });
+    }
+
     #[test_id(t2iaxrg)]
     #[test]
     fn a_payload_that_only_gains_or_loses_a_null_field_prints_the_same_line_and_is_not_news() {
@@ -1674,7 +1688,9 @@ mod tests {
         let mut restarted = recorded(&clock, c.saved());
         restarted.reconnected();
         restarted.synced();
-        assert!(say(&mut restarted, "bead/sp-a/state", json!({"state": "A"})).lines.is_empty(), "said again late: not news");
+        let late = say(&mut restarted, "bead/sp-a/state", json!({"state": "A"}));
+        assert!(late.lines.is_empty(), "said again late: not news");
+        assert!(late.changed, "the set file must stop holding it as unrepeated");
         assert!(restarted.saved().unrepeated.is_empty(), "heard: the broker holds it now");
 
         restarted.reconnected();
