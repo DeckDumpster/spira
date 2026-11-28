@@ -154,6 +154,69 @@ fn a_disk_is_named_by_the_mount_of_its_filesystem_root() {
     assert_eq!(got, [("252:0", "dm-0", std::path::MAIN_SEPARATOR_STR, "root"), ("8:16", "sdb", "srv/ssd-a", "ssd-a"), ("8:32", "sdc", "srv/ssd-b", "ssd-b")], "bind mounts of a subtree do not name the disk");
 }
 
+fn read_disks(mountinfo: &str, plant: impl Fn(&Path)) -> Result<Vec<String>, String> {
+    let dir = testkit::TempDir::new("runtime-mounted-disks");
+    let sys = dir.path().join("sys");
+    plant(&sys);
+    let table = dir.path().join("mountinfo");
+    write(&table, mountinfo);
+    mounted_disks(&table, &sys)
+}
+
+const ONE_DISK: &str = "\
+25 1 8:17 / / rw - ext4 /dev/root rw
+26 25 8:17 / /boot/efi rw - vfat /dev/sdb15 rw
+27 25 0:27 / /proc rw - proc proc rw
+";
+
+#[test_id(tenh1dp)]
+#[test]
+fn two_filesystems_of_one_disk_are_one_disk() {
+    assert_eq!(read_disks(ONE_DISK, plant_sys), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(tutv1wv)]
+#[test]
+fn a_mapper_root_and_a_partition_elsewhere_are_two_disks() {
+    let mounts = "25 1 252:0 / / rw - ext4 /dev/mapper/vg-lv rw\n30 25 8:17 / /srv/ssd-a rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(read_disks(mounts, plant_sys), Ok(vec!["dm-0".to_string(), "sdb".to_string()]));
+}
+
+#[test_id(tt79sop)]
+#[test]
+fn a_loop_mounted_image_is_not_a_disk() {
+    let with_snap = format!("{ONE_DISK}40 25 7:0 / /snap/core/1 ro - squashfs /dev/loop0 ro\n");
+    let plant = |sys: &Path| {
+        plant_sys(sys);
+        write(&sys.join("devices/virtual/block/loop0/dev"), "7:0\n");
+        symlink("../../devices/virtual/block/loop0", sys.join("dev/block/7:0")).unwrap();
+    };
+    assert_eq!(read_disks(&with_snap, plant), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(ttwn3y4)]
+#[test]
+fn an_unreadable_device_tree_cannot_be_counted() {
+    let why = read_disks(ONE_DISK, |_| {}).unwrap_err();
+    assert!(why.contains("dev/block/8:17"), "{why}");
+}
+
+#[test_id(tua6r7p)]
+#[test]
+fn an_unreadable_mount_table_cannot_be_counted() {
+    let dir = testkit::TempDir::new("runtime-mounted-disks");
+    let why = mounted_disks(&dir.path().join("mountinfo"), dir.path()).unwrap_err();
+    assert!(why.contains("mountinfo"), "{why}");
+}
+
+#[test_id(thkht6y)]
+#[test]
+fn a_filesystem_whose_disk_the_mount_table_hides_cannot_be_counted() {
+    for mounts in ["25 1 0:30 /@ / rw - btrfs /dev/sdb1 rw\n".to_string(), format!("{ONE_DISK}41 25 0:31 / /data rw - zfs tank rw\n"), "27 25 0:27 / /proc rw - proc proc rw\n".to_string()] {
+        assert!(read_disks(&mounts, plant_sys).is_err(), "{mounts}");
+    }
+}
+
 #[test_id(tr2unbj)]
 #[test]
 fn only_the_identity_keys_leave_an_environ() {

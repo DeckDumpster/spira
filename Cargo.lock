@@ -489,6 +489,7 @@ dependencies = [
 name = "doctor"
 version = "1.0.0"
 dependencies = [
+ "runtime",
  "spira-config",
  "spira-test-id",
  "system-paths",

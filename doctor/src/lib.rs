@@ -689,9 +689,11 @@ pub fn check_dwarf_build(w: &dyn World) -> Vec<Line> {
 // ============================================================================ disk placement
 
 /// Detects drift, never repairs it: a heavy-write root whose canonical path (symlinks followed)
-/// is on the root filesystem breaks the disk model, whatever its configured value says.
+/// is on the root filesystem breaks the disk model, whatever its configured value says, unless
+/// the machine mounts no other disk.
 pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
     use ports::Placement;
+    let disks = w.mounted_disks();
     w.placement_roots()
         .iter()
         .map(|(key, path)| {
@@ -699,10 +701,17 @@ pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
                 return warn(format!("{key}: cannot tell where it lands"), "no path is configured or the owning tool did not answer; a root nobody can name may sit on the root filesystem.");
             };
             match w.placement_of(path) {
-            Placement::OnRoot { canonical, source } => fail(
-                format!("{key} resolves onto the root filesystem: {} (on {source})", canonical.display()),
-                format!("the disk model gives Root no heavy writes; point {key} at its SSD per wiki disk-model — a symlink counts as where it lands (configured: {}).", path.display()),
-            ),
+            Placement::OnRoot { canonical, source } => match disks.as_deref() {
+                Ok([only]) => ok(format!("{key} is on the root filesystem; this machine mounts one disk ({only}), so there is none to place it on")),
+                Ok(_) => fail(
+                    format!("{key} resolves onto the root filesystem: {} (on {source})", canonical.display()),
+                    format!("the disk model gives Root no heavy writes; point {key} at its SSD per wiki disk-model — a symlink counts as where it lands (configured: {}).", path.display()),
+                ),
+                Err(why) => fail(
+                    format!("{key} resolves onto the root filesystem and doctor cannot tell whether another disk exists: {why}"),
+                    "an uncounted disk is not evidence of one disk.",
+                ),
+            },
             Placement::Elsewhere => ok(format!("{key} {} is off the root filesystem", path.display())),
             Placement::Unresolved(why) => warn(format!("{key}: cannot tell where {} lands", path.display()), why),
             }

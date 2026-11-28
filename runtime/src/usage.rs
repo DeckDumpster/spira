@@ -170,6 +170,36 @@ pub fn disks(mountinfo: &str, whole: impl Fn(&str) -> Option<(String, String)>) 
     out
 }
 
+/// Filesystems mountinfo gives an anonymous `0:N` device, which hides their disks.
+const DISK_HIDING_FS: [&str; 3] = ["btrfs", "zfs", "bcachefs"];
+
+/// The kernel names of the whole disks the machine mounts filesystems from ([`disks`]), the one
+/// under `/` among them. Err when any of them could go uncounted.
+pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String> {
+    let table = std::fs::read_to_string(mountinfo).map_err(|e| format!("cannot read {}: {e}", mountinfo.display()))?;
+    let mut under_root = None;
+    for line in table.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (Some(mm), Some(&mount)) = (f.get(2), f.get(4)) else { continue };
+        if let Some(fs) = f.iter().skip_while(|w| **w != "-").nth(1).filter(|fs| DISK_HIDING_FS.contains(fs)) {
+            return Err(format!("{} does not say which disk the {fs} mount at {mount} is on", mountinfo.display()));
+        }
+        let disk = whole_disk(sys, mm);
+        if disk.is_none() && !mm.starts_with("0:") {
+            return Err(format!("cannot read the disk of the mount at {mount} from {}", sys.join("dev/block").join(mm).display()));
+        }
+        if mount == system_paths::ROOT {
+            under_root = disk;
+        }
+    }
+    let Some((_, root)) = under_root else { return Err(format!("{} names no disk under /", mountinfo.display())) };
+    let mut out: BTreeSet<String> = disks(&table, |mm| whole_disk(sys, mm)).into_values().map(|d| d.device).collect();
+    out.insert(root);
+    // A loop device is a file on a filesystem already counted, not a disk a root could move to.
+    out.retain(|d| !d.starts_with("loop"));
+    Ok(out.into_iter().collect())
+}
+
 /// The [`ENV_KEYS`] an environ (NUL-separated `K=V`) carries; every other key is dropped unread.
 pub fn env_of(environ: &[u8]) -> BTreeMap<String, String> {
     environ
