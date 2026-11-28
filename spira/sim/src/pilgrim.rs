@@ -195,12 +195,19 @@ pub fn work_bound(world: &Path, session: &[(&str, &str)], worktree: &Path, verb:
     Ok((status.code().unwrap_or(-1), stdout + &stderr))
 }
 
-/// `lc-view once` under the world's own config and socket, over a document published just before.
+/// An `lc-view` render without the lines about the pass that drew it (the banner's clock and
+/// timing, the sources that did not answer), so what is left changes only when the store does.
+fn store_lines(render: &str) -> String {
+    render.lines().filter(|l| !l.starts_with("\u{1b}[1mLIFECYCLE\u{1b}[0m") && !l.contains("  source failed: ")).map(|l| format!("{l}\n")).collect()
+}
+
+/// [`store_lines`] of `lc-view once` under the world's own config and socket, over a document
+/// published just before.
 pub fn lc_view_once(world: &Path) -> Result<String, String> {
     world::publish_view(world)?;
     let out = exec(world, "lc-view once")?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(store_lines(&String::from_utf8_lossy(&out.stdout)))
     } else {
         Err(format!(
             "lc-view once: {}",
@@ -366,6 +373,16 @@ mod tests {
         let settings = loom_settings("127.0.0.1:7".to_string());
         assert!(settings.contains(&("spira.loom_cache_s".to_string(), "0".to_string())), "{settings:?}");
         assert!(settings.contains(&("spira.loom_addr".to_string(), "127.0.0.1:7".to_string())), "{settings:?}");
+    }
+
+    #[test_id(thih5nh)]
+    #[test]
+    fn two_renders_of_one_store_read_the_same_whenever_each_pass_drew_it() {
+        let render = |clock: &str, ms: u32, failed: &str| format!("\u{1b}[1mLIFECYCLE\u{1b}[0m {clock}  refresh {ms}ms\n{failed}READY 1  claimable 1\n");
+        let first = store_lines(&render("23:09Z", 12, "\u{1b}[31m  source failed: the edge tally is filling\u{1b}[0m\n"));
+        assert_eq!(first, store_lines(&render("23:10Z", 7, "")));
+        assert_eq!(first, "READY 1  claimable 1\n");
+        assert_eq!(store_lines("lc-view: cannot read the document\n"), "lc-view: cannot read the document\n", "a read that failed is not hidden");
     }
 
     #[test_id(tthgkyg)]
