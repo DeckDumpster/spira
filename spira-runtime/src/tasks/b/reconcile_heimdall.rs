@@ -22,7 +22,7 @@
 //! | `sentinel`, `sentinel_unread` | the `sentinel.pass` task's row of `scheduler status` (S13) |
 //! | `restart_alerts` | empty until `UnitFacts` carries `NRestarts` |
 //! | `db_reachable`, `conditions_unread`, `alert_rows`, `closed_rows` | the store's `condition list --owner heimdall` |
-//! | `mirror_age_secs` | the `sweep.export_beads` task's last success |
+//! | `mirror_age_secs`, `mirror_missing` | the mtime of the beads mirror under `SPIRA_WIKI` ([`sweep_export_beads::REL`](crate::tasks::c::sweep_export_beads::REL)) |
 //! | `world_halted`, `world_draining` | the run-dir stamps' presence |
 //! | `strands`, `strands_unread` | `$SPIRA_RUN/strands.json` |
 //! | `gate_runs`, `gate_runs_unread` | the `Gate/gate` section (`heimdall::gather::gate_runs`) |
@@ -158,8 +158,11 @@ pub struct Snapshot {
     /// Heimdall-owned conditions the store lists at a status other than True, with each
     /// row's flap count.
     pub closed_rows: BTreeMap<String, u64>,
-    /// `sweep.export_beads`' last outcome age, replacing the mirror file's mtime.
+    /// Seconds since the beads mirror was last rewritten or touched. `None` when no wiki is
+    /// configured, or the file is missing or cannot be stat'ed.
     pub mirror_age_secs: Option<u64>,
+    /// A wiki is configured and holds no mirror file.
+    pub mirror_missing: bool,
     pub world_halted: bool,
     pub world_draining: bool,
     pub strands: Vec<String>,
@@ -241,8 +244,6 @@ pub struct ReconcileHeimdall {
 
 /// The sentinel task, as `scheduler status` names it.
 pub const SENTINEL_TASK: &str = super::super::a::sentinel_pass::NAME;
-/// The export task whose last success is the mirror's age.
-pub const EXPORT_TASK: &str = "sweep.export_beads";
 
 fn num(cfg: &Cfg, key: &str) -> Result<i64, String> {
     cfg.get(key).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0).ok_or_else(|| format!("{key} must be a positive integer"))
@@ -278,7 +279,7 @@ fn readings(cfg: &Cfg, snap: &Snapshot, now: i64) -> heimdall::hosted::Readings 
         let first: i64 = first.trim().parse().unwrap_or(0);
         ghost.filter(|g| first > 0 && now - first > *g).map(|_| id.to_string())
     });
-    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), restart_alerts: snap.restart_alerts.clone(), mirror_age_secs: snap.mirror_age_secs, world_halted: snap.world_halted, world_draining: snap.world_draining, strands: strands.collect(), gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
+    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), restart_alerts: snap.restart_alerts.clone(), mirror_age_secs: snap.mirror_age_secs, mirror_missing: snap.mirror_missing, world_halted: snap.world_halted, world_draining: snap.world_draining, strands: strands.collect(), gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
 }
 
 /// What a raise or refresh writes.
@@ -314,7 +315,7 @@ pub const BROKER_DEADLINE_MS: u64 = 30_000;
 fn unread(snap: &Snapshot, key: &str) -> bool {
     match key {
         "sentinel-stale" => snap.sentinel_unread,
-        "mirror-stale" => snap.mirror_age_secs.is_none(),
+        "mirror-stale" => snap.mirror_age_secs.is_none() && !snap.mirror_missing,
         "lease-unreclaimed" => snap.strands_unread,
         _ => snap.gate_runs_unread && heimdall::streak::is_streak(key),
     }
@@ -466,17 +467,29 @@ pub fn stills(run_dir: &std::path::Path) -> Vec<Still> {
     out
 }
 
-/// The observe probe: the sentinel and export tasks from `scheduler status` on `control`, the
-/// store's heimdall conditions (and the write probe, which stays part of observe), the run
-/// dir's halt and drain stamps and its strands file. A store that answers removes a fallback
+/// The beads mirror's age in seconds, and whether a configured wiki holds none. An empty `wiki`
+/// is neither, as the export is then disabled; a stat that fails otherwise says nothing.
+fn mirror(wiki: &str, now_ms: u64) -> (Option<u64>, bool) {
+    if wiki.trim().is_empty() {
+        return (None, false);
+    }
+    match std::fs::metadata(std::path::Path::new(wiki).join(crate::tasks::c::sweep_export_beads::REL)).and_then(|m| m.modified()) {
+        Ok(at) => (at.duration_since(std::time::UNIX_EPOCH).ok().map(|at| (now_ms / 1000).saturating_sub(at.as_secs())), false),
+        Err(e) => (None, e.kind() == std::io::ErrorKind::NotFound),
+    }
+}
+
+/// The observe probe: the sentinel task from `scheduler status` on `control`, the beads
+/// mirror's mtime under `wiki`, the store's heimdall conditions (and the write probe, which
+/// stays part of observe), the run dir's halt and drain stamps and its strands file. A store that answers removes a fallback
 /// file left by an outage. Restart counts wait on `NRestarts` in `UnitFacts` and are empty.
-pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, control: &str, broker: &heimdall::broker::Bus, now_ms: u64) -> Result<String, String> {
+pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, wiki: &str, control: &str, broker: &heimdall::broker::Bus, now_ms: u64) -> Result<String, String> {
     use heimdall::conditions::{Conditions, Failure, LcConditions};
     let status: Option<serde_json::Value> = runtime::socket::lc_call(std::path::Path::new(control), &["scheduler", "status"]).ok().and_then(|t| serde_json::from_str(&t).ok());
     let task = |name: &str| status.as_ref().and_then(|s| s["tasks"].as_array()?.iter().find(|t| t["name"] == name).cloned());
     let sentinel = sentinel_status(status.as_ref());
     let sentinel_unread = task(SENTINEL_TASK).is_none();
-    let mirror_age_secs = task(EXPORT_TASK).filter(|t| t["last_outcome"] == "succeeded").and_then(|t| t["last_fired_at"].as_u64()).map(|at| now_ms.saturating_sub(at) / 1000);
+    let (mirror_age_secs, mirror_missing) = mirror(wiki, now_ms);
     let ops = LcConditions { client: lc.clone() };
     let (db_reachable, conditions_unread, alert_rows, closed_rows) = match ops.list() {
         Ok(rows) => {
@@ -496,7 +509,7 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, c
     };
     let strands = strands.iter().filter_map(|(k, v)| k.strip_prefix("ghost:").map(|id| format!("{id}\t{}", v["first"].as_i64().or_else(|| v["first"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0)))).collect();
     let gate_runs = heimdall::gather::gate_runs(lc);
-    let snap = Snapshot { sentinel, restart_alerts: vec![], db_reachable, conditions_unread, alert_rows, closed_rows, mirror_age_secs, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), strands, gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, strands_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
+    let snap = Snapshot { sentinel, restart_alerts: vec![], db_reachable, conditions_unread, alert_rows, closed_rows, mirror_age_secs, mirror_missing, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), strands, gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, strands_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
