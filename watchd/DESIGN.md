@@ -80,6 +80,12 @@ other watcher while claiming nothing was wrong (law-absence-needs-a-positive-con
 optional row whose placeholder key is unset becomes kind `off` rather than being dropped, so
 `status` can say "this watcher exists and is not configured" instead of going silent about it.
 
+A `SPIRA_WATCHERS` that names the active release's own copy
+(`$SPIRA_RELEASES/current/spira/watchers`) is read from the release `watchd` runs from
+(`$SPIRA_RELEASE/spira/watchers`). The two are one file once `current` moves; before that,
+`release verify` is judging a candidate, and a placeholder or kind the candidate drops must not
+be read out of the release it replaces. Any other path is read as configured.
+
 Kinds: `daemon` (we run it, via `exec`), `log` (something else writes it, the target is the log
 path itself), `extern` (an existing unit we only monitor), `off` (optional, not configured).
 
