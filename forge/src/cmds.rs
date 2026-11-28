@@ -2016,6 +2016,23 @@ pub fn ami_result(gh: &dyn Gh, repo: &Path, branch: &str) -> Out {
     ok(lines)
 }
 
+enum RunPhase {
+    Queued,
+    Running,
+    Done,
+}
+
+/// Where a forge run is; any status not yet completed or in progress is waiting to start.
+fn run_phase(run: &Value) -> RunPhase {
+    if jstr(run, "status").as_deref() == Some("completed") {
+        RunPhase::Done
+    } else if jstr(run, "status").as_deref() == Some("in_progress") {
+        RunPhase::Running
+    } else {
+        RunPhase::Queued
+    }
+}
+
 /// The Round AMI runs of `tip` on branches under `prefix`, newest first, one `<state> <id>
 /// <branch>` line each (`queued`, `running`, `success`, `failure`), or `none`; then `stale
 /// <branch>` for each branch under the prefix whose runs are finished and none at `tip`. `?`
@@ -2036,15 +2053,11 @@ pub fn ami_at(gh: &dyn Gh, repo: &Path, prefix: &str, tip: &str) -> Out {
     let mut runs: Vec<(u64, &str, String)> = at
         .iter()
         .filter_map(|run| {
-            let status = jstr(run, "status").unwrap_or_default();
-            let state = if status == "in_progress" {
-                "running"
-            } else if status != "completed" {
-                "queued"
-            } else if jstr(run, "conclusion").as_deref() == Some("success") {
-                "success"
-            } else {
-                "failure"
+            let state = match run_phase(run) {
+                RunPhase::Running => "running",
+                RunPhase::Queued => "queued",
+                RunPhase::Done if jstr(run, "conclusion").as_deref() == Some("success") => "success",
+                RunPhase::Done => "failure",
             };
             Some((run.get("databaseId").and_then(Value::as_u64)?, state, under(run)?))
         })
