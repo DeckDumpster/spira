@@ -2,7 +2,7 @@
 # acceptance-agent.sh — deterministic stub for acceptance CI.
 # Set SPIRA_AGENT to this path. Replaces claude in dwarf.sh: drains stdin
 # (the dwarf prompt), commits acceptance-probe-<bead-id>.txt, finishes the bead with
-# `work submit` exactly as the builder's {{FINISH}} brief tells a real model to, and
+# `work submit` exactly as `work prime` tells a real model to, and
 # prints the minimal JSON result dwarf.sh expects.
 #
 # IT RUNS IN THE MODEL'S RESTRICTED ENVIRONMENT AND MAY USE NOTHING A MODEL CANNOT. Under

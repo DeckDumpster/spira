@@ -16,9 +16,8 @@ socket (`SPIRA_LC_SOCKET`; default `/run/spira-lc/sock` in system mode, `/run/us
   unreachable, or a malformed reply; retrying is safe. `3` means refused: a foreign bead, an
   unknown verb; do not retry.
 - **Callers:** only the model, and only under the dwarf's restricted environment (design
-  §3.5; `dwarf/src/restrict.rs`, formerly the `work-env.sh` wrap, retired sp-zpaq0) and the
-  `{{FINISH}}` brief, and every persona prompt in the runes plus the archivist's (sp-st0mm).
-  No harness script invokes `work`.
+  §3.5; `dwarf/src/restrict.rs`, formerly the `work-env.sh` wrap, retired sp-zpaq0), and every
+  persona prompt in the runes plus the archivist's (sp-st0mm). No harness script invokes `work`.
 
 ## 2a. Lane verbs (sp-st0mm)
 
