@@ -42,7 +42,7 @@ struct Rig {
 }
 
 impl Rig {
-    /// An active scheduler whose last turn is older than the bound.
+    /// An active scheduler whose last committed turn is older than the bound.
     fn wedged(dir: &testkit::TempDir, broker: &Broker) -> Rig {
         let cfg = Config::from_lookup(
             |k| Ok(match k {
@@ -92,7 +92,7 @@ fn a_wedged_scheduler_is_one_unchanged_alarm_until_a_healthy_pass_clears_it() {
 
     assert!(r.pass().scheduler_down());
 
-    let raised = vec![("alarm/watchdog".to_string(), json!({ "text": "last turn 91s ago, bound 90s", "since": 1000, "at": 1000 }))];
+    let raised = vec![("alarm/watchdog".to_string(), json!({ "text": "last committed turn 91s ago, bound 90s", "since": 1000, "at": 1000 }))];
     assert_eq!(alarms(&broker), raised);
 
     assert!(r.pass_after(60_000).scheduler_down());
