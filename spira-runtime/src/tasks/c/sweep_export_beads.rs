@@ -20,11 +20,16 @@
 //! `sweep.export_beads.observe` (probe, store, deadline 300 s — a full-store dump) returns:
 //!
 //! ```text
-//! Snapshot { content: Vec<Bead>, lifecycle: BTreeMap<id, state>, memories: BTreeMap<k, v>,
-//!            watermarks: String, mirrored_count: usize, mirror_bytes_sha: String }
+//! Snapshot { render_sha: String, render_beads: usize, newest: String, refused: Option<String>,
+//!            lifecycle: BTreeMap<id, state>, memories: BTreeMap<k, v>, watermarks: String,
+//!            mirrored_count: usize, mirror_bytes_sha: String }
 //! ```
 //!
-//! - `content` = store verb `content list --id <chunk> --all --limit 0 --json`, one query per `CONTENT_CHUNK` ids of the union of the lifecycle ids and the ids already mirrored (300 s in all); `lifecycle` = `list --bare --after <id> --limit <n>`
+//! The probe renders the mirror itself. The text stays in the runtime's [`ExportRender`], keyed by
+//! its sha, so no effect input, journal row or log record carries it; the answer names the sha, or
+//! the refusal (`no-sp`, `shrink`).
+//!
+//! - content = store verb `content list --id <chunk> --all --limit 0 --json`, one query per `CONTENT_CHUNK` ids of the union of the lifecycle ids and the ids already mirrored (300 s in all); `lifecycle` = `list --bare --after <id> --limit <n>`
 //!   pages, one request each (`:29`, 120 s); `memories` = `content memories --json` (`:30`, 60 s, absent → `{}`);
 //!   `watermarks` = `plane-watermarks --manifest` (`:32`, 5 s). All four through the in-process
 //!   `LcClient` (S7a), not the `spira-lc` CLI.
@@ -33,7 +38,7 @@
 //!
 //! ## Decide
 //!
-//! `decide(snap) -> Unchanged | Write(jsonl, manifest) | Refuse(reason)`, pure, ported from the
+//! `decide(snap) -> Unchanged | Write(sha) | Refuse(reason)`, pure. [`render`] is ported from the
 //! embedded Python (`:37-55`). **Load-bearing properties, verified in the script:**
 //! 1. **sorted by id** — `sorted(issues, key=id)` (`:50`), `sort_keys` per line (`:52`); memories follow, sorted by key (`:53-54`). ✔
 //! 2. **commit only when the .jsonl changes** — an identical render exits before the manifest is
@@ -47,12 +52,14 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `sweep.export_beads.write` | host | 30 s | `export/<sha of new jsonl>` | a render `decide` refused; a `SPIRA_WIKI` that is not a directory (`:20`) |
+//! | `sweep.export_beads.write` | host | 30 s | `export/<sha of new jsonl>` | a sha whose render is not held; a `SPIRA_WIKI` that is not a directory (`:20`) |
 //! | `sweep.export_beads.commit` | git | 30 s (3 tries on `index.lock`, `:82-94`) | `export/commit/<sha>` | a wiki that is not a git checkout (skipped, `:96`) |
 //! | `sweep.export_beads.publish` | git | 60 s pull + 60 s push, 2 attempts (`:101-115`) | `export/push/<sha>` | a failed `pull --rebase` (aborts the rebase, `:105-107`) |
 //! | `sweep.export_beads.touch` | host | 5 s | `export/touch/<tick>` | — |
 //!
-//! `write` writes `spira.jsonl` atomically (`:62`) and `manifest.md` (`:68-80`); `commit` stages and
+//! `write`'s input is the sha. It writes the held render to `spira.jsonl` atomically (`:62`), then
+//! `manifest.md` (`:68-80`). A write that failed or timed out is asked for again by the next probe,
+//! also when the abandoned runner has since renamed the mirror. `commit` stages and
 //! commits both (`:97-99`); `publish` pull-rebases and pushes the brain remote. `touch` exists
 //! because an unchanged pass still bumps the mirror's mtime (`:58`).
 //!
@@ -77,6 +84,7 @@
 //!
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
@@ -108,8 +116,13 @@ pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STA
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
-    /// `content list --id <chunk> --all --limit 0 --json` per chunk, one value per bead (each has an `id`).
-    pub content: Vec<serde_json::Value>,
+    /// The sha of the render held for [`WRITE`]; empty when there is none.
+    pub render_sha: String,
+    pub render_beads: usize,
+    /// The newest `created_at` among the rendered beads.
+    pub newest: String,
+    /// `no-sp` or `shrink`: [`render`] refused.
+    pub refused: Option<String>,
     pub lifecycle: BTreeMap<String, String>,
     pub memories: BTreeMap<String, String>,
     pub watermarks: String,
@@ -153,35 +166,111 @@ pub struct SweepExportBeads {
 pub const REL: &str = "raw/spira-beads/spira.jsonl";
 pub const MANIFEST: &str = "raw/spira-beads/manifest.md";
 
-/// The JSONL mirror of `snap`: every `sp-` bead sorted by id, each with its `lifecycle_state`,
+/// What [`render`] turns into the mirror.
+#[derive(Clone, Debug, Default)]
+pub struct Dump {
+    /// `content list --id <chunk> --all --limit 0 --json` per chunk, one value per bead (each has an `id`).
+    pub content: Vec<serde_json::Value>,
+    pub lifecycle: BTreeMap<String, String>,
+    pub memories: BTreeMap<String, String>,
+    pub mirrored_count: usize,
+}
+
+/// One rendered mirror and what its manifest says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Render {
+    pub sha: String,
+    pub text: String,
+    pub beads: usize,
+    pub newest: String,
+}
+
+impl Render {
+    pub fn new(text: String, beads: usize, newest: String) -> Self {
+        Render { sha: sha_hex(text.as_bytes()), text, beads, newest }
+    }
+}
+
+/// The one render the last probe left for [`WRITE`]. It is a field of the runtime's effects, not a
+/// static, so each world holds its own.
+#[derive(Default)]
+pub struct ExportRender(Mutex<Option<Arc<Render>>>);
+
+impl ExportRender {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Arc<Render>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: held only to move the Arc, on the offload pool
+    }
+
+    pub fn hold(&self, render: Render) {
+        *self.slot() = Some(Arc::new(render));
+    }
+
+    pub fn clear(&self) {
+        *self.slot() = None;
+    }
+
+    pub fn get(&self, sha: &str) -> Option<Arc<Render>> {
+        self.slot().clone().filter(|r| r.sha == sha)
+    }
+
+    /// Drops the held render only while it is still `sha`: a later probe's render stays.
+    fn release(&self, sha: &str) {
+        let mut slot = self.slot();
+        if slot.as_ref().is_some_and(|r| r.sha == sha) {
+            *slot = None;
+        }
+    }
+}
+
+/// The JSONL mirror of `dump`: every `sp-` bead sorted by id, each with its `lifecycle_state`,
 /// keys sorted and compact, then the memories sorted by key. `Err` is the refusal: `no-sp`
 /// when the store returned no `sp-` bead, `shrink` when it returned fewer than half the beads
 /// already mirrored.
-pub fn render(snap: &Snapshot) -> Result<String, &'static str> {
+pub fn render(dump: &Dump) -> Result<Render, &'static str> {
     use crate::tasks::c::sweep_archive::archive::py_json;
     let id = |v: &serde_json::Value| v.get("id").and_then(|i| i.as_str()).map(str::to_string).unwrap_or_default();
-    let mut issues: Vec<serde_json::Value> = snap.content.iter().filter(|v| id(v).starts_with("sp-")).cloned().collect();
+    let mut issues: Vec<serde_json::Value> = dump.content.iter().filter(|v| id(v).starts_with("sp-")).cloned().collect();
     if issues.is_empty() {
         return Err("no-sp");
     }
-    if snap.mirrored_count > 0 && issues.len() * 2 < snap.mirrored_count {
+    if dump.mirrored_count > 0 && issues.len() * 2 < dump.mirrored_count {
         return Err("shrink");
     }
     issues.sort_by_key(|v| id(v));
+    let beads = issues.len();
+    let newest = issues.iter().filter_map(|v| v.get("created_at").and_then(|c| c.as_str())).max().unwrap_or_default().to_string();
     let mut out = String::new();
     for mut i in issues {
-        let state = snap.lifecycle.get(&id(&i)).cloned().unwrap_or_default();
+        let state = dump.lifecycle.get(&id(&i)).cloned().unwrap_or_default();
         if let Some(m) = i.as_object_mut() {
             m.insert("lifecycle_state".into(), serde_json::Value::String(state));
         }
         out.push_str(&py_json(&i, ",", ":"));
         out.push('\n');
     }
-    for (k, v) in &snap.memories {
+    for (k, v) in &dump.memories {
         out.push_str(&py_json(&serde_json::json!({"_type": "memory", "key": k, "value": v}), ",", ":"));
         out.push('\n');
     }
-    Ok(out)
+    Ok(Render::new(out, beads, newest))
+}
+
+/// The probe's answer for `dump`: its render is left in `held`, and only its facts are answered.
+pub fn probed(dump: Dump, mirror_bytes_sha: String, watermarks: String, held: &ExportRender) -> Snapshot {
+    let rendered = render(&dump);
+    let Dump { lifecycle, memories, mirrored_count, .. } = dump;
+    let snap = Snapshot { lifecycle, memories, watermarks, mirrored_count, mirror_bytes_sha, ..Snapshot::default() };
+    match rendered {
+        Ok(r) => {
+            let snap = Snapshot { render_sha: r.sha.clone(), render_beads: r.beads, newest: r.newest.clone(), ..snap };
+            held.hold(r);
+            snap
+        }
+        Err(why) => {
+            held.clear();
+            Snapshot { refused: Some(why.into()), ..snap }
+        }
+    }
 }
 
 /// The sha256 of `text`, as lowercase hex: what the probe reports of the mirror's bytes.
@@ -203,21 +292,21 @@ fn act(name: &str, key: String, input: String, deadline_ms: u64) -> Act {
     Act { name: name.into(), key, input, deadline_ms, probe: false }
 }
 
-/// `Unchanged | Write(jsonl, manifest) | Refuse(reason)`, sorted by id, refusing without an
-/// `sp-` bead or below half the mirrored count. An unchanged render finishes a pass a failed
-/// commit or push left behind before it only touches the mirror.
+/// `Unchanged | Write(sha) | Refuse(reason)`. An unchanged render finishes a pass a failed
+/// write, commit or push left behind before it only touches the mirror.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     match input {
         Input::Fire => Ok((carry.clone(), vec![])),
         Input::Observed(s) if s.disabled => Ok((carry.clone(), vec![])),
-        Input::Observed(s) => match render(s) {
-            Err(why) => Ok((Carry { phase: Phase::Refused, sha: None, refused: Some(why.into()) }, vec![])),
-            Ok(text) => {
-                let sha = sha_hex(text.as_bytes());
-                if sha != s.mirror_bytes_sha {
-                    return Ok((Carry { phase: Phase::Rendered, sha: Some(sha.clone()), refused: None }, vec![act(WRITE, format!("export/{sha}"), text, 30_000)]));
-                }
+        Input::Observed(s) => match &s.refused {
+            Some(why) => Ok((Carry { phase: Phase::Refused, sha: None, refused: Some(why.clone()) }, vec![])),
+            None => {
+                let sha = s.render_sha.clone();
                 let pending = carry.sha.as_deref() == Some(sha.as_str());
+                // `pending` and still `Rendered`: no write reported, though the mirror may hold the render.
+                if sha != s.mirror_bytes_sha || (pending && carry.phase == Phase::Rendered) {
+                    return Ok((Carry { phase: Phase::Rendered, sha: Some(sha.clone()), refused: None }, vec![act(WRITE, format!("export/{sha}"), sha, 30_000)]));
+                }
                 match carry.phase {
                     Phase::Written if pending => Ok((carry.clone(), vec![act(COMMIT, format!("export/commit/{sha}"), sha, 60_000)])),
                     Phase::Committed if pending => Ok((carry.clone(), vec![act(PUBLISH, format!("export/push/{sha}"), sha, 150_000)])),
@@ -265,8 +354,8 @@ fn mirrored_id(line: &str) -> Option<&str> {
 }
 
 /// The runner of [`OBSERVE`]: the content, lifecycle and memory dumps and the planes'
-/// watermarks over the socket, and what is mirrored now.
-pub fn observe(lc: &LcClient, wiki: &str) -> Result<String, String> {
+/// watermarks over the socket, and what is mirrored now. The render is left in `held`.
+pub fn observe(lc: &LcClient, wiki: &str, held: &ExportRender) -> Result<String, String> {
     if wiki.trim().is_empty() {
         return serde_json::to_string(&Snapshot { disabled: true, ..Snapshot::default() }).map_err(|e| e.to_string());
     }
@@ -323,16 +412,18 @@ pub fn observe(lc: &LcClient, wiki: &str) -> Result<String, String> {
         Ok(r) => format!("Planning watermarks: unreadable ({}).", r.text()),
         Err(e) => format!("Planning watermarks: unreadable ({e})."),
     };
-    serde_json::to_string(&Snapshot { content, lifecycle, memories, watermarks, mirrored_count, mirror_bytes_sha, disabled: false }).map_err(|e| e.to_string())
+    let snap = probed(Dump { content, lifecycle, memories, mirrored_count }, mirror_bytes_sha, watermarks, held);
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
 fn mirror_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(|l| l.contains("\"id\":\"sp-"))
 }
 
-/// The runner of [`WRITE`]: the mirror replaced atomically and its manifest rewritten. Answers
-/// the render's sha.
-pub fn write(lc: &LcClient, wiki: &str, text: &str, now_secs: u64) -> Result<String, String> {
+/// The runner of [`WRITE`]: the mirror replaced atomically with the render held for `sha`, and
+/// its manifest rewritten. Answers the sha.
+pub fn write(lc: &LcClient, wiki: &str, held: &ExportRender, sha: &str, now_secs: u64) -> Result<String, String> {
+    let render = held.get(sha).ok_or_else(|| format!("render {sha} is not held; the next tick renders again"))?;
     let root = std::path::Path::new(wiki);
     if !root.is_dir() {
         return Err(format!("SPIRA_WIKI '{wiki}' is not a directory"));
@@ -341,10 +432,10 @@ pub fn write(lc: &LcClient, wiki: &str, text: &str, now_secs: u64) -> Result<Str
     let dir = out.parent().unwrap_or(root);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = out.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, &render.text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let count = mirror_lines(text).count();
-    let newest = mirror_lines(text).filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter_map(|v| v.get("created_at").and_then(|c| c.as_str()).map(str::to_string)).max().unwrap_or_default();
+    held.release(sha);
+    let Render { beads, newest, .. } = &*render;
     let watermarks = match lc.call(&["plane-watermarks", "--manifest"]) {
         Ok(r) if r.code == 0 => r.text(),
         Ok(r) => format!("Planning watermarks: unreadable ({}).", r.text()),
@@ -352,12 +443,12 @@ pub fn write(lc: &LcClient, wiki: &str, text: &str, now_secs: u64) -> Result<Str
     };
     let stamp = crate::tasks::c::sweep_archive::archive::fmt_ts(now_secs as i64);
     let manifest = format!(
-        "# Spira beads — JSONL mirror\n\nMachine-written by `spira-runtime` (task `{NAME}`). **Do not hand-edit**: the next run overwrites it.\n\nSnapshot: **{} {} UTC** — {count} beads, newest created {newest}.\n\n{watermarks}\n\n`spira.jsonl` is the current mirror. A `spira-pre-*.jsonl` beside it is frozen history from before\na store reset, never current. Each bead carries `lifecycle_state` (authoritative) beside the\ncontent store's `status`; dependencies and comments are not mirrored.\n",
+        "# Spira beads — JSONL mirror\n\nMachine-written by `spira-runtime` (task `{NAME}`). **Do not hand-edit**: the next run overwrites it.\n\nSnapshot: **{} {} UTC** — {beads} beads, newest created {newest}.\n\n{watermarks}\n\n`spira.jsonl` is the current mirror. A `spira-pre-*.jsonl` beside it is frozen history from before\na store reset, never current. Each bead carries `lifecycle_state` (authoritative) beside the\ncontent store's `status`; dependencies and comments are not mirrored.\n",
         &stamp[..10],
         &stamp[11..16]
     );
     std::fs::write(root.join(MANIFEST), manifest).map_err(|e| format!("{MANIFEST}: {e}"))?;
-    Ok(sha_hex(text.as_bytes()))
+    Ok(sha.to_string())
 }
 
 /// `git -C <wiki> <args>` through `proc`: `Ok` on exit 0, else git's own words.
