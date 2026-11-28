@@ -1201,6 +1201,32 @@ mod tests {
         assert_eq!(p.result("b").unwrap(), Build::Success("123".into()));
     }
 
+    #[test_id(te5ezle)]
+    #[test]
+    fn runs_at_asks_for_this_tips_runs_and_reads_the_recorded_answer() {
+        use work::image::{Ports, Run, RunState};
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = log.clone();
+        let answer = recorded(0, "running 9 cand\nstale old\n");
+        let p = ports(move |req, left| {
+            seen.borrow_mut().push(req.join(" "));
+            answer(req, left)
+        });
+        let run = |state, id: &str, b: &str| Run { state, id: id.into(), branch: b.into() };
+        assert_eq!(p.runs_at().unwrap(), vec![run(RunState::Running, "9", "cand"), run(RunState::Stale, "", "old")]);
+        assert!(log.borrow()[0].contains("forge ami-at abc"), "{:?}", log.borrow());
+    }
+
+    #[test_id(t7z674r)]
+    #[test]
+    fn the_stated_rebuild_reason_is_what_the_gate_is_told() {
+        use work::image::Ports;
+        let mut p = ports(recorded(0, ""));
+        assert_eq!(p.rebuild(), None);
+        p.rebuild = Some("new runner".into());
+        assert_eq!(p.rebuild(), Some("new runner".into()));
+    }
+
     #[test_id(t4kmipg)]
     #[test]
     fn a_recorded_ami_push_that_exits_nonzero_is_refused_naming_route_and_code() {

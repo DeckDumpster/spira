@@ -163,6 +163,8 @@ struct Followed {
     dispatched_here: bool,
     state: RunState,
     running_since: Option<u64>,
+    /// The dispatch's error: it may have started a run all the same, so the forge is asked.
+    dispatch_error: Option<String>,
 }
 
 impl Followed {
@@ -206,26 +208,6 @@ fn failed(p: &dyn Ports, run: &Run) -> String {
     msg
 }
 
-/// Pushes and dispatches on `branch`; on failure the branch is removed unless the forge lists a
-/// run on it all the same (a dispatch whose answer was lost).
-fn start(p: &dyn Ports, branch: &str, force: bool, swept: &mut HashSet<String>) -> Result<(), String> {
-    let cannot = |e: String| format!("cannot start the round image build on {branch}: {e}");
-    p.push(branch).map_err(cannot)?;
-    p.dispatch(branch, force).map_err(|e| {
-        let listed = runs_sweeping(p, swept).ok().and_then(|runs| runs.into_iter().find(|r| r.branch == branch));
-        match listed {
-            Some(r) if matches!(r.state, RunState::Queued | RunState::Running) => {
-                let f = Followed { branch: branch.into(), id: Some(r.id), dispatched_here: true, state: r.state, running_since: None };
-                format!("{}; {}", cannot(e), f.left_in_place())
-            }
-            _ => {
-                p.delete(branch);
-                cannot(e)
-            }
-        }
-    })
-}
-
 /// `Ok` when the repository has no image recipe, the diff against its landing ref leaves the
 /// recipe alone, or an image run at the tip succeeded; `Err` is the refusal text. A tip's newest
 /// run is reused or waited on; only a tip with none, or a failed one with [`Ports::rebuild`],
@@ -237,7 +219,7 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
         return Ok(Verdict::Skipped);
     }
     let base = p.landing_ref().ok_or("cannot resolve the repository's landing ref (spira_landref); give its registry row a base column")?;
-    let changed = p.changed_paths(&base).ok_or("cannot read the branch's diff against the landing ref")?;
+    let changed = p.changed_paths(&base).ok_or("cannot read the branch's diff against the landing ref; check the ref exists and run `work submit` again from your worktree")?;
     let changed = spira_config::recipe::drop_same_image(changed, |path| p.texts(&base, path));
     if !touches_recipe(&changed) {
         return Ok(Verdict::Skipped);
@@ -254,7 +236,7 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
             Err(e) => {
                 unread += 1;
                 if unread >= READ_FAILS {
-                    let left = followed.as_ref().map(|f| format!("; {}", f.left_in_place())).unwrap_or_default();
+                    let left = followed.as_ref().map(|f| format!("; {}", f.left_in_place())).unwrap_or_else(|| "; run `work submit` again once the forge answers".into());
                     return Err(format!("the forge cannot be read for the round image build: {e} ({unread} reads in a row failed){left}"));
                 }
                 p.say(&format!("work submit: a forge read for the round image build failed ({e}); reading again"));
@@ -271,18 +253,22 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
                             return Ok(Verdict::Built(r.id.clone()));
                         }
                         (Some(r), _) if matches!(r.state, RunState::Queued | RunState::Running) => {
-                            followed = Some(Followed { branch: r.branch.clone(), id: Some(r.id.clone()), dispatched_here: false, state: r.state, running_since: None });
+                            followed = Some(Followed { branch: r.branch.clone(), id: Some(r.id.clone()), dispatched_here: false, state: r.state, running_since: None, dispatch_error: None });
                         }
                         (Some(r), None) => return Err(failed(p, r)),
                         (newest, rebuild) => {
                             let branch = candidate_branch(bead, tip, nonce);
-                            start(p, &branch, force, &mut swept)?;
+                            p.push(&branch).map_err(|e| format!("cannot start the round image build on {branch}: {e}; run `work submit` again"))?;
+                            let dispatch_error = p.dispatch(&branch, force).err();
                             let why = match (newest, rebuild) {
                                 (Some(r), Some(why)) => format!(" (rebuilding after failed run {}: {why})", r.id),
                                 _ => String::new(),
                             };
-                            p.say(&format!("work submit: {branch}: an image build of up to {} min has started{why}", wait_secs / 60));
-                            followed = Some(Followed { branch, id: None, dispatched_here: true, state: RunState::Queued, running_since: None });
+                            p.say(&match &dispatch_error {
+                                None => format!("work submit: {branch}: an image build of up to {} min has started{why}", wait_secs / 60),
+                                Some(e) => format!("work submit: {branch}: the dispatch{why} answered an error ({e}); asking the forge whether its run started"),
+                            });
+                            followed = Some(Followed { branch, id: None, dispatched_here: true, state: RunState::Queued, running_since: None, dispatch_error });
                             just_started = true;
                         }
                     }
@@ -316,7 +302,10 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
                             if idle >= IDLE_POLLS {
                                 if f.dispatched_here && f.id.is_none() {
                                     p.delete(&f.branch);
-                                    return Err(format!("the round image build dispatched on {} never started", f.branch));
+                                    return Err(match &f.dispatch_error {
+                                        Some(e) => format!("cannot start the round image build on {}: {e}; run `work submit` again to dispatch afresh", f.branch),
+                                        None => format!("the round image build dispatched on {} never started; run `work submit` again to dispatch afresh", f.branch),
+                                    });
                                 }
                                 return Err(format!("the forge no longer lists the round image build on {}; `work submit` again reads the tip's runs afresh", f.branch));
                             }
@@ -334,7 +323,7 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
         if waited >= wait_secs {
             return Err(match &followed {
                 Some(f) => format!("the round image build did not finish within {wait_secs}s {phase}: {}", f.left_in_place()),
-                None => format!("the round image build did not finish within {wait_secs}s: its runs were never read"),
+                None => format!("the round image build did not finish within {wait_secs}s: its runs were never read; run `work submit` again once the forge answers"),
             });
         }
         // The polls themselves go over a socket by `send`, which `wchar` does not count: this
@@ -378,6 +367,8 @@ mod tests {
         events: RefCell<Vec<String>>,
         texts: Option<(Option<String>, Option<String>)>,
         last: RefCell<Option<Build>>,
+        forge: Option<Forge>,
+        why: RefCell<Option<String>>,
     }
 
     fn fake(changed: &[&str], results: Vec<Option<Build>>) -> Fake {
@@ -394,6 +385,8 @@ mod tests {
             events: RefCell::new(vec![]),
             texts: None,
             last: RefCell::new(None),
+            forge: None,
+            why: RefCell::new(None),
         }
     }
 
@@ -423,6 +416,9 @@ mod tests {
         }
         fn push(&self, b: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("push {b}"));
+            if let Some(w) = &self.forge {
+                w.pushed.borrow_mut().push((b.into(), w.tip.borrow().clone()));
+            }
             Ok(())
         }
         fn delete(&self, b: &str) {
@@ -430,10 +426,13 @@ mod tests {
         }
         fn dispatch(&self, b: &str, force: bool) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("dispatch {b}{}", if force { " force" } else { "" }));
-            Ok(())
+            self.forge.as_ref().map_or(Ok(()), |w| w.dispatch(b, self.clock.get()))
         }
         fn runs_at(&self) -> Result<Vec<Run>, String> {
             self.reads.set(self.reads.get() + 1);
+            if let Some(w) = &self.forge {
+                return w.runs_at(self.clock.get());
+            }
             let next = {
                 let mut r = self.results.borrow_mut();
                 if r.len() > 1 { r.remove(0) } else { r[0].clone() }
@@ -449,9 +448,12 @@ mod tests {
             Ok(vec![Run { state, id, branch: self.run_branch() }])
         }
         fn rebuild(&self) -> Option<String> {
-            None
+            self.why.borrow().clone()
         }
-        fn result(&self, _: &str) -> Result<Build, String> {
+        fn result(&self, branch: &str) -> Result<Build, String> {
+            if let Some(w) = &self.forge {
+                return w.result(branch, self.clock.get());
+            }
             self.last.borrow().clone().ok_or_else(|| "no run".to_string())
         }
         fn log_tail(&self, _: &str, _: usize) -> Vec<String> {
@@ -726,7 +728,8 @@ mod tests {
     #[test]
     fn a_dispatch_that_never_starts_refuses_and_removes_its_branch() {
         let f = fake(&["flake.lock"], vec![Some(Build::NotStarted)]);
-        assert!(gate(&f, "sp-x", "abc", 1, 5400).unwrap_err().contains("never started"));
+        let e = gate(&f, "sp-x", "abc", 1, 5400).unwrap_err();
+        assert!(e.contains("never started; run `work submit` again"), "{e}");
         assert_eq!(f.calls.borrow().last().map(String::as_str), Some("delete spira-round-candidate/sp-x-abc-1"));
     }
 
@@ -746,12 +749,11 @@ mod tests {
         assert_eq!(Build::parse("?\n"), None);
     }
 
-    /// One forge shared by successive submits: runs are kept by (branch, tip) and move from
-    /// queued to running to finished as the clock does.
+    /// A forge shared by successive submits: runs are kept by (branch, tip) and move from queued
+    /// to running to finished as the clock does.
     #[derive(Default)]
-    struct World {
-        clock: Cell<u64>,
-        runs: RefCell<Vec<WorldRun>>,
+    struct Forge {
+        runs: RefCell<Vec<ForgeRun>>,
         /// Queued seconds, running seconds and whether the run succeeds, for the next dispatch.
         plan: Cell<(u64, u64, bool)>,
         /// Seconds after its dispatch before a run is listed.
@@ -761,13 +763,12 @@ mod tests {
         pushed: RefCell<Vec<(String, String)>>,
         tip: RefCell<String>,
         stale: Vec<String>,
-        why: RefCell<Option<String>>,
-        dispatch_answer_lost: bool,
-        calls: RefCell<Vec<String>>,
-        said: RefCell<Vec<String>>,
+        /// The dispatch answers an error; `starts` says whether its run starts all the same.
+        dispatch_errs: bool,
+        starts: bool,
     }
 
-    struct WorldRun {
+    struct ForgeRun {
         id: u64,
         branch: String,
         tip: String,
@@ -778,106 +779,75 @@ mod tests {
         succeeds: bool,
     }
 
-    fn world(queued: u64, running: u64, succeeds: bool) -> World {
-        let w = World::default();
-        w.plan.set((queued, running, succeeds));
-        w.tip.replace("0123456789abcdef".into());
-        w
-    }
-
-    impl World {
-        fn submit(&self, nonce: u64, wait: u64) -> Result<Verdict, String> {
-            let tip = self.tip.borrow().clone();
-            gate(self, "sp-x", &tip, nonce, wait)
-        }
-        fn state(&self, r: &WorldRun) -> RunState {
-            let age = self.clock.get() - r.at;
-            if age < r.queued {
-                RunState::Queued
-            } else if age < r.queued + r.running {
-                RunState::Running
-            } else if r.succeeds {
-                RunState::Success
-            } else {
-                RunState::Failure
-            }
-        }
-        fn listed(&self) -> Vec<Run> {
-            let tip = self.tip.borrow();
-            let now = self.clock.get();
-            self.runs.borrow().iter().rev().filter(|r| r.tip == *tip && r.listed_at <= now).map(|r| Run { state: self.state(r), id: r.id.to_string(), branch: r.branch.clone() }).collect()
-        }
-        fn took(&self) -> String {
-            self.calls.replace(vec![]).join(";")
-        }
-    }
-
-    impl Ports for World {
-        fn has_recipe(&self) -> bool {
-            true
-        }
-        fn landing_ref(&self) -> Option<String> {
-            Some("local/main".into())
-        }
-        fn changed_paths(&self, _: &str) -> Option<Vec<String>> {
-            Some(vec!["flake.lock".into()])
-        }
-        fn texts(&self, _: &str, _: &str) -> (Option<String>, Option<String>) {
-            (None, None)
-        }
-        fn say(&self, line: &str) {
-            self.said.borrow_mut().push(line.into());
-        }
-        fn push(&self, b: &str) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("push {b}"));
-            self.pushed.borrow_mut().push((b.into(), self.tip.borrow().clone()));
-            Ok(())
-        }
-        fn delete(&self, b: &str) {
-            self.calls.borrow_mut().push(format!("delete {b}"));
-        }
-        fn dispatch(&self, b: &str, _: bool) -> Result<(), String> {
-            self.calls.borrow_mut().push(format!("dispatch {b}"));
-            let tip = self.pushed.borrow().iter().rev().find(|(p, _)| p == b).map(|(_, t)| t.clone()).ok_or("not pushed")?;
+    impl Forge {
+        fn dispatch(&self, branch: &str, at: u64) -> Result<(), String> {
+            let tip = self.pushed.borrow().iter().rev().find(|(p, _)| p == branch).map(|(_, t)| t.clone()).ok_or("not pushed")?;
             let (queued, running, succeeds) = self.plan.get();
-            let (id, at) = (1001 + self.runs.borrow().len() as u64, self.clock.get());
-            self.runs.borrow_mut().push(WorldRun { id, branch: b.into(), tip, at, listed_at: at + self.listed_after.get(), queued, running, succeeds });
-            if self.dispatch_answer_lost { Err("request wr-1 had not finished".into()) } else { Ok(()) }
+            if self.starts {
+                let id = 1001 + self.runs.borrow().len() as u64;
+                self.runs.borrow_mut().push(ForgeRun { id, branch: branch.into(), tip, at, listed_at: at + self.listed_after.get(), queued, running, succeeds });
+            }
+            if self.dispatch_errs { Err("request wr-1 had not finished".into()) } else { Ok(()) }
         }
-        fn runs_at(&self) -> Result<Vec<Run>, String> {
+        fn listed(&self, now: u64) -> Vec<Run> {
+            let tip = self.tip.borrow();
+            let state = |r: &ForgeRun| match now - r.at {
+                age if age < r.queued => RunState::Queued,
+                age if age < r.queued + r.running => RunState::Running,
+                _ if r.succeeds => RunState::Success,
+                _ => RunState::Failure,
+            };
+            self.runs.borrow().iter().rev().filter(|r| r.tip == *tip && r.listed_at <= now).map(|r| Run { state: state(r), id: r.id.to_string(), branch: r.branch.clone() }).collect()
+        }
+        fn down(&self, now: u64) -> bool {
             let (from, left) = self.outage.get();
-            if left > 0 && self.clock.get() >= from {
+            let down = left > 0 && now >= from;
+            if down {
                 self.outage.set((from, left - 1));
+            }
+            down
+        }
+        fn runs_at(&self, now: u64) -> Result<Vec<Run>, String> {
+            if self.down(now) {
                 return Err("route stub: the forge answered `?`".into());
             }
-            let mut runs = self.listed();
+            let mut runs = self.listed(now);
             runs.extend(self.stale.iter().map(|b| Run { state: RunState::Stale, id: String::new(), branch: b.clone() }));
             Ok(runs)
         }
-        fn rebuild(&self) -> Option<String> {
-            self.why.borrow().clone()
-        }
-        fn result(&self, branch: &str) -> Result<Build, String> {
-            let (from, left) = self.outage.get();
-            if left > 0 && self.clock.get() >= from {
-                self.outage.set((from, left - 1));
-                return Err("route stub: the forge answered `?`".into());
-            }
-            Ok(match self.listed().into_iter().find(|r| r.branch == branch) {
+        fn result(&self, branch: &str, now: u64) -> Result<Build, String> {
+            Ok(match self.listed(now).into_iter().find(|r| r.branch == branch) {
                 None => Build::NotStarted,
                 Some(Run { state: RunState::Success, id, .. }) => Build::Success(id),
                 Some(Run { state: RunState::Failure, id, .. }) => Build::Failure(id, vec!["build / Build, image and tag".into()]),
                 Some(r) => Build::Running(r.id),
             })
         }
-        fn log_tail(&self, _: &str, _: usize) -> Vec<String> {
-            vec![]
+    }
+
+    const TIP: &str = "0123456789abcdef";
+
+    /// A [`Fake`] over a shared forge whose dispatched runs queue, run and finish as planned.
+    fn world(queued: u64, running: u64, succeeds: bool) -> Fake {
+        let mut f = fake(&["flake.lock"], vec![None]);
+        let forge = Forge { tip: RefCell::new(TIP.into()), starts: true, ..Forge::default() };
+        forge.plan.set((queued, running, succeeds));
+        f.forge = Some(forge);
+        f
+    }
+
+    impl Fake {
+        fn forge(&mut self) -> &mut Forge {
+            self.forge.as_mut().expect("a world fake")
         }
-        fn now(&self) -> u64 {
-            self.clock.get()
+        fn submit(&self, nonce: u64, wait: u64) -> Result<Verdict, String> {
+            gate(self, "sp-x", TIP, nonce, wait)
         }
-        fn sleep(&self, s: u64) {
-            self.clock.set(self.clock.get() + s);
+        fn took(&self) -> String {
+            self.calls.replace(vec![]).join(";")
+        }
+        fn said(&self) -> String {
+            self.events.borrow().join("\n")
         }
     }
 
@@ -897,7 +867,7 @@ mod tests {
     #[test]
     fn a_submit_refused_on_reads_leaves_its_run_and_the_next_one_waits_on_it() {
         let w = world(0, 600, true);
-        w.outage.set((120, READ_FAILS));
+        w.forge.as_ref().unwrap().outage.set((120, READ_FAILS));
         assert!(w.submit(1, 5400).unwrap_err().contains("reads in a row failed"));
         assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST}"));
         assert_eq!(w.submit(2, 5400), Ok(Verdict::Built("1001".into())));
@@ -909,7 +879,7 @@ mod tests {
     fn time_spent_queued_does_not_use_up_the_running_bound() {
         let w = world(540, 540, true);
         assert_eq!(w.submit(1, 600), Ok(Verdict::Built("1001".into())));
-        let said = w.said.borrow().join("\n");
+        let said = w.said();
         assert!(said.contains("queued (480s of 600s)") && said.contains("running (480s of 600s)"), "{said}");
     }
 
@@ -933,12 +903,12 @@ mod tests {
         assert_eq!(w.took(), "");
 
         w.why.replace(Some("the runner was replaced".into()));
-        w.plan.set((0, 60, true));
-        w.listed_after.set(120);
+        w.forge.as_ref().unwrap().plan.set((0, 60, true));
+        w.forge.as_ref().unwrap().listed_after.set(120);
         assert_eq!(w.submit(3, 5400), Ok(Verdict::Built("1002".into())));
         let b = "spira-round-candidate/sp-x-0123456789ab-3";
         assert_eq!(w.took(), format!("push {b};dispatch {b};delete {b}"));
-        let said = w.said.borrow().join("\n");
+        let said = w.said();
         assert!(said.contains("has started (rebuilding after failed run 1001: the runner was replaced)"), "{said}");
     }
 
@@ -946,17 +916,40 @@ mod tests {
     #[test]
     fn a_branch_left_by_a_finished_run_of_another_tip_is_deleted_once() {
         let mut w = world(0, 180, true);
-        w.stale = vec!["spira-round-candidate/sp-x-ffffffffffff-0".into()];
+        w.forge().stale = vec!["spira-round-candidate/sp-x-ffffffffffff-0".into()];
         assert!(w.submit(1, 5400).is_ok());
         let took = w.took();
         assert_eq!(took.matches("delete spira-round-candidate/sp-x-ffffffffffff-0").count(), 1, "{took}");
     }
 
-    #[test_id(tg132t8)]
+    #[test_id(tg962ql)]
     #[test]
-    fn a_dispatch_whose_answer_was_lost_keeps_the_branch_of_the_run_it_started() {
+    fn a_dispatch_whose_answer_was_lost_waits_on_the_run_it_started_however_late_it_is_listed() {
         let mut w = world(0, 600, true);
-        w.dispatch_answer_lost = true;
+        w.forge().dispatch_errs = true;
+        w.forge().listed_after.set(POLL_SECS * u64::from(IDLE_POLLS - 1));
+        assert_eq!(w.submit(1, 5400), Ok(Verdict::Built("1001".into())));
+        assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST};delete {FIRST}"));
+    }
+
+    #[test_id(txo4rww)]
+    #[test]
+    fn a_dispatch_that_errs_and_starts_nothing_refuses_naming_it_and_removes_the_branch() {
+        let mut w = world(0, 600, true);
+        w.forge().dispatch_errs = true;
+        w.forge().starts = false;
+        let e = w.submit(1, 5400).unwrap_err();
+        assert!(e.contains("request wr-1 had not finished") && e.contains("run `work submit` again"), "{e}");
+        assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST};delete {FIRST}"));
+        assert_eq!(w.now(), POLL_SECS * u64::from(IDLE_POLLS));
+    }
+
+    #[test_id(tre7zft)]
+    #[test]
+    fn a_dispatch_that_errs_while_the_forge_cannot_be_read_keeps_the_branch() {
+        let mut w = world(0, 600, true);
+        w.forge().dispatch_errs = true;
+        w.forge().outage.set((POLL_SECS, READ_FAILS));
         let e = w.submit(1, 5400).unwrap_err();
         assert!(e.contains("waits on it"), "{e}");
         assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST}"));

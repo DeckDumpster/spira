@@ -2036,11 +2036,15 @@ pub fn ami_at(gh: &dyn Gh, repo: &Path, prefix: &str, tip: &str) -> Out {
     let mut runs: Vec<(u64, &str, String)> = at
         .iter()
         .filter_map(|run| {
-            let state = match jstr(run, "status").as_deref() {
-                Some("completed") if jstr(run, "conclusion").as_deref() == Some("success") => "success",
-                Some("completed") => "failure",
-                Some("in_progress") => "running",
-                _ => "queued",
+            let status = jstr(run, "status").unwrap_or_default();
+            let state = if status == "in_progress" {
+                "running"
+            } else if status != "completed" {
+                "queued"
+            } else if jstr(run, "conclusion").as_deref() == Some("success") {
+                "success"
+            } else {
+                "failure"
             };
             Some((run.get("databaseId").and_then(Value::as_u64)?, state, under(run)?))
         })

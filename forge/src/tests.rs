@@ -2109,6 +2109,22 @@ fn ami_at_lists_the_prefixs_runs_of_a_tip_newest_first_and_names_stale_branches(
     }
 }
 
+#[test_id(tlxqbat)]
+#[test]
+fn the_verb_table_routes_ami_at_with_its_prefix_then_its_tip() {
+    let dir = testkit::TempDir::new("forge-ami-at-dispatch");
+    let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
+    env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
+    let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
+    let _env = testkit::env(&edits);
+    let gh = FakeGh::default();
+    gh.on(&["run", "list", "--workflow", "round-ami-build.yml", "--commit", "aaaaaaa", "--json", "databaseId,status,conclusion,headBranch"], 0, r#"[{"databaseId":4,"status":"in_progress","headBranch":"cand/sp-x-4"}]"#);
+    gh.on(&["run", "list", "--workflow", "round-ami-build.yml", "--limit", "50", "--json", "databaseId,status,headBranch,headSha"], 0, "[]");
+    let args = ["cand/sp-x-".to_string(), "aaaaaaa".to_string()];
+    let out = crate::client::dispatch(&gh, &NoProc, "ami-at", repo(), &args, None);
+    assert_eq!(out.lines, ["running 4 cand/sp-x-4"], "{:?}", crate::diag::take());
+}
+
 #[test_id(tu13oah)]
 #[test]
 fn ami_log_is_the_tail_of_the_failed_steps_log() {
