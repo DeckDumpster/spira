@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use inbox_rules::level;
 use spira_pub::{Class, Publisher};
 
 use crate::watchers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
@@ -251,11 +252,6 @@ impl<V> From<Journaled<V>> for Change<V> {
 struct Carried<V> {
     prefix: String,
     published: BTreeMap<String, V>,
-}
-
-/// The most urgent priority word in the text, else `P2`.
-fn level(text: &str) -> &str {
-    text.split_whitespace().filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3")).min().unwrap_or("P2")
 }
 
 /// The pass at `now_ms` over `row`'s current conditions (subject → line): what the row has

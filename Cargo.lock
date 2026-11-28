@@ -1047,6 +1047,7 @@ dependencies = [
  "sha2",
  "spira-config",
  "spira-desired-state",
+ "spira-pub",
  "spira-store",
  "spira-test-id",
  "spira-world",

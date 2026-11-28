@@ -68,6 +68,15 @@ _ov_load() {
     . "$spec"
 }
 
+# _ov_report <text> — one chatter report on watch/overrides/event. A failure is said, never the
+# pass's.
+_ov_report() {
+    python3 -c 'import json, sys, time
+print(json.dumps({"level": "P2", "text": sys.argv[1], "at": int(time.time())}))' "$1" \
+        | spira-pub --as overrides --topic watch/overrides/event --class chatter >/dev/null \
+        || echo "overrides: watch/overrides/event not published: $1" >&2
+}
+
 apply_all() {
     local repo="${1:-$SPIRA_REPO}" dir="$SPIRA_OVERRIDES" state_dir spec name failed=0 found=0
     [ -d "$dir" ] || { echo "overrides: none declared (no directory at $dir)"; return 0; }
@@ -111,7 +120,9 @@ apply_all() {
             fi
             rm -f "$state_dir/$name.failed"
             echo "overrides: $name: retired — $BEAD landed"
-            "$_OV_DIR/inbox-append.sh" "[overrides] $name retired: $BEAD landed; on_landed ran" >/dev/null 2>&1 || true
+            local _ov_said="[overrides] $name retired: $BEAD landed; on_landed ran"
+            "$_OV_DIR/inbox-append.sh" "$_ov_said" >/dev/null 2>&1 || true
+            _ov_report "$_ov_said"
             continue
         fi
 

@@ -10,6 +10,11 @@ name = "inbox_page"
 path = "tests/inbox_page.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "watch_topics"
+path = "tests/watch_topics.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["inbox-rules/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]

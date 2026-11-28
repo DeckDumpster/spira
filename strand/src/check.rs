@@ -702,10 +702,12 @@ fn escalate_to_inbox(inbox: &Result<Sink, String>, title: &str, detail: &str, ac
             return;
         }
     };
-    let line = format!("{} {}", timefmt::utc_stamp(timefmt::now()), inbox_line(title, detail, action).replace('\n', " "));
-    if let Err(e) = sink.record(&line) {
+    let now = timefmt::now();
+    let text = inbox_line(title, detail, action).replace('\n', " ");
+    if let Err(e) = sink.record(&format!("{} {text}", timefmt::utc_stamp(now))) {
         warn(&format!("check: the concierge inbox: {e}"));
     }
+    sink.report(&text, u64::try_from(now).unwrap_or(0));
 }
 
 fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, id: &str, detail: &str, action: &str) {
