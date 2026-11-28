@@ -35,7 +35,8 @@
 //! never an all-clear (`law-absence-needs-a-positive-control`). An observe that fails or times
 //! out is BLIND the same way. Inside an activation's store-restart window
 //! (`SPIRA_ACTIVATION_STORE_BOUND`), judged at the observe's request or its outcome, an unreadable
-//! store, a failed observe and a timed-out one are a `WAIT BLIND` line in the log only.
+//! store, a failed observe and a timed-out one are a `WAIT BLIND` line in the log only, as is an
+//! unreadable store under a live maintenance.
 //!
 //! What stands is held on `watch/transitions/<repo>`, scope `*` and the
 //! store's own blindness as `all`: undated asks, rows over their bound, then stalls, each in the
@@ -1068,7 +1069,9 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         let orphaned = snap.maintenance.as_ref().filter(|m| !spira_world::freeze::owner_alive(m));
         watch_topics::drop_orphans(&mut next.conditions, orphaned.map(|m| m.since));
         if let Some(m) = &snap.maintenance {
-            if !spira_world::freeze::owner_alive(m) {
+            if spira_world::freeze::owner_alive(m) {
+                acts.push(log_line(now_ms, &crate::watchers::maintenance_wait(m)));
+            } else {
                 watch_topics::lead(&mut next.conditions, watch_topics::orphan(m.since, crate::watchers::maintenance_orphaned(m)));
             }
             return (next, acts);

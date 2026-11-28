@@ -1,7 +1,7 @@
 //! OPENED, FAIL RED, GREEN, MERGED and CLOSED for the PRs the harness opened, read from its own
 //! batch and publish records and from the PRs already tracked, each published to `pr/<repo>/<n>`;
 //! and one deploy verdict, DEPLOYED, DEPLOY FAILED or NOT LIVE, for each merge or forge tip move.
-//! DEPLOYED is a topic, never mail; only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
+//! A merged PR's DEPLOYED is a topic, never mail; only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
 //! for one snapshot; the decision over snapshot and carried state is `decide`, which does no IO.
 
 use std::collections::BTreeMap;

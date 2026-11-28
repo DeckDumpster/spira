@@ -2303,11 +2303,12 @@ impl Machine<'_> {
         self.rc.images.insert(tag.to_string(), want);
     }
 
-    /// The build of `tag` gave no image: it is not built again.
-    fn image_failed(&mut self, tag: &str) {
+    /// The build of `tag` gave no image: it is not built again, and the log says how to.
+    fn image_failed(&mut self, tag: &str, how: &str) {
         let Some(want) = self.rc.images.get_mut(tag) else { return };
         want.unit = None;
         want.failed = true;
+        eprintln!("{NAME} {}: testenv image build for localhost/spira-testenv:{tag} failed ({how}); {} stay(s) out of the cut — build it by hand from a checkout of {} with `{}`", self.repo, want.members.join(", "), want.tip, spira_config::recipe::HAND_BUILD);
     }
 
     /// A build with no result past the wall is stopped and failed, and so is a green one whose
@@ -2316,12 +2317,12 @@ impl Machine<'_> {
         let overdue: Vec<(String, Option<String>)> = self.rc.images.iter().filter(|(tag, w)| !w.failed && !repo.images_present.contains(tag) && self.now_ms.saturating_sub(w.at_ms) > policy.wall_ms + LEG_GRACE_MS).map(|(tag, w)| (tag.clone(), w.unit.clone())).collect();
         for (tag, unit) in overdue {
             let Some(unit) = unit else {
-                self.image_failed(&tag);
+                self.image_failed(&tag, "it passed but the host store does not hold the tag");
                 continue;
             };
             self.stop_unit(&unit);
             self.acts.push(image_clean(self.repo, &tag));
-            self.image_failed(&tag);
+            self.image_failed(&tag, "no result within the wall");
         }
     }
 
@@ -2941,7 +2942,7 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
             m.acts.push(image_leg(&leg.repo, &leg.image, want).act(IMAGE_BUILD));
         } else if !ok {
             m.acts.push(image_clean(&leg.repo, &leg.image));
-            m.image_failed(&leg.image);
+            m.image_failed(&leg.image, &format!("the build did not start: {body}"));
         }
         store(&mut next, &leg.repo, m.rc);
         return (next, m.acts);
@@ -2972,7 +2973,7 @@ pub fn on_ran_with(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64) -
 pub fn on_ran_seeing<R: Into<Round>>(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64, round_of: &dyn Fn(&str, &str) -> Option<R>) -> Option<(Carry, Vec<Act>)> {
     let key = ran.key_for(NAME)?;
     if let Some((repo, tag)) = image_of_key(&key) {
-        return Some(image_ran(carry, repo, tag, ran.exit, now_ms));
+        return Some(image_ran(carry, repo, tag, ran.exit, out, now_ms));
     }
     let (repo, rc, at) = carry.repos.iter().find_map(|(repo, rc)| {
         let at = rc.rounds().iter().position(|r| r.leg.as_deref() == Some(key.as_str()) && matches!(r.state, State::Corpus | State::Attributing | State::Certifying))?;
@@ -3007,7 +3008,7 @@ fn said_by(out: &RanOutput) -> String {
 }
 
 /// An image build ended: its checkout goes whether or not a refusal still waits on it.
-fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, now_ms: u64) -> (Carry, Vec<Act>) {
+fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, now_ms: u64) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
     let mut m = Machine { repo, rc: carry.repos.get(repo).cloned().unwrap_or_default(), acts: vec![image_clean(repo, tag)], now_ms, below: false };
     if m.rc.images.get(tag).is_some_and(|w| w.unit.is_some()) {
@@ -3017,7 +3018,7 @@ fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, now_ms: u64) -> (
                 want.at_ms = now_ms;
             }
         } else {
-            m.image_failed(tag);
+            m.image_failed(tag, &format!("{exit:?}, last output: {}", said_by(out).lines().last().unwrap_or("none")));
         }
         store(&mut next, repo, m.rc);
     }

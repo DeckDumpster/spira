@@ -1665,6 +1665,7 @@ fn an_unreadable_store_under_live_maintenance_waits_and_does_not_page() {
     let snap = Snapshot { maintenance: Some(maintained(std::process::id())), ..blind("spira-lc dwell: cannot tell: deadline") };
     let (next, acts) = decide(&Carry::default(), &snap, T0 * 1000, &config());
     assert!(said_in(&acts).is_empty(), "{acts:?}");
+    assert_eq!(acts.iter().filter(|a| a.name == LOG_APPEND && a.input.contains("WAIT BLIND: store stopped for maintenance by concierge since") && a.input.contains("compact the store")).count(), 1, "{acts:?}");
     assert!(!blind_held(&next));
 }
 
@@ -2041,6 +2042,7 @@ fn a_timed_out_observe_under_a_live_maintenance_waits_without_a_page() {
     let r = start(timing_out_rig(restart_config(&dir)));
     assert!(blind_pages(&r).is_empty(), "{:?}", lines(&r));
     assert!(lines(&r).is_empty(), "{:?}", lines(&r));
+    assert!(log_lines(&r).iter().any(|l| l.contains("WAIT BLIND: store stopped for maintenance")), "{:?}", log_lines(&r));
 }
 
 #[test_id(t8j2pfo)]
