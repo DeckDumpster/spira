@@ -272,6 +272,17 @@ testenv container up --name "$CNAME" --checkout "$_al_mount" >&2 || {
     exit 2
 }
 
+# The installer registers the channel plugin through `claude`, whose stub in the image fails
+# every call, and doctor wants the root-owned managed settings.
+testenv container exec --name "$CNAME" --user root bash -c '
+set -e
+install -D -m 0644 /workspace/spira/claude-plugins/managed-settings.json /etc/claude-code/managed-settings.json
+printf "#!/bin/sh\n[ \"\$1\" = plugin ] && exit 0\nexit 127\n" > /usr/local/bin/claude
+' || {
+    printf 'acceptance-local: could not give the container a claude client and its managed settings\n' >&2
+    exit 2
+}
+
 _al_hostdb_port="${SPIRA_ACCEPTANCE_LOCAL_HOSTDB_PORT:-3307}"
 if ! testenv container exec --name "$CNAME" bash -c 'timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null; [ "$?" -ne 0 ]' _ "$_al_hostdb_port" >/dev/null 2>&1; then
     printf 'acceptance-local: the container can connect to 127.0.0.1:%s — the host database is reachable; refusing to run\n' \
