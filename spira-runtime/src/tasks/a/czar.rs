@@ -563,6 +563,8 @@ pub fn decide(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Ac
     (next, acts)
 }
 
+const GH_BUDGET_KEY: &str = "base-red:gh-budget";
+
 /// What one pass judged, for the topics.
 struct Judged {
     /// Each shadow line, by the key it was said of.
@@ -574,7 +576,7 @@ struct Judged {
 /// batch's keys when the batch closes and a pool's when the repo leaves; a repo's base it only
 /// skips while it cannot read it.
 fn open(next: &Carry, judged: &BTreeSet<String>, key: &str) -> bool {
-    let skipped = key.starts_with("base-red:") && key != "base-red:gh-budget";
+    let skipped = key.starts_with("base-red:") && key != GH_BUDGET_KEY;
     next.keys.get(key).is_some_and(|k| k.phase != Phase::Satisfied) && (skipped || judged.contains(key))
 }
 
@@ -582,7 +584,8 @@ fn open(next: &Carry, judged: &BTreeSet<String>, key: &str) -> bool {
 /// remedied with no line held was said before the topics were carried.
 fn standing(policy: &Policy, watch: &Watched, next: &Carry, judged: Judged) -> Vec<Standing> {
     let line_of = |key: &str, line: String| {
-        let subject = key.split_once(':').map_or("all", |(_, repo)| repo).to_string();
+        let repo = key.split_once(':').map(|(_, repo)| repo).filter(|_| key != GH_BUDGET_KEY);
+        let subject = repo.unwrap_or("all").to_string();
         (key.to_string(), Standing { id: key.to_string(), subject, line })
     };
     let mut held: BTreeMap<String, Standing> = watch.held.iter().filter(|h| open(next, &judged.keys, &h.id)).map(|h| (h.id.clone(), h.clone())).collect();
@@ -1406,5 +1409,12 @@ mod tests {
         let closed = Snapshot { open_batch: BTreeMap::from([("r".to_string(), Read::Observed(None))]), now_ms: NOW + 30_000, ..Snapshot::default() };
         let (carry, _) = decide(&policy(), &carry, &closed);
         assert!(!carry.watch.published.contains_key("r"), "{:?}", carry.watch);
+    }
+
+    #[test_id(tc3nhlv)]
+    #[test]
+    fn the_github_budgets_line_is_about_no_repo() {
+        let judged = Judged { would_said: vec![(GH_BUDGET_KEY.to_string(), "spent".to_string())], keys: BTreeSet::new() };
+        assert_eq!(standing(&policy(), &Watched::default(), &Carry::default(), judged)[0].subject, "all");
     }
 }

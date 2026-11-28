@@ -191,7 +191,9 @@ fn topics(next: &mut Carry, ev: &Event, cmds: &[Command]) -> Vec<Command> {
         out.extend(said.iter().map(|line| watch_topics::report(NAME, line, ev.at)));
         out.extend(watch_topics::say_again(NAME, &next.watch.published, ev.at));
     }
-    let page = next.paged.then(|| next.watch.kept("unreachable", "all", || said.first().map_or_else(|| format!("margin feed unreachable since {}", iso8601(next.unreachable.unwrap_or(ev.at) / 1000)), |l| l.to_string())));
+    // Only the overdue pass says the page; a sweep's lines are acts dropped.
+    let paging = said.first().filter(|_| ev.kind.tag == OVERDUE);
+    let page = next.paged.then(|| next.watch.kept("unreachable", "all", || paging.map_or_else(|| format!("margin feed unreachable since {}", iso8601(next.unreachable.unwrap_or(ev.at) / 1000)), |l| l.to_string())));
     out.extend(next.watch.pass(NAME, page.into_iter().collect(), ev.at));
     out.into_iter().map(Command::Effect).collect()
 }
@@ -322,5 +324,16 @@ mod tests {
         let [Command::Effect(spec)] = &published[..] else { panic!("one publish") };
         let change: watch_topics::Change = serde_json::from_str(&spec.input).unwrap();
         assert_eq!((spec.name.as_str(), change.event.map(|e| e.text)), (crate::watchers::WATCH_PUBLISH, Some("margin act k failed 20 times and is dropped until the next restart reads it again".to_string())));
+    }
+
+    #[test_id(ty0ut3z)]
+    #[test]
+    fn a_page_older_than_the_topics_is_not_worded_by_a_dropped_act() {
+        let spec = EffectSpec::keyed(DELIVER, "k", "", 1);
+        let carry = Carry { paged: true, unreachable: Some(1_000), failed: BTreeMap::from([("k".to_string(), Failed { spec, attempts: MAX_ATTEMPTS })]), ..Carry::default() };
+        let boot = event(BOOT, String::new());
+        let (mut next, cmds) = decide(&carry, &boot, None);
+        topics(&mut next, &boot, &cmds);
+        assert_eq!(next.watch.published["all"].text, "margin feed unreachable since 1970-01-01T00:00:01Z");
     }
 }

@@ -340,16 +340,34 @@ fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
     assert_eq!(broker.retained("watch/#"), vec![]);
 }
 
-/// The observes whose own answer needs a store or a config this fixture lacks: what each was
-/// asked with is published either way. One per way a row's observe input is built: the core
-/// table, a family table, and the family-B kit.
+/// Every condition row's observe. Its own answer needs a store, a config or a program this
+/// fixture lacks: what it was asked with is published either way.
 #[test_id(thatdrl)]
 #[test]
 fn a_new_process_says_each_observes_carried_condition_again() {
+    use spira_runtime::tasks::a::{czar, submission_provision};
     use spira_runtime::tasks::b::asks_verify;
-    use spira_runtime::tasks::e::watch_off_box as off_box;
+    use spira_runtime::tasks::e::{watch_ci_spill as ci_spill, watch_off_box as off_box, watch_store_unit as store_unit};
+    use spira_runtime::tasks::f::{intake_filings, intake_gh, persona_ops};
+    use spira_runtime::watchers::{brain_dirty, cr_cadence, design_asks, publish_backlog};
     let _env = testkit::env_read();
-    for (row, observe) in [("brain-dirty", spira_runtime::watchers::brain_dirty::OBSERVE), ("writer-grants", grants::OBSERVE), ("off-box", off_box::OBSERVE), (asks_verify::NAME, asks_verify::OBSERVE)] {
+    let rows = [
+        ("brain-dirty", brain_dirty::OBSERVE),
+        ("writer-grants", grants::OBSERVE),
+        ("design-asks", design_asks::OBSERVE),
+        ("publish-backlog", publish_backlog::OBSERVE),
+        ("cr-cadence", cr_cadence::OBSERVE),
+        (czar::NAME, czar::OBSERVE),
+        (submission_provision::NAME, submission_provision::OBSERVE),
+        (asks_verify::NAME, asks_verify::OBSERVE),
+        (off_box::INBOX_TAG, off_box::OBSERVE),
+        (ci_spill::INBOX_TAG, ci_spill::OBSERVE),
+        (store_unit::INBOX_TAG, store_unit::OBSERVE),
+        (intake_gh::NAME, intake_gh::OBSERVE),
+        (intake_filings::NAME, intake_filings::OBSERVE),
+        (persona_ops::NAME, persona_ops::OBSERVE),
+    ];
+    for (row, observe) in rows {
         let broker = Broker::up();
         let fx = service(&broker);
         let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);

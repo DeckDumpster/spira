@@ -684,4 +684,27 @@ mod tests {
         assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
         assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
     }
+
+    #[test_id(tv1qm8s)]
+    #[test]
+    fn the_operators_note_is_held_while_the_renewal_is_due_and_cleared_when_it_is_not() {
+        use std::sync::{Arc, Mutex};
+        let due = Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() };
+        let world = Arc::new(Mutex::new(serde_json::to_string(&due).unwrap()));
+        let seen = world.clone();
+        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
+            .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
+            .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))
+            .double(PASSWORD_WRITE, |_| Ok(String::new()))
+            .double(INBOX_APPEND, |l| Ok(l.into()));
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(3 * 86_400_000).unwrap();
+        let [set] = &watch_topics::asked(&rig)[..] else { panic!("one set: {:?}", watch_topics::asked(&rig)) };
+        assert_eq!(set.set["all"].text, "enable HTTPS certificates");
+        *world.lock().unwrap() = serde_json::to_string(&Snapshot { cert_days: Some(80), ..due }).unwrap();
+        rig.advance(86_400_000).unwrap();
+        assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
+    }
 }

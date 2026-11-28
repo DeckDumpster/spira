@@ -334,4 +334,34 @@ mod tests {
         let [event] = &events[..] else { panic!("one event: {events:?}") };
         assert_eq!(event.text, "CR 007 staged (scheduled): seal with cr seal --review 007");
     }
+
+    #[test_id(tejn65y)]
+    #[test]
+    fn a_failed_open_is_held_while_the_review_is_owed_and_cleared_when_it_is_not() {
+        use std::sync::{Arc, Mutex};
+        let owed = snap(vec![rev(1, Kind::Scheduled, State::Closed)]);
+        let world = Arc::new(Mutex::new(serde_json::to_string(&owed).unwrap()));
+        let seen = world.clone();
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone())).double(OPEN, |_| Err("no unit left".into()));
+        rig.clock.advance_to(DUE * 1000);
+        let (_, stream, kind) = CrCadence::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(cfg().interval_ms * 2).unwrap();
+        let held: Vec<_> = watch_topics::asked(&rig).into_iter().filter(|c| c.event.is_none()).collect();
+        let [set] = &held[..] else { panic!("one set while it keeps failing: {held:?}") };
+        assert_eq!(set.set["all"].text, "cr open --count 1 --scheduled failed: no unit left");
+        *world.lock().unwrap() = serde_json::to_string(&snap(vec![rev(2, Kind::Scheduled, State::Open)])).unwrap();
+        rig.advance(cfg().interval_ms).unwrap();
+        assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
+    }
+
+    #[test_id(tm34h0p)]
+    #[test]
+    fn a_successful_open_clears_the_failure() {
+        let mut watch = Watched::default();
+        watch.pass(NAME, after_open(&Watched::default(), Some(("why", "line"))), 1);
+        assert!(watch.published.contains_key("all"));
+        watch.pass(NAME, after_open(&watch, None), 2);
+        assert!(watch.published.is_empty());
+    }
 }

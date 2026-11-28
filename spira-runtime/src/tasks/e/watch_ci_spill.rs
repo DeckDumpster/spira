@@ -228,6 +228,10 @@ const NOREF: &str = "noref";
 /// repo's sha moved, so a repo not read this time keeps what it held.
 fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
     let mut held = vec![];
+    // Conditions counted past the byte bound across repos may be any unread repo's.
+    if snap.repos.iter().any(|r| r.ref_.is_some() && r.workflows.is_none()) {
+        held.extend(watch.held.iter().filter(|h| h.subject == "all" && watch_topics::counted(h).is_some()).cloned());
+    }
     for repo in &snap.repos {
         let violations_held = || watch.held.iter().filter(|h| h.subject == repo.name && h.id != NOREF).cloned();
         let Some(ref_) = &repo.ref_ else {
@@ -379,7 +383,7 @@ impl Handler for WatchCiSpill {
             let (mut next, mut acts) = decide(carry, snap, now, config);
             let held = standing(&carry.watch, snap);
             acts.extend(next.watch.pass(INBOX_TAG, held, now));
-            next.watch.seeded = true;
+            next.watch.seeded |= snap.repos.iter().all(|r| r.ref_.is_none() || r.workflows.is_some());
             (next, acts)
         })
     }
@@ -442,5 +446,15 @@ mod tests {
         watch.pass(INBOX_TAG, standing(&watch, &back), 3);
         assert!(watch.published["r"].text.contains("provision has no spill"), "{watch:?}");
         assert!(!watch.published["r"].text.contains("no resolvable landing ref"), "{watch:?}");
+    }
+
+    #[test_id(tcfh8mm)]
+    #[test]
+    fn a_repo_whose_workflows_could_not_be_read_is_read_again_until_it_is() {
+        let task = WatchCiSpill::new(Config { repo_map: String::new(), inbox: String::new() });
+        let unread = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
+        let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&unread).unwrap());
+        let seeded = rig.journaled().iter().rev().find(|e| e.kind.tag == STATE).is_some_and(|e| serde_json::from_str::<Carry>(&e.kind.body).unwrap().watch.seeded);
+        assert!(!seeded);
     }
 }

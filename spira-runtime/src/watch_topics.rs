@@ -120,7 +120,9 @@ impl Watched {
         carried(row, &self.published)
     }
 
-    /// The pass at `now_ms` over everything that holds, [`bounded`]: see [`stand`].
+    /// The pass at `now_ms` over everything that holds, [`bounded`]: see [`stand`]. The caller
+    /// chooses each line, with [`kept`](Watched::kept) where the held one stands, since a row may
+    /// also replace one; [`keep`] is for a row that never does.
     pub fn pass(&mut self, row: &str, held: Vec<Standing>, now_ms: u64) -> Option<EffectSpec> {
         self.held = bounded(held);
         stand(row, &mut self.published, &self.held, now_ms)
@@ -140,6 +142,13 @@ fn cut(line: &mut String, most: usize) {
     }
 }
 
+const MORE: &str = "more/";
+
+/// How many conditions `c` stands for, when it is the count of those past the bound.
+pub fn counted(c: &Standing) -> Option<usize> {
+    c.id.strip_prefix(MORE).and_then(|n| n.parse().ok())
+}
+
 /// `held` inside [`HELD_BYTES`]: long lines are cut, and the conditions past the bound become a
 /// last one counting them, on their subject if they share one, else on `all`.
 fn bounded(held: Vec<Standing>) -> Vec<Standing> {
@@ -157,7 +166,8 @@ fn bounded(held: Vec<Standing>) -> Vec<Standing> {
     }
     if let Some(first) = over.first() {
         let subject = if over.iter().all(|c| c.subject == first.subject) { first.subject.clone() } else { "all".into() };
-        kept.push(Standing { id: format!("more/{}", over.len()), subject, line: format!("and {} more", over.len()) });
+        let n: usize = over.iter().map(|c| counted(c).unwrap_or(1)).sum();
+        kept.push(Standing { id: format!("{MORE}{n}"), subject, line: format!("and {n} more") });
     }
     kept
 }
