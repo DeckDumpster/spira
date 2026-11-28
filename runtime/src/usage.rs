@@ -293,6 +293,29 @@ fn pids(dir: &Path) -> Vec<String> {
     out
 }
 
+/// What a cumulative counter gained since `before`. One that went down was reset under a reused
+/// cgroup path, so all it holds is new.
+pub fn increase(now: u64, before: u64) -> u64 {
+    if now < before {
+        now
+    } else {
+        now - before
+    }
+}
+
+/// The `comm` of every process in the cgroup at `cgroup` (a path under the cgroup2 mount, as
+/// [`UnitCounters::cgroup`] names it) and in the cgroups below it.
+pub fn comms(roots: &Roots, cgroup: &str) -> Vec<String> {
+    pids(&roots.cgroup.join(cgroup)).iter().map(|pid| read(&roots.proc_dir.join(pid).join("comm")).trim().to_string()).collect()
+}
+
+/// The bytes the whole host has written to every device, from the root cgroup's `io.stat`;
+/// `None` when it names none.
+pub fn host_write_bytes(roots: &Roots) -> Option<u64> {
+    let lines = io_stat(&read(&roots.cgroup.join("io.stat")));
+    (!lines.is_empty()).then(|| lines.iter().map(|(_, _, w)| w).sum())
+}
+
 /// The cgroup's own counters, its disks named through `named`.
 fn counters(dir: &Path, named: &dyn Fn(&str) -> (String, String, String), s: &mut Sample) {
     s.cpu_usec = cpu_usage_usec(&read(&dir.join("cpu.stat"))).unwrap_or(0);

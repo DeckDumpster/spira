@@ -23,6 +23,9 @@ pub struct Cond {
 pub enum Reading {
     Unknown,
     Standing(Vec<Cond>),
+    /// As `Standing`, with the keys of conditions still crossed but accounted for: nothing new
+    /// is filed for one and its sustain window restarts, and one already filed is not cleared.
+    Holding { standing: Vec<Cond>, held: Vec<String> },
 }
 
 pub struct Ctx<'a> {
@@ -107,9 +110,13 @@ fn unreadable(unread: &Path, k: &str, probe: &str, what: &str, err: &str) -> boo
 }
 
 pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
-    let Reading::Standing(conds) = reading else {
-        log(&format!("watchtower: conditions: {probe} could not read — nothing filed or cleared"));
-        return;
+    let (conds, held) = match reading {
+        Reading::Standing(conds) => (conds, Vec::new()),
+        Reading::Holding { standing, held } => (standing, held),
+        Reading::Unknown => {
+            log(&format!("watchtower: conditions: {probe} could not read — nothing filed or cleared"));
+            return;
+        }
     };
     let filed_dir = dir(ctx, "filed", probe);
     let pending_dir = dir(ctx, "pending", probe);
@@ -165,7 +172,8 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
     for k in names(&pending_dir).difference(&standing) {
         let _ = std::fs::remove_file(pending_dir.join(k));
     }
-    for k in names(&filed_dir).difference(&standing) {
+    let held: BTreeSet<String> = held.iter().map(|k| safe(k)).collect();
+    for k in names(&filed_dir).difference(&standing).filter(|k| !held.contains(*k)) {
         let marker = filed_dir.join(k);
         let Ok(reference) = std::fs::read_to_string(&marker) else { continue };
         let cleared = (ctx.clear)(ctx.incident_sh, ctx.run, reference.trim());
