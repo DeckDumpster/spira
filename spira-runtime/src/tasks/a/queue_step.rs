@@ -64,15 +64,20 @@
 //! | Pushing | `effect.timed_out`, lost at a restart | Pushing | `queue.step.push`, the same input |
 //! | Landing | `effect.succeeded` | Cutting | `queue.step.close_bead`, `queue.step.cut_wanted` |
 //! | Landing | `effect.timed_out`, lost at a restart | Landing | `queue.step.land`, the same input |
-//! | Judging | `unit.ran{ok, id=}` | Cutting | `queue.step.record` (judgement id, `:2167`) |
+//! | Judging | `unit.ran{ok, id=}` | Cutting | `queue.step.record` (judgement id, `:2167`); the batch is not settled |
 //! | Judging | `unit.ran{fail}` / deadline | Idle | `queue.step.notify`, once per batch; the next tick observes it again |
 //! | Judging | `queue.step.judgement` lost at a restart | Judging | — (`unit.facts` or the cap ends the leg) |
-//! | Settling | outcome | Cutting | — |
+//! | Settling | outcome of `reconcile`, `sweep` or `notify` | Cutting | — |
+//! | Settling | outcome of `queue.step.rerun` | Idle | —; the batch is not settled |
 //! | Cutting | emitted | Publishing (`queue.local`) / Idle | `queue.step.publish_wanted` |
 //! | Publishing | emitted | Idle | — |
 //! | Waiting | next tick | Observing | — |
 //!
 //! Any other (state, event) pair is refused naming the state (T3).
+//!
+//! A verdict leg or a re-run leaves its batch unsettled: later observes act on what it came to. A
+//! record carrying `judgement` is left alone in both modes, and one batch's verdict legs start at
+//! least `CADENCE_MS` apart.
 //!
 //! ## Act
 //!
@@ -224,6 +229,9 @@ pub struct OpenBatch {
     pub owner: String,
     #[serde(default)]
     pub flip: Flip,
+    /// The record carries `judgement`, in either mode.
+    #[serde(default)]
+    pub judged: bool,
 }
 
 /// What the flip rerun asks of this task for an open forge batch (queue/DESIGN-verdict.md §2.2).
@@ -364,6 +372,8 @@ pub enum Trigger {
     JudgementRanOk,
     JudgementRanFailed,
     Outcome,
+    /// The re-run's own outcome: what it comes to is the same batch's later check.
+    RerunAnswered,
     EmittedLocal,
     EmittedForge,
     Emitted,
@@ -394,6 +404,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Judging, Trigger::JudgementRanOk, State::Cutting),
     (State::Judging, Trigger::JudgementRanFailed, State::Idle),
     (State::Settling, Trigger::Outcome, State::Cutting),
+    (State::Settling, Trigger::RerunAnswered, State::Idle),
     (State::Cutting, Trigger::EmittedLocal, State::Publishing),
     (State::Cutting, Trigger::EmittedForge, State::Idle),
     (State::Publishing, Trigger::Emitted, State::Idle),
@@ -411,8 +422,8 @@ pub struct RepoCarry {
     pub alarmed_head: Option<String>,
     /// The check last recorded, so `Waiting` records only on change.
     pub last_check: Check,
-    /// The batch this machine is acting on, as `id:version`, and the last one it settled: a
-    /// settled batch the projection still shows is not acted on twice.
+    /// The batch this machine is acting on, as `id:version`, and the last one it settled (landed,
+    /// reconciled, swept or told): a settled batch the projection still shows is not acted on twice.
     #[serde(default)]
     pub batch: Option<String>,
     #[serde(default)]
@@ -422,6 +433,9 @@ pub struct RepoCarry {
     pub leg: Option<String>,
     #[serde(default)]
     pub leg_at_ms: u64,
+    /// The batch that last leg was for, as `id:version`; kept after the leg ends to space the next.
+    #[serde(default)]
+    pub leg_batch: Option<String>,
     /// The base the judged batch was read on, for the cut its green judgement wants.
     #[serde(default)]
     pub base: String,
@@ -547,6 +561,18 @@ impl Machine<'_> {
         self.acts.push(Step { key: format!("{}/{subject}/{head}", self.repo), subject, body, head: head.into(), ..self.step_of() }.act(NOTIFY));
     }
 
+    /// The batch is done with: it is not acted on again.
+    fn settle(&mut self) {
+        self.rc.settled = self.rc.batch.take().or(self.rc.settled.take());
+        self.rc.leg = None;
+    }
+
+    /// The batch may still be open: the next observe reads it again.
+    fn release(&mut self) {
+        self.rc.batch = None;
+        self.rc.leg = None;
+    }
+
     /// `Cutting` and on: a cut is wanted, and a local repo's publish after it.
     fn cut(&mut self, base: &str) {
         let input = serde_json::json!({ "repo": self.repo, "mode": self.mode }).to_string();
@@ -558,8 +584,6 @@ impl Machine<'_> {
         } else {
             self.go(Trigger::EmittedForge);
         }
-        self.rc.settled = self.rc.batch.take().or(self.rc.settled.take());
-        self.rc.leg = None;
     }
 
     fn judgement_failed(&mut self, why: &str) {
@@ -571,8 +595,7 @@ impl Machine<'_> {
             self.rc.failed_said = self.rc.batch.clone();
         }
         // Never settled: a still-red batch must be driven again.
-        self.rc.batch = None;
-        self.rc.leg = None;
+        self.release();
         self.rc.base.clear();
         self.rc.mode.clear();
     }
@@ -587,6 +610,8 @@ impl Machine<'_> {
             let base = std::mem::take(&mut self.rc.base);
             self.rc.mode.clear();
             self.cut(&base);
+            // Never settled: the pass also exits 0 with the batch open (a re-run in flight, a busy lock).
+            self.release();
         } else {
             self.judgement_failed("the queue's verdict pass on a red batch failed; the next tick drives it again");
         }
@@ -632,7 +657,7 @@ impl Machine<'_> {
             self.rc.last_check = repo.check;
             return;
         }
-        if b.flip == Flip::Judged && !ended {
+        if (b.judged || b.flip == Flip::Judged) && !ended {
             self.rc.batch = None;
             self.go(Trigger::Nothing);
             self.rc.last_check = repo.check;
@@ -662,11 +687,17 @@ impl Machine<'_> {
                 self.go(Trigger::CheckGreenBaseMoved);
                 self.acts.push(Step { key: format!("{}/{}", self.repo, self.now_ms), ..at }.act(SWEEP));
             }
+            // A settle wake comes far sooner than the cadence.
+            Check::Red if self.rc.leg_batch == self.rc.batch && self.now_ms.saturating_sub(self.rc.leg_at_ms) < CADENCE_MS => {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
             Check::Red => {
                 self.go(Trigger::CheckRedBatcherOwned);
                 let unit = unit_key(self.repo, &format!("{}/{}", b.id, b.sealed_head), "judgement", 1);
                 self.rc.leg = Some(unit.clone());
                 self.rc.leg_at_ms = self.now_ms;
+                self.rc.leg_batch = self.rc.batch.clone();
                 self.rc.base = repo.base_sha.clone();
                 self.rc.mode = self.mode.clone();
                 self.acts.push(Step { key: unit.clone(), unit, ..at }.act(JUDGEMENT));
@@ -710,6 +741,7 @@ impl Machine<'_> {
                     self.acts.push(Step { bead: m.clone(), key: format!("{m}/{}", s.head), ..s.clone() }.act(CLOSE_BEAD));
                 }
                 self.cut(&s.head);
+                self.settle();
             }
             (State::Landing, LAND) => {
                 self.go(Trigger::EffectFailed);
@@ -717,9 +749,14 @@ impl Machine<'_> {
                 self.rc.batch = None;
             }
             (State::Judging, JUDGEMENT) if !ok => self.judgement_failed(&format!("the judgement did not start: {}", body.trim())),
-            (State::Settling, RECONCILE | SWEEP | RERUN | NOTIFY) => {
+            (State::Settling, RERUN) => {
+                self.go(Trigger::RerunAnswered);
+                self.release();
+            }
+            (State::Settling, RECONCILE | SWEEP | NOTIFY) => {
                 self.go(Trigger::Outcome);
                 self.cut(&s.head);
+                self.settle();
             }
             _ => {}
         }
@@ -939,6 +976,7 @@ pub mod edge {
                 batcher_owned: r.get("owner") == Some("batcher"),
                 owner: r.get("owner").unwrap_or_default().to_string(),
                 flip: super::Flip::No,
+                judged: flip_record.judged,
                 id: r.id,
                 }
             });
