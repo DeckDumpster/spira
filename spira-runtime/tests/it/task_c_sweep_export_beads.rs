@@ -251,13 +251,15 @@ fn a_170_mb_render_is_written_inside_its_deadline_and_never_recorded() {
     held.hold((*render).clone());
     let wiki = testkit::TempDir::new("export-beads-big");
     let root = wiki.path().to_str().unwrap().to_string();
-    let took = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let answered = std::sync::Arc::new(std::sync::Mutex::new(None));
     let snap = Snapshot { render_sha: render.sha.clone(), render_beads: beads, mirror_bytes_sha: "old".into(), ..Snapshot::default() };
-    let (writes, timed) = (held.clone(), took.clone());
+    let (writes, kept) = (held.clone(), answered.clone());
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, kit::cycling(vec![snap], 1)).double(task::WRITE, move |input| {
-        let began = std::time::Instant::now();
-        let answer = task::write(&lc_double(), &root, &writes, input, 0);
-        *timed.lock().unwrap() = Some((began.elapsed(), answer.clone()));
+        let (done, returned) = std::sync::mpsc::channel();
+        let (root, writes, sha) = (root.clone(), writes.clone(), input.to_string());
+        std::thread::spawn(move || done.send(task::write(&lc_double(), &root, &writes, &sha, 0)));
+        let answer = returned.recv_timeout(WRITE_DEADLINE).unwrap_or_else(|e| Err(format!("the write was cut at its Act deadline: {e}"))); // clock-safe: the effect's own cutoff; the write's return is the signal waited on
+        *kept.lock().unwrap() = Some(answer.clone());
         answer
     });
     let (_, stream, kind) = H::boot();
@@ -268,9 +270,7 @@ fn a_170_mb_render_is_written_inside_its_deadline_and_never_recorded() {
     assert!(r.requested().iter().any(|q| q.name == task::WRITE && q.input == render.sha));
     let biggest = r.journaled().iter().map(|e| e.kind.body.len()).max().unwrap();
     assert!(biggest <= 4096, "a journaled body of {biggest} bytes");
-    let (elapsed, answer) = took.lock().unwrap().clone().expect("the real write ran");
-    assert_eq!(answer, Ok(render.sha.clone()));
-    assert!(elapsed < WRITE_DEADLINE, "the write took {elapsed:?}");
+    assert_eq!(answered.lock().unwrap().clone().expect("the real write ran"), Ok(render.sha.clone()));
     assert!(std::fs::read(wiki.path().join(task::REL)).unwrap() == render.text.as_bytes(), "the mirror differs from the render");
     let manifest = std::fs::read_to_string(wiki.path().join(task::MANIFEST)).unwrap();
     assert!(manifest.contains(&format!("{beads} beads, newest created 2026-01-02T03:04:05Z.")), "{manifest}");
