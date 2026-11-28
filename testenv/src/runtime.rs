@@ -290,7 +290,11 @@ fn st_signal(st: &std::process::ExitStatus) -> i32 {
 }
 
 fn read_lossy(p: &Path) -> String {
-    String::from_utf8_lossy(&fs::read(p).unwrap_or_default()).into_owned()
+    let mut buf = Vec::new();
+    if let Ok(mut f) = File::open(p) {
+        let _ = std::io::copy(&mut f, &mut buf);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// How much longer than podman's own CLI we wait for conmon's exit file before giving up
