@@ -55,6 +55,7 @@ pub struct Fake {
     pub tmpfs: RefCell<Vec<PathBuf>>,
     pub unnamed_roots: RefCell<Vec<String>>,
     pub placements: RefCell<Vec<(String, PathBuf, crate::ports::Placement)>>,
+    pub mounted_disks: RefCell<Result<Vec<String>, String>>,
     pub daemon_bases: RefCell<Vec<String>>,
     pub hooks_path: RefCell<Option<String>>,
     pub env_provided: RefCell<Vec<String>>,
@@ -113,6 +114,7 @@ impl Default for Fake {
             tmpfs: RefCell::new(Vec::new()),
             placements: RefCell::new(Vec::new()),
             unnamed_roots: RefCell::new(Vec::new()),
+            mounted_disks: RefCell::new(Err("no fixture".into())),
             daemon_bases: RefCell::new(Vec::new()),
             hooks_path: RefCell::new(None),
             env_provided: RefCell::new(Vec::new()),
@@ -261,6 +263,9 @@ impl World for Fake {
     }
     fn placement_of(&self, p: &Path) -> crate::ports::Placement {
         self.placements.borrow().iter().find(|(_, q, _)| q == p).map(|(_, _, v)| v.clone()).unwrap_or_else(|| crate::ports::Placement::Unresolved("no fixture".into()))
+    }
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        self.mounted_disks.borrow().clone()
     }
     fn on_tmpfs(&self, p: &Path) -> bool {
         self.tmpfs.borrow().iter().any(|t| p.starts_with(t))
@@ -756,12 +761,48 @@ fn disk_placement_fails_a_root_on_the_root_fs_and_reports_every_root() {
         ("SPIRA_DOLT_DATA".into(), "srv/gone".into(), Unresolved("no such file".into())),
     ];
     f.unnamed_roots.borrow_mut().push("SPIRA_GATE_TARGET_ROOT".into());
+    *f.mounted_disks.borrow_mut() = Ok(vec!["sda".into(), "sdb".into()]);
     let lines = check_disk_placement(&f);
     assert_eq!(levels(&lines), vec![Level::Fail, Level::Ok, Level::Warn, Level::Warn]);
     assert!(lines[3].msg.contains("cannot tell"), "{:?}", lines[3].msg);
     assert!(lines[0].msg.contains("podman graphroot") && lines[0].msg.contains("home/x/boot/storage") && lines[0].msg.contains("mapper-root"), "{:?}", lines[0].msg);
     assert!(lines[0].detail.as_deref().unwrap_or("").contains("disk-model"));
     assert!(lines[2].msg.contains("cannot tell"), "{:?}", lines[2].msg);
+}
+
+fn store_root_on_root_fs(disks: Result<Vec<String>, String>) -> Line {
+    let f = Fake::default();
+    let on_root = crate::ports::Placement::OnRoot { canonical: "home/x/.local/share/spira/run".into(), source: "dev-root".into() };
+    *f.placements.borrow_mut() = vec![("SPIRA_LC_STORE_PATH (directory)".into(), "home/x/.local/share/spira/run".into(), on_root)];
+    *f.mounted_disks.borrow_mut() = disks;
+    let mut lines = check_disk_placement(&f);
+    assert_eq!(lines.len(), 1);
+    lines.remove(0)
+}
+
+#[test_id(tblstue)]
+#[test]
+fn disk_placement_passes_a_root_on_the_root_fs_when_the_machine_mounts_one_disk() {
+    let line = store_root_on_root_fs(Ok(vec!["vda".into()]));
+    assert_eq!(line.level, Level::Ok, "{:?}", line.msg);
+    assert_eq!(line.msg, "SPIRA_LC_STORE_PATH (directory) is on the root filesystem; this machine mounts one disk (vda), so there is none to place it on");
+}
+
+#[test_id(tii09gy)]
+#[test]
+fn disk_placement_fails_a_root_on_the_root_fs_when_another_disk_is_mounted() {
+    let line = store_root_on_root_fs(Ok(vec!["sda".into(), "sdb".into()]));
+    assert_eq!(line.level, Level::Fail);
+    assert_eq!(line.msg, "SPIRA_LC_STORE_PATH (directory) resolves onto the root filesystem: home/x/.local/share/spira/run (on dev-root)");
+    assert!(line.detail.as_deref().unwrap_or("").contains("disk-model"));
+}
+
+#[test_id(t40gz44)]
+#[test]
+fn disk_placement_fails_a_root_on_the_root_fs_when_the_disks_cannot_be_read() {
+    let line = store_root_on_root_fs(Err("cannot read the mount table: denied".into()));
+    assert_eq!(line.level, Level::Fail);
+    assert_eq!(line.msg, "SPIRA_LC_STORE_PATH (directory) resolves onto the root filesystem and doctor cannot tell whether another disk exists: cannot read the mount table: denied");
 }
 
 #[test_id(tc2swle)]

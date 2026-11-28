@@ -146,6 +146,9 @@ pub trait World {
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)>;
     /// Where `p` lands once symlinks are followed, against the root filesystem.
     fn placement_of(&self, p: &Path) -> Placement;
+    /// The kernel names of the whole disks this machine mounts filesystems from, the disk under
+    /// `/` among them; Err says which read left that uncountable.
+    fn mounted_disks(&self) -> Result<Vec<String>, String>;
 
     /// Every process holding a file open for writing, or building into a `CARGO_TARGET_DIR`,
     /// on the root filesystem right now.

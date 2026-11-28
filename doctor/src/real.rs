@@ -481,6 +481,10 @@ impl World for Real {
         judge_placement(p, Path::new(system_paths::ROOT), &mounts)
     }
 
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        runtime::usage::mounted_disks(&Path::new(system_paths::PROC_SELF).join("mountinfo"), Path::new(system_paths::SYS))
+    }
+
     fn root_writers(&self) -> RootScan {
         scan_root_writers(Path::new(system_paths::PROC), Path::new(system_paths::ROOT), std::process::id())
     }

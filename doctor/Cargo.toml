@@ -15,13 +15,14 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-config/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "system-paths/integration", "runtime/integration", "testkit/integration", "spira-test-id/integration"]
 [package.metadata.spira]
 test-bins = ["spira-config"]
 
 [dependencies]
 spira-config = { path = "../spira-config" }
 system-paths = { path = "../system-paths" }
+runtime = { path = "../runtime" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
