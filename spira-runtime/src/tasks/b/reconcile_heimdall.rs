@@ -38,7 +38,7 @@
 //! - `heimdall::hosted::classify(&readings, &thresholds)`
 //! - `heimdall::hosted::step`, which is `heimdall::reconcile::step_keys` with `confirm=2, clear=2, refresh=3600` and its counters saturated
 //!
-//! With the gate rows unread, `heimdall::streak::hold` keeps a raised streak firing.
+//! With the gate rows unread, `heimdall::streak::hold` keeps a raised streak firing. The raised keys are the listed rows, or, with the list unread too, those the carry holds raised.
 //!
 //! **Carry** is [`Carry`]: per-key counters ([`KeyState`]), the alarms and the broker outage. It is the journaled `reconcile.heimdall.state` Emit, written only when it changes.
 //!
@@ -254,8 +254,13 @@ fn optional(cfg: &Cfg, key: &str) -> Option<i64> {
     cfg.get(key).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0)
 }
 
+/// Whether the carry holds the key's alert as raised.
+fn raised(phase: Phase) -> bool {
+    matches!(phase, Phase::Firing | Phase::Unseen | Phase::Refreshed)
+}
+
 fn to_heimdall(k: &KeyState) -> heimdall::state::KeyState {
-    let firing = matches!(k.phase, Phase::Firing | Phase::Unseen | Phase::Refreshed);
+    let firing = raised(k.phase);
     heimdall::state::KeyState { state: if firing { "firing" } else { "clear" }.into(), seen: k.seen.into(), unseen: k.unseen.into(), since: 0, first: k.first.map_or(0, |ms| (ms / 1000) as i64), flaps: k.flaps.into(), bead: k.bead.clone().unwrap_or_default(), refreshed: k.refreshed.map_or(0, |ms| (ms / 1000) as i64) }
 }
 
@@ -323,7 +328,9 @@ fn unread(snap: &Snapshot, key: &str) -> bool {
 /// retried by the next refresh: a closed row reads as closed by hand only once its flaps exceed
 /// the key's `row_flaps`, which the store bumps when a raise lands. A key carried with no
 /// `row_flaps` cannot be told apart over an older row, and it is skipped. Both writes are decided
-/// against the listed rows, so with the list unread (`conditions_unread`) they are held.
+/// against the listed rows, so with the list unread (`conditions_unread`) they are held. With the
+/// gate rows unread, a raised streak is held: raised as the list says, or as the carry says when
+/// the list is unread.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let snap = match input {
         Input::Observed(s) => s,
@@ -347,7 +354,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     let now = (now_ms / 1000) as i64;
     let mut firing = heimdall::hosted::classify(&readings(cfg, snap, now), &th);
     if snap.gate_runs_unread {
-        heimdall::streak::hold(&snap.alert_rows, &mut firing);
+        let held: Vec<String> = if snap.conditions_unread { carry.keys.iter().filter(|(_, k)| raised(k.phase)).map(|(key, _)| key.clone()).collect() } else { snap.alert_rows.clone() };
+        heimdall::streak::hold(&held, &mut firing);
     }
     let alarms = heimdall::alarm::step(&carry.alarms, &firing, |key| unread(snap, key), now);
     let announce = (!alarms.is_empty()).then(|| act(ALARMS, format!("heimdall/alarms/{now}"), &alarms, ALARMS_DEADLINE_MS, true)).transpose()?;
