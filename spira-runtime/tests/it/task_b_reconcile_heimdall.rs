@@ -975,6 +975,27 @@ fn a_streak_held_unread_still_clears_once_the_gate_rows_are_read_without_it() {
     assert_eq!(r.store.state(STREAK), Some((false, 1)), "{:?}", r.wrote);
 }
 
+#[test_id(tmebbup)]
+#[test]
+fn a_streak_one_miss_from_clearing_is_held_while_the_gate_section_and_the_list_are_unread() {
+    let mut r = Passes::new();
+    r.ticks(2, gated(&reds(&["a", "b", "c", "d"], CARGO)));
+    r.tick(quiet);
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "positive control: raised, with one miss");
+    r.store.saturate_list(true);
+    r.ticks(CLEAR_PASSES + 2, gate_unread);
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "{:?}", r.wrote);
+    assert_eq!(streak_clears(&r), Vec::<&String>::new());
+}
+
+#[test_id(tttq0vi)]
+#[test]
+fn a_streak_clears_on_read_gate_rows_while_the_list_is_still_unread() {
+    let mut r = raised_streak_through_unread_gates_and_list();
+    r.ticks(CLEAR_PASSES, quiet);
+    assert_eq!(r.store.state(STREAK), Some((false, 1)), "{:?}", r.wrote);
+}
+
 // covers: UC-ops-detection-remediation-19
 #[test_id(tlqn5pw)]
 #[test]
