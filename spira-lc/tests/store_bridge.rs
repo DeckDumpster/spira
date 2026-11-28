@@ -313,8 +313,8 @@ fn ask_words<'a>(id: &'a str, exit: &'a str) -> Vec<&'a str> {
     words
 }
 
-fn open_ask(work_bead: Value) -> Value {
-    json!({"state": "OPEN", "subject": null, "class": null, "work_bead": work_bead, "default": null, "at": PINNED_NOW})
+fn open_ask(work_bead: Value, subject: Value) -> Value {
+    json!({"state": "OPEN", "subject": subject, "class": null, "work_bead": work_bead, "default": null, "at": PINNED_NOW})
 }
 
 fn closed_ask(exit: &str) -> Value {
@@ -330,12 +330,13 @@ fn ask_is_retained_until_closed_by(exit: &str) {
     let broker = Broker::up();
     let server = bridged(&broker);
     let mut watching = Subscriber::to(broker.socket(), &["ask/#"]);
-    let (code, out) = server.call(&["create-ask", "sp-a", "--work-bead", "sp-w"]);
+    let (code, out) = server.call(&["create-ask", "sp-a", "--work-bead", "sp-w", "--subject", "Which way?"]);
     assert_eq!(code, 0, "{out}");
 
-    assert_eq!(next(&mut watching), ("ask/sp-a".into(), open_ask(json!("sp-w"))));
+    let open = open_ask(json!("sp-w"), json!("Which way?"));
+    assert_eq!(next(&mut watching), ("ask/sp-a".into(), open.clone()));
     let mut late = Subscriber::to(broker.socket(), &["ask/sp-a"]);
-    assert_eq!(next(&mut late).1, open_ask(json!("sp-w")), "retained for a later subscriber");
+    assert_eq!(next(&mut late).1, open, "retained for a later subscriber");
 
     let (code, out) = server.call(&ask_words("sp-a", exit));
     assert_eq!(code, 0, "{out}");
@@ -372,7 +373,7 @@ fn a_restarted_broker_is_handed_every_open_ask_again_and_no_closed_one() {
     let mut broker = Broker::up();
     let server = bridged(&broker);
     for id in ["sp-aone", "sp-atwo", "sp-agone"] {
-        let (code, out) = server.call(&["create-ask", id]);
+        let (code, out) = server.call(&["create-ask", id, "--subject", id]);
         assert_eq!(code, 0, "{out}");
     }
     let (code, out) = server.call(&ask_words("sp-agone", "withdrawn"));
@@ -397,7 +398,7 @@ fn a_restarted_broker_is_handed_every_open_ask_again_and_no_closed_one() {
         }
     }
     assert_eq!(again.keys().collect::<Vec<_>>(), ["ask/sp-alast", "ask/sp-aone", "ask/sp-atwo"]);
-    assert_eq!(again["ask/sp-aone"], open_ask(Value::Null));
+    assert_eq!(again["ask/sp-aone"], open_ask(Value::Null, json!("sp-aone")));
 }
 
 #[test_id(tmi8gx3)]

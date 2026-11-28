@@ -3,7 +3,8 @@ use std::cell::Cell;
 use lifecycle::ask::{AskEventKind, AskState};
 use lifecycle::bead::HoldKind;
 use runtime::ports::VirtualClock;
-use state_store::{Config, Contract, MemBackend, Ports, Request};
+use serde_json::{json, Value};
+use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
 
 use super::{AskClose, Store};
 use crate::callers::{self, Machine};
@@ -73,6 +74,14 @@ impl Rig {
         );
         assert_eq!(held.code, 0, "{held:?}");
         self.ok(&["create-ask", "sp-q", "--work-bead", "sp-w"]);
+    }
+
+    /// `show-ask`'s `subject`, which must be a field of its answer even when null.
+    fn shown_subject(&self, id: &str) -> Value {
+        let (rc, out) = self.lc_args(&["show-ask".to_string(), id.to_string()]);
+        assert_eq!(rc, 0, "{out}");
+        let shown: Value = serde_json::from_str(&out).unwrap();
+        shown.get("subject").expect("show-ask has a subject field").clone()
     }
 
     fn holds(&self) -> Vec<HoldKind> {
@@ -152,13 +161,43 @@ fn a_close_that_loses_the_race_publishes_nothing_of_the_ask() {
 fn a_replayed_create_of_a_since_closed_ask_publishes_nothing() {
     let r = Rig::new();
     let req = r.req();
-    r.s.create_ask("sp-q", None, AT, &req).unwrap();
+    r.s.create_ask("sp-q", None, None, AT, &req).unwrap();
     let closed = r.s.close_ask("sp-q", answer(), "test", "m-1", AT, &r.req());
     assert_eq!(closed.unwrap(), AskClose::Closed);
     let (outbox, published) = Outbox::captured();
     r.s.set_bridge(outbox);
 
-    r.s.create_ask("sp-q", None, AT, &req).unwrap();
+    r.s.create_ask("sp-q", None, None, AT, &req).unwrap();
 
     assert_eq!(published(), []);
+}
+
+#[test_id(trix31x)]
+#[test]
+fn show_ask_returns_the_subject_the_ask_was_created_with() {
+    let r = Rig::new();
+    r.ok(&["create-ask", "sp-q", "--subject", "Which way?"]);
+    assert_eq!(r.shown_subject("sp-q"), json!("Which way?"));
+}
+
+#[test_id(tiaoemg)]
+#[test]
+fn show_ask_has_a_null_subject_for_an_ask_created_without_one() {
+    let r = Rig::new();
+    r.ok(&["create-ask", "sp-q"]);
+    r.ok(&["create-ask", "sp-e", "--subject", ""]);
+    assert_eq!(r.shown_subject("sp-q"), Value::Null);
+    assert_eq!(r.shown_subject("sp-e"), Value::Null);
+}
+
+#[test_id(t7om4km)]
+#[test]
+fn an_ask_stored_before_asks_had_subjects_reads_with_a_null_one() {
+    let r = Rig::new();
+    let mut old = serde_json::to_value(lifecycle::ask::AskRow::open("sp-q", None)).unwrap();
+    old["opened_at"] = json!(AT);
+    r.s.contract()
+        .create(&crate::control::keys::ask("sp-q"), Object::new(old), &r.req())
+        .unwrap();
+    assert_eq!(r.shown_subject("sp-q"), Value::Null);
 }

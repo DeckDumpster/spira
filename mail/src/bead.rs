@@ -36,7 +36,7 @@ pub trait Bd {
     /// Close `id` through the lifecycle machine (`spira-lc close`, sp-3fue0j) — never bd.
     fn close(&self, id: &str, reason: &str) -> Result<(), LcError>;
     /// Open `id` on the ask machine (never the bead machine), linked to `work_bead` when non-empty.
-    fn ensure_ask(&self, id: &str, work_bead: &str) -> Result<(), String>;
+    fn ensure_ask(&self, id: &str, work_bead: &str, subject: &str) -> Result<(), String>;
 }
 
 /// The store, through its `content` door: every verb mail sends goes there ([`door`]), and a
@@ -91,8 +91,8 @@ pub fn send(lc: &spira_store::lc_call::LcClient, args: &[String], stdin: Option<
 }
 
 impl Bd for BdCli {
-    fn ensure_ask(&self, id: &str, work_bead: &str) -> Result<(), String> {
-        spira_store::lifecycle_row::create_ask(id, work_bead)
+    fn ensure_ask(&self, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+        spira_store::lifecycle_row::create_ask(id, work_bead, subject)
     }
     fn close(&self, id: &str, reason: &str) -> Result<(), LcError> {
         spira_store::lifecycle_row::close_as(id, reason, "mail")
@@ -277,7 +277,7 @@ pub fn create_tracking_bead(bd: &dyn Bd, db_configured: bool, subject: &str, bod
     } else {
         return Err(format!("bead create failed {}", bd_failure_detail(&out)));
     };
-    if let Err(e) = retry_until_deadline(|| bd.ensure_ask(id, work_bead)) {
+    if let Err(e) = retry_until_deadline(|| bd.ensure_ask(id, work_bead, subject)) {
         let closed = abandon_bead(bd, id, &format!("ask row not written: {e}"));
         return Err(format!("{id}: ask row not written: {e}; {closed}"));
     }
@@ -526,7 +526,7 @@ pub mod fake {
         pub responses: RefCell<Vec<BdOut>>,
         pub row_failures: std::cell::Cell<u32>,
         pub row_attempts: std::cell::Cell<u32>,
-        pub ask_rows: RefCell<Vec<(String, String)>>,
+        pub ask_rows: RefCell<Vec<(String, String, String)>>,
     }
 
     impl FakeBd {
@@ -539,8 +539,8 @@ pub mod fake {
     }
 
     impl Bd for FakeBd {
-        fn ensure_ask(&self, id: &str, work_bead: &str) -> Result<(), String> {
-            self.ask_rows.borrow_mut().push((id.into(), work_bead.into()));
+        fn ensure_ask(&self, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+            self.ask_rows.borrow_mut().push((id.into(), work_bead.into(), subject.into()));
             self.row_attempts.set(self.row_attempts.get() + 1);
             let left = self.row_failures.get();
             if left > 0 {
@@ -651,6 +651,14 @@ mod tests {
         let calls = bd.calls();
         assert_eq!(calls[0].1.as_deref(), Some("body"));
         assert!(calls[0].0.contains(&"needs-operator,overseer".to_string())); // literal-ok: test fixture
+    }
+
+    #[test_id(t01tbas)]
+    #[test]
+    fn a_tracking_bead_opens_its_ask_with_the_subject() {
+        let bd = FakeBd::new(vec![BdOut::ok("sp-newid1\n")]);
+        create_tracking_bead(&bd, true, "subj", "body", "needs-operator", "sp-work1").unwrap().unwrap(); // literal-ok: test fixture
+        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-newid1".to_string(), "sp-work1".to_string(), "subj".to_string())]);
     }
 
     /// The ask bead names the work bead it is about, so a path that closes the ask bead
@@ -844,7 +852,7 @@ mod door_tests {
         fn close(&self, _: &str, _: &str) -> Result<(), LcError> {
             unreachable!()
         }
-        fn ensure_ask(&self, _: &str, _: &str) -> Result<(), String> {
+        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             unreachable!()
         }
     }

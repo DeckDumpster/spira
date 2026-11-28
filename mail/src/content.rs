@@ -26,7 +26,7 @@ impl Bd for ContentBd<'_> {
         Err(LcError::Refused(format!("ContentBd reads only; refusing to close {id}")))
     }
 
-    fn ensure_ask(&self, id: &str, _: &str) -> Result<(), String> {
+    fn ensure_ask(&self, id: &str, _: &str, _: &str) -> Result<(), String> {
         Err(format!("ContentBd reads only; refusing to open ask {id}"))
     }
 }

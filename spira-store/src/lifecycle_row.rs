@@ -22,16 +22,23 @@ pub fn lc_bin() -> Result<String, String> {
 
 /// An ask is its own lifecycle machine, never a bead row: `spira-lc create-ask` opens it
 /// (idempotent), naming the work bead whose `ask` hold its close lifts.
-pub fn create_ask_with(bin: &str, id: &str, work_bead: &str) -> Result<(), String> {
+pub fn create_ask_with(bin: &str, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+    create_ask_on(&client(bin)?, id, work_bead, subject).map_err(|e| format!("{bin} {e}"))
+}
+
+fn create_ask_on(c: &LcClient, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
     let mut args = vec!["create-ask", id];
     if !work_bead.is_empty() {
         args.extend(["--work-bead", work_bead]);
     }
-    lc_status(bin, &args)
+    if !subject.is_empty() {
+        args.extend(["--subject", subject]);
+    }
+    status_on(c, &args)
 }
 
-pub fn create_ask(id: &str, work_bead: &str) -> Result<(), String> {
-    create_ask_with(&lc_bin()?, id, work_bead)
+pub fn create_ask(id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+    create_ask_with(&lc_bin()?, id, work_bead, subject)
 }
 
 /// How an ask closes (`spira-lc close-ask --exit`).
@@ -661,6 +668,18 @@ mod tests {
 
     fn sent(t: &Scripted) -> usize {
         t.seen.lock().unwrap().len()
+    }
+
+    #[test_id(t1vp91f)]
+    #[test]
+    fn opening_an_ask_sends_its_subject_and_leaves_an_empty_one_off() {
+        let (c, t, _) = scripted(&[0], 5);
+        create_ask_on(&c, "sp-q", "sp-w", "Which way?").unwrap();
+        create_ask_on(&c, "sp-r", "", "").unwrap();
+        assert_eq!(
+            *t.seen.lock().unwrap(),
+            [vec!["create-ask", "sp-q", "--work-bead", "sp-w", "--subject", "Which way?"], vec!["create-ask", "sp-r"]]
+        );
     }
 
     #[test_id(tsc1cfv)]

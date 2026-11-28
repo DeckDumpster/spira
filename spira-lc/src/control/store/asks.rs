@@ -18,6 +18,8 @@ use crate::control::records::{decode, encode};
 pub struct AskRecord {
     #[serde(flatten)]
     pub row: AskRow,
+    #[serde(default)]
+    pub subject: Option<String>,
     pub opened_at: i64,
     #[serde(default)]
     pub closed_at: Option<i64>,
@@ -40,11 +42,13 @@ impl<B: Backend> Store<B> {
         &self,
         id: &str,
         work_bead: Option<&str>,
+        subject: Option<&str>,
         at: i64,
         req: &Request,
     ) -> Result<()> {
         let rec = AskRecord {
             row: AskRow::open(id, work_bead.map(str::to_string)),
+            subject: subject.map(str::to_string),
             opened_at: at,
             closed_at: None,
         };
