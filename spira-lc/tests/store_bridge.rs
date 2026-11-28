@@ -317,6 +317,15 @@ fn open_ask(work_bead: Value) -> Value {
     json!({"state": "OPEN", "subject": null, "class": null, "work_bead": work_bead, "default": null, "at": PINNED_NOW})
 }
 
+fn closed_ask(exit: &str) -> Value {
+    let (state, channel) = match exit {
+        "answered" => ("ANSWERED", json!("pane")),
+        "default" => ("DEFAULT_TAKEN", Value::Null),
+        _ => ("WITHDRAWN", Value::Null),
+    };
+    json!({"state": state, "work_bead": "sp-w", "closed_by": "operator", "quote": "q", "channel": channel, "at": PINNED_NOW})
+}
+
 fn ask_is_retained_until_closed_by(exit: &str) {
     let broker = Broker::up();
     let server = bridged(&broker);
@@ -330,6 +339,9 @@ fn ask_is_retained_until_closed_by(exit: &str) {
 
     let (code, out) = server.call(&ask_words("sp-a", exit));
     assert_eq!(code, 0, "{out}");
+    let closed = watching.recv();
+    assert_eq!(closed.topic, "ask/sp-a");
+    assert_eq!(serde_json::from_slice::<Value>(&closed.payload).ok(), Some(closed_ask(exit)), "the close is said before the clear");
     let cleared = watching.recv();
     assert_eq!((cleared.topic.as_str(), cleared.payload.len()), ("ask/sp-a", 0));
 

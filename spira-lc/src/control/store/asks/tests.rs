@@ -134,13 +134,13 @@ fn a_close_that_loses_the_race_publishes_nothing_of_the_ask() {
     let req = r.req();
     let kind = answer();
     let planned = r.s.plan_close_ask("sp-q", kind, "test", "m-1", AT, &req).unwrap();
-    let Ok(cascade) = planned else { panic!("the close is planned") };
+    let Ok(planned) = planned else { panic!("the close is planned") };
     let mut m = &r;
     let moved = callers::run("hold", &["sp-w", "wait", "moved", "test"].map(String::from), &mut m);
     assert_eq!(moved.code, 0, "{moved:?}");
     published();
 
-    let closed = r.s.commit_close("sp-q", cascade, &req);
+    let closed = r.s.commit_close(planned, &req);
 
     assert_eq!(closed.unwrap(), AskClose::LostRace);
     assert_eq!(published(), []);

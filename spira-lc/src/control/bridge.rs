@@ -1,8 +1,8 @@
 //! The store bridge: each committed transition and claim as the retained topics
 //! `bead/<id>/state` and `bead/<id>/sessions`, each unfiled incident as `incident/<ref>`
-//! (cleared once its row goes), each open ask as `ask/<id>` (cleared once it closes), and
-//! every open bead's, unfiled incident's and open ask's again on each connect to the broker. A
-//! store call only hands a message to the publishing thread, because a publish waits while the
+//! (cleared once its row goes), each open ask as `ask/<id>` (once it closes, the closed ask is
+//! published and then cleared), and every open bead's, unfiled incident's and open ask's again
+//! on each connect to the broker. A store call only hands a message to the publishing thread, because a publish waits while the
 //! publisher is connecting.
 
 use std::collections::HashMap;
@@ -57,6 +57,13 @@ fn ask_message(a: &AskRecord) -> Message {
     Message {
         topic: topics::ask(&a.row.ask_id),
         payload: json!({ "state": a.row.state.as_str(), "subject": null, "class": null, "work_bead": a.row.work_bead, "default": null, "at": a.opened_at }),
+    }
+}
+
+fn ask_closed_message(a: &AskRecord) -> Message {
+    Message {
+        topic: topics::ask(&a.row.ask_id),
+        payload: json!({ "state": a.row.state.as_str(), "work_bead": a.row.work_bead, "closed_by": a.row.closed_by, "quote": a.row.quote, "channel": a.row.channel, "at": a.closed_at }),
     }
 }
 
@@ -120,8 +127,10 @@ impl Outbox {
         self.send(rev, ask_message(ask));
     }
 
-    pub(super) fn ask_closed(&self, rev: u64, id: &str) {
-        self.send(rev, Message { topic: topics::ask(id), payload: Value::Null });
+    /// A bare clear names no answer, so a subscriber is told of the close before it.
+    pub(super) fn ask_closed(&self, rev: u64, ask: &AskRecord) {
+        self.send(rev, ask_closed_message(ask));
+        self.send(rev, Message { topic: topics::ask(&ask.row.ask_id), payload: Value::Null });
     }
 }
 
@@ -388,6 +397,19 @@ mod tests {
         let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), opened_at: 100, closed_at: None };
         assert!(ledger.admits(4, &Message { topic: topics::ask("sp-a"), payload: Value::Null }));
         assert!(!ledger.admits(3, &ask_message(&ask)));
+        assert_eq!(ledger.cleared(), ["ask/sp-a"]);
+    }
+
+    #[test_id(tm1zxlj)]
+    #[test]
+    fn a_closed_ask_and_the_clear_at_its_revision_are_both_news_and_the_topic_ends_cleared() {
+        let mut ledger = Ledger::default();
+        let (outbox, rx) = sync_channel(BACKLOG);
+        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), opened_at: 100, closed_at: Some(140) };
+        Outbox(outbox).ask_closed(4, &ask);
+        let said: Vec<_> = rx.try_iter().collect();
+        assert_eq!(said.iter().map(|(_, m)| m.payload.is_null()).collect::<Vec<_>>(), [false, true]);
+        assert!(said.iter().all(|(rev, m)| ledger.admits(*rev, m)));
         assert_eq!(ledger.cleared(), ["ask/sp-a"]);
     }
 
