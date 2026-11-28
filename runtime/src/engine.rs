@@ -197,7 +197,8 @@ pub struct ShipStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SchedulerStatus {
     pub at: u64,
-    /// When `run_slice` last returned `Ok`, so no commit was left to retry; `at` moves on failed turns too.
+    /// When `run_slice` last returned `Ok` while the last commit the store answered was not a refusal; an idle
+    /// slice counts, and `at` moves on failed turns too.
     pub passed_at: Option<u64>,
     #[serde(flatten)]
     pub ship: Option<ShipStatus>,
@@ -322,6 +323,8 @@ pub struct Engine {
     classifier: Option<Classifier>,
     board: Option<Arc<StatusBoard>>,
     passed_at: Option<u64>,
+    /// The last commit the store answered was a refusal.
+    commit_refused: bool,
     /// Events in the projection ahead of their own dispatch: what a handler wrote on its own
     /// stream, placed right after the event that caused it.
     early: BTreeSet<EventId>,
@@ -491,6 +494,7 @@ impl Engine {
             classifier: None,
             board: None,
             passed_at: None,
+            commit_refused: false,
             early: BTreeSet::new(),
             written: vec![],
             requesters: BTreeMap::new(),
@@ -1592,7 +1596,7 @@ impl Engine {
         self.rss.reset();
         let end = self.clock.now_ms().saturating_add(budget_ms);
         let run = self.tick().and_then(|_| self.pump_until(Some(end)));
-        if run.is_ok() {
+        if run.is_ok() && !self.commit_refused {
             self.passed_at = Some(self.clock.now_ms());
         }
         self.publish();
@@ -1617,6 +1621,7 @@ impl Engine {
             }
             match self.commit_turn() {
                 Err(e) if e.is_refused() => {
+                    self.commit_refused = true;
                     self.answer_committed(Err(e.0.clone()));
                     self.discard_turn(&ev, &e.0)?
                 }
@@ -1704,6 +1709,8 @@ impl Engine {
         let step = self.steps.enter("journal.commit", "");
         self.journal.commit(&self.turn)?;
         drop(step);
+        // Not on the empty-turn return above: the store was not asked.
+        self.commit_refused = false;
         let turn = std::mem::take(&mut self.turn);
         self.committed.extend(turn.effects.iter().map(|e| e.request_id.clone()));
         for key in turn.cleared {
