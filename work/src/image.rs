@@ -147,6 +147,9 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
         if p.now().saturating_sub(began) >= wait_secs {
             break Err(format!("the round image build on {branch} did not finish within {wait_secs}s"));
         }
+        // The polls themselves go over a socket by `send`, which `wchar` does not count: this
+        // line is what shows the still-builder watch that the wait is moving.
+        p.say(&format!("work submit: waiting on the round image build ({}s of {wait_secs}s)", p.now().saturating_sub(began)));
         p.sleep(POLL_SECS);
     };
     if pushed {
@@ -338,7 +341,7 @@ mod tests {
     fn the_start_and_the_run_are_said_once_each_before_the_next_sleep() {
         let f = fake(&[CF], vec![Some(Build::NotStarted), Some(Build::Running("7".into())), Some(Build::Running("7".into())), Some(Build::Success("7".into()))]);
         gate(&f, "sp-x", "abc", 1, 5400).unwrap();
-        let ev = f.events.borrow().clone();
+        let ev: Vec<String> = f.events.borrow().iter().filter(|e| !e.starts_with("say work submit: waiting on")).cloned().collect();
         assert_eq!(
             ev,
             vec![
@@ -349,6 +352,20 @@ mod tests {
                 "sleep".into(),
             ]
         );
+    }
+
+    // The forge is asked over a socket with `send`, which `/proc/<pid>/io`'s `wchar` does not
+    // count: this line is what tells the still-builder watch the wait is moving.
+    #[test_id(tp63zkj)]
+    #[test]
+    fn every_poll_of_a_running_build_writes_a_line_before_sleeping() {
+        let running = Some(Build::Running("7".into()));
+        let f = fake(&[CF], vec![running.clone(), running.clone(), running, Some(Build::Success("7".into()))]);
+        gate(&f, "sp-x", "abc", 1, 5400).unwrap();
+        let ev = f.events.borrow().clone();
+        let sleeps: Vec<usize> = (0..ev.len()).filter(|&i| ev[i] == "sleep").collect();
+        assert_eq!(sleeps.len(), 3, "{ev:?}");
+        assert!(sleeps.iter().all(|&i| ev[i - 1].starts_with("say work submit: waiting on the round image build")), "{ev:?}");
     }
 
     #[test_id(tmlcj70)]

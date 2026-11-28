@@ -85,6 +85,7 @@ use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+pub use heimdall::hosted::Still;
 
 pub const NAME: &str = "reconcile.heimdall";
 pub const STREAM: &str = "task.reconcile.heimdall";
@@ -170,20 +171,10 @@ pub struct Snapshot {
     pub sentinel_unread: bool,
     /// The strands file is there and could not be read.
     pub strands_unread: bool,
-    /// Live builders whose transcript is unwritten and whose commands are idle.
+    /// Live builders whose command tree has stopped moving.
     pub stills: Vec<Still>,
     /// What one connect to the broker found.
     pub broker: heimdall::broker::Reading,
-}
-
-/// One `<run>/dwarf/<bead>.still` file of a builder whose lease is live.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Still {
-    pub bead: String,
-    pub command: String,
-    /// The transcript's last write, epoch seconds.
-    pub transcript: i64,
 }
 
 /// Per key (T3).
@@ -282,7 +273,7 @@ fn readings(cfg: &Cfg, snap: &Snapshot, now: i64) -> heimdall::hosted::Readings 
         let first: i64 = first.trim().parse().unwrap_or(0);
         ghost.filter(|g| first > 0 && now - first > *g).map(|_| id.to_string())
     });
-    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), restart_alerts: snap.restart_alerts.clone(), mirror_age_secs: snap.mirror_age_secs, world_halted: snap.world_halted, world_draining: snap.world_draining, strands: strands.collect(), gate_runs: snap.gate_runs.clone(), stills: snap.stills.iter().map(|s| (s.bead.clone(), s.command.clone(), s.transcript)).collect() }
+    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), restart_alerts: snap.restart_alerts.clone(), mirror_age_secs: snap.mirror_age_secs, world_halted: snap.world_halted, world_draining: snap.world_draining, strands: strands.collect(), gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
 }
 
 /// What a raise or refresh writes.
@@ -459,7 +450,8 @@ pub fn stills(run_dir: &std::path::Path) -> Vec<Still> {
             let path = e.path();
             let bead = path.file_name()?.to_str()?.strip_suffix(".still")?.to_string();
             let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
-            hel::reap::holder_alive(run_dir, &bead).then(|| Still { bead, command: doc["last"].as_str().unwrap_or_default().to_string(), transcript: doc["transcript"].as_i64().unwrap_or(0) })
+            let since = doc["since"].as_i64()?;
+            hel::reap::holder_alive(run_dir, &bead).then(|| Still { bead, command: doc["command"].as_str().unwrap_or_default().to_string(), since, command_secs: doc["command_secs"].as_i64().unwrap_or(0) })
         })
         .collect();
     out.sort_by(|a, b| a.bead.cmp(&b.bead));

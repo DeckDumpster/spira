@@ -108,7 +108,7 @@ times out is saturation, not an unreachable store.
 |---|---|---|
 | `$SPIRA_RUN/heimdall.alerts.json` | w/rm | the fallback channel |
 | `$SPIRA_RUN/strands.json` | r | strand's episode JSON |
-| `$SPIRA_RUN/dwarf/<bead>.still` | r | a live builder's idle commands |
+| `$SPIRA_RUN/dwarf/<bead>.still` | r | a live builder's silent command tree: `since`, `at`, `command`, `command_secs` |
 | `$SPIRA_RUN/world.halted`, `world.draining` | r | presence is the reading |
 
 ### 2.4 Control-plane conditions
