@@ -70,7 +70,7 @@ pub fn topic(reference: &str) -> String {
 
 /// Notes `reference` in the Concierge inbox when it is due, and remembers it only once the line
 /// is there. A remembered condition is then published, due or not, so a broker that missed it is
-/// told again. `Ok(false)` is a condition not due; `Err` a due one that was not noted. The caller
+/// told by the detector's next call. `Ok(false)` is a condition not due; `Err` a due one that was not noted. The caller
 /// holds the incident lock.
 pub fn note(sink: &Sink, state_path: &Path, reference: &str, title: &str) -> Result<bool, String> {
     let state = std::fs::read_to_string(state_path).unwrap_or_default();

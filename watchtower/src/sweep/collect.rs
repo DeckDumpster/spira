@@ -29,9 +29,11 @@ pub struct SweepData {
     pub last_land_id: Option<String>,
     pub gate_wait: gate_wait::GateWait,
     pub gate_win_label: String,
-    /// `gate.log` was read and the SUBMITTED beads were listed: only then do an empty
-    /// `gate_silence` and `gate_slow` say the gate is well.
+    /// `gate.log` was read and the SUBMITTED beads were listed: only then does an empty
+    /// `gate_silence` say the gate is heard from.
     pub gate_read: bool,
+    /// `gate.log` held enough rows to judge: only then does an empty `gate_slow` say it is not.
+    pub gate_slow_judged: bool,
     /// The pipeline probe and the dwarf ledger were read: only then does a rune missing from
     /// `idle_while_ready` say it is not idle.
     pub idle_read: bool,
@@ -101,6 +103,7 @@ impl SweepData {
             },
             gate_win_label: "last 6h".to_string(),
             gate_read: true,
+            gate_slow_judged: true,
             idle_read: true,
             gate_silence: None,
             gate_slow: None,
@@ -223,6 +226,9 @@ fn claim_ready(view_dir: Option<&std::path::Path>, now: i64) -> String {
     claim.map(|c| cockpit_ops::lcview::claim_keys(&c)).and_then(|k| k.into_iter().find(|(k, _)| k == "SP_READY")).map_or_else(|| "?".to_string(), |(_, v)| v)
 }
 
+/// The gates in a day below which the p90 is not judged.
+const GATE_SLOW_MIN_ROWS: usize = 20;
+
 pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let run = &cfg.spira_run;
 
@@ -287,7 +293,8 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let gate_log_text = gate_log.unwrap_or_default();
     let gw = gate_wait::compute(&gate_log_text, now, cfg.gate_window_s);
     let gate_win_label = gate_wait::window_label(cfg.gate_window_s);
-    let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, 20);
+    let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS);
+    let gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
     let gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
     let gate_silence = gate_wait::silence(&gate_log_text, &submitted.unwrap_or_default(), now, cfg.gate_silence_window_s);
 
@@ -391,6 +398,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         gate_wait: gw,
         gate_win_label,
         gate_read,
+        gate_slow_judged,
         idle_read,
         gate_silence,
         gate_slow,

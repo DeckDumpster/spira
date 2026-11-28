@@ -132,7 +132,7 @@ pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
     if ctx.override_off {
         let _ = std::fs::remove_file(ctx.stamp);
         log("watchtower: throttle-check — override=off, admission not throttled");
-        end(ctx, &["engaged", "stall"]);
+        end(ctx, &["engaged", "stall", "lifted"]);
         return;
     }
 
@@ -149,7 +149,8 @@ pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
         Primary::HighDepthDrainZero => {}
         Primary::Lift => end(ctx, &["engaged", "stall"]),
         Primary::NoAction { throttled: true } => end(ctx, &["stall"]),
-        Primary::NoAction { throttled: false } => end(ctx, &["engaged", "stall"]),
+        // The lift is said once; the next quiet pass ends it.
+        Primary::NoAction { throttled: false } => end(ctx, &["engaged", "stall", "lifted"]),
     }
     match decided {
         Primary::HighDepthDrainOk {

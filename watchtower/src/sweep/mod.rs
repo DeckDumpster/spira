@@ -23,7 +23,11 @@ pub fn run_show(now: i64, cfg: &Cfg) {
 /// Default mode: gather, write the report, and when the report asked for them run the escalations.
 pub fn run_sweep(now: i64, cfg: &Cfg) {
     let data = collect(now, cfg);
-    if write_report(&data, cfg) {
+    let report = write_report(&data, cfg);
+    if data.halt.is_none() {
+        crate::incident::clear_ended(&cfg.incident_sh, &cfg.spira_run, |r| escalate::ended(&data, cfg, r));
+    }
+    if report {
         escalate::run(&data, cfg);
     }
 }

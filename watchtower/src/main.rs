@@ -384,6 +384,7 @@ fn main() {
                 }
             };
             slow_query::run(
+                n,
                 &run,
                 &log_path,
                 &reg("SPIRA_DB"),

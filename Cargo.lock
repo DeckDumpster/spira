@@ -1011,6 +1011,7 @@ version = "1.0.0"
 dependencies = [
  "ports",
  "regex",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-pub",

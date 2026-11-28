@@ -188,6 +188,21 @@ pub fn level(text: &str) -> &str {
     text.split_whitespace().filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3")).min().unwrap_or("P2")
 }
 
+/// One report of a single act: the payload of `watch/<writer>/event`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub level: String,
+    pub text: String,
+    /// Epoch seconds.
+    pub at: u64,
+}
+
+impl Report {
+    pub fn new(text: &str, at: u64) -> Report {
+        Report { level: level(text).to_string(), text: text.to_string(), at }
+    }
+}
+
 /// One writer of the inbox: where it writes and the name it publishes as.
 #[derive(Debug, Clone)]
 pub struct Sink {
@@ -221,7 +236,7 @@ impl Sink {
             return;
         }
         let topic = format!("watch/{}/event", self.name);
-        let value = serde_json::json!({ "level": level(text), "text": text, "at": at });
+        let value = serde_json::json!(Report::new(text, at));
         match self.bus.publisher(&self.name) {
             Ok(p) => {
                 if p.publish(Class::Chatter, &topic, &value).is_ok() {

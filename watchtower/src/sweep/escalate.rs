@@ -27,7 +27,6 @@ pub fn run(d: &SweepData, cfg: &Cfg) {
     drain_check(d);
     let inc = cfg.incident_sh.clone();
     thresholds(d, cfg, &mut |f| incident::alarm_outcome(&inc, f));
-    incident::clear_ended(&inc, &cfg.spira_run, |r| ended(d, cfg, r));
     moot_sweep(cfg);
 }
 
@@ -54,7 +53,7 @@ pub fn ended(d: &SweepData, cfg: &Cfg, reference: &str) -> bool {
         "hel-closed-stranded" => below("SP_CLOSED_STRANDED_OLDEST_H", cfg.closed_stranded_warn_h),
         "dedup-meter-nonzero" => below("SP_DUP_REFS", 1),
         "gate-silent" => d.gate_read && d.gate_silence.is_none(),
-        "gate-slow" => d.gate_read && d.gate_slow.is_none(),
+        "gate-slow" => d.gate_slow_judged && d.gate_slow.is_none(),
         DRAINING => !matches!(d.drain, super::collect::Drain::Draining { .. }),
         _ => false,
     }
@@ -747,6 +746,7 @@ mod tests {
         let cfg = cfg_with(&d, fake_incident(&d));
         let mut unread = SweepData::fixture_nominal(1_700_000_000);
         (unread.failed_units, unread.release_status, unread.gate_read, unread.idle_read) = (None, None, false, false);
+        unread.gate_slow_judged = false;
         let all = [
             "incident:failed-unit-spira-x.service",
             "incident:hotfix-aaaa",
@@ -772,6 +772,8 @@ mod tests {
         for r in all.into_iter().chain(["incident:DRAINING: world.sh calls gated"]) {
             assert!(ended(&read, &cfg, r), "{r} still stands on a healthy reading");
         }
+        let few_gates = SweepData { gate_slow_judged: false, ..SweepData::fixture_nominal(1_700_000_000) };
+        assert!(!ended(&few_gates, &cfg, "incident:gate-slow"), "too few gates to judge");
         read.env.set("SP_UNADOPTED", "2");
         read.drain = crate::sweep::collect::Drain::Draining { since: "x".into(), mins: Some(1) };
         for r in ["incident:failed-unit-spira-y.service", "incident:hel-unadopted-refs", "incident:DRAINING: world.sh calls gated", "incident:release-skew", "repeat-refused:spira/x"] {

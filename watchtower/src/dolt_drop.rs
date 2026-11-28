@@ -78,4 +78,23 @@ mod tests {
         assert_eq!(peak(&by, 5), Some(("2026-10-04T13:15".to_string(), 3)));
         assert_eq!(peak(&by, 1), Some(("2026-10-04T13:16".to_string(), 1)));
     }
+
+    #[test_id(t8caekq)]
+    #[test]
+    fn a_quiet_log_clears_the_burst_alarm_and_a_missing_one_does_not() {
+        let d = testkit::TempDir::new("wt-dolt-clear");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        let (inc, asked) = (d.join("inc.sh"), d.join("asked"));
+        std::fs::write(&inc, format!("echo \"$*\" >> {}\n", asked.display())).unwrap();
+        std::fs::write(d.join("incident-alarms.tsv"), "incident:dolt-client-drop-burst\t1\t1\tburst\n").unwrap();
+        let check = |log: &str| run(&d.join(log), &d, "db", "spira", inc.to_str().unwrap(), 5, 30);
+        check("absent.log");
+        assert!(!asked.exists());
+        std::fs::write(d.join("dolt.log"), "all well\n").unwrap();
+        check("dolt.log");
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "alarm --clear incident:dolt-client-drop-burst\n");
+    }
 }

@@ -12,6 +12,7 @@ use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use inbox_rules::level;
+pub use inbox_rules::Report;
 use spira_pub::{Class, Publisher};
 
 use crate::watchers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
@@ -185,18 +186,9 @@ pub fn unstamped(line: &str) -> &str {
     line.strip_prefix('[').and_then(|l| l.split_once("] ")).map_or(line, |(_, rest)| rest)
 }
 
-/// One report of a single act: the payload of `watch/<row>/event`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Report {
-    pub level: String,
-    pub text: String,
-    /// Epoch seconds.
-    pub at: u64,
-}
-
 /// The effect that publishes `line` once to `watch/<row>/event`.
 pub fn report(row: &str, line: &str, now_ms: u64) -> EffectSpec {
-    let event = Report { level: level(line).to_string(), text: line.to_string(), at: now_ms / 1000 };
+    let event = Report::new(line, now_ms / 1000);
     effect(&Change { prefix: prefix(row), set: Published::new(), clear: vec![], seq: 0, event: Some(event) }, now_ms)
 }
 
