@@ -46,7 +46,7 @@ impl Settings {
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: PathBuf::from(get("SPIRA_REPO_MAP")?),
             home_repo: PathBuf::from(get("SPIRA_REPO")?),
-            inbox: PathBuf::from(get("SPIRA_CONCIERGE_INBOX")?),
+            inbox: PathBuf::from(get("SPIRA_MAIL_LOG")?),
             lc_socket: PathBuf::from(&socket),
             run_dir: run_dir.clone(),
         };
@@ -95,7 +95,7 @@ mod tests {
                 "SPIRA_RUN" => "/r",
                 "SPIRA_LC_SOCKET" => "/d/sock",
                 "SPIRA_RUNTIME_ROUND_DUTY_SECS" | "SPIRA_ROUND_MIN" | "SPIRA_ROUND_MAX_OPEN" | "SPIRA_ROUND_DUE_REMIND" | "SPIRA_ROUND_IDLE_CUT" => "5",
-                "SPIRA_QUEUE_DIR" | "SPIRA_REPO_MAP" | "SPIRA_REPO" | "SPIRA_CONCIERGE_INBOX" => "/q",
+                "SPIRA_QUEUE_DIR" | "SPIRA_REPO_MAP" | "SPIRA_REPO" | "SPIRA_MAIL_LOG" => "/q",
                 _ => return Err(format!("{k} unknown")),
             }
             .to_string())
