@@ -41,6 +41,7 @@ mod pr_notify_parity;
 mod publish_notice;
 mod repin;
 mod restart_wakes;
+mod serve_units;
 mod state_rows;
 mod status;
 mod supersede_duty_parity;
