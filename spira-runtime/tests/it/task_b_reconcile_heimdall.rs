@@ -79,6 +79,30 @@ fn t5_a_confirmed_stall_raises_once_and_a_store_outage_writes_nothing() {
     assert!(matches!(&outage, Err(e) if e.contains("unreachable")), "no store write while unreachable: {outage:?}");
 }
 
+/// The acts of a pass on which `KEY`, firing and last written over an hour ago, is due a refresh.
+fn refresh_due(alert_rows: &[&str], closed_rows: &[&str]) -> Vec<String> {
+    let h = t::handler::<H>(SET);
+    let now = 7_200_000;
+    let mut carry = keyed(Phase::Firing, 2);
+    carry.keys.get_mut(KEY).unwrap().refreshed = Some(now - 3_601_000);
+    let owned = |rows: &[&str]| rows.iter().map(|k| k.to_string()).collect();
+    let snap = Snapshot { alert_rows: owned(alert_rows), closed_rows: owned(closed_rows), ..stalled(now) };
+    let (_, acts) = task::decide(&h.cfg, &carry, &Input::Observed(snap), now).unwrap();
+    acts.into_iter().filter(|a| a.name == task::REFRESH).map(|a| a.key).collect()
+}
+
+#[test_id(twnq78p)]
+#[test]
+fn a_hand_cleared_alert_alone_is_not_reopened_by_a_refresh() {
+    assert_eq!(refresh_due(&[], &[KEY]), Vec::<String>::new());
+}
+
+#[test_id(tb6dboa)]
+#[test]
+fn a_firing_key_with_no_row_is_rewritten_by_its_refresh() {
+    assert_eq!(refresh_due(&["other-key"], &[]), [format!("heimdall/{KEY}/refresh/7200")]);
+}
+
 const MIRROR_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "3600"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_MIRROR_STALE", "90000")];
 
 fn mirror_stale() -> String {
@@ -111,7 +135,7 @@ struct Conditions;
 
 impl spira_store::lc_call::Transport for Conditions {
     fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-        let out = if argv.first().map(String::as_str) == Some("condition") && argv.get(1).map(String::as_str) == Some("list") { "{\"conditions\":[]}" } else { "" };
+        let out = if argv.first().map(String::as_str) == Some("condition") && argv.get(1).map(String::as_str) == Some("list") { "{\"conditions\":[{\"key\":\"hand-cleared\",\"status\":\"False\"}]}" } else { "" };
         Ok(spira_store::lc_call::Reply { code: 0, out: out.into(), err: String::new(), read_ended: false })
     }
 }
@@ -134,6 +158,14 @@ fn observed(run: &std::path::Path) -> Snapshot {
     let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Conditions), true);
     let sock = run.join("no-scheduler.sock");
     serde_json::from_str(&task::observe(&lc, run, sock.to_str().unwrap(), &heimdall::broker::Bus::Off, NOW_MS).unwrap()).unwrap()
+}
+
+#[test_id(ttwavwa)]
+#[test]
+fn the_observe_lists_a_row_at_false_as_closed_and_not_as_raised() {
+    let run = testkit::TempDir::new("heimdall-closed-rows");
+    let snap = observed(run.path());
+    assert_eq!((snap.closed_rows, snap.alert_rows), (vec!["hand-cleared".to_string()], vec![]));
 }
 
 /// The raises of the second pass that sees `snap`, which `SPIRA_HEIMDALL_CONFIRM` makes the first to confirm.
@@ -520,6 +552,9 @@ impl Held {
     fn firing(&self) -> Vec<String> {
         self.rows.lock().unwrap().iter().filter(|(_, r)| r.firing).map(|(k, _)| k.clone()).collect()
     }
+    fn closed(&self) -> Vec<String> {
+        self.rows.lock().unwrap().iter().filter(|(_, r)| !r.firing).map(|(k, _)| k.clone()).collect()
+    }
     fn alerts(&self) -> usize {
         self.rows.lock().unwrap().values().filter(|r| r.kind == heimdall::conditions::ALERT).count()
     }
@@ -560,7 +595,7 @@ impl spira_store::lc_call::Transport for Held {
 }
 
 /// One tick after another: `decide`, then each of its writes through the task's real runner,
-/// the next snapshot's `alert_rows` read back from what they left.
+/// the next snapshot's `alert_rows` and `closed_rows` read back from what they left.
 struct Passes {
     set: &'static [(&'static str, &'static str)],
     carry: Carry,
@@ -584,7 +619,7 @@ impl Passes {
     fn tick(&mut self, snap: impl FnOnce(u64) -> Snapshot) -> Vec<String> {
         self.now += TICK;
         let up = !self.store.down();
-        let snap = Snapshot { db_reachable: up, alert_rows: if up { self.store.firing() } else { Vec::new() }, ..snap(self.now) };
+        let snap = Snapshot { db_reachable: up, alert_rows: if up { self.store.firing() } else { Vec::new() }, closed_rows: if up { self.store.closed() } else { Vec::new() }, ..snap(self.now) };
         let h = t::handler::<H>(self.set);
         let (next, acts) = task::decide(&h.cfg, &self.carry, &Input::Observed(snap), self.now).unwrap();
         self.carry = next;
