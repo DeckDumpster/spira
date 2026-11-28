@@ -869,7 +869,6 @@ version = "1.0.0"
 dependencies = [
  "inbox-rules",
  "mail",
- "regex",
  "serde",
  "serde_json",
  "spira-pub",
