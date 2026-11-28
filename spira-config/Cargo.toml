@@ -17,6 +17,11 @@ path = "tests/build_dir_cli.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "config_lock_cli"
+path = "tests/config_lock_cli.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "convert"
 path = "tests/convert.rs"
 required-features = ["integration"]

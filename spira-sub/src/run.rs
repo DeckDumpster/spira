@@ -130,9 +130,13 @@ struct State {
     told: Option<String>,
 }
 
+/// How the set file's new text reaches disk.
+type SetWriter = dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync;
+
 struct Server {
     name: String,
     set: PathBuf,
+    write_set: Box<SetWriter>,
     state: Mutex<State>,
     changed: Condvar,
     telemetry: Option<SyncSender<Sample>>,
@@ -154,8 +158,8 @@ fn load(path: &Path) -> Result<Saved, String> {
     }
 }
 
-fn store(path: &Path, saved: &Saved) -> std::io::Result<()> {
-    spira_config::write_atomic(path, &(serde_json::to_string(saved)? + "\n"))
+fn store(write: &SetWriter, path: &Path, saved: &Saved) -> std::io::Result<()> {
+    write(path, &(serde_json::to_string(saved)? + "\n"))
 }
 
 /// The whole topic record, `spira-lc topics` page by page.
@@ -301,7 +305,7 @@ impl Server {
     fn apply(&self, state: &mut State, out: Out) -> Applied {
         let mut unsaved = None;
         if out.changed {
-            if let Err(e) = store(&self.set, &state.core.saved()) {
+            if let Err(e) = store(&*self.write_set, &self.set, &state.core.saved()) {
                 let why = format!("cannot write {}: {e}", self.set.display());
                 say(&self.name, &why);
                 unsaved = Some(why);
@@ -778,6 +782,7 @@ pub fn run(options: Options) -> Result<(), String> {
         telemetry: telemetry(options.metrics, options.name.clone()),
         name: options.name,
         set,
+        write_set: Box::new(spira_config::write_atomic),
         state: Mutex::new(State::new(core)),
         changed: Condvar::new(),
         store,
@@ -819,6 +824,7 @@ mod tests {
         Server {
             name: "t".into(),
             set: dir.join("t.subs"),
+            write_set: Box::new(spira_config::write_atomic),
             state: Mutex::new(State::new(core)),
             changed: Condvar::new(),
             telemetry: None,
@@ -989,34 +995,30 @@ mod tests {
     fn a_value_reaches_no_reader_before_the_set_file_is_written_with_it_as_given() {
         let dir = TempDir::new("sub-order");
         let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
-        core.add_classed("release/active", &"n".repeat(1 << 20), false, None, Mode::Spending).unwrap();
-        let server = server(&dir, core);
+        core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
+        let mut server = server(&dir, core);
         let (_, reader) = follow(&server);
-        let temp = std::ffi::CString::new(format!("{}/.t.subs.tmp.{}", dir.display(), std::process::id())).unwrap();
-        // SAFETY: a plain mkfifo(3) on a path this test just built.
-        assert_eq!(unsafe { libc::mkfifo(temp.as_ptr(), 0o600) }, 0);
-
-        let (early, written) = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut state = server.lock();
-                let out = state.core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
-                server.apply(&mut state, out);
-            });
-            // Opening returns once the writer has the other end.
-            let (opened, opening) = std::sync::mpsc::channel();
-            let path = temp.to_str().unwrap().to_string();
-            std::thread::spawn(move || opened.send(std::fs::File::open(path)));
-            let failsafe = Duration::from_secs(30);
-            let mut pipe = opening.recv_timeout(failsafe).expect("apply never wrote the set file's temp path").unwrap();
-            let early = reader.try_recv().ok();
-            let mut written = String::new();
-            pipe.read_to_string(&mut written).unwrap();
-            (early.is_some(), written)
+        let reader = Arc::new(Mutex::new(reader));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        server.write_set = Box::new({
+            let (reader, writes) = (reader.clone(), writes.clone());
+            move |path, text| {
+                let queued = reader.lock().unwrap().try_recv().is_ok();
+                writes.lock().unwrap().push((queued, text.to_string()));
+                spira_config::write_atomic(path, text)
+            }
         });
 
-        assert!(!early, "the line was queued while the set file did not yet hold it");
-        assert!(written.contains(r#""delivered":{"release/active":"#), "the held write records the delivery");
-        assert!(reader.try_recv().unwrap().starts_with("[sub:s1] release/active release=r1"));
+        let mut state = server.lock();
+        let out = state.core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
+        server.apply(&mut state, out);
+        drop(state);
+
+        let writes = writes.lock().unwrap();
+        let [(queued, written)] = writes.as_slice() else { panic!("one write of the set file, got {writes:?}") };
+        assert!(!queued, "the line was queued while the set file did not yet hold it");
+        assert!(written.contains(r#""delivered":{"release/active":"#), "the write records the delivery");
+        assert!(reader.lock().unwrap().try_recv().unwrap().starts_with("[sub:s1] release/active release=r1"));
     }
 }
 

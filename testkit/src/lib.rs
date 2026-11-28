@@ -1114,6 +1114,13 @@ mod tests {
     }
 }
 
+/// Whether the kernel lists a flock request queued behind the one held on the file at `lock`.
+pub fn flock_has_waiter(lock: &Path) -> bool {
+    let inode = format!(":{}", std::fs::metadata(lock).unwrap().ino());
+    let locks = std::fs::read_to_string(Path::new(system_paths::PROC).join("locks")).unwrap();
+    locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
+}
+
 /// Whether `pid` is a process that has not died. A zombie has.
 pub fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))

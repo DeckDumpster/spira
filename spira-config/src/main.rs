@@ -89,7 +89,7 @@ use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
 use spira_config::resolve::{resolve, ResolveError, ResolveInput, EXPORT_KEYS};
 use spira_config::{
-    atomic_write_commit, atomic_write_start, backup_existing, convert, discover, export_sh,
+    atomic_write_commit, atomic_write_start, backup_existing, convert, discover, export_sh, lock_config, ConfigLock,
     get_path, json_schema, load, migrate_goal_to_id_prefix_in_file, set_path, shrink_reason,
     tail_refusals, unset_path, validate, validate_strict, write_atomic, LocateOutcome, SpiraToml,
 };
@@ -1140,15 +1140,24 @@ fn is_checked_in_fixture(path: &Path) -> bool {
     parts.windows(2).any(|w| w[0].as_os_str() == "tests" && w[1].as_os_str() == "fixtures")
 }
 
+/// The lock a writing verb takes before it reads `file`. A fixture is refused first, so that
+/// not even a lock file lands beside one.
+fn lock_for_write(file: &str, verb: &str) -> Result<ConfigLock, ExitCode> {
+    if is_checked_in_fixture(Path::new(file)) {
+        eprintln!("spira-config {verb}: {file}: refusing to write a checked-in test fixture — layer an override file over it instead");
+        return Err(ExitCode::FAILURE);
+    }
+    lock_config(Path::new(file)).map_err(|e| {
+        eprintln!("spira-config {verb}: {file}: {e}");
+        ExitCode::FAILURE
+    })
+}
+
 /// Writes `doc` to `file` for `set`/`unset`: temp file, validate the temp file's own
 /// contents, back up whatever `file` currently holds, then rename — in that order, so a
 /// crash at any point before the rename leaves `file` exactly as it was, and a doc that
 /// fails to round-trip through validation is never renamed into place at all.
-fn write_doc(file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> ExitCode {
-    if is_checked_in_fixture(Path::new(file)) {
-        eprintln!("spira-config {verb}: {file}: refusing to write a checked-in test fixture — layer an override file over it instead");
-        return ExitCode::FAILURE;
-    }
+fn write_doc(lock: ConfigLock, file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> ExitCode {
     let out = text.to_string();
     let path = Path::new(file);
     let pending = match atomic_write_start(path, &out) {
@@ -1177,6 +1186,8 @@ fn write_doc(file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> 
     let written = atomic_write_commit(pending)
         .map_err(|e| e.to_string())
         .and_then(|()| mirror.map_or(Ok(false), |m| m.commit_or_restore(path, &old).map(|()| true)));
+    // Released before the scheduler is told: it may write this file while we wait on it.
+    drop(lock);
     match written {
         Ok(true) => repo_map_written(),
         Ok(_) => ExitCode::SUCCESS,
@@ -1219,6 +1230,10 @@ fn split_release(args: &[String]) -> Result<(Option<ConfRegistry>, &[String]), S
 /// in place. `--release` types the write against that release's registry instead of the one in
 /// force, so a staged release's new keys can be written before it is active.
 fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> ExitCode {
+    let lock = match lock_for_write(file, "set") {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let (text, doc) = match read_text_and_doc(file, reg) {
         Ok(d) => d,
         Err(e) => {
@@ -1238,7 +1253,7 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
         }
     };
     match edit_text(&text, &doc, &new_doc) {
-        Ok(out) => write_doc(file, &out, "set", reg),
+        Ok(out) => write_doc(lock, file, &out, "set", reg),
         Err(e) => {
             eprintln!("spira-config set: {file}: {e}");
             ExitCode::FAILURE
@@ -1248,6 +1263,10 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
 
 /// `rename-persona <old> <new> <file>` — move a persona table and its roster and lane entries.
 fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
+    let lock = match lock_for_write(file, "rename-persona") {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => {
@@ -1256,7 +1275,7 @@ fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
         }
     };
     match spira_config::rename::rename_persona_text(&text, old, new) {
-        Ok(out) => write_doc(file, &out, "rename-persona", None),
+        Ok(out) => write_doc(lock, file, &out, "rename-persona", None),
         Err(e) => {
             eprintln!("spira-config rename-persona: {file}: {e}");
             ExitCode::FAILURE
@@ -1267,6 +1286,10 @@ fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
 /// `unset [--release <dir>] <dotted.path> <file>` — remove one path's value from `file` in
 /// place, so the key stops appearing rather than being left behind as an empty string.
 fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
+    let lock = match lock_for_write(file, "unset") {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let (text, doc) = match read_text_and_doc(file, reg) {
         Ok(d) => d,
         Err(e) => {
@@ -1287,7 +1310,7 @@ fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
     };
     let edited = if is_retired_path(path) { remove_retired_text(&text, path) } else { edit_text(&text, &doc, &new_doc) };
     match edited {
-        Ok(out) => write_doc(file, &out, "unset", reg),
+        Ok(out) => write_doc(lock, file, &out, "unset", reg),
         Err(e) => {
             eprintln!("spira-config unset: {file}: {e}");
             ExitCode::FAILURE

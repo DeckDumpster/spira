@@ -731,6 +731,84 @@
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test_id(tlrul09)]
+    #[test]
+    fn two_pending_writes_to_one_path_never_share_a_temp_file() {
+        let tmp = testkit::TempDir::new("spira-config-test-twice");
+        let dest = tmp.path().join("spira.toml");
+        std::fs::write(&dest, "original").unwrap();
+
+        let long = atomic_write_start(&dest, "a much longer replacement\n").expect("first temp write");
+        let short = atomic_write_start(&dest, "short\n").expect("second temp write");
+        atomic_write_commit(long).expect("first commit succeeds");
+        atomic_write_commit(short).expect("second commit succeeds");
+
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "short\n");
+    }
+
+    /// Runs `edit` on another thread while this one holds the lock on a config of `before`,
+    /// requires the file to stay as written, writes `held` as the holder, then lets `edit` go.
+    fn edit_behind_the_lock(before: &str, held: &str, edit: fn(&std::path::Path)) -> String {
+        let tmp = testkit::TempDir::new("spira-config-test-lock");
+        let path = tmp.path().join("spira.toml");
+        std::fs::write(&path, before).unwrap();
+        let lock = lock_config(&path).unwrap();
+
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || edit(&path)
+        });
+        while !writer.is_finished() && !testkit::flock_has_waiter(&path.with_file_name(".spira.toml.lock")) {
+            std::thread::yield_now();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "written while the lock was held");
+        write_atomic(&path, held).unwrap();
+        drop(lock);
+        writer.join().unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    }
+
+    #[test_id(t2imup5)]
+    #[test]
+    fn a_config_edit_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
+        let held = format!("{REPO_R}format = \"held\"\n");
+        let after = edit_behind_the_lock(REPO_R, &held, |p| set_paths_in_file(p, &[("repo.r.base", "local/main")]).unwrap());
+        let doc = validate(&after).unwrap();
+        assert_eq!(get_path(&doc, "repo.r.base").as_deref(), Some("local/main"));
+        assert_eq!(get_path(&doc, "repo.r.format").as_deref(), Some("held"));
+    }
+
+    #[test_id(tdtebdi)]
+    #[test]
+    fn a_table_removal_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
+        let before = format!("{REPO_R}[publish.r]\nremote = \"origin\"\n");
+        let held = before.replace("[publish.r]", "format = \"held\"\n[publish.r]");
+        let after = edit_behind_the_lock(&before, &held, |p| assert!(remove_named_tables_in_file(p, &["publish"], "r").unwrap()));
+        let doc = validate(&after).unwrap();
+        assert!(doc.publish.is_empty(), "{after}");
+        assert_eq!(get_path(&doc, "repo.r.format").as_deref(), Some("held"));
+    }
+
+    #[test_id(tcrwcy3)]
+    #[test]
+    fn the_goal_migration_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
+        let before = "[spira]\ngoal = \"sp-goal\"\n";
+        let held = format!("{before}max_dwarves = 3\n");
+        let after = edit_behind_the_lock(before, &held, |p| assert!(migrate_goal_to_id_prefix_in_file(p).unwrap().is_some()));
+        assert!(after.contains("id_prefix") && after.contains("max_dwarves = 3"), "{after}");
+    }
+
+    #[test_id(tq9aagi)]
+    #[test]
+    fn a_migration_with_nothing_to_do_leaves_no_lock_file_behind() {
+        let tmp = testkit::TempDir::new("spira-config-test-noop-migrate");
+        let path = tmp.path().join("spira.toml");
+        assert_eq!(migrate_goal_to_id_prefix_in_file(&path), Ok(None));
+        std::fs::write(&path, "[spira]\nid_prefix = \"sp\"\n").unwrap();
+        assert_eq!(migrate_goal_to_id_prefix_in_file(&path), Ok(None));
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
     #[test_id(thw9r5b)]
     #[test]
     fn backup_existing_copies_the_old_file_and_is_a_noop_when_absent() {
