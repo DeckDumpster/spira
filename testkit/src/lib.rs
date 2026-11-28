@@ -1091,6 +1091,12 @@ mod tests {
         assert!(alive(std::process::id()));
     }
 
+    #[test_id(tdr89zv)]
+    #[test]
+    fn a_process_that_outlives_the_polls_is_not_gone() {
+        assert!(!gone_within(std::process::id(), 2));
+    }
+
     #[test_id(tb39apy)]
     #[test]
     fn an_exited_child_nobody_has_reaped_is_gone() {
@@ -1116,7 +1122,11 @@ pub fn alive(pid: u32) -> bool {
 
 /// Waits, up to a cap, for `pid` to die; false if it outlived the cap.
 pub fn gone(pid: u32) -> bool {
-    (0..3000).any(|_| {
+    gone_within(pid, 3000)
+}
+
+fn gone_within(pid: u32, polls: u32) -> bool {
+    (0..polls).any(|_| {
         let dead = !alive(pid);
         if !dead {
             std::thread::sleep(std::time::Duration::from_millis(10)); // clock-safe: caps the wait for a killed process to be reaped
