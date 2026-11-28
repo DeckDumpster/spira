@@ -184,6 +184,10 @@ fn asking(numbers: &[u64]) -> Carry {
     serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1] }, "filing": { "o/r": numbers } })).unwrap()
 }
 
+fn digested(numbers: &[u64]) -> Carry {
+    serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1] }, "filing": { "o/r": numbers }, "digested": { "o/r": numbers } })).unwrap()
+}
+
 fn names(acts: &[runtime::event::EffectSpec]) -> Vec<&str> {
     acts.iter().map(|a| a.name.as_str()).collect()
 }
@@ -220,7 +224,7 @@ fn a_filing_the_store_holds_settles_without_a_second_bead_or_a_note() {
 #[test_id(tccjvwj)]
 #[test]
 fn a_failed_untrusted_filing_is_asked_for_again_without_a_second_digest() {
-    let (next, acts, _) = decide(&asking(&[2]), &a_new_issue(0));
+    let (next, acts, _) = decide(&digested(&[2]), &a_new_issue(0));
     assert_eq!(names(&acts), [FILE_UNTRUSTED]);
     assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
     assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
@@ -243,4 +247,56 @@ fn a_promotion_whose_work_filing_has_not_shown_is_asked_for_again_beside_its_unt
     assert_eq!(names(&acts), [CLOSE_PROMOTED, FILE_WORK]);
     assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
     assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
+}
+
+fn trusted_once_then_not(call: u64) -> Snapshot {
+    if call == 1 {
+        a_trusted_issue(call)
+    } else {
+        snap(vec![issue(1, "ryan"), issue(2, "ryan")], vec![])
+    }
+}
+
+#[test_id(tb310kn)]
+#[test]
+fn a_failed_work_filing_retried_as_untrusted_is_digested_once() {
+    let mut r = baselined(trusted_once_then_not).double(FILE_WORK, |_| Err("could not create a bead for github:o/r#2".into()));
+    r.advance(3 * CADENCE_MS).unwrap();
+    running(&r);
+    assert!(r.requested().iter().any(|q| q.name == FILE_UNTRUSTED && q.input.contains("github-untrusted:o/r#2")));
+    let digests: Vec<Digest> = r.requested().iter().filter(|q| q.name == DIGEST).map(|q| serde_json::from_value(serde_json::from_str::<serde_json::Value>(&q.input).unwrap()["act"].clone()).unwrap()).collect();
+    let [mail] = &digests[..] else { panic!("one digest: {digests:?}") };
+    assert_eq!((mail.slug.as_str(), mail.items.iter().map(|i| i.0).collect::<Vec<_>>()), ("o/r", vec![2]));
+}
+
+#[test_id(tlhzpu7)]
+#[test]
+fn a_pending_filing_with_no_digest_on_record_is_digested() {
+    let (next, acts, _) = decide(&asking(&[2]), &a_new_issue(0));
+    assert_eq!(names(&acts), [FILE_UNTRUSTED, DIGEST]);
+    assert_eq!(kept(&next, "digested"), serde_json::json!([2]));
+}
+
+#[test_id(t8fmec6)]
+#[test]
+fn a_digest_is_remembered_through_a_work_retry_and_forgotten_once_the_filing_settles_or_closes() {
+    let (promoting, acts, _) = decide(&digested(&[2]), &a_trusted_issue(0));
+    assert_eq!(names(&acts), [FILE_WORK]);
+    assert_eq!(kept(&promoting, "digested"), serde_json::json!([2]));
+    let (_, acts, _) = decide(&promoting, &a_new_issue(0));
+    assert_eq!(names(&acts), [FILE_UNTRUSTED]);
+    for world in [holding(a_new_issue(0), "github-untrusted:o/r#2"), snap(vec![issue(1, "ryan")], vec![])] {
+        let (next, _, _) = decide(&digested(&[2]), &world);
+        assert_eq!(kept(&next, "digested"), serde_json::Value::Null);
+    }
+}
+
+#[test_id(tu7wbry)]
+#[test]
+fn the_digest_record_is_kept_as_rows() {
+    let mut r = baselined(a_new_issue);
+    r.advance(CADENCE_MS).unwrap();
+    running(&r);
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
+    assert!(rows.iter().any(|k| k == "digested/o/r"), "{rows:?}");
 }
