@@ -78,10 +78,7 @@ pub struct World {
 #[derive(Default)]
 pub struct PrTarget {
     pub name: String,
-    /// `None`: a `queue.local` repo whose origin is not on GitHub, so no forge call is made for it.
     pub slug: Option<String>,
-    /// The origin URL, without any login, when there is no slug.
-    pub origin: String,
     pub path: PathBuf,
     pub land: String,
     pub base: String,
@@ -109,7 +106,7 @@ struct Published {
     tip: Option<String>,
 }
 
-/// The mapped checkouts the forge can answer for, and every `queue.local` one whether or not it can.
+/// The mapped checkouts the forge can answer for: a `queue.local` one only when it publishes to GitHub.
 fn pr_targets(rows: Vec<MapRow>, home_repo: &str, published: &dyn Fn(&MapRow) -> Option<Published>) -> Vec<PrTarget> {
     rows.into_iter()
         .filter(|r| Path::new(&r.path).join(".git").is_dir())
@@ -118,18 +115,12 @@ fn pr_targets(rows: Vec<MapRow>, home_repo: &str, published: &dyn Fn(&MapRow) ->
             let (local, home) = (r.land == "queue.local", r.name == home_repo);
             let published = (local && !home).then(|| published(&r)).flatten();
             let url = published.as_ref().and_then(|p| forge::remote_url(&path, &p.remote)).or_else(|| forge::origin_url(&path));
-            let (slug, origin) = match url.filter(|_| local) {
-                Some(url) => match forge::github_slug_of(&url) {
-                    Some(slug) => (Some(slug), String::new()),
-                    None => (None, forge::without_login(&url)),
-                },
-                None => (slug(&path), String::new()),
-            };
-            if slug.is_none() && (home || origin.is_empty()) {
-                return None;
-            }
+            let slug = match url.filter(|_| local) {
+                Some(url) => forge::github_slug_of(&url),
+                None => slug(&path),
+            }?;
             let tip = published.and_then(|p| p.tip);
-            Some(PrTarget { name: r.name, slug, origin, path, land: r.land, base: r.base, tip, home })
+            Some(PrTarget { name: r.name, slug: Some(slug), path, land: r.land, base: r.base, tip, home })
         })
         .collect()
 }
@@ -171,25 +162,19 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
     for t in targets {
         let prev = carry.repos.get(&t.name).cloned().unwrap_or_default();
         let mut obs = RepoObs { tip: t.tip.clone(), home: t.home, ..RepoObs::default() };
-        match &t.slug {
-            Some(slug) => {
-                obs.slug = slug.clone();
-                observe_prs(records, t, slug, forge, &prev, &mut obs);
-            }
-            None => obs.origin = Some(t.origin.clone()),
-        }
-        if !t.home {
-            let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
-            for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
-                if let Some(slug) = &t.slug {
+        if let Some(slug) = &t.slug {
+            obs.slug = slug.clone();
+            observe_prs(records, t, slug, forge, &prev, &mut obs);
+            if !t.home {
+                let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
+                for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
                     let Ok(run) = forge.deploy_run(slug, sha) else { continue };
                     let completed = matches!(run, DeployRun::Completed(_));
                     obs.runs.insert(sha.to_string(), run);
-                    if completed {
-                        continue;
+                    if !completed {
+                        obs.declared.extend(declared_deploy(&t.path, sha, blob).map(|text| (sha.to_string(), text)));
                     }
                 }
-                obs.declared.extend(declared_deploy(&t.path, sha, blob).map(|text| (sha.to_string(), text)));
             }
         }
         repos.push((t.name.clone(), obs));
@@ -1761,31 +1746,17 @@ mod pr_snapshot_tests {
         decide(&PrNotify { interval_ms: 1, deploy_giveup_secs: 100 }, carry, &snapshot(out), now)
     }
 
-    #[test_id(tulzkqf)]
+    #[test_id(tvwxvwy)]
     #[test]
-    fn a_repo_whose_origin_is_not_github_is_not_live_and_quotes_its_declared_deploy() {
+    fn a_queue_local_repo_not_on_github_is_not_observed() {
         let tmp = testkit::TempDir::new("pr-gitea");
         let targets = pr_targets(vec![checkout(tmp.path(), "pipeline", GITEA)], "spira", &|_| published("origin", Some(NEW)));
         let (api, seen) = stub(vec![]);
         let carry = at_tip("pipeline", OLD);
-        let declared = "on the host, install.sh --pipeline builds it; ## probe $(x)";
-        let out = pr_snapshot_from(&RecordedPrs::new(), &targets, &forge_at(api), &carry, &|_, spec| (spec == format!("{NEW}:.spira/deploy.toml")).then(|| format!("after_landing = \"{declared}\"\n"))).unwrap();
+        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &carry).unwrap();
         assert!(seen.join().unwrap().is_empty(), "no forge is asked about a repository that is not on GitHub");
-        let (after, said) = judge(&carry, &out, 1000);
-        assert_eq!(said.notes.len(), 1);
-        assert_eq!(said.notes[0].subject, "NOT LIVE [pipeline] 70bf904e0");
-        assert_eq!(said.notes[0].body, format!("NOT LIVE [pipeline] 70bf904e0: origin {GITEA} is not a GitHub repository; no deploy run is observable\nDeclared deploy: {declared}\n"));
-        assert_eq!(said.lines, [format!("NOT LIVE [pipeline] 70bf904e0: origin {GITEA} is not a GitHub repository; no deploy run is observable")]);
-        assert_eq!(judge(&after, &out, 1090).1, Said::default());
-    }
-
-    #[test_id(tv7qebm)]
-    #[test]
-    fn a_login_in_an_origin_url_is_not_repeated_to_the_operator() {
-        let tmp = testkit::TempDir::new("pr-login");
-        let url = format!("https://{}gitea.example/acme/pipeline.git", concat!("someone:hunter2", "@"));
-        let targets = pr_targets(vec![checkout(tmp.path(), "pipeline", &url)], "spira", &|_| None);
-        assert_eq!(targets[0].origin, "https://gitea.example/acme/pipeline.git");
+        assert_eq!(judge(&carry, &out, 1000).1, Said::default());
+        assert!(targets.is_empty());
     }
 
     #[test_id(tq8jc60)]
@@ -1805,7 +1776,19 @@ mod pr_snapshot_tests {
         let config = Path::new(&row.path).join(".git/config");
         fs::write(&config, format!("{}[remote \"prod\"]\n\turl = {GITEA}\n", fs::read_to_string(&config).unwrap())).unwrap();
         let targets = pr_targets(vec![row], "spira", &|_| published("prod", Some(NEW)));
-        assert_eq!((targets[0].slug.as_deref(), targets[0].origin.as_str()), (None, GITEA));
+        assert!(targets.is_empty(), "{:?}", targets.iter().map(|t| &t.slug).collect::<Vec<_>>());
+    }
+
+    #[test_id(trdbu10)]
+    #[test]
+    fn a_github_not_live_note_quotes_the_repos_declared_deploy() {
+        let (api, _seen) = stub(vec![answer("404 Not Found", "", "{}")]);
+        let carry = at_tip("r", OLD);
+        let targets = [PrTarget { tip: Some(NEW.into()), ..target("r", "queue.local") }];
+        let declared = "on the host, install.sh builds it; ## probe $(x)";
+        let out = pr_snapshot_from(&RecordedPrs::new(), &targets, &forge_at(api), &carry, &|_, spec| (spec == format!("{NEW}:.spira/deploy.toml")).then(|| format!("after_landing = \"{declared}\"\n"))).unwrap();
+        let said = judge(&carry, &out, 1000).1;
+        assert_eq!(said.notes[0].body, format!("NOT LIVE [r] 70bf904e0: no deploy.yml on o/r\nDeclared deploy: {declared}\n"));
     }
 
     #[test_id(tmdzn8z)]

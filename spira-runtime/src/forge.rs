@@ -80,13 +80,6 @@ pub fn github_slug_of(url: &str) -> Option<String> {
     ["github.com", "ssh.github.com"].iter().any(|h| host_of(url).eq_ignore_ascii_case(h)).then(|| slug_of(url)).flatten()
 }
 
-/// `url` fit to show a reader: a `scheme://` URL loses its user and password.
-pub fn without_login(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    format!("{scheme}://{}{path}", authority.rsplit('@').next().unwrap_or(authority))
-}
-
 /// `owner/repo` of the named remote, only when that remote is on github.com.
 pub fn github_slug(repo_dir: &Path, remote: &str) -> Option<String> {
     github_slug_of(&remote_url(repo_dir, remote)?)
