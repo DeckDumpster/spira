@@ -622,7 +622,7 @@ fn a_changed_cargo_config_still_cleans_the_workspace_at_lease() {
 /// This repository's `.cargo/config.toml` as the host sees it, and testenv's overlay of it. A
 /// sandboxed test sees the overlay at the first path too, so that one is read from the commit.
 fn host_and_sandbox_cargo_configs() -> (String, String) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
     let out = Command::new("git").arg("-C").arg(&root).args(["show", "HEAD:.cargo/config.toml"]).output().expect("git spawns");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let host = String::from_utf8(out.stdout).unwrap();
