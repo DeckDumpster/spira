@@ -5,8 +5,8 @@ use spira_config::claude_channel::PLUGIN_ID;
 use std::path::Path;
 
 /// `claude`'s arguments, in order. The client copies the plugin and keeps the marketplace path
-/// as given, so the path goes through `current` and never names one release. Each command
-/// succeeds again where its work is already done.
+/// as given, so the path goes through `current` and never names one release. A re-run succeeds:
+/// `add` accepts a present marketplace, and `install` re-enables, so `disable` has work to do.
 pub fn commands(releases: &Path) -> [Vec<String>; 3] {
     let marketplace = releases.join(release::activate::CURRENT).join("spira/claude-plugins").display().to_string();
     let argv = |words: &[&str]| words.iter().chain(&["--scope", "user"]).map(|w| w.to_string()).collect::<Vec<_>>();

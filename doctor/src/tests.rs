@@ -1811,6 +1811,16 @@ fn the_channel_is_ok_only_where_the_managed_settings_admit_the_plugin() {
     assert_eq!(levels(&judged(Some(admitting))), vec![Level::Ok]);
 }
 
+#[test_id(t7luptv)]
+#[test]
+fn installing_only_warns_of_the_managed_settings_so_the_phase_that_prints_them_is_reached() {
+    let f = Fake::default();
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    let out = check_channel_managed_settings(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    assert!(out[0].detail.as_deref().unwrap().contains("sudo "), "{out:?}");
+}
+
 #[test_id(tdqrrqb)]
 #[test]
 fn doctor_without_spira_toml_refuses_naming_it() {

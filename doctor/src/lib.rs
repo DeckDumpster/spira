@@ -936,7 +936,12 @@ pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
     };
     match judged {
         Ok(()) => vec![ok(format!("{path} admits the spira-sub channel"))],
-        Err(why) => vec![fail(format!("{path} does not admit the spira-sub channel: {why}"), spira_config::claude_channel::how_to_admit(path))],
+        Err(why) => {
+            let msg = format!("{path} does not admit the spira-sub channel: {why}");
+            let detail = spira_config::claude_channel::how_to_admit(path);
+            // The install preflight must pass: the phase after it installs the plugin the file admits.
+            vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }]
+        }
     }
 }
 
