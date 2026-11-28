@@ -279,13 +279,17 @@ impl Settings {
         if control_socket.trim().is_empty() {
             return Err("SPIRA_RUNTIME_SOCKET is empty — scheduler status|halt|resume has no door".into());
         }
+        let units = get(runtime::units::UNITS_KEY)?;
+        if units.trim().is_empty() {
+            return Err("SPIRA_UNITS is empty — it names the unit backend, and there is no fallback".into());
+        }
         let task_config = crate::tasks::all().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())).map(|k| Ok((k.to_string(), get(k)?))).collect::<Result<_, String>>()?;
         let settings = Settings {
             task_config,
             pool_caps: pool_caps(&get)?,
             task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
             control_socket: PathBuf::from(control_socket),
-            units: get(runtime::units::UNITS_KEY)?,
+            units,
             pr_notify,
             cr_cadence,
             forge,
@@ -426,6 +430,15 @@ mod tests {
         let refusing = move |k: &str| if k == "SPIRA_UNITS" { Err(format!("{k} refused")) } else { base(k) };
         let e = Settings::from_lookup(&refusing).unwrap_err();
         assert!(e.contains("unregistered or unresolved config keys:") && e.contains("SPIRA_UNITS"), "{e}");
+    }
+
+    #[test_id(tssmk4e)]
+    #[test]
+    fn an_empty_units_value_is_refused_by_name_rather_than_taken_as_the_platform_default() {
+        for empty in ["", "  "] {
+            let err = Settings::from_lookup(&|k| if k == "SPIRA_UNITS" { Ok(empty.to_string()) } else { lookup("7")(k) }).unwrap_err();
+            assert!(err.contains("SPIRA_UNITS is empty"), "{err}");
+        }
     }
 
     #[test_id(tfekkkx)]
