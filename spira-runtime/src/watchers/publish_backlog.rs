@@ -2,6 +2,7 @@
 //! many commits the forge has not seen and when the first of them arrived; the decision
 //! over that and the last state each repo was in is `decide`, which does no IO. Only a crossing
 //! is announced, in either direction, and a tick that cannot measure says so once.
+//! Topic: a condition, retained on `watch/publish-backlog/<repo>` while the repo is over or blind.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +10,8 @@ use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use super::{iso8601, INBOX_APPEND};
+use super::{carried, iso8601, INBOX_APPEND};
+use crate::watch_topics::{self, Watched};
 
 pub const STREAM: &str = "watch.publish-backlog";
 pub const TICK: EventKindTag = "publish-backlog.tick";
@@ -18,7 +20,7 @@ pub const STATE: EventKindTag = "publish-backlog.state";
 pub const OBSERVE: &str = "publish-backlog.observe";
 pub const NAME: &str = "publish-backlog";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "standing", drop: &[] }, Part::Map { name: "blind_since", drop: &[] }, Part::Map { name: "doubt", drop: &[] }];
+const ROW_PARTS: &[Part] = &[Part::Map { name: "standing", drop: &[] }, Part::Map { name: "blind_since", drop: &[] }, Part::Map { name: "doubt", drop: &[] }, Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 60_000;
 const PUBLISH_CYCLE_SECS: u64 = crate::tasks::a::publish::CADENCE_MS / 1000;
@@ -65,6 +67,24 @@ pub struct Carry {
     pub blind_since: BTreeMap<String, u64>,
     #[serde(default)]
     pub doubt: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub watch: Watched,
+}
+
+/// What the topics hold after the pass that left `next` and said `say`: each repo standing
+/// over or blind, with the line that announced it.
+fn standing(next: &Carry, watch: &Watched, snap: &Snapshot, say: &[String]) -> Vec<watch_topics::Standing> {
+    let held = snap.repos.iter().filter_map(|(name, _)| {
+        let (word, fallback) = match next.standing.get(name)? {
+            Standing::Over => ("OVER", "the publish queue is falling behind"),
+            Standing::Blind => ("BLIND", "the backlog watcher cannot measure"),
+            Standing::Ok => return None,
+        };
+        let head = format!("{word} {name}: ");
+        let subject = if name == REPO_MAP_KEY { "all" } else { name };
+        Some(watch.kept(&format!("{word}/{name}"), subject, || say.iter().find(|l| l.starts_with(&head)).cloned().unwrap_or_else(|| format!("{head}{fallback}"))))
+    });
+    held.collect()
 }
 
 impl PublishBacklog {
@@ -121,13 +141,13 @@ impl PublishBacklog {
     }
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
-        super::carried(view, stream, STATE)
+        carried(view, stream, STATE)
     }
 }
 
 impl Handler for PublishBacklog {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, RECHECK, EFFECT_SUCCEEDED]
+        &[TICK, RECHECK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -136,20 +156,25 @@ impl Handler for PublishBacklog {
         }
         if ev.kind.tag == TICK {
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, String::new(), DEADLINE_MS)),
+                Command::Probe(EffectSpec::probe(OBSERVE, Self::carry(view, &ev.stream).watch.input(NAME), DEADLINE_MS)),
                 Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
             ];
         }
         if ev.kind.tag == RECHECK {
-            return vec![Command::Probe(EffectSpec::probe(OBSERVE, String::new(), DEADLINE_MS))];
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, Self::carry(view, &ev.stream).watch.input(NAME), DEADLINE_MS))];
         }
-        if !super::answers_observe(view, ev, OBSERVE) {
+        if let Some(again) = watch_topics::again(view, ev, &Self::carry(view, &ev.stream).watch.published) {
+            return vec![Command::Effect(again)];
+        }
+        if ev.kind.tag != EFFECT_SUCCEEDED || !super::answers_observe(view, ev, OBSERVE) {
             return vec![];
         }
         let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
         let now = ev.at / 1000;
         let carry = Self::carry(view, &ev.stream);
-        let (next, say) = self.decide(&carry, &snap, now);
+        let (mut next, say) = self.decide(&carry, &snap, now);
+        let held = standing(&next, &carry.watch, &snap, &say);
+        let change = next.watch.pass(NAME, held, ev.at);
         ctx.event().set("publish_backlog.said", say.len() as u64);
         let mut cmds = vec![Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default()))];
         if next.doubt.keys().any(|r| !carry.doubt.contains_key(r)) {
@@ -158,6 +183,7 @@ impl Handler for PublishBacklog {
         for m in say {
             cmds.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", now, runtime::event::fnv1a(&m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), DEADLINE_MS)));
         }
+        cmds.extend(change.map(Command::Effect));
         cmds
     }
 }
@@ -301,5 +327,20 @@ mod tests {
         let (c, _) = w.decide(&c, &snap(Read::Blind("fetch timed out".into())), NOW + 60);
         let (_, say) = w.decide(&c, &snap(measured(0, 0)), NOW + 125);
         assert_eq!(say, ["SIGHTED r: the backlog watcher can measure again after 125s blind"]);
+    }
+
+    #[test_id(tc7hjyl)]
+    #[test]
+    fn a_repo_over_its_backlog_publishes_the_condition_on_its_topic() {
+        let w = watcher();
+        let arrival = Some(0);
+        let world = serde_json::to_string(&snap(Read::Measured { count: 99, arrival, forge_tip_age_secs: None })).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, w.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        rig.clock.advance_to(NOW * 1000);
+        let (_, stream, kind) = PublishBacklog::boot();
+        rig.tick(stream, kind).unwrap();
+        let first = watch_topics::asked(&rig).remove(0);
+        assert_eq!((first.row.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["r"]));
+        assert!(first.set["r"].text.starts_with("OVER r: 99 unpublished commit(s)"), "{first:?}");
     }
 }

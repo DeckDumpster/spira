@@ -4,6 +4,7 @@
 //! alarms the operator and the Concierge inbox once when the unit is not `active` or `activating`;
 //! one clear when it is back. First tick `BOOT_DELAY_MS` after boot, then every `CADENCE_MS`.
 //! With `SPIRA_DOLT_DATA` empty no store unit is installed and nothing is ever sent.
+//! Topic: a condition, retained on `watch/store-unit/all` while the unit is down.
 
 use runtime::event::*;
 use runtime::units::{UnitFacts, UnitHandle, UnitState, Units};
@@ -13,7 +14,8 @@ use spira_config::process::cfg;
 
 use crate::tasks::d::pattern;
 use crate::tasks::e::alert::Alert;
-use crate::watchers::INBOX_APPEND;
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{carried, INBOX_APPEND, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.store_unit";
 pub const STREAM: &str = "watch.store_unit";
@@ -21,7 +23,7 @@ pub const TICK: EventKindTag = "watch.store_unit.tick";
 pub const STATE: EventKindTag = "watch.store_unit.state";
 pub const OBSERVE: &str = "watch.store_unit.observe";
 pub const MAIL: &str = "watch.store_unit.mail";
-pub const EFFECTS: &[&str] = &[OBSERVE, MAIL, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, MAIL, INBOX_APPEND, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &["SPIRA_DOLT_UNIT", "SPIRA_DOLT_DATA"];
 pub const BOOT_DELAY_MS: u64 = 120_000;
 pub const CADENCE_MS: u64 = 900_000;
@@ -56,6 +58,48 @@ pub enum Carry {
     Unseen,
     Ok,
     Down,
+}
+
+/// What the task carries: where the unit stands, and what is held on the broker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Journaled")]
+pub struct Stored {
+    pub unit: Carry,
+    pub watch: Watched,
+}
+
+/// A state body is the whole of [`Stored`]; the bare [`Carry`] is how it was written before.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Journaled {
+    Bare(Carry),
+    Whole { unit: Carry, watch: Watched },
+}
+
+impl From<Journaled> for Stored {
+    fn from(j: Journaled) -> Self {
+        match j {
+            Journaled::Bare(unit) => Stored { unit, watch: Watched::default() },
+            Journaled::Whole { unit, watch } => Stored { unit, watch },
+        }
+    }
+}
+
+/// What the topic holds: the down line, from the pass that sent it.
+fn standing(watch: &Watched, unit: Carry, acts: &[EffectSpec]) -> Vec<Standing> {
+    if unit != Carry::Down {
+        return vec![];
+    }
+    let sent = || acts.iter().find(|a| a.name == INBOX_APPEND).map(|a| watch_topics::unstamped(&a.input).to_string());
+    watch.find("down", "all").cloned().or_else(|| sent().map(|line| watch.kept("down", "all", || line))).into_iter().collect()
+}
+
+fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<EffectSpec>) {
+    let (unit, mut acts) = decide(&stored.unit, snap, now_ms);
+    let mut next = Stored { unit, watch: stored.watch.clone() };
+    let held = standing(&stored.watch, unit, &acts);
+    acts.extend(next.watch.pass(INBOX_TAG, held, now_ms));
+    (next, acts)
 }
 
 /// `Down` from anything but `Down` alarms; `Ok` from `Down` clears; the rest is silent.
@@ -114,7 +158,7 @@ impl WatchStoreUnit {
 
 impl Handler for WatchStoreUnit {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -125,9 +169,12 @@ impl Handler for WatchStoreUnit {
             return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, "") }];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(ev, OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(INBOX_TAG), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &Ok::<(), String>(()), |c: &Carry, s: &Snapshot, now, _: &()| decide(c, s, now))
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Stored>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
+        }
+        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &Ok::<(), String>(()), |c: &Stored, s: &Snapshot, now, _: &()| pass(c, s, now))
     }
 }
 
@@ -196,5 +243,24 @@ mod tests {
         }
         let off = Config { unit: "dolt-beads.service".into(), installed: false };
         assert_eq!(observe_with(&off, None), Snapshot::NotInstalled);
+    }
+
+    #[test_id(tic2s1j)]
+    #[test]
+    fn a_down_unit_publishes_the_condition_on_its_topic() {
+        let world = serde_json::to_string(&unit("inactive", false)).unwrap();
+        let mut rig = watch_topics::fired(WatchStoreUnit.registration(), WatchStoreUnit::boot(), OBSERVE, world);
+        rig.advance(BOOT_DELAY_MS).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (INBOX_TAG, vec!["all"]));
+        assert!(change.set["all"].text.starts_with("dolt-beads.service is 'inactive': the bead store is down"), "{change:?}");
+    }
+
+    #[test_id(t8wssx4)]
+    #[test]
+    fn a_state_written_before_the_topics_still_reads() {
+        let old: Stored = serde_json::from_str(&serde_json::to_string(&Carry::Down).unwrap()).unwrap();
+        assert_eq!(old, Stored { unit: Carry::Down, watch: Watched::default() });
+        assert_eq!(serde_json::from_str::<Stored>(&serde_json::to_string(&old).unwrap()).unwrap(), old);
     }
 }

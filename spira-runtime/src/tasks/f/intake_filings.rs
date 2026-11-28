@@ -41,6 +41,11 @@
 //! `acked/`. inbox: `<iso> [watch:intake.filings] filings-collect: ALARM <host>[/<name>]: <reason>`.
 //! The order is file or append → Emit (`applied += name`) → ack → Emit (`applied -= name`).
 //!
+//! # Topics
+//!
+//! An `ALARM` line is a condition, retained on `watch/intake.filings/<host>` while the filing
+//! it names is still in that host's outbox unapplied.
+//!
 //! # Silence
 //!
 //! An idle tick (empty outboxes) emits the probe only, and no Emit when the carry is unchanged. A
@@ -67,7 +72,8 @@ use filings_collect::World;
 
 use super::trigger_groom::walk;
 use super::{commands, Cycle, Transition, INBOX};
-use crate::watchers::{answered_effect, carried, iso8601};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{answered_effect, carried, iso8601, WATCH_PUBLISH};
 
 pub const NAME: &str = "intake.filings";
 pub const STREAM: &str = "task.intake.filings";
@@ -78,7 +84,7 @@ pub const OBSERVE: &str = "intake.filings.observe";
 pub const FILE: &str = "intake.filings.file";
 pub const APPEND: &str = "intake.filings.append";
 pub const ACK: &str = "intake.filings.ack";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE, APPEND, ACK, INBOX];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE, APPEND, ACK, INBOX, WATCH_PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INTAKE_FILINGS_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_FILINGS_HOSTS", "SPIRA_METRICS_ENDPOINT"];
@@ -129,6 +135,7 @@ pub struct Carry {
     pub beads: BTreeMap<String, String>,
     pub applied: BTreeSet<String>,
     pub alarmed: BTreeSet<String>,
+    pub watch: Watched,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +265,18 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>) {
     (next, acts)
 }
 
+/// What the topics hold: each filing still alarmed and unapplied, under its host, with the
+/// line that raised it.
+fn standing(watch: &Watched, next: &Carry, acts: &[EffectSpec]) -> Vec<Standing> {
+    let held = next.alarmed.difference(&next.applied).filter_map(|at| {
+        let host = at.split('/').next().unwrap_or(at);
+        let prefix = format!("{at}/");
+        let raised = || acts.iter().find(|a| a.name == INBOX && a.key.starts_with(&prefix)).map(|a| watch_topics::unstamped(&a.input).to_string());
+        watch.find(at, host).cloned().or_else(|| raised().map(|line| watch.kept(at, host, || line)))
+    });
+    held.collect()
+}
+
 /// Whether `spec` was already asked for on `stream` and has succeeded or is still in flight: an
 /// acknowledgement is asked for once, and again only after it failed.
 pub fn already_acked(view: &Projection, stream: &StreamKey, spec: &EffectSpec) -> bool {
@@ -284,6 +303,7 @@ fn real(e: &crate::Effects) -> filings_collect::real::Real {
 /// `intake.filings.observe`: each host's outbox over ssh, the unapplied filings parsed, and
 /// whether each carried bead is still open.
 pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+    e.watch_track(&s.input);
     let input: ObserveInput = serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
     let hosts = filings_collect::parse_hosts(input.config.get("SPIRA_FILINGS_HOSTS").map(String::as_str).unwrap_or(""))?;
     let w = real(e);
@@ -358,11 +378,11 @@ impl IntakeFilings {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("applied"), runtime::rows::Part::Field("alarmed")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("applied"), runtime::rows::Part::Field("alarmed"), runtime::rows::Part::Field("watch")];
 
 impl Handler for IntakeFilings {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -373,9 +393,15 @@ impl Handler for IntakeFilings {
             next.beads.insert(filed.key, filed.id);
             return commands(&carry, &next, STATE, vec![]);
         }
+        if ev.stream.0 == STREAM {
+            if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+                return vec![Command::Effect(again)];
+            }
+        }
         let input = || {
             let c = carried::<Carry>(view, &ev.stream, STATE);
-            serde_json::to_string(&ObserveInput { config: self.config.clone(), skip: c.applied.clone(), beads: c.beads.values().cloned().collect() }).unwrap_or_default()
+            let asked = ObserveInput { config: self.config.clone(), skip: c.applied.clone(), beads: c.beads.values().cloned().collect() };
+            watch_topics::asked_with(serde_json::to_value(&asked).unwrap_or_default(), NAME, &c.watch.published)
         };
         CYCLE.handle(self.interval_ms, view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
@@ -384,7 +410,9 @@ impl Handler for IntakeFilings {
             if !unreadable.is_empty() {
                 ctx.event().set("filings.unreadable", unreadable.join("; ").as_str());
             }
-            let (next, mut acts) = decide(&carry, &snap);
+            let (mut next, mut acts) = decide(&carry, &snap);
+            let held = standing(&carry.watch, &next, &acts);
+            acts.extend(next.watch.pass(NAME, held, ev.at));
             acts.retain(|a| a.name != ACK || !already_acked(view, &ev.stream, a));
             for a in acts.iter_mut().filter(|a| a.name == INBOX) {
                 a.input = format!("{} {}", iso8601(ev.at / 1000), a.input);

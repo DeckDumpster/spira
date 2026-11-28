@@ -81,7 +81,10 @@ pub static TASKS: &[Task] = &[
         boot: czar::Czar::boot,
         cadence_ms: |_| czar::CADENCE_MS,
         effects: czar::EFFECTS,
-        runners: &[(czar::OBSERVE, |e, _, s| czar::observe(e, &s.input)), (czar::FILE_INCIDENT, |_, _, s| czar::file(&s.input)), (czar::FILE_BASE_RED, |_, _, s| czar::file(&s.input)), (czar::RERUN_WORKFLOW, |_, _, s| czar::rerun_workflow(&s.input)), (czar::RESTART_LANDING, |e, _, _| czar::restart_landing(e)), (czar::STATUS, |e, _, s| czar::status(e, &s.input))],
+        runners: &[(czar::OBSERVE, |e, _, s| {
+            e.watch_track(&s.input);
+            czar::observe(e, &s.input)
+        }), (czar::FILE_INCIDENT, |_, _, s| czar::file(&s.input)), (czar::FILE_BASE_RED, |_, _, s| czar::file(&s.input)), (czar::RERUN_WORKFLOW, |_, _, s| czar::rerun_workflow(&s.input)), (czar::RESTART_LANDING, |e, _, _| czar::restart_landing(e)), (czar::STATUS, |e, _, s| czar::status(e, &s.input))],
         keys: &[czar::KEYS],
         build: |s| czar::Czar::from_settings(s).registration(),
     },
@@ -242,7 +245,10 @@ pub static TASKS: &[Task] = &[
         effects: submission_provision::EFFECTS,
         runners: {
             use submission_provision::*;
-            &[(OBSERVE, |_, _, _| observe()), (CERT_RENEW, |_, _, s| cert_renew(&s.input)), (CONFIG_SET, |_, _, s| config_set(&s.input)), (PASSWORD_WRITE, |_, _, s| password_write(&s.input)), (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)), (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input))]
+            &[(OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                observe()
+            }), (CERT_RENEW, |_, _, s| cert_renew(&s.input)), (CONFIG_SET, |_, _, s| config_set(&s.input)), (PASSWORD_WRITE, |_, _, s| password_write(&s.input)), (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)), (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input))]
         },
         keys: &[submission_provision::KEYS],
         build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),

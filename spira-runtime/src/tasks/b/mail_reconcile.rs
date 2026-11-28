@@ -69,6 +69,11 @@
 //! `timeout 5` (`spira-config/src/bounded.rs:7`, `mail/src/bead.rs:77`). Every store act
 //! marks its step on success, and `fail:<step>` on failure, so a re-offered effect is a no-op.
 //!
+//! ## Topics
+//!
+//! An inbox row reports one refused or abandoned step: an event on `watch/mail.reconcile/event`,
+//! published on the row's first try.
+//!
 //! ## Silence
 //!
 //! An idle tick (no reply in window without `complete`) emits only the observe probe. Today the
@@ -100,6 +105,8 @@ use spira_store::lc_call::LcError;
 use serde::{Deserialize, Serialize};
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use crate::watch_topics;
+use crate::watchers::WATCH_PUBLISH;
 
 pub const NAME: &str = "mail.reconcile";
 pub const STREAM: &str = "task.mail.reconcile";
@@ -113,7 +120,7 @@ pub const LIFT: &str = "mail.reconcile.lift";
 pub const ANSWER: &str = "mail.reconcile.answer";
 pub const INBOX: &str = "mail.reconcile.inbox";
 pub const MARK: &str = "mail.reconcile.mark";
-pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK];
+pub const EFFECTS: &[&str] = &[OBSERVE, NOTE, CLOSE, LIFT, ANSWER, INBOX, MARK, WATCH_PUBLISH];
 
 /// `MAX_ATTEMPTS`: a step failing this often is abandoned.
 pub const MAX_ATTEMPTS: u32 = 30;
@@ -275,6 +282,16 @@ pub fn plan(r: &Reply, retries: u32) -> Vec<Act> {
     acts
 }
 
+/// The report of each inbox row among `acts` whose write has not failed before: a retried row
+/// is not reported again.
+fn reports(r: &Reply, acts: &[Act], now_ms: u64) -> Vec<Act> {
+    let rows = acts.iter().filter(|a| a.name == INBOX).filter_map(|a| serde_json::from_str::<Job>(&a.input).ok());
+    rows.filter(|j| !r.fails.contains_key(&j.step)).map(|j| {
+        let spec = watch_topics::report(NAME, &format!("{}: {}", j.subject, j.text), now_ms);
+        Act::from(runtime::EffectSpec { key: format!("watch/{NAME}/{}/{}", j.key, j.step), ..spec })
+    }).collect()
+}
+
 /// `key/step` from an act's answer: its success body, or the head of its failure.
 fn key_step(body: &str) -> Option<(String, String, String)> {
     let (head, why) = body.split_once(": ").unwrap_or((body, ""));
@@ -285,7 +302,7 @@ fn key_step(body: &str) -> Option<(String, String, String)> {
 /// The branch structure of `apply` lifted out of IO: an observed reply asks for the steps its
 /// ledger lacks; a step's outcome is marked in the ledger (`<step>`, `fail:<step>`, or
 /// `close:refused` for a lifecycle refusal). A reply already `complete` is refused.
-pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, _now_ms: u64) -> Decision<Carry> {
+pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let retries = cfg.get("SPIRA_BDQ_CONN_RETRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
     match input {
         Input::Fire => Ok((carry.clone(), vec![])),
@@ -296,7 +313,13 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, _now_ms: u64) -
             if let Some(r) = s.replies.iter().find(|r| r.done.contains("complete")) {
                 return Err(format!("{NAME}: reply {} is already in state complete; recording it again is refused", r.key));
             }
-            Ok((carry.clone(), s.replies.iter().flat_map(|r| plan(r, retries)).collect()))
+            let acts = s.replies.iter().flat_map(|r| {
+                let mut acts = plan(r, retries);
+                let told = reports(r, &acts, now_ms);
+                acts.extend(told);
+                acts
+            });
+            Ok((carry.clone(), acts.collect()))
         }
         Input::Outcome { effect, .. } if effect == MARK => Ok((carry.clone(), vec![])),
         Input::Outcome { effect, ok, body } if EFFECTS.contains(&effect.as_str()) => {

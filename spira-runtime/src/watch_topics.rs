@@ -1,7 +1,8 @@
-//! The watch rows' conditions on `watch/<row>/<subject>`: [`settle`] is what a row's handler
-//! says changed, [`WatchTopics`] the effects' publisher, off the loop. What it would republish
-//! to a broker that comes back is what each row's latest observe carried, with every publish
-//! since on top.
+//! The watch rows' conditions on `watch/<row>/<subject>` and their one-shot reports on
+//! `watch/<row>/event`: [`settle`] is what a row's handler says changed, [`WatchTopics`] the
+//! effects' publisher, off the loop. What it would republish to a broker that comes back is
+//! what each row's latest observe carried, with every publish since on top. A report is chatter,
+//! never held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,12 +88,89 @@ pub fn stand(row: &str, published: &mut Published, held: &[Standing], now_ms: u6
     change.map(|c| effect(&c, now_ms))
 }
 
+/// A condition row's topics, carried beside its own state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watched {
+    /// What holds, each with the line it is said with.
+    pub held: Vec<Standing>,
+    pub published: Published,
+}
+
+impl Watched {
+    /// The condition `id` on `subject`: with the line it is already held with, else `line`.
+    pub fn kept(&self, id: &str, subject: &str, line: impl FnOnce() -> String) -> Standing {
+        self.find(id, subject).cloned().unwrap_or_else(|| Standing { id: id.into(), subject: subject.into(), line: line() })
+    }
+
+    /// The condition `id` on `subject` if it is already held.
+    pub fn find(&self, id: &str, subject: &str) -> Option<&Standing> {
+        self.held.iter().find(|h| h.id == id && h.subject == subject)
+    }
+
+    /// What `row`'s observe is asked with: see [`carried`].
+    pub fn input(&self, row: &str) -> String {
+        carried(row, &self.published)
+    }
+
+    /// The pass at `now_ms` over everything that holds: see [`stand`].
+    pub fn pass(&mut self, row: &str, held: Vec<Standing>, now_ms: u64) -> Option<EffectSpec> {
+        self.held = held;
+        stand(row, &mut self.published, &self.held, now_ms)
+    }
+}
+
+/// The most conditions a row whose count has no bound of its own carries on one subject.
+pub const MOST_CONDITIONS: usize = 20;
+
+/// `held`, all on `subject`, cut to [`MOST_CONDITIONS`] with a last one counting the rest, so
+/// the carry stays well inside the store's column.
+pub fn cap(mut held: Vec<Standing>, subject: &str) -> Vec<Standing> {
+    let over = held.len().saturating_sub(MOST_CONDITIONS);
+    if over > 0 {
+        held.truncate(MOST_CONDITIONS);
+        held.push(Standing { id: format!("more/{over}"), subject: subject.into(), line: format!("and {over} more") });
+    }
+    held
+}
+
+/// An inbox line less its leading `<iso>` stamp and `[tag]`, whichever it has.
+pub fn unstamped(line: &str) -> &str {
+    let stamped = line.split_once(' ').filter(|(first, _)| first.ends_with('Z') && first.starts_with(|c: char| c.is_ascii_digit()));
+    let line = stamped.map_or(line, |(_, rest)| rest);
+    line.strip_prefix('[').and_then(|l| l.split_once("] ")).map_or(line, |(_, rest)| rest)
+}
+
+/// One report of a single act: the payload of `watch/<row>/event`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub level: String,
+    pub text: String,
+    /// Epoch seconds.
+    pub at: u64,
+}
+
+/// The effect that publishes `line` once to `watch/<row>/event`.
+pub fn report(row: &str, line: &str, now_ms: u64) -> EffectSpec {
+    let event = Report { level: level(line).to_string(), text: line.to_string(), at: now_ms / 1000 };
+    effect(&Change { row: row.to_string(), event: Some(event), ..Change::default() }, now_ms)
+}
+
+/// The effect that says again whatever of `published` the publisher does not hold, for a row
+/// with no observe to carry it. `None` with nothing published.
+pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<EffectSpec> {
+    let input = carried(row, published);
+    (!input.is_empty()).then(|| EffectSpec::keyed(WATCH_PUBLISH, format!("watch/{row}/{now_ms}/held"), input, PUBLISH_DEADLINE_MS))
+}
+
 /// The input of one `watch.publish`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub row: String,
     pub set: Published,
     pub clear: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Report>,
 }
 
 /// The input of a row's observe: what it last published.
@@ -172,6 +250,8 @@ pub fn effects(change: Change, now_ms: u64) -> Vec<EffectSpec> {
 pub fn again(view: &Projection, ev: &Event, published: &Published) -> Option<EffectSpec> {
     let lost = answered_spec(view, ev).filter(|s| s.name == WATCH_PUBLISH && lost_at_restart(ev))?;
     let mut change: Change = serde_json::from_str(&lost.input).ok()?;
+    // A report is chatter: a lost one is not said twice.
+    change.event = None;
     change.set.retain(|subject, value| published.get(subject) == Some(value));
     change.clear.retain(|subject| !published.contains_key(subject));
     (!change.set.is_empty() || !change.clear.is_empty()).then(|| effect(&change, ev.at))
@@ -202,6 +282,10 @@ pub fn carries(input: &str) -> bool {
 
 fn topic(row: &str, subject: &str) -> String {
     format!("watch/{row}/{}", spira_pub::segment(subject))
+}
+
+fn event_topic(row: &str) -> String {
+    format!("watch/{row}/event")
 }
 
 #[derive(Default)]
@@ -264,10 +348,21 @@ impl WatchTopics {
         self.send_clears();
     }
 
-    /// Publishes the [`Change`] in `input`. A broker that cannot be reached is logged by the
-    /// publisher and is not the effect's failure: the state goes out on reconnect.
+    /// Publishes the [`Change`] in `input`, or takes the carried state of a [`say_again`]. A
+    /// broker that cannot be reached is logged by the publisher and is not the effect's failure:
+    /// the state goes out on reconnect.
     pub fn publish(&self, input: &str) -> Result<String, String> {
-        let Change { row, set, clear } = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        if carries(input) {
+            self.track(input);
+            return Ok("held again".to_string());
+        }
+        let Change { row, set, clear, event } = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        if let Some(event) = event {
+            let sent = self.publisher.publish(Class::Chatter, &event_topic(&row), &json!(event)).is_ok();
+            if set.is_empty() && clear.is_empty() {
+                return Ok(format!("published {} report", u8::from(sent)));
+            }
+        }
         {
             // A clear is recorded before anything is sent, so a connect on the way cannot put
             // the old value back.
@@ -309,6 +404,20 @@ impl WatchTopics {
     }
 }
 
+/// The changes a rig's row has asked `watch.publish` for, in order.
+#[cfg(test)]
+pub(crate) fn asked(rig: &runtime::taskrig::TaskRig) -> Vec<Change> {
+    rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
+}
+
+/// A rig on `registration`, whose `observe` answers `world`, after the boot tick.
+#[cfg(test)]
+pub(crate) fn fired(registration: runtime::event::Registration, boot: (&str, &str, runtime::event::EventKind), observe: &str, world: String) -> runtime::taskrig::TaskRig {
+    let mut rig = runtime::taskrig::TaskRig::new(1, registration).unwrap().double(observe, move |_| Ok(world.clone()));
+    rig.tick(boot.1, boot.2).unwrap();
+    rig
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +440,24 @@ mod tests {
             back.clear.extend(part.clear);
         }
         assert_eq!(back, whole);
+    }
+
+    #[test_id(t5pm5ay)]
+    #[test]
+    fn a_line_loses_its_stamp_and_tag_and_nothing_else() {
+        assert_eq!(unstamped("2026-10-28T05:45:43Z [watch:x] CLEAR: y [z]"), "CLEAR: y [z]");
+        assert_eq!(unstamped("2026-10-28T05:45:43Z testenv over-cap killed"), "testenv over-cap killed");
+        assert_eq!(unstamped("[persona.ops] the sweep"), "the sweep");
+        assert_eq!(unstamped("OVER r: 3"), "OVER r: 3");
+    }
+
+    #[test_id(th4pkhs)]
+    #[test]
+    fn conditions_past_the_most_are_counted_not_carried() {
+        let held = |n: usize| (0..n).map(|i| Standing { id: i.to_string(), subject: "all".into(), line: "x".into() }).collect::<Vec<_>>();
+        assert_eq!(cap(held(MOST_CONDITIONS), "all").len(), MOST_CONDITIONS);
+        let cut = cap(held(MOST_CONDITIONS + 7), "all");
+        assert_eq!((cut.len(), cut.last().unwrap().line.as_str()), (MOST_CONDITIONS + 1, "and 7 more"));
     }
 
     #[test_id(tk2kbpc)]

@@ -1,4 +1,4 @@
-// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_ami_stale.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs
+// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_ami_stale.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
 //! The watch rows' topics on a real broker: each row's handler on the task rig, its
 //! `watch.publish` run by the service's own effect runner.
 #[macro_use]
@@ -22,6 +22,8 @@ use spira_runtime::world::World;
 use spira_runtime::watchers::bead_sweep as sweep;
 use spira_runtime::watchers::claim_count as claims;
 use spira_runtime::watchers::supersede_duty as supersede;
+use spira_runtime::watchers::wake_audit;
+use spira_runtime::watchers::writer_grants as grants;
 use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
 use spira_runtime::Effects;
 use testkit::broker::{Broker, Delivered, Subscriber};
@@ -293,6 +295,49 @@ fn a_supersede_request_is_one_retained_value_while_it_stands_and_none_once_it_is
     let watching = Subscriber::to(broker.socket(), &["watch/#"]);
     let row = supersede_row(service(&broker));
     holds_once_then_clears(row, &broker, watching, &supersede_world(true), &supersede_world(false), Said { topic: "watch/supersede-duty/sp-old", level: "P2", text_has: "SUPERSEDE REQUEST sp-old: successor sp-new" });
+}
+
+fn grants_world(missing: &[&str]) -> String {
+    let missing = missing.iter().map(|m| m.to_string()).collect();
+    serde_json::to_string(&grants::Snapshot { checked_at: Some(1), writer: true, missing, error: None }).unwrap()
+}
+
+#[test_id(tbkxtwu)]
+#[test]
+fn a_missing_writer_grant_is_one_retained_value_while_it_holds_and_none_once_granted() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let task = grants::WriterGrants { interval_ms: 60_000 };
+    let row = Row::boot(grants::NAME, grants::OBSERVE, 60_000, task.registration(), grants::WriterGrants::boot(), grants_world(&[]), service(&broker));
+    holds_once_then_clears(row, &broker, watching, &grants_world(&["beads"]), &grants_world(&[]), Said { topic: "watch/writer-grants/all", level: "P2", text_has: "lacks write grants on beads" });
+}
+
+#[test_id(tm1vdqx)]
+#[test]
+fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let fx = service(&broker);
+    let runner = fx.clone();
+    let mut rig = TaskRig::new(1, wake_audit::WakeAudit { interval_ms: 60_000 }.registration())
+        .unwrap()
+        .double(INBOX_APPEND, |l| Ok(l.into()))
+        .double(WATCH_PUBLISH, move |input| runner.run("k", &EffectSpec::keyed(WATCH_PUBLISH, "k", input, 10_000)));
+    let (_, stream, boot) = wake_audit::WakeAudit::boot();
+    rig.tick(stream, boot).unwrap();
+    let found = runtime::event::SweepFound { task: "a".into(), count: 1, rev: 5, reads: vec![], lost: true, changed: vec![] };
+    rig.deliver(stream, EventKind::new(runtime::event::WAKE_SWEEP_FOUND, &serde_json::to_string(&found).unwrap())).unwrap();
+    rig.advance(60_000).unwrap();
+    flush(&fx);
+
+    let d = watching.recv();
+    assert_eq!(d.topic, "watch/wake-audit/event");
+    let value = payload(&String::from_utf8_lossy(&d.payload));
+    assert!(value["text"].as_str().unwrap().starts_with("WAKE-MISSED store.changed:"), "{value}");
+    assert_eq!((value["level"].as_str(), value["at"].is_u64(), value.as_object().unwrap().len()), (Some("P2"), true, 3), "{value}");
+    assert_eq!(broker.retained("watch/#"), vec![]);
 }
 
 /// Restarts the broker, which keeps nothing, and requires every value `row` held to come back.

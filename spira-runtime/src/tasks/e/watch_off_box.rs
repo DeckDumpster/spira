@@ -29,6 +29,8 @@
 //! - **Act:** each crossing is one `inbox.append`, `RED: ...`, `CANNOT TELL: ...` or `CLEAR: ...`,
 //!   keyed by the crossing's time. The RED line carries the wait, the newest uploaded revision,
 //!   when it left the box, and the last upload's own error.
+//! - **Topic:** a condition, retained on `watch/off-box/all` while any RED or CANNOT TELL stands;
+//!   a CLEAR ends it.
 
 use std::path::Path;
 
@@ -40,14 +42,15 @@ use state_store_sqlite::durability::ship;
 
 use crate::tasks::c::lc_ship::{LastDrain, LAST_DRAIN, PUT_DEADLINE};
 use crate::tasks::d::pattern;
-use crate::watchers::{answers_observe, carried, iso8601, INBOX_APPEND};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{answers_observe, carried, iso8601, INBOX_APPEND, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.off_box";
 pub const STREAM: &str = "watch.off_box";
 pub const TICK: EventKindTag = "watch.off_box.tick";
 pub const STATE: EventKindTag = "watch.off_box.state";
 pub const OBSERVE: &str = "watch.off_box.observe";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND, WATCH_PUBLISH];
 pub const URL_KEY: &str = "SPIRA_LC_BACKUP_URL";
 pub const DIR_KEY: &str = "SPIRA_LC_SHIP_DIR";
 pub const KEYS: &[&str] = &[URL_KEY, DIR_KEY, "SPIRA_LC_SHIP_MAX_AGE_SECS", "SPIRA_LC_SHIP_SNAPSHOT_SECS", "SPIRA_LC_SHIP_SECS", "SPIRA_CONCIERGE_INBOX", "SPIRA_RUN"];
@@ -100,6 +103,7 @@ pub struct Carry {
     pub red: bool,
     pub snapshot_red: bool,
     pub blind_red: bool,
+    pub watch: Watched,
 }
 
 fn mtime_ms(path: &Path) -> Result<u64, String> {
@@ -211,6 +215,17 @@ pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: 
     (next, acts)
 }
 
+/// What the topic holds: each RED the carry stands in, with the line that opened it.
+fn standing(watch: &Watched, next: &Carry, acts: &[EffectSpec], now_ms: u64) -> Vec<Standing> {
+    let reds = [(next.red, "red", ""), (next.snapshot_red, "snapshot", "snapshot/"), (next.blind_red, "blind", "blind/")];
+    let held = reds.into_iter().filter(|(open, ..)| *open).filter_map(|(_, id, key)| {
+        let key = format!("{NAME}/{key}{now_ms}");
+        let opened = || acts.iter().find(|a| a.key == key).map(|a| watch_topics::unstamped(&a.input).to_string());
+        watch.find(id, "all").cloned().or_else(|| opened().map(|line| watch.kept(id, "all", || line)))
+    });
+    held.collect()
+}
+
 pub struct WatchOffBox {
     pub config: Result<Config, String>,
 }
@@ -233,7 +248,7 @@ impl WatchOffBox {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("waiting"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("snapshot_red"), runtime::rows::Part::Field("blind_red")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("waiting"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("snapshot_red"), runtime::rows::Part::Field("blind_red"), runtime::rows::Part::Field("watch")];
 
 impl Handler for WatchOffBox {
     fn interests(&self) -> &[EventKindTag] {
@@ -245,7 +260,10 @@ impl Handler for WatchOffBox {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(ev, OBSERVE, carried::<Carry>(view, &ev.stream, STATE).watch.input(INBOX_TAG), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
@@ -263,7 +281,31 @@ impl Handler for WatchOffBox {
             _ => Err("the observe timed out".to_string()),
         };
         let carry = carried::<Carry>(view, &ev.stream, STATE);
-        let (next, acts) = decide(&carry, &seen, ev.at, cfg);
+        let (mut next, mut acts) = decide(&carry, &seen, ev.at, cfg);
+        // `decide` starts afresh with no destination; the topics are still to be cleared.
+        next.watch = carry.watch.clone();
+        let held = standing(&carry.watch, &next, &acts, ev.at);
+        acts.extend(next.watch.pass(INBOX_TAG, held, ev.at));
         pattern::commands(STATE, &carry, &next, acts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(twg0irq)]
+    #[test]
+    fn a_stale_snapshot_publishes_the_condition_on_its_topic() {
+        let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 10, cycle_s: 60 });
+        let snap = Snapshot::Seen { head: 1, shipped: 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
+        let world = serde_json::to_string(&snap).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        rig.clock.advance_to(100_000);
+        let (_, stream, kind) = WatchOffBox::boot();
+        rig.tick(stream, kind).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (INBOX_TAG, vec!["all"]));
+        assert!(change.set["all"].text.starts_with("RED: the oldest staged control-store snapshot"), "{change:?}");
     }
 }

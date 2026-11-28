@@ -50,7 +50,7 @@ fn t3_a_reply_steps_to_complete_once_and_a_second_complete_is_refused() {
     let mut abandoned = reply("m2", "notice", &[]);
     abandoned.fails.insert("note-orig".into(), task::MAX_ATTEMPTS);
     let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { replies: vec![abandoned] }), MIN).unwrap();
-    assert_eq!(names(&acts), [task::INBOX], "an abandoned step is said once");
+    assert_eq!(names(&acts).into_iter().filter(|n| *n != spira_runtime::watchers::WATCH_PUBLISH).collect::<Vec<_>>(), [task::INBOX], "an abandoned step is said once");
 }
 
 #[test_id(tted4yl)]

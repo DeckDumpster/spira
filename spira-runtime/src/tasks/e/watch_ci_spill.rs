@@ -47,6 +47,11 @@
 //!
 //! The deleted loop's health mode → S13 `scheduler status`.
 //!
+//! ## Topics
+//!
+//! A `CI SPILL` line is a condition, retained on `watch/ci-spill-guard/<repo>` while the
+//! violation is in the repo's workflows at its landing ref, or the repo has no such ref.
+//!
 //! ## Silence
 //!
 //! No repo's sha moved → probe only (the snapshot carries no workflows), no `Emit`. A moved sha with no new violation emits the `seen` update only — one `state` event per landing, not per tick.
@@ -72,7 +77,8 @@ use spira_config::process::cfg;
 use spira_config::repos::Registry;
 
 use crate::tasks::d::pattern;
-use crate::watchers::{carried, INBOX_APPEND};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{carried, INBOX_APPEND, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "watch.ci_spill";
@@ -80,7 +86,7 @@ pub const STREAM: &str = "watch.ci_spill";
 pub const TICK: EventKindTag = "watch.ci_spill.tick";
 pub const STATE: EventKindTag = "watch.ci_spill.state";
 pub const OBSERVE: &str = "watch.ci_spill.observe";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &["SPIRA_REPO_MAP", "SPIRA_CONCIERGE_INBOX"];
 /// The row's tag in every line the deleted `_csg_once` wrote.
 pub const INBOX_TAG: &str = "ci-spill-guard";
@@ -123,6 +129,7 @@ pub struct Snapshot {
 pub struct Carry {
     pub said: BTreeSet<String>,
     pub seen: BTreeMap<String, String>,
+    pub watch: Watched,
 }
 
 /// One line's indentation: its leading spaces, as the awk's `ind()`.
@@ -207,6 +214,36 @@ fn said(carry: &mut Carry, acts: &mut Vec<EffectSpec>, now_ms: u64, key: String,
     }
 }
 
+fn noref_line(repo: &str) -> String {
+    format!("CI SPILL: {repo} has no resolvable landing ref; its workflows are unchecked")
+}
+
+fn violation_line(violation: &str, ref_: &str) -> String {
+    format!("CI SPILL: law-buy-capacity-rather-than-wait: {violation} (at {ref_})")
+}
+
+const NOREF: &str = "noref";
+
+/// What the topics hold after a snapshot taken against `seen`. Workflows are read only when a
+/// repo's sha moved, so a repo not read this time keeps what it held.
+fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
+    let mut held = vec![];
+    for repo in &snap.repos {
+        let Some(ref_) = &repo.ref_ else {
+            held.push(watch.kept(NOREF, &repo.name, || noref_line(&repo.name)));
+            continue;
+        };
+        match &repo.workflows {
+            Some(workflows) => {
+                let found = workflows.iter().flat_map(|(path, text)| violations(&format!("{}:{path}", repo.name), text));
+                held.extend(found.map(|v| watch.kept(&v, &repo.name, || violation_line(&v, ref_))));
+            }
+            None => held.extend(watch.held.iter().filter(|h| h.subject == repo.name && h.id != NOREF).cloned()),
+        }
+    }
+    held
+}
+
 /// For each repo with a new sha, every violation not yet said as one inbox line; then `seen`.
 /// A repo whose workflows were not read (the archive failed) keeps its old `seen`, as the
 /// script's stamp did.
@@ -214,7 +251,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, _cfg: &Config) -> (Ca
     let (mut next, mut acts) = (carry.clone(), vec![]);
     for repo in &snap.repos {
         let Some(ref_) = &repo.ref_ else {
-            said(&mut next, &mut acts, now_ms, format!("noref-{}", repo.name), format!("CI SPILL: {} has no resolvable landing ref; its workflows are unchecked", repo.name));
+            said(&mut next, &mut acts, now_ms, format!("noref-{}", repo.name), noref_line(&repo.name));
             continue;
         };
         if repo.sha.is_some() && repo.sha.as_ref() == carry.seen.get(&repo.name) {
@@ -223,7 +260,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, _cfg: &Config) -> (Ca
         let Some(workflows) = &repo.workflows else { continue };
         for (path, text) in workflows {
             for v in violations(&format!("{}:{path}", repo.name), text) {
-                let message = format!("CI SPILL: law-buy-capacity-rather-than-wait: {v} (at {ref_})");
+                let message = violation_line(&v, ref_);
                 said(&mut next, &mut acts, now_ms, v, message);
             }
         }
@@ -257,10 +294,19 @@ fn workflows(root: &str, ref_: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
+/// The carried shas in an observe's input: the bare map, or its `seen` beside carried topics.
+fn asked_seen(input: &str) -> BTreeMap<String, String> {
+    let mut asked: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+    if watch_topics::carries(input) {
+        asked = asked["seen"].take();
+    }
+    serde_json::from_value(asked).unwrap_or_default()
+}
+
 /// The observe runner: every registered repo whose checkout exists, its landing ref and sha, and
 /// its workflows when the sha differs from `input`'s carried `seen`.
 pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
-    let seen: BTreeMap<String, String> = serde_json::from_str(input).unwrap_or_default();
+    let seen = asked_seen(input);
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
     let map = std::fs::read_to_string(&e.world.repo_map).ok();
     let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), e.world.home_repo.clone())]);
@@ -302,11 +348,11 @@ impl WatchCiSpill {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("said"), runtime::rows::Part::Map { name: "seen", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("said"), runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 impl Handler for WatchCiSpill {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -314,10 +360,23 @@ impl Handler for WatchCiSpill {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            let seen = serde_json::to_string(&carried::<Carry>(view, &ev.stream, STATE).seen).unwrap_or_default();
-            return pattern::tick(ev, OBSERVE, seen, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let input = if carry.watch.published.is_empty() {
+                serde_json::to_string(&carry.seen).unwrap_or_default()
+            } else {
+                watch_topics::asked_with(serde_json::json!({ "seen": carry.seen }), INBOX_TAG, &carry.watch.published)
+            };
+            return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
+        }
+        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |carry: &Carry, snap: &Snapshot, now, config: &Config| {
+            let (mut next, mut acts) = decide(carry, snap, now, config);
+            let held = standing(&carry.watch, snap);
+            acts.extend(next.watch.pass(INBOX_TAG, held, now));
+            (next, acts)
+        })
     }
 }
 
@@ -352,5 +411,16 @@ mod tests {
         assert!(next.seen.is_empty());
         assert_eq!(acts.len(), 1);
         assert!(decide(&next, &snap, 0, &cfg).1.is_empty());
+    }
+
+    #[test_id(tf8iulk)]
+    #[test]
+    fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
+        let snap = Snapshot { repos: vec![Repo { name: "d".into(), ..Repo::default() }] };
+        let task = WatchCiSpill::new(Config { repo_map: String::new(), inbox: String::new() });
+        let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (INBOX_TAG, vec!["d"]));
+        assert_eq!(change.set["d"].text, noref_line("d"));
     }
 }

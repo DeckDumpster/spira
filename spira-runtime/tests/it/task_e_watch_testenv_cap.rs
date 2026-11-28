@@ -78,7 +78,7 @@ fn t2_no_run_and_runs_under_cap_journal_nothing() {
 fn t3_a_breach_is_said_only_after_its_kill_and_a_refused_kill_says_nothing() {
     let r = rig(1, world(vec![run(4242, 800, SUITE)]), killed);
     assert_eq!(asked(&r, KILL).len(), 1, "judged → kill");
-    let order: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).filter(|n| *n != OBSERVE).collect();
+    let order: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).filter(|n| *n != OBSERVE && *n != spira_runtime::watchers::WATCH_PUBLISH).collect();
     assert_eq!(order, [KILL, INBOX_APPEND, METRIC], "killed → said, the line on the kill's outcome");
     let r = rig(1, world(vec![run(4242, 800, SUITE)]), |_| Ok("refused: identity changed".into()));
     acc::assert_healthy(&r, STREAM);

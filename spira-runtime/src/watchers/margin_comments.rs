@@ -1,5 +1,7 @@
 //! The operator's comments in the Margin reader become mail to the Concierge, his Publish a `cr unseal`.
 //! Driven by `margin.changed`; the boot timer only sweeps failed acts for another try.
+//! Topics: a condition, retained on `watch/margin-comments/all` while an overdue feed is
+//! unreachable; a dropped act is an event on `watch/margin-comments/event`.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{answered_spec, carried, iso8601, INBOX_APPEND};
 use crate::sources::margin_changed::Unreachable;
+use crate::watch_topics::{self, Watched};
 
 pub const NAME: &str = "margin-comments";
 pub const STREAM: &str = "task.margin-comments";
@@ -64,6 +67,8 @@ pub struct Carry {
     pub rev: u64,
     /// Acts that failed and wait for the next sweep, by key.
     pub failed: BTreeMap<String, Failed>,
+    #[serde(default)]
+    pub watch: Watched,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +179,23 @@ pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carr
     (next, cmds)
 }
 
+/// Takes the topics from `carry` to `next` after the pass that asked for `cmds`: the sweep's
+/// lines are acts dropped, and while the feed stands paged its page is held.
+fn topics(next: &mut Carry, ev: &Event, cmds: &[Command]) -> Vec<Command> {
+    let said: Vec<&str> = cmds.iter().filter_map(|c| match c {
+        Command::Effect(s) if s.name == INBOX_APPEND => Some(watch_topics::unstamped(&s.input)),
+        _ => None,
+    }).collect();
+    let mut out: Vec<EffectSpec> = vec![];
+    if ev.kind.tag == BOOT {
+        out.extend(said.iter().map(|line| watch_topics::report(NAME, line, ev.at)));
+        out.extend(watch_topics::say_again(NAME, &next.watch.published, ev.at));
+    }
+    let page = next.paged.then(|| next.watch.find("unreachable", "all").cloned().or_else(|| said.first().map(|line| next.watch.kept("unreachable", "all", || line.to_string())))).flatten();
+    out.extend(next.watch.pass(NAME, page.into_iter().collect(), ev.at));
+    out.into_iter().map(Command::Effect).collect()
+}
+
 impl Handler for MarginComments {
     fn interests(&self) -> &[EventKindTag] {
         &[BOOT, OVERDUE, MARGIN_CHANGED, MARGIN_UNREACHABLE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
@@ -183,7 +205,12 @@ impl Handler for MarginComments {
         let own = StreamKey(STREAM.into());
         let carry = [own, StreamKey(MARGIN_STREAM.into())].iter().map(|s| carried::<Carry>(view, s, STATE_TAG)).max_by_key(|c| c.rev).unwrap_or_default();
         let answered = answered_spec(view, ev);
+        if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
+            return vec![Command::Effect(again)];
+        }
         let (mut next, mut cmds) = decide(&carry, ev, answered.as_ref());
+        let published = topics(&mut next, ev, &cmds);
+        cmds.extend(published);
         if next != carry {
             next.rev = carry.rev + 1;
             cmds.push(Command::Emit(EventKind::new(STATE_TAG, &json(&next))));
@@ -266,5 +293,34 @@ mod tests {
         assert_eq!(effects(&again), [(DELIVER.to_string(), spec.key.clone())]);
         let (done, _) = decide(&still, &event(EFFECT_SUCCEEDED, String::new()), Some(&spec));
         assert!(done.failed.is_empty());
+    }
+
+    fn rig() -> runtime::taskrig::TaskRig {
+        runtime::taskrig::TaskRig::new(1, MarginComments { sweep_ms: 60_000 }.registration()).unwrap()
+    }
+
+    #[test_id(tnb951r)]
+    #[test]
+    fn an_overdue_feed_publishes_the_condition_on_its_topic() {
+        let mut rig = rig();
+        let down = serde_json::to_string(&Unreachable { since_ms: 0, error: "refused".into() }).unwrap();
+        rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_UNREACHABLE, &down)).unwrap();
+        rig.advance(UNREACHABLE_PAGE_MS).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.row.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (NAME, vec!["all"]));
+        assert!(change.set["all"].text.starts_with("margin feed unreachable since "), "{change:?}");
+    }
+
+    #[test_id(tj9tagw)]
+    #[test]
+    fn a_dropped_act_is_one_event() {
+        let spec = EffectSpec::keyed(DELIVER, "k", "", 1);
+        let carry = Carry { failed: BTreeMap::from([("k".to_string(), Failed { spec, attempts: MAX_ATTEMPTS })]), ..Carry::default() };
+        let boot = event(BOOT, String::new());
+        let (mut next, cmds) = decide(&carry, &boot, None);
+        let published = topics(&mut next, &boot, &cmds);
+        let [Command::Effect(spec)] = &published[..] else { panic!("one publish") };
+        let change: watch_topics::Change = serde_json::from_str(&spec.input).unwrap();
+        assert_eq!((spec.name.as_str(), change.event.map(|e| e.text)), (crate::watchers::WATCH_PUBLISH, Some("margin act k failed 20 times and is dropped until the next restart reads it again".to_string())));
     }
 }

@@ -47,6 +47,10 @@
 //!
 //! Health (`testenv-cap health`, `cap_main.rs:62-68`: the four cap keys parse) → S13 `scheduler status`, plus S10 refusing a bad key at load, which makes the parse check redundant.
 //!
+//! ## Topics
+//!
+//! A kill is one act: its line is an event on `watch/testenv-cap/event`.
+//!
 //! ## Silence
 //!
 //! No breach → probe only (not journaled), no `Emit`. At 5,760 ticks/day this is the task where T2 matters most.
@@ -69,7 +73,8 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
 use crate::tasks::d::pattern;
-use crate::watchers::{answered_spec, iso8601, INBOX_APPEND};
+use crate::watch_topics;
+use crate::watchers::{answered_spec, iso8601, INBOX_APPEND, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.testenv_cap";
 pub const STREAM: &str = "watch.testenv_cap";
@@ -79,7 +84,9 @@ pub const STATE: EventKindTag = "watch.testenv_cap.state";
 pub const OBSERVE: &str = "watch.testenv_cap.observe";
 pub const KILL: &str = "watch.testenv_cap.kill";
 pub const METRIC: &str = "watch.testenv_cap.metric";
-pub const EFFECTS: &[&str] = &[OBSERVE, KILL, INBOX_APPEND, METRIC];
+pub const EFFECTS: &[&str] = &[OBSERVE, KILL, INBOX_APPEND, METRIC, WATCH_PUBLISH];
+/// The row's topic name; its line carries no tag.
+pub const ROW: &str = "testenv-cap";
 pub const KEYS: &[&str] = &["SPIRA_TESTENV_SUITE_CAP", "SPIRA_TESTENV_GATE_CAP", "SPIRA_TESTENV_LOAD_WAIT", "SPIRA_TESTENV_SLOT_WAIT", "SPIRA_CONCIERGE_INBOX", "SPIRA_RUN"];
 /// `--interval 15`.
 pub const CADENCE_MS: u64 = 15_000;
@@ -233,8 +240,31 @@ impl Handler for WatchTestenvCap {
             return pattern::tick(ev, OBSERVE, self.config.as_ref().map(|c| c.run.to_string_lossy().into_owned()).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         if let (Some(kill), Ok(config)) = (answered_spec(view, ev).filter(|s| s.name == KILL && ev.kind.tag == EFFECT_SUCCEEDED), &self.config) {
-            return killed(&kill, &ev.kind.body, ev.at, config).into_iter().map(Command::Effect).collect();
+            let mut acts = killed(&kill, &ev.kind.body, ev.at, config);
+            let report = acts.iter().find(|a| a.name == INBOX_APPEND).map(|a| watch_topics::report(ROW, watch_topics::unstamped(&a.input), ev.at));
+            acts.extend(report);
+            return acts.into_iter().map(Command::Effect).collect();
         }
         pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |_: &(), snap: &Snapshot, _, config: &Config| ((), decide(snap, config)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t3qxz6q)]
+    #[test]
+    fn a_killed_run_publishes_one_event() {
+        let config = Config { suite_cap_s: 10, gate_cap_s: 10, load_wait_s: 0, slot_wait_s: 0, inbox: String::new(), run: PathBuf::new() };
+        let over = Proc { pid: 7, start_ticks: 1, argv: vec!["testenv".into()], age_secs: 1_000, ledgered: false };
+        let world = serde_json::to_string(&Snapshot { procs: vec![over] }).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, WatchTestenvCap::new(config).registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(KILL, |_| Ok(KILLED.into()));
+        let (_, stream, kind) = WatchTestenvCap::boot();
+        rig.tick(stream, kind).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        let event = change.event.as_ref().expect("an event");
+        assert_eq!(change.row, ROW);
+        assert!(event.text.starts_with("testenv over-cap killed: pid 7 tier=suite"), "{event:?}");
     }
 }
