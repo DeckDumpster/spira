@@ -148,7 +148,8 @@ fn basename(p: &Path) -> String {
 }
 
 /// The whole disk `MAJ:MIN` belongs to, as (its `MAJ:MIN`, its kernel name), from sysfs: a
-/// partition is walked up to its disk; a device-mapper device is its own disk.
+/// partition is walked up to its disk; a device-mapper device is its own disk for naming only
+/// ([`mounted_disks`] counts what is under it).
 pub fn whole_disk(sys: &Path, majmin: &str) -> Option<(String, String)> {
     let dev = std::fs::canonicalize(sys.join("dev/block").join(majmin)).ok()?;
     let disk = if dev.join("partition").is_file() { dev.parent()?.to_path_buf() } else { dev };
@@ -173,8 +174,34 @@ pub fn disks(mountinfo: &str, whole: impl Fn(&str) -> Option<(String, String)>) 
 /// Filesystems mountinfo gives an anonymous `0:N` device, which hides their disks.
 const DISK_HIDING_FS: [&str; 3] = ["btrfs", "zfs", "bcachefs"];
 
-/// The kernel names of the whole disks the machine mounts filesystems from ([`disks`]), the one
-/// under `/` among them. Err when any of them could go uncounted.
+/// The kernel names of the physical disks under `MAJ:MIN`: those under each of its disk's
+/// `slaves/` (dm, md), else that [`whole_disk`] itself.
+fn physical_disks(sys: &Path, majmin: &str) -> Result<BTreeSet<String>, String> {
+    let unreadable = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
+    let Some((disk, name)) = whole_disk(sys, majmin) else {
+        return Err(format!("cannot read the disk at {}", sys.join("dev/block").join(majmin).display()));
+    };
+    let link = sys.join("dev/block").join(disk);
+    let slaves = std::fs::canonicalize(&link).map_err(|e| unreadable(&link, e))?.join("slaves");
+    let entries = match std::fs::read_dir(&slaves) {
+        Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(|e| unreadable(&slaves, e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(unreadable(&slaves, e)),
+    };
+    if entries.is_empty() {
+        return Ok(BTreeSet::from([name]));
+    }
+    let mut out = BTreeSet::new();
+    for slave in entries {
+        let dev = slave.path().join("dev");
+        let mm = std::fs::read_to_string(&dev).map_err(|e| unreadable(&dev, e))?;
+        out.extend(physical_disks(sys, mm.trim())?);
+    }
+    Ok(out)
+}
+
+/// The kernel names of the physical disks under the filesystems the machine mounts ([`disks`],
+/// [`physical_disks`]), those under `/` among them. Err when any of them could go uncounted.
 pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String> {
     let table = std::fs::read_to_string(mountinfo).map_err(|e| format!("cannot read {}: {e}", mountinfo.display()))?;
     let mut under_root = None;
@@ -192,11 +219,14 @@ pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String
             under_root = disk;
         }
     }
-    let Some((_, root)) = under_root else { return Err(format!("{} names no disk under /", mountinfo.display())) };
-    let mut out: BTreeSet<String> = disks(&table, |mm| whole_disk(sys, mm)).into_values().map(|d| d.device).collect();
+    let Some((root, _)) = under_root else { return Err(format!("{} names no disk under /", mountinfo.display())) };
+    let mut out = BTreeSet::new();
+    for mm in disks(&table, |mm| whole_disk(sys, mm)).keys() {
+        out.extend(physical_disks(sys, mm)?);
+    }
     // A mounted image (a loop device) is not a disk a root could move to.
     out.retain(|d| !d.starts_with("loop"));
-    out.insert(root);
+    out.extend(physical_disks(sys, &root)?);
     Ok(out.into_iter().collect())
 }
 
