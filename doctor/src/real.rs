@@ -834,7 +834,7 @@ mod claude_plugin_list_tests {
     /// A world whose `PATH` holds only `claude`, when `body` gives it one.
     fn world(dir: &Path, body: Option<&str>) -> Real {
         if let Some(body) = body {
-            testkit::write_exe(&dir.join("claude"), body);
+            testkit::write_exe(dir.join("claude"), body);
         }
         let env = BTreeMap::from([("PATH".to_string(), dir.display().to_string())]);
         Real { home: dir.to_path_buf(), env, lc: String::new(), child_env: Vec::new() }
