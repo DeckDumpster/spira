@@ -10,7 +10,6 @@ use spira_config::bounded::CALL_TIMEOUT_SECS;
 #[derive(Clone, Copy)]
 enum Read<'a> {
     Commit(&'a str),
-    Tree(&'a str),
     Ancestry(&'a str, &'a str),
 }
 
@@ -19,7 +18,6 @@ enum Read<'a> {
 fn read_error(read: Read, repo: &Path, out: &Output) -> String {
     let (asked, missing) = match read {
         Read::Commit(rev) => (format!("rev-parse {rev}^{{commit}}"), Some((rev, "is not a commit in"))),
-        Read::Tree(sha) => (format!("rev-parse {sha}^{{tree}}"), Some((sha, "has no tree in"))),
         Read::Ancestry(a, b) => (format!("merge-base --is-ancestor {a} {b}"), None),
     };
     let repo = repo.display();
@@ -43,8 +41,6 @@ fn read_error(read: Read, repo: &Path, out: &Output) -> String {
 pub trait Git {
     /// `<rev>` in `repo` as a full sha.
     fn resolve(&self, repo: &Path, rev: &str) -> Result<String, String>;
-    /// The tree id of commit `sha`.
-    fn tree(&self, repo: &Path, sha: &str) -> Result<String, String>;
     /// Extract the tree of `sha` into the existing, empty directory `into`.
     fn archive(&self, repo: &Path, sha: &str, into: &Path) -> Result<(), String>;
     /// Whether `ancestor` is an ancestor of (or equal to) `of`.
@@ -67,21 +63,6 @@ impl Git for RealGit {
             return Err(read_error(Read::Commit(rev), repo, &out));
         }
         Ok(sha)
-    }
-
-    fn tree(&self, repo: &Path, sha: &str) -> Result<String, String> {
-        let out = spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("{sha}^{{tree}}"))
-            .output()
-            .map_err(|e| format!("cannot run git: {e}"))?;
-        let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !out.status.success() || tree.is_empty() {
-            return Err(read_error(Read::Tree(sha), repo, &out));
-        }
-        Ok(tree)
     }
 
     fn archive(&self, repo: &Path, sha: &str, into: &Path) -> Result<(), String> {
@@ -140,20 +121,18 @@ mod tests {
     #[test_id(tds9a0d)]
     #[test]
     fn a_failing_git_is_reported_with_its_status_and_stderr() {
-        for read in [Read::Commit(SHA), Read::Tree(SHA)] {
-            let m = said(read, 128, "", &format!("{FATAL}\n"));
-            assert!(m.contains("128") && m.ends_with(FATAL), "{m}");
-            assert!(!m.contains("is not a commit") && !m.contains("has no tree"), "{m}");
-        }
+        let m = said(Read::Commit(SHA), 128, "", &format!("{FATAL}\n"));
+        assert!(m.contains("128") && m.ends_with(FATAL), "{m}");
+        assert!(!m.contains("is not a commit"), "{m}");
     }
 
     #[test_id(t1b4mh9)]
     #[test]
     fn a_deadline_kill_is_called_a_deadline() {
-        for read in [Read::Commit(SHA), Read::Tree(SHA), Read::Ancestry("aaa", "bbb")] {
+        for read in [Read::Commit(SHA), Read::Ancestry("aaa", "bbb")] {
             let m = said(read, 124, "", "");
             assert!(m.ends_with("was cut at its 5 s deadline"), "{m}");
-            assert!(!m.contains("is not a commit") && !m.contains("has no tree"), "{m}");
+            assert!(!m.contains("is not a commit"), "{m}");
         }
     }
 
@@ -161,7 +140,6 @@ mod tests {
     #[test]
     fn only_a_silent_exit_1_says_the_object_is_missing() {
         assert_eq!(said(Read::Commit(SHA), 1, "", ""), format!("{SHA} is not a commit in {REPO}"));
-        assert_eq!(said(Read::Tree(SHA), 1, "", ""), format!("{SHA} has no tree in {REPO}"));
         let m = said(Read::Commit(SHA), 1, "", "error: object file is empty");
         assert!(m.contains("object file is empty") && !m.contains("is not a commit"), "{m}");
     }

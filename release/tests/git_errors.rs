@@ -14,7 +14,6 @@ fn a_broken_repository_is_reported_with_gits_status_and_stderr() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let said = [
         RealGit.resolve(&dir, sha).unwrap_err(),
-        RealGit.tree(&dir, sha).unwrap_err(),
         RealGit.is_ancestor(&dir, sha, sha).unwrap_err(),
     ];
     for m in said {

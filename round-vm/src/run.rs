@@ -697,19 +697,11 @@ mkdir -p "$rdir"
 cargo metadata --format-version 1 --no-deps --offline > "$rdir/workspace-metadata.json" || { rm -f "$rdir/workspace-metadata.json"; echo "round-vm: workspace metadata unread: this round's test.result records carry no input hash" >&2; }
 { git -C ~/round-work ls-tree -r -d HEAD && git -C ~/round-work ls-tree HEAD; } > "$rdir/workspace-trees" || { rm -f "$rdir/workspace-trees"; echo "round-vm: workspace trees unread: this round's test.result records carry no input hash" >&2; }
 phase build
-art_base="$SCCACHE_WEBDAV_ENDPOINT/artifacts"
-"#, include_str!("../artifact-store.sh"), r#"art_tree="$(git -C ~/round-work rev-parse 'HEAD^{tree}')"
-art_id="$(art_key "$art_tree" "$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | paste -sd' ')")"
 t0=$(date +%s)
-if art_fetch "$art_id" ~/round-work/target/release; then
-    echo "round-vm: used the stored build of this tree; cargo did not run" >&2
-else
-    if ! cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false; then
-        echo "round-vm: the round's workspace build failed, built $sccache_mode" >&2
-        tail -40 "$SCCACHE_ERROR_LOG" >&2 2>/dev/null || true
-        exit 4
-    fi
-    art_store "$art_id" "$art_tree" "$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | paste -sd' ')" ~/round-work/target/release || true
+if ! cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false; then
+    echo "round-vm: the round's workspace build failed, built $sccache_mode" >&2
+    tail -40 "$SCCACHE_ERROR_LOG" >&2 2>/dev/null || true
+    exit 4
 fi
 echo "round-vm: built the round in $(( $(date +%s) - t0 ))s" >&2
 # THE UNIT-TEST BINARIES COMPILE HERE, in the build phase and outside the suite clock; the unit
@@ -4218,6 +4210,17 @@ mod tests {
         assert!(REMOTE_SCRIPT.contains("disk_out=\"$HOME/round-work/.runtime/spira/batch-results/disk-usage\""), "the lines land in the pass's results");
     }
 
+    #[test_id(tk9ygb3)]
+    #[test]
+    fn the_build_phase_runs_cargo_with_no_stored_build_lookup_or_upload() {
+        let from = REMOTE_SCRIPT.find("\nphase build\n").unwrap();
+        let to = from + REMOTE_SCRIPT[from..].find("\nphase unit-build\n").unwrap();
+        assert!(REMOTE_SCRIPT[from..to].contains("if ! cargo build -j \"$(nproc)\" -q --profile release --workspace --config profile.release.incremental=false; then"));
+        for gone in ["/artifacts", concat!("art_", "fetch"), concat!("art_", "store"), "curl -sS -f --max-time 600 -o /dev/null -T"] {
+            assert!(!REMOTE_SCRIPT.contains(gone), "the round script still holds {gone:?}");
+        }
+    }
+
     fn script_fn(name: &str) -> String {
         let a = REMOTE_SCRIPT.find(&format!("{name}() {{")).unwrap_or_else(|| panic!("{name} is in the script"));
         let end = a + REMOTE_SCRIPT[a..].find("\n}\n").unwrap() + 3;
@@ -5053,16 +5056,6 @@ mod tests {
         let build = REMOTE_SCRIPT.find("cargo build -j \"$(nproc)\" -q --profile release --workspace").unwrap();
         let guard = REMOTE_SCRIPT.find("sccache is missing on this VM").expect("a missing sccache is named before the build");
         assert!(at < guard && guard < build);
-    }
-
-    #[test_id(tcws0c5)]
-    #[test]
-    fn the_build_is_skipped_on_a_hit_and_a_miss_stores_what_it_builds() {
-        let fetch = REMOTE_SCRIPT.find("if art_fetch \"$art_id\"").expect("fetched before building");
-        let build = REMOTE_SCRIPT.find("cargo build -j \"$(nproc)\" -q --profile release --workspace").unwrap();
-        let store = REMOTE_SCRIPT.find("art_store \"$art_id\"").expect("a build is stored");
-        assert!(fetch < build && build < store);
-        assert!(REMOTE_SCRIPT[fetch..build].contains("\nelse\n"), "cargo runs only in the miss branch");
     }
 
     #[test_id(txeb0qy)]

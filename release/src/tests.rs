@@ -3,7 +3,6 @@
 //! host's systemd or runs cargo: `FakeGit`, `FakeCargo` and `FakeSystemctl` stand in.
 
 use crate::activate;
-use crate::artifacts;
 use crate::config::{Config, Env, Flags, Registered};
 use crate::config_delta;
 use crate::fsutil;
@@ -89,9 +88,6 @@ impl Git for FakeGit {
         } else {
             Err(format!("{rev} is not a commit"))
         }
-    }
-    fn tree(&self, _repo: &Path, sha: &str) -> Result<String, String> {
-        Ok(format!("tree-of-{sha}"))
     }
     fn archive(&self, _repo: &Path, sha: &str, into: &Path) -> Result<(), String> {
         let members = match (self.validator, self.unit_ensure) {
@@ -1240,19 +1236,6 @@ fn a_release_whose_two_changes_each_retire_a_key_in_their_own_fragment_loads_bot
     file(&tree.join("spira/config-delta.d/sp-d.toml"), "[spira]\nk = 3\n");
     let e = config_delta::load(&tree).unwrap_err();
     assert!(e.contains("sp-c.toml") && e.contains("sp-d.toml"), "{e}");
-}
-
-const TC: &str = "1.99.0 abc";
-
-#[test_id(tdp7d65)]
-#[test]
-fn the_manifest_round_trips_and_the_key_names_tree_and_toolchain() {
-    let m = artifacts::Manifest { key: "k".into(), tree: "t".into(), toolchain: TC.into(), tarball_sha256: "s".into(), tarball_bytes: 7, files: vec![("a".into(), "h1".into()), ("b".into(), "h2".into())] };
-    assert_eq!(artifacts::Manifest::parse(&m.render()).unwrap(), m);
-    assert_eq!(artifacts::key("t1", "deadbeef 1.99.0"), "55ff5d54bdd1a52763970e49c935c72df12820f8369f1e5d6ca4f4b1c2f56561", "the round VM's bash computes this same value");
-    assert_ne!(artifacts::key("t1", TC), artifacts::key("t2", TC));
-    assert_ne!(artifacts::key("t1", TC), artifacts::key("t1", "1.100.0 def"));
-    assert_eq!(artifacts::toolchain_id("rustc 1.99.0 (abc 2026)\nbinary: rustc\ncommit-hash: deadbeef\nrelease: 1.99.0\nhost: x\n"), "deadbeef 1.99.0");
 }
 
 #[test_id(talreuc)]

@@ -131,8 +131,7 @@ missing or zero cap refuses to start.
 
 ## Artifact retention
 
-The same store also holds the round artifacts (`artifacts/<key>/`, release DESIGN.md
-"artifacts"). Every sweep removes an `artifacts/<key>/` directory whose newest file is older
+Every sweep removes an `artifacts/<key>/` directory whose newest file is older
 than `SPIRA_SCCACHE_DAV_ARTIFACT_DAYS` (a GET refreshes what it reads); a zero refuses to
 start. The size cap above applies to them as well. `SPIRA_BATCH_ARTIFACT_DAYS` is the CI
 workflow's upload retention, a different thing.
