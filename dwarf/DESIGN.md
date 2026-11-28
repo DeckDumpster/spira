@@ -58,7 +58,7 @@ ledger, the session — no claim, no worktree, no verdict.
   reopens, from `spira-claim requeues --json` — went with the eviction-race block, below.)
 - **Brief rendering is a separate module from claim selection** (`brief.rs` vs
   `claim.rs`): sp-f0qhr was ejected twice for mixing them. Nothing in `claim.rs` knows
-  about runes or `{{FINISH}}`.
+  about runes or briefs.
 - **Not lib.sh.** lib.sh stays. Broad shared machinery is called through one documented
   subprocess seam (§5); dwarf-specific decisions and all rendering are Rust.
 
@@ -152,7 +152,7 @@ After each `done` line: `_tsd_dwarf_session` (native since sp-27d3d — wave 4.3
 |---|---|---|
 | `$SPIRA_HOME/runes/<rune>.rune` | r | persona config (sourced by the seam, §5) |
 | `$SPIRA_HOME/runes/<rune>.md` | r | brief template |
-| `$SPIRA_RUNES_OVERLAY/<rune>.md`, `<rune>.<Section_Name>.md`, `<rune>.append.md`, `blocks/{PARK,FIXTURE,DEADLINE,FINISH}.md` | r | operator overlays |
+| `$SPIRA_RUNES_OVERLAY/<rune>.md`, `<rune>.<Section_Name>.md`, `<rune>.append.md`, `blocks/{PARK,FIXTURE,DEADLINE}.md` | r | operator overlays |
 | `$SPIRA_RUN/dwarf-ledger.log` | a | §2.4 |
 | `$SPIRA_RUN/dwarf-<rune>-<bead>.pid`, `.name` | w/rm | this dwarf's pid and name; removed **last** in teardown (strand reads both witnesses) |
 | `$SPIRA_RUN/dwarf-<rune>-sweep-<pid>.pid`, `.name` | w/rm | sweep identity |
@@ -241,9 +241,8 @@ dwarf.sh exported them: `SPIRA_DWARF`, `BEADS_ACTOR=dwarf-<name>`, `GIT_{AUTHOR,
 ### 2.10 Guarantees (each is a unit test)
 
 1. The ledger formats of §2.4, byte for byte; a dry run never writes one.
-2. Every session takes the restricted path, the lifecycle CAS claim and the `work`-verb
-   `{{FINISH}}` text — there is no other mode (sp-v62vn; was selected by `lifecycle_enforce`,
-   sp-74gzo, sp-wmcvb).
+2. Every session takes the restricted path and the lifecycle CAS claim — there is no other
+   mode (sp-v62vn; was selected by `lifecycle_enforce`, sp-74gzo, sp-wmcvb).
 3. The ready set reaches `spira-claim` on stdin; the epic lookup and the resumable set in
    files; no bead payload is ever in argv.
 4. A rank or lookup failure is `claim-error` (exit 1), never `idle`.
@@ -318,8 +317,7 @@ struct SessionFields { wall_s, api_s, turns, in_tok, cache_read_tok, out_tok,
 
 // [brief]
 struct FixtureInfo { name, dir, baseline, bin, started_service, mode, server_init_hash: String }
-struct Tokens { single: Vec<(&'static str, String)>, bead, park, fixture, deadline,
-                finish: String }
+struct Tokens { single: Vec<(&'static str, String)>, bead, park, fixture, deadline: String }
 
 // [session]
 struct SessionSpec { prog: String, args: Vec<String>, stdin_file: PathBuf, log: PathBuf,
@@ -537,7 +535,7 @@ Fakes for `Bd`, `Seam`, `Exec` and `Launcher`; git is real
 | `ledger` | every ledger format byte for byte, cockpit-metrics' regex over it, dry run writes nothing, trim 20,000→5,000, session fields (sum vs last, half-even rounding, `?` never 0), `attempt_trace` segments across a 64 KiB chunk, trace-mark numbering |
 | `decide` | the disposition table row by row and its precedence, hb_tick, world-stop, SOP verdict; `open_ask_blocker`, `session_outcome`, `session_yield_headless` and `rapid_recur_streak` phrasing/fixture tables (sp-8kqww, wave 4.33 — ported from the bash suites they retired) |
 | `verdict` | `verdict_committed` (branch then landrefs fallback), `delivers_verdict` (beads/note/report/applied.jsonl/check/action), `close_verdict` precedence (sp-8kqww, wave 4.33) |
-| `brief` | FINISH/FOLLOWUP/NO_BD are the `work` verbs; LANDING/PARK per mode; FIXTURE truthful; resume/slain/deadline/holds renderers; notes bounding (`bead_body_is_bounded`); overlays whole/section/append/absent/blocks; literal, ordered substitution; thrash banner lands in task.md; system/task split; memories tiering and budget |
+| `brief` | FOLLOWUP/NO_BD are the `work` verbs; LANDING/PARK per mode; FIXTURE truthful; resume/slain/deadline/holds renderers; notes bounding (`bead_body_is_bounded`); overlays whole/section/append/absent/blocks; literal, ordered substitution; thrash banner lands in task.md; system/task split; memories tiering and budget |
 | `claim` | ready set on stdin and nothing in argv; lookup/rank failure is claim-error; resumable tier; lost race falls through; claim_retry |
 | `worktree` | fresh cut + resume; mislabeled branch reset (sp-om71s case 1); own branch at a previous path moved aside (case 2); test-dwarf-worktree-evict-foreign.sh row for row, including the refused move |
 | `session` | lease lapse and thrash trip the stop and write their markers; the trip signals the session's group, never the dwarf's; timeout is 124 |
@@ -561,7 +559,7 @@ Changed:
    containing `&`, `\` or `|` was mangled or broke the whole `sed`, leaving an empty
    prompt) and bash `${P/{{X}}/$VAL}` (bash ≥5.2 `patsub_replacement`: an `&` in a bead
    body was replaced by `{{BEAD}}`). Rust replaces the literal text. The multi-line
-   tokens (`{{BEAD}}`, `{{PARK}}`, `{{FIXTURE}}`, `{{DEADLINE}}`, `{{FINISH}}`) still
+   tokens (`{{BEAD}}`, `{{PARK}}`, `{{FIXTURE}}`, `{{DEADLINE}}`) still
    replace the **first** occurrence only, as before; single-line tokens replace all.
 2. **A world stopped for a bead is restarted if the dwarf exits before its teardown is
    armed** (the unmapped-repo exit came after `world.sh stop` and before the trap, so the
@@ -847,7 +845,7 @@ Fakes for `Bd`, `Seam`, `Exec` and `Launcher`; git is real
 | `ledger` | every ledger format byte for byte, cockpit-metrics' regex over it, dry run writes nothing, trim 20,000→5,000, session fields (sum vs last, half-even rounding, `?` never 0), `attempt_trace` segments across a 64 KiB chunk, trace-mark numbering |
 | `decide` | the disposition table row by row and its precedence, hb_tick, world-stop, SOP verdict; `open_ask_blocker`, `session_outcome`, `session_yield_headless` and `rapid_recur_streak` phrasing/fixture tables (sp-8kqww, wave 4.33 — ported from the bash suites they retired) |
 | `verdict` | `verdict_committed` (branch then landrefs fallback), `delivers_verdict` (beads/note/report/applied.jsonl/check/action), `close_verdict` precedence (sp-8kqww, wave 4.33) |
-| `brief` | FINISH/FOLLOWUP/NO_BD are the `work` verbs; LANDING/PARK per mode; FIXTURE truthful; resume/slain/deadline/holds renderers; notes bounding (`bead_body_is_bounded`); overlays whole/section/append/absent/blocks; literal, ordered substitution; thrash banner lands in task.md; system/task split; memories tiering and budget |
+| `brief` | FOLLOWUP/NO_BD are the `work` verbs; LANDING/PARK per mode; FIXTURE truthful; resume/slain/deadline/holds renderers; notes bounding (`bead_body_is_bounded`); overlays whole/section/append/absent/blocks; literal, ordered substitution; thrash banner lands in task.md; system/task split; memories tiering and budget |
 | `claim` | ready set on stdin and nothing in argv; lookup/rank failure is claim-error; resumable tier; lost race falls through; claim_retry |
 | `worktree` | fresh cut + resume; mislabeled branch reset (sp-om71s case 1); own branch at a previous path moved aside (case 2); test-dwarf-worktree-evict-foreign.sh row for row, including the refused move |
 | `session` | lease lapse and thrash trip the stop and write their markers; the trip signals the session's group, never the dwarf's; timeout is 124 |
@@ -871,7 +869,7 @@ Changed:
    containing `&`, `\` or `|` was mangled or broke the whole `sed`, leaving an empty
    prompt) and bash `${P/{{X}}/$VAL}` (bash ≥5.2 `patsub_replacement`: an `&` in a bead
    body was replaced by `{{BEAD}}`). Rust replaces the literal text. The multi-line
-   tokens (`{{BEAD}}`, `{{PARK}}`, `{{FIXTURE}}`, `{{DEADLINE}}`, `{{FINISH}}`) still
+   tokens (`{{BEAD}}`, `{{PARK}}`, `{{FIXTURE}}`, `{{DEADLINE}}`) still
    replace the **first** occurrence only, as before; single-line tokens replace all.
 2. **A world stopped for a bead is restarted if the dwarf exits before its teardown is
    armed** (the unmapped-repo exit came after `world.sh stop` and before the trap, so the

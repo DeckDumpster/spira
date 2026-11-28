@@ -1300,16 +1300,13 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    pub(crate) fn write_prompt(&mut self, work: &Path, fixture_ms: u64, resume: &str, slain: &str, rebase: &str, dirty: &[String]) -> Result<(), Abort> {
+    fn write_prompt(&mut self, work: &Path, fixture_ms: u64, resume: &str, slain: &str, rebase: &str, dirty: &[String]) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let wdisp = work.display().to_string();
         let overlay = self.conf.overlay();
         let db = self.conf.db();
         let landing = brief::landing_brief(&self.s.repo_land, &self.s.branch, &self.s.base_branch, &self.s.repo_name, &self.s.base);
         let park = brief::park_brief(&self.s.repo_land, &self.s.branch, &self.s.repo_name, &self.s.base_branch);
-        let exits = spira_config::runes::working_exits_in(&spira_config::runes::runes_dir(self.home()), self.f())
-            .map_err(|e| Abort::Die(format!("{}: {bead} {e}", self.f())))?;
-        let finish = brief::finish_brief(&bead, &exits);
         let fixture = brief::fixture_brief(self.s.fixture.as_ref(), &self.conf.s("SPIRA_TESTDB_LIB"), fixture_ms);
         let deadline_at = brief::call_deadline(self.rune.timeout_seconds, self.now());
         self.s.wall_deadline = deadline_at;
@@ -1321,7 +1318,7 @@ impl<'a> Run<'a> {
             self.log(&format!("{}: {bead} {l}", self.f()));
         }
         let mut blocks = Vec::new();
-        for (name, text) in [("PARK", park), ("FIXTURE", fixture), ("DEADLINE", deadline), ("FINISH", finish)] {
+        for (name, text) in [("PARK", park), ("FIXTURE", fixture), ("DEADLINE", deadline)] {
             let (t, l) = brief::block_overlay(&overlay, name, text);
             if let Some(l) = l {
                 self.log(&format!("{}: {bead} {l}", self.f()));
@@ -1406,7 +1403,6 @@ impl<'a> Run<'a> {
             park: blocks[0].clone(),
             fixture: blocks[1].clone(),
             deadline: blocks[2].clone(),
-            finish: blocks[3].clone(),
         };
         let prompt = brief::render_prompt(&runes, &tokens, banner.as_deref());
         let statutes = self.statutes().map_err(Abort::Die)?;

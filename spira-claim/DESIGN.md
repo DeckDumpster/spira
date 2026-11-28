@@ -30,7 +30,7 @@ It replaces the scattered bash: `_attempts_sql_query`, `attempts_of`, `reopens_o
 
 - **Not the brief.** sp-f0qhr was ejected twice because its dwarf.sh change bypassed
   sp-wmcvb's lifecycle-aware brief rendering (test-dwarf-runes-overlay: the brief tells
-  the model it has no bd). Brief rendering and `{{FINISH}}` selection are about *how the
+  the model it has no bd). Brief rendering is about *how the
   claimed bead is worked*; this program only decides *which bead*. It has no knowledge of
   briefs, runes or `bd` in the dwarf environment, and its cutover touches none of those
   lines.
