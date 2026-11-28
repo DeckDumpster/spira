@@ -619,6 +619,57 @@ fn a_changed_cargo_config_still_cleans_the_workspace_at_lease() {
     assert_eq!(a.inputs, [".cargo/config.toml"]);
 }
 
+/// This repository's `.cargo/config.toml` as the host sees it, and testenv's overlay of it. A
+/// sandboxed test sees the overlay at the first path too, so that one is read from the commit.
+fn host_and_sandbox_cargo_configs() -> (String, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let out = Command::new("git").arg("-C").arg(&root).args(["show", "HEAD:.cargo/config.toml"]).output().expect("git spawns");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let host = String::from_utf8(out.stdout).unwrap();
+    let sandbox = std::fs::read_to_string(root.join("tools/test-sandbox/cargo-config.toml")).unwrap();
+    assert_ne!(host, sandbox, "the two views must differ, or comparing them proves nothing");
+    (host, sandbox)
+}
+
+#[test_id(tphfrg9)]
+#[test]
+fn the_sandbox_and_the_host_cargo_configs_do_not_clean_each_others_workspace() {
+    let b = setup("bdcli-cargo-config-overlay");
+    let d = b.base.join("dir.1");
+    let (host, sandbox) = host_and_sandbox_cargo_configs();
+    let config = b.tree.join(".cargo/config.toml");
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, &host).unwrap();
+    clean_tree(&b, &d);
+    for (seen, view) in [("sandbox after host", &sandbox), ("host after sandbox", &host)] {
+        let _ = std::fs::remove_file(&b.log);
+        std::fs::write(&config, view).unwrap();
+        let said = clean_tree(&b, &d);
+        let acts = report(&d).acts;
+        assert!(acts.iter().all(|a| a.branch != "whole-workspace"), "{seen}: {acts:?}\n{said}");
+        assert!(!cargo_log(&b).contains("clean --workspace"), "{seen}: {}", cargo_log(&b));
+    }
+}
+
+#[test_id(tzbsqfb)]
+#[test]
+fn a_target_setting_other_than_the_runner_still_cleans_the_workspace_at_lease() {
+    let b = setup("bdcli-cargo-config-linker");
+    let d = b.base.join("dir.1");
+    let (host, _) = host_and_sandbox_cargo_configs();
+    let config = b.tree.join(".cargo/config.toml");
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, &host).unwrap();
+    clean_tree(&b, &d);
+    let header = "[target.x86_64-unknown-linux-gnu]\n";
+    assert!(host.contains(header), "{host}");
+    std::fs::write(&config, host.replace(header, &format!("{header}linker = \"cc\"\n"))).unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, [".cargo/config.toml"]);
+}
+
 #[test_id(tiavj1m)]
 #[test]
 fn a_root_package_manifest_that_differs_still_cleans_the_workspace_at_lease() {

@@ -22,6 +22,9 @@
 # cargo keys or fingerprints every unit by the rest (root manifest, lockfile, toolchain pin). A
 # tree with no Cargo.toml is no cargo workspace: nothing to clean or record.
 #
+# A .cargo config is judged without its [target.*] runner, which runs a binary and compiles none:
+# testenv's sandbox binds a runner-less overlay over it, and both views must record one hash.
+#
 # Every run but a stamp writes .target-clean-report.json in the target at exit: what it removed.
 #
 # The record cannot name a build made without this script, and cargo can call such a unit fresh
@@ -163,9 +166,39 @@ extras() {
       [ "$inside" = 1 ] || [ ! -f "$f" ] || printf '%s\0' "$f"
     done
 }
+# The settings of cargo config $1 that can change a unit. A file with a multi-line string is
+# printed whole: a line inside one is no comment.
+canonical_cargo_config() {
+  awk -v multiline='"""|\047\047\047' '
+    { raw = raw $0 "\n"; if ($0 ~ multiline) whole = 1; sub(/[[:space:]]+$/, "") }
+    /^$/ || /^[[:space:]]*#/ { next }
+    /^[[:space:]]*\[/ {
+      in_target = /^[[:space:]]*\[[[:space:]]*target[[:space:]]*\./
+      header = in_target ? $0 "\n" : ""
+      if (!in_target) out = out $0 "\n"
+      next
+    }
+    in_target && /^[[:space:]]*runner[[:space:]]*=/ { next }
+    { out = out header $0 "\n"; header = "" }
+    END { printf "%s", whole ? raw : out }
+  ' "$1"
+}
+# Rewrite each .cargo config's line of a sha256sum listing to the hash of its canonical text.
+hash_cargo_configs_canonically() {
+  local line f h
+  while IFS= read -r line; do
+    f="${line:66}"
+    case "$f" in
+      .cargo/config.toml|.cargo/config)
+        h="$(canonical_cargo_config "$f" | sha256sum)" || return 1
+        line="${h%% *}  $f" ;;
+    esac
+    printf '%s\n' "$line"
+  done
+}
 manifest="$({ for r in "${roots[@]}"; do [ -f "$r" ] && printf '%s\0' "$r"; done
               [ "${#members[@]}" -gt 0 ] && find "${members[@]}" -path '*/target' -prune -o -type f -print0
-              extras; } | LC_ALL=C sort -zu | xargs -0r sha256sum)" || manifest=""
+              extras; } | LC_ALL=C sort -zu | xargs -0r sha256sum | hash_cargo_configs_canonically)" || manifest=""
 [ "${#members[@]}" -gt 0 ] || manifest=""
 mkdir -p "$TARGET" || exit 2
 if [ -n "$release" ] && [ -z "$manifest" ]; then
