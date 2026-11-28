@@ -2,8 +2,8 @@
 //! [`ContainerRuntime`]; [`Podman`] is the real one, and the orchestration is unit-tested
 //! against a fake (fixture.rs, run.rs tests). DESIGN.md §4.2, decision D2.
 
+use ports::Keep;
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -292,7 +292,7 @@ fn st_signal(st: &std::process::ExitStatus) -> i32 {
 fn read_lossy(p: &Path) -> String {
     let mut buf = Vec::new();
     if let Ok(mut f) = File::open(p) {
-        let _ = f.read_to_end(&mut buf);
+        let _ = std::io::copy(&mut f, &mut buf);
     }
     String::from_utf8_lossy(&buf).into_owned()
 }
@@ -522,13 +522,18 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
             }
         }
     };
-    let reader = child.stdout.take().map(|mut out| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = out.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let reader = match child.stdout.take().map(|out| ports::drain("testenv-stdout", out, Keep::All)).transpose() {
+        Ok(r) => r,
+        Err(e) => {
+            // SAFETY: signalling the process group of a child we spawned.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            return ExecOutcome {
+                rc: 127,
+                output: format!("output reader: {e}"),
+            };
+        }
+    };
     let rc = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st.code().unwrap_or_else(|| 128 + st_signal(&st)),
@@ -543,7 +548,7 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let buf = reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let buf = reader.map(ports::Drain::join).unwrap_or_default();
     ExecOutcome {
         rc,
         output: String::from_utf8_lossy(&buf).into_owned(),
