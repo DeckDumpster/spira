@@ -1,5 +1,5 @@
-//! No instance a Round AMI run launched outlives the run: a step that always runs, on a fresh
-//! role session, finds them by the run's tag and terminates them.
+//! No instance a Round AMI run launched outlives the run, and no image or snapshot it made does
+//! unless the build reported it: always() steps on a fresh role session find them by the run's tag.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -118,4 +118,131 @@ fn the_image_is_made_and_awaited_on_a_session_taken_after_setup() {
     assert!(steps[send].contains(r#"echo "id=$id" >> "$GITHUB_OUTPUT""#) && steps[send].lines().any(|l| l.trim() == "id: setup"), "setup does not hand on its instance");
     assert!(steps[create].contains(r#"--instance-id "${{ steps.setup.outputs.id }}""#), "the image is not taken of the instance setup launched");
     assert!(create < step_named(&steps, INSTANCES) && (create + 1..step_named(&steps, INSTANCES)).any(|i| session(&steps[i]) && always(&steps[i])), "cleanup takes no session of its own after the image");
+}
+
+const SESSION_REFRESH: &str = "name: Refresh the role session";
+const UNKEPT: &str = "name: Remove the run's unkept images";
+
+fn unkept_step() -> String {
+    let steps = steps();
+    steps[step_named(&steps, UNKEPT)].clone()
+}
+
+#[test_id(trbv7r6)]
+#[test]
+fn every_image_and_snapshot_is_created_with_the_runs_tag() {
+    let steps = steps();
+    let image = &steps[step_named(&steps, IMAGE)];
+    for kind in ["image", "snapshot"] {
+        let spec = image.split('"').find(|s| s.starts_with(&format!("ResourceType={kind},Tags="))).unwrap_or_else(|| panic!("create-image tags no {kind}"));
+        assert!(spec.contains(&format!("{{Key={RUN_TAG_KEY},Value=$RUN_TAG}}")), "the {kind} tag specification carries no {RUN_TAG_KEY}: {spec}");
+    }
+}
+
+#[test_id(trb5e2u)]
+#[test]
+fn unkept_images_are_removed_whatever_ended_the_run_on_a_fresh_session() {
+    let steps = steps();
+    let unkept = step_named(&steps, UNKEPT);
+    assert!(always(&steps[unkept]), "{UNKEPT:?} does not always run");
+    assert!(step_named(&steps, SESSION_REFRESH) < unkept, "{UNKEPT:?} runs before the fresh session");
+}
+
+#[test_id(t7250ew)]
+#[test]
+fn the_runs_images_and_snapshots_are_both_found_by_tag_and_named() {
+    let step = unkept_step();
+    for listing in ["ec2 describe-images --owners self", "ec2 describe-snapshots --owner-ids self"] {
+        let call = step.lines().find(|l| l.contains(listing)).unwrap_or_else(|| panic!("{UNKEPT:?} has no {listing:?}"));
+        assert!(call.contains(&format!("--filters \"Name=tag:{RUN_TAG_KEY},Values=$RUN_TAG\"")), "the listing is not narrowed to this run: {call}");
+    }
+    for named in ["echo \"found image $id ($state) snapshots ${snaps:-none}\"", "echo \"found snapshot $id ($state)\""] {
+        assert!(step.contains(named), "{UNKEPT:?} has no {named:?}");
+    }
+}
+
+#[test_id(thjkb2q)]
+#[test]
+fn only_the_image_the_build_reported_is_kept() {
+    let step = unkept_step();
+    assert!(step.lines().any(|l| l.trim() == "KEPT: ${{ steps.build.outputs.ami }}"), "the kept image is not the build step's output: {step}");
+    assert_eq!(step.matches("steps.").count(), 2, "something besides the build's output and the fresh-run guard decides what is kept: {step}");
+    assert!(step.contains("not_null(BlockDeviceMappings[].Ebs.SnapshotId, `[]`)"), "the image listing reads no snapshot mappings: {step}");
+    for spared in [r#"if [ -n "$KEPT" ] && [ "$id" = "$KEPT" ]; then"#, "kept_snaps+=(${snaps//,/ })", r#"case " ${kept_snaps[*]} " in *" $id "*) continue ;; esac"#] {
+        assert!(step.lines().any(|l| l.trim() == spared), "no guard {spared}");
+    }
+    let steps = steps();
+    let image = &steps[step_named(&steps, IMAGE)];
+    assert!(image.lines().any(|l| l.trim() == "id: build"), "no step is steps.build");
+}
+
+#[test_id(tn8vzr6)]
+#[test]
+fn an_image_is_reported_to_cleanup_only_once_it_is_available() {
+    let steps = steps();
+    let image = &steps[step_named(&steps, IMAGE)];
+    let at = |needle: &str| image.find(needle).unwrap_or_else(|| panic!("{IMAGE:?} has no {needle:?}"));
+    assert!(at("bash round-vm/wait-image.sh \"$ami\"") < at("echo \"ami=$ami\" >> \"$GITHUB_OUTPUT\""));
+    assert_eq!(WORKFLOW.matches("ami=$ami").count(), 1, "the image is reported on a second path");
+    assert!(image.contains("set -euo pipefail"), "a failed wait would still report the image");
+}
+
+#[test_id(tqfnijo)]
+#[test]
+fn images_are_deregistered_before_their_snapshots_are_deleted_and_awaited_within_a_bound() {
+    let step = unkept_step();
+    let at = |needle: &str| step.find(needle).unwrap_or_else(|| panic!("{UNKEPT:?} has no {needle:?}"));
+    let order = [
+        at("ec2 describe-images"),
+        at("echo \"found image "),
+        at("ec2 deregister-image"),
+        at("ec2 delete-snapshot"),
+        at("echo \"no unkept image left for run $RUN_TAG\""),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "find, name, deregister, delete, report: {step}");
+    assert!(at("echo \"removed image $id\"") > at("ec2 deregister-image") && at("echo \"removed snapshot $id\"") > at("ec2 delete-snapshot"), "a removal is not named: {step}");
+    assert!(at("deadline=$((SECONDS + ") < at("ec2 delete-snapshot") && step.contains("[ \"$SECONDS\" -lt \"$deadline\" ]"), "the wait for a pending snapshot has no deadline: {step}");
+}
+
+#[test_id(t22iyt6)]
+#[test]
+fn every_found_leftover_reaches_its_removal_loop() {
+    let step = unkept_step();
+    let lines: Vec<&str> = step.lines().map(str::trim).collect();
+    let line = |want: &str| lines.iter().position(|l| *l == want).unwrap_or_else(|| panic!("{UNKEPT:?} has no line {want}"));
+    for feeds in [r#"doomed_images+=("$id")"#, "candidates+=(${snaps//,/ })", r#"candidates+=("$id")"#, r#"doomed_snaps+=("$id")"#] {
+        line(feeds);
+    }
+    for (list, removal) in [("doomed_images", r#"deregister-image --image-id "$id""#), ("doomed_snaps", r#"delete-snapshot --snapshot-id "$id""#)] {
+        let head = line(&format!(r#"for id in "${{{list}[@]}}"; do"#));
+        assert!(lines.get(head + 1..head + 3).is_some_and(|body| body.iter().any(|l| l.contains(removal))), "the {list} loop does not call {removal}");
+    }
+    line(r#"for id in "${candidates[@]}"; do"#);
+}
+
+#[test_id(tt0qp73)]
+#[test]
+fn nothing_is_removed_when_the_kept_image_is_not_listed() {
+    let step = unkept_step();
+    let at = |needle: &str| step.find(needle).unwrap_or_else(|| panic!("{UNKEPT:?} has no {needle:?}"));
+    let guard = at(r#"[ -z "$KEPT" ] || [ -n "$kept_seen" ]"#);
+    assert!(at("kept_seen=1") < guard && guard < at("ec2 deregister-image") && guard < at("ec2 delete-snapshot"), "the guard does not precede every removal: {step}");
+    let handler = step[guard..].lines().next().unwrap_or_default();
+    assert!(handler.contains("|| { echo") && handler.trim_end().ends_with(">&2; exit 1; }"), "the guard does not fail the step: {handler}");
+}
+
+#[test_id(tng1x2c)]
+#[test]
+fn no_failed_listing_or_removal_reads_as_success() {
+    let step = unkept_step();
+    assert!(!step.contains("|| true") && step.contains("set -euo pipefail"), "a failed call must fail the step: {step}");
+    let calls: Vec<&str> = step.lines().filter(|l| l.contains("aws ec2 ")).collect();
+    assert_eq!(calls.len(), 4, "two listings, one deregister, one delete: {calls:?}");
+    for named in ["images tagged spira:round-build-run=$RUN_TAG", "snapshots tagged spira:round-build-run=$RUN_TAG", "cannot deregister image $id", "cannot delete snapshot $id"] {
+        let handler = step.lines().find(|l| l.contains("echo") && l.contains(named) && l.contains("exit 1")).unwrap_or_else(|| panic!("no failure handler says {named:?}"));
+        assert!(handler.trim_end().ends_with(">&2; exit 1; }"), "the handler does not fail the step: {}", handler.trim());
+    }
+    for handler in step.lines().filter(|l| l.contains("|| { ")) {
+        assert!(handler.trim_end().ends_with(">&2; exit 1; }"), "the handler does not fail the step: {}", handler.trim());
+    }
 }
