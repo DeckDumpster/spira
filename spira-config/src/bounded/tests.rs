@@ -35,15 +35,7 @@
     #[test]
     fn expiry_kills_the_process_group() {
         let pid = expire_when_ready("sleep 300 & echo $!; wait", false);
-        let gone = (0..3000).any(|_| {
-            let alive = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))
-                .map(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z'))
-                .unwrap_or(false);
-            if alive {
-                std::thread::sleep(Duration::from_millis(10)); // clock-safe: cap on waiting for init to reap the killed group
-            }
-            !alive
-        });
+        let gone = testkit::gone(pid.parse().expect("the script printed a pid"));
         assert!(gone, "backgrounded sleep {pid} survived the group kill");
     }
 
@@ -91,10 +83,6 @@
         assert_eq!(bounded_for("true", "x").spawn().err().unwrap().kind(), io::ErrorKind::InvalidInput);
     }
 
-    fn alive(pid: &str) -> bool {
-        std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).map(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z')).unwrap_or(false)
-    }
-
     /// Runs `script`, waits for the pid it prints once its processes are in place, then expires it.
     fn expire_when_ready(script: &str, tree: bool) -> String {
         let mut child = bounded_for("sh", "0").args(["-c", script]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
@@ -113,17 +101,12 @@
     // (law-a-unit-test-calls-no-binary's written exception).
     fn setsid_grandchild(kill_tree: bool) -> (String, bool) {
         let pid = expire_when_ready("setsid sh -c 'echo $$; exec sleep 300' & sleep 300", kill_tree);
+        let id: u32 = pid.parse().expect("the grandchild printed its pid");
         let gone = if kill_tree {
-            (0..3000).any(|_| {
-                let a = alive(&pid);
-                if a {
-                    std::thread::sleep(Duration::from_millis(10)); // clock-safe: cap on waiting for the killed process to be reaped
-                }
-                !a
-            })
+            testkit::gone(id)
         } else {
             std::thread::sleep(Duration::from_millis(300)); // clock-safe: lower bound on the survivor's life; a slow box only lengthens it
-            !alive(&pid)
+            !testkit::alive(id)
         };
         if !gone {
             unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
@@ -186,13 +169,7 @@
         let mut pid = [0; 4];
         (&read).read_exact(&mut pid).unwrap();
         let pid = libc::pid_t::from_ne_bytes(pid);
-        let gone = (0..3000).any(|_| {
-            let a = alive(&pid.to_string());
-            if a {
-                std::thread::sleep(Duration::from_millis(10)); // clock-safe: cap on waiting for the killed process to be reaped
-            }
-            !a
-        });
+        let gone = testkit::gone(pid as u32);
         if !gone {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             let _ = child.kill();

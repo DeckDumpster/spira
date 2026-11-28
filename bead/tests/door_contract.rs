@@ -5,11 +5,6 @@ extern crate spira_test_id;
 use bead::filing::{contract_guard, Contract};
 use std::time::Duration;
 
-fn gone(pid: &str) -> bool {
-    let stat = std::path::Path::new(system_paths::PROC).join(pid).join("stat");
-    std::fs::read_to_string(stat).map_or(true, |s| s.rsplit_once(')').is_some_and(|(_, r)| matches!(r.split_whitespace().next(), Some("Z" | "X"))))
-}
-
 #[test_id(tnbobrp)]
 #[test]
 fn a_door_check_that_overruns_its_bound_is_killed_with_its_children_and_cannot_tell() {
@@ -28,10 +23,5 @@ fn a_door_check_that_overruns_its_bound_is_killed_with_its_children_and_cannot_t
     assert!(refusal.text.contains("cannot tell whether deck meets the landing contract: repo-contract check gave exit 124"), "{}", refusal.text);
     assert_eq!(std::fs::read_to_string(argv).unwrap().trim(), "check --cached-shell deck");
     let pid = std::fs::read_to_string(grandchild).unwrap().trim().to_string();
-    let mut polls = 0u64;
-    while !gone(&pid) {
-        polls += 1;
-        assert!(polls < 200_000, "grandchild {pid} outlived the bound");
-        std::thread::yield_now();
-    }
+    assert!(testkit::gone(pid.parse().expect("the stub reported a pid")), "grandchild {pid} outlived the bound");
 }

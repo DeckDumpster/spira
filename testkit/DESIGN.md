@@ -94,6 +94,10 @@ sets can refuse for a file this binary did not take. Rounds keep one generation,
 is computed once per binary per process. Where it cannot judge (no workspace, no member that
 builds the binary, an unreadable manifest) it panics rather than pass.
 
+`testkit::alive(pid)` is false for a pid with no `/proc` entry and for a zombie, which has
+died and only awaits its parent. `testkit::gone(pid)` polls it under a cap and says whether
+the process died: a killed process that is not the test's child signals nothing to wait on.
+
 **The rule that holds every crate to it:** spira-lint's `tmp-leak` refuses a call to
 `temp_dir()` in test code anywhere outside testkit (see spira-lint/DESIGN.md). Test code
 that wants scratch space takes a `TempDir`; there is no second helper to forget to clean.
