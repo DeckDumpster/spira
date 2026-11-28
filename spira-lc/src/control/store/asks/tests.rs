@@ -196,9 +196,8 @@ fn an_ask_stored_before_asks_had_subjects_reads_with_a_null_one() {
     let r = Rig::new();
     let mut old = serde_json::to_value(lifecycle::ask::AskRow::open("sp-q", None)).unwrap();
     old["opened_at"] = json!(AT);
-    let bytes = serde_json::to_vec(&old).unwrap();
     r.s.contract()
-        .create(&crate::control::keys::ask("sp-q"), Object::new(bytes), &r.req())
+        .create(&crate::control::keys::ask("sp-q"), Object::new(old), &r.req())
         .unwrap();
     assert_eq!(r.shown_subject("sp-q"), Value::Null);
 }
