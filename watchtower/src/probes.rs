@@ -31,6 +31,8 @@ pub struct Cfg {
     pub psi_dir: String,
     pub psi_full_avg60: f64,
     pub psi_sustain_secs: i64,
+    pub cgroups: runtime::usage::Roots,
+    pub io_state: std::path::PathBuf,
 }
 
 fn sha_of(path: &str) -> &str {
@@ -263,8 +265,8 @@ fn cond(key: &str, title: String, body: String, sustain: i64) -> Cond {
     Cond { key: key.into(), reference: format!("incident:pressure-{key}"), title, body, priority: 1, sustain_secs: sustain }
 }
 
-pub fn pressure(cfg: &Cfg) -> Reading {
-    pressure_with(cfg, &crate::fsstat::usage, &pid_alive)
+pub fn pressure(cfg: &Cfg, now: i64) -> Reading {
+    pressure_with(cfg, now, &crate::fsstat::usage, &pid_alive)
 }
 
 fn wall_now() -> i64 {
@@ -403,7 +405,7 @@ pub fn render_tmp_classes(path: &str, classes: &[TmpClass]) -> String {
     out
 }
 
-pub fn pressure_with(cfg: &Cfg, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
+pub fn pressure_with(cfg: &Cfg, now: i64, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
     let mut standing = Vec::new();
     let mut readable = false;
     if let Some(u) = usage(&cfg.tmp_path) {
@@ -432,14 +434,20 @@ pub fn pressure_with(cfg: &Cfg, usage: &dyn Fn(&str) -> Option<crate::fsstat::Us
             ));
         }
     }
+    // Read on every pass, pressed or not, so a stall's first pass has a baseline.
+    let writers = crate::io_writers::observe(&cfg.cgroups, &cfg.io_state, now, cfg.psi_sustain_secs);
     for res in ["io", "memory"] {
         if let Some(v) = std::fs::read_to_string(Path::new(&cfg.psi_dir).join(res)).ok().and_then(|t| psi_full_avg60(&t)) {
             readable = true;
-            if v >= cfg.psi_full_avg60 {
+            let explained = res == "io" && writers.is_some_and(|w| w.explains_stall());
+            if v >= cfg.psi_full_avg60 && !explained {
+                let share = writers.filter(|_| res == "io").map_or(String::new(), |w| {
+                    format!("\nProgressing build, gate and landing units wrote {} of the host's {} MiB since the last pass, too little to explain it.\n", w.writers_bytes >> 20, w.host_bytes >> 20)
+                });
                 standing.push(cond(
                     &format!("psi-{res}"),
                     format!("PRESSURE: {res} full avg60 {v} for over {}s", cfg.psi_sustain_secs),
-                    format!("{res} pressure (PSI full avg60) is {v}, at or above {}, and has been for over {}s.\n\nSee what is running: `systemd-cgtop`, `cat /proc/pressure/{res}`.\n", cfg.psi_full_avg60, cfg.psi_sustain_secs),
+                    format!("{res} pressure (PSI full avg60) is {v}, at or above {}, and has been for over {}s.\n\nSee what is running: `systemd-cgtop`, `cat /proc/pressure/{res}`.\n{share}", cfg.psi_full_avg60, cfg.psi_sustain_secs),
                     cfg.psi_sustain_secs,
                 ));
             }
@@ -1100,6 +1108,8 @@ mod tests {
             psi_dir: dir.join("psi").to_string_lossy().into_owned(),
             psi_full_avg60: 10.0,
             psi_sustain_secs: 300,
+            cgroups: runtime::usage::Roots { cgroup: dir.join("cg"), proc_dir: dir.join("proc"), sys: dir.join("sys"), run_dir: dir.to_path_buf() },
+            io_state: dir.join("io-writers.state"),
         }
     }
 
@@ -1115,18 +1125,185 @@ mod tests {
         c
     }
 
+    const MIB: u64 = 1 << 20;
+    const MANAGER: &str = "user.slice/user-1000.slice/user@1000.service";
+    const GATE: &str = "spira-run-gate.worker-0_2fgate_2f1.service";
+    const BUILDER: &str = "spira-run-sentinel_2dcall-builder_2d1762500000000_2d0.service";
+    const SESSION: &str = "tmux-spawn-abc.scope";
+    const OTHER: &str = "backup.service";
+
+    struct Host {
+        d: testkit::TempDir,
+        c: Cfg,
+    }
+
+    impl Host {
+        fn new(name: &str) -> Host {
+            let d = testkit::TempDir::new(name);
+            let mut c = tmp_cfg(&d);
+            c.tmp_path = d.join("absent").to_string_lossy().into_owned();
+            std::fs::create_dir_all(&c.psi_dir).unwrap();
+            std::fs::create_dir_all(c.cgroups.proc_dir.join("self")).unwrap();
+            std::fs::write(c.cgroups.proc_dir.join("self/cgroup"), format!("0::/{MANAGER}/app.slice/spira-runtime-prod.service\n")).unwrap();
+            let h = Host { d, c };
+            h.io_full(28.7);
+            h
+        }
+
+        fn io_full(&self, avg60: f64) {
+            std::fs::write(Path::new(&self.c.psi_dir).join("io"), format!("full avg10=0.00 avg60={avg60} avg300=0.00 total=1\n")).unwrap();
+        }
+
+        /// A unit running `comms`, having written `mib` over its life.
+        fn unit(&self, name: &str, comms: &[&str], mib: u64) {
+            let dir = self.c.cgroups.cgroup.join(MANAGER).join("app.slice").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("io.stat"), format!("8:32 rbytes=0 wbytes={} rios=0 wios=1\n", mib * MIB)).unwrap();
+            let mut pids = String::new();
+            for (i, comm) in comms.iter().enumerate() {
+                let pid = format!("{}{i}", name.bytes().map(u32::from).sum::<u32>());
+                std::fs::create_dir_all(self.c.cgroups.proc_dir.join(&pid)).unwrap();
+                std::fs::write(self.c.cgroups.proc_dir.join(&pid).join("comm"), format!("{comm}\n")).unwrap();
+                pids.push_str(&format!("{pid}\n"));
+            }
+            std::fs::write(dir.join("cgroup.procs"), pids).unwrap();
+        }
+
+        fn wrote(&self, mib: u64) {
+            std::fs::create_dir_all(&self.c.cgroups.cgroup).unwrap();
+            std::fs::write(self.c.cgroups.cgroup.join("io.stat"), format!("8:32 rbytes=0 wbytes={} rios=0 wios=1\n", mib * MIB)).unwrap();
+        }
+
+        fn pass(&self, now: i64) -> Vec<String> {
+            keys(pressure_with(&self.c, now, &|_| None, &|_| false))
+        }
+    }
+
+    #[test_id(tpdf9n3)]
+    #[test]
+    fn io_pressure_from_progressing_build_gate_and_landing_writers_does_not_stand() {
+        for (unit, comms) in [
+            (GATE, &["git"][..]),
+            ("spira-run-sentinel_2dpass-landing.service", &["git"][..]),
+            ("spira-run-batcher.local-spira.49b8ff96a071.certify1.service", &["bash"][..]),
+            ("spira-sccache-server.service", &["sccache"][..]),
+            (BUILDER, &["claude", "cargo"][..]),
+            (SESSION, &["rustc"][..]),
+            ("run-p13533-i29036.scope", &["rust-lld"][..]),
+        ] {
+            let h = Host::new("wt-io-explained");
+            h.unit(unit, comms, 1000);
+            h.wrote(5000);
+            h.pass(1000);
+            h.unit(unit, comms, 1900);
+            h.wrote(6000);
+            assert!(h.pass(1060).is_empty(), "{unit} wrote 900 of the host's 1000 MiB");
+        }
+    }
+
+    #[test_id(t2xoeca)]
+    #[test]
+    fn io_pressure_stands_when_no_progressing_build_writers_carry_the_host_writes() {
+        let case = |label: &str, unit: &str, comms: &[&str], unit_after: u64, host_after: u64| {
+            let h = Host::new("wt-io-unexplained");
+            h.unit(unit, comms, 1000);
+            h.wrote(5000);
+            assert_eq!(h.pass(1000), ["psi-io"], "{label}: no earlier pass, so nothing explains it");
+            h.unit(unit, comms, unit_after);
+            h.wrote(host_after);
+            assert_eq!(h.pass(1060), ["psi-io"], "{label}");
+        };
+        case("builds that stopped writing", GATE, &["cargo", "rust-lld"], 1000, 5000);
+        case("builds that stopped while another writes", GATE, &["cargo"], 1000, 6000);
+        case("another writer carries the host", GATE, &["cargo"], 1100, 7000);
+        case("a unit that is no build", OTHER, &["rsync"], 1900, 6000);
+        case("a dwarf that builds nothing", BUILDER, &["claude", "grep"], 1900, 6000);
+        let h = Host::new("wt-io-blind");
+        h.unit(GATE, &["cargo"], 1000);
+        h.pass(1000);
+        h.unit(GATE, &["cargo"], 1900);
+        assert_eq!(h.pass(1060), ["psi-io"], "the host's own counter cannot be read");
+    }
+
+    #[test_id(tuc4rxe)]
+    #[test]
+    fn a_unit_born_since_the_last_pass_counts_whole_and_an_old_one_only_what_it_added() {
+        let h = Host::new("wt-io-born");
+        h.unit(SESSION, &["bash"], 50_000);
+        h.wrote(60_000);
+        h.pass(1000);
+        h.unit(SESSION, &["cargo"], 50_010);
+        h.wrote(61_000);
+        assert_eq!(h.pass(1060), ["psi-io"], "the session's earlier writes are not this interval's");
+        h.unit(GATE, &["cargo"], 900);
+        h.wrote(62_000);
+        assert!(h.pass(1120).is_empty());
+    }
+
+    #[test_id(te1syq1)]
+    #[test]
+    fn a_baseline_older_than_the_sustain_window_explains_nothing() {
+        let h = Host::new("wt-io-stale");
+        h.unit(GATE, &["cargo"], 1000);
+        h.wrote(5000);
+        h.pass(1000);
+        h.unit(GATE, &["cargo"], 1900);
+        h.wrote(6000);
+        assert_eq!(h.pass(1301), ["psi-io"]);
+    }
+
+    #[test_id(tv8jpna)]
+    #[test]
+    fn progressing_builds_do_not_explain_memory_pressure() {
+        let h = Host::new("wt-io-memory");
+        std::fs::write(Path::new(&h.c.psi_dir).join("memory"), "full avg10=0.00 avg60=40.00 avg300=0.00 total=1\n").unwrap();
+        h.unit(GATE, &["cargo"], 1000);
+        h.wrote(5000);
+        h.pass(1000);
+        h.unit(GATE, &["cargo"], 1900);
+        h.wrote(6000);
+        assert_eq!(h.pass(1060), ["psi-memory"]);
+    }
+
+    #[test_id(t0xarde)]
+    #[test]
+    fn a_build_storm_files_no_incident_until_its_writers_stall_for_the_sustain_window() {
+        let h = Host::new("wt-io-reconcile");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted(0, "[]").1;
+        let raised = std::cell::RefCell::new(Vec::new());
+        let at = std::cell::Cell::new(0);
+        let alarm = |_: &str, f: &crate::incident::Finding| {
+            raised.borrow_mut().push((at.get(), f.reference.clone().unwrap_or_default()));
+            crate::incident::AlarmOutcome::Noted
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let mut written = 1000;
+        for minute in 0..=20 {
+            if minute <= 10 {
+                written += 900;
+            }
+            h.unit(GATE, &["cargo"], written);
+            h.wrote(written + 4000);
+            at.set(minute * 60);
+            crate::conditions::reconcile(minute * 60, &ctx, "pressure", pressure_with(&h.c, minute * 60, &|_| None, &|_| false));
+        }
+        assert_eq!(raised.borrow().first(), Some(&(960, "incident:pressure-psi-io".to_string())), "stalled from minute 11, filed 300s later");
+    }
+
     #[test_id(tnbxom7)]
     #[test]
     fn tmp_held_pages_above_the_share_of_memory_and_not_below() {
         let d = testkit::TempDir::new("wt-tmp-held");
         let c = tmp_cfg(&d);
         let none = |_: u32| false;
-        let at = |mib| keys(pressure_with(&c, &usage_held(mib), &none));
+        let at = |mib| keys(pressure_with(&c, 0, &usage_held(mib), &none));
         assert!(at(150).is_empty());
         assert!(at(200).is_empty(), "exactly the share is not over it");
         assert_eq!(at(250), vec!["tmp-held"]);
         std::fs::create_dir_all(Path::new(&c.tmp_path).join("repo-check-4242-1")).unwrap();
-        let s = standing(pressure_with(&c, &usage_held(250), &none));
+        let s = standing(pressure_with(&c, 0, &usage_held(250), &none));
         assert!(s[0].body.contains("- repo-check:") && s[0].body.contains("0 live / 1 dead"), "{}", s[0].body);
         assert!(s[0].title.starts_with("TMPFS HOLDS RAM:") && s[0].title.contains("250 MiB, 25% of 1000 MiB"), "{}", s[0].title);
     }
@@ -1137,7 +1314,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-tmp-held-nomem");
         let mut c = tmp_cfg(&d);
         c.meminfo_path = d.join("absent").to_string_lossy().into_owned();
-        assert!(keys(pressure_with(&c, &usage_held(3000), &|_| false)).is_empty());
+        assert!(keys(pressure_with(&c, 0, &usage_held(3000), &|_| false)).is_empty());
     }
 
     #[test_id(t57tp57)]

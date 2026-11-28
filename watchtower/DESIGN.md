@@ -138,7 +138,15 @@ duplication is exactly what let a timer added after a hand list was written esca
   `/tmp` free under `SPIRA_TMPFS_SHED_FREE_MIB`; every filesystem holding root, the run directory, `SPIRA_DWARF_BUILD_BASE`, a `SPIRA_HAND_TARGET_ROOTS` root, the store's data directory `SPIRA_DOLT_DATA` (empty: nothing extra) or a path in `SPIRA_DISK_WATCH_PATHS` (default the Nix store; one reading per device) free under `SPIRA_DISK_FLOOR_PCT` or filling fast enough to empty within `SPIRA_DISK_FILL_HOURS` (rate from samples kept in `conditions/disk-fill.state`); io/memory
   PSI `full avg60` at `SPIRA_PSI_FULL_AVG60` for `SPIRA_PSI_SUSTAIN_SECS`; release trees over
   `SPIRA_RELEASES_KEEP` + `SPIRA_RELEASE_STORE_SLACK`.
-- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>`, `failed-runs.tally`.
+- The io condition does not stand while build writers explain the stall (`io_writers.rs`): since
+  the last pass, the gate, round, image-build, landing-pass and sccache-server units, and any
+  unit hosting `cargo`, `rustc` or `rust-lld`, wrote at least 1 MiB and more than half of what
+  the host wrote (root cgroup `io.stat`). Stuck builds, another writer carrying the host, no
+  earlier pass within `SPIRA_PSI_SUSTAIN_SECS` or unreadable counters explain nothing. An
+  explained pass restarts the sustain window, and closes an incident already filed. Memory
+  pressure is never explained.
+- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>`, `failed-runs.tally`,
+  `io-writers.state`.
 - `host/pressure` (`pressure_topic.rs`, run by this pass and by the sentinel's in-process one):
   cpu PSI `some avg300` and io PSI `full avg300` against `SPIRA_PRESSURE_CPU_AVG300` and
   `SPIRA_PRESSURE_IO_AVG300`, published only when either changes side. The band the broker took

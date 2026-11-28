@@ -318,6 +318,8 @@ fn main() {
                 psi_dir: getenv("SPIRA_PSI_DIR").unwrap_or_else(|| system_paths::PROC_PRESSURE.to_string()),
                 psi_full_avg60: reg_parse::<f64>("SPIRA_PSI_FULL_AVG60"),
                 psi_sustain_secs: reg_i64("SPIRA_PSI_SUSTAIN_SECS"),
+                cgroups: runtime::usage::Roots::live(&run),
+                io_state: run.join("conditions").join("io-writers.state"),
             };
             let db = reg("SPIRA_DB");
             let home_repo = reg("SPIRA_HOME_REPO");
@@ -328,7 +330,7 @@ fn main() {
             conditions::reconcile(n, &ctx, "release-currency", probes::release_currency(&cfg));
             conditions::reconcile(n, &ctx, "failing-units", probes::failing_units(&cfg, &run));
             conditions::reconcile(n, &ctx, "oom-restarts", probes::oom_restarts(&cfg, n, &run));
-            conditions::reconcile(n, &ctx, "pressure", probes::pressure(&cfg));
+            conditions::reconcile(n, &ctx, "pressure", probes::pressure(&cfg, n));
             conditions::reconcile(n, &ctx, "disk-room", probes::disk_room(&cfg, n, &probes::read_fs));
             conditions::reconcile(n, &ctx, "cold-overlap", probes::cold_overlap(&cfg, &run));
             conditions::reconcile(n, &ctx, "release-store", probes::release_store(&cfg));

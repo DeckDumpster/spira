@@ -1,0 +1,80 @@
+//! Who is writing while io pressure stands: each unit cgroup's cumulative write bytes against
+//! the host's, one pass against the last.
+
+use runtime::usage::{self, Roots, UnitCounters};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Unit classes ([`usage::unit_class`]) whose writes are build, gate or landing work whatever
+/// they run at the moment of the read.
+const WRITER_CLASSES: [&str; 5] = ["gate-worker", "round", "image-build", "pass-landing", "spira-sccache-server"];
+/// A unit of any other name is a build writer while it hosts one of these.
+const BUILD_COMMS: [&str; 3] = ["cargo", "rustc", "rust-lld"];
+/// Less than this since the last pass is a log trickle, not a build that is progressing.
+const MIN_PROGRESS_BYTES: u64 = 1 << 20;
+
+/// What was written between two passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub writers_bytes: u64,
+    pub host_bytes: u64,
+}
+
+impl Progress {
+    /// Stuck writers advance nothing, and a stall someone else causes leaves them the minority.
+    pub fn explains_stall(&self) -> bool {
+        self.writers_bytes >= MIN_PROGRESS_BYTES && self.writers_bytes.saturating_mul(2) > self.host_bytes
+    }
+}
+
+/// Every unit is kept, writer or not: one that starts building counts only what it adds, and
+/// only a unit absent from the last pass counts whole.
+struct Snapshot {
+    at: i64,
+    host: u64,
+    units: BTreeMap<String, u64>,
+}
+
+fn written(u: &UnitCounters) -> u64 {
+    u.io.iter().map(|d| d.write_bytes).sum()
+}
+
+fn is_writer(roots: &Roots, u: &UnitCounters) -> bool {
+    WRITER_CLASSES.contains(&u.class.as_str()) || usage::comms(roots, &u.cgroup).iter().any(|c| BUILD_COMMS.contains(&c.as_str()))
+}
+
+fn load(path: &Path) -> Option<Snapshot> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let (at, host) = lines.next()?.split_once(' ')?;
+    let units = lines.filter_map(|l| l.split_once(' ')).filter_map(|(n, cg)| Some((cg.to_string(), n.parse().ok()?))).collect();
+    Some(Snapshot { at: at.parse().ok()?, host: host.parse().ok()?, units })
+}
+
+fn save(path: &Path, s: &Snapshot) {
+    let text: String = std::iter::once(format!("{} {}\n", s.at, s.host)).chain(s.units.iter().map(|(cg, n)| format!("{n} {cg}\n"))).collect();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// What was written since the pass `state` records, and records this one. `None`, which
+/// explains nothing, when either end cannot be read or the last pass is older than
+/// `max_age_secs`.
+pub fn observe(roots: &Roots, state: &Path, now: i64, max_age_secs: i64) -> Option<Progress> {
+    let host = usage::host_write_bytes(roots)?;
+    let units: Vec<UnitCounters> = usage::units(roots).into_iter().filter(|u| u.class != usage::TOTAL_CLASS).collect();
+    let prior = load(state);
+    save(state, &Snapshot { at: now, host, units: units.iter().map(|u| (u.cgroup.clone(), written(u))).collect() });
+    let prior = prior.filter(|p| (0..=max_age_secs).contains(&(now - p.at)))?;
+    let writers_bytes = units
+        .iter()
+        .filter(|u| is_writer(roots, u))
+        .map(|u| written(u).saturating_sub(prior.units.get(&u.cgroup).copied().unwrap_or(0)))
+        .sum();
+    Some(Progress { writers_bytes, host_bytes: host.saturating_sub(prior.host) })
+}
