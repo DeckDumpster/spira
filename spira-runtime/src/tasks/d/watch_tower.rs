@@ -59,9 +59,9 @@
 //!
 //! - **`watch.tower.prompt`** writes `run/ops-sweep-prompt.txt` atomically (`mod.rs:45-79,92-98`): either `SWEEP:NOMINAL lapsed=<n> snap_age=<s>s nv_worst=<n>` or the rendered sweep.
 //!   - **This file is `persona.ops`'s stdin** (`spira-ops-prod.service` `StandardInput=file:…/ops-sweep-prompt.txt`). The edge must become a carried value `persona.ops` reads, or stay this file. Decide with [[persona-ops]].
-//! - **`watch.tower.alarm`** is one per escalation. It is today's `bash incident.sh alarm <title> -` (`incident.rs:107-148`), a deduplicated Concierge-inbox note, never a bead. References: `incident:failed-unit-<unit>`, `hel-oldest-unsent`, `hel-unadopted-refs`, `hotfix-<sha>`, `hel-batched-stranded`, `queue-batched-too-long`, `hel-closed-stranded`, `dedup-meter-nonzero`, `gate-silent`, `gate-slow`, `idle-while-ready:<rune>`, and the unreferenced `DRAINING: world.sh calls gated` (`escalate.rs:61-380`).
+//! - **`watch.tower.alarm`** is one per escalation. It is today's `bash incident.sh alarm <title> -` (`incident.rs:107-148`), a deduplicated alarm on `alarm/<reference>`, never a bead. References: `incident:failed-unit-<unit>`, `hel-oldest-unsent`, `hel-unadopted-refs`, `hotfix-<sha>`, `hel-batched-stranded`, `queue-batched-too-long`, `hel-closed-stranded`, `dedup-meter-nonzero`, `gate-silent`, `gate-slow`, `idle-while-ready:<rune>`, and the unreferenced `DRAINING: world.sh calls gated` (`escalate.rs:61-380`).
 //!   - Failed-unit alarms first ask `bdq list --external-ref incident:failed-unit-<unit>` plus the lifecycle row (`escalate.rs:46-59`). That becomes the `content` verb plus `LcClient`, read in observe.
-//!   - It becomes a library call into `incident` (plan §2). The inbox line format is incident's, `(unverified)` here.
+//!   - It becomes a library call into `incident` (plan §2), which owns what is published.
 //! - **`watch.tower.clear`** is one per ended condition the intake still holds: `incident alarm --clear <reference>`, which clears the retained `alarm/<reference>`. Only a positive reading ends one (`escalate::ended`).
 //! - **`watch.tower.drain_check`** is today's `world drain-check` (`escalate.rs:100-108`).
 //! - **`watch.tower.log`** keeps `<ISO> spira: watchtower: <msg>` (`log.rs:1-7`) in `run/watchtower.log` (unit stdout) for the swept/nominal/slow-probe lines (`mod.rs:33-77`).
@@ -422,7 +422,7 @@ pub fn prompt(input: &str) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-/// One escalation as `incident alarm`: a deduplicated Concierge-inbox note, never a bead. A
+/// One escalation as `incident alarm`: a deduplicated `alarm/<reference>` condition, never a bead. A
 /// cause the control plane suspends is refused there.
 pub fn alarm(input: &str) -> Result<String, String> {
     let f: watchtower::incident::Finding = serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;

@@ -543,7 +543,7 @@ impl Machine<'_> {
         step(self.rc.state, on).map(|to| self.rc.state = to).is_ok()
     }
 
-    /// The hand-off that tells the inbox a standing publish PR went red, once while it stays red.
+    /// The hand-off that puts a standing publish PR's red on its `pr/<repo>/<n>` topic, once while it stays red.
     fn publish_red(&mut self, repo: &Repo) -> Option<Act> {
         let rec = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local" && repo.publish_check == Check::Red);
         let Some(rec) = rec else {

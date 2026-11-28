@@ -2502,12 +2502,11 @@ fn sp_k7ltss_a_green_round_above_another_open_round_waits() {
 
 #[test_id(t4l4rwi)]
 #[test]
-fn sp_3uxw41_a_member_blocked_on_an_unlanded_dep_records_nothing_admissible() {
+fn sp_3uxw41_a_member_blocked_on_an_unlanded_dep_is_not_cut() {
     let blocked = Member { deps: vec!["sp-base".into()], ..member("sp-a", "t1") };
     let s = Snapshot { repos: [("spira".to_string(), Repo { blockers: vec!["sp-base".into()], ..repo(vec![blocked]) })].into(), now_ms: NOW, ..Default::default() };
-    let (carry, acts) = decide(&Carry::default(), &s);
+    let (_, acts) = decide(&Carry::default(), &s);
     assert!(!effects(&acts).contains(&ASSEMBLE), "{acts:?}");
-    assert_eq!(carry.repos["spira"].admissible, Vec::<String>::new());
 }
 
 #[test_id(tih6lgk)]
@@ -2532,25 +2531,6 @@ fn a_pass_with_an_empty_pool_clears_the_carried_dependency_refusals() {
     let empty = Snapshot { repos: [("spira".to_string(), repo(vec![]))].into(), now_ms: NOW, ..Default::default() };
     let (carry, _) = decide(&carry, &empty);
     assert!(carry.repos.get("spira").is_none_or(|rc| rc.blocked.is_empty()), "{:?}", carry.repos);
-}
-
-#[test_id(txk164f)]
-#[test]
-fn sp_3uxw41_an_unblocked_sifted_member_with_no_round_open_is_admissible() {
-    let s = Snapshot { repos: [("spira".to_string(), repo(vec![member("sp-a", "t1")]))].into(), now_ms: NOW, ..Default::default() };
-    let (carry, _) = decide(&Carry::default(), &s);
-    assert_eq!(carry.repos["spira"].admissible, ["sp-a"]);
-}
-
-#[test_id(t871cno)]
-#[test]
-fn sp_3uxw41_a_repo_with_its_rounds_at_max_open_records_nothing_admissible() {
-    let mut s = Snapshot { repos: [("spira".to_string(), repo(vec![member("sp-c", "t3")]))].into(), now_ms: NOW, ..Default::default() };
-    s.repos.get_mut("spira").unwrap().open_round = Some(Round { id: "r9".into(), members: vec!["sp-a".into()], head: "h0".into(), worktree: "w".into(), driven: true, phase: "certifying".into(), ..Round::default() });
-    let mut before = driving(State::Certifying, "spira.c3");
-    before.repos.get_mut("spira").unwrap().admissible = vec!["sp-c".into()];
-    let (carry, _) = decide(&before, &s);
-    assert_eq!(carry.repos["spira"].admissible, Vec::<String>::new(), "a stale answer is cleared");
 }
 
 // --- sp-29matj: a round whose pass ended with no verdict and no pass running is ended ---

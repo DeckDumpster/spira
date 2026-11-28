@@ -1,5 +1,9 @@
 ## 4.7 Operator surfaces
 
+Signals reach the Concierge as broker topics, published by the component that owns the fact (the
+watch, ask, mail and alarm families among them) and read through one `spira-sub follow` stream. No
+file or pane carries them.
+
 | Component | Binaries / units | Purpose, reads and writes |
 |---|---|---|
 | **mail** | `mail send\|template\|list\|read\|count\|unread-age\|done\|sendmail\|reconcile\|tidy\|ensure\|sweep-dismissed`; tasks `mail.reconcile` (1 min), `mail.tidy` (15 min) | The operator/persona channel as a Maildir tree `$SPIRA_MAIL/<mailbox>/{tmp,new,cur}`. One gate enforces lint, a repeat-suppression window and per-kind skeletons (`alert decision event note question report suit`). `reconcile` applies replies (matched by `In-Reply-To`, once per Message-ID) to the bead they answer: notes the answer, closes the ask, lifts the ask hold. |
