@@ -191,7 +191,7 @@ fn next_store(c: &mut Carry) -> Result<Option<Act>, String> {
 }
 
 /// The fast path: store a source with no index row, a size or mtime change, or no body.
-pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, _now_ms: u64) -> Decision<Carry> {
+pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let mut next = carry.clone();
     match input {
         Input::Fire => Ok((next, vec![])),
@@ -251,6 +251,7 @@ pub fn decide(_cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, _now_ms: u64) 
             Ok((next, vec![]))
         }
         Input::Outcome { effect, .. } => Err(format!("{NAME}: no outcome of {effect} is expected")),
+        Input::Lost(lost) => lost.as_failure(decide, cfg, carry, now_ms),
         Input::Ran(r) => Err(format!("{NAME}: no unit is expected, got {:?}", r.handle)),
     }
 }
@@ -662,7 +663,11 @@ pub mod archive {
     }
 
     /// The source is read in frames of this many bytes, each compressed on its own.
+    #[cfg(not(test))]
     const FRAME: usize = 8 << 20;
+    /// Small, so a unit test spans several frames without moving megabytes through debug code.
+    #[cfg(test)]
+    pub(crate) const FRAME: usize = 64 << 10;
     /// The bytes before the cursor offset whose hash says the source still begins as it did.
     const PREFIX: u64 = 4096;
 
@@ -1143,13 +1148,13 @@ mod tests {
     fn a_source_over_one_frame_grows_by_only_the_appended_bytes() {
         let (_d, p) = world();
         let proc = Fake::new(false);
-        let mut data = lines(0, 9_500, 1_000);
-        assert!(data.len() > 9 << 20);
+        let mut data = lines(0, 100, 1_000);
+        assert!(data.len() > crate::tasks::c::sweep_archive::archive::FRAME);
         put(&p, REL, &data);
         run_store(&p, &proc, REL);
         let first = proc.input();
         let before = body(&p, REL, ".zst");
-        let tail = lines(9_500, 3, 1_000);
+        let tail = lines(100, 3, 1_000);
         data.extend_from_slice(&tail);
         put_at(&p, REL, &data, 1_795_000_000);
         run_store(&p, &proc, REL);

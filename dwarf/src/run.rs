@@ -707,6 +707,13 @@ impl<'a> Run<'a> {
             o.stderr.lines().for_each(|l| self.d.sink.err(l));
             stacks.insert(id.to_string(), p.stack);
             let rc = claim::settle_claim(o.code, self.d.exec, id, &holder, tries, delay, self.d.sleep);
+            // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
+            if o.code == 2 && rc == claim::LC_APPLIED {
+                let w = self.d.exec.exec(&self.claim_bin, &s(&["write-event", id, "claimed", &holder]), None, None);
+                if w.code != 0 {
+                    self.log(&format!("{who}: {id} claimed, but its claimed fact was not written ({})", w.first_err_line()));
+                }
+            }
             claim::Attempt { rc, reason: o.stderr }
         });
         self.s.refused.extend(stack_refusals);
@@ -1293,14 +1300,16 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn write_prompt(&mut self, work: &Path, fixture_ms: u64, resume: &str, slain: &str, rebase: &str, dirty: &[String]) -> Result<(), Abort> {
+    pub(crate) fn write_prompt(&mut self, work: &Path, fixture_ms: u64, resume: &str, slain: &str, rebase: &str, dirty: &[String]) -> Result<(), Abort> {
         let bead = self.s.bead.clone();
         let wdisp = work.display().to_string();
         let overlay = self.conf.overlay();
         let db = self.conf.db();
         let landing = brief::landing_brief(&self.s.repo_land, &self.s.branch, &self.s.base_branch, &self.s.repo_name, &self.s.base);
         let park = brief::park_brief(&self.s.repo_land, &self.s.branch, &self.s.repo_name, &self.s.base_branch);
-        let finish = brief::finish_brief(&bead);
+        let exits = spira_config::runes::working_exits_in(&spira_config::runes::runes_dir(self.home()), self.f())
+            .map_err(|e| Abort::Die(format!("{}: {bead} {e}", self.f())))?;
+        let finish = brief::finish_brief(&bead, &exits);
         let fixture = brief::fixture_brief(self.s.fixture.as_ref(), &self.conf.s("SPIRA_TESTDB_LIB"), fixture_ms);
         let deadline_at = brief::call_deadline(self.rune.timeout_seconds, self.now());
         self.s.wall_deadline = deadline_at;
