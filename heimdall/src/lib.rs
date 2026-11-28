@@ -8,7 +8,6 @@ pub mod alerts;
 pub mod broker;
 pub mod conditions;
 pub mod classify;
-pub mod judge;
 pub mod fallback;
 pub mod gather;
 pub mod hosted;

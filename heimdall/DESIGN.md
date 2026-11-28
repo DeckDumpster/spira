@@ -89,7 +89,6 @@ condition per cause forever, re-raised and flap-counted.
 | `state.rs` | one key's debounce counters | **yes** |
 | `streak.rs` | the gate's shared-red and no-verdict streaks | **yes** |
 | `classify.rs` | the firing record | **yes** |
-| `judge.rs` | a classifier over a sentinel log and an observation object; the task does not call it | **yes** |
 | `alerts.rs` | an alert's body, its write and the write probe, against the `Conditions` port | no |
 | `conditions.rs` | the `condition` verb over the lifecycle socket | no — the port |
 | `gather.rs` | the gate rows from the `Gate/gate` section | no |

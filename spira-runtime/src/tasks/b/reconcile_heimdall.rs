@@ -118,15 +118,10 @@ pub const KEYS: &[&str] = &[
     "SPIRA_TZ",
     "SPIRA_HEIMDALL_RESTARTS",
     "SPIRA_HEIMDALL_RESTART_WINDOW",
-    "SPIRA_HEIMDALL_BD_TIMEOUT",
-    "SPIRA_HEIMDALL_FALLBACK",
-    "SPIRA_HEIMDALL_STRANDS",
-    "SPIRA_HEIMDALL_MIRROR",
     "SPIRA_HEIMDALL_CONFIRM",
     "SPIRA_HEIMDALL_CLEAR",
     "SPIRA_HEIMDALL_REFRESH",
     "SPIRA_HEIMDALL_PASS_STALE",
-    "SPIRA_HEIMDALL_STARVE_PASSES",
     "SPIRA_HEIMDALL_MIRROR_STALE",
     "SPIRA_HEIMDALL_GHOST_STALE",
     "SPIRA_HEIMDALL_RED_STREAK",
@@ -297,7 +292,7 @@ pub struct Clear {
     pub reason: String,
 }
 
-/// Each condition's deadline: `SPIRA_HEIMDALL_BD_TIMEOUT`'s 10 s.
+/// Each condition's deadline: a fixed 10 s.
 pub const WRITE_DEADLINE_MS: u64 = 10_000;
 /// The host writes' deadline.
 pub const HOST_DEADLINE_MS: u64 = 2_000;
