@@ -619,6 +619,57 @@ fn a_changed_cargo_config_still_cleans_the_workspace_at_lease() {
     assert_eq!(a.inputs, [".cargo/config.toml"]);
 }
 
+/// This repository's `.cargo/config.toml` as the host sees it, and testenv's overlay of it. A
+/// sandboxed test sees the overlay at the first path too, so that one is read from the commit.
+fn host_and_sandbox_cargo_configs() -> (String, String) {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let out = Command::new("git").arg("-C").arg(&root).args(["show", "HEAD:.cargo/config.toml"]).output().expect("git spawns");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let host = String::from_utf8(out.stdout).unwrap();
+    let sandbox = std::fs::read_to_string(root.join("tools/test-sandbox/cargo-config.toml")).unwrap();
+    assert_ne!(host, sandbox, "the two views must differ, or comparing them proves nothing");
+    (host, sandbox)
+}
+
+#[test_id(tphfrg9)]
+#[test]
+fn the_sandbox_and_the_host_cargo_configs_do_not_clean_each_others_workspace() {
+    let b = setup("bdcli-cargo-config-overlay");
+    let d = b.base.join("dir.1");
+    let (host, sandbox) = host_and_sandbox_cargo_configs();
+    let config = b.tree.join(".cargo/config.toml");
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, &host).unwrap();
+    clean_tree(&b, &d);
+    for (seen, view) in [("sandbox after host", &sandbox), ("host after sandbox", &host)] {
+        let _ = std::fs::remove_file(&b.log);
+        std::fs::write(&config, view).unwrap();
+        let said = clean_tree(&b, &d);
+        let acts = report(&d).acts;
+        assert!(acts.iter().all(|a| a.branch != "whole-workspace"), "{seen}: {acts:?}\n{said}");
+        assert!(!cargo_log(&b).contains("clean --workspace"), "{seen}: {}", cargo_log(&b));
+    }
+}
+
+#[test_id(tzbsqfb)]
+#[test]
+fn a_target_setting_other_than_the_runner_still_cleans_the_workspace_at_lease() {
+    let b = setup("bdcli-cargo-config-linker");
+    let d = b.base.join("dir.1");
+    let (host, _) = host_and_sandbox_cargo_configs();
+    let config = b.tree.join(".cargo/config.toml");
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, &host).unwrap();
+    clean_tree(&b, &d);
+    let header = "[target.x86_64-unknown-linux-gnu]\n";
+    assert!(host.contains(header), "{host}");
+    std::fs::write(&config, host.replace(header, &format!("{header}linker = \"cc\"\n"))).unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, [".cargo/config.toml"]);
+}
+
 #[test_id(tiavj1m)]
 #[test]
 fn a_root_package_manifest_that_differs_still_cleans_the_workspace_at_lease() {
@@ -632,6 +683,53 @@ fn a_root_package_manifest_that_differs_still_cleans_the_workspace_at_lease() {
     let a = only_act(&d);
     assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
     assert_eq!(a.inputs, ["Cargo.toml"]);
+}
+
+/// The acts of a clean after the tree's `.cargo/<name>` goes from `before` to `after`.
+fn acts_after_a_cargo_config_edit(case: &str, name: &str, before: &str, after: &str) -> Vec<(String, String)> {
+    let b = setup(case);
+    let d = b.base.join("dir.1");
+    let config = b.tree.join(".cargo").join(name);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, before).unwrap();
+    clean_tree(&b, &d);
+    std::fs::write(&config, after).unwrap();
+    clean_tree(&b, &d);
+    report(&d).acts.into_iter().map(|a| (a.branch, a.cause)).collect()
+}
+
+fn wiped() -> Vec<(String, String)> {
+    vec![("whole-workspace".into(), "build-input-changed".into())]
+}
+
+#[test_id(tgg5yzl)]
+#[test]
+fn a_runner_key_outside_a_target_table_still_cleans_the_workspace() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-env-runner", "config.toml", "[env]\nrunner = \"a\"\n", "[env]\nrunner = \"b\"\n");
+    assert_eq!(acts, wiped());
+}
+
+#[test_id(tgydl63)]
+#[test]
+fn the_extensionless_cargo_config_is_judged_without_its_target_runner_too() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-config-no-ext", "config", "[env]\nX = \"1\"\n", "# c\n[env]\nX = \"1\"  \n\n[target.t]\nrunner = \"r\"\n");
+    assert_eq!(acts, []);
+}
+
+#[test_id(tfjxllp)]
+#[test]
+fn a_comment_like_line_changed_inside_a_multi_line_string_still_cleans_the_workspace() {
+    for (case, q) in [("bdcli-multiline-basic", "\"\"\""), ("bdcli-multiline-literal", "'''")] {
+        let text = |line: &str| format!("[env]\nX = {q}\n# {line}\n{q}\n");
+        assert_eq!(acts_after_a_cargo_config_edit(case, "config.toml", &text("a"), &text("b")), wiped(), "{q}");
+    }
+}
+
+#[test_id(t8m77od)]
+#[test]
+fn triple_quotes_in_a_comment_leave_the_cargo_config_judged_canonically() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-comment-quotes", "config.toml", "# \"\"\"\n[env]\n", "# \"\"\"\n[env]\n[target.t]\nrunner = \"r\"\n");
+    assert_eq!(acts, []);
 }
 
 /// Rewrites the tree as a glob workspace holding `crates/<c>` for each of `names`.
