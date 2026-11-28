@@ -241,7 +241,12 @@ impl FaultyJournal {
 
     /// The next call of `op` is refused, once: the journal looked and said no.
     pub fn refuse_next(&self, op: &'static str) {
-        *self.fail.lock().unwrap_or_else(|e| e.into_inner()) = Some((op, Class::Refused, 1));
+        self.refuse_times(op, 1);
+    }
+
+    /// The next `n` calls of `op` are refused, one after another.
+    pub fn refuse_times(&self, op: &'static str, n: u32) {
+        *self.fail.lock().unwrap_or_else(|e| e.into_inner()) = Some((op, Class::Refused, n));
     }
 
     /// The next call of `op` cannot tell, once: the journal's reply was slow or lost.

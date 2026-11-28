@@ -225,3 +225,65 @@ fn passed_at_stays_at_the_last_committed_turn_while_every_commit_cannot_tell() {
     }
     assert_eq!(clock.now_ms(), 205_000);
 }
+
+fn echoing() -> (Arc<FaultyJournal>, VirtualClock, Engine) {
+    let faulty = FaultyJournal::new(MemJournal::new());
+    let clock = VirtualClock::new(5_000);
+    let e = Engine::open(faulty.clone(), Arc::new(clock.clone()), vec![Registration::new("echo", Echo)], 1).unwrap();
+    (faulty, clock, e)
+}
+
+/// One slice 10 s later, with a `ping` on `stream` if one is named: the `passed_at` it leaves.
+/// A refused turn quarantines its stream, so each ping that must reach the store takes a new one.
+fn slice(e: &mut Engine, clock: &VirtualClock, ping: Option<&str>) -> Option<u64> {
+    clock.advance(10_000);
+    if let Some(stream) = ping {
+        e.submit(&format!("ping-{stream}"), stream, EventKind::new("ping", "")).unwrap();
+    }
+    e.run_slice(100).unwrap();
+    e.status().passed_at
+}
+
+#[test_id(te8uwtp)]
+#[test]
+fn passed_at_stays_at_the_last_committed_turn_while_the_store_refuses_every_commit() {
+    let (faulty, clock, mut e) = echoing();
+    e.submit("p1", "s", EventKind::new("ping", "")).unwrap();
+    e.run_slice(100).unwrap();
+    assert_eq!(e.status().passed_at, Some(5_000));
+    faulty.refuse_times("commit", u32::MAX);
+    for i in 0..20 {
+        assert_eq!(slice(&mut e, &clock, Some(&format!("s{i}"))), Some(5_000), "refused slice {i}");
+        assert_eq!(slice(&mut e, &clock, None), Some(5_000), "idle slice after refusal {i}");
+    }
+}
+
+#[test_id(ta17eej)]
+#[test]
+fn after_one_refusal_passed_at_moves_again_only_once_a_turn_commits() {
+    let (faulty, clock, mut e) = echoing();
+    assert_eq!(slice(&mut e, &clock, Some("a")), Some(15_000));
+    faulty.refuse_next("commit");
+    let refused = slice(&mut e, &clock, Some("b"));
+    assert_eq!(slice(&mut e, &clock, None), refused, "an idle slice after the refusal");
+    assert_eq!(refused, Some(15_000), "the refused slice");
+    assert_eq!(slice(&mut e, &clock, Some("c")), Some(45_000), "a committed turn");
+    assert_eq!(slice(&mut e, &clock, None), Some(55_000), "idle again");
+}
+
+#[test_id(t9zo0p0)]
+#[test]
+fn a_turn_committed_after_a_refused_one_in_the_same_slice_advances_passed_at() {
+    let (faulty, clock, mut e) = echoing();
+    faulty.refuse_next("commit");
+    e.submit("a", "a", EventKind::new("ping", "")).unwrap();
+    assert_eq!(slice(&mut e, &clock, Some("b")), Some(15_000));
+}
+
+#[test_id(tpu0gd1)]
+#[test]
+fn an_idle_runtime_that_was_never_refused_keeps_passed_at_fresh() {
+    let (_, clock, mut e) = echoing();
+    assert_eq!(slice(&mut e, &clock, None), Some(15_000));
+    assert_eq!(slice(&mut e, &clock, None), Some(25_000));
+}
