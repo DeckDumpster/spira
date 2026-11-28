@@ -1,9 +1,7 @@
 //! The watchers that used to poll as scripts, now handlers that subscribe to events. A handler
 //! here is pure: what the world looks like arrives as the outcome of an observe effect, and
-//! what it has to say leaves as an `inbox.append` effect, and the conditions it holds as
-//! `watch.publish`.
+//! what it has to say, and the conditions it holds, leave as `watch.publish`.
 
-pub mod asks;
 pub mod cr_cadence;
 pub mod design_asks;
 pub mod halt;
@@ -18,7 +16,6 @@ pub mod publish_backlog;
 pub mod readiness_dependents;
 pub mod reconciler_flow;
 pub mod reconciler;
-pub mod round_duty;
 pub mod supersede_duty;
 pub mod view;
 pub mod wake_audit;
@@ -27,7 +24,6 @@ pub mod writer_grants;
 use runtime::event::*;
 use serde::de::DeserializeOwned;
 
-pub const INBOX_APPEND: &str = "inbox.append";
 pub const WATCH_PUBLISH: &str = "watch.publish";
 
 /// The body of the latest `tag` event on `stream`, or the default before the first.
@@ -63,14 +59,9 @@ pub fn current_activation(run_dir: &std::path::Path) -> Option<Activation> {
     activation_window(run_dir, now, bound)
 }
 
-/// The non-paging line a watcher writes for an unreadable store inside an activation's window.
+/// The non-paging line a watcher logs for an unreadable store inside an activation's window.
 pub fn restart_wait(a: &Activation, bound_s: u64, why: &str) -> String {
     format!("WAIT BLIND: store restarting for activation of {} since {} (bound {bound_s}s): {why}", a.sha.chars().take(12).collect::<String>(), iso8601(a.since))
-}
-
-/// The non-paging line a watcher writes for an unreadable store held stopped by a live maintenance.
-pub fn maintenance_wait(m: &spira_world::freeze::Maintenance) -> String {
-    format!("WAIT BLIND: store stopped for maintenance by {} since {}: {}", m.owner, iso8601(m.since), m.why)
 }
 
 /// The one page for a maintenance whose owning process is gone with the hold still on.

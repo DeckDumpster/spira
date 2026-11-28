@@ -67,9 +67,9 @@
 //! | Landing | observe: no `land` in flight (a restart) | Landing (`lc_certify`, `land` again; each walks the store's own state) |
 //! | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
 //! | Landing | land exit 0 / 3 | Promoting if staged else Done (verdict green) |
-//! | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, page with the refusing line, no pause) |
+//! | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, no pause) |
 //! | Promoting | promotion named | Certifying for the staged round (`main.rs:1069`) |
-//! | Done | — | Idle (`pace.advance` writes carry, pages) |
+//! | Done | — | Idle (`pace.advance` writes carry) |
 //!
 //! Corpus is entered only by a carry the previous release recorded; its rows stay so that round finishes.
 //!
@@ -103,13 +103,12 @@
 //! | `batcher.local.clear_landed` | store | 30 s | the registry's LANDED beads | none: a failed clear is tried again on the next tick |
 //! | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 //! | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
-//! | `inbox.append` | store | 10 s | line | — (`pace.rs:269`, `main.rs:930`) |
 //!
 //! Metrics (`tsd-write --family batch-round`, `io.rs:2104-2118`) become in-process `spira-otel` pushes, not an effect.
 //!
 //! ## Silence
 //!
-//! An idle tick (no trigger, held, or driven round) emits only its probe: no Emit, no Effect, no inbox line. Today the held path prints only (`pace.rs:286`).
+//! An idle tick (no trigger, held, or driven round) emits only its probe: no Emit, no Effect. Today the held path prints only (`pace.rs:286`).
 //!
 //! ## Replaces
 //!
@@ -168,7 +167,6 @@ pub const CLEAR_LANDED: &str = "batcher.local.clear_landed";
 pub const PAUSE: &str = "batcher.local.pause";
 pub const PAUSE_ASK: &str = "batcher.local.pause_ask";
 pub const KEEP_CERTIFY_OUTPUT: &str = "batcher.local.keep_certify_output";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
 
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
@@ -208,12 +206,11 @@ pub const ACTS: &[(&str, u64)] = &[
     (PAUSE, 5_000),
     (PAUSE_ASK, 15_000),
     (KEEP_CERTIFY_OUTPUT, 5_000),
-    (INBOX_APPEND, 10_000),
 ];
 pub const EMITS: &[EventKindTag] = &[super::queue_step::PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, KEEP_CERTIFY_OUTPUT, IMAGE_BUILD, IMAGE_CLEAN, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, KEEP_CERTIFY_OUTPUT, IMAGE_BUILD, IMAGE_CLEAN];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -233,7 +230,6 @@ pub const KEYS: &[&str] = &[
     "SPIRA_QUEUE_LOCK_WAIT",
     "SPIRA_BATCHER_ENABLE",
     "SPIRA_ROUNDS_PACING",
-    "SPIRA_CONCIERGE_INBOX",
     "SPIRA_ROUND_MAX_OPEN",
 ];
 /// The unregistered env reads the contract says to register. The seam
@@ -622,25 +618,9 @@ pub struct Pace {
     /// The batch that last advanced `infra`: one round counts once.
     #[serde(default)]
     pub infra_batch: String,
-    #[serde(default)]
-    pub open_failed: u32,
-    /// The `paused_since` of the pause last paged as unattended.
+    /// The `paused_since` of the pause last asked about as unattended.
     #[serde(default)]
     pub pause_paged: u64,
-}
-
-/// The reason a failed `round_open` carries into the pace page; a timeout arrives as an empty body.
-fn open_failed_detail(ok: bool, body: &str) -> String {
-    if ok {
-        return "queue round open named no batch".into();
-    }
-    match body.trim() {
-        "" => {
-            let secs = ACTS.iter().find(|(e, _)| *e == ROUND_OPEN).map_or(0, |(_, ms)| ms / 1000);
-            format!("queue round open did not answer within {secs}s (the batcher.local.round_open deadline); a round it opened late is adopted by the next pass")
-        }
-        b => b.to_string(),
-    }
 }
 
 impl Pace {
@@ -653,7 +633,6 @@ impl Pace {
             orphan_since: self.orphan_since_ms / 1000,
             redriven: self.redriven.clone(),
             pause_lifts: self.pause_lifts,
-            open_failed: self.open_failed,
         }
     }
 
@@ -669,7 +648,6 @@ impl Pace {
             redriven: st.redriven.clone(),
             pause_lifts: st.pause_lifts,
             infra_batch: prev.infra_batch.clone(),
-            open_failed: st.open_failed,
             pause_paged: prev.pause_paged,
         }
     }
@@ -856,16 +834,6 @@ fn image_leg(repo: &str, tag: &str, want: &ImageWant) -> Leg {
 
 fn image_clean(repo: &str, tag: &str) -> Act {
     Leg { key: format!("{repo}:image:{tag}:clean"), unit: image_unit_key(repo, tag), image: tag.to_string(), ..Leg::on(repo) }.act(IMAGE_CLEAN)
-}
-
-const IMAGE_SAID_LINES: usize = 5;
-
-fn exit_words(exit: Exit) -> String {
-    match exit {
-        Exit::Code(c) => format!("exit {c}"),
-        Exit::Signal(s) => format!("signal {s}"),
-        Exit::Unknown => "no exit status".into(),
-    }
 }
 
 /// A held eject, and whether its act is out: the round is waiting on that act's outcome.
@@ -1259,12 +1227,6 @@ pub fn land_output_file(batch: &str, run: u32) -> String {
     format!("run/rounds/{batch}.land-{run}.out")
 }
 
-/// What the page for a refused landing says: the refusing line, the kept file, the next verbs.
-pub fn land_refused_detail(batch: &str, out: &str, kept: &str) -> String {
-    let said = out.trim().lines().last().unwrap_or("no output");
-    format!("round {batch} is green and left open with its members; the landing was refused: {said}; output kept at {kept}; run `queue round land {batch}` again, unchanged; only if the refusing line names a member's change, eject it with `queue round eject {batch} <member>`, then `queue round certify {batch}` and `queue round land {batch}`")
-}
-
 /// Why a certify leg that judged nothing leaves its round open: its last line and the kept file.
 pub fn certify_fault_reason(exit: Exit, out: &str, kept: &str) -> String {
     let said = out.trim().lines().last().map(|l| format!(": {l}")).unwrap_or_default();
@@ -1293,11 +1255,6 @@ pub fn pass_red_of(out: &str) -> String {
 
 pub fn green(exit: Exit) -> bool {
     exit == Exit::Code(0)
-}
-
-/// The inbox line a page is, as `pace.rs`'s `page` wrote it.
-pub fn page_line(now_ms: u64, text: &str) -> String {
-    format!("{} [watch:rounds] {text}", batcher_cut::io::utc_stamp(now_ms / 1000))
 }
 
 /// The cut `screen::cut_pool` → `refuse_blocked` → `base_fix_lane` → `select_round` →
@@ -1367,9 +1324,6 @@ pub fn left_out_note(repo: &str, noted: &mut Vec<(String, String, String)>, mut 
     let why = serde_json::to_string(&left).unwrap_or_default();
     Some(Leg { key: format!("{repo}:left-out:{}", digest(&why)), why, ..Leg::on(repo) })
 }
-
-/// Ticks the same assemble error must repeat before a person is paged.
-const ASSEMBLE_PAGE_AFTER: u32 = 3;
 
 fn assemble_failed_why(err: &str, n: u32) -> String {
     format!("assemble failed {n} time(s) running, so no round is cut: {err}")
@@ -1615,31 +1569,28 @@ impl Machine<'_> {
     }
 
     /// `pace::advance`, except that a batch which already advanced `infra` does not advance it again.
-    fn advance_once(&self, st: &pace::State, outcome: &pace::Outcome, detail: &str, batch: &str) -> (pace::State, pace::Effects, String) {
+    fn advance_once(&self, st: &pace::State, outcome: &pace::Outcome, batch: &str) -> (pace::State, pace::Effects, String) {
         let carried = self.rc.pace.infra_batch.clone();
         if matches!(outcome, pace::Outcome::Infra) {
             if !batch.is_empty() && batch == carried {
                 return (st.clone(), pace::Effects::default(), carried);
             }
-            let (next, fx) = pace::advance(st, outcome, self.repo, detail);
+            let (next, fx) = pace::advance(st, outcome);
             return (next, fx, batch.to_string());
         }
-        let (next, fx) = pace::advance(st, outcome, self.repo, detail);
+        let (next, fx) = pace::advance(st, outcome);
         (next, fx, carried)
     }
 
-    /// The hold an advance asks for, then its pages: a page about a stop follows the stop's write.
+    /// The hold an advance asks for.
     fn push_effects(&mut self, fx: &pace::Effects, detail: &str) {
         if fx.pause || fx.stop {
             let leg = Leg { why: detail.to_string(), key: format!("{}:rounds", self.repo), bead: if fx.stop { "stop".into() } else { "pause".into() }, ..Leg::on(self.repo) };
             self.acts.push(leg.act(PAUSE));
         }
-        for p in &fx.pages {
-            self.acts.push(Act::new(INBOX_APPEND, p.clone()).with_input(page_line(self.now_ms, p)));
-        }
     }
 
-    /// `Done`: the pace advances on the round's outcome, its pages and pause are written, and the
+    /// `Done`: the pace advances on the round's outcome, its pause is written, and the
     /// machine is Idle with the round forgotten.
     fn finish(&mut self, outcome: pace::Outcome, detail: &str) {
         let led;
@@ -1650,7 +1601,7 @@ impl Machine<'_> {
             &led
         };
         let batch = self.rc.batch.clone().unwrap_or_default();
-        let (st, fx, infra_batch) = self.advance_once(&self.rc.pace.core(), &outcome, detail, &batch);
+        let (st, fx, infra_batch) = self.advance_once(&self.rc.pace.core(), &outcome, &batch);
         self.rc.pace = Pace { infra_batch, ..Pace::of(&st, &self.rc.pace) };
         if fx.pause {
             let on = if self.rc.landing_base.is_empty() { &self.rc.base } else { &self.rc.landing_base };
@@ -2215,7 +2166,7 @@ impl Machine<'_> {
             pace::Orphan::Incident(why) => {
                 let why = format!("round {} had no driver: {why}", open.id);
                 self.acts.push(Leg { key: format!("{}:{}", self.repo, open.id), why: why.clone(), bead: NO_DRIVER.into(), ..leg }.act(ABANDON));
-                let (after, fx, batch) = self.advance_once(&next, &pace::Outcome::Infra, &why, &open.id);
+                let (after, fx, batch) = self.advance_once(&next, &pace::Outcome::Infra, &open.id);
                 next = after;
                 infra_batch = batch;
                 self.push_effects(&fx, &why);
@@ -2277,8 +2228,6 @@ impl Machine<'_> {
             self.rc.paused_on = None;
             let why = format!("{} pause held {}s past its {}s bound — lifted, cutting; a second red stays paused ({})", self.repo, held_for.unwrap_or_default(), policy.pause_lift_s, text.trim());
             self.acts.push(Leg { why, key: format!("{}:rounds:lift:expired:{}", self.repo, self.now_ms / 1000), bead: "lift".into(), ..Leg::on(self.repo) }.act(PAUSE));
-            let page = format!("[watch:rounds] PAUSE LIFTED {} after {}s — cutting again; a second red stays paused", self.repo, held_for.unwrap_or_default());
-            self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
             return false;
         }
         if let Some(since) = repo.paused_since.filter(|_| held_for.is_some_and(|h| h > policy.pause_lift_s) && !repo.pool.is_empty() && self.rc.pace.pause_paged != repo.paused_since.unwrap_or_default()) {
@@ -2299,7 +2248,7 @@ impl Machine<'_> {
         }
     }
 
-    /// A red pause held past its bound with no lift left: one page and one ask for this pause.
+    /// A red pause held past its bound with no lift left: one ask for this pause.
     fn page_unattended(&mut self, repo: &Repo, text: &str, since: u64, held: u64) {
         self.rc.pace.pause_paged = since;
         let reason = match text.trim() {
@@ -2308,7 +2257,6 @@ impl Machine<'_> {
         };
         let evidence = repo.pause_evidence.as_deref().map(|e| format!(" — {e}")).unwrap_or_default();
         let page = format!("PAUSE UNATTENDED {}: {reason}, held {held}s, {} certified waiting{evidence} — attribute and eject, then batcher pause-lift --repo {} --by concierge --reason \"<why>\"", self.repo, repo.pool.len(), self.repo);
-        self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
         let key = format!("{}:pause:{since}", self.repo);
         let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n\nMOOT-WHEN: batcher pause-show --repo {} --held-since {since}\n", self.repo);
         let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("P0 {key}: red pause held {held}s with {} certified waiting", repo.pool.len()), kind: "question".into(), class: Some("policy".into()), default: "Lift the pause once the red is attributed and its members ejected.".into(), body };
@@ -2355,16 +2303,11 @@ impl Machine<'_> {
         self.rc.images.insert(tag.to_string(), want);
     }
 
-    /// The build of `tag` gave no image: it is not built again, and one line says how to.
-    fn image_failed(&mut self, tag: &str, how: &str, said: &str) {
+    /// The build of `tag` gave no image: it is not built again.
+    fn image_failed(&mut self, tag: &str) {
         let Some(want) = self.rc.images.get_mut(tag) else { return };
         want.unit = None;
         want.failed = true;
-        let lines: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let last = lines[lines.len().saturating_sub(IMAGE_SAID_LINES)..].join(" | ");
-        let said = if last.is_empty() { String::new() } else { format!(" — last output: {last}") };
-        let page = format!("batcher {}: testenv image build for localhost/spira-testenv:{tag} failed ({how}); {} stay(s) out of the cut — build it by hand from a checkout of {} with `{}`{said}", self.repo, want.members.join(", "), want.tip, spira_config::recipe::HAND_BUILD);
-        self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
     }
 
     /// A build with no result past the wall is stopped and failed, and so is a green one whose
@@ -2373,12 +2316,12 @@ impl Machine<'_> {
         let overdue: Vec<(String, Option<String>)> = self.rc.images.iter().filter(|(tag, w)| !w.failed && !repo.images_present.contains(tag) && self.now_ms.saturating_sub(w.at_ms) > policy.wall_ms + LEG_GRACE_MS).map(|(tag, w)| (tag.clone(), w.unit.clone())).collect();
         for (tag, unit) in overdue {
             let Some(unit) = unit else {
-                self.image_failed(&tag, "it passed but the host store does not hold the tag", "");
+                self.image_failed(&tag);
                 continue;
             };
             self.stop_unit(&unit);
             self.acts.push(image_clean(self.repo, &tag));
-            self.image_failed(&tag, "no result within the wall", "");
+            self.image_failed(&tag);
         }
     }
 
@@ -2643,11 +2586,10 @@ impl Machine<'_> {
                 }
                 if o.batch.is_empty() {
                     self.go(Trigger::OpenFailed);
-                    self.finish(pace::Outcome::OpenFailed, &open_failed_detail(ok, body));
+                    self.finish(pace::Outcome::OpenFailed, "");
                     return;
                 }
                 self.rc.batch = Some(o.batch);
-                self.rc.pace = Pace::of(&pace::opened(&self.rc.pace.core()), &self.rc.pace);
                 self.opened(leg.why == "suites");
             }
             (State::Corpus | State::Attributing, CORPUS) | (State::Certifying, CERTIFY) if !ok && self.rc.leg.as_deref() == Some(leg.unit.as_str()) => self.leg_unstarted(&format!("it could not be started ({})", body.trim())),
@@ -2746,7 +2688,6 @@ impl Machine<'_> {
         let Some(held) = held else { return };
         eprintln!("{NAME} {}: round open's outcome did not arrive; adopting the queue's open round {} and starting its first pass", self.repo, held.id);
         self.rc.batch = Some(held.id.clone());
-        self.rc.pace = Pace::of(&pace::opened(&self.rc.pace.core()), &self.rc.pace);
         self.opened(self.rc.suites.unwrap_or(true));
     }
 
@@ -2794,13 +2735,13 @@ impl Machine<'_> {
     }
 
     /// `round land` refused a green round: the refusal may name a member's change or the host, so the round
-    /// stays open with all of them, the output is kept, and a person is paged with the refusing line.
+    /// stays open with all of them and the output is kept.
     fn land_refused(&mut self, body: &str) {
         let batch = self.rc.batch.clone().unwrap_or_default();
         let kept = land_output_file(&batch, self.rc.run);
         self.acts.push(Leg { why: body.to_string(), key: kept.clone(), ..self.leg() }.act(KEEP_CERTIFY_OUTPUT));
         self.go(Trigger::LandRefused);
-        self.finish(pace::Outcome::LandRefused, &land_refused_detail(&batch, body, &kept));
+        self.finish(pace::Outcome::LandRefused, "");
     }
 
     fn assemble_failed(&mut self, err: &str) {
@@ -2810,10 +2751,6 @@ impl Machine<'_> {
         };
         self.rc.skip_why = Some(assemble_failed_why(err, n));
         self.rc.assemble_failed = Some((err.to_string(), n));
-        if n == ASSEMBLE_PAGE_AFTER {
-            let page = format!("batcher {}: {}", self.repo, assemble_failed_why(err, n));
-            self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
-        }
     }
 
     fn assembled(&mut self, a: Assembled, leg: &Leg) {
@@ -3004,7 +2941,7 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
             m.acts.push(image_leg(&leg.repo, &leg.image, want).act(IMAGE_BUILD));
         } else if !ok {
             m.acts.push(image_clean(&leg.repo, &leg.image));
-            m.image_failed(&leg.image, &format!("it did not start: {}", body.trim()), "");
+            m.image_failed(&leg.image);
         }
         store(&mut next, &leg.repo, m.rc);
         return (next, m.acts);
@@ -3035,7 +2972,7 @@ pub fn on_ran_with(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64) -
 pub fn on_ran_seeing<R: Into<Round>>(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64, round_of: &dyn Fn(&str, &str) -> Option<R>) -> Option<(Carry, Vec<Act>)> {
     let key = ran.key_for(NAME)?;
     if let Some((repo, tag)) = image_of_key(&key) {
-        return Some(image_ran(carry, repo, tag, ran.exit, out, now_ms));
+        return Some(image_ran(carry, repo, tag, ran.exit, now_ms));
     }
     let (repo, rc, at) = carry.repos.iter().find_map(|(repo, rc)| {
         let at = rc.rounds().iter().position(|r| r.leg.as_deref() == Some(key.as_str()) && matches!(r.state, State::Corpus | State::Attributing | State::Certifying))?;
@@ -3070,7 +3007,7 @@ fn said_by(out: &RanOutput) -> String {
 }
 
 /// An image build ended: its checkout goes whether or not a refusal still waits on it.
-fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, now_ms: u64) -> (Carry, Vec<Act>) {
+fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, now_ms: u64) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
     let mut m = Machine { repo, rc: carry.repos.get(repo).cloned().unwrap_or_default(), acts: vec![image_clean(repo, tag)], now_ms, below: false };
     if m.rc.images.get(tag).is_some_and(|w| w.unit.is_some()) {
@@ -3080,7 +3017,7 @@ fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, 
                 want.at_ms = now_ms;
             }
         } else {
-            m.image_failed(tag, &exit_words(exit), &said_by(out));
+            m.image_failed(tag);
         }
         store(&mut next, repo, m.rc);
     }

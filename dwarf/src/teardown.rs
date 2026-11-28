@@ -18,6 +18,8 @@ use crate::util;
 const SUBMIT_BLOCKED_WINDOW_S: i64 = 600;
 const SUBMIT_REFUSED: &str = "SUBMIT REFUSED";
 const SUBMIT_BLOCKED: &str = "SUBMIT BLOCKED";
+/// The refusals said so far, under the run directory.
+const SUBMIT_REFUSED_LOG: &str = "dwarf-submit-refused.log";
 
 /// The dwarf's own last word when it names a refused `work submit`: its first line.
 fn submit_refusal(reason: &str) -> Option<&str> {
@@ -27,10 +29,10 @@ fn submit_refusal(reason: &str) -> Option<&str> {
 }
 
 /// The beads, other than `bead`, with a refused-submit line stamped at or after `since` in the
-/// inbox text; ISO UTC stamps of one width order as strings.
-fn others_refused(inbox: &str, since: &str, bead: &str) -> Vec<String> {
+/// refused-submit log; ISO UTC stamps of one width order as strings.
+fn others_refused(log: &str, since: &str, bead: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for line in inbox.lines() {
+    for line in log.lines() {
         let Some((stamp, rest)) = line.split_once(' ') else { continue };
         let Some(who) = rest.split_once(SUBMIT_REFUSED).and_then(|(_, r)| r.trim().split(':').next()) else { continue };
         if stamp >= since && who != bead && !who.is_empty() && !out.iter().any(|o| o == who) {
@@ -93,25 +95,32 @@ impl std::fmt::Display for Kept {
 }
 
 impl Run<'_> {
-    /// A refused `work submit` ends a session with nothing the dwarf can do: say so in the inbox
-    /// (one line for the bead), and page once when a second bead says it inside the window.
+    /// A refused `work submit` ends a session with nothing the dwarf can do: say so on
+    /// `watch/dwarf/event` (once for the bead), and page once when a second bead says it inside
+    /// the window.
     pub(crate) fn report_refused_submit(&self, bead: &str, reason: &str) {
         let Some(refusal) = submit_refusal(reason) else { return };
         let now = self.now();
-        let inbox = self.conf.s("SPIRA_CONCIERGE_INBOX");
-        let append = |line: String| {
-            let o = self.d.exec.exec("inbox-triage", &s(&["append", &format!("[dwarf] {line}")]), None, None);
+        let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
+        let say = |line: String| {
+            let stamped = format!("{} {line}", util::iso_utc(now));
+            let kept = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{stamped}\n").as_bytes()));
+            if let Err(e) = kept {
+                self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
+            }
+            let report = spira_pub::report::Report::new(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0));
+            let o = self.d.exec.exec("spira-pub", &s(&["--as", "dwarf", "--topic", "watch/dwarf/event", "--class", "chatter"]), Some(serde_json::to_vec(&report).unwrap_or_default()), None);
             if !o.success() {
-                self.log(&format!("{}: inbox-triage append refused (rc={}): {}", self.f(), o.code, o.first_err_line()));
+                self.log(&format!("{}: watch/dwarf/event not published (rc={}): {}", self.f(), o.code, o.first_err_line()));
             }
         };
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
-        append(format!("{SUBMIT_REFUSED} {bead}: {refusal}"));
-        let seen = std::fs::read_to_string(&inbox).unwrap_or_default();
+        say(format!("{SUBMIT_REFUSED} {bead}: {refusal}"));
+        let seen = std::fs::read_to_string(&log).unwrap_or_default();
         let others = others_refused(&seen, &since, bead);
         let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED) && l.split(' ').next().is_some_and(|st| st >= since.as_str()));
         if !others.is_empty() && !paged {
-            append(format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60));
+            say(format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60));
         }
     }
 

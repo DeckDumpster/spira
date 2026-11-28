@@ -67,7 +67,7 @@
 //!
 //! A release rollback restores the old script and unit, and the row; `Observe` mode shadows `inbox.append`. The script now holds only `scan`/`--gate`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap};
 use std::time::Duration;
 
 use runtime::event::*;
@@ -78,7 +78,7 @@ use spira_config::repos::Registry;
 
 use crate::tasks::d::pattern;
 use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{carried, INBOX_APPEND, WATCH_PUBLISH};
+use crate::watchers::{carried, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "watch.ci_spill";
@@ -86,25 +86,23 @@ pub const STREAM: &str = "watch.ci_spill";
 pub const TICK: EventKindTag = "watch.ci_spill.tick";
 pub const STATE: EventKindTag = "watch.ci_spill.state";
 pub const OBSERVE: &str = "watch.ci_spill.observe";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND, WATCH_PUBLISH];
-pub const KEYS: &[&str] = &["SPIRA_REPO_MAP", "SPIRA_CONCIERGE_INBOX"];
-/// The row's tag in every line the deleted `_csg_once` wrote.
-pub const INBOX_TAG: &str = "ci-spill-guard";
+pub const EFFECTS: &[&str] = &[OBSERVE, WATCH_PUBLISH];
+pub const KEYS: &[&str] = &["SPIRA_REPO_MAP"];
+/// The row's topic name.
+pub const ROW: &str = "ci-spill-guard";
 /// `--interval 900`.
 pub const CADENCE_MS: u64 = 900_000;
 const OBSERVE_DEADLINE_MS: u64 = 30_000;
-const INBOX_DEADLINE_MS: u64 = 10_000;
 const GIT_DEADLINE_MS: u64 = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub repo_map: String,
-    pub inbox: String,
 }
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { repo_map: cfg("SPIRA_REPO_MAP")?, inbox: cfg("SPIRA_CONCIERGE_INBOX")? })
+        Ok(Config { repo_map: cfg("SPIRA_REPO_MAP")? })
     }
 }
 
@@ -123,11 +121,10 @@ pub struct Snapshot {
     pub repos: Vec<Repo>,
 }
 
-/// `{ said, seen: repo → sha }`; `said` is never pruned, as today.
+/// `seen` maps a repo to the sha its workflows were last read at.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub said: BTreeSet<String>,
     pub seen: BTreeMap<String, String>,
     pub watch: Watched,
 }
@@ -207,13 +204,6 @@ pub fn violations(path: &str, text: &str) -> Vec<String> {
     out
 }
 
-/// The text `_csg_once` wrote after the stamp, and the key it marked said.
-fn said(carry: &mut Carry, acts: &mut Vec<EffectSpec>, now_ms: u64, key: String, message: String) {
-    if carry.said.insert(key.clone()) {
-        acts.push(EffectSpec::keyed(INBOX_APPEND, format!("ci_spill/{key}"), pattern::inbox_line(now_ms, INBOX_TAG, &message), INBOX_DEADLINE_MS));
-    }
-}
-
 fn noref_line(repo: &str) -> String {
     format!("CI SPILL: {repo} has no resolvable landing ref; its workflows are unchecked")
 }
@@ -250,31 +240,18 @@ fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
     held
 }
 
-/// For each repo with a new sha, every violation not yet said as one inbox line; then `seen`.
-/// A repo whose workflows were not read (the archive failed) keeps its old `seen`, as the
-/// script's stamp did.
-pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, _cfg: &Config) -> (Carry, Vec<EffectSpec>) {
-    let (mut next, mut acts) = (carry.clone(), vec![]);
+/// `carry` with each read repo's sha taken into `seen`. A repo whose workflows were not read (the
+/// archive failed) keeps its old `seen`, as the script's stamp did.
+pub fn with_seen(carry: &Carry, snap: &Snapshot) -> Carry {
+    let mut next = carry.clone();
     for repo in &snap.repos {
-        let Some(ref_) = &repo.ref_ else {
-            said(&mut next, &mut acts, now_ms, format!("noref-{}", repo.name), noref_line(&repo.name));
-            continue;
-        };
-        if repo.sha.is_some() && repo.sha.as_ref() == carry.seen.get(&repo.name) {
-            continue;
-        }
-        let Some(workflows) = &repo.workflows else { continue };
-        for (path, text) in workflows {
-            for v in violations(&format!("{}:{path}", repo.name), text) {
-                let message = violation_line(&v, ref_);
-                said(&mut next, &mut acts, now_ms, v, message);
+        if repo.ref_.is_some() && repo.workflows.is_some() {
+            if let Some(sha) = &repo.sha {
+                next.seen.insert(repo.name.clone(), sha.clone());
             }
         }
-        if let Some(sha) = &repo.sha {
-            next.seen.insert(repo.name.clone(), sha.clone());
-        }
     }
-    (next, acts)
+    next
 }
 
 /// One git read in `root`, bounded; its stdout when git exited 0.
@@ -354,7 +331,7 @@ impl WatchCiSpill {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("said"), runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 impl Handler for WatchCiSpill {
     fn interests(&self) -> &[EventKindTag] {
@@ -372,17 +349,17 @@ impl Handler for WatchCiSpill {
             let input = if carry.watch.published.is_empty() {
                 serde_json::to_string(&seen).unwrap_or_default()
             } else {
-                watch_topics::asked_with(serde_json::json!({ "seen": seen }), INBOX_TAG, &carry.watch.published)
+                watch_topics::asked_with(serde_json::json!({ "seen": seen }), ROW, &carry.watch.published)
             };
             return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
             return vec![Command::Effect(again)];
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |carry: &Carry, snap: &Snapshot, now, config: &Config| {
-            let (mut next, mut acts) = decide(carry, snap, now, config);
+        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |carry: &Carry, snap: &Snapshot, now, _: &Config| {
+            let mut next = with_seen(carry, snap);
             let held = standing(&carry.watch, snap);
-            acts.extend(next.watch.pass(INBOX_TAG, held, now));
+            let acts: Vec<EffectSpec> = next.watch.pass(ROW, held, now).into_iter().collect();
             next.watch.seeded |= snap.repos.iter().all(|r| r.ref_.is_none() || r.workflows.is_some());
             (next, acts)
         })
@@ -411,25 +388,22 @@ mod tests {
         assert!(violations(W, "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n").is_empty());
     }
 
-    #[test_id(txpnbj7)]
     #[test]
-    fn an_unreadable_tree_keeps_its_old_seen_and_a_missing_ref_is_said_once() {
-        let cfg = Config { repo_map: String::new(), inbox: String::new() };
+    fn an_unreadable_tree_keeps_its_old_seen() {
         let snap = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: None }, Repo { name: "d".into(), ..Repo::default() }] };
-        let (next, acts) = decide(&Carry::default(), &snap, 0, &cfg);
-        assert!(next.seen.is_empty());
-        assert_eq!(acts.len(), 1);
-        assert!(decide(&next, &snap, 0, &cfg).1.is_empty());
+        assert!(with_seen(&Carry::default(), &snap).seen.is_empty());
+        let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: Some(vec![]) }] };
+        assert_eq!(with_seen(&Carry::default(), &read).seen.get("r").map(String::as_str), Some("b"));
     }
 
     #[test_id(tf8iulk)]
     #[test]
     fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
         let snap = Snapshot { repos: vec![Repo { name: "d".into(), ..Repo::default() }] };
-        let task = WatchCiSpill::new(Config { repo_map: String::new(), inbox: String::new() });
+        let task = WatchCiSpill::new(Config { repo_map: String::new() });
         let mut rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{INBOX_TAG}"), vec!["d"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["d"]));
         assert_eq!(change.set["d"].text, noref_line("d"));
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
@@ -440,11 +414,11 @@ mod tests {
         let spilling = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n";
         let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: Some(vec![(W.into(), spilling.into())]) }] };
         let mut watch = Watched::default();
-        watch.pass(INBOX_TAG, standing(&watch, &read), 1);
+        watch.pass(ROW, standing(&watch, &read), 1);
         let blind = Snapshot { repos: vec![Repo { name: "r".into(), ..Repo::default() }] };
-        watch.pass(INBOX_TAG, standing(&watch, &blind), 2);
+        watch.pass(ROW, standing(&watch, &blind), 2);
         let back = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
-        watch.pass(INBOX_TAG, standing(&watch, &back), 3);
+        watch.pass(ROW, standing(&watch, &back), 3);
         assert!(watch.published["r"].text.contains("provision has no spill"), "{watch:?}");
         assert!(!watch.published["r"].text.contains("no resolvable landing ref"), "{watch:?}");
     }
@@ -452,7 +426,7 @@ mod tests {
     #[test_id(tcfh8mm)]
     #[test]
     fn a_repo_whose_workflows_could_not_be_read_is_read_again_until_it_is() {
-        let task = WatchCiSpill::new(Config { repo_map: String::new(), inbox: String::new() });
+        let task = WatchCiSpill::new(Config { repo_map: String::new() });
         let unread = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
         let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&unread).unwrap());
         let seeded = rig.journaled().iter().rev().find(|e| e.kind.tag == STATE).is_some_and(|e| serde_json::from_str::<Carry>(&e.kind.body).unwrap().watch.seeded);

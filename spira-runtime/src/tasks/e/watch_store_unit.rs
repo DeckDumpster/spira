@@ -1,7 +1,7 @@
 //! # watch.store_unit
 //!
 //! Reads the bead store unit's state over the scheduler's `Units` backend, starts no program, and
-//! alarms the operator and the Concierge inbox once when the unit is not `active` or `activating`;
+//! alarms the operator once when the unit is not `active` or `activating`;
 //! one clear when it is back. First tick `BOOT_DELAY_MS` after boot, then every `CADENCE_MS`.
 //! With `SPIRA_DOLT_DATA` empty no store unit is installed and nothing is ever sent.
 //! Topic: a condition, retained on `watch/store-unit/all` while the unit is down.
@@ -15,7 +15,7 @@ use spira_config::process::cfg;
 use crate::tasks::d::pattern;
 use crate::tasks::e::alert::Alert;
 use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{carried, INBOX_APPEND, WATCH_PUBLISH};
+use crate::watchers::{carried, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.store_unit";
 pub const STREAM: &str = "watch.store_unit";
@@ -23,7 +23,7 @@ pub const TICK: EventKindTag = "watch.store_unit.tick";
 pub const STATE: EventKindTag = "watch.store_unit.state";
 pub const OBSERVE: &str = "watch.store_unit.observe";
 pub const MAIL: &str = "watch.store_unit.mail";
-pub const EFFECTS: &[&str] = &[OBSERVE, MAIL, INBOX_APPEND, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, MAIL, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &["SPIRA_DOLT_UNIT", "SPIRA_DOLT_DATA"];
 pub const BOOT_DELAY_MS: u64 = 120_000;
 pub const CADENCE_MS: u64 = 900_000;
@@ -31,7 +31,7 @@ const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const SEND_DEADLINE_MS: u64 = 10_000;
 pub const MAILBOX: &str = "operator";
 pub const FROM: &str = "Store Watch <store-watch@spira>";
-pub const INBOX_TAG: &str = "store-unit";
+pub const ROW: &str = "store-unit";
 const BOOT_BODY: &str = "boot";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +102,7 @@ fn pass(stored: &Stored, snap: &Snapshot, now_ms: u64) -> (Stored, Vec<EffectSpe
     let (unit, mut acts) = decide(&stored.unit, snap, now_ms);
     let mut next = Stored { unit, watch: stored.watch.clone() };
     let held = standing(&stored.watch, unit, snap);
-    acts.extend(next.watch.pass(INBOX_TAG, held, now_ms));
+    acts.extend(next.watch.pass(ROW, held, now_ms));
     (next, acts)
 }
 
@@ -118,7 +118,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect
     let alert = Alert::of(MAILBOX, FROM, prefix, "note", &line);
     let alert = if urgent { alert.urgent() } else { alert };
     let key = |what: &str| format!("{NAME}:{what}:{now_ms}");
-    (next, vec![EffectSpec::keyed(INBOX_APPEND, key("inbox"), pattern::inbox_line(now_ms, INBOX_TAG, &line), SEND_DEADLINE_MS), alert.effect(MAIL, key("mail"), SEND_DEADLINE_MS)])
+    (next, vec![alert.effect(MAIL, key("mail"), SEND_DEADLINE_MS)])
 }
 
 /// `active`, `activating` and `reloading` (which the backend reports as active) are up.
@@ -173,7 +173,7 @@ impl Handler for WatchStoreUnit {
             return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, "") }];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(INBOX_TAG), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(ev, OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(ROW), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         if let Some(again) = watch_topics::again(view, ev, &carried::<Stored>(view, &ev.stream, STATE).watch.published) {
             return vec![Command::Effect(again)];
@@ -211,14 +211,14 @@ mod tests {
     #[test]
     fn a_down_unit_alarms_once_then_clears_once_when_it_is_back() {
         let (c, fx) = decide(&Carry::Unseen, &unit("inactive", false), 1);
-        assert_eq!((c, names(&fx)), (Carry::Down, vec![INBOX_APPEND, MAIL]));
+        assert_eq!((c, names(&fx)), (Carry::Down, vec![MAIL]));
         assert!(fx[0].input.ends_with("dolt-beads.service is 'inactive': the bead store is down. Run: systemctl --user start dolt-beads.service"), "{}", fx[0].input);
         let alert: Alert = serde_json::from_str(&fx[1].input).unwrap();
         assert!(alert.urgent && alert.mailbox == MAILBOX && alert.kind == "note");
         let (c, fx) = decide(&c, &unit("failed", false), 2);
         assert_eq!((c, fx.len()), (Carry::Down, 0));
         let (c, fx) = decide(&c, &unit("active", true), 3);
-        assert_eq!((c, names(&fx)), (Carry::Ok, vec![INBOX_APPEND, MAIL]));
+        assert_eq!((c, names(&fx)), (Carry::Ok, vec![MAIL]));
         assert!(!serde_json::from_str::<Alert>(&fx[1].input).unwrap().urgent);
         assert_eq!(decide(&c, &unit("active", true), 4).1.len(), 0);
     }
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn a_unit_that_goes_down_after_being_ok_alarms_again() {
         let (c, fx) = decide(&Carry::Ok, &unit("inactive", false), 1);
-        assert_eq!((c, fx.len()), (Carry::Down, 2));
+        assert_eq!((c, fx.len()), (Carry::Down, 1));
     }
 
     #[test_id(tlg9m8r)]
@@ -235,7 +235,7 @@ mod tests {
     fn a_failed_facts_read_alarms_with_its_error_as_the_state() {
         let snap = snapshot_of("dolt-beads.service", Err(RuntimeError::new("bus gone")));
         let (c, fx) = decide(&Carry::Unseen, &snap, 1);
-        assert_eq!((c, names(&fx)), (Carry::Down, vec![INBOX_APPEND, MAIL]));
+        assert_eq!((c, names(&fx)), (Carry::Down, vec![MAIL]));
         assert!(fx[0].input.contains("is 'bus gone': the bead store is down"), "{}", fx[0].input);
     }
 
@@ -256,7 +256,7 @@ mod tests {
         let mut rig = watch_topics::fired(WatchStoreUnit.registration(), WatchStoreUnit::boot(), OBSERVE, world);
         rig.advance(BOOT_DELAY_MS).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
-        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{INBOX_TAG}"), vec!["all"]));
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with("dolt-beads.service is 'inactive': the bead store is down"), "{change:?}");
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }

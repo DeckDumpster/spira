@@ -600,8 +600,8 @@ pub struct Breach {
     pub cap: u64,
 }
 
-/// Says a kill once: on stdout, in the Concierge inbox and on `watch/testenv-cap/event`.
-pub fn report(sink: &inbox_rules::Sink, b: &Breach) {
+/// Says a kill once: on stdout and on `watch/testenv-cap/event`.
+pub fn report(reporter: &spira_pub::report::Reporter, b: &Breach) {
     let line = format!(
         "testenv over-cap killed: pid {} tier={} wall={}s cap={}s cmd={}",
         b.proc.pid,
@@ -611,11 +611,8 @@ pub fn report(sink: &inbox_rules::Sink, b: &Breach) {
         b.proc.argv.join(" ")
     );
     println!("{line}");
-    let now = crate::batch::now_epoch();
-    if let Err(e) = sink.record(&format!("{} {line}", crate::util::iso_utc(now))) {
-        eprintln!("testenv-cap: {e}");
-    }
-    sink.report(&line, now);
+    // A report the broker did not take is already logged, and the kill stands.
+    let _ = reporter.report(&line, crate::batch::now_epoch());
 }
 
 /// A suite-tier run may first wait up to `load_wait` on host load before its cap starts; a

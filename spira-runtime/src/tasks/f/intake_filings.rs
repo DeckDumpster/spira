@@ -33,17 +33,16 @@
 //! | `intake.filings.file` | store | 120 s | `<host>/<name>` | a filing already in `applied` |
 //! | `intake.filings.append` | store | 120 s | `<host>/<name>` | the same, or a bead no longer open |
 //! | `intake.filings.ack` | host (ssh) | 60 s | `<host>/<name>` | a filing not in `applied`; runs only after the Emit that records the apply |
-//! | `inbox.append` (shared) | host | 10 s | `<host>/<name>/<reason>` | — |
 //!
 //! file: `bead.sh file "<title>" --for builder --repo <repo>`, the body plus a `## Build` section
 //! when it lacks one, then `Collected from <host>: <name>`. append: `bead.sh amend <id>
 //! --append-body` with `## Filing <name> from <host>`. ack: move the file from `outbox/` to
-//! `acked/`. inbox: `<iso> [watch:intake.filings] filings-collect: ALARM <host>[/<name>]: <reason>`.
+//! `acked/`.
 //! The order is file or append → Emit (`applied += name`) → ack → Emit (`applied -= name`).
 //!
 //! # Topics
 //!
-//! An `ALARM` line is a condition, retained on `watch/intake.filings/<host>` while the filing
+//! `filings-collect: ALARM <host>[/<name>]: <reason>` is a condition, retained on `watch/intake.filings/<host>` while the filing
 //! it names is still in that host's outbox unapplied.
 //!
 //! # Silence
@@ -71,9 +70,9 @@ use serde::{Deserialize, Serialize};
 use filings_collect::World;
 
 use super::trigger_groom::walk;
-use super::{commands, Cycle, Transition, INBOX};
+use super::{commands, Cycle, Transition};
 use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{answered_effect, carried, iso8601, WATCH_PUBLISH};
+use crate::watchers::{answered_effect, carried, WATCH_PUBLISH};
 
 pub const NAME: &str = "intake.filings";
 pub const STREAM: &str = "task.intake.filings";
@@ -84,7 +83,7 @@ pub const OBSERVE: &str = "intake.filings.observe";
 pub const FILE: &str = "intake.filings.file";
 pub const APPEND: &str = "intake.filings.append";
 pub const ACK: &str = "intake.filings.ack";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE, APPEND, ACK, INBOX, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE, APPEND, ACK, WATCH_PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INTAKE_FILINGS_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_FILINGS_HOSTS", "SPIRA_METRICS_ENDPOINT"];
@@ -196,9 +195,12 @@ fn effect(name: &str, key: String, input: String, deadline_ms: u64) -> EffectSpe
     EffectSpec::keyed(name, key, input, deadline_ms)
 }
 
-fn alarm(carry: &mut Carry, acts: &mut Vec<EffectSpec>, at: &str, reason: &str) {
+/// A filing newly alarmed, as `(host/name, line)`.
+type Raised = Vec<(String, String)>;
+
+fn alarm(carry: &mut Carry, raised: &mut Raised, at: &str, reason: &str) {
     if carry.alarmed.insert(at.to_string()) {
-        acts.push(effect(INBOX, format!("{at}/{reason}"), format!("[watch:{NAME}] filings-collect: ALARM {at}: {reason}"), 10_000));
+        raised.push((at.to_string(), format!("filings-collect: ALARM {at}: {reason}")));
     }
 }
 
@@ -210,11 +212,12 @@ fn alarm(carry: &mut Carry, acts: &mut Vec<EffectSpec>, at: &str, reason: &str) 
 /// [`already_acked`]). A second filing of a class whose bead is being filed this tick waits for
 /// the next tick, so one class never gets two beads. An unparsable filing alarms once per
 /// `host/name`. An unreadable outbox is retried on the next tick and named in the tick's wide
-/// event (`filings.unreadable`), not the inbox: a flapping ssh link would cost one inbox line per
-/// outage, and the old per-pass alarm was the noise this task stops.
-pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>) {
+/// event (`filings.unreadable`), not an alarm: a flapping ssh link would cost one per outage, and
+/// the old per-pass alarm was the noise this task stops.
+pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Raised) {
     let mut next = carry.clone();
     let mut acts = vec![];
+    let mut raised = vec![];
     for h in &snap.hosts {
         let listed = match snap.outbox.get(&h.name) {
             Some(Ok(l)) => l,
@@ -236,7 +239,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>) {
             let f = match &o.filing {
                 Ok(f) => f,
                 Err(e) => {
-                    alarm(&mut next, &mut acts, &at, &format!("cannot parse the filing: {e}"));
+                    alarm(&mut next, &mut raised, &at, &format!("cannot parse the filing: {e}"));
                     continue;
                 }
             };
@@ -249,7 +252,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>) {
             let (name, body, bead) = match bead.as_ref().map(|id| snap.open.get(id)) {
                 Some(Some(Ok(true))) => (APPEND, filings_collect::append_body(&lib_host(h), &o.name, &lib), bead),
                 Some(Some(Err(e))) => {
-                    alarm(&mut next, &mut acts, &at, &format!("cannot tell whether its bead is open: {e}"));
+                    alarm(&mut next, &mut raised, &at, &format!("cannot tell whether its bead is open: {e}"));
                     continue;
                 }
                 _ => {
@@ -262,18 +265,16 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>) {
             acts.push(effect(name, at, serde_json::to_string(&input).unwrap_or_default(), APPLY_DEADLINE_MS));
         }
     }
-    (next, acts)
+    (next, acts, raised)
 }
 
 /// What the topics hold: each filing still alarmed and unapplied, under its host, with the
 /// line that raised it.
-fn standing(watch: &Watched, next: &Carry, acts: &[EffectSpec]) -> Vec<Standing> {
+fn standing(watch: &Watched, next: &Carry, raised: &Raised) -> Vec<Standing> {
     let held = next.alarmed.difference(&next.applied).map(|at| {
         let host = at.split('/').next().unwrap_or(at);
-        let prefix = format!("{at}/");
-        let raised = acts.iter().find(|a| a.name == INBOX && a.key.starts_with(&prefix));
         // An alarm raised before the topics were carried has no line to take.
-        watch.kept(at, host, || raised.map_or_else(|| format!("filings-collect: ALARM {at}"), |a| watch_topics::unstamped(&a.input).to_string()))
+        watch.kept(at, host, || raised.iter().find(|(r, _)| r == at).map_or_else(|| format!("filings-collect: ALARM {at}"), |(_, line)| line.clone()))
     });
     held.collect()
 }
@@ -411,13 +412,10 @@ impl Handler for IntakeFilings {
             if !unreadable.is_empty() {
                 ctx.event().set("filings.unreadable", unreadable.join("; ").as_str());
             }
-            let (mut next, mut acts) = decide(&carry, &snap);
-            let held = standing(&carry.watch, &next, &acts);
+            let (mut next, mut acts, raised) = decide(&carry, &snap);
+            let held = standing(&carry.watch, &next, &raised);
             acts.extend(next.watch.pass(NAME, held, ev.at));
             acts.retain(|a| a.name != ACK || !already_acked(view, &ev.stream, a));
-            for a in acts.iter_mut().filter(|a| a.name == INBOX) {
-                a.input = format!("{} {}", iso8601(ev.at / 1000), a.input);
-            }
             commands(&carry, &next, STATE, acts)
         })
     }
@@ -449,7 +447,7 @@ mod tests {
     #[test]
     fn an_alarm_raised_before_the_topics_is_still_published() {
         let old = Carry { alarmed: BTreeSet::from(["h/a.json".to_string()]), ..Carry::default() };
-        let (next, acts) = decide(&old, &unparsable());
-        assert_eq!(standing(&old.watch, &next, &acts).iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["filings-collect: ALARM h/a.json"]);
+        let (next, _, raised) = decide(&old, &unparsable());
+        assert_eq!(standing(&old.watch, &next, &raised).iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["filings-collect: ALARM h/a.json"]);
     }
 }

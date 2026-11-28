@@ -6,7 +6,7 @@ use runtime::taskrig::TaskRig;
 use super::published;
 use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::supersede_duty::*;
-use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 fn registration() -> runtime::Registration {
     SupersedeDuty { interval_ms: 60_000 }.registration()
@@ -17,7 +17,7 @@ fn held(reading: Reading) -> String {
 }
 
 fn rig_reading(world: String, act: Result<&'static str, &'static str>) -> TaskRig {
-    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(ACT, move |_| act.map(String::from).map_err(String::from)).double(INBOX_APPEND, |l| Ok(l.into()));
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(ACT, move |_| act.map(String::from).map_err(String::from)).double(WATCH_PUBLISH, |l| Ok(l.into()));
     let (_, stream, boot) = SupersedeDuty::boot();
     r.tick(stream, boot).unwrap();
     r.clock.advance(1);
@@ -69,7 +69,6 @@ fn watched(world: Arc<Mutex<String>>, act: Result<&'static str, &'static str>) -
         .unwrap()
         .double(OBSERVE, move |_| Ok(world.lock().unwrap().clone()))
         .double(ACT, move |_| act.map(String::from).map_err(String::from))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(WATCH_PUBLISH, |l| Ok(l.into()));
     let (_, stream, boot) = SupersedeDuty::boot();
     r.tick(stream, boot).unwrap();

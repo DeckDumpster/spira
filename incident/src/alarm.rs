@@ -1,16 +1,16 @@
-//! `incident alarm` — a detector's condition as one note in the Concierge inbox, never a bead,
-//! and one retained value on `alarm/<reference>` until the detector clears it.
-//! The state file holds, per reference, when it was last noted, when it was first noted and the
-//! title it was first noted with; a condition seen again is silent until the reminder interval
+//! `incident alarm` — a detector's condition as one retained value on `alarm/<reference>` until
+//! the detector clears it, never a bead.
+//! The state file holds, per reference, when it was last raised, when it was first raised and the
+//! title it was first raised with; a condition seen again is silent until the reminder interval
 //! passes.
 
 use std::path::Path;
 
-use inbox_rules::{Sink, FLUSH};
 use serde_json::json;
+use spira_pub::report::{Reporter, FLUSH};
 use spira_pub::{Class, PubError};
 
-use crate::intake::{now_epoch, now_iso};
+use crate::intake::now_epoch;
 
 pub const REMINDER_S: i64 = 86_400;
 
@@ -68,16 +68,13 @@ pub fn topic(reference: &str) -> String {
     format!("alarm/{}", spira_pub::segment(reference))
 }
 
-/// Notes `reference` in the Concierge inbox when it is due, and remembers it only once the line
-/// is there. A remembered condition is then published, due or not, so a broker that missed it is
-/// told by the detector's next call. `Ok(false)` is a condition not due; `Err` a due one that was not noted. The caller
-/// holds the incident lock.
-pub fn note(sink: &Sink, state_path: &Path, reference: &str, title: &str) -> Result<bool, String> {
+/// Raises `reference` on its topic. A due one is remembered only once the broker has taken it,
+/// so the detector's next call tries again; one not due is published again, so a broker that
+/// missed it is told. `Ok(false)` is a condition not due; `Err` a due one that was not published.
+/// The caller holds the incident lock.
+pub fn note(reporter: &Reporter, state_path: &Path, reference: &str, title: &str) -> Result<bool, String> {
     let state = std::fs::read_to_string(state_path).unwrap_or_default();
     let (due, next) = decide(&state, reference, now_epoch());
-    if due {
-        sink.record(&format!("{} {}", now_iso(), line(title, reference)))?;
-    }
     let mut next = rows(&next);
     let Some(row) = next.iter_mut().find(|r| r.reference == reference) else { return Ok(due) };
     let untitled = row.text.is_empty();
@@ -85,12 +82,16 @@ pub fn note(sink: &Sink, state_path: &Path, reference: &str, title: &str) -> Res
         row.text = flat(title);
     }
     let value = json!({ "text": row.text, "since": row.since, "at": row.since });
+    if let Err(e) = publish(reporter, &topic(reference), Some(&value)) {
+        let why = format!("{} not published: {e}", topic(reference));
+        if due {
+            return Err(why);
+        }
+        // The condition is already remembered as delivered once.
+        eprintln!("incident: {why}");
+    }
     if due || untitled {
         std::fs::write(state_path, render(&next)).map_err(|e| format!("{}: {e}", state_path.display()))?;
-    }
-    // A failure is logged here or by the publisher, and is never the note's.
-    if let Err(e) = publish(sink, &topic(reference), Some(&value)) {
-        eprintln!("incident: {} not published: {e}", topic(reference));
     }
     Ok(due)
 }
@@ -98,8 +99,8 @@ pub fn note(sink: &Sink, state_path: &Path, reference: &str, title: &str) -> Res
 /// The condition ended: clears `alarm/<reference>` and forgets it, so its return is noted at
 /// once. A clear the broker did not take leaves the entry, for the detector to try again. The
 /// caller holds the incident lock.
-pub fn clear(sink: &Sink, state_path: &Path, reference: &str) -> Result<(), String> {
-    publish(sink, &topic(reference), None).map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
+pub fn clear(reporter: &Reporter, state_path: &Path, reference: &str) -> Result<(), String> {
+    publish(reporter, &topic(reference), None).map_err(|e| format!("{} not cleared: {e}", topic(reference)))?;
     let state = match std::fs::read_to_string(state_path) {
         Ok(state) => state,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -111,8 +112,8 @@ pub fn clear(sink: &Sink, state_path: &Path, reference: &str) -> Result<(), Stri
 }
 
 /// `value` retained on `topic`, or the topic's value forgotten.
-fn publish(sink: &Sink, topic: &str, value: Option<&serde_json::Value>) -> Result<(), PubError> {
-    let publisher = sink.bus.publisher(&sink.name)?;
+fn publish(reporter: &Reporter, topic: &str, value: Option<&serde_json::Value>) -> Result<(), PubError> {
+    let publisher = reporter.bus.publisher(&reporter.name)?;
     match value {
         Some(value) => publisher.publish(Class::State, topic, value)?,
         None => publisher.clear(topic)?,
@@ -124,7 +125,7 @@ fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// One inbox line: single-line, so the triage reads it as one event.
+/// The alarm as one line.
 pub fn line(title: &str, reference: &str) -> String {
     format!("ALARM {} [{}]", flat(title), flat(reference))
 }

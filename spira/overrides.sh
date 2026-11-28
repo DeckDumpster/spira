@@ -121,7 +121,6 @@ apply_all() {
             rm -f "$state_dir/$name.failed"
             echo "overrides: $name: retired — $BEAD landed"
             local _ov_said="[overrides] $name retired: $BEAD landed; on_landed ran"
-            "$_OV_DIR/inbox-append.sh" "$_ov_said" >/dev/null 2>&1 || true
             _ov_report "$_ov_said"
             continue
         fi

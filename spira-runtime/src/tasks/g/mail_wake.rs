@@ -4,8 +4,8 @@
 //!
 //! # Tick
 //!
-//! A [`mail_arrived::ARRIVED`] on `mail/<mailbox>` for a mailbox `SPIRA_MAIL_READERS` registers
-//! arms one [`DUE`] timer on that stream after the settle window — `SPIRA_MAIL_SETTLE` seconds,
+//! A [`mail_arrived::ARRIVED`] on `mail/<mailbox>` for a mailbox `SPIRA_MAIL_READERS` gives a
+//! wake command (one with an empty command is read, not woken) arms one [`DUE`] timer on that stream after the settle window — `SPIRA_MAIL_SETTLE` seconds,
 //! `SPIRA_MAIL_SETTLE_EVENT` when the newest mail is a machine `--kind event` — so a burst is one
 //! wake: arming the timer again replaces the one waiting.
 //!
@@ -406,6 +406,25 @@ mod tests {
         }).collect();
         assert_eq!(sent, vec![("mail/concierge".to_string(), Due { mailbox: "concierge".into(), attempt: 3 }), ("mail/ops".to_string(), Due { mailbox: "ops".into(), attempt: 3 })]);
         assert!(cmds.iter().any(|c| matches!(c, Command::Timer { at: 901_000, kind } if kind.tag == BOOT)), "the sweep re-arms one last step later");
+    }
+
+    #[test]
+    fn an_empty_wake_command_wakes_nothing_and_logs_nothing() {
+        let c = MailWake { readers: readers("concierge=\n"), ..cfg() };
+        let s = mail_arrived::stream("concierge");
+        let ctx = Ctx::new(0, 0);
+        let mut view = Projection::default();
+        let arrived = event(&s, "a1", 1_000, Arrived { mailbox: "concierge".into(), kind_event: false }.event_kind(), None);
+        view.push(&arrived);
+        assert!(c.handle(&ctx, &view, &arrived).is_empty(), "no settle timer");
+        let due = event(&s, "d1", 2_000, MailWake::due("concierge", 0), None);
+        view.push(&due);
+        assert!(c.handle(&ctx, &view, &due).is_empty(), "no look and so no wake");
+        let boot = event(STREAM, "b", 3_000, EventKind::new(BOOT, ""), None);
+        view.push(&boot);
+        assert!(matches!(&c.handle(&ctx, &view, &boot)[..], [Command::Timer { .. }]), "the sweep names no mailbox");
+        let look = Look { mailbox: "concierge".into(), attempt: 0, new_dir: "m/concierge/new".into() };
+        assert_eq!(decide(&c, &look, Unread { count: 3, oldest_age_s: 42 }), None);
     }
 
     #[test_id(t5dhz4x)]

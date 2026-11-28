@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use inbox_rules::level;
-pub use inbox_rules::Report;
+use spira_pub::report::level;
+pub use spira_pub::report::Report;
 use spira_pub::{Class, Publisher};
 
 use crate::watchers::{answered_spec, lost_at_restart, WATCH_PUBLISH};

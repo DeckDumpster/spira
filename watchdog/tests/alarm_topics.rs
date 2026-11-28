@@ -2,9 +2,6 @@
 //! The scheduler watchdog's `alarm/watchdog`, against a real broker with a fake service manager.
 #[macro_use]
 extern crate spira_test_id;
-#[path = "../../inbox-rules/tests/support/announced.rs"]
-#[allow(dead_code)]
-mod support;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -12,8 +9,9 @@ use std::sync::Arc;
 use runtime::ports::{Clock, VirtualClock};
 use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
 use serde_json::{json, Value};
+use spira_pub::report::{Bus, Reporter};
 use testkit::broker::{Broker, Subscriber};
-use watchdog::{watch, Config, Deps, InboxPager, MarkerSource, Outcome, Reading, StatusSource};
+use watchdog::{watch, Config, Deps, MarkerSource, Outcome, Reading, StatusSource, TopicPager};
 
 const UNIT: &str = "spira-runtime.service";
 const START_MS: u64 = 1_000_000;
@@ -36,7 +34,7 @@ struct Rig {
     clock: VirtualClock,
     units: ScriptedUnits,
     status: Status,
-    pager: InboxPager,
+    pager: TopicPager,
     /// The configuration the alarm's publisher is built from.
     broker: String,
 }
@@ -58,7 +56,7 @@ impl Rig {
         let units = ScriptedUnits::new(Arc::new(clock.clone()));
         units.install(UNIT, UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) });
         let status = Status(RefCell::new(Reading::Turn { at_ms: START_MS - 91_000 }));
-        let pager = InboxPager(support::sink(dir, broker, "spira-watchdog"));
+        let pager = TopicPager(Reporter { bus: Bus::At(broker.socket().to_path_buf()), name: "spira-watchdog".into() });
         Rig { cfg, clock, units, status, pager, broker: broker.socket().display().to_string() }
     }
 
@@ -103,18 +101,23 @@ fn a_wedged_scheduler_is_one_unchanged_alarm_until_a_healthy_pass_clears_it() {
     assert_eq!(alarms(&broker), vec![]);
 }
 
-#[test_id(tueftqb)]
 #[test]
-fn with_the_broker_stopped_the_passes_complete_and_still_page_the_inbox() {
+fn with_the_broker_stopped_the_passes_complete_and_the_page_is_still_owed() {
     let (mut broker, d) = (Broker::up(), testkit::TempDir::new("watchdog-alarm-nobroker"));
     let r = Rig::wedged(&d, &broker);
     broker.stop();
 
     let outcomes = [r.pass(), r.pass_after(60_000), r.pass_after(120_000)];
+    assert!(matches!(outcomes[2], Outcome::Down { page: Some(Err(_)), paged: false, .. }), "{}", outcomes[2]);
 
-    assert!(matches!(outcomes[2], Outcome::Down { page: Some(Ok(())), paged: true, .. }), "{}", outcomes[2]);
-    let inbox = std::fs::read_to_string(&r.pager.0.inbox).unwrap();
-    assert!(inbox.contains(&format!("scheduler {UNIT} is DOWN")), "{inbox}");
+    broker.restart();
+    let mut live = Subscriber::to_v5(broker.socket(), &["watch/#"]);
+    let later = r.pass_after(240_000);
+    assert!(matches!(later, Outcome::Down { page: Some(Ok(())), paged: true, .. }), "{later}");
+    let got = live.recv();
+    assert_eq!((got.topic.as_str(), got.retain), ("watch/spira-watchdog/event", false));
+    let report: Value = serde_json::from_slice(&got.payload).unwrap();
+    assert!(report["text"].as_str().is_some_and(|t| t.contains(&format!("scheduler {UNIT} is DOWN"))), "{report}");
 }
 
 #[test_id(tyc7em8)]

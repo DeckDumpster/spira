@@ -5,13 +5,11 @@
 //! `watch/cr-cadence/all` while opening the next fails; the staged review is an event on
 //! `watch/cr-cadence/event`.
 
-use std::collections::BTreeSet;
-
 use cr::record::{Kind, State};
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::{answered_effect, answers_observe, carried, iso8601, INBOX_APPEND};
+use super::{answered_effect, answers_observe, carried};
 use crate::watch_topics::{self, Standing, Watched};
 
 pub const STREAM: &str = "watch.cr-cadence";
@@ -24,7 +22,6 @@ pub const NAME: &str = "cr-cadence";
 const OBSERVE_DEADLINE_MS: u64 = 60_000;
 pub const OPEN_CALL_SECS: u64 = 100;
 const OPEN_DEADLINE_MS: u64 = (OPEN_CALL_SECS + 20) * 1000;
-const DEADLINE_MS: u64 = 10_000;
 const DAY: u64 = 86_400;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +73,6 @@ impl Snapshot {
 pub struct Carry {
     pub anchor: Option<u64>,
     pub requested: Option<u64>,
-    pub reported: BTreeSet<u32>,
     pub watch: Watched,
 }
 
@@ -84,21 +80,15 @@ fn live(r: &ReviewObs) -> bool {
     r.state != State::Closed
 }
 
-/// The state to carry, whether to open the next scheduled review, and the inbox lines to say.
-pub fn decide(cfg: &CrCadence, carry: &Carry, snap: &Snapshot, now: u64) -> (Carry, bool, Vec<String>) {
+/// The state to carry, and whether to open the next scheduled review.
+pub fn decide(carry: &Carry, snap: &Snapshot, now: u64) -> (Carry, bool) {
     let mut next = carry.clone();
     next.anchor.get_or_insert(now);
     let open = snap.blocker.is_none() && now >= snap.due_at && carry.requested != Some(snap.due_at);
     if open {
         next.requested = Some(snap.due_at);
     }
-    let mut said = vec![];
-    for (number, line) in stale(cfg, snap, now) {
-        if next.reported.insert(number) {
-            said.push(line);
-        }
-    }
-    (next, open, said)
+    (next, open)
 }
 
 /// Each live review past the stale age, with its line.
@@ -142,10 +132,6 @@ impl CrCadence {
     }
 }
 
-fn say(now: u64, m: &str) -> Command {
-    Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{now}:{:016x}", runtime::event::fnv1a(m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), DEADLINE_MS))
-}
-
 fn state(c: &Carry) -> Command {
     Command::Emit(EventKind::new(STATE_TAG, &serde_json::to_string(c).unwrap_or_default()))
 }
@@ -170,9 +156,9 @@ impl Handler for CrCadence {
         }
         if answers_observe(view, ev, OBSERVE) {
             let Some(snap) = (ev.kind.tag == EFFECT_SUCCEEDED).then(|| serde_json::from_str::<Snapshot>(&ev.kind.body).ok()).flatten() else { return vec![] };
-            let (mut next, open, said) = decide(self, &carry, &snap, now);
+            let (mut next, open) = decide(&carry, &snap, now);
             let change = next.watch.pass(NAME, standing(self, &carry.watch, &snap, now), ev.at);
-            ctx.event().set("cr_cadence.said", said.len() as u64);
+            ctx.event().set("cr_cadence.held", next.watch.held.len() as u64);
             let mut cmds = vec![];
             if next != carry {
                 cmds.push(state(&next));
@@ -180,7 +166,6 @@ impl Handler for CrCadence {
             if open {
                 cmds.push(Command::Effect(EffectSpec::keyed(OPEN, format!("{NAME}:open:{}", snap.due_at), String::new(), OPEN_DEADLINE_MS)));
             }
-            cmds.extend(said.iter().map(|m| say(now, m)));
             cmds.extend(change.map(Command::Effect));
             return cmds;
         }
@@ -192,7 +177,7 @@ impl Handler for CrCadence {
             let mut next = carry.clone();
             let change = next.watch.pass(NAME, after_open(&carry.watch, None), ev.at);
             let mut cmds = if next == carry { vec![] } else { vec![state(&next)] };
-            cmds.extend([say(now, &staged), Command::Effect(watch_topics::report(NAME, &staged, ev.at))]);
+            cmds.push(Command::Effect(watch_topics::report(NAME, &staged, ev.at)));
             cmds.extend(change.map(Command::Effect));
             return cmds;
         }
@@ -200,7 +185,7 @@ impl Handler for CrCadence {
         let line = format!("cr open --count 1 --scheduled failed: {why}");
         let mut retry = Carry { requested: None, ..carry.clone() };
         let change = retry.watch.pass(NAME, after_open(&carry.watch, Some((why, &line))), ev.at);
-        let mut cmds = vec![state(&retry), say(now, &line)];
+        let mut cmds = vec![state(&retry)];
         cmds.extend(change.map(Command::Effect));
         cmds
     }
@@ -225,7 +210,7 @@ mod tests {
     }
 
     fn opens(carry: &Carry, s: &Snapshot, now: u64) -> bool {
-        decide(&cfg(), carry, s, now).1
+        decide(carry, s, now).1
     }
 
     #[test_id(tc3yjth)]
@@ -253,7 +238,7 @@ mod tests {
     fn a_closed_scheduled_review_is_followed_at_the_due_epoch_and_once() {
         let s = snap(vec![rev(1, Kind::Scheduled, State::Closed)]);
         assert!(!opens(&Carry::default(), &s, DUE - 1));
-        let (carry, open, _) = decide(&cfg(), &Carry::default(), &s, DUE);
+        let (carry, open) = decide(&Carry::default(), &s, DUE);
         assert!(open);
         assert!(!opens(&carry, &s, DUE + 300), "the same snapshot at the next tick opens nothing");
     }
@@ -267,28 +252,23 @@ mod tests {
         assert!(opens(&Carry::default(), &s, DUE));
     }
 
-    #[test_id(t40pwn3)]
-    #[test]
-    fn a_review_past_the_stale_days_is_reported_once() {
-        let mut r = rev(4, Kind::OnDemand, State::Open);
-        r.staged_at = (100 * DAY - 8 * DAY - 5) * 1000;
-        let s = snap(vec![r]);
-        let (carry, _, said) = decide(&cfg(), &Carry::default(), &s, 100 * DAY);
-        assert_eq!(said, ["CR 004 open 8 days"]);
-        assert!(decide(&cfg(), &carry, &s, 100 * DAY + 300).2.is_empty());
+    fn stale_lines(s: &Snapshot, now: u64) -> Vec<String> {
+        stale(&cfg(), s, now).map(|(_, line)| line).collect()
     }
 
-    #[test_id(t8tbtgn)]
     #[test]
-    fn a_review_staged_in_milliseconds_eight_days_before_the_tick_is_reported_once() {
+    fn a_review_past_the_stale_days_is_stale() {
+        let mut r = rev(4, Kind::OnDemand, State::Open);
+        r.staged_at = (100 * DAY - 8 * DAY - 5) * 1000;
+        assert_eq!(stale_lines(&snap(vec![r]), 100 * DAY), ["CR 004 open 8 days"]);
+    }
+
+    #[test]
+    fn a_review_staged_in_milliseconds_eight_days_before_the_tick_is_stale() {
         let tick_ms: u64 = 100 * DAY * 1000;
         let mut r = rev(4, Kind::OnDemand, State::Open);
         r.staged_at = tick_ms - 8 * DAY * 1000;
-        let s = snap(vec![r]);
-        let now = tick_ms / 1000;
-        let (carry, _, said) = decide(&cfg(), &Carry::default(), &s, now);
-        assert_eq!(said, ["CR 004 open 8 days"]);
-        assert!(decide(&cfg(), &carry, &s, now + 300).2.is_empty());
+        assert_eq!(stale_lines(&snap(vec![r]), tick_ms / 1000), ["CR 004 open 8 days"]);
     }
 
     #[test_id(tx0mq28)]
@@ -298,7 +278,7 @@ mod tests {
         old_closed.staged_at = 0;
         let mut young = rev(2, Kind::OnDemand, State::Open);
         young.staged_at = (100 * DAY - 7 * DAY) * 1000;
-        assert!(decide(&cfg(), &Carry::default(), &snap(vec![old_closed, young]), 100 * DAY).2.is_empty());
+        assert!(stale_lines(&snap(vec![old_closed, young]), 100 * DAY).is_empty());
     }
 
     #[test_id(t337tcl)]

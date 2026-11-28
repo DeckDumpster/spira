@@ -30,13 +30,12 @@
 //! |---|---|---|---|---|
 //! | `watch.publish` (shared) | host | 10 s | `watch/perf-watch/<pass ms>/<fnv1a(input)>` | — |
 //! | `watch.perf.observe` (probe) | store (host until S7) | 35 s (6 probes × 5 s + stats) | — (probe, not journaled) | a malformed probe file, at boot (`lib.rs:494`) |
-//! | `inbox.append` (shared) | host | 10 s | `watch.perf:<alarm_key>:<printed_at>` | an empty line |
 //! | `watch.perf.log` | host | 5 s | `watch.perf:log:<alarm_key>:<printed_at>` | a path outside `SPIRA_RUN` |
 //! | `watch.perf.slow_sample` | host | 5 s | `watch.perf:slow:<probe>:<epoch>` | a path outside `SPIRA_RUN` |
 //! | `watch.perf.metrics` | host | 5 s | `watch.perf:metrics:<epoch>` | nothing; a lost push is a gap in the series, not a failure |
 //!
 //! - **`watch.publish`** holds each standing alarm on `watch/perf-watch/<probe>`, whether or not this pass prints it. The value reads as the line last printed. It is cleared when a pass measures the probe and `settle` forgets the alarm; a probe cut at its deadline keeps what it held.
-//! - **`inbox.append`** carries `<UTC ISO> [watch:perf-watch] <alarm>` (`inbox_line`, `lib.rs:226-239`, test `lib.rs:350-352`). The alarm is one of `PERF SLOW <name> <ms>ms (limit <L>ms) phases <p|unreported> [rest=<ms>ms; slowest: <phase> <ms>ms (<words>)]; top callers: <c1, c2, c3|unknown>`, `PERF UNRUNNABLE <name>: <err> (after <ms>ms; phases …)` (`lib.rs:116-117`), or `PERF TIMEOUT <name> timed out at <d>ms twice in a row (limit <L>ms); top callers: <c…>` when a probe was cut at its deadline on two passes running. The shared runner adds the newline, so the task drops the trailing `\n` that `inbox_line` appends.
+//! - The alarm is one of `PERF SLOW <name> <ms>ms (limit <L>ms) phases <p|unreported> [rest=<ms>ms; slowest: <phase> <ms>ms (<words>)]; top callers: <c1, c2, c3|unknown>`, `PERF UNRUNNABLE <name>: <err> (after <ms>ms; phases …)` (`lib.rs:116-117`), or `PERF TIMEOUT <name> timed out at <d>ms twice in a row (limit <L>ms); top callers: <c…>` when a probe was cut at its deadline on two passes running.
 //! - **`watch.perf.log`** appends the bare alarm line to `run/perf-watch.log`, the log row `spira/watchers:122` that the unit's stdout fills today (`main.rs:144`).
 //! - **`watch.perf.slow_sample`** appends `<epoch>\t<probe>\t<ms>\t<phases>\trest=<ms>\t<top callers>` to `run/perf-slow.log` (`lib.rs:128-141`, `main.rs:147-151`).
 //! - **`watch.perf.metrics`** pushes `spira_perf_watch_probe_seconds{probe}` for every answered probe (`lib.rs:101-109`, `main.rs:152`).
@@ -56,7 +55,7 @@
 //!   - `systemd-run --user --scope … bash -c` (`main.rs:55-56`)
 //!   - the six probe CLIs: `spira-lc` ×4, `work`, `spira-claim` (`spira/perf-probes`)
 //!   - `spira-lc stats` (`main.rs:112`)
-//! - Keys pinned (S10): `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_INTERVAL`, `SPIRA_READ_WATCH_REMIND`, `SPIRA_CONCIERGE_INBOX` (`main.rs:140`), the metrics endpoint (`main.rs:152`).
+//! - Keys pinned (S10): `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_INTERVAL`, `SPIRA_READ_WATCH_REMIND`, the metrics endpoint (`main.rs:152`).
 //!
 //! Catalogue differs: perf-watch forks `spira-lc stats` and the probe CLIs, not `queue round`.
 //!
@@ -72,7 +71,7 @@ use spira_config::process::{cfg, cfg_parse};
 
 use super::pattern;
 use crate::watch_topics::{self, Published};
-use crate::watchers::{carried, INBOX_APPEND, WATCH_PUBLISH};
+use crate::watchers::{carried, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.perf";
 pub const STREAM: &str = "watch.perf";
@@ -82,10 +81,10 @@ pub const OBSERVE: &str = "watch.perf.observe";
 pub const LOG: &str = "watch.perf.log";
 pub const SLOW_SAMPLE: &str = "watch.perf.slow_sample";
 pub const METRICS: &str = "watch.perf.metrics";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND, LOG, SLOW_SAMPLE, METRICS, WATCH_PUBLISH];
-pub const KEYS: &[&str] = &["SPIRA_READ_WATCH_BUDGET_MS", "SPIRA_READ_WATCH_INTERVAL", "SPIRA_READ_WATCH_REMIND", "SPIRA_CONCIERGE_INBOX", "SPIRA_METRICS_ENDPOINT", "SPIRA_RUN"];
-/// The tag `inbox_line` wrote (`perf-watch/src/lib.rs:226-239`).
-pub const INBOX_TAG: &str = "perf-watch";
+pub const EFFECTS: &[&str] = &[OBSERVE, LOG, SLOW_SAMPLE, METRICS, WATCH_PUBLISH];
+pub const KEYS: &[&str] = &["SPIRA_READ_WATCH_BUDGET_MS", "SPIRA_READ_WATCH_INTERVAL", "SPIRA_READ_WATCH_REMIND", "SPIRA_METRICS_ENDPOINT", "SPIRA_RUN"];
+/// The row's topic name.
+pub const ROW: &str = "perf-watch";
 /// `OnUnitActiveSec=5min`.
 pub const CADENCE_MS: u64 = 5 * 60_000;
 const OBSERVE_DEADLINE_MS: u64 = 35_000;
@@ -96,7 +95,6 @@ pub struct Config {
     pub budget_ms: u64,
     pub interval_secs: u64,
     pub remind_secs: u64,
-    pub inbox: String,
     pub metrics_endpoint: String,
     pub run: String,
 }
@@ -107,7 +105,6 @@ impl Config {
             budget_ms: cfg_parse("SPIRA_READ_WATCH_BUDGET_MS")?,
             interval_secs: cfg_parse("SPIRA_READ_WATCH_INTERVAL")?,
             remind_secs: cfg_parse("SPIRA_READ_WATCH_REMIND")?,
-            inbox: cfg("SPIRA_CONCIERGE_INBOX")?,
             metrics_endpoint: cfg("SPIRA_METRICS_ENDPOINT")?,
             run: cfg("SPIRA_RUN")?,
         })
@@ -184,9 +181,8 @@ fn conditions(published: &Published, pass: &perf_watch::Pass) -> BTreeMap<String
     out
 }
 
-/// `run_pass` with the probing lifted out: the next carry and the writes, among them each
-/// `inbox.append` line as `<UTC ISO> [watch:perf-watch] <alarm>`. The library's `settle` is the
-/// decision; the metrics push is last, and the handler sends it as a memory-only probe.
+/// `run_pass` with the probing lifted out: the next carry and the writes. The library's `settle`
+/// is the decision; the metrics push is last, and the handler sends it as a memory-only probe.
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
     let now = now_ms / 1000;
     let settings = perf_watch::Settings { budget_ms: cfg.budget_ms, interval_secs: cfg.interval_secs, remind_secs: cfg.remind_secs };
@@ -196,11 +192,10 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     }
     let cur = (!snap.callers.is_empty()).then(|| snap.callers.clone());
     let pass = perf_watch::settle(&settings, &prior, now, snap.timings.iter().map(to_lib).collect(), cur);
-    let (published, change) = watch_topics::settle(INBOX_TAG, &carry.published, conditions(&carry.published, &pass), now_ms);
+    let (published, change) = watch_topics::settle(ROW, &carry.published, conditions(&carry.published, &pass), now_ms);
     let next = Carry { last_pass: now, alarms: pass.health.alarms, sample_at: pass.health.sample_at.unwrap_or(0), sample: pass.health.sample, timed_out: pass.health.timed_out, record: snap.timings.clone(), published };
     let mut acts: Vec<EffectSpec> = change.map(|c| watch_topics::effects(c, now_ms)).unwrap_or_default();
     for (i, l) in pass.lines.iter().enumerate() {
-        acts.push(spec(INBOX_APPEND, format!("watch.perf:{now}:{i}"), perf_watch::inbox_line(now, l).trim_end().to_string(), WRITE_DEADLINE_MS));
         acts.push(spec(LOG, format!("watch.perf:log:{now}:{i}"), l.clone(), WRITE_DEADLINE_MS));
     }
     for (i, s) in pass.slow.iter().enumerate() {
@@ -330,7 +325,7 @@ impl Handler for WatchPerf {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            let held = watch_topics::carried(INBOX_TAG, &carried::<Carry>(view, &ev.stream, STATE).published);
+            let held = watch_topics::carried(ROW, &carried::<Carry>(view, &ev.stream, STATE).published);
             return pattern::tick(ev, OBSERVE, held, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         if ev.kind.tag == EFFECT_TIMED_OUT {
@@ -421,11 +416,11 @@ mod tests {
     #[test_id(tvmboo0)]
     #[test]
     fn decide_pages_a_timeout_on_the_second_pass_and_not_the_first() {
-        let cfg = Config { budget_ms: 500, interval_secs: 0, remind_secs: 1800, inbox: String::new(), metrics_endpoint: String::new(), run: String::new() };
+        let cfg = Config { budget_ms: 500, interval_secs: 0, remind_secs: 1800, metrics_endpoint: String::new(), run: String::new() };
         let snap = Snapshot { timings: vec![Timing { name: "claim-check".into(), micros: 5_000_000, millis: 5000, error: Some("x".into()), timed_out_ms: Some(5000), ..Timing::default() }], callers: BTreeMap::new() };
         let (first, acts) = decide(&Carry::default(), &snap, 1_000_000, &cfg);
-        assert!(acts.iter().all(|a| a.name != INBOX_APPEND), "{acts:?}");
+        assert!(acts.iter().all(|a| a.name != LOG), "{acts:?}");
         let (_, acts) = decide(&first, &snap, 1_300_000, &cfg);
-        assert!(acts.iter().any(|a| a.name == INBOX_APPEND && a.input.contains("PERF TIMEOUT claim-check timed out at 5000ms twice in a row")), "{acts:?}");
+        assert!(acts.iter().any(|a| a.name == LOG && a.input.contains("PERF TIMEOUT claim-check timed out at 5000ms twice in a row")), "{acts:?}");
     }
 }

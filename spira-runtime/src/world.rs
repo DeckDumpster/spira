@@ -14,7 +14,6 @@ use serde_json::Value;
 use crate::forge::{self, slug, Forge};
 use crate::watchers::cr_cadence;
 use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
-use crate::watchers::asks;
 use crate::watchers::design_asks::{self, Page};
 use crate::hunk;
 use crate::watchers::view;
@@ -26,9 +25,7 @@ use crate::watchers::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row
 use crate::watchers::publish_backlog::{self, Read};
 use crate::watchers::reconciler_flow::{FlowSnapshot, Params, Slots, Stage, Statuses};
 use crate::watchers::halt::Halt;
-use crate::watchers::round_duty::{RoundState, Snapshot};
 
-const INBOX_WATCHER: &str = "concierge-inbox";
 const STORE_ATTEMPTS: u32 = 3;
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
@@ -45,9 +42,6 @@ pub struct World {
     pub queue_dir: PathBuf,
     pub repo_map: PathBuf,
     pub home_repo: String,
-    pub inbox: PathBuf,
-    /// Where an inbox append is announced as `concierge/inbox`.
-    pub inbox_bus: inbox_rules::Bus,
     pub lc_socket: PathBuf,
     pub proc_dir: PathBuf,
     pub mail: PathBuf,
@@ -81,7 +75,6 @@ pub struct PrTarget {
     pub slug: Option<String>,
     pub path: PathBuf,
     pub land: String,
-    pub base: String,
     /// A `queue.local` repo's publish ref as the checkout holds it.
     pub tip: Option<String>,
     /// The harness is live by release activation, so it gets no deploy verdict.
@@ -120,7 +113,7 @@ fn pr_targets(rows: Vec<MapRow>, home_repo: &str, published: &dyn Fn(&MapRow) ->
                 None => slug(&path),
             }?;
             let tip = published.and_then(|p| p.tip);
-            Some(PrTarget { name: r.name, slug: Some(slug), path, land: r.land, base: r.base, tip, home })
+            Some(PrTarget { name: r.name, slug: Some(slug), path, land: r.land, tip, home })
         })
         .collect()
 }
@@ -155,8 +148,7 @@ fn publish_pr(queue_dir: &Path, repo: &str) -> Result<Option<u64>, String> {
 }
 
 /// The forge's word on each PR in `records` or already tracked in `carry`, asked by number.
-/// A repo's open set is `None` when its records or any answer is missing; strays are looked for
-/// only when a tracked PR left the open set.
+/// A repo's open set is `None` when its records or any answer is missing.
 pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &Forge, carry: &pr_notify::Carry, blob: &Blob) -> Result<String, String> {
     let mut repos = vec![];
     for t in targets {
@@ -201,11 +193,6 @@ fn observe_prs(records: &RecordedPrs, t: &PrTarget, slug: &str, forge: &Forge, p
     }
     for n in left.iter().filter(|n| prev.prs.contains_key(n)) {
         obs.finals.extend(forge.final_state(slug, *n).map(|f| (*n, f)));
-    }
-    if t.land == "pr" && left.iter().any(|n| prev.prs.contains_key(n)) {
-        let heads: Vec<String> = open.iter().map(|(_, h)| h.clone()).collect();
-        let base = t.base.strip_prefix("origin/").unwrap_or(&t.base);
-        obs.strays = forge.stray_branches(slug, if base.is_empty() { "main" } else { base }, &heads);
     }
     obs.open = Some(open.into_iter().map(|(p, _)| p).collect());
 }
@@ -260,7 +247,6 @@ struct MapRow {
     name: String,
     path: String,
     land: String,
-    base: String,
 }
 
 fn map_rows(text: &str) -> Vec<MapRow> {
@@ -268,7 +254,7 @@ fn map_rows(text: &str) -> Vec<MapRow> {
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
         .filter_map(|l| {
             let f: Vec<&str> = l.split('|').map(str::trim).collect();
-            (f.len() >= 3 && !f[0].is_empty()).then(|| MapRow { name: f[0].into(), path: f[1].into(), land: f[2].into(), base: f.get(3).copied().unwrap_or("").into() })
+            (f.len() >= 3 && !f[0].is_empty()).then(|| MapRow { name: f[0].into(), path: f[1].into(), land: f[2].into() })
         })
         .collect()
 }
@@ -283,11 +269,6 @@ pub fn read_halt(run_dir: &Path) -> Option<Halt> {
     let text = fs::read_to_string(&stamp).unwrap_or_default();
     let why = text.lines().find_map(|l| l.strip_prefix("why: ")).unwrap_or("unstated").to_string();
     Some(Halt { since, why })
-}
-
-fn lane_stopped(run_dir: &Path, repo: &str, lane: &str) -> bool {
-    let Ok(text) = fs::read_to_string(run_dir.join("scoped-stops").join(format!("repo-{repo}.json"))) else { return false };
-    serde_json::from_str::<Value>(&text).ok().and_then(|v| v["lanes"].as_array().map(|a| a.iter().any(|l| l == lane))).unwrap_or(false)
 }
 
 /// A top-level frontmatter value, unquoted; empty when the page has none.
@@ -316,16 +297,6 @@ fn artifact_urls(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The newest Hold event of a `spira-lc history` answer: its seq and its whitespace-folded
-/// detail, capped.
-fn last_hold(history_json: &str) -> Option<(String, String)> {
-    let rows: Vec<Value> = serde_json::from_str(history_json).ok()?;
-    let r = rows.iter().rfind(|r| r["event"] == "Hold")?;
-    let seq = r["seq"].as_str().map(str::to_string).unwrap_or_else(|| r["seq"].to_string());
-    let detail = r["evidence"]["Hold"]["detail"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-    Some((seq, detail.chars().take(400).collect()))
-}
-
 /// The `items` of the `{watermark, items}` object a `spira-lc plan items` door printed, skipping
 /// any notice lines the store printed before it.
 fn plan_items(out: &str) -> Option<Vec<Value>> {
@@ -345,109 +316,8 @@ impl World {
         }
     }
 
-    /// Unheld beads of one repo in `state`; `Err` is the store's own refusal when it did not answer.
-    fn unheld(&self, repo: &str, state: &str) -> Result<u64, String> {
-        if let Some(views) = store_view::shared() {
-            return views.unheld(state, repo).map(|r| r.value.len() as u64).map_err(|e| e.to_string());
-        }
-        let text = lc_call(&self.lc_socket, &["list", "--state", state, "--repo", repo]).map_err(|e| e.to_string())?;
-        let rows: Value = serde_json::from_str(&text).map_err(|e| format!("cannot tell: list --state {state} --repo {repo}: not JSON: {e}"))?;
-        let held = |r: &Value| r["holds"].as_array().is_some_and(|h| !h.is_empty());
-        let rows = rows.as_array().ok_or_else(|| format!("cannot tell: list --state {state} --repo {repo}: not a list"))?;
-        Ok(rows.iter().filter(|r| r.get("bead_id").is_some() && !held(r)).count() as u64)
-    }
-
-    /// The home repo's rounds the lifecycle has not ended, the source `queue round status` reads,
-    /// and of those the ones still at phase `opened` with the epoch second they opened. `Err` is the
-    /// store's refusal: no answer is not "no round open".
-    fn open_round_facts(&self) -> Result<(u64, Vec<(String, u64)>), String> {
-        if let Some(views) = store_view::shared() {
-            let rounds: Vec<_> = views.round_view(&self.home_repo).map_err(|e| e.to_string())?.value.rounds.into_iter().filter(|r| round_unended(&r.record.state)).collect();
-            let unadvanced = rounds.iter().filter(|r| r.record.state == "OPEN").filter_map(|r| Some((r.record.id.clone(), r.record.get("opened")?.parse().ok()?))).collect();
-            return Ok((rounds.len() as u64, unadvanced));
-        }
-        let batches = self.lc_json(&["list", "--batches", "--window", "1"])?;
-        let mut live = 0;
-        let mut unadvanced = vec![];
-        for b in batches.as_array().ok_or("cannot tell: list --batches: not a list")? {
-            let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else { continue };
-            if repo != self.home_repo || !round_unended(state) {
-                continue;
-            }
-            live += 1;
-            let opened = b["opened_at"].as_str().and_then(|o| o.parse::<u64>().ok());
-            if let (true, Some(at), Some(id)) = (state == "OPEN", opened, b["batch_id"].as_str()) {
-                unadvanced.push((id.to_string(), at));
-            }
-        }
-        Ok((live, unadvanced))
-    }
-
     fn open_rounds(&self) -> Option<BTreeMap<String, u64>> {
         Some(open_rounds_by_repo(self.lc_json(&["list", "--batches"]).ok()?.as_array()?))
-    }
-
-    fn results(&self, known: &BTreeMap<String, u64>) -> (BTreeMap<String, u64>, Vec<(String, String)>) {
-        let mut lines = BTreeMap::new();
-        let mut fresh = vec![];
-        let mut files: Vec<PathBuf> = fs::read_dir(self.run_dir.join("rounds")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "result")).collect();
-        files.sort();
-        for f in files {
-            let Ok(text) = fs::read_to_string(&f) else { continue };
-            let all: Vec<&str> = text.lines().collect();
-            let name = f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            if let Some(&seen) = known.get(&name) {
-                fresh.extend(all.iter().skip(seen as usize).map(|l| (name.clone(), l.to_string())));
-            }
-            lines.insert(name, all.len() as u64);
-        }
-        (lines, fresh)
-    }
-
-    pub fn round_snapshot(&self, input: &str) -> Result<String, String> {
-        let known: BTreeMap<String, u64> = serde_json::from_str(input).unwrap_or_default();
-        let rows = fs::read_to_string(&self.repo_map).map(|t| map_rows(&t)).map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
-        let (mut certified, mut submitted, mut by_repo, mut submitted_by_repo, mut stopped) = (0, 0, vec![], vec![], vec![]);
-        for r in rows.iter().filter(|r| r.land == "queue.local") {
-            if lane_stopped(&self.run_dir, &r.name, "rounds") {
-                stopped.push(r.name.clone());
-                continue;
-            }
-            let answer = |state| self.unheld(&r.name, state).map_err(|why| format!("lifecycle did not answer for {}: {why}", r.name));
-            let (n, m) = (answer("CERTIFIED")?, answer("SUBMITTED")?);
-            if n > 0 {
-                certified += n;
-                by_repo.push(format!("{}={n}", r.name));
-            }
-            if m > 0 {
-                submitted += m;
-                submitted_by_repo.push(format!("{}={m}", r.name));
-            }
-        }
-        let open = self.open_round_facts();
-        let (lines, fresh) = self.results(&known);
-        let snap = Snapshot {
-            certified,
-            by_repo: by_repo.join(" "),
-            stopped: stopped.join(","),
-            submitted,
-            submitted_by_repo: submitted_by_repo.join(" "),
-            state: match &open {
-                Err(_) => RoundState::Unknown,
-                Ok((0, _)) => RoundState::None,
-                Ok(_) => RoundState::Open,
-            },
-            why: open.as_ref().err().cloned().unwrap_or_default(),
-            activation: crate::watchers::current_activation(&self.run_dir),
-            maintenance: spira_world::freeze::read_maintenance(&self.run_dir),
-            open: open.as_ref().map_or(0, |o| o.0),
-            unadvanced: open.map(|o| o.1).unwrap_or_default(),
-            lines,
-            fresh,
-            halt: read_halt(&self.run_dir),
-            ..Snapshot::default()
-        };
-        serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
     /// Every review and the epoch the next scheduled one is due. An unset or malformed zone or hour is an
@@ -602,17 +472,6 @@ impl World {
         fs::read_to_string(p).ok()
     }
 
-    fn hold_line(&self, id: &str, last_mail: Option<&String>) -> String {
-        if let Some(text) = last_mail {
-            let header = |k: &str| text.lines().take_while(|l| !l.is_empty()).find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
-            return format!("NEW ASK HOLD {id}: {} | default: {} | message-id: {}", header("Subject: "), header("X-Spira-Default: "), header("Message-ID: "));
-        }
-        let last = self.lc(&["history", id, "--machine", "bead"]).and_then(|t| last_hold(&t));
-        let (seq, q) = last.unwrap_or(("?".into(), String::new()));
-        let q = if q.is_empty() { "<no text recorded>".to_string() } else { q };
-        format!("NEW ASK HOLD {id}: {q} | NO MAIL for the question; answer with spira-lc reply {id} seq:{seq}")
-    }
-
     /// One spira-lc call, retried so a store restart inside the tick is not an outage; an error
     /// names the command and what the store said.
     fn lc_named(&self, argv: &[&str]) -> Result<String, String> {
@@ -657,21 +516,6 @@ impl World {
             Some(list) => Ok(Value::Array(list).to_string()),
             None => Err(format!("spira-lc {} exited 0 but printed no item list: {:?}", argv.join(" "), out.chars().take(200).collect::<String>())),
         }
-    }
-
-    pub fn asks_snapshot(&self, input: &str) -> Result<String, String> {
-        let seen: BTreeSet<String> = serde_json::from_str(input).unwrap_or_default();
-        let listed = self.open_asks_json()?;
-        let rows: Vec<Value> = serde_json::from_str(&listed).map_err(|e| format!("ask list unparsed: {e}"))?;
-        let open = rows.iter().filter_map(|r| Some((r["id"].as_str()?.to_string(), r["title"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ")))).collect();
-        let unseen: Vec<String> = self.held_asks().unwrap_or_default().into_iter().filter(|id| !seen.contains(id)).collect();
-        let held = self.hold_lines(unseen, &Self::read_mail);
-        serde_json::to_string(&asks::Snapshot { open, held }).map_err(|e| e.to_string())
-    }
-
-    fn hold_lines(&self, ids: Vec<String>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, String)> {
-        let mails = self.mails_by_bead(&ids.iter().cloned().collect(), read);
-        ids.into_iter().map(|id| { let line = self.hold_line(&id, mails.get(&id).and_then(|m| m.last())); (id, line) }).collect()
     }
 
     /// Every open ask's JSON, then the mail of every held ask.
@@ -1480,15 +1324,6 @@ impl World {
         Ok(format!("cleared {cleared} of {}; {} refused", asked.len(), parts.held.len()))
     }
 
-    /// Records each non-empty line of `input` in the Concierge inbox through the inbox's one write leg (`inbox_rules::record`).
-    pub fn inbox_append(&self, input: &str) -> Result<String, String> {
-        let lines: Vec<&str> = input.lines().filter(|l| !l.is_empty()).collect();
-        let cursor = watchd::paths::cursorfile(&self.run_dir.to_string_lossy(), INBOX_WATCHER);
-        // Not `spira-runtime`: dropping this one says gone, and that name is resident: its going is news to `watch/` subscribers.
-        let publisher = || self.inbox_bus.publisher("spira-runtime-inbox");
-        inbox_rules::record_lines(&self.inbox, &lines, &cursor, publisher)?;
-        Ok("appended".into())
-    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1731,7 +1566,7 @@ mod pr_snapshot_tests {
         let dir = root.join(name);
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::write(dir.join(".git/config"), format!("[remote \"origin\"]\n\turl = {origin}\n")).unwrap();
-        MapRow { name: name.into(), path: dir.display().to_string(), land: "queue.local".into(), base: "local/main".into() }
+        MapRow { name: name.into(), path: dir.display().to_string(), land: "queue.local".into() }
     }
 
     fn published(remote: &str, tip: Option<&str>) -> Option<Published> {
@@ -1914,39 +1749,6 @@ mod pr_snapshot_tests {
         assert!(publish_pr(&dir, "bad").is_err());
     }
 
-    #[test_id(tqgb9vp)]
-    #[test]
-    fn strays_are_listed_only_on_the_tick_a_tracked_pr_leaves_the_open_set() {
-        let (api, seen) = stub(vec![]);
-        snapshot_of(&RecordedPrs::new(), &[target("r", "pr")], &forge_at(api), &Carry::default()).unwrap();
-        assert!(seen.join().unwrap().is_empty(), "a quiet tick lists no branches");
-
-        let closed = r#"{"number":12,"state":"closed","merged":false,"head":{"sha":"abc","ref":"b"}}"#;
-        let (api, seen) = stub(vec![answer("200 OK", "", closed), answer("200 OK", "", closed), answer("200 OK", "", "[]")]);
-        let out = snapshot_of(&RecordedPrs::new(), &[target("r", "pr")], &forge_at(api), &tracking(12)).unwrap();
-        let seen = seen.join().unwrap();
-        assert!(seen[2].starts_with("get /repos/o/r/branches"), "{}", seen[2]);
-        assert_eq!(snapshot(&out).repos[0].1.strays, Some(vec![]));
-    }
-
-    // covers: UC-operator-channel-38
-    #[test_id(t9ikldf)]
-    #[test]
-    fn a_push_or_hold_repo_is_never_searched_for_strays_when_a_tracked_pr_leaves() {
-        for land in ["push", "hold", "queue"] {
-            let closed = r#"{"number":12,"state":"closed","merged":false,"head":{"sha":"abc","ref":"b"}}"#;
-            let (api, seen) = stub(vec![answer("200 OK", "", closed), answer("200 OK", "", closed), answer("200 OK", "", "[]")]);
-            let addr = api.trim_start_matches("http://").to_string();
-            let out = snapshot_of(&RecordedPrs::new(), &[target("r", land)], &forge_at(api), &tracking(12)).unwrap();
-            // The stub waits for a third request: a branch listing would be it, so a probe stands in
-            // for it and is told apart by carrying no path.
-            drop(std::net::TcpStream::connect(addr));
-            let seen = seen.join().unwrap();
-            assert!(seen.iter().all(|r| !r.contains("/branches")), "{land}: {seen:?}");
-            assert_eq!(snapshot(&out).repos[0].1.strays, None, "{land}");
-        }
-    }
-
     #[test_id(tpv3fnx)]
     #[test]
     fn a_repo_whose_records_cannot_be_read_is_unobserved_and_makes_no_call() {
@@ -1989,27 +1791,6 @@ mod sweep_row_tests {
 }
 
 #[cfg(test)]
-mod last_hold_tests {
-    use super::*;
-
-    #[test_id(tefw59o)]
-    #[test]
-    fn the_newest_hold_gives_its_seq_and_the_detail_of_its_object_evidence() {
-        let h = r#"[
-          {"seq":915000,"event":"Hold","evidence":{"Hold":{"kind":"Wait","cause":"c","detail":"older"}}},
-          {"seq":916913,"event":"Hold","evidence":{"Hold":{"kind":"Ask","cause":"operator-question","detail":"4 claims ended without progress inside 180m; last: x"}}}
-        ]"#;
-        assert_eq!(last_hold(h), Some(("916913".into(), "4 claims ended without progress inside 180m; last: x".into())));
-    }
-
-    #[test_id(tq7vzhm)]
-    #[test]
-    fn a_history_with_no_hold_has_no_last_hold() {
-        assert_eq!(last_hold(r#"[{"seq":1,"event":"Claim","evidence":{}}]"#), None);
-    }
-}
-
-#[cfg(test)]
 mod publish_backlog_tests {
     use super::*;
     use runtime::ports::{ProcOutput, ProcSpec};
@@ -2028,7 +1809,7 @@ mod publish_backlog_tests {
     fn row(dir: &Path, name: &str, land: &str) -> MapRow {
         let path = dir.join(name);
         fs::create_dir_all(path.join(".git")).unwrap();
-        MapRow { name: name.into(), path: path.to_string_lossy().into(), land: land.into(), base: String::new() }
+        MapRow { name: name.into(), path: path.to_string_lossy().into(), land: land.into() }
     }
 
     fn measured(count: u64) -> Read {
@@ -2464,17 +2245,6 @@ mod ask_mail_tests {
         "NEW ASK HOLD sp-nomail: <no text recorded> | NO MAIL for the question; answer with spira-lc reply sp-nomail seq:?",
         "NEW ASK HOLD sp-three: third | default: d4 | message-id: <m4>",
     ];
-
-    #[test_id(tre2cna)]
-    #[test]
-    fn hold_lines_name_the_last_mail_and_a_held_ask_without_mail_gets_the_no_mail_line() {
-        let t = testkit::TempDir::new("ask-mail-lines");
-        seed(t.path());
-        let w = world(t.path());
-        let ids = ["sp-one", "sp-two", "sp-nomail", "sp-three"].map(String::from).to_vec();
-        let got: Vec<String> = w.hold_lines(ids, &World::read_mail).into_iter().map(|(_, l)| l).collect();
-        assert_eq!(got, PINNED);
-    }
 
     #[test_id(tjewpgl)]
     #[test]

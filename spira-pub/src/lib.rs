@@ -11,6 +11,7 @@ extern crate spira_test_id;
 pub mod cli;
 pub mod link;
 mod publisher;
+pub mod report;
 mod socket_watch;
 mod telemetry;
 pub mod topics;

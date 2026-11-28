@@ -9,7 +9,7 @@ use margin_client::{Changes, READER};
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::{answered_spec, carried, iso8601, INBOX_APPEND};
+use super::{answered_spec, carried, iso8601};
 use crate::sources::margin_changed::Unreachable;
 use crate::watch_topics::{self, Watched};
 
@@ -24,7 +24,6 @@ pub const PUBLISH: &str = "margin.publish";
 const DELIVER_DEADLINE_MS: u64 = 60_000;
 pub const PUBLISH_CALL_SECS: u64 = 100;
 const PUBLISH_DEADLINE_MS: u64 = (PUBLISH_CALL_SECS + 20) * 1000;
-const INBOX_DEADLINE_MS: u64 = 10_000;
 pub const MAX_ATTEMPTS: u32 = 20;
 const UNREACHABLE_PAGE_MS: u64 = 180_000;
 
@@ -59,7 +58,7 @@ pub struct Failed {
 pub struct Carry {
     /// Epoch milliseconds the current run of unanswered feeds began; `None` while the feed answers.
     pub unreachable: Option<u64>,
-    /// Whether the current run has been said; a recovery is said only after it.
+    /// Whether the current run of unanswered feeds is overdue, so its page is held.
     #[serde(default)]
     pub paged: bool,
     /// Counts state changes: the carry is written on whichever stream the event came from, and the newest is the highest.
@@ -84,11 +83,6 @@ impl MarginComments {
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("margin-comments/boot", STREAM, EventKind::new(BOOT, ""))
     }
-}
-
-fn say(at_ms: u64, m: &str) -> Command {
-    let now = at_ms / 1000;
-    Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{now}:{:016x}", fnv1a(m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), INBOX_DEADLINE_MS))
 }
 
 fn json<T: Serialize>(v: &T) -> String {
@@ -124,15 +118,17 @@ fn actions(changes: &Changes) -> Vec<Command> {
     cmds
 }
 
-/// The new carry and the commands for `ev`; `answered` is the spec `ev` is the outcome of, if it is one.
-pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carry, Vec<Command>) {
+/// The new carry, the commands for `ev`, and what it has to say: an act dropped, or an overdue
+/// feed. `answered` is the spec `ev` is the outcome of, if it is one.
+pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carry, Vec<Command>, Vec<String>) {
     let mut next = carry.clone();
     let mut cmds = vec![];
+    let mut said = vec![];
     match ev.kind.tag.as_str() {
         BOOT => {
             for (key, f) in std::mem::take(&mut next.failed) {
                 if f.attempts >= MAX_ATTEMPTS {
-                    cmds.push(say(ev.at, &format!("margin act {key} failed {} times and is dropped until the next restart reads it again", f.attempts)));
+                    said.push(format!("margin act {key} failed {} times and is dropped until the next restart reads it again", f.attempts));
                 } else {
                     cmds.push(Command::Effect(f.spec.clone()));
                     next.failed.insert(key, f);
@@ -140,11 +136,6 @@ pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carr
             }
         }
         MARGIN_CHANGED => {
-            if carry.paged {
-                if let Some(since) = carry.unreachable {
-                    cmds.push(say(ev.at, &format!("margin feed reachable again after {}s", ev.at.saturating_sub(since) / 1000)));
-                }
-            }
             next.unreachable = None;
             next.paged = false;
             if let Ok(changes) = serde_json::from_str::<Changes>(&ev.kind.body) {
@@ -161,12 +152,12 @@ pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carr
             if let (false, Ok(u)) = (carry.paged, serde_json::from_str::<Unreachable>(&ev.kind.body)) {
                 if carry.unreachable == Some(u.since_ms) {
                     next.paged = true;
-                    cmds.push(say(ev.at, &format!("margin feed unreachable since {}: {}", iso8601(u.since_ms / 1000), u.error)));
+                    said.push(format!("margin feed unreachable since {}: {}", iso8601(u.since_ms / 1000), u.error));
                 }
             }
         }
         EFFECT_SUCCEEDED | EFFECT_FAILED | EFFECT_TIMED_OUT => {
-            let Some(spec) = answered.filter(|s| s.name == DELIVER || s.name == PUBLISH) else { return (next, cmds) };
+            let Some(spec) = answered.filter(|s| s.name == DELIVER || s.name == PUBLISH) else { return (next, cmds, said) };
             if ev.kind.tag == EFFECT_SUCCEEDED {
                 next.failed.remove(&spec.key);
             } else {
@@ -176,16 +167,12 @@ pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carr
         }
         _ => {}
     }
-    (next, cmds)
+    (next, cmds, said)
 }
 
-/// Takes the topics from `carry` to `next` after the pass that asked for `cmds`: the sweep's
-/// lines are acts dropped, and while the feed stands paged its page is held.
-fn topics(next: &mut Carry, ev: &Event, cmds: &[Command]) -> Vec<Command> {
-    let said: Vec<&str> = cmds.iter().filter_map(|c| match c {
-        Command::Effect(s) if s.name == INBOX_APPEND => Some(watch_topics::unstamped(&s.input)),
-        _ => None,
-    }).collect();
+/// Takes the topics from `carry` to `next` after the pass that said `said`: the sweep's lines
+/// are acts dropped, and while the feed stands paged its page is held.
+fn topics(next: &mut Carry, ev: &Event, said: &[String]) -> Vec<Command> {
     let mut out: Vec<EffectSpec> = vec![];
     if ev.kind.tag == BOOT {
         out.extend(said.iter().map(|line| watch_topics::report(NAME, line, ev.at)));
@@ -210,8 +197,8 @@ impl Handler for MarginComments {
         if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
             return vec![Command::Effect(again)];
         }
-        let (mut next, mut cmds) = decide(&carry, ev, answered.as_ref());
-        let published = topics(&mut next, ev, &cmds);
+        let (mut next, mut cmds, said) = decide(&carry, ev, answered.as_ref());
+        let published = topics(&mut next, ev, &said);
         cmds.extend(published);
         if next != carry {
             next.rev = carry.rev + 1;
@@ -249,7 +236,7 @@ mod tests {
     #[test]
     fn two_comments_by_the_operator_and_one_by_an_agent_are_two_deliveries_keyed_by_comment() {
         let ev = changed(vec![comment(3, "c-1", "reader"), comment(4, "c-2", "concierge"), comment(5, "c-3", "reader")]);
-        let (_, cmds) = decide(&Carry::default(), &ev, None);
+        let (_, cmds, _) = decide(&Carry::default(), &ev, None);
         assert_eq!(effects(&cmds), [(DELIVER.to_string(), "margin-comments:comment:c-1".to_string()), (DELIVER.to_string(), "margin-comments:comment:c-3".to_string())]);
         let Command::Effect(first) = &cmds[0] else { unreachable!() };
         let d: Deliver = serde_json::from_str(&first.input).unwrap();
@@ -269,18 +256,15 @@ mod tests {
         let body = |since| serde_json::to_string(&Unreachable { since_ms: since, error: "connection refused".into() }).unwrap();
         let down = |since| event(MARGIN_UNREACHABLE, body(since));
         let overdue = |since| Event { at: since + UNREACHABLE_PAGE_MS, ..event(OVERDUE, body(since)) };
-        let (c1, armed) = decide(&Carry::default(), &down(1_000), None);
+        let (c1, armed, _) = decide(&Carry::default(), &down(1_000), None);
         assert!(matches!(&armed[..], [Command::Timer { at, .. }] if *at == 1_000 + UNREACHABLE_PAGE_MS), "{}", armed.len());
-        let (c2, said1) = decide(&c1, &overdue(1_000), None);
-        let (c3, said2) = decide(&c2, &overdue(1_000), None);
-        let (c4, again) = decide(&c3, &down(2_000), None);
+        let (c2, _, said1) = decide(&c1, &overdue(1_000), None);
+        let (c3, _, said2) = decide(&c2, &overdue(1_000), None);
+        let (c4, _, again) = decide(&c3, &down(2_000), None);
         assert_eq!((said1.len(), said2.len(), again.len()), (1, 0, 0));
-        let Command::Effect(line) = &said1[0] else { unreachable!() };
-        assert!(line.input.contains("margin feed unreachable since 1970-01-01T00:00:01Z: connection refused"), "{}", line.input);
-        let (c5, back) = decide(&c4, &Event { at: 241_000, ..changed(vec![]) }, None);
-        assert_eq!((c5.unreachable, c5.paged), (None, false));
-        let Command::Effect(line) = &back[0] else { unreachable!() };
-        assert!(line.input.contains("margin feed reachable again after 240s"), "{}", line.input);
+        assert!(said1[0].contains("margin feed unreachable since 1970-01-01T00:00:01Z: connection refused"), "{}", said1[0]);
+        let (c5, back, _) = decide(&c4, &Event { at: 241_000, ..changed(vec![]) }, None);
+        assert_eq!((c5.unreachable, c5.paged, back.len()), (None, false, 0));
         assert_eq!(decide(&c5, &down(3_000), None).1.len(), 1);
     }
 
@@ -289,11 +273,11 @@ mod tests {
     fn a_failed_delivery_is_asked_again_on_the_sweep_until_it_lands() {
         let ev = changed(vec![comment(3, "c-1", "reader")]);
         let Command::Effect(spec) = decide(&Carry::default(), &ev, None).1.remove(0) else { unreachable!() };
-        let (failed, _) = decide(&Carry::default(), &event(EFFECT_FAILED, "boom".into()), Some(&spec));
+        let (failed, _, _) = decide(&Carry::default(), &event(EFFECT_FAILED, "boom".into()), Some(&spec));
         assert_eq!(failed.failed[&spec.key].attempts, 1);
-        let (still, again) = decide(&failed, &event(BOOT, String::new()), None);
+        let (still, again, _) = decide(&failed, &event(BOOT, String::new()), None);
         assert_eq!(effects(&again), [(DELIVER.to_string(), spec.key.clone())]);
-        let (done, _) = decide(&still, &event(EFFECT_SUCCEEDED, String::new()), Some(&spec));
+        let (done, _, _) = decide(&still, &event(EFFECT_SUCCEEDED, String::new()), Some(&spec));
         assert!(done.failed.is_empty());
     }
 
@@ -319,8 +303,8 @@ mod tests {
         let spec = EffectSpec::keyed(DELIVER, "k", "", 1);
         let carry = Carry { failed: BTreeMap::from([("k".to_string(), Failed { spec, attempts: MAX_ATTEMPTS })]), ..Carry::default() };
         let boot = event(BOOT, String::new());
-        let (mut next, cmds) = decide(&carry, &boot, None);
-        let published = topics(&mut next, &boot, &cmds);
+        let (mut next, _, said) = decide(&carry, &boot, None);
+        let published = topics(&mut next, &boot, &said);
         let [Command::Effect(spec)] = &published[..] else { panic!("one publish") };
         let change: watch_topics::Change = serde_json::from_str(&spec.input).unwrap();
         assert_eq!((spec.name.as_str(), change.event.map(|e| e.text)), (crate::watchers::WATCH_PUBLISH, Some("margin act k failed 20 times and is dropped until the next restart reads it again".to_string())));
@@ -332,8 +316,8 @@ mod tests {
         let spec = EffectSpec::keyed(DELIVER, "k", "", 1);
         let carry = Carry { paged: true, unreachable: Some(1_000), failed: BTreeMap::from([("k".to_string(), Failed { spec, attempts: MAX_ATTEMPTS })]), ..Carry::default() };
         let boot = event(BOOT, String::new());
-        let (mut next, cmds) = decide(&carry, &boot, None);
-        topics(&mut next, &boot, &cmds);
+        let (mut next, _, said) = decide(&carry, &boot, None);
+        topics(&mut next, &boot, &said);
         assert_eq!(next.watch.published["all"].text, "margin feed unreachable since 1970-01-01T00:00:01Z");
     }
 

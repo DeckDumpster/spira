@@ -1,7 +1,7 @@
 //! testenv-cap {scan [--dry-run] [--grace SECS --exe PATH] | watch --interval SECS | health} — the backstop behind
 //! testenv's own wall-clock cap (testenv::cap). A live testenv run past its cap plus the
-//! grace is killed by pid, its cmdline re-verified first, and reported once on the concierge
-//! inbox with its tier and wall.
+//! grace is killed by pid, its cmdline re-verified first, and reported once on
+//! `watch/testenv-cap/event` with its tier and wall.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -20,7 +20,7 @@ fn caps() -> Result<(u64, u64, u64, u64), String> {
 
 fn scan(dry: bool, grace: u64, exe: Option<&str>) -> Result<usize, String> {
     let (suite, gate, load_wait, slot_wait) = caps()?;
-    let inbox = inbox_rules::Sink::configured("testenv-cap")?;
+    let reporter = spira_pub::report::Reporter::new("testenv-cap");
     let run = std::path::PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
     let procs = cap::uncounted(&run, cap::live());
     let mut killed = 0;
@@ -28,7 +28,7 @@ fn scan(dry: bool, grace: u64, exe: Option<&str>) -> Result<usize, String> {
         if dry {
             println!("would kill pid {} tier={} wall={}s cap={}s", b.proc.pid, b.tier, b.proc.age_secs, b.cap);
         } else if cap::kill_verified(&b.proc) {
-            cap::report(&inbox, &b);
+            cap::report(&reporter, &b);
             testenv::telemetry::push_over_cap(&testenv::telemetry::sink(), b.tier);
             killed += 1;
         }

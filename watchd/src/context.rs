@@ -27,7 +27,6 @@ const CONFIG_VARS: &[&str] = &[
     "SPIRA_HEALTH_TIMEOUT",
     "SPIRA_NOTIFY_AGE",
     "SPIRA_ID_PREFIX",
-    "SPIRA_CONCIERGE_INBOX",
 ];
 
 #[derive(Debug, Clone)]

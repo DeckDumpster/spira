@@ -1,7 +1,7 @@
-//! OPENED, FAIL RED, GREEN, MERGED, CLOSED and `no PR` for the PRs the harness opened, read from
-//! its own batch and publish records and from the PRs already tracked; and one deploy verdict,
-//! DEPLOYED, DEPLOY FAILED or NOT LIVE, for each merge or forge tip move. DEPLOYED is a line and a
-//! topic, never mail; only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
+//! OPENED, FAIL RED, GREEN, MERGED and CLOSED for the PRs the harness opened, read from its own
+//! batch and publish records and from the PRs already tracked, each published to `pr/<repo>/<n>`;
+//! and one deploy verdict, DEPLOYED, DEPLOY FAILED or NOT LIVE, for each merge or forge tip move.
+//! DEPLOYED is a topic, never mail; only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
 //! for one snapshot; the decision over snapshot and carried state is `decide`, which does no IO.
 
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{answers_observe, carried, iso8601, INBOX_APPEND};
+use super::{answers_observe, carried};
 
 pub const STREAM: &str = "watch.pr-notify";
 pub const TICK: EventKindTag = "pr-notify.tick";
@@ -68,7 +68,7 @@ pub struct PrResult {
     pub fail: String,
 }
 
-/// What a hand-off already said of one PR, so the poll does not say it again.
+/// What a hand-off already told of one PR, so the poll does not tell it again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Heard {
     pub opened: bool,
@@ -82,7 +82,6 @@ pub struct RepoCarry {
     #[serde(default)]
     pub said: BTreeMap<u64, Heard>,
     pub deploys: Vec<Deploy>,
-    pub strays: Vec<String>,
     /// The last forge tip seen; empty before the first.
     #[serde(default)]
     pub tip: String,
@@ -139,13 +138,12 @@ pub enum DeployRun {
 
 /// One repository as the forge showed it. `open` is `None` when the forge could not be asked,
 /// which is never the same as no open PRs; an absent `finals` or `runs` entry is a question the
-/// forge did not answer; `strays` is `None` where the check does not apply or could not run.
+/// forge did not answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoObs {
     pub open: Option<Vec<OpenPr>>,
     pub finals: BTreeMap<u64, Final>,
     pub runs: BTreeMap<String, DeployRun>,
-    pub strays: Option<Vec<String>>,
     #[serde(default)]
     pub slug: String,
     #[serde(default)]
@@ -182,7 +180,6 @@ pub struct Change {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Said {
-    pub lines: Vec<String>,
     pub notes: Vec<Note>,
     pub changes: Vec<Change>,
 }
@@ -298,20 +295,12 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
     for p in open {
         let old = prev.get(&p.number);
         let heard = rc.said.entry(p.number).or_default();
-        if old.is_none() && !std::mem::take(&mut heard.opened) {
-            say.lines.push(format!("OPENED #{} {} [{repo}]", p.number, p.title));
+        if old.is_none() {
+            heard.opened = false;
         }
         if old.is_none_or(|o| o.status != p.status) {
             say.change(repo, p.number, open_state(&p.status), "");
-            match p.status.as_str() {
-                "red" if heard.red > 0 => heard.red -= 1,
-                "red" => say.lines.push(format!("FAIL RED #{} {} [{repo}]{}", p.number, p.title, if p.fail.is_empty() { String::new() } else { format!(": {}", p.fail) })),
-                "green" => say.lines.push(format!("GREEN #{} {} [{repo}]: lands automatically", p.number, p.title)),
-                _ => {}
-            }
-            if p.status != "red" {
-                heard.red = 0;
-            }
+            heard.red = if p.status == "red" { heard.red.saturating_sub(1) } else { 0 };
         }
         if *heard == Heard::default() {
             rc.said.remove(&p.number);
@@ -326,18 +315,8 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
         let heard = rc.said.entry(*m).or_default();
         let told = std::mem::replace(&mut heard.terminal, true);
         match obs.finals.get(m) {
-            Some(f) if f.state == "MERGED" => {
-                if !told {
-                    say.lines.push(format!("MERGED #{m} {} [{repo}]", t.title));
-                }
-                merged(repo, *m, &t.title, f, now, rc, say);
-            }
-            Some(f) if f.state == "CLOSED" => {
-                say.change(repo, *m, "CLOSED", "");
-                if !told {
-                    say.lines.push(format!("CLOSED #{m} {} [{repo}]", t.title));
-                }
-            }
+            Some(f) if f.state == "MERGED" => merged(repo, *m, &t.title, f, now, rc, say),
+            Some(f) if f.state == "CLOSED" => say.change(repo, *m, "CLOSED", ""),
             _ => {
                 heard.terminal = told;
                 if *heard == Heard::default() {
@@ -350,26 +329,24 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
     rc.prs = cur;
 }
 
-/// What a hand-off calls for, unless the poll or an earlier hand-off already said it.
+/// What a hand-off calls for, unless the poll or an earlier hand-off already told it.
 fn hear(carry: &mut Carry, r: &PrResult) -> Option<Said> {
     let rc = carry.repos.entry(r.repo.clone()).or_default();
     let held = rc.prs.get(&r.pr);
-    let title = held.map_or(r.title.as_str(), |t| t.title.as_str()).to_string();
     let n = r.pr;
-    let repo = &r.repo;
     let heard = rc.said.entry(n).or_default();
-    let (state, line) = match r.result.as_str() {
+    let state = match r.result.as_str() {
         "opened" if held.is_none() && !heard.opened => {
             heard.opened = true;
-            ("OPENED", format!("OPENED #{n} {title} [{repo}]"))
+            "OPENED"
         }
         "red" if held.is_none_or(|t| t.status != "red") => {
             heard.red += 1;
-            ("FAIL RED", format!("FAIL RED #{n} {title} [{repo}]{}", if r.fail.is_empty() { String::new() } else { format!(": {}", r.fail) }))
+            "FAIL RED"
         }
         "merged" | "closed" if !heard.terminal => {
             heard.terminal = true;
-            (if r.result == "merged" { "MERGED" } else { "CLOSED" }, format!("{} #{n} {title} [{repo}]", r.result.to_uppercase()))
+            if r.result == "merged" { "MERGED" } else { "CLOSED" }
         }
         _ => {
             if *heard == Heard::default() {
@@ -378,8 +355,8 @@ fn hear(carry: &mut Carry, r: &PrResult) -> Option<Said> {
             return None;
         }
     };
-    let mut said = Said { lines: vec![line], ..Said::default() };
-    said.change(repo, n, state, "");
+    let mut said = Said::default();
+    said.change(&r.repo, n, state, "");
     Some(said)
 }
 
@@ -410,11 +387,10 @@ fn deploys(repo: &str, obs: &RepoObs, now: u64, giveup: u64, rc: &mut RepoCarry,
 fn completed(repo: &str, d: &Deploy, run: &Run, say: &mut Said) {
     let verdict = if run.conclusion == "success" { "DEPLOYED" } else { "DEPLOY FAILED" };
     let (n, title, sha, concl) = (d.n, &d.title, &d.sha, &run.conclusion);
-    let (subject, headline, commit, line) = if n == 0 {
-        let named = format!("{verdict} [{repo}] {}", short(sha));
-        (named.clone(), format!("{verdict}: [{repo}]"), "Commit", named)
+    let (subject, headline, commit) = if n == 0 {
+        (format!("{verdict} [{repo}] {}", short(sha)), format!("{verdict}: [{repo}]"), "Commit")
     } else {
-        (format!("{verdict} #{n} [{repo}] {}", short(sha)), format!("{verdict}: PR #{n} {title} [{repo}]"), "Merge", format!("{verdict} #{n} {title} [{repo}]"))
+        (format!("{verdict} #{n} [{repo}] {}", short(sha)), format!("{verdict}: PR #{n} {title} [{repo}]"), "Merge")
     };
     if verdict == "DEPLOY FAILED" {
         say.notes.push(Note {
@@ -422,7 +398,6 @@ fn completed(repo: &str, d: &Deploy, run: &Run, say: &mut Said) {
             body: format!("{headline}\n{commit}: {sha}\nRun: {concl} in {}m{}s\n{}\n{}", run.secs / 60, run.secs % 60, run.url, beads_block(&d.beads.join("\n"))),
         });
     }
-    say.lines.push(format!("{line}: {concl} in {}s {}", run.secs, run.url));
     if n != 0 {
         say.change(repo, n, verdict, sha);
     }
@@ -432,14 +407,13 @@ fn completed(repo: &str, d: &Deploy, run: &Run, say: &mut Said) {
 fn not_live(repo: &str, d: &Deploy, observed: &str, obs: &RepoObs, say: &mut Said) {
     let commit = short(&d.sha);
     let headline = format!("NOT LIVE [{repo}] {commit}: {observed}");
-    let (tag, pr, aside) = if d.n == 0 {
-        (String::new(), String::new(), String::new())
+    let (tag, pr) = if d.n == 0 {
+        (String::new(), String::new())
     } else {
-        (format!(" #{}", d.n), format!("PR #{} {}\n", d.n, d.title), format!(" (PR #{} {})", d.n, d.title))
+        (format!(" #{}", d.n), format!("PR #{} {}\n", d.n, d.title))
     };
     let declared = obs.declared.get(&d.sha).map(|text| format!("Declared deploy: {text}\n")).unwrap_or_default();
     say.notes.push(Note { subject: format!("NOT LIVE{tag} [{repo}] {commit}"), body: format!("{headline}\n{pr}{declared}{}", beads_block(&d.beads.join("\n"))) });
-    say.lines.push(format!("{headline}{aside}"));
 }
 
 /// The messages a snapshot calls for, and the state to carry into the next tick.
@@ -455,20 +429,10 @@ pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carr
             follow_tip(obs, now, &mut rc);
         }
         deploys(repo, obs, now, cfg.deploy_giveup_secs, &mut rc, &mut say);
-        if let Some(found) = &obs.strays {
-            for b in found.iter().filter(|b| !rc.strays.contains(b)) {
-                say.lines.push(format!("⚠ BRANCH {b}: no PR [{repo}]"));
-            }
-            rc.strays = found.clone();
-        }
         c.repos.insert(repo.clone(), rc);
     }
     c.repos.retain(|repo, _| snap.repos.iter().any(|(observed, _)| observed == repo));
     (c, say)
-}
-
-fn inbox(m: &str, now: u64) -> Command {
-    Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", now, runtime::event::fnv1a(m)), format!("{} [watch:{NAME}] {m}", iso8601(now)), DEADLINE_MS))
 }
 
 fn publication(said: &Said, now: u64) -> Option<Command> {
@@ -507,7 +471,6 @@ impl Handler for PrNotify {
                 cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
             }
             cmds.extend(publication(&said, now));
-            cmds.extend(said.lines.into_iter().map(|m| inbox(&m, now)));
             return cmds;
         }
         if ev.kind.tag == TICK {
@@ -524,13 +487,12 @@ impl Handler for PrNotify {
         let now = ev.at / 1000;
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let (next, say) = decide(self, &carry, &snap, now);
-        ctx.event().set("pr_notify.said", (say.lines.len() + say.notes.len()) as u64);
+        ctx.event().set("pr_notify.said", (say.changes.len() + say.notes.len()) as u64);
         let mut cmds = vec![];
         if next != carry {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
         cmds.extend(publication(&say, now));
-        cmds.extend(say.lines.into_iter().map(|m| inbox(&m, now)));
         for n in say.notes {
             let input = serde_json::to_string(&n).unwrap_or_default();
             cmds.push(Command::Effect(EffectSpec::keyed(OPERATOR_NOTE, format!("{NAME}:note:{now}:{:016x}", runtime::event::fnv1a(&input)), input, DEADLINE_MS)));
@@ -559,6 +521,11 @@ mod tests {
         RepoObs { open: Some(prs), ..RepoObs::default() }
     }
 
+    /// Each PR change told, in order.
+    fn states(say: &Said) -> Vec<(u64, &'static str)> {
+        say.changes.iter().map(|c| (c.pr, c.state)).collect()
+    }
+
     fn check(n: &str, s: &str, c: &str) -> (String, String, String) {
         (n.into(), s.into(), c.into())
     }
@@ -579,19 +546,19 @@ mod tests {
     #[test]
     fn a_pr_is_reported_on_change_only() {
         let (c, say) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(7, "pending", "")])), 1000);
-        assert_eq!(say.lines, ["OPENED #7 t7 [r]"]);
-        assert!(decide(&cfg(), &c, &one(open(vec![pr(7, "pending", "")])), 1090).1.lines.is_empty());
+        assert_eq!(states(&say), [(7, "OPENED")]);
+        assert!(decide(&cfg(), &c, &one(open(vec![pr(7, "pending", "")])), 1090).1.changes.is_empty());
         let (c, say) = decide(&cfg(), &c, &one(open(vec![pr(7, "red", "build,lint")])), 1180);
-        assert_eq!(say.lines, ["FAIL RED #7 t7 [r]: build,lint"]);
-        assert_eq!(decide(&cfg(), &c, &one(open(vec![pr(7, "green", "")])), 1270).1.lines, ["GREEN #7 t7 [r]: lands automatically"]);
+        assert_eq!(states(&say), [(7, "FAIL RED")]);
+        assert_eq!(states(&decide(&cfg(), &c, &one(open(vec![pr(7, "green", "")])), 1270).1), [(7, "GREEN")]);
     }
 
     // covers: UC-operator-channel-38
     #[test_id(tr89u3c)]
     #[test]
-    fn a_pr_first_seen_resolved_gets_opened_and_its_verdict() {
+    fn a_pr_first_seen_resolved_gets_its_verdict() {
         let (_, say) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(1, "red", "x")])), 1000);
-        assert_eq!(say.lines, ["OPENED #1 t1 [r]", "FAIL RED #1 t1 [r]: x"]);
+        assert_eq!(states(&say), [(1, "FAIL RED")]);
     }
 
     // covers: UC-operator-channel-38
@@ -608,14 +575,14 @@ mod tests {
     fn a_pr_that_left_the_open_list_is_tracked_until_the_forge_says_what_became_of_it() {
         let (c, _) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(7, "pending", "")])), 1000);
         let (c, say) = decide(&cfg(), &c, &one(open(vec![])), 1090);
-        assert_eq!((c.repos["r"].prs.len(), say.lines.len()), (1, 0));
+        assert_eq!((c.repos["r"].prs.len(), say.changes.len()), (1, 0));
         let mut gone = open(vec![]);
         gone.finals.insert(7, Final { state: "OPEN".into(), ..Final::default() });
         assert_eq!(decide(&cfg(), &c, &one(gone), 1180).0.repos["r"].prs.len(), 1);
         let mut closed = open(vec![]);
         closed.finals.insert(7, Final { state: "CLOSED".into(), ..Final::default() });
         let (c, say) = decide(&cfg(), &c, &one(closed), 1270);
-        assert_eq!((say.lines, c.repos["r"].prs.len()), (vec!["CLOSED #7 t7 [r]".to_string()], 0));
+        assert_eq!((states(&say), c.repos["r"].prs.len()), (vec![(7, "CLOSED")], 0));
     }
 
     fn merged_carry() -> (Carry, Said) {
@@ -629,7 +596,7 @@ mod tests {
     #[test]
     fn a_merge_mails_nothing_and_queues_its_deploy_once() {
         let (c, say) = merged_carry();
-        assert_eq!(say.lines, ["MERGED #7 t7 [r]"]);
+        assert_eq!(states(&say), [(7, "MERGED")]);
         assert!(say.notes.is_empty(), "{:?}", say.notes);
         assert_eq!(c.repos["r"].deploys.len(), 1);
         assert_eq!(say.topics(1090)["pr/r/7"]["state"], "MERGED");
@@ -648,7 +615,7 @@ mod tests {
     fn a_deploy_is_reported_when_its_run_completes() {
         let (c, _) = merged_carry();
         let (after, say) = decide(&cfg(), &c, &one(answered("0123456789abcdef", completed("failure", 125))), 1100);
-        assert_eq!(say.lines, ["DEPLOY FAILED #7 t7 [r]: failure in 125s http://u"]);
+        assert_eq!(states(&say), [(7, "DEPLOY FAILED")]);
         assert_eq!(say.notes[0].body, "DEPLOY FAILED: PR #7 t7 [r]\nMerge: 0123456789abcdef\nRun: failure in 2m5s\nhttp://u\n\nBeads:\n- bead sp-aaa — one\n");
         assert!(after.repos["r"].deploys.is_empty());
     }
@@ -661,7 +628,6 @@ mod tests {
         let (c, say) = decide(&cfg(), &c, &waiting(), 1190);
         assert_eq!((c.repos["r"].deploys.len(), say), (1, Said::default()), "waiting is not giving up");
         let (c, say) = decide(&cfg(), &c, &waiting(), 1191);
-        assert_eq!(say.lines, ["NOT LIVE [r] 012345678: no completed deploy.yml run for 012345678 after 101s (PR #7 t7)"]);
         assert_eq!(say.notes.len(), 1);
         assert_eq!(say.notes[0].subject, "NOT LIVE #7 [r] 012345678");
         assert_eq!(say.notes[0].body, "NOT LIVE [r] 012345678: no completed deploy.yml run for 012345678 after 101s\nPR #7 t7\n\nBeads:\n- bead sp-aaa — one\n");
@@ -674,7 +640,7 @@ mod tests {
     fn a_repo_without_deploy_yml_is_not_live_at_once() {
         let (c, _) = merged_carry();
         let (c, say) = decide(&cfg(), &c, &one(answered("0123456789abcdef", DeployRun::NoWorkflow)), 1091);
-        assert_eq!(say.lines, ["NOT LIVE [r] 012345678: no deploy.yml on o/r (PR #7 t7)"]);
+        assert!(say.notes[0].body.starts_with("NOT LIVE [r] 012345678: no deploy.yml on o/r\nPR #7 t7\n"), "{:?}", say.notes);
         assert!(c.repos["r"].deploys.is_empty());
     }
 
@@ -694,7 +660,6 @@ mod tests {
         assert_eq!(c.repos["r"].deploys.iter().map(|d| (d.sha.as_str(), d.n)).collect::<Vec<_>>(), [(NEW, 0)]);
         assert!(carried_topics(&c).is_empty(), "no PR, no PR topic");
         let (c, say) = decide(&cfg(), &c, &at_tip(NEW, answered(NEW, completed("success", 61))), 1180);
-        assert_eq!(say.lines, ["DEPLOYED [r] 70bf904e0: success in 61s http://u"]);
         assert!(say.notes.is_empty(), "a successful deploy mails nothing: {:?}", say.notes);
         assert!(say.changes.is_empty());
         let (c, say) = decide(&cfg(), &c, &at_tip(NEW, open(vec![])), 1270);
@@ -713,7 +678,7 @@ mod tests {
         let (c, _) = decide(&cfg(), &Carry::default(), &at_tip(OLD, open(vec![pr(7, "green", "")])), 1000);
         let (c, _) = decide(&cfg(), &c, &at_tip(OLD, merged_at(NEW)), 1090);
         let (c, say) = decide(&cfg(), &c, &at_tip(OLD, answered(NEW, completed("success", 1))), 1180);
-        assert_eq!((say.lines.len(), say.lines[0].starts_with("DEPLOYED "), say.notes.len()), (1, true, 0), "{:?}", say.lines);
+        assert_eq!((states(&say), say.notes.len()), (vec![(7, "DEPLOYED")], 0));
         let (c, say) = decide(&cfg(), &c, &at_tip(NEW, open(vec![])), 1270);
         assert_eq!((say, c.repos["r"].deploys.len()), (Said::default(), 0));
     }
@@ -747,19 +712,6 @@ mod tests {
         assert_eq!(c.repos["r"].deploys.iter().map(|d| d.n).collect::<Vec<_>>(), [7]);
     }
 
-    // covers: UC-operator-channel-38
-    #[test_id(tuoz8m2)]
-    #[test]
-    fn a_branch_without_a_pr_is_announced_once_while_it_stays() {
-        let obs = RepoObs { strays: Some(vec!["spira/x".into()]), ..open(vec![]) };
-        let (c, say) = decide(&cfg(), &Carry::default(), &one(obs.clone()), 1000);
-        assert_eq!(say.lines, ["⚠ BRANCH spira/x: no PR [r]"]);
-        let (c, say) = decide(&cfg(), &c, &one(obs), 1090);
-        assert!(say.lines.is_empty());
-        let gone = RepoObs { strays: Some(vec![]), ..open(vec![]) };
-        assert!(decide(&cfg(), &c, &one(gone), 1180).0.repos["r"].strays.is_empty());
-    }
-
     #[test_id(thfg543)]
     #[test]
     fn the_carry_of_a_repo_no_longer_observed_is_dropped() {
@@ -773,8 +725,8 @@ mod tests {
         PrResult { repo: "r".into(), pr, result: what.into(), title: "event".into(), fail: String::new() }
     }
 
-    fn heard(c: &mut Carry, r: &PrResult) -> Option<String> {
-        hear(c, r).map(|said| said.lines.join("\n"))
+    fn heard(c: &mut Carry, r: &PrResult) -> Option<&'static str> {
+        hear(c, r).map(|said| said.changes[0].state)
     }
 
     #[test_id(ta3tsxc)]
@@ -820,7 +772,7 @@ mod tests {
     #[test]
     fn a_terminal_hand_off_is_dropped_at_the_first_answered_poll_that_has_no_such_pr() {
         let mut c = Carry::default();
-        assert_eq!(heard(&mut c, &result(9, "merged")).as_deref(), Some("MERGED #9 event [r]"));
+        assert_eq!(heard(&mut c, &result(9, "merged")), Some("MERGED"));
         assert_eq!(heard(&mut c, &result(9, "closed")), None, "one terminal line per PR");
         assert_eq!(c.repos["r"].said.len(), 1);
         assert!(c.repos["r"].prs.is_empty(), "a hand-off adds no PR to ask about");
@@ -832,11 +784,11 @@ mod tests {
     #[test]
     fn a_red_said_by_hand_off_suppresses_one_poll_red_and_a_held_title_wins() {
         let mut c = Carry::default();
-        assert_eq!(heard(&mut c, &result(7, "red")).as_deref(), Some("FAIL RED #7 event [r]"));
+        assert_eq!(heard(&mut c, &result(7, "red")), Some("FAIL RED"));
         let (c, say) = decide(&cfg(), &c, &one(open(vec![pr(7, "red", "x")])), 1000);
-        assert_eq!(say.lines, ["OPENED #7 t7 [r]"], "the red was said already, the open was not");
+        assert_eq!(states(&say), [(7, "FAIL RED")]);
         let mut c = c;
         assert_eq!(heard(&mut c, &result(7, "red")), None, "the poll holds it red");
-        assert_eq!(heard(&mut c, &result(7, "merged")).as_deref(), Some("MERGED #7 t7 [r]"));
+        assert_eq!(heard(&mut c, &result(7, "merged")), Some("MERGED"));
     }
 }

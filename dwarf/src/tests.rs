@@ -475,22 +475,23 @@ pub(crate) mod verdict_run {
 
     struct Appends(Mutex<Vec<String>>);
     impl Exec for Appends {
-        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
-            if prog == "inbox-triage" {
-                self.0.lock().unwrap().push(args[1..].join(" "));
+        fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if prog == "spira-pub" {
+                assert_eq!(args, ["--as", "dwarf", "--topic", "watch/dwarf/event", "--class", "chatter"]);
+                let report: spira_pub::report::Report = serde_json::from_slice(&stdin.unwrap()).unwrap();
+                self.0.lock().unwrap().push(report.text);
             }
             Out::ok("")
         }
     }
 
-    /// The inbox lines `report_refused_submit` appends for `bead` at `now`, over an inbox file
-    /// already holding `inbox`.
-    fn refused_submit(bead: &str, now: i64, inbox: &str, reason: &str) -> Vec<String> {
-        let dir = testkit::TempDir::new("dwarf-inbox");
-        let log = dir.path().join("inbox.log");
-        std::fs::write(&log, inbox).unwrap();
+    /// The reports `report_refused_submit` publishes for `bead` at `now`, over a refused-submit
+    /// log already holding `logged`.
+    fn refused_submit(bead: &str, now: i64, logged: &str, reason: &str) -> Vec<String> {
+        let dir = testkit::TempDir::new("dwarf-refused");
+        std::fs::write(dir.path().join("dwarf-submit-refused.log"), logged).unwrap();
         let mut vars = super::complete_vars();
-        vars.insert("SPIRA_CONCIERGE_INBOX".into(), log.display().to_string());
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
         let exec = Appends(Default::default());
         with_run_over(vars, &NoBd, Dirty(vec![]), &exec, &move || now, &Seams(Default::default()), "", |r| r.report_refused_submit(bead, reason));
         let got = exec.0.lock().unwrap().clone();
@@ -1013,7 +1014,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(tkuu7yj)]
     #[test]
-    fn a_no_progress_end_on_a_refused_submit_says_so_in_the_inbox() {
+    fn a_no_progress_end_on_a_refused_submit_is_reported() {
         let lines = refused_submit("sp-a", T0, "", REFUSED);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("SUBMIT REFUSED sp-a: The work is finished and checked, but work submit refuses: spira-lc content: cannot tell"), "{lines:?}");

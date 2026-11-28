@@ -1,0 +1,102 @@
+//! One report of a single act, as chatter on `watch/<writer>/event`, and which broker a writer
+//! publishes on.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ports::{SeededRng, WallClock};
+
+use crate::{Class, Options, PubError, Publisher};
+
+/// Which broker a writer publishes on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Bus {
+    /// The one the configuration names.
+    #[default]
+    Configured,
+    /// The one on this socket.
+    At(PathBuf),
+    /// None: nothing is published.
+    Off,
+}
+
+impl Bus {
+    /// A publisher called `name`.
+    pub fn publisher(&self, name: &str) -> Result<Publisher, PubError> {
+        match self {
+            Bus::Configured => Publisher::new(name),
+            Bus::At(socket) => Publisher::with(name, Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(u64::from(std::process::id()))))),
+            Bus::Off => Err(PubError::Config("this writer publishes on no broker".into())),
+        }
+    }
+}
+
+/// How long a writer that is about to exit gives the broker to take what it published.
+pub const FLUSH: Duration = Duration::from_secs(2);
+
+/// A report's level: the most urgent priority word in its text, else `P2`.
+pub fn level(text: &str) -> &str {
+    text.split_whitespace().filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3")).min().unwrap_or("P2")
+}
+
+/// One report of a single act: the payload of `watch/<writer>/event`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub level: String,
+    pub text: String,
+    /// Epoch seconds.
+    pub at: u64,
+}
+
+impl Report {
+    pub fn new(text: &str, at: u64) -> Report {
+        Report { level: level(text).to_string(), text: text.to_string(), at }
+    }
+}
+
+/// One writer of reports: where it publishes and the name it publishes as.
+#[derive(Debug, Clone)]
+pub struct Reporter {
+    pub bus: Bus,
+    pub name: String,
+}
+
+impl Reporter {
+    /// `name` on the configured broker.
+    pub fn new(name: &str) -> Reporter {
+        Reporter { bus: Bus::Configured, name: name.to_string() }
+    }
+
+    /// One report as chatter on `watch/<name>/event`. `Err` is a report the broker did not take;
+    /// it is already logged.
+    pub fn report(&self, text: &str, at: u64) -> Result<(), String> {
+        let topic = format!("watch/{}/event", self.name);
+        let sent = self.bus.publisher(&self.name).and_then(|p| {
+            p.publish(Class::Chatter, &topic, &serde_json::json!(Report::new(text, at)))?;
+            p.flush(FLUSH)
+        });
+        sent.map_err(|e| {
+            let why = format!("{topic} not delivered: {e}");
+            eprintln!("{why}");
+            why
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_takes_the_most_urgent_priority_word_in_its_text() {
+        assert_eq!(level("P2 stall, then P0 outage"), "P0");
+        assert_eq!(level("no priority here, P9 neither"), "P2");
+    }
+
+    #[test]
+    fn a_writer_on_no_broker_says_its_report_went_nowhere() {
+        let off = Reporter { bus: Bus::Off, name: "w".into() };
+        assert!(off.report("text", 1).unwrap_err().starts_with("watch/w/event not delivered"));
+    }
+}

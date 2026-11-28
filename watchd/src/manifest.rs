@@ -20,7 +20,6 @@ pub const KEYS: &[&str] = &[
     "SPIRA_WIKI",
     "SPIRA_VIEW",
     "SPIRA_VIEW_SESSION",
-    "SPIRA_CONCIERGE_INBOX",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,7 +280,7 @@ mod tests {
 
     fn shipped_resolver(root: &testkit::TempDir) -> MapResolver<'static> {
         let at = |rel: &str| root.join(rel).display().to_string();
-        resolver(&[("SPIRA_HOME", &at("h")), ("SPIRA_RUN", &at("run")), ("SPIRA_DB", &at("db")), ("SPIRA_CONCIERGE_INBOX", &at("run/inbox")), ("SPIRA_COCKPIT", &at("c"))])
+        resolver(&[("SPIRA_HOME", &at("h")), ("SPIRA_RUN", &at("run")), ("SPIRA_DB", &at("db")), ("SPIRA_COCKPIT", &at("c"))])
     }
 
     fn parse(text: &str, r: &dyn Resolver) -> (Vec<Row>, Vec<String>) {
@@ -306,7 +305,7 @@ mod tests {
         assert!(faults.is_empty(), "{faults:?}");
         let daemons: Vec<&str> = rows.iter().filter(|r| r.kind == Kind::Daemon).map(|r| r.name.as_str()).collect();
         assert!(daemons.is_empty(), "daemon rows left: {daemons:?}");
-        assert!(rows.iter().any(|r| r.name == "concierge-inbox" && r.kind == Kind::Log), "positive control: the read contract rows were parsed");
+        assert!(rows.iter().any(|r| r.name == "perf-watch" && r.kind == Kind::Log), "positive control: the read contract rows were parsed");
     }
 
     #[test_id(toeka4w)]

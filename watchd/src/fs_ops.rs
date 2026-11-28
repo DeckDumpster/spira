@@ -12,10 +12,13 @@ use std::path::Path;
 /// is harmless: the next write always ends in `\n`, so it self-corrects on the next line.
 pub fn total_lines(path: &Path) -> u64 {
     let Ok(bytes) = fs::read(path) else { return 0 };
-    inbox_rules::count_lines(&bytes)
+    bytes.iter().filter(|b| **b == b'\n').count() as u64
 }
 
-pub use inbox_rules::read_pos;
+/// The position the cursor file holds in a log of `total` lines.
+pub fn read_pos(cursor_file: &Path, total: u64) -> u64 {
+    crate::cursor::clamp_pos(fs::read_to_string(cursor_file).ok().and_then(|c| crate::cursor::parse_cursor(&c)), total)
+}
 
 pub fn write_pos(cursor_file: &Path, pos: u64) -> std::io::Result<()> {
     if let Some(dir) = cursor_file.parent() {

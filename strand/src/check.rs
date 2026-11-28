@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use inbox_rules::Sink;
+use spira_pub::report::Reporter;
 
 use crate::classify::{Facts, Partition, Store};
 use crate::config::Config;
@@ -404,12 +404,12 @@ pub fn decide(r: &AgedRow, dry: bool, strand_grace: i64) -> Step {
 }
 
 pub fn check(cfg: &Config, c: Classified, dry: bool) -> i32 {
-    check_into(cfg, &spira_store::lc_call::LcClient::configured(), &Sink::configured("strand"), c, dry)
+    check_into(cfg, &spira_store::lc_call::LcClient::configured(), &Reporter::new("strand"), c, dry)
 }
 
-/// [`check`] over a given store door and Concierge inbox.
-pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, inbox: &Result<Sink, String>, c: Classified, dry: bool) -> i32 {
-    check_raising(cfg, door, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, inbox, part, kind, id, detail, action))
+/// [`check`] over a given store door and reporter.
+pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool) -> i32 {
+    check_raising(cfg, door, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, reporter, part, kind, id, detail, action))
 }
 
 type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) + 'a;
@@ -690,30 +690,20 @@ fn tail_lines(path: Option<&Path>, n: usize) -> String {
     }
 }
 
-fn inbox_line(title: &str, detail: &str, action: &str) -> String {
-    format!("[strand] {title}: {detail} — {action}")
+fn report_line(title: &str, detail: &str, action: &str) -> String {
+    format!("[strand] {title}: {detail} — {action}").replace('\n', " ")
 }
 
-fn escalate_to_inbox(inbox: &Result<Sink, String>, title: &str, detail: &str, action: &str) {
-    let sink = match inbox {
-        Ok(sink) => sink,
-        Err(e) => {
-            warn(&format!("check: the concierge inbox cannot be written ({e}) — the unrostered row reached no one"));
-            return;
-        }
-    };
-    let now = timefmt::now();
-    let text = inbox_line(title, detail, action).replace('\n', " ");
-    if let Err(e) = sink.record(&format!("{} {text}", timefmt::utc_stamp(now))) {
-        warn(&format!("check: the concierge inbox: {e}"));
+fn report_escalation(reporter: &Reporter, title: &str, detail: &str, action: &str) {
+    if let Err(e) = reporter.report(&report_line(title, detail, action), u64::try_from(timefmt::now()).unwrap_or(0)) {
+        warn(&format!("check: the unrostered row reached no one: {e}"));
     }
-    sink.report(&text, u64::try_from(now).unwrap_or(0));
 }
 
-fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, id: &str, detail: &str, action: &str) {
+fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str, detail: &str, action: &str) {
     let title = title_for(part, kind, id);
     if part == crate::unrostered::PART {
-        escalate_to_inbox(inbox, &title, detail, action);
+        report_escalation(reporter, &title, detail, action);
         return;
     }
     let bead = if id.is_empty() || id == "-" { None } else { match spira_store::lc_call::LcClient::configured() {
@@ -763,8 +753,8 @@ mod tests {
 
     #[test_id(t576zgl)]
     #[test]
-    fn the_inbox_line_names_the_row_and_its_action() {
-        let l = inbox_line("Spira: sp-x is stranded (unrostered)", "no persona", "roster it");
+    fn the_report_line_names_the_row_and_its_action() {
+        let l = report_line("Spira: sp-x is stranded (unrostered)", "no persona", "roster it");
         assert!(l.contains("sp-x") && l.contains("no persona") && l.contains("roster it"), "{l}");
     }
 

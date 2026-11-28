@@ -20,7 +20,10 @@ pub fn logfile(run: &str, name: &str, kind: Kind, target: &str) -> Option<PathBu
     }
 }
 
-pub use inbox_rules::cursorfile;
+/// Where watchd keeps the count of lines its row `name` has been read.
+pub fn cursorfile(run: &str, name: &str) -> PathBuf {
+    watchd_dir(run).join(format!("{name}.cursor"))
+}
 
 pub fn tail_lockfile(run: &str, name: &str) -> PathBuf {
     watchd_dir(run).join(format!("{name}.tail.lock"))

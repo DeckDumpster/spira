@@ -2,23 +2,24 @@
 //! A strand escalation as one chatter report on `watch/strand/event`, against a real broker.
 #[macro_use]
 extern crate spira_test_id;
-#[path = "../../inbox-rules/tests/support/announced.rs"]
-#[allow(dead_code)]
-mod support;
 
 use serde_json::Value;
+use spira_pub::report::{Bus, Reporter};
 use strand::check::{check_into, Classified};
 use strand::config::Config;
 use strand::model::{Disposition, PartRow, Row};
-use support::sink;
 use testkit::broker::{Broker, Subscriber};
 
-fn escalate(d: &testkit::TempDir, inbox: &inbox_rules::Sink) -> i32 {
+fn on(broker: &Broker) -> Reporter {
+    Reporter { bus: Bus::At(broker.socket().to_path_buf()), name: "strand".into() }
+}
+
+fn escalate(d: &testkit::TempDir, writer: &Reporter) -> i32 {
     let cfg = Config { run: Some(d.path().to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
     let row = Row::new("unrostered", "sp-x", Disposition::Escalate, "no persona".into(), "roster it".into());
     let rows = vec![PartRow { part: strand::unrostered::PART.into(), row }];
     let door = Err("no store in this test".to_string());
-    check_into(&cfg, &door, &Ok(inbox.clone()), Classified { rows, watching: Vec::new(), live: Vec::new() }, false)
+    check_into(&cfg, &door, writer, Classified { rows, watching: Vec::new(), live: Vec::new() }, false)
 }
 
 const LINE: &str = "[strand] Spira: sp-x is stranded (unrostered): no persona â€” roster it";
@@ -27,18 +28,15 @@ const LINE: &str = "[strand] Spira: sp-x is stranded (unrostered): no persona â€
 #[test]
 fn an_escalation_is_one_unretained_report() {
     let (mut broker, control) = (Broker::up(), testkit::TempDir::new("strand-topic-control"));
-    let inbox = sink(&control, &broker, "strand");
     broker.stop();
-    assert_eq!(escalate(&control, &inbox), 0, "a stopped broker costs the check nothing");
-    let written = std::fs::read_to_string(&inbox.inbox).unwrap();
-    assert!(written.ends_with(&format!("Z {LINE}\n")), "{written}");
+    assert_eq!(escalate(&control, &on(&broker)), 0, "a stopped broker costs the check nothing");
     broker.restart();
 
     let d = testkit::TempDir::new("strand-topic");
-    let inbox = sink(&d, &broker, "strand");
+    let writer = on(&broker);
     let mut live = Subscriber::to_v5(broker.socket(), &["watch/#"]);
 
-    assert_eq!(escalate(&d, &inbox), 0);
+    assert_eq!(escalate(&d, &writer), 0);
 
     let got = live.recv();
     assert_eq!((got.topic.as_str(), got.retain), ("watch/strand/event", false));

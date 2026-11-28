@@ -1,15 +1,12 @@
-//! CLAIMS lines for the Concierge inbox: a live item reaching its 4th builder claim, and every
-//! fourth after, with how each kept earlier builder session ended. The watcher only reports; the
-//! count and the end reasons are the lifecycle row's, read through the store's live list. Each
-//! live item at or past that first count is also held on `watch/claim-count/<id>`.
-
-use std::collections::BTreeMap;
+//! CLAIMS: each live item at or past its 4th builder claim, with how each kept earlier builder
+//! session ended, held on `watch/claim-count/<id>`. The watcher only reports; the count and the
+//! end reasons are the lifecycle row's, read through the store's live list.
 
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use super::{carried, iso8601, INBOX_APPEND};
+use super::carried;
 use crate::watch_topics::{self, Change, Published};
 
 pub const STREAM: &str = "watch.claim-count";
@@ -17,9 +14,8 @@ pub const TICK: EventKindTag = "claim-count.tick";
 pub const STATE: EventKindTag = "claim-count.state";
 pub const OBSERVE: &str = "claim-count.observe";
 pub const NAME: &str = "claim-count";
-const ROW_PARTS: &[Part] = &[Part::Field("seeded"), Part::Map { name: "paged", drop: &[] }, Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[Part] = &[Part::Map { name: "published", drop: &[] }];
 const OBSERVE_DEADLINE_MS: u64 = 30_000;
-const APPEND_DEADLINE_MS: u64 = 10_000;
 /// How many session ends a row keeps (`lifecycle::bead::SESSION_ENDS_KEPT`).
 const ENDS_KEPT: u32 = 8;
 
@@ -41,13 +37,10 @@ pub struct Snapshot {
     pub rows: Vec<Claims>,
 }
 
-/// Carried between ticks: whether the first pass has run, each live item's claim count as of
-/// the last tick that saw it, and what is held on the broker.
+/// Carried between ticks: what is held on the broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub seeded: bool,
-    pub paged: BTreeMap<String, u32>,
     pub published: Published,
 }
 
@@ -62,28 +55,7 @@ fn line(c: &Claims) -> String {
     format!("CLAIMS {}: claimed by a builder {} times and not landed; earlier sessions: {}{cut}", c.id, c.n, ends.join("; "))
 }
 
-/// The lines a snapshot calls for, and the carry into the next tick.
-pub fn decide(carry: &Carry, snap: &Snapshot, every: u32) -> (Carry, Vec<Claims>) {
-    let seen: BTreeMap<String, u32> = snap.rows.iter().map(|r| (r.id.clone(), r.n)).collect();
-    if !carry.seeded {
-        return (Carry { seeded: true, paged: seen, published: carry.published.clone() }, vec![]);
-    }
-    let every = every.max(1);
-    let mut paged = BTreeMap::new();
-    let mut out = vec![];
-    for r in &snap.rows {
-        let before = carry.paged.get(&r.id).copied().unwrap_or(0);
-        if r.n >= every && r.n / every > before / every {
-            out.push(r.clone());
-            paged.insert(r.id.clone(), r.n);
-        } else if let Some(b) = carry.paged.get(&r.id) {
-            paged.insert(r.id.clone(), *b);
-        }
-    }
-    (Carry { seeded: true, paged, published: carry.published.clone() }, out)
-}
-
-/// The pass's topics: every live item with at least `every` claims holds its page's line.
+/// The pass's topics: every live item with at least `every` claims holds its line.
 pub fn topics(published: &Published, snap: &Snapshot, every: u32, now_ms: u64) -> (Published, Option<Change>) {
     let over = snap.rows.iter().filter(|r| r.n >= every.max(1));
     watch_topics::settle(NAME, published, over.map(|r| (r.id.clone(), line(r))).collect(), now_ms)
@@ -130,18 +102,13 @@ impl Handler for ClaimCount {
             return vec![];
         };
         let carry: Carry = carried(view, &ev.stream, STATE);
-        let (mut next, due) = decide(&carry, &snap, self.every);
         let (published, change) = topics(&carry.published, &snap, self.every, ev.at);
-        next.published = published;
+        let next = Carry { published };
         ctx.event().set("claim_count.live", snap.rows.len() as u64);
-        let now = ev.at / 1000;
         let mut cmds = vec![];
         if next != carry {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
-        cmds.extend(due.iter().map(|c| {
-            Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:{}:{}", c.id, c.n), format!("{} [watch:{NAME}] {}", iso8601(now), line(c)), APPEND_DEADLINE_MS))
-        }));
         cmds.extend(change.map(|c| Command::Effect(watch_topics::effect(&c, ev.at))));
         cmds
     }
@@ -157,21 +124,6 @@ mod tests {
 
     fn snap(rows: &[(&str, u32)]) -> Snapshot {
         Snapshot { rows: rows.iter().map(|(i, n)| row(i, *n)).collect() }
-    }
-
-    #[test_id(t0chog6)]
-    #[test]
-    fn the_first_pass_pages_nothing_and_a_crossing_of_a_multiple_pages_once() {
-        let (c, out) = decide(&Carry::default(), &snap(&[("a", 9)]), 4);
-        assert!(out.is_empty() && c.seeded && c.paged["a"] == 9);
-        let (c, out) = decide(&c, &snap(&[("a", 9), ("b", 5)]), 4);
-        assert_eq!(out.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["b"]);
-        let (c, out) = decide(&c, &snap(&[("a", 12), ("b", 5)]), 4);
-        assert_eq!(out.len(), 1);
-        let (c2, out) = decide(&c, &snap(&[("a", 12), ("b", 7)]), 4);
-        assert!(out.is_empty() && c2 == c, "an idle tick changes nothing");
-        let (c3, _) = decide(&c, &snap(&[("a", 13)]), 4);
-        assert!(!c3.paged.contains_key("b"), "an item that left the live list leaves the carry");
     }
 
     fn set_and_clear(change: &Option<Change>) -> (Vec<&str>, Vec<&str>) {

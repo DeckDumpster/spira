@@ -18,7 +18,6 @@ pub const NO_VM_STOP_AFTER: u32 = 3;
 pub const REFUSAL_WINDOW_SECS: u64 = 1800;
 pub const REFUSAL_STOP_AFTER: u32 = 2;
 pub const PAUSE_LIFTS_MAX: u32 = 1;
-pub const OPEN_FAILED_PAGE_AFTER: u32 = 3;
 
 #[derive(Default, Clone, PartialEq, Debug)]
 pub struct State {
@@ -29,7 +28,6 @@ pub struct State {
     pub orphan_since: u64,
     pub redriven: String,
     pub pause_lifts: u32,
-    pub open_failed: u32,
 }
 
 /// Why a cut failed, decided where the failure is produced; the pacing reads the kind and never
@@ -105,7 +103,6 @@ pub struct Effects {
     /// The sha a `base:` pause is set for, in place of a clock-stamped `red:` one.
     pub base_pause: Option<String>,
     pub stop: bool,
-    pub pages: Vec<String>,
 }
 
 pub const BASE_RED_WORD: &str = "base-red";
@@ -160,7 +157,7 @@ pub fn hold(paused: bool, stopped: bool, cut_held: bool) -> Option<Hold> {
     }
 }
 
-pub fn advance(st: &State, outcome: &Outcome, repo: &str, detail: &str) -> (State, Effects) {
+pub fn advance(st: &State, outcome: &Outcome) -> (State, Effects) {
     let mut next = st.clone();
     let mut fx = Effects::default();
     match outcome {
@@ -173,66 +170,23 @@ pub fn advance(st: &State, outcome: &Outcome, repo: &str, detail: &str) -> (Stat
             next.infra = 0;
             next.no_vm = 0;
             fx.pause = true;
-            let again = if st.pause_lifts > 0 {
-                " (lifted once and red again — the clock will not lift it)"
-            } else {
-                ""
-            };
-            fx.pages.push(format!(
-                "ROUND RED {repo}{again} — attribute and eject, then batcher pause-lift --repo {repo} --by concierge --reason \"<why>\" ({detail})"
-            ));
         }
         Outcome::BaseRed { base } => {
             next.infra = 0;
             next.no_vm = 0;
             fx.base_pause = Some(base.clone());
-            fx.pages.push(format!(
-                "BASE RED {repo} at {base} — {detail}; no member is at fault: revert or fix the change named on main (law-a-landing-stop-is-reverted-first); rounds resume by themselves when the landing ref moves"
-            ));
         }
-        Outcome::StaleImage => {}
-        Outcome::AttributionFaulted => {
-            fx.pages.push(format!("ATTRIBUTION FAULTED {repo} — the round is left open, no member charged ({detail})"));
-        }
-        Outcome::LandRefused => {
-            fx.pages.push(format!("LANDING REFUSED {repo} — {detail}"));
-        }
+        Outcome::StaleImage | Outcome::AttributionFaulted | Outcome::LandRefused | Outcome::OpenFailed => {}
         Outcome::NoVm => {
             next.no_vm += 1;
-            if next.no_vm >= NO_VM_STOP_AFTER {
-                fx.stop = true;
-                fx.pages.push(format!("ROUNDS STOPPED {repo}: {} consecutive rounds could not run — no round VM, look before lifting the stop ({detail})", next.no_vm));
-            }
-        }
-        Outcome::OpenFailed => {
-            next.open_failed += 1;
-            if next.open_failed == OPEN_FAILED_PAGE_AFTER {
-                fx.pages.push(format!(
-                    "OPEN FAILED {repo} — the cut could not open a round: {} opens in a row failed; last: {detail}",
-                    next.open_failed
-                ));
-            }
+            fx.stop = next.no_vm >= NO_VM_STOP_AFTER;
         }
         Outcome::Infra => {
             next.infra += 1;
-            if next.infra >= STOP_AFTER {
-                fx.stop = true;
-                fx.pages.push(format!(
-                    "ROUNDS STOPPED {repo}: {} consecutive rounds produced no verdicts — VM/pool fault, look before lifting the stop ({detail})",
-                    next.infra
-                ));
-            }
+            fx.stop = next.infra >= STOP_AFTER;
         }
     }
     (next, fx)
-}
-
-/// A round opened: the run of failed opens is over.
-pub fn opened(st: &State) -> State {
-    State {
-        open_failed: 0,
-        ..st.clone()
-    }
 }
 
 /// What an open round with no driver is owed this pass.
@@ -409,17 +363,13 @@ impl Files {
                 .get("pause_lifts")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
-            open_failed: kv
-                .get("open_failed")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
         }
     }
     pub fn save(&self, st: &State) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let body = format!(
-            "infra={}\nno_vm={}\npaged_open={}\norphan={}\norphan_since={}\nredriven={}\npause_lifts={}\nopen_failed={}\n",
-            st.infra, st.no_vm, st.paged_open, st.orphan, st.orphan_since, st.redriven, st.pause_lifts, st.open_failed
+            "infra={}\nno_vm={}\npaged_open={}\norphan={}\norphan_since={}\nredriven={}\npause_lifts={}\n",
+            st.infra, st.no_vm, st.paged_open, st.orphan, st.orphan_since, st.redriven, st.pause_lifts
         );
         fs::write(self.dir.join("state"), body).map_err(|e| format!("rounds-pace state: {e}"))
     }
@@ -550,87 +500,23 @@ impl Files {
 pub struct Seams<'a> {
     pub repo: &'a str,
     pub now: u64,
-    pub inbox: &'a inbox_rules::Sink,
-    pub stamp: &'a dyn Fn(u64) -> String,
     pub redrive_after: u64,
     pub pause_lift_after: u64,
     /// The landing ref's sha now; a `base:` pause set at another sha is lifted.
     pub landing_head: Option<String>,
 }
 
-fn page(sm: &Seams, text: &str) -> Result<(), String> {
-    sm.inbox.record(&format!("{} [watch:rounds] {text}", (sm.stamp)(sm.now))).map(|_| ())
-}
-
-/// A round refused the same way again is paged once. `inbox` is absent when it is not configured.
-pub fn stop_on_repeat(run: &Path, inbox: Option<&inbox_rules::Sink>, repo: &str, batch: &str, msg: &str, now: u64, stamp: &str) {
+/// A round refused the same way again is said once.
+pub fn stop_on_repeat(run: &Path, repo: &str, batch: &str, msg: &str, now: u64) {
     if is_stale_image(msg) {
         return;
     }
     let files = Files::new(run, repo);
     match files.record_refusal(repo, &refusal_key(msg, batch), now) {
-        Ok(Some(page)) => {
-            println!("batcher {repo}: {page}");
-            if let Some(inbox) = inbox {
-                if let Err(e) = inbox.record(&format!("{stamp} [watch:rounds] {page}")) {
-                    eprintln!("batcher {repo}: the concierge inbox: {e}");
-                }
-            }
-        }
+        Ok(Some(said)) => println!("batcher {repo}: {said}"),
         Ok(None) => {}
         Err(e) => println!("batcher {repo}: could not record the refusal: {e}"),
     }
-}
-
-/// A held forge repo with CERTIFIED work says so in the Concierge inbox, once per change of the
-/// waiting set, so a hold nobody remembers cannot sit on landable work in silence.
-pub fn page_held(run: &Path, inbox: Option<&inbox_rules::Sink>, repo: &str, waiting: &[&str], stamp: &str) {
-    let marker = run.join("rounds-held").join(repo);
-    if waiting.is_empty() {
-        let _ = fs::remove_file(&marker);
-        return;
-    }
-    let ids = waiting.join(",");
-    if fs::read_to_string(&marker).ok().as_deref() == Some(ids.as_str()) {
-        return;
-    }
-    let Some(inbox) = inbox else {
-        return;
-    };
-    let wrote = inbox.record(&format!("{stamp} [watch:rounds] BATCHES HELD {repo}: SPIRA_BATCHER_FORGE_ENABLE=0 with CERTIFIED work waiting: {ids}"));
-    if wrote.is_ok() && marker.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) {
-        let _ = fs::write(&marker, &ids);
-    }
-}
-
-/// Pages the Concierge once per pause that has outlived `bound` seconds while the repo has work
-/// waiting; a lifted pause forgets the page so the next one pages afresh. A `hold:` pause is a
-/// person's decision and is never paged.
-pub fn page_stale_pause(
-    files: &Files,
-    sm: &Seams,
-    bound: u64,
-    waiting: impl FnOnce() -> bool,
-) -> Result<(), String> {
-    let marker = files.dir.join("pause-paged");
-    let Some(since) = files.pause_since() else {
-        let _ = fs::remove_file(&marker);
-        return Ok(());
-    };
-    let age = sm.now.saturating_sub(since);
-    if age <= bound
-        || fs::read_to_string(&marker).ok().as_deref() == Some(since.to_string().as_str())
-        || !waiting()
-    {
-        return Ok(());
-    }
-    let text = fs::read_to_string(files.pause_file()).unwrap_or_default();
-    let reason = match text.trim() {
-        t if t.is_empty() || t.starts_with("red:") => "a red round",
-        t => t,
-    };
-    page(sm, &format!("PAUSE UNATTENDED {}: {reason}, held {age}s with work waiting — attribute and eject, then batcher pause-lift --repo {} --by concierge --reason \"<why>\"", sm.repo, sm.repo))?;
-    fs::write(&marker, since.to_string()).map_err(|e| format!("{}: {e}", marker.display()))
 }
 
 /// One repo's paced cut. Returns the cut's own result so a failure still fails the pass.
@@ -667,14 +553,6 @@ pub fn paced(
                 sm.now.saturating_sub(since),
                 sm.pause_lift_after
             );
-            page(
-                sm,
-                &format!(
-                    "PAUSE LIFTED {} after {}s — cutting again; a second red stays paused",
-                    sm.repo,
-                    sm.now.saturating_sub(since)
-                ),
-            )?;
         }
     }
     if let Some(h) = hold(files.pause_file().exists(), files.stopped(), false) {
@@ -723,7 +601,6 @@ pub fn paced(
                         Ok(inc) => {
                             println!("batcher rounds: {}: round {id} is stranded ({why}) — filed {inc}", sm.repo);
                             next.paged_open = id.clone();
-                            page(sm, &format!("ROUND OPEN {} {id} with no driver — finish, eject or abandon it ({why}; incident {inc})", sm.repo))?;
                         }
                         Err(e) => println!("batcher rounds: {}: round {id} is stranded ({why}) — could not file the incident: {e}", sm.repo),
                     }
@@ -740,7 +617,7 @@ pub fn paced(
         Some((_, why)) if matches!(outcome, Outcome::BaseRed { .. }) => why.to_string(),
         _ => res.as_ref().err().map(|e| e.msg.clone()).unwrap_or_default(),
     };
-    let (next, fx) = advance(&st, &outcome, sm.repo, &detail);
+    let (next, fx) = advance(&st, &outcome);
     st = next;
     if fx.pause {
         files.stamp_pause(sm.now)?;
@@ -756,9 +633,6 @@ pub fn paced(
             ),
             sm.now,
         )?;
-    }
-    for p in &fx.pages {
-        page(sm, p)?;
     }
     files.save(&st)?;
     res

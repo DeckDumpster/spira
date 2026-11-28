@@ -1,14 +1,13 @@
 //! Declared operator overrides: `overrides.sh apply` holds every unlanded override in place and
 //! retires the ones whose bead reached the landing ref. It runs at boot, when the land leg ends
-//! (the only thing that moves the landing ref), and on a backstop tick. A pass that fails is
-//! said to the Concierge once per distinct failure, not once per pass.
+//! (the only thing that moves the landing ref), and on a backstop tick.
 //! Topic: a condition, retained on `watch/overrides/all` while the apply pass fails.
 
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use super::{answered_effect, carried, iso8601, lost_at_restart, INBOX_APPEND};
+use super::{answered_effect, carried, lost_at_restart};
 use crate::tasks::a::sentinel_pass::LANDING_UNIT;
 use crate::watch_topics::{self, Watched};
 
@@ -18,7 +17,7 @@ pub const STATE: EventKindTag = "overrides.state";
 pub const APPLY: &str = "overrides.apply";
 pub const NAME: &str = "overrides";
 
-const ROW_PARTS: &[Part] = &[Part::Field("said"), Part::Field("watch")];
+const ROW_PARTS: &[Part] = &[Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 120_000;
 
@@ -27,11 +26,10 @@ pub struct Overrides {
     pub interval_ms: u64,
 }
 
-/// The failure already said; empty while passes succeed.
+/// Carried between ticks: what is held on the broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub said: String,
     pub watch: Watched,
 }
 
@@ -42,14 +40,6 @@ impl Overrides {
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("overrides/boot", STREAM, EventKind::new(TICK, ""))
-    }
-}
-
-pub fn decide(carry: &Carry, failure: Option<&str>) -> (Carry, Option<String>) {
-    match failure {
-        None => (Carry { said: String::new(), watch: carry.watch.clone() }, None),
-        Some(f) if f == carry.said => (carry.clone(), None),
-        Some(f) => (Carry { said: f.to_string(), watch: carry.watch.clone() }, Some(failed_line(f))),
     }
 }
 
@@ -94,16 +84,13 @@ impl Handler for Overrides {
             Some("timed out".to_string())
         };
         let carry = carried::<Carry>(view, &ev.stream, STATE);
-        let (mut next, say) = decide(&carry, failure.as_deref());
-        let failing = (!next.said.is_empty()).then(|| carry.watch.kept(&watch_topics::digest_id("failed/", &next.said), "all", || failed_line(&next.said)));
+        let mut next = carry.clone();
+        let failing = failure.as_deref().map(|why| carry.watch.kept(&watch_topics::digest_id("failed/", why), "all", || failed_line(why)));
         let change = next.watch.pass(NAME, failing.into_iter().collect(), ev.at);
         ctx.event().set("overrides.failed", u64::from(failure.is_some()));
         let mut cmds = vec![];
         if next != carry {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
-        }
-        if let Some(m) = say {
-            cmds.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", ev.at / 1000, runtime::event::fnv1a(&m)), format!("{} [watch:{NAME}] {m}", iso8601(ev.at / 1000)), 10_000)));
         }
         cmds.extend(change.map(Command::Effect));
         cmds
@@ -114,18 +101,6 @@ impl Handler for Overrides {
 mod tests {
     use super::*;
     use runtime::Executor;
-
-    #[test_id(tepmef1)]
-    #[test]
-    fn a_failure_is_said_once_until_it_changes_or_clears() {
-        let (c, say) = decide(&Carry::default(), Some("bead sp-x is not in the store"));
-        assert!(say.is_some_and(|m| m.contains("sp-x")));
-        assert!(decide(&c, Some("bead sp-x is not in the store")).1.is_none());
-        assert!(decide(&c, Some("another")).1.is_some());
-        let (cleared, none) = decide(&c, None);
-        assert_eq!((cleared.clone(), none), (Carry::default(), None));
-        assert!(decide(&cleared, Some("bead sp-x is not in the store")).1.is_some(), "a failure that returns after success is said again");
-    }
 
     #[test_id(tdxxe8w)]
     #[test]
@@ -139,9 +114,8 @@ mod tests {
         assert_eq!(e.pending_effects().iter().filter(|p| p.spec.name == APPLY).count(), 1);
     }
 
-    #[test_id(t472fvw)]
     #[test]
-    fn a_failed_pass_reaches_the_inbox_once_across_ticks() {
+    fn a_failed_pass_is_published_once_across_ticks() {
         use runtime::ports::VirtualClock;
         use runtime::{Engine, Executor, MemJournal, Outcome};
         let clock = VirtualClock::new(1_800_000_000_000);
@@ -149,16 +123,20 @@ mod tests {
         let (id, stream, kind) = Overrides::boot();
         e.submit(id, stream, kind).unwrap();
         e.run_until_idle().unwrap();
+        let mut published = vec![];
         for _ in 0..2 {
             clock.advance(1000);
             e.run_until_idle().unwrap();
             let apply = e.pending_effects().into_iter().find(|p| p.spec.name == APPLY).unwrap();
             e.complete(&apply.key, Outcome::Failed("overrides: ghost: bead sp-x is not in the store".into())).unwrap();
             e.run_until_idle().unwrap();
+            for p in e.pending_effects().into_iter().filter(|p| p.spec.name == crate::watchers::WATCH_PUBLISH && !watch_topics::carries(&p.spec.input)) {
+                published.push(p.spec.input.clone());
+                e.complete(&p.key, Outcome::Succeeded(String::new())).unwrap();
+            }
         }
-        let said: Vec<_> = e.pending_effects().into_iter().filter(|p| p.spec.name == INBOX_APPEND).collect();
-        assert_eq!(said.len(), 1, "the same failure on the next pass is not said again");
-        assert!(said[0].spec.input.contains("bead sp-x is not in the store"));
+        assert_eq!(published.len(), 1, "the same failure on the next pass is not published again: {published:?}");
+        assert!(published[0].contains("bead sp-x is not in the store"), "{published:?}");
     }
 
     fn ran(unit: &str) -> EventKind {

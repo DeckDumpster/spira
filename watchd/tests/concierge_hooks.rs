@@ -19,7 +19,6 @@ fn session_start(env: &[(&str, &str)]) -> String {
     }
     std::fs::copy(hook_path("session.sh"), d.join("hooks/session.sh")).unwrap();
     std::fs::write(d.join("conf.sh"), "").unwrap();
-    std::fs::write(d.join("concierge-inbox.log"), "").unwrap();
     std::fs::write(d.join("fixture.toml"), "").unwrap();
     testkit::write_exe(d.join("bin/watchd"), "#!/bin/sh\n[ \"$1\" = status ] && echo NAME\nexit 0\n");
     let mut command = Command::new("bash");
@@ -28,7 +27,6 @@ fn session_start(env: &[(&str, &str)]) -> String {
         .env_clear()
         .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
         .env("SPIRA_RUN", d.join("run"))
-        .env("SPIRA_CONCIERGE_INBOX", d.join("concierge-inbox.log"))
         .env("SPIRA_TOML", d.join("fixture.toml"))
         .envs(env.iter().copied())
         .stdin(Stdio::null());
@@ -44,7 +42,7 @@ const STANDING: [&str; 7] = ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", 
 #[test]
 fn the_concierges_session_start_names_the_event_stream_and_no_one_shot_waiter() {
     let out = session_start(&[("SPIRA_CONCIERGE", "1")]);
-    for gone in ["concierge/inbox", "concierge-inbox", "SPIRA_CONCIERGE_INBOX", "watchd drain", "watchd next"] {
+    for gone in ["watchd drain", "watchd next"] {
         assert!(!out.contains(gone), "{gone}: {out}");
     }
     for want in ["spira-sub follow --as concierge", "spira-sub list", "spira-sub add <filter>", "spira-sub add|drop|list", "fixture.toml"] {
