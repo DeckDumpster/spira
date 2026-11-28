@@ -417,6 +417,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 pub struct RepoCarry {
     pub state: State,
     pub lock_skips: u32,
+    /// Harness-fault re-runs asked for the batch named in `fault_batch`.
     pub fault_retries: u32,
     pub red_streak: u32,
     pub alarmed_head: Option<String>,
@@ -726,6 +727,9 @@ impl Machine<'_> {
             }
             Check::HarnessFault => {
                 self.go(Trigger::CheckHarnessFault);
+                if self.rc.fault_batch != self.rc.batch {
+                    self.rc.fault_retries = 0;
+                }
                 self.rc.fault_at_ms = self.now_ms;
                 self.rc.fault_batch = self.rc.batch.clone();
                 if queue::ops::verdict::classify_fault_rerun(u64::from(self.rc.fault_retries), policy.infra_retries) {

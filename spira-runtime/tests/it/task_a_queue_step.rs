@@ -257,6 +257,27 @@ fn a_fault_still_showing_inside_the_cadence_is_not_rerun_or_given_up_on() {
     }
 }
 
+#[test_id(tvmipaj)]
+#[test]
+fn each_batch_has_its_own_harness_fault_reruns() {
+    let policy = Policy { infra_retries: 1 };
+    let fault = |b: OpenBatch| with(Repo { check: Check::HarnessFault, open_batch: Some(b), ..busy().repos["spira"].clone() });
+    let first = fault(batch());
+    let (carry, acts) = decide_with(&policy, &Carry::default(), &first, T0);
+    assert_eq!(effects(&acts), [RERUN], "{acts:?}");
+    let step: Step = serde_json::from_str(&acts[0].input).unwrap();
+    let (carry, _) = on_outcome(&carry, RERUN, true, "{}", &step, T0 + 5);
+    let (carry, acts) = decide_with(&policy, &carry, &first, T0 + CADENCE_MS);
+    assert_eq!(effects(&acts), [NOTIFY], "{acts:?}");
+    let step: Step = serde_json::from_str(&acts[0].input).unwrap();
+    assert!(step.subject.contains("retries spent"), "{step:?}");
+    let (carry, _) = on_outcome(&carry, NOTIFY, true, "{}", &step, T0 + CADENCE_MS + 5);
+    let next = fault(OpenBatch { id: "batch-8".into(), ..batch() });
+    let (carry, acts) = decide_with(&policy, &carry, &next, T0 + 2 * CADENCE_MS);
+    assert_eq!(effects(&acts), [RERUN], "{acts:?}");
+    assert_eq!(carry.repos["spira"].fault_retries, 1);
+}
+
 #[test_id(tdairlr)]
 #[test]
 fn the_probe_marks_a_local_records_judgement() {
