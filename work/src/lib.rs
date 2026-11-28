@@ -150,6 +150,22 @@ pub fn unit_red_on_base(args: &[String]) -> Option<&str> {
     args.iter().position(|a| a == UNIT_RED_ON_BASE).and_then(|i| args.get(i + 1)).map(String::as_str).filter(|v| looks_like_bead_id(v))
 }
 
+pub const IMAGE_REBUILD: &str = "--image-rebuild";
+
+/// `submit`'s arguments without [`IMAGE_REBUILD`] and its value; the image gate runs in this
+/// process, so neither is sent to the broker.
+pub fn take_image_rebuild(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = args.to_vec();
+    let Some(i) = rest.iter().position(|a| a == IMAGE_REBUILD) else { return Ok((rest, None)) };
+    let why = rest.get(i + 1).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && !v.starts_with('-'));
+    let Some(why) = why else { return Err(refusal(R::SubmitImageRebuild, "submit", &[])) };
+    rest.drain(i..i + 2);
+    if rest.iter().any(|a| a == IMAGE_REBUILD) {
+        return Err(refusal(R::SubmitImageRebuild, "submit", &[]));
+    }
+    Ok((rest, Some(why)))
+}
+
 pub const UNIT_RED_ON_BASE: &str = "--unit-red-on-base";
 /// The failing test names the client appends beside [`UNIT_RED_ON_BASE`]; a caller never types it.
 pub const UNIT_RED_TESTS: &str = "--unit-red-tests";
@@ -772,6 +788,17 @@ mod tests {
             build_request("sp-95s21z.2", "forge", &v(&["ami-result", "spira-round-candidate/sp-95s21z.2-abc-1"]), None, "builder").unwrap(),
             v(&["work", "sp-95s21z.2", "forge", "ami-result", "spira-round-candidate/sp-95s21z.2-abc-1", "--actor", "builder"])
         );
+    }
+
+    #[test_id(tp96sr7)]
+    #[test]
+    fn image_rebuild_is_taken_from_submits_arguments_and_must_say_what_changed() {
+        let (rest, why) = super::take_image_rebuild(&v(&["--image-rebuild", "new runner", "--met", "x"])).unwrap();
+        assert_eq!((rest, why), (v(&["--met", "x"]), Some("new runner".to_string())));
+        assert_eq!(super::take_image_rebuild(&v(&["--met", "x"])).unwrap(), (v(&["--met", "x"]), None));
+        for bad in [v(&["--image-rebuild"]), v(&["--image-rebuild", " "]), v(&["--image-rebuild", "--met"]), v(&["--image-rebuild", "a", "--image-rebuild", "b"])] {
+            assert!(super::take_image_rebuild(&bad).unwrap_err().contains("--image-rebuild"), "{bad:?}");
+        }
     }
 
     #[test_id(tgy3076)]

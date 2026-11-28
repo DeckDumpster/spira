@@ -35,6 +35,7 @@ pub const OPERATIONS: &[&str] = &[
     "ami-runs",
     "ami-dispatch",
     "ami-result",
+    "ami-at",
     "ami-log",
     "fail-lines",
     "variable-set",
