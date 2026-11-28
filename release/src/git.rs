@@ -128,7 +128,7 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
 
-    const REPO: &str = "/srv/work";
+    const REPO: &str = "round-work";
     const SHA: &str = "f5d2a356fef6493027202a851cc3bd369eea35e6";
     const FATAL: &str = "fatal: not a git repository (or any of the parent directories): .git";
 
