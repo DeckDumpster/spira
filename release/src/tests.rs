@@ -204,7 +204,6 @@ struct FakeSystemctl {
     at_restart: RefCell<Vec<String>>,
     /// Units that go inactive once `state` has been asked about them this many more times.
     exits_after: RefCell<BTreeMap<String, usize>>,
-    cache_server_stops: RefCell<usize>,
     /// Where a unit's process executes from; a restart moves it to `restart_lands` unless pinned.
     exes: RefCell<BTreeMap<String, PathBuf>>,
     restart_lands: Option<PathBuf>,
@@ -243,7 +242,6 @@ impl FakeSystemctl {
             on_restart: None,
             at_restart: RefCell::new(vec![]),
             exits_after: RefCell::new(BTreeMap::new()),
-            cache_server_stops: RefCell::new(0),
             exes: RefCell::new(BTreeMap::new()),
             restart_lands: None,
             pinned: BTreeSet::new(),
@@ -297,9 +295,6 @@ impl Systemctl for FakeSystemctl {
     fn reset_failed(&self, unit: &str) -> Result<(), String> {
         self.resets.borrow_mut().push(unit.into());
         Ok(())
-    }
-    fn stop_compiler_cache_server(&self) {
-        *self.cache_server_stops.borrow_mut() += 1;
     }
     fn kill(&self, unit: &str) -> Result<(), String> {
         self.kills.borrow_mut().push(unit.into());
@@ -1585,18 +1580,26 @@ fn world_activating_over_a_running_cache(binary_changes: bool) -> World {
     w
 }
 
+/// The backend and the host's compiler-cache server both running.
+fn run_cache_units(sc: &FakeSystemctl) {
+    for unit in ["sccache-dav.service", SERVER] {
+        sc.states.borrow_mut().insert(unit.into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    }
+}
+
+const SERVER: &str = "spira-sccache-server.service";
 
 #[test_id(tifkkpp)]
 #[test]
 fn an_activation_that_changes_neither_the_cache_backends_unit_nor_its_binary_leaves_it_and_the_sccache_server_alone() {
     let w = world_activating_over_a_running_cache(false);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    run_cache_units(&sc);
     let out = activate_with(&w, &sc).unwrap();
     assert_eq!(out.retired, Vec::<String>::new(), "the unit must be live for this to show anything");
     assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
     assert_eq!(out.left_running, vec!["sccache-dav.service".to_string()], "the activation names what it left running");
-    assert_eq!(*sc.cache_server_stops.borrow(), 0);
+    assert!(!sc.restarts.borrow().iter().any(|u| u == "sccache-dav.service" || u == SERVER), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(trn0ehd)]
@@ -1605,11 +1608,10 @@ fn an_activation_that_changes_the_cache_backends_binary_restarts_it_and_stops_th
     let w = world_activating_over_a_running_cache(true);
     change_new_release_file(&w, "Cargo.lock", "# lock v2\n");
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    run_cache_units(&sc);
     let out = activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
     assert!(out.left_running.is_empty(), "{:?}", out.left_running);
-    assert_eq!(*sc.cache_server_stops.borrow(), 1);
 }
 
 #[test_id(tbkuk4i)]
@@ -1622,10 +1624,34 @@ fn an_activation_that_changes_the_cache_backends_unit_restarts_it_and_stops_the_
     let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    run_cache_units(&sc);
+    activate_with(&w, &sc).unwrap();
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
+}
+
+#[test_id(tetqy5h)]
+#[test]
+fn a_cache_backend_restart_leaves_an_inactive_server_unit_for_the_next_build_to_start() {
+    let w = world_activating_over_a_running_cache(false);
+    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
     activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
-    assert_eq!(*sc.cache_server_stops.borrow(), 1);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service"]);
+}
+
+#[test_id(tae5d22)]
+#[test]
+fn a_server_unit_that_fails_to_restart_does_not_fail_the_cache_backends_restart() {
+    let w = world_activating_over_a_running_cache(false);
+    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.restart_fails.insert(SERVER.into());
+    run_cache_units(&sc);
+    let out = activate_with(&w, &sc).unwrap();
+    assert!(out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
+    assert_eq!(activate::cycle_cache_server(&sc), Some(format!("release: {SERVER} did not restart: {SERVER}: simulated restart failure")));
 }
 
 fn change_new_release_file(w: &World, path: &str, content: &str) {
@@ -1637,7 +1663,7 @@ fn change_new_release_file(w: &World, path: &str, content: &str) {
 
 fn activate_over_running_cache(w: &World) -> (activate::Switched, FakeSystemctl) {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    run_cache_units(&sc);
     let out = activate_with(w, &sc).unwrap();
     (out, sc)
 }
@@ -1649,7 +1675,7 @@ fn a_rebuild_that_changes_the_cache_backends_bytes_but_not_its_source_leaves_it_
     let (out, sc) = activate_over_running_cache(&w);
     assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
     assert_eq!(out.left_running, vec!["sccache-dav.service".to_string()]);
-    assert_eq!(*sc.cache_server_stops.borrow(), 0);
+    assert!(!sc.restarts.borrow().iter().any(|u| u == SERVER), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(to8jlx4)]
@@ -1658,8 +1684,7 @@ fn a_changed_binary_and_a_changed_dependency_source_restarts_the_cache_backend()
     let w = world_activating_over_a_running_cache(true);
     change_new_release_file(&w, "dep/src/lib.rs", "pub fn f() { 1; }\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
-    assert_eq!(*sc.cache_server_stops.borrow(), 1);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(tjvpvc4)]
@@ -1669,7 +1694,7 @@ fn a_changed_binary_and_a_changed_dev_dependency_source_leaves_the_cache_backend
     change_new_release_file(&w, "devdep/src/lib.rs", "pub fn g() { 1; }\n");
     let (out, sc) = activate_over_running_cache(&w);
     assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
-    assert_eq!(*sc.cache_server_stops.borrow(), 0);
+    assert!(!sc.restarts.borrow().iter().any(|u| u == SERVER), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(tbww3d2)]
@@ -1678,7 +1703,7 @@ fn a_changed_launcher_restarts_the_cache_backend_though_its_binary_is_identical(
     let w = world_activating_over_a_running_cache(false);
     change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(twn6z1h)]
@@ -1688,7 +1713,7 @@ fn a_changed_binary_with_no_source_tree_to_compare_restarts_the_cache_backend() 
     fs::remove_file(w.cfg.releases.join(A).join("Cargo.lock")).unwrap();
     change_new_release_file(&w, "dep/src/lib.rs", "pub fn f() {}\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(t3nj26q)]
@@ -1703,7 +1728,7 @@ fn a_changed_binary_and_a_changed_transitive_dependency_restarts_the_cache_backe
     }
     change_new_release_file(&w, "deep/src/lib.rs", "pub fn d() { 1; }\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(tuf12nn)]
@@ -1712,7 +1737,7 @@ fn a_changed_binary_and_a_changed_toolchain_pin_restarts_the_cache_backend() {
     let w = world_activating_over_a_running_cache(true);
     change_new_release_file(&w, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.99\"\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 const LC_UNIT: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";

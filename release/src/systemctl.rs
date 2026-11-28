@@ -83,9 +83,6 @@ pub trait Systemctl {
     fn running_release(&self, _unit: &str) -> Option<String> {
         None
     }
-    /// Stop the running sccache server so the next compile starts one with fresh connections to
-    /// the cache backend. Best effort: a backend restart must not fail on it.
-    fn stop_compiler_cache_server(&self) {}
     /// `systemctl --user kill`: bypasses job control, for a unit that refuses a restart job.
     fn kill(&self, unit: &str) -> Result<(), String>;
     /// Names of the active units matching `glob` (`systemctl --user list-units
@@ -271,17 +268,6 @@ impl Systemctl for RealSystemctl {
             _ => self.run(&["restart", unit]).map(|_| ()),
         }
     }
-    fn stop_compiler_cache_server(&self) {
-        let _ = spira_config::bounded::bounded_for("sccache", "5").arg("--stop-server").output();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !cache_servers().is_empty() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        for pid in cache_servers() {
-            eprintln!("release: sccache server {pid} did not exit after --stop-server; killing it");
-            let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
-        }
-    }
     fn kill(&self, unit: &str) -> Result<(), String> {
         self.run(&["kill", unit]).map(|_| ())
     }
@@ -312,74 +298,6 @@ impl Systemctl for RealSystemctl {
             }
         }
         Ok(names)
-    }
-}
-
-/// Pids of the running sccache servers in the activator's own pid namespace: an `sccache`
-/// process started with `SCCACHE_START_SERVER=1` (its clients lack it). Empty when the
-/// activator's namespace cannot be read, so nothing is killed.
-fn cache_servers() -> Vec<u32> {
-    own_cache_servers(std::path::Path::new(system_paths::PROC), std::path::Path::new(system_paths::PROC_SELF))
-}
-
-fn own_cache_servers(proc_root: &std::path::Path, proc_self: &std::path::Path) -> Vec<u32> {
-    let Ok(own_pid_ns) = std::fs::read_link(proc_self.join("ns/pid")) else { return Vec::new() };
-    cache_servers_in(proc_root, own_pid_ns.as_os_str())
-}
-
-/// A container's server is a same-user host process that `--stop-server` cannot reach; only
-/// its pid namespace tells it apart. An unreadable one is not proven ours.
-fn cache_servers_in(proc_root: &std::path::Path, own_pid_ns: &std::ffi::OsStr) -> Vec<u32> {
-    let Ok(rd) = std::fs::read_dir(proc_root) else { return Vec::new() };
-    rd.flatten()
-        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
-        .filter(|pid| std::fs::read_to_string(proc_root.join(format!("{pid}/comm"))).is_ok_and(|c| c.trim() == "sccache"))
-        .filter(|pid| std::fs::read(proc_root.join(format!("{pid}/environ"))).is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == b"SCCACHE_START_SERVER=1")))
-        .filter(|pid| std::fs::read_link(proc_root.join(format!("{pid}/ns/pid"))).is_ok_and(|ns| ns.as_os_str() == own_pid_ns))
-        .collect()
-}
-
-#[cfg(test)]
-mod cache_server_tests {
-    use super::*;
-
-    /// Pid 101 is the host's server, 102 a container's, 103 a client, 104 has no readable namespace.
-    fn fake_proc() -> testkit::TempDir {
-        let root = testkit::TempDir::new("fake-proc");
-        let process = |pid: u32, env: &str, ns: Option<&str>| {
-            let dir = root.path().join(pid.to_string());
-            std::fs::create_dir_all(dir.join("ns")).unwrap();
-            std::fs::write(dir.join("comm"), "sccache\n").unwrap();
-            std::fs::write(dir.join("environ"), format!("HOME=/h\0{env}\0")).unwrap();
-            if let Some(ns) = ns {
-                std::os::unix::fs::symlink(ns, dir.join("ns/pid")).unwrap();
-            }
-        };
-        let server = "SCCACHE_START_SERVER=1";
-        process(101, server, Some("pid:[1]"));
-        process(102, server, Some("pid:[2]"));
-        process(103, "SCCACHE_IDLE_TIMEOUT=7200", Some("pid:[1]"));
-        process(104, server, None);
-        root
-    }
-
-    #[test_id(tmfbbmf)]
-    #[test]
-    fn only_a_cache_server_in_the_activators_pid_namespace_is_selected() {
-        let root = fake_proc();
-        assert_eq!(cache_servers_in(root.path(), std::ffi::OsStr::new("pid:[1]")), [101]);
-    }
-
-    #[test_id(tao3d83)]
-    #[test]
-    fn the_activators_namespace_comes_from_its_own_link_and_without_it_nothing_is_selected() {
-        let root = fake_proc();
-        let own = root.path().join("self");
-        std::fs::create_dir_all(own.join("ns")).unwrap();
-        assert_eq!(own_cache_servers(root.path(), &own), Vec::<u32>::new());
-
-        std::os::unix::fs::symlink("pid:[2]", own.join("ns/pid")).unwrap();
-        assert_eq!(own_cache_servers(root.path(), &own), [102]);
     }
 }
 

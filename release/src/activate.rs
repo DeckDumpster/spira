@@ -1265,9 +1265,20 @@ fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
     }
     sc.restart(unit)?;
     if unit == COMPILER_CACHE_BACKEND {
-        sc.stop_compiler_cache_server();
+        if let Some(warning) = cycle_cache_server(sc) {
+            eprintln!("{warning}");
+        }
     }
     Ok(())
+}
+
+/// Cycled as a unit so only its cgroup is signalled: other sccache servers belong to someone
+/// else. An inactive unit is left for the next build setup. Best effort: a failure is only the
+/// returned warning.
+pub(crate) fn cycle_cache_server(sc: &dyn Systemctl) -> Option<String> {
+    let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
+    let cycled = sc.state(&unit).and_then(|s| if s.active == "active" { sc.restart(&unit) } else { Ok(()) });
+    cycled.err().map(|e| format!("release: {unit} did not restart: {}", one_line(&e)))
 }
 
 /// The binary that must perform `release activate <sha>`: the target release's own, so an
