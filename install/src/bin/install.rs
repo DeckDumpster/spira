@@ -9,6 +9,8 @@
 //!
 //! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
 //!                       [--no-session-hook] [--system-user] [--proc-starts]
+//!   --ephemeral skips the session hook and the channel plugin, which both write the client's
+//!   own user settings.
 //!   --system-user is standalone: root, phase 6.5 only.
 //!   --proc-starts is standalone: root, installs and starts spira-proc-starts.service only.
 
@@ -17,6 +19,7 @@
 extern crate spira_test_id;
 use install::bootstrap::{self, nonempty_env, refuse_root_owner};
 use install::checks;
+use install::claude_channel;
 use install::install_units::{self, Ctx};
 use install::systemctl::RealSystemctl;
 use install::telemetry::Endpoint;
@@ -598,6 +601,27 @@ fn warn(s: &str) {
 fn tool_status(name: &str, args: &[&str]) -> i32 {
     // batch-job: this runs whatever its caller names, as long as that takes
     Command::new(name).args(args).status().map(|s| s.code().unwrap_or(1)).unwrap_or(127)
+}
+
+/// The channel plugin, then what root still has to write for the client to register it; the
+/// managed file is only ever read.
+fn channel_plugin_phase(dry: bool) -> Result<bool, String> {
+    let releases = nonempty_env("SPIRA_RELEASES").ok_or("SPIRA_RELEASES is not set")?;
+    let mode = if dry {
+        claude_channel::Mode::Dry
+    } else {
+        info("installing the spira-sub channel plugin");
+        claude_channel::Mode::Run { claude_on_path: which_prog("claude").is_some() }
+    };
+    let ran = claude_channel::phase(Path::new(&releases), mode, &mut would, &mut |argv| {
+        tool_status("claude", &argv.iter().map(String::as_str).collect::<Vec<_>>())
+    })?;
+    let managed = system_paths::CLAUDE_MANAGED_SETTINGS;
+    let admitted = std::fs::read_to_string(managed).is_ok_and(|text| spira_config::claude_channel::admits_spira_sub(&text).is_ok());
+    if !admitted {
+        warn(&spira_config::claude_channel::how_to_admit(managed));
+    }
+    Ok(ran)
 }
 
 /// Every `*.toml` directly inside `dir`, sorted — the operator's own fragments, composed after
@@ -1290,6 +1314,18 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         changes += 1;
+    }
+
+    if opts.ephemeral {
+        skip("channel plugin skipped (--ephemeral)");
+    } else {
+        match channel_plugin_phase(opts.dry) {
+            Ok(ran) => changes += u32::from(ran),
+            Err(why) => {
+                eprintln!("install: phase hooks failed — {why}");
+                return ExitCode::from(2);
+            }
+        }
     }
 
     if let Some(glob) = nonempty_env("SPIRA_ALERT_GLOB") {

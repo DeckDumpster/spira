@@ -99,7 +99,14 @@ pub fn run(w: &dyn World) -> i32 {
         },
         Section { title: "the cockpit", lines: check_snapshot_fresh(w) },
         Section { title: "operator channel", lines: check_operator_channel(w) },
-        Section { title: "concierge", lines: check_concierge_singleton(w) },
+        Section {
+            title: "concierge",
+            lines: {
+                let mut v = check_concierge_singleton(w);
+                v.extend(check_channel_managed_settings(w));
+                v
+            },
+        },
         Section { title: "git hooks", lines: check_hooks_path(w) },
         Section { title: "spira-env", lines: check_spira_env(w) },
     ];
@@ -918,6 +925,19 @@ pub fn check_dovecot_dropin(w: &dyn World) -> Vec<Line> {
         format!("dovecot.service lacks {DOVECOT_DROPIN}"),
         "A tailnet-bound dovecot fails at boot until tailscaled assigns the address. Promotion cannot write it (needs root): run `sudo spira-install --system-user`, then `sudo systemctl restart dovecot` if it is already failed (a drop-in does not revive a failed unit).",
     )]
+}
+
+/// A channel the client has not registered drops every delivery silently.
+pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
+    let path = system_paths::CLAUDE_MANAGED_SETTINGS;
+    let judged = match w.read_file(Path::new(path)) {
+        Some(text) => spira_config::claude_channel::admits_spira_sub(&text),
+        None => Err("the file is missing or unreadable".to_string()),
+    };
+    match judged {
+        Ok(()) => vec![ok(format!("{path} admits the spira-sub channel"))],
+        Err(why) => vec![fail(format!("{path} does not admit the spira-sub channel: {why}"), spira_config::claude_channel::how_to_admit(path))],
+    }
 }
 
 // ============================================================================ snapshot freshness

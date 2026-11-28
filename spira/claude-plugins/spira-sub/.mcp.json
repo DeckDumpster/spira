@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "spira-sub": { "command": "spira-sub", "args": ["channel", "--as", "concierge"] }
+  }
+}

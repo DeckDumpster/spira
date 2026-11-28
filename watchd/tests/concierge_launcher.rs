@@ -383,3 +383,48 @@ fn the_session_start_hook_records_the_concierge_session_and_only_for_the_prod_ha
     run(Some("1"), &link, r#"{"session_id":"s3","cwd":"/brain"}"#);
     assert_eq!(read(), "s2\n/brain\nprevious:s1\n", "a harness that is not in force recorded");
 }
+
+impl Fx {
+    /// `start` as far as the launcher it writes, then that launcher with a `claude` that keeps
+    /// its argv.
+    fn launched(&self, resume: Option<&str>) -> (String, Vec<String>) {
+        let d = self.path();
+        // The pane never comes up: what is under test is written before it is asked for.
+        testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexit 0\n");
+        if let Some(id) = resume {
+            std::fs::write(d.join("run/concierge-session"), format!("{id}\n{}\n", self.brain())).unwrap();
+            std::fs::write(d.join(format!("projects/proj/{id}.jsonl")), "").unwrap();
+        }
+        let prompt = d.join("opening");
+        std::fs::write(&prompt, "the opening prompt").unwrap();
+        let started = self.concierge(&["start", "--opening-prompt-file", prompt.to_str().unwrap()], &[("SPIRA_TOML", "fixture.toml")]);
+        let launcher = d.join("run/concierge-launch.sh");
+        let text = std::fs::read_to_string(&launcher).unwrap_or_else(|e| panic!("no launcher: {e}; {}", started.err));
+        testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n");
+        let ran = self.run_script(&launcher, &[], &[]);
+        assert_eq!(ran.code, Some(0), "{}", ran.err);
+        let argv = std::fs::read_to_string(d.join("run/claude-argv")).unwrap();
+        (text, argv.split_terminator('\0').map(String::from).collect())
+    }
+}
+
+#[test_id(ttm9o42)]
+#[test]
+fn the_launcher_registers_the_channel_without_swallowing_the_opening_prompt() {
+    for resume in [None, Some("sess-1")] {
+        let fx = Fx::new();
+        let (text, argv) = fx.launched(resume);
+        let at = argv.iter().position(|a| a == "--channels").unwrap_or_else(|| panic!("{resume:?}: no --channels in {argv:?}"));
+        assert_eq!(argv[at + 1], "plugin:spira-sub@spira", "{resume:?}");
+        assert!(argv[at + 2].starts_with("--"), "{resume:?}: --channels takes a list, so a flag must end it: {:?}", &argv[at + 2]);
+        assert!(!text.contains("dangerously-load-development-channels"), "{resume:?}");
+        match resume {
+            None => assert_eq!(argv.last().unwrap(), "the opening prompt"),
+            Some(id) => {
+                assert!(argv.windows(2).any(|w| w == ["--resume", id]), "{argv:?}");
+                assert_eq!(argv[argv.len() - 2], "--append-system-prompt", "a resume carries no opening prompt");
+            }
+        }
+    }
+}

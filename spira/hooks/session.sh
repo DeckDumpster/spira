@@ -136,6 +136,16 @@ except Exception: pass
             [ -n "$_cprev" ] && [ "$_cprev" != "$_csid" ] && printf 'previous:%s\n' "$_cprev"
         } > "$_cf" 2>/dev/null || true
     fi
+    # The client drops an unregistered channel's events silently: an unacked hello is what shows
+    # a compaction broke it. After the record, which names the transcript the ack is read from.
+    case "$source" in
+        compact|clear)
+            _herr="$(timeout 5 spira-sub hello --as concierge </dev/null 2>&1 >/dev/null)" || {
+                _hrc=$?
+                printf 'spira-sub hello failed (exit %s): %s\n' "$_hrc" "${_herr//$'\n'/ }"
+            }
+            ;;
+    esac
 fi
 
 # THE SOURCE IS NOT BRANCHED ON FOR THE STATUS OUTPUT, and that is deliberate. A SessionStart
