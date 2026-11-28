@@ -215,8 +215,8 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
     for (m, a) in round.members.iter_mut().zip(added) {
         m.added = a;
     }
-    // Escaped, a line starting `@name.tld` reads `\n+@name.tld`, which the fence takes for an
-    // address. Every real one is gone by now.
+    // Escaped, an added line starting with an at-sign has the newline's `n` and its `+` before
+    // it, which the fence takes for an address. Every real one is gone by now.
     let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())?.replace("+@", "+\\u0040") + "\n";
     if !spira_lint::rules::inventory::scan(json.as_bytes(), &surviving).is_empty() {
         return Err("round.json: a pattern the inventory fence refuses survives scrubbing".into());
