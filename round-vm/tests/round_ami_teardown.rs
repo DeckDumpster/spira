@@ -26,6 +26,13 @@ fn always(step: &str) -> bool {
     step.lines().any(|l| l.trim() == "if: always() && steps.have.outputs.fresh != '1'")
 }
 
+fn assert_same_role(session: &str, first: &str) {
+    for key in ["role-to-assume:", "aws-region:"] {
+        let of = |s: &str| s.lines().map(str::trim).find(|l| l.starts_with(key)).map(str::to_string).unwrap_or_else(|| panic!("a session step has no {key}"));
+        assert_eq!(of(session), of(first));
+    }
+}
+
 #[test_id(t5hlfjp)]
 #[test]
 fn every_instance_is_launched_with_the_runs_tag() {
@@ -58,10 +65,7 @@ fn the_cleanup_steps_run_on_a_fresh_role_session() {
         assert!(fresh < step_named(&steps, cleanup), "{cleanup:?} runs before the fresh session");
         assert!(always(&steps[step_named(&steps, cleanup)]), "{cleanup:?} does not always run");
     }
-    for key in ["role-to-assume:", "aws-region:"] {
-        let of = |s: &str| s.lines().map(str::trim).find(|l| l.starts_with(key)).map(str::to_string).unwrap_or_else(|| panic!("a session step has no {key}"));
-        assert_eq!(of(&steps[fresh]), of(first));
-    }
+    assert_same_role(&steps[fresh], first);
 }
 
 #[test_id(tcv867e)]
@@ -108,10 +112,7 @@ fn the_image_is_made_and_awaited_on_a_session_taken_after_setup() {
     assert!(!steps[send].contains("ec2 create-image"), "one step both sets up and makes the image");
     assert!(steps[fresh].lines().any(|l| l.trim() == "if: steps.have.outputs.fresh != '1'"), "a failed setup must go straight to cleanup: {}", steps[fresh]);
     let first = steps.iter().find(|s| session(s)).expect("the job takes a role session");
-    for key in ["role-to-assume:", "aws-region:"] {
-        let of = |s: &str| s.lines().map(str::trim).find(|l| l.starts_with(key)).map(str::to_string).unwrap_or_else(|| panic!("a session step has no {key}"));
-        assert_eq!(of(&steps[fresh]), of(first));
-    }
+    assert_same_role(&steps[fresh], first);
     let max: u32 = steps[wait].lines().find_map(|l| l.trim().strip_prefix("ROUND_AMI_WAIT_MAX: ")?.parse().ok()).expect("the wait step sets ROUND_AMI_WAIT_MAX");
     assert!(max < 3600, "a {max}s wait outlasts the one-hour session");
     assert!(steps[send].contains(r#"echo "id=$id" >> "$GITHUB_OUTPUT""#) && steps[send].lines().any(|l| l.trim() == "id: setup"), "setup does not hand on its instance");
