@@ -939,6 +939,42 @@ fn a_streak_holds_through_a_no_verdict_and_an_unreadable_section_and_clears_only
     assert_eq!(r.store.state(STREAK), Some((true, 1)), "an unreadable section is not a PASS");
 }
 
+/// A red streak raised, then more unread-gate passes on a timed-out list than a clear takes.
+fn raised_streak_through_unread_gates_and_list() -> Passes {
+    let mut r = Passes::new();
+    r.ticks(2, gated(&reds(&["a", "b", "c", "d"], CARGO)));
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "positive control: the streak was raised");
+    r.store.saturate_list(true);
+    r.ticks(CLEAR_PASSES + 2, gate_unread);
+    r
+}
+
+/// `SPIRA_HEIMDALL_CLEAR` in `PASS_SET`.
+const CLEAR_PASSES: usize = 2;
+
+fn streak_clears(r: &Passes) -> Vec<&String> {
+    r.wrote.iter().filter(|k| k.starts_with(&format!("heimdall/{STREAK}/clear/"))).collect()
+}
+
+#[test_id(thinzr2)]
+#[test]
+fn a_raised_streak_is_not_cleared_while_the_gate_section_and_the_list_are_unread() {
+    let r = raised_streak_through_unread_gates_and_list();
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "{:?}", r.wrote);
+    assert_eq!(streak_clears(&r), Vec::<&String>::new());
+}
+
+#[test_id(tb6luen)]
+#[test]
+fn a_streak_held_unread_still_clears_once_the_gate_rows_are_read_without_it() {
+    let mut r = raised_streak_through_unread_gates_and_list();
+    r.store.saturate_list(false);
+    r.ticks(CLEAR_PASSES - 1, quiet);
+    assert_eq!(r.store.state(STREAK), Some((true, 1)), "{:?}", r.wrote);
+    r.tick(quiet);
+    assert_eq!(r.store.state(STREAK), Some((false, 1)), "{:?}", r.wrote);
+}
+
 // covers: UC-ops-detection-remediation-19
 #[test_id(tlqn5pw)]
 #[test]
