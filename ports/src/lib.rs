@@ -73,6 +73,16 @@ impl Drain {
         self.captured.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
     }
 
+    /// Waits, with no cap, for the reader to stop, then returns what it captured. A holder of
+    /// the write end that never closes it blocks this forever.
+    pub fn join(self) -> Vec<u8> {
+        let captured = self.captured;
+        // A panicked reader still leaves what it had stored.
+        let _ = self.reader.join();
+        let taken = captured.lock().unwrap_or_else(|e| e.into_inner()).take();
+        taken.unwrap_or_default()
+    }
+
     /// Waits for [`Drain::is_closed`] until `until`, and says whether it came.
     pub fn wait_closed(&self, until: Instant) -> bool {
         while !self.is_closed() {
@@ -397,5 +407,15 @@ mod tests {
         drop(w);
         assert!(d.wait_closed(soon()));
         assert!(d.is_closed());
+    }
+
+    #[test_id(t8qxvlm)]
+    #[test]
+    fn joining_a_drain_returns_everything_written_before_the_write_end_closed() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let d = drain("t-join", r, Keep::All).unwrap();
+        w.write_all(b"every byte").unwrap();
+        drop(w);
+        assert_eq!(d.join(), b"every byte");
     }
 }

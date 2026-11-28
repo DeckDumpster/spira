@@ -578,10 +578,6 @@ mod tests {
         assert_eq!(said.lines().collect::<Vec<_>>(), vec![d.path().to_str().unwrap(); 2]);
     }
 
-    fn alive(pid: i32) -> bool {
-        fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).is_ok_and(|s| s.rsplit_once(')').is_some_and(|x| !x.1.trim_start().starts_with('Z')))
-    }
-
     #[test_id(tpghpq1)]
     #[test]
     fn starting_a_pass_kills_what_the_earlier_pass_left_running_in_the_home() {
@@ -592,12 +588,12 @@ mod tests {
         let mut child = remote.start_pass(sh).unwrap();
         let straggler = (0..500).find_map(|_| fs::read_to_string(home.path().join("straggler")).ok().or_else(|| { std::thread::sleep(Duration::from_millis(10)); None })).expect("the script started its job"); // clock-safe: a cap on the wait for the shell to start its job
         let straggler: i32 = straggler.trim().parse().unwrap();
-        assert!(alive(straggler));
+        assert!(testkit::alive(straggler as u32));
         let mut next = remote.shell("exit 0");
         next.stdin(Stdio::null());
         let mut second = remote.start_pass(next).unwrap();
         // A missed kill leaves the job alive for its 300s; a killed one that /proc still shows exiting is gone within the cap.
-        let gone = (0..500).any(|_| !alive(straggler) || { std::thread::sleep(Duration::from_millis(10)); false }); // clock-safe: a cap on the wait for a killed job to leave /proc
+        let gone = testkit::gone(straggler as u32);
         remote.stop_pass();
         let _ = child.kill();
         let _ = child.wait();
@@ -618,7 +614,7 @@ mod tests {
         let straggler: i32 = straggler.trim().parse().unwrap();
         remote.stop_pass();
         let _ = child.wait();
-        let gone = !alive(straggler);
+        let gone = !testkit::alive(straggler as u32);
         if !gone {
             // SAFETY: SIGKILL to the one process this test started and found still running.
             unsafe { libc::kill(straggler, libc::SIGKILL) };
@@ -675,10 +671,10 @@ mod tests {
         let mut child = remote.start_pass(sh).unwrap();
         let id = child.id() as i32;
         remote.stop_pass_of(Some(std::process::id() + 1));
-        assert!(alive(id), "another round-vm's end killed this pass");
+        assert!(testkit::alive(id as u32), "another round-vm's end killed this pass");
         remote.stop_pass_of(Some(std::process::id()));
         let _ = child.wait();
-        assert!(!alive(id));
+        assert!(!testkit::alive(id as u32));
     }
 
     #[test_id(t6yqag9)]
@@ -690,7 +686,7 @@ mod tests {
         let id = bystander.id();
         fs::write(home.path().join(PASS_GROUP_FILE), format!("{id} 1 1\n")).unwrap();
         remote.stop_pass();
-        assert!(alive(id as i32), "a process that is not the recorded script was killed");
+        assert!(testkit::alive(id), "a process that is not the recorded script was killed");
         let _ = bystander.kill();
         let _ = bystander.wait();
     }

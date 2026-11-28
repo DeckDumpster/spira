@@ -58,6 +58,7 @@ required-features = ["integration"]
 [features]
 integration = ["inbox-rules/integration", "gate/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "suite-select/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
+ports = { path = "../ports" }
 inbox-rules = { path = "../inbox-rules" }
 spira-otel = { path = "../spira-otel" }
 serde = { version = "1", features = ["derive"] }

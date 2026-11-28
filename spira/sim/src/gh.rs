@@ -1,5 +1,6 @@
+use ports::Keep;
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -36,18 +37,17 @@ fn call(program: &str, args: &[&str], cwd: Option<&Path>, input: &[u8]) -> R<Vec
     let w = std::thread::spawn(move || {
         let _ = si.write_all(&input);
     });
-    let mut so = child.stdout.take().ok_or("no stdout")?;
-    let mut se = child.stderr.take().ok_or("no stderr")?;
-    let r_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let r_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
+    let so = child.stdout.take().ok_or("no stdout")?;
+    let se = child.stderr.take().ok_or("no stderr")?;
+    let drains = ports::drain("sim-stdout", so, Keep::All).and_then(|o| Ok((o, ports::drain("sim-stderr", se, Keep::All)?)));
+    let (r_out, r_err) = match drains {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program}: output reader: {e}"));
+        }
+    };
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
@@ -61,8 +61,8 @@ fn call(program: &str, args: &[&str], cwd: Option<&Path>, input: &[u8]) -> R<Vec
         std::thread::sleep(Duration::from_millis(5));
     };
     let _ = w.join();
-    let out = r_out.join().unwrap_or_default();
-    let err = r_err.join().unwrap_or_default();
+    let out = r_out.join();
+    let err = r_err.join();
     if status.success() {
         Ok(out)
     } else {
@@ -311,7 +311,7 @@ fn parse(args: &[String], valued: &[(&str, &str)], bools: &[&str]) -> R<Flags> {
 
 fn read_stdin() -> R<Vec<u8>> {
     let mut b = Vec::new();
-    std::io::stdin().read_to_end(&mut b).map_err(|e| e.to_string())?;
+    std::io::copy(&mut std::io::stdin().lock(), &mut b).map_err(|e| e.to_string())?;
     Ok(b)
 }
 

@@ -3,6 +3,7 @@
 //! overrides tick, and the bead-stage exporter on a reconciler-flow pass. Effects run on the offload
 //! pool, never on the event loop.
 
+use ports::Keep;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -142,17 +143,19 @@ pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
 type Ran = (Option<i32>, Vec<u8>, Vec<u8>);
 
 fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
-    use std::io::Read;
-    fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf = vec![];
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn: {e}"))?;
-    let out = drain(child.stdout.take().ok_or("no stdout pipe")?);
-    let err = drain(child.stderr.take().ok_or("no stderr pipe")?);
+    let out = child.stdout.take().ok_or("no stdout pipe")?;
+    let err = child.stderr.take().ok_or("no stderr pipe")?;
+    let drains = ports::drain("spira-runtime-stdout", out, Keep::All)
+        .and_then(|o| Ok((o, ports::drain("spira-runtime-stderr", err, Keep::All)?)));
+    let (out, err) = match drains {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("output reader: {e}"));
+        }
+    };
     let started = Instant::now();
     let code = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -165,7 +168,7 @@ fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
             None => std::thread::sleep(Duration::from_millis(5)),
         }
     };
-    Ok((code, out.join().map_err(|_| "stdout reader panicked")?, err.join().map_err(|_| "stderr reader panicked")?))
+    Ok((code, out.join(), err.join()))
 }
 
 #[cfg(test)]
