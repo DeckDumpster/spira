@@ -2,6 +2,8 @@
 //! The Round AMI workflow is dispatched on a per-candidate branch of the tip and its verdict
 //! read back; the workflow skips a recipe that already has an image unless forced. Every I/O is a port.
 
+use std::collections::HashSet;
+
 pub const RECIPE_PATHS: [&str; 12] = [
     "round-vm/ami-setup.sh",
     "round-vm/src/template.rs",
@@ -28,7 +30,8 @@ pub fn touches_recipe(changed: &[String]) -> bool {
     changed.iter().any(|p| RECIPE_PATHS.contains(&p.as_str()))
 }
 
-/// `nonce` keeps a retry at the same tip from reading the previous attempt's run back.
+/// `nonce` only keeps a deliberate rebuild off the failed run's branch: a retry finds the
+/// tip's earlier runs by commit (`ami-at`), whatever branch they are on.
 pub fn candidate_branch(bead: &str, tip: &str, nonce: u64) -> String {
     format!("spira-round-candidate/{bead}-{}-{nonce}", &tip[..tip.len().min(12)])
 }
@@ -66,6 +69,62 @@ pub fn read_result(out: &str) -> Result<Build, String> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    Queued,
+    Running,
+    Success,
+    Failure,
+    /// A branch of this bead whose finished run was for another tip; it has no id.
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub state: RunState,
+    pub id: String,
+    pub branch: String,
+}
+
+impl Run {
+    /// `forge ami-at`'s answer, newest first; `None` for `?` or anything unrecognised.
+    pub fn parse_all(text: &str) -> Option<Vec<Run>> {
+        let mut runs = Vec::new();
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            return None;
+        }
+        for line in lines {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (state, id, branch) = match words.as_slice() {
+                ["none"] => continue,
+                ["stale", branch] => (RunState::Stale, "", *branch),
+                [word, id, branch] => {
+                    let state = match *word {
+                        "queued" => RunState::Queued,
+                        "running" => RunState::Running,
+                        "success" => RunState::Success,
+                        "failure" => RunState::Failure,
+                        _ => return None,
+                    };
+                    (state, *id, *branch)
+                }
+                _ => return None,
+            };
+            runs.push(Run { state, id: id.into(), branch: branch.into() });
+        }
+        Some(runs)
+    }
+}
+
+/// [`Run::parse_all`] of the forge's answer; a queue receipt says so, naming its request.
+pub fn read_runs(out: &str) -> Result<Vec<Run>, String> {
+    Run::parse_all(out).ok_or_else(|| match spira_store::lc_call::queued_id(out) {
+        Some(id) => format!("`work forge ami-at` answered the queue receipt for request {id}, not its result; `spira-lc work-request show {id}` has its answer"),
+        None => format!("`work forge ami-at` answered {:?}, which is not a list of runs", out.trim()),
+    })
+}
+
 pub trait Ports {
     /// True when the tip tree carries [`RECIPE_WORKFLOW`]: only then is there an image to build.
     fn has_recipe(&self) -> bool;
@@ -79,6 +138,10 @@ pub trait Ports {
     fn delete(&self, branch: &str);
     /// `force` builds even when an image already carries the tip's recipe hash.
     fn dispatch(&self, branch: &str, force: bool) -> Result<(), String>;
+    /// The bead's image runs at the tip, newest first, and its [`RunState::Stale`] branches.
+    fn runs_at(&self) -> Result<Vec<Run>, String>;
+    /// What the builder says changed, when asking to rebuild a tip whose run failed.
+    fn rebuild(&self) -> Option<String>;
     /// `Err` names what could not be read: the route and the forge's own answer.
     fn result(&self, branch: &str) -> Result<Build, String>;
     fn log_tail(&self, run: &str, lines: usize) -> Vec<String>;
@@ -92,10 +155,83 @@ pub enum Verdict {
     Built(String),
 }
 
+/// The run the gate waits on.
+struct Followed {
+    branch: String,
+    /// `None` until the forge lists the run this gate dispatched.
+    id: Option<String>,
+    dispatched_here: bool,
+    state: RunState,
+    running_since: Option<u64>,
+}
+
+impl Followed {
+    fn phase(&self) -> &'static str {
+        if self.running_since.is_some() { "running" } else { "queued" }
+    }
+
+    fn left_in_place(&self) -> String {
+        let run = match &self.id {
+            Some(id) => format!("run {id}"),
+            None => "the run dispatched".to_string(),
+        };
+        let state = if self.state == RunState::Running { "running" } else { "queued" };
+        format!("{run} is still {state} on {}; `work submit` again at this tip waits on it", self.branch)
+    }
+}
+
+/// [`Ports::runs_at`] with each stale branch deleted, once per gate.
+fn runs_sweeping(p: &dyn Ports, swept: &mut HashSet<String>) -> Result<Vec<Run>, String> {
+    let (stale, runs): (Vec<Run>, Vec<Run>) = p.runs_at()?.into_iter().partition(|r| r.state == RunState::Stale);
+    for s in stale {
+        if swept.insert(s.branch.clone()) {
+            p.delete(&s.branch);
+        }
+    }
+    Ok(runs)
+}
+
+fn failed(p: &dyn Ports, run: &Run) -> String {
+    let steps = match p.result(&run.branch) {
+        Ok(Build::Failure(id, steps)) if id == run.id => steps,
+        _ => vec![],
+    };
+    let step = steps.first().map(String::as_str).unwrap_or("<unknown step>");
+    let mut msg = format!("the round image build {} failed at step {step}", run.id);
+    for l in p.log_tail(&run.id, LOG_TAIL) {
+        msg.push_str("\n  ");
+        msg.push_str(&l);
+    }
+    msg.push_str("\nfix the image recipe, commit, and run `work submit` again; to build this same tip again, say what changed: `work submit --image-rebuild \"<what changed>\"`");
+    msg
+}
+
+/// Pushes and dispatches on `branch`; on failure the branch is removed unless the forge lists a
+/// run on it all the same (a dispatch whose answer was lost).
+fn start(p: &dyn Ports, branch: &str, force: bool, swept: &mut HashSet<String>) -> Result<(), String> {
+    let cannot = |e: String| format!("cannot start the round image build on {branch}: {e}");
+    p.push(branch).map_err(cannot)?;
+    p.dispatch(branch, force).map_err(|e| {
+        let listed = runs_sweeping(p, swept).ok().and_then(|runs| runs.into_iter().find(|r| r.branch == branch));
+        match listed {
+            Some(r) if matches!(r.state, RunState::Queued | RunState::Running) => {
+                let f = Followed { branch: branch.into(), id: Some(r.id), dispatched_here: true, state: r.state, running_since: None };
+                format!("{}; {}", cannot(e), f.left_in_place())
+            }
+            _ => {
+                p.delete(branch);
+                cannot(e)
+            }
+        }
+    })
+}
+
 /// `Ok` when the repository has no image recipe, the diff against its landing ref leaves the
-/// recipe alone, or the image build succeeded; `Err` is the refusal text. An unresolvable landing
-/// ref, an unreadable diff, [`READ_FAILS`] forge reads failing in a row and a build that never
-/// finishes all refuse.
+/// recipe alone, or an image run at the tip succeeded; `Err` is the refusal text. A tip's newest
+/// run is reused or waited on; only a tip with none, or a failed one with [`Ports::rebuild`],
+/// dispatches. An unresolvable landing ref, an unreadable diff, [`READ_FAILS`] forge reads
+/// failing in a row, and `wait_secs` spent queued or running all refuse. A candidate branch is
+/// deleted only once its run has finished or never started.
 pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) -> Result<Verdict, String> {
     if !p.has_recipe() {
         return Ok(Verdict::Skipped);
@@ -108,67 +244,104 @@ pub fn gate(p: &dyn Ports, bead: &str, tip: &str, nonce: u64, wait_secs: u64) ->
     }
     // With no hash input changed, an image already carries this hash and an unforced run skips.
     let force = !spira_config::recipe::touches(&changed);
-    let branch = candidate_branch(bead, tip, nonce);
     let began = p.now();
-    let (mut pushed, mut dispatched, mut idle, mut announced) = (false, false, 0u32, false);
-    let mut unread = 0u32;
-    let out = loop {
-        let read = p.result(&branch);
-        if read.is_ok() {
-            unread = 0;
-        }
-        match read {
+    let mut followed: Option<Followed> = None;
+    let mut announced: Option<RunState> = None;
+    let (mut unread, mut idle) = (0u32, 0u32);
+    let mut swept = HashSet::new();
+    loop {
+        match runs_sweeping(p, &mut swept) {
             Err(e) => {
                 unread += 1;
                 if unread >= READ_FAILS {
-                    break Err(format!("the forge cannot be read for the round image build: {e} ({unread} reads in a row failed)"));
+                    let left = followed.as_ref().map(|f| format!("; {}", f.left_in_place())).unwrap_or_default();
+                    return Err(format!("the forge cannot be read for the round image build: {e} ({unread} reads in a row failed){left}"));
                 }
                 p.say(&format!("work submit: a forge read for the round image build failed ({e}); reading again"));
             }
-            Ok(Build::Success(run)) => break Ok(Verdict::Built(run)),
-            Ok(Build::Failure(run, steps)) => {
-                let step = steps.first().map(String::as_str).unwrap_or("<unknown step>");
-                let mut msg = format!("the round image build {run} failed at step {step}");
-                for l in p.log_tail(&run, LOG_TAIL) {
-                    msg.push_str("\n  ");
-                    msg.push_str(&l);
+            Ok(runs) => {
+                unread = 0;
+                let mut just_started = false;
+                if followed.is_none() {
+                    let newest = runs.first();
+                    let rebuild = p.rebuild();
+                    match (newest, &rebuild) {
+                        (Some(r), _) if r.state == RunState::Success => {
+                            p.say(&format!("work submit: run {} already built the round image at this tip", r.id));
+                            return Ok(Verdict::Built(r.id.clone()));
+                        }
+                        (Some(r), _) if matches!(r.state, RunState::Queued | RunState::Running) => {
+                            followed = Some(Followed { branch: r.branch.clone(), id: Some(r.id.clone()), dispatched_here: false, state: r.state, running_since: None });
+                        }
+                        (Some(r), None) => return Err(failed(p, r)),
+                        (newest, rebuild) => {
+                            let branch = candidate_branch(bead, tip, nonce);
+                            start(p, &branch, force, &mut swept)?;
+                            let why = match (newest, rebuild) {
+                                (Some(r), Some(why)) => format!(" (rebuilding after failed run {}: {why})", r.id),
+                                _ => String::new(),
+                            };
+                            p.say(&format!("work submit: {branch}: an image build of up to {} min has started{why}", wait_secs / 60));
+                            followed = Some(Followed { branch, id: None, dispatched_here: true, state: RunState::Queued, running_since: None });
+                            just_started = true;
+                        }
+                    }
                 }
-                break Err(msg);
-            }
-            Ok(Build::Running(run)) => {
-                idle = 0;
-                if !announced {
-                    announced = true;
-                    p.say(&format!("work submit: the round image build is running as run {run}"));
-                }
-            }
-            Ok(Build::NotStarted) if !dispatched => {
-                let started = p.push(&branch).map(|()| pushed = true).and_then(|()| p.dispatch(&branch, force));
-                if let Err(e) = started {
-                    break Err(format!("cannot start the round image build on {branch}: {e}"));
-                }
-                dispatched = true;
-                p.say(&format!("work submit: {branch}: an image build of up to {} min has started", wait_secs / 60));
-            }
-            Ok(Build::NotStarted) => {
-                idle += 1;
-                if idle >= IDLE_POLLS {
-                    break Err(format!("the round image build dispatched on {branch} never started"));
+                if let Some(f) = followed.as_mut().filter(|_| !just_started) {
+                    match runs.iter().find(|r| r.branch == f.branch) {
+                        Some(r) if r.state == RunState::Success => {
+                            p.delete(&f.branch);
+                            return Ok(Verdict::Built(r.id.clone()));
+                        }
+                        Some(r) if r.state == RunState::Failure => {
+                            let msg = failed(p, r);
+                            p.delete(&f.branch);
+                            return Err(msg);
+                        }
+                        Some(r) => {
+                            idle = 0;
+                            f.id = Some(r.id.clone());
+                            f.state = r.state;
+                            if r.state == RunState::Running {
+                                f.running_since.get_or_insert(p.now());
+                            }
+                            if announced != Some(r.state) {
+                                announced = Some(r.state);
+                                let state = if r.state == RunState::Running { "running" } else { "queued" };
+                                p.say(&format!("work submit: the round image build is {state} as run {}", r.id));
+                            }
+                        }
+                        None => {
+                            idle += 1;
+                            if idle >= IDLE_POLLS {
+                                if f.dispatched_here && f.id.is_none() {
+                                    p.delete(&f.branch);
+                                    return Err(format!("the round image build dispatched on {} never started", f.branch));
+                                }
+                                return Err(format!("the forge no longer lists the round image build on {}; `work submit` again reads the tip's runs afresh", f.branch));
+                            }
+                        }
+                    }
                 }
             }
         }
-        if p.now().saturating_sub(began) >= wait_secs {
-            break Err(format!("the round image build on {branch} did not finish within {wait_secs}s"));
+        let now = p.now();
+        let (phase, since) = match followed.as_ref() {
+            Some(f) => (f.phase(), f.running_since.unwrap_or(began)),
+            None => ("queued", began),
+        };
+        let waited = now.saturating_sub(since);
+        if waited >= wait_secs {
+            return Err(match &followed {
+                Some(f) => format!("the round image build did not finish within {wait_secs}s {phase}: {}", f.left_in_place()),
+                None => format!("the round image build did not finish within {wait_secs}s: its runs were never read"),
+            });
         }
         // The polls themselves go over a socket by `send`, which `wchar` does not count: this
         // line is what shows the still-builder watch that the wait is moving.
-        p.say(&format!("work submit: waiting on the round image build ({}s of {wait_secs}s)", p.now().saturating_sub(began)));
+        p.say(&format!("work submit: waiting on the round image build, {phase} ({waited}s of {wait_secs}s)"));
         p.sleep(POLL_SECS);
-    };
-    if pushed {
-        p.delete(&branch);
     }
-    out
 }
 
 #[cfg(test)]
@@ -204,6 +377,7 @@ mod tests {
         calls: RefCell<Vec<String>>,
         events: RefCell<Vec<String>>,
         texts: Option<(Option<String>, Option<String>)>,
+        last: RefCell<Option<Build>>,
     }
 
     fn fake(changed: &[&str], results: Vec<Option<Build>>) -> Fake {
@@ -219,6 +393,14 @@ mod tests {
             calls: RefCell::new(vec![]),
             events: RefCell::new(vec![]),
             texts: None,
+            last: RefCell::new(None),
+        }
+    }
+
+    impl Fake {
+        /// The branch this gate pushed, or one an earlier submit left.
+        fn run_branch(&self) -> String {
+            self.calls.borrow().iter().find_map(|c| c.strip_prefix("push ").map(String::from)).unwrap_or_else(|| "spira-round-candidate/sp-x-earlier-0".into())
         }
     }
 
@@ -250,11 +432,27 @@ mod tests {
             self.calls.borrow_mut().push(format!("dispatch {b}{}", if force { " force" } else { "" }));
             Ok(())
         }
-        fn result(&self, _: &str) -> Result<Build, String> {
+        fn runs_at(&self) -> Result<Vec<Run>, String> {
             self.reads.set(self.reads.get() + 1);
-            let mut r = self.results.borrow_mut();
-            let next = if r.len() > 1 { r.remove(0) } else { r[0].clone() };
-            next.ok_or_else(|| "route stub: the forge answered `?`".to_string())
+            let next = {
+                let mut r = self.results.borrow_mut();
+                if r.len() > 1 { r.remove(0) } else { r[0].clone() }
+            };
+            let next = next.ok_or_else(|| "route stub: the forge answered `?`".to_string())?;
+            self.last.replace(Some(next.clone()));
+            let (state, id) = match next {
+                Build::NotStarted => return Ok(vec![]),
+                Build::Running(id) => (RunState::Running, id),
+                Build::Success(id) => (RunState::Success, id),
+                Build::Failure(id, _) => (RunState::Failure, id),
+            };
+            Ok(vec![Run { state, id, branch: self.run_branch() }])
+        }
+        fn rebuild(&self) -> Option<String> {
+            None
+        }
+        fn result(&self, _: &str) -> Result<Build, String> {
+            self.last.borrow().clone().ok_or_else(|| "no run".to_string())
         }
         fn log_tail(&self, _: &str, _: usize) -> Vec<String> {
             vec!["ami-setup: ROUND_USER must name the unprivileged user rounds run as".into()]
@@ -475,13 +673,15 @@ mod tests {
         assert_eq!(f.reads.get(), READ_FAILS);
     }
 
-    #[test_id(tnhlkh9)]
+    #[test_id(t7ie2jp)]
     #[test]
-    fn reads_failing_after_the_push_refuse_and_remove_the_branch() {
+    fn reads_failing_after_the_push_refuse_and_leave_the_branch_of_the_unfinished_run() {
         let f = fake(&["round-vm/ami-setup.sh"], vec![Some(Build::NotStarted), Some(Build::Running("7".into())), None]);
-        assert!(gate(&f, "sp-x", "abc", 1, 5400).unwrap_err().contains("reads in a row failed"));
+        let e = gate(&f, "sp-x", "abc", 1, 5400).unwrap_err();
         let b = "spira-round-candidate/sp-x-abc-1";
-        assert_eq!(f.calls.borrow().join(";"), format!("push {b};dispatch {b};delete {b}"));
+        assert!(e.contains("reads in a row failed"), "{e}");
+        assert!(e.contains(&format!("run 7 is still running on {b}; `work submit` again at this tip waits on it")), "{e}");
+        assert_eq!(f.calls.borrow().join(";"), format!("push {b};dispatch {b}"));
     }
 
     #[test_id(ttael6v)]
@@ -530,12 +730,13 @@ mod tests {
         assert_eq!(f.calls.borrow().last().map(String::as_str), Some("delete spira-round-candidate/sp-x-abc-1"));
     }
 
-    #[test_id(t2vchjf)]
+    #[test_id(tbrjpvj)]
     #[test]
-    fn a_timeout_removes_the_pushed_branch() {
+    fn a_timeout_leaves_the_branch_of_the_unfinished_run_and_names_the_way_back() {
         let f = fake(&["flake.lock"], vec![Some(Build::NotStarted), Some(Build::Running("9".into()))]);
-        assert!(gate(&f, "sp-x", "abc", 1, 120).is_err());
-        assert!(f.calls.borrow().iter().any(|c| c.starts_with("delete ")));
+        let e = gate(&f, "sp-x", "abc", 1, 120).unwrap_err();
+        assert!(e.contains("run 9 is still running on spira-round-candidate/sp-x-abc-1; `work submit` again at this tip waits on it"), "{e}");
+        assert!(!f.calls.borrow().iter().any(|c| c.starts_with("delete ")), "{:?}", f.calls.borrow());
     }
 
     #[test_id(tj1f3t3)]
@@ -543,5 +744,233 @@ mod tests {
     fn forge_answers_parse_and_an_unreadable_one_does_not() {
         assert_eq!(Build::parse("failure 9\nfailed-step: build / x\n"), Some(Build::Failure("9".into(), vec!["build / x".into()])));
         assert_eq!(Build::parse("?\n"), None);
+    }
+
+    /// One forge shared by successive submits: runs are kept by (branch, tip) and move from
+    /// queued to running to finished as the clock does.
+    #[derive(Default)]
+    struct World {
+        clock: Cell<u64>,
+        runs: RefCell<Vec<WorldRun>>,
+        /// Queued seconds, running seconds and whether the run succeeds, for the next dispatch.
+        plan: Cell<(u64, u64, bool)>,
+        /// Seconds after its dispatch before a run is listed.
+        listed_after: Cell<u64>,
+        /// From this clock, this many reads fail.
+        outage: Cell<(u64, u32)>,
+        pushed: RefCell<Vec<(String, String)>>,
+        tip: RefCell<String>,
+        stale: Vec<String>,
+        why: RefCell<Option<String>>,
+        dispatch_answer_lost: bool,
+        calls: RefCell<Vec<String>>,
+        said: RefCell<Vec<String>>,
+    }
+
+    struct WorldRun {
+        id: u64,
+        branch: String,
+        tip: String,
+        at: u64,
+        listed_at: u64,
+        queued: u64,
+        running: u64,
+        succeeds: bool,
+    }
+
+    fn world(queued: u64, running: u64, succeeds: bool) -> World {
+        let w = World::default();
+        w.plan.set((queued, running, succeeds));
+        w.tip.replace("0123456789abcdef".into());
+        w
+    }
+
+    impl World {
+        fn submit(&self, nonce: u64, wait: u64) -> Result<Verdict, String> {
+            let tip = self.tip.borrow().clone();
+            gate(self, "sp-x", &tip, nonce, wait)
+        }
+        fn state(&self, r: &WorldRun) -> RunState {
+            let age = self.clock.get() - r.at;
+            if age < r.queued {
+                RunState::Queued
+            } else if age < r.queued + r.running {
+                RunState::Running
+            } else if r.succeeds {
+                RunState::Success
+            } else {
+                RunState::Failure
+            }
+        }
+        fn listed(&self) -> Vec<Run> {
+            let tip = self.tip.borrow();
+            let now = self.clock.get();
+            self.runs.borrow().iter().rev().filter(|r| r.tip == *tip && r.listed_at <= now).map(|r| Run { state: self.state(r), id: r.id.to_string(), branch: r.branch.clone() }).collect()
+        }
+        fn took(&self) -> String {
+            self.calls.replace(vec![]).join(";")
+        }
+    }
+
+    impl Ports for World {
+        fn has_recipe(&self) -> bool {
+            true
+        }
+        fn landing_ref(&self) -> Option<String> {
+            Some("local/main".into())
+        }
+        fn changed_paths(&self, _: &str) -> Option<Vec<String>> {
+            Some(vec!["flake.lock".into()])
+        }
+        fn texts(&self, _: &str, _: &str) -> (Option<String>, Option<String>) {
+            (None, None)
+        }
+        fn say(&self, line: &str) {
+            self.said.borrow_mut().push(line.into());
+        }
+        fn push(&self, b: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("push {b}"));
+            self.pushed.borrow_mut().push((b.into(), self.tip.borrow().clone()));
+            Ok(())
+        }
+        fn delete(&self, b: &str) {
+            self.calls.borrow_mut().push(format!("delete {b}"));
+        }
+        fn dispatch(&self, b: &str, _: bool) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("dispatch {b}"));
+            let tip = self.pushed.borrow().iter().rev().find(|(p, _)| p == b).map(|(_, t)| t.clone()).ok_or("not pushed")?;
+            let (queued, running, succeeds) = self.plan.get();
+            let (id, at) = (1001 + self.runs.borrow().len() as u64, self.clock.get());
+            self.runs.borrow_mut().push(WorldRun { id, branch: b.into(), tip, at, listed_at: at + self.listed_after.get(), queued, running, succeeds });
+            if self.dispatch_answer_lost { Err("request wr-1 had not finished".into()) } else { Ok(()) }
+        }
+        fn runs_at(&self) -> Result<Vec<Run>, String> {
+            let (from, left) = self.outage.get();
+            if left > 0 && self.clock.get() >= from {
+                self.outage.set((from, left - 1));
+                return Err("route stub: the forge answered `?`".into());
+            }
+            let mut runs = self.listed();
+            runs.extend(self.stale.iter().map(|b| Run { state: RunState::Stale, id: String::new(), branch: b.clone() }));
+            Ok(runs)
+        }
+        fn rebuild(&self) -> Option<String> {
+            self.why.borrow().clone()
+        }
+        fn result(&self, branch: &str) -> Result<Build, String> {
+            let (from, left) = self.outage.get();
+            if left > 0 && self.clock.get() >= from {
+                self.outage.set((from, left - 1));
+                return Err("route stub: the forge answered `?`".into());
+            }
+            Ok(match self.listed().into_iter().find(|r| r.branch == branch) {
+                None => Build::NotStarted,
+                Some(Run { state: RunState::Success, id, .. }) => Build::Success(id),
+                Some(Run { state: RunState::Failure, id, .. }) => Build::Failure(id, vec!["build / Build, image and tag".into()]),
+                Some(r) => Build::Running(r.id),
+            })
+        }
+        fn log_tail(&self, _: &str, _: usize) -> Vec<String> {
+            vec![]
+        }
+        fn now(&self) -> u64 {
+            self.clock.get()
+        }
+        fn sleep(&self, s: u64) {
+            self.clock.set(self.clock.get() + s);
+        }
+    }
+
+    const FIRST: &str = "spira-round-candidate/sp-x-0123456789ab-1";
+
+    #[test_id(t5pdxkc)]
+    #[test]
+    fn a_second_submit_takes_the_green_run_at_the_same_tip_and_starts_nothing() {
+        let w = world(0, 120, true);
+        assert_eq!(w.submit(1, 5400), Ok(Verdict::Built("1001".into())));
+        w.took();
+        assert_eq!(w.submit(2, 5400), Ok(Verdict::Built("1001".into())));
+        assert_eq!(w.took(), "");
+    }
+
+    #[test_id(ttm29ue)]
+    #[test]
+    fn a_submit_refused_on_reads_leaves_its_run_and_the_next_one_waits_on_it() {
+        let w = world(0, 600, true);
+        w.outage.set((120, READ_FAILS));
+        assert!(w.submit(1, 5400).unwrap_err().contains("reads in a row failed"));
+        assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST}"));
+        assert_eq!(w.submit(2, 5400), Ok(Verdict::Built("1001".into())));
+        assert_eq!(w.took(), format!("delete {FIRST}"));
+    }
+
+    #[test_id(t73xfkm)]
+    #[test]
+    fn time_spent_queued_does_not_use_up_the_running_bound() {
+        let w = world(540, 540, true);
+        assert_eq!(w.submit(1, 600), Ok(Verdict::Built("1001".into())));
+        let said = w.said.borrow().join("\n");
+        assert!(said.contains("queued (480s of 600s)") && said.contains("running (480s of 600s)"), "{said}");
+    }
+
+    #[test_id(tyd38zs)]
+    #[test]
+    fn a_run_queued_past_the_bound_is_left_for_the_next_submit() {
+        let w = world(10_000, 60, true);
+        let e = w.submit(1, 600).unwrap_err();
+        assert!(e.contains(&format!("run 1001 is still queued on {FIRST}; `work submit` again at this tip waits on it")), "{e}");
+        assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST}"));
+    }
+
+    #[test_id(tpvazkg)]
+    #[test]
+    fn a_failed_run_at_the_tip_is_refused_until_the_builder_says_what_changed() {
+        let w = world(0, 60, false);
+        assert!(w.submit(1, 5400).is_err());
+        w.took();
+        let e = w.submit(2, 5400).unwrap_err();
+        assert!(e.contains("1001") && e.contains("--image-rebuild") && e.contains("build / Build, image and tag"), "{e}");
+        assert_eq!(w.took(), "");
+
+        w.why.replace(Some("the runner was replaced".into()));
+        w.plan.set((0, 60, true));
+        w.listed_after.set(120);
+        assert_eq!(w.submit(3, 5400), Ok(Verdict::Built("1002".into())));
+        let b = "spira-round-candidate/sp-x-0123456789ab-3";
+        assert_eq!(w.took(), format!("push {b};dispatch {b};delete {b}"));
+        let said = w.said.borrow().join("\n");
+        assert!(said.contains("has started (rebuilding after failed run 1001: the runner was replaced)"), "{said}");
+    }
+
+    #[test_id(t41dw2q)]
+    #[test]
+    fn a_branch_left_by_a_finished_run_of_another_tip_is_deleted_once() {
+        let mut w = world(0, 180, true);
+        w.stale = vec!["spira-round-candidate/sp-x-ffffffffffff-0".into()];
+        assert!(w.submit(1, 5400).is_ok());
+        let took = w.took();
+        assert_eq!(took.matches("delete spira-round-candidate/sp-x-ffffffffffff-0").count(), 1, "{took}");
+    }
+
+    #[test_id(tg132t8)]
+    #[test]
+    fn a_dispatch_whose_answer_was_lost_keeps_the_branch_of_the_run_it_started() {
+        let mut w = world(0, 600, true);
+        w.dispatch_answer_lost = true;
+        let e = w.submit(1, 5400).unwrap_err();
+        assert!(e.contains("waits on it"), "{e}");
+        assert_eq!(w.took(), format!("push {FIRST};dispatch {FIRST}"));
+    }
+
+    #[test_id(t75uc3f)]
+    #[test]
+    fn ami_at_answers_parse_and_an_unreadable_one_does_not() {
+        let run = |state, id: &str, b: &str| Run { state, id: id.into(), branch: b.into() };
+        assert_eq!(Run::parse_all("queued 3 c\nfailure 2 b\nstale a\n"), Some(vec![run(RunState::Queued, "3", "c"), run(RunState::Failure, "2", "b"), run(RunState::Stale, "", "a")]));
+        assert_eq!(Run::parse_all("none\n"), Some(vec![]));
+        for bad in ["?", "", "what 3 c"] {
+            assert_eq!(Run::parse_all(bad), None, "{bad:?}");
+        }
+        assert!(read_runs("queued wr-14").unwrap_err().contains("queue receipt for request wr-14"));
     }
 }

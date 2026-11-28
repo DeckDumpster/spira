@@ -38,7 +38,7 @@ fn main() {
         eprintln!("usage: work <verb> [args...] (verbs: {}, {})", work::VERBS.join(", "), work::LOCAL_VERBS.join(", "));
         { let code = CANNOT_TELL; spira_otel::run::finish(code); std::process::exit(code) };
     };
-    let verb_args = args[1..].to_vec();
+    let mut verb_args = args[1..].to_vec();
     spira_otel::run::operation(if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) { &verb } else { "unknown" });
     if verb == "prime" {
         print!("{}", work::help::prime());
@@ -94,6 +94,17 @@ fn main() {
     };
     let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
 
+    let mut image_rebuild = None;
+    if verb == "submit" {
+        match work::take_image_rebuild(&verb_args) {
+            Ok((rest, why)) => (verb_args, image_rebuild) = (rest, why),
+            Err(e) => {
+                eprintln!("{e}");
+                { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            }
+        }
+    }
+
     let mut red_tests = Vec::new();
     let base_red = if verb == "submit" { work::unit_red_on_base(&verb_args).is_some() } else { false };
     if verb == "submit" && !checks_passed_at_tip() && {
@@ -105,8 +116,8 @@ fn main() {
         { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
     }
     if verb == "submit" {
-        if let Err(e) = image_gate(&bound) {
-            eprintln!("work submit: refused: {e} — fix the image recipe, commit, and run `work submit` again");
+        if let Err(e) = image_gate(&bound, image_rebuild) {
+            eprintln!("work submit: refused: {e}");
             { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
         }
     }
@@ -579,6 +590,7 @@ struct ImagePorts {
     actor: String,
     started: std::time::Instant,
     transport: OwnedTransport,
+    rebuild: Option<String>,
 }
 
 impl ImagePorts {
@@ -639,6 +651,13 @@ impl work::image::Ports for ImagePorts {
         }
         self.forge(&args).map(drop).map_err(|e| format!("the forge refused the dispatch: {e}"))
     }
+    fn runs_at(&self) -> Result<Vec<work::image::Run>, String> {
+        let out = self.forge(&["ami-at", &self.tip])?;
+        work::image::read_runs(&out)
+    }
+    fn rebuild(&self) -> Option<String> {
+        self.rebuild.clone()
+    }
     fn result(&self, branch: &str) -> Result<work::image::Build, String> {
         let out = self.forge(&["ami-result", branch])?;
         work::image::read_result(&out)
@@ -658,7 +677,7 @@ impl work::image::Ports for ImagePorts {
 /// Refuses a submit whose branch changes the round image recipe and does not build the image.
 /// The decision is `image::gate`'s: a repository without the image workflow, or a diff against its
 /// registered landing ref that leaves the recipe alone, never reaches the forge.
-fn image_gate(bead: &str) -> Result<(), String> {
+fn image_gate(bead: &str, rebuild: Option<String>) -> Result<(), String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     let tip = git_line(&["rev-parse", "HEAD"]).ok_or("cannot read HEAD")?;
     let ports = ImagePorts {
@@ -668,6 +687,7 @@ fn image_gate(bead: &str) -> Result<(), String> {
         actor: std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string()),
         started: std::time::Instant::now(),
         transport: Box::new(send),
+        rebuild,
     };
     let wait = spira_config::process::cfg_parse::<u64>("SPIRA_ROUND_AMI_WAIT_SECS")?;
     match work::image::gate(&ports, bead, &tip, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), wait)? {
@@ -1157,6 +1177,7 @@ mod tests {
             actor: "dwarf".into(),
             started: std::time::Instant::now(),
             transport: Box::new(transport),
+            rebuild: None,
         }
     }
 

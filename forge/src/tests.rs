@@ -2051,6 +2051,64 @@ fn ami_result_names_the_failing_step_of_a_failed_candidate_build() {
     );
 }
 
+#[test_id(thq2emc)]
+#[test]
+fn ami_at_lists_the_prefixs_runs_of_a_tip_newest_first_and_names_stale_branches() {
+    let at = ["run", "list", "--workflow", "round-ami-build.yml", "--commit", "aaaaaaa", "--json", "databaseId,status,conclusion,headBranch"];
+    let recent = ["run", "list", "--workflow", "round-ami-build.yml", "--limit", "50", "--json", "databaseId,status,headBranch,headSha"];
+    let gh = FakeGh::default();
+    let mut rows: Vec<String> = [
+        (1, "completed", "success"),
+        (2, "completed", "failure"),
+        (3, "completed", "cancelled"),
+        (4, "in_progress", ""),
+        (5, "queued", ""),
+        (6, "waiting", ""),
+        (7, "pending", ""),
+        (8, "requested", ""),
+    ]
+    .iter()
+    .map(|(id, status, c)| format!(r#"{{"databaseId":{id},"status":"{status}","conclusion":"{c}","headBranch":"cand/sp-x-{id}"}}"#))
+    .collect();
+    rows.push(r#"{"databaseId":9,"status":"queued","conclusion":"","headBranch":"cand/sp-xother-9"}"#.into());
+    gh.on(&at, 0, &format!("[{}]", rows.join(",")));
+    let other = |id: u32, status: &str, branch: &str, sha: &str| format!(r#"{{"databaseId":{id},"status":"{status}","headBranch":"{branch}","headSha":"{sha}"}}"#);
+    let seen = [
+        other(10, "completed", "cand/sp-x-old", "bbbbbbbbbb"),
+        other(11, "completed", "cand/sp-x-old", "bbbbbbbbbb"),
+        other(12, "in_progress", "cand/sp-x-busy", "bbbbbbbbbb"),
+        other(13, "completed", "cand/sp-x-1", "aaaaaaaaaa"),
+        other(14, "completed", "cand/sp-y-old", "bbbbbbbbbb"),
+        other(15, "completed", "main", "bbbbbbbbbb"),
+    ];
+    gh.on(&recent, 0, &format!("[{}]", seen.join(",")));
+    assert_eq!(
+        ami_at(&gh, repo(), "cand/sp-x-", "aaaaaaa").lines,
+        [
+            "queued 8 cand/sp-x-8",
+            "queued 7 cand/sp-x-7",
+            "queued 6 cand/sp-x-6",
+            "queued 5 cand/sp-x-5",
+            "running 4 cand/sp-x-4",
+            "failure 3 cand/sp-x-3",
+            "failure 2 cand/sp-x-2",
+            "success 1 cand/sp-x-1",
+            "stale cand/sp-x-old",
+        ]
+    );
+
+    let gh = FakeGh::default();
+    gh.on(&at, 0, "[]");
+    gh.on(&recent, 0, "[]");
+    assert_eq!(ami_at(&gh, repo(), "cand/sp-x-", "aaaaaaa").lines, ["none"]);
+
+    for readable in [&at, &recent] {
+        let gh = FakeGh::default();
+        gh.on(readable, 0, "[]");
+        assert_eq!(ami_at(&gh, repo(), "cand/sp-x-", "aaaaaaa").lines, ["?"], "{readable:?}");
+    }
+}
+
 #[test_id(tu13oah)]
 #[test]
 fn ami_log_is_the_tail_of_the_failed_steps_log() {
