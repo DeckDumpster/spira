@@ -750,7 +750,7 @@
     fn flock_has_a_waiter(file: &std::fs::File) -> bool {
         use std::os::unix::fs::MetadataExt;
         let inode = format!(":{}", file.metadata().unwrap().ino());
-        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        let locks = std::fs::read_to_string(std::path::Path::new(system_paths::PROC).join("locks")).unwrap();
         locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
     }
 
