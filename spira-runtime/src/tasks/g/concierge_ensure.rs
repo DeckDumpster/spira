@@ -14,6 +14,8 @@ use runtime::event::*;
 use runtime::units::UnitHandle;
 use serde::{Deserialize, Serialize};
 use spira_config::process::cfg;
+pub use spira_sub::transcript::Record;
+use spira_sub::transcript::{find_file, read_record};
 
 use crate::tasks::d::pattern;
 use crate::tasks::e::alert::Alert;
@@ -66,12 +68,6 @@ impl Config {
         let path = |k: &str| cfg(k).map(PathBuf::from);
         Ok(Config { run: path("SPIRA_RUN")?, projects: path("SPIRA_TOKEN_PROJECTS")?, settings: path("SPIRA_CLIENT_SETTINGS")?, releases: path("SPIRA_RELEASES")?, proc: PathBuf::from(system_paths::PROC) })
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Record {
-    pub id: String,
-    pub cwd: String,
 }
 
 /// A process is the same holder only with the same pid and the same start time.
@@ -242,13 +238,6 @@ pub fn observe_at(look: &Look) -> Observation {
     Observation { record, holder, settings_mtime_ms, release_target }
 }
 
-fn read_record(run: &Path) -> Option<Record> {
-    let text = std::fs::read_to_string(run.join("concierge-session")).ok()?;
-    let mut lines = text.lines();
-    let id = lines.next()?.trim().to_string();
-    (!id.is_empty()).then(|| Record { id, cwd: lines.next().unwrap_or_default().trim().to_string() })
-}
-
 /// The held holder when it is still that process and still has its transcript open; otherwise
 /// the first `claude` process in the proc tree with the session's transcript open.
 fn holder_of(look: &Look, id: &str) -> Option<Holder> {
@@ -277,20 +266,6 @@ fn is_claude(proc: &Path, pid: u32) -> bool {
 
 fn holds(proc: &Path, pid: u32, transcript: &Path) -> bool {
     std::fs::read_dir(proc.join(pid.to_string()).join("fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l == transcript || l.canonicalize().is_ok_and(|l| transcript.canonicalize().is_ok_and(|t| l == t)))))
-}
-
-fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    let mut dirs = vec![];
-    for e in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = e.path();
-        if e.file_name() == name {
-            return Some(path);
-        }
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            dirs.push(path);
-        }
-    }
-    dirs.iter().find_map(|d| find_file(d, name))
 }
 
 #[cfg(test)]

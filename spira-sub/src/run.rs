@@ -21,7 +21,7 @@ use spira_pub::SocketWatch;
 use spira_store::lc_call::LcClient;
 
 use crate::core::{Core, Mode, Out, Saved, TopicRow, LIVENESS};
-use crate::protocol::{Delivery, Reply, Request};
+use crate::protocol::{Delivery, Reply, Request, SUPERSEDED};
 
 /// The most a command waits for the broker to acknowledge what it asked of it.
 const ACK_DEADLINE: Duration = Duration::from_secs(3);
@@ -34,6 +34,8 @@ const TIMER_SLICE: Duration = Duration::from_secs(60);
 const READ_DEADLINE: Duration = Duration::from_millis(1500);
 /// Requests the client holds ahead of the connection: the whole set, resubscribed at once.
 const CHANNEL: usize = 1 << 12;
+/// The most a superseded reader is waited for to take what is queued for it.
+const FAREWELL_DEADLINE: Duration = Duration::from_secs(3);
 /// Deliveries a reader may fall behind before it is cut off; it re-attaches.
 const BACKLOG: usize = 1 << 16;
 
@@ -100,7 +102,7 @@ struct Reader {
     lines: SyncSender<String>,
     /// Whether it acks: a `receive` rather than a `follow`.
     receiving: bool,
-    /// The socket of a receiving reader, closed when a newer one takes its place.
+    /// The socket of a receiving reader, closed once a newer one takes its place.
     socket: Option<UnixStream>,
 }
 
@@ -199,6 +201,21 @@ impl State {
         } else {
             Mode::Acking
         }
+    }
+
+    /// Queues the greeting for the acking reader, and for it alone; false when none is attached
+    /// or it takes no more.
+    fn greet(&mut self, subscriber: &str) -> bool {
+        let Some(at) = self.readers.iter().position(|r| r.receiving) else { return false };
+        let (seq, text) = self.core.hello(subscriber);
+        let greeting = Delivery { seq, subs: Vec::new(), text };
+        let wire = serde_json::to_string(&greeting).expect("strings and a number serialise");
+        if self.readers[at].lines.try_send(wire).is_ok() {
+            return true;
+        }
+        let cut = self.readers[at].id;
+        self.remove_readers(|r| r.id == cut);
+        false
     }
 
     /// Removes the readers `goes` picks. With a receiving one goes all it had not acked.
@@ -384,7 +401,14 @@ impl Server {
                 let screen = state.core.list(&self.name, state.client.is_some(), state.readers.len());
                 return Reply::Done { out: screen, warning: None };
             }
-            Request::Follow | Request::Receive => return Reply::Refused(format!("{} is not a one-reply command", request.name())),
+            Request::Hello => {
+                if !state.greet(&self.name) {
+                    return Reply::Failed(format!("no acking reader attached to {}", self.name));
+                }
+                self.sample(&state, Happened::Held);
+                return Reply::Done { out: String::new(), warning: None };
+            }
+            Request::Follow | Request::Receive | Request::Channel => return Reply::Refused(format!("{} is not a one-reply command", request.name())),
             Request::Ack { .. } => return Reply::Refused("ack is sent on the receive stream that carried the delivery".to_string()),
         };
         let confirmed = match ticket {
@@ -397,16 +421,21 @@ impl Server {
         Reply::Done { out: printed, warning }
     }
 
-    /// Registers a `follow` or a `receive` with its replay already queued ahead of anything
+    /// Registers a `follow`, a `receive` or a `channel` with its replay already queued ahead of anything
     /// newer. There is one receiving reader at a time: a new one cuts off the one before it.
     fn attach(&self, request: Request, socket: Option<UnixStream>) -> (u64, Receiver<String>) {
         let (tx, rx) = sync_channel(BACKLOG);
-        let receiving = request == Request::Receive;
+        let receiving = request != Request::Follow;
         let mut state = self.lock();
         self.sample(&state, Happened::Command(request.name()));
         if receiving {
-            for socket in state.readers.iter().filter_map(|r| r.socket.as_ref()) {
-                let _ = socket.shutdown(Shutdown::Both);
+            // Dropping it ends its writer, which closes the socket once this line is out.
+            for reader in state.readers.iter().filter(|r| r.receiving) {
+                let told = reader.socket.as_ref().is_some_and(|s| s.set_write_timeout(Some(FAREWELL_DEADLINE)).is_ok())
+                    && reader.lines.try_send(SUPERSEDED.to_string()).is_ok();
+                if let Some(socket) = reader.socket.as_ref().filter(|_| !told) {
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
             }
             state.remove_readers(|r| r.receiving);
         }
@@ -414,6 +443,9 @@ impl Server {
         let id = state.next_reader;
         // What the replay holds has been given to nobody, so every reader gets it.
         state.readers.push(Reader { id, lines: tx, receiving, socket });
+        if request == Request::Channel {
+            state.greet(&self.name);
+        }
         let mode = state.mode();
         let replay = state.core.attach(mode);
         self.apply(&mut state, replay);
@@ -422,7 +454,11 @@ impl Server {
 
     fn detach(&self, id: u64) {
         let mut state = self.lock();
+        let receiving = state.readers.iter().any(|r| r.id == id && r.receiving);
         if state.remove_readers(|r| r.id == id) {
+            if receiving {
+                say(&self.name, "the receiving reader went; what it had not acked waits again");
+            }
             self.sample(&state, Happened::Held);
             // A timer it had not acked is due again.
             self.changed.notify_all();
@@ -463,7 +499,7 @@ impl Server {
         };
         let receiving = match request {
             Request::Follow => false,
-            Request::Receive => true,
+            Request::Receive | Request::Channel => true,
             other => {
                 let answer = self.command(other);
                 return reply(&mut stream, &answer);

@@ -37,7 +37,8 @@ impl World {
     fn pushing_to(metrics: &str, broker: &Path) -> World {
         let dir = TempDir::new("sub");
         let control = dir.join("c").display().to_string();
-        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str())];
+        let (state, projects) = (dir.join("run").display().to_string(), dir.join("projects").display().to_string());
+        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str()), ("SPIRA_RUN", state.as_str()), ("SPIRA_TOKEN_PROJECTS", projects.as_str())];
         let mut env = spira_config::process::fixture_metrics_env(&dir, metrics, &declare);
         env.push(("SPIRA_LC_BIN", stand_in_store(&dir)));
         World { dir, env }
@@ -795,4 +796,379 @@ fn a_follow_attaching_to_the_concierges_standing_filters_is_handed_every_open_co
     let mut seen: Vec<String> = (0..4).map(|_| follow.next()).collect();
     seen.sort();
     assert_eq!(seen, ["[sub:s1] watch/x/all n=1", "[sub:s2] ask/sp-a n=1", "[sub:s3] mail/concierge/m1 n=1", "[sub:s4] alarm/k n=1"]);
+}
+
+/// The row the live proof recorded for one channel event, with its `seq` and session id slotted.
+const CHANNEL_ROW: &str = include_str!("fixtures/channel-row.json");
+
+fn channel_row(seq: &str, session: &str) -> String {
+    assert!(CHANNEL_ROW.contains("@SEQ@") && CHANNEL_ROW.contains("@SESSION@"));
+    CHANNEL_ROW.trim_end().replace("@SEQ@", seq).replace("@SESSION@", session)
+}
+
+impl World {
+    /// Records `session` as the Concierge's, as the session-start hook does.
+    fn record_session(&self, session: &str) {
+        std::fs::create_dir_all(self.dir.join("run")).unwrap();
+        std::fs::write(self.dir.join("run/concierge-session"), format!("{session}\n{}\n", self.dir.display())).unwrap();
+    }
+
+    fn transcript(&self, session: &str) -> PathBuf {
+        self.dir.join(format!("projects/-brain/{session}.jsonl"))
+    }
+
+    fn append(&self, session: &str, row: &str) {
+        let path = self.transcript(session);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        file.write_all(format!("{row}\n").as_bytes()).unwrap();
+    }
+
+    /// `spira-sub channel` with a fake MCP client that has initialized it.
+    fn channel(&self, env: &[(&str, &str)]) -> Channel {
+        let mut command = self.command(&["channel"]);
+        command.envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = Server(command.spawn().unwrap());
+        let lines = pipe(child.0.stdout.take().unwrap());
+        let notes = pipe(child.0.stderr.take().unwrap());
+        let mut stdin = child.0.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+        let mut channel = Channel { child, stdin: Some(stdin), lines, notes, initialized: Value::Null };
+        channel.initialized = channel.message();
+        channel
+    }
+
+    /// A channel that is the Concierge's, past the greeting its attach is sent; with that seq.
+    fn concierge(&self) -> (Channel, String) {
+        let channel = self.channel(&[("SPIRA_CONCIERGE", "1")]);
+        let greeting = channel.delivery();
+        assert!(greeting.content.contains("channel attached"), "{greeting:?}");
+        (channel, greeting.seq)
+    }
+
+    /// Blocks until the set file no longer holds `what`: `run` has spent it.
+    fn until_spent(&self, what: &str) {
+        let mut watch = inotify::Inotify::init().unwrap();
+        watch.watches().add(self.dir.join("c"), inotify::WatchMask::MOVED_TO).unwrap();
+        let mut buffer = [0u8; 4096];
+        while std::fs::read_to_string(self.set_file()).unwrap().contains(what) {
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&watch);
+            let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd that lives across the call.
+            let ready = unsafe { libc::poll(&mut poll, 1, i32::try_from(FAILSAFE.as_millis()).unwrap()) };
+            assert_eq!(ready, 1, "{what} was never spent");
+            let _ = watch.read_events(&mut buffer).unwrap().count();
+        }
+    }
+
+    /// The `list` screen, unwrapped.
+    fn screen(&self) -> String {
+        self.ok(&["list"]).replace("\n    ", "")
+    }
+}
+
+/// The channel server, killed if a test leaves it running.
+struct Server(std::process::Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Channel {
+    child: Server,
+    stdin: Option<std::process::ChildStdin>,
+    lines: Receiver<String>,
+    notes: Receiver<String>,
+    initialized: Value,
+}
+
+#[derive(Debug)]
+struct Pushed {
+    seq: String,
+    sub: String,
+    content: String,
+}
+
+impl Channel {
+    /// The next line on stdout, which carries nothing but JSON-RPC.
+    fn message(&self) -> Value {
+        let line = self.lines.recv_timeout(FAILSAFE).unwrap_or_else(|e| panic!("the channel said nothing: {e}; stderr: {:?}", self.notes.try_iter().collect::<Vec<_>>()));
+        let message: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line:?} on stdout: {e}"));
+        assert_eq!(message["jsonrpc"], "2.0", "{line}");
+        message
+    }
+
+    /// The next channel notification.
+    fn delivery(&self) -> Pushed {
+        let message = self.message();
+        assert_eq!(message["method"], "notifications/claude/channel", "{message}");
+        let text = |v: &Value| v.as_str().unwrap_or_else(|| panic!("not a string in {message}")).to_string();
+        let params = &message["params"];
+        Pushed { seq: text(&params["meta"]["seq"]), sub: text(&params["meta"]["sub"]), content: text(&params["content"]) }
+    }
+
+    fn noted(&self, what: &str) -> String {
+        loop {
+            let note = self.notes.recv_timeout(FAILSAFE).unwrap_or_else(|e| panic!("the channel never said {what:?}: {e}"));
+            if note.contains(what) {
+                return note;
+            }
+        }
+    }
+
+    /// Closes stdin and returns the exit code, once the pipes have ended.
+    fn close(mut self) -> Option<i32> {
+        drop(self.stdin.take());
+        loop {
+            match self.lines.recv_timeout(FAILSAFE) {
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(e) => panic!("the channel outlived its stdin: {e}"),
+            }
+        }
+        self.child.0.wait().unwrap().code()
+    }
+}
+
+#[test_id(tb06rf5)]
+#[test]
+fn a_publish_reaches_the_concierge_session_as_one_channel_notification_with_its_seq() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    let _run = world.run(broker.socket());
+    let (channel, greeting) = world.concierge();
+    assert_eq!(channel.initialized["result"]["capabilities"], json!({"experimental": {"claude/channel": {}}}));
+
+    world.ok(&["add", "release/active", "--once"]);
+
+    let pushed = channel.delivery();
+    assert_eq!((pushed.sub.as_str(), pushed.content.as_str()), ("s1", "[sub:s1] release/active release=r1"));
+    assert!(pushed.seq.parse::<u64>().is_ok() && pushed.seq != greeting, "{pushed:?}");
+}
+
+#[test_id(tgna6wj)]
+#[test]
+fn only_the_transcripts_channel_row_spends_a_delivery_and_a_user_row_quoting_it_does_not() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    world.append("sess-a", &channel_row("0", "sess-a"));
+    let _run = world.run(broker.socket());
+    let (channel, _) = world.concierge();
+    let p = publisher("t", broker.socket());
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&p, "release/active", json!({"release": "r1"}));
+    let quoted = channel.delivery();
+    world.ok(&["add", "bead/sp-a/state", "--once"]);
+    publish(&p, "bead/sp-a/state", json!({"state": "LANDED"}));
+    let barrier = channel.delivery();
+
+    // The recorded row in every byte but who it came from: text a person typed.
+    let mut typed: Value = serde_json::from_str(&channel_row(&quoted.seq, "sess-a")).unwrap();
+    typed["origin"] = json!({"kind": "human"});
+    typed["isMeta"] = json!(false);
+    typed["message"]["content"] = json!(format!("<channel source=\"plugin:spira-sub:spira-sub\" seq=\"{}\">\n{}\n</channel>", quoted.seq, quoted.content));
+    world.append("sess-a", &typed.to_string());
+    let offset = std::fs::metadata(world.transcript("sess-a")).unwrap().len();
+    world.append("sess-a", "this is not JSON");
+    // Acks are taken in order, so once this later one is spent an earlier one would have been.
+    world.append("sess-a", &channel_row(&barrier.seq, "sess-a"));
+
+    let note = channel.noted("not a transcript row");
+    assert!(note.contains(&format!("byte {offset}")), "{note}");
+    world.until_spent("bead/sp-a/state");
+    let screen = world.screen();
+    assert!(screen.contains("s1 release/active") && screen.contains("once, 1 undelivered"), "{screen}");
+
+    world.append("sess-a", &channel_row(&quoted.seq, "sess-a"));
+
+    world.until_spent("release/active");
+    assert!(world.screen().contains("no subscriptions"));
+}
+
+#[test_id(txh8zax)]
+#[test]
+fn outside_the_concierge_no_channel_is_declared_and_no_delivery_is_taken() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let _run = world.run(broker.socket());
+    let outside = world.channel(&[]);
+    assert!(outside.initialized["result"]["capabilities"].get("experimental").is_none(), "{}", outside.initialized);
+    outside.noted("SPIRA_CONCIERGE");
+
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+
+    let screen = world.screen();
+    assert!(screen.contains("readers 0") && screen.contains("s1 release/active"), "{screen}");
+    let (inside, _) = world.concierge();
+    assert_eq!(inside.delivery().content, "[sub:s1] release/active release=r1");
+    assert_eq!(outside.close(), Some(0));
+}
+
+#[test_id(tqvzuzw)]
+#[test]
+fn hello_sends_a_channel_attached_event_that_stays_unacked_until_its_row_and_needs_a_reader() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let _run = world.run(broker.socket());
+    let (code, _, err) = world.call(&["hello"]);
+    assert!(code == Some(1) && err.contains("no acking reader attached to concierge"), "{code:?} {err}");
+    let _follow = world.follow();
+    let (code, _, err) = world.call(&["hello"]);
+    assert!(code == Some(1) && err.contains("no acking reader attached"), "a follow does not ack: {code:?} {err}");
+
+    let (channel, attached) = world.concierge();
+    world.ok(&["hello"]);
+    let hello = channel.delivery();
+    assert!(hello.content.contains("channel attached") && hello.seq != attached, "{hello:?}");
+
+    let p = publisher("t", broker.socket());
+    let spend = |filter: &str, value: Value| {
+        world.ok(&["add", filter, "--once"]);
+        publish(&p, filter, value);
+        let barrier = channel.delivery();
+        world.append("sess-a", &channel_row(&barrier.seq, "sess-a"));
+        world.until_spent(filter);
+    };
+    world.append("sess-a", &channel_row(&attached, "sess-a"));
+    // A follow spends on send, so only the greetings are held.
+    spend("release/active", json!({"release": "r1"}));
+    assert!(world.screen().lines().next().unwrap().ends_with("undelivered 1"), "{}", world.screen());
+
+    world.append("sess-a", &channel_row(&hello.seq, "sess-a"));
+    spend("bead/sp-a/state", json!({"state": "LANDED"}));
+    assert!(!world.screen().contains("undelivered"), "{}", world.screen());
+}
+
+#[test_id(ty4bqep)]
+#[test]
+fn a_new_recorded_session_is_followed_even_before_its_transcript_exists() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    world.append("sess-a", &channel_row("0", "sess-a"));
+    let _run = world.run(broker.socket());
+    let (channel, _) = world.concierge();
+
+    world.record_session("sess-b");
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    let pushed = channel.delivery();
+    world.append("sess-b", &channel_row(&pushed.seq, "sess-b"));
+
+    world.until_spent("release/active");
+}
+
+#[test_id(ttjs0eq)]
+#[test]
+fn closing_stdin_ends_the_channel_and_what_it_had_not_acked_waits_again() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let (_run, logged) = world.run_noted(broker.socket());
+    let (channel, _) = world.concierge();
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    channel.delivery();
+    assert!(world.screen().contains("once, 1 undelivered"));
+
+    assert_eq!(channel.close(), Some(0));
+
+    while !logged.recv_timeout(FAILSAFE).expect("run never dropped the reader").contains("receiving reader went") {}
+    let screen = world.screen();
+    assert!(screen.contains("readers 0") && screen.contains("s1 release/active") && !screen.contains("undelivered"), "{screen}");
+}
+
+#[test_id(t0pu7nh)]
+#[test]
+fn a_channel_waits_out_a_restarted_run_and_is_sent_what_it_had_not_acked_again() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let (channel, first) = {
+        let channel = world.channel(&[("SPIRA_CONCIERGE", "1")]);
+        channel.noted("waiting for it");
+        let run = world.run(broker.socket());
+        channel.delivery();
+        world.ok(&["add", "release/active", "--once"]);
+        publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+        let first = channel.delivery();
+        let mut watching = Subscriber::to(broker.socket(), &["subscriber/concierge"]);
+        drop(run);
+        until(&mut watching, "gone");
+        (channel, first)
+    };
+
+    let _again = world.run(broker.socket());
+
+    assert!(channel.delivery().content.contains("channel attached"));
+    let replayed = channel.delivery();
+    assert_eq!(replayed.content, first.content);
+    assert!(replayed.seq > first.seq, "a seq is not used twice: {first:?} {replayed:?}");
+}
+
+#[test_id(toaf7j8)]
+#[test]
+fn a_newer_channel_takes_over_and_the_one_before_stands_down_instead_of_taking_it_back() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let _run = world.run(broker.socket());
+    let (older, _) = world.concierge();
+
+    let (newer, _) = world.concierge();
+
+    older.noted("not attaching again");
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    assert_eq!(newer.delivery().sub, "s1", "had the older one come back, a greeting would be first");
+    assert_eq!(older.close(), Some(0));
+}
+
+#[test_id(twuwn1w)]
+#[test]
+fn a_clear_while_a_delivery_is_unacked_moves_the_watch_to_the_new_sessions_transcript() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    for session in ["sess-a", "sess-b"] {
+        world.append(session, &channel_row("0", session));
+    }
+    let _run = world.run(broker.socket());
+    let (channel, _) = world.concierge();
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    let pushed = channel.delivery();
+
+    world.record_session("sess-b");
+    world.append("sess-b", &channel_row(&pushed.seq, "sess-b"));
+
+    world.until_spent("release/active");
+}
+
+#[test_id(tgjpbjf)]
+#[test]
+fn the_concierges_channel_is_refused_by_name_when_the_transcript_root_is_not_configured() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let (_, toml) = world.env.iter().find(|(name, _)| *name == "SPIRA_TOML").unwrap();
+    spira_config::unset_paths_in_file(Path::new(toml), &["spira.token_projects"]).unwrap();
+
+    let out = world.command(&["channel"]).env("SPIRA_CONCIERGE", "1").output().unwrap();
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(2) && err.to_ascii_lowercase().contains("token_projects"), "{:?} {err}", out.status.code());
 }

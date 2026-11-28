@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use spira_pub::link::{sleep_until_readable, LISTEN_PAUSE};
 use spira_pub::{SocketWatch, CONNECT_DEADLINE};
 
-use crate::protocol::{Delivery, Reply, Request};
+use crate::protocol::{Delivery, Reply, Request, SUPERSEDED};
 use crate::render;
 
 /// The most a command waits for its reply: past the longest the client waits for the broker.
@@ -34,21 +34,40 @@ pub fn call(socket: &Path, request: &Request) -> Result<Reply, String> {
 /// A `receive` stream: deliveries, each of them to be acked once it has reached whom it is for.
 pub struct Receiving {
     stream: BufReader<UnixStream>,
+    superseded: bool,
 }
 
 /// Attaches to a `run` that is up as the reader that acks. An earlier such reader is cut off.
 pub fn receive(socket: &Path) -> Result<Receiving, String> {
     match open(socket, &Request::Receive) {
-        Ok((Reply::Done { .. }, stream)) => {
-            stream.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
-            Ok(Receiving { stream })
-        }
+        Ok((Reply::Done { .. }, stream)) => Receiving::over(stream),
         Ok((other, _)) => Err(format!("receive was refused: {other:?}")),
         Err(e) => Err(format!("no answer on {}: {e}; is `spira-sub run` up?", socket.display())),
     }
 }
 
+/// Sends acks on a [`Receiving`] stream from a thread other than the one that reads it.
+pub struct Acker(UnixStream);
+
+impl Acker {
+    /// Says the delivery `seq` has arrived; only this spends it.
+    pub fn ack(&mut self, seq: u64) -> std::io::Result<()> {
+        send_ack(&mut self.0, seq)
+    }
+}
+
+fn send_ack(to: &mut UnixStream, seq: u64) -> std::io::Result<()> {
+    let line = serde_json::to_string(&Request::Ack { seq })? + "\n";
+    to.write_all(line.as_bytes())
+}
+
 impl Receiving {
+    fn over(stream: BufReader<UnixStream>) -> Result<Receiving, String> {
+        stream.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
+        stream.get_ref().set_write_timeout(Some(REPLY_DEADLINE)).map_err(|e| e.to_string())?;
+        Ok(Receiving { stream, superseded: false })
+    }
+
     /// The next delivery, waited for; `None` once the stream has no more.
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<Delivery> {
@@ -56,13 +75,17 @@ impl Receiving {
         if !read_whole_line(&mut self.stream, &mut line) {
             return None;
         }
+        self.superseded |= line.trim_end() == SUPERSEDED;
         serde_json::from_str(&line).ok()
     }
 
     /// Says the delivery `seq` has arrived; only this spends it.
     pub fn ack(&mut self, seq: u64) -> std::io::Result<()> {
-        let line = serde_json::to_string(&Request::Ack { seq })? + "\n";
-        self.stream.get_mut().write_all(line.as_bytes())
+        send_ack(self.stream.get_mut(), seq)
+    }
+
+    pub fn acker(&self) -> std::io::Result<Acker> {
+        self.stream.get_ref().try_clone().map(Acker)
     }
 }
 
@@ -71,65 +94,107 @@ fn read_whole_line(from: &mut impl BufRead, into: &mut String) -> bool {
     matches!(from.read_line(into), Ok(n) if n > 0 && into.ends_with('\n'))
 }
 
+/// Attaches a streaming reader, waiting on the socket's directory for a `run` that is not there
+/// yet or restarts.
+struct Attacher<'a> {
+    socket: &'a Path,
+    watch: SocketWatch,
+    announced: bool,
+    waiting: bool,
+}
+
+impl<'a> Attacher<'a> {
+    fn new(socket: &'a Path) -> Result<Attacher<'a>, String> {
+        // It may be asked before any `run` has made the directory it waits in.
+        if let Some(dir) = socket.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        }
+        Ok(Attacher { socket, watch: SocketWatch::new(socket), announced: false, waiting: false })
+    }
+
+    /// The stream past `run`'s reply to `request`, however long that takes.
+    fn attach(&mut self, request: &Request, note: &mut impl FnMut(&str)) -> Result<BufReader<UnixStream>, String> {
+        loop {
+            self.watch.arm()?;
+            self.watch.drain();
+            let started = Instant::now();
+            let attached = loop {
+                match open(self.socket, request) {
+                    // The socket file appears a moment before it accepts.
+                    Err(e) if self.announced && e.kind() == std::io::ErrorKind::ConnectionRefused && started.elapsed() < CONNECT_DEADLINE => {
+                        std::thread::sleep(LISTEN_PAUSE)
+                    }
+                    other => break other,
+                }
+            };
+            match attached {
+                Ok((Reply::Done { .. }, reader)) => return Ok(reader),
+                Ok((other, _)) => return Err(format!("{} was refused: {other:?}", request.name())),
+                Err(e) => {
+                    if !self.waiting {
+                        note(&format!("no `spira-sub run` on {} ({e}); waiting for it", self.socket.display()));
+                        self.waiting = true;
+                    }
+                    loop {
+                        sleep_until_readable([self.watch.fd(), None], None);
+                        if self.watch.drain() {
+                            break;
+                        }
+                    }
+                    self.announced = true;
+                }
+            }
+        }
+    }
+
+    /// An attached stream ended: the next wait for a `run` has already been said.
+    fn lost(&mut self, note: &mut impl FnMut(&str)) {
+        note("the client went away; waiting for it");
+        self.waiting = true;
+        self.announced = false;
+    }
+}
+
 /// Copies deliveries to `out` until killed, each in one write. A `run` that is not there yet,
 /// or restarts, is waited for on its socket's directory. Returns once `out` is closed.
 pub fn follow(socket: &Path, out: &mut impl Write, note: &mut impl FnMut(&str)) -> Result<(), String> {
-    // It may be asked before any `run` has made the directory it waits in.
-    if let Some(dir) = socket.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
-    let mut watch = SocketWatch::new(socket);
-    let mut announced = false;
-    let mut waiting = false;
+    let mut attacher = Attacher::new(socket)?;
     loop {
-        watch.arm()?;
-        watch.drain();
-        let started = Instant::now();
-        let attached = loop {
-            match open(socket, &Request::Follow) {
-                // The socket file appears a moment before it accepts.
-                Err(e) if announced && e.kind() == std::io::ErrorKind::ConnectionRefused && started.elapsed() < CONNECT_DEADLINE => {
-                    std::thread::sleep(LISTEN_PAUSE)
-                }
-                other => break other,
+        let mut reader = attacher.attach(&Request::Follow, note)?;
+        note("following");
+        reader.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
+        let mut delivery = String::new();
+        loop {
+            delivery.clear();
+            if !read_whole_line(&mut reader, &mut delivery) {
+                break;
             }
-        };
-        match attached {
-            Ok((Reply::Done { .. }, mut reader)) => {
-                note("following");
-                reader.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
-                let mut delivery = String::new();
-                loop {
-                    delivery.clear();
-                    if !read_whole_line(&mut reader, &mut delivery) {
-                        break;
-                    }
-                    let following = render::batch_size(&delivery).unwrap_or(0);
-                    if !(0..following).all(|_| read_whole_line(&mut reader, &mut delivery)) {
-                        break;
-                    }
-                    if out.write_all(delivery.as_bytes()).and_then(|()| out.flush()).is_err() {
-                        return Ok(());
-                    }
-                }
-                note("the client went away; waiting for it");
-                waiting = true;
-                announced = false;
+            let following = render::batch_size(&delivery).unwrap_or(0);
+            if !(0..following).all(|_| read_whole_line(&mut reader, &mut delivery)) {
+                break;
             }
-            Ok((other, _)) => return Err(format!("follow was refused: {other:?}")),
-            Err(e) => {
-                if !waiting {
-                    note(&format!("no `spira-sub run` on {} ({e}); waiting for it", socket.display()));
-                    waiting = true;
-                }
-                loop {
-                    sleep_until_readable([watch.fd(), None], None);
-                    if watch.drain() {
-                        break;
-                    }
-                }
-                announced = true;
+            if out.write_all(delivery.as_bytes()).and_then(|()| out.flush()).is_err() {
+                return Ok(());
             }
         }
+        attacher.lost(note);
+    }
+}
+
+/// Attaches as the session's channel, waiting for `run` as [`follow`] does, and hands each
+/// stream to `serve`; after one ends, attaches again. Returns once a newer acking reader has
+/// taken its place, or on a refusal.
+pub fn serve_channel(socket: &Path, note: &mut impl FnMut(&str), serve: &mut impl FnMut(&mut Receiving)) -> Result<(), String> {
+    let mut attacher = Attacher::new(socket)?;
+    loop {
+        let reader = attacher.attach(&Request::Channel, note)?;
+        note("attached");
+        let mut receiving = Receiving::over(reader)?;
+        serve(&mut receiving);
+        if receiving.superseded {
+            note("a newer acking reader took this one's place; not attaching again");
+            return Ok(());
+        }
+        attacher.lost(note);
     }
 }
