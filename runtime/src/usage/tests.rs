@@ -192,6 +192,15 @@ fn a_loop_mounted_image_is_not_a_disk() {
         symlink("../../devices/virtual/block/loop0", sys.join("dev/block/7:0")).unwrap();
     };
     assert_eq!(read_disks(&with_snap, plant), Ok(vec!["sdb".to_string()]));
+    let loop_root = "25 1 7:0 / / rw - ext4 /dev/loop0 rw\n30 25 8:17 / /srv/ssd-a rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(read_disks(loop_root, plant), Ok(vec!["loop0".to_string(), "sdb".to_string()]), "the disk under / is always counted");
+}
+
+#[test_id(tyuwz8b)]
+#[test]
+fn the_disk_under_a_root_mounted_from_a_subtree_is_counted() {
+    let mounts = "25 1 252:0 /rootfs / rw - ext4 /dev/mapper/vg-lv rw\n30 25 8:17 / /srv/ssd-a rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(read_disks(mounts, plant_sys), Ok(vec!["dm-0".to_string(), "sdb".to_string()]));
 }
 
 #[test_id(ttwn3y4)]

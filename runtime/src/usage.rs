@@ -194,9 +194,9 @@ pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String
     }
     let Some((_, root)) = under_root else { return Err(format!("{} names no disk under /", mountinfo.display())) };
     let mut out: BTreeSet<String> = disks(&table, |mm| whole_disk(sys, mm)).into_values().map(|d| d.device).collect();
-    out.insert(root);
-    // A loop device is a file on a filesystem already counted, not a disk a root could move to.
+    // A mounted image (a loop device) is not a disk a root could move to.
     out.retain(|d| !d.starts_with("loop"));
+    out.insert(root);
     Ok(out.into_iter().collect())
 }
 
