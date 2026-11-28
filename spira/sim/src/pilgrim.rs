@@ -195,19 +195,25 @@ pub fn work_bound(world: &Path, session: &[(&str, &str)], worktree: &Path, verb:
     Ok((status.code().unwrap_or(-1), stdout + &stderr))
 }
 
-/// An `lc-view` render without the lines about the pass that drew it (the banner's clock and
-/// timing, the sources that did not answer), so what is left changes only when the store does.
-fn store_lines(render: &str) -> String {
-    render.lines().filter(|l| !l.starts_with("\u{1b}[1mLIFECYCLE\u{1b}[0m") && !l.contains("  source failed: ")).map(|l| format!("{l}\n")).collect()
+/// An `lc-view` render without what changes while the store does not: the banner's clock, pass
+/// duration and failure count, and the tallies a just-started store is still filling.
+fn stable_render(render: &str) -> String {
+    let banner = |line: &str| {
+        let (title, rest) = line.split_once(" \u{1b}[2m")?;
+        let (_clock, fields) = rest.split_once("\u{1b}[0m")?;
+        let (fields, _timing) = fields.split_once("  \u{1b}[2mrefresh ")?;
+        Some(format!("{title}{fields}"))
+    };
+    render.lines().filter(|l| !(l.contains("source failed: ") && l.contains(" is filling: "))).map(|l| format!("{}\n", banner(l).unwrap_or_else(|| l.to_string()))).collect()
 }
 
-/// [`store_lines`] of `lc-view once` under the world's own config and socket, over a document
+/// [`stable_render`] of `lc-view once` under the world's own config and socket, over a document
 /// published just before.
 pub fn lc_view_once(world: &Path) -> Result<String, String> {
     world::publish_view(world)?;
     let out = exec(world, "lc-view once")?;
     if out.status.success() {
-        Ok(store_lines(&String::from_utf8_lossy(&out.stdout)))
+        Ok(stable_render(&String::from_utf8_lossy(&out.stdout)))
     } else {
         Err(format!(
             "lc-view once: {}",
@@ -377,12 +383,14 @@ mod tests {
 
     #[test_id(thih5nh)]
     #[test]
-    fn two_renders_of_one_store_read_the_same_whenever_each_pass_drew_it() {
-        let render = |clock: &str, ms: u32, failed: &str| format!("\u{1b}[1mLIFECYCLE\u{1b}[0m {clock}  refresh {ms}ms\n{failed}READY 1  claimable 1\n");
-        let first = store_lines(&render("23:09Z", 12, "\u{1b}[31m  source failed: the edge tally is filling\u{1b}[0m\n"));
-        assert_eq!(first, store_lines(&render("23:10Z", 7, "")));
-        assert_eq!(first, "READY 1  claimable 1\n");
-        assert_eq!(store_lines("lc-view: cannot read the document\n"), "lc-view: cannot read the document\n", "a read that failed is not hidden");
+    fn two_renders_of_one_store_read_the_same_and_a_source_that_failed_stays_named() {
+        let render = |clock: &str, ms: u32, label: &str, filling: &str| {
+            format!("\u{1b}[1mLIFECYCLE\u{1b}[0m \u{1b}[2m{clock}\u{1b}[0m  release r  world ?  \u{1b}[2mrefresh {ms}ms\u{1b}[0m  {label}\n  source failed: git: exit 1\n{filling}READY 1  claimable 1\n")
+        };
+        let first = stable_render(&render("23:09Z", 12, "2 sources failing", "  source failed: the edge tally is filling: covered from none\n"));
+        assert_eq!(first, stable_render(&render("23:10Z", 7, "1 source failing", "")));
+        assert_eq!(first, "\u{1b}[1mLIFECYCLE\u{1b}[0m  release r  world ?\n  source failed: git: exit 1\nREADY 1  claimable 1\n");
+        assert_eq!(stable_render("lc-view: cannot read the document\n"), "lc-view: cannot read the document\n");
     }
 
     #[test_id(tthgkyg)]
