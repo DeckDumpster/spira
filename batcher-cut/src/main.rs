@@ -2878,7 +2878,7 @@ mod tests {
         assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Emptied(_))), "{line}");
         let done = edge.done.borrow();
         assert_eq!(done.ejected, ["sp-a"], "{line}");
-        assert!(done.evidence[0].1.starts_with("error[E0063] "), "{:?}", done.evidence);
+        assert!(done.evidence[0].1.starts_with("error[E0063] at lc/src/a.rs:1: missing field `subject` "), "{:?}", done.evidence);
     }
 
     #[test_id(tt91g2o)]

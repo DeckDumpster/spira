@@ -1923,31 +1923,21 @@ fn bisect_members(
     }])
 }
 
-/// A round image build red ejects the one member that changes the image recipe; `None` when no
-/// single member does.
-fn eject_recipe_owner<O: RoundOps>(
-    ops: &mut O,
-    members: &[Member],
-    output: &str,
-) -> Result<Option<Vec<Member>>, String> {
+/// A round image build red ejects the one member that changes the image recipe; no action when
+/// no single member does.
+fn recipe_culprit<O: RoundOps>(ops: &O, members: &[Member], output: &str) -> Vec<Action> {
     let diffs = ops.diffs(&members.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
     let [owner] = buildattr::recipe_touchers(&diffs)[..] else {
-        return Ok(None);
+        return vec![];
     };
     let line = format!(
         "the round image build failed and this member changes its recipe: {}",
         buildattr::error_tail(output)
     );
-    apply_build_actions(
-        ops,
-        members,
-        &[Action::Eject {
-            id: owner.id.clone(),
-            line,
-        }],
-        WORKSPACE_BUILD,
-        &[],
-    )
+    vec![Action::Eject {
+        id: owner.id.clone(),
+        line,
+    }]
 }
 
 /// A workspace-build red whose compiler errors map to members: owners leave with the error as
@@ -2493,23 +2483,24 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     }
     let mut build_unnamed = false;
     if let Some(out) = runner.prior_build_output() {
-        let next = if buildattr::is_image_build_red(&out) {
-            eject_recipe_owner(ops, &members, &out)?
-        } else if let [_] = members[..] {
+        let image = buildattr::is_image_build_red(&out);
+        if let ([_], false) = (&members[..], image) {
             let first = buildattr::compile_errors(&out)
                 .first()
-                .map(|e| e.head.clone())
+                .map(|e| format!("{} at {}:{}: {}", e.head, e.file, e.line, e.message))
                 .unwrap_or_else(|| buildattr::error_tail(&out));
             return eject_sole_member(ops, &members, &first, WORKSPACE_BUILD);
+        }
+        let actions = if image {
+            recipe_culprit(ops, &members, &out)
         } else {
-            let actions = build_culprits(runner, ops, &members, &out);
-            let next = apply_build_actions(ops, &members, &actions, WORKSPACE_BUILD, &[])?;
-            if next.is_none() && !actions.is_empty() {
-                let left = who_left(&members, &leaving(&members, &actions, WORKSPACE_BUILD));
-                return Ok(RoundEnd::Emptied(format!("{WORKSPACE_BUILD} red {left}")));
-            }
-            next
+            build_culprits(runner, ops, &members, &out)
         };
+        let next = apply_build_actions(ops, &members, &actions, WORKSPACE_BUILD, &[])?;
+        if next.is_none() && !actions.is_empty() {
+            let left = who_left(&members, &leaving(&members, &actions, WORKSPACE_BUILD));
+            return Ok(RoundEnd::Emptied(format!("{WORKSPACE_BUILD} red {left}")));
+        }
         build_unnamed = next.is_none();
         if let Some(survivors) = next {
             println!(
@@ -6686,10 +6677,14 @@ pub(crate) mod tests {
     const E0004: &str = "error[E0004]: non-exhaustive patterns: `Alone::Flipped` not covered\n --> batcher/src/x.rs:10:5\n";
 
     fn run_prior_build(prior: &str, diffs: Vec<MemberDiff>, members: Vec<Member>) -> (Fake, Ops, RoundEnd) {
+        run_prior_build_over(&corpus(3), prior, diffs, members)
+    }
+
+    fn run_prior_build_over(suites: &[String], prior: &str, diffs: Vec<MemberDiff>, members: Vec<Member>) -> (Fake, Ops, RoundEnd) {
         let mut f = Fake::new(|_, _| false);
         f.prior_build = Some(prior.to_string());
         let mut ops = Ops { diffs, ..Ops::default() };
-        let end = attribute_round(&mut f, &mut ops, &corpus(3), members, Budget { slots: 6, maxpar: 2 }).unwrap();
+        let end = attribute_round(&mut f, &mut ops, suites, members, Budget { slots: 6, maxpar: 2 }).unwrap();
         (f, ops, end)
     }
 
@@ -6762,18 +6757,10 @@ pub(crate) mod tests {
         assert!(f.main_kind.is_empty());
     }
 
-    fn run_build_only_pass(diffs: Vec<MemberDiff>, members: Vec<Member>) -> (Fake, Ops, RoundEnd) {
-        let mut f = Fake::new(|_, _| false);
-        f.prior_build = Some(E0004.to_string());
-        let mut ops = Ops { diffs, ..Ops::default() };
-        let end = attribute_round(&mut f, &mut ops, &[], members, Budget { slots: 6, maxpar: 2 }).unwrap();
-        (f, ops, end)
-    }
-
     #[test_id(tejpbxu)]
     #[test]
     fn a_prior_build_red_that_names_nobody_with_no_suite_to_rerun_files_the_incident_and_lands_nothing() {
-        let (_, ops, end) = run_build_only_pass(vec![md("m1", "doc/x.md", "+x\n"), md("m2", "doc/y.md", "+q\n")], vec![member("m1"), member("m2")]);
+        let (_, ops, end) = run_prior_build_over(&[], E0004, vec![md("m1", "doc/x.md", "+x\n"), md("m2", "doc/y.md", "+q\n")], vec![member("m1"), member("m2")]);
         assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(ops.incidents.len(), 1, "{:?}", ops.incidents);
@@ -6782,13 +6769,22 @@ pub(crate) mod tests {
     #[test_id(t2g0k1s)]
     #[test]
     fn a_prior_build_red_that_ejects_every_member_ends_the_round_emptied() {
+        let both = format!("{E0004}{}", E0004.replace("src/x.rs", "src/z.rs"));
         let diffs = vec![md("m1", "batcher/src/x.rs", "+x\n"), md("m2", "batcher/src/z.rs", "+q\n")];
-        let mut f = Fake::new(|_, _| false);
-        f.prior_build = Some(format!("{E0004}{}", E0004.replace("src/x.rs", "src/z.rs")));
-        let mut ops = Ops { diffs, ..Ops::default() };
-        let end = attribute_round(&mut f, &mut ops, &[], vec![member("m1"), member("m2")], Budget { slots: 6, maxpar: 2 }).unwrap();
+        let (_, ops, end) = run_prior_build_over(&[], &both, diffs, vec![member("m1"), member("m2")]);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
         assert_eq!(ops.ejected.len(), 2, "{:?}", ops.ejected);
+    }
+
+    #[test_id(tjkwood)]
+    #[test]
+    fn an_image_build_red_that_ejects_the_last_member_ends_the_round_emptied_without_an_incident() {
+        let diffs = vec![md("m1", "flake.nix", "+x\n"), md("m2", "doc/y.md", "+q\n")];
+        let mut stacked = member("m2");
+        stacked.stack.insert("m1".into(), "tip".into());
+        let (_, ops, end) = run_prior_build_over(&[], "round image build 7 failed", diffs, vec![member("m1"), stacked]);
+        assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
+        assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
     }
 
     #[test_id(tx1poyt)]

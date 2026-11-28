@@ -215,7 +215,12 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
     for (m, a) in round.members.iter_mut().zip(added) {
         m.added = a;
     }
-    let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())? + "\n";
+    // Escaped, a line starting `@name.tld` reads `\n+@name.tld`, which the fence takes for an
+    // address. Every real one is gone by now.
+    let json = serde_json::to_string_pretty(&round).map_err(|e| e.to_string())?.replace("+@", "+\\u0040") + "\n";
+    if !spira_lint::rules::inventory::scan(json.as_bytes(), &surviving).is_empty() {
+        return Err("round.json: a pattern the inventory fence refuses survives scrubbing".into());
+    }
     files.push(("round.json".into(), json));
     Ok(Built { round, files })
 }
@@ -371,6 +376,34 @@ mod tests {
         assert_eq!(built.round.members[1].added, format!("+{}tipb.io\n+    pub tipb: String, // on <host>\n", '@'));
         let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
         assert_eq!(serde_json::from_str::<RoundFixture>(json).unwrap(), built.round);
+    }
+
+    #[test_id(tox2whf)]
+    #[test]
+    fn an_added_line_starting_with_an_at_sign_is_written_so_the_inventory_fence_accepts_it() {
+        struct Decorated;
+        impl Git for Decorated {
+            fn has_commit(&self, _: &str) -> bool {
+                true
+            }
+            fn changed_paths(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+            fn added_lines(&self, _: &str, _: &str) -> String {
+                format!("+x\n+{}pytest.fixture\n", '@')
+            }
+            fn commit_paths(&self, _: &[String]) -> Vec<String> {
+                vec![]
+            }
+            fn suites(&self, _: &str) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+        }
+        let built = build(BATCHES, "b1", results().path(), &Decorated, &names(), &[]).unwrap();
+        let json = &built.files.iter().find(|(f, _)| f == "round.json").unwrap().1;
+        let pattern = spira_lint::rules::inventory::pattern_re(&[]).unwrap();
+        assert_eq!(spira_lint::rules::inventory::scan(json.as_bytes(), &pattern), Vec::<String>::new());
+        assert_eq!(serde_json::from_str::<RoundFixture>(json).unwrap().members[0].added, format!("+x\n+{}pytest.fixture\n", '@'));
     }
 
     #[test_id(tvnk53f)]
