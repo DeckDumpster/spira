@@ -135,6 +135,8 @@ testkit = { path = "../testkit", optional = true }
 system-paths = { path = "../system-paths" }
 inbox-rules = { path = "../inbox-rules" }
 spira-pub = { path = "../spira-pub" }
+# The Concierge session record and its transcript, which concierge.ensure observes.
+spira-sub = { path = "../spira-sub" }
 base64 = "0.22"
 sha2 = { version = "0.10", features = ["compress"] }
 install = { path = "../install" }
@@ -230,7 +232,6 @@ watchdog = { path = "../watchdog" }
 lifecycle = { path = "../lifecycle" }
 state-store = { path = "../state-store" }
 spira-lc = { path = "../spira-lc" }
-spira-sub = { path = "../spira-sub" }
 
 [[test]]
 name = "batcher_image_build"

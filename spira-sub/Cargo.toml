@@ -24,6 +24,7 @@ required-features = ["integration"]
 integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-world/integration", "strand/integration", "testkit/integration", "spira-test-id/integration"]
 
 [dependencies]
+inotify = { version = "0.11", default-features = false }
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }
 ports = { path = "../ports" }

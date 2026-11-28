@@ -89,10 +89,12 @@ impl Ledger {
     }
 
     /// A dropped subscription's lines are no longer waited for: nothing would send them again.
+    /// A line that never named one, a greeting, stays waited for.
     fn forget(&mut self, id: &str) {
         self.unacked.retain(|_, subs| {
+            let named = !subs.is_empty();
             subs.retain(|s| s != id);
-            !subs.is_empty()
+            !(named && subs.is_empty())
         });
     }
 
@@ -281,7 +283,9 @@ impl Sub {
 impl Core {
     pub fn new(clock: Arc<dyn Clock>, saved: Saved) -> Core {
         let subs = saved.subs.into_iter().map(Sub::new).collect();
-        Core { clock, next: saved.next.max(1), subs, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger: Ledger::default() }
+        // Seqs start at the clock, so a transcript row from an earlier `run` names none of ours.
+        let ledger = Ledger { last: clock.now_ms(), ..Ledger::default() };
+        Core { clock, next: saved.next.max(1), subs, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
     }
 
     pub fn saved(&self) -> Saved {
@@ -637,6 +641,14 @@ impl Core {
         out
     }
 
+    /// The "channel attached" line for one acking reader. It belongs to no subscription and is
+    /// waited for whoever else is attached.
+    pub fn hello(&mut self, subscriber: &str) -> (u64, String) {
+        let seq = self.ledger.next();
+        self.ledger.unacked.insert(seq, Vec::new());
+        (seq, render::attached(subscriber))
+    }
+
     /// Whether the line `seq` is still waiting for its ack.
     pub fn awaits(&self, seq: u64) -> bool {
         self.ledger.unacked.contains_key(&seq)
@@ -877,6 +889,30 @@ mod tests {
             assert_eq!(chat(&mut c, "progress/sp-a", json!({"note": "still compiling"})).lines, [r#"[sub:s1] progress/sp-a note="still compiling""#]);
         }
         assert!(c.attach(Mode::Spending).lines.is_empty(), "chatter is not retained");
+    }
+
+    #[test_id(t2dc7sz)]
+    #[test]
+    fn a_later_run_never_reuses_a_seq_an_earlier_one_sent() {
+        let (mut before, clock) = core();
+        before.add("progress/+", "", false, Mode::Acking).unwrap();
+        let first: Vec<u64> = (0..3).map(|_| before.hello("concierge").0).collect();
+        clock.advance(1000);
+        let mut after = recorded(&clock, before.saved());
+        assert!(after.hello("concierge").0 > first[2], "{first:?}");
+    }
+
+    #[test_id(tolbmkt)]
+    #[test]
+    fn a_greeting_stays_waited_for_when_a_subscription_is_dropped_and_is_spent_by_its_ack() {
+        let (mut c, _) = core();
+        c.add("release/active", "", false, Mode::Acking).unwrap();
+        let (seq, text) = c.hello("concierge");
+        assert_eq!(text, "[spira-sub] channel attached to concierge");
+        c.remove("s1").unwrap();
+        assert!(c.awaits(seq) && c.unacked() == 1);
+        c.ack(seq);
+        assert_eq!(c.unacked(), 0);
     }
 
     #[test_id(t8ua73w)]

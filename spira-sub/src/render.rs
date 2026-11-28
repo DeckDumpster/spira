@@ -48,6 +48,10 @@ pub(crate) fn at_line(id: &str, at_ms: u64, note: &str) -> String {
     tagged(id, &format!("at {}", instant(at_ms)), note)
 }
 
+pub(crate) fn attached(subscriber: &str) -> String {
+    flat(&format!("[spira-sub] channel attached to {subscriber}"))
+}
+
 pub(crate) fn batch_line(lines: usize, since_ms: u64) -> String {
     format!("{BATCH_HEAD}{lines} since {}", instant(since_ms))
 }

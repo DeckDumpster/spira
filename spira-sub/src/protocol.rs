@@ -1,6 +1,7 @@
 //! The control socket: one JSON request line, one JSON reply line. After a `follow`'s or a
 //! `receive`'s reply the socket carries deliveries until either side closes it: as plain lines
 //! to a `follow`, and to a `receive` as one [`Delivery`] a line, each answered with an `ack`.
+//! A `channel` is a `receive` that is also greeted: its attach queues the delivery `hello` does.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,9 @@ pub enum Request {
     List,
     Follow,
     Receive,
+    Channel,
+    /// Queues one "channel attached" delivery for the attached acking reader.
+    Hello,
     /// Said on the `receive` stream that carried the delivery.
     Ack { seq: u64 },
 }
@@ -21,7 +25,7 @@ pub enum Request {
 /// One delivery on a `receive` stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Delivery {
-    /// Rises within one `run` process; what an ack names.
+    /// Rises, and no later `run` uses it again; what an ack names.
     pub seq: u64,
     /// The subscriptions it carries something of.
     pub subs: Vec<String>,
@@ -39,6 +43,8 @@ impl Request {
             Request::List => "list",
             Request::Follow => "follow",
             Request::Receive => "receive",
+            Request::Channel => "channel",
+            Request::Hello => "hello",
             Request::Ack { .. } => "ack",
         }
     }

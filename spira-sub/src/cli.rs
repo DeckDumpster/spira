@@ -10,6 +10,8 @@ usage: spira-sub run --as <name>
        spira-sub drop <id> [--as <name>]
        spira-sub list [--as <name>]
        spira-sub follow [--as <name>]
+       spira-sub channel [--as <name>]
+       spira-sub hello [--as <name>]
 
 verbs
   run      holds the broker connection and serves the control socket, until killed. The unit
@@ -21,6 +23,11 @@ verbs
   list     each subscription, when it last fired, and whether each publisher is connected.
   follow   streams delivery lines until killed, values not yet delivered first. It waits out
            a `run` that is down or restarting.
+  channel  an MCP server on stdin and stdout for the Concierge session, until stdin closes.
+           Each delivery is one channel event, acked once the session's transcript holds its
+           row. Without SPIRA_CONCIERGE=1 it declares no channel and takes no delivery.
+  hello    sends the attached channel a channel-attached delivery, to be acked like any
+           other; fails when no acking reader is attached.
 
 arguments
   <filter>, --filter <filter>
@@ -66,6 +73,8 @@ pub enum Command {
     Set { id: String, batch_s: Option<u64> },
     List,
     Follow,
+    Channel,
+    Hello,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,7 +83,7 @@ pub enum Parsed {
     Command { name: String, command: Command },
 }
 
-const VERBS: [&str; 6] = ["run", "add", "set", "drop", "list", "follow"];
+const VERBS: [&str; 8] = ["run", "add", "set", "drop", "list", "follow", "channel", "hello"];
 
 fn instant(text: &str) -> Result<u64, String> {
     let zoned = text.ends_with(['Z', 'z']) || text.len() > 6 && text.get(text.len() - 6..).is_some_and(|t| t.starts_with(['+', '-']));
@@ -170,6 +179,8 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         }
         "drop" => Command::Drop { id: operand.ok_or("drop needs an <id>")? },
         "list" => Command::List,
+        "channel" => Command::Channel,
+        "hello" => Command::Hello,
         _ => Command::Follow,
     };
     let name = segment(name.as_deref().unwrap_or(DEFAULT_NAME))?;
@@ -195,6 +206,8 @@ mod tests {
         assert_eq!(of(&["add", "--filter", "round/#"]), of(&["add", "round/#"]));
         let at = of(&["add", "--at", "1970-01-01T01:00:00+00:00", "--note", "n"]).unwrap();
         assert_eq!(at, Parsed::Command { name: "concierge".into(), command: Command::At { at_ms: 3_600_000, note: "n".into() } });
+        assert_eq!(of(&["channel", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Channel });
+        assert_eq!(of(&["hello"]).unwrap(), Parsed::Command { name: "concierge".into(), command: Command::Hello });
         assert_eq!(of(&["list", "-h"]).unwrap(), Parsed::Help);
     }
 

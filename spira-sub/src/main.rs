@@ -1,5 +1,6 @@
-//! `spira-sub <run|add|set|drop|list|follow>` — see `spira-sub -h`.
+//! `spira-sub <run|add|set|drop|list|follow|channel|hello>` — see `spira-sub -h`.
 
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use spira_otel::metrics::MetricsSink;
 use spira_pub::topics;
 use spira_sub::cli::{self, Command, Parsed};
 use spira_sub::client;
+use spira_sub::mcp::{self, Session};
 use spira_sub::protocol::{Reply, Request};
 use spira_sub::run::{self, Options};
 
@@ -60,6 +62,8 @@ fn dispatch(name: String, command: Command) -> u8 {
                 Err(why) => fail(FAILED, &why),
             };
         }
+        Command::Channel => return channel(name, socket),
+        Command::Hello => Request::Hello,
         // Judged before the client is looked for, so a bad filter is refused with it down.
         Command::Add { filter, .. } if !topics::filter_is_well_formed(&filter) => return fail(REFUSED, &spira_sub::core::malformed(&filter)),
         Command::Add { filter, note, once, batch_s } => Request::Add { filter, note, once, batch_s },
@@ -80,6 +84,30 @@ fn dispatch(name: String, command: Command) -> u8 {
         }
         Ok(Reply::Refused(why)) => fail(REFUSED, &why),
         Ok(Reply::Failed(why)) | Err(why) => fail(FAILED, &why),
+    }
+}
+
+/// The session the channel feeds; `None` outside the Concierge, which only the launcher marks.
+fn session(socket: PathBuf) -> Result<Option<Session>, String> {
+    if std::env::var("SPIRA_CONCIERGE").as_deref() != Ok("1") {
+        return Ok(None);
+    }
+    Ok(Some(Session { socket, run: cfg("SPIRA_RUN")?.into(), projects: cfg("SPIRA_TOKEN_PROJECTS")?.into() }))
+}
+
+fn channel(name: String, socket: PathBuf) -> u8 {
+    let session = match session(socket) {
+        Ok(session) => session,
+        Err(why) => return fail(REFUSED, &why),
+    };
+    let outside = session.is_none();
+    let note = Arc::new(move |what: &str| eprintln!("spira-sub: {name}: {what}"));
+    if outside {
+        note("SPIRA_CONCIERGE is not 1, so this is not the Concierge: no channel is declared and no delivery is taken");
+    }
+    match mcp::serve(session, BufReader::new(std::io::stdin()), std::io::stdout(), note) {
+        Ok(()) => 0,
+        Err(why) => fail(FAILED, &why),
     }
 }
 
