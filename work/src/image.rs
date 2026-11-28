@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-pub const RECIPE_PATHS: [&str; 12] = [
+pub const RECIPE_PATHS: [&str; 13] = [
     "round-vm/ami-setup.sh",
     "round-vm/src/template.rs",
     "round-vm/src/template.sh",
@@ -13,6 +13,7 @@ pub const RECIPE_PATHS: [&str; 12] = [
     ".github/workflows/round-ami-build.yml",
     "round-vm/wait-image.sh",
     "round-vm/wait-setup.sh",
+    "round-vm/setup-attempt.sh",
     "rust-toolchain.toml",
     "flake.nix",
     "flake.lock",

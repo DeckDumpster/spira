@@ -20,6 +20,7 @@ on:
       - round-vm/ami-setup.sh
       - round-vm/src/template.sh
       - round-vm/src/recipe.rs
+      - round-vm/setup-attempt.sh
       - round-vm/wait-setup.sh
       - round-vm/wait-image.sh
       - round-vm/ssm-commands.jq
@@ -49,10 +50,22 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spira-round-candidate/')
     runs-on: ubuntu-latest
-    timeout-minutes: 130
+    # Both setup attempts (55 each) and the image (60), then 20 for the rest.
+    timeout-minutes: 190
     env:
       AWS_REGION: ${{ vars.ROUND_AMI_REGION }}
       RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+      BASE_PARAM: ${{ vars.ROUND_AMI_BASE_PARAM }}
+      INSTANCE_TYPE: ${{ vars.ROUND_AMI_INSTANCE_TYPE }}
+      SUBNET: ${{ vars.ROUND_AMI_SUBNET }}
+      SECURITY_GROUP: ${{ vars.ROUND_AMI_SECURITY_GROUP }}
+      INSTANCE_PROFILE: ${{ vars.ROUND_AMI_INSTANCE_PROFILE }}
+      STAGING_BUCKET: ${{ vars.ROUND_AMI_STAGING_BUCKET }}
+      # Longest measured launch+setup about 22 min (2026-11-28; the other reading was 1048s).
+      # Not x 3: the 600s instance-status waiter and this must fit one 1 h role session, so
+      # about x 1.8.
+      ROUND_AMI_SETUP_MAX: 2400
+      ROUND_AMI_SETUP_INTERVAL: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -89,44 +102,28 @@ jobs:
           git archive --format=tar.gz -o "$RUNNER_TEMP/tree.tgz" HEAD
           aws s3 cp "$RUNNER_TEMP/tree.tgz" "s3://${{ vars.ROUND_AMI_STAGING_BUCKET }}/round-ami/${{ github.run_id }}.tgz"
 
-      # With "Image and tag", shorter than the job, so a hung build leaves the cleanup their time.
+      # Each build step is shorter than a role session, and the job leaves the cleanup its time.
       - name: Launch and set up the build instance
         id: setup
         if: steps.have.outputs.fresh != '1'
-        timeout-minutes: 50
-        run: |
-          set -euo pipefail
-          base="$(aws ssm get-parameter --name "${{ vars.ROUND_AMI_BASE_PARAM }}" --query Parameter.Value --output text)"
-          id="$(aws ec2 run-instances --image-id "$base" \
-            --instance-type "${{ vars.ROUND_AMI_INSTANCE_TYPE }}" \
-            --subnet-id "${{ vars.ROUND_AMI_SUBNET }}" \
-            --security-group-ids "${{ vars.ROUND_AMI_SECURITY_GROUP }}" \
-            --iam-instance-profile "Name=${{ vars.ROUND_AMI_INSTANCE_PROFILE }}" \
-            --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=100,VolumeType=gp3}' \
-            --instance-initiated-shutdown-behavior terminate \
-            --tag-specifications "ResourceType=instance,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round-build},{Key=spira:round-build-run,Value=$RUN_TAG}]" \
-            --query 'Instances[0].InstanceId' --output text)"
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-          aws ec2 wait instance-status-ok --instance-ids "$id"
+        timeout-minutes: 55
+        run: bash round-vm/setup-attempt.sh
 
-          toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-          url="$(aws s3 presign "s3://${{ vars.ROUND_AMI_STAGING_BUCKET }}/round-ami/${{ github.run_id }}.tgz" --expires-in 14400)"
-          cmds="$(jq -nc --arg u "$url" --arg t "$toolchain" \
-            -f round-vm/ssm-commands.jq)"
-          cid="$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
-            --timeout-seconds 3600 --parameters "$cmds" --query Command.CommandId --output text)"
-          for _ in $(seq 1 240); do
-            st="$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query Status --output text 2>/dev/null || echo Pending)"
-            case "$st" in
-              Success)
-                aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query StandardOutputContent --output text
-                break ;;
-              Pending|InProgress|Delayed) sleep 30 ;;
-              *) aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query '[StandardOutputContent,StandardErrorContent]' --output text | tail -n 100 >&2
-                 echo "round image setup ended $st" >&2; exit 1 ;;
-            esac
-          done
-          [ "$st" = Success ] || { echo "round image setup did not finish" >&2; exit 1; }
+      # A hung attempt spends most of a role session, so the retry takes a new one.
+      - name: Refresh the role session for the retry
+        if: steps.setup.outputs.hung != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      - name: Set up again on a new instance
+        id: retry
+        if: steps.setup.outputs.hung != ''
+        timeout-minutes: 55
+        env:
+          FIRST_HUNG: ${{ steps.setup.outputs.hung }}
+        run: bash round-vm/setup-attempt.sh
 
       # Setup and the image together outlast one role session.
       - name: Refresh the role session for the image
@@ -142,11 +139,12 @@ jobs:
         timeout-minutes: 60
         env:
           SHA: ${{ steps.recipe.outputs.sha }}
-          # Counts sleeps only; the polls' own calls must also fit inside the session.
+          # Image creation measured about 45 min (2026-11-28). Not x 3: the wait must fit one
+          # 1 h role session. It counts sleeps only, so the polls' own calls need room too.
           ROUND_AMI_WAIT_MAX: 3000
         run: |
           set -euo pipefail
-          ami="$(aws ec2 create-image --instance-id "${{ steps.setup.outputs.id }}" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
+          ami="$(aws ec2 create-image --instance-id "${{ steps.retry.outputs.id || steps.setup.outputs.id }}" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
             --tag-specifications \
               "ResourceType=image,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round},{Key=recipe-sha,Value=$SHA},{Key=spira:round-build-run,Value=$RUN_TAG}]" \
               "ResourceType=snapshot,Tags=[{Key=spill:owner,Value=round},{Key=spira:round-build-run,Value=$RUN_TAG}]" \
