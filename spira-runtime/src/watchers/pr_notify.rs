@@ -1,7 +1,9 @@
 //! OPENED, FAIL RED, GREEN, MERGED and CLOSED for the PRs the harness opened, read from its own
-//! batch and publish records and from the PRs already tracked, each published to `pr/<repo>/<n>`;
+//! batch and publish records and from the PRs already tracked, each published to `pr/<repo>/<n>`,
+//! whose value names the failing checks in `fail` on FAIL RED;
 //! and one deploy verdict, DEPLOYED, DEPLOY FAILED or NOT LIVE, for each merge or forge tip move.
-//! A merged PR's DEPLOYED is a topic, never mail; only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
+//! A merged PR's DEPLOYED is a topic, never mail, and a DEPLOYED no PR brought is told nowhere;
+//! only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
 //! for one snapshot; the decision over snapshot and carried state is `decide`, which does no IO.
 
 use std::collections::BTreeMap;
@@ -44,6 +46,8 @@ pub struct Tracked {
     /// When `status` was first seen.
     #[serde(default)]
     pub at: u64,
+    #[serde(default)]
+    pub fail: String,
 }
 
 /// A landed commit awaiting its deploy verdict; `n` is 0 when no PR carried it.
@@ -75,6 +79,9 @@ pub struct Heard {
     pub opened: bool,
     pub red: u32,
     pub terminal: bool,
+    /// The failing checks a red hand-off named; the poll may not hold that PR red yet.
+    #[serde(default)]
+    pub fail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +184,8 @@ pub struct Change {
     pub pr: u64,
     pub state: &'static str,
     pub sha: String,
+    /// The failing check names, empty unless `state` is `FAIL RED`.
+    pub fail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,22 +195,22 @@ pub struct Said {
 }
 
 impl Said {
-    fn change(&mut self, repo: &str, pr: u64, state: &'static str, sha: &str) {
-        self.changes.push(Change { repo: repo.into(), pr, state, sha: sha.into() });
+    fn change(&mut self, repo: &str, pr: u64, state: &'static str, sha: &str, fail: &str) {
+        self.changes.push(Change { repo: repo.into(), pr, state, sha: sha.into(), fail: fail.into() });
     }
 
     /// The topics to publish as of `at`: each changed PR's latest state, since the topic keeps
     /// only one.
     pub fn topics(&self, at: u64) -> Topics {
-        self.changes.iter().map(|c| topic(&c.repo, c.pr, c.state, &c.sha, at)).collect()
+        self.changes.iter().map(|c| topic(&c.repo, c.pr, c.state, &c.sha, at, &c.fail)).collect()
     }
 }
 
 /// Each topic and its payload.
 pub type Topics = BTreeMap<String, Value>;
 
-fn topic(repo: &str, pr: u64, state: &str, sha: &str, at: u64) -> (String, Value) {
-    (format!("pr/{repo}/{pr}"), json!({ "state": state, "sha": sha, "at": at }))
+fn topic(repo: &str, pr: u64, state: &str, sha: &str, at: u64, fail: &str) -> (String, Value) {
+    (format!("pr/{repo}/{pr}"), json!({ "state": state, "sha": sha, "at": at, "fail": fail }))
 }
 
 fn open_state(status: &str) -> &'static str {
@@ -220,11 +229,14 @@ pub fn carried_topics(carry: &Carry) -> Topics {
         for (n, t) in &rc.prs {
             let heard = rc.said.get(n);
             if !heard.is_some_and(|h| h.terminal) {
-                let state = if heard.is_some_and(|h| h.red > 0) { "FAIL RED" } else { open_state(&t.status) };
-                out.extend([topic(repo, *n, state, "", t.at)]);
+                let (state, fail) = match heard.filter(|h| h.red > 0) {
+                    Some(h) => ("FAIL RED", h.fail.as_str()),
+                    None => (open_state(&t.status), if t.status == "red" { t.fail.as_str() } else { "" }),
+                };
+                out.extend([topic(repo, *n, state, "", t.at, fail)]);
             }
         }
-        out.extend(rc.deploys.iter().filter(|d| d.n != 0).map(|d| topic(repo, d.n, "MERGED", &d.sha, d.at)));
+        out.extend(rc.deploys.iter().filter(|d| d.n != 0).map(|d| topic(repo, d.n, "MERGED", &d.sha, d.at, "")));
     }
     out
 }
@@ -262,7 +274,7 @@ fn short(sha: &str) -> &str {
 }
 
 fn merged(repo: &str, n: u64, title: &str, f: &Final, now: u64, rc: &mut RepoCarry, say: &mut Said) {
-    say.change(repo, n, "MERGED", &f.sha);
+    say.change(repo, n, "MERGED", &f.sha, "");
     if f.sha.is_empty() || rc.judged.contains(&f.sha) {
         return;
     }
@@ -297,14 +309,16 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
         let old = prev.get(&p.number);
         let heard = rc.said.entry(p.number).or_default();
         if old.is_none_or(|o| o.status != p.status) {
-            say.change(repo, p.number, open_state(&p.status), "");
+            let fail = if p.status == "red" { p.fail.as_str() } else { "" };
+            say.change(repo, p.number, open_state(&p.status), "", fail);
             heard.red = 0;
+            heard.fail.clear();
         }
         if *heard == Heard::default() {
             rc.said.remove(&p.number);
         }
         let at = old.filter(|o| o.status == p.status && o.at > 0).map_or(now, |o| o.at);
-        cur.insert(p.number, Tracked { status: p.status.clone(), title: p.title.clone(), at });
+        cur.insert(p.number, Tracked { status: p.status.clone(), title: p.title.clone(), at, fail: p.fail.clone() });
     }
     for (m, t) in &prev {
         if open.iter().any(|p| p.number == *m) {
@@ -314,7 +328,7 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
         let told = std::mem::replace(&mut heard.terminal, true);
         match obs.finals.get(m) {
             Some(f) if f.state == "MERGED" => merged(repo, *m, &t.title, f, now, rc, say),
-            Some(f) if f.state == "CLOSED" => say.change(repo, *m, "CLOSED", ""),
+            Some(f) if f.state == "CLOSED" => say.change(repo, *m, "CLOSED", "", ""),
             _ => {
                 heard.terminal = told;
                 if *heard == Heard::default() {
@@ -340,6 +354,7 @@ fn hear(carry: &mut Carry, r: &PrResult) -> Option<Said> {
         }
         "red" if held.is_none_or(|t| t.status != "red") => {
             heard.red += 1;
+            heard.fail = r.fail.clone();
             "FAIL RED"
         }
         "merged" | "closed" if !heard.terminal => {
@@ -354,7 +369,8 @@ fn hear(carry: &mut Carry, r: &PrResult) -> Option<Said> {
         }
     };
     let mut said = Said::default();
-    said.change(&r.repo, n, state, "");
+    let fail = if state == "FAIL RED" { r.fail.as_str() } else { "" };
+    said.change(&r.repo, n, state, "", fail);
     Some(said)
 }
 
@@ -397,7 +413,7 @@ fn completed(repo: &str, d: &Deploy, run: &Run, say: &mut Said) {
         });
     }
     if n != 0 {
-        say.change(repo, n, verdict, sha);
+        say.change(repo, n, verdict, sha, "");
     }
 }
 
@@ -731,12 +747,12 @@ mod tests {
     #[test]
     fn what_was_said_of_a_pr_maps_to_its_topic_and_payload() {
         let (c, say) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(1, "red", "x")])), 1000);
-        assert_eq!(say.topics(1000), Topics::from([("pr/r/1".to_string(), json!({ "state": "FAIL RED", "sha": "", "at": 1000 }))]), "the later state wins");
+        assert_eq!(say.topics(1000), Topics::from([("pr/r/1".to_string(), json!({ "state": "FAIL RED", "sha": "", "at": 1000, "fail": "x" }))]), "the later state wins");
         let (c2, quiet) = decide(&cfg(), &c, &one(open(vec![pr(1, "red", "x")])), 1090);
         assert!(quiet.topics(1090).is_empty());
         assert_eq!(carried_topics(&c2), say.topics(1000), "the carry keeps when the state began");
         let (c, say) = merged_carry();
-        let merged = Topics::from([("pr/r/7".to_string(), json!({ "state": "MERGED", "sha": "0123456789abcdef", "at": 1090 }))]);
+        let merged = Topics::from([("pr/r/7".to_string(), json!({ "state": "MERGED", "sha": "0123456789abcdef", "at": 1090, "fail": "" }))]);
         assert_eq!((say.topics(1090), carried_topics(&c)), (merged.clone(), merged));
         let mut done = open(vec![]);
         done.runs.insert("0123456789abcdef".into(), DeployRun::Completed(Run { conclusion: "success".into(), secs: 1, url: "u".into() }));
@@ -755,6 +771,45 @@ mod tests {
         let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { prs: BTreeMap::from([(7, old)]), ..RepoCarry::default() })]) };
         let (c, say) = decide(&cfg(), &carry, &one(open(vec![pr(7, "green", "")])), 1000);
         assert_eq!((carried_topics(&c)["pr/r/7"]["at"].as_u64(), say), (Some(1000), Said::default()));
+    }
+
+    #[test_id(ty4inko)]
+    #[test]
+    fn a_red_pr_names_its_failing_checks_while_it_is_red() {
+        let (c, say) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(7, "red", "build,lint")])), 1000);
+        assert_eq!(say.topics(1000)["pr/r/7"]["fail"], "build,lint");
+        assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "build,lint");
+        let (c, say) = decide(&cfg(), &c, &one(open(vec![pr(7, "green", "")])), 1090);
+        assert_eq!(say.topics(1090)["pr/r/7"]["fail"], "");
+        assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "");
+    }
+
+    #[test_id(tvzdirj)]
+    #[test]
+    fn a_red_hand_off_names_its_failing_checks() {
+        let said = hear(&mut Carry::default(), &PrResult { fail: "gate".into(), ..result(7, "red") }).unwrap();
+        assert_eq!(said.topics(5)["pr/r/7"]["fail"], "gate");
+    }
+
+    #[test_id(tt46hzw)]
+    #[test]
+    fn a_handed_off_red_keeps_its_failing_checks_in_the_carry_until_the_poll_moves_the_pr() {
+        let (mut c, _) = decide(&cfg(), &Carry::default(), &one(open(vec![pr(7, "pending", "")])), 1000);
+        hear(&mut c, &PrResult { fail: "gate".into(), ..result(7, "red") });
+        let c: Carry = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "gate");
+        let (c, _) = decide(&cfg(), &c, &one(open(vec![pr(7, "pending", "")])), 1090);
+        assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "gate", "the poll has not caught up");
+        let (c, _) = decide(&cfg(), &c, &one(open(vec![pr(7, "red", "build")])), 1180);
+        assert_eq!(carried_topics(&c)["pr/r/7"]["fail"], "build");
+    }
+
+    #[test_id(tb653em)]
+    #[test]
+    fn a_pr_carried_without_failing_checks_loads_and_names_none() {
+        let old: Tracked = serde_json::from_str(r#"{"status":"red","title":"t7"}"#).unwrap();
+        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { prs: BTreeMap::from([(7, old)]), ..RepoCarry::default() })]) };
+        assert_eq!(carried_topics(&carry)["pr/r/7"]["fail"], "");
     }
 
     #[test_id(tvl145q)]
