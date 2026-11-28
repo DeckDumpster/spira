@@ -706,6 +706,7 @@ mod tests {
         assert!(line.ends_with("working: sp-w0 P1, sp-w1 P2, sp-w2 P2, sp-w3 P1") && !line.contains("sp-w4"), "{line}");
     }
 
+    #[test_id(tgd5as1)]
     #[test]
     fn a_change_of_holders_does_not_republish_the_wait() {
         let p = sweep();
@@ -741,6 +742,7 @@ mod tests {
         assert!(said(&pool(ready("sp-p"), 1), full()).is_empty());
     }
 
+    #[test_id(t33nzhg)]
     #[test]
     fn the_pool_wait_is_published_once_cleared_and_published_again_when_it_returns() {
         let p = sweep();
@@ -823,6 +825,7 @@ mod tests {
         assert!(said(&held(Some(NOW - 600.0)), None).is_empty());
     }
 
+    #[test_id(tfjc8dz)]
     #[test]
     fn an_old_hold_states_its_own_age_and_keeps_that_text() {
         let p = sweep();
@@ -884,6 +887,7 @@ mod tests {
         assert!(review("reviewed-by:2026-10-29 x").is_none() && review("review-by:2026-13-01 x").is_none() && review("review-by:26-10-29 x").is_none());
     }
 
+    #[test_id(tk8ilbg)]
     #[test]
     fn a_suspect_is_published_when_it_appears_not_while_it_stays_and_again_after_it_clears() {
         let p = sweep();
@@ -907,6 +911,7 @@ mod tests {
         assert_eq!(ids, ["sp-none", "sp-open"]);
     }
 
+    #[test_id(tzpxcup)]
     #[test]
     fn a_repair_is_reported_naming_its_edges_and_its_claim_inputs() {
         let content = vec![Bead { id: "sp-o".into(), status: "open".into(), priority: 2, ..Bead::default() }];
@@ -915,6 +920,7 @@ mod tests {
         assert_eq!(repair_reports(&snap, &repaired), ["REPAIRED sp-r READY bead had no claim inputs; wrote them", "REPAIRED sp-o open bead had no lifecycle row; created it (priority 2, repo none); mirrored blocks edges sp-b"]);
     }
 
+    #[test_id(tsoub0j)]
     #[test]
     fn a_repaired_rowless_bead_is_not_suspect() {
         let p = sweep();
@@ -1012,6 +1018,7 @@ mod tests {
         assert_eq!((asked.ids, asked.claims), (vec![], vec!["sp-r".to_string()]));
     }
 
+    #[test_id(tvxwx3w)]
     #[test]
     fn a_ready_row_the_claim_view_cannot_judge_is_suspect() {
         let snap = claim_row("READY", Some("cannot-tell"), false);

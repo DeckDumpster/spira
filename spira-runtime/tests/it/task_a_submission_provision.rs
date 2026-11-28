@@ -70,12 +70,12 @@ fn t3_the_recorded_carry_is_the_carry_read() {
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
 
-/// `provision.rs:254-256`: no tailnet ip is a note and nothing else.
+/// `provision.rs:254-256`: with no tailnet ip nothing is provisioned.
 #[test_id(t01n9x9)]
 #[test]
-fn t5_no_tailnet_ip_is_a_note_only() {
+fn t5_no_tailnet_ip_asks_nothing() {
     let (_, acts) = decide(&Carry::default(), &Snapshot { tailnet_ip: None, ..idle() });
-    assert_eq!(effects(&acts), [INBOX_APPEND], "{acts:?}");
+    assert!(acts.is_empty(), "{acts:?}");
 }
 
 /// `provision.rs:282`, `:355-360`: a cert under `RENEW_DAYS` renews, keyed by name and day.
@@ -92,7 +92,7 @@ fn t5_a_cert_due_renews() {
 #[test]
 fn t5_after_renewal_only_the_empty_values_are_set() {
     let snap = Snapshot { plan: Plan { cert: String::new(), key: String::new(), ..plan() }, ..idle() };
-    let (_, acts) = after_renewal(&Carry { state: State::Renewing, last_note: None, ..Carry::default() }, &snap);
+    let (_, acts) = after_renewal(&Carry { state: State::Renewing, ..Carry::default() }, &snap);
     let mut set: Vec<&str> = acts.iter().filter(|a| a.effect == CONFIG_SET).map(|a| a.key.as_str()).collect();
     set.sort();
     assert_eq!(set.len(), 2, "{acts:?}");
@@ -154,7 +154,7 @@ fn at_work() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&at_work(), NAME);
-    assert!(rows.iter().any(|k| k == "last_note"), "{rows:?}");
+    assert_eq!(rows, ["state", "watch"]);
 }
 
 #[test_id(t719wb9)]

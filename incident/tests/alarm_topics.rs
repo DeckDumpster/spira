@@ -20,6 +20,7 @@ fn alarms(broker: &Broker) -> Vec<(String, Value)> {
     broker.retained("alarm/#").into_iter().map(|(t, v)| (t, serde_json::from_str(&v).unwrap())).collect()
 }
 
+#[test_id(tsvw9na)]
 #[test]
 fn a_standing_alarm_is_one_retained_value_until_it_is_cleared() {
     let (mut broker, d) = (Broker::up(), testkit::TempDir::new("incident-alarm-topic"));

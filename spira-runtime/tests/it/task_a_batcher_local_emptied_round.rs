@@ -79,8 +79,7 @@ fn a_corpus_leg_ending_red_on_a_round_with_no_member_left_neither_attributes_nor
     let (next, acts) = on_ran(&carry, &ran, NOW).expect("the carried leg ended");
     assert!(
         !names(&acts).contains(&CORPUS)
-            && !names(&acts).contains(&PAUSE)
-            && !names(&acts).contains(&INBOX_APPEND),
+            && !names(&acts).contains(&PAUSE),
         "{acts:?}"
     );
     let rc = next.repos.get("spira").cloned().unwrap_or_default();
@@ -110,7 +109,7 @@ fn an_emptied_round_ends_quietly_from_every_state_a_pass_runs_in() {
             "{state:?}"
         );
         assert!(
-            !names(&acts).contains(&PAUSE) && !names(&acts).contains(&INBOX_APPEND),
+            !names(&acts).contains(&PAUSE),
             "{state:?}: {acts:?}"
         );
     }

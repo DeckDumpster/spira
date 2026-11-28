@@ -111,7 +111,6 @@ mod tests {
             ("publisher/lc-serve", "publisher/+"),
             ("release/active", "release/active"),
             ("host/pressure", "host/pressure"),
-            ("concierge/inbox", "concierge/inbox"),
             ("publisher/queue", "publisher/queue"),
             ("subscriber/concierge", "subscriber/concierge"),
             ("sp-a", "sp-a"),

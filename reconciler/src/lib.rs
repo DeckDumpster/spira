@@ -2507,7 +2507,7 @@ fn describe(verdict: &Verdict) -> String {
 }
 
 // A structural gap reaches here only after a remedy already failed or none exists: judgement,
-// not a bead. It goes to the Concierge inbox as one note per gap streak — `should_alert` keys
+// not a bead. It is mailed as one note per gap streak — `should_alert` keys
 // the streak by when it began, so a gap that persists is not re-sent every pass.
 fn escalate(rules: &Rules, acts: &mut Vec<Act>, alerted: &mut AlertedSinceMap, key: &str, verdict: &Verdict, last_remedy: Option<&str>) {
     let shadowed = is_shadowed(&rules.shadow_kinds, kind_of(key));

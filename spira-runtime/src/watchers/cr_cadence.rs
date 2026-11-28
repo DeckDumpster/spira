@@ -256,6 +256,7 @@ mod tests {
         stale(&cfg(), s, now).map(|(_, line)| line).collect()
     }
 
+    #[test_id(tk7qaej)]
     #[test]
     fn a_review_past_the_stale_days_is_stale() {
         let mut r = rev(4, Kind::OnDemand, State::Open);
@@ -263,6 +264,7 @@ mod tests {
         assert_eq!(stale_lines(&snap(vec![r]), 100 * DAY), ["CR 004 open 8 days"]);
     }
 
+    #[test_id(t44559n)]
     #[test]
     fn a_review_staged_in_milliseconds_eight_days_before_the_tick_is_stale() {
         let tick_ms: u64 = 100 * DAY * 1000;

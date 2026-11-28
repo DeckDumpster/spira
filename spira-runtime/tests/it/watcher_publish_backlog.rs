@@ -43,16 +43,16 @@ fn over_then_under() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&blind_then_measurable(), NAME);
-    for k in ["standing/r"] {
-        assert!(rows.iter().any(|r| r == k), "{k} missing from {rows:?}");
-    }
+    assert!(rows.iter().any(|r| r == "standing/r"), "{rows:?}");
 }
 
+#[test_id(t252sxn)]
 #[test]
 fn a_boot_keeps_the_blind_standing_it_began_before() {
     kit::assert_boot_matches_an_unstopped_run(blind_then_measurable, registration, STREAM, EventKind::new(TICK, ""));
 }
 
+#[test_id(tryxzkc)]
 #[test]
 fn a_boot_clears_the_topic_of_a_backlog_that_was_over_before_it() {
     kit::assert_boot_matches_an_unstopped_run(over_then_under, registration, STREAM, EventKind::new(TICK, ""));

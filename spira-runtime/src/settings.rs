@@ -527,7 +527,7 @@ mod tests {
         let base = lookup("7");
         let short = move |k: &str| if k == crate::modes::KEY { Ok("heartbeat=act".to_string()) } else { base(k) };
         let e = Settings::from_lookup(&short).unwrap_err();
-        assert!(e.contains(crate::modes::KEY) && e.contains("round-duty"), "{e}");
+        assert!(e.contains(crate::modes::KEY) && e.contains("pr-notify"), "{e}");
     }
 
     #[test_id(ttlktrm)]

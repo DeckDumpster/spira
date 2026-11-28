@@ -179,7 +179,7 @@ where
         .arg(env.home.join("lib.sh"))
         .args(args);
     // law-a-binary-resolves-the-config-it-reads (sp-kgzql): this binary's own release's
-    // bin/+spira/ on the CHILD's PATH, never only inherited — see inbox-triage's scar.
+    // bin/+spira/ on the CHILD's PATH, never only inherited.
     cmd.envs(spira_config::release_env::child_path_env_for_process()?);
     run(&mut cmd, &format!("lib.sh {func}"))
 }

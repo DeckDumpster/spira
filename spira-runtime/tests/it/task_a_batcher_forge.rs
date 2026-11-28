@@ -71,14 +71,13 @@ fn t2_disabled_with_an_unchanged_waiting_set_is_silent() {
     kit::assert_unpoisoned(&r, STREAM);
 }
 
-/// `main.rs:1235-1254` (restored, see the contract): disabled pages BATCHES HELD once per change of the waiting set.
+/// A disabled repo with work waiting is `Disabled`, and a tick over the same waiting set does nothing.
 #[test_id(tp89hj8)]
 #[test]
-fn t5_disabled_pages_the_held_set_once() {
-    let (carry, acts) = decide(&Carry::default(), &Snapshot { enabled: false, ..busy() });
-    assert_eq!(acts.iter().filter(|a| a.effect == INBOX_APPEND).count(), 1, "{acts:?}");
+fn t5_a_disabled_repo_with_work_waiting_is_disabled_and_stays_quiet() {
+    let (carry, _) = decide(&Carry::default(), &Snapshot { enabled: false, ..busy() });
     assert_eq!(carry.repos["deckdumpster"].state, State::Disabled);
-    assert!(decide(&carry, &Snapshot { enabled: false, ..busy() }).1.is_empty(), "the same waiting set is not paged twice");
+    assert!(decide(&carry, &Snapshot { enabled: false, ..busy() }).1.is_empty(), "the same waiting set asks nothing twice");
 }
 
 /// `main.rs:285-288`: an open batch means no cut; its settlement is handed to queue.step.
@@ -294,13 +293,6 @@ fn an_open_batch_notes_nothing() {
     snap.repos.get_mut("deckdumpster").unwrap().open_batch = Some(Batch { pr: 12, head: "h1".into(), members: vec![] });
     let (_, acts) = decide(&Carry::default(), &snap);
     assert!(named(&acts).is_empty(), "{acts:?}");
-}
-
-#[test_id(tz74dm7)]
-#[test]
-fn a_disabled_repo_pages_marked_work_that_waits() {
-    let (_, acts) = decide(&Carry::default(), &Snapshot { enabled: false, ..observed(vec![read("dd-a", true)], vec![]) });
-    assert!(acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("dd-a")), "{acts:?}");
 }
 
 #[test_id(tz0gzx7)]

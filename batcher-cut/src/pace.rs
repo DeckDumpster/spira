@@ -646,9 +646,6 @@ mod tests {
     fn dir(tag: &str) -> testkit::TempDir {
         testkit::TempDir::new(&format!("pace-{tag}"))
     }
-    fn stamp(n: u64) -> String {
-        format!("T{n}")
-    }
     fn run(
         d: &Path,
         repo: &str,
@@ -668,12 +665,9 @@ mod tests {
         res: Result<(), CutError>,
         landing_head: Option<&str>,
     ) -> bool {
-        let inbox = quiet_sink(d);
         let sm = Seams {
             repo,
             now,
-            inbox: &inbox,
-            stamp: &stamp,
             redrive_after: WAIT,
             pause_lift_after: LIFT,
             landing_head: landing_head.map(String::from),
@@ -700,79 +694,6 @@ mod tests {
         let _ = r;
         cut_ran.get()
     }
-    fn quiet_sink(d: &Path) -> inbox_rules::Sink {
-        inbox_rules::Sink {
-            inbox: d.join("inbox.log"),
-            cursor: d.join("inbox.cursor"),
-            bus: inbox_rules::Bus::Off,
-            name: "batcher".into(),
-        }
-    }
-    fn inbox(d: &Path) -> String {
-        fs::read_to_string(d.join("inbox.log")).unwrap_or_default()
-    }
-
-    fn stale_page(d: &Path, repo: &str, now: u64, work: bool) -> String {
-        let log = quiet_sink(d);
-        let sm = Seams {
-            repo,
-            now,
-            inbox: &log,
-            stamp: &stamp,
-            redrive_after: WAIT,
-            pause_lift_after: LIFT,
-            landing_head: None,
-        };
-        page_stale_pause(&Files::new(d, repo), &sm, 3600, || work).unwrap();
-        inbox(d)
-    }
-
-    #[test_id(td278tn)]
-    #[test]
-    fn a_pause_older_than_a_round_with_work_waiting_pages_once_naming_repo_reason_and_age() {
-        let t = dir("stale-page");
-        let d = t.path();
-        let files = Files::new(d, "pokebot");
-        fs::create_dir_all(d.join("rounds-pace/pokebot")).unwrap();
-        fs::write(
-            files.pause_file(),
-            "queue round certify judged the round red\n",
-        )
-        .unwrap();
-        let since = files.pause_since().unwrap();
-        assert_eq!(
-            stale_page(d, "pokebot", since + 3600, true),
-            "",
-            "a pause no older than the bound is a round in flight"
-        );
-        assert_eq!(
-            stale_page(d, "pokebot", since + 7200, false),
-            "",
-            "no work waiting, nothing is lost"
-        );
-        let out = stale_page(d, "pokebot", since + 7200, true);
-        assert_eq!(out.lines().count(), 1, "{out}");
-        assert!(
-            out.contains("PAUSE UNATTENDED pokebot")
-                && out.contains("certify judged the round red")
-                && out.contains("7200s"),
-            "{out}"
-        );
-        assert_eq!(
-            stale_page(d, "pokebot", since + 9000, true).lines().count(),
-            1,
-            "the same pause is paged once"
-        );
-        fs::remove_file(files.pause_file()).unwrap();
-        stale_page(d, "pokebot", since + 9500, true);
-        fs::write(files.pause_file(), "red:1\n").unwrap();
-        assert_eq!(
-            stale_page(d, "pokebot", 1 + 7200, true).lines().count(),
-            2,
-            "a new pause pages afresh"
-        );
-    }
-
     #[test_id(tswyuad)]
     #[test]
     fn a_cut_hold_holds_and_a_stop_outranks_it() {
@@ -782,27 +703,14 @@ mod tests {
         assert_eq!(hold(false, false, false), None);
     }
 
-    #[test_id(tma6rzh)]
-    #[test]
-    fn an_operator_hold_is_never_paged_as_unattended() {
-        let t = dir("stale-hold");
-        let d = t.path();
-        fs::create_dir_all(d.join("rounds-pace/a")).unwrap();
-        fs::write(Files::new(d, "a").pause_file(), "hold: release freeze\n").unwrap();
-        assert_eq!(stale_page(d, "a", u64::MAX / 2, true), "");
-    }
-
     #[test_id(t4xjgph)]
     #[test]
-    fn a_round_with_no_vm_never_pauses_and_the_third_in_a_row_stops_and_pages() {
+    fn a_round_with_no_vm_never_pauses_and_the_third_in_a_row_stops() {
         let mut st = State::default();
         for i in 0..5u32 {
-            let (next, fx) = advance(&st, &Outcome::NoVm, "r", "acquire failed");
+            let (next, fx) = advance(&st, &Outcome::NoVm);
             let brake = i + 1 >= NO_VM_STOP_AFTER;
-            assert_eq!(
-                (fx.pause, fx.stop, fx.pages.len(), next.infra),
-                (false, brake, usize::from(brake), 0)
-            );
+            assert_eq!((fx.pause, fx.stop, next.infra), (false, brake, 0));
             st = next;
         }
     }
@@ -834,13 +742,12 @@ mod tests {
 
     #[test_id(t56f3dj)]
     #[test]
-    fn a_not_landed_round_pauses_and_pages_and_the_pause_holds_the_next_cut() {
+    fn a_not_landed_round_pauses_and_the_pause_holds_the_next_cut() {
         let t = dir("red");
         let d = t.path();
         let ran = run(d, "a", 1000, None, Some(("red", 1000)), Ok(()));
         assert!(ran);
         assert!(Files::new(d, "a").pause_file().exists());
-        assert!(inbox(d).contains("T1000 [watch:rounds] ROUND RED a"));
         let ran = run(d, "a", 1000 + LIFT - 1, None, None, Ok(()));
         assert!(!ran, "paused repo must not cut");
         fs::remove_file(Files::new(d, "a").pause_file()).unwrap();
@@ -863,7 +770,6 @@ mod tests {
             "at the bound the owner lifts it and cuts"
         );
         assert!(!Files::new(d, "a").pause_file().exists());
-        assert!(inbox(d).contains("PAUSE LIFTED a"));
     }
 
     fn base_red_cut(d: &Path, now: u64, head: Option<&str>) -> bool {
@@ -873,14 +779,12 @@ mod tests {
 
     #[test_id(t3hvh16)]
     #[test]
-    fn a_base_red_pauses_at_the_sha_pages_once_and_leaves_the_lift_count() {
+    fn a_base_red_pauses_at_the_sha_and_leaves_the_lift_count() {
         let st = State { pause_lifts: 1, ..State::default() };
-        let (next, fx) = advance(&st, &Outcome::BaseRed { base: "abc".into() }, "a", "why");
+        let (next, fx) = advance(&st, &Outcome::BaseRed { base: "abc".into() });
         assert_eq!(next.pause_lifts, 1);
         assert_eq!(fx.base_pause.as_deref(), Some("abc"));
         assert!(!fx.pause);
-        assert_eq!(fx.pages.len(), 1);
-        assert!(fx.pages[0].starts_with("BASE RED a at abc — why;"), "{:?}", fx.pages);
     }
 
     #[test_id(tw46pu4)]
@@ -899,7 +803,6 @@ mod tests {
         assert!(base_red_cut(d, 1000, Some("abc")));
         let f = Files::new(d, "a");
         assert_eq!(fs::read_to_string(f.pause_file()).unwrap(), "base:abc\n");
-        assert!(inbox(d).contains("BASE RED a at abc — unit-tests red"), "{}", inbox(d));
         assert!(landing_log(d).contains("by=batcher kind=base reason=base red at abc"));
         assert!(!run_at(d, "a", 1100, None, None, Ok(()), Some("abc")), "same head: held");
         assert!(run_at(d, "a", 1200, None, None, Ok(()), Some("def")), "moved head: lifts and cuts");
@@ -907,17 +810,6 @@ mod tests {
         let log = landing_log(d);
         assert!(log.contains("by=batcher") && log.contains("reason=landing ref moved abc → def"), "{log}");
         assert_eq!(event(d, "kind").last(), Some(&Some("pause-lift".to_string())));
-    }
-
-    #[test_id(t9zfma5)]
-    #[test]
-    fn a_stale_base_pause_pages_with_its_text_as_the_reason() {
-        let t = dir("base-stale");
-        let d = t.path();
-        let f = Files::new(d, "a");
-        f.set_pause("base:abc\n", PACE_OWNER, "base red at abc", 10).unwrap();
-        let since = f.pause_since().unwrap();
-        assert!(stale_page(d, "a", since + 4000, true).contains("PAUSE UNATTENDED a: base:abc, held"));
     }
 
     #[test_id(tiss80d)]
@@ -1023,7 +915,6 @@ mod tests {
             Ok(()),
         );
         assert!(Files::new(d, "a").pause_file().exists());
-        assert!(inbox(d).contains("lifted once and red again"));
         assert!(
             !run(d, "a", 1000 + 10 * LIFT, None, None, Ok(())),
             "a second red is not lifted by the clock"
@@ -1097,7 +988,6 @@ mod tests {
             Ok(())
         ));
         assert!(!Files::new(d, "a").pause_file().exists());
-        assert_eq!(inbox(d), "");
         assert!(
             run(d, "a", 1010, None, None, Ok(())),
             "the next pass cuts again"
@@ -1125,21 +1015,18 @@ mod tests {
         }
         assert!(!Files::new(d, "a").pause_file().exists());
         assert!(!Files::new(d, "a").stopped());
-        assert_eq!(inbox(d), "");
     }
 
     #[test_id(tk9guom)]
     #[test]
-    fn a_round_with_no_verdicts_is_cut_again_at_once_and_the_second_in_a_row_stops_and_pages() {
+    fn a_round_with_no_verdicts_is_cut_again_at_once_and_the_second_in_a_row_stops() {
         let t = dir("infra");
         let d = t.path();
         let infra = || Err(CutError::new(CutKind::Infra, "round left no verdicts"));
         run(d, "a", 1000, None, None, infra());
-        assert_eq!(inbox(d), "");
         let ran = run(d, "a", 1001, None, None, infra());
         assert!(ran, "no wait after a harness fault");
         assert!(Files::new(d, "a").stopped());
-        assert!(inbox(d).contains("ROUNDS STOPPED a: 2 consecutive"));
         let ran = run(d, "a", 9_000_000, None, None, Ok(()));
         assert!(
             !ran,
@@ -1173,44 +1060,6 @@ mod tests {
         assert!(!Files::new(d, "a").stopped());
     }
 
-    #[test_id(tq34x6i)]
-    #[test]
-    fn open_failed_pages_once_on_the_third_consecutive_failure_with_the_last_detail() {
-        let mut st = State::default();
-        let mut pages = Vec::new();
-        for d in ["one", "two", "three", "four"] {
-            let (next, fx) = advance(&st, &Outcome::OpenFailed, "a", d);
-            assert!(!fx.pause && !fx.stop);
-            pages.push(fx.pages);
-            st = next;
-        }
-        assert!(pages[0].is_empty() && pages[1].is_empty() && pages[3].is_empty());
-        assert_eq!(pages[2].len(), 1);
-        assert!(pages[2][0].starts_with("OPEN FAILED a") && pages[2][0].contains("last: three"));
-    }
-
-    #[test_id(t0p8z13)]
-    #[test]
-    fn a_successful_open_resets_the_failed_open_count() {
-        let mut st = State::default();
-        for _ in 0..2 {
-            st = advance(&st, &Outcome::OpenFailed, "a", "x").0;
-        }
-        let st = opened(&st);
-        assert_eq!(st.open_failed, 0);
-        let (_, fx) = advance(&st, &Outcome::OpenFailed, "a", "x");
-        assert!(fx.pages.is_empty());
-    }
-
-    #[test_id(to31hur)]
-    #[test]
-    fn open_failed_count_round_trips_through_the_files() {
-        let t = dir("open-failed");
-        let f = Files::new(t.path(), "a");
-        f.save(&State { open_failed: 2, ..State::default() }).unwrap();
-        assert_eq!(f.load().open_failed, 2);
-    }
-
     const WAIT: u64 = 300;
     const LIFT: u64 = 700;
 
@@ -1236,12 +1085,9 @@ mod tests {
         calls: &Calls,
         opened: bool,
     ) -> bool {
-        let inbox_p = quiet_sink(d);
         let sm = Seams {
             repo: "a",
             now,
-            inbox: &inbox_p,
-            stamp: &stamp,
             redrive_after: WAIT,
             pause_lift_after: LIFT,
             landing_head: None,
@@ -1386,7 +1232,7 @@ mod tests {
 
     #[test_id(t8y9jja)]
     #[test]
-    fn a_stranded_round_is_filed_and_paged_once_however_many_passes_follow() {
+    fn a_stranded_round_is_filed_once_however_many_passes_follow() {
         let t = dir("orphan-once");
         let (d, calls) = (t.path(), Calls::default());
         let moved = || Err("the worktree is at d7aa8f08, not 07da4601".to_string());
@@ -1399,7 +1245,6 @@ mod tests {
             1,
             "{c:?}"
         );
-        assert_eq!(inbox(d).matches("ROUND OPEN a b-1").count(), 1);
     }
 
     #[test_id(tjrcrto)]
@@ -1470,7 +1315,7 @@ mod tests {
 
     #[test_id(t7v5bb3)]
     #[test]
-    fn a_certify_that_always_exits_4_gets_two_attempts_and_one_alert() {
+    fn a_certify_that_always_exits_4_gets_two_attempts_and_stops_the_repo() {
         let t = dir("exit4");
         let d = t.path();
         let env = || {
@@ -1486,7 +1331,7 @@ mod tests {
             }
         }
         assert_eq!(attempts, 2);
-        assert_eq!(inbox(d).matches("ROUNDS STOPPED a").count(), 1);
+        assert!(Files::new(d, "a").stopped());
     }
 
     #[test_id(tq4pcic)]
@@ -1515,22 +1360,19 @@ mod tests {
 
     #[test_id(twbvw5a)]
     #[test]
-    fn a_faulted_attribution_pages_at_once_and_neither_pauses_nor_counts_toward_a_stop() {
+    fn a_faulted_attribution_neither_pauses_nor_counts_toward_a_stop() {
         let st = State::default();
-        let (next, fx) = advance(&st, &Outcome::AttributionFaulted, "spira", "its reruns of test-x.sh could not run");
+        let (next, fx) = advance(&st, &Outcome::AttributionFaulted);
         assert!(!fx.pause && !fx.stop);
         assert_eq!(next.infra, st.infra);
-        assert_eq!(fx.pages.len(), 1);
-        assert!(fx.pages[0].starts_with("ATTRIBUTION FAULTED spira") && fx.pages[0].contains("test-x.sh"), "{:?}", fx.pages);
     }
 
     #[test_id(tp64mbu)]
     #[test]
-    fn a_refused_landing_pages_at_once_and_neither_pauses_nor_counts_toward_a_stop() {
+    fn a_refused_landing_neither_pauses_nor_counts_toward_a_stop() {
         let st = State { infra: 1, ..State::default() };
-        let (next, fx) = advance(&st, &Outcome::LandRefused, "spira", "round r9 refused");
+        let (next, fx) = advance(&st, &Outcome::LandRefused);
         assert!(!fx.pause && !fx.stop);
         assert_eq!(next, st);
-        assert_eq!(fx.pages, ["LANDING REFUSED spira — round r9 refused"]);
     }
 }

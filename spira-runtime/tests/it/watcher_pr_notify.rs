@@ -7,7 +7,6 @@ use spira_pub::{Options, Publisher};
 use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::pr_notify::*;
 use spira_runtime::pr_topics::PrTopics;
-use spira_runtime::watchers::INBOX_APPEND;
 use testkit::broker::{Broker, Subscriber};
 
 /// The effect's real runner, publishing to the broker at `socket`.
@@ -40,7 +39,7 @@ fn pr_tracked_then_merged() -> TaskRig {
 fn rig_publishing_through(publish: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
     let world = Arc::new(Mutex::new(pr_seven_open()));
     let seen = world.clone();
-    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(INBOX_APPEND, |l| Ok(l.into())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, publish);
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, publish);
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     *world.lock().unwrap() = pr_seven_merged();
     r.clock.advance(1);
@@ -123,7 +122,7 @@ fn with_the_broker_stopped_the_notifier_asks_for_what_it_asked_for_before() {
         r.requested().iter().map(|q| (q.name.clone(), q.input.clone(), q.at)).collect::<Vec<_>>()
     };
     let down = asked(rig_publishing_through(move |input| publisher.publish(input)));
-    assert!(down.iter().any(|(name, line, _)| name == INBOX_APPEND && line.ends_with("MERGED #7 t7 [r]")), "{down:?}");
+    assert!(down.iter().any(|(name, input, _)| name == PUBLISH && input.contains("MERGED")), "{down:?}");
     assert_eq!(down, asked(pr_tracked_then_merged()));
 }
 

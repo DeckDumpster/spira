@@ -88,12 +88,14 @@ impl Reporter {
 mod tests {
     use super::*;
 
+    #[test_id(tsakaiy)]
     #[test]
     fn a_report_takes_the_most_urgent_priority_word_in_its_text() {
         assert_eq!(level("P2 stall, then P0 outage"), "P0");
         assert_eq!(level("no priority here, P9 neither"), "P2");
     }
 
+    #[test_id(txvinh0)]
     #[test]
     fn a_writer_on_no_broker_says_its_report_went_nowhere() {
         let off = Reporter { bus: Bus::Off, name: "w".into() };

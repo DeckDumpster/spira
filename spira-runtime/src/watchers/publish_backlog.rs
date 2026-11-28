@@ -237,6 +237,7 @@ mod tests {
         assert!(say[0].starts_with("OVER r: 1 unpublished commit(s), oldest 10801s old"), "{say:?}");
     }
 
+    #[test_id(t2u27r9)]
     #[test]
     fn a_repo_that_cannot_be_measured_is_blind_once_and_forgets_it_was_over() {
         let w = watcher();

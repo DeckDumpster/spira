@@ -481,7 +481,7 @@ pub struct RepoFacts {
     pub identity_pages: Option<Vec<String>>,
     /// Whether this repo's base was fetched; `false` refuses its pass.
     pub fetched: bool,
-    /// When the probe read this repository (epoch ms): it stamps the screen's inbox lines.
+    /// When the probe read this repository (epoch ms): it stamps the screen's lines.
     pub read_at_ms: u64,
 }
 

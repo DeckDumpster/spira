@@ -819,6 +819,7 @@ mod hold_tests {
         landing_pass::gateq::Hold { bead: "sp-a".into(), reason: "gate: no verdict twice on t1 (build-stall)".into(), line: "gate: sp-a ended without a verdict twice on t1".into() }
     }
 
+    #[test_id(tzppt8m)]
     #[test]
     fn a_second_verdictless_run_places_the_wait_hold() {
         let holds = RefCell::new(Vec::new());
@@ -827,6 +828,7 @@ mod hold_tests {
         assert!(word.contains("hold placed"), "{word}");
     }
 
+    #[test_id(tjh5dxm)]
     #[test]
     fn a_hold_that_could_not_be_placed_is_named_in_the_answer() {
         let word = hold_verdictless(&held(), |_, _| Err("socket gone".into()));

@@ -491,8 +491,8 @@ mod tests {
 
     #[test_id(txoyhr9)]
     #[test]
-    fn keys_list_matches_the_eleven_placeholders() {
-        assert_eq!(KEYS.len(), 11);
+    fn keys_list_matches_the_ten_placeholders() {
+        assert_eq!(KEYS.len(), 10);
         assert!(KEYS.contains(&"SPIRA_VIEW_SESSION"));
     }
 }

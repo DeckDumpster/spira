@@ -265,7 +265,7 @@ mod tests {
     #[test_id(trul97k)]
     #[test]
     fn every_pending_row_declares_each_effect_once_and_has_a_runner_for_each_unshared_one() {
-        // `inbox.append` and the Units port's `unit.*` effects are in `SHARED`, not on a row.
+        // The Units port's `unit.*` effects are in `SHARED`, not on a row.
         let shared: Vec<&str> = crate::tasks::SHARED.iter().map(|(n, _)| *n).collect();
         for t in PENDING {
             let mut names = t.effects.to_vec();

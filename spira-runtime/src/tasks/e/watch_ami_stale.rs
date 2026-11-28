@@ -22,9 +22,9 @@
 //!
 //! ## Decide
 //!
-//! - Carry `watch.ami_stale.state` = `{ said: Option<String>, published }`; `said` is today `run/watchd/round-ami-stale.said` (`:280`), which holds the last line said (`:300`), removed on fresh (`:294`).
-//! - `Fresh` → `said = None`, nothing. `Stale|Unreadable` with `line == said` → nothing. Otherwise one inbox line, `said = Some(line)`.
-//! - So a *different* stale line re-announces, and an unreadable listing is never read as fresh (law-absence-needs-a-positive-control).
+//! - Carry `watch.ami_stale.state` = `{ published }`.
+//! - `Fresh` holds nothing. `Stale|Unreadable` holds its line on the topic.
+//! - So a *different* stale line is published again, and an unreadable listing is never read as fresh (law-absence-needs-a-positive-control).
 //! - Fixtures: none in the release (unverified: no `test-round-ami-stale*.sh`). New: spill off; fresh; stale once; same stale twice; stale→different stale; unreadable; fresh clears then stale again.
 //!
 //! ## Act
@@ -32,7 +32,6 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `watch.ami_stale.observe` | host (aws edge) | 60 s (today's `timeout 60`, `:292`) | (probe) | spill not ec2 → returns `spill` only, no AWS call |
-//! | `inbox.append` (shared) | host | 10 s | `ami_stale/<fnv1a(line)>/<state event id>` | — |
 //! | `watch.publish` (shared) | host | 10 s | `watch/round-ami-stale/<pass ms>/<fnv1a(input)>` | — |
 //!
 //! `watch/round-ami-stale/all` holds the line while the verdict is stale or unreadable, and is cleared on fresh or spill off. The observe is asked with what the carry last published, which a restarted process publishes again.
@@ -246,6 +245,7 @@ mod tests {
         assert_eq!(c, Carry::default());
     }
 
+    #[test_id(tccvd8d)]
     #[test]
     fn spill_leaving_ec2_clears_the_topic() {
         let (c, _) = pass(&Carry::default(), "ec2", stale("old"), 10_000);

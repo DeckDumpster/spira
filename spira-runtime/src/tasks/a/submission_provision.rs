@@ -677,8 +677,7 @@ mod tests {
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
             .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
             .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))
-            .double(PASSWORD_WRITE, |_| Ok(String::new()))
-            .double(INBOX_APPEND, |l| Ok(l.into()));
+            .double(PASSWORD_WRITE, |_| Ok(String::new()));
         let (_, stream, kind) = SubmissionProvision::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(3 * 86_400_000).unwrap();

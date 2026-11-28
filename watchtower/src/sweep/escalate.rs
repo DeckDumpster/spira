@@ -270,8 +270,8 @@ fn batched_stranded(d: &SweepData, cfg: &Cfg, raise: Raise) {
         .reference("incident:hel-batched-stranded")
         .cause("batched-stranded");
     let outcome = match raise(&f) {
-        incident::AlarmOutcome::Noted => "noted in the Concierge inbox",
-        incident::AlarmOutcome::Deduped => "deduped (already noted within the reminder interval)",
+        incident::AlarmOutcome::Noted => "raised as an alarm",
+        incident::AlarmOutcome::Deduped => "deduped (already raised within the reminder interval)",
         incident::AlarmOutcome::Failed => "NOT filed (incident alarm failed)",
     };
     log(&format!("watchtower: batched-stranded escalation {outcome} ({n} stranded: {names})"));

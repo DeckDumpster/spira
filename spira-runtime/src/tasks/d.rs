@@ -4,7 +4,7 @@
 //! task's contract (`wiki/projects/spira/designs/tasks/<task>.md`).
 //!
 //! A row's runners were stubs until its task was ported and it moved from [`PENDING`] to
-//! [`TASKS`]; every row of this family is ported. `inbox.append` and the `unit.*` effects are served by
+//! [`TASKS`]; every row of this family is ported. The `unit.*` effects are served by
 //! `tasks::SHARED`, so none appears on a row here.
 //!
 //! A calendar row's `cadence_ms` is its first elapse on a clock that starts at 0, which is when

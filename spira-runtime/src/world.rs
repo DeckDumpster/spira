@@ -2239,13 +2239,6 @@ mod ask_mail_tests {
         World { mail: root.into(), lc_socket: root.join("absent.sock"), ..World::default() }
     }
 
-    const PINNED: [&str; 4] = [
-        "NEW ASK HOLD sp-one: first | default: d1 | message-id: <m1>",
-        "NEW ASK HOLD sp-two: other | default: d3 | message-id: <m3>",
-        "NEW ASK HOLD sp-nomail: <no text recorded> | NO MAIL for the question; answer with spira-lc reply sp-nomail seq:?",
-        "NEW ASK HOLD sp-three: third | default: d4 | message-id: <m4>",
-    ];
-
     #[test_id(tjewpgl)]
     #[test]
     fn the_asks_text_joins_each_held_asks_mails_in_held_order_then_mailbox_order() {

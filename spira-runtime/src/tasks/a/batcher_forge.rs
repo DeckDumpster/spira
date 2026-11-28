@@ -7,10 +7,7 @@
 //! **Code vs catalogue.** (1) The pass is per `land == queue` repo: *settle, then cut* (`batcher-cut/src/main.rs:1183-1189`).
 //! Settle forks `queue verdict <repo>` and waits on CI (`main.rs:1256-1264`) — the same machine as [[queue-step]],
 //! so this task must hand off to it, not run it. (2) The forge child is `forge pr-arm-queue` (`io.rs:1501-1515`);
-//! the PR itself is opened by `queue batch open` (`io.rs:577-580`). (3) With `SPIRA_BATCHER_FORGE_ENABLE=0`
-//! the pass returns at `main.rs:1306` before `page_held` (`main.rs:1315-1318`), so **`rounds-forge` never
-//! writes the BATCHES HELD line** its config doc promises (`spira/conf.d/SPIRA_BATCHER_FORGE_ENABLE:4`); only the
-//! retired combined `rounds` pass did. The task should restore it.
+//! the PR itself is opened by `queue batch open` (`io.rs:577-580`).
 //!
 //! ## Tick
 //!
@@ -44,7 +41,7 @@
 //!
 //! | State | Event | → State |
 //! |---|---|---|
-//! | Idle | observe: forge disabled | Disabled (`inbox.append` once per waiting set) |
+//! | Idle | observe: forge disabled | Disabled |
 //! | Disabled | observe: enabled | Idle |
 //! | Assembling | observe: assemble not in flight | Idle |
 //! | Opening | observe: batch_open not in flight | Idle |
@@ -85,14 +82,13 @@
 //! | `batcher.forge.batch_open` | forge | 120 s (unverified) | repo + head | moved member, foreign commits, batch already open (`io.rs:577-586`); runs no capture |
 //! | `batcher.forge.file` (judgement / incident) | store | 30 s | judgement ref | duplicate (`io.rs:2129`, `main.rs:461`) |
 //! | `batcher.forge.verdict_write` | store | 5 s | repo + at | — (`io.rs:1434`) |
-//! | `inbox.append` | store | 10 s | line | — |
 //!
 //! `batch.settle_wanted` is an Emit, not an effect: settlement belongs to [[queue-step]].
 //!
 //! ## Silence
 //!
-//! Idle tick with the left-out set unchanged, an open batch already being settled, or a disabled repo
-//! whose waiting set has not changed: the probe only.
+//! Idle tick with the left-out set unchanged, an open batch already being settled, or a disabled repo: the
+//! probe only.
 //!
 //! ## Replaces
 //!

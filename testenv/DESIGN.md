@@ -1189,8 +1189,8 @@ and exits itself, printing the same report before the VERDICT line: nothing buff
 exit.
 `testenv-cap` (a `watchd` daemon row) scans live runs and kills any past cap + 60 s (a suite-tier
 run also gets its load-wait bound on top, and every run its slot-wait bound) by pid, after
-re-reading the cmdline and start time, and appends one line to the concierge inbox with the tier
-and wall.
+re-reading the cmdline and start time, and reports each kill, with its tier and wall, on
+`watch/testenv-cap/event`.
 
 ## UI specs (`testenv ui`)
 

@@ -3,7 +3,7 @@
 //! double (ruling D6). The task under test is `supersede-duty` (`spira_runtime::watchers::
 //! supersede_duty`): its observe and act effects are answered over the loop world's lifecycle
 //! store, as `spira_runtime::world`'s `supersede_snapshot` and `supersede_act` answer them over
-//! the live store, and every inbox line it appends is kept.
+//! the live store, and everything it says on its topics is kept.
 //!
 //! The store the doubles answer from holds each bead's history as the lifecycle wrote it: every
 //! event a scenario or the duty applies is kept as its evidence, and the observe reads a request
@@ -16,17 +16,17 @@ use lifecycle::bead::{BeadEventKind, BeadState, BreakGlass, HoldKind};
 use lifecycle::reason::HoldCause;
 use sim::doubles::Doubles;
 use spira_runtime::watchers::supersede_duty::{self as sd, Act, Held, Reading, Verb};
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 use spira_sim::loopworld::{self, Bead, Run, Script, World, MIN};
 
 /// What the doubles saw besides the store: each bead's applied events (its history's
-/// evidence), the bd side (closes and notes) and every inbox line.
+/// evidence), the bd side (closes and notes) and every topic write.
 #[derive(Default)]
 struct Side {
     evidence: BTreeMap<String, Vec<String>>,
     closed: Vec<(String, String)>,
     notes: Vec<(String, String)>,
-    inbox: Vec<String>,
+    said: Vec<String>,
     acts: Vec<Act>,
     observed_at: Vec<u64>,
     /// When the scripted request was made, if it was.
@@ -115,7 +115,7 @@ fn act(w: &World, s: &Shared, input: &str) -> Result<String, String> {
     Ok("done".into())
 }
 
-/// The loop's doubles with supersede-duty's and the inbox laid over them;
+/// The loop's doubles with supersede-duty's and the watch publish laid over them;
 /// `step` runs before each observe, for what the scenario does between the duty's ticks.
 fn duty(d: Doubles, w: &Arc<World>, s: &Shared, step: fn(&World, &Shared)) -> Doubles {
     let (w1, s1, w2, s2, s3) = (w.clone(), s.clone(), w.clone(), s.clone(), s.clone());
@@ -124,8 +124,15 @@ fn duty(d: Doubles, w: &Arc<World>, s: &Shared, step: fn(&World, &Shared)) -> Do
         observe(&w1, &s1, input)
     })
     .double(sd::ACT, move |input| act(&w2, &s2, input))
-    .double(INBOX_APPEND, move |line| {
-        side(&s3).inbox.push(line.to_string());
+    .double(WATCH_PUBLISH, move |input| {
+        if !spira_runtime::watch_topics::carries(input) {
+            let c: spira_runtime::watch_topics::Change = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            if c.prefix == format!("watch/{}", sd::NAME) {
+                let mut g = side(&s3);
+                g.said.extend(c.set.into_values().map(|v| v.text));
+                g.said.extend(c.clear.iter().map(|id| format!("clear {id}")));
+            }
+        }
         Ok(String::new())
     })
 }
@@ -144,8 +151,8 @@ fn assert_no_process(r: &Run) {
 }
 
 fn duty_lines(s: &Side, id: &str) -> Vec<String> {
-    let tag = format!("[watch:{}] SUPERSEDE REQUEST {id}:", sd::NAME);
-    s.inbox.iter().filter(|l| l.contains(&tag)).cloned().collect()
+    let (request, clear) = (format!("SUPERSEDE REQUEST {id}:"), format!("clear {id}"));
+    s.said.iter().filter(|l| l.starts_with(&request) || **l == clear).cloned().collect()
 }
 
 fn note_of(s: &Side, id: &str) -> Vec<String> {
@@ -156,11 +163,11 @@ fn note_of(s: &Side, id: &str) -> Vec<String> {
 /// successor supersedes. sp-su01 runs the loop to LANDED; once it has, sp-su02 is put under a
 /// supersede-request naming it, and the duty's next tick supersedes sp-su02: the lifecycle row
 /// goes SUPERSEDED by sp-su01, the bd side closes it with sp-su01 as the successor, the evidence
-/// note says so, and the Concierge's inbox is told. A later tick does not adjudicate it again,
+/// note says so, and the request is held on the duty's topic until then. A later tick does not adjudicate it again,
 /// and no other bead is ever superseded.
 #[test_id(twoq2gj)]
 #[test]
-fn supersede_only_a_landed_successor_supersedes_with_its_note_close_and_inbox_line() {
+fn supersede_only_a_landed_successor_supersedes_with_its_note_close_and_topic() {
     fn none(_: &World, _: &Shared) {}
     fn after_landed(w: &World, s: &Shared) {
         if state_of(w, "sp-su01") == "LANDED" && state_of(w, "sp-su02").is_empty() {
@@ -185,9 +192,7 @@ fn supersede_only_a_landed_successor_supersedes_with_its_note_close_and_inbox_li
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("supersede-request confirmed: sp-su01 is LANDED"), "{notes:?}");
     let lines = duty_lines(&g, "sp-su02");
-    assert_eq!(lines.len(), 2, "the Concierge is told once of the request and once of the outcome: {:?}", g.inbox);
-    assert!(lines[0].ends_with("SUPERSEDE REQUEST sp-su02: successor sp-su01"), "{lines:?}");
-    assert!(lines[1].ends_with("SUPERSEDE REQUEST sp-su02: confirmed, superseded by LANDED sp-su01"), "{lines:?}");
+    assert_eq!(lines, ["SUPERSEDE REQUEST sp-su02: successor sp-su01", "clear sp-su02"], "held once and cleared by the outcome: {:?}", g.said);
     assert_eq!(g.acts.len(), 1, "one adjudication: {:?}", g.acts);
     assert!(g.observed_at.iter().any(|t| *t > asked + 300_000), "a later tick read the world again (check-landed-again): {:?}", g.observed_at);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
@@ -226,11 +231,11 @@ fn supersede_holds_an_unlanded_self_or_absent_successor_lifts_the_hold_and_an_op
         assert_eq!((row.state, row.holds.is_empty()), (BeadState::Ready, true), "{id}'s hold was lifted and it stays READY: {}", r.dump());
         let notes = note_of(&g, id);
         assert!(notes.len() == 1 && notes[0].contains(note), "{id}'s note says {note:?}: {notes:?}");
-        assert_eq!(duty_lines(&g, id).len(), 2, "{id}: told once of the request and once of the refusal: {:?}", g.inbox);
+        assert_eq!(duty_lines(&g, id).len(), 2, "{id}: held once and cleared by the refusal: {:?}", g.said);
     }
     let parked = &r.rows["sp-su07"];
     assert_eq!((parked.state, parked.holds.iter().copied().collect::<Vec<_>>()), (BeadState::Ready, vec![HoldKind::Manual]), "the operator's hold is left alone (manual_hold_is_left_alone)");
-    assert!(duty_lines(&g, "sp-su07").is_empty() && note_of(&g, "sp-su07").is_empty(), "the manual hold was not adjudicated: {:?}", g.inbox);
+    assert!(duty_lines(&g, "sp-su07").is_empty() && note_of(&g, "sp-su07").is_empty(), "the manual hold was not adjudicated: {:?}", g.said);
     assert!(r.rows.values().all(|row| row.state != BeadState::Superseded), "only a landed successor supersedes");
     assert!(g.closed.is_empty(), "no bd-side close: {:?}", g.closed);
     let mut by_bead: Vec<&str> = g.acts.iter().map(|a| a.id.as_str()).collect();

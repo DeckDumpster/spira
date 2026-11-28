@@ -24,9 +24,8 @@
 //! ## Decide
 //!
 //! - Pure scan: the awk in `_csg_file` becomes a Rust function `violations(path, text) -> Vec<String>` — a `uses: …/provision@…` step whose `spill:` is absent or not `ec2-only`. The same function serves `ci-spill-guard.sh --gate` (gate fence, `gate.steps`) once the gate moves; until then both exist.
-//! - Carry `watch.ci_spill.state` = `{ said: BTreeSet<String>, seen: BTreeMap<repo, sha> }` — the deleted loop kept `run/watchd/ci-spill-guard.said` (append-only, never cleared) and `run/watchd/ci-spill-guard.refs/<repo>`.
-//! - For each repo with a new sha: every violation line not in `said` → one inbox line; then `seen[repo] = sha`. A repo with no ref → key `noref-<repo>` once.
-//! - Note (from code): `said` is never pruned today, so a violation fixed and later reintroduced is not said again. Kept for parity; flagged for Ryan.
+//! - Carry `watch.ci_spill.state` = `{ seen: BTreeMap<repo, sha>, watch }`.
+//! - For each repo with a new sha: its violations replace what its topic holds; then `seen[repo] = sha`. A repo with no ref holds one `noref` condition.
 //! - Fixtures: none in the release (unverified: no `test-ci-spill-guard*.sh`). New: compliant workflow; missing `spill:`; `spill: ec2` (wrong); quoted value; nested step indentation; repo with no ref; unchanged sha skipped.
 //!
 //! ## Act
@@ -34,16 +33,7 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `watch.ci_spill.observe` | git | 30 s | (probe) | a repo whose root does not exist → omitted, as the deleted loop's `repo_root … || continue` |
-//! | `inbox.append` (shared) | host | 10 s | `ci_spill/<said-key>` | — |
-//!
-//! Inbox line, exactly as the deleted `_csg_once` wrote it:
-//!
-//! ```text
-//! <YYYY-MM-DDTHH:MM:SSZ> [watch:ci-spill-guard] CI SPILL: law-buy-capacity-rather-than-wait: <repo>:<file>:<line>: provision has no spill: input; override: spill: ec2-only (at <ref>)
-//! <YYYY-MM-DDTHH:MM:SSZ> [watch:ci-spill-guard] CI SPILL: <repo> has no resolvable landing ref; its workflows are unchecked
-//! ```
-//!
-//! The deleted loop also sent each line to stdout → `run/watchd/ci-spill-guard.log`. Readers of that log: none by name in the release or `run/concierge-notes`; watchd's generic walkers only; no cursor file exists. The log copy is dropped.
+//! | `watch.publish` (shared) | host | 10 s | pass + input | — |
 //!
 //! The deleted loop's health mode → S13 `scheduler status`.
 //!
@@ -61,11 +51,11 @@
 //! - `spira-watch-ci-spill-guard-prod.service` and its watchd row.
 //! - Children: `bash lib.sh`, `git rev-parse`, `git archive` + `tar`, `mktemp`/`rm -rf`, `awk`.
 //! - Files retired: `run/watchd/ci-spill-guard.{said,health,log,restarts}`, `run/watchd/ci-spill-guard.refs/`.
-//! - Config pinned: the repo map behind `repo_names`/`repo_root`/`spira_landref`; `SPIRA_CONCIERGE_INBOX`.
+//! - Config pinned: the repo map behind `repo_names`/`repo_root`/`spira_landref`.
 //!
 //! ## Reverse
 //!
-//! A release rollback restores the old script and unit, and the row; `Observe` mode shadows `inbox.append`. The script now holds only `scan`/`--gate`.
+//! A release rollback restores the old script and unit, and the row; `Observe` mode shadows the publish. The script now holds only `scan`/`--gate`.
 
 use std::collections::{BTreeMap};
 use std::time::Duration;
@@ -388,6 +378,7 @@ mod tests {
         assert!(violations(W, "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n").is_empty());
     }
 
+    #[test_id(trdv75y)]
     #[test]
     fn an_unreadable_tree_keeps_its_old_seen() {
         let snap = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: None }, Repo { name: "d".into(), ..Repo::default() }] };

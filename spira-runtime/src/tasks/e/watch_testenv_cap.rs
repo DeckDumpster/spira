@@ -30,20 +30,10 @@
 //! |---|---|---|---|---|
 //! | `watch.testenv_cap.observe` | host | 5 s | (probe) | — |
 //! | `watch.testenv_cap.kill` | host | 5 s | `testenv_cap/kill/<pid>/<start_ticks>` | a pid whose argv or start ticks no longer match what was judged (`cap::kill_verified`, `cap.rs:339-342`) — returns `refused: identity changed`, kills nothing |
-//! | `inbox.append` (shared) | host | 10 s | `testenv_cap/<pid>/<start_ticks>` | — |
+//! | `watch.publish` (shared) | host | 10 s | pass + input | — |
 //! | `watch.testenv_cap.metric` | host (metrics push) | 5 s | same | — (`testenv::telemetry::push_over_cap`, `telemetry.rs:54`) |
 //!
-//! `inbox.append` and `metric` are emitted on the **outcome** of `kill` (`effect.succeeded` with `killed`), never alongside it, matching today's order (`cap_main.rs:50-53`): no line for a refused kill.
-//!
-//! Inbox line, exactly as today (`testenv/src/cap_main.rs:23-37`):
-//!
-//! ```text
-//! <YYYY-MM-DDTHH:MM:SSZ> testenv over-cap killed: pid <pid> tier=<suite|gate> wall=<age>s cap=<cap>s cmd=<argv joined by space>
-//! ```
-//!
-//! Note: unlike every script row, this line carries **no** `[watch:testenv-cap]` tag. Keep it byte-identical for parity, or add the tag and update `inbox-rules`/drop rules that may match the bare text (decision; unverified whether any rule does).
-//!
-//! Today the line goes to stdout → `run/watchd/testenv-cap.log` (`cap_main.rs:31`) and straight into `SPIRA_CONCIERGE_INBOX` (`:33-37`). `run/watchd/testenv-cap.log` is 0 bytes (last touched 2026-10-16): no kill since. Readers: none by name in the release or `run/concierge-notes`; watchd's generic walkers only; no cursor exists. Dropped.
+//! The report and `metric` are emitted on the **outcome** of `kill` (`effect.succeeded` with `killed`), never alongside it: nothing is said of a refused kill.
 //!
 //! Health (`testenv-cap health`, `cap_main.rs:62-68`: the four cap keys parse) → S13 `scheduler status`, plus S10 refusing a bad key at load, which makes the parse check redundant.
 //!
@@ -60,7 +50,7 @@
 //! - `spira-watch-testenv-cap-prod.service`; row `spira/watchers:175`.
 //! - Children: none forked; the in-process `kill(2)` calls move from the bin into the `kill` runner.
 //! - Files retired: `run/watchd/testenv-cap.{log,restarts}`.
-//! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT` (`cap_main.rs:15-18`), `SPIRA_CONCIERGE_INBOX` (`:45`), `SPIRA_RUN` (the ledger directory).
+//! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT` (`cap_main.rs:15-18`), `SPIRA_RUN` (the ledger directory).
 //!
 //! ## Reverse
 //!

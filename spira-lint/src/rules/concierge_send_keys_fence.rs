@@ -1,6 +1,6 @@
 //! `concierge-send-keys-fence` — no harness component outside the documented set types into a
-//! tmux pane or calls the Concierge's wake verb. Signals reach the Concierge through the durable
-//! inbox; keystrokes land inside a person's half-written message.
+//! tmux pane or calls the Concierge's wake verb. Signals reach the Concierge through its topics
+//! and mail; keystrokes land inside a person's half-written message.
 
 use std::sync::OnceLock;
 
@@ -20,7 +20,6 @@ const KEYS_ALLOWED: &[&str] = &["concierge.sh", "cockpit/"];
 const WAKE_ALLOWED: &[&str] = &[
     "concierge.sh",
     "spira-runtime/src/tasks/g/mail_wake.rs",
-    "spira/inbox-append.sh",
     "spira/conf.sh",
     "spira/conf.d.defaults.generated.sh",
     "spira/conf.d/",
@@ -90,7 +89,7 @@ impl Rule for ConciergeSendKeysFence {
     }
 
     fn hint(&self) -> &'static str {
-        "Signal the Concierge by writing a row to its inbox (spira/inbox-append.sh). Never type \
+        "Signal the Concierge by publishing on a topic it subscribes to, or by mail. Never type \
 into its pane: keystrokes land inside a person's half-written message. Only \
 the mail deliverer may call `concierge.sh wake`, which holds until the input line is empty."
     }
@@ -118,7 +117,7 @@ mod tests {
     fn a_wake_caller_is_flagged_and_the_documented_callers_are_not() {
         let rogue = b"#!/usr/bin/env bash\nconcierge.sh wake \"hi\"\n\"$CONCIERGE\" wake x\n";
         assert_eq!(scan("spira/rogue.sh", rogue).len(), 2);
-        assert!(scan("spira/inbox-append.sh", rogue).is_empty());
+        assert!(scan("spira-runtime/src/tasks/g/mail_wake.rs", rogue).is_empty());
     }
 
     #[test_id(tnboo4t)]

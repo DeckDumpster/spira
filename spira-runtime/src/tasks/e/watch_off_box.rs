@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn a_red_paged_before_the_topics_is_still_published() {
         let next = Carry { red: true, ..Carry::default() };
-        let held = standing(&Watched::default(), &next, &[], 1);
+        let held = standing(&Watched::default(), &next, &[]);
         assert_eq!(held.iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["RED: control-store revisions are waiting without upload"]);
     }
 }

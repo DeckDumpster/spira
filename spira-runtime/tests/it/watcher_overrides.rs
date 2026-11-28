@@ -29,6 +29,7 @@ fn a_boot_does_not_publish_the_same_failed_pass_again() {
     kit::assert_boot_matches_an_unstopped_run(a_failed_pass_already_said, registration, STREAM, EventKind::new(TICK, ""));
 }
 
+#[test_id(tuw9ksy)]
 #[test]
 fn an_apply_lost_at_a_restart_publishes_no_failure() {
     let mut rig = TaskRig::new(1, registration()).unwrap().hanging(APPLY).double(WATCH_PUBLISH, |l| Ok(l.into()));

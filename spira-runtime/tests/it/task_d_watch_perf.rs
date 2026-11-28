@@ -8,12 +8,12 @@ use runtime::taskrig::{effects_runnable, TaskRig};
 use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::d::watch_perf::*;
 use super::published;
-use spira_runtime::watchers::{INBOX_APPEND, WATCH_PUBLISH};
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 const MIN: u64 = 60_000;
 
 fn config() -> Config {
-    Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, inbox: "q/inbox".into(), metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() }
+    Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() }
 }
 
 fn timing(name: &str, millis: u64) -> Timing {
@@ -39,7 +39,6 @@ fn rig(seed: u64, world: World) -> TaskRig {
     let mut r = TaskRig::new(seed, WatchPerf::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(LOG, |l| Ok(l.into()))
         .double(SLOW_SAMPLE, |l| Ok(l.into()))
         .double(METRICS, |_| Ok("{}".into()))
@@ -50,7 +49,7 @@ fn rig(seed: u64, world: World) -> TaskRig {
 }
 
 fn said(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+    r.requested().iter().filter(|q| q.name == LOG).map(|q| q.input.clone()).collect()
 }
 
 fn carry(r: &TaskRig) -> Carry {
@@ -72,7 +71,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_five_minute_tick() {
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
 }
 
-/// The contract's silence: the probe, one metrics push and the state Emit, never an inbox line.
+/// The contract's silence: the probe, one metrics push and the state Emit, never an alarm line.
 #[test_id(tlt5nuf)]
 #[test]
 fn t2_an_idle_pass_pushes_metrics_and_its_state_and_says_nothing() {
@@ -115,16 +114,16 @@ fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {
     assert_eq!(effects_runnable(EFFECTS, &real, &sim), Ok(()));
 }
 
-/// `perf-watch/src/lib.rs` `alarms` and `inbox_line` on the same timings.
+/// `perf-watch/src/lib.rs` `alarms` on the same timings.
 #[test_id(t2e3szg)]
 #[test]
 fn t5_the_lines_are_the_ones_perf_watch_wrote() {
     let r = rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
-    assert_eq!(said(&r), ["1970-01-01T00:00:00Z [watch:perf-watch] PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: unknown"]);
+    assert_eq!(said(&r), ["PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: unknown"]);
     let mut unrunnable = idle();
     unrunnable.timings[1].error = Some("exit status: 1".into());
     let r = rig(1, Arc::new(Mutex::new(unrunnable)));
-    assert_eq!(said(&r), ["1970-01-01T00:00:00Z [watch:perf-watch] PERF UNRUNNABLE lc-show: exit status: 1 (after 40ms; phases unreported)"]);
+    assert_eq!(said(&r), ["PERF UNRUNNABLE lc-show: exit status: 1 (after 40ms; phases unreported)"]);
     let logged: Vec<&str> = r.requested().iter().filter(|q| q.name == LOG).map(|q| q.input.as_str()).collect();
     assert_eq!(logged, ["PERF UNRUNNABLE lc-show: exit status: 1 (after 40ms; phases unreported)"], "the log carries the bare alarm");
 }
@@ -142,7 +141,7 @@ fn a_slow_probe_held_across_three_passes_is_set_once_and_cleared_once_and_probes
     }
     let held = published(&r);
     let [set] = held.as_slice() else { panic!("one set: {held:?}") };
-    assert_eq!((set.prefix.clone(), set.set.keys().map(String::as_str).collect::<Vec<_>>(), set.clear.len()), (format!("watch/{INBOX_TAG}"), vec!["lc-list", "lc-show"], 0));
+    assert_eq!((set.prefix.clone(), set.set.keys().map(String::as_str).collect::<Vec<_>>(), set.clear.len()), (format!("watch/{ROW}"), vec!["lc-list", "lc-show"], 0));
     assert_eq!(set.set["lc-list"].text, "PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: unknown");
     assert_eq!(set.set["lc-list"].level, "P2");
 

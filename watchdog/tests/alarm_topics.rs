@@ -101,6 +101,7 @@ fn a_wedged_scheduler_is_one_unchanged_alarm_until_a_healthy_pass_clears_it() {
     assert_eq!(alarms(&broker), vec![]);
 }
 
+#[test_id(t7uhh0e)]
 #[test]
 fn with_the_broker_stopped_the_passes_complete_and_the_page_is_still_owed() {
     let (mut broker, d) = (Broker::up(), testkit::TempDir::new("watchdog-alarm-nobroker"));

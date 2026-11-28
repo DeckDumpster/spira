@@ -28,8 +28,8 @@ with an identity that survives across recurrences. Three properties are load-bea
 ```
 incident systemd <unit>           file an incident for a failed systemd user unit
 incident file <title> [-|<file>]  file one from an arbitrary payload
-incident alarm <title> [-]        note a detector's condition in the Concierge inbox: one line per
-                                  reference, one reminder per day, never a bead
+incident alarm <title> [-]        hold a detector's condition on `alarm/<reference>`: due once per
+                                  reference and again after a day, never a bead
 incident alarm --clear <reference>  the condition ended: clear `alarm/<reference>`, forget it
 incident retry [<reference>]      make refused and unread rows pending again
 incident list                     open incidents, then the unfiled rows
@@ -77,9 +77,9 @@ A raise the control store cannot take is lost to its caller, which is told on st
 no file to fall back to. The store's own down alarm covers the outage, and a detector that
 still sees its condition raises again.
 
-`incident alarm` is a different path: it notes in the Concierge inbox, keeping
+`incident alarm` is a different path: it keeps
 `incident-alarms.tsv` under the incident lock (reference, last noted, first noted, first
-title). Each call retains `{text, since, at}` on `alarm/<reference>` as publisher `incident`;
+title). A due alarm is remembered only once the broker took it. Each call retains `{text, since, at}` on `alarm/<reference>` as publisher `incident`;
 the title and `since` are the first-noted ones, so a standing condition is one value. The
 detector calls `--clear` once it positively reads the condition ended. A clear the broker did
 not take exits 1 and keeps the row, so the detector's next pass asks again.

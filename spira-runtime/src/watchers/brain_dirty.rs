@@ -155,6 +155,7 @@ mod tests {
         standing(&cfg(), watch, snap, now).into_iter().map(|s| s.line).collect()
     }
 
+    #[test_id(t1g2e5g)]
     #[test]
     fn a_stale_path_keeps_its_first_line_until_it_is_edited() {
         let s = snap(&[("old.md", 1000), ("fresh.md", 9000)]);
@@ -191,6 +192,7 @@ mod tests {
         }
     }
 
+    #[test_id(tga000e)]
     #[test]
     fn a_wiki_that_is_not_a_repository_is_held() {
         let s = Snapshot { not_repo: true, ..snap(&[]) };

@@ -527,6 +527,7 @@ mod tests {
         assert!(out.is_empty() && c == Carry::default(), "{c:?} {out:?}");
     }
 
+    #[test_id(t500qo3)]
     #[test]
     fn a_write_that_fails_is_a_first_failure_once() {
         let snap = Snapshot {
@@ -544,6 +545,7 @@ mod tests {
         assert_eq!(retry.len(), 1, "{retry:?}");
     }
 
+    #[test_id(tx7421l)]
     #[test]
     fn a_write_that_took_only_in_part_is_reported() {
         let (_, out) = decide(

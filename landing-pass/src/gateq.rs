@@ -56,7 +56,7 @@ pub struct Done {
     pub gate: String,
 }
 
-/// The hold a tip earns by ending without a verdict twice, and the one inbox line saying so.
+/// The hold a tip earns by ending without a verdict twice, and the line saying so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hold {
     pub bead: String,

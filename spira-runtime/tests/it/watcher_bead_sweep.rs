@@ -61,6 +61,7 @@ fn each_finding_is_held_under_the_item_it_names_and_all_when_it_names_none() {
 }
 
 /// The repair's report is an event, not a finding the next pass still sees.
+#[test_id(twok50o)]
 #[test]
 fn a_repaired_line_is_reported_and_held_as_no_condition() {
     let bead = Bead { id: "sp-n".into(), status: "open".into(), ..Bead::default() };

@@ -114,6 +114,7 @@ mod tests {
         assert_eq!(e.pending_effects().iter().filter(|p| p.spec.name == APPLY).count(), 1);
     }
 
+    #[test_id(t1lwstu)]
     #[test]
     fn a_failed_pass_is_published_once_across_ticks() {
         use runtime::ports::VirtualClock;

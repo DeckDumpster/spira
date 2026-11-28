@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::e::watch_testenv_cap::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 fn config() -> Config {
-    Config { suite_cap_s: 600, gate_cap_s: 300, load_wait_s: 60, slot_wait_s: 30, inbox: "q/inbox".into(), run: "q/run".into() }
+    Config { suite_cap_s: 600, gate_cap_s: 300, load_wait_s: 60, slot_wait_s: 30, run: "q/run".into() }
 }
 
 fn run(pid: u32, age: u64, argv: &[&str]) -> Proc {
@@ -31,7 +31,7 @@ fn rig(seed: u64, world: Arc<Mutex<Snapshot>>, kill: fn(&str) -> Result<String, 
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
         .double(KILL, kill)
-        .double(INBOX_APPEND, |l| Ok(l.into()))
+        .double(WATCH_PUBLISH, |l| Ok(l.into()))
         .double(METRIC, |_| Ok("{}".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -78,11 +78,11 @@ fn t2_no_run_and_runs_under_cap_journal_nothing() {
 fn t3_a_breach_is_said_only_after_its_kill_and_a_refused_kill_says_nothing() {
     let r = rig(1, world(vec![run(4242, 800, SUITE)]), killed);
     assert_eq!(asked(&r, KILL).len(), 1, "judged → kill");
-    let order: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).filter(|n| *n != OBSERVE && *n != spira_runtime::watchers::WATCH_PUBLISH).collect();
-    assert_eq!(order, [KILL, INBOX_APPEND, METRIC], "killed → said, the line on the kill's outcome");
+    let order: Vec<&str> = r.requested().iter().filter(|q| q.name != OBSERVE && !spira_runtime::watch_topics::carries(&q.input)).map(|q| q.name.as_str()).collect();
+    assert_eq!(order, [KILL, WATCH_PUBLISH, METRIC], "killed → reported, on the kill's outcome");
     let r = rig(1, world(vec![run(4242, 800, SUITE)]), |_| Ok("refused: identity changed".into()));
     acc::assert_healthy(&r, STREAM);
-    assert!(asked(&r, INBOX_APPEND).is_empty() && asked(&r, METRIC).is_empty(), "said without killed is refused");
+    assert!(crate::said(&r).is_empty() && asked(&r, METRIC).is_empty(), "a report without a kill is refused");
 }
 
 #[test_id(t9zsm6u)]
@@ -107,7 +107,7 @@ fn t5_the_breaches_and_the_line_are_the_ones_testenv_cap_made() {
     let kills = asked(&r, KILL);
     assert_eq!(kills.len(), 2, "only past cap + waits + grace: {kills:?}");
     let r = rig(1, world(vec![run(4242, 800, SUITE)]), killed);
-    assert_eq!(asked(&r, INBOX_APPEND), ["1970-01-01T00:00:00Z testenv over-cap killed: pid 4242 tier=suite wall=800s cap=600s cmd=r/bin/testenv --suites test-a.sh spira"]);
+    assert_eq!(crate::said(&r), ["testenv over-cap killed: pid 4242 tier=suite wall=800s cap=600s cmd=r/bin/testenv --suites test-a.sh spira"]);
 }
 
 fn registration() -> runtime::event::Registration {
@@ -139,7 +139,7 @@ fn live(pid: u32, ticks: u64, age: u64, argv: &[&str]) -> testenv::cap::Proc {
 }
 
 fn production() -> Config {
-    Config { suite_cap_s: 600, gate_cap_s: 300, load_wait_s: 0, slot_wait_s: 600, inbox: "q/inbox".into(), run: "q/run".into() }
+    Config { suite_cap_s: 600, gate_cap_s: 300, load_wait_s: 0, slot_wait_s: 600, run: "q/run".into() }
 }
 
 fn judged(run: &std::path::Path, procs: Vec<testenv::cap::Proc>) -> Vec<u32> {

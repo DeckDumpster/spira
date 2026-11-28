@@ -156,6 +156,7 @@ mod tests {
         standing(&Watched::default(), s).into_iter().map(|c| c.line).collect()
     }
 
+    #[test_id(t3wrlbo)]
     #[test]
     fn an_uncovered_draft_is_held_with_the_ask_to_post() {
         assert_eq!(held(&snap(vec![page(REL, "draft")], "")), [format!("DESIGN WITHOUT ASK: {REL} is draft and no open ask names it (written by sp-w); post one with work ask --class design")]);
@@ -173,6 +174,7 @@ mod tests {
         assert!(held(&snap(vec![page(REL, "approved")], "")).is_empty());
     }
 
+    #[test_id(tjlfhvt)]
     #[test]
     fn a_failure_is_held_and_never_read_as_no_designs() {
         let mut watch = Watched::default();

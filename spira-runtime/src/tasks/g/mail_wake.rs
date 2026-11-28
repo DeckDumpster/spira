@@ -408,6 +408,7 @@ mod tests {
         assert!(cmds.iter().any(|c| matches!(c, Command::Timer { at: 901_000, kind } if kind.tag == BOOT)), "the sweep re-arms one last step later");
     }
 
+    #[test_id(t8bmj1g)]
     #[test]
     fn an_empty_wake_command_wakes_nothing_and_logs_nothing() {
         let c = MailWake { readers: readers("concierge=\n"), ..cfg() };

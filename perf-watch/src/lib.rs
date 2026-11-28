@@ -425,6 +425,7 @@ mod tests {
         (lines, r.asked_stats)
     }
 
+    #[test_id(tdiyp5g)]
     #[test]
     fn a_standing_alarm_is_printed_once_and_returns_after_the_remind_interval() {
         let clock = Stub { now: Cell::new(0), epoch: Cell::new(1_000_000) };

@@ -84,7 +84,7 @@ Kinds: `daemon` (we run it, via `exec`), `log` (something else writes it, the ta
 path itself), `extern` (an existing unit we only monitor), `off` (optional, not configured).
 
 Placeholders (`WATCHD_KEYS`, unchanged): `SPIRA_HOME SPIRA_REPO SPIRA_RUN SPIRA_COCKPIT
-SPIRA_DB SPIRA_WORKSPACES SPIRA_TOWN SPIRA_WIKI SPIRA_VIEW SPIRA_VIEW_SESSION SPIRA_CONCIERGE_INBOX`.
+SPIRA_DB SPIRA_WORKSPACES SPIRA_TOWN SPIRA_WIKI SPIRA_VIEW SPIRA_VIEW_SESSION`.
 
 ### Environment (read once, through the conf.sh seam)
 

@@ -179,7 +179,7 @@ fn bounded(held: Vec<Standing>) -> Vec<Standing> {
     kept
 }
 
-/// An inbox line less its leading `<iso>` stamp and `[tag]`, whichever it has.
+/// A stamped line less its leading `<iso>` stamp and `[tag]`, whichever it has.
 pub fn unstamped(line: &str) -> &str {
     let stamped = line.split_once(' ').filter(|(first, _)| first.ends_with('Z') && first.starts_with(|c: char| c.is_ascii_digit()));
     let line = stamped.map_or(line, |(_, rest)| rest);

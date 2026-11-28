@@ -212,14 +212,14 @@ mod tests {
     fn a_down_unit_alarms_once_then_clears_once_when_it_is_back() {
         let (c, fx) = decide(&Carry::Unseen, &unit("inactive", false), 1);
         assert_eq!((c, names(&fx)), (Carry::Down, vec![MAIL]));
-        assert!(fx[0].input.ends_with("dolt-beads.service is 'inactive': the bead store is down. Run: systemctl --user start dolt-beads.service"), "{}", fx[0].input);
-        let alert: Alert = serde_json::from_str(&fx[1].input).unwrap();
+        let alert: Alert = serde_json::from_str(&fx[0].input).unwrap();
+        assert!(alert.subject.ends_with("dolt-beads.service is 'inactive': the bead store is down. Run: systemctl --user start dolt-beads.service"), "{}", alert.subject);
         assert!(alert.urgent && alert.mailbox == MAILBOX && alert.kind == "note");
         let (c, fx) = decide(&c, &unit("failed", false), 2);
         assert_eq!((c, fx.len()), (Carry::Down, 0));
         let (c, fx) = decide(&c, &unit("active", true), 3);
         assert_eq!((c, names(&fx)), (Carry::Ok, vec![MAIL]));
-        assert!(!serde_json::from_str::<Alert>(&fx[1].input).unwrap().urgent);
+        assert!(!serde_json::from_str::<Alert>(&fx[0].input).unwrap().urgent);
         assert_eq!(decide(&c, &unit("active", true), 4).1.len(), 0);
     }
 
