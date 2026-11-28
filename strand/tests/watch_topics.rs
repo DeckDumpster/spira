@@ -125,3 +125,24 @@ fn a_pass_that_did_not_look_says_a_kept_alarm_again() {
 
     assert_eq!(alarm(&broker), first);
 }
+
+#[test_id(tqux3dg)]
+#[test]
+fn an_alarm_list_that_cannot_be_parsed_is_left_whole_and_nothing_is_raised_over_it() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-corrupt"));
+    let list = d.path().join("strand-alarms");
+    std::fs::write(&list, "{not json").unwrap();
+    let writer = on(&broker);
+
+    assert_eq!(escalate(&d, &writer), 0);
+
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "{not json");
+    assert_eq!(broker.retained("alarm/#"), vec![]);
+    assert_eq!(escalated(&d), 0);
+    assert_eq!(check(&d, &writer, vec![]), 0);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "{not json");
+
+    std::fs::remove_file(&list).unwrap();
+    assert_eq!(escalate(&d, &writer), 0);
+    alarm(&broker);
+}

@@ -36,8 +36,9 @@
 //!
 //! A filed stall episode, an undated waiting bead, an abandon-count breach, a ratio breach and an
 //! unlanded passed round are held on `watch/throughput/<repo>`, BLIND and a refused record on
-//! `watch/throughput/all`, each in the words it was first held with. A dependency wait is a report
-//! on `watch/throughput/event`, not a condition.
+//! `watch/throughput/all`, each in the words it was first held with. Conditions past the stored
+//! row's bound are counted (`and N more`), not named. A dependency wait is a report on
+//! `watch/throughput/event`, not a condition.
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};

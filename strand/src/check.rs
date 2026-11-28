@@ -901,6 +901,14 @@ mod tests {
         assert_eq!(load_alarms(&state_path).unwrap().into_keys().collect::<Vec<_>>(), ["b"]);
     }
 
+    #[test_id(tf9btt0)]
+    #[test]
+    fn rows_from_a_saved_tsv_did_not_look_for_unrostered_beads() {
+        let c = from_tsv(&Config::test_fixture(), "stuck\tsp-x\tescalate\td\ta\n");
+        assert_eq!(c.rows.len(), 1, "positive control: the row was read");
+        assert!(!c.unrostered_judged);
+    }
+
     fn no_door() -> Result<spira_store::lc_call::LcClient, String> {
         Err("no door in this test".into())
     }
