@@ -1505,6 +1505,8 @@ pub fn down(dir: &Path, steps: &dyn Steps) -> Result<(), String> {
     if !is_world(dir) {
         return Err(format!("{} is not a sim world", dir.display()));
     }
+    // Each process is recognised by its argv, which names the world by its canonical path.
+    let dir = &dir.canonicalize().map_err(at(dir))?;
     // The runtime goes before the serve it reads through.
     stop_runtime(dir)?;
     // The serve goes before db_down: it holds a connection to the fixture that removes.

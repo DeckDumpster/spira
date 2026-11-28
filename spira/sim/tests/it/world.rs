@@ -154,6 +154,29 @@ fn the_worlds_real_broker_accepts_once_up_and_down_leaves_no_process_behind() {
     assert!(hung_up, "the world's broker still holds the connection: {end:?}");
 }
 
+#[test_id(tsgoeo7)]
+#[test]
+fn down_stops_the_worlds_processes_when_the_world_is_named_by_another_spelling_of_its_path() {
+    let t = testkit::TempDir::new("simsp");
+    let dir = t.join("w");
+    let systemd = dir.join("release/systemd");
+    std::fs::create_dir_all(&systemd).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    std::fs::write(dir.join(spira_sim::world::MARKER), "").unwrap();
+    std::fs::copy(testkit::manifest_dir().join("../../systemd/mosquitto.conf"), dir.join("release/systemd/mosquitto.conf")).unwrap();
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let mosquitto = std::env::split_paths(&path).map(|d| d.join("mosquitto")).find(|p| p.is_file()).expect("a mosquitto on PATH");
+    start_broker(&dir, mosquitto.to_str().expect("a UTF-8 path")).unwrap();
+    let pid: u32 = std::fs::read_to_string(broker_pid_file(&dir)).unwrap().parse().unwrap();
+    let alias = t.join("alias");
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+
+    down(&alias, &ProcessSteps).unwrap();
+
+    assert!(!Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), "broker pid {pid} outlived the world");
+    assert!(!dir.exists(), "the world itself is removed, not only the name it was given by");
+}
+
 /// A directory shaped like `spira-releases/<sha>`.
 fn fake_release(t: &testkit::TempDir) -> PathBuf {
     let r = t.join("release-sha");
