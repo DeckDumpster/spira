@@ -11,6 +11,7 @@
 //! Whether the session reads its deliveries is `spira-sub run`'s verdict, asked on each observe
 //! and mailed once per episode, which ends when it is `reading` again.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -101,6 +102,8 @@ pub struct Snapshot {
     /// The service's `Result` as the manager reports it; `success` for a unit that never ran.
     pub unit_result: Option<String>,
     pub reading: Option<Reading>,
+    /// `run` did not answer, so `reading` is this probe's `gone` and knows of no ack.
+    pub run_down: bool,
 }
 
 /// The probe's input: where to look, and the holder to re-check before any scan.
@@ -126,8 +129,10 @@ pub struct Started {
 pub struct Carry {
     pub held: Option<Observation>,
     pub started: Option<Started>,
-    /// The reading state already mailed in this episode.
-    pub reading_alerted: Option<String>,
+    /// The reading states already mailed in this episode.
+    pub reading_alerted: BTreeSet<String>,
+    /// The latest ack of the `run` that last answered: what outlives its going down.
+    pub reading_acked_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -138,20 +143,25 @@ pub struct Decision {
     pub reading_alert: Option<String>,
 }
 
-/// The line to mail about `reading`, if any, and the state then mailed in this episode.
-fn judge_reading(mailed: Option<&str>, reading: &Reading) -> (Option<String>, Option<String>) {
+/// The line to mail about the snapshot's reading, if any; keeps the episode in `carry`.
+fn judge_reading(carry: &mut Carry, reading: &Reading, run_down: bool) -> Option<String> {
+    if !run_down {
+        carry.reading_acked_ms = reading.last_ack_ms;
+    }
     if reading.state == ReadingState::Reading {
-        return (None, None);
+        carry.reading_alerted.clear();
+        return None;
     }
+    let last_ack = carry.reading_acked_ms;
     // No acking reader before one ever acked is a channel not armed, which is not a fault.
-    let deliberate = reading.state == ReadingState::Gone && reading.last_ack_ms.is_none();
+    let deliberate = reading.state == ReadingState::Gone && last_ack.is_none();
     let state = reading.state.name();
-    if deliberate || mailed == Some(state) {
-        return (None, mailed.map(str::to_string));
+    if deliberate || !carry.reading_alerted.insert(state.to_string()) {
+        return None;
     }
-    let last_ack = reading.last_ack_ms.map_or("none".to_string(), |ms| ms.to_string());
-    let line = format!("the Concierge is not reading its deliveries: {state}, unacked {}, last_ack_ms {last_ack}; see the topic subscriber/{}/reading", reading.unacked, spira_sub::cli::DEFAULT_NAME);
-    (Some(line), Some(state.to_string()))
+    let unacked = if run_down { "unknown (run does not answer)".to_string() } else { reading.unacked.to_string() };
+    let last_ack = last_ack.map_or("none".to_string(), |ms| ms.to_string());
+    Some(format!("the Concierge is not reading its deliveries: {state}, unacked {unacked}, last_ack_ms {last_ack}; see the topic subscriber/{}/reading", spira_sub::cli::DEFAULT_NAME))
 }
 
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Decision) {
@@ -168,11 +178,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Decision) {
     if start {
         started = Some(Started { obs: obs.clone(), start_failed: false, alerted: false });
     }
-    let (reading_alert, reading_alerted) = match &snap.reading {
-        Some(reading) => judge_reading(carry.reading_alerted.as_deref(), reading),
-        None => (None, carry.reading_alerted.clone()),
-    };
-    (Carry { held: Some(obs.clone()), started, reading_alerted }, Decision { start, alert, reading_alert })
+    let mut next = Carry { held: Some(obs.clone()), started, ..carry.clone() };
+    let reading_alert = snap.reading.as_ref().and_then(|reading| judge_reading(&mut next, reading, snap.run_down));
+    (next, Decision { start, alert, reading_alert })
 }
 
 /// Whether `obs` differs from `held` in anything a start could answer: a holder that appears where
@@ -261,22 +269,24 @@ impl Handler for ConciergeEnsure {
     }
 }
 
-/// What `spira-sub run` on `socket` says of the session reading. A socket that is absent or
-/// does not answer is `run` itself down, so nothing is reading.
-pub fn reading_at(socket: &Path) -> Reading {
+/// What `spira-sub run` on `socket` says of the session reading, and whether `run` is down: a
+/// socket that is absent or does not answer is, so nothing is reading.
+pub fn reading_at(socket: &Path) -> (Reading, bool) {
     // Half the probe's deadline, so a hung `run` reads gone instead of losing the observation.
     let answered = match spira_sub::client::call_within(socket, &Request::Reading, Duration::from_millis(OBSERVE_DEADLINE_MS / 2)) {
         Ok(Reply::Done { out, .. }) => serde_json::from_str(&out).ok(),
         _ => None,
     };
-    answered.unwrap_or(Reading { state: ReadingState::Gone, since_ms: 0, last_ack_ms: None, unacked: 0 })
+    let run_down = answered.is_none();
+    (answered.unwrap_or(Reading { state: ReadingState::Gone, since_ms: 0, last_ack_ms: None, unacked: 0 }), run_down)
 }
 
 /// The probe: [`observe_at`], [`reading_at`] and the service's `Result` from the unit manager.
 pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
     let look: Look = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: bad input: {e}"))?;
     let unit_result = e.units.as_deref().and_then(|u| u.detail(&UnitHandle::named(SERVICE)).ok()).and_then(|d| d.result);
-    serde_json::to_string(&Snapshot { obs: observe_at(&look), unit_result, reading: Some(reading_at(&look.sub_socket)) }).map_err(|e| e.to_string())
+    let (reading, run_down) = reading_at(&look.sub_socket);
+    serde_json::to_string(&Snapshot { obs: observe_at(&look), unit_result, reading: Some(reading), run_down }).map_err(|e| e.to_string())
 }
 
 pub fn observe_at(look: &Look) -> Observation {
@@ -333,7 +343,7 @@ mod tests {
     }
 
     fn snap(obs: Observation) -> Snapshot {
-        Snapshot { obs, unit_result: Some("success".into()), reading: None }
+        Snapshot { obs, unit_result: Some("success".into()), reading: None, run_down: false }
     }
 
     fn after_a_first_look() -> Carry {
@@ -380,7 +390,7 @@ mod tests {
     fn a_start_the_manager_refuses_alerts_once_through_the_task_and_is_not_asked_again() {
         use runtime::taskrig::TaskRig;
         use std::sync::{Arc, Mutex};
-        let seen = Arc::new(Mutex::new(Snapshot { obs: Observation { holder: None, ..observed() }, unit_result: Some("success".into()), reading: None }));
+        let seen = Arc::new(Mutex::new(Snapshot { obs: Observation { holder: None, ..observed() }, unit_result: Some("success".into()), reading: None, run_down: false }));
         let (looked, refusing) = (seen.clone(), true);
         let config = Config { run: "run".into(), projects: "projects".into(), settings: "settings".into(), releases: "releases".into(), proc: "proc".into(), sub_socket: "sub.sock".into() };
         let mut rig = TaskRig::new(1, ConciergeEnsure::new(config).registration())
@@ -419,13 +429,13 @@ mod tests {
         let gone = Observation { holder: None, ..observed() };
         let (started, d) = decide(&after_a_first_look(), &snap(gone.clone()));
         assert!(d.start);
-        let red = Snapshot { obs: gone.clone(), unit_result: Some("exit-code".into()), reading: None };
+        let red = Snapshot { obs: gone.clone(), unit_result: Some("exit-code".into()), reading: None, run_down: false };
         let (next, d) = decide(&started, &red);
         assert!(!d.start && d.alert.is_some(), "{d:?}");
         let (next, d) = decide(&next, &red);
         assert_eq!(d, Decision::default(), "the second tick under the same observation is silent");
         let moved = Observation { settings_mtime_ms: Some(9), ..gone };
-        assert!(decide(&next, &Snapshot { obs: moved, unit_result: Some("exit-code".into()), reading: None }).1.start, "a changed observation is a changed input");
+        assert!(decide(&next, &Snapshot { obs: moved, unit_result: Some("exit-code".into()), reading: None, run_down: false }).1.start, "a changed observation is a changed input");
     }
 
     #[test_id(twxnuol)]
@@ -538,10 +548,15 @@ mod tests {
 
     /// The task over an `OBSERVE` that answers a healthy Concierge whose reading is `now`.
     fn watching(now: std::sync::Arc<std::sync::Mutex<Reading>>) -> runtime::taskrig::TaskRig {
+        watching_run(now, Default::default())
+    }
+
+    /// [`watching`], where `down` says that `run` does not answer.
+    fn watching_run(now: std::sync::Arc<std::sync::Mutex<Reading>>, down: std::sync::Arc<std::sync::atomic::AtomicBool>) -> runtime::taskrig::TaskRig {
         let config = Config { run: "run".into(), projects: "projects".into(), settings: "settings".into(), releases: "releases".into(), proc: "proc".into(), sub_socket: "sub.sock".into() };
         let mut rig = runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration())
             .unwrap()
-            .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { reading: Some(now.lock().unwrap().clone()), ..snap(observed()) }).unwrap()))
+            .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { reading: Some(now.lock().unwrap().clone()), run_down: down.load(std::sync::atomic::Ordering::SeqCst), ..snap(observed()) }).unwrap()))
             .double(START, |_| Ok(String::new()))
             .double(ALERT, |_| Ok(String::new()));
         let (_, stream, kind) = (ConciergeEnsure::boot)();
@@ -568,18 +583,21 @@ mod tests {
         }
     }
 
-    #[test_id(tptrgwb)]
-    #[test]
+        #[test_id(toly10i)]
+        #[test]
     fn a_new_episode_after_reading_and_a_new_state_are_each_mailed() {
         let now = std::sync::Arc::new(std::sync::Mutex::new(said(ReadingState::Unconfirmed, Some(77))));
         let mut rig = watching(now.clone());
-        for state in [ReadingState::Reading, ReadingState::Gone, ReadingState::Gone, ReadingState::Reading, ReadingState::Gone] {
+        // The return to unconfirmed with no `reading` between is the same episode.
+        for state in [ReadingState::Gone, ReadingState::Unconfirmed, ReadingState::Reading, ReadingState::Gone] {
             now.lock().unwrap().state = state;
             rig.advance(CADENCE_MS).unwrap();
         }
         let sent = mailed(&rig);
         assert_eq!(sent.len(), 3, "{sent:?}");
-        assert!(sent[1].body.contains("gone") && sent[1].body.contains("last_ack_ms 77"), "{}", sent[1].body);
+        for (mail, state) in sent.iter().zip(["unconfirmed", "gone", "gone"]) {
+            assert!(mail.body.contains(&format!(": {state}, ")) && mail.body.contains("last_ack_ms 77"), "{}", mail.body);
+        }
     }
 
     #[test_id(tq2t3q1)]
@@ -598,6 +616,45 @@ mod tests {
     #[test]
     fn a_run_whose_socket_is_absent_reads_gone() {
         let dir = testkit::TempDir::new("concierge-reading");
-        assert_eq!(reading_at(&dir.join("concierge.sock")), Reading { state: ReadingState::Gone, since_ms: 0, last_ack_ms: None, unacked: 0 });
+        assert_eq!(reading_at(&dir.join("concierge.sock")), (Reading { state: ReadingState::Gone, since_ms: 0, last_ack_ms: None, unacked: 0 }, true));
+    }
+
+    #[test_id(t8nfs00)]
+    #[test]
+    fn the_verdict_run_answers_on_its_socket_is_the_one_observed() {
+        use std::io::{BufRead, Write};
+        let dir = testkit::TempDir::new("concierge-answer");
+        let socket = dir.join("concierge.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let verdict = said(ReadingState::Unconfirmed, Some(77));
+        let answer = Reply::Done { out: serde_json::to_string(&verdict).unwrap(), warning: None };
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = String::new();
+            std::io::BufReader::new(&stream).read_line(&mut asked).unwrap();
+            writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+            asked
+        });
+
+        assert_eq!(reading_at(&socket), (verdict, false));
+        assert_eq!(serde_json::from_str::<Request>(&serving.join().unwrap()).unwrap(), Request::Reading);
+    }
+
+    #[test_id(tmfbzfk)]
+    #[test]
+    fn a_run_that_stops_answering_after_a_reader_acked_is_mailed_and_one_never_acked_is_not() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        for (acked, mails) in [(Some(77), 1), (None, 0)] {
+            let now = Arc::new(Mutex::new(said(ReadingState::Reading, acked)));
+            let down = Arc::new(AtomicBool::new(false));
+            let mut rig = watching_run(now.clone(), down.clone());
+            *now.lock().unwrap() = Reading { state: ReadingState::Gone, since_ms: 0, last_ack_ms: None, unacked: 0 };
+            down.store(true, Ordering::SeqCst);
+            rig.advance(3 * CADENCE_MS).unwrap();
+            let sent = mailed(&rig);
+            assert_eq!(sent.len(), mails, "{acked:?}: {sent:?}");
+            assert!(sent.iter().all(|m| m.body.contains("last_ack_ms 77")), "{sent:?}");
+        }
     }
 }
