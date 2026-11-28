@@ -40,7 +40,8 @@ fn written(u: &UnitCounters) -> u64 {
 }
 
 fn is_writer(roots: &Roots, u: &UnitCounters) -> bool {
-    WRITER_CLASSES.contains(&u.class.as_str()) || usage::comms(roots, &u.cgroup).iter().any(|c| BUILD_COMMS.contains(&c.as_str()))
+    let name = Path::new(&u.cgroup).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    WRITER_CLASSES.contains(&u.class.as_str()) || runtime::units::is_round_or_gate_scope(name) || usage::comms(roots, &u.cgroup).iter().any(|c| BUILD_COMMS.contains(&c.as_str()))
 }
 
 fn load(path: &Path) -> Option<Snapshot> {
@@ -74,7 +75,7 @@ pub fn observe(roots: &Roots, state: &Path, now: i64, max_age_secs: i64) -> Opti
     let writers_bytes = units
         .iter()
         .filter(|u| is_writer(roots, u))
-        .map(|u| written(u).saturating_sub(prior.units.get(&u.cgroup).copied().unwrap_or(0)))
+        .map(|u| usage::increase(written(u), prior.units.get(&u.cgroup).copied().unwrap_or(0)))
         .sum();
     Some(Progress { writers_bytes, host_bytes: host.saturating_sub(prior.host) })
 }

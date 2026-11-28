@@ -674,6 +674,18 @@ pub fn round_scope_unit(repo: &str, round: &str, tag: &str) -> String {
     format!("{ROUND_SCOPE_PREFIX}{}-{tag}", escape(&round_stem(repo, round)))
 }
 
+const GATE_QUOTA_SCOPE_PREFIX: &str = "spira-gate-quota-";
+
+/// The scope a gate under `SPIRA_GATE_CPU_QUOTA` re-execs into, without the `.scope` suffix.
+pub fn gate_quota_scope_unit(pid: u32) -> String {
+    format!("{GATE_QUOTA_SCOPE_PREFIX}{pid}")
+}
+
+/// Whether `name` is a scope [`round_scope_unit`] or [`gate_quota_scope_unit`] named.
+pub fn is_round_or_gate_scope(name: &str) -> bool {
+    name.ends_with(".scope") && [ROUND_SCOPE_PREFIX, GATE_QUOTA_SCOPE_PREFIX].iter().any(|p| name.starts_with(p))
+}
+
 /// Every scope [`round_scope_unit`] names for `round` in `repo`, as a [`Units::list`] glob.
 pub fn round_scope_glob(repo: &str, round: &str) -> String {
     format!("{ROUND_SCOPE_PREFIX}{}-*.scope", escape(&round_stem(repo, round)))

@@ -139,12 +139,13 @@ duplication is exactly what let a timer added after a hand list was written esca
   PSI `full avg60` at `SPIRA_PSI_FULL_AVG60` for `SPIRA_PSI_SUSTAIN_SECS`; release trees over
   `SPIRA_RELEASES_KEEP` + `SPIRA_RELEASE_STORE_SLACK`.
 - The io condition does not stand while build writers explain the stall (`io_writers.rs`): since
-  the last pass, the gate, round, image-build, landing-pass and sccache-server units, and any
-  unit hosting `cargo`, `rustc` or `rust-lld`, wrote at least 1 MiB and more than half of what
+  the last pass, the gate, round, image-build, landing-pass and sccache-server units, the
+  round and CPU-quota gate scopes, and any unit hosting `cargo`, `rustc` or `rust-lld`, wrote at least 1 MiB and more than half of what
   the host wrote (root cgroup `io.stat`). Stuck builds, another writer carrying the host, no
   earlier pass within `SPIRA_PSI_SUSTAIN_SECS` or unreadable counters explain nothing. An
-  explained pass restarts the sustain window, and closes an incident already filed. Memory
-  pressure is never explained.
+  explained pass files nothing and restarts the sustain window; an incident already filed stays
+  open until pressure falls or the stall goes unexplained (`Reading::Holding`). Memory pressure
+  is never explained.
 - Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>`, `failed-runs.tally`,
   `io-writers.state`.
 - `host/pressure` (`pressure_topic.rs`, run by this pass and by the sentinel's in-process one):

@@ -49,7 +49,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use runtime::event::*;
-use runtime::usage::{self, UnitCounters, TOTAL_CLASS};
+use runtime::usage::{self, increase, UnitCounters, TOTAL_CLASS};
 use spira_otel::metrics::{MetricsSink, Series};
 
 use crate::tasks::f::Cycle;
@@ -97,14 +97,6 @@ type Disk = (String, String, String, String);
 struct Seen {
     cpu_usec: u64,
     io: BTreeMap<String, (u64, u64)>,
-}
-
-fn increase(now: u64, before: u64) -> u64 {
-    if now < before {
-        now
-    } else {
-        now - before
-    }
 }
 
 /// The running totals of the counters seen so far, and what the previous tick saw.

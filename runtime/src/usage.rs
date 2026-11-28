@@ -263,6 +263,16 @@ fn pids(dir: &Path) -> Vec<String> {
     out
 }
 
+/// What a cumulative counter gained since `before`. One that went down was reset under a reused
+/// cgroup path, so all it holds is new.
+pub fn increase(now: u64, before: u64) -> u64 {
+    if now < before {
+        now
+    } else {
+        now - before
+    }
+}
+
 /// The `comm` of every process in the cgroup at `cgroup` (a path under the cgroup2 mount, as
 /// [`UnitCounters::cgroup`] names it) and in the cgroups below it.
 pub fn comms(roots: &Roots, cgroup: &str) -> Vec<String> {

@@ -407,6 +407,7 @@ pub fn render_tmp_classes(path: &str, classes: &[TmpClass]) -> String {
 
 pub fn pressure_with(cfg: &Cfg, now: i64, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
     let mut standing = Vec::new();
+    let mut held = Vec::new();
     let mut readable = false;
     if let Some(u) = usage(&cfg.tmp_path) {
         let (avail, size) = (u.avail_mib, Some(u.size_mib));
@@ -440,7 +441,9 @@ pub fn pressure_with(cfg: &Cfg, now: i64, usage: &dyn Fn(&str) -> Option<crate::
         if let Some(v) = std::fs::read_to_string(Path::new(&cfg.psi_dir).join(res)).ok().and_then(|t| psi_full_avg60(&t)) {
             readable = true;
             let explained = res == "io" && writers.is_some_and(|w| w.explains_stall());
-            if v >= cfg.psi_full_avg60 && !explained {
+            if v >= cfg.psi_full_avg60 && explained {
+                held.push(format!("psi-{res}"));
+            } else if v >= cfg.psi_full_avg60 {
                 let share = writers.filter(|_| res == "io").map_or(String::new(), |w| {
                     format!("\nProgressing build, gate and landing units wrote {} of the host's {} MiB since the last pass, too little to explain it.\n", w.writers_bytes >> 20, w.host_bytes >> 20)
                 });
@@ -453,10 +456,12 @@ pub fn pressure_with(cfg: &Cfg, now: i64, usage: &dyn Fn(&str) -> Option<crate::
             }
         }
     }
-    if readable {
+    if !readable {
+        Reading::Unknown
+    } else if held.is_empty() {
         Reading::Standing(standing)
     } else {
-        Reading::Unknown
+        Reading::Holding { standing, held }
     }
 }
 
@@ -1170,8 +1175,17 @@ mod tests {
         }
 
         fn wrote(&self, mib: u64) {
+            self.wrote_bytes(mib * MIB);
+        }
+
+        fn wrote_bytes(&self, bytes: u64) {
             std::fs::create_dir_all(&self.c.cgroups.cgroup).unwrap();
-            std::fs::write(self.c.cgroups.cgroup.join("io.stat"), format!("8:32 rbytes=0 wbytes={} rios=0 wios=1\n", mib * MIB)).unwrap();
+            std::fs::write(self.c.cgroups.cgroup.join("io.stat"), format!("8:32 rbytes=0 wbytes={bytes} rios=0 wios=1\n")).unwrap();
+        }
+
+        fn unit_bytes(&self, name: &str, comms: &[&str], bytes: u64) {
+            self.unit(name, comms, 0);
+            std::fs::write(self.c.cgroups.cgroup.join(MANAGER).join("app.slice").join(name).join("io.stat"), format!("8:32 rbytes=0 wbytes={bytes} rios=0 wios=1\n")).unwrap();
         }
 
         fn pass(&self, now: i64) -> Vec<String> {
@@ -1182,11 +1196,15 @@ mod tests {
     #[test_id(tpdf9n3)]
     #[test]
     fn io_pressure_from_progressing_build_gate_and_landing_writers_does_not_stand() {
+        let round = format!("{}.scope", runtime::units::round_scope_unit("spira", "spira-A", "7-1"));
+        let quota = format!("{}.scope", runtime::units::gate_quota_scope_unit(4242));
         for (unit, comms) in [
             (GATE, &["git"][..]),
             ("spira-run-sentinel_2dpass-landing.service", &["git"][..]),
             ("spira-run-batcher.local-spira.49b8ff96a071.certify1.service", &["bash"][..]),
             ("spira-sccache-server.service", &["sccache"][..]),
+            (round.as_str(), &["git"][..]),
+            (quota.as_str(), &["git"][..]),
             (BUILDER, &["claude", "cargo"][..]),
             (SESSION, &["rustc"][..]),
             ("run-p13533-i29036.scope", &["rust-lld"][..]),
@@ -1218,6 +1236,13 @@ mod tests {
         case("another writer carries the host", GATE, &["cargo"], 1100, 7000);
         case("a unit that is no build", OTHER, &["rsync"], 1900, 6000);
         case("a dwarf that builds nothing", BUILDER, &["claude", "grep"], 1900, 6000);
+        let h = Host::new("wt-io-trickle");
+        h.unit_bytes(GATE, &["cargo"], 1000);
+        h.wrote_bytes(5000);
+        h.pass(1000);
+        h.unit_bytes(GATE, &["cargo"], 1000 + MIB - 1);
+        h.wrote_bytes(5000 + MIB);
+        assert_eq!(h.pass(1060), ["psi-io"], "most of the host's writes, but less than progress");
         let h = Host::new("wt-io-blind");
         h.unit(GATE, &["cargo"], 1000);
         h.pass(1000);
@@ -1250,6 +1275,48 @@ mod tests {
         h.unit(GATE, &["cargo"], 1900);
         h.wrote(6000);
         assert_eq!(h.pass(1301), ["psi-io"]);
+    }
+
+    #[test_id(txwu8xr)]
+    #[test]
+    fn a_counter_that_reset_under_a_reused_unit_name_counts_what_the_new_run_wrote() {
+        let h = Host::new("wt-io-reset");
+        h.unit("spira-run-sentinel_2dpass-landing.service", &["git"], 5000);
+        h.wrote(9000);
+        h.pass(1000);
+        h.unit("spira-run-sentinel_2dpass-landing.service", &["git"], 900);
+        h.wrote(10_000);
+        assert!(h.pass(1060).is_empty());
+    }
+
+    #[test_id(tgwd029)]
+    #[test]
+    fn an_explained_pass_leaves_a_filed_incident_open_and_the_stall_ending_clears_it() {
+        let h = Host::new("wt-io-filed");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted_by(&[("content ref", 0, "[]"), ("list --ids", 0, "[]")]).1;
+        let alarm = |_: &str, _: &crate::incident::Finding| crate::incident::AlarmOutcome::Noted;
+        let cleared = std::cell::Cell::new(0);
+        let clear = |_: &str, _: &Path, _: &str| {
+            cleared.set(cleared.get() + 1);
+            true
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, clear: &clear, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let pass = |now| crate::conditions::reconcile(now, &ctx, "pressure", pressure_with(&h.c, now, &|_| None, &|_| false));
+        let filed = h.d.join("conditions/filed/pressure/psi-io");
+        h.unit(GATE, &["cargo"], 1000);
+        h.wrote(5000);
+        pass(0);
+        pass(300);
+        assert!(filed.exists(), "a stall nothing explains is filed");
+        h.unit(GATE, &["cargo"], 1900);
+        h.wrote(6000);
+        pass(360);
+        assert_eq!((cleared.get(), filed.exists()), (0, true), "the pressure still stands, so nothing is resolved");
+        h.io_full(0.0);
+        pass(420);
+        assert_eq!((cleared.get(), filed.exists()), (1, false));
     }
 
     #[test_id(tv8jpna)]
@@ -1351,7 +1418,7 @@ mod tests {
 
     fn standing(r: Reading) -> Vec<Cond> {
         match r {
-            Reading::Standing(c) => c,
+            Reading::Standing(c) | Reading::Holding { standing: c, .. } => c,
             Reading::Unknown => panic!("probe read as unknown"),
         }
     }
