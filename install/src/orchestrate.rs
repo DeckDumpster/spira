@@ -159,6 +159,17 @@ pub fn seed_statutes(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs
     }
 }
 
+type Step<'a> = &'a mut dyn FnMut() -> Result<(), String>;
+
+/// What follows the units, in the only order a fresh host can run: a statute is written through
+/// the service, as the content writer, into the control store. A failure names its phase and
+/// ends the sequence.
+pub fn store_phases(content_users: Step, control_store: Step, statutes: Step) -> Result<(), (&'static str, String)> {
+    content_users().map_err(|e| ("content reader", e))?;
+    control_store().map_err(|e| ("control store", e))?;
+    statutes().map_err(|e| ("units", e))
+}
+
 const CREATE_TRIES: u32 = 3;
 
 /// Runs `spira-lc admin-create-beads` through `run` (its exit code and output). A refusal is
@@ -431,6 +442,53 @@ mod tests {
     #[test]
     fn a_failed_seed_fails_the_install() {
         assert!(seeding(0, 1).0.unwrap_err().contains("seed.sh exited 1"));
+    }
+
+    /// A fresh host: the forwarded read is answered only once the content users and the control
+    /// store both exist.
+    struct FreshHost<'a>(&'a std::cell::RefCell<Vec<&'static str>>, std::cell::Cell<u64>);
+    impl Deps for FreshHost<'_> {
+        fn tool(&self, _: &str, _: &[&str], _: &[(&str, &str)]) -> Result<String, String> {
+            let done = self.0.borrow();
+            if done.contains(&"users") && done.contains(&"store") { Ok(String::new()) } else { Err("store not running".into()) }
+        }
+        fn tcp_up(&self, _port: u16) -> bool {
+            true
+        }
+        fn now_secs(&self) -> u64 {
+            self.1.get()
+        }
+        fn sleep_secs(&self, n: u64) {
+            self.1.set(self.1.get() + n);
+        }
+    }
+
+    /// [`store_phases`] on a fresh host, with the named step failing: the result and what ran.
+    fn fresh_host(failing: &str) -> (Result<(), (&'static str, String)>, Vec<&'static str>) {
+        let ran = std::cell::RefCell::new(Vec::new());
+        let step = |name: &'static str| if name == failing { Err("broke".to_string()) } else { ran.borrow_mut().push(name); Ok(()) };
+        let host = FreshHost(&ran, Default::default());
+        let service = StoreService { unit: "lc-serve.service", socket: "run/lc.sock" };
+        let out = store_phases(&mut || step("users"), &mut || step("store"), &mut || {
+            seed_statutes(&host, "lc", &service, 5, &mut || {
+                ran.borrow_mut().push("seed");
+                0
+            })
+        });
+        (out, ran.into_inner())
+    }
+
+    #[test_id(tym4yep)]
+    #[test]
+    fn a_fresh_host_is_seeded_after_its_content_users_and_control_store_exist() {
+        assert_eq!(fresh_host(""), (Ok(()), vec!["users", "store", "seed"]));
+    }
+
+    #[test_id(tt4631b)]
+    #[test]
+    fn a_failed_store_step_names_its_phase_and_nothing_is_seeded() {
+        assert_eq!(fresh_host("users"), (Err(("content reader", "broke".into())), vec![]));
+        assert_eq!(fresh_host("store"), (Err(("control store", "broke".into())), vec!["users"]));
     }
 
     /// Runs [`create_beads`] over `answers`, in order: its result, how often it ran, how often it dropped.

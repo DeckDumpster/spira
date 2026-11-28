@@ -1142,76 +1142,23 @@ fn run_declared(opts: Opts) -> ExitCode {
         info("beads store accepting connections");
     }
 
-    // ---- phase 4.4: content reader --------------------------------------------------------
-    phase("phase 4.4: content reader");
-    if spira_config::resolve::lc_system_mode() {
-        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
-    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
-        info("content reader NOT provisioned — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; `spira-lc content` will not read until install runs without it");
-    } else if opts.dry {
-        would("create the content reader and writer users, their credential files and grants, and the window indexes (spira-lc admin-provision-reader, admin-provision-writer, admin-ensure-indexes)");
-    } else {
-        match content_reader_phase() {
-            Ok(line) => {
-                if !line.contains("nothing changed") {
-                    changes += 1;
-                }
-                info(&line);
+    let (mut users_changed, mut store_changed) = (false, false);
+    let stores = install::orchestrate::store_phases(
+        &mut || content_reader_step(opts.dry).map(|changed| users_changed = changed),
+        &mut || control_store_step(opts.dry).map(|changed| store_changed = changed),
+        &mut || {
+            if opts.dry {
+                would("run: spira/seed.sh (skips statutes already in force)");
+                return Ok(());
             }
-            Err(e) => {
-                eprintln!("install: phase content reader failed — {e}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-
-    // ---- phase 4.5: control store ---------------------------------------------------------
-    phase("phase 4.5: control store");
-    if spira_config::resolve::lc_system_mode() {
-        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
-    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
-        info("control store NOT built — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; spira-lc will not answer until install runs without it");
-    } else if opts.dry {
-        would("create the control store at SPIRA_LC_STORE_PATH if absent (spira-lc admin-create-store)");
-    } else {
-        if let Err(e) = control_store_phase() {
-            eprintln!("install: phase control store failed — {e}");
-            return ExitCode::from(2);
-        }
-        changes += 1;
-        // lc-serve.service was enabled in phase 4, before this store existed, and may have
-        // given up (StartLimitBurst): restart it now and require it to be active.
-        // batch-job: one restart of a service during install; bounded by timeout 30.
-        let _ = Command::new("timeout").args(["30", "systemctl", "--user", "restart", "lc-serve.service"]).status();
-        let mut active = false;
-        for _ in 0..20 {
-            active = Command::new("timeout")
-                .args(["5", "systemctl", "--user", "is-active", "--quiet", "lc-serve.service"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if active {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-        if !active {
-            eprintln!("install: phase control store failed — lc-serve.service is not active after the store was built (journalctl --user -u lc-serve.service)");
-            return ExitCode::from(2);
-        }
-        info("lc-serve.service active on the control store");
-    }
-
-    // After 4.4 and 4.5: a statute is written through the service, as the content writer, into
-    // the control store, and none of the three exists before then.
-    if opts.dry {
-        would("run: spira/seed.sh (skips statutes already in force)");
-    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
-        info("statutes NOT seeded — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; run seed.sh once spira-lc answers");
-    } else if let Err(e) = seed_phase() {
-        eprintln!("install: phase units failed — {e}");
+            seed_phase()
+        },
+    );
+    if let Err((name, e)) = stores {
+        eprintln!("install: phase {name} failed — {e}");
         return ExitCode::from(2);
     }
+    changes += u32::from(users_changed) + u32::from(store_changed);
 
     // Certify locks of rounds that ended while nothing removed them: swept once per registered
     // repo. Never fatal: a lock left behind costs a file, not a round.
@@ -1530,11 +1477,7 @@ struct HostDeps;
 
 impl install::orchestrate::Deps for HostDeps {
     fn tool(&self, name: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
-        // The client waits 5 s for an absent socket before it says why: the forwarded read
-        // needs longer than that to be heard.
-        // batch-job: one read of the store, bounded at 10 s.
-        let bound = if args == install::orchestrate::SERVICE_READ { "10" } else { spira_config::bounded::CALL_TIMEOUT_SECS };
-        let o = spira_config::bounded::bounded_for(name, bound).args(args).envs(env.iter().copied()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        let o = spira_config::bounded::bounded(name).args(args).envs(env.iter().copied()).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         if o.status.success() {
             Ok(text)
@@ -1996,6 +1939,59 @@ fn round_records_phase(dry: bool) -> Result<(), String> {
 }
 
 /// The control store at `SPIRA_LC_STORE_PATH`, made once: no verb creates it on open.
+/// Phase 4.4. Whether anything changed.
+fn content_reader_step(dry: bool) -> Result<bool, String> {
+    phase("phase 4.4: content reader");
+    if spira_config::resolve::lc_system_mode() {
+        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
+    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
+        info("content reader NOT provisioned — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; `spira-lc content` will not read until install runs without it");
+    } else if dry {
+        would("create the content reader and writer users, their credential files and grants, and the window indexes (spira-lc admin-provision-reader, admin-provision-writer, admin-ensure-indexes)");
+    } else {
+        let line = content_reader_phase()?;
+        info(&line);
+        return Ok(!line.contains("nothing changed"));
+    }
+    Ok(false)
+}
+
+/// Phase 4.5. Whether anything changed.
+fn control_store_step(dry: bool) -> Result<bool, String> {
+    phase("phase 4.5: control store");
+    if spira_config::resolve::lc_system_mode() {
+        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
+    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
+        info("control store NOT built — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; spira-lc will not answer until install runs without it");
+    } else if dry {
+        would("create the control store at SPIRA_LC_STORE_PATH if absent (spira-lc admin-create-store)");
+    } else {
+        control_store_phase()?;
+        // lc-serve.service was enabled in phase 4, before this store existed, and may have
+        // given up (StartLimitBurst): restart it now and require it to be active.
+        // batch-job: one restart of a service during install; bounded by timeout 30.
+        let _ = Command::new("timeout").args(["30", "systemctl", "--user", "restart", "lc-serve.service"]).status();
+        let mut active = false;
+        for _ in 0..20 {
+            active = Command::new("timeout")
+                .args(["5", "systemctl", "--user", "is-active", "--quiet", "lc-serve.service"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if active {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        if !active {
+            return Err("lc-serve.service is not active after the store was built (journalctl --user -u lc-serve.service)".into());
+        }
+        info("lc-serve.service active on the control store");
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn control_store_phase() -> Result<(), String> {
     let Some(path) = bootstrap::declared("SPIRA_LC_STORE_PATH") else {
         skip("SPIRA_LC_STORE_PATH is empty — no control store to create");

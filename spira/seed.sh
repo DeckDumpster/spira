@@ -32,8 +32,7 @@ DIR="$SPIRA_HOME/statutes"
 # A read that fails refuses: taken as "nothing in force", a down store costs a write per statute.
 in_force() {
     local answer rc
-    # batch-job: the client waits 5 s for an absent socket before it says why; a bound that short kills it first.
-    answer="$(timeout 10 spira-lc content memories --json 2>&1)"; rc=$?
+    answer="$(timeout 5 spira-lc content memories --json 2>&1)"; rc=$?
     if [ "$rc" -eq 0 ] && sed -n '/^[[{]/,$p' <<< "$answer" | python3 -c '
 import json, sys
 d, _ = json.JSONDecoder().raw_decode(sys.stdin.read())

@@ -52,7 +52,7 @@ fn seed(arms: &str, args: &[&str]) -> Ran {
 }
 
 fn not_running() -> String {
-    format!("*) echo 'store not running: nothing was sent; waited 5 s for {SOCK}'; exit 2 ;;")
+    format!("*) echo 'store not running: nothing was sent; waited 4 s for {SOCK}'; exit 2 ;;")
 }
 
 fn answering(memories: &str, remember: &str) -> String {
