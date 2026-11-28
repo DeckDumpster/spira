@@ -1085,6 +1085,54 @@ mod tests {
         assert!(!p.exists(), "{} survived an unwinding test", p.display());
     }
 
+    #[test_id(tsf2jlu)]
+    #[test]
+    fn the_running_process_is_alive() {
+        assert!(alive(std::process::id()));
+    }
+
+    #[test_id(tdr89zv)]
+    #[test]
+    fn a_process_that_outlives_the_polls_is_not_gone() {
+        assert!(!gone_within(std::process::id(), 2));
+    }
+
+    #[test_id(tb39apy)]
+    #[test]
+    fn an_exited_child_nobody_has_reaped_is_gone() {
+        // SAFETY: the child only calls `_exit`, which is async-signal-safe.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe { libc::_exit(0) };
+        }
+        assert!(pid > 0, "fork: {}", std::io::Error::last_os_error());
+        let dead = gone(pid as u32);
+        // SAFETY: `waitpid` writes only into `status`.
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid, "the zombie was there to be reaped");
+        assert!(dead, "the unreaped child {pid} was reported alive");
+    }
+}
+
+/// Whether `pid` is a process that has not died. A zombie has.
+pub fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))
+        .is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, state)| !state.starts_with(['Z', 'X'])))
+}
+
+/// Waits, up to a cap, for `pid` to die; false if it outlived the cap.
+pub fn gone(pid: u32) -> bool {
+    gone_within(pid, 3000)
+}
+
+fn gone_within(pid: u32, polls: u32) -> bool {
+    (0..polls).any(|_| {
+        let dead = !alive(pid);
+        if !dead {
+            std::thread::sleep(std::time::Duration::from_millis(10)); // clock-safe: caps the wait for a killed process to be reaped
+        }
+        dead
+    })
 }
 
 /// A fixture OTLP/HTTP sink: answers 204 to every push until the pushes stop, and hands back

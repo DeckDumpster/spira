@@ -933,43 +933,14 @@ const PROCESS: &str = "ProcessUnits";
 /// a grandchild holding the pipe must not hold the run's end.
 const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
-#[derive(Default)]
-struct Pipe {
-    tail: Vec<u8>,
-    closed: bool,
-}
-
-type Captured = (Arc<Mutex<Pipe>>, Arc<Mutex<Pipe>>);
-
-fn pump(name: &str, mut r: impl std::io::Read + Send + 'static) -> Result<Arc<Mutex<Pipe>>> {
-    let p = Arc::new(Mutex::new(Pipe::default()));
-    let q = p.clone();
-    std::thread::Builder::new()
-        .name(format!("unit-out-{name}"))
-        .spawn(move || {
-            let mut chunk = [0u8; 8192];
-            while let Ok(n) = r.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                let mut g = lock(&q);
-                g.tail.extend_from_slice(&chunk[..n]);
-                let over = g.tail.len().saturating_sub(TAIL_MAX);
-                g.tail.drain(..over);
-            }
-            lock(&q).closed = true;
-        })
-        .map_err(|e| RuntimeError::new(format!("output reader for {name}: {e}")))?;
-    Ok(p)
-}
+type Captured = (::ports::Drain, ::ports::Drain);
 
 /// The tails, once both readers have closed or the grace has passed.
-fn drain(c: &Captured) -> RanOutput {
+fn drain((out, err): &Captured) -> RanOutput {
     let deadline = std::time::Instant::now() + DRAIN_GRACE;
-    while !(lock(&c.0).closed && lock(&c.1).closed) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(2)); // clock-safe: waits on the two readers' close, capped at DRAIN_GRACE
-    }
-    RanOutput::captured(&lock(&c.0).tail, &lock(&c.1).tail)
+    out.wait_closed(deadline);
+    err.wait_closed(deadline);
+    RanOutput::captured(&out.take(), &err.take())
 }
 
 struct Running {
@@ -1035,8 +1006,11 @@ impl ProcessUnits {
         if !capture {
             return Ok((child, None));
         }
+        let reader = |pipe: Box<dyn std::io::Read + Send>| {
+            ::ports::drain(&format!("unit-out-{name}"), pipe, ::ports::Keep::Tail(TAIL_MAX)).map_err(|e| RuntimeError::new(format!("output reader for {name}: {e}")))
+        };
         let pipes = match (child.stdout.take(), child.stderr.take()) {
-            (Some(o), Some(e)) => pump(name, o).and_then(|o| Ok((o, pump(name, e)?))),
+            (Some(o), Some(e)) => reader(Box::new(o)).and_then(|o| Ok((o, reader(Box::new(e))?))),
             _ => Err(RuntimeError::new(format!("{name}: no output pipes"))),
         };
         match pipes {

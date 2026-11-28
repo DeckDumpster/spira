@@ -13,10 +13,77 @@ pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// How much of what a [`Drain`] reads it holds on to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    All,
+    /// The last this-many bytes.
+    Tail(usize),
+}
+
+/// A pipe being read to EOF on a thread of its own, whose output may be taken before then.
+pub struct Drain {
+    /// `None` once taken.
+    captured: Arc<Mutex<Option<Vec<u8>>>>,
+    closed: Arc<AtomicBool>,
+    reader: JoinHandle<()>,
+}
+
+/// Starts reading `pipe` on a thread called `name`.
+pub fn drain(name: &str, mut pipe: impl Read + Send + 'static, keep: Keep) -> std::io::Result<Drain> {
+    let captured = Arc::new(Mutex::new(Some(Vec::new())));
+    let closed = Arc::new(AtomicBool::new(false));
+    let (into, at_eof) = (captured.clone(), closed.clone());
+    let reader = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let mut chunk = [0; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(buf) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Keep::Tail(max) = keep {
+                            buf.drain(..buf.len().saturating_sub(max));
+                        }
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        at_eof.store(true, Ordering::SeqCst);
+    })?;
+    Ok(Drain { captured, closed, reader })
+}
+
+impl Drain {
+    /// Whether the reader has stopped, at EOF or on a read error.
+    pub fn is_closed(&self) -> bool {
+        // A reader that panicked never sets the flag.
+        self.closed.load(Ordering::SeqCst) || self.reader.is_finished()
+    }
+
+    /// What has arrived so far. Anything read after this call is discarded.
+    pub fn take(&self) -> Vec<u8> {
+        self.captured.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+    }
+
+    /// Waits for [`Drain::is_closed`] until `until`, and says whether it came.
+    pub fn wait_closed(&self, until: Instant) -> bool {
+        while !self.is_closed() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2)); // clock-safe: waits on the reader's close, capped at the caller's `until`
+        }
+        true
+    }
+}
 
 /// Milliseconds on one timeline: wall (since the epoch) or virtual (since zero).
 pub trait Clock: Send + Sync {
@@ -117,34 +184,6 @@ pub struct SysProc;
 /// program that exits at the deadline does not lose output already in its pipes.
 const DRAIN_GRACE: Duration = Duration::from_millis(100);
 
-type Captured = Arc<Mutex<Option<Vec<u8>>>>;
-
-/// Reads `pipe` to EOF into a buffer the caller may take before then; `None` means taken.
-fn drain(mut pipe: impl Read + Send + 'static) -> (Captured, JoinHandle<()>) {
-    let captured: Captured = Arc::new(Mutex::new(Some(Vec::new())));
-    let into = captured.clone();
-    let reader = std::thread::spawn(move || {
-        let mut chunk = [0; 8192];
-        loop {
-            match pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if let Some(buf) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                        buf.extend_from_slice(&chunk[..n]);
-                    }
-                }
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    });
-    (captured, reader)
-}
-
-fn take(captured: &Captured) -> Vec<u8> {
-    captured.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
-}
-
 /// Whether the child has exited, leaving it unreaped: until it is reaped its pid, which is its
 /// group's id, cannot be reused.
 fn exited(child: &Child) -> std::io::Result<bool> {
@@ -187,8 +226,16 @@ impl Proc for SysProc {
         });
         // Drained while the child runs: a child writing past the pipe buffer blocks until read,
         // and a wait that reads only after exit reports that stall as a missed deadline.
-        let (out, out_reader) = drain(child.stdout.take().ok_or("no stdout pipe")?);
-        let (err, err_reader) = drain(child.stderr.take().ok_or("no stderr pipe")?);
+        let stdout = child.stdout.take().ok_or("no stdout pipe")?;
+        let stderr = child.stderr.take().ok_or("no stderr pipe")?;
+        let drains = drain("proc-stdout", stdout, Keep::All).and_then(|o| Ok((o, drain("proc-stderr", stderr, Keep::All)?)));
+        let (out, err) = match drains {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = kill_group_and_reap(&mut child);
+                return Err(format!("output reader for {}: {e}", spec.prog));
+            }
+        };
         let started = Instant::now();
         loop {
             match exited(&child) {
@@ -206,12 +253,12 @@ impl Proc for SysProc {
         }
         let status = kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
         let reaped = Instant::now();
-        while !(out_reader.is_finished() && err_reader.is_finished())
+        while !(out.is_closed() && err.is_closed())
             && (started.elapsed() < spec.deadline || reaped.elapsed() < DRAIN_GRACE)
         {
             std::thread::sleep(Duration::from_millis(2));
         }
-        Ok(ProcOutput { code: status.code(), stdout: take(&out), stderr: take(&err) })
+        Ok(ProcOutput { code: status.code(), stdout: out.take(), stderr: err.take() })
     }
 }
 
@@ -292,5 +339,63 @@ mod tests {
         let (x, y) = (a.next_u64(), b.next_u64());
         assert_eq!(x, y);
         assert_ne!(x, c.next_u64());
+    }
+
+    /// Signals each time the drain asks for more, which it does only once it has stored what it read before.
+    struct Asking(std::io::PipeReader, std::sync::mpsc::Sender<()>);
+
+    impl Read for Asking {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.1.send(());
+            self.0.read(buf)
+        }
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    #[test_id(trafdau)]
+    #[test]
+    fn a_drain_hands_over_what_has_arrived_while_the_writer_still_holds_the_pipe() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (tx, asked) = std::sync::mpsc::channel();
+        let d = drain("t-open", Asking(r, tx), Keep::All).unwrap();
+        asked.recv().unwrap();
+        w.write_all(b"so far").unwrap();
+        asked.recv().unwrap();
+        assert!(!d.is_closed());
+        assert!(!d.wait_closed(Instant::now()));
+        assert_eq!(d.take(), b"so far");
+        w.write_all(b"later").unwrap();
+        asked.recv().unwrap();
+        assert_eq!(d.take(), b"", "what is read after a take is discarded");
+    }
+
+    #[test_id(td35iq4)]
+    #[test]
+    fn a_tail_drain_keeps_only_the_last_bytes_across_reads() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (tx, asked) = std::sync::mpsc::channel();
+        let d = drain("t-tail", Asking(r, tx), Keep::Tail(4)).unwrap();
+        asked.recv().unwrap();
+        for part in [b"abc".as_slice(), b"defgh"] {
+            w.write_all(part).unwrap();
+            asked.recv().unwrap();
+        }
+        drop(w);
+        assert!(d.wait_closed(soon()));
+        assert_eq!(d.take(), b"efgh");
+    }
+
+    #[test_id(tasobrd)]
+    #[test]
+    fn a_drain_is_closed_once_the_write_end_is_dropped() {
+        let (r, w) = std::io::pipe().unwrap();
+        let d = drain("t-eof", r, Keep::All).unwrap();
+        assert!(!d.is_closed());
+        drop(w);
+        assert!(d.wait_closed(soon()));
+        assert!(d.is_closed());
     }
 }

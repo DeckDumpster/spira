@@ -833,6 +833,7 @@ name = "habits"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "ports",
  "serde",
  "serde_json",
  "spira-config",
