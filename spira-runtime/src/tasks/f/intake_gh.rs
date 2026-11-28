@@ -21,7 +21,7 @@
 //! # Decide
 //!
 //! `decide(carry, snap) -> (carry', acts)`, lifted from `logic::run`/`ingest_repo` with every rule
-//! verbatim: refuse a zero-bead store; refuse an unresolvable bead repo; the first read of a slug
+//! verbatim: refuse a zero-bead store; refuse an empty or unresolvable bead repo; the first read of a slug
 //! records its open issues as seen and files nothing; a ref already tracked gets a note; trusted
 //! authors, own-bot acceptance or `spira:accept` from someone with access become work; everything
 //! else gets an untrusted record; one digest mail per slug; a rate-limit deferral alarms after
@@ -45,7 +45,8 @@
 //! # Topics
 //!
 //! A refusal is true again every tick, so it is a condition, retained
-//! on `watch/intake.gh/<repo>` for a bead repo that does not resolve and on
+//! on `watch/intake.gh/<repo>` for a bead repo that does not resolve (`<repo>` is the slug when
+//! the bead repo is empty) and on
 //! `watch/intake.gh/all` for the rate limit and the unclaimable beads.
 //!
 //! # Silence
@@ -247,7 +248,11 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         return (next, acts, refused);
     }
     if let Some(t) = snap.targets.iter().find(|t| !t.root_ok) {
-        let msg = format!("repo:{r} does not resolve to a checkout through $SPIRA_REPO_MAP — every ingested bead would be parked on first claim; add {r} to that map, or set SPIRA_GH_INTAKE_BEAD_REPO to a name that resolves", r = t.bead_repo);
+        let msg = if t.bead_repo.is_empty() {
+            gh::empty_bead_repo(&t.slug)
+        } else {
+            format!("repo:{r} does not resolve to a checkout through $SPIRA_REPO_MAP — every ingested bead would be parked on first claim; add {r} to that map, or set SPIRA_GH_INTAKE_BEAD_REPO to a name that resolves", r = t.bead_repo)
+        };
         return (next, vec![], Some(refusal(&msg)));
     }
     let work: Vec<KnownRef> = snap.store.iter().filter(|k| k.ext_ref.starts_with("github:")).cloned().collect();
@@ -342,7 +347,10 @@ fn standing(watch: &Watched, snap: &Snapshot, refused: Option<&str>, left: Optio
     }
     let bad_root = snap.targets.iter().find(|t| !t.root_ok);
     let mut held: Vec<Standing> = refused.iter().map(|line| match bad_root {
-        Some(t) => watch.kept(&format!("root/{}", t.bead_repo), &t.bead_repo, || line.to_string()),
+        Some(t) => {
+            let subject = if t.bead_repo.is_empty() { &t.slug } else { &t.bead_repo };
+            watch.kept(&format!("root/{subject}"), subject, || line.to_string())
+        }
         None => watch.kept("rate-limit", "all", || line.to_string()),
     }).collect();
     let fetched = bad_root.is_none() && snap.pages.values().any(|p| matches!(p, Pages::Issues(_)));
@@ -446,6 +454,15 @@ struct ObserveInput {
     seen: BTreeMap<String, Vec<u64>>,
 }
 
+/// The target `SPIRA_GH_INTAKE_REPO` names, if it names one.
+fn explicit_target(repo: &dyn gh_intake::ports::Repo, cfg: &BTreeMap<String, String>) -> Option<Target> {
+    let slug = Some(get(cfg, "SPIRA_GH_INTAKE_REPO")).filter(|s| !s.is_empty())?;
+    let bead_repo = get(cfg, "SPIRA_GH_INTAKE_BEAD_REPO").to_string();
+    // The registry resolves an empty name to the home repository, so it is never asked.
+    let root_ok = !bead_repo.is_empty() && repo.root_with_git(&bead_repo).is_some();
+    Some(Target { slug: slug.into(), root_ok, bead_repo })
+}
+
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
 /// issue not yet handled, GitHub's trust answer.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
@@ -462,11 +479,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let home = spira_config::resolve::locate_home_for_process()?;
     let repo = gh_intake::real::RealRepo { spira_home: home.to_string_lossy().into_owned() };
     let mut targets: Vec<Target> = vec![];
-    let explicit = get(cfg, "SPIRA_GH_INTAKE_REPO");
-    if !explicit.is_empty() {
-        let bead_repo = get(cfg, "SPIRA_GH_INTAKE_BEAD_REPO").to_string();
-        targets.push(Target { slug: explicit.into(), root_ok: repo.root_with_git(&bead_repo).is_some(), bead_repo });
-    }
+    targets.extend(explicit_target(&repo, cfg));
     for name in repo.all_names() {
         if let Some(slug) = repo.forge_slug(&name) {
             if !targets.iter().any(|t| t.slug.eq_ignore_ascii_case(&slug)) {
@@ -677,6 +690,41 @@ mod tests {
     fn known_for_surfaces_a_failed_lookup() {
         let by_ref = |_: &str| Err("deadline".to_string());
         assert_eq!(known_for("acme/widgets", &[issue(1)], Some(&vec![]), &by_ref).unwrap_err(), "deadline");
+    }
+
+    /// As the real registry does, answers a checkout for any name, the empty one included.
+    struct AnyRoot;
+    impl gh_intake::ports::Repo for AnyRoot {
+        fn root_with_git(&self, _: &str) -> Option<String> {
+            Some("repos/home".into())
+        }
+        fn forge_slug(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn all_names(&self) -> Vec<String> {
+            vec![]
+        }
+    }
+
+    #[test_id(tvuq554)]
+    #[test]
+    fn an_explicit_slug_with_an_empty_bead_repo_is_refused_by_key_and_handles_no_issue() {
+        let cfg = BTreeMap::from([("SPIRA_GH_INTAKE_REPO".to_string(), "acme/widgets".to_string()), ("SPIRA_GH_INTAKE_BEAD_REPO".to_string(), String::new())]);
+        let target = explicit_target(&AnyRoot, &cfg).unwrap();
+        assert!(!target.root_ok, "{target:?}");
+        let list = vec![GhIssue { number: 7, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false }];
+        let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list))]);
+        let accept = vec![Accept { slug: "acme/widgets".into(), number: 7, actor: None, has_access: true, hidden: false }];
+        let snap = Snapshot { halted: false, targets: vec![target], store: vec![], now: 0, pages, accept, contributor_hidden: vec![] };
+        let carry = Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![1])]), ..Carry::default() };
+
+        let (next, acts, refused) = decide(&carry, &snap);
+
+        assert!(!acts.iter().any(|a| a.name == FILE_WORK), "{acts:?}");
+        assert_eq!(next.seen, carry.seen);
+        assert!(refused.as_deref().is_some_and(|l| l.contains("SPIRA_GH_INTAKE_BEAD_REPO is empty")), "{refused:?}");
+        let held = standing(&carry.watch, &snap, refused.as_deref(), None);
+        assert_eq!(held.iter().map(|h| h.subject.as_str()).collect::<Vec<_>>(), ["acme/widgets"], "the condition's topic needs a name");
     }
 
     #[test_id(tbikrn7)]

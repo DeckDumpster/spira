@@ -50,6 +50,11 @@ impl Report {
     }
 }
 
+/// Why a slug named by `SPIRA_GH_INTAKE_REPO` is refused with no bead repo.
+pub fn empty_bead_repo(slug: &str) -> String {
+    format!("SPIRA_GH_INTAKE_BEAD_REPO is empty while SPIRA_GH_INTAKE_REPO names {slug} — set it to the registered repository that beads ingested from {slug} are labelled with")
+}
+
 /// One repository intake reads: its forge slug and the registered repo its beads are filed against.
 struct Target {
     slug: String,
@@ -83,6 +88,10 @@ pub fn run(http: &dyn Http, bd: &dyn Bd, repo: &dyn Repo, mail: &dyn Mail, stamp
     }
 
     if !cfg.repo.is_empty() {
+        // The registry resolves an empty name to the home repository, so it is never asked.
+        if cfg.bead_repo.is_empty() {
+            return r.die(empty_bead_repo(&cfg.repo));
+        }
         match repo.root_with_git(&cfg.bead_repo) {
             Some(rr) => r.log(format!("beads will be filed against repo:{} ({})", cfg.bead_repo, rr)),
             None => {
