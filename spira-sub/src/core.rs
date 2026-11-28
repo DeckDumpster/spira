@@ -260,7 +260,7 @@ impl Sub {
         self.pending.insert(topic.to_string(), (value.clone(), state));
     }
 
-    /// The topic holds no value any more: there is none to batch, and its next one is news.
+    /// Forgets the topic, pending value included, so its next one is news.
     fn clear(&mut self, topic: &str, out: &mut Out) {
         self.pending.remove(topic);
         self.unacked_given.remove(topic);
@@ -268,6 +268,20 @@ impl Sub {
             self.due_ms = None;
         }
         out.changed |= self.entry.delivered.remove(topic).is_some();
+    }
+
+    /// A publisher cleared the topic: as [`Sub::clear`], except a pending value not yet given
+    /// keeps its place in the batch, as chatter so that it is never recorded as given.
+    fn cleared(&mut self, topic: &str, out: &mut Out) {
+        let owed = self.pending.get(topic).filter(|(value, state)| !*state || !self.already_given(topic, value));
+        let owed = owed.map(|(value, _)| value.clone());
+        let due_ms = self.due_ms;
+        self.clear(topic, out);
+        if let Some(value) = owed {
+            self.pending.insert(topic.to_string(), (value, false));
+            // `clear` disarms a batch this value was all of.
+            self.due_ms = due_ms;
+        }
     }
 
     /// A line for each gone publisher the filter depends on but does not itself select.
@@ -493,7 +507,8 @@ impl Core {
     /// A message from the broker, `retained` being the publisher's retain flag: set, the value
     /// is state. With [`Mode::Nobody`] nothing counts as delivered, so a
     /// `--once` subscription waits for a reader; the value is kept for its replay, and a
-    /// batched subscription's in its pending batch.
+    /// batched subscription's in its pending batch. An empty payload clears the topic, but a
+    /// batched value not yet given is still a line of its batch.
     pub fn message(&mut self, topic: &str, payload: &[u8], retained: bool, mode: Mode) -> Out {
         let mut out = Out::default();
         let liveness = topic.starts_with("publisher/");
@@ -501,7 +516,7 @@ impl Core {
             self.heard.remove(topic);
             self.current.remove(topic);
             self.publishers.remove(topic);
-            self.subs.iter_mut().for_each(|s| s.clear(topic, &mut out));
+            self.subs.iter_mut().for_each(|s| s.cleared(topic, &mut out));
             return out;
         }
         let value = serde_json::from_slice(payload).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(payload).into_owned()));
@@ -1123,6 +1138,37 @@ mod tests {
         assert_eq!(at_due(&mut c, &clock).lines.len(), 1);
     }
 
+    #[test_id(t83kmgr)]
+    #[test]
+    fn a_value_cleared_before_its_batch_is_due_is_still_a_line_of_it_and_is_not_recorded_as_given() {
+        let (mut c, clock) = core();
+        batched(&mut c, "ask/#");
+        let closed = br#"{"state":"answered","closed_by":"ryan","at":140}"#;
+        c.message("ask/sp-a", closed, true, Mode::Spending);
+        c.message("ask/sp-a", b"", true, Mode::Spending);
+        assert!(c.next_due_ms().is_some());
+        let line = "[sub:s1] ask/sp-a state=answered closed_by=ryan at=140";
+        let expected = [format!("[batch] n=1 since 1970-01-01T00:16:40Z\n{line}")];
+        assert_eq!(at_due(&mut c, &clock).lines, expected);
+        assert!(!c.saved().subs[0].delivered.contains_key("ask/sp-a"));
+        c.message("ask/sp-a", closed, true, Mode::Spending);
+        assert!(at_due(&mut c, &clock).lines[0].ends_with(line), "its next value is news");
+    }
+
+    #[test_id(teu928a)]
+    #[test]
+    fn a_clear_does_not_resend_a_pending_value_already_given() {
+        let (mut c, clock) = core();
+        batched(&mut c, "release/active");
+        say(&mut c, "release/active", json!({"release": "r1"}));
+        assert_eq!(at_due(&mut c, &clock).lines.len(), 1, "positive control");
+        say(&mut c, "release/active", json!({"release": "r1"}));
+        assert!(c.next_due_ms().is_some(), "positive control: it is pending");
+        c.message("release/active", b"", true, Mode::Spending);
+        assert_eq!(c.next_due_ms(), None);
+        assert!(c.flush_due(Mode::Spending).lines.is_empty());
+    }
+
     #[test_id(t0aftrt)]
     #[test]
     fn a_cleared_topic_leaves_its_batch_and_its_next_value_is_news() {
@@ -1130,7 +1176,7 @@ mod tests {
         batched(&mut c, "release/active");
         say(&mut c, "release/active", json!({"release": "r1"}));
         assert!(!c.message("release/active", b"", true, Mode::Spending).changed);
-        assert_eq!(c.next_due_ms(), None);
+        assert!(c.next_due_ms().is_some(), "the batch is still due");
         say(&mut c, "release/active", json!({"release": "r1"}));
         assert_eq!(at_due(&mut c, &clock).lines.len(), 1);
         assert!(c.message("release/active", b"", true, Mode::Spending).changed, "what was given is forgotten on disk too");
