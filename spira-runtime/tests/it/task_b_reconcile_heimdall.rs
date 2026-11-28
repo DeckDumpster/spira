@@ -710,12 +710,23 @@ impl Passes {
 
 /// `KEY` raised and cleared, leaving its row at False, then sighted twice again.
 fn returned_after_a_clear(refuse_the_re_raise: bool) -> Passes {
+    returned_after_a_clear_confirming(refuse_the_re_raise, false)
+}
+
+/// With `unread`, the confirming pass's list times out, and one listed pass follows it.
+fn returned_after_a_clear_confirming(refuse_the_re_raise: bool, unread: bool) -> Passes {
     let mut r = Passes::new();
     r.ticks(2, stalled);
     r.ticks(2, quiet);
     assert_eq!(r.store.state(KEY), Some((false, 1)));
     r.store.refuse_sets(refuse_the_re_raise);
-    r.ticks(2, stalled);
+    r.tick(stalled);
+    r.store.saturate_list(unread);
+    r.tick(stalled);
+    r.store.saturate_list(false);
+    if unread {
+        r.tick(stalled);
+    }
     r.store.refuse_sets(false);
     assert_eq!(r.raise_keys().len(), 2, "positive control: the return was raised: {:?}", r.wrote);
     r
@@ -760,18 +771,8 @@ fn a_hand_clear_of_a_landed_re_raise_is_not_reopened_by_a_refresh() {
 #[test_id(tauw3we)]
 #[test]
 fn a_re_raise_due_on_a_timed_out_list_that_then_fails_is_retried_over_the_old_false_row() {
-    let mut r = Passes::new();
-    r.ticks(2, stalled);
-    r.ticks(2, quiet);
-    r.tick(stalled);
-    assert_eq!(r.store.state(KEY), Some((false, 1)));
-    r.store.refuse_sets(true);
-    r.store.saturate_list(true);
-    r.tick(stalled);
-    r.store.saturate_list(false);
-    r.tick(stalled);
-    assert_eq!((r.raise_keys().len(), r.store.state(KEY)), (2, Some((false, 1))), "positive control: the return was raised and did not land: {:?}", r.wrote);
-    r.store.refuse_sets(false);
+    let mut r = returned_after_a_clear_confirming(true, true);
+    assert_eq!(r.store.state(KEY), Some((false, 1)), "positive control: the re-raise did not land");
     r.ticks(PAST_REFRESH, stalled);
     assert_eq!(r.store.state(KEY), Some((true, 2)));
 }
@@ -798,7 +799,7 @@ fn a_raise_held_on_a_timed_out_list_lands_on_the_next_listed_pass() {
     r.ticks(2, stalled);
     assert_eq!(r.raise_keys(), Vec::<&str>::new(), "held while the list is unread");
     r.store.saturate_list(false);
-    r.ticks(2, stalled);
+    r.tick(stalled);
     assert_eq!(r.raise_keys(), [format!("heimdall/{KEY}/raise/1")]);
     assert_eq!(r.store.state(KEY), Some((true, 1)));
 }
