@@ -59,4 +59,22 @@ mod tests {
         let e = ready_in_process("spira,plan", &["x".to_string()]).unwrap_err();
         assert!(e.contains("ready-count spira,plan"), "{e}");
     }
+
+    #[test_id(ta6ys60)]
+    #[test]
+    fn the_observe_lists_an_ended_alarm_so_that_a_pass_runs_to_clear_it() {
+        let t = testkit::TempDir::new("edge-observe-ended");
+        let lc = t.join("spira-lc");
+        testkit::write_exe(&lc, "#!/bin/sh\ncase \"$1\" in\nclaimable) echo '{\"beads\":[]}';;\n*) echo '[]';;\nesac\n");
+        let systemctl = t.join("systemctl");
+        testkit::write_exe(&systemctl, "#!/bin/sh\n");
+        std::fs::create_dir(t.join("runes")).unwrap();
+        std::fs::write(t.join("runes/builder.rune"), "RUNE_LABELS=\"spira,plan\"\n").unwrap();
+        std::fs::write(t.join("strand-alarms"), r#"{"unrostered:unrostered:sp-x":"the line"}"#).unwrap();
+        let (run, runes) = (t.display().to_string(), t.join("runes").display().to_string());
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run), ("SPIRA_RUNES_DIR", &runes)]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&run)), ("SPIRA_LC_BIN", lc.to_str()), ("SPIRA_LC_SOCKET", None), ("SPIRA_LABELS", None), ("SPIRA_RUNES_DIR", None), ("SPIRA_SYSTEMCTL", systemctl.to_str())]);
+        let said = strand_observe().unwrap();
+        assert!(said.iter().any(|l| l.starts_with("unrostered\talarm\tunrostered:unrostered:sp-x\t")), "{said:?}");
+    }
 }

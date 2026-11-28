@@ -1,7 +1,7 @@
 //! The two entry points that touch the world: gathering a classification from the live
 //! store (or a saved TSV), `report`, and `check` with its mechanical fixes and escalations.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -456,6 +456,9 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
             warn(&format!("check: cannot write {}: {e}", state_path.display()));
         }
         clear_ended_alarms(&state_path, reporter, &keep);
+        if !c.unrostered_judged {
+            repeat_alarms(&state_path, reporter, &keep);
+        }
     }
     let mut handled = 0;
     for r in &aged {
@@ -721,19 +724,23 @@ fn report_line(title: &str, detail: &str, action: &str) -> String {
 
 const ALARMS_FILE: &str = "strand-alarms";
 
-/// The episodes whose alarm may be on the broker: each is listed before it is first published
-/// and unlisted once the broker has taken its clear. Kept apart from the episode state, which
-/// forgets an episode the moment it ends.
-fn load_alarms(state_path: &Path) -> std::io::Result<BTreeSet<String>> {
+/// The episodes whose alarm may be on the broker, each with its line: listed before it is first
+/// published and unlisted once the broker has taken its clear. Kept apart from the episode state,
+/// which forgets an episode the moment it ends.
+type Alarms = BTreeMap<String, String>;
+
+/// A list that cannot be parsed is an error, never an empty one: an empty one owes no clear.
+fn load_alarms(state_path: &Path) -> std::io::Result<Alarms> {
     match fs::read_to_string(state_path.with_file_name(ALARMS_FILE)) {
-        Ok(text) => Ok(text.lines().map(str::to_string).collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Ok(text) => serde_json::from_str(&text).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Alarms::new()),
         Err(e) => Err(e),
     }
 }
 
-fn save_alarms(state_path: &Path, alarms: &BTreeSet<String>) -> std::io::Result<()> {
-    fs::write(state_path.with_file_name(ALARMS_FILE), alarms.iter().map(|k| format!("{k}\n")).collect::<String>())
+fn save_alarms(state_path: &Path, alarms: &Alarms) -> std::io::Result<()> {
+    let body = serde_json::to_string(alarms).map_err(std::io::Error::other)?;
+    state::replace(&state_path.with_file_name(ALARMS_FILE), &body)
 }
 
 fn alarm_topic(episode: &str) -> String {
@@ -743,18 +750,37 @@ fn alarm_topic(episode: &str) -> String {
 /// Raises, or says again, the retained alarm of the episode `key`. `false` is one the broker did
 /// not take.
 fn hold_alarm(state_path: &Path, reporter: &Reporter, key: &str, line: &str) -> bool {
-    let listed = load_alarms(state_path).and_then(|mut alarms| if alarms.insert(key.to_string()) { save_alarms(state_path, &alarms) } else { Ok(()) });
+    let listed = load_alarms(state_path).and_then(|mut alarms| if alarms.insert(key.to_string(), line.to_string()).as_deref() == Some(line) { Ok(()) } else { save_alarms(state_path, &alarms) });
     if let Err(e) = listed {
         warn(&format!("check: {key} not raised: its alarm cannot be listed, so it could never be cleared: {e}"));
         return false;
     }
     let since = state::load(state_path).get(key).map_or_else(timefmt::now, |e| e.first);
+    publish_alarm(reporter, key, line, since)
+}
+
+fn publish_alarm(reporter: &Reporter, key: &str, line: &str, since: i64) -> bool {
     let value = serde_json::json!({ "text": line, "since": since, "at": since });
     let sent = reporter.retain(&alarm_topic(key), Some(&value));
     if let Err(e) = &sent {
         warn(&format!("check: the unrostered row reached no one: {e}"));
     }
     sent.is_ok()
+}
+
+/// A pass that did not look for unrostered beads has no row to say a standing alarm from, so it
+/// says each listed one again in the words it was listed with.
+fn repeat_alarms(state_path: &Path, reporter: &Reporter, standing: &state::State) {
+    match load_alarms(state_path) {
+        Ok(alarms) => {
+            for (key, line) in &alarms {
+                if let Some(e) = standing.get(key) {
+                    publish_alarm(reporter, key, line, e.first);
+                }
+            }
+        }
+        Err(e) => warn(&format!("check: the listed alarms cannot be read, so none is said again: {e}")),
+    }
 }
 
 /// Clears the alarm of every listed episode `standing` no longer holds. A refused clear stays
@@ -765,7 +791,7 @@ fn clear_ended_alarms(state_path: &Path, reporter: &Reporter, standing: &state::
         Err(e) => return warn(&format!("check: the listed alarms cannot be read, so none is cleared: {e}")),
     };
     let listed = alarms.len();
-    alarms.retain(|key| {
+    alarms.retain(|key, _| {
         standing.contains_key(key) || reporter.retain(&alarm_topic(key), None).inspect_err(|e| warn(&format!("check: the alarm of ended {key} not cleared: {e}"))).is_err()
     });
     if alarms.len() != listed {
@@ -781,7 +807,7 @@ fn clear_ended_alarms(state_path: &Path, reporter: &Reporter, standing: &state::
 pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
     let standing: HashSet<String> = c.rows.iter().map(|r| state::key(&r.part, &r.row.kind, &r.row.id)).collect();
     let listed = cfg.state_path().and_then(|p| load_alarms(&p).ok()).unwrap_or_default();
-    let ended = listed.iter().filter(|k| c.unrostered_judged && !standing.contains(*k)).map(|k| format!("{}\talarm\t{k}\tended: its alarm is to be cleared", crate::unrostered::PART));
+    let ended = listed.keys().filter(|k| c.unrostered_judged && !standing.contains(*k)).map(|k| format!("{}\talarm\t{k}\tended: its alarm is to be cleared", crate::unrostered::PART));
     c.rows.iter().filter(|r| r.row.disp != Disposition::Info).map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail)).chain(ended).collect()
 }
 
@@ -855,10 +881,24 @@ mod tests {
         let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
         let quiet = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: true };
         assert!(observed(&cfg, &quiet).is_empty());
-        std::fs::write(run.join(ALARMS_FILE), "unrostered:unrostered:sp-x\n").unwrap();
+        std::fs::write(run.join(ALARMS_FILE), r#"{"unrostered:unrostered:sp-x":"the line"}"#).unwrap();
         let said = observed(&cfg, &quiet);
         assert!(said.len() == 1 && said[0].contains("sp-x"), "{said:?}");
         assert!(observed(&cfg, &Classified { unrostered_judged: false, ..quiet }).is_empty(), "a run that did not look ends nothing");
+    }
+
+    #[test_id(tc62wj0)]
+    #[test]
+    fn the_alarm_list_is_replaced_whole_never_rewritten_in_place() {
+        let run = testkit::TempDir::new("strand-check-atomic");
+        let state_path = run.join("strands.json");
+        save_alarms(&state_path, &Alarms::from([("a".to_string(), "first".to_string())])).unwrap();
+        // A second name for the old file shows whether the next save wrote over it.
+        std::fs::hard_link(run.join(ALARMS_FILE), run.join("before")).unwrap();
+        let old = std::fs::read_to_string(run.join("before")).unwrap();
+        save_alarms(&state_path, &Alarms::from([("b".to_string(), "second".to_string())])).unwrap();
+        assert_eq!(std::fs::read_to_string(run.join("before")).unwrap(), old);
+        assert_eq!(load_alarms(&state_path).unwrap().into_keys().collect::<Vec<_>>(), ["b"]);
     }
 
     fn no_door() -> Result<spira_store::lc_call::LcClient, String> {

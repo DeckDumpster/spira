@@ -110,3 +110,18 @@ fn a_pass_that_did_not_look_for_unrostered_beads_clears_nothing() {
     assert_eq!(alarm(&broker), first);
     assert_eq!(escalated(&d), marked, "the episode goes on");
 }
+
+#[test_id(tw4tyu0)]
+#[test]
+fn a_pass_that_did_not_look_says_a_kept_alarm_again() {
+    let (mut broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-unjudged-again"));
+    let writer = on(&broker);
+    assert_eq!(escalate(&d, &writer), 0);
+    let first = alarm(&broker);
+    broker.restart();
+    assert_eq!(broker.retained("alarm/#"), vec![], "positive control: the restarted broker kept nothing");
+
+    assert_eq!(pass(&d, &on(&broker), Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false }), 0);
+
+    assert_eq!(alarm(&broker), first);
+}
