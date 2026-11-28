@@ -249,6 +249,11 @@ path = "tests/watch_topics.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "sweep_export_beads_runners"
+path = "tests/sweep_export_beads_runners.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "mail_topics"
 path = "tests/mail_topics.rs"
 required-features = ["integration"]
