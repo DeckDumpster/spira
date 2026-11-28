@@ -35,7 +35,6 @@ pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -1175,6 +1174,11 @@ pub fn migrate_goal_to_id_prefix(text: &str) -> Result<Option<(String, String)>,
 /// migrate` is meant to run unconditionally, ahead of every `validate`, same as this crate's
 /// other idempotent seams (`spira_toml_resolve`'s auto-convert).
 pub fn migrate_goal_to_id_prefix_in_file(file: &std::path::Path) -> Result<Option<String>, String> {
+    let _lock = match lock_config(file) {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1471,37 +1475,16 @@ pub fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<(
 
 /// An exclusive claim on rewriting one config file, held from reading the old text through
 /// the last rename. Not re-entrant: a second claim in the same thread waits forever.
-pub struct ConfigLock(std::fs::File);
+pub struct ConfigLock(#[allow(dead_code)] admission::Mutex);
 
-impl ConfigLock {
-    #[cfg(test)]
-    fn file(&self) -> &std::fs::File {
-        &self.0
-    }
-}
-
-impl Drop for ConfigLock {
-    fn drop(&mut self) {
-        // SAFETY: flock on a descriptor we own. Explicit, because a child forked meanwhile
-        // holds the descriptor, and so the lock, until its exec.
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
-    }
-}
-
-/// Waits for the [`ConfigLock`] on `path`. The lock is a sibling file that is never removed:
-/// `path` itself is replaced by every write, and unlinking the sibling would let two holders in.
+/// Waits for the [`ConfigLock`] on `path`. The lock is a sibling file because every write
+/// replaces `path` itself.
 pub fn lock_config(path: &std::path::Path) -> std::io::Result<ConfigLock> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    // `Mutex` creates a missing directory; a config write into one is refused.
+    std::fs::metadata(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("spira-config-out");
-    let sibling = path.with_file_name(format!(".{name}.lock"));
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(sibling)?;
-    // SAFETY: flock on a descriptor we own; released when the ConfigLock is dropped.
-    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        let e = std::io::Error::last_os_error();
-        if e.kind() != std::io::ErrorKind::Interrupted {
-            return Err(e);
-        }
-    }
-    Ok(ConfigLock(file))
+    admission::Mutex::lock(dir, &format!(".{name}.lock")).map(ConfigLock)
 }
 
 /// Copies `path` to a sibling `.bak.<unix-seconds>.<pid>` file before a writer replaces it —

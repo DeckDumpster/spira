@@ -746,38 +746,65 @@
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "short\n");
     }
 
-    /// Whether the kernel lists a flock request queued behind the one held on `file`.
-    fn flock_has_a_waiter(file: &std::fs::File) -> bool {
+    /// Whether the kernel lists a flock request queued behind the one held on `path`'s lock.
+    fn lock_has_a_waiter(path: &std::path::Path) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let inode = format!(":{}", file.metadata().unwrap().ino());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let inode = format!(":{}", std::fs::metadata(path.with_file_name(format!(".{name}.lock"))).unwrap().ino());
         let locks = std::fs::read_to_string(std::path::Path::new(system_paths::PROC).join("locks")).unwrap();
         locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
+    }
+
+    /// Runs `edit` on another thread while this one holds the lock on a config of `before`,
+    /// requires the file to stay as written, writes `held` as the holder, then lets `edit` go.
+    fn edit_behind_the_lock(before: &str, held: &str, edit: fn(&std::path::Path)) -> String {
+        let tmp = testkit::TempDir::new("spira-config-test-lock");
+        let path = tmp.path().join("spira.toml");
+        std::fs::write(&path, before).unwrap();
+        let lock = lock_config(&path).unwrap();
+
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || edit(&path)
+        });
+        while !writer.is_finished() && !lock_has_a_waiter(&path) {
+            std::thread::yield_now();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "written while the lock was held");
+        write_atomic(&path, held).unwrap();
+        drop(lock);
+        writer.join().unwrap();
+        std::fs::read_to_string(&path).unwrap()
     }
 
     #[test_id(t2imup5)]
     #[test]
     fn a_config_edit_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
-        let tmp = testkit::TempDir::new("spira-config-test-lock");
-        let path = tmp.path().join("spira.toml");
-        let repo = "[repo.r]\npath = \"/x\"\nmode = \"queue.local\"\n";
-        std::fs::write(&path, repo).unwrap();
-        let held = lock_config(&path).unwrap();
-
-        let writer = std::thread::spawn({
-            let path = path.clone();
-            move || set_paths_in_file(&path, &[("repo.r.base", "local/main")])
-        });
-        while !writer.is_finished() && !flock_has_a_waiter(held.file()) {
-            std::thread::yield_now();
-        }
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), repo, "written while the lock was held");
-        write_atomic(&path, &format!("{repo}format = \"held\"\n")).unwrap();
-        drop(held);
-        writer.join().unwrap().unwrap();
-
-        let doc = load(&path).unwrap();
+        let held = format!("{REPO_R}format = \"held\"\n");
+        let after = edit_behind_the_lock(REPO_R, &held, |p| set_paths_in_file(p, &[("repo.r.base", "local/main")]).unwrap());
+        let doc = validate(&after).unwrap();
         assert_eq!(get_path(&doc, "repo.r.base").as_deref(), Some("local/main"));
         assert_eq!(get_path(&doc, "repo.r.format").as_deref(), Some("held"));
+    }
+
+    #[test_id(tdtebdi)]
+    #[test]
+    fn a_table_removal_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
+        let before = format!("{REPO_R}[publish.r]\nremote = \"origin\"\n");
+        let held = before.replace("[publish.r]", "format = \"held\"\n[publish.r]");
+        let after = edit_behind_the_lock(&before, &held, |p| assert!(remove_named_tables_in_file(p, &["publish"], "r").unwrap()));
+        let doc = validate(&after).unwrap();
+        assert!(doc.publish.is_empty(), "{after}");
+        assert_eq!(get_path(&doc, "repo.r.format").as_deref(), Some("held"));
+    }
+
+    #[test_id(tcrwcy3)]
+    #[test]
+    fn the_goal_migration_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
+        let before = "[spira]\ngoal = \"sp-goal\"\n";
+        let held = format!("{before}max_dwarves = 3\n");
+        let after = edit_behind_the_lock(before, &held, |p| assert!(migrate_goal_to_id_prefix_in_file(p).unwrap().is_some()));
+        assert!(after.contains("id_prefix") && after.contains("max_dwarves = 3"), "{after}");
     }
 
     #[test_id(thw9r5b)]
