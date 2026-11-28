@@ -282,12 +282,12 @@ impl Watching {
 fn end_of(path: &Path) -> (u64, bool) {
     let end = std::fs::File::open(path).and_then(|mut file| {
         let len = file.metadata()?.len();
-        let mut last = [b'\n'];
+        let mut last = *b"\n";
         if len > 0 {
             file.seek(SeekFrom::Start(len - 1))?;
             file.read_exact(&mut last)?;
         }
-        Ok((len, last != [b'\n']))
+        Ok((len, last != *b"\n"))
     });
     end.unwrap_or((0, false))
 }
