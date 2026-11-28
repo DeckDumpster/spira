@@ -23,6 +23,8 @@ pub const ACTOR: &str = "supersede-duty";
 const ROW_PARTS: &[Part] = &[Part::Map { name: "not_a_request", drop: &[] }, Part::Field("failed"), Part::Map { name: "published", drop: &[] }];
 /// What an act effect answers when the bead became terminal under it: nothing to report.
 pub const SETTLED: &str = "terminal";
+/// The act's answer when every write took.
+pub const DONE: &str = "done";
 /// What an act effect answers when the write took but the evidence note did not.
 pub const NOTE_FAILED: &str = "note-failed";
 /// What an act effect answers when the lifecycle row took but the bd-side supersede did not; it is not retried.
@@ -103,6 +105,7 @@ pub struct Act {
     pub succ: String,
     pub verb: Verb,
     pub note: String,
+    pub done: String,
     pub fail: String,
 }
 
@@ -152,15 +155,15 @@ pub fn request_of(manual_hold: &serde_json::Value) -> Option<String> {
 }
 
 fn adjudicate(id: &str, succ: &str, own: &str, st: &str) -> Act {
-    let act = |verb, fail: &str, note: String| Act { id: id.into(), succ: succ.into(), verb, note, fail: fail.into() };
+    let act = |verb, fail: &str, note: String, done: String| Act { id: id.into(), succ: succ.into(), verb, note, done: format!("SUPERSEDE REQUEST {id}: {done}"), fail: fail.into() };
     if succ == id {
-        act(Verb::Unhold, "unhold failed", format!("supersede-request names the bead itself ({own}): a bead cannot supersede itself. Hold lifted; a merged pull request is recorded LANDED by the landing pass, not by this request."))
+        act(Verb::Unhold, "unhold failed", format!("supersede-request names the bead itself ({own}): a bead cannot supersede itself. Hold lifted; a merged pull request is recorded LANDED by the landing pass, not by this request."), format!("refused, the successor is the bead itself ({own}); unheld"))
     } else if st.is_empty() {
-        act(Verb::Unhold, "unhold failed", format!("supersede-request by {succ} refused: no lifecycle row for {succ}. Hold lifted; the bead proceeds."))
+        act(Verb::Unhold, "unhold failed", format!("supersede-request by {succ} refused: no lifecycle row for {succ}. Hold lifted; the bead proceeds."), format!("refused, successor {succ} has no usable row; unheld"))
     } else if st == "LANDED" {
-        act(Verb::Supersede, "supersede failed", format!("supersede-request confirmed: {succ} is LANDED. Superseded by {succ}."))
+        act(Verb::Supersede, "supersede failed", format!("supersede-request confirmed: {succ} is LANDED. Superseded by {succ}."), format!("confirmed, superseded by LANDED {succ}"))
     } else {
-        act(Verb::Unhold, "unhold failed", format!("supersede-request by {succ} refused: {succ} is {st}, not LANDED. Hold lifted; the bead proceeds."))
+        act(Verb::Unhold, "unhold failed", format!("supersede-request by {succ} refused: {succ} is {st}, not LANDED. Hold lifted; the bead proceeds."), format!("refused, {succ} is {st}; unheld"))
     }
 }
 
@@ -212,11 +215,12 @@ pub fn topics(carry: &Carry, snap: &Snapshot, acts: &[Act], now_ms: u64) -> (Pub
     watch_topics::settle(NAME, &carry.published, conditions, now_ms)
 }
 
-/// Whether an act's outcome is the bead's first failure, and what it reports once: a write that
-/// took only in part and is not retried.
+/// Whether an act's outcome is the bead's first failure, and what it reports once: how a request
+/// was adjudicated, after any write that took only in part and is not retried.
 pub fn settle(carry: &Carry, act: &Act, outcome: Result<&str, ()>) -> (bool, Vec<String>) {
     match outcome {
         Err(()) => (!carry.failed.contains(&act.id), vec![]),
+        Ok(SETTLED) => (false, vec![]),
         Ok(detail) => {
             let mut said = vec![];
             let failed = |flag: &str| detail.split(' ').any(|f| f == flag);
@@ -225,6 +229,9 @@ pub fn settle(carry: &Carry, act: &Act, outcome: Result<&str, ()>) -> (bool, Vec
             }
             if failed(NOTE_FAILED) {
                 said.push(format!("NOTE FAILED {}: {}", act.id, act.note));
+            }
+            if detail == DONE || !said.is_empty() {
+                said.push(act.done.clone());
             }
             (false, said)
         }
@@ -557,6 +564,6 @@ mod tests {
         let (retry, said) = settle(&Carry::default(), only_act(&out), Ok(&format!("{BD_FAILED} {NOTE_FAILED}")));
         assert!(!retry);
         assert!(said[0].ends_with("bd supersede failed (not retried)") && said[1].starts_with("NOTE FAILED sp-a: "), "{said:?}");
-        assert_eq!(said.len(), 2);
+        assert_eq!(said.len(), 3, "and then how it was adjudicated: {said:?}");
     }
 }

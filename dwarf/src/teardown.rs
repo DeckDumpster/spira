@@ -112,27 +112,34 @@ impl Run<'_> {
     /// A refused `work submit` ends a session with nothing the dwarf can do: say so on
     /// `watch/dwarf/event` (once for the bead), and page once when a second bead says it inside
     /// the window.
-    pub(crate) fn report_refused_submit(&self, bead: &str, reason: &str) {
+    pub fn report_refused_submit(&self, bead: &str, reason: &str) {
         let Some(refusal) = submit_refusal(reason) else { return };
         let now = self.now();
         let log = self.conf.run.join(SUBMIT_REFUSED_LOG);
         let since = util::iso_utc(now - SUBMIT_BLOCKED_WINDOW_S);
         let reporter = spira_pub::report::Reporter { bus: self.bus.clone(), name: "dwarf".into() };
-        let say = |line: String| -> String {
-            let kept = remember_within(&log, &since, &format!("{} {line}", util::iso_utc(now)));
-            if let Err(e) = reporter.report(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0)) {
-                self.log(&format!("{}: {e}", self.f()));
-            }
-            kept.unwrap_or_else(|e| {
+        let publish = |line: &str| -> bool {
+            let sent = reporter.report(&format!("[dwarf] {line}"), u64::try_from(now).unwrap_or(0));
+            sent.map_err(|e| self.log(&format!("{}: {e}", self.f()))).is_ok()
+        };
+        let remember = |line: &str| -> String {
+            remember_within(&log, &since, &format!("{} {line}", util::iso_utc(now))).unwrap_or_else(|e| {
                 self.log(&format!("{}: {} not written: {e}", self.f(), log.display()));
                 String::new()
             })
         };
-        let seen = say(format!("{SUBMIT_REFUSED} {bead}: {refusal}"));
+        let refused = format!("{SUBMIT_REFUSED} {bead}: {refusal}");
+        let seen = remember(&refused);
+        publish(&refused);
         let others = others_refused(&seen, &since, bead);
         let paged = seen.lines().any(|l| l.contains(SUBMIT_BLOCKED));
-        if !others.is_empty() && !paged {
-            say(format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60));
+        if others.is_empty() || paged {
+            return;
+        }
+        let page = format!("P0 {SUBMIT_BLOCKED}: work submit refused for {bead} and {} within {} minutes: {refusal}", others.join(", "), SUBMIT_BLOCKED_WINDOW_S / 60);
+        // A page the broker did not take stays owed: the next refusal in the window sends it.
+        if publish(&page) {
+            remember(&page);
         }
     }
 

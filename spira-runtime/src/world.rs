@@ -727,7 +727,7 @@ impl World {
         if self.lc(&["bd-note", &act.id, &act.note]).is_none() {
             flags.push(supersede_duty::NOTE_FAILED);
         }
-        Ok(if flags.is_empty() { "done".into() } else { flags.join(" ") })
+        Ok(if flags.is_empty() { supersede_duty::DONE.into() } else { flags.join(" ") })
     }
 
     fn lc_json(&self, argv: &[&str]) -> Result<Value, String> {

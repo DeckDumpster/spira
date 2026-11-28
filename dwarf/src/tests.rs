@@ -1022,26 +1022,6 @@ pub(crate) mod verdict_run {
         assert!(refused_submit("sp-a", T0, "", "I could not decide how to split this").is_empty());
     }
 
-    #[test_id(tpdv1wr)]
-    #[test]
-    fn two_beads_refused_inside_ten_minutes_are_one_p0_page() {
-        let first = format!("{} [dwarf] SUBMIT REFUSED sp-b: work submit refuses\n", crate::util::iso_utc(T0 - 300));
-        let lines = refused_submit("sp-a", T0, &first, REFUSED);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[1].contains("P0 SUBMIT BLOCKED") && lines[1].contains("sp-a") && lines[1].contains("sp-b"), "{lines:?}");
-        let paged = format!("{first}{} [dwarf] P0 SUBMIT BLOCKED: x\n", crate::util::iso_utc(T0 - 100));
-        assert_eq!(refused_submit("sp-c", T0, &paged, REFUSED).len(), 1, "one page for the stall");
-    }
-
-    #[test_id(txjv53k)]
-    #[test]
-    fn the_same_bead_or_an_old_line_is_not_a_second_bead() {
-        let same = format!("{} [dwarf] SUBMIT REFUSED sp-a: work submit refuses\n", crate::util::iso_utc(T0 - 300));
-        assert_eq!(refused_submit("sp-a", T0, &same, REFUSED).len(), 1);
-        let old = format!("{} [dwarf] SUBMIT REFUSED sp-b: work submit refuses\n", crate::util::iso_utc(T0 - 700));
-        assert_eq!(refused_submit("sp-a", T0, &old, REFUSED).len(), 1);
-    }
-
     #[test_id(tk1klkf)]
     #[test]
     fn the_refused_submit_log_keeps_only_the_lines_inside_the_window() {

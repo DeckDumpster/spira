@@ -115,3 +115,15 @@ fn a_failing_write_changes_the_value_once_and_an_unreadable_pass_leaves_it_held(
     }).collect();
     assert_eq!(texts, ["SUPERSEDE REQUEST sp-old: successor sp-new", "SUPERSEDE REQUEST sp-old: supersede failed — will retry"]);
 }
+
+#[test_id(tp53tq3)]
+#[test]
+fn an_adjudication_reports_its_outcome_once_on_the_event_topic() {
+    let world = Arc::new(Mutex::new(request()));
+    let mut r = watched(world.clone(), Ok("done"));
+    r.run_until_idle().unwrap();
+    *world.lock().unwrap() = serde_json::to_string(&Snapshot::default()).unwrap();
+    r.advance(60_000).unwrap();
+    let reports: Vec<String> = published(&r).into_iter().filter_map(|c| c.event.map(|e| e.text)).collect();
+    assert_eq!(reports, ["SUPERSEDE REQUEST sp-old: confirmed, superseded by LANDED sp-new"]);
+}

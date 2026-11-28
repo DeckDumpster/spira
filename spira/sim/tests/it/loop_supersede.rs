@@ -129,7 +129,7 @@ fn duty(d: Doubles, w: &Arc<World>, s: &Shared, step: fn(&World, &Shared)) -> Do
             let c: spira_runtime::watch_topics::Change = serde_json::from_str(input).map_err(|e| e.to_string())?;
             if c.prefix == format!("watch/{}", sd::NAME) {
                 let mut g = side(&s3);
-                g.said.extend(c.set.into_values().map(|v| v.text));
+                g.said.extend(c.set.into_values().map(|v| v.text).chain(c.event.map(|e| e.text)));
                 g.said.extend(c.clear.iter().map(|id| format!("clear {id}")));
             }
         }
@@ -163,7 +163,7 @@ fn note_of(s: &Side, id: &str) -> Vec<String> {
 /// successor supersedes. sp-su01 runs the loop to LANDED; once it has, sp-su02 is put under a
 /// supersede-request naming it, and the duty's next tick supersedes sp-su02: the lifecycle row
 /// goes SUPERSEDED by sp-su01, the bd side closes it with sp-su01 as the successor, the evidence
-/// note says so, and the request is held on the duty's topic until then. A later tick does not adjudicate it again,
+/// note says so; the request is held on the duty's topic until then and its outcome reported. A later tick does not adjudicate it again,
 /// and no other bead is ever superseded.
 #[test_id(twoq2gj)]
 #[test]
@@ -192,7 +192,7 @@ fn supersede_only_a_landed_successor_supersedes_with_its_note_close_and_topic() 
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("supersede-request confirmed: sp-su01 is LANDED"), "{notes:?}");
     let lines = duty_lines(&g, "sp-su02");
-    assert_eq!(lines, ["SUPERSEDE REQUEST sp-su02: successor sp-su01", "clear sp-su02"], "held once and cleared by the outcome: {:?}", g.said);
+    assert_eq!(lines, ["SUPERSEDE REQUEST sp-su02: successor sp-su01", "SUPERSEDE REQUEST sp-su02: confirmed, superseded by LANDED sp-su01", "clear sp-su02"], "held once, its outcome reported, then cleared: {:?}", g.said);
     assert_eq!(g.acts.len(), 1, "one adjudication: {:?}", g.acts);
     assert!(g.observed_at.iter().any(|t| *t > asked + 300_000), "a later tick read the world again (check-landed-again): {:?}", g.observed_at);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
@@ -231,7 +231,7 @@ fn supersede_holds_an_unlanded_self_or_absent_successor_lifts_the_hold_and_an_op
         assert_eq!((row.state, row.holds.is_empty()), (BeadState::Ready, true), "{id}'s hold was lifted and it stays READY: {}", r.dump());
         let notes = note_of(&g, id);
         assert!(notes.len() == 1 && notes[0].contains(note), "{id}'s note says {note:?}: {notes:?}");
-        assert_eq!(duty_lines(&g, id).len(), 2, "{id}: held once and cleared by the refusal: {:?}", g.said);
+        assert_eq!(duty_lines(&g, id).len(), 3, "{id}: held once, its refusal reported, then cleared: {:?}", g.said);
     }
     let parked = &r.rows["sp-su07"];
     assert_eq!((parked.state, parked.holds.iter().copied().collect::<Vec<_>>()), (BeadState::Ready, vec![HoldKind::Manual]), "the operator's hold is left alone (manual_hold_is_left_alone)");

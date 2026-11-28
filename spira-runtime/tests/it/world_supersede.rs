@@ -91,7 +91,7 @@ fn raise(cause: &str, detail: &str) -> serde_json::Value {
 }
 
 fn act(verb: Verb) -> String {
-    serde_json::to_string(&Act { id: "sp-old".into(), succ: "sp-new".into(), verb, note: "superseded by sp-new".into(), fail: String::new() }).unwrap()
+    serde_json::to_string(&Act { id: "sp-old".into(), succ: "sp-new".into(), verb, note: "superseded by sp-new".into(), done: String::new(), fail: String::new() }).unwrap()
 }
 
 fn store() -> Store {

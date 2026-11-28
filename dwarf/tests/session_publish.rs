@@ -335,3 +335,87 @@ fn a_broker_restarted_during_a_session_is_told_the_session_state_again() {
     assert_eq!(before["state"], "started");
     assert_eq!(after, before);
 }
+
+const REFUSED: &str = "The work is finished and checked, but work submit refuses: spira-lc content: cannot tell\nmore";
+
+/// `report_refused_submit` for `bead` at `NOW`, in the run directory `dir`, publishing on `socket`.
+fn refuse(dir: &Path, socket: &Path, bead: &str) {
+    let doc = spira_config::validate(&spira_config::process::complete_fixture_text()).unwrap();
+    let mut vars: BTreeMap<String, String> = spira_config::spira_string_map(&doc).into_iter().map(|(k, v)| (format!("SPIRA_{k}"), v)).collect();
+    vars.insert("SPIRA_RUN".into(), dir.display().to_string());
+    let conf = Conf::new(&Snapshot { vars, ..Default::default() }, Path::new("h/spira"));
+    let (store, sink) = (Store::default(), Lines::default());
+    let env = Env::new(BTreeMap::new(), BTreeMap::new());
+    let git_port = RealGit { env: &env };
+    let session = Session { during: Box::new(|| {}), panicked: Mutex::new(None) };
+    let now = || NOW;
+    let r = Run {
+        d: Deps { bd: &Beads, seam: &store, git: &git_port, exec: &store, launcher: &session, sink: &sink, env: &env, clock: &now, sleep: &|_| {} },
+        ledger: Ledger { path: dir.join("dwarf-ledger.log"), dry: true },
+        conf,
+        rune: Rune::from_vars("builder", &BTreeMap::new()),
+        snap: Snapshot::default(),
+        mode: Mode::DryRun,
+        pid: std::process::id(),
+        own_unit: String::new(),
+        t0: NOW,
+        bus: spira_pub::report::Bus::At(socket.to_path_buf()),
+        claim_bin: String::new(),
+        stop: Arc::new(Stop::default()),
+        hb_shutdown: Arc::new(AtomicBool::new(false)),
+        hb_done: Arc::new(AtomicBool::new(false)),
+        rune_file: PathBuf::new(),
+        s: State::default(),
+    };
+    r.report_refused_submit(bead, REFUSED);
+}
+
+/// What `watch/dwarf/event` carries while `act` runs, closed off by a report of the test's own.
+fn reported(broker: &Broker, act: impl FnOnce()) -> Vec<String> {
+    let mut watching = Subscriber::to(broker.socket(), &["watch/dwarf/event"]);
+    act();
+    let end = spira_pub::report::Reporter { bus: spira_pub::report::Bus::At(broker.socket().to_path_buf()), name: "dwarf".into() };
+    end.report("end", 1).unwrap();
+    std::iter::from_fn(|| next(&mut watching)["text"].as_str().map(str::to_string)).take_while(|t| t != "end").collect()
+}
+
+fn logged(dir: &Path, bead: &str, ago: i64) {
+    let line = format!("{} SUBMIT REFUSED {bead}: work submit refuses\n", dwarf::util::iso_utc(NOW - ago));
+    std::fs::write(dir.join("dwarf-submit-refused.log"), line).unwrap();
+}
+
+#[test_id(tpdv1wr)]
+#[test]
+fn two_beads_refused_inside_ten_minutes_are_one_p0_page() {
+    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-two"));
+    logged(dir.path(), "sp-b", 300);
+    let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-a"));
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("SUBMIT REFUSED sp-a"), "{said:?}");
+    assert!(said[1].contains("P0 SUBMIT BLOCKED") && said[1].contains("sp-a") && said[1].contains("sp-b"), "{said:?}");
+    let later = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-c"));
+    assert_eq!(later.len(), 1, "one page for the stall: {later:?}");
+}
+
+#[test_id(txjv53k)]
+#[test]
+fn the_same_bead_or_an_old_line_is_not_a_second_bead() {
+    for (bead, ago) in [("sp-a", 300), ("sp-b", 700)] {
+        let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-one"));
+        logged(dir.path(), bead, ago);
+        let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-a"));
+        assert_eq!(said.len(), 1, "{bead}: {said:?}");
+    }
+}
+
+#[test_id(ti8v8gm)]
+#[test]
+fn a_page_the_broker_did_not_take_is_sent_at_the_next_refusal() {
+    let (mut broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-owed"));
+    broker.stop();
+    refuse(dir.path(), broker.socket(), "sp-a");
+    refuse(dir.path(), broker.socket(), "sp-b");
+    broker.restart();
+    let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-c"));
+    assert!(said.iter().any(|l| l.contains("P0 SUBMIT BLOCKED")), "{said:?}");
+}

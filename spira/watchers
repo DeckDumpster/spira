@@ -82,7 +82,7 @@
 # install that drops a row retires its `spira-watch-<name>` unit. The rows below name logs
 # that some other component writes. Hosted, with no row:
 #
-#   pr-notify, view, publish-backlog, round-duty, asks, supersede-duty,
+#   pr-notify, view, publish-backlog, supersede-duty,
 #   brain-dirty, design-asks, claim-count,
 #   writer-grants  spira-runtime handlers (spira-runtime/src/watchers)
 #   lc-backup                          task watch.backup_age (lc-backup.timer still runs the backup)
