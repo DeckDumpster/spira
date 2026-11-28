@@ -430,7 +430,7 @@ mod tests {
 
     fn unparsable() -> Snapshot {
         let outboxed = Outboxed { name: "a.json".into(), filing: Err("bad".into()) };
-        let host = Host { name: "h".into(), ssh: "h".into(), home: "/h".into() };
+        let host = Host { name: "h".into(), ssh: "h".into(), home: "h".into() };
         Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]), open: BTreeMap::new() }
     }
 
