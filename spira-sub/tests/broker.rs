@@ -1119,3 +1119,56 @@ fn a_channel_waits_out_a_restarted_run_and_is_sent_what_it_had_not_acked_again()
     assert_eq!(replayed.content, first.content);
     assert!(replayed.seq > first.seq, "a seq is not used twice: {first:?} {replayed:?}");
 }
+
+#[test_id(toaf7j8)]
+#[test]
+fn a_newer_channel_takes_over_and_the_one_before_stands_down_instead_of_taking_it_back() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let _run = world.run(broker.socket());
+    let (older, _) = world.concierge();
+
+    let (newer, _) = world.concierge();
+
+    older.noted("not attaching again");
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    assert_eq!(newer.delivery().sub, "s1", "had the older one come back, a greeting would be first");
+    assert_eq!(older.close(), Some(0));
+}
+
+#[test_id(twuwn1w)]
+#[test]
+fn a_clear_while_a_delivery_is_unacked_moves_the_watch_to_the_new_sessions_transcript() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    for session in ["sess-a", "sess-b"] {
+        world.append(session, &channel_row("0", session));
+    }
+    let _run = world.run(broker.socket());
+    let (channel, _) = world.concierge();
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    let pushed = channel.delivery();
+
+    world.record_session("sess-b");
+    world.append("sess-b", &channel_row(&pushed.seq, "sess-b"));
+
+    world.until_spent("release/active");
+}
+
+#[test_id(tgjpbjf)]
+#[test]
+fn the_concierges_channel_is_refused_by_name_when_the_transcript_root_is_not_configured() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let (_, toml) = world.env.iter().find(|(name, _)| *name == "SPIRA_TOML").unwrap();
+    spira_config::unset_paths_in_file(Path::new(toml), &["spira.token_projects"]).unwrap();
+
+    let out = world.command(&["channel"]).env("SPIRA_CONCIERGE", "1").output().unwrap();
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(2) && err.to_ascii_lowercase().contains("token_projects"), "{:?} {err}", out.status.code());
+}

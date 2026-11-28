@@ -99,7 +99,7 @@ its log says whether the channel was registered or why it was skipped.
 The launch starts from an empty environment (`env -i`): tmux hands a new session the
 calling shell's environment, and a launch from the Concierge's own shell carries
 `SPIRA_CONCIERGE=1`, with which the session-start hook records the scratch session as the
-Concierge's (seen on the first launch of the 2026-11-28 run; the record was restored by hand).
+Concierge's.
 
 A pane keeps the history limit in force when it is **created**, and the no-keystroke check
 reads that history, so the limit is set first, on a tmux server of the run's own:

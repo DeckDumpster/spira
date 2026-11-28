@@ -125,6 +125,10 @@ pub struct Watching {
     pending: BTreeSet<u64>,
     reading: Option<Reading>,
     watches: HashSet<WatchDescriptor>,
+    /// The run directory's watch: most of what is written there is nothing of ours.
+    run_watch: Option<WatchDescriptor>,
+    /// The missing record has been said, and has stayed missing.
+    unrecorded: bool,
     /// The transcripts already said to hold a line that is not a row.
     noted: HashSet<PathBuf>,
 }
@@ -132,7 +136,7 @@ pub struct Watching {
 impl Watching {
     pub fn new(run: PathBuf, projects: PathBuf) -> Result<Watching, String> {
         let inotify = Inotify::init().map_err(|e| format!("cannot watch the transcript: inotify: {e}"))?;
-        Ok(Watching { run, projects, inotify, pending: BTreeSet::new(), reading: None, watches: HashSet::new(), noted: HashSet::new() })
+        Ok(Watching { run, projects, inotify, pending: BTreeSet::new(), reading: None, watches: HashSet::new(), run_watch: None, unrecorded: false, noted: HashSet::new() })
     }
 
     /// Readable when [`Watching::look`] has something to look at; the same for this value's life.
@@ -155,12 +159,28 @@ impl Watching {
 
     /// The deliveries the transcript has acked since last asked.
     pub fn look(&mut self, note: &mut impl FnMut(&str)) -> Vec<u64> {
-        let mut buffer = [0u8; 4096];
-        while self.inotify.read_events(&mut buffer).is_ok_and(|events| events.count() > 0) {}
-        if self.pending.is_empty() {
+        if !self.drain() || self.pending.is_empty() {
             return Vec::new();
         }
         self.read_on(From::Start, note)
+    }
+
+    /// Consumes every queued event; true when one may have changed what there is to read.
+    fn drain(&mut self) -> bool {
+        let mut buffer = [0u8; 4096];
+        let mut ours = false;
+        while let Ok(events) = self.inotify.read_events(&mut buffer) {
+            let mut any = false;
+            for event in events {
+                any = true;
+                let elsewhere = Some(&event.wd) == self.run_watch.as_ref() && event.name.is_some_and(|n| n != RECORD);
+                ours |= !elsewhere;
+            }
+            if !any {
+                break;
+            }
+        }
+        ours
     }
 
     /// Nothing is waited for any more.
@@ -210,12 +230,15 @@ impl Watching {
     fn resolve(&mut self, from: From, note: &mut impl FnMut(&str)) {
         let record = (self.run.clone(), WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO);
         // Watched before it is read, so a change made meanwhile is not missed.
-        self.add(std::slice::from_ref(&record), note);
+        self.run_watch = self.add(std::slice::from_ref(&record), note).into_iter().next();
         let Some(session) = read_record(&self.run) else {
-            note(&format!("no session recorded in {}; deliveries stay unacked", self.run.join(RECORD).display()));
+            if !std::mem::replace(&mut self.unrecorded, true) {
+                note(&format!("no session recorded in {}; deliveries stay unacked", self.run.join(RECORD).display()));
+            }
             self.keep(&[record], note);
             return;
         };
+        self.unrecorded = false;
         let name = format!("{}.jsonl", session.id);
         let current = self.reading.as_ref().map(|r| r.path.clone()).filter(|p| p.file_name().is_some_and(|n| *n == *name) && p.exists());
         let Some(path) = current.or_else(|| find_file(&self.projects, &name)).or_else(|| {
@@ -386,5 +409,28 @@ mod tests {
             watching.look(&mut |_| {});
             assert!(!woken(&watching), "transcript exists: {exists}");
         }
+    }
+
+    #[test_id(tk56vqe)]
+    #[test]
+    fn another_files_write_in_the_run_directory_is_not_looked_at_and_a_missing_record_is_said_once() {
+        let dir = TempDir::new("sub-transcript-run");
+        let run = dir.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let mut watching = Watching::new(run.clone(), dir.join("projects")).unwrap();
+        let mut notes = Vec::new();
+        let mut note = |n: &str| notes.push(n.to_string());
+
+        watching.expect(7, &mut note);
+        watching.expect(8, &mut note);
+        for _ in 0..2 {
+            std::fs::write(run.join("somebody.log"), "x").unwrap();
+            watching.look(&mut note);
+        }
+        std::fs::write(run.join(RECORD), "\n").unwrap();
+        watching.look(&mut note);
+
+        let said = notes.iter().filter(|n| n.contains("no session recorded")).count();
+        assert_eq!(said, 1, "{notes:?}");
     }
 }

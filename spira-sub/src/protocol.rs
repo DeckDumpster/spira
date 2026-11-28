@@ -22,6 +22,10 @@ pub enum Request {
     Ack { seq: u64 },
 }
 
+/// The last line to an acking reader whose place a newer one took. One that came back would
+/// take it again, and the two would evict each other for ever.
+pub const SUPERSEDED: &str = r#"{"superseded":true}"#;
+
 /// One delivery on a `receive` stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Delivery {

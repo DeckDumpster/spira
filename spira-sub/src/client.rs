@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use spira_pub::link::{sleep_until_readable, LISTEN_PAUSE};
 use spira_pub::{SocketWatch, CONNECT_DEADLINE};
 
-use crate::protocol::{Delivery, Reply, Request};
+use crate::protocol::{Delivery, Reply, Request, SUPERSEDED};
 use crate::render;
 
 /// The most a command waits for its reply: past the longest the client waits for the broker.
@@ -34,6 +34,7 @@ pub fn call(socket: &Path, request: &Request) -> Result<Reply, String> {
 /// A `receive` stream: deliveries, each of them to be acked once it has reached whom it is for.
 pub struct Receiving {
     stream: BufReader<UnixStream>,
+    superseded: bool,
 }
 
 /// Attaches to a `run` that is up as the reader that acks. An earlier such reader is cut off.
@@ -64,7 +65,7 @@ impl Receiving {
     fn over(stream: BufReader<UnixStream>) -> Result<Receiving, String> {
         stream.get_ref().set_read_timeout(None).map_err(|e| e.to_string())?;
         stream.get_ref().set_write_timeout(Some(REPLY_DEADLINE)).map_err(|e| e.to_string())?;
-        Ok(Receiving { stream })
+        Ok(Receiving { stream, superseded: false })
     }
 
     /// The next delivery, waited for; `None` once the stream has no more.
@@ -74,6 +75,7 @@ impl Receiving {
         if !read_whole_line(&mut self.stream, &mut line) {
             return None;
         }
+        self.superseded |= line.trim_end() == SUPERSEDED;
         serde_json::from_str(&line).ok()
     }
 
@@ -180,13 +182,19 @@ pub fn follow(socket: &Path, out: &mut impl Write, note: &mut impl FnMut(&str)) 
 }
 
 /// Attaches as the session's channel, waiting for `run` as [`follow`] does, and hands each
-/// stream to `serve`; after one ends, attaches again. Returns only a refusal.
-pub fn serve_channel(socket: &Path, note: &mut impl FnMut(&str), serve: &mut impl FnMut(Receiving)) -> Result<(), String> {
+/// stream to `serve`; after one ends, attaches again. Returns once a newer acking reader has
+/// taken its place, or on a refusal.
+pub fn serve_channel(socket: &Path, note: &mut impl FnMut(&str), serve: &mut impl FnMut(&mut Receiving)) -> Result<(), String> {
     let mut attacher = Attacher::new(socket)?;
     loop {
         let reader = attacher.attach(&Request::Channel, note)?;
         note("attached");
-        serve(Receiving::over(reader)?);
+        let mut receiving = Receiving::over(reader)?;
+        serve(&mut receiving);
+        if receiving.superseded {
+            note("a newer acking reader took this one's place; not attaching again");
+            return Ok(());
+        }
         attacher.lost(note);
     }
 }

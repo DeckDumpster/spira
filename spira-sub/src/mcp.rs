@@ -117,7 +117,7 @@ impl Unacked {
 }
 
 /// Pushes one attached stream's deliveries until it ends.
-fn relay(mut receiving: Receiving, unacked: &Mutex<Unacked>, out: &Out<impl Write>, note: &Note, ended: &Sender<Result<(), String>>) {
+fn relay(receiving: &mut Receiving, unacked: &Mutex<Unacked>, out: &Out<impl Write>, note: &Note, ended: &Sender<Result<(), String>>) {
     {
         let mut unacked = lock(unacked);
         unacked.watching.forget();
@@ -154,7 +154,10 @@ fn attach(session: Session, out: Out<impl Write + Send + 'static>, note: Note, e
     })?;
     aside("spira-sub-deliveries", move || {
         let refused = client::serve_channel(&session.socket, &mut |n| note(n), &mut |receiving| relay(receiving, &unacked, &out, &note, &ended));
-        let _ = ended.send(refused);
+        // Superseded, it stays up for the client: only stdin closing ends it.
+        if let Err(why) = refused {
+            let _ = ended.send(Err(why));
+        }
     })
 }
 
