@@ -289,11 +289,18 @@ pub fn in_force(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, Strin
     Ok((toc, pointers))
 }
 
-/// Problems with `pointers` against `toc`: every slug a pointer leads to must be in the toc.
-/// The slug a retirement or merge leaves behind need not be.
+/// Problems with `pointers` against `toc`: each slug a pointer leads to must [`resolve`] to the
+/// toc or to a retirement with no successor. The slug a pointer leaves behind need not.
 pub fn check_pointers(toc: &[Part], pointers: &Pointers) -> Vec<String> {
     let named = pointers.moved.iter().map(|m| &m.slug).chain(pointers.merged.iter().map(|m| &m.into)).chain(pointers.retired.iter().filter_map(|r| r.replaced_by.as_ref()));
-    let mut out: Vec<String> = named.filter(|s| section_of(toc, s).is_none()).map(|s| format!("{POINTERS_FILE}: names {s}, which is not in toc.toml")).collect();
+    let dangling = |s: &String| format!("{POINTERS_FILE}: names {s}, which is not in toc.toml");
+    let mut out: Vec<String> = named
+        .filter_map(|s| match resolve(toc, pointers, s) {
+            Ok(r) if r.retired.is_some() || !r.section.is_empty() => None,
+            Ok(_) | Err(Miss::Unknown) => Some(dangling(s)),
+            Err(cycle) => Some(format!("{POINTERS_FILE}: {cycle}")),
+        })
+        .collect();
     out.sort();
     out.dedup();
     out
