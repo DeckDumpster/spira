@@ -196,12 +196,12 @@ fn the_recipe_paths_are_the_ones_the_image_workflow_builds_on() {
 #[test_id(tt7ys6e)]
 #[test]
 fn every_round_vm_script_the_image_workflow_runs_is_a_path_it_builds_on() {
-    let yml = std::fs::read_to_string(
-        spira_config::resolve::checkout_root_for_process().unwrap().join(".github/workflows/round-ami-build.yml"),
-    )
-    .unwrap();
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let yml = std::fs::read_to_string(root.join(".github/workflows/round-ami-build.yml")).unwrap();
+    let attempt = std::fs::read_to_string(root.join("round-vm/setup-attempt.sh")).unwrap();
     let steps = &yml[yml.find("\njobs:").expect("the workflow has jobs")..];
-    let words: Vec<&str> = steps.split_whitespace().collect();
+    assert!(steps.contains("bash round-vm/setup-attempt.sh"), "the workflow does not run the attempt script");
+    let words: Vec<&str> = steps.split_whitespace().chain(attempt.split_whitespace()).collect();
     let ran: Vec<&str> = words
         .windows(2)
         .filter(|w| matches!(w[0], "bash" | "-f"))

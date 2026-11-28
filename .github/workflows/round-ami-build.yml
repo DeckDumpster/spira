@@ -102,6 +102,14 @@ jobs:
           git archive --format=tar.gz -o "$RUNNER_TEMP/tree.tgz" HEAD
           aws s3 cp "$RUNNER_TEMP/tree.tgz" "s3://${{ vars.ROUND_AMI_STAGING_BUCKET }}/round-ami/${{ github.run_id }}.tgz"
 
+      # The setup deadline needs most of a session, so none of it may be spent beforehand.
+      - name: Refresh the role session for setup
+        if: steps.have.outputs.fresh != '1'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
       # Each build step is shorter than a role session, and the job leaves the cleanup its time.
       - name: Launch and set up the build instance
         id: setup
