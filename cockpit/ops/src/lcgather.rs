@@ -7,6 +7,7 @@
 use crate::lcview::{
     apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, DwellRow, EdgeRow, GraphEdge, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, TAIL_BYTES,
 };
+use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -23,12 +24,9 @@ pub struct Env<'a> {
     pub cfg: &'a dyn Fn(&str) -> Result<String, String>,
     /// The release root the document names; `None` shows `?`.
     pub release: Option<&'a Path>,
-    /// A repository's root and base, by name.
-    pub repo: &'a dyn Fn(&str) -> RootAndBase,
+    /// The registry whose home repository's base the document names.
+    pub repos: &'a Registry,
 }
-
-/// A repository's root and base, or why they cannot be read.
-pub type RootAndBase = Result<(String, String), String>;
 
 #[derive(Default, Clone)]
 struct GateRead {
@@ -131,15 +129,8 @@ fn read_tail(path: &Path) -> Option<Tail> {
     Some(Tail { lines: tail_lines(&buf, start > 0, 2), mtime })
 }
 
-/// `name`'s root and base as this process's environment registers them.
-pub fn repo_root_and_base(name: &str) -> RootAndBase {
-    let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    repo_root_and_base_in(std::env::vars().collect(), &home, name)
-}
-
-/// [`repo_root_and_base`] for the registry `env` and `home` name.
-pub fn repo_root_and_base_in(env: std::collections::BTreeMap<String, String>, home: &Path, name: &str) -> RootAndBase {
-    let reg = spira_config::repos::Registry::from_env_checkout(env, home);
+fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {
+    let name = reg.home_repo();
     let root = reg.root(name).ok_or_else(|| format!("spira-config repo root {name}: exit 1 "))?;
     let base = reg.base(name).ok_or_else(|| format!("spira-config repo base {name}: exit 1 "))?;
     Ok((root, base))
@@ -147,7 +138,7 @@ pub fn repo_root_and_base_in(env: std::collections::BTreeMap<String, String>, ho
 
 /// The base's name and the commits that name their own beads, re-read only when the base moves.
 fn base_commits(env: &Env) -> Result<(String, HashMap<String, String>), String> {
-    let (root, base) = (env.repo)("spira")?;
+    let (root, base) = home_root_and_base(env.repos)?;
     let (root, base) = (root.trim().to_string(), base.trim().to_string());
     let repo = Path::new(&root);
     let log = || -> Result<HashMap<String, String>, String> {
@@ -497,7 +488,7 @@ mod tests {
     use super::*;
     use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
     use spira_store::lc_call::{LcClient, Reply, Transport};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
 
     fn answered(_: &[&str]) -> Result<String, LcError> {
@@ -505,15 +496,30 @@ mod tests {
     }
 
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
-        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repo: &unmapped }
+        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repos: &UNMAPPED }
     }
 
     fn undeclared(key: &str) -> Result<String, String> {
         Err(format!("{key} is not declared"))
     }
 
-    fn unmapped(name: &str) -> RootAndBase {
-        Err(format!("{name} is not mapped"))
+    static UNMAPPED: LazyLock<Registry> = LazyLock::new(|| Registry::new(None, &Default::default(), Path::new("")));
+
+    fn registry(dir: &Path, home_repo: &str, map: &str) -> Registry {
+        let env = [("SPIRA_HOME_REPO".to_string(), home_repo.to_string())].into();
+        Registry::new(Some(map), &env, dir)
+    }
+
+    #[test_id(thgryfl)]
+    #[test]
+    fn the_base_is_read_for_the_registrys_home_repository_never_one_named_in_the_code() {
+        let dir = testkit::TempDir::new("lcgather-home");
+        let sim = "sim|/w/sim|queue.local|local/main|||plan\n";
+        let both = format!("spira|/w/spira|push|origin/main|||plan\n{sim}");
+        let at = |root: &str, base: &str| Ok((root.to_string(), base.to_string()));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "sim", sim)), at("/w/sim", "local/main"));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "spira", &both)), at("/w/spira", "origin/main"));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "elsewhere", &both)), Err("spira-config repo root elsewhere: exit 1 ".to_string()));
     }
 
     #[test_id(ta6v4al)]
@@ -576,14 +582,14 @@ mod tests {
             "SPIRA_MAX_LIVE_DWARVES" => Ok("3".to_string()),
             other => Err(format!("{other} is not in the world's config")),
         };
-        let repo = |_: &str| Err::<(String, String), String>("world-repo has no row".to_string());
+        let repos = registry(dir.path(), "world-repo", "sim|/w/sim|queue.local|local/main|||plan\n");
         let lc = |args: &[&str]| -> Result<String, LcError> {
             Ok(match args {
                 ["list-asks"] => r#"[{"ask_id":"sp-ask","title":"which world?"}]"#.into(),
                 _ => "[]".into(),
             })
         };
-        let e = Env { cfg: &cfg, release: Some(&release), repo: &repo, ..env(dir.path(), &lc) };
+        let e = Env { cfg: &cfg, release: Some(&release), repos: &repos, ..env(dir.path(), &lc) };
         let view = dir.path().join("xdg/spira-cockpit");
         publish_once(&e, 1_000, &view).unwrap();
         let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
@@ -593,7 +599,7 @@ mod tests {
         );
         assert_eq!(doc.meta["sp-ask"].labels, ["world-asks"], "an ask row carries the world's label");
         assert_eq!(doc.world, crate::lcview::world_line(Some(stamp)));
-        for want in ["world-repo has no row", "SPIRA_VICTORIALOGS_URL is not in the world's config"] {
+        for want in ["spira-config repo root world-repo", "SPIRA_VICTORIALOGS_URL is not in the world's config"] {
             assert!(doc.failed.iter().any(|f| f.contains(want)), "{want}: {:?}", doc.failed);
         }
         assert!(doc.closed.is_none(), "{:?}", doc.closed);

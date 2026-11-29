@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use spira_config::repos::Registry;
+
 pub const PRODUCTION_LOCATORS: &[&str] = &["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_SOCKET", "SPIRA_RUN", "SPIRA_DB", "SPIRA_TOML"];
 pub const MARKER: &str = spira_store::lc_call::SIM_WORLD_MARKER;
 /// The world's landing ref: `repo.sim.base`, and the ref a LANDED bead's commit must reach.
@@ -833,10 +835,16 @@ pub fn publish_view(world: &Path) -> Result<(), String> {
     let home = spira_config::resolve::locate_home(&vars, Path::new(""))?;
     let config = spira_config::resolve::resolve_for_process(&home, &spira_config::resolve::derive_home_repo(&home, &vars), &vars)?;
     let cfg = |key: &str| config.values.get(key).cloned().ok_or_else(|| format!("{key} is not in the config of the world {}", world.display()));
-    let repo = |name: &str| lcgather::repo_root_and_base_in(vars.clone(), &home, name);
-    let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: None, vm_status: None, cfg: &cfg, release: Some(&release), repo: &repo };
+    let repos = world_registry(world);
+    let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: None, vm_status: None, cfg: &cfg, release: Some(&release), repos: &repos };
     let now = spira_config::vtime::now_epoch() as i64;
     lcgather::publish_once(&env, now, &spira_config::cockpit_view_dir(&runtime_dir(world)))
+}
+
+/// The registry the world's own config names, whatever the calling process's environment says.
+pub fn world_registry(world: &Path) -> Registry {
+    let env = [(spira_config::process::TOML_ENV.to_string(), world.join("config/sim.toml").display().to_string())].into();
+    Registry::from_env(env, &world.join(HOME))
 }
 
 fn runtime_argv(world: &Path) -> Vec<String> {
@@ -1747,6 +1755,36 @@ mod locator_tests {
         assert_eq!(files, vec!["lifecycle/a.sql", "lifecycle/keep", "spira/testlib/complete.toml"]);
         let linked = git(&dst, &["ls-tree", "HEAD", "lifecycle/keep"]).unwrap();
         assert!(linked.starts_with("100644 blob"), "a link to a file is the file, which a world can write: {linked}");
+    }
+}
+
+#[cfg(test)]
+mod world_registry_tests {
+    use super::*;
+
+    #[test_id(tlojdqx)]
+    #[test]
+    fn a_worlds_registry_names_its_own_home_repository_at_its_own_checkout() {
+        let t = testkit::TempDir::new("world-registry");
+        let w = t.path();
+        let spec = repo_set(&[]).unwrap().remove(0);
+        std::fs::create_dir_all(w.join(HOME)).unwrap();
+        std::fs::write(w.join(HOME).join(REGISTRY_ROWS), registry_rows(w, std::slice::from_ref(&spec))).unwrap();
+        let named: Vec<(String, String)> = home_settings(w, "fx")
+            .into_iter()
+            .filter(|(k, _)| k == "spira.repo_map" || k == "spira.home_repo")
+            .map(|(k, v)| (k.replace("spira.", "SPIRA_").to_uppercase(), v))
+            .chain([("SPIRA_WORKSPACES".to_string(), w.display().to_string())])
+            .collect();
+        let declare: Vec<(&str, &str)> = named.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let config = w.join("config/sim.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::rename(spira_config::process::fixture_toml(w, &declare), &config).unwrap();
+
+        let reg = world_registry(w);
+
+        assert_eq!(reg.home_repo(), REPO_NAME);
+        assert_eq!(reg.root(REPO_NAME), Some(spec.work(w).display().to_string()));
     }
 }
 
