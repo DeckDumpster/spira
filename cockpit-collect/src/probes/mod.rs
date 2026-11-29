@@ -790,7 +790,7 @@ mod mail_tests {
     use super::*;
 
     // covers: UC-cockpit-observability-26
-    #[test_id(tkdvrqe)]
+    #[test_id(ti9bv0w)]
     #[test]
     fn mail_keys_count_unread_and_label_each_message_new_read_or_done() {
         let dir = testkit::TempDir::new("mail-keys");
