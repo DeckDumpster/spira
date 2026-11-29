@@ -86,6 +86,50 @@ fn a_run_whose_build_step_fails_records_no_build_seconds() {
     assert!(!f.d.path().join("cargo-target/debug/.lease-first-build-secs").exists());
 }
 
+/// A cap's cut stops the script while its tests run, so nothing after them executes.
+#[test_id(t8y84nu)]
+#[test]
+fn a_run_killed_in_its_test_step_keeps_the_units_its_build_step_built() {
+    a_cut_run_keeps_what_its_build_step_built("", "true", "kill -KILL $PPID $$", None);
+}
+
+#[test_id(tr94dx8)]
+#[test]
+fn a_run_whose_build_step_fails_keeps_the_units_it_did_build() {
+    a_cut_run_keeps_what_its_build_step_built("", "exit 101", "exit 0", Some(1));
+}
+
+#[test_id(tx9pyms)]
+#[test]
+fn a_run_whose_bins_step_fails_keeps_the_units_it_did_build() {
+    a_cut_run_keeps_what_its_build_step_built("crate-a\n", "exit 101", "exit 0", Some(1));
+}
+
+/// The first compile step builds a unit, then does `build_then`; the test step does `test_step`.
+/// With `bins` naming a crate that first step is the `--bins` build.
+fn a_cut_run_keeps_what_its_build_step_built(bins: &str, build_then: &str, test_step: &str, status: Option<i32>) {
+    let f = fixture("unit-tests-script-cut", "cargo\ncompile\n");
+    std::fs::write(f.tree.join("target/unit-tests.bins"), bins).unwrap();
+    let target = f.d.path().join("cargo-target");
+    let unit = target.join("debug/.fingerprint/crate-a-0123456789abcdef");
+    testkit::write_exe(
+        f.d.path().join("bin/cargo"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = test ] && {{ {test_step}; }}\ncase $1 in build|compile) ;; *) exit 0 ;; esac\n\
+             [ -d {0} ] || {{ mkdir -p {0} && touch {0}/invoked.timestamp; }}\n{build_then}\n",
+            unit.display()
+        ),
+    );
+    let run = || f.run_expecting(&target, status);
+    run();
+    assert!(unit.exists(), "the stub built a unit");
+    std::fs::write(unit.join("marker"), "first run").unwrap();
+    let said = run();
+    let report = spira_config::build_dir::clean_report_at(&f.tree.join("target/unit-tests.clean.json")).expect("the copy parses");
+    assert_eq!(report.acts, [], "{said}");
+    assert!(unit.join("marker").exists(), "the second run keeps the unit: {said}");
+}
+
 /// A tree's own target whose `debug/` links into a leased folder.
 #[test_id(tvlus2z)]
 #[test]
@@ -150,6 +194,14 @@ impl Fixture {
             .output()
             .expect("unit-tests.sh runs")
     }
+
+    /// Runs the script, requires `status` (`None` when a signal ended it) and returns what it said.
+    fn run_expecting(&self, target: &std::path::Path, status: Option<i32>) -> String {
+        let out = self.run(target);
+        let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), status, "{said}");
+        said
+    }
 }
 
 fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&str>) {
@@ -172,12 +224,7 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
             unit.display()
         ),
     );
-    let run = || {
-        let out = f.run(&target);
-        let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(test_exit), "{said}");
-        said
-    };
+    let run = || f.run_expecting(&target, Some(test_exit));
     run();
     let noted = target.join("debug/.lease-first-build-secs");
     let secs = std::fs::read_to_string(&noted).expect("the first run records its build's seconds");
