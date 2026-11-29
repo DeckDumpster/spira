@@ -11,10 +11,10 @@ use reconciler_engine::effect::is_shadowed;
 use reconciler_engine::core::{step, HysteresisState, RawStatus, Verdict};
 use reconciler_engine::io::{status_record, AlertedSinceMap, StateMap};
 use reconciler_flow::core::{
-    backlog_trend_raw, dwell_raw, dwell_regression_raw, idle_capacity_raw, BindingLimit, round_health_raw, rework_raw, sentinel_overrun_raw, velocity_raw, BacklogObserved, DwellObserved, DwellRegressionObserved,
-    ReworkObserved, RoundHealthObserved, SlotsSample, VelocityObserved, DWELL_REGRESSION_STATES,
+    backlog_trend_raw, dwell_key, dwell_raw, dwell_regression_raw, idle_capacity_raw, BindingLimit, round_health_raw, rework_raw, sentinel_overrun_raw, velocity_raw, BacklogObserved, DwellObserved, DwellRegressionObserved,
+    ReworkObserved, RoundHealthObserved, SlotsSample, VelocityObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_STATES,
 };
-use reconciler_flow::io::StateDwell;
+use reconciler_flow::io::{DwellReading, StateDwell};
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ impl From<Slots> for SlotsSample {
 pub struct Stage {
     pub waiting: Result<u64, String>,
     pub velocity: (f64, f64),
-    pub dwell: (f64, u64, f64, u64),
+    pub dwell: Vec<DwellReading>,
     pub round_health: (u64, u64, u64, u64),
     pub rework: (u64, u64, f64),
     pub regression: Vec<StateDwell>,
@@ -241,11 +241,19 @@ pub fn judge(cfg: &ReconcilerFlow, now: u64, carry: &Carry, snap: &FlowSnapshot,
     };
     j.evaluate("flow:velocity:queue", fresh(&snap.export, velocity_raw_status), family_readable);
 
-    let dwell_raw_status = match &snap.stage {
-        Ok(Stage { dwell: (cur_p95, cur_n, base_p95, base_n), .. }) => dwell_raw(&DwellObserved { p95_seconds: *cur_p95, n: *cur_n }, snap.dwell_limit, if *base_n > 0 { Some(*base_p95) } else { None }),
-        Err(e) => unobservable(e.clone()),
-    };
-    j.evaluate("flow:dwell:review", fresh(&snap.export, dwell_raw_status), family_readable);
+    let dwell_states = BEAD_DWELL_STATES.map(|s| ("bead", s)).into_iter().chain(BATCH_DWELL_STATES.map(|s| ("batch", s)));
+    for (machine, state) in dwell_states {
+        // The desired document's one dwell limit is the gate stay's.
+        let configured = snap.dwell_limit.filter(|_| (machine, state) == ("bead", "SUBMITTED"));
+        let raw = match &snap.stage {
+            Ok(s) => match s.dwell.iter().find(|d| d.machine == machine && d.state == state) {
+                Some(d) => dwell_raw(&DwellObserved { p95_seconds: d.p95_seconds, n: d.n, slowest: d.slowest.clone() }, configured, (d.baseline_n > 0).then_some(d.baseline_p95_seconds)),
+                None => RawStatus::Satisfied,
+            },
+            Err(e) => unobservable(e.clone()),
+        };
+        j.evaluate(&dwell_key(machine, state), fresh(&snap.export, raw), family_readable);
+    }
 
     let round_health_raw_status = match &snap.stage {
         Ok(Stage { round_health: (cur_flips, cur_transitions, base_flips, base_transitions), .. }) => {
@@ -291,6 +299,9 @@ pub fn judge(cfg: &ReconcilerFlow, now: u64, carry: &Carry, snap: &FlowSnapshot,
         };
         j.evaluate(&key, raw, family_readable);
     }
+    let Carry { state, alerted, words } = &mut j.pass.carry;
+    state.retain(|key, _| words.contains_key(key));
+    alerted.retain(|key, _| words.contains_key(key));
     j.pass
 }
 
@@ -370,7 +381,7 @@ mod tests {
             dwell_limit: None,
             backlog: Ok(10),
             baseline: Ok(10.0),
-            stage: Ok(Stage { waiting: Ok(0), velocity: (1.0, 1.0), dwell: (10.0, 5, 10.0, 50), round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
+            stage: Ok(Stage { waiting: Ok(0), velocity: (1.0, 1.0), dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false }, Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false })),
             sentinel: Ok(10),
         }
@@ -381,7 +392,7 @@ mod tests {
     fn a_quiet_world_alerts_nobody_and_reads_the_same_twice() {
         let first = judge(&cfg(), 1_000, &Carry::default(), &quiet(), None);
         assert!(first.mails.is_empty());
-        assert_eq!(first.statuses.len(), 13);
+        assert_eq!(first.statuses.len(), 22);
         let second = judge(&cfg(), 2_800, &first.carry, &quiet(), None);
         assert_eq!(second.carry, first.carry, "a pass whose verdicts did not change carries the same state");
     }
@@ -434,9 +445,18 @@ mod tests {
         assert_eq!(p.carry.words["flow:dwell-regression:ready"], "unobservable");
     }
 
-    const STAGE_DERIVED: [&str; 9] = [
+    const STAGE_DERIVED: [&str; 18] = [
         "flow:velocity:queue",
-        "flow:dwell:review",
+        "flow:dwell:bead:ready",
+        "flow:dwell:bead:working",
+        "flow:dwell:bead:submitted",
+        "flow:dwell:bead:in_delivery",
+        "flow:dwell:bead:rework",
+        "flow:dwell:batch:open",
+        "flow:dwell:batch:ci_running",
+        "flow:dwell:batch:green",
+        "flow:dwell:batch:attributing",
+        "flow:dwell:batch:rebuilding",
         "flow:round-health",
         "flow:rework",
         "flow:dwell-regression:ready",
@@ -492,7 +512,7 @@ mod tests {
         let mut snap = quiet();
         snap.export = Err("exit 1".into());
         let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None);
-        for key in ["flow:velocity:queue", "flow:dwell:review", "flow:round-health", "flow:rework", "flow:dwell-regression:working"] {
+        for key in ["flow:velocity:queue", "flow:dwell:bead:submitted", "flow:round-health", "flow:rework", "flow:dwell-regression:working"] {
             assert_eq!(p.carry.words[key], "unobservable", "{key}");
         }
         assert_eq!(p.carry.words["flow:backlog"], "satisfied");
@@ -521,6 +541,44 @@ mod tests {
         let mails: Vec<_> = first.mails.iter().chain(&second.mails).filter(|m| m.subject.contains("flow:dwell-regression:ready")).collect();
         assert_eq!(mails.len(), 1, "{mails:?}");
         assert!(mails[0].body.contains("slowest: sp-slow 4000s, sp-next 950s"), "{}", mails[0].body);
+    }
+
+    #[test_id(tnjn5lp)]
+    #[test]
+    fn a_slow_submitted_stay_mails_once_after_grace_under_its_own_state() {
+        let submitted = DwellReading { machine: "bead".into(), state: "SUBMITTED".into(), p95_seconds: 2592.0, n: 5, baseline_p95_seconds: 980.0, baseline_n: 40, slowest: vec![("sp-slow".into(), 2592.0)] };
+        let mut snap = quiet();
+        snap.stage = Ok(Stage { dwell: vec![submitted], ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
+        let seen = judge(&cfg(), 1_000, &Carry::default(), &snap, Some(&pool(3)));
+        assert!(seen.mails.is_empty(), "inside grace");
+        let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(3)));
+        assert_eq!(subjects(&confirmed.mails), ["RECONCILER: flow gap — flow:dwell:bead:submitted"]);
+        assert!(confirmed.mails[0].body.contains("2x the trailing baseline p95 980s") && confirmed.mails[0].body.contains("slowest: sp-slow 2592s"), "{}", confirmed.mails[0].body);
+        let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(3)));
+        assert!(after.mails.is_empty(), "one alert per gap streak");
+    }
+
+    #[test_id(t0uhkq8)]
+    #[test]
+    fn a_carried_streak_for_a_key_no_longer_judged_is_dropped() {
+        let retired = "flow:dwell:review".to_string();
+        let mut carry = Carry::default();
+        carry.state.insert(retired.clone(), HysteresisState::default());
+        carry.alerted.insert(retired.clone(), 500);
+        let p = judge(&cfg(), 1_000, &carry, &quiet(), None);
+        assert!(!p.carry.state.contains_key(&retired) && !p.carry.alerted.contains_key(&retired), "{:?}", p.carry);
+    }
+
+    #[test_id(tx5ybs9)]
+    #[test]
+    fn the_configured_dwell_limit_binds_the_gate_stay_and_no_other_state() {
+        let over_the_limit = |state: &str| DwellReading { machine: "bead".into(), state: state.into(), p95_seconds: 700.0, n: 5, baseline_p95_seconds: 600.0, baseline_n: 40, slowest: vec![] };
+        let mut snap = quiet();
+        snap.dwell_limit = Some(500);
+        snap.stage = Ok(Stage { dwell: vec![over_the_limit("SUBMITTED"), over_the_limit("WORKING")], ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
+        let p = judge(&ReconcilerFlow { grace_secs: 0, ..cfg() }, 1_000, &Carry::default(), &snap, Some(&pool(3)));
+        assert_eq!(subjects(&p.mails), ["RECONCILER: flow gap — flow:dwell:bead:submitted"]);
+        assert!(p.mails[0].body.contains("p95 <= 500s (the configured limit)"), "{}", p.mails[0].body);
     }
 
     fn waiting_on_the_pool() -> FlowSnapshot {

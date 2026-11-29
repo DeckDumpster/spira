@@ -203,7 +203,7 @@ fn a_lifecycle_read_that_fails_blinds_velocity_alone() {
     let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
     let words = judge(&cfg, snap.now, &Carry::default(), &snap, None).carry.words;
     assert_eq!(words["flow:velocity:queue"], "unobservable");
-    for key in ["flow:dwell:review", "flow:round-health", "flow:rework"] {
+    for key in ["flow:dwell:bead:submitted", "flow:round-health", "flow:rework"] {
         assert_ne!(words[key], "unobservable", "{key}");
     }
 }
