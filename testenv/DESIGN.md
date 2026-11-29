@@ -56,7 +56,7 @@ testenv [--mode parallel|serial] [--suites <a.sh,b.sh,...|->] [--profile <p>]
 | `--profile P` | cargo profile. Default `dev` (dwarf and gate runs). A round passes `release` (its binaries ship). |
 | `--with-bins` | **no build mode of its own** (builds, unless `--artifacts`). Accepted as an alias for `--profile release` when `--profile` is not given, because every caller that passes it today is a round whose binaries ship (round.sh, round-vm.sh, batcher-cut). See §7, decision D1. |
 | `--artifacts DIR` | **do not build**: DIR holds the workspace's executables, prebuilt from this tree (CI's `bin/`). Relative to the current directory. Validated before anything else happens: DIR must be a directory holding an executable for every workspace binary target of the tree under test (read from the worktree's `Cargo.toml` files) and at least `spira-config`, `test-plan` and `testenv`; otherwise `VERDICT FAULT rc=2 reason=artifacts-invalid` naming what is missing — never a build, never a partial set. Exclusive with `--profile` and `--with-bins` (usage error). Only the flag selects this mode: an inherited `SPIRA_ARTIFACTS` is still ignored (§5). See D8. |
-| `--deadline S` | a **hard** wall-clock budget, in whole seconds (> 0), for the **whole trial** (sp-govet, §11): the clock starts when testenv starts. Setup (build, container, install, test databases) must finish within its share of S (`SPIRA_TESTENV_SETUP_SHARE`, default 50 %) or the run is `VERDICT FAULT rc=2 reason=deadline-<phase>`; the suite phase gets what is left of S: after that no suite starts and running suites are killed; both are recorded `deferred`. It also selects the warm path (§11.2). Absent = no deadline, and the run is byte-for-byte what it was before the flag existed. See D7, D9. |
+| `--deadline S` | a **hard** wall-clock budget, in whole seconds (> 0), for the **whole trial** (sp-govet, §11): the clock starts when testenv starts. Setup (container, install, test databases) must finish within its share of S (`SPIRA_TESTENV_SETUP_SHARE`, default 50 %) or the run is `VERDICT FAULT rc=2 reason=deadline-<phase>`. No compile counts against S or the share (§11.2). The suite phase gets what is left of S: after that no suite starts and running suites are killed; both are recorded `deferred`. It also selects the warm path (§11.2). Absent = no deadline, and the run is byte-for-byte what it was before the flag existed. See D7, D9. |
 | `--tests NAMES` | comma list of Rust test names (letters, digits, `_`, `::`); the `unit-tests` tier then runs only the tests whose names contain one of them — cargo test's own substring filter, handed to `spira/unit-tests.sh` in `target/unit-tests.filter`. The tier's crate list is narrowed to the affected crates whose own sources contain a name's last `::` segment, so `cargo test -p` builds only those crates, their dependencies and the test-bins they declare; when unit-tests is the only suite (and no `--artifacts`), the host builds no workspace, the release stages no binary and the instance is not installed (sp-gt2tar). Without `--suites`, `--tests` selects `unit-tests` alone (the diff selector does not run); an explicit `--suites` that leaves `unit-tests` out is `FAULT rc=2 reason=tests-without-unit-tier`, stderr: "--tests filters the unit-tests tier, and --suites leaves it out — add unit-tests to --suites, or drop --suites and --tests selects it alone". The filter is hashed into the key (a filtered green never answers for a full run), named on the verdict line (` tests=NAMES`), never resumed, never written as a suite-timing sample, and never recorded as a full-suite pass. Each name must run at least one test (counted from libtest's `test <name> ... ok/FAILED` lines), else `FAULT rc=2 reason=tests-matched-none` naming the ones that ran nothing, never GREEN (`ran=0` when no affected crate's sources name any of them); with no `--crates` and a diff that touches no crate (a tip on main, a shell-only branch) the crates are every workspace member whose own sources name one of the names (`unit::write_holding`), logged `unit-tests: --tests NAMES: the diff touches no crate; N workspace crate(s) hold them: LIST`; a name no crate holds is `tests-matched-none`. |
 | `--share-keep K` / `--share K` / `--share-publish K` | a foreign repository's calls that take turns in one checkout and one overlay upper. `--share-keep` leaves the share for the next call when it passes; `--share` is the last call and publishes it to the warm cache; `--share-publish` runs no tier and checks nothing out: it only publishes a share an earlier `--share-keep` left, prints no `VERDICT` and exits 0 whether the merge ran, was skipped or failed. A publish makes one non-blocking attempt at the cache lock: if a running tier holds it the merge is skipped and logged `not a verdict`. The three are exclusive. |
 | `--report [N]` | print each suite's median `wall_secs` over its last N (default 20) suite-timing rows as JSON `[{"suite","median","n"}]` (the shape `tsd-query.sh suite-medians` printed) and exit; no branch or container. |
@@ -306,7 +306,7 @@ searches only the PATH entries after that directory, so a `bd` wrapper ahead of 
 other until fork failed with EAGAIN.
 
 The `__batch__` row also carries the trial's phases (sp-govet, §11.2):
-`"setup_secs":<n>` (everything before the first suite could start), `"phases":"build:20,up:2,…"`
+`"setup_secs":<n>` (everything before the first suite could start, less the host build and the admission waits that moved the deadline), `"phases":"build:20,up:2,…"`
 and `"warm":"spare|cold|off"`. Per-suite rows are unchanged; readers that do not know the
 fields ignore them.
 
@@ -752,14 +752,22 @@ a warm checkout removes from the trial's critical path.
 
 * `setup_cutoff = start + S × share / 100`, share = `SPIRA_TESTENV_SETUP_SHARE` (integer
   percent, default 50, clamped to 10..=90 so the suites always get at least 10 %).
-  Every setup phase is bounded by it — the build (cargo is killed), the image tag, the
+  Every setup phase is bounded by it — the image tag, the
   container (`testenv.sh up`/`probe`, or claiming a spare), configure/suspend/install, the
   requirement checks and the test databases (their execs carry it as their deadline). A
   phase still running at the cutoff is killed, and the run ends
   `VERDICT FAULT rc=2 ran=0 reason=deadline-<phase>` with a log line naming the phase, its
   share and the budget. rc 2 is what the gate string maps to 75: **NO_VERDICT, never red,
-  never green** (a killed build is `deadline-build`, never the candidate's rc 4).
-  `<phase>` ∈ `build | tag | sweep | up | install | requirements | testdb`.
+  never green**.
+  `<phase>` ∈ `tag | sweep | up | install | requirements | testdb`.
+* **No compile is metered.** While the workspace builds in place, neither `setup_cutoff`,
+  `deadline_at` nor the run's cap runs: both instants move later by the build's duration and
+  the cap is held, in a run with `--deadline` or without. The build is bounded only by
+  `SPIRA_TESTENV_BUILD_HANG_SECS`; cargo still running then is killed and the run ends
+  `VERDICT FAULT rc=2 reason=build-hang`, naming the guard and the elapsed seconds, never the
+  candidate's rc 4. The unit tier's compile inside `spira/unit-tests.sh` does not move
+  `deadline_at` any closer either, in both runners. The image and `spira-config` builds are
+  unreachable from a run: its `container up` passes `--no-build`.
 * `deadline_at = start + S`: the suite phase's hard cut (D7's mechanism, unchanged) is
   `deadline_at`, not "S after the suites start".
 * **A trial that judged nothing is not a pass.** When suites were runnable and every one of
@@ -806,7 +814,7 @@ slots before the §4.1 rules:
 `resolve, build, sweep, up, install, requirements, testdb, suites, post, teardown`
 (`up` covers claiming a spare). Written to the log line `phases: …`, `batch.meta` (`phases=`,
 `warm=`) and the `__batch__` suite-timing row (`setup_secs`, `phases`, `warm`, §3.4).
-`setup_secs` = the time from start to the first suite's launch. A trial cut at its setup share still writes its `__batch__` row, with `rc` 2 and the
+`setup_secs` = the time from start to the first suite's launch, less the host build and the admission waits that moved the deadline; the build's seconds are `runner.meta`'s `build_wall_s`. A trial cut at its setup share still writes its `__batch__` row, with `rc` 2 and the
 cut phase last in `phases`, so an overrun is visible to every reader of the family.
 
 ### 11.3 Decisions
@@ -816,8 +824,10 @@ cut phase last in `phases`, so an overrun is visible to every reader of the fami
   the point. Setup gets a share, not the whole budget, so a trial that spent 280 s in
   `podman run` cannot leave its suites 20 s and call the result a gate. A setup overrun is
   a harness fault (rc 2 → NO_VERDICT) because nothing about the branch was judged.
-  *Rejected:* raising the budget; letting setup run unbounded and subtracting it (the
-  overrun the bead exists to end).
+  A compile is not setup in this sense: its cost follows the candidate's blast radius, so it
+  runs outside the budget under the hang guard (§11.2).
+  *Rejected:* raising the budget; letting the rest of setup run unbounded and subtracting it
+  (the overrun the budget exists to end).
 * **D10 — a pre-booted, never-reused container per warm slot.** *Rejected:* one long-lived
   container reused across trials — isolation would then rest on a cleaning list (tmp, homes,
   user units, lingering processes, dolt servers, cargo volumes) that is only as good as its
@@ -1196,7 +1206,7 @@ starts the script, and the script exits 2 if that file is there and it cannot wr
 verdict. In the container the unit script also takes no `SPIRA_SUITE_TIMEOUT`, and in a mixed
 selection it runs as an exclusive suite, so nothing runs beside it unmetered. The compile hold is
 not reported as `slot_wait`. A `--deadline`
-still ends the run when it passes. The compile's seconds stay the unit record's `build_s`.
+does not count the compile either (§11.2). The compile's seconds stay the unit record's `build_s`.
 
 `testenv-cap` (a `watchd` daemon row) scans live runs and kills any past cap + 60 s (a suite-tier
 run also gets its load-wait bound on top, and every run its slot-wait bound) by pid, after

@@ -493,9 +493,10 @@ fn supervisor_command() -> Result<Command, String> {
     Ok(c)
 }
 
-/// Runs `script` in `profile` with `bwrap`, writing its output to `out`, cut at `deadline`.
+/// Runs `script` in `profile` with `bwrap`, writing its output to `out`, cut at `deadline`,
+/// which does not count what `compile` holds.
 /// Err: the sandbox could not be started at all (no bwrap, a refused namespace).
-pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>) -> Result<Ran, String> {
+pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>, compile: Option<&crate::unit::CompileTime>) -> Result<Ran, String> {
     fs::create_dir_all(&profile.target).map_err(|e| format!("cannot create {}: {e}", profile.target.display()))?;
     if let Some(c) = &profile.cache {
         fs::create_dir_all(&c.dir).map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
@@ -528,7 +529,7 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
             let _ = child.wait();
             return Ok(Ran { rc: None, secs: started.elapsed().as_secs(), timed_out: false, stopped: None });
         }
-        if deadline.is_some_and(|d| started.elapsed() >= d) {
+        if deadline.is_some_and(|d| started.elapsed() >= d + compile.map_or(Duration::ZERO, |c| c.total())) {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(Ran { rc: None, secs: started.elapsed().as_secs(), timed_out: true, stopped: None });
@@ -825,7 +826,7 @@ mod tests {
         let mut p = Profile::for_run(tree.path(), &root.path().join("t"), root.path(), home.path(), 1);
         p.cache = Some(Cache { dir: root.path().join(CACHE_DIR_NAME), sccache: system_paths::USR_BIN_TRUE.into() });
         let out = root.path().join("out");
-        let ran = run("bwrap", &p, &Path::new(TREE_MOUNT).join("probe.sh"), &out, Some(Duration::from_secs(60))).unwrap();
+        let ran = run("bwrap", &p, &Path::new(TREE_MOUNT).join("probe.sh"), &out, Some(Duration::from_secs(60)), None).unwrap();
         let text = fs::read_to_string(&out).unwrap();
         assert_eq!(ran.rc, Some(0), "{text}");
         let store = root.path().join(CACHE_DIR_NAME).display().to_string();
@@ -850,7 +851,7 @@ mod tests {
         let out = root.path().join("out");
         let runner = {
             let out = out.clone();
-            std::thread::spawn(move || run("bwrap", &p, &Path::new(TREE_MOUNT).join("stop.sh"), &out, Some(Duration::from_secs(60))))
+            std::thread::spawn(move || run("bwrap", &p, &Path::new(TREE_MOUNT).join("stop.sh"), &out, Some(Duration::from_secs(60)), None))
         };
         let supervisor = loop {
             let all: Vec<String> = fs::read_dir(system_paths::PROC).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.chars().all(|c| c.is_ascii_digit())).collect();

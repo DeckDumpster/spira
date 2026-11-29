@@ -66,7 +66,7 @@ pub enum BuildError {
     Failed(i32),
     /// cargo succeeded but wrote somewhere else (a target-dir override in config): rc 3.
     NoArtifacts(PathBuf),
-    /// cargo was killed at the trial's setup cutoff (DESIGN.md D9): rc 2, never the
+    /// cargo was killed at the cutoff it was given, the build's hang guard: rc 2, never the
     /// candidate's rc 4 — nothing about the branch was judged.
     Deadline,
     /// The box's compilation cache (sccache) is required and absent (sp-z61hj): rc 3, the

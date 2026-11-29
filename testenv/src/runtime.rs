@@ -68,6 +68,8 @@ pub struct ExecRequest {
     /// The batch's hard deadline (`--deadline`): past it the exec is killed like a timeout,
     /// but reports [`RC_DEADLINE`]. None = no deadline.
     pub deadline: Option<Instant>,
+    /// Compiling this exec does, which its `deadline` does not count.
+    pub compile: Option<crate::unit::CompileTime>,
     /// Where the combined stdout+stderr goes; the outcome carries it too.
     pub output: Option<PathBuf>,
 }
@@ -81,8 +83,13 @@ impl ExecRequest {
             argv: argv.iter().map(|s| s.to_string()).collect(),
             timeout: None,
             deadline: None,
+            compile: None,
             output: None,
         }
+    }
+    /// `deadline` as it stands now: later by whatever this exec has spent compiling.
+    pub fn live_deadline(&self) -> Option<Instant> {
+        live_deadline(self.deadline, self.compile.as_ref())
     }
     pub fn user(mut self, u: &str) -> Self {
         self.user = Some(u.into());
@@ -224,14 +231,28 @@ fn temp_output() -> PathBuf {
     ))
 }
 
+fn live_deadline(deadline: Option<Instant>, compile: Option<&crate::unit::CompileTime>) -> Option<Instant> {
+    deadline.map(|d| compile.map_or(d, |c| c.push(d)))
+}
+
 /// Run `cmd` with stdout+stderr into `out` (created), bounded by `timeout` and `deadline`;
 /// SIGTERM then, 10 s later, SIGKILL on expiry (rc 124), on the deadline (rc
 /// [`RC_DEADLINE`]; the timeout wins a tie) or on cancellation (rc 130).
 pub fn run_bounded(
-    mut cmd: Command,
+    cmd: Command,
     out: &Path,
     timeout: Option<Duration>,
     deadline: Option<Instant>,
+) -> i32 {
+    run_bounded_live(cmd, out, timeout, &|| deadline)
+}
+
+/// [`run_bounded`] with a deadline that may move while the child runs.
+fn run_bounded_live(
+    mut cmd: Command,
+    out: &Path,
+    timeout: Option<Duration>,
+    deadline: &dyn Fn() -> Option<Instant>,
 ) -> i32 {
     let file = match File::create(out) {
         Ok(f) => f,
@@ -261,7 +282,7 @@ pub fn run_bounded(
         match killed {
             None => {
                 let expired = timeout.is_some_and(|t| start.elapsed() >= t);
-                let cut = deadline.is_some_and(|d| Instant::now() >= d);
+                let cut = deadline().is_some_and(|d| Instant::now() >= d);
                 if expired || cut || cancelled() {
                     // SAFETY: signalling our own child by pid.
                     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
@@ -386,6 +407,38 @@ pub fn podman_exec_args(req: &ExecRequest) -> Vec<String> {
     a
 }
 
+/// One `podman exec`, cut at the request's deadline as it stands while the child runs.
+fn exec_via(podman: &str, req: &ExecRequest) -> ExecOutcome {
+    let mut cmd = Command::new(podman);
+    cmd.args(podman_exec_args(req));
+    let (path, temp) = match &req.output {
+        Some(p) => (p.clone(), false),
+        None => (temp_output(), true),
+    };
+    let mut rc = run_bounded_live(cmd, &path, req.timeout, &|| req.live_deadline());
+    let output = read_lossy(&path);
+    // sp-3azqi: podman's own exec lost the exit status — conmon's exit-file wait gave
+    // up under load, rc 255, the file named in its own error. Give it a little more
+    // patience than podman's CLI did (bounded by whatever's left of the batch's
+    // deadline, never past it) before calling the status genuinely lost: this removes
+    // the common case rather than merely relabeling it a fault downstream.
+    if rc == 255 {
+        if let Some(exit_file) = exec_wait_timeout_file(&output) {
+            let grace = match req.live_deadline() {
+                Some(d) => d.saturating_duration_since(Instant::now()).min(EXEC_WAIT_RECOVERY_GRACE),
+                None => EXEC_WAIT_RECOVERY_GRACE,
+            };
+            if let Some(real_rc) = recover_lost_exit(&exit_file, grace) {
+                rc = real_rc;
+            }
+        }
+    }
+    if temp {
+        let _ = fs::remove_file(&path);
+    }
+    ExecOutcome { rc, output }
+}
+
 impl ContainerRuntime for Podman {
     fn run_once(&self, req: &RunRequest) -> ExecOutcome {
         let mut cmd = Command::new("podman");
@@ -394,34 +447,7 @@ impl ContainerRuntime for Podman {
         ExecOutcome { rc, output: read_lossy(&req.output) }
     }
     fn exec(&self, req: &ExecRequest) -> ExecOutcome {
-        let mut cmd = Command::new("podman");
-        cmd.args(podman_exec_args(req));
-        let (path, temp) = match &req.output {
-            Some(p) => (p.clone(), false),
-            None => (temp_output(), true),
-        };
-        let mut rc = run_bounded(cmd, &path, req.timeout, req.deadline);
-        let output = read_lossy(&path);
-        // sp-3azqi: podman's own exec lost the exit status — conmon's exit-file wait gave
-        // up under load, rc 255, the file named in its own error. Give it a little more
-        // patience than podman's CLI did (bounded by whatever's left of the batch's
-        // deadline, never past it) before calling the status genuinely lost: this removes
-        // the common case rather than merely relabeling it a fault downstream.
-        if rc == 255 {
-            if let Some(exit_file) = exec_wait_timeout_file(&output) {
-                let grace = match req.deadline {
-                    Some(d) => d.saturating_duration_since(Instant::now()).min(EXEC_WAIT_RECOVERY_GRACE),
-                    None => EXEC_WAIT_RECOVERY_GRACE,
-                };
-                if let Some(real_rc) = recover_lost_exit(&exit_file, grace) {
-                    rc = real_rc;
-                }
-            }
-        }
-        if temp {
-            let _ = fs::remove_file(&path);
-        }
-        ExecOutcome { rc, output }
+        exec_via("podman", req)
     }
 
     fn inspect(&self, name: &str, format: &str) -> Option<String> {
@@ -557,6 +583,26 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
 
 #[cfg(test)]
 mod tests {
+    /// A stand-in for `podman exec` that outlives a deadline already 200 ms away.
+    fn exec_past_a_deadline(compile: Option<crate::unit::CompileTime>) -> i32 {
+        let d = testkit::TempDir::new("testenv-exec-live-deadline");
+        let podman = d.path().join("podman");
+        testkit::write_exe(&podman, "#!/bin/sh\nexec sleep 1\n");
+        let mut req = super::ExecRequest::new("c", &["x"]);
+        req.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
+        req.compile = compile;
+        super::exec_via(&podman.display().to_string(), &req).rc
+    }
+
+    #[test_id(tnbpppa)]
+    #[test]
+    fn an_execs_deadline_does_not_run_while_it_compiles() {
+        assert_eq!(exec_past_a_deadline(None), super::RC_DEADLINE, "control: the deadline kills a child that outlives it");
+        let compiling = crate::unit::CompileTime::default();
+        compiling.begin();
+        assert_eq!(exec_past_a_deadline(Some(compiling)), 0);
+    }
+
     #[test_id(tlxs0hc)]
     #[test]
     fn an_overlay_volume_names_its_own_layers() {

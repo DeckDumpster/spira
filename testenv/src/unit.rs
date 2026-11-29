@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The name callers use; the script that runs it is [`SCRIPT`].
@@ -61,18 +61,55 @@ fn empty_for_script(tree: &Path, rel: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// The time spent compiling so far, shared with whoever enforces a `--deadline`, which a
+/// compile does not spend.
+#[derive(Debug, Clone, Default)]
+pub struct CompileTime(Arc<Mutex<(Duration, Option<Instant>)>>);
+
+impl CompileTime {
+    pub(crate) fn begin(&self) {
+        self.0.lock().unwrap().1 = Some(Instant::now());
+    }
+
+    fn end(&self) {
+        let mut t = self.0.lock().unwrap();
+        if let Some(since) = t.1.take() {
+            t.0 += since.elapsed();
+        }
+    }
+
+    pub fn total(&self) -> Duration {
+        let t = self.0.lock().unwrap();
+        t.0 + t.1.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    /// `deadline`, moved later by the compiling done so far.
+    pub fn push(&self, deadline: Instant) -> Instant {
+        deadline + self.total()
+    }
+}
+
+impl PartialEq for CompileTime {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CompileTime {}
+
 /// What the container runner needs to start a [`BuildWatch`] on the thread that runs the script.
 #[derive(Clone)]
 pub struct BuildGuard {
     pub tree: PathBuf,
     pub hang: Duration,
     pub cap: crate::cap::Handle,
+    pub compile: CompileTime,
 }
 
 impl BuildGuard {
     pub fn watch(&self) -> Result<BuildWatch, String> {
         self.cap.clone().adopt();
-        hold_until_built(&self.tree, self.hang)
+        watch_compile(&self.tree, self.hang, self.compile.clone())
     }
 }
 
@@ -80,6 +117,10 @@ impl BuildGuard {
 /// running after `hang` cuts the run. Started as the script is: it empties any old marker, and
 /// a marker with something in it means the compile is over.
 pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, String> {
+    watch_compile(tree, hang, CompileTime::default())
+}
+
+fn watch_compile(tree: &Path, hang: Duration, compile: CompileTime) -> Result<BuildWatch, String> {
     empty_for_script(tree, BUILT_REL)?;
     let marker = tree.join(BUILT_REL);
     let (done, hung) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
@@ -87,9 +128,12 @@ pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, Strin
     let cap = crate::cap::handle();
     let held = crate::cap::hold();
     let began = Instant::now();
+    compile.begin();
+    let counted = compile.clone();
     let thread = std::thread::spawn(move || {
         // Counted before the release, so no reader sees this compile as queueing.
         let release = |held| {
+            counted.end();
             cap.compiled_for(began.elapsed());
             drop(held);
         };
@@ -117,7 +161,7 @@ pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, Strin
         }
         release(held);
     });
-    Ok(BuildWatch { done, hung, thread: Some(thread) })
+    Ok(BuildWatch { done, hung, thread: Some(thread), compile })
 }
 
 /// Lives as long as the script does.
@@ -125,9 +169,14 @@ pub struct BuildWatch {
     done: Arc<AtomicBool>,
     hung: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    compile: CompileTime,
 }
 
 impl BuildWatch {
+    pub fn compile(&self) -> CompileTime {
+        self.compile.clone()
+    }
+
     /// Ends the watch; whether it cut the run for a hung compile.
     pub fn finish(mut self) -> bool {
         self.stop();

@@ -944,7 +944,6 @@ impl Phases {
 /// `deadline-<phase>`: the VERDICT reason of a setup phase cut at its share (D9).
 fn deadline_reason(phase: &str) -> &'static str {
     match phase {
-        "build" => "deadline-build",
         "tag" => "deadline-tag",
         "up" => "deadline-up",
         "install" => "deadline-install",
@@ -1078,21 +1077,21 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     let t_batch = Instant::now();
     let load_start = timing::load1();
     // D9: under --deadline the budget is the whole trial's; setup gets its share of it.
-    // Cells: time spent waiting for an admission slot moves both later (sp-f4ig1,
-    // gate/DESIGN-admission.md §3.1) — the budget meters work, not queueing.
+    // Cells: an admission-slot wait and the host build move both later, and `excused` keeps
+    // their sum — the budget meters neither queueing nor compiling.
     let setup_cutoff = std::cell::Cell::new(
         args.deadline
             .map(|d| t_batch + Duration::from_millis(d * 1000 * s.setup_share / 100)),
     );
     let deadline_at = std::cell::Cell::new(args.deadline.map(|d| t_batch + Duration::from_secs(d)));
     let past_cutoff = || setup_cutoff.get().is_some_and(|c| Instant::now() >= c);
-    let shift = |waited: u64| {
-        if waited > 0 {
-            let by = Duration::from_secs(waited);
-            setup_cutoff.set(setup_cutoff.get().map(|c| c + by));
-            deadline_at.set(deadline_at.get().map(|c| c + by));
-        }
+    let excused = std::cell::Cell::new(Duration::ZERO);
+    let shift = |by: Duration| {
+        excused.set(excused.get() + by);
+        setup_cutoff.set(setup_cutoff.get().map(|c| c + by));
+        deadline_at.set(deadline_at.get().map(|c| c + by));
     };
+    let setup_so_far = || t_batch.elapsed().saturating_sub(excused.get()).as_secs();
     // HOST-WIDE ADMISSION (sp-f4ig1): the container, through teardown, takes a test slot.
     // Waiting never fails; it is said on stderr.
     let admit = |pool: admission::Pool| -> Option<admission::Guard> {
@@ -1144,7 +1143,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             &iso_utc(now_epoch()),
             &util::hostname(),
             &SuiteTimingRow {
-                setup_secs: Some(secs),
+                setup_secs: Some(setup_so_far()),
                 phases: Some(phases),
                 ..SuiteTimingRow::new(
                     &s.run_id,
@@ -1805,7 +1804,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         && !(deps.env)(admission::INHERIT_ENV).as_deref().is_some_and(admission::is_gate_token)
     {
         let Some(l) = admit(admission::Pool::Unit) else { return Finish::fault(2, "interrupted", 0) };
-        shift(l.waited);
+        shift(Duration::from_secs(l.waited));
         crate::telemetry::note_queue_wait("unit", l.waited);
         if l.waited > 0 {
             deps.log(&format!("queue-wait={}s pool=unit", l.waited));
@@ -1860,17 +1859,18 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     } else if unit_tests_only {
         deps.log("--tests: no workspace build and no install — the unit tier builds the crates that hold the named tests, and their test-bins, in the container");
     } else {
+        // No budget meters a compile: the run's cap stands still and only the hang guard ends it.
+        let compiling = cap::hold();
         let build_started = Instant::now();
-        let built = build(args, deps, &wt.path, br, &artifacts, setup_cutoff.get());
-        build_wall_secs = build_started.elapsed().as_secs();
+        let built = build(args, deps, &wt.path, br, &artifacts, Duration::from_secs(s.build_hang_secs));
+        let build_took = build_started.elapsed();
+        cap::handle().compiled_for(build_took);
+        drop(compiling);
+        build_wall_secs = build_took.as_secs();
         if let Some(fin) = built {
-            if fin.reason == Some(deadline_reason("build")) {
-                share_note("build", &ph);
-            }
             return fin;
         }
-        // A cold build is not the container's share: the clock for boot and tests starts after it.
-        shift(build_wall_secs);
+        shift(build_took);
     }
     if cancelled() {
         return Finish::fault(2, "interrupted", 0);
@@ -1880,7 +1880,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     }
     ph.mark("build");
     let Some(_test_lease) = admit(admission::Pool::Test) else { return Finish::fault(2, "interrupted", 0) };
-    shift(_test_lease.waited);
+    shift(Duration::from_secs(_test_lease.waited));
     crate::telemetry::note_queue_wait("test", _test_lease.waited);
     if _test_lease.waited > 0 {
         deps.log(&format!("queue-wait={}s pool=test", _test_lease.waited));
@@ -2301,7 +2301,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         share_note("testdb", &ph);
         return Finish::fault(2, deadline_reason("testdb"), 0);
     }
-    let setup_secs = t_batch.elapsed().as_secs();
+    let setup_secs = setup_so_far();
 
     // ---- schedule ------------------------------------------------------------------
     let meminfo = util::read(&format!("{}/meminfo", system_paths::PROC));
@@ -2443,6 +2443,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             tree: wt.path.clone(),
             hang: Duration::from_secs(s.build_hang_secs),
             cap: cap::handle(),
+            compile: Default::default(),
         }),
     };
     if let (Some(d), Some(left)) = (args.deadline, cfg.deadline) {
@@ -3106,7 +3107,7 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
             return Finish::fault(2, "unit-built-marker", 0);
         }
     };
-    let ran = match crate::sandbox::run(&bwrap(), &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs)) {
+    let ran = match crate::sandbox::run(&bwrap(), &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs), Some(&building.compile())) {
         Ok(r) => r,
         Err(e) => {
             deps.log(&format!("unit-tests: runner=sandbox could not start: {e}"));
@@ -3231,7 +3232,7 @@ fn build(
     wt: &Path,
     br: &str,
     artifacts: &Path,
-    cutoff: Option<Instant>,
+    hang: Duration,
 ) -> Option<Finish> {
     if args.with_bins {
         deps.log("--with-bins: accepted as an alias (the workspace is always built); profile release unless --profile says otherwise");
@@ -3241,7 +3242,8 @@ fn build(
         args.profile,
         artifacts.display()
     ));
-    match deps.builder.build(wt, &args.profile, cutoff) {
+    let began = Instant::now();
+    match deps.builder.build(wt, &args.profile, Some(began + hang)) {
         Ok(d) => deps.log(&format!(
             "build {:.1}s — artifacts {}",
             d.as_secs_f64(),
@@ -3263,8 +3265,13 @@ fn build(
             return Some(Finish::fault(3, "no-build-cache", 0));
         }
         Err(BuildError::Deadline) => {
-            stderr("batch: cargo was still building at the trial's setup cutoff — killed; this is not the candidate's build failure");
-            return Some(Finish::fault(2, "deadline-build", 0));
+            deps.log(&format!(
+                "batch: cargo was still building at the {}s hang guard ({}) after {}s — a hang, not the candidate's build failure",
+                hang.as_secs(),
+                crate::unit::HANG_KEY,
+                began.elapsed().as_secs()
+            ));
+            return Some(Finish::fault(2, crate::unit::BUILD_HANG, 0));
         }
         Err(BuildError::Cancelled) => {
             stderr("batch: interrupted — cargo was still building");
