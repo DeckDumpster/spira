@@ -1,14 +1,131 @@
 //! The post-commit drains of the main file: what a commit leaves for later, run on the writer
-//! connection. Nothing here moves the head or writes the log, so no answer waits on it: on its
-//! own thread a pass gives the writer up to a commit that wants it, and a later pass redoes
-//! what the ended statement rolled back.
+//! connection. Nothing here moves the head or writes the log, so no answer waits on it. On its
+//! own thread each drain takes the writer for one step and lets it go; a step is ended once it
+//! outlives [`STEP_BUDGET`] or, in a pass that yields, once a commit wants the writer. A later
+//! step redoes what the ended statement rolled back.
 
 use super::*;
 
-/// What one pass did: whether any drain had work, and whether it gave the writer up.
-pub(crate) struct Passed {
-    pub(crate) drained: bool,
+/// What one pass on the drain thread did.
+struct Passed {
+    /// Whether the pass could give the writer up to a waiting commit.
+    yields: bool,
     gave_up: bool,
+    steps: Vec<StepNote>,
+}
+
+impl Passed {
+    fn out_of_time(&self) -> bool {
+        self.steps.iter().any(|s| s.cut == Some(Cut::OutOfTime))
+    }
+
+    /// The line a pass whose holds add up to [`SLOW_PASS`] or more is reported with.
+    fn slow_line(&self, path: &Path, wall_ms: u64) -> Option<String> {
+        let total: u64 = self.steps.iter().map(|s| s.held_ms).sum();
+        if u128::from(total) < SLOW_PASS.as_millis() {
+            return None;
+        }
+        let longest = self.steps.iter().map(|s| s.held_ms).max().unwrap_or(0);
+        let yields = if self.yields { "yes" } else { "no" };
+        let steps: Vec<String> = self
+            .steps
+            .iter()
+            .map(|s| {
+                let cut = match s.cut {
+                    None => "",
+                    Some(Cut::OutOfTime) => " (cut: out of time)",
+                    Some(Cut::Wanted) => " (cut: a commit waiting)",
+                };
+                format!("{} {} ms {} rows{cut}", s.drain.name(), s.held_ms, s.rows)
+            })
+            .collect();
+        Some(format!(
+            "{} sqlite-drain: {}: a drain pass held the writer {total} ms, at most {longest} ms at once; could yield: {yields}; {}",
+            utc(wall_ms),
+            path.display(),
+            steps.join(", ")
+        ))
+    }
+}
+
+fn utc(ms: u64) -> String {
+    let (y, m, d) = dated::civil_from_days(dated::day_of(ms));
+    let in_day = ms % dated::DAY_MS;
+    let (h, min, s, milli) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1_000 % 60, in_day % 1_000);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{milli:03}Z")
+}
+
+struct StepNote {
+    drain: Drain,
+    held_ms: u64,
+    rows: u64,
+    cut: Option<Cut>,
+}
+
+/// Why a step's running statement was ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cut {
+    OutOfTime,
+    Wanted,
+}
+
+#[derive(Clone, Copy)]
+enum Drain {
+    Receipts,
+    Events,
+    Versions,
+    Pages,
+}
+
+impl Drain {
+    const ALL: [Drain; 4] = [Drain::Receipts, Drain::Events, Drain::Versions, Drain::Pages];
+
+    fn name(self) -> &'static str {
+        match self {
+            Drain::Receipts => "receipts",
+            Drain::Events => "events",
+            Drain::Versions => "versions",
+            Drain::Pages => "pages",
+        }
+    }
+
+    /// The most rows, or free pages, one step takes.
+    fn most(self) -> usize {
+        match self {
+            Drain::Pages => usize::try_from(VACUUM_PAGES_PER_COMMIT).unwrap_or(1),
+            _ => DRAIN_PER_COMMIT,
+        }
+    }
+}
+
+/// What one step did: whether its drain had work, and the rows or pages it took.
+#[derive(Default)]
+struct Took {
+    worked: bool,
+    rows: u64,
+}
+
+/// How many rows each drain's next step takes: fewer once a step runs long, more again while
+/// they are quick. The time cut cannot end a commit or a blocked page read, so a slow disk is
+/// met by asking it for less.
+struct Pace([usize; 4]);
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace(Drain::ALL.map(Drain::most))
+    }
+}
+
+impl Pace {
+    fn learn(&mut self, drain: Drain, held_ms: u64, worked: bool, cut: Option<Cut>) {
+        let batch = &mut self.0[drain as usize];
+        let budget = STEP_BUDGET.as_millis() as u64;
+        if cut == Some(Cut::OutOfTime) || held_ms > budget {
+            *batch = (*batch / 4).max(1);
+        } else if worked && cut.is_none() && held_ms < budget / 4 {
+            *batch = (*batch * 2).min(drain.most());
+        }
+    }
 }
 
 pub(crate) struct Drains {
@@ -28,7 +145,11 @@ pub(crate) struct Drains {
     /// Rows the drains have examined since [`SqliteBackend::take_drain_rows`].
     pub(crate) rows: AtomicU64,
     pub(crate) probe: Option<DrainProbe>,
+    /// The clock a step's time budget runs on.
+    pub(crate) clock: Arc<dyn Clock>,
     pub(crate) commits_waiting: AtomicUsize,
+    /// Commits that have been given the writer.
+    pub(crate) commits_admitted: AtomicU64,
     pub(crate) yielded: AtomicU64,
     pub(crate) state: Mutex<DrainState>,
     pub(crate) wake: Condvar,
@@ -42,50 +163,114 @@ pub(crate) struct DrainState {
     passes: u64,
 }
 
-/// Passes in a row that may give the writer up. The next one keeps it to the end, so commits
-/// that never stop arriving cannot keep the drains from ever finishing.
+/// Passes in a row that may give the writer up. The next one drains even with a commit waiting,
+/// so commits that never stop arriving cannot keep the drains from ever finishing.
 const MAX_YIELDS_IN_A_ROW: u32 = 8;
 
-/// A pass that holds the writer longer than this says which drain the time went to.
+/// The longest one step means to hold the writer: well inside the deadline a queued commit is
+/// cut at. A step of one row is never ended for time, so every drain advances on any disk.
+const STEP_BUDGET: Duration = Duration::from_millis(100);
+
+/// A pass whose holds add up to this says which drain the time went to.
 const SLOW_PASS: Duration = Duration::from_millis(500);
 
-/// VM steps between the looks a running drain statement takes.
-const PROGRESS_STEPS_PER_LOOK: i32 = 100;
+/// VM steps between the looks a running drain statement takes: a row or two, since one step can
+/// read a page from disk.
+const PROGRESS_STEPS_PER_LOOK: i32 = 20;
+
+/// The most one-millisecond waits a no-yield pass spends, between two steps, for a waiting
+/// commit to take the writer: the mutex would otherwise let the pass take it straight back.
+const ADMIT_LOOKS: u32 = 20;
 
 impl Drains {
-    /// Every drain once, in turn. With `yields`, the running statement is ended, and the rest
-    /// are left, once a commit waits for the writer.
-    pub(crate) fn pass(self: &Arc<Self>, w: &mut Writer, now: u64, yields: bool) -> Passed {
+    /// Every drain once, inside the commit that owes them, with the writer it already holds.
+    /// Whether any had work.
+    pub(crate) fn drain_inline(&self, w: &mut Writer, now: u64) -> bool {
         if let Some(probe) = &self.probe {
             probe();
         }
+        Drain::ALL.into_iter().fold(false, |worked, drain| self.run_drain(drain, w, now, drain.most()).worked | worked)
+    }
+
+    /// One step of every drain, the writer taken and let go for each. With `yields`, the running
+    /// statement is ended, and the rest are left, once a commit waits for the writer.
+    fn pass(self: &Arc<Self>, writer: &WriterLock, wall: &dyn Clock, yields: bool, pace: &mut Pace) -> Passed {
+        let mut passed = Passed { yields, gave_up: false, steps: Vec::new() };
+        for (i, drain) in Drain::ALL.into_iter().enumerate() {
+            let mut w = writer.lock();
+            let began = self.clock.now_ms();
+            if i == 0 {
+                if let Some(probe) = &self.probe {
+                    probe();
+                }
+            }
+            if yields && self.wanted() {
+                passed.gave_up = true;
+                break;
+            }
+            let batch = pace.0[drain as usize];
+            let (took, cut) = self.step(drain, &mut w, wall.now_ms(), batch, began, yields);
+            let held_ms = self.clock.now_ms().saturating_sub(began);
+            let admitted = self.commits_admitted.load(Ordering::SeqCst);
+            drop(w);
+            pace.learn(drain, held_ms, took.worked, cut);
+            passed.steps.push(StepNote { drain, held_ms, rows: took.rows, cut });
+            if cut == Some(Cut::Wanted) {
+                passed.gave_up = true;
+                break;
+            }
+            self.admit(admitted);
+        }
+        passed
+    }
+
+    /// One drain of at most `batch`, its statements ended as [`Cut`] says.
+    fn step(self: &Arc<Self>, drain: Drain, w: &mut Writer, now: u64, batch: usize, began: u64, yields: bool) -> (Took, Option<Cut>) {
         let me = self.clone();
-        let gave_up = Arc::new(AtomicBool::new(false));
-        let ended = gave_up.clone();
+        let ended = Arc::new(Mutex::new(None));
+        let why = ended.clone();
         w.conn.progress_handler(
             PROGRESS_STEPS_PER_LOOK,
             Some(move || {
                 if let Some(probe) = &me.probe {
                     probe();
                 }
-                let end = yields && me.wanted();
-                if end {
-                    ended.store(true, Ordering::SeqCst);
+                let cut = if yields && me.wanted() {
+                    Some(Cut::Wanted)
+                } else if batch > 1 && me.clock.now_ms().saturating_sub(began) >= STEP_BUDGET.as_millis() as u64 {
+                    Some(Cut::OutOfTime)
+                } else {
+                    None
+                };
+                if cut.is_some() {
+                    *lock(&why) = cut;
                 }
-                end
+                cut.is_some()
             }),
         );
-        let drains: [&dyn Fn(&mut Writer) -> bool; 4] = [&|w| self.drain_receipts(w, now), &|w| self.drain_events(w, now), &|w| self.drain_versions(w), &|w| self.reclaim_pages(w)];
-        let mut drained = false;
-        for drain in drains {
-            if yields && self.wanted() {
-                gave_up.store(true, Ordering::SeqCst);
-                break;
-            }
-            drained |= drain(w);
-        }
+        let took = self.run_drain(drain, w, now, batch);
         w.conn.progress_handler(0, None::<fn() -> bool>);
-        Passed { drained, gave_up: gave_up.load(Ordering::SeqCst) }
+        let cut = *lock(&ended);
+        (took, cut)
+    }
+
+    fn run_drain(&self, drain: Drain, w: &mut Writer, now: u64, batch: usize) -> Took {
+        match drain {
+            Drain::Receipts => self.drain_receipts(w, now, batch),
+            Drain::Events => self.drain_events(w, now, batch),
+            Drain::Versions => self.drain_versions(w, batch),
+            Drain::Pages => self.reclaim_pages(w, batch),
+        }
+    }
+
+    /// Waits, briefly, until a commit waiting for the writer has been given it.
+    fn admit(&self, admitted: u64) {
+        for _ in 0..ADMIT_LOOKS {
+            if !self.wanted() || self.commits_admitted.load(Ordering::SeqCst) != admitted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn wanted(&self) -> bool {
@@ -114,6 +299,7 @@ impl Drains {
     /// Runs on the drain thread until [`Drains::stop`]: one pass for the commits since the last.
     pub(crate) fn run(self: Arc<Self>, writer: Arc<WriterLock>, wall: Arc<dyn Clock>, path: PathBuf) {
         let mut in_a_row = 0;
+        let mut pace = Pace::default();
         loop {
             {
                 let mut s = lock(&self.state);
@@ -125,37 +311,35 @@ impl Drains {
                 }
                 s.owed = false;
             }
-            let mut w = writer.lock();
-            let began = std::time::Instant::now();
-            if self.pass(&mut w, wall.now_ms(), in_a_row < MAX_YIELDS_IN_A_ROW).gave_up {
+            let passed = self.pass(&writer, &*wall, in_a_row < MAX_YIELDS_IN_A_ROW, &mut pace);
+            if passed.gave_up {
                 in_a_row += 1;
                 self.yielded.fetch_add(1, Ordering::SeqCst);
-            } else {
+            } else if passed.yields || !passed.out_of_time() {
+                // A no-yield pass that ran out of time keeps its turn: it has yet to drain.
                 in_a_row = 0;
             }
-            drop(w);
             lock(&self.state).passes += 1;
             self.wake_passed.notify_all();
-            let held = began.elapsed();
-            if held >= SLOW_PASS {
-                eprintln!("sqlite-drain: {}: a drain pass held the writer {} ms", path.display(), held.as_millis());
+            if let Some(line) = passed.slow_line(&path, wall.now_ms()) {
+                eprintln!("{line}");
             }
         }
     }
 
-    /// Deletes up to [`DRAIN_PER_COMMIT`] receipts from the main file once all of them are a
+    /// Deletes up to `batch` receipts from the main file once all of them are a
     /// day old: a key-range delete that writes no log entry and does not move the head. A
     /// failure is retried by the next commit.
-    fn drain_receipts(&self, w: &mut Writer, now: u64) -> bool {
+    fn drain_receipts(&self, w: &mut Writer, now: u64, batch: usize) -> Took {
         let due = self.receipts_from_at.saturating_add(state_store::REQUEST_TTL_SECS * 1_000);
         if !self.day_receipts || now < due || self.receipts_drained.load(Ordering::SeqCst) {
-            return false;
+            return Took::default();
         }
         let lo = state_store::REQUESTS_PREFIX.as_bytes();
         let hi = successor(lo);
         let drained = (|| {
             let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let n = i64::try_from(DRAIN_PER_COMMIT).unwrap_or(i64::MAX);
+            let n = i64::try_from(batch).unwrap_or(i64::MAX);
             let latest = exec(
                 &tx,
                 "DELETE FROM latest WHERE key IN (SELECT key FROM latest WHERE key >= ?1 AND key < ?2 LIMIT ?3)",
@@ -168,60 +352,62 @@ impl Drains {
                 params![lo, hi, n],
             )?;
             tx.commit().map_err(db)?;
-            Ok::<bool, Error>(latest < DRAIN_PER_COMMIT && versions < DRAIN_PER_COMMIT)
+            Ok::<(bool, usize), Error>((latest < batch && versions < batch, latest + versions))
         })();
-        if drained == Ok(true) {
+        if matches!(drained, Ok((true, _))) {
             self.receipts_drained.store(true, Ordering::SeqCst);
         }
-        true
+        Took { worked: true, rows: drained.map_or(0, |(_, rows)| rows as u64) }
     }
 
-    /// Deletes up to [`DRAIN_PER_COMMIT`] rows of the legacy `versions` table, which nothing
+    /// Deletes up to `batch` rows of the legacy `versions` table, which nothing
     /// reads: no log entry, the head unmoved. A failure is retried by the next commit.
-    fn drain_versions(&self, w: &mut Writer) -> bool {
+    fn drain_versions(&self, w: &mut Writer, batch: usize) -> Took {
         if !self.day_receipts || self.versions_drained.load(Ordering::SeqCst) {
-            return false;
+            return Took::default();
         }
         let drained = (|| {
             let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let n = i64::try_from(DRAIN_PER_COMMIT).unwrap_or(i64::MAX);
+            let n = i64::try_from(batch).unwrap_or(i64::MAX);
             let gone = exec(&tx, "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions LIMIT ?1)", params![n])?;
             tx.commit().map_err(db)?;
-            Ok::<bool, Error>(gone < DRAIN_PER_COMMIT)
+            Ok::<(bool, usize), Error>((gone < batch, gone))
         })();
-        if drained == Ok(true) {
+        if matches!(drained, Ok((true, _))) {
             self.versions_drained.store(true, Ordering::SeqCst);
         }
-        true
+        Took { worked: true, rows: drained.map_or(0, |(_, rows)| rows as u64) }
     }
 
-    /// Returns up to [`VACUUM_PAGES_PER_COMMIT`] free pages to the filesystem; a no-op on a file
+    /// Returns up to `batch` free pages to the filesystem; a no-op on a file
     /// created without `auto_vacuum=INCREMENTAL`. A failure is retried by the next commit.
-    fn reclaim_pages(&self, w: &mut Writer) -> bool {
+    fn reclaim_pages(&self, w: &mut Writer, batch: usize) -> Took {
         if !self.day_receipts || !self.incremental {
-            return false;
+            return Took::default();
         }
-        let mut reclaimed = false;
+        let mut took = Took::default();
         let _ = (|| {
-            let free: i64 = w.conn.pragma_query_value(None, "freelist_count", |r| r.get(0))?;
+            let free_pages = |conn: &Connection| conn.pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0));
+            let free = free_pages(&w.conn)?;
             if free == 0 {
                 return Ok(());
             }
-            reclaimed = true;
-            let mut stmt = w.conn.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES_PER_COMMIT})"))?;
+            took.worked = true;
+            let mut stmt = w.conn.prepare(&format!("PRAGMA incremental_vacuum({batch})"))?;
             let mut rows = stmt.query([])?;
             while rows.next()?.is_some() {}
+            took.rows = u64::try_from(free - free_pages(&w.conn)?).unwrap_or(0);
             Ok::<(), rusqlite::Error>(())
         })();
-        reclaimed
+        took
     }
 
-    /// Deletes up to [`DRAIN_PER_COMMIT`] events from the main file, oldest first, while they are
+    /// Deletes up to `batch` events from the main file, oldest first, while they are
     /// older than the retention window: no log entry, the head unmoved. A failure is retried by
     /// the next commit.
-    fn drain_events(&self, w: &mut Writer, now: u64) -> bool {
+    fn drain_events(&self, w: &mut Writer, now: u64, batch: usize) -> Took {
         if !self.day_receipts || self.events_drained.load(Ordering::SeqCst) || now < self.events_due.load(Ordering::SeqCst) {
-            return false;
+            return Took::default();
         }
         let rows_before = self.rows.load(Ordering::Relaxed);
         let cutoff = now.saturating_sub(state_store::gc::EVENT_WINDOW_MS);
@@ -229,14 +415,14 @@ impl Drains {
         let hi = successor(lo);
         let outcome = (|| {
             let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let page = event_page(&tx, lo, hi.as_deref(), DRAIN_PER_COMMIT)?;
+            let page = event_page(&tx, lo, hi.as_deref(), batch)?;
             self.rows.fetch_add(page.len() as u64, Ordering::Relaxed);
             if page.is_empty() {
-                return Ok::<Drain, Error>(Drain::Empty);
+                return Ok::<Events, Error>(Events::Empty);
             }
             let unstamped_age = match page.iter().find_map(|(_, v)| recorded_at(v)) {
                 Some(at) => Some(at),
-                None if page.len() < DRAIN_PER_COMMIT => None,
+                None if page.len() < batch => None,
                 None if lock(&self.events_stamped).as_ref().is_some_and(|(k, _)| page[page.len() - 1].0 < *k) => {
                     lock(&self.events_stamped).as_ref().map(|(_, at)| *at)
                 }
@@ -246,7 +432,7 @@ impl Drains {
                         c.push(0);
                         c
                     });
-                    match first_stamped_from(&tx, resume, hi.as_deref(), DRAIN_PER_COMMIT, &self.rows)? {
+                    match first_stamped_from(&tx, resume, hi.as_deref(), batch, &self.rows)? {
                         Scan::Found(k, at) => {
                             set_stamped_found(&tx, &k, at)?;
                             *lock(&self.events_stamped) = Some((k, at));
@@ -257,7 +443,7 @@ impl Drains {
                             set_scan_from(&tx, Some(&cursor))?;
                             tx.commit().map_err(db)?;
                             *lock(&self.events_scan_from) = Some(cursor);
-                            return Ok(Drain::More);
+                            return Ok(Events::More);
                         }
                     }
                 }
@@ -281,7 +467,12 @@ impl Drains {
             }
             if let Some(last) = last {
                 exec(&tx, "DELETE FROM latest WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
-                exec(&tx, "DELETE FROM versions WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
+                // A key may hold many legacy versions; what is left here `drain_versions` takes.
+                exec(
+                    &tx,
+                    "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE key >= ?1 AND key <= ?2 LIMIT ?3)",
+                    params![lo, last, i64::try_from(batch).unwrap_or(i64::MAX)],
+                )?;
             }
             if let Some(due) = blocked_at {
                 set_meta(&tx, EVENTS_DUE, due.max(now.saturating_add(1)))?;
@@ -291,16 +482,17 @@ impl Drains {
                 *lock(&self.events_scan_from) = None;
             }
             Ok(match blocked_at {
-                Some(due) => Drain::Waiting(due),
-                None => Drain::More,
+                Some(due) => Events::Waiting(due),
+                None => Events::More,
             })
         })();
         match outcome {
-            Ok(Drain::Empty) => self.events_drained.store(true, Ordering::SeqCst),
-            Ok(Drain::Waiting(due)) => self.events_due.store(due.max(now.saturating_add(1)), Ordering::SeqCst),
-            Ok(Drain::More) | Err(_) => {}
+            Ok(Events::Empty) => self.events_drained.store(true, Ordering::SeqCst),
+            Ok(Events::Waiting(due)) => self.events_due.store(due.max(now.saturating_add(1)), Ordering::SeqCst),
+            Ok(Events::More) | Err(_) => {}
         }
-        self.rows.load(Ordering::Relaxed) > rows_before
+        let rows = self.rows.load(Ordering::Relaxed).saturating_sub(rows_before);
+        Took { worked: rows > 0, rows }
     }
 }
 
@@ -423,6 +615,102 @@ mod tests {
         committing(&b, "live/kept").recv_timeout(CAP).unwrap().unwrap();
         b.0.drains.await_pass(u64::from(MAX_YIELDS_IN_A_ROW), CAP).unwrap();
         assert_eq!(legacy_rows(&path), 0);
+    }
+
+    #[test_id(t1nb2k6)]
+    #[test]
+    fn a_slow_pass_line_names_its_time_each_drains_time_and_rows_and_whether_it_could_yield() {
+        let step = |drain, held_ms, rows, cut| StepNote { drain, held_ms, rows, cut };
+        let passed = Passed {
+            yields: false,
+            gave_up: false,
+            steps: vec![step(Drain::Receipts, 12, 500, None), step(Drain::Events, 480, 0, Some(Cut::OutOfTime)), step(Drain::Versions, 8, 31, None)],
+        };
+        assert_eq!(
+            passed.slow_line(Path::new("/s.db"), 1_700_000_000_042).as_deref(),
+            Some("2023-11-14T22:13:20.042Z sqlite-drain: /s.db: a drain pass held the writer 500 ms, at most 480 ms at once; could yield: no; receipts 12 ms 500 rows, events 480 ms 0 rows (cut: out of time), versions 8 ms 31 rows")
+        );
+        let quick = Passed { yields: true, gave_up: false, steps: vec![step(Drain::Receipts, 499, 1, None)] };
+        assert_eq!(quick.slow_line(Path::new("/s.db"), 0), None);
+    }
+
+    #[test_id(t710dlj)]
+    #[test]
+    fn a_drain_asks_for_less_once_a_step_runs_long_and_for_more_once_steps_are_quick() {
+        let mut pace = Pace::default();
+        let mut after = |held_ms, cut| {
+            pace.learn(Drain::Versions, held_ms, true, cut);
+            pace.0[Drain::Versions as usize]
+        };
+        let slow = [after(100, Some(Cut::OutOfTime)), after(101, None), after(5, Some(Cut::Wanted)), after(60, None)];
+        assert_eq!(slow, [125, 31, 31, 31]);
+        assert_eq!([after(5, None), after(5, None), after(5, None), after(5, None), after(5, None)], [62, 124, 248, 496, 500]);
+    }
+
+    /// What one look at a running drain costs on the slow disk these tests simulate.
+    const SLOW_LOOK_MS: u64 = 200;
+    /// lc-serve's request deadline: a commit queued behind a longer hold is cut.
+    const REQUEST_DEADLINE: Duration = Duration::from_millis(1000);
+
+    /// Every hold the drain thread took across `passes` passes of a store on a slow disk, with
+    /// the legacy rows left. With `commit_always_waiting`, only the no-yield passes drain.
+    fn drain_holds_on_a_slow_disk(name: &str, commit_always_waiting: bool, passes: u64) -> (Vec<Duration>, i64) {
+        let _turn = crate::writer::stamping_tests();
+        let dir = testkit::TempDir::new(name);
+        let path = dir.path().join("s.db");
+        store_owing_a_drain(&path);
+        let clock = runtime::ports::VirtualClock::new(0);
+        let disk = clock.clone();
+        let (held_tx, held) = mpsc::channel();
+        let held_tx = Mutex::new(held_tx);
+        let holds = WriterHoldReport {
+            over: Duration::ZERO,
+            report: Arc::new(move |h| {
+                if h.verb == "sqlite-drain" {
+                    let _ = lock(&held_tx).send(h.held);
+                }
+            }),
+        };
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            drain_on_own_thread: true,
+            drain_probe: Some(Arc::new(move || {
+                disk.advance(SLOW_LOOK_MS);
+            })),
+            writer_holds: Some(holds),
+            clock: Arc::new(clock),
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        if commit_always_waiting {
+            b.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
+        }
+        for pass in 0..passes {
+            committing(&b, "live/slow").recv_timeout(CAP).unwrap().unwrap();
+            b.0.drains.await_pass(pass, CAP).expect("the commit owes a pass");
+        }
+        let left = legacy_rows(&path);
+        drop(b);
+        (held.try_iter().collect(), left)
+    }
+
+    #[test_id(tqzv72a)]
+    #[test]
+    fn no_drain_hold_on_a_slow_disk_reaches_the_request_deadline_and_the_drain_still_advances() {
+        let (holds, left) = drain_holds_on_a_slow_disk("sqlite-drain-slow-disk", false, 12);
+        assert!(holds.iter().all(|h| *h < REQUEST_DEADLINE), "{holds:?}");
+        assert!(left < 400, "no row was drained: {holds:?}");
+    }
+
+    #[test_id(tkcecli)]
+    #[test]
+    fn the_no_yield_pass_on_a_slow_disk_is_bounded_too() {
+        let passes = u64::from(MAX_YIELDS_IN_A_ROW) + 12;
+        let (holds, left) = drain_holds_on_a_slow_disk("sqlite-drain-slow-floor", true, passes);
+        assert!(holds.iter().all(|h| *h < REQUEST_DEADLINE), "{holds:?}");
+        assert!(left < 400, "no row was drained: {holds:?}");
     }
 
     #[test_id(tu5mu3y)]
