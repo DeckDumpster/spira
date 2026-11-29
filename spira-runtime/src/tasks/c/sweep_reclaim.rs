@@ -32,8 +32,8 @@
 //!   because `/proc/<pid>/fd` names a unix socket by inode and its holder would look absent. Plain files
 //!   are not candidates.
 //! - `logs` is a stat, and nothing more, of each log target that is a regular file. The targets are the files
-//!   directly in `SPIRA_RUN` that a `*.service` file of the unit dir (`install::orchestrate::default_unit_dir`)
-//!   appends to (`reclaim::unit_log_targets`), and `SPIRA_RUN/reconciler.log`. No other file is ever a target.
+//!   directly in `SPIRA_RUN` that a `*.service` file of the unit dir (`SPIRA_UNIT_DIR`, else
+//!   `install::orchestrate::default_unit_dir`) appends to (`reclaim::unit_log_targets`), and `SPIRA_RUN/reconciler.log`. No other file is ever a target.
 //!
 //! This reads the host, not a store: the host's own filesystem decides liveness.
 //!
@@ -319,6 +319,10 @@ fn cache_dir(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Option<std:
 
 impl Pinned {
     pub fn read(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Pinned, String> {
+        Self::read_with(get, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+    }
+
+    fn read_with(get: &dyn Fn(&str) -> Result<String, String>, env: &dyn Fn(&str) -> Option<String>) -> Result<Pinned, String> {
         let dir = |k: &str| get(k).map(|v| Some(v.trim().to_string()).filter(|v| !v.is_empty()).map(std::path::PathBuf::from));
         let num = |k: &str| get(k).and_then(|v| v.trim().parse::<u64>().map_err(|_| format!("{k} must be a whole number, got {v:?}")));
         Ok(Pinned {
@@ -326,7 +330,8 @@ impl Pinned {
             tmp_root: dir(TMP_ROOT_KEY)?,
             tmp_idle_secs: num(TMP_IDLE_KEY)? * 3_600,
             run_dir: dir("SPIRA_RUN")?.filter(|d| d.is_absolute()),
-            unit_dir: install::orchestrate::default_unit_dir(&|k| std::env::var(k).ok()),
+            // The installer's order: units installed under the override are not in the default dir.
+            unit_dir: env("SPIRA_UNIT_DIR").map(Into::into).or_else(|| install::orchestrate::default_unit_dir(env)),
             log_cap_bytes: num(LOG_CAP_KEY)? * MIB,
             log_keep: num(LOG_KEEP_KEY)?,
         })
@@ -543,6 +548,17 @@ mod tests {
     #[test]
     fn no_root_and_no_run_dir_trims_nothing() {
         assert_eq!(read(&[]).cache_dir, None);
+    }
+
+    #[test_id(t2egp3v)]
+    #[test]
+    fn the_log_cap_reads_its_keys_and_the_units_come_from_where_the_installer_put_them() {
+        let get = |k: &str| Ok(match k { "SPIRA_RUN" => "/r".into(), LOG_CAP_KEY => "3".into(), LOG_KEEP_KEY => "5".into(), k if is_number(k) => "1".into(), _ => String::new() });
+        let read = |vars: &[(&str, &str)]| Pinned::read_with(&get, &|k| vars.iter().find(|v| v.0 == k).map(|v| v.1.to_string())).unwrap();
+        let p = read(&[("HOME", "/h")]);
+        assert_eq!((p.run_dir.as_deref(), p.log_cap_bytes, p.log_keep), (Some(std::path::Path::new("/r")), 3 << 20, 5));
+        assert_eq!(p.unit_dir.as_deref(), Some(std::path::Path::new("/h/.config/systemd/user")));
+        assert_eq!(read(&[("HOME", "/h"), ("SPIRA_UNIT_DIR", "/u")]).unit_dir.as_deref(), Some(std::path::Path::new("/u")));
     }
 
     fn tmp_pinned(root: &std::path::Path) -> Pinned {
