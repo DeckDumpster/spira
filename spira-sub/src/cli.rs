@@ -25,8 +25,10 @@ verbs
   set      changes whether one subscription is delivered at once or batched; its id stays.
   drop     removes one subscription.
   list     each subscription, when it last fired, and whether each publisher is connected.
-  follow   streams delivery lines until killed, values not yet delivered first. It waits out
-           a `run` that is down or restarting.
+  follow   an observer, for debugging: prints every delivery line it is sent until killed,
+           first what no ack has said arrived, and spends nothing. While no acking reader is
+           attached it is sent what one would be. It waits out a `run` that is down or
+           restarting.
   channel  an MCP server on stdin and stdout for the Concierge session, until stdin closes.
            Each delivery is one channel event, acked once the session's transcript holds its
            row. Without SPIRA_CONCIERGE=1 it declares no channel and takes no delivery. A
@@ -57,8 +59,8 @@ a header, [batch] n=<k> since <instant>, then <k> such lines, each changed topic
 once. Subscriptions due together share one batch.
 A resident publisher going is said at once, as one line for every subscription that depends on
 it, and so is its return: [publisher] <topic> <fields> — blinds <id> <id>
-With no `follow` attached nothing counts as delivered: a --once subscription and an --at timer
-wait for one.
+Only an acknowledging reader (`spira-sub channel`) spends a delivery: until one has acked it, a
+--once subscription stays, an --at timer stays due and a state value stays unseen.
 
 The broker is the one SPIRA_BROKER_SOCKET names; the control socket and the subscription set
 are in the directory SPIRA_SUB_CONTROL_DIR names.

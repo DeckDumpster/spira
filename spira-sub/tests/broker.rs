@@ -176,6 +176,15 @@ fn next_of(mut receiving: Receiving) -> (Receiving, Option<Delivery>) {
     rx.recv_timeout(FAILSAFE).expect("no delivery arrived, and the stream stayed open")
 }
 
+/// The next delivery, which must be `text`, acked.
+fn acked(receiving: Receiving, text: &str) -> Receiving {
+    let (mut receiving, delivery) = next_of(receiving);
+    let delivery = delivery.expect("the stream ended");
+    assert_eq!(delivery.text, text);
+    receiving.ack(delivery.seq).unwrap();
+    receiving
+}
+
 /// The next two deliveries, in the order of their subscriptions.
 fn both(mut receiving: Receiving) -> (Receiving, Vec<Delivery>) {
     let mut got = Vec::new();
@@ -259,12 +268,13 @@ fn a_subscription_made_after_a_state_publish_is_handed_the_retained_value_at_onc
     let broker = Broker::up();
     let world = World::new(broker.socket());
     let _run = world.run(broker.socket());
-    let follow = world.follow();
+    let receiving = world.receive();
     publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
 
     world.ok(&["add", "release/active", "--once", "--note", "activated?"]);
 
-    assert_eq!(follow.next(), "[sub:s1] release/active release=r1 — activated?");
+    let _receiving = acked(receiving, "[sub:s1] release/active release=r1 — activated?");
+    world.until_spent("release/active");
     assert!(world.ok(&["list"]).contains("no subscriptions"), "--once is spent");
 }
 
@@ -346,30 +356,33 @@ fn a_killed_client_reads_gone_and_a_restarted_one_resubscribes_from_its_set_file
 
 #[test_id(t4yf7hu)]
 #[test]
-fn a_reattached_follow_and_a_restarted_run_deliver_nothing_already_delivered() {
+fn a_reattached_reader_and_a_restarted_run_deliver_nothing_already_delivered() {
     let broker = Broker::up();
     let world = World::new(broker.socket());
+    world.record_session("sess-a");
     let run = world.run(broker.socket());
-    let first = world.follow();
+    let first = world.receive_for("sess-a");
     world.ok(&["add", "release/active"]);
     world.ok(&["add", "gate/#"]);
     let p = publisher("t", broker.socket());
     publish(&p, "release/active", json!({"release": "r1"}));
-    assert_eq!(first.next(), "[sub:s1] release/active release=r1");
+    let first = acked(first, "[sub:s1] release/active release=r1");
+    world.until_set("release/active", "given", |set| set.contains("\"release/active\":"));
     drop(first);
 
-    let again = world.follow();
+    let again = world.receive_for("sess-a");
     publish(&p, "gate/r/sp-a", json!({"rc": 0}));
-    assert_eq!(again.next(), "[sub:s2] gate/r/sp-a rc=0");
+    let again = acked(again, "[sub:s2] gate/r/sp-a rc=0");
+    world.until_set("gate/r/sp-a", "given", |set| set.contains("\"gate/r/sp-a\":"));
 
-    drop(run);
-    again.noted("went away");
+    stop_run(broker.socket(), run);
+    drop(again);
     let _restarted = world.run(broker.socket());
-    again.noted("following");
+    let restarted = world.receive_for("sess-a");
     // Acknowledged after the restart's own subscribes, so r1 has reached `run` by now.
     world.ok(&["add", "round/#"]);
     publish(&p, "gate/r/sp-b", json!({"rc": 0}));
-    assert_eq!(again.next(), "[sub:s2] gate/r/sp-b rc=0", "the same stream carries on");
+    acked(restarted, "[sub:s2] gate/r/sp-b rc=0");
 }
 
 #[test_id(tb93383)]
@@ -378,24 +391,26 @@ fn after_a_broker_restart_the_client_reconnects_and_holds_the_same_state_values(
     let mut broker = Broker::up();
     let world = World::new(broker.socket());
     let _run = world.run(broker.socket());
-    let follow = world.follow();
+    let receiving = world.receive_for("sess-a");
     let bridge = publisher("t", broker.socket());
     bridge.on_connect(|again| again.publish(spira_pub::Class::State, "release/active", &json!({"release": "r1"})).unwrap());
     world.ok(&["add", "release/active"]);
     world.ok(&["add", "gate/#"]);
     bridge.connect().unwrap();
-    assert_eq!(follow.next(), "[sub:s1] release/active release=r1");
+    let receiving = acked(receiving, "[sub:s1] release/active release=r1");
 
     broker.restart();
     until(&mut Subscriber::to(broker.socket(), &["subscriber/concierge"]), "up");
     // The republished value is the one already delivered, so the next line is the new topic.
     let gate = publisher("g", broker.socket());
     publish(&gate, "gate/r/sp-a", json!({"rc": 0}));
-    assert_eq!(follow.next(), "[sub:s2] gate/r/sp-a rc=0");
+    let receiving = acked(receiving, "[sub:s2] gate/r/sp-a rc=0");
+    world.until_set("gate/r/sp-a", "given", |set| set.contains("\"gate/r/sp-a\":"));
+    drop(receiving);
 
-    let newcomer = world.follow();
+    let newcomer = world.receive_for("sess-a");
     publish(&gate, "gate/r/sp-b", json!({"rc": 0}));
-    assert_eq!(newcomer.next(), "[sub:s2] gate/r/sp-b rc=0");
+    acked(newcomer, "[sub:s2] gate/r/sp-b rc=0");
 }
 
 #[test_id(tp8m1pd)]
@@ -404,13 +419,15 @@ fn a_topic_cleared_while_run_was_away_is_news_when_it_is_said_again() {
     let broker = Broker::up();
     let world = World::new(broker.socket());
     let run = world.run(broker.socket());
-    let first = world.follow();
+    let mut first = world.receive_for("sess-a");
     world.ok(&["add", "bead/+/state"]);
     world.ok(&["add", "release/active"]);
     let p = publisher("t", broker.socket());
     for (bead, state) in [("sp-a", "A"), ("sp-b", "B")] {
         publish(&p, &format!("bead/{bead}/state"), json!({"state": state}));
-        assert_eq!(first.next(), format!("[sub:s1] bead/{bead}/state state={state}"));
+        first = acked(first, &format!("[sub:s1] bead/{bead}/state state={state}"));
+        let topic = format!("bead/{bead}/state");
+        world.until_set(&topic, "given", |set| set.contains(&format!("\"{topic}\":")));
     }
     drop(first);
     let mut watching = Subscriber::to(broker.socket(), &["subscriber/concierge"]);
@@ -426,12 +443,12 @@ fn a_topic_cleared_while_run_was_away_is_news_when_it_is_said_again() {
     world.ok(&["add", "round/#"]);
     let saved = std::fs::read_to_string(world.set_file()).unwrap();
     assert!(!saved.contains("bead/sp-a/state") && saved.contains("bead/sp-b/state"), "{saved}");
-    let follow = world.follow();
+    let again = world.receive_for("sess-a");
     publish(&p, "bead/sp-a/state", json!({"state": "A"}));
-    assert_eq!(follow.next(), "[sub:s1] bead/sp-a/state state=A");
+    let again = acked(again, "[sub:s1] bead/sp-a/state state=A");
     publish(&p, "bead/sp-b/state", json!({"state": "B"}));
     publish(&p, "release/active", json!({"release": "r1"}));
-    assert_eq!(follow.next(), "[sub:s2] release/active release=r1");
+    acked(again, "[sub:s2] release/active release=r1");
 }
 
 /// Waits out one batch of `topic`, so what is published next falls early in a fresh interval.
@@ -575,6 +592,52 @@ fn a_reconnect_reads_the_record_again_without_an_add() {
     assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
 }
 
+#[test_id(tyjy7g1)]
+#[test]
+fn a_plain_follow_prints_a_once_line_and_the_subscription_survives_it() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let _run = world.run(broker.socket());
+    let follow = world.follow();
+    world.ok(&["add", "release/active", "--once"]);
+
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+
+    assert_eq!(follow.next(), "[sub:s1] release/active release=r1");
+    let screen = world.screen();
+    assert!(screen.contains("s1 release/active") && !screen.contains("undelivered"), "{screen}");
+    let saved = std::fs::read_to_string(world.set_file()).unwrap();
+    assert!(!saved.contains("delivered"), "an observer marks nothing as seen: {saved}");
+}
+
+#[test_id(t9crb6f)]
+#[test]
+fn a_timer_a_follow_printed_stays_due_until_the_channel_that_gets_it_acks() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    world.append("sess-a", &channel_row("0", "sess-a"));
+    let _run = world.run(broker.socket());
+    let follow = world.follow();
+    let line = "[sub:s1] at 2000-01-01T00:00:00Z — look again";
+
+    world.ok(&["add", "--at", "2000-01-01T00:00:00Z", "--note", "look again"]);
+
+    assert_eq!(follow.next(), line);
+    assert!(world.screen().contains("s1 at "), "{}", world.screen());
+    let (channel, greeting) = world.concierge();
+    world.append("sess-a", &channel_row(&greeting, "sess-a"));
+    let pushed = channel.delivery();
+    assert_eq!(pushed.content, line);
+    assert_eq!(follow.next(), line, "a copy of what the channel is sent");
+    assert!(world.screen().contains("s1 at "), "unacked: {}", world.screen());
+
+    world.append("sess-a", &channel_row(&pushed.seq, "sess-a"));
+
+    world.until_spent("at_ms");
+    assert!(world.screen().contains("no subscriptions"), "{}", world.screen());
+}
+
 #[test_id(t2x9ze1)]
 #[test]
 fn an_at_timer_set_in_the_past_arrives_on_follow() {
@@ -614,12 +677,13 @@ fn an_at_timer_ahead_of_now_is_woken_for_and_delivered() {
     let broker = Broker::up();
     let world = World::new(broker.socket());
     let _run = world.run(broker.socket());
-    let follow = world.follow();
+    let receiving = world.receive();
     let soon = strand::timefmt::utc_stamp(i64::try_from(spira_config::vtime::wall_epoch()).unwrap() + 2);
 
     world.ok(&["add", "--at", &soon, "--note", "now"]);
 
-    assert_eq!(follow.next(), format!("[sub:s1] at {soon} — now"));
+    let _receiving = acked(receiving, &format!("[sub:s1] at {soon} — now"));
+    world.until_spent("at_ms");
     assert!(world.ok(&["list"]).contains("no subscriptions"));
 }
 
@@ -649,10 +713,10 @@ fn deliveries_subscriptions_and_control_commands_reach_the_metrics_store() {
     let sink = testkit::otlp::Sink::start();
     let world = World::pushing_to(&sink.addr, broker.socket());
     let _run = world.run(broker.socket());
-    let follow = world.follow();
+    let receiving = world.receive();
     world.ok(&["add", "release/active"]);
     publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
-    follow.next();
+    let _receiving = acked(receiving, "[sub:s1] release/active release=r1");
 
     sink.expect(&["spira_sub_deliveries", "spira_sub_subscriptions", "spira_sub_control_commands", "spira_sub_undelivered"], FAILSAFE);
 }
@@ -749,29 +813,26 @@ fn a_new_receiving_reader_cuts_off_the_one_before_and_anything_but_an_ack_ends_i
     assert_eq!(next_of(second).1, None);
 }
 
-#[test_id(t8x8ocw)]
+#[test_id(t31om73)]
 #[test]
-fn a_gone_receivers_timer_goes_to_a_follow_which_spends_on_send_beside_a_new_receiver() {
+fn a_follow_beside_a_receiver_is_shown_what_is_unacked_and_none_of_it_is_spent_when_that_one_goes() {
     let broker = Broker::up();
     let world = World::new(broker.socket());
-    let _run = world.run(broker.socket());
+    let (_run, logged) = world.run_noted(broker.socket());
     let first = world.receive();
     world.add_one_of_each_to_spend(broker.socket());
     let (first, _) = both(first);
+
     let follow = world.follow();
-    world.both_are_undelivered();
 
+    let mut shown = [follow.next(), follow.next()];
+    shown.sort();
+    assert_eq!(shown, ["[sub:s1] release/active release=r1", "[sub:s2] at 2000-01-01T00:00:00Z — n"]);
     drop(first);
-
-    assert_eq!(follow.next(), "[sub:s2] at 2000-01-01T00:00:00Z — n");
-    let screen = world.ok(&["list"]);
-    assert!(screen.contains("s1 release/active") && !screen.contains("s2 ") && !screen.contains("undelivered"), "{screen}");
-
-    let (_second, replayed) = next_of(world.receive());
-
-    assert_eq!(replayed.expect("the stream ended").text, "[sub:s1] release/active release=r1");
-    assert_eq!(follow.next(), "[sub:s1] release/active release=r1");
-    assert!(world.ok(&["list"]).contains("no subscriptions"), "spent on send, though a receiver is attached");
+    while !logged.recv_timeout(FAILSAFE).expect("run never dropped the reader").contains("receiving reader went") {}
+    let screen = world.screen();
+    assert!(screen.contains("readers 1") && screen.contains("s1 release/active") && screen.contains("s2 at ") && !screen.contains("undelivered"), "{screen}");
+    let (_second, _) = both(world.receive());
 }
 
 #[test_id(tz2ltzi)]
@@ -1096,7 +1157,7 @@ fn hello_sends_a_channel_attached_event_that_stays_unacked_until_its_row_and_nee
         world.until_spent(filter);
     };
     world.append("sess-a", &channel_row(&attached, "sess-a"));
-    // A follow spends on send, so only the greetings are held.
+    // Only the greetings stay held.
     spend("release/active", json!({"release": "r1"}));
     assert!(world.screen().lines().next().unwrap().ends_with("undelivered 1"), "{}", world.screen());
 

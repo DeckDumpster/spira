@@ -2,6 +2,7 @@
 //! `receive`'s reply the socket carries deliveries until either side closes it: as plain lines
 //! to a `follow`, and to a `receive` as one [`Delivery`] a line, each answered with an `ack`.
 //! A `channel` is a `receive` that is also greeted: its attach queues the delivery `hello` does.
+//! A `follow` is an observer: only a `receive`'s or a `channel`'s ack spends anything.
 
 use serde::{Deserialize, Serialize};
 
