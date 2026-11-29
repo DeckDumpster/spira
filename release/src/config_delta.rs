@@ -597,14 +597,30 @@ fn split_retired(retired: Vec<String>, active: &Path) -> Result<(Vec<String>, Ve
     Ok(retired.into_iter().partition(|k| !declared.contains(k)))
 }
 
+/// The retired keys `rel`'s registry does not declare; one it declares again is live, not retired.
+fn still_retired(retired: Vec<String>, rel: &Path) -> Result<Vec<String>, String> {
+    if retired.is_empty() {
+        return Ok(retired);
+    }
+    let declared: std::collections::BTreeSet<String> = registry_keys(rel)?.into_iter().map(|k| key_path(&k.name)).collect();
+    Ok(retired.into_iter().filter(|k| !declared.contains(k)).collect())
+}
+
 /// `defer` leaves the delta's dropped keys in the config for one more activation; a rollback
 /// passes `false`, since the release it returns to rejects keys it does not know.
 pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<Txn, String> {
     let spec = cfg.toml_spec().ok_or("this release declares config changes but SPIRA_TOML names no file to apply them to")?;
     let (files, modes, original_text, original) = read_layers(&spec)?;
-    let (retired, held) = if defer { split_retired(load_retired(&cfg.state_dir()?), &cfg.releases.join(crate::activate::CURRENT))? } else { Default::default() };
+    let expanded = delta.expanded(&original);
+    let (retired, held) = if defer {
+        let mut retired = still_retired(load_retired(&cfg.state_dir()?), rel)?;
+        retired.retain(|k| !expanded.added.contains_key(k));
+        split_retired(retired, &cfg.releases.join(crate::activate::CURRENT))?
+    } else {
+        Default::default()
+    };
     let (pre, post, undo) = apply(&original, delta, &retired, defer)?;
-    let delta = &delta.expanded(&original);
+    let delta = &expanded;
     let mut deferred: Vec<String> = if defer { delta.removed.iter().filter(|k| original.iter().any(|t| get(t, k).is_some())).cloned().collect() } else { Vec::new() };
     for k in held {
         if !deferred.contains(&k) {

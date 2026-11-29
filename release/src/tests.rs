@@ -1245,6 +1245,42 @@ fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
     assert!(txn.deferred.is_empty());
 }
 
+#[test_id(t9wvj3w)]
+#[test]
+fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
+    let w = World::with_git(delta_git(""));
+    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\nround_vm_disk_need_gib = 7\n");
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    let state = w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let scratch = w.cfg.releases.join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    let retire = || config_delta::save_retired(&state, &["spira.round_vm_disk_need_gib".to_string()]).unwrap();
+    let activate = |delta: &config_delta::Delta| {
+        retire();
+        let txn = config_delta::prepare(&w.cfg, &rel, delta, true).unwrap();
+        let staged = fs::read_to_string(txn.stage(&scratch).unwrap()).unwrap();
+        (staged, txn)
+    };
+    for old_declares in [false, true] {
+        let _ = fs::remove_file(w.cfg.releases.join("current"));
+        let old = tree_declaring(&w.cfg.releases.join(format!("old-{old_declares}")), if old_declares { &["SPIRA_ROUND_VM_DISK_NEED_GIB"] } else { &["SPIRA_OTHER_SECS"] });
+        std::os::unix::fs::symlink(&old, w.cfg.releases.join("current")).unwrap();
+
+        let declares = config_delta::Delta::parse("[spira]\nround_vm_disk_need_gib = 0\n").unwrap();
+        let (staged, txn) = activate(&declares);
+        assert!(staged.contains("round_vm_disk_need_gib = 7"), "the delta declares it again: {staged}");
+        assert!(txn.deferred.is_empty() && txn.undo.is_empty(), "{:?} {:?}", txn.deferred, txn.undo);
+    }
+
+    tree_declaring(&rel, &["SPIRA_ROUND_VM_DISK_NEED_GIB"]);
+    let (staged, txn) = activate(&config_delta::Delta::default());
+    assert!(staged.contains("round_vm_disk_need_gib = 7"), "the new release's registry declares it again: {staged}");
+    assert!(txn.deferred.is_empty(), "{:?}", txn.deferred);
+}
+
 #[test_id(tn5ziug)]
 #[test]
 fn systemd_timespans_parse_into_a_start_budget() {

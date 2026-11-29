@@ -5,6 +5,9 @@
 //! A fragment's value for a key the base file already sets replaces the base's, and the fragment
 //! then owns the key: two fragments that differ, a table against a non-table, and any conflict
 //! under `renamed` stay errors. Folding writes the replacement over the base line.
+//!
+//! A fragment setting a key the base file removes revives it, dropping the base's `removed`
+//! entry, unless a fragment also removes that key.
 
 use std::path::{Path, PathBuf};
 use toml::map::Map;
@@ -58,10 +61,11 @@ pub fn merge_delta_texts(parts: &[(String, String)]) -> Result<Option<String>, S
     let mut owner: Map<String, Value> = Map::new();
     let (base, frags): (Vec<_>, Vec<_>) = parts.iter().partition(|(n, _)| is_base(n));
     for (name, text) in base.into_iter().chain(frags) {
-        let Value::Table(t) = text.parse::<Value>().map_err(|e| format!("{name}: {e}"))? else {
-            return Err(format!("{name}: not a TOML table"));
-        };
-        merge_table(&mut merged, &mut owner, t, "", name)?;
+        merge_table(&mut merged, &mut owner, parse_table(name, text)?, "", name)?;
+    }
+    let revived = revived_keys(parts)?;
+    if let Some(Value::Array(removed)) = merged.get_mut("removed") {
+        removed.retain(|v| !v.as_str().is_some_and(|k| revived.iter().any(|r| r == k)));
     }
     drop_retired_values(&mut merged);
     toml::to_string_pretty(&Value::Table(merged)).map(Some).map_err(|e| e.to_string())
@@ -72,12 +76,37 @@ fn is_base(name: &str) -> bool {
     p.file_name().is_some_and(|f| f == DELTA_FILE) && p.parent().and_then(Path::file_name).is_none_or(|d| d != DELTA_DIR)
 }
 
+fn parse_table(name: &str, text: &str) -> Result<Map<String, Value>, String> {
+    match text.parse::<Value>().map_err(|e| format!("{name}: {e}"))? {
+        Value::Table(t) => Ok(t),
+        _ => Err(format!("{name}: not a TOML table")),
+    }
+}
+
+fn removed_list(t: &Map<String, Value>) -> Vec<String> {
+    t.get("removed").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
+}
+
+fn sets(t: &Map<String, Value>, path: &str) -> bool {
+    match path.split_once('.') {
+        None => t.contains_key(path),
+        Some((head, rest)) => t.get(head).and_then(Value::as_table).is_some_and(|next| sets(next, rest)),
+    }
+}
+
+/// The keys the base file removes that a fragment sets and no fragment removes.
+fn revived_keys(parts: &[(String, String)]) -> Result<Vec<String>, String> {
+    let (mut base, mut frags) = (Vec::new(), Vec::new());
+    for (name, text) in parts {
+        let t = parse_table(name, text)?;
+        if is_base(name) { base.push(t) } else { frags.push(t) }
+    }
+    let kept: Vec<String> = frags.iter().flat_map(removed_list).collect();
+    Ok(base.iter().flat_map(removed_list).filter(|k| !kept.contains(k) && frags.iter().any(|f| sets(f, k))).collect())
+}
+
 fn drop_retired_values(merged: &mut Map<String, Value>) {
-    let removed: Vec<String> = match merged.get("removed") {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
-        _ => return,
-    };
-    for path in removed {
+    for path in removed_list(merged) {
         let parts: Vec<&str> = path.split('.').collect();
         remove_value(merged, &parts);
     }
@@ -161,6 +190,7 @@ pub fn fold_fragments(spira_dir: &Path) -> Result<Vec<String>, String> {
         let frag: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{name}: {e}"))?;
         fold_table(doc.as_table_mut(), frag.as_table(), true);
     }
+    unremove(&mut doc, &revived_keys(&parts)?);
     drop_retired_additions(&mut doc);
     let tmp = base.with_extension("toml.tmp");
     std::fs::write(&tmp, doc.to_string()).and_then(|()| std::fs::rename(&tmp, &base)).map_err(|e| format!("cannot write {}: {e}", base.display()))?;
@@ -168,6 +198,17 @@ pub fn fold_fragments(spira_dir: &Path) -> Result<Vec<String>, String> {
         std::fs::remove_file(p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
     }
     Ok(parts.into_iter().skip(1).map(|(n, _)| n).collect())
+}
+
+fn unremove(doc: &mut toml_edit::DocumentMut, revived: &[String]) {
+    let Some(list) = doc.get_mut("removed").and_then(|r| r.as_array_mut()) else { return };
+    let lead = list.get(0).map(|v| v.decor().clone());
+    list.retain(|v| !v.as_str().is_some_and(|k| revived.iter().any(|r| r == k)));
+    if let (Some(lead), Some(first)) = (lead, list.get_mut(0)) {
+        if let Some(prefix) = lead.prefix() {
+            first.decor_mut().set_prefix(prefix.clone());
+        }
+    }
 }
 
 /// A key the folded delta both sets and removes is dropped from its table: a fragment cannot
@@ -385,5 +426,38 @@ mod tests {
         let b = part("config-delta.toml", "[renamed]\n\"spira.a\" = \"spira.b\"\n[spira]\nk = 1\n");
         assert!(merge_delta_texts(&[b.clone(), part("config-delta.d/a.toml", "[renamed]\n\"spira.a\" = \"spira.z\"\n")]).is_err());
         assert!(merge_delta_texts(&[b, part("config-delta.d/a.toml", "[spira.k]\nx = 1\n")]).is_err());
+    }
+
+    #[test_id(tivj7iv)]
+    #[test]
+    fn a_fragment_setting_a_key_the_base_removes_revives_it_when_loaded() {
+        let b = part("config-delta.toml", "removed = [\"spira.k\", \"spira.other\"]\n");
+        let f = part("config-delta.d/a.toml", "[spira]\nk = \"v\"\n");
+        for parts in [[b.clone(), f.clone()], [f, b]] {
+            let text = merge_delta_texts(&parts).unwrap().unwrap();
+            let v: Value = text.parse().unwrap();
+            assert_eq!(v["spira"]["k"].as_str(), Some("v"), "{text}");
+            assert_eq!(v["removed"].as_array().unwrap(), &[Value::String("spira.other".into())], "{text}");
+            assert!(crate::delta_added(&text).unwrap()["spira"].get("k").is_some(), "{text}");
+        }
+    }
+
+    #[test_id(t4zaq95)]
+    #[test]
+    fn folding_a_revival_keeps_the_value_and_drops_the_bases_removed_entry() {
+        let d = testkit::TempDir::new("delta-fold-revive");
+        let s = d.path();
+        std::fs::create_dir_all(s.join(DELTA_DIR)).unwrap();
+        std::fs::write(s.join(DELTA_FILE), "# head\nremoved = [\"spira.k\", \"spira.other\", \"spira.c\", \"spira.j\"] # ffx-ok\n[spira]\nz = 9\n").unwrap();
+        std::fs::write(s.join(DELTA_DIR).join("a.toml"), "[spira]\nk = \"v\"\nj = 2\nc = 3\n").unwrap();
+        std::fs::write(s.join(DELTA_DIR).join("b.toml"), "removed = [\"spira.c\"]\n").unwrap();
+        let before: Value = delta_text(s).unwrap().unwrap().parse().unwrap();
+        fold_fragments(s).unwrap();
+        let text = std::fs::read_to_string(s.join(DELTA_FILE)).unwrap();
+        assert!(text.contains("# head\nremoved = [\"spira.other\", \"spira.c\"] # ffx-ok\n"), "{text}");
+        assert!(!text.contains("c = 3"), "a key another fragment removes stays removed: {text}");
+        assert!(text.contains("k = \"v\"") && text.contains("j = 2"), "{text}");
+        assert!(fragment_paths(s).unwrap().is_empty());
+        assert_eq!(text.parse::<Value>().unwrap(), before);
     }
 }

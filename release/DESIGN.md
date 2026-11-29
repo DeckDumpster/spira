@@ -225,6 +225,13 @@ value over the base line, keeping its position and trailing comment. A `[replace
 for values that must overwrite a live config at every activation; an ordinary key changed this
 way is written only where the config lacks it.
 
+A fragment may also set a key the base file lists under `removed`: the key is revived. The
+merged delta adds it without removing it, and the fold writes the value and deletes the base's
+`removed` entry. A key that any fragment removes stays removed. The round folds with the running
+release's `batcher-cut`, so a branch relying on a revival lands only once a release with this
+rule is running. A revived key, or one the activated release's registry declares, that an
+earlier activation left to be removed is no longer removed.
+
 A release that stops registering a scheduler task declares it `removed_tasks = ["name"]`: activation
 drops that entry from the host's `spira.task_modes` before `current` moves. A host entry naming a task
 the release's `SPIRA_TASK_MODES` default lacks and `removed_tasks` does not name refuses the
