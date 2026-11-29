@@ -219,6 +219,36 @@ fn list_unread_shows_only_new_and_list_shows_new_then_cur() {
 }
 
 // covers: UC-operator-channel-01
+#[test_id(t3kia5u)]
+#[test]
+fn a_cur_message_without_the_seen_flag_is_unread_to_every_reader() {
+    let (_t, e) = fixture("mail-unread-one-rule");
+    let dir = e.mail_root.join("concierge");
+    maildir::mail_ensure(&dir).unwrap();
+    let plant = |rel: &str, secs_ago: u64| {
+        let path = dir.join(rel);
+        fs::write(&path, format!("From: a@h\nSubject: {rel}\n\n{rel}\n")).unwrap();
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(secs_ago)).unwrap();
+    };
+    let files = [("cur/seen:2,S", 9000, false), ("cur/empty:2,", 7000, true), ("cur/flagless", 5000, true), ("new/fresh", 3000, true)];
+    for (rel, secs_ago, unread) in files {
+        plant(rel, secs_ago);
+        assert_eq!(maildir::is_unread(&dir.join(rel)), unread, "{rel}");
+    }
+
+    let listed = cmds::list(&e, "concierge", true).unwrap();
+    let ids: Vec<&str> = listed.lines().map(|l| l.split_whitespace().next().unwrap()).collect();
+    assert_eq!(ids, ["fresh", "empty", "flagless"], "{listed}");
+    assert_eq!(cmds::count(&e, "concierge").unwrap(), 3);
+    let age = cmds::unread_age(&e, "concierge").unwrap().unwrap();
+    assert!((7000..8000).contains(&age), "the oldest unread is the 7000s one, got {age}");
+
+    let printed = cmds::read_cmd(&e, "concierge", None).unwrap();
+    assert!(printed.contains("Subject: cur/empty:2,\n"), "{printed}");
+    assert_eq!(names(&e, "concierge", "cur"), ["empty:2,S", "flagless", "seen:2,S"]);
+}
+
+// covers: UC-operator-channel-01
 #[test_id(t9lb8mf)]
 #[test]
 fn count_is_the_unread_total_and_unread_age_is_empty_when_there_is_none() {

@@ -77,9 +77,8 @@ pub fn mail_deliver(dir: &Path, msgid: &str, mute: bool) -> std::io::Result<Path
     Ok(to)
 }
 
-/// `_is_unread`: `new/` messages are always unread. `cur/` messages carry the Seen flag
-/// (`:2,...S...`) when read; everything else in `cur/` (e.g. a message `done` or `read`
-/// moved there — `read` itself does not set S) still reads as unread by this rule.
+/// The single unread rule, shared by every reader: anything in `new/`, and anything in `cur/`
+/// whose flags after `:2,` hold no Seen flag `S` (an IMAP sync files an unopened message so).
 pub fn is_unread(path: &Path) -> bool {
     let s = path.to_string_lossy();
     if s.contains("/new/") {
@@ -90,6 +89,14 @@ pub fn is_unread(path: &Path) -> bool {
         Some((_, flags)) => !flags.contains('S'),
         None => true,
     }
+}
+
+/// A mailbox's unread messages, `new/` then `cur/`, each sorted by filename.
+pub fn unread_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut v = sorted_entries(&dir.join("new"));
+    v.extend(sorted_entries(&dir.join("cur")));
+    v.retain(|p| is_unread(p));
+    v
 }
 
 pub fn mtime_secs(path: &Path) -> u64 {

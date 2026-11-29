@@ -23,7 +23,7 @@ for f in "$NEW"/*; do
     body="$(awk '/^[[:space:]]*$/{found=1;next} found{print}' "$f")"
     [ -n "$out" ] && out="$out"$'\n\n---\n\n'
     out="${out}Message from ${sender:-the harness} while you were working — re-read the bead if it changes scope"$'\n\n'"$body"
-    mv "$f" "$CUR/$(basename "$f")" 2>/dev/null || true
+    mv "$f" "$CUR/$(basename "$f"):2,S" 2>/dev/null || true
 done
 
 [ -n "$out" ] || exit 0
