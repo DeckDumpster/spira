@@ -169,7 +169,6 @@ fn each_dashboard_panel_runs_its_pinned_expression() {
     assert_eq!(expr("collector share", 0), PANEL_COLLECTOR_SHARE);
 }
 
-#[test_id(tm21n60)]
 #[test]
 fn the_thread_cpu_is_the_first_schedstat_field_and_the_live_file_reads_nonzero() {
     assert_eq!(schedstat_cpu_ns("123456789 5000 42\n"), 123_456_789);
