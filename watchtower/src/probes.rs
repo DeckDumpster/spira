@@ -483,13 +483,28 @@ pub fn read_fs(path: &str) -> Option<FsReading> {
     Some(FsReading { dev, avail_mib: u.avail_mib, size_mib: u.size_mib, used_pct: u.used_pct })
 }
 
-/// Seconds until `avail_mib` is gone at the rate since the window's freest sample (so a refill after a cleanup is measured from the cleanup); `None` when the
-/// disk is not filling or the samples span too little time to trust a rate.
+const MIN_SPAN_SECS: i64 = 600;
+
+/// The least-squares line of free space on time over `samples` and the current reading, as an exact
+/// `(rise, run)` fraction in MiB per second; `None` when the points span too little time to trust.
+fn trend(samples: &[(i64, i64)], now: i64, avail_mib: i64) -> Option<(i128, i128)> {
+    let points = || samples.iter().copied().chain([(now, avail_mib)]);
+    if points().map(|(t, _)| t).max()? - points().map(|(t, _)| t).min()? < MIN_SPAN_SECS {
+        return None;
+    }
+    let (mut n, mut x, mut y, mut xx, mut xy) = (0i128, 0i128, 0i128, 0i128, 0i128);
+    for (t, a) in points() {
+        let (dt, a) = (i128::from(t - now), i128::from(a));
+        (n, x, y, xx, xy) = (n + 1, x + dt, y + a, xx + dt * dt, xy + dt * a);
+    }
+    Some((n * xy - x * y, n * xx - x * x))
+}
+
+/// Seconds until `avail_mib` is gone at the window's trend, so a fall that the rest of the window
+/// makes good is not a fill; `None` when free space is not trending down.
 pub fn secs_to_empty(samples: &[(i64, i64)], now: i64, avail_mib: i64) -> Option<i64> {
-    const MIN_SPAN_SECS: i64 = 600;
-    let &(t, a) = samples.iter().filter(|(t, _)| now - t >= MIN_SPAN_SECS).max_by_key(|(t, a)| (*a, *t))?;
-    let used = a - avail_mib;
-    (used > 0).then(|| (avail_mib as i128 * (now - t) as i128 / used as i128) as i64)
+    let (rise, run) = trend(samples, now, avail_mib).filter(|(rise, _)| *rise < 0)?;
+    Some(i64::try_from(i128::from(avail_mib) * run / -rise).unwrap_or(i64::MAX))
 }
 
 fn load_samples(path: &Path) -> BTreeMap<u64, Vec<(i64, i64)>> {
@@ -546,10 +561,11 @@ pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) 
         }
         let samples = history.entry(*dev).or_default();
         if let Some(secs) = secs_to_empty(samples, now, r.avail_mib).filter(|s| *s <= window) {
+            let gib_per_hour = trend(samples, now, r.avail_mib).map_or(0.0, |(rise, run)| -rise as f64 / run as f64 * 3600.0 / 1024.0);
             standing.push(cond(
                 &format!("disk-fill-{key}"),
-                format!("FILLING: {path} empties in about {}h at its current rate, within the {}h bound", secs / 3600, cfg.disk_fill_hours),
-                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing it fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
+                format!("FILLING: {path} empties in about {}h at its {}h trend, within the {}h bound", secs / 3600, cfg.disk_fill_hours, cfg.disk_fill_hours),
+                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing {gib_per_hour:.1} GiB/h on trend, fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
                 0,
             ));
         }
@@ -1492,13 +1508,62 @@ mod tests {
         assert!(s[0].title.contains("FILLING"), "{}", s[0].title);
     }
 
-    #[test_id(tmjy48i)]
+    #[test_id(t88ps7z)]
     #[test]
-    fn a_refill_after_a_cleanup_is_measured_from_the_cleanup() {
+    fn a_cleanup_inside_the_window_does_not_read_as_a_fill() {
         let h = 3600;
         let samples = [(0, 20 * 1024), (h, 200 * 1024)];
-        assert_eq!(secs_to_empty(&samples, 2 * h, 100 * 1024), Some(h), "100 GiB lost in 1h leaves 1h");
+        assert_eq!(secs_to_empty(&samples, 2 * h, 100 * 1024), None, "the window as a whole gained space");
         assert_eq!(secs_to_empty(&[(0, 50), (h, 90)], 2 * h, 100), None, "a disk gaining space is not filling");
+    }
+
+    #[test_id(tnejwh1)]
+    #[test]
+    fn a_reading_below_the_first_is_not_a_fill_while_the_trend_rises() {
+        let h = 3600;
+        assert_eq!(secs_to_empty(&[(0, 100), (h, 50), (2 * h, 150)], 3 * h, 99), None);
+    }
+
+    #[test_id(th11hxh)]
+    #[test]
+    fn a_fall_is_not_trusted_until_the_samples_span_ten_minutes() {
+        assert_eq!(secs_to_empty(&[(0, 200)], 599, 100), None);
+        assert_eq!(secs_to_empty(&[(0, 200)], 600, 100), Some(600));
+    }
+
+    /// Feeds every `(time, MiB free)` point through `disk_room`, one pass each, and returns what stands on the last.
+    fn replay(c: &Cfg, series: &[(i64, i64)]) -> Vec<Cond> {
+        let pass = |&(t, avail_mib): &(i64, i64)| standing(disk_room(c, t, &|_| Some(FsReading { dev: 1, avail_mib, size_mib: 540 * 1024, used_pct: 50 })));
+        series.iter().map(pass).fold(Vec::new(), |_, standing| standing)
+    }
+
+    #[test_id(thmks8d)]
+    #[test]
+    fn a_pool_that_frees_and_refills_flat_on_average_is_not_filling() {
+        let d = testkit::TempDir::new("wt-disk-sawtooth");
+        // Trough to trough over 6h: 10 min rising 135 to 140 GiB, 10 min falling back.
+        let series: Vec<(i64, i64)> = (0..=360).map(|m: i64| (m * 60, 135 * 1024 + (10 - (m % 20 - 10).abs()) * 512)).collect();
+        let (&(now, avail), samples) = series.split_last().unwrap();
+        assert_eq!(avail, 135 * 1024, "the series ends on a trough");
+        assert_eq!(samples[samples.len() - 10], (now - 600, 140 * 1024), "right after a fall");
+        assert_eq!(secs_to_empty(samples, now, avail), None);
+        let keys: Vec<String> = replay(&cfg(&d), &series).into_iter().map(|c| c.key).collect();
+        assert!(!keys.iter().any(|k| k.starts_with("disk-fill-")), "{keys:?}");
+    }
+
+    #[test_id(tm0ro39)]
+    #[test]
+    fn a_steady_decline_pages_with_the_hours_the_trend_leaves() {
+        let d = testkit::TempDir::new("wt-disk-decline");
+        // 10 GiB/h from 50 GiB, to the nearest MiB.
+        let series: Vec<(i64, i64)> = (0..=120).map(|m: i64| (m * 60, 50 * 1024 - (m * 10 * 1024 + 30) / 60)).collect();
+        let (&(now, avail), samples) = series.split_last().unwrap();
+        assert_eq!(avail, 30 * 1024);
+        assert_eq!(secs_to_empty(samples, now, avail).map(|s| s / 3600), Some(3));
+        let s = replay(&cfg(&d), &series);
+        assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["disk-fill-run-dir"]);
+        assert!(s[0].title.contains("about 3h at its 6h trend"), "{}", s[0].title);
+        assert!(s[0].body.contains("10.0 GiB/h"), "{}", s[0].body);
     }
 
     #[test_id(tsfoypz)]
