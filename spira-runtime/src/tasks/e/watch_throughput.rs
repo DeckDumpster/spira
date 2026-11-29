@@ -301,6 +301,9 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     if let Some(h) = &snap.halt {
         next.halted = h.held_text(now_ms / 1000);
         next.blind_since_ms = None;
+        if snap.readable {
+            next.restarting = None;
+        }
         next.resumed_at = now_ms / 1000;
         return Verdict { carry: next, acts };
     }

@@ -946,6 +946,18 @@ fn a_restart_overrun_survives_the_stored_row_and_is_paged_by_the_running_task() 
     assert!(crate::said(&r)[0].contains("outran its bound 75s"), "{:?}", crate::said(&r));
 }
 
+#[test_id(t466sdt)]
+#[test]
+fn a_good_read_during_a_halt_forgets_the_restart() {
+    let down = decide(&Carry::default(), &store_down_during(Some(restart())), 1_000_030_000, &config());
+    let halted = |readable| Snapshot { halt: Some(spira_runtime::watchers::halt::Halt::default()), readable, ..Default::default() };
+    let blind_halt = decide(&down.carry, &halted(false), 1_000_090_000, &config());
+    assert_eq!(blind_halt.carry.restarting, Some(restart()));
+    let good_halt = decide(&down.carry, &halted(true), 1_000_090_000, &config());
+    let later = decide(&good_halt.carry, &store_down_during(None), 1_000_150_000, &config());
+    assert!(!said_in(&later.acts).iter().any(|t| t.contains("P0 BLIND")), "{:?}", later.acts);
+}
+
 #[test_id(t6jcxgs)]
 #[test]
 fn a_landings_read_that_fails_on_git_during_an_activation_is_not_put_down_to_the_restart() {

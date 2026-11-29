@@ -1999,10 +1999,20 @@ mod bounded_store_tests {
         let t = testkit::TempDir::new("throughput-store-down");
         std::fs::write(t.path().join("map"), "").unwrap();
         release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
-        let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: t.path().join("absent.sock"), observe_bound: Some((std::time::Instant::now(), Duration::from_millis(200))), ..Default::default() };
-        let snap: crate::tasks::e::watch_throughput::Snapshot = serde_json::from_str(&world.throughput_observed(r#"{"now":1700000000,"abandon_window_s":7200}"#).unwrap()).unwrap();
-        assert!(!snap.readable && snap.why.starts_with("waiting rows:"), "{}", snap.why);
-        assert!(snap.store_down && snap.activation.is_some_and(|a| a.sha == "a".repeat(40)));
+        for (n, (rows, batches, cause)) in [(None, None, "waiting rows:"), (Some("[]"), None, "batches:"), (Some("[]"), Some("{}"), "batches: not a list")].into_iter().enumerate() {
+            let sock = t.path().join(format!("lc{n}.sock"));
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            std::thread::spawn(move || {
+                runtime::socket::answer(&listener, &|argv| {
+                    let held = if argv.iter().any(|a| a == "--batches") { batches } else { rows };
+                    held.map(str::to_string).ok_or_else(|| runtime::RuntimeError::new("the store is restarting"))
+                })
+            });
+            let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, ..Default::default() };
+            let snap: crate::tasks::e::watch_throughput::Snapshot = serde_json::from_str(&world.throughput_snapshot(r#"{"now":1700000000,"abandon_window_s":7200}"#).unwrap()).unwrap();
+            assert!(!snap.readable && snap.why.starts_with(cause), "{cause}: {}", snap.why);
+            assert!(snap.store_down && snap.activation.is_some_and(|a| a.sha == "a".repeat(40)), "{cause}");
+        }
     }
 
     #[test_id(t4brhmz)]
