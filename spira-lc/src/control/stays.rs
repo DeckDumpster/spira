@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
-use state_store::{events_key, Backend, Compare, Item, Object, Request, Result, Txn, EVENTS_PREFIX};
+use state_store::{events_key, Backend, Compare, Error, Item, Object, Request, Result, Txn, EVENTS_PREFIX};
 
 use super::audits::move_of;
 use super::dwell::branch;
@@ -17,6 +17,7 @@ use super::store::Store;
 pub const DAY_S: i64 = 86_400;
 pub const WINDOW_S: i64 = 14 * DAY_S;
 const PROBE: usize = 16;
+const SPAN_PROBE: usize = 500;
 
 /// The bucket holding a stay of `secs`: the least `k` with `2^(k/8) >= secs`.
 pub fn bucket_of(secs: i64) -> u32 {
@@ -45,15 +46,27 @@ pub struct Cursor {
     pub rev: u64,
     pub filled_from: i64,
     pub fill_to: u64,
+    /// The wall-clock span `(from_at, to_at)` whose stays were never folded.
+    pub uncovered: Option<(i64, i64)>,
 }
 
 impl Cursor {
+    fn widen_uncovered(&mut self, from: i64, to: i64) {
+        let (held_from, held_to) = self.uncovered.unwrap_or((from, to));
+        self.uncovered = Some((held_from.min(from), held_to.max(to)));
+    }
+
     pub(super) fn stored(&self) -> Value {
-        json!({ "rev": self.rev, "filled_from": self.filled_from, "fill_to": self.fill_to })
+        let mut v = json!({ "rev": self.rev, "filled_from": self.filled_from, "fill_to": self.fill_to });
+        if let Some((from, to)) = self.uncovered {
+            v["uncovered"] = json!([from, to]);
+        }
+        v
     }
 
     pub(super) fn read(v: &Value) -> Option<Cursor> {
-        Some(Cursor { rev: v["rev"].as_u64()?, filled_from: v["filled_from"].as_i64()?, fill_to: v["fill_to"].as_u64()? })
+        let uncovered = v["uncovered"][0].as_i64().zip(v["uncovered"][1].as_i64());
+        Some(Cursor { rev: v["rev"].as_u64()?, filled_from: v["filled_from"].as_i64()?, fill_to: v["fill_to"].as_u64()?, uncovered })
     }
 }
 
@@ -65,13 +78,16 @@ pub struct Folded {
     /// Stays dropped because the record held no `since` before the change.
     pub skipped: usize,
     pub committed: bool,
+    /// The history floor, when stays at or below it were unreadable and left out.
+    pub skipped_to: Option<u64>,
 }
 
-/// What the tally answers: the p95 and the sample count per state, or that it is still filling.
+/// What the tally answers: the p95 and the sample count per state, with any span inside the window
+/// whose stays were never folded, or that it is still filling.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tally {
     Filling { covered_from: Option<i64> },
-    Ready(BTreeMap<String, (i64, usize)>),
+    Ready { p95: BTreeMap<String, (i64, usize)>, uncovered: Option<(i64, i64)> },
 }
 
 #[derive(Default)]
@@ -138,12 +154,19 @@ impl<B: Backend> Store<B> {
         let start = self.first_rev_within(floor, head)?;
         let oldest = self.events_from(0, 1, head)?.first().map(|i| i.mod_rev.main);
         let filled_from = if oldest.is_none_or(|o| o >= start) { 0 } else { floor };
-        Ok(Cursor { rev: start.saturating_sub(1), filled_from, fill_to: head })
+        Ok(Cursor { rev: start.saturating_sub(1), filled_from, fill_to: head, uncovered: None })
+    }
+
+    /// When the oldest audit past `rev` was written, or `now` if one page holds none.
+    fn first_at_after(&self, rev: u64, now: i64, head: u64) -> Result<i64> {
+        // Not just the first row: a fold's own commit is logged with no audit, so no time.
+        Ok(self.events_from(rev + 1, SPAN_PROBE, head)?.iter().find_map(newest_at).unwrap_or(now))
     }
 
     /// Folds the ended stays of at most `max_revs` revisions past the cursor into the tally, in
     /// one txn guarded by the cursor. The first call with no cursor starts from the oldest
-    /// revision holding an audit within the window.
+    /// revision holding an audit within the window. A stay behind the history floor can never be
+    /// folded: its span is recorded as uncovered and the cursor moves at least to the floor.
     pub fn fold_stays(&self, now: i64, max_revs: usize) -> Result<Folded> {
         let head = self.contract().head()?;
         let floor = now - WINDOW_S;
@@ -157,12 +180,22 @@ impl<B: Backend> Store<B> {
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
         let mut days: BTreeMap<(String, i64), Day> = BTreeMap::new();
         let mut done = Folded { revs: page.len(), ..Folded::default() };
-        for item in &page {
+        'page: for item in &page {
             let rev = item.mod_rev.main;
+            if done.skipped_to.is_some_and(|unreadable| rev <= unreadable) {
+                continue;
+            }
             for a in branch(item) {
                 let Some(m) = move_of(rev, a).filter(|m| m.machine == "bead" && m.applied && m.from_state != m.to_state && m.at >= floor) else { continue };
                 let key = keys::lifecycle(m.lc_key);
-                let since = match self.contract().get_at(&key, rev - 1)? {
+                let prior = match self.contract().get_at(&key, rev - 1) {
+                    Err(Error::TooOld { compacted }) => {
+                        done.skipped_to = Some(compacted);
+                        continue 'page;
+                    }
+                    read => read?,
+                };
+                let since = match prior {
                     Some(prior) => decode::<LifecycleRecord>(&key, &prior.value)?.row.since,
                     None => None,
                 };
@@ -179,9 +212,15 @@ impl<B: Backend> Store<B> {
                 done.stays += 1;
             }
         }
-        cursor.rev = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) };
+        let mut next = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) };
+        if let Some(unreadable) = done.skipped_to {
+            cursor.widen_uncovered(self.first_at_after(cursor.rev, now, head)?, now);
+            // Not the floor alone: on a full ring it rises again before the next tick.
+            next = next.max(unreadable);
+        }
+        cursor.rev = next;
         let filling = cursor.rev < cursor.fill_to;
-        if guard.is_some() && done.stays == 0 && page.len() < max_revs && !filling {
+        if guard.is_some() && done.skipped_to.is_none() && done.stays == 0 && page.len() < max_revs && !filling {
             return Ok(done);
         }
         let mut t = Txn::new().when(Compare::ModRev(keys::STAYS_CURSOR.into(), guard));
@@ -197,6 +236,9 @@ impl<B: Backend> Store<B> {
         t = t.put(keys::STAYS_CURSOR, Object::new(cursor.stored()));
         let req = Request::new(&format!("stays-{}-{}", guard.map_or(0, |g| g.main), cursor.rev), "spira-lc.stays", "fold-stays");
         done.committed = self.contract().txn(&t, &req)?.succeeded;
+        if let Some(rev) = done.skipped_to.filter(|_| done.committed) {
+            eprintln!("spira-lc serve: stay tally: history compacted past the cursor; skipped stays through rev {rev}");
+        }
         Ok(done)
     }
 
@@ -242,6 +284,6 @@ impl<B: Backend> Store<B> {
                 (state, (upper_edge(k.unwrap_or(0)), n as usize))
             })
             .collect();
-        Ok(Tally::Ready(p95))
+        Ok(Tally::Ready { p95, uncovered: cursor.uncovered.filter(|(_, to)| *to >= floor) })
     }
 }
