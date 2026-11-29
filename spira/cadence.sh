@@ -295,6 +295,7 @@ cmd_set() {
     local prev="" had_prev=0
     if [ -r "$d" ]; then prev="$(cat "$d")"; had_prev=1; fi
     local was_armed=0; is_armed "$u" && was_armed=1
+    local was_active=0; timer_active "$u" && was_active=1
 
     mkdir -p "$(dirname "$d")" 2>/dev/null || die "cannot create $(dirname "$d")"
     _dropin_for "$u" "$iv" "$why" > "$d" || die "could not write $d"
@@ -309,14 +310,15 @@ cmd_set() {
     # ---------------------------------------------------------------------------------
     # THE VERIFY. This is the whole point of the program. A timer that WAS armed and is now
     # unarmed has been switched off by this command, and that must not be reported as a
-    # cadence change.
+    # cadence change. A schedule with no future elapse can leave the timer inactive, so
+    # activity is judged from before the set.
     # ---------------------------------------------------------------------------------
-    if timer_active "$u" && [ "$was_armed" -eq 1 ] && ! is_armed "$u"; then
+    if [ "$was_active" -eq 1 ] && [ "$was_armed" -eq 1 ] && { ! timer_active "$u" || ! is_armed "$u"; }; then
         say "REFUSED — '$iv' left $u with no next elapse; it would never fire again."
         say "reverting to the previous configuration."
         if [ "$had_prev" -eq 1 ]; then printf '%s\n' "$prev" > "$d"; else rm -f "$d"; rmdir "$(dirname "$d")" 2>/dev/null || true; fi
         $SYSTEMCTL daemon-reload 2>/dev/null || true
-        timer_active "$u" && $SYSTEMCTL restart "$u" 2>/dev/null || true
+        [ "$was_active" -eq 1 ] && $SYSTEMCTL restart "$u" 2>/dev/null || true
         is_armed "$u" && say "restored — next elapse $(next_elapse "$u")" \
                       || say "WARNING: $u is still unarmed after the revert — look at it by hand"
         exit 1
