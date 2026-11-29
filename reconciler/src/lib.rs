@@ -699,11 +699,6 @@ pub fn lc_served(argv: &[&str]) -> bool {
 
 pub fn log_print(cfg: &Config, msg: &str) {
     let line = format!("{} spira: {}\n", clock::iso_of(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)), msg);
-    {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(line.as_bytes());
-        let _ = out.flush();
-    }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&cfg.log) {
         let _ = f.write_all(line.as_bytes());
     }
@@ -2110,7 +2105,9 @@ fn observe_junk_rows(cfg: &Config) -> Vec<Check> {
         Err(e) => return unobservable(e),
     };
     let junk = junk_row_ids(&rows, &store_ids);
-    log_print(cfg, &format!("reconciler: invariant junk-row: {} READY row(s) read, {} without a bead", rows.len(), junk.len()));
+    if !junk.is_empty() {
+        log_print(cfg, &format!("reconciler: invariant junk-row: {} READY row(s) read, {} without a bead", rows.len(), junk.len()));
+    }
     junk.into_iter()
         .map(|id| Check {
             key: format!("{}{}", JUNK_ROW_PREFIX, id),
@@ -2739,7 +2736,9 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
             StepOutcome::Failed(e) => acts.push(Act::Log(format!("reconciler: {} → {desc} failed: {e}", t.key))),
         }
     }
-    acts.push(Act::Log(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len())));
+    if !report.taken.is_empty() {
+        acts.push(Act::Log(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len())));
+    }
     acts
 }
 
@@ -2786,11 +2785,20 @@ fn wall_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// New metric: one `reconciler-invariant` point per invariant per pass, labelled `invariant`,
+/// with the fields `wall_ms` and `checks`.
+const INVARIANT_FAMILY: &str = "reconciler-invariant";
+
 fn observed(cfg: &Config, name: &str, observe: impl FnOnce() -> Vec<Check>) -> Vec<Check> {
-    log_print(cfg, &format!("reconciler: invariant {name}: observing"));
-    let started = wall_secs();
+    let started = std::time::Instant::now();
     let checks = observe();
-    log_print(cfg, &format!("reconciler: invariant {name}: {} check(s), {}s", checks.len(), wall_secs().saturating_sub(started)));
+    let fields = [
+        ("invariant".to_string(), name.into()),
+        ("wall_ms".to_string(), (started.elapsed().as_millis() as u64).into()),
+        ("checks".to_string(), checks.len().into()),
+    ];
+    // A timing the store did not take is lost; the pass does not depend on it.
+    let _ = cfg.store.push(INVARIANT_FAMILY, &cfg.now_iso, &fields);
     checks
 }
 
@@ -3196,6 +3204,75 @@ mod tests {
         let (cfg, _log) = tripwired(&dir, Some(host));
         assert!(observe_junk_rows(&cfg).is_empty());
         assert!(!quiet.asked.lock().unwrap().iter().any(|a| a.starts_with("content")));
+    }
+
+    #[test_id(t4xxnxs)]
+    #[test]
+    fn a_pass_with_checks_and_nothing_to_act_on_appends_nothing_to_the_log() {
+        let dir = scratch_dir("idle-pass-log");
+        let host: Arc<dyn Host> = Arc::new(Quiet { asked: Default::default(), server: Some(Some("7:1.0|11".into())), blank_content: false, no_ready: true });
+        let (mut cfg, _log) = tripwired(&dir, Some(host));
+        cfg.spira_run = dir.path().to_path_buf();
+        cfg.log = dir.join("reconciler.log");
+        let groups = observe_groups(&cfg);
+        assert!(groups.iter().any(|g| !g.checks.is_empty()), "the pass must have looked at something: {groups:?}");
+        assert_eq!(fs::read_to_string(&cfg.log).unwrap_or_default(), "");
+    }
+
+    #[test_id(tn1ykfn)]
+    #[test]
+    fn each_invariants_wall_time_and_check_count_are_pushed_as_a_metric() {
+        let dir = scratch_dir("invariant-metric");
+        let sink = testkit::otlp::Sink::start();
+        let mut cfg = test_config();
+        cfg.log = dir.join("reconciler.log");
+        cfg.store = Arc::new(tsd::store::Pusher::new(Some(sink.addr.clone())));
+        observed(&cfg, "disk", Vec::new);
+        sink.expect(&["reconciler-invariant", "invariant", "disk", "wall_ms", "checks"], std::time::Duration::from_secs(5));
+    }
+
+    #[test_id(tfskj9p)]
+    #[test]
+    fn a_hold_sweep_that_acted_on_nothing_says_nothing_and_one_that_acted_counts_it() {
+        let lines = |report: &HoldsReport| {
+            let mut pending = PendingMap::new();
+            judge_holds(&test_config().rules(), &mut pending, report)
+                .into_iter()
+                .filter_map(|a| match a {
+                    Act::Log(line) => Some(line),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let idle = HoldsReport { ran: true, visited: 3, ..HoldsReport::default() };
+        assert!(lines(&idle).is_empty(), "{:?}", lines(&idle));
+        let acted = HoldsReport { taken: vec![StepTaken { key: "holds:sp-a".into(), desc: "lift".into(), outcome: StepOutcome::Done }], ..idle };
+        assert!(lines(&acted).contains(&"reconciler: holds: visited 3, acted 1".to_string()), "{:?}", lines(&acted));
+    }
+
+    #[test_id(tdjvxtb)]
+    #[test]
+    fn a_log_line_lands_in_the_log_file_once_and_not_on_stdout() {
+        const CHILD: &str = "RECONCILER_LOG_PROBE";
+        const MARK: &str = "probe-line-for-one-sink";
+        if let Ok(path) = std::env::var(CHILD) {
+            let mut cfg = test_config();
+            cfg.log = PathBuf::from(path);
+            log_print(&cfg, MARK);
+            return;
+        }
+        let dir = scratch_dir("one-sink");
+        let log = dir.join("reconciler.log");
+        let name = std::thread::current().name().expect("the harness names the test thread").to_string();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, &log)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout).into_owned();
+        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+        assert!(!out.contains(MARK), "{out}");
+        assert_eq!(fs::read_to_string(&log).unwrap().matches(MARK).count(), 1);
     }
 
     #[test_id(ti46jp9)]
