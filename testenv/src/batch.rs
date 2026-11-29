@@ -207,8 +207,10 @@ struct Shared<'a> {
 }
 
 impl Shared<'_> {
+    /// Later than `deadline_at` by the unit tier's compile, which no budget meters.
     fn past_deadline(&self) -> bool {
-        self.deadline_at.is_some_and(|d| Instant::now() >= d)
+        let compile = self.cfg.unit_build.as_ref().map(|g| &g.compile);
+        self.deadline_at.is_some_and(|d| Instant::now() >= compile.map_or(d, |c| c.push(d)))
     }
 
     /// A suite cut by the deadline: `killed_after` Some = it was running and was killed
@@ -251,6 +253,8 @@ impl Shared<'_> {
             g.watch().map_err(|e| (self.hooks.log)(&format!("unit-tests: the suite cap meters this run's compile: {e}"))).ok()
         });
         req.deadline = self.deadline_at;
+        // Every exec: compiling done earlier in the batch has moved the cut for all after it.
+        req.compile = self.cfg.unit_build.as_ref().map(|g| g.compile.clone());
         let raw = self.raw_path(suite);
         req.output = Some(raw.clone());
         let running = crate::cap::running(suite);

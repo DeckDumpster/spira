@@ -298,6 +298,12 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     /// `after` looks at that root once the run is over, before it is removed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_flags_rt(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn()) -> (String, Vec<String>, usize, Vec<String>) {
+        run_flags_built(pool, suite, deny, state, flags, shell_only, more_env, setup, after, &NoBuild)
+    }
+
+    /// As above with the run's own host builder.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_flags_built(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn(), builder: &dyn Builder) -> (String, Vec<String>, usize, Vec<String>) {
         let root = testkit::TempDir::new("testenv-admission-cancel");
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join("spira"), &harness.join("spira"), &owner] {
@@ -373,7 +379,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
             rt: &rt,
-            builder: &NoBuild,
+            builder,
             harness: Harness { root: harness.clone() },
             env: &envf,
             config: None,
@@ -1084,6 +1090,10 @@ fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_
 /// one, then tests for `tests`. Either step ends early when this run's cap trips. The run's
 /// output, the unit result record it left, and the per-suite timeout the script was run under.
 fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
+    timed_unit_run_flags(&[], keys, compile, tests)
+}
+
+fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
     use crate::fixture::fake::FakeRuntime;
     let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
     let timeout = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -1097,14 +1107,15 @@ fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> 
                 *timed.lock().unwrap() = Some(req.timeout);
                 // Serial mode: the script runs on the thread the run's cap is armed on.
                 crate::cap::OBSERVE_CAP.with(|o| o.set(true));
+                let past_deadline = || req.live_deadline().is_some_and(|d| Instant::now() >= d);
                 let cut_within = |step: Duration| {
                     let began = Instant::now();
-                    while began.elapsed() < step && !crate::cap::tripped() { // clock-safe: the stub step's length, cut short by the cap's trip signal; the cap has no injectable clock
+                    while began.elapsed() < step && !crate::cap::tripped() && !past_deadline() { // clock-safe: the stub step's length, cut short by the cap's trip signal or the exec's deadline; neither has an injectable clock
                         std::thread::yield_now();
                     }
-                    crate::cap::tripped()
+                    crate::cap::tripped() || past_deadline()
                 };
-                let killed = || crate::runtime::ExecOutcome { rc: crate::runtime::RC_CANCELLED, ..Default::default() };
+                let killed = || crate::runtime::ExecOutcome { rc: if past_deadline() { crate::runtime::RC_DEADLINE } else { crate::runtime::RC_CANCELLED }, ..Default::default() };
                 if cut_within(compile) {
                     return killed();
                 }
@@ -1120,7 +1131,7 @@ fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> 
     };
     let record = std::cell::RefCell::new(None);
     let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
-    let flags = ["--mode", "serial", "--suites", "unit-tests.sh"];
+    let flags: Vec<&str> = more_flags.iter().copied().chain(["--mode", "serial", "--suites", "unit-tests.sh"]).collect();
     let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", keys, &setup, &after);
     crate::cap::OBSERVE_CAP.with(|o| o.set(false));
     let timeout = *timeout.lock().unwrap();
@@ -1134,6 +1145,10 @@ fn unit_result(root: &Path) -> Option<String> {
 /// A unit run in the sandbox runner, with `stub` standing in for bwrap and all it runs: `$tree`
 /// is the run's worktree. The run's output and the unit result record it left.
 fn sandboxed_unit_run(keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option<String>) {
+    sandboxed_unit_run_flags(&[], keys, stub)
+}
+
+fn sandboxed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option<String>) {
     let tools = testkit::TempDir::new("testenv-bwrap-stand-in");
     let bwrap = tools.path().join("bwrap");
     testkit::write_exe(
@@ -1152,7 +1167,7 @@ fn sandboxed_unit_run(keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option
     let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
     let target = tools.path().join("targets").display().to_string();
     let keys: Vec<(&str, &str)> = keys.iter().copied().chain([("SPIRA_TESTENV_SANDBOX_TARGET_ROOT", target.as_str())]).collect();
-    let flags = ["--runner", "sandbox", "--suites", "unit-tests.sh"];
+    let flags: Vec<&str> = more_flags.iter().copied().chain(["--runner", "sandbox", "--suites", "unit-tests.sh"]).collect();
     let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", &keys, &setup, &after);
     crate::cap::OBSERVE_CAP.with(|o| o.set(false));
     BWRAP_STAND_IN.with(|b| *b.borrow_mut() = None);
@@ -1212,6 +1227,110 @@ fn a_sandboxed_compile_at_the_hang_guard_is_a_build_hang_that_leaves_no_result_r
     let (lines, record) = sandboxed_unit_run(&keys, stub);
     assert_build_hang(&lines);
     assert_eq!(record, None);
+}
+
+#[test_id(txiqru4)]
+#[test]
+fn under_a_deadline_the_unit_tiers_compile_does_not_spend_it() {
+    let (lines, ..) = timed_unit_run_flags(&["--deadline", "4"], &[], Duration::from_secs(5), Duration::ZERO);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+}
+
+#[test_id(tv2ntut)]
+#[test]
+fn under_a_deadline_unit_tests_that_outlive_it_after_the_compile_are_still_deferred() {
+    let (lines, ..) = timed_unit_run_flags(&["--deadline", "4"], &[], Duration::ZERO, Duration::from_secs(20));
+    assert!(lines.last().unwrap().contains(" reason=deadline-suites "), "{lines:?}");
+}
+
+#[test_id(tg72d3f)]
+#[test]
+fn under_a_deadline_a_sandboxed_compile_does_not_spend_it() {
+    let stub = "sleep 4; echo built > \"$tree/target/unit-tests.built\"";
+    let (lines, record) = sandboxed_unit_run_flags(&["--deadline", "3"], &[], stub);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
+}
+
+// ---- the host build is outside the deadline and the cap, under the hang guard ------------
+
+/// A host build that takes `takes` of wall time and is killed at its cutoff, as cargo is.
+struct SlowBuild {
+    takes: Duration,
+    cap_counted: std::sync::atomic::AtomicBool,
+}
+
+impl SlowBuild {
+    fn taking(secs: u64) -> Self {
+        SlowBuild { takes: Duration::from_secs(secs), cap_counted: Default::default() }
+    }
+}
+
+impl Builder for SlowBuild {
+    fn build(&self, _: &Path, _: &str, cutoff: Option<Instant>) -> Result<Duration, BuildError> {
+        self.cap_counted.store(crate::cap::armed_here(), std::sync::atomic::Ordering::SeqCst);
+        let began = Instant::now();
+        while began.elapsed() < self.takes {
+            if cutoff.is_some_and(|c| Instant::now() >= c) {
+                return Err(BuildError::Deadline);
+            }
+            std::thread::sleep(Duration::from_millis(20)); // clock-safe: the stub build's length against the real cutoff it is handed; neither has an injectable clock
+        }
+        Ok(began.elapsed())
+    }
+}
+
+/// One green suite behind `builder`'s host build. The output, the `__batch__` timing row and
+/// `runner.meta`.
+fn built_run(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild) -> (Vec<String>, Option<serde_json::Value>, String) {
+    let at = std::sync::Mutex::new(PathBuf::new());
+    let setup = |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
+        *at.lock().unwrap() = root.to_path_buf();
+        rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+    };
+    let left = std::cell::RefCell::new((None, String::new()));
+    let after = || {
+        let run = at.lock().unwrap().join("run");
+        let rows = admission_wait::find_file(&run, "suite-timing.jsonl").map(|p| fs::read_to_string(p).unwrap()).unwrap_or_default();
+        let batch = rows.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|v| v["suite"] == "__batch__");
+        let meta = admission_wait::find_file(&run.join("batch-results"), "runner.meta").map(|p| fs::read_to_string(p).unwrap()).unwrap_or_default();
+        *left.borrow_mut() = (batch, meta);
+    };
+    let flags: Vec<&str> = flags.iter().copied().chain(["--suites", "test-a.sh"]).collect();
+    let (.., lines) = admission_wait::run_flags_built("none", "test-a.sh", None, None, &flags, "", keys, &setup, &after, builder);
+    let (batch, meta) = left.into_inner();
+    (lines, batch, meta)
+}
+
+#[test_id(t5wgzty)]
+#[test]
+fn a_build_longer_than_the_setup_share_and_the_gate_cap_spends_neither_and_the_suites_verdict_stands() {
+    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "20"), ("SPIRA_TESTENV_GATE_CAP", "2")];
+    let build = SlowBuild::taking(3);
+    let (lines, ..) = built_run(&["--deadline", "10"], &keys, &build);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 deferred=0 (deadline 10s) slot_wait=0s "), "{lines:?}");
+    assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the run's cap counted during the build");
+}
+
+#[test_id(tapu8lh)]
+#[test]
+fn a_build_still_running_at_the_hang_guard_is_a_build_hang_named_with_its_seconds() {
+    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "20"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "3")];
+    let (lines, ..) = built_run(&["--deadline", "10"], &keys, &SlowBuild::taking(60));
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
+    let want = "batch: cargo was still building at the 3s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after 3s — a hang, not the candidate's build failure";
+    assert!(lines.iter().any(|l| l.ends_with(want)), "{lines:?}");
+}
+
+#[test_id(tl9cxs1)]
+#[test]
+fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() {
+    let (lines, row, meta) = built_run(&["--deadline", "600"], &[], &SlowBuild::taking(4));
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    let setup = row.as_ref().and_then(|r| r["setup_secs"].as_u64()).unwrap_or_else(|| panic!("no setup_secs: {row:?}"));
+    assert!(setup < 4, "setup_secs {setup} counts the 4s build");
+    assert!(meta.lines().any(|l| l == "build_wall_s=4"), "{meta}");
 }
 
 #[test_id(t11y1jt)]
