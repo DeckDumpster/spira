@@ -42,6 +42,9 @@ pub struct HostValues {
     pub sccache_dav_root: String,
     pub repo_map: String,
     pub lc_password_file: String,
+    /// `SPIRA_LC_STORE_PATH`: the control store lc-serve refuses to start without. Empty: no
+    /// store to wait for.
+    pub lc_store_path: String,
     /// The spec SPIRA_TOML names — the one source every rendered unit runs under.
     pub toml: String,
     /// `SPIRA_WATCHDOG_EVERY_SECS`: seconds between the watchdog's passes on its timer.
@@ -159,7 +162,7 @@ mod tests {
             snap_stale_s: "600".into(),
             watchtower_start_timeout_s: "360".into(),
             path_tail: "".into(), env_bin: "h/.local/lib/spira-env/bin".into(),
-            lc_password_file: "h/lc.credential".into(),
+            lc_store_path: String::new(), lc_password_file: "h/lc.credential".into(),
             toml: "h/cfg.toml".into(),
             sccache_dav_addr: "".into(), sccache_dav_root: "run/sccache-dav".into(),
             repo_map: "".into(),

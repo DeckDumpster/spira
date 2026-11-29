@@ -103,6 +103,9 @@ pub fn program_outlived(text: &str, env_bin: &Path, exe: Option<&Path>) -> Optio
     release::units::outlived(exe?, prog)
 }
 
+/// The same-user store service.
+const STORE_SERVICE: &str = "lc-serve.service";
+
 /// The manifest rows rendered from [`watchdog_files`] rather than from a template file.
 const WATCHDOG_ROWS: [&str; 2] = ["spira-watchdog.service", "spira-watchdog.timer"];
 
@@ -315,6 +318,13 @@ pub fn run(ctx: &Ctx) -> Report {
         let action = decide(State { changed: changed || outlived.is_some(), masked: false, suspended, disabled, halted: ctx.world_halted, active: active_all[u] });
         // A deferred unit someone started by hand reads unchanged and active, and is still not enabled.
         let action = if was_deferred && action == Action::Skip { Action::EnableNow } else { action };
+        let action = match absent_store(ctx.host, u) {
+            Some(path) if action == Action::EnableNow => {
+                println!("install: {u} enabled, not started — no control store at {path} yet (phase 4.5 starts it)");
+                Action::Enable
+            }
+            _ => action,
+        };
         if let (Action::Restart, Some(reason)) = (action, &outlived) {
             println!("restarted {u}: {reason}");
         }
@@ -332,6 +342,12 @@ pub fn run(ctx: &Ctx) -> Report {
     }
 
     r
+}
+
+/// The control store `unit` cannot start without, while it does not exist.
+fn absent_store<'a>(host: &'a HostValues, unit: &str) -> Option<&'a str> {
+    let path = host.lc_store_path.as_str();
+    (unit == STORE_SERVICE && !path.is_empty() && !Path::new(path).exists()).then_some(path)
 }
 
 /// `Err` when systemd refused to enable the unit.
@@ -771,7 +787,7 @@ mod tests {
     use std::fs;
 
     fn host() -> HostValues {
-        HostValues { toml: "h/cfg.toml".into(), home: "h".into(), repo: "h".into(), run: "run".into(), db: "db".into(), cockpit: "h/cockpit".into(), dolt_data: "".into(), dolt: "usr/bin/dolt".into(), prod: "".into(), instance: "prod".into(), snap_stale_s: "600".into(), watchtower_start_timeout_s: "360".into(), path_tail: "".into(), env_bin: "h/.local/lib/spira-env/bin".into(), sccache_dav_addr: "".into(), sccache_dav_root: "run/sccache-dav".into(), repo_map: "".into(), lc_password_file: "h/lc.credential".into(), watchdog_every_s: "60".into(), unit_user: String::new(), broker_socket: "run/broker.sock".into() }
+        HostValues { toml: "h/cfg.toml".into(), home: "h".into(), repo: "h".into(), run: "run".into(), db: "db".into(), cockpit: "h/cockpit".into(), dolt_data: "".into(), dolt: "usr/bin/dolt".into(), prod: "".into(), instance: "prod".into(), snap_stale_s: "600".into(), watchtower_start_timeout_s: "360".into(), path_tail: "".into(), env_bin: "h/.local/lib/spira-env/bin".into(), sccache_dav_addr: "".into(), sccache_dav_root: "run/sccache-dav".into(), repo_map: "".into(), lc_password_file: "h/lc.credential".into(), lc_store_path: String::new(), watchdog_every_s: "60".into(), unit_user: String::new(), broker_socket: "run/broker.sock".into() }
     }
 
     #[test_id(ts0atet)]
@@ -959,6 +975,37 @@ mod tests {
             assert!(enabled.contains(&timer), "{p}: install enabled its timer; enabled: {enabled:?}");
             assert!(!enabled.contains(&service), "{p}: but not the service behind it; enabled: {enabled:?}");
         }
+    }
+
+    /// An install of lc-serve onto an empty unit directory, its control store at `store`.
+    fn lc_serve_installed_over(store: &Path) -> (FakeSystemctl, Report) {
+        let td = tempdir();
+        let (unit_dir, tmpl_dir) = (td.join("units"), td.join("templates"));
+        fs::create_dir_all(&unit_dir).unwrap();
+        fs::create_dir_all(&tmpl_dir).unwrap();
+        fs::write(tmpl_dir.join("lc-serve.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
+        let manifest = crate::manifest::Manifest { units: vec![crate::manifest::Template { name: "lc-serve.service".into(), enable: true }], ..Default::default() };
+        let h = HostValues { lc_store_path: store.display().to_string(), ..host() };
+        let (sc, no_suspend) = (FakeSystemctl::default(), |_: &str| false);
+        let r = run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false });
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        (sc, r)
+    }
+
+    #[test_id(tj5yqvo)]
+    #[test]
+    fn lc_serve_is_enabled_but_not_started_until_its_control_store_exists() {
+        let td = tempdir();
+        let store = td.join("lc-control.db");
+        let (sc, r) = lc_serve_installed_over(&store);
+        assert!(sc.enabled_now.borrow().is_empty(), "started with no store: {:?}", sc.enabled_now.borrow());
+        assert_eq!(sc.is_enabled("lc-serve.service").as_deref(), Some("enabled"));
+        assert_eq!(r.enabled_actions, [("lc-serve.service".to_string(), Action::Enable)]);
+
+        fs::write(&store, "").unwrap();
+        let (sc, r) = lc_serve_installed_over(&store);
+        assert_eq!(*sc.enabled_now.borrow(), ["lc-serve.service"]);
+        assert_eq!(r.enabled_actions, [("lc-serve.service".to_string(), Action::EnableNow)]);
     }
 
     #[test_id(t8bouvq)]

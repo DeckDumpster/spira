@@ -229,6 +229,8 @@ pub struct FakeSystemctl {
     pub disabled_now: std::cell::RefCell<Vec<String>>,
     pub disabled: std::cell::RefCell<Vec<String>>,
     pub reset_failed: std::cell::RefCell<Vec<String>>,
+    /// Units that ended failed: `restart` refuses each until `reset_failed` clears it.
+    pub failed: std::cell::RefCell<std::collections::BTreeSet<String>>,
     pub single_queries: std::cell::Cell<u32>,
     pub batched_queries: std::cell::Cell<u32>,
     /// A running unit that reads inactive after this many more `is_active` polls.
@@ -312,6 +314,8 @@ impl Systemctl for FakeSystemctl {
     }
     fn reset_failed(&self, unit: &str) -> Result<(), String> {
         self.reset_failed.borrow_mut().push(unit.to_string());
+        self.order.borrow_mut().push(format!("reset_failed {unit}"));
+        self.failed.borrow_mut().remove(unit);
         Ok(())
     }
     fn disable(&self, unit: &str) -> Result<(), String> {
@@ -326,6 +330,9 @@ impl Systemctl for FakeSystemctl {
     }
     fn restart(&self, unit: &str) -> Result<(), String> {
         self.restarts.borrow_mut().push(unit.to_string());
+        if self.failed.borrow().contains(unit) {
+            return Err(format!("{unit}: start request repeated too quickly"));
+        }
         let draining = self.finishes_after_polls.borrow().values().any(|n| *n > 0);
         self.order.borrow_mut().push(format!("restart {unit}{}", if draining { " (oneshot still running)" } else { "" }));
         self.units.borrow_mut().entry(unit.to_string()).or_default().active = true;

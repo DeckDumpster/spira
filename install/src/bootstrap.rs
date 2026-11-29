@@ -144,6 +144,7 @@ pub fn host_from(instance: &str, env_map: &std::collections::BTreeMap<String, St
     Ok(HostValues {
         home,
         lc_password_file,
+        lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
         toml,
         repo,
         run,

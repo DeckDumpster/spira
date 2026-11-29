@@ -159,6 +159,37 @@ pub fn seed_statutes(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs
     }
 }
 
+const STORE_LOG_LINES: usize = 20;
+
+/// Phase 4.5's start of the store service, once the control store exists. The failed state is
+/// cleared first: a unit past its start limit refuses a restart. `log` is the unit's
+/// `StandardError=append:` target, so a failure quotes it.
+pub fn start_store_service(systemctl: &dyn Systemctl, deps: &dyn Deps, unit: &str, log: &Path, max_secs: u64) -> Result<(), String> {
+    // Neither refusal decides: whether the unit is active does.
+    let _ = systemctl.reset_failed(unit);
+    let restarted = systemctl.restart(unit);
+    let start = deps.now_secs();
+    while !systemctl.is_active(unit) {
+        if deps.now_secs().saturating_sub(start) >= max_secs {
+            let refused = restarted.err().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).map(|e| format!("; the restart said: {e}")).unwrap_or_default();
+            return Err(format!("{unit} is not active {max_secs}s after its restart on the control store{refused}; {}", last_lines(log, STORE_LOG_LINES)));
+        }
+        deps.sleep_secs(1);
+    }
+    Ok(())
+}
+
+fn last_lines(log: &Path, n: usize) -> String {
+    match std::fs::read(log) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            format!("the last lines of {}:\n{}", log.display(), lines[lines.len().saturating_sub(n)..].join("\n"))
+        }
+        Err(e) => format!("its log {} could not be read: {e}", log.display()),
+    }
+}
+
 type Step<'a> = &'a mut dyn FnMut() -> Result<(), String>;
 
 /// What follows the units, in the only order a fresh host can run: a statute is written through
@@ -442,6 +473,53 @@ mod tests {
     #[test]
     fn a_failed_seed_fails_the_install() {
         assert!(seeding(0, 1).0.unwrap_err().contains("seed.sh exited 1"));
+    }
+
+    /// Runs [`start_store_service`] on a virtual clock: its result and the seconds it waited.
+    fn starting(sc: &crate::systemctl::FakeSystemctl, log: &Path) -> (Result<(), String>, u64) {
+        let d = Pinged { ok_from: 0, clock: Default::default(), asked: Default::default() };
+        let out = start_store_service(sc, &d, "lc-serve.service", log, 20);
+        (out, d.clock.get())
+    }
+
+    #[test_id(tsunmoi)]
+    #[test]
+    fn a_store_service_that_gave_up_is_cleared_before_it_is_restarted() {
+        let sc = crate::systemctl::FakeSystemctl::default();
+        sc.failed.borrow_mut().insert("lc-serve.service".into());
+        let (out, waited) = starting(&sc, Path::new("unread.log"));
+        assert_eq!((out, waited), (Ok(()), 0));
+        assert_eq!(*sc.order.borrow(), ["reset_failed lc-serve.service", "restart lc-serve.service"]);
+    }
+
+    /// A unit that reads inactive on every poll.
+    fn never_active() -> crate::systemctl::FakeSystemctl {
+        let sc = crate::systemctl::FakeSystemctl::default();
+        sc.finishes_after_polls.borrow_mut().insert("lc-serve.service".into(), 0);
+        sc
+    }
+
+    #[test_id(t2arsen)]
+    #[test]
+    fn a_store_service_that_stays_down_is_reported_in_its_own_last_log_lines() {
+        let td = testkit::TempDir::new("store-service-log");
+        let log = td.path().join("spira-lc.log");
+        let body: String = (1..=30).map(|n| format!("line {n};\n")).collect();
+        std::fs::write(&log, format!("{body}no control store at /x\n")).unwrap();
+        let (out, waited) = starting(&never_active(), &log);
+        let why = out.unwrap_err();
+        assert!(why.contains("no control store at /x"), "{why}");
+        assert!(why.contains("lc-serve.service") && why.contains("line 12;") && !why.contains("line 11;"), "the last 20 lines alone: {why}");
+        assert_eq!(waited, 20);
+    }
+
+    #[test_id(td9j3ob)]
+    #[test]
+    fn a_store_service_log_that_cannot_be_read_is_said_with_the_reason() {
+        let td = testkit::TempDir::new("store-service-nolog");
+        let (out, _) = starting(&never_active(), &td.path().join("absent.log"));
+        let why = out.unwrap_err();
+        assert!(why.contains("could not be read") && why.contains("absent.log") && why.contains("No such file"), "{why}");
     }
 
     /// A fresh host: the forwarded read is answered only once the content users and the control
