@@ -76,11 +76,13 @@ pub fn units_repo(mapped: Option<String>, derived: String, is_git: impl Fn(&Path
 }
 
 /// The mailbox names `SPIRA_MAIL_READERS` registers — a registered key (spira/conf.d), through
-/// the one door, never a competing environment override (per Ryan 2026-10-05: one source of
-/// config).
+/// the one door, never a competing environment override.
 pub fn reader_mailboxes() -> Result<Vec<String>, String> {
-    let raw = spira_config::process::cfg("SPIRA_MAIL_READERS")?;
-    Ok(mail::maildir::reader_mailboxes(&raw))
+    reader_mailboxes_from(&spira_config::process::cfg)
+}
+
+fn reader_mailboxes_from(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Vec<String>, String> {
+    Ok(mail::maildir::reader_mailboxes(&cfg("SPIRA_MAIL_READERS")?))
 }
 
 /// `mail ensure <name>` for every registered reader mailbox (sp-xp0u2). A fresh install made
@@ -845,6 +847,7 @@ mod reader_mailbox_tests {
     #[test]
     fn install_ensures_only_the_registered_mailboxes_never_a_word_of_a_wake_command() {
         let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
-        assert_eq!(mail::maildir::reader_mailboxes(v), ["concierge", "ops", "quiet"]);
+        let cfg = |key: &str| if key == "SPIRA_MAIL_READERS" { Ok(v.to_string()) } else { Err(format!("unexpected key {key}")) };
+        assert_eq!(crate::bootstrap::reader_mailboxes_from(&cfg).unwrap(), ["concierge", "ops", "quiet"]);
     }
 }
