@@ -326,8 +326,9 @@ fn closed_stranded(d: &SweepData, cfg: &Cfg, raise: Raise) {
         log(&format!("watchtower: {} is missing — closed-stranded escalation not filed", cfg.incident_sh));
         return;
     };
+    let names = d.env.raw("SP_CLOSED_STRANDED_NAMES").unwrap_or("(unavailable)");
     let body = format!(
-        "Closed-bead branches not reaped: oldest {oldest}h (threshold {}h)\n\nThese branches belong to CLOSED beads but the Hel has kept them every pass because none of its reap rules matched. Each pass makes a GitHub API call per branch and logs a KEEP line.\n\nRun: hel --dry-run <bead-id>  to judge one branch and see the rule it failed. A full `hel --dry-run` resumes from its cursor and does not judge every branch.\n\nCommon causes:\n  - work landed via a batch PR whose commit names the bead (check: git log --grep=<id> origin/main)\n  - a superseded bead with an empty branch (check n>0 guard)\n  - a non-code deliverable bead with no delivers: label\n\nReap by hand if confirmed safe: spira_destroy_branch / spira_destroy_worktree via `hel <bead-id>` (one bead). A manual hold on a live lifecycle row still refuses it; a terminal row's manual hold no longer does.\n",
+        "Closed-bead branches not reaped: oldest terminal for {oldest}h (threshold {}h)\n\nBranches counted (spira/ prefix omitted), each belonging to a bead the lifecycle record has past the builder:\n\n{names}\n\nRun: hel --dry-run <bead-id>  to judge one branch and see the rule it failed. A full `hel --dry-run` resumes from its cursor and does not judge every branch.\n\nCommon causes:\n  - work landed via a batch PR whose commit names the bead (check: git log --grep=<id> origin/main)\n  - a superseded bead with an empty branch (check n>0 guard)\n  - a non-code deliverable bead with no delivers: label\n\nReap by hand if confirmed safe: spira_destroy_branch / spira_destroy_worktree via `hel <bead-id>` (one bead). A manual hold on a live lifecycle row still refuses it; a terminal row's manual hold no longer does.\n",
         cfg.closed_stranded_warn_h
     );
     let f = Finding::new(&cfg.db, &cfg.home_repo, "HEL: closed-bead branch not reaped above threshold", &body)
@@ -706,6 +707,21 @@ mod tests {
         assert!(body.contains("manual hold on a live lifecycle row still refuses it"), "{body}");
         assert!(body.contains("terminal row's manual hold no longer does"), "{body}");
         assert_eq!(filed[0].reference.as_deref(), Some("incident:hel-closed-stranded"));
+    }
+
+    #[test_id(tyiqnec)]
+    #[test]
+    fn the_closed_stranded_escalation_names_the_branches_and_claims_only_how_long_they_were_terminal() {
+        let filed = raised("wt-esc-stranded-names", closed_stranded, &|d, c| {
+            d.env.set("SP_CLOSED_STRANDED_OLDEST_H", "50");
+            d.env.set("SP_CLOSED_STRANDED_NAMES", "sp-x sp-y");
+            c.closed_stranded_warn_h = 48;
+        });
+        let body = &filed[0].body;
+        assert!(body.contains("sp-x") && body.contains("sp-y"), "{body}");
+        assert!(body.contains("terminal for 50h"), "{body}");
+        assert!(!body.contains("none of its reap rules matched"), "{body}");
+        assert!(!body.contains("GitHub API call"), "{body}");
     }
 
     // covers: UC-ops-detection-remediation-27
