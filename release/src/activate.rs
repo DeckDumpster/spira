@@ -627,7 +627,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
     if install_new {
         start_changed_triggers(ctx, &rendered, &roots, &mut out);
-        give_channel_plugin(ctx, &rel, sha);
+        give_channel_plugin(ctx, &roots, sha);
         ensure_window_indexes(ctx, &rel, sha);
     }
     Ok(out)
@@ -651,12 +651,20 @@ fn start_changed_triggers(ctx: &Ctx, rendered: &[(String, String, String, bool)]
     }
 }
 
-/// Runs `ctx.channel_plugin` for a release that ships the plugin's marketplace; a failure is
-/// warned of and never undoes the activation.
-fn give_channel_plugin(ctx: &Ctx, rel: &Path, sha: &str) {
-    if !rel.join(spira_config::claude_channel::RELEASE_MARKETPLACE).join(".claude-plugin/marketplace.json").is_file() {
+/// Runs `ctx.channel_plugin` for a release that ships the plugin's marketplace, only when its
+/// plugin tree differs from the previous release's or cannot be compared: each reinstall
+/// detaches and re-attaches the client's channel. A failure is warned of and never undoes the
+/// activation.
+fn give_channel_plugin(ctx: &Ctx, roots: &Roots, sha: &str) {
+    use spira_config::claude_channel::RELEASE_MARKETPLACE;
+    if !roots.new.join(RELEASE_MARKETPLACE).join(".claude-plugin/marketplace.json").is_file() {
         return;
     }
+    let Some(why) = listed_paths_changed(&[RELEASE_MARKETPLACE.to_string()], roots) else {
+        (ctx.report)("release: spira-sub channel plugin unchanged; not reinstalled");
+        return;
+    };
+    (ctx.report)(&format!("release: installing the spira-sub channel plugin: {why}"));
     if let Err(e) = (ctx.channel_plugin)(ctx.cfg, sha) {
         (ctx.report)(&format!("release: WARN: {sha} is active; the spira-sub channel plugin was not installed: {e}"));
     }

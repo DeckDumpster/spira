@@ -273,6 +273,12 @@ Once restarts have settled, a release that ships
 `spira/claude-plugins/.claude-plugin/marketplace.json` has its own
 `bin/spira-install --channel-plugin` run, which installs the `spira-sub` channel plugin into the
 coding agent client (`spira-install` is run rather than linked: `install` depends on `release`).
+It runs only when `spira/claude-plugins` differs in bytes from the release `current` named before
+the switch, or there was none, or the two cannot be compared; otherwise the activation reports
+the plugin unchanged. So a step that failed earlier is not retried by a later activation of the
+same tree. Nor does `rollback` run the step: after rolling back across a plugin change, a later
+activation can match the release rolled back to while the last install ran for another. In both
+cases run `spira-install --channel-plugin` by hand.
 A failure is a `release: WARN:` line and never undoes the activation; `doctor` fails until the
 client lists the plugin. `install-tarball` does not run it.
 
