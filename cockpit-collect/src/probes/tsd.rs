@@ -5,8 +5,12 @@
 use super::{push, Kv};
 use crate::io;
 use serde_json::Value;
+use spira_otel::query::QueryError;
 use spira_otel::testresult::Summary;
 use spira_otel::vlogs::Logs;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use tsd::query::{ts_of, Failure, Source, STAGE};
 
 pub fn tsd_keys() -> Kv {
     let logs = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL").ok();
@@ -20,17 +24,64 @@ pub fn tsd_keys() -> Kv {
 /// read in-process the way `tsd-read` reads them; the tests headline from the log store at `logs`.
 fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, logs: Option<&str>, now: i64) -> Kv {
     let reader = tsd::store::Reader::new(endpoint).ok();
-    let src = tsd::query::Source { reader: reader.as_ref(), root };
+    let src = Source { reader: reader.as_ref(), root };
     let now = now.max(0) as u64;
-    let stage = std::cell::OnceCell::new();
-    let stage_rows = || stage.get_or_init(|| src.rows(tsd::query::STAGE, tsd::query::since(now, QUERY_HOURS)).ok()).as_ref();
-    tsd_keys_with(
-        |q| match q {
-            "where" => stage_rows().map(|r| tsd::query::wip_of(r, now).to_string()),
-            _ => stage_rows().map(|r| tsd::query::rework_of(r).to_string()),
-        },
-        test_summary(logs),
-    )
+    let tests = test_summary(logs);
+    STAGE_CACHE.with_borrow_mut(|caches| {
+        let cache = caches.entry(endpoint.unwrap_or_default().to_string()).or_default();
+        let stage = cache.refresh(now, |from| fetch_stage(&src, now, from));
+        tsd_keys_with(
+            |q| match q {
+                "where" => stage.map(|r| tsd::query::wip_of(r, now).to_string()),
+                _ => stage.map(|r| tsd::query::rework_of(r).to_string()),
+            },
+            tests,
+        )
+    })
+}
+
+thread_local! {
+    static STAGE_CACHE: RefCell<HashMap<String, StageRows>> = RefCell::default();
+}
+
+/// How far behind the last refresh a slice reaches. Rows carry their event time, so this must
+/// exceed the lag at which the exporter's check fails (`tsd_lifecycle_export::LAG_LIMIT_SECS`,
+/// 600). That does not bound lateness: a row arriving further back than this is not read until
+/// the next full read.
+const LOOKBACK_SECS: u64 = 3600;
+
+/// The `bead-stage` rows of the query window, kept between refreshes. Holding none means the
+/// next refresh reads the whole window.
+#[derive(Default)]
+struct StageRows {
+    rows: Vec<Value>,
+    last_now: u64,
+}
+
+impl StageRows {
+    /// The window's rows at `now`, oldest first; `fetch(from)` reads the store from `from` on.
+    /// A failed read or an empty window is `None` and drops what was held.
+    fn refresh(&mut self, now: u64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&[Value]> {
+        let floor = tsd::query::since(now, QUERY_HOURS);
+        let from = if self.rows.is_empty() { floor } else { floor.max(self.last_now.saturating_sub(LOOKBACK_SECS)) };
+        let mut rows = std::mem::take(&mut self.rows);
+        let fresh = fetch(from).ok()?;
+        rows.retain(|r| ts_of(r).is_some_and(|t| t >= floor && t < from));
+        rows.extend(fresh);
+        self.rows = rows;
+        self.last_now = now;
+        (!self.rows.is_empty()).then_some(self.rows.as_slice())
+    }
+}
+
+/// The whole window must hold a row; a trailing slice may hold none.
+fn fetch_stage(src: &Source, now: u64, from: u64) -> Result<Vec<Value>, Failure> {
+    if from == tsd::query::since(now, QUERY_HOURS) {
+        return src.rows(STAGE, from);
+    }
+    let failed = |message: String| Failure { code: 1, message };
+    let reader = src.reader.ok_or_else(|| failed(QueryError::NotConfigured.to_string()))?;
+    reader.rows_or_empty(STAGE, from).map_err(|e| failed(e.to_string()))
 }
 
 fn test_summary(logs: Option<&str>) -> Option<Summary> {
@@ -195,9 +246,7 @@ mod tests {
     }
 
     fn push_stage(store: &spira_otel::fixture::FakeStore, ts: &str) {
-        let pusher = tsd::store::Pusher::new(Some(store.addr().to_string()));
-        let fields = vec![("machine".to_string(), "bead".into()), ("applied".to_string(), true.into()), ("key".to_string(), "sp-a".into()), ("seq".to_string(), 1.into()), ("to_state".to_string(), "WORKING".into())];
-        pusher.push("bead-stage", ts, &fields).unwrap();
+        push_move(store, tsd::parse_ts(ts).unwrap() as i64, "sp-a", 1, "WORKING");
     }
 
     #[test_id(tekb7ql)]
@@ -237,5 +286,95 @@ mod tests {
         assert!(get(&kv, "SP_TSD_TESTS").starts_with("1 tests"), "{}", get(&kv, "SP_TSD_TESTS"));
         let unread = tsd_keys_in(root.path(), None, Some(&logs.url()), now);
         assert_eq!(get(&unread, "SP_TSD_WHERE"), "?", "a moved family with no store is unread, not empty");
+    }
+
+    fn push_move(store: &spira_otel::fixture::FakeStore, at: i64, key: &str, seq: i64, to: &str) {
+        let pusher = tsd::store::Pusher::new(Some(store.addr().to_string()));
+        let mut fields: Vec<(String, Value)> = vec![("machine".into(), "bead".into()), ("applied".into(), true.into()), ("key".into(), key.into()), ("seq".into(), seq.into()), ("to_state".into(), to.into())];
+        if to == "REWORK" {
+            fields.push(("reason".into(), "gate".into()));
+        }
+        pusher.push("bead-stage", &tsd::iso_utc(at as u64), &fields).unwrap();
+    }
+
+    fn flow(endpoint: Option<&str>, now: i64) -> (String, String) {
+        let root = testkit::TempDir::new("cockpit-collect-tsd-flow");
+        let kv = tsd_keys_in(root.path(), endpoint, None, now);
+        (get(&kv, "SP_TSD_WHERE").to_string(), get(&kv, "SP_TSD_REWORK").to_string())
+    }
+
+    /// A new thread holds no cached rows, so its refresh is a full read.
+    fn full_read(addr: &str, now: i64) -> (String, String) {
+        let addr = addr.to_string();
+        std::thread::spawn(move || flow(Some(&addr), now)).join().unwrap()
+    }
+
+    const NOW: i64 = 1_700_000_000;
+    const HOUR: i64 = 3600;
+    const WINDOW: i64 = 720 * HOUR;
+
+    #[test_id(tov728p)]
+    #[test]
+    fn a_second_refresh_reads_only_the_trailing_slice() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        flow(Some(store.addr()), NOW);
+        let idle = flow(Some(store.addr()), NOW + 60);
+        flow(Some(store.addr()), NOW + 120);
+        assert_eq!(store.export_starts(), vec![NOW - WINDOW, NOW - 3600, NOW + 60 - 3600], "an empty slice keeps the cache");
+        assert_eq!(idle, full_read(store.addr(), NOW + 60));
+        assert_eq!(idle.0, "WORKING 1 (120h)");
+    }
+
+    #[test_id(tqpl2j0)]
+    #[test]
+    fn the_headlines_after_a_slice_equal_a_full_read() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 240 * HOUR, "sp-a", 1, "WORKING");
+        push_move(&store, NOW - 240 * HOUR, "sp-b", 1, "LANDED");
+        flow(Some(store.addr()), NOW);
+        push_move(&store, NOW + 30, "sp-a", 2, "REWORK");
+        push_move(&store, NOW - 1200, "sp-c", 1, "SUBMITTED");
+        let cached = flow(Some(store.addr()), NOW + 60);
+        assert_eq!(cached, full_read(store.addr(), NOW + 60));
+        assert_eq!(cached, ("SUBMITTED 1 (21m) \u{b7} REWORK 1 (0m)".to_string(), "1 reopened / 1 landed  gate 1".to_string()));
+    }
+
+    #[test_id(tphtbcj)]
+    #[test]
+    fn a_cached_row_leaves_the_window_when_it_ages_out() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 719 * HOUR, "sp-a", 1, "REWORK");
+        push_move(&store, NOW - HOUR, "sp-b", 1, "LANDED");
+        assert_eq!(flow(Some(store.addr()), NOW).1, "1 reopened / 1 landed  gate 1");
+        let later = flow(Some(store.addr()), NOW + 2 * HOUR);
+        assert_eq!(later.1, "0 reopened / 1 landed");
+        assert_eq!(later, full_read(store.addr(), NOW + 2 * HOUR));
+    }
+
+    #[test_id(t00fdbi)]
+    #[test]
+    fn a_window_whose_cached_rows_all_aged_out_is_a_question_mark() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 719 * HOUR, "sp-a", 1, "WORKING");
+        assert_eq!(flow(Some(store.addr()), NOW).0, "WORKING 1 (719h)");
+        assert_eq!(flow(Some(store.addr()), NOW + 2 * HOUR), ("?".to_string(), "?".to_string()));
+    }
+
+    #[test_id(t3vns3u)]
+    #[test]
+    fn a_failed_read_is_a_question_mark_and_the_next_one_reads_the_whole_window() {
+        let unread = ("?".to_string(), "?".to_string());
+        let store = spira_otel::fixture::FakeStore::start();
+        let addr = store.addr().to_string();
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        assert_ne!(flow(Some(&addr), NOW), unread);
+        drop(store);
+        assert_eq!(flow(Some(&addr), NOW + 60), unread, "cached rows do not stand in for a store that cannot be read");
+        assert_eq!(flow(None, NOW + 60), unread);
+        let store = spira_otel::fixture::FakeStore::start_on(&addr);
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        assert_ne!(flow(Some(&addr), NOW + 120), unread);
+        assert_eq!(store.export_starts(), vec![NOW + 120 - WINDOW]);
     }
 }
