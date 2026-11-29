@@ -153,7 +153,8 @@ printf -v identity_text "$identity"
 
 if [ -n "$is_held" ]; then
     # An enclosing runner's sandbox may have handed it in already, read-only.
-    IFS= read -r -d '' current < "$gitconfig" 2>/dev/null
+    current=""
+    IFS= read -r -d '' current 2>/dev/null < "$gitconfig"
     if [ -z "$handed" ] && [ "$current" != "$identity_text" ]; then
         mkdir -p "${gitconfig%/*}" && printf "$identity" > "$gitconfig.$$" && mv -f "$gitconfig.$$" "$gitconfig" ||
             die "cannot write $gitconfig in ${gitconfig%/*} as $(id -un)"
