@@ -388,11 +388,6 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, pids: &[PathBuf], fuse: &Fuse) -> (Kv, usiz
         push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
         push(&mut out, &format!("SP_DWARF{i}_MIN"), (secs / 60).to_string());
 
-        // dwarf_fuse_minutes (wave 4.34, sp-27d3d): ported to dwarf::trace, called
-        // in-process. `base` (family W, base refs) is in-process too now (sp-k6lku,
-        // "wave 4.13") through the same `io::repo_registry()` unsent.rs/queue.rs
-        // already use, not the generic lib.sh bridge — the commit-ahead timestamp and
-        // everything else is native.
         let wt = run.join("worktree").join(bead);
         let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
             .filter(|b| !b.is_empty())
