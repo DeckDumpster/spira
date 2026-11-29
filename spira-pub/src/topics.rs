@@ -91,6 +91,16 @@ pub fn filter_selects(filter: &str, topic: &str) -> bool {
     filter_meets(&filter, &topic.split('/').map(Segment::Literal).collect::<Vec<_>>())
 }
 
+/// The fields that make two state values of `topic` the same value; none means all of it. A
+/// restarted bridge says a bead's state again without who moved it or from where.
+pub fn identity(topic: &str) -> &'static [&'static str] {
+    if filter_selects("bead/+/state", topic) {
+        &["state", "at"]
+    } else {
+        &[]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

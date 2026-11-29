@@ -551,7 +551,7 @@ fn a_resident_publisher_going_reaches_its_familys_subscriptions() {
 
     drop(bridge);
 
-    assert_eq!(follow.next(), "[sub:s1] publisher/lc-serve state=gone");
+    assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
 }
 
 #[test_id(ta6cqp8)]
@@ -572,7 +572,7 @@ fn a_reconnect_reads_the_record_again_without_an_add() {
     assert_eq!(follow.next(), "[sub:s1] bead/sp-a/state state=WORKING");
     drop(bridge);
 
-    assert_eq!(follow.next(), "[sub:s1] publisher/lc-serve state=gone");
+    assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
 }
 
 #[test_id(t2x9ze1)]

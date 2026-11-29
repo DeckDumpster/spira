@@ -54,7 +54,9 @@ arguments
 A delivery is one line: [sub:<id>] <topic> <fields> — <note>
 A batched subscription's changes arrive as one delivery at the next multiple of its interval:
 a header, [batch] n=<k> since <instant>, then <k> such lines, each changed topic's latest value
-once. Subscriptions due together share one batch. A publisher going is still said at once.
+once. Subscriptions due together share one batch.
+A resident publisher going is said at once, as one line for every subscription that depends on
+it, and so is its return: [publisher] <topic> <fields> — blinds <id> <id>
 With no `follow` attached nothing counts as delivered: a --once subscription and an --at timer
 wait for one.
 

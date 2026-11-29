@@ -35,10 +35,18 @@ fn tagged(id: &str, what: &str, note: &str) -> String {
     flat(&format!("[sub:{id}] {what}{note}"))
 }
 
-pub(crate) fn line(id: &str, topic: &str, value: &Value, note: &str) -> String {
+fn said(topic: &str, value: &Value) -> String {
     let fields = fields(value);
-    let what = if fields.is_empty() { topic.to_string() } else { format!("{topic} {fields}") };
-    tagged(id, &what, note)
+    if fields.is_empty() { topic.to_string() } else { format!("{topic} {fields}") }
+}
+
+pub(crate) fn line(id: &str, topic: &str, value: &Value, note: &str) -> String {
+    tagged(id, &said(topic, value), note)
+}
+
+/// A publisher's going or return, which is news of no one subscription: it takes no note.
+pub(crate) fn presence_line(topic: &str, value: &Value, blinds: &[&str]) -> String {
+    flat(&format!("[publisher] {} — blinds {}", said(topic, value), blinds.join(" ")))
 }
 
 fn instant(ms: u64) -> String {
