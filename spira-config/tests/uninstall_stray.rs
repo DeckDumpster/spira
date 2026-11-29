@@ -15,6 +15,12 @@ fn unit_dir(d: &Path) -> PathBuf {
 
 /// Runs `uninstall.sh --yes` for instance `t1` with `d` as HOME; returns its combined output.
 fn uninstall_t1(d: &Path) -> String {
+    let (code, out) = uninstall_t1_status(d);
+    assert_eq!(code, Some(0), "{out}");
+    out
+}
+
+fn uninstall_t1_status(d: &Path) -> (Option<i32>, String) {
     let spira = testkit::manifest_dir().parent().unwrap().join("spira");
     let release = d.join("release");
     std::fs::create_dir_all(release.join("bin")).unwrap();
@@ -41,9 +47,8 @@ fn uninstall_t1(d: &Path) -> String {
         .output()
         .unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    assert_eq!(o.status.code(), Some(0), "{out}");
     assert!(out.contains("Spira instance: t1"), "{out}");
-    out
+    (o.status.code(), out)
 }
 
 // covers: UC-instance-lifecycle-40
@@ -92,4 +97,19 @@ fn uninstall_deletes_a_ledger_that_names_only_units_it_removed() {
     let out = uninstall_t1(d);
     let left: Vec<_> = std::fs::read_dir(&units).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert!(left.is_empty(), "the unit directory is back to empty, not {left:?}: {out}");
+}
+
+#[test_id(t7e25se)]
+#[test]
+fn uninstall_leaves_a_ledger_it_cannot_rewrite_and_exits_nonzero() {
+    let dir = testkit::TempDir::new("uninstall-ledger-unwritable");
+    let d = dir.path();
+    let units = unit_dir(d);
+    let body = "dolt-beads.service\nnot-spira.service\n";
+    std::fs::write(units.join(LEDGERS[0]), body).unwrap();
+    std::fs::create_dir(units.join(format!("{}.tmp", LEDGERS[0]))).unwrap();
+    let (code, out) = uninstall_t1_status(d);
+    assert_eq!(std::fs::read_to_string(units.join(LEDGERS[0])).unwrap_or_default(), body, "{out}");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("could not prune .spira-installed-units"), "{out}");
 }
