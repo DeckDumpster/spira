@@ -269,6 +269,15 @@ coding agent client (`spira-install` is run rather than linked: `install` depend
 A failure is a `release: WARN:` line and never undoes the activation; `doctor` fails until the
 client lists the plugin. `install-tarball` does not run it.
 
+Then, on an activation but not a rollback, the new release's own
+`bin/spira-lc admin-ensure-indexes` runs under a 120 s bound, creating whichever window index
+(`issues.updated_at`, `issues.closed_at`) the beads database lacks, and its answer is printed as
+a `release:` line. Only an operator-ordered act changes what is installed: serve reports a
+missing index and never creates one. It is skipped, with a line saying why, in system mode and
+when `SPIRA_INSTALL_LC_STORE_CONSIDERED` is set, as install's phase 4.4 is. A failure is a
+`release: WARN:` line and never undoes the activation: the content door serves without them.
+`install-tarball` does not run it.
+
 ### Retiring a key or a task
 
 `spira-config retire spira.<key> --bead <id>` and `spira-config retire --task <name> --bead <id>`, run in the worktree,
