@@ -21,18 +21,15 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Result<Config, String> {
-        use spira_config::process::{cfg, cfg_parse};
-        let readers = cfg("SPIRA_MAIL_READERS")?
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .filter_map(|l| Some(l.split('=').next()?.trim().to_string()).filter(|m| !m.is_empty()))
-            .collect();
+        Config::load_from(&spira_config::process::cfg)
+    }
+
+    fn load_from(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Config, String> {
         Ok(Config {
             mail_root: PathBuf::from(cfg("SPIRA_MAIL")?),
             run_dir: PathBuf::from(cfg("SPIRA_RUN")?),
-            readers,
-            unread_age_s: cfg_parse("SPIRA_MAIL_UNREAD_AGE")?,
+            readers: mail::maildir::reader_mailboxes(&cfg("SPIRA_MAIL_READERS")?),
+            unread_age_s: spira_config::process::parse_declared("SPIRA_MAIL_UNREAD_AGE", &cfg("SPIRA_MAIL_UNREAD_AGE")?)?,
             accounts_conf: accounts_conf_path(),
         })
     }
@@ -318,6 +315,21 @@ mod tests {
         fn send(&self, subject: &str, condition: &str, body: &str) -> Result<(), String> {
             alert(&crate::send::tests::NoStore::default(), self.env.clone(), subject, condition, body)
         }
+    }
+
+    #[test_id(tsv9gk5)]
+    #[test]
+    fn mail_health_checks_each_registered_mailbox_once_and_no_line_without_a_reader() {
+        let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
+        let cfg = |key: &str| {
+            Ok(match key {
+                "SPIRA_MAIL_READERS" => v,
+                "SPIRA_MAIL_UNREAD_AGE" => "60",
+                _ => "unused",
+            }
+            .to_string())
+        };
+        assert_eq!(Config::load_from(&cfg).unwrap().readers, ["concierge", "ops", "quiet"]);
     }
 
     // covers: UC-operator-channel-09
