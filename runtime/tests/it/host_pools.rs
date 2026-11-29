@@ -222,3 +222,36 @@ async fn a_succeeded_effect_that_started_a_program_writes_its_count_on_the_effec
     assert_eq!(effects[0].get("effect.children.true"), Some(&Value::Int(1)));
     assert_eq!(effects[0].get("task"), Some(&Value::from("builds")), "the registered task, not the stream s0");
 }
+
+/// How much thread CPU the runner below burns on its offload thread.
+const BURN_US: u64 = 20_000;
+
+struct StartsTrueThroughSysProc;
+impl EffectRunner for StartsTrueThroughSysProc {
+    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        use runtime::ports::{thread_cpu_us, Proc, ProcSpec, SysProc};
+        SysProc.run(&ProcSpec { prog: "true".into(), args: vec![], stdin: vec![], deadline: Duration::from_secs(30) })?;
+        let from = thread_cpu_us().ok_or("no thread clock")?;
+        while thread_cpu_us().ok_or("no thread clock")? - from < BURN_US {
+            std::hint::black_box(0);
+        }
+        Ok(spec.input.clone())
+    }
+}
+
+#[test_id(tnqfuia)]
+#[tokio::test]
+async fn an_offloaded_effect_records_what_sysproc_started_and_the_cpu_its_thread_spent() {
+    let j: Arc<dyn Journal> = MemJournal::new();
+    let sink = MemSink::new();
+    let mut e = engine(j.clone()).with_sink(sink.clone());
+    e.submit("b0", "s0", EventKind::new("build", "b0")).unwrap();
+    let (tx, rx) = mpsc::channel::<Submit>(4);
+    drop(tx);
+    let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(StartsTrueThroughSysProc), PoolCaps::default(), rx, opts(&sink)));
+    tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
+    let effects: Vec<_> = sink.records().into_iter().filter(|f| f.get("unit") == Some(&Value::from("effect"))).collect();
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    assert_eq!(effects[0].get("effect.children.true"), Some(&Value::Int(1)));
+    assert!(matches!(effects[0].get("effect.cpu_us"), Some(Value::Int(us)) if *us >= BURN_US as i64), "{effects:?}");
+}

@@ -115,11 +115,12 @@ path = "tests/uninstall_stray.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["install/integration", "lifecycle/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["install/integration", "lifecycle/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 testkit = { path = "../testkit" }
 spira-otel = { path = "../spira-otel" }
+ports = { path = "../ports" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 toml_edit = "0.22"

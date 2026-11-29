@@ -6,9 +6,11 @@ extern crate spira_test_id;
 
 pub mod fs;
 pub mod net;
+pub mod tally;
 
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
+pub use tally::{count_start, counting, in_tally, started, thread_cpu_us, Tally};
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -221,6 +223,7 @@ fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
 
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+        count_start(spec.prog.as_ref());
         let mut child = Command::new(&spec.prog)
             .args(&spec.args)
             .stdin(Stdio::piped())
@@ -330,6 +333,18 @@ mod tests {
         let over = CountingProc::over(Arc::new(Echo));
         assert_eq!(over.run(&spec).unwrap().stdout, b"hi");
         assert_eq!(over.spawned(), 1);
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tsxz9l1)]
+    #[test]
+    fn a_program_sysproc_starts_is_counted_by_name_in_the_threads_tally_and_the_process_total() {
+        let spec = ProcSpec { prog: "true".into(), args: vec![], stdin: vec![], deadline: Duration::from_secs(30) };
+        let before = started();
+        let (out, got) = counting(|| SysProc.run(&spec));
+        assert_eq!(out.unwrap().code, Some(0));
+        assert_eq!(got, std::collections::BTreeMap::from([("true".to_string(), 1)]));
+        assert_eq!(started() - before, 1);
     }
 
     #[test_id(t3roh3w)]

@@ -135,12 +135,14 @@ impl LogSink {
 
     /// As `queue`, and `then` runs on the writer thread after each record is written.
     pub fn queue_then(self, cap: usize, then: impl Fn(&str, &[(String, Attr)]) + Send + 'static) -> LogQueue {
-        let (tx, rx) = sync_channel::<(String, Vec<(String, Attr)>)>(cap);
+        let (tx, rx) = sync_channel::<Queued>(cap);
         let spawned = std::thread::Builder::new().name("otel-log-writer".into()).spawn(move || {
-            while let Ok((body, mut attrs)) = rx.recv() {
-                let lost = queue_dropped() + dropped();
-                attrs.push(("telemetry.dropped".into(), Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX))));
-                self.emit(&body, &attrs);
+            while let Ok(Queued { body, mut attrs, write }) = rx.recv() {
+                if write {
+                    let lost = queue_dropped() + dropped();
+                    attrs.push(("telemetry.dropped".into(), Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX))));
+                    self.emit(&body, &attrs);
+                }
                 then(&body, &attrs);
             }
         });
@@ -197,9 +199,15 @@ pub(crate) fn export(service: &str, log_records: Vec<LogRecord>) -> ExportLogsSe
     }
 }
 
+struct Queued {
+    body: String,
+    attrs: Vec<(String, Attr)>,
+    write: bool,
+}
+
 /// A `LogSink` behind a bounded queue: `emit` never blocks, and a record it cannot take is counted.
 pub struct LogQueue {
-    tx: SyncSender<(String, Vec<(String, Attr)>)>,
+    tx: SyncSender<Queued>,
     writer: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -213,7 +221,17 @@ impl LogQueue {
     }
 
     pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send((body.into(), attrs.to_vec())) {
+        self.send(body, attrs, true);
+    }
+
+    /// Hands the record to the writer thread's `then` hook alone: it is not written.
+    pub fn pass_on(&self, body: &str, attrs: &[(String, Attr)]) {
+        self.send(body, attrs, false);
+    }
+
+    fn send(&self, body: &str, attrs: &[(String, Attr)], write: bool) {
+        let record = Queued { body: body.into(), attrs: attrs.to_vec(), write };
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send(record) {
             QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
         }
     }

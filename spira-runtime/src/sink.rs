@@ -10,6 +10,9 @@ pub const SPILLED_TOTAL: &str = "spira_runtime_offload_spilled_total";
 pub const SWEEP_FOUND_TOTAL: &str = "spira_runtime_sweep_found_total";
 /// A count of the programs an effect started, by task, effect and program.
 pub const CHILDREN_STARTED: &str = "spira_runtime_children_started";
+/// The thread CPU an effect used on its offload thread, in seconds, by task and effect.
+pub const EFFECT_CPU_SECONDS: &str = "spira_runtime_effect_cpu_seconds";
+const CPU_US: &str = "effect.cpu_us";
 const CHILDREN_PREFIX: &str = "effect.children.";
 const EFFECT_UNIT: &str = "effect";
 const SPILL_UNIT: &str = "offload.spill";
@@ -55,6 +58,9 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
     let find = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     if body == EFFECT_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
+            if let Some(Attr::Int(us)) = find(CPU_US) {
+                metrics.push(&[Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 }], &[("task", task), ("effect", effect)]);
+            }
             for (k, v) in attrs {
                 if let (Some(program), Attr::Int(n)) = (k.strip_prefix(CHILDREN_PREFIX), v) {
                     metrics.push(&[Point::Count { name: CHILDREN_STARTED, value: *n as u64 }], &[("task", task), ("effect", effect), ("program", program)]);
@@ -92,7 +98,9 @@ fn attr(v: &Value) -> Attr {
 
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
-        if !self.debug && is_routine(fields) {
+        let unwritten = !self.debug && is_routine(fields);
+        // An idle task's CPU is mostly in routine effects: they are measured, never logged.
+        if unwritten && !fields.contains_key(CPU_US) {
             return;
         }
         let unit = match fields.get("unit") {
@@ -100,7 +108,11 @@ impl WideSink for OtlpSink {
             _ => "unit",
         };
         let attrs: Vec<(String, Attr)> = fields.iter().map(|(k, v)| (k.clone(), attr(v))).collect();
-        self.queue.emit(unit, &attrs);
+        if unwritten {
+            self.queue.pass_on(unit, &attrs);
+        } else {
+            self.queue.emit(unit, &attrs);
+        }
     }
 }
 
@@ -168,6 +180,42 @@ mod tests {
         assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect"), g.label("program")), (CHILDREN_STARTED, 2.0, Some("hel.reap_terminal"), Some("reap"), Some("git")));
     }
 
+    #[test_id(tg8k7lf)]
+    #[test]
+    fn an_effects_cpu_is_pushed_in_seconds_by_task_and_effect_and_leaves_it_routine() {
+        let mut spent = effect_succeeded(false);
+        spent.insert(CPU_US.into(), Value::Int(2_500_000));
+        assert!(is_routine(&spent));
+        let attrs = vec![
+            ("task".to_string(), Attr::Str("watch.perf".into())),
+            ("effect.kind".to_string(), Attr::Str("probe".into())),
+            (CPU_US.to_string(), Attr::Int(2_500_000)),
+        ];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let g = &got[0];
+        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), (EFFECT_CPU_SECONDS, 2.5, Some("watch.perf"), Some("probe")));
+    }
+
+    #[test_id(tzcvou9)]
+    #[test]
+    fn a_routine_effects_cpu_is_pushed_though_its_record_is_not_written() {
+        let d = testkit::TempDir::new("sink-routine-cpu");
+        let mut spent = effect_succeeded(false);
+        for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+            spent.insert(k.into(), Value::Str(v.into()));
+        }
+        spent.insert(CPU_US.into(), Value::Int(2_500_000));
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
+        let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 8, metrics, false);
+        s.emit(&spent);
+        s.close();
+        let got = cap.settled();
+        assert_eq!(got.iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), [(EFFECT_CPU_SECONDS, 2.5)]);
+        assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+    }
+
     #[test_id(tl9y8i6)]
     #[test]
     fn routine_records_reach_the_file_only_in_debug() {
@@ -206,6 +254,20 @@ mod tests {
         let exprs: Vec<String> = panels.iter().filter(|p| p["type"] != "row").flat_map(|p| p["targets"].as_array().into_iter().flatten().map(|t| t["expr"].as_str().unwrap_or_default().to_string())).collect();
         assert_eq!(exprs.iter().filter(|e| e.contains(SWEEP_FOUND_TOTAL)).count(), 1);
         assert_eq!(exprs.iter().filter(|e| e.contains("spira_lc_requests") && e.contains(r#"caller="spira-runtime""#) && e.contains(r#"verb!="watch""#)).count(), 2);
+        let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+    }
+
+    // The store holds one gauge sample per event, so a window is summed: `increase` and `rate` read these as counters.
+    #[test_id(t3tcmsx)]
+    #[test]
+    fn the_proc_starts_dashboard_sums_the_scheduler_child_starts_and_offload_cpu_by_task() {
+        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/proc-starts.json")).unwrap();
+        let panels = board["panels"].as_array().unwrap();
+        for (title, by, series) in [("scheduler child starts by task, program", "sum by (task, program) (", CHILDREN_STARTED), ("scheduler offload CPU by task (cores)", "sum by (task) (", EFFECT_CPU_SECONDS)] {
+            let expr = panels.iter().find(|p| p["title"] == title).and_then(|p| p["targets"][0]["expr"].as_str()).unwrap_or_else(|| panic!("no panel {title}"));
+            assert!(expr.starts_with(&format!("{by}sum_over_time({series}[$__interval]))")), "{expr}");
+        }
         let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
         assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
     }

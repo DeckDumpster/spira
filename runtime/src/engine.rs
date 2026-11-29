@@ -69,6 +69,15 @@ impl Outcome {
     }
 }
 
+/// What running one effect cost the host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Programs started, per file name.
+    pub children: BTreeMap<String, u64>,
+    /// Thread CPU on the offload thread; `None` when the runner had not returned.
+    pub cpu_us: Option<u64>,
+}
+
 /// An effect requested and not yet answered. `key` is the idempotency key: the id of the
 /// request event, derived from the causing event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,7 +302,7 @@ pub struct Engine {
     stall_limit: u32,
     suspects: BTreeMap<(EventId, String), u32>,
     attempts: BTreeMap<String, u32>,
-    children: BTreeMap<String, BTreeMap<String, u64>>,
+    spent: BTreeMap<String, Spent>,
     baseline: Vec<(String, Value)>,
     started: Instant,
     /// The streams refused a dispatch.
@@ -469,7 +478,7 @@ impl Engine {
             stall_limit: 2,
             suspects: BTreeMap::new(),
             attempts: BTreeMap::new(),
-            children: BTreeMap::new(),
+            spent: BTreeMap::new(),
             baseline: vec![],
             started: Instant::now(),
             poison_seen: BTreeSet::new(),
@@ -758,11 +767,9 @@ impl Engine {
         }
     }
 
-    /// The programs the effect `key` started, written on its `effect` record when it completes.
-    pub fn note_children(&mut self, key: &str, children: BTreeMap<String, u64>) {
-        if !children.is_empty() {
-            self.children.insert(key.into(), children);
-        }
+    /// What the effect `key` spent, written on its `effect` record when it completes.
+    pub fn note_spent(&mut self, key: &str, spent: Spent) {
+        self.spent.insert(key.into(), spent);
     }
 
     /// The executor started the runner for effect `key`; its deadline counts from now.
@@ -1873,8 +1880,12 @@ impl Executor for Engine {
             w.set("effect.detail", clip(&outcome.detail(), EFFECT_DETAIL_MAX));
         }
         w.set("effect.attempt", self.attempts.remove(key).unwrap_or(1));
-        for (program, n) in self.children.remove(key).unwrap_or_default() {
+        let spent = self.spent.remove(key).unwrap_or_default();
+        for (program, n) in spent.children {
             w.set(&format!("effect.children.{program}"), n);
+        }
+        if let Some(us) = spent.cpu_us {
+            w.set("effect.cpu_us", us);
         }
         w.set("duration_ms", ev.at.saturating_sub(p.requested_at));
         self.finish(&w);
