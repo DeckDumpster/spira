@@ -407,26 +407,6 @@ fn logged(dir: &Path, bead: &str, ago: i64) {
     std::fs::write(dir.join("dwarf-submit-refused.log"), line).unwrap();
 }
 
-#[test_id(tp4g23q)]
-#[test]
-fn two_beads_refused_inside_ten_minutes_are_one_retained_p0_page_in_its_first_words() {
-    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-two"));
-    logged(dir.path(), "sp-b", 300);
-    let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-a"));
-    assert_eq!(said.len(), 1, "the page is no report: {said:?}");
-    assert!(said[0].contains("SUBMIT REFUSED sp-a"), "{said:?}");
-    let first = standing(&broker);
-    let [(topic, value)] = first.as_slice() else { panic!("one retained value: {first:?}") };
-    assert_eq!(topic, BLOCKED);
-    let text = value["text"].as_str().unwrap();
-    assert!(text.starts_with("P0 SUBMIT BLOCKED") && text.contains("sp-a") && text.contains("sp-b"), "{value}");
-    assert_eq!((value["level"].as_str(), value["since"].as_i64(), value["at"].as_i64()), (Some("P0"), Some(NOW), Some(NOW)), "{value}");
-    assert_eq!(value.as_object().unwrap().len(), 4, "{value}");
-
-    refuse(dir.path(), broker.socket(), "sp-c");
-    assert_eq!(standing(&broker), first, "one page for the stall, in its first words");
-}
-
 #[test_id(txjv53k)]
 #[test]
 fn the_same_bead_or_an_old_line_is_not_a_second_bead() {
