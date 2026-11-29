@@ -453,7 +453,7 @@ fn gate_run_dirs(gate_run: &Path, bead: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-fn pid_cmdline_names_gate(pid: &str) -> bool {
+pub fn pid_cmdline_names_gate(pid: &str) -> bool {
     let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).unwrap_or_default();
     cmdline_names_gate(&raw)
 }
@@ -481,7 +481,7 @@ fn live_gate_running(gate_run: &Path, bead: &str, is_gate: &dyn Fn(&str) -> bool
 /// itself or anything under it, excluding any path containing `/.git` as a substring — the
 /// same broad exclusion `find -not -path '*/.git*'` applies (it also drops `.github`,
 /// `.gitignore`, `.gitmodules`; harmless, since none of those is the deliverable either).
-fn newest_mtime(root: &Path) -> Option<i64> {
+pub fn newest_mtime(root: &Path) -> Option<i64> {
     use std::os::unix::fs::MetadataExt;
     let mut best: Option<i64> = None;
     let mut stack = vec![root.to_path_buf()];
@@ -527,6 +527,20 @@ fn dwarf_fuse_minutes_with(
     now: i64,
     is_gate: &dyn Fn(&str) -> bool,
 ) -> String {
+    dwarf_fuse_minutes_walking(bead, wt, run, commit_ahead_ts, now, is_gate, newest_mtime)
+}
+
+/// [`dwarf_fuse_minutes`] with the worktree reading supplied by `newest`, so a caller may hold
+/// a [`newest_mtime`] result; the gate directory is read on every call.
+pub fn dwarf_fuse_minutes_walking(
+    bead: &str,
+    wt: &Path,
+    run: &Path,
+    commit_ahead_ts: Option<i64>,
+    now: i64,
+    is_gate: &dyn Fn(&str) -> bool,
+    newest: impl FnOnce(&Path) -> Option<i64>,
+) -> String {
     let gate_run = run.join("gate-run");
     if live_gate_running(&gate_run, bead, is_gate) {
         return "gate".to_string();
@@ -535,7 +549,7 @@ fn dwarf_fuse_minutes_with(
         return "?".to_string();
     }
     let mut last_t = commit_ahead_ts.unwrap_or(0);
-    if let Some(mt) = newest_mtime(wt) {
+    if let Some(mt) = newest(wt) {
         if mt > last_t {
             last_t = mt;
         }
