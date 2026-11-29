@@ -2022,7 +2022,7 @@ mod watch_tests {
     fn a_close_that_lands_just_before_the_wait_still_ends_the_watch() {
         let clock = Arc::new(CloseOnRead { inner: MonotonicClock::new(), reads_left: AtomicUsize::new(0), store: OnceLock::new() });
         let c = Arc::new(open_on(clock.clone()));
-        clock.store.set(Arc::downgrade(&c)).ok().expect("set once");
+        assert!(clock.store.set(Arc::downgrade(&c)).is_ok(), "set once");
         let head = c.head().unwrap();
         // The watch reads the clock for its deadline, then once more after the `closing` check.
         clock.reads_left.store(2, Ordering::SeqCst);
