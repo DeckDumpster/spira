@@ -2934,6 +2934,26 @@ mod tests {
         assert_eq!(io::fold_config_delta(&env, &wt, &merged).unwrap(), None, "a tree with no fragments gets no commit");
     }
 
+    #[test_id(tpxp74f)]
+    #[test]
+    fn the_round_fold_keeps_a_value_a_fragment_revives() {
+        let root = testkit::TempDir::new("batcher-cut-fold-revive");
+        let d = root.path().join("repo");
+        std::fs::create_dir_all(d.join("spira/config-delta.d")).unwrap();
+        let g = |args: &[&str]| testkit::git(&d, args);
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(d.join("spira/config-delta.toml"), "removed = [\"spira.k\", \"spira.gone\"]\n").unwrap();
+        std::fs::write(d.join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+        let env = io::lifecycle_tests_env(root.path());
+        assert!(io::fold_config_delta(&env, &d, &[]).unwrap().is_some());
+        let folded: toml::Value = g(&["show", "HEAD:spira/config-delta.toml"]).parse().unwrap();
+        assert_eq!(folded["spira"]["k"].as_str(), Some("v"), "{folded}");
+        assert_eq!(folded["removed"].as_array().unwrap(), &[toml::Value::String("spira.gone".into())], "{folded}");
+        assert!(!d.join("spira/config-delta.d/sp-a.toml").exists());
+    }
+
     const ALL: Switches = Switches {
         local: true,
         forge: true,
