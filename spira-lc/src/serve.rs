@@ -1147,6 +1147,8 @@ pub(crate) struct Called {
     pub(crate) cut_at: Option<Duration>,
     /// The store phase open when the deadline passed; the worker runs on, so a later look differs.
     cut_open: Option<&'static str>,
+    /// Who held the store's writer at a cut that was waiting for it.
+    pub(crate) cut_holder: Option<state_store::phases::WriterHold>,
     accepted: Instant,
     worked: (Instant, Instant),
     began: Arc<std::sync::Mutex<Option<Instant>>>,
@@ -1166,6 +1168,7 @@ impl Called {
             task: req.task.clone(),
             cut_at,
             cut_open: None,
+            cut_holder: None,
             accepted,
             worked: (now, now),
             began: Default::default(),
@@ -1195,6 +1198,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let started_work = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut cut_at = None;
     let mut cut_open = None;
+    let mut cut_holder = None;
     let worked;
     let ans = match crate::work::bind_peer(&req.argv, peer.uid, &map) {
         Ok(argv) => {
@@ -1228,6 +1232,9 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             in_time.unwrap_or_else(|lost| {
                 cut_at = (lost == NoAnswer::Timeout).then_some(limit);
                 cut_open = cut_at.and(recorder.snapshot().open);
+                if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
+                    cut_holder = state_store::phases::writer_holder();
+                }
                 deadline_answer()
             })
         }
@@ -1237,7 +1244,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             Answer::out(code, out)
         }
     };
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, accepted, worked, began: started_work, recorder }
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, began: started_work, recorder }
 }
 
 /// The slow-call counters for an answer that went out `answered` after its request was read.
@@ -1245,7 +1252,7 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let method = called.method();
     let measured = crate::slow::measured_of(&called.verb, &method);
     let subcommand = logged_subcommand(&called.argv);
-    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open };
+    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone() };
     crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
 }

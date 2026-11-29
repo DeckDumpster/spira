@@ -3,9 +3,11 @@
 //! so the gc, the shipper and the sweep, which are never tracked, pay one thread-local read.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use runtime::ports::Clock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -347,6 +349,62 @@ pub fn set_wal_over_line(over: bool) {
 
 pub fn wal_over_line() -> bool {
     WAL_OVER_LINE.load(Ordering::SeqCst)
+}
+
+/// Who holds, or held, the store's single writer, and for how long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriterHold {
+    pub verb: String,
+    pub caller: String,
+    pub held: Duration,
+}
+
+/// One taking of the writer, as [`writer_taken`] stamped it.
+#[derive(Clone)]
+pub struct WriterStamp {
+    taking: u64,
+    verb: String,
+    caller: String,
+    clock: Arc<dyn Clock>,
+    since_ms: u64,
+}
+
+impl WriterStamp {
+    fn hold(&self) -> WriterHold {
+        let held = Duration::from_millis(self.clock.now_ms().saturating_sub(self.since_ms));
+        WriterHold { verb: self.verb.clone(), caller: self.caller.clone(), held }
+    }
+}
+
+static WRITER_TAKINGS: AtomicU64 = AtomicU64::new(0);
+static WRITER_HELD: Mutex<Option<WriterStamp>> = Mutex::new(None);
+
+fn writer_held() -> std::sync::MutexGuard<'static, Option<WriterStamp>> {
+    WRITER_HELD.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Records this thread, by [`holder`], as the writer's holder from now on `clock`. Per process:
+/// only the store the process serves from may stamp.
+pub fn writer_taken(clock: Arc<dyn Clock>) -> WriterStamp {
+    let (verb, caller) = holder();
+    let since_ms = clock.now_ms();
+    let stamp = WriterStamp { taking: WRITER_TAKINGS.fetch_add(1, Ordering::SeqCst), verb, caller, clock, since_ms };
+    *writer_held() = Some(stamp.clone());
+    stamp
+}
+
+/// Ends `stamp`'s hold and returns it. A later taker's stamp is left in place.
+pub fn writer_released(stamp: &WriterStamp) -> WriterHold {
+    let mut slot = writer_held();
+    if slot.as_ref().is_some_and(|s| s.taking == stamp.taking) {
+        *slot = None;
+    }
+    stamp.hold()
+}
+
+/// The writer's holder now, `held` as of this call.
+pub fn writer_holder() -> Option<WriterHold> {
+    writer_held().as_ref().map(WriterStamp::hold)
 }
 
 /// Records one read transaction's own duration and how it ended; nothing when no recorder is installed.

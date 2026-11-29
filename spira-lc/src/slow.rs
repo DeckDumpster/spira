@@ -3,7 +3,9 @@
 //! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
 //! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. Its `content` or
 //! `journal` verb is written `<verb>:<subcommand>`, and a cut's ends `@<phase>`, the store phase
-//! open at the cut, when one was. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
+//! open at the cut, when one was. A cut while waiting for the store's writer goes on with
+//! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
+//! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
@@ -11,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+
+use state_store::phases::{Phase, WriterHold};
 
 thread_local! {
     static VERB: RefCell<String> = const { RefCell::new(String::new()) };
@@ -206,6 +210,8 @@ pub struct Ending<'a> {
     pub cut: bool,
     /// The innermost store phase still running at the cut.
     pub open: Option<&'a str>,
+    /// Who held the store's writer at a cut that was waiting for it.
+    pub holder: Option<WriterHold>,
 }
 
 pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64, ending: Ending) {
@@ -234,8 +240,14 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
             Some(open) => format!("{logged}@{open}"),
             None => logged,
         };
+        let held_by = match ending.holder {
+            _ if ending.open != Some(Phase::WriterWait.name()) => String::new(),
+            Some(h) => format!("\theld_by={}\theld_by_caller={}\theld_ms={}", clean(&h.verb), clean(&h.caller), h.held.as_millis()),
+            None => "\theld_by=-".to_string(),
+        };
         // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
-        write_line(&line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT));
+        let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
+        write_line(&format!("{}{held_by}\n", cut.trim_end_matches('\n')));
     } else {
         append(took, &logged, &caller, "REQUEST");
     }
@@ -553,7 +565,7 @@ pub fn spawn_background(verb: &'static str, body: impl FnOnce() + Send + 'static
 }
 
 /// The slow-query threshold from the declared `SPIRA_SLOW_QUERY_MS`; a missing or unparsable key is an `Err`, never a default.
-fn threshold_from(declared: Result<String, String>) -> Result<Duration, String> {
+pub(crate) fn threshold_from(declared: Result<String, String>) -> Result<Duration, String> {
     let v = declared?;
     v.trim().parse::<u64>().map(Duration::from_millis).map_err(|_| format!("SPIRA_SLOW_QUERY_MS is not a whole number of milliseconds: {v:?}"))
 }
@@ -668,10 +680,17 @@ fn write_line(l: &str) {
 
 /// Shape of a request answered "cannot tell: deadline" because the deadline passed with its work unfinished.
 pub const REQUEST_CUT: &str = "REQUEST-CUT";
+/// Shape of a hold of the store's writer that reached the threshold.
+pub const WRITER_HOLD: &str = "WRITER-HOLD";
 /// Shape of a request one of whose reads a forced WAL restart waited on until the limit cut it.
 pub const WAL_RESET_ENDED: &str = "WAL-RESET-ENDED";
 /// Shape of a request served while the WAL stood past its line.
 pub const WAL_OVER_LINE: &str = "WAL-OVER-LINE";
+
+/// Logs a hold of the store's writer; the store calls this only for one past its threshold.
+pub fn writer_hold(hold: &WriterHold) {
+    write_line(&line(crate::db::now_epoch(), &clean(&hold.verb), &clean(&hold.caller), hold.held, WRITER_HOLD));
+}
 
 /// One line per request is too many for a WAL that stays over its line.
 const WAL_OVER_LINE_EVERY_S: i64 = 60;
@@ -1270,5 +1289,41 @@ mod tests {
         let comm = std::fs::read_to_string(format!("{}/comm", system_paths::PROC_SELF)).unwrap();
         assert_eq!(caller_of_pid(std::process::id() as i32), clean(comm.trim()));
         assert_eq!(caller_of_pid(-1), "-");
+    }
+
+    fn cut_line(open: Option<&str>, holder: Option<WriterHold>) -> Vec<String> {
+        let dir = testkit::TempDir::new("slow-cut-holder");
+        let log = dir.join("slow.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        let ending = Ending { subcommand: Some("turn"), cut: true, open, holder };
+        request_done("journal", "journal", "spira-runtime", None, Duration::from_millis(1000), 0, ending);
+        let text = std::fs::read_to_string(&log).unwrap();
+        text.strip_suffix('\n').expect("one ended line").split('\t').skip(1).map(str::to_string).collect()
+    }
+
+    fn a_drain_hold() -> WriterHold {
+        WriterHold { verb: "sqlite-drain".into(), caller: String::new(), held: Duration::from_millis(8123) }
+    }
+
+    #[test_id(tgwnsmt)]
+    #[test]
+    fn a_cut_waiting_for_the_writer_names_its_holder() {
+        assert_eq!(
+            cut_line(Some("writer_wait"), Some(a_drain_hold())),
+            ["journal:turn@writer_wait", "spira-runtime", "1000", "REQUEST-CUT", "held_by=sqlite-drain", "held_by_caller=-", "held_ms=8123"]
+        );
+    }
+
+    #[test_id(tum360s)]
+    #[test]
+    fn a_cut_waiting_for_a_writer_nobody_held_says_so() {
+        assert_eq!(cut_line(Some("writer_wait"), None), ["journal:turn@writer_wait", "spira-runtime", "1000", "REQUEST-CUT", "held_by=-"]);
+    }
+
+    #[test_id(tqb1e83)]
+    #[test]
+    fn a_cut_in_another_phase_names_no_holder() {
+        assert_eq!(cut_line(Some("commit"), Some(a_drain_hold())), ["journal:turn@commit", "spira-runtime", "1000", "REQUEST-CUT"]);
+        assert_eq!(cut_line(None, None), ["journal:turn", "spira-runtime", "1000", "REQUEST-CUT"]);
     }
 }

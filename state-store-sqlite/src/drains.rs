@@ -112,7 +112,7 @@ impl Drains {
     }
 
     /// Runs on the drain thread until [`Drains::stop`]: one pass for the commits since the last.
-    pub(crate) fn run(self: Arc<Self>, writer: Arc<Mutex<Writer>>, wall: Arc<dyn Clock>, path: PathBuf) {
+    pub(crate) fn run(self: Arc<Self>, writer: Arc<WriterLock>, wall: Arc<dyn Clock>, path: PathBuf) {
         let mut in_a_row = 0;
         loop {
             {
@@ -125,7 +125,7 @@ impl Drains {
                 }
                 s.owed = false;
             }
-            let mut w = lock(&writer);
+            let mut w = writer.lock();
             let began = std::time::Instant::now();
             if self.pass(&mut w, wall.now_ms(), in_a_row < MAX_YIELDS_IN_A_ROW).gave_up {
                 in_a_row += 1;
@@ -425,13 +425,52 @@ mod tests {
         assert_eq!(legacy_rows(&path), 0);
     }
 
+    #[test_id(tu5mu3y)]
+    #[test]
+    fn the_stores_own_threads_hold_the_writer_under_their_own_names() {
+        let _turn = crate::writer::stamping_tests();
+        let dir = testkit::TempDir::new("sqlite-own-thread-labels");
+        let path = dir.path().join("s.db");
+        store_owing_a_drain(&path);
+        let (seen_tx, seen) = mpsc::channel();
+        let seen_tx = Mutex::new(seen_tx);
+        let (ended_tx, ended) = mpsc::channel();
+        let ended_tx = Mutex::new(ended_tx);
+        let (stall, stalled, release) = stalling_at(1);
+        let probe: DrainProbe = Arc::new(move || {
+            let _ = lock(&seen_tx).send(phases::writer_holder().map(|h| h.verb));
+            stall();
+        });
+        let holds = WriterHoldReport { over: Duration::ZERO, report: Arc::new(move |h| drop(lock(&ended_tx).send(h.verb.clone()))) };
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            drain_on_own_thread: true,
+            drain_probe: Some(probe),
+            writer_holds: Some(holds),
+            checkpoint_every: 1,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        let answered = committing(&b, "live/1");
+        stalled.recv_timeout(CAP).expect("the drain started");
+        let during = seen.recv_timeout(CAP);
+        release.send(()).unwrap();
+        assert_eq!(during.unwrap().as_deref(), Some("sqlite-drain"));
+        answered.recv_timeout(CAP).unwrap().unwrap();
+        let mut missing = vec!["sqlite-drain", "sqlite-checkpoint"];
+        while !missing.is_empty() {
+            let verb = ended.recv_timeout(CAP).unwrap_or_else(|_| panic!("no hold ended under {missing:?}"));
+            missing.retain(|m| *m != verb);
+        }
+    }
+
     #[test_id(tc5t6pq)]
     #[test]
     fn a_wal_restart_queued_behind_a_held_writer_leaves_reads_answering_and_then_restarts() {
         let dir = testkit::TempDir::new("sqlite-restart-writer-held");
         let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
         committing(&b, "live/1").recv_timeout(CAP).unwrap().unwrap();
-        let writer = lock(&b.0.writer);
+        let writer = b.0.writer.lock();
         let other = b.clone();
         let restart = std::thread::spawn(move || other.restart_wal_now(WAL_LINE_BYTES));
         while b.0.checkpointer.queued.load(Ordering::SeqCst) == 0 {

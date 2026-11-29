@@ -1,5 +1,5 @@
 //! `--slow-query-check` — one incident per pass for every slow shape found in the slow-query log that
-//! `spira-lc` appends to (`<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; the older four-field line has no caller). Only lines past the saved
+//! `spira-lc` appends to (`<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`, then any `key=value` fields; the older four-field line has no caller). Only lines past the saved
 //! offset are read, so new slow lines are reported on the pass that sees them; the incident
 //! reference is fixed, so one slow store is one incident however many statements it slows.
 
@@ -34,9 +34,9 @@ impl Shape {
 pub fn group(text: &str) -> Vec<Shape> {
     let mut by: BTreeMap<String, Shape> = BTreeMap::new();
     for l in text.lines() {
-        let f: Vec<&str> = l.splitn(5, '\t').collect();
+        let f: Vec<&str> = l.split('\t').collect();
         let (verb, caller, ms, shape) = match f[..] {
-            [_, verb, caller, ms, shape] if ms.parse::<u64>().is_ok() => (verb, caller, ms, shape),
+            [_, verb, caller, ms, shape, ..] if ms.parse::<u64>().is_ok() => (verb, caller, ms, shape),
             [_, verb, ms, ..] => (verb, "-", ms, l.splitn(4, '\t').nth(3).unwrap_or("")),
             _ => continue,
         };
@@ -64,6 +64,11 @@ fn is_host_bound(shape: &str) -> bool {
 /// A request the server abandoned at its deadline: its time is the deadline, and no statement is on the line.
 fn is_cut(shape: &str) -> bool {
     shape == "REQUEST-CUT"
+}
+
+/// The store's single writer kept past the threshold by one job: its verb is the holder, not a caller's query.
+fn is_hold(shape: &str) -> bool {
+    shape == "WRITER-HOLD"
 }
 
 fn is_wal(shape: &str) -> bool {
@@ -114,12 +119,16 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     let contended = shapes.iter().any(|s| is_host_bound(&s.shape));
     let cut = shapes.iter().find(|s| is_cut(&s.shape));
     let cuts = cut.map_or(0, Shape::count);
-    let slowest = shapes.iter().filter(|s| !is_cut(&s.shape)).max_by_key(|s| s.max());
+    let hold = shapes.iter().find(|s| is_hold(&s.shape));
+    let holds = hold.map_or(0, Shape::count);
+    let slowest = shapes.iter().filter(|s| !is_cut(&s.shape) && !is_hold(&s.shape)).max_by_key(|s| s.max());
     let worst = shapes.iter().map(Shape::max).max().unwrap_or(0);
     let hits: usize = shapes.iter().map(Shape::count).sum();
     let only_cuts = shapes.iter().all(|s| is_cut(&s.shape));
     let mut body = String::from(if only_cuts {
         "Requests were abandoned at the server's request deadline. No statement was logged as slow in this window.\n\n"
+    } else if hold.is_some() && slowest.is_none() {
+        "The control store's single writer was held past the threshold. No statement was logged as slow in this window.\n\n"
     } else {
         "The lifecycle store is responding slowly. One incident covers every statement seen slow; the shapes are listed as evidence.\n\n"
     });
@@ -133,9 +142,19 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         body.push_str("Verdict: host contention. A connection handshake or transaction start has no plan and no index, and it was slow in the same window, so the latency is the host (process churn, CPU or memory pressure), not any one query. Do not tune indexes; find what is loading the box.\n\n");
     } else if only_cuts {
         body.push_str("Verdict: abandoned at the deadline.\n\n");
+    } else if hold.is_some() && slowest.is_none() {
+        body.push_str("Verdict: writer held. Every other commit waited behind it; find why the job named below keeps the writer, not a query plan.\n\n");
     } else {
-        let scope = if shapes.iter().any(|s| is_cut(&s.shape)) { " For the shapes other than REQUEST-CUT:" } else { "" };
+        let others: Vec<&str> = [cut, hold].into_iter().flatten().map(|s| s.shape.as_str()).collect();
+        let scope = if others.is_empty() { String::new() } else { format!(" For the shapes other than {}:", others.join(" and ")) };
         body.push_str(&format!("Verdict: query-attributable.{scope} No connect or transaction-start was slow in this window; find each verb's query and fix its plan or its index.\n\n"));
+    }
+    if let Some(h) = hold {
+        body.push_str(&format!(
+            "Writer held past the threshold by: {} (callers: {}). A cut line's held_by= names the holder at that cut.\n\n",
+            h.verbs.join(", "),
+            h.callers.join(", ")
+        ));
     }
     if let Some(c) = cut {
         body.push_str(&format!(
@@ -150,8 +169,17 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     let title = if !wal.is_empty() {
         format!("WAL PRESSURE: {} open; {} shape(s) in window", wal.iter().flat_map(|s| s.verbs.iter().cloned()).collect::<Vec<_>>().join("/"), wal.len())
     } else if let Some(s) = slowest {
-        let slow = format!("SLOW STORE: {} by {} {}ms over {threshold_ms}ms; {} call(s) over in window", s.slowest.0, s.slowest.1, s.max(), hits - cuts);
-        if cuts == 0 { slow } else { format!("{slow}; {cuts} call(s) cut at the deadline") }
+        let mut slow = format!("SLOW STORE: {} by {} {}ms over {threshold_ms}ms; {} call(s) over in window", s.slowest.0, s.slowest.1, s.max(), hits - cuts - holds);
+        if holds > 0 {
+            slow.push_str(&format!("; {holds} writer hold(s)"));
+        }
+        if cuts > 0 {
+            slow.push_str(&format!("; {cuts} call(s) cut at the deadline"));
+        }
+        slow
+    } else if let Some(h) = hold {
+        let held = format!("WRITER HELD: {} by {} {}ms over {threshold_ms}ms; {holds} hold(s) in window", h.slowest.0, h.slowest.1, h.max());
+        if cuts == 0 { held } else { format!("{held}; {cuts} call(s) cut at the deadline") }
     } else {
         let verbs = cut.map(|c| c.verbs.join("/")).unwrap_or_default();
         format!("DEADLINE CUT: {verbs} abandoned at the request deadline; {cuts} call(s) cut in window")
@@ -265,6 +293,35 @@ mod tests {
         let got = filed_for("1\tcontent:list\tspira-runtime\t1900\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n");
         let want = "SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 call(s) cut at the deadline";
         assert!(got.contains(want), "{want} missing from {got}");
+    }
+
+    #[test_id(tg1bjip)]
+    #[test]
+    fn the_fields_after_a_cuts_shape_neither_change_nor_split_it() {
+        let g = group("1\tjournal:turn@writer_wait\tspira-runtime\t1000\tREQUEST-CUT\theld_by=sqlite-drain\theld_by_caller=-\theld_ms=8123\n2\trenew\tdwarf\t1000\tREQUEST-CUT\theld_by=-\n");
+        let shapes: Vec<(&str, usize)> = g.iter().map(|s| (s.shape.as_str(), s.count())).collect();
+        assert_eq!(shapes, [("REQUEST-CUT", 2)]);
+    }
+
+    #[test_id(tq09js6)]
+    #[test]
+    fn writer_holds_are_filed_as_the_writer_held_and_not_as_slow_queries() {
+        let got = filed_for("1\tsqlite-drain\t-\t20116\tWRITER-HOLD\n2\tjournal:turn@writer_wait\tspira-runtime\t1000\tREQUEST-CUT\theld_by=sqlite-drain\theld_by_caller=-\theld_ms=8123\n");
+        for want in ["WRITER HELD: sqlite-drain by - 20116ms over 1000ms; 1 hold(s) in window; 1 call(s) cut at the deadline", "Verdict: writer held", "sqlite-drain", "shape: WRITER-HOLD", "shape: REQUEST-CUT"] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
+        for never in ["query-attributable", "fix its plan", "SLOW STORE", "No statement was logged as slow in this window.\n\nVerdict: abandoned"] {
+            assert!(!got.contains(never), "{never} in {got}");
+        }
+    }
+
+    #[test_id(tmlp3oc)]
+    #[test]
+    fn a_writer_hold_beside_a_slow_statement_keeps_both_verdicts_apart() {
+        let got = filed_for("1\tsqlite-drain\t-\t20116\tWRITER-HOLD\n2\tshow\td\t1100\tSELECT b\n");
+        for want in ["SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 writer hold(s)", "Verdict: query-attributable. For the shapes other than WRITER-HOLD:", "Writer held past the threshold by: sqlite-drain"] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
     }
 
     #[test_id(ts328nc)]
