@@ -424,6 +424,7 @@ pub mod cockpit {
 
         /// What the next probe reads through. A different run directory starts the groups afresh.
         pub fn set_context(e: &crate::Effects, supervised: bool) {
+            cockpit_collect::probes::set_units(e.units.clone());
             let mut ctx = CONTEXT.lock().unwrap_or_else(|p| p.into_inner());
             if ctx.as_ref().is_some_and(|c| c.run_dir != e.world.run_dir) {
                 *held(&FAST_HELD) = None;
@@ -447,7 +448,7 @@ pub mod cockpit {
             let (slot, fast) = match name {
                 FAST => (&FAST_HELD, true),
                 SLOW => (&SLOW_HELD, false),
-                _ => return cockpit_collect::probes::run(name, &cockpit_collect::probes::Cfg::load().ok()?),
+                _ => return cockpit_collect::probes::run(name, cockpit_collect::probes::Cfg::pinned().ok()?),
             };
             let (run_dir, lc, units, pool) = {
                 let ctx = CONTEXT.lock().unwrap_or_else(|p| p.into_inner());
@@ -519,6 +520,14 @@ pub mod cockpit {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test_id(tlz8woy)]
+        #[test]
+        fn the_now_probe_is_handed_the_unit_manager_with_the_view_context() {
+            let units = runtime::units::unreachable("unused");
+            view::set_context(&crate::Effects { units: Some(units.clone()), ..crate::Effects::default() }, false);
+            assert!(cockpit_collect::probes::units().is_some_and(|u| std::sync::Arc::ptr_eq(&u, &units)));
+        }
 
         fn frag(status: FragmentState, at: u64, kv: &[(&str, &str)]) -> Fragment {
             Fragment { status, at, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }

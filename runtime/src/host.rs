@@ -12,6 +12,7 @@ use crate::engine::{Engine, Executor, Outcome, PendingEffect, Spent};
 use crate::event::{EffectSpec, EventKind};
 use crate::offload::{self, Offloaded, Pool, Spill};
 use crate::pools::{ClassPools, Deferred, EffectClass, PoolCaps};
+use crate::ports::cpu_charge::{charging, Charge};
 use crate::ports::{thread_cpu_us, Clock, VirtualClock};
 use crate::sources::{self, Source, Sources};
 use crate::wide::{Fields, WideSink};
@@ -443,12 +444,13 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
             let (r, k, spec, held, task) = (runner, p.key.clone(), p.spec.clone(), permit.clone(), p.task.clone());
             let (began_tx, began) = oneshot::channel::<()>();
             let (job_tally, job_cpu) = (started.clone(), cpu.clone());
+            let carried = Charge::default();
             let job = move || {
                 let _ = began_tx.send(());
                 let before = thread_cpu_us();
-                let out = spira_config::bounded::in_tally(Some(job_tally), || r.run_for_task(&task, &k, &spec));
+                let out = charging(carried.clone(), || spira_config::bounded::in_tally(Some(job_tally), || r.run_for_task(&task, &k, &spec)));
                 if let (Some(before), Some(after)) = (before, thread_cpu_us()) {
-                    let _ = job_cpu.set(after.saturating_sub(before));
+                    let _ = job_cpu.set(after.saturating_sub(before) + carried.take());
                 }
                 drop(held.lock().unwrap_or_else(|e| e.into_inner()).take()); // loop-safe: runs on the offload pool; the lock is held only to take the permit
                 out

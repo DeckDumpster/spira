@@ -25,7 +25,9 @@ use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+
+use runtime::units::Units;
 
 /// The capacity pause file's path (wave 4.26: family K's home is `dwarf::capacity`, read
 /// in-process here instead of shelling into lib.sh via `io::lib_call`). `SPIRA_CAPACITY_PAUSE`
@@ -77,6 +79,15 @@ pub struct Cfg {
 }
 
 impl Cfg {
+    /// [`Cfg::load`] once per process for a long-lived caller; a refusal is not kept, so it is asked again.
+    pub fn pinned() -> Result<&'static Cfg, String> {
+        static PINNED: std::sync::OnceLock<Cfg> = std::sync::OnceLock::new();
+        match PINNED.get() {
+            Some(c) => Ok(c),
+            None => Cfg::load().map(|c| PINNED.get_or_init(|| c)),
+        }
+    }
+
     pub fn load() -> Result<Cfg, String> {
         use spira_config::process::{cfg, cfg_parse};
         Ok(Cfg {
@@ -216,25 +227,16 @@ fn stamp_keys(start: i64) -> Kv {
     out
 }
 
-/// The `dwarf-*.pid` and `cockpit-dwarf-*.cache` paths in the run directory, from one listing.
-#[derive(Default)]
-struct DwarfFiles {
-    pids: Vec<PathBuf>,
-    caches: Vec<PathBuf>,
-}
-
-fn list_dwarf_files(run: &Path) -> DwarfFiles {
-    let mut found = DwarfFiles::default();
-    for e in std::fs::read_dir(run).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.starts_with("dwarf-") && name.ends_with(".pid") {
-            found.pids.push(e.path());
-        } else if name.starts_with("cockpit-dwarf-") && name.ends_with(".cache") {
-            found.caches.push(e.path());
-        }
-    }
-    found.pids.sort();
+/// The paths in `run` whose names start and end so, from one listing of the whole directory.
+fn list_run_files(run: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(run)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix)))
+        .map(|e| e.path())
+        .collect();
+    found.sort();
     found
 }
 
@@ -278,19 +280,217 @@ impl Fuse<'_> {
     }
 }
 
-pub fn now_keys(cfg: &Cfg) -> Kv {
-    now_keys_with(cfg, &io::run_dir(), &list_dwarf_files, &Fuse::live())
+/// Every `dwarf-*.pid`, for a caller with no unit manager (the CLI, never the tier).
+fn list_dwarf_pidfiles(run: &Path) -> Vec<PathBuf> {
+    list_run_files(run, "dwarf-", ".pid")
 }
 
-fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles, fuse: &Fuse) -> Kv {
-    let start = io::now();
+static UNITS: Mutex<Option<Arc<dyn Units>>> = std::sync::Mutex::new(None);
+
+/// The unit manager [`set_units`] last gave.
+pub fn units() -> Option<Arc<dyn Units>> {
+    UNITS.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// The unit manager the `now` probe lists the live dwarves from.
+pub fn set_units(units: Option<Arc<dyn Units>>) {
+    *UNITS.lock().unwrap_or_else(|p| p.into_inner()) = units;
+}
+
+/// What the release record says, and when a standing hotfix began.
+#[derive(Clone, Debug, Default)]
+struct Hotfix {
+    line: String,
+    alert: String,
+    since: Option<i64>,
+}
+
+/// What the record was read from. The alert names the whole hours a hotfix has stood, so a new
+/// hour is a new input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HotfixSig {
+    state: StateSig,
+    hours: Option<i64>,
+}
+
+/// `(name, len, mtime)` of every entry in the release state directory: the release crate decides
+/// which of them it reads.
+type StateSig = Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>;
+
+fn state_sig(dir: &Path) -> StateSig {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut sig: StateSig = entries.filter_map(|e| e.metadata().ok().map(|m| (e.file_name(), m.len(), m.modified().ok()))).collect();
+    sig.sort();
+    sig
+}
+
+fn hotfix_sig(cfg: &release::config::Config, since: Option<i64>, now: i64) -> HotfixSig {
+    let state = cfg.state_dir().map(|d| state_sig(&d)).unwrap_or_default();
+    HotfixSig { state, hours: since.map(|s| (now - s).max(0) / 3600) }
+}
+
+type Leases = std::collections::BTreeMap<(String, u32), PathBuf>;
+
+/// Where the matches outlive the process: a submitted dwarf's row names it no longer, so a
+/// restarted collector could not match it again.
+const LIVE_DWARVES: &str = "cockpit-live-dwarves.json";
+
+fn read_leases(run: &Path) -> Leases {
+    let saved: Vec<(String, u32, String)> = std::fs::read_to_string(run.join(LIVE_DWARVES)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    saved.into_iter().map(|(unit, pid, file)| ((unit, pid), run.join(file))).collect()
+}
+
+fn write_leases(run: &Path, leases: &Leases) {
+    let saved: Vec<_> = leases.iter().filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?))).collect();
+    // A lost write costs only the rows of dwarves that submitted before a restart.
+    let _ = io::replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string());
+}
+
+/// What a `now` pass keeps for the next one: each answer beside what it was read from.
+#[derive(Default)]
+struct Held {
+    /// Each live dwarf's lease file, by unit name and main pid; `None` until read from
+    /// [`LIVE_DWARVES`].
+    leases: Option<Leases>,
+    release: Option<release::config::Config>,
+    hotfix: Option<(HotfixSig, Hotfix)>,
+    lc: Option<(Option<std::time::SystemTime>, lc::Markers)>,
+}
+
+/// The reads a `now` pass is built from.
+struct Sources<'a> {
+    now: &'a dyn Fn() -> i64,
+    units: Option<&'a dyn Units>,
+    /// Lists the run directory; asked only when there is no unit manager.
+    list: &'a dyn Fn(&Path) -> Vec<PathBuf>,
+    /// `(holder pid, bead)` of every WORKING row.
+    working: &'a dyn Fn() -> Option<Vec<(u32, String)>>,
+    /// The rune ids a unit that names none may have been started for.
+    roster: &'a dyn Fn() -> Vec<String>,
+    release: &'a dyn Fn() -> Option<release::config::Config>,
+    hotfix: &'a dyn Fn(&release::config::Config) -> Result<Hotfix, String>,
+    lc_markers: &'a dyn Fn(&Path) -> lc::Markers,
+    overrides_dir: &'a dyn Fn() -> PathBuf,
+    /// A process's command line, or `None` when it is not alive.
+    argv_of: &'a dyn Fn(i64) -> Option<String>,
+}
+
+/// One dwarf a pass may show: a file of its own (the rest of its files differ only by extension)
+/// and its pid.
+struct DwarfProc {
+    record: PathBuf,
+    pid: Option<i64>,
+}
+
+impl DwarfProc {
+    fn of_pidfile(record: PathBuf) -> DwarfProc {
+        DwarfProc { pid: io::read_trim(&record).and_then(|s| s.trim().parse().ok()), record }
+    }
+}
+
+/// What the unit manager's live dwarves amount to: those found, and whether any may be missing
+/// because the rows that would name it could not be read.
+struct Live {
+    dwarves: Vec<DwarfProc>,
+    complete: bool,
+}
+
+/// The dwarves the unit manager says are live, each found by its lease file's own name. A unit
+/// does not name its bead, so one not seen before is matched to the WORKING row its main pid
+/// holds. The match is kept: a submit clears the holder while the dwarf still runs.
+fn unit_dwarves(run: &Path, units: &dyn Units, held: &mut Option<Leases>, src: &Sources) -> Result<Live, String> {
+    let mut live = std::collections::BTreeSet::new();
+    for glob in runtime::units::dwarf_globs() {
+        for d in units.list(&glob).map_err(|e| e.to_string())? {
+            if let Some(pid) = d.main_pid.filter(|p| *p > 0 && runtime::units::is_live_dwarf(&d.name, d.state)) {
+                live.insert((d.name, pid));
+            }
+        }
+    }
+    let held = held.get_or_insert_with(|| read_leases(run));
+    let before = held.clone();
+    held.retain(|key, lease| live.contains(key) && lease.is_file());
+    let mut working = None;
+    let mut complete = true;
+    for key in &live {
+        if held.contains_key(key) {
+            continue;
+        }
+        let (unit, pid) = (&key.0, key.1);
+        let runes = runtime::units::dwarf_rune(unit).map_or_else(|| (src.roster)(), |r| vec![r]);
+        let lease_of = |rune: &str, bead: &str| run.join(format!("dwarf-{rune}-{bead}.lease"));
+        let mut found = runes.iter().map(|r| lease_of(r, &format!("sweep-{pid}"))).find(|p| p.is_file());
+        if found.is_none() {
+            match working.get_or_insert_with(|| (src.working)()) {
+                Some(rows) => {
+                    let mine = rows.iter().filter(|(holder, _)| *holder == pid);
+                    found = mine.flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead))).find(|p| p.is_file());
+                }
+                None => complete = false,
+            }
+        }
+        if let Some(lease) = found {
+            held.insert(key.clone(), lease);
+        }
+    }
+    if *held != before {
+        write_leases(run, held);
+    }
+    let mut dwarves: Vec<DwarfProc> = held.iter().map(|((_, pid), lease)| DwarfProc { record: lease.clone(), pid: Some(i64::from(*pid)) }).collect();
+    dwarves.sort_by(|a, b| a.record.cmp(&b.record));
+    Ok(Live { dwarves, complete })
+}
+
+/// `(holder pid, bead)` of each held row in a `list` reply; `None` for a reply that is not one.
+fn holders_of(reply: &str) -> Option<Vec<(u32, String)>> {
+    let rows = spira_store::lc_state::parse_rows(reply).ok()?;
+    Some(rows.into_iter().filter_map(|r| Some((spira_config::session::parse(r.holder.as_deref()?)?.pid, r.bead_id))).collect())
+}
+
+fn working_holders() -> Option<Vec<(u32, String)>> {
+    holders_of(&lc::verb_read(&["list", "--state", "WORKING"]) /* BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read" */ .ok()?)
+}
+
+fn roster() -> Vec<String> {
+    let home = io::home_dir();
+    io::lib_call(&home, "spira_runes", &[]).map(|r| r.split_whitespace().map(str::to_string).collect()).unwrap_or_default()
+}
+
+pub fn now_keys(cfg: &Cfg) -> Kv {
+    static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let units = units();
+    let sources = Sources {
+        now: &io::now,
+        units: units.as_deref(),
+        list: &list_dwarf_pidfiles,
+        working: &working_holders,
+        roster: &roster,
+        release: &release_config,
+        hotfix: &hotfix_of,
+        lc_markers: &lc::markers,
+        overrides_dir: &|| PathBuf::from(spira_config::process::cfg("SPIRA_OVERRIDES").unwrap_or_default()),
+        argv_of: &live_argv,
+    };
+    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    now_keys_with(cfg, &io::run_dir(), &sources, held.get_or_insert_with(Held::default), &Fuse::live())
+}
+
+fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &Fuse) -> Kv {
+    let start = (src.now)();
     let mut out = stamp_keys(start);
 
     let run = run.to_path_buf();
-    let files = list(&run);
-    let (rows, live_dwarves) = dwarf_rows(cfg, &run, &files.pids, fuse);
+    let found = match src.units {
+        Some(units) => unit_dwarves(&run, units, &mut held.leases, src),
+        None => Ok(Live { dwarves: (src.list)(&run).into_iter().map(DwarfProc::of_pidfile).collect(), complete: true }),
+    };
+    // SP_DWARF_N counts the rows that follow, so it is `?` only with no list at all; the total is
+    // `?` whenever a live dwarf may be missing from it.
+    let (rows, live_dwarves) = match &found {
+        Ok(f) => dwarf_rows(cfg, &run, &f.dwarves, fuse),
+        Err(_) => (vec![("SP_DWARF_N".to_string(), "?".to_string())], 0),
+    };
     out.extend(rows);
-    sweep_dwarf_static(&files.caches, io::now());
 
     for (key, value) in loop_pulse(scheduler_status()) {
         push(&mut out, key, value);
@@ -300,22 +500,22 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles, fuse
     push(&mut out, "SP_HEIMDALL_FIRING", firing);
     push(&mut out, "SP_HEIMDALL_KEYS", keys);
 
-    let (rs_line, rs_alert) = hotfix_lines();
-    push(&mut out, "SP_HOTFIX_LINE", rs_line);
-    push(&mut out, "SP_HOTFIX_ALERT", rs_alert);
+    let hotfix = held_hotfix(held, src, start);
+    push(&mut out, "SP_HOTFIX_LINE", hotfix.line);
+    push(&mut out, "SP_HOTFIX_ALERT", hotfix.alert);
 
-    push(&mut out, "SP_LC_STALE_S", lc::stale_age().to_string());
-    if lc::not_running() {
+    let markers = held_markers(held, src, &lc::cache_dir_in(&run));
+    push(&mut out, "SP_LC_STALE_S", markers.stale_age(start).to_string());
+    if markers.not_running {
         push(&mut out, "SP_LC_NOT_RUNNING", "1");
     }
 
-    let overrides_dir = spira_config::process::cfg("SPIRA_OVERRIDES").unwrap_or_default();
-    let (ov_n, ov_failed, ov_list) = overrides_summary(Path::new(&overrides_dir));
+    let (ov_n, ov_failed, ov_list) = overrides_summary(&(src.overrides_dir)());
     push(&mut out, "SP_OVERRIDES_N", ov_n.to_string());
     push(&mut out, "SP_OVERRIDES_FAILED", ov_failed.to_string());
     push(&mut out, "SP_OVERRIDES_LIST", ov_list);
 
-    let (gate_rows, gate_n, gate_live) = gate_run_scan(&run);
+    let (gate_rows, gate_n, gate_live) = gate_scan_with(&run, start, src.argv_of);
     for (idx, (slug, age, phase, why)) in gate_rows.iter().enumerate() {
         push(&mut out, &format!("SP_GATE{idx}_SLUG"), slug.clone());
         push(&mut out, &format!("SP_GATE{idx}_AGE"), age.clone());
@@ -327,9 +527,10 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles, fuse
     push(&mut out, "SP_GATE_N", gate_n.to_string());
     push(&mut out, "SP_GATE_LIVE", gate_live.to_string());
 
-    push(&mut out, "SP_DWARVES", live_dwarves.to_string());
+    let complete = found.as_ref().is_ok_and(|f| f.complete);
+    push(&mut out, "SP_DWARVES", if complete { live_dwarves.to_string() } else { "?".to_string() });
 
-    let cap_now = io::now();
+    let cap_now = (src.now)();
     match dwarf::capacity::pause_state(&capacity_pause_file(&run), cap_now) {
         dwarf::capacity::PauseState::Paused { until, why } => {
             push(&mut out, "SP_CAPACITY_PAUSED", "1");
@@ -357,13 +558,13 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles, fuse
     out
 }
 
-/// One `SP_DWARF<i>_*` row per live dwarf among `pids` then `SP_DWARF_N`, and how many were live.
-fn dwarf_rows(cfg: &Cfg, run: &Path, pids: &[PathBuf], fuse: &Fuse) -> (Kv, usize) {
+/// One `SP_DWARF<i>_*` row per live dwarf among `dwarves` then `SP_DWARF_N`, and how many were live.
+fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv, usize) {
     let home = io::home_dir();
     let mut out = Kv::new();
     let mut walked: Vec<PathBuf> = Vec::new();
     let mut i = 0usize;
-    for pf in pids {
+    for DwarfProc { record: pf, pid } in dwarves {
         if !dwarf_alive(pf) {
             continue;
         }
@@ -372,7 +573,6 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, pids: &[PathBuf], fuse: &Fuse) -> (Kv, usiz
         let rest = base.strip_prefix("dwarf-").unwrap_or("");
         let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
         let st = dwarf_static(run, &home, bead, fay, pf);
-        let pid = io::read_trim(pf).and_then(|s| s.trim().parse::<i64>().ok());
         let secs = pid.and_then(io::proc_etimes).unwrap_or(0);
 
         push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
@@ -476,16 +676,58 @@ fn heimdall_alerts(reply: Option<String>) -> (String, String) {
     (keys.len().to_string(), keys.join(","))
 }
 
-/// The `RUNNING UNLANDED` and `ALERT` lines of `release status`, read in-process.
-fn hotfix_lines() -> (String, String) {
-    let cfg = release::config::Config::resolve(&release::config::Flags::default(), &release::config::process_env());
-    cfg.ok().map(|c| hotfix_lines_of(&c)).unwrap_or_default()
+/// The release configuration, resolved once per process and kept once it resolves.
+fn release_config() -> Option<release::config::Config> {
+    release::config::Config::resolve(&release::config::Flags::default(), &release::config::process_env()).ok()
 }
 
-fn hotfix_lines_of(cfg: &release::config::Config) -> (String, String) {
-    let status = release::activate::status(cfg).unwrap_or_default();
+fn hotfix_of(cfg: &release::config::Config) -> Result<Hotfix, String> {
+    let (line, alert) = hotfix_lines_of(cfg)?;
+    let since = line.rsplit_once("(since ").and_then(|(_, at)| release::fsutil::parse_rfc3339(at.trim_end_matches(')'))).map(|s| s as i64);
+    Ok(Hotfix { line, alert, since })
+}
+
+/// The release record, read again only when its files changed or a standing hotfix reached a new hour.
+fn held_hotfix(held: &mut Held, src: &Sources, now: i64) -> Hotfix {
+    if held.release.is_none() {
+        held.release = (src.release)();
+    }
+    let Some(cfg) = &held.release else { return Hotfix::default() };
+    if let Some((sig, read)) = &held.hotfix {
+        if *sig == hotfix_sig(cfg, read.since, now) {
+            return read.clone();
+        }
+    }
+    // The directory's signature is taken before the read, so a write during it is read next pass.
+    let before = hotfix_sig(cfg, None, now);
+    let Ok(read) = (src.hotfix)(cfg) else {
+        // Not kept: the next pass asks again.
+        held.hotfix = None;
+        return Hotfix::default();
+    };
+    let sig = HotfixSig { hours: hotfix_sig(cfg, read.since, now).hours, ..before };
+    held.hotfix = Some((sig, read.clone()));
+    read
+}
+
+/// The `RUNNING UNLANDED` and `ALERT` lines of `release status`, read in-process.
+fn hotfix_lines_of(cfg: &release::config::Config) -> Result<(String, String), String> {
+    let status = release::activate::status(cfg)?;
     let pick = |prefix: &str| status.lines().find(|l| l.starts_with(prefix)).unwrap_or("").to_string();
-    (pick("RUNNING UNLANDED "), pick("ALERT "))
+    Ok((pick("RUNNING UNLANDED "), pick("ALERT ")))
+}
+
+/// The lc snapshot markers, listed again only when an entry of their directory came or went.
+fn held_markers(held: &mut Held, src: &Sources, dir: &Path) -> lc::Markers {
+    let seen = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    match &held.lc {
+        Some((at, markers)) if *at == seen => markers.clone(),
+        _ => {
+            let markers = (src.lc_markers)(dir);
+            held.lc = (!markers.unsettled).then(|| (seen, markers.clone()));
+            markers
+        }
+    }
 }
 
 /// (active + failed count, failed count, `name:bead,…`) over the override specs in `dir`;
@@ -533,7 +775,11 @@ fn overrides_summary(dir: &Path) -> (usize, usize, String) {
 
 #[allow(clippy::type_complexity)]
 pub(super) fn gate_run_scan(run: &Path) -> (Vec<(String, String, String, String)>, usize, usize) {
-    gate_scan_with(run, io::now(), &|pid| io::proc_exists(pid).then(|| io::proc_cmdline(pid).unwrap_or_default()))
+    gate_scan_with(run, io::now(), &live_argv)
+}
+
+fn live_argv(pid: i64) -> Option<String> {
+    io::proc_exists(pid).then(|| io::proc_cmdline(pid).unwrap_or_default())
 }
 
 /// `argv_of` answers the process's command line, or `None` when no such process is alive.
@@ -685,9 +931,11 @@ fn dwarf_static(run: &std::path::Path, home: &std::path::Path, bead: &str, fay: 
     st
 }
 
-fn sweep_dwarf_static(caches: &[PathBuf], now: i64) {
-    for path in caches {
-        let age = std::fs::metadata(path).and_then(|m| m.modified()).ok()
+/// Removes the dwarf caches no running dwarf has refreshed. It lists the whole run directory, so
+/// it runs on the 600 s tier (with the `drift` probe), never on the `now` pass.
+fn sweep_dwarf_static(run: &Path, now: i64) {
+    for path in list_run_files(run, "cockpit-dwarf-", ".cache") {
+        let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| now - d.as_secs() as i64);
         if age.is_some_and(|a| a > 2 * DWARF_STATIC_TTL_S) {
@@ -866,9 +1114,340 @@ mod mail_tests {
 }
 
 #[cfg(test)]
-mod now_listing_tests {
+mod now_pass_tests {
     use super::*;
-    use std::cell::Cell;
+    use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
+    use std::cell::{Cell, RefCell};
+
+    const SHA: &str = "abc1230000000000000000000000000000000000";
+    const HOTFIX_AT: &str = "2020-01-01T00:00:00Z";
+    const RECORD: &str = "hotfix";
+
+    fn unit_of(pid: u32) -> String {
+        format!("spira-run-sentinel_2dcall-builder_2d{pid}_2d0.service")
+    }
+
+    /// A run directory, its unit manager, and what each expensive reader was asked.
+    struct World {
+        _env: testkit::EnvGuard,
+        dir: testkit::TempDir,
+        run: PathBuf,
+        units: ScriptedUnits,
+        clock: Cell<i64>,
+        working: RefCell<Option<Vec<(u32, String)>>>,
+        lists: Cell<u32>,
+        holder_reads: Cell<u32>,
+        roster_reads: Cell<u32>,
+        release_reads: Cell<u32>,
+        hotfix_reads: Cell<u32>,
+        marker_reads: Cell<u32>,
+        hotfix_fails: Cell<bool>,
+        held: RefCell<Held>,
+        walks: Mutex<HeldWalks>,
+    }
+
+    fn bump(c: &Cell<u32>) {
+        c.set(c.get() + 1);
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let dir = testkit::TempDir::new(name);
+            let run = dir.path().join("run");
+            std::fs::create_dir_all(&run).unwrap();
+            let world = spira_config::process::fixture_world_env(dir.path(), &run, &["spira"]);
+            let mut edits: Vec<(&str, Option<&str>)> = world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+            edits.push(("SPIRA_CAPACITY_PAUSE", None));
+            let _env = testkit::env(&edits);
+            let units = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
+            let clock = release::fsutil::parse_rfc3339(HOTFIX_AT).unwrap() as i64 + 2 * 3600 + 10;
+            World {
+                _env,
+                run,
+                units,
+                clock: Cell::new(clock),
+                working: RefCell::new(Some(Vec::new())),
+                lists: Cell::default(),
+                holder_reads: Cell::default(),
+                roster_reads: Cell::default(),
+                release_reads: Cell::default(),
+                hotfix_reads: Cell::default(),
+                marker_reads: Cell::default(),
+                hotfix_fails: Cell::default(),
+                held: RefCell::default(),
+                walks: Mutex::default(),
+                dir,
+            }
+        }
+
+        fn unit(&self, pid: u32, state: UnitState) {
+            self.units.install_detail(UnitDetail { name: unit_of(pid), state, main_pid: Some(pid), ..Default::default() });
+        }
+
+        /// A live dwarf: its lease, its unit, the row it holds, and its static row already cached.
+        fn dwarf(&self, pid: u32, bead: &str) {
+            std::fs::write(self.run.join(format!("dwarf-builder-{bead}.lease")), (io::now() + 3600).to_string()).unwrap();
+            let row = serde_json::json!({"at": io::now(), "name": "n", "pri": "2", "title": "t", "repo": "spira", "partition": "p", "rune_model": "m"});
+            std::fs::write(dwarf_static_path(&self.run, bead), row.to_string()).unwrap();
+            self.working.borrow_mut().get_or_insert_with(Vec::new).push((pid, bead.to_string()));
+            self.unit(pid, UnitState::Active);
+        }
+
+        fn clear_holders(&self) {
+            *self.working.borrow_mut() = Some(Vec::new());
+        }
+
+        fn overrides(&self) -> PathBuf {
+            self.dir.path().join("overrides")
+        }
+
+        fn release_dir(&self) -> PathBuf {
+            self.run.join("release")
+        }
+
+        fn gate(&self, slug: &str) {
+            let d = self.run.join("gate-run").join(slug);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("pid"), "7").unwrap();
+        }
+
+        fn release_cfg(&self) -> release::config::Config {
+            let mut env = release::config::Env::new();
+            env.insert("HOME".into(), self.dir.path().display().to_string());
+            let flags = release::config::Flags { releases: Some(self.dir.path().join("rel")), run: Some(self.run.clone()), keep: Some(2) };
+            let reg = release::config::Registered { releases_keep: "2".into(), ..Default::default() };
+            release::config::Config::resolve_with(&flags, &env, None, &reg).unwrap()
+        }
+
+        fn pass(&self) -> HashMap<String, String> {
+            self.pass_with(&self.units)
+        }
+
+        /// One pass five seconds after the last.
+        fn pass_with(&self, units: &dyn Units) -> HashMap<String, String> {
+            self.clock.set(self.clock.get() + 5);
+            let sources = Sources {
+                now: &|| self.clock.get(),
+                units: Some(units),
+                list: &|r| {
+                    bump(&self.lists);
+                    list_dwarf_pidfiles(r)
+                },
+                working: &|| {
+                    bump(&self.holder_reads);
+                    self.working.borrow().clone()
+                },
+                roster: &|| {
+                    bump(&self.roster_reads);
+                    vec!["builder".into()]
+                },
+                release: &|| {
+                    bump(&self.release_reads);
+                    Some(self.release_cfg())
+                },
+                hotfix: &|cfg| {
+                    bump(&self.hotfix_reads);
+                    if self.hotfix_fails.get() {
+                        return Err("unreadable".into());
+                    }
+                    hotfix_of(cfg)
+                },
+                lc_markers: &|d| {
+                    bump(&self.marker_reads);
+                    lc::markers(d)
+                },
+                overrides_dir: &|| self.overrides(),
+                argv_of: &|_| Some("gate-run.sh".into()),
+            };
+            let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &self.walks };
+            now_keys_with(&Cfg::default(), &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
+        }
+
+        fn expensive_reads(&self) -> [u32; 6] {
+            [self.lists.get(), self.holder_reads.get(), self.roster_reads.get(), self.release_reads.get(), self.hotfix_reads.get(), self.marker_reads.get()]
+        }
+    }
+
+    #[test_id(tbsafak)]
+    #[test]
+    fn unchanged_passes_read_nothing_twice_and_each_change_shows_on_the_next_pass() {
+        let w = World::new("cockpit-now-held");
+        w.dwarf(11, "sp-one");
+        w.dwarf(12, "sp-two");
+        std::fs::create_dir_all(w.overrides()).unwrap();
+        std::fs::write(w.overrides().join("alpha.override"), "BEAD=sp-aaa\n").unwrap();
+        std::fs::create_dir_all(w.release_dir()).unwrap();
+        std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason fix it\nat {HOTFIX_AT}\n")).unwrap();
+        w.gate("g1");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("list-funnel.json"), "[]").unwrap();
+        std::fs::write(snapshots.join("list-funnel.stale"), "3").unwrap();
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs((w.clock.get() - 100) as u64);
+        std::fs::File::options().write(true).open(snapshots.join("list-funnel.json")).unwrap().set_modified(taken).unwrap();
+
+        let passes: Vec<_> = (0..5).map(|_| w.pass()).collect();
+        assert_eq!(w.expensive_reads(), [0, 1, 0, 1, 1, 1], "[run dir listings, holders, roster, release config, hotfix record, lc markers]");
+        let (first, last) = (&passes[0], &passes[4]);
+        for k in ["SP_DWARF_N", "SP_DWARVES", "SP_DWARF0_BEAD", "SP_DWARF1_BEAD", "SP_OVERRIDES_N", "SP_HOTFIX_LINE", "SP_GATE_N", "SP_CAPACITY_PAUSED"] {
+            assert_eq!(first.get(k), last.get(k), "{k}");
+        }
+        assert_eq!((last["SP_DWARF_N"].as_str(), last["SP_DWARF0_BEAD"].as_str(), last["SP_DWARF0_RUNE"].as_str()), ("2", "sp-one", "builder"));
+        assert!(last["SP_HOTFIX_LINE"].starts_with(&format!("RUNNING UNLANDED {SHA}: fix it")), "{last:?}");
+        assert_eq!((last["SP_OVERRIDES_N"].as_str(), last["SP_GATE_N"].as_str(), last["SP_CAPACITY_PAUSED"].as_str()), ("1", "1", "0"));
+        let num = |kv: &HashMap<String, String>, k: &str| kv[k].parse::<i64>().unwrap();
+        for k in ["SP_AT", "SP_LC_STALE_S"] {
+            assert_eq!(num(last, k) - num(first, k), 20, "{k} moves with the clock");
+        }
+        assert_eq!(num(first, "SP_LC_STALE_S"), 105, "the age runs from the last good read");
+
+        // A submit clears the holder while the dwarf runs on: the two keep their rows.
+        w.clear_holders();
+        w.dwarf(13, "sp-three");
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("3", "3"));
+        w.unit(13, UnitState::Inactive);
+        assert_eq!(w.pass()["SP_DWARF_N"], "2", "an ended dwarf leaves the pane");
+
+        std::fs::write(w.overrides().join("beta.override"), "BEAD=sp-bbb\n").unwrap();
+        assert_eq!(w.pass()["SP_OVERRIDES_N"], "2");
+        std::fs::remove_file(w.release_dir().join(RECORD)).unwrap();
+        assert_eq!(w.pass()["SP_HOTFIX_LINE"], "");
+        w.gate("g2");
+        assert_eq!(w.pass()["SP_GATE_N"], "2");
+        std::fs::write(w.run.join("capacity-pause"), format!("{} stamp out of capacity\n", w.clock.get() + 600)).unwrap();
+        let kv = w.pass();
+        assert_eq!((kv["SP_CAPACITY_PAUSED"].as_str(), kv["SP_CAPACITY_LEFT"].as_str()), ("1", "595"));
+        std::fs::remove_file(snapshots.join("list-funnel.stale")).unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "0", "a live read clears the age");
+        assert_eq!(w.lists.get(), 0, "no pass lists the run directory");
+    }
+
+    #[test_id(t5puqh2)]
+    #[test]
+    fn a_standing_hotfix_is_read_again_when_it_reaches_a_new_hour() {
+        let w = World::new("cockpit-now-hotfix-hour");
+        std::fs::create_dir_all(w.release_dir()).unwrap();
+        std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason r\nat {HOTFIX_AT}\n")).unwrap();
+        w.pass();
+        w.pass();
+        assert_eq!(w.hotfix_reads.get(), 1);
+        w.clock.set(w.clock.get() + 3600);
+        w.pass();
+        assert_eq!(w.hotfix_reads.get(), 2, "the alert names the hours it has stood");
+    }
+
+    #[test_id(tlwvfs6)]
+    #[test]
+    fn a_sweep_dwarf_and_one_started_by_its_own_name_are_rows() {
+        let w = World::new("cockpit-now-unit-names");
+        w.dwarf(21, "sweep-21");
+        w.clear_holders();
+        w.dwarf(22, "sp-directed");
+        w.unit(22, UnitState::Inactive);
+        w.units.install_detail(UnitDetail { name: "spira-dwarf-builder-directed-1.service".into(), state: UnitState::Active, main_pid: Some(22), ..Default::default() });
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str(), kv["SP_DWARF1_BEAD"].as_str()), ("2", "sp-directed", "sweep-21"));
+        assert_eq!(w.roster_reads.get(), 1, "only a unit that names no rune asks the roster");
+    }
+
+    #[test_id(te2ir9e)]
+    #[test]
+    fn a_restarted_collector_still_shows_a_dwarf_whose_submit_cleared_its_holder() {
+        let w = World::new("cockpit-now-restart");
+        w.dwarf(41, "sp-submitted");
+        w.pass();
+        w.clear_holders();
+        *w.held.borrow_mut() = Held::default();
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str()), ("1", "sp-submitted"));
+        assert_eq!(w.holder_reads.get(), 1, "the saved match needs no holder");
+    }
+
+    #[test_id(t8mesb2)]
+    #[test]
+    fn a_dwarf_that_could_not_be_looked_up_makes_the_total_unknown_and_keeps_the_rows_found() {
+        let w = World::new("cockpit-now-unread");
+        w.dwarf(51, "sp-one");
+        w.pass();
+        w.dwarf(52, "sp-two");
+        let rows = w.working.replace(None);
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("1", "?"));
+        *w.working.borrow_mut() = rows;
+        assert_eq!(w.pass()["SP_DWARVES"], "2", "the next pass asks again");
+    }
+
+    #[test_id(tmbhsg6)]
+    #[test]
+    fn a_unit_manager_that_does_not_answer_is_unknown_not_an_empty_fleet() {
+        let w = World::new("cockpit-now-no-units");
+        let dead = runtime::units::unreachable("no bus");
+        let kv = w.pass_with(dead.as_ref());
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("?", "?"));
+    }
+
+    #[test_id(tu8u7f7)]
+    #[test]
+    fn a_release_record_that_could_not_be_read_is_asked_again_with_its_files_unchanged() {
+        let w = World::new("cockpit-now-hotfix-failed");
+        std::fs::create_dir_all(w.release_dir()).unwrap();
+        std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason r\nat {HOTFIX_AT}\n")).unwrap();
+        w.hotfix_fails.set(true);
+        assert_eq!(w.pass()["SP_HOTFIX_LINE"], "");
+        w.hotfix_fails.set(false);
+        assert!(w.pass()["SP_HOTFIX_LINE"].starts_with("RUNNING UNLANDED "));
+        assert_eq!(w.hotfix_reads.get(), 2);
+    }
+
+    #[test_id(t0rbn9a)]
+    #[test]
+    fn a_stale_marker_caught_before_its_age_is_written_is_listed_again() {
+        let w = World::new("cockpit-now-marker-race");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("k.json"), "[]").unwrap();
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs((w.clock.get() - 100) as u64);
+        std::fs::File::options().write(true).open(snapshots.join("k.json")).unwrap().set_modified(taken).unwrap();
+        std::fs::write(snapshots.join("k.stale"), "").unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "0");
+        // The age lands in place, which leaves the directory's mtime alone.
+        std::fs::write(snapshots.join("k.stale"), "40").unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "110");
+        assert_eq!(w.marker_reads.get(), 2);
+    }
+
+    #[test_id(t1rbljv)]
+    #[test]
+    fn the_holder_of_a_row_names_the_pid_that_claimed_it() {
+        let reply = r#"[{"bead_id":"sp-a","state":"WORKING","holder":"dwarf-eitri@4242.99"},{"bead_id":"sp-b","state":"WORKING","holder":null},{"bead_id":"sp-c","state":"WORKING","holder":"by-name"}]"#;
+        assert_eq!(holders_of(reply), Some(vec![(4242, "sp-a".to_string())]));
+        assert_eq!(holders_of("cannot tell"), None);
+    }
+
+    /// The caches are swept by [`drift_keys`] on the 600 s tier; a `now` pass leaves them.
+    #[test_id(tn6ciu9)]
+    #[test]
+    fn only_live_dwarves_are_rows_and_the_600s_tiers_sweep_removes_only_expired_caches() {
+        let w = World::new("cockpit-now-rows");
+        w.dwarf(31, "sp-one");
+        w.dwarf(32, "sp-two");
+        w.dwarf(33, "sp-dead");
+        w.unit(33, UnitState::Failed);
+        let expired = dwarf_static_path(&w.run, "sp-old");
+        let fresh = dwarf_static_path(&w.run, "sp-new");
+        std::fs::write(&expired, "{}").unwrap();
+        std::fs::write(&fresh, "{}").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
+        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
+
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("2", "2"), "only live dwarves are rows");
+        assert!(expired.exists(), "the pass does not sweep");
+        sweep_dwarf_static(&w.run, io::now());
+        assert!(!expired.exists(), "the expired cache is removed");
+        assert!(fresh.exists(), "a fresh cache stays");
+    }
 
     fn pid_file(run: &Path, rune: &str, bead: &str) -> PathBuf {
         run.join(format!("dwarf-{rune}-{bead}.{}", "pid"))
@@ -878,42 +1457,6 @@ mod now_listing_tests {
         let pf = pid_file(run, rune, bead);
         std::fs::write(&pf, "1").unwrap();
         std::fs::write(pf.with_extension("lease"), (io::now() + 3600).to_string()).unwrap();
-    }
-
-    #[test_id(tdt9ga9)]
-    #[test]
-    fn one_now_pass_lists_the_run_directory_once() {
-        let dir = testkit::TempDir::new("cockpit-now-listing");
-        let run = dir.path().join("run");
-        std::fs::create_dir_all(&run).unwrap();
-        let world = spira_config::process::fixture_world_env(dir.path(), &run, &["spira"]);
-        let edits: Vec<(&str, Option<&str>)> = world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
-        let _env = testkit::env(&edits);
-        live_pid(&run, "a", "sp-one");
-        live_pid(&run, "b", "sp-two");
-        std::fs::write(pid_file(&run, "c", "sp-dead"), "1").unwrap();
-        let expired = run.join("cockpit-dwarf-sp-old.cache");
-        let fresh = run.join("cockpit-dwarf-sp-new.cache");
-        std::fs::write(&expired, "{}").unwrap();
-        std::fs::write(&fresh, "{}").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
-        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
-
-        let listings = Cell::new(0);
-        let held = Mutex::default();
-        let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &held };
-        let list = |r: &Path| {
-            listings.set(listings.get() + 1);
-            list_dwarf_files(r)
-        };
-        let kv = now_keys_with(&Cfg::default(), &run, &list, &fuse);
-        let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-
-        assert_eq!(listings.get(), 1, "the run directory is listed once per pass");
-        assert_eq!(get("SP_DWARF_N").as_deref(), Some("2"), "only live pids are rows");
-        assert_eq!(get("SP_DWARVES").as_deref(), Some("2"), "only live pids are counted");
-        assert!(!expired.exists(), "the expired cache is removed");
-        assert!(fresh.exists(), "a fresh cache stays");
     }
 
     #[test_id(tj87tzd)]
@@ -944,7 +1487,8 @@ mod now_listing_tests {
         let pass = |at: i64, pids: &[PathBuf]| {
             clock.set(at);
             let fuse = Fuse { now: &now, walk: &walk, is_gate: &|pid| pid == "4242", held: &held };
-            let (kv, _) = dwarf_rows(&Cfg::default(), &run, pids, &fuse);
+            let dwarves: Vec<DwarfProc> = pids.iter().cloned().map(DwarfProc::of_pidfile).collect();
+            let (kv, _) = dwarf_rows(&Cfg::default(), &run, &dwarves, &fuse);
             let held = fuse.held().len();
             (kv.into_iter().find(|(k, _)| k == "SP_DWARF0_FUSE").map(|(_, v)| v), held)
         };
@@ -1680,6 +2224,9 @@ pub fn drift_keys() -> Kv {
         UnitDrift::Unreadable => (None, String::new()),
     };
     push(&mut out, "SP_UNIT_DRIFT", drift_value(rc, &text, "UNSHIPPED", "UNSHIPPED "));
+    if let Ok(run) = io::try_run_dir() {
+        sweep_dwarf_static(&run, io::now());
+    }
     out
 }
 
@@ -1995,7 +2542,7 @@ mod tests {
         let flags = release::config::Flags { releases: Some(t.path().join("rel")), run: Some(t.path().join("run")), keep: Some(2) };
         let reg = release::config::Registered { releases_keep: "2".into(), ..Default::default() };
         let cfg = release::config::Config::resolve_with(&flags, &env, None, &reg).unwrap();
-        let (line, alert) = hotfix_lines_of(&cfg);
+        let (line, alert) = hotfix_lines_of(&cfg).unwrap();
         assert!(line.starts_with(&format!("RUNNING UNLANDED {SHA}: fix it")), "{line}");
         assert!(alert.starts_with(&format!("ALERT hotfix {SHA}")), "{alert}");
     }

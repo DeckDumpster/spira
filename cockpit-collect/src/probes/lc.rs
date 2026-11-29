@@ -88,25 +88,56 @@ fn last_good(dir: &std::path::Path, key: &str, now: i64, fetch: impl FnOnce() ->
 }
 
 fn cache_dir() -> std::path::PathBuf {
-    io::run_dir().join("lc-snapshot")
+    cache_dir_in(&io::run_dir())
 }
 
-/// Age in seconds of the stalest lifecycle snapshot a probe served in place of a failed read;
-/// 0 when every read was live.
-pub fn stale_age() -> i64 {
-    std::fs::read_dir(cache_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "stale"))
-        .filter_map(|e| std::fs::read_to_string(e.path()).ok()?.trim().parse::<i64>().ok())
-        .max()
-        .unwrap_or(0)
+/// The directory the lifecycle snapshots and their stale markers are kept in, under `run`.
+pub(super) fn cache_dir_in(run: &std::path::Path) -> std::path::PathBuf {
+    run.join("lc-snapshot")
 }
 
-/// Whether any lifecycle read was served from its cache because no store was running.
-pub fn not_running() -> bool {
-    std::fs::read_dir(cache_dir()).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "not-running"))
+/// What the markers in the snapshot directory say: it changes only when the directory's entries do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Markers {
+    /// When the oldest snapshot served in place of a failed read was taken.
+    pub stale_since: Option<i64>,
+    /// Whether a read was served from its cache because no store was running.
+    pub not_running: bool,
+    /// A marker was caught between its creation and its content, so this listing is not to be kept.
+    pub unsettled: bool,
+}
+
+impl Markers {
+    /// Age in seconds of the stalest snapshot served in place of a failed read; 0 when every read was live.
+    pub fn stale_age(&self, now: i64) -> i64 {
+        self.stale_since.map_or(0, |at| (now - at).max(0))
+    }
+}
+
+fn mtime_secs(path: &std::path::Path) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+/// One listing of `dir`. A stale snapshot's age runs from the last good read's own file, since the
+/// marker is rewritten in place; with that file gone, from the age the marker recorded.
+pub(super) fn markers(dir: &std::path::Path) -> Markers {
+    let mut found = Markers::default();
+    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        match path.extension().and_then(|x| x.to_str()) {
+            Some("not-running") => found.not_running = true,
+            Some("stale") => {
+                let Some(age) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<i64>().ok()) else {
+                    found.unsettled = true;
+                    continue;
+                };
+                let Some(since) = mtime_secs(&path.with_extension("json")).or_else(|| Some(mtime_secs(&path)? - age)) else { continue };
+                found.stale_since = Some(found.stale_since.map_or(since, |s| s.min(since)));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 const FUNNEL_STATES: &str = "SUBMITTED,CERTIFIED,REWORK,IN_DELIVERY";
