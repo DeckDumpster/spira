@@ -31,9 +31,10 @@ verbs
            restarting.
   channel  an MCP server on stdin and stdout for the Concierge session, until stdin closes.
            Each delivery is one channel event, acked once the session's transcript holds its
-           row. Without SPIRA_CONCIERGE=1 it declares no channel and takes no delivery. A
-           channel for a new session is first sent the current value of every state topic it
-           subscribes to.
+           row: the channel prompt, or the queued-command attachment of a delivery that
+           arrived mid-turn. Without SPIRA_CONCIERGE=1 it declares no channel and takes no
+           delivery. A channel for a new session is first sent the current value of every
+           state topic it subscribes to.
   hello    sends the attached channel a channel-attached delivery, to be acked like any
            other; fails when no acking reader is attached.
 
