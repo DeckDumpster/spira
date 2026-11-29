@@ -375,6 +375,8 @@ mod tests {
         );
         t.write("spira/below.sh", "#!/bin/bash\nwhile [ -f \"$f\" ]\ndo\n  sleep 1\ndone\n");
         assert_eq!(run(&t, &["spira/below.sh"]).unwrap(), vec![format!("time-only-wait: spira/below.sh:4: {UNCAPPED_POLL}")]);
+        t.write("spira/joined.sh", "#!/bin/bash\nwhile a \\\n  && b \\\n  && c; do\n  sleep 1\ndone\n");
+        assert_eq!(run(&t, &["spira/joined.sh"]).unwrap(), vec![format!("time-only-wait: spira/joined.sh:5: {UNCAPPED_POLL}")]);
     }
 
     #[test_id(tm0qu7b)]
