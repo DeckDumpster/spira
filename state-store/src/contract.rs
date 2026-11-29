@@ -1471,6 +1471,9 @@ impl<B: Backend> Contract<B> {
                         }
                     }
                 }
+                drop((d, shown));
+                // A commit that reports failure may have applied.
+                self.announce_commit();
                 return res;
             }
             if res.is_ok() {
@@ -1493,10 +1496,14 @@ impl<B: Backend> Contract<B> {
             }
         }
         if res.is_ok() {
-            *self.commits.lock().unwrap_or_else(lock_err) += 1;
-            self.committed.notify_all();
+            self.announce_commit();
         }
         res
+    }
+
+    fn announce_commit(&self) {
+        *self.commits.lock().unwrap_or_else(lock_err) += 1;
+        self.committed.notify_all();
     }
 
     /// Locks and receipts whose TTL has run out at `now`, in key order.
@@ -1908,7 +1915,7 @@ mod phase_tests {
 
 #[cfg(test)]
 mod watch_tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
     use std::time::Duration;
 
@@ -1922,11 +1929,12 @@ mod watch_tests {
         inner: MemBackend,
         logs: AtomicUsize,
         read: Mutex<Option<mpsc::Sender<()>>>,
+        lose_reply: AtomicBool,
     }
 
     impl Counting {
         fn new() -> Self {
-            Counting { inner: MemBackend::new(), logs: AtomicUsize::new(0), read: Mutex::new(None) }
+            Counting { inner: MemBackend::new(), logs: AtomicUsize::new(0), read: Mutex::new(None), lose_reply: AtomicBool::new(false) }
         }
     }
 
@@ -1947,7 +1955,11 @@ mod watch_tests {
             self.inner.due(now, limit, at)
         }
         fn commit(&self, expect: u64, batch: &[Write]) -> Result<u64> {
-            self.inner.commit(expect, batch)
+            let out = self.inner.commit(expect, batch);
+            if self.lose_reply.swap(false, Ordering::SeqCst) {
+                return Err(Error::Backend("reply lost".into()));
+            }
+            out
         }
         fn log(&self, from: u64, max_mains: usize) -> Result<Vec<LogEntry>> {
             let out = self.inner.log(from, max_mains);
@@ -1997,12 +2009,30 @@ mod watch_tests {
         assert_eq!(through, rev);
     }
 
-    /// Closes the watches from another thread during one armed clock read: the one a watch makes
-    /// after it has found `closing` unset and before it waits.
+    #[test_id(txiziw0)]
+    #[test]
+    fn a_commit_that_applied_but_reported_failure_still_wakes_a_held_watch() {
+        let c = Arc::new(open_on(Arc::new(MonotonicClock::new())));
+        let head = c.head().unwrap();
+        let (read_tx, read) = mpsc::channel();
+        *c.backend().read.lock().unwrap() = Some(read_tx);
+        let (tx, rx) = mpsc::channel();
+        let held = c.clone();
+        std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
+        read.recv().unwrap();
+        c.backend().lose_reply.store(true, Ordering::SeqCst);
+        c.txn(&Txn::new().put("w/a", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w")).unwrap_err();
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the applied commit did not wake the watch").unwrap();
+        assert!(matches!(got, Watched::Events { .. }), "{got:?}");
+    }
+
+    /// Closes the watches from another thread during one armed clock read, giving the close
+    /// `grace` to finish before the read returns.
     struct CloseOnRead {
         inner: MonotonicClock,
         reads_left: AtomicUsize,
         store: OnceLock<Weak<Contract<Counting>>>,
+        grace: Duration,
     }
 
     impl Clock for CloseOnRead {
@@ -2011,25 +2041,42 @@ mod watch_tests {
             self.reads_left.store(left.saturating_sub(1), Ordering::SeqCst);
             if left == 1 {
                 let c = self.store.get().and_then(Weak::upgrade).expect("armed with a store");
-                std::thread::spawn(move || c.close_watches()).join().unwrap();
+                let (closed_tx, closed) = mpsc::channel();
+                std::thread::spawn(move || {
+                    c.close_watches();
+                    let _ = closed_tx.send(());
+                });
+                // Times out only when the close is blocked on the lock this read is made under.
+                let _ = closed.recv_timeout(self.grace);
             }
             self.inner.now_ms()
         }
     }
 
-    #[test_id(turmek2)]
-    #[test]
-    fn a_close_that_lands_just_before_the_wait_still_ends_the_watch() {
-        let clock = Arc::new(CloseOnRead { inner: MonotonicClock::new(), reads_left: AtomicUsize::new(0), store: OnceLock::new() });
+    /// A watch with the close landing during its `nth` clock read: 1 sets its deadline, 2 follows
+    /// its `closing` check, 3 sizes its wait with the commits lock held.
+    fn watch_closed_during_read(nth: usize, grace: Duration) {
+        let clock = Arc::new(CloseOnRead { inner: MonotonicClock::new(), reads_left: AtomicUsize::new(0), store: OnceLock::new(), grace });
         let c = Arc::new(open_on(clock.clone()));
         assert!(clock.store.set(Arc::downgrade(&c)).is_ok(), "set once");
         let head = c.head().unwrap();
-        // The watch reads the clock for its deadline, then once more after the `closing` check.
-        clock.reads_left.store(2, Ordering::SeqCst);
+        clock.reads_left.store(nth, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let held = c.clone();
         std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("the close's wake-up was lost");
         assert_eq!(got, Ok(Watched::Progress { progress_rev: head }));
+    }
+
+    #[test_id(turmek2)]
+    #[test]
+    fn a_close_that_lands_just_before_the_wait_still_ends_the_watch() {
+        watch_closed_during_read(2, Duration::from_secs(5));
+    }
+
+    #[test_id(ttfjq3p)]
+    #[test]
+    fn a_close_that_arrives_while_the_watch_is_going_to_sleep_still_ends_it() {
+        watch_closed_during_read(3, Duration::from_millis(50));
     }
 }
