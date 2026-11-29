@@ -124,6 +124,16 @@ fn send_head(path: &std::path::Path, argv: &[&str], request_id: Option<&str>) ->
 #[test_id(t90ix0r)]
 #[test]
 fn request_work_reuses_runner_threads_beside_parked_watches() {
+    // The count holds only for a runner pool no other test has grown, so it is taken in a process of its own.
+    const ALONE: &str = "SPIRA_TEST_RUNNERS_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let me = std::thread::current().name().unwrap().to_string();
+        let _env = testkit::env_read();
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args([&me, "--exact"]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
     let dir = testkit::TempDir::new("lc-workers-runners");
     let path = dir.join("sock");
     let listener = UnixListener::bind(&path).unwrap();
