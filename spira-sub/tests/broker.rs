@@ -891,6 +891,14 @@ fn channel_row(seq: &str, session: &str) -> String {
     CHANNEL_ROW.trim_end().replace("@SEQ@", seq).replace("@SESSION@", session)
 }
 
+/// The row the client records for a delivery it takes in the middle of a turn, slotted alike.
+const QUEUED_ROW: &str = include_str!("fixtures/queued-command-row.json");
+
+fn queued_command_row(seq: &str, session: &str) -> String {
+    assert!(QUEUED_ROW.contains("@SEQ@") && QUEUED_ROW.contains("@SESSION@"));
+    QUEUED_ROW.trim_end().replace("@SEQ@", seq).replace("@SESSION@", session)
+}
+
 impl World {
     /// Records `session` as the Concierge's, as the session-start hook does.
     fn record_session(&self, session: &str) {
@@ -1128,6 +1136,39 @@ fn only_the_transcripts_channel_row_spends_a_delivery_and_a_user_row_quoting_it_
     assert!(screen.contains("s1 release/active") && screen.contains("once, 1 undelivered"), "{screen}");
 
     world.append("sess-a", &channel_row(&quoted.seq, "sess-a"));
+
+    world.until_spent("release/active");
+    assert!(world.screen().contains("no subscriptions"));
+}
+
+#[test_id(twy2zxn)]
+#[test]
+fn a_delivery_taken_mid_turn_is_spent_by_its_queued_command_row_and_not_by_being_enqueued() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    world.append("sess-a", &channel_row("0", "sess-a"));
+    let _run = world.run(broker.socket());
+    let (channel, _) = world.concierge();
+    let p = publisher("t", broker.socket());
+    world.ok(&["add", "release/active", "--once"]);
+    publish(&p, "release/active", json!({"release": "r1"}));
+    let mid_turn = channel.delivery();
+    world.ok(&["add", "bead/sp-a/state", "--once"]);
+    publish(&p, "bead/sp-a/state", json!({"state": "LANDED"}));
+    let barrier = channel.delivery();
+
+    let content = format!("<channel source=\"plugin:spira-sub:spira-sub\" seq=\"{}\">\n{}\n</channel>", mid_turn.seq, mid_turn.content);
+    let enqueue = json!({"type": "queue-operation", "operation": "enqueue", "sessionId": "sess-a", "content": content});
+    world.append("sess-a", &enqueue.to_string());
+    // Acks are taken in order, so once this later one is spent an earlier one would have been.
+    world.append("sess-a", &channel_row(&barrier.seq, "sess-a"));
+
+    world.until_spent("bead/sp-a/state");
+    let screen = world.screen();
+    assert!(screen.contains("s1 release/active") && screen.contains("once, 1 undelivered"), "{screen}");
+
+    world.append("sess-a", &queued_command_row(&mid_turn.seq, "sess-a"));
 
     world.until_spent("release/active");
     assert!(world.screen().contains("no subscriptions"));

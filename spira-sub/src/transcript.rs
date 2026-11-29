@@ -51,6 +51,15 @@ struct Row {
     kind: Option<String>,
     origin: Option<Origin>,
     message: Option<Message>,
+    attachment: Option<Attachment>,
+}
+
+#[derive(Deserialize)]
+struct Attachment {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    origin: Option<Origin>,
+    prompt: Option<Content>,
 }
 
 #[derive(Deserialize)]
@@ -71,14 +80,23 @@ enum Content {
     Blocks(#[allow(dead_code)] IgnoredAny),
 }
 
-/// The delivery one row acks: only a row the client says came over this channel acks any, and
-/// only its opening tag says which. `Err` is a line that is not a row.
+/// The delivery one row acks: the channel prompt, or the queued-command attachment of a
+/// delivery that arrived mid-turn, each only when the client says it came over this channel,
+/// and only its opening tag says which. A queue operation is not a read. `Err` is a line that
+/// is not a row.
 pub fn acked_seq(line: &[u8]) -> Result<Option<u64>, serde_json::Error> {
     let row: Row = serde_json::from_slice(line)?;
-    let ours = row.kind.as_deref() == Some("user")
-        && row.origin.is_some_and(|o| o.kind.as_deref() == Some("channel") && o.server.as_deref() == Some(SERVER));
-    Ok(match row.message.and_then(|m| m.content) {
-        Some(Content::Text(content)) if ours => tag_seq(&content),
+    let (origin, content) = match row.kind.as_deref() {
+        Some("user") => (row.origin, row.message.and_then(|m| m.content)),
+        Some("attachment") => match row.attachment {
+            Some(a) if a.kind.as_deref() == Some("queued_command") => (a.origin, a.prompt),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let ours = origin.is_some_and(|o| o.kind.as_deref() == Some("channel") && o.server.as_deref() == Some(SERVER));
+    Ok(match content {
+        Some(Content::Text(text)) if ours => tag_seq(&text),
         _ => None,
     })
 }
@@ -327,6 +345,12 @@ mod tests {
         serde_json::from_str(&RECORDED.replace("@SEQ@", &seq.to_string()).replace("@SESSION@", "a")).unwrap()
     }
 
+    const QUEUED: &str = include_str!("../tests/fixtures/queued-command-row.json");
+
+    fn queued(seq: u64) -> Value {
+        serde_json::from_str(&QUEUED.replace("@SEQ@", &seq.to_string()).replace("@SESSION@", "a")).unwrap()
+    }
+
     fn acked(row: &Value) -> Option<u64> {
         acked_seq(row.to_string().as_bytes()).unwrap()
     }
@@ -335,6 +359,35 @@ mod tests {
     #[test]
     fn the_recorded_channel_row_acks_its_seq() {
         assert_eq!(acked(&recorded(7)), Some(7));
+    }
+
+    #[test_id(t7f7uvc)]
+    #[test]
+    fn the_recorded_queued_command_row_of_a_mid_turn_delivery_acks_its_seq() {
+        assert_eq!(acked(&queued(7)), Some(7));
+    }
+
+    #[test_id(tpkzx05)]
+    #[test]
+    fn only_a_queued_command_attachment_of_this_channel_with_the_tag_first_acks_a_mid_turn_delivery() {
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change); 4] = [
+            ("typed mid-turn", |r| r["attachment"]["origin"] = json!({"kind": "human"})),
+            ("another server", |r| r["attachment"]["origin"]["server"] = json!("plugin:other:other")),
+            ("another attachment", |r| r["attachment"]["type"] = json!("task-notification")),
+            ("the tag is quoted later", |r| r["attachment"]["prompt"] = json!("see <channel seq=\"7\">")),
+        ];
+        for (why, change) in cases {
+            let mut row = queued(7);
+            change(&mut row);
+            assert_eq!(acked(&row), None, "{why}");
+        }
+        // Written for every delivery, before the session takes it.
+        let content = "<channel source=\"plugin:spira-sub:spira-sub\" seq=\"7\" sub=\"s127\">\nx\n</channel>";
+        let enqueue = json!({"type": "queue-operation", "operation": "enqueue", "sessionId": "a", "content": content});
+        let remove = json!({"type": "queue-operation", "operation": "remove", "sessionId": "a", "content": content, "reason": "absorbed_mid_turn"});
+        assert_eq!(acked(&enqueue), None, "enqueue");
+        assert_eq!(acked(&remove), None, "remove");
     }
 
     #[test_id(tyta5b6)]
