@@ -189,8 +189,13 @@ pub fn alarm_outcome(_incident_sh: &str, f: &Finding) -> AlarmOutcome {
 
 /// The intake's configured environment with the finding's own fields over it.
 fn intake_env(f: &Finding) -> Env {
-    let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
     let mut env = Env::load();
+    set_finding(&mut env, f);
+    env
+}
+
+fn set_finding(env: &mut Env, f: &Finding) {
+    let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
     env.db = given(&f.db);
     env.kind = f.incident_type.clone();
     env.priority = f.priority.to_string();
@@ -202,7 +207,6 @@ fn intake_env(f: &Finding) -> Env {
     if f.delivers_action {
         env.delivers_pref = Some("action".to_string());
     }
-    env
 }
 
 /// A detector's unit test reads what it raised and cleared here instead of from a broker. Per
@@ -272,6 +276,23 @@ mod tests {
         assert!(due_call(Some("incident:x\t1000\n"), "incident:x", 1000 + r));
         assert!(due_call(Some("incident:x\t1000\n"), "incident:y", 1001));
         assert!(due_call(None, "incident:x", 1001));
+    }
+
+    #[test_id(tzu6yge)]
+    #[test]
+    fn every_field_of_a_finding_reaches_the_intake_over_what_it_loaded() {
+        let mut env = Env::load();
+        env.fenrir_exempt = true;
+        let mut f = Finding::new("a-db", "a-repo", "t", "b").priority(4).reference("incident:r").cause("a cause!").delivers_action();
+        (f.incident_type, f.actor, f.fenrir_exempt) = ("chore".into(), "an-actor".into(), false);
+
+        set_finding(&mut env, &f);
+
+        assert_eq!((env.db.as_deref(), env.repo.as_deref(), env.actor.as_deref()), (Some("a-db"), Some("a-repo"), Some("an-actor")));
+        assert_eq!((env.kind.as_str(), env.priority.as_str(), env.fenrir_exempt), ("chore", "4", false));
+        assert_eq!((env.reference.as_deref(), env.cause.as_str(), env.delivers_pref.as_deref()), (Some("incident:r"), "a-cause", Some("action")));
+        set_finding(&mut env, &Finding::new("", "", "t", "b"));
+        assert_eq!((env.db, env.repo, env.reference), (None, None, None), "an empty field is unset, never an empty name");
     }
 
     /// The scar, reproduced: lib.sh ships non-executable in a release (`-r--r--r--`), and

@@ -489,6 +489,18 @@ mod tests {
         assert!(captured().is_empty());
     }
 
+    #[test_id(tpcdzjw)]
+    #[test]
+    fn a_missing_incident_sh_never_panics_it_just_skips() {
+        let d = testkit::TempDir::new("wt-escalate-missing-inc");
+        incident::recorder::start();
+        let cfg = cfg_with(&d, "does/not/exist/incident.sh".into());
+        let mut data = SweepData::fixture_nominal(1_700_000_000);
+        data.env.set("SP_UNADOPTED", "5");
+        unadopted_refs(&data, &cfg, &mut alarm(&cfg)); // must not panic, and files nothing
+        assert!(incident::recorder::calls().is_empty());
+    }
+
     fn captured() -> String {
         incident::recorder::raised_text()
     }
