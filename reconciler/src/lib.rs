@@ -3206,17 +3206,40 @@ mod tests {
         assert!(!quiet.asked.lock().unwrap().iter().any(|a| a.starts_with("content")));
     }
 
+    /// The running test again, alone, in a child of this test binary with `var` set. The one
+    /// spawn here: only a child's real stdout shows what bypasses the harness's capture, and
+    /// redirecting this process's would take every parallel test's with it.
+    fn stdout_of_this_test_alone(var: &str, value: &Path) -> String {
+        let name = std::thread::current().name().expect("the harness names the test thread").to_string();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(var, value)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout).into_owned();
+        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+        out
+    }
+
     #[test_id(t4xxnxs)]
     #[test]
-    fn a_pass_with_checks_and_nothing_to_act_on_appends_nothing_to_the_log() {
-        let dir = scratch_dir("idle-pass-log");
-        let host: Arc<dyn Host> = Arc::new(Quiet { asked: Default::default(), server: Some(Some("7:1.0|11".into())), blank_content: false, no_ready: true });
-        let (mut cfg, _log) = tripwired(&dir, Some(host));
-        cfg.spira_run = dir.path().to_path_buf();
-        cfg.log = dir.join("reconciler.log");
-        let groups = observe_groups(&cfg);
-        assert!(groups.iter().any(|g| !g.checks.is_empty()), "the pass must have looked at something: {groups:?}");
-        assert_eq!(fs::read_to_string(&cfg.log).unwrap_or_default(), "");
+    fn a_pass_with_checks_and_nothing_to_act_on_logs_nowhere() {
+        const CHILD: &str = "RECONCILER_IDLE_PROBE";
+        if let Ok(log) = std::env::var(CHILD) {
+            let dir = scratch_dir("idle-pass-log");
+            let host: Arc<dyn Host> = Arc::new(Quiet { asked: Default::default(), server: Some(Some("7:1.0|11".into())), blank_content: false, no_ready: true });
+            let (mut cfg, _log) = tripwired(&dir, Some(host));
+            cfg.spira_run = dir.path().to_path_buf();
+            cfg.log = PathBuf::from(log);
+            let groups = observe_groups(&cfg);
+            assert!(groups.iter().any(|g| !g.checks.is_empty()), "the pass must have looked at something: {groups:?}");
+            return;
+        }
+        let dir = scratch_dir("idle-pass");
+        let log = dir.join("reconciler.log");
+        let out = stdout_of_this_test_alone(CHILD, &log);
+        assert!(!out.contains("spira:"), "{out}");
+        assert_eq!(fs::read_to_string(&log).unwrap_or_default(), "");
     }
 
     #[test_id(tn1ykfn)]
@@ -3263,14 +3286,7 @@ mod tests {
         }
         let dir = scratch_dir("one-sink");
         let log = dir.join("reconciler.log");
-        let name = std::thread::current().name().expect("the harness names the test thread").to_string();
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name.as_str(), "--exact", "--nocapture"])
-            .env(CHILD, &log)
-            .output()
-            .unwrap();
-        let out = String::from_utf8_lossy(&child.stdout).into_owned();
-        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+        let out = stdout_of_this_test_alone(CHILD, &log);
         assert!(!out.contains(MARK), "{out}");
         assert_eq!(fs::read_to_string(&log).unwrap().matches(MARK).count(), 1);
     }

@@ -53,6 +53,11 @@ fn newly_retired(retired: Option<&str>) -> bool {
 }
 
 pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path) {
+    let units = || probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir()));
+    pass(now, repo, db, home_repo, incident_sh, run_dir, &units);
+}
+
+fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, units: &dyn Fn() -> Probe) {
     if !incident::is_usable(incident_sh) {
         log("watchtower: drift-check skipped — incident.sh not readable");
         return;
@@ -85,7 +90,7 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
             newly_retired(None);
         }
         let probe = match what {
-            "units" => probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir())),
+            "units" => units(),
             _ if repo.is_empty() => Probe::Unreadable,
             _ => checkout(repo),
         };
@@ -226,18 +231,17 @@ mod tests {
         incident::recorder::start();
         let inc = d.join("inc.sh");
         std::fs::write(&inc, "").unwrap();
-        let repo = d.join("current");
+        let repo = d.join("a-release");
         std::fs::create_dir_all(&repo).unwrap();
         let repo = repo.to_string_lossy().into_owned();
         crate::log::capture::start();
-        let pass = || {
-            run(0, &repo, "db", "spira", inc.to_str().unwrap(), &d);
-            crate::log::capture::take().into_iter().filter(|l| l.contains("retired") || l.ends_with("drift-check complete")).collect::<Vec<_>>()
+        let said = |units: &dyn Fn() -> Probe| {
+            super::pass(0, &repo, "db", "spira", inc.to_str().unwrap(), &d, units);
+            crate::log::capture::take()
         };
         let want = format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout");
-        let first = pass();
-        assert_eq!(first.iter().filter(|l| **l == want).count(), 1, "{first:?}");
-        let second = pass();
-        assert!(!second.contains(&want), "{second:?}");
+        assert_eq!(said(&|| Probe::Clean), [want]);
+        assert_eq!(said(&|| Probe::Clean), Vec::<String>::new(), "a clean pass over an unchanged release says nothing");
+        assert_eq!(said(&|| Probe::Drift("UNSHIPPED x\n".into())), ["watchtower: drift-check filed unit-drift escalation", "watchtower: drift-check complete"]);
     }
 }
