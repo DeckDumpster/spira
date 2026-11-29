@@ -981,13 +981,13 @@ fn activation_renders_the_store_server_unit_conditioned_on_the_configured_contro
         run: "h/run".into(),
         releases_keep: "10".into(),
         db: "h/db".into(),
-        lc_store_path: "/s/control.db".into(),
+        lc_store_path: "s/control.db".into(),
         ..Default::default()
     };
     let host = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap().host_values().unwrap();
-    assert_eq!(host.get("SPIRA_LC_STORE_PATH").map(String::as_str), Some("/s/control.db"));
+    assert_eq!(host.get("SPIRA_LC_STORE_PATH").map(String::as_str), Some("s/control.db"));
     let rendered = units::render("lc-serve.service", &shipped_unit("lc-serve.service"), Path::new("e/0123"), &host, None, "prod").unwrap();
-    assert!(rendered.lines().any(|l| l == "ConditionPathExists=/s/control.db"), "{rendered}");
+    assert!(rendered.lines().any(|l| l == "ConditionPathExists=s/control.db"), "{rendered}");
 }
 
 #[test_id(t6bnbe0)]

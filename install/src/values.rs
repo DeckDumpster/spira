@@ -192,7 +192,7 @@ mod tests {
     #[test_id(t7v01bv)]
     #[test]
     fn lc_serve_waits_on_the_configured_control_store() {
-        assert_eq!(lc_serve_conditions("/s/control.db").1, ["ConditionPathExists=/s/control.db"]);
+        assert_eq!(lc_serve_conditions("s/control.db").1, ["ConditionPathExists=s/control.db"]);
     }
 
     #[test_id(tpu77n2)]
