@@ -819,7 +819,9 @@ mod tests {
         let clock = runtime::ports::VirtualClock::new(0);
         let disk = clock.clone();
         // The pass's first look comes before any statement runs: time passes, nothing is ended.
-        let opts = Options { drain_probe: Some(Arc::new(move || drop(disk.advance(SLOW_LOOK_MS)))), clock: Arc::new(clock), ..Options::default() };
+        let opts = Options { drain_probe: Some(Arc::new(move || {
+                disk.advance(SLOW_LOOK_MS);
+            })), clock: Arc::new(clock), ..Options::default() };
         let b = SqliteBackend::open(&path, opts).unwrap();
         let mut pace = Pace::default();
         let passed = b.0.drains.pass(&b.0.writer, &runtime::ports::WallClock, false, &mut pace);
@@ -840,7 +842,9 @@ mod tests {
         let opts = Options {
             max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
             drain_on_own_thread: true,
-            drain_probe: Some(Arc::new(move || drop(disk.advance(SLOW_PASS.as_millis() as u64)))),
+            drain_probe: Some(Arc::new(move || {
+                disk.advance(SLOW_PASS.as_millis() as u64);
+            })),
             drain_report: Arc::new(move |line| drop(lock(&line_tx).send(line.to_string()))),
             clock: Arc::new(clock),
             wall: Arc::new(runtime::ports::VirtualClock::new(1_700_000_000_042)),
