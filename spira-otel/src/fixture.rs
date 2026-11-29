@@ -156,8 +156,9 @@ fn flatten(req: &ExportMetricsServiceRequest) -> Vec<Seen> {
 pub struct FakeStore {
     addr: String,
     samples: Arc<Mutex<Vec<Stored>>>,
-    exports: Arc<std::sync::atomic::AtomicUsize>,
+    export_starts: Arc<Mutex<Vec<i64>>>,
     stop: Arc<AtomicBool>,
+    server: Option<std::thread::JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -177,9 +178,9 @@ impl FakeStore {
         l.set_nonblocking(true).unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let (samples, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
-        let exports = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (s2, st2, e2) = (samples.clone(), stop.clone(), exports.clone());
-        std::thread::spawn(move || {
+        let export_starts = Arc::new(Mutex::new(Vec::new()));
+        let (s2, st2, e2) = (samples.clone(), stop.clone(), export_starts.clone());
+        let server = std::thread::spawn(move || {
             while !st2.load(Ordering::Relaxed) {
                 let Ok((mut c, _)) = l.accept() else {
                     std::thread::sleep(Duration::from_millis(5));
@@ -191,7 +192,7 @@ impl FakeStore {
                 let _ = c.write_all(&reply);
             }
         });
-        FakeStore { addr, samples, exports, stop }
+        FakeStore { addr, samples, export_starts, stop, server: Some(server) }
     }
 
     pub fn addr(&self) -> &str {
@@ -209,13 +210,22 @@ impl FakeStore {
 
     /// How many export (read) requests it has answered.
     pub fn export_requests(&self) -> usize {
-        self.exports.load(Ordering::SeqCst)
+        self.export_starts.lock().unwrap().len()
+    }
+
+    /// The `start` (unix seconds) of each export request answered, in order.
+    pub fn export_starts(&self) -> Vec<i64> {
+        self.export_starts.lock().unwrap().clone()
     }
 }
 
 impl Drop for FakeStore {
+    /// Returns once the port is closed, so [`FakeStore::start_on`] can take it again.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
     }
 }
 
@@ -237,7 +247,7 @@ fn read_http(c: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
     }
 }
 
-fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, exports: &std::sync::atomic::AtomicUsize) -> Vec<u8> {
+fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, export_starts: &Mutex<Vec<i64>>) -> Vec<u8> {
     let Some((head, body)) = read_http(c) else { return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec() };
     let line = head.lines().next().unwrap_or("");
     if line.starts_with("POST ") {
@@ -256,7 +266,6 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, exports:
     if path != "/api/v1/export" { // not a path: VictoriaMetrics export route
         return b"HTTP/1.0 404 Not Found\r\n\r\n".to_vec();
     }
-    exports.fetch_add(1, Ordering::SeqCst);
     let mut matchers = Vec::new();
     let mut start = 0i64;
     let mut end = i64::MAX / 1000;
@@ -269,6 +278,7 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, exports:
             _ => {}
         }
     }
+    export_starts.lock().unwrap().push(start);
     let held = samples.lock().unwrap();
     let mut series: std::collections::BTreeMap<std::collections::BTreeMap<String, String>, Vec<(i64, f64)>> = Default::default();
     for s in held.iter().filter(|s| s.ms >= start * 1000 && s.ms <= end * 1000 && matchers.iter().any(|m| m.iter().all(|c| c.accepts(&s.labels)))) {
