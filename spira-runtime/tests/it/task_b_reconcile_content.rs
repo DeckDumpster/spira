@@ -300,3 +300,11 @@ fn decide_reopens_a_lost_close_asks_a_lost_skew_check_again_and_reads_a_failure_
     assert_eq!(task::decide(&h.cfg, &pending, &lost(task::SKEW_CHECK, ""), TICK).unwrap(), (pending.clone(), asked_again(task::SKEW_CHECK, "")));
     assert_eq!(task::decide(&h.cfg, &pending, &failed(task::SKEW_CHECK, "sp-a: why"), TICK).unwrap(), (Carry { skew_red_at: Some(TICK), ..Carry::default() }, vec![]));
 }
+
+#[test_id(tev41r1)]
+#[test]
+fn a_listed_withdrawal_is_a_close_under_its_ask_id_so_the_close_effect_applies_it() {
+    let out = "would withdraw ask sp-a (work item sp-w LANDED)\nwould close sp-b (lifecycle DONE)\nreconcile-content: 2 would close (dry run; --apply to write)";
+    let listed: Vec<(String, String)> = task::parse_dry_run(out).into_iter().map(|c| (c.id, c.why)).collect();
+    assert_eq!(listed, [("sp-a".to_string(), "work item sp-w LANDED".to_string()), ("sp-b".to_string(), "lifecycle DONE".to_string())]);
+}
