@@ -38,3 +38,8 @@ required-features = ["integration"]
 name = "reads_gate"
 path = "tests/reads_gate.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "help_flag"
+path = "tests/help_flag.rs"
+required-features = ["integration"]
