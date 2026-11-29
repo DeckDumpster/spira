@@ -966,6 +966,32 @@ mod tests {
         }
     }
 
+    #[test_id(tfrp4io)]
+    #[test]
+    fn a_follow_is_told_again_of_a_topic_cleared_while_the_connection_was_away() {
+        let dir = TempDir::new("sub-follow-cleared");
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        core.add("release/active", "", false, Mode::Nobody).unwrap();
+        let server = server(&dir, core);
+        let (_, watching) = follow(&server);
+        let said = || server.received("release/active", br#"{"release":"r1"}"#, true);
+        said();
+        assert!(watching.try_recv().is_ok(), "positive control");
+
+        let mut state = server.lock();
+        state.observe(|view| {
+            view.reconnected();
+            Out::default()
+        });
+        (state.up, state.kept) = (Some("up".to_string()), false);
+        server.end_of_retained(&mut state, b"gone", true);
+        server.end_of_retained(&mut state, b"up", true);
+        drop(state);
+        said();
+
+        assert!(watching.try_recv().is_ok_and(|line| line.contains("release=r1")));
+    }
+
     #[test_id(ty9wmim)]
     #[test]
     fn a_reader_attached_before_the_retained_burst_has_its_replay_counted_in_one_line_when_the_burst_ends() {

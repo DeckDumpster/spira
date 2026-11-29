@@ -385,6 +385,30 @@ fn a_reattached_reader_and_a_restarted_run_deliver_nothing_already_delivered() {
     acked(restarted, "[sub:s2] gate/r/sp-b rc=0");
 }
 
+#[test_id(tk9jlyz)]
+#[test]
+fn one_follow_carries_on_across_a_restarted_run() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let run = world.run(broker.socket());
+    let follow = world.follow();
+    world.ok(&["add", "gate/#"]);
+    let p = publisher("t", broker.socket());
+    publish(&p, "gate/r/sp-a", json!({"rc": 0}));
+    assert_eq!(follow.next(), "[sub:s1] gate/r/sp-a rc=0");
+
+    drop(run);
+    follow.noted("went away");
+    let _restarted = world.run(broker.socket());
+    follow.noted("following");
+    publish(&p, "gate/r/sp-b", json!({"rc": 1}));
+
+    // Nothing marked sp-a as seen, so the new attach is replayed it, ahead of or behind sp-b.
+    let mut seen = [follow.next(), follow.next()];
+    seen.sort();
+    assert_eq!(seen, ["[sub:s1] gate/r/sp-a rc=0", "[sub:s1] gate/r/sp-b rc=1"]);
+}
+
 #[test_id(tb93383)]
 #[test]
 fn after_a_broker_restart_the_client_reconnects_and_holds_the_same_state_values() {
