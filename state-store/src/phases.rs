@@ -204,19 +204,19 @@ thread_local! {
     static HOLDER: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-/// Clears the thread's holder label when dropped.
-pub struct HolderScope;
+/// Puts back the thread's earlier holder label when dropped.
+pub struct HolderScope(Option<(String, String)>);
 
 impl Drop for HolderScope {
     fn drop(&mut self) {
-        HOLDER.with(|h| *h.borrow_mut() = None);
+        let earlier = self.0.take();
+        HOLDER.with(|h| *h.borrow_mut() = earlier);
     }
 }
 
 /// Names this thread, to whoever reports a lock it holds, as `verb` called by `caller`.
 pub fn holder_scoped(verb: &str, caller: &str) -> HolderScope {
-    HOLDER.with(|h| *h.borrow_mut() = Some((verb.to_string(), caller.to_string())));
-    HolderScope
+    HolderScope(HOLDER.with(|h| h.borrow_mut().replace((verb.to_string(), caller.to_string()))))
 }
 
 /// The thread's `(verb, caller)`; `unlabelled` when nothing named it.
@@ -587,6 +587,17 @@ mod tests {
         let s = rec.snapshot();
         assert_eq!((s.content_query_max_us, s.content_query_max_shape.as_str(), built.get()), (900, "b", 2));
         record_content_statement(Duration::from_micros(1), || unreachable!("no recorder installed"));
+    }
+
+    #[test_id(taoh0c1)]
+    #[test]
+    fn a_nested_holder_label_gives_the_thread_back_the_outer_one() {
+        let _outer = holder_scoped("sweep", "lc-serve");
+        {
+            let _inner = holder_scoped("stay-tally", "");
+            assert_eq!(holder().0, "stay-tally");
+        }
+        assert_eq!(holder(), ("sweep".to_string(), "lc-serve".to_string()));
     }
 
     #[test_id(t0pt99i)]

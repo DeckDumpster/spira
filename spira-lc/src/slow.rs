@@ -558,6 +558,7 @@ pub mod threads {
 /// Runs `body` on a new thread whose store calls are logged under `verb` and caller `lc-serve`.
 pub fn spawn_background(verb: &'static str, body: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let _holder = state_store::phases::holder_scoped(verb, SERVER_CALLER);
         set_verb(verb);
         set_caller(SERVER_CALLER);
         body()
@@ -1289,6 +1290,15 @@ mod tests {
         let comm = std::fs::read_to_string(format!("{}/comm", system_paths::PROC_SELF)).unwrap();
         assert_eq!(caller_of_pid(std::process::id() as i32), clean(comm.trim()));
         assert_eq!(caller_of_pid(-1), "-");
+    }
+
+    #[test_id(tg859zi)]
+    #[test]
+    fn a_background_thread_holds_the_writer_under_its_own_verb() {
+        let label = std::sync::Arc::new(Mutex::new(None));
+        let seen = label.clone();
+        spawn_background(threads::SETTLE, move || *seen.lock().unwrap() = Some(state_store::phases::holder())).join().unwrap();
+        assert_eq!(label.lock().unwrap().take(), Some((threads::SETTLE.to_string(), SERVER_CALLER.to_string())));
     }
 
     fn cut_line(open: Option<&str>, holder: Option<WriterHold>) -> Vec<String> {

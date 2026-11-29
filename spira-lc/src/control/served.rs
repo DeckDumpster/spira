@@ -144,6 +144,7 @@ fn opened(path: &str) -> Result<Arc<Store<Served>>, String> {
 /// first observer's read finds it built rather than building it inside its deadline.
 fn prime_dwell(s: Arc<Store<Served>>) {
     std::thread::spawn(move || {
+        let _holder = state_store::phases::holder_scoped("dwell-prime", crate::slow::SERVER_CALLER);
         for _ in 0..PRIME_CALLS {
             match s.dwell(spira_config::vtime::now_epoch() as i64, PRIME_WINDOW_S, None) {
                 Ok(d) if !d.complete => {}

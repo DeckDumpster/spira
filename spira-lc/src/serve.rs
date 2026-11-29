@@ -370,6 +370,9 @@ pub fn run(args: &[String]) -> i32 {
     // Before the store opens: this process's writes stamp in-process, and its drains run off its commits.
     crate::plan::serve_here();
 
+    // This thread opens the store and runs startup's store work: its writer holds are named.
+    let _holder = state_store::phases::holder_scoped("serve-main", crate::slow::SERVER_CALLER);
+
     // With SPIRA_LC_STORE_PATH set the control store is opened here, once, so a store that
     // cannot be opened stops the service instead of failing every request it would serve.
     let control = match crate::control::served::configured() {
@@ -441,13 +444,17 @@ pub fn run(args: &[String]) -> i32 {
         if let Some(mut shipping) = shipping {
             let snapshotter = shipping.snapshotter.clone();
             let every = shipping.every;
-            std::thread::spawn(move || loop {
-                if let Err(e) = snapshotter.step() {
-                    eprintln!("spira-lc serve: snapshot: {e}");
+            std::thread::spawn(move || {
+                let _holder = state_store::phases::holder_scoped("snapshot", crate::slow::SERVER_CALLER);
+                loop {
+                    if let Err(e) = snapshotter.step() {
+                        eprintln!("spira-lc serve: snapshot: {e}");
+                    }
+                    std::thread::sleep(every);
                 }
-                std::thread::sleep(every);
             });
             std::thread::spawn(move || {
+                let _holder = state_store::phases::holder_scoped("durability", crate::slow::SERVER_CALLER);
                 let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
                 let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
                 loop {
