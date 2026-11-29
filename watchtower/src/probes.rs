@@ -1053,15 +1053,15 @@ mod tests {
     #[test]
     fn units_off_current_names_only_units_rendering_another_release() {
         let show = [rendering("spira-a-prod.service", &["SPIRA_RELEASE=/r/aaa", "PATH=/x"], None), rendering("spira-b-prod.service", &["SPIRA_RELEASE=/r/bbb"], None), rendering("spira-c-prod.service", &[], None)];
-        assert_eq!(units_off_current(&show, "/r", "bbb", &|_| None), vec![("spira-a-prod.service".to_string(), "aaa".to_string())]);
-        assert!(units_off_current(&show, "/r", "aaa", &|_| None).iter().any(|(u, _)| u == "spira-b-prod.service"));
+        assert_eq!(units_off_current(&show, "r", "bbb", &|_| None), vec![("spira-a-prod.service".to_string(), "aaa".to_string())]);
+        assert!(units_off_current(&show, "r", "aaa", &|_| None).iter().any(|(u, _)| u == "spira-b-prod.service"));
     }
 
     #[test_id(tj646id)]
     #[test]
     fn units_rendering_the_current_symlink_are_current() {
         let show = [rendering("spira-a-prod.service", &["SPIRA_RELEASE=/r/current"], None), rendering("spira-b-prod.service", &["SPIRA_RELEASE=/r/current/"], None), rendering("spira-c-prod.service", &["SPIRA_RELEASE=/r/aaa"], None)];
-        assert_eq!(units_off_current(&show, "/r", "bbb", &|_| None), vec![("spira-c-prod.service".to_string(), "aaa".to_string())]);
+        assert_eq!(units_off_current(&show, "r", "bbb", &|_| None), vec![("spira-c-prod.service".to_string(), "aaa".to_string())]);
     }
 
     #[test_id(t12q49h)]
@@ -1069,8 +1069,8 @@ mod tests {
     fn a_unit_rendering_current_is_stale_only_when_its_process_started_from_another_release() {
         let cur = ["SPIRA_RELEASE=/r/current"];
         let show = [rendering("spira-a-prod.service", &cur, Some(11)), rendering("spira-b-prod.service", &cur, Some(22)), rendering("spira-c-prod.service", &cur, None), rendering("spira-d-prod.service", &cur, Some(33))];
-        let running = |pid: u32| match pid { 11 => Some(PathBuf::from("/r/old/bin/x")), 22 => Some(PathBuf::from("/r/new/bin/x")), _ => None };
-        assert_eq!(units_off_current(&show, "/r", "new", &running), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
+        let running = |pid: u32| match pid { 11 => Some(PathBuf::from("r/old/bin/x")), 22 => Some(PathBuf::from("r/new/bin/x")), _ => None };
+        assert_eq!(units_off_current(&show, "r", "new", &running), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
     }
 
     fn off_current_with(new_bytes: Option<&[u8]>) -> Vec<(String, String)> {
