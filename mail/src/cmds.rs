@@ -553,21 +553,17 @@ fn require_mailbox(env: &Env, mailbox: &str) -> Result<PathBuf, String> {
 
 pub fn list(env: &Env, mailbox: &str, unread_only: bool) -> Result<String, String> {
     let dir = require_mailbox(env, mailbox)?;
-    let mut subs = vec!["new"];
-    if !unread_only {
-        subs.push("cur");
-    }
+    let files = if unread_only { maildir::unread_entries(&dir) } else { ["new", "cur"].iter().flat_map(|sub| maildir::sorted_entries(&dir.join(sub))).collect() };
     let mut lines = Vec::new();
-    for sub in subs {
-        for f in maildir::sorted_entries(&dir.join(sub)) {
-            let text = fs::read_to_string(&f).unwrap_or_default();
-            let from = non_empty_or_dash(message::header_line_sed(&text, "From"));
-            let subject = non_empty_or_dash(message::header_line_sed(&text, "Subject"));
-            let date = non_empty_or_dash(message::header_line_sed(&text, "Date"));
-            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let id = if sub == "cur" { name.split(':').next().unwrap_or(&name).to_string() } else { name };
-            lines.push(format!("{id}  {date}  [{sub}]  From: {from}  Subject: {subject}"));
-        }
+    for f in files {
+        let sub = if f.parent() == Some(dir.join("cur").as_path()) { "cur" } else { "new" };
+        let text = fs::read_to_string(&f).unwrap_or_default();
+        let from = non_empty_or_dash(message::header_line_sed(&text, "From"));
+        let subject = non_empty_or_dash(message::header_line_sed(&text, "Subject"));
+        let date = non_empty_or_dash(message::header_line_sed(&text, "Date"));
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = if sub == "cur" { name.split(':').next().unwrap_or(&name).to_string() } else { name };
+        lines.push(format!("{id}  {date}  [{sub}]  From: {from}  Subject: {subject}"));
     }
     Ok(lines.join("\n"))
 }
@@ -587,7 +583,7 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
         maildir::find_message(&dir, msg).ok_or_else(|| format!("{msg}: not found"))?
     } else {
         let mut oldest: Option<(u64, PathBuf)> = None;
-        for c in maildir::sorted_entries(&dir.join("new")) {
+        for c in maildir::unread_entries(&dir) {
             let mt = maildir::mtime_secs(&c);
             if oldest.as_ref().map(|(m, _)| mt < *m).unwrap_or(true) {
                 oldest = Some((mt, c));
@@ -603,13 +599,13 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
 
 pub fn count(env: &Env, mailbox: &str) -> Result<usize, String> {
     let dir = require_mailbox(env, mailbox)?;
-    Ok(maildir::sorted_entries(&dir.join("new")).len())
+    Ok(maildir::unread_entries(&dir).len())
 }
 
 pub fn unread_age(env: &Env, mailbox: &str) -> Result<Option<u64>, String> {
     let dir = require_mailbox(env, mailbox)?;
     let mut oldest: Option<u64> = None;
-    for c in maildir::sorted_entries(&dir.join("new")) {
+    for c in maildir::unread_entries(&dir) {
         let mt = maildir::mtime_secs(&c);
         oldest = Some(oldest.map_or(mt, |o| o.min(mt)));
     }

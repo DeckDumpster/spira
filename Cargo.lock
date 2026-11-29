@@ -300,6 +300,7 @@ dependencies = [
  "dwarf",
  "install",
  "libc",
+ "mail",
  "queue",
  "release",
  "runtime",

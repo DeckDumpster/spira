@@ -53,6 +53,7 @@ fn a_queued_dwarf_message_is_injected_as_post_tool_use_context_and_moved_to_cur(
     let ctx = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
     assert!(ctx.contains("New requirement added.") && ctx.contains("Operator"), "{ctx}");
     assert_eq!((count(&b.join("new")), count(&b.join("cur"))), (0, 1));
+    assert!(b.join("cur/123.msg:2,S").is_file(), "a delivered message is filed as seen");
 }
 
 // covers: UC-operator-channel-11

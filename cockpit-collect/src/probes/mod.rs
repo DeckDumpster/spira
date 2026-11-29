@@ -842,14 +842,22 @@ mod mail_tests {
         }
         let msg = |subject: &str| format!("From: Operator <op@h>\nSubject: {subject}\n\nbody\n");
         std::fs::write(concierge.join("new/n1"), msg("New message")).unwrap();
-        std::fs::write(concierge.join("cur/r1"), msg("Read message")).unwrap();
-        std::fs::write(concierge.join("cur/d1:2,R"), msg("Done message")).unwrap();
+        std::fs::write(concierge.join("cur/f1"), msg("Flagless message")).unwrap();
+        std::fs::write(concierge.join("cur/e1:2,"), msg("Synced message")).unwrap();
+        std::fs::write(concierge.join("cur/r1:2,S"), msg("Read message")).unwrap();
+        std::fs::write(concierge.join("cur/d1:2,RS"), msg("Done message")).unwrap();
+        for (file, secs_ago) in [("new/n1", 100), ("cur/f1", 200), ("cur/e1:2,", 5000), ("cur/r1:2,S", 9000), ("cur/d1:2,RS", 9000)] {
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+            std::fs::File::options().write(true).open(concierge.join(file)).unwrap().set_modified(when).unwrap();
+        }
         let cfg = Cfg { mail: dir.path().display().to_string(), ..Cfg::default() };
         let kv = mail_keys(&cfg);
         let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
-        assert_eq!((get("SP_MAIL_UNREAD").as_str(), get("SP_MAIL_N").as_str()), ("1", "3"));
-        let rows: String = (0..3).map(|i| get(&format!("SP_MAIL{i}"))).collect();
-        for state in ["|NEW|New message", "|READ|Read message", "|DONE|Done message"] {
+        assert_eq!((get("SP_MAIL_UNREAD").as_str(), get("SP_MAIL_N").as_str()), ("3", "5"));
+        let age: i64 = get("SP_MAIL_OLDEST_AGE").parse().unwrap();
+        assert!((5000..6000).contains(&age), "the oldest unread is the 5000s one, got {age}");
+        let rows: String = (0..5).map(|i| get(&format!("SP_MAIL{i}"))).collect();
+        for state in ["|NEW|New message", "|NEW|Flagless message", "|NEW|Synced message", "|READ|Read message", "|DONE|Done message"] {
             assert!(rows.contains(state), "{state} missing from {rows}");
         }
         let none = mail_keys(&Cfg { mail: "nonexistent/mail".into(), ..Cfg::default() });
@@ -1694,7 +1702,7 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
     let mut unread = 0;
     let mut oldest_t: Option<i64> = None;
     let mut rows: Vec<(i64, &'static str, String)> = Vec::new();
-    for (sub, is_new) in [("new", true), ("cur", false)] {
+    for sub in ["new", "cur"] {
         let d = dir.join(sub);
         let Ok(entries) = std::fs::read_dir(&d) else { continue };
         for e in entries.flatten() {
@@ -1703,14 +1711,15 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
                 continue;
             }
             let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-            if is_new {
+            let is_unread = mail::maildir::is_unread(&path);
+            if is_unread {
                 unread += 1;
                 if oldest_t.map(|t| mtime < t).unwrap_or(true) {
                     oldest_t = Some(mtime);
                 }
             }
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let state = if is_new {
+            let state = if is_unread {
                 "NEW"
             } else if fname.contains(":2,") && fname.rsplit_once(":2,").map(|(_, f)| f.contains('R')).unwrap_or(false) {
                 "DONE"
