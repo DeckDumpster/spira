@@ -177,7 +177,8 @@ pub struct Snapshot {
     /// The refusal came from a lifecycle-store read.
     #[serde(default)]
     pub store_down: bool,
-    /// Lifecycle state of every bead in a live state (`dependency::LIVE`), in any repo.
+    /// `dependency::prerequisite_state` of every bead in a live state (`dependency::LIVE`), in any
+    /// repo, and of every other prerequisite a waiting row names.
     #[serde(default)]
     pub states: BTreeMap<String, String>,
     /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.

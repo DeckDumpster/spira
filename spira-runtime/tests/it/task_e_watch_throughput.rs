@@ -909,6 +909,47 @@ fn the_snapshot_carries_each_waiting_rows_first_prerequisite() {
     assert_eq!(snap.blocked, std::collections::BTreeMap::from([("sp-kid".to_string(), "sp-parent".to_string())]));
 }
 
+/// The snapshot of a store whose one SUBMITTED bead waits on `sp-parent`: `live` is the parent's
+/// row among the live states, `named` its row asked for by id.
+fn snapshot_behind(name: &str, live: &'static str, named: &'static str) -> Snapshot {
+    acc::pinned_settings(&[]).expect("settings from the complete fixture");
+    let t = testkit::TempDir::new(name);
+    std::fs::write(t.path().join("map"), "").unwrap();
+    let sock = t.path().join("lc.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| {
+            let has = |w: &str| argv.iter().any(|a| a == w);
+            Ok(if has("--batches") {
+                "[]".to_string()
+            } else if has("--ids") {
+                format!("[{named}]")
+            } else {
+                let kid = r#"{"bead_id":"sp-kid","state":"SUBMITTED","since":"1","holds":"[]","blocked_by":["sp-parent"]}"#;
+                format!("[{kid}{}{live}]", if live.is_empty() { "" } else { "," })
+            })
+        })
+    });
+    let w = spira_runtime::world::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, ..Default::default() };
+    serde_json::from_str(&w.throughput_snapshot(r#"{"now":1700000000,"abandon_window_s":7200}"#).unwrap()).unwrap()
+}
+
+#[test_id(tzt51c0)]
+#[test]
+fn the_snapshot_reads_the_state_of_an_idle_prerequisite() {
+    let snap = snapshot_behind("throughput-idle-parent", "", r#"{"bead_id":"sp-parent","state":"READY","holds":"[]"}"#);
+    assert!(snap.readable, "{}", snap.why);
+    assert_eq!(snap.states.get("sp-parent").map(String::as_str), Some("READY"));
+}
+
+#[test_id(tteuvdg)]
+#[test]
+fn the_snapshot_reads_a_held_prerequisite_as_held_whatever_its_state() {
+    let snap = snapshot_behind("throughput-held-parent", r#"{"bead_id":"sp-parent","state":"WORKING","holds":"[\"ask\"]"}"#, "");
+    assert!(snap.readable, "{}", snap.why);
+    assert_eq!(snap.states.get("sp-parent").map(String::as_str), Some("held"));
+}
+
 #[test_id(tcabs6n)]
 #[test]
 fn a_blocker_that_goes_idle_inside_one_episode_files_that_episode_then() {

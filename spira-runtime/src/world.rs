@@ -1078,7 +1078,11 @@ impl World {
 
     /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
     fn live_rows(&self) -> Result<Vec<Value>, String> {
-        let rows: Value = serde_json::from_str(&self.lc_listed(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])?).map_err(|e| e.to_string())?;
+        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])
+    }
+
+    fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
+        let rows: Value = serde_json::from_str(&self.lc_listed(argv)?).map_err(|e| e.to_string())?;
         Ok(rows.as_array().cloned().unwrap_or_default())
     }
 
@@ -1111,9 +1115,16 @@ impl World {
             Ok(w) => w,
             Err(e) => return to_json(&store_down(format!("waiting rows: {e}"))),
         };
-        let states: BTreeMap<String, String> = live.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r["state"].as_str()?.to_string()))).collect();
+        let mut states = prerequisite_states(&live);
         let blocked = crate::watchers::dependency::store_blocks(&live);
         let waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING").collect();
+        let idle: BTreeSet<&str> = waiting.iter().filter_map(|r| blocked.get(r["bead_id"].as_str()?)).filter(|dep| !states.contains_key(*dep)).map(String::as_str).collect();
+        if !idle.is_empty() {
+            match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) {
+                Ok(rows) => states.extend(prerequisite_states(&rows)),
+                Err(e) => return to_json(&store_down(format!("prerequisite rows: {e}"))),
+            }
+        }
         let batches = match self.lc_json(&["list", "--batches", "--window", &day.to_string()]) {
             Ok(b) => b,
             Err(e) => return to_json(&store_down(format!("batches: {e}"))),
@@ -1262,8 +1273,7 @@ impl World {
         );
         phase("blocked");
         if snap.readable {
-            let rows = self.lc_listed(&["list", "--state", "SUBMITTED,CERTIFIED"]).and_then(|t| serde_json::from_str::<Vec<Value>>(&t).map_err(|e| format!("unparsed: {e}")));
-            match rows {
+            match self.listed_rows(&["list", "--state", "SUBMITTED,CERTIFIED"]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
                 Ok(rows) => snap.blocked = crate::watchers::dependency::store_blocks(&rows),
                 Err(why) => snap = wt::Snapshot { activated_at: snap.activated_at, activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), ..wt::blind(&format!("spira-lc list: {why}")) },
             }
@@ -1412,6 +1422,10 @@ use crate::tasks::e::watch_throughput::{RepoLanding, RepoRounds, Records, Snapsh
 
 fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
     serde_json::to_string(s).map_err(|e| e.to_string())
+}
+
+fn prerequisite_states(rows: &[Value]) -> BTreeMap<String, String> {
+    rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), crate::watchers::dependency::prerequisite_state(r["state"].as_str()?, !strings(&r["holds"]).is_empty())))).collect()
 }
 
 /// The distinct bead ids (`<prefix>-<word>`) named in commit subjects.

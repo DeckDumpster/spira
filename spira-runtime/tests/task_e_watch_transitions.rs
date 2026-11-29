@@ -1683,6 +1683,29 @@ fn a_prerequisite_the_table_does_not_hold_pages_as_unknown() {
     assert!(found[0].evidence.contains("(blocked by sp-dep (unknown))"), "{}", found[0].evidence);
 }
 
+#[test_id(tkneosb)]
+#[test]
+fn a_held_prerequisite_does_not_excuse_the_wait_and_the_page_says_it_is_held() {
+    let (mut s, now) = gateless_with_prerequisite("WORKING");
+    s.beads[1].held = true;
+    let blocked = s.blocked.clone();
+    mark_blocked(&mut s, &blocked);
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("(blocked by sp-dep (held))"), "{}", found[0].evidence);
+}
+
+#[test_id(tz9fm5m)]
+#[test]
+fn a_hung_gate_stays_named_beside_an_idle_prerequisite() {
+    let (mut s, now) = gateless_with_prerequisite("REWORK");
+    s.beads[0].since = now - 50 * MIN;
+    s.beads[0].gate = Some(Gating::Running { since: now - 46 * MIN });
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("past SPIRA_GATE_TIMEOUT 45m; blocked by sp-dep (REWORK))"), "{}", found[0].evidence);
+}
+
 #[test_id(t0toge0)]
 #[test]
 fn the_rows_own_prerequisite_excuses_a_submitted_bead_no_batcher_has_seen() {

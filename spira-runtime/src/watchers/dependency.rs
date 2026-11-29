@@ -1,7 +1,7 @@
 //! The one rule for "waiting on a live dependency", shared by `watch.transitions` and
 //! `watch.throughput`: a bead with an unlanded prerequisite is waiting, not stalled, only while
-//! that prerequisite is itself being worked. A prerequisite sitting idle, or one whose state is
-//! unknown, is not a reason to stay quiet.
+//! that prerequisite is itself being worked. A prerequisite sitting idle or under a hold, or one
+//! whose state is unknown, is not a reason to stay quiet.
 //!
 //! The bead → prerequisite map is each lifecycle row's `blocked_by` plus the batchers' refusals,
 //! whose entry wins. The row covers a bead no batcher has pooled.
@@ -13,6 +13,13 @@ use runtime::event::Projection;
 use crate::tasks::a::{batcher_forge, batcher_local, kit};
 
 pub const LIVE: [&str; 4] = ["WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
+
+/// What a prerequisite under any hold counts as, whatever its lifecycle state.
+pub const HELD: &str = "held";
+
+pub fn prerequisite_state(state: &str, held: bool) -> String {
+    if held { HELD } else { state }.to_string()
+}
 
 /// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
 pub fn batcher_blocks(view: &Projection) -> BTreeMap<String, String> {

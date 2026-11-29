@@ -622,16 +622,21 @@ fn uncovered(snap: &Snapshot, b: &Bead, scope: &str, now: u64, cfg: &Config) -> 
 /// The oldest uncovered bead in `scope`, and what holds it back.
 fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> String {
     let Some(b) = snap.beads.iter().filter(|b| uncovered(snap, b, scope, now, cfg)).min_by_key(|b| b.wait_start()) else { return String::new() };
-    let state_of = |id: &str| snap.beads.iter().find(|d| d.id == id).map(|d| d.state.clone());
+    let state_of = |id: &str| snap.beads.iter().find(|d| d.id == id).map(|d| dependency::prerequisite_state(&d.state, d.held));
     let idle = dependency::blocker_of(&b.id, &snap.blocked, &state_of).filter(|(_, state)| !state.as_deref().is_some_and(|s| dependency::LIVE.contains(&s)));
-    let why = match (b.state.as_str(), &b.gate) {
-        ("CERTIFIED", _) => "certified, not cut".to_string(),
-        (_, Some(Gating::Running { since })) => format!("gate running {}, past SPIRA_GATE_TIMEOUT {}", dur(now.saturating_sub(*since)), dur(cfg.gate_timeout_s)),
-        (_, Some(Gating::Queued)) => "queued, a gate slot free".to_string(),
-        (_, Some(Gating::BackingOff { until })) => format!("gate backed off until {}", iso8601(*until)),
-        _ => "no gate queued or running".to_string(),
+    let blocked = idle.map(|(dep, state)| dependency::blocked_by_text(&dep, state.as_deref()));
+    let gate = match (b.state.as_str(), &b.gate) {
+        ("CERTIFIED", _) | (_, None) => None,
+        (_, Some(Gating::Running { since })) => Some(format!("gate running {}, past SPIRA_GATE_TIMEOUT {}", dur(now.saturating_sub(*since)), dur(cfg.gate_timeout_s))),
+        (_, Some(Gating::Queued)) => Some("queued, a gate slot free".to_string()),
+        (_, Some(Gating::BackingOff { until })) => Some(format!("gate backed off until {}", iso8601(*until))),
     };
-    let why = idle.map_or(why, |(dep, state)| dependency::blocked_by_text(&dep, state.as_deref()));
+    let why = match (gate, blocked) {
+        (Some(gate), Some(blocked)) => format!("{gate}; {blocked}"),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) if b.state == "CERTIFIED" => "certified, not cut".to_string(),
+        (None, None) => "no gate queued or running".to_string(),
+    };
     format!("; oldest uncovered: {} {} {} ({why})", b.id, b.state, dur(now.saturating_sub(b.wait_start())))
 }
 
@@ -849,7 +854,7 @@ pub fn fill_prs(snap: &mut Snapshot, reads: &BTreeMap<String, PrRead>, waits: &B
 
 /// Sets `waits_on` on each SUBMITTED or CERTIFIED bead whose prerequisite in `blocked` is live.
 pub fn mark_blocked(snap: &mut Snapshot, blocked: &BTreeMap<String, String>) {
-    let states: BTreeMap<String, String> = snap.beads.iter().map(|b| (b.id.clone(), b.state.clone())).collect();
+    let states: BTreeMap<String, String> = snap.beads.iter().map(|b| (b.id.clone(), dependency::prerequisite_state(&b.state, b.held))).collect();
     let state_of = |id: &str| states.get(id).cloned();
     for b in snap.beads.iter_mut().filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED")) {
         b.waits_on = dependency::live_blocker(&b.id, blocked, &state_of).map(|(dep, _)| dep);
