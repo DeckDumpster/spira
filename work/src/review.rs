@@ -10,13 +10,6 @@ pub const REVIEWER_PROMPT: &str = include_str!("../../spira/runes/reviewer.md");
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 pub const TIMED_OUT: i32 = 124;
 
-pub const HELP: &str = "work review [--timeout SECONDS] [--base REF]
-  A second reader before you submit. Launches one read-only reviewer session over this bead's
-  text (as `work show` gives it) and your branch's diff against REF (default local/main), and
-  prints its findings, one `- file:line — what to change` per line. It changes nothing.
-  Answer each finding in your submission. Exits 124 if the reviewer outlives the timeout
-  (default 600 s) and says so; 3 if it cannot run.";
-
 pub struct Args {
     pub timeout: Duration,
     pub base: String,

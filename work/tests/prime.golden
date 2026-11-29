@@ -205,6 +205,7 @@ Checks:
   - the bead's text is read through `work show`
   - the reviewer runs with your persona's configured model
   - a reviewer that outlives the timeout is stopped; exit 124
+  - a review that cannot run exits 3
 Refusals:
   - {err}
     Fix: `work review [--timeout SECONDS] [--base REF]`; the timeout is a whole number of seconds, at least 1
@@ -490,6 +491,7 @@ Rules every verb shares.
 Use when: Always.
 Checks:
   - the verb is one `work` serves
+  - `--help` or `-h` anywhere in the arguments prints the verb's entry and does nothing else
   - no argument is `--actor` or `--stdin`: the client sends those itself
   - a bound verb runs only inside a bead's environment and names no bead but the bound one
   - at most one body (`--body-file`, `--reason-file`, `--why`, or a lone `-`) per request
