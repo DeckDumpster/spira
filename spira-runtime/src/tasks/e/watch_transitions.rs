@@ -15,7 +15,7 @@
 //!
 //! - WORKING→SUBMITTED: WORKING ≥ `SPIRA_TRANSITIONS_WORKING_MIN` and no Submit inside
 //!   `SPIRA_TRANSITIONS_SUBMIT_BOUND` seconds.
-//! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, and a CERTIFIED bead the batcher refused for an unlanded `blocked_by` that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
+//! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, and a SUBMITTED or CERTIFIED bead whose unlanded prerequisite (its row's `blocked_by`, or the batcher's refusal) is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait, and the page names it and its state)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
 //! - SUBMITTED→LANDED: a SUBMITTED or CERTIFIED bead of a repo whose land mode is `pr` is judged by its pull request (the landing task's read, `landing::PrRead`), not by a gate or a cut. Checks queued or running page nothing while the landing task is observing (inside `SPIRA_TRANSITIONS_TASK_BOUND`); red checks page at once; no pull request, an unread, green or merged one not recorded landed pages after `SPIRA_TRANSITIONS_PR_BOUND`, counted from the read's `since` (from submission without a read). A bead the landing task holds behind another branch's open pull request pages nothing while the landing task is observing and that branch's bead is live; otherwise it pages after the same bound, naming the pull request. Unowned, and not tested against Delivered.
 //! - IN_DELIVERY→LANDED: the oldest IN_DELIVERY work older than `SPIRA_TRANSITIONS_DELIVER_BOUND` and no Delivered inside it;
 //!   a bead seen to leave IN_DELIVERY for good counts as Delivered.
@@ -244,7 +244,7 @@ pub struct Bead {
     /// What the gate worker is doing with a SUBMITTED bead; the host reads it from the gate queue.
     #[serde(default)]
     pub gate: Option<Gating>,
-    /// The unlanded prerequisite the batcher refused this CERTIFIED bead for: it waits on that, not on a cut.
+    /// The live unlanded prerequisite of this SUBMITTED or CERTIFIED bead: it waits on that, not on a gate or a cut.
     #[serde(default)]
     pub waits_on: Option<String>,
     /// The first pass on which nothing explained this bead's wait, after a pass on which something did.
@@ -335,6 +335,9 @@ pub struct Snapshot {
     /// Seconds since the landing task last observed; `None` when it never has.
     #[serde(default)]
     pub landing_quiet_s: Option<u64>,
+    /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.
+    #[serde(default)]
+    pub blocked: BTreeMap<String, String>,
 }
 
 /// An edge owner's last sign of life, epoch seconds, and the action of its that failed, if one did.
@@ -619,6 +622,8 @@ fn uncovered(snap: &Snapshot, b: &Bead, scope: &str, now: u64, cfg: &Config) -> 
 /// The oldest uncovered bead in `scope`, and what holds it back.
 fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> String {
     let Some(b) = snap.beads.iter().filter(|b| uncovered(snap, b, scope, now, cfg)).min_by_key(|b| b.wait_start()) else { return String::new() };
+    let state_of = |id: &str| snap.beads.iter().find(|d| d.id == id).map(|d| d.state.clone());
+    let idle = dependency::blocker_of(&b.id, &snap.blocked, &state_of).filter(|(_, state)| !state.as_deref().is_some_and(|s| dependency::LIVE.contains(&s)));
     let why = match (b.state.as_str(), &b.gate) {
         ("CERTIFIED", _) => "certified, not cut".to_string(),
         (_, Some(Gating::Running { since })) => format!("gate running {}, past SPIRA_GATE_TIMEOUT {}", dur(now.saturating_sub(*since)), dur(cfg.gate_timeout_s)),
@@ -626,6 +631,7 @@ fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> Str
         (_, Some(Gating::BackingOff { until })) => format!("gate backed off until {}", iso8601(*until)),
         _ => "no gate queued or running".to_string(),
     };
+    let why = idle.map_or(why, |(dep, state)| dependency::blocked_by_text(&dep, state.as_deref()));
     format!("; oldest uncovered: {} {} {} ({why})", b.id, b.state, dur(now.saturating_sub(b.wait_start())))
 }
 
@@ -740,6 +746,7 @@ pub fn snapshot_of(
         owners: BTreeMap::new(),
         halt: None,
         landing_quiet_s: None,
+        blocked: BTreeMap::new(),
     })
 }
 
@@ -840,12 +847,11 @@ pub fn fill_prs(snap: &mut Snapshot, reads: &BTreeMap<String, PrRead>, waits: &B
     }
 }
 
-/// Sets `waits_on` on each CERTIFIED bead the batcher refused for an unlanded prerequisite;
-/// SUBMITTED beads stay judged by their gate.
+/// Sets `waits_on` on each SUBMITTED or CERTIFIED bead whose prerequisite in `blocked` is live.
 pub fn mark_blocked(snap: &mut Snapshot, blocked: &BTreeMap<String, String>) {
     let states: BTreeMap<String, String> = snap.beads.iter().map(|b| (b.id.clone(), b.state.clone())).collect();
     let state_of = |id: &str| states.get(id).cloned();
-    for b in snap.beads.iter_mut().filter(|b| b.state == "CERTIFIED") {
+    for b in snap.beads.iter_mut().filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED")) {
         b.waits_on = dependency::live_blocker(&b.id, blocked, &state_of).map(|(dep, _)| dep);
     }
 }
@@ -1194,7 +1200,9 @@ impl Handler for WatchTransitions {
             EFFECT_TIMED_OUT => blind_with("the observe timed out"),
             _ => return vec![],
         };
-        mark_blocked(&mut snap, &dependency::batcher_blocks(view));
+        snap.blocked.extend(dependency::batcher_blocks(view));
+        let blocked = snap.blocked.clone();
+        mark_blocked(&mut snap, &blocked);
         let landing = crate::tasks::a::kit::carry::<crate::tasks::a::landing::Carry>(&crate::tasks::a::landing::SHAPE, view);
         fill_prs(&mut snap, &landing.prs, &landing.waits);
         let carry = carried::<Carry>(view, &ev.stream, STATE);

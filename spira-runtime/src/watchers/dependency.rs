@@ -1,7 +1,10 @@
 //! The one rule for "waiting on a live dependency", shared by `watch.transitions` and
-//! `watch.throughput`: a bead the batcher refused for an unlanded prerequisite is waiting, not
-//! stalled, only while that prerequisite is itself being worked. A prerequisite sitting idle, or
-//! one whose state is unknown, is not a reason to stay quiet.
+//! `watch.throughput`: a bead with an unlanded prerequisite is waiting, not stalled, only while
+//! that prerequisite is itself being worked. A prerequisite sitting idle, or one whose state is
+//! unknown, is not a reason to stay quiet.
+//!
+//! The bead → prerequisite map is each lifecycle row's `blocked_by` plus the batchers' refusals,
+//! whose entry wins. The row covers a bead no batcher has pooled.
 
 use std::collections::BTreeMap;
 
@@ -18,11 +21,26 @@ pub fn batcher_blocks(view: &Projection) -> BTreeMap<String, String> {
     blocked
 }
 
+/// Each lifecycle row's bead mapped to the first prerequisite its `blocked_by` names.
+pub fn store_blocks(rows: &[serde_json::Value]) -> BTreeMap<String, String> {
+    rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r["blocked_by"].get(0)?.as_str()?.to_string()))).collect()
+}
+
+/// The prerequisite `bead` is blocked by and that one's state, whatever it is; `None` for the state when unknown.
+pub fn blocker_of(bead: &str, blocked: &BTreeMap<String, String>, state_of: &dyn Fn(&str) -> Option<String>) -> Option<(String, Option<String>)> {
+    let dep = blocked.get(bead)?;
+    Some((dep.clone(), state_of(dep)))
+}
+
 /// `(dep, state)` when `bead` is blocked by a prerequisite whose state is live.
 pub fn live_blocker(bead: &str, blocked: &BTreeMap<String, String>, state_of: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
-    let dep = blocked.get(bead)?;
-    let state = state_of(dep).filter(|s| LIVE.contains(&s.as_str()))?;
-    Some((dep.clone(), state))
+    let (dep, state) = blocker_of(bead, blocked, state_of)?;
+    Some((dep, state.filter(|s| LIVE.contains(&s.as_str()))?))
+}
+
+/// `blocked by <dep> (<state>)`.
+pub fn blocked_by_text(dep: &str, state: Option<&str>) -> String {
+    format!("blocked by {dep} ({})", state.unwrap_or("unknown"))
 }
 
 /// `waiting on a dependency: <bead> waiting on <dep> (<state>), …` over (bead, dep, dep state) triples.
@@ -63,6 +81,17 @@ mod tests {
     #[test]
     fn a_bead_the_batcher_did_not_refuse_has_no_blocker() {
         assert_eq!(live_blocker("other", &blocked(), &|_| Some("WORKING".into())), None);
+    }
+
+    #[test_id(t0nh4x4)]
+    #[test]
+    fn a_row_waits_on_the_first_of_its_blocked_by_and_a_row_with_none_has_no_entry() {
+        let rows = vec![
+            serde_json::json!({"bead_id": "sp-a", "blocked_by": ["sp-p", "sp-q"]}),
+            serde_json::json!({"bead_id": "sp-b", "blocked_by": []}),
+            serde_json::json!({"bead_id": "sp-c"}),
+        ];
+        assert_eq!(store_blocks(&rows), BTreeMap::from([("sp-a".to_string(), "sp-p".to_string())]));
     }
 
     #[test_id(tyx62gj)]

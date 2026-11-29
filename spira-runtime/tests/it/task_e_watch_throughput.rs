@@ -853,6 +853,62 @@ fn the_row_names_the_repo_a_dependency_wait_excuses() {
     assert!(rows.contains(&format!("waiting_on/{REPO}")), "{rows:?}");
 }
 
+#[test_id(tcfkrwz)]
+#[test]
+fn a_prerequisite_only_the_lifecycle_row_names_excuses_the_stall() {
+    let mut h = dependency_world(&["sp-j9ci07"], &[("sp-tec2pp", "SUBMITTED"), ("sp-j9ci07", "SUBMITTED")]);
+    h.snap.blocked = [("sp-j9ci07".to_string(), "sp-tec2pp".to_string())].into();
+    let r = dependency_run(h, spira_runtime::tasks::a::batcher_local::STREAM, spira_runtime::tasks::a::batcher_local::STATE, r#"{"repos":{}}"#);
+    assert!(named(&r, FILE).is_empty(), "{:?}", named(&r, FILE));
+    let carry: Carry = serde_json::from_str(&r.journaled().iter().rev().find(|e| e.kind.tag == STATE).unwrap().kind.body).unwrap();
+    assert!(carry.waiting_on.get(REPO).is_some_and(|c| c.contains("sp-j9ci07 waiting on sp-tec2pp (SUBMITTED)")), "{carry:?}");
+}
+
+#[test_id(tr3sney)]
+#[test]
+fn the_batchers_prerequisite_wins_over_the_rows_for_a_stall() {
+    let mut h = dependency_world(&["sp-j9ci07"], &[("sp-tec2pp", "WORKING")]);
+    h.snap.blocked = [("sp-j9ci07".to_string(), "sp-idle".to_string())].into();
+    let r = dependency_run(h, spira_runtime::tasks::a::batcher_local::STREAM, spira_runtime::tasks::a::batcher_local::STATE, CARRY);
+    assert!(named(&r, FILE).is_empty(), "{:?}", named(&r, FILE));
+}
+
+#[test_id(tpc3p87)]
+#[test]
+fn a_filed_stall_names_the_oldest_beads_prerequisite_and_its_state() {
+    let now = 3 * DAY_MS;
+    let filed = |states: &[(&str, &str)]| {
+        let mut snap = Snapshot { states: states.iter().map(|(b, s)| (b.to_string(), s.to_string())).collect(), blocked: [("sp-x".to_string(), "sp-dep".to_string())].into(), ..stalled_snapshot(now / 1000) };
+        snap.landings[0].beads = vec!["sp-x".into(), "sp-free".into()];
+        let acts = decide(&Carry::default(), &snap, now, &config()).acts;
+        serde_json::from_str::<Filing>(&acts.iter().find(|a| a.name == FILE).expect("it files").input).unwrap()
+    };
+    let idle = filed(&[]);
+    for text in [&idle.title, &idle.body, &idle.line] {
+        assert!(text.contains("oldest sp-x waiting 10000s, blocked by sp-dep (unknown)"), "{text}");
+    }
+    assert!(filed(&[("sp-dep", "WORKING")]).line.contains("blocked by sp-dep (WORKING)"));
+}
+
+#[test_id(twfu5u7)]
+#[test]
+fn the_snapshot_carries_each_waiting_rows_first_prerequisite() {
+    acc::pinned_settings(&[]).expect("settings from the complete fixture");
+    let t = testkit::TempDir::new("throughput-store-blocks");
+    std::fs::write(t.path().join("map"), "").unwrap();
+    let sock = t.path().join("lc.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| {
+            Ok(if argv.iter().any(|a| a == "--batches") { "[]" } else { r#"[{"bead_id":"sp-kid","state":"SUBMITTED","since":"1","blocked_by":["sp-parent"]},{"bead_id":"sp-parent","state":"WORKING","since":"1","blocked_by":[]}]"# }.to_string())
+        })
+    });
+    let w = spira_runtime::world::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, ..Default::default() };
+    let snap: Snapshot = serde_json::from_str(&w.throughput_snapshot(r#"{"now":1700000000,"abandon_window_s":7200}"#).unwrap()).unwrap();
+    assert!(snap.readable, "{}", snap.why);
+    assert_eq!(snap.blocked, std::collections::BTreeMap::from([("sp-kid".to_string(), "sp-parent".to_string())]));
+}
+
 #[test_id(tcabs6n)]
 #[test]
 fn a_blocker_that_goes_idle_inside_one_episode_files_that_episode_then() {

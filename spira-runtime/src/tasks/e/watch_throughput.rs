@@ -7,11 +7,11 @@
 //! repair; once the filing succeeded the stall is held on its topic. The episode is cleared by the
 //! next landing; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
 //!
-//! A stall whose every waiting bead is held back by a prerequisite the batcher named and that is
-//! itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency wait: no incident, one
-//! report per episode, and the row's `waiting_on`. The rule is
+//! A stall whose every waiting bead is held back by a prerequisite (its row's `blocked_by`, or the
+//! batcher's refusal) that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency
+//! wait: no incident, one report per episode, and the row's `waiting_on`. The rule is
 //! `watchers::dependency`, shared with `watch.transitions`; a waiting bead with no live blocker
-//! (an idle prerequisite, or none) files as any stall.
+//! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
 //! A second condition, per repo, is held (and stops nothing) when `SPIRA_THROUGHPUT_ABANDON_COUNT`
 //! rounds were abandoned inside `SPIRA_THROUGHPUT_ABANDON_WINDOW` seconds with no landing.
@@ -180,7 +180,7 @@ pub struct Snapshot {
     /// Lifecycle state of every bead in a live state (`dependency::LIVE`), in any repo.
     #[serde(default)]
     pub states: BTreeMap<String, String>,
-    /// The batchers' refusals: pool member → its first unlanded prerequisite.
+    /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.
     #[serde(default)]
     pub blocked: BTreeMap<String, String>,
 }
@@ -234,11 +234,15 @@ fn report(now_ms: u64, line: &str) -> EffectSpec {
     watch_topics::report(TAG, line, now_ms)
 }
 
-fn stall_filing(l: &RepoLanding, rounds: Option<&RepoRounds>, now_ms: u64, cfg: &Config) -> Filing {
+fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Filing {
+    let rounds = snap.repos.iter().find(|r| r.repo == l.repo);
     let hourly: Vec<String> = l.hourly.iter().map(u64::to_string).collect();
     let since = if l.last_landing == 0 { "no landing in the last 24h".to_string() } else { format!("last landing {} ({}s ago)", crate::watchers::iso8601(l.last_landing), (now_ms / 1000).saturating_sub(l.last_landing)) };
     let rounds = rounds.map_or("none".to_string(), |r| format!("cut {} abandoned {} landed {}", r.cut, r.abandoned, r.landed));
-    let oldest = l.oldest.as_ref().map_or(String::new(), |o| format!("oldest {} waiting {}s", o.bead, waited_s(l, now_ms).unwrap_or(0)));
+    let oldest = l.oldest.as_ref().map_or(String::new(), |o| {
+        let held = dependency::blocker_of(&o.bead, &snap.blocked, &|id| snap.states.get(id).cloned()).map_or(String::new(), |(dep, state)| format!(", {}", dependency::blocked_by_text(&dep, state.as_deref())));
+        format!("oldest {} waiting {}s{held}", o.bead, waited_s(l, now_ms).unwrap_or(0))
+    });
     let title = format!("landing stalled on {}: {} beads waiting, {oldest}", l.repo, l.waiting);
     let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
     let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; incident filed for the ops lane", l.repo, l.waiting);
@@ -363,7 +367,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             next.waiting_on.insert(l.repo.clone(), clause);
             continue;
         }
-        let f = stall_filing(l, snap.repos.iter().find(|r| r.repo == l.repo), now_ms, cfg);
+        let f = stall_filing(l, snap, now_ms, cfg);
         acts.push(EffectSpec::keyed(FILE, format!("{NAME}:file:{}:{}", f.repo, f.last_landing), serde_json::to_string(&f).unwrap_or_default(), FILE_DEADLINE_MS));
     }
 
@@ -377,7 +381,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     }
     let mut standing: Vec<Standing> = vec![];
     for l in snap.landings.iter().filter(|l| next.stalled.contains_key(&l.repo)) {
-        standing.push(Standing { id: stall_id(&l.repo), subject: l.repo.clone(), line: stall_filing(l, snap.repos.iter().find(|r| r.repo == l.repo), now_ms, cfg).line });
+        standing.push(Standing { id: stall_id(&l.repo), subject: l.repo.clone(), line: stall_filing(l, snap, now_ms, cfg).line });
     }
     standing.extend(snap.landings.iter().filter(|l| undated(l)).map(|l| Standing { id: format!("undated/{}", l.repo), subject: l.repo.clone(), line: undated_line(l) }));
     standing.extend(starving.iter().map(|r| Standing { id: format!("starved/{}", r.repo), subject: r.repo.clone(), line: starved_line(r, cfg) }));
@@ -444,7 +448,7 @@ impl Handler for WatchThroughput {
             return pattern::commands(STATE, &carry, &next, acts);
         }
         let Some(mut snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else { return vec![] };
-        snap.blocked = dependency::batcher_blocks(view);
+        snap.blocked.extend(dependency::batcher_blocks(view));
         let cfg = match &self.config {
             Ok(c) => c,
             Err(e) => {
