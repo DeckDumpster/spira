@@ -64,8 +64,7 @@ state; see §4 R7).
 | dwarves per partition / fleet | `systemctl --user list-units 'spira-dwarf-<rune>-*' --no-legend` (and `'spira-dwarf-*'`) when `SPIRA_CALL` is `systemd-run` (default); else live pidfiles | read-only: dead pidfiles are no longer deleted here |
 | capacity pause | first field of `$SPIRA_CAPACITY_PAUSE` (default `$SPIRA_RUN/capacity-pause`), an epoch | read-only: the probe/lift side effects of `capacity_paused` belong to the call path |
 | admission throttle | `$SPIRA_THROTTLE_STAMP` (default `$SPIRA_RUN/queue-throttled`) | exists+readable+non-empty ⇒ shut (`depth=N` parsed); exists but unreadable/empty ⇒ unreadable; absent ⇒ open |
-| pass truncation | `$SPIRA_RUN/sentinel.log`: after the last `: state: open=` line (the sentinel's pass-start marker), a `CHECK7 <rune>: not evaluated` for a rune of the partition | |
-| harness pulse (report header) | `systemctl --user is-active <unit>` for `spira-sentinel[-<instance>].timer`; mtime of sentinel.log | `?` unit ⇒ `unknown` |
+| harness pulse (report header) | the runtime's `sentinel-pass` tick stamp under `$SPIRA_RUN` | no stamp ⇒ `never` |
 | episode state | `$SPIRA_RUN/strands.json` | §3.3 |
 | listed alarms | `$SPIRA_RUN/strand-alarms` | §2.4 |
 
@@ -111,8 +110,8 @@ Escalation of every other row: `$SPIRA_HOME/mail send operator --from 'Strand ch
 --subject <title> --kind alert` under the operator override, body on **stdin**; titles exactly as
 before (`Spira: <id> is stranded (<kind>)`, `Spira: the [<part>] queue is stranded
 (<kind>)`, `Spira: <id> keeps losing its dwarf — the host, not the bead`). The body is the
-bead context (`bd show <id> --json`, rendered as before) + `WHY THIS IS ESCALATED` + the
-last 12 sentinel log lines. No `mail` ⇒ no mail, state still marked (as before).
+bead context (`bd show <id> --json`, rendered as before) + `WHY THIS IS ESCALATED`.
+No `mail` ⇒ no mail, state still marked (as before).
 
 ### 2.5 The roster probe — the one bash seam
 
@@ -184,7 +183,7 @@ TSV, five fields: `kind  id  disposition  detail  action`; disposition ∈ `act 
 info`; tabs inside detail/action are replaced by spaces. Internally `(partition, Row)`.
 
 Kinds: `deferred-unescalated`(escalate) · `starved`(escalate) ·
-`capacity-paused` `pool-paused` `pass-truncated` `throttled` `fleet-saturated`(info) ·
+`capacity-paused` `pool-paused` `throttled` `fleet-saturated`(info) ·
 `throttle-unreadable`(escalate) · `empty`(escalate) · `waiting` `poisoned`(info) ·
 `stale-blocked`(act) · `blocked-external`(escalate) · `stuck`(escalate) · **`sequenced`
 (info, new)** · `cycle`(escalate).
@@ -264,8 +263,7 @@ Rules:
   (the old check saw only P, so a foreign live blocker read as none).
   A deferred bead whose `defer_until` is in the future is a timed hold: an `info` row `held` (`held-until <ts>`), never stranded. No `defer_until`, or one already past, stays stranded.
 
-Unchanged: starved and its five info variants (capacity, pool, truncation, throttle,
-fleet) plus throttle-unreadable; cycle (Tarjan over P's open sub-graph).
+Unchanged: starved and its four info variants (capacity, pool, throttle, fleet) plus throttle-unreadable; cycle (Tarjan over P's open sub-graph).
 
 ## 5. Module layout
 

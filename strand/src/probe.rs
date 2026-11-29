@@ -368,22 +368,6 @@ pub fn throttle_line(t: &Throttle) -> String {
     }
 }
 
-/// The sentinel's pass-start marker: its `state: open=<n> …` line (sp-k6m1m dropped the
-/// `goal=` field that used to lead it).
-pub const PASS_MARKER: &str = ": state: open=";
-
-/// Did the last sentinel pass skip this partition's personas ("pass budget exhausted")?
-pub fn pass_truncated(log_text: &str, runes: &[String]) -> bool {
-    let lines: Vec<&str> = log_text.lines().collect();
-    let Some(start) = lines.iter().rposition(|l| l.contains(PASS_MARKER)) else {
-        return false;
-    };
-    runes.iter().any(|f| {
-        let needle = format!("CHECK7 {f}: not evaluated");
-        lines[start..].iter().any(|l| l.contains(&needle))
-    })
-}
-
 // ------------------------------------------------------------------------------------------
 // The harness's pulse (report header)
 // ------------------------------------------------------------------------------------------
@@ -660,16 +644,6 @@ mod tests {
         assert_eq!(r[0].exclude, "spira-poison,ask-x");
         assert_eq!(r[0].runes, vec!["builder"]);
         assert_eq!(r[1].exclude, "");
-    }
-
-    #[test_id(ti5f544)]
-    #[test]
-    fn truncation_reads_only_the_last_pass() {
-        let log = "a: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\nb: state: open=2\nCHECK7 ops: ok\n";
-        assert!(!pass_truncated(log, &["builder".into()]));
-        let log2 = format!("{log}CHECK7 builder: not evaluated (pass budget exhausted)\n");
-        assert!(pass_truncated(&log2, &["builder".into()]));
-        assert!(!pass_truncated("no passes", &["builder".into()]));
     }
 
     #[test_id(t5nizp7)]

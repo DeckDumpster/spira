@@ -218,9 +218,6 @@ impl Config {
     pub fn state_path(&self) -> Option<PathBuf> {
         self.run.as_ref().map(|r| r.join("strands.json"))
     }
-    pub fn sentinel_log(&self) -> Option<PathBuf> {
-        self.run.as_ref().map(|r| r.join("sentinel.log"))
-    }
     pub fn capacity_pause_path(&self) -> Option<PathBuf> {
         self.capacity_pause.clone().or_else(|| self.run.as_ref().map(|r| r.join("capacity-pause")))
     }

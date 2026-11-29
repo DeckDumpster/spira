@@ -16,10 +16,12 @@ fn classified_with_lifecycle(live: &str, labels: Option<&str>) -> Classified {
     testkit::write_exe(&systemctl, "#!/bin/sh\n");
     std::fs::create_dir(&runes).unwrap();
     std::fs::write(runes.join("builder.rune"), "RUNE_LABELS=\"spira,plan\"\n").unwrap();
+    std::fs::write(t.join("sentinel.log"), "t: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\n").unwrap();
     let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUNES_DIR", &runes.display().to_string())]);
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_RUNES_DIR", None), ("SPIRA_LC_BIN", lc.to_str()), ("SPIRA_LC_SOCKET", None)]);
     let cfg = Config { run: Some(t.path().to_path_buf()), home: Some(t.path().to_path_buf()), systemctl: systemctl.display().to_string(), labels: labels.map(str::to_string), ..Config::test_fixture() };
-    strand::check::classify_live(&cfg, &|_, _| Ok(Default::default())).unwrap()
+    let ready_of = |part: &str, _: &[String]| Ok((part == "spira,plan").then(|| "sp-x1".to_string()).into_iter().collect());
+    strand::check::classify_live(&cfg, &ready_of).unwrap()
 }
 
 #[test_id(tu7pw45)]
@@ -35,4 +37,13 @@ fn a_run_narrowed_to_one_partition_did_not_look_for_unrostered_beads() {
     let narrowed = classified_with_lifecycle("echo '[]'", Some("spira,plan"));
     assert_eq!(narrowed.watching, ["spira,plan"], "positive control: the narrowed partition was classified");
     assert!(!narrowed.unrostered_judged);
+}
+
+#[test_id(t3edvqo)]
+#[test]
+fn a_pass_budget_line_left_in_the_retired_log_does_not_hide_starved_work() {
+    let c = classified_with_lifecycle("echo '[]'", None);
+    let kinds: Vec<&str> = c.rows.iter().map(|r| r.row.kind.as_str()).collect();
+    assert!(!kinds.contains(&"pass-truncated"), "the retired log was read: {kinds:?}");
+    assert!(c.rows.iter().any(|r| r.row.kind == "starved" && r.row.detail.contains("sp-x1")), "positive control: the partition was judged: {kinds:?}");
 }

@@ -33,7 +33,7 @@ The detectors share three rules:
 - An unreadable input renders `?` (`RawStatus::Unobservable` in czar-pass's case), never
   `0`, and is never treated as all-clear.
 - Deliberate states suppress the alarm they would otherwise cause: halted, draining,
-  capacity-paused, pool-paused, fleet-saturated and pass-truncated.
+  capacity-paused, pool-paused and fleet-saturated.
 - An alert needs confirmation and hysteresis before it acts.
 
 Every finding goes through `incident.sh`, whose intake contract is:
