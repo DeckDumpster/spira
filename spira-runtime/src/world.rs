@@ -752,8 +752,7 @@ impl World {
     /// row is not terminal, the set `bd list --exclude-type epic,event --label <scope>` selected.
     /// The label is not the repository: a bead filed for another repository carries the scope
     /// label too, and a live epic has a lifecycle row, so the content store decides both.
-    fn flow_backlog(&self) -> Result<u64, String> {
-        let rows = spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))?;
+    fn flow_backlog(&self, rows: Vec<spira_store::lc_state::Row>) -> Result<u64, String> {
         let live: Vec<&str> = rows.iter().filter(|r| !r.terminal()).map(|r| r.bead_id.as_str()).collect();
         let mut ids = vec![];
         for chunk in live.chunks(FLOW_CONTENT_CHUNK) {
@@ -798,6 +797,10 @@ impl World {
         tsd_lifecycle_export::check(&lc, &metrics)
     }
 
+    fn flow_live(&self) -> Result<Vec<spira_store::lc_state::Row>, String> {
+        spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))
+    }
+
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
         use ::reconciler_flow::io as flow;
         let p: Params = serde_json::from_str(input).map_err(|e| format!("reconciler-flow params unparsed: {e}"))?;
@@ -807,13 +810,15 @@ impl World {
         let export = self.flow_export();
         let (velocity_floor, dwell_limit) = flow::flow_floors(&self.desired_dir);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
-        let backlog = self.flow_backlog();
+        let live = self.flow_live();
+        let waiting = live.as_ref().map(|rows| flow::waiting_unheld(rows)).map_err(String::clone);
+        let backlog = live.and_then(|rows| self.flow_backlog(rows));
         if let Ok(count) = &backlog {
             let _ = flow::append_backlog_sample_in_process(&self.run_dir, p.now, *count);
         }
         let endpoint = self.metrics_endpoint.as_deref();
         let stage = flow::stage_rows(endpoint).map(|rows| Stage {
-            waiting: flow::waiting_to_land(&rows),
+            waiting,
             velocity: flow::velocity_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             dwell: flow::dwell_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             round_health: flow::round_health_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
