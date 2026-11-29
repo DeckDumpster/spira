@@ -1,6 +1,6 @@
 //! A portable directory watch for the `mail.arrived` source: which watched directories gained a
 //! file since the last wait. One trait, two backends: inotify on Linux (close-write and
-//! moved-to, the two ways a maildir delivery lands a file in `new/`), and a listing comparison
+//! moved-to), and a listing comparison
 //! everywhere else. The listing backend is correct anywhere a directory can be read; kqueue can
 //! replace it on the BSDs and macOS behind the same trait without the source changing.
 

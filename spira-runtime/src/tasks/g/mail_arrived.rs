@@ -6,22 +6,25 @@
 //!
 //! # Tick
 //!
-//! No timer. One file watch per registered mailbox on `<mailbox>/new` (close-write and moved-to),
-//! for every `SPIRA_MAIL_READERS` line `<mailbox>=<wake cmd>`, through a portable watch crate
-//! (inotify on Linux, kqueue elsewhere). Unregistered mailboxes are never watched. One catch-up
-//! submit per mailbox at source start, because mail already unread gets no watch event.
+//! No timer. Watches on `<mailbox>/new` and `<mailbox>/cur` per registered mailbox (close-write
+//! and moved-to), for every `SPIRA_MAIL_READERS` line `<mailbox>=<wake cmd>`, through the
+//! portable `sources::watch::Watch` (inotify on Linux, a listing comparison elsewhere). A reader
+//! that moves a message from `new/` to `cur/` lands a file in `cur/`. Unregistered mailboxes are
+//! never watched. One catch-up submit per mailbox holding unread mail at source start, because
+//! mail already unread gets no watch event.
 //!
 //! # Observe
 //!
-//! Off the wire: the watch event and the `X-Spira-Kind` header of each file in `new/`. Submits
+//! Off the wire: the watch event and the `X-Spira-Kind` header of each unread file in `new/` or
+//! `cur/`, wherever it lies (`mail::maildir::is_unread`). Submits
 //! [`ARRIVED`] with body [`Arrived`] `{mailbox, kind_event}` on stream `mail/<mailbox>`
 //! ([`stream`]). The consumer is the `mail.wake` handler (settle, then wake with backoff), which
 //! is a task of its own and not this module.
 //!
 //! # Decide
 //!
-//! The source decides nothing beyond which mailbox and whether the newest file is an event-kind
-//! mail; settle and backoff belong to `mail.wake`.
+//! The source decides nothing beyond which mailbox and whether any of the unread files it saw is
+//! an event-kind mail; settle and backoff belong to `mail.wake`.
 //!
 //! # Act
 //!
