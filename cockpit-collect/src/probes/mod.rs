@@ -25,6 +25,7 @@ use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 /// The capacity pause file's path (wave 4.26: family K's home is `dwarf::capacity`, read
 /// in-process here instead of shelling into lib.sh via `io::lib_call`). `SPIRA_CAPACITY_PAUSE`
@@ -237,89 +238,54 @@ fn list_dwarf_files(run: &Path) -> DwarfFiles {
     found
 }
 
-pub fn now_keys(cfg: &Cfg) -> Kv {
-    now_keys_with(cfg, &io::run_dir(), &list_dwarf_files)
+/// A worktree's newest mtime as last walked, and when that walk was made.
+type HeldWalks = HashMap<PathBuf, (i64, Option<i64>)>;
+
+/// The fuse reads whole minutes, so a walk of a whole worktree is good for one.
+const WALK_HELD_S: i64 = 60;
+
+/// What the per-dwarf fuse reads the world through, and what it holds between passes.
+struct Fuse<'a> {
+    now: &'a dyn Fn() -> i64,
+    walk: &'a dyn Fn(&Path) -> Option<i64>,
+    is_gate: &'a dyn Fn(&str) -> bool,
+    held: &'a Mutex<HeldWalks>,
 }
 
-fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles) -> Kv {
+impl Fuse<'_> {
+    fn held(&self) -> MutexGuard<'_, HeldWalks> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn minutes(&self, bead: &str, wt: &Path, run: &Path, commit_ahead_ts: Option<i64>) -> String {
+        let now = (self.now)();
+        dwarf::trace::dwarf_fuse_minutes_walking(bead, wt, run, commit_ahead_ts, now, self.is_gate, |wt| {
+            if let Some((at, newest)) = self.held().get(wt) {
+                if (0..WALK_HELD_S).contains(&(now - at)) {
+                    return *newest;
+                }
+            }
+            let newest = (self.walk)(wt);
+            self.held().insert(wt.to_path_buf(), (now, newest));
+            newest
+        })
+    }
+}
+
+pub fn now_keys(cfg: &Cfg) -> Kv {
+    static HELD: LazyLock<Mutex<HeldWalks>> = LazyLock::new(Default::default);
+    let fuse = Fuse { now: &io::now, walk: &dwarf::trace::newest_mtime, is_gate: &dwarf::trace::pid_cmdline_names_gate, held: &HELD };
+    now_keys_with(cfg, &io::run_dir(), &list_dwarf_files, &fuse)
+}
+
+fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles, fuse: &Fuse) -> Kv {
     let start = io::now();
     let mut out = stamp_keys(start);
 
-    let home = io::home_dir();
     let run = run.to_path_buf();
-    let mut i = 0usize;
     let files = list(&run);
-    let mut live_dwarves = 0;
-    {
-        for pf in &files.pids {
-            if !dwarf_alive(pf) {
-                continue;
-            }
-            live_dwarves += 1;
-            let base = pf.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            // base = dwarf-<rune>-<bead>
-            let rest = base.strip_prefix("dwarf-").unwrap_or("");
-            let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
-            let st = dwarf_static(&run, &home, bead, fay, pf);
-            let pid = io::read_trim(pf).and_then(|s| s.trim().parse::<i64>().ok());
-            let secs = pid.and_then(io::proc_etimes).unwrap_or(0);
-
-            push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
-            push(&mut out, &format!("SP_DWARF{i}_PARTITION"), st.partition.clone());
-            push(&mut out, &format!("SP_DWARF{i}_TITLE"), st.title.clone());
-            push(&mut out, &format!("SP_DWARF{i}_NAME"), st.name.clone());
-            push(&mut out, &format!("SP_DWARF{i}_RUNE"), if fay.is_empty() { "?".into() } else { fay.to_string() });
-
-            let seed = std::fs::read_to_string(home.join("runes").join(format!("{fay}.rune")))
-                .ok()
-                .and_then(|c| c.lines().find_map(|l| l.strip_prefix("RUNE_MODEL=").map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())));
-            let rune_model = st.rune_model.clone();
-            let repo_name = st.repo.clone();
-            let overridden = seed.as_deref().is_some_and(|s| !s.is_empty() && s != rune_model) && rune_model != "?";
-            push(&mut out, &format!("SP_DWARF{i}_MODEL_OVERRIDE"), if overridden { "1" } else { "0" }.to_string());
-            push(&mut out, &format!("SP_DWARF{i}_RUNE_MODEL"), rune_model);
-            push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
-            push(&mut out, &format!("SP_DWARF{i}_MIN"), (secs / 60).to_string());
-
-            // dwarf_fuse_minutes (wave 4.34, sp-27d3d): ported to dwarf::trace, called
-            // in-process. `base` (family W, base refs) is in-process too now (sp-k6lku,
-            // "wave 4.13") through the same `io::repo_registry()` unsent.rs/queue.rs
-            // already use, not the generic lib.sh bridge — the commit-ahead timestamp and
-            // everything else is native.
-            let wt = run.join("worktree").join(bead);
-            let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
-                .filter(|b| !b.is_empty())
-                .and_then(|base| commit_ahead_ts(&wt, &base));
-            let fuse = dwarf::trace::dwarf_fuse_minutes(bead, &wt, &run, commit_ahead_ts, io::now());
-            push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse);
-            push(&mut out, &format!("SP_DWARF{i}_WALL"), (secs / 60).to_string());
-
-            let lease = dwarf::trace::dwarf_lease_minutes(bead, &run, io::now());
-            push(&mut out, &format!("SP_DWARF{i}_LEASE"), lease);
-
-            let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
-            let log_path = run.join(format!("{bead}.log"));
-            let stats = dwarf::trace::trace_stats(&log_path, &mark, io::now());
-            for line in stats.lines() {
-                if let Some((k, v)) = line.split_once('=') {
-                    push(&mut out, &format!("SP_DWARF{i}_{k}"), v.to_string());
-                }
-            }
-            let tl: i64 = cfg.trace_lines;
-            if tl > 0 {
-                let tail = dwarf::trace::trace_tail(&log_path, &mark, tl as usize);
-                let lines: Vec<&str> = tail.lines().map(sanitize_line).collect();
-                let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
-                let n = lines.len();
-                let start_n = n.saturating_sub(tl as usize);
-                for (j, l) in lines[start_n..].iter().enumerate() {
-                    push(&mut out, &format!("SP_DWARF{i}_ACT{j}"), l.to_string());
-                }
-            }
-            i += 1;
-        }
-    }
-    push(&mut out, "SP_DWARF_N", i.to_string());
+    let (rows, live_dwarves) = dwarf_rows(cfg, &run, &files.pids, fuse);
+    out.extend(rows);
     sweep_dwarf_static(&files.caches, io::now());
 
     for (key, value) in loop_pulse(scheduler_status()) {
@@ -385,6 +351,83 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles) -> K
     }
 
     out
+}
+
+/// One `SP_DWARF<i>_*` row per live dwarf among `pids` then `SP_DWARF_N`, and how many were live.
+fn dwarf_rows(cfg: &Cfg, run: &Path, pids: &[PathBuf], fuse: &Fuse) -> (Kv, usize) {
+    let home = io::home_dir();
+    let mut out = Kv::new();
+    let mut walked: Vec<PathBuf> = Vec::new();
+    let mut i = 0usize;
+    for pf in pids {
+        if !dwarf_alive(pf) {
+            continue;
+        }
+        let base = pf.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        // base = dwarf-<rune>-<bead>
+        let rest = base.strip_prefix("dwarf-").unwrap_or("");
+        let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
+        let st = dwarf_static(run, &home, bead, fay, pf);
+        let pid = io::read_trim(pf).and_then(|s| s.trim().parse::<i64>().ok());
+        let secs = pid.and_then(io::proc_etimes).unwrap_or(0);
+
+        push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
+        push(&mut out, &format!("SP_DWARF{i}_PARTITION"), st.partition.clone());
+        push(&mut out, &format!("SP_DWARF{i}_TITLE"), st.title.clone());
+        push(&mut out, &format!("SP_DWARF{i}_NAME"), st.name.clone());
+        push(&mut out, &format!("SP_DWARF{i}_RUNE"), if fay.is_empty() { "?".into() } else { fay.to_string() });
+
+        let seed = std::fs::read_to_string(home.join("runes").join(format!("{fay}.rune")))
+            .ok()
+            .and_then(|c| c.lines().find_map(|l| l.strip_prefix("RUNE_MODEL=").map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())));
+        let rune_model = st.rune_model.clone();
+        let repo_name = st.repo.clone();
+        let overridden = seed.as_deref().is_some_and(|s| !s.is_empty() && s != rune_model) && rune_model != "?";
+        push(&mut out, &format!("SP_DWARF{i}_MODEL_OVERRIDE"), if overridden { "1" } else { "0" }.to_string());
+        push(&mut out, &format!("SP_DWARF{i}_RUNE_MODEL"), rune_model);
+        push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
+        push(&mut out, &format!("SP_DWARF{i}_MIN"), (secs / 60).to_string());
+
+        // dwarf_fuse_minutes (wave 4.34, sp-27d3d): ported to dwarf::trace, called
+        // in-process. `base` (family W, base refs) is in-process too now (sp-k6lku,
+        // "wave 4.13") through the same `io::repo_registry()` unsent.rs/queue.rs
+        // already use, not the generic lib.sh bridge — the commit-ahead timestamp and
+        // everything else is native.
+        let wt = run.join("worktree").join(bead);
+        let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
+            .filter(|b| !b.is_empty())
+            .and_then(|base| commit_ahead_ts(&wt, &base));
+        push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse.minutes(bead, &wt, run, commit_ahead_ts));
+        walked.push(wt);
+        push(&mut out, &format!("SP_DWARF{i}_WALL"), (secs / 60).to_string());
+
+        let lease = dwarf::trace::dwarf_lease_minutes(bead, run, io::now());
+        push(&mut out, &format!("SP_DWARF{i}_LEASE"), lease);
+
+        let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
+        let log_path = run.join(format!("{bead}.log"));
+        let stats = dwarf::trace::trace_stats(&log_path, &mark, io::now());
+        for line in stats.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                push(&mut out, &format!("SP_DWARF{i}_{k}"), v.to_string());
+            }
+        }
+        let tl: i64 = cfg.trace_lines;
+        if tl > 0 {
+            let tail = dwarf::trace::trace_tail(&log_path, &mark, tl as usize);
+            let lines: Vec<&str> = tail.lines().map(sanitize_line).collect();
+            let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+            let n = lines.len();
+            let start_n = n.saturating_sub(tl as usize);
+            for (j, l) in lines[start_n..].iter().enumerate() {
+                push(&mut out, &format!("SP_DWARF{i}_ACT{j}"), l.to_string());
+            }
+        }
+        i += 1;
+    }
+    fuse.held().retain(|wt, _| walked.contains(wt));
+    push(&mut out, "SP_DWARF_N", i.to_string());
+    (out, i)
 }
 
 fn sanitize_line(l: &str) -> &str {
@@ -850,10 +893,13 @@ mod now_listing_tests {
         std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
 
         let listings = Cell::new(0);
-        let kv = now_keys_with(&Cfg::default(), &run, &|r| {
+        let held = Mutex::default();
+        let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &held };
+        let list = |r: &Path| {
             listings.set(listings.get() + 1);
             list_dwarf_files(r)
-        });
+        };
+        let kv = now_keys_with(&Cfg::default(), &run, &list, &fuse);
         let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
 
         assert_eq!(listings.get(), 1, "the run directory is listed once per pass");
@@ -861,6 +907,56 @@ mod now_listing_tests {
         assert_eq!(get("SP_DWARVES").as_deref(), Some("2"), "only live pids are counted");
         assert!(!expired.exists(), "the expired cache is removed");
         assert!(fresh.exists(), "a fresh cache stays");
+    }
+
+    #[test_id(tj87tzd)]
+    #[test]
+    fn a_worktree_is_walked_once_a_minute_while_a_gate_shows_at_once() {
+        const T: i64 = 1_000_000;
+        let dir = testkit::TempDir::new("cockpit-now-fuse");
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(run.join("worktree/sp-one")).unwrap();
+        let world = spira_config::process::fixture_world_env(dir.path(), &run, &["spira"]);
+        let edits: Vec<(&str, Option<&str>)> = world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+        let _env = testkit::env(&edits);
+        live_pid(&run, "a", "sp-one");
+        // A whole static row keeps the pass from asking any program for it.
+        let row = serde_json::json!({"at": io::now(), "name": "n", "pri": "2", "title": "t", "repo": "", "partition": "p", "rune_model": "m"});
+        std::fs::write(dwarf_static_path(&run, "sp-one"), row.to_string()).unwrap();
+        let pids = [pid_file(&run, "a", "sp-one")];
+
+        let clock = Cell::new(T);
+        let newest = Cell::new(T - 600);
+        let walks = Cell::new(0);
+        let now = || clock.get();
+        let walk = |_: &Path| {
+            walks.set(walks.get() + 1);
+            Some(newest.get())
+        };
+        let held = Mutex::default();
+        let pass = |at: i64, pids: &[PathBuf]| {
+            clock.set(at);
+            let fuse = Fuse { now: &now, walk: &walk, is_gate: &|pid| pid == "4242", held: &held };
+            let (kv, _) = dwarf_rows(&Cfg::default(), &run, pids, &fuse);
+            let held = fuse.held().len();
+            (kv.into_iter().find(|(k, _)| k == "SP_DWARF0_FUSE").map(|(_, v)| v), held)
+        };
+        let read = |v: &str| (Some(v.to_string()), 1);
+
+        assert_eq!(pass(T, &pids), read("10"));
+        assert_eq!(pass(T + 5, &pids), read("10"));
+        newest.set(T + 10);
+        let gate = run.join("gate-run/x.spira_sp-one");
+        std::fs::create_dir_all(&gate).unwrap();
+        std::fs::write(gate.join("pid"), "4242").unwrap();
+        assert_eq!(pass(T + 15, &pids), read("gate"), "a gate shows at once");
+        std::fs::remove_dir_all(&gate).unwrap();
+        let at_55 = pass(T + 55, &pids);
+        assert_eq!(walks.get(), 1, "one walk serves the first minute");
+        assert_eq!(at_55, read("10"), "the held reading ages by the clock");
+        assert_eq!(pass(T + 60, &pids), read("0"), "the file written at T+10 is in");
+        assert_eq!(walks.get(), 2);
+        assert_eq!(pass(T + 65, &[]), (None, 0), "a worktree no longer live is dropped");
     }
 }
 
