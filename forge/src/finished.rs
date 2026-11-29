@@ -85,8 +85,15 @@ impl<'a> Witness<'a> {
         !self.failed.get()
     }
 
+    /// A read that failed other than by a program's exit code.
+    pub fn missed(&self) {
+        self.failed.set(true);
+    }
+
     fn saw(&self, out: GhOut) -> GhOut {
-        self.failed.set(self.failed.get() || !out.ok());
+        if !out.ok() {
+            self.missed();
+        }
         out
     }
 }
@@ -103,7 +110,9 @@ impl Gh for Witness<'_> {
 impl Proc for Witness<'_> {
     fn run(&self, program: &str, args: &[&str], input: Option<&[u8]>) -> (i32, Vec<u8>) {
         let (code, out) = self.proc.run(program, args, input);
-        self.failed.set(self.failed.get() || code != 0);
+        if code != 0 {
+            self.missed();
+        }
         (code, out)
     }
 }

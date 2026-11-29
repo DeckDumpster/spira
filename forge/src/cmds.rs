@@ -682,7 +682,10 @@ pub fn check_status(
     let mut artifact_out = String::new();
     if status == "red" {
         if let Some(rid) = &run_id {
-            artifact_out = zipread::red_suites_artifact(gh, proc, repo, rid);
+            artifact_out = zipread::red_suites_artifact(gh, proc, repo, rid).unwrap_or_else(|_| {
+                reads.missed();
+                String::new()
+            });
             if let Some(rest) = artifact_out.strip_prefix("artifact-truncated:") {
                 let _ = rest;
                 status = "harness_fault".to_string();
@@ -1287,7 +1290,10 @@ pub fn batch_ci_status(
         lines.push(format!("queued-since: {qs}"));
     }
     if conclusion == "failure" {
-        let mut artifact_out = zipread::red_suites_artifact(gh, proc, repo, &run_id);
+        let mut artifact_out = zipread::red_suites_artifact(gh, proc, repo, &run_id).unwrap_or_else(|_| {
+            reads.missed();
+            String::new()
+        });
         if artifact_out.starts_with("artifact-truncated:") {
             artifact_out.clear();
         }

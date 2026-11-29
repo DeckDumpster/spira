@@ -2331,12 +2331,18 @@ fn the_verb_table_routes_variable_set_with_its_stdin() {
 #[derive(Default)]
 struct CountingProc {
     ran: RefCell<Vec<String>>,
+    /// A script holding this text exits non-zero.
+    broken: Option<&'static str>,
 }
 
 impl Proc for CountingProc {
     fn run(&self, program: &str, args: &[&str], _input: Option<&[u8]>) -> (i32, Vec<u8>) {
         self.ran.borrow_mut().push(program.to_string());
-        let ids = args.get(1).is_some_and(|script| script.contains("get('jobs'"));
+        let script = args.get(1).copied().unwrap_or_default();
+        if self.broken.is_some_and(|text| script.contains(text)) {
+            return (1, Vec::new());
+        }
+        let ids = script.contains("get('jobs'");
         (0, if ids { b"11\n12\n".to_vec() } else { Vec::new() })
     }
 }
@@ -2443,4 +2449,56 @@ fn the_oldest_held_answer_is_dropped_at_the_cap() {
     assert!(finished.get(&key(0)).is_none());
     assert!(finished.get(&key(1)).is_some());
     assert!(finished.get(&key(crate::finished::MAX_HELD)).is_some());
+}
+
+#[test_id(trxiefk)]
+#[test]
+fn a_failed_program_or_an_empty_artifact_download_is_read_again_next_time() {
+    for (verb, list, conclusion) in [(check_status as Verb, STATUS_LIST, "failure"), (batch_ci_status as Verb, BATCH_LIST, "failure")] {
+        let empty_zip = two_job_gh(list, &run_row("completed", conclusion, 1));
+        empty_zip.on(&["api", "repos/{owner}/{repo}/actions/artifacts/77/zip"], 0, "");
+        for (name, gh, broken) in [
+            ("job-id reader", two_job_gh(list, &run_row("completed", conclusion, 1)), Some("get('jobs'")),
+            ("annotation reader", two_job_gh(list, &run_row("completed", conclusion, 1)), Some("annotation_level")),
+            ("empty artifact zip", empty_zip, None),
+        ] {
+            let finished = Finished::new();
+            let calls: Vec<usize> = (0..2)
+                .map(|_| {
+                    let proc = ArtifactProc { inner: CountingProc { broken, ..Default::default() }, artifact: name == "empty artifact zip" };
+                    gh.calls.borrow_mut().clear();
+                    verb(&gh, &proc, repo(), "Gate", "b", &finished);
+                    gh.calls.take().len()
+                })
+                .collect();
+            assert!(calls[0] > 1 && calls[1] == calls[0], "{name}: {calls:?}");
+        }
+    }
+}
+
+/// [`CountingProc`] that, when asked to, names an artifact in the run's listing.
+struct ArtifactProc {
+    inner: CountingProc,
+    artifact: bool,
+}
+
+impl Proc for ArtifactProc {
+    fn run(&self, program: &str, args: &[&str], input: Option<&[u8]>) -> (i32, Vec<u8>) {
+        if self.artifact && args.get(1).is_some_and(|script| script.contains("batch-results-")) {
+            return (0, b"77\n".to_vec());
+        }
+        self.inner.run(program, args, input)
+    }
+}
+
+#[test_id(t8w5kge)]
+#[test]
+fn one_verb_is_never_given_the_other_verbs_held_answer() {
+    let gh = two_job_gh(STATUS_LIST, &run_row("completed", "success", 1));
+    gh.on(BATCH_LIST, 0, &run_row("completed", "success", 1));
+    let finished = Finished::new();
+    let (status, ..) = observed(check_status, &gh, &finished);
+    let (batch, calls, _) = observed(batch_ci_status, &gh, &finished);
+    assert!(calls.len() > 1, "{calls:?}");
+    assert_ne!(batch, status);
 }
