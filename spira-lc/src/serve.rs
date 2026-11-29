@@ -180,9 +180,9 @@ impl Ledger {
     }
 
     /// The answer to the request `id`: the recorded one, the in-flight one's once it ends, or
-    /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is a
-    /// `None` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
-    fn answer_in_time(&self, id: &str, wait: Duration, work: impl FnOnce() -> Answer + Send + 'static) -> Option<Answer> {
+    /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is an
+    /// `Err` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
+    fn answer_in_time(&self, id: &str, wait: Duration, work: impl FnOnce() -> Answer + Send + 'static) -> Result<Answer, NoAnswer> {
         let end = Instant::now() + wait;
         let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -194,12 +194,12 @@ impl Ledger {
                     if ans.rejudge {
                         slots.remove(id);
                     }
-                    return Some(ans);
+                    return Ok(ans);
                 }
                 Some(Entry::InFlight) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return None;
+                        return Err(NoAnswer::Timeout);
                     }
                     slots = self.0.changed.wait_timeout(slots, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
@@ -214,7 +214,7 @@ impl Ledger {
             settle.record(&ans);
             ans
         });
-        if answer.as_ref().is_some_and(|a| a.rejudge) {
+        if answer.as_ref().is_ok_and(|a| a.rejudge) {
             let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(slots.get(id), Some(Entry::Done(a, _)) if a.rejudge) {
                 slots.remove(id);
@@ -1216,11 +1216,11 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             let in_time = match (ledgered, cut) {
                 (Some(id), _) => door.ledger.answer_in_time(&id, wait, run),
                 (None, Cut::Within) => within(wait, run),
-                (None, Cut::ByCaller) => Some(run()),
+                (None, Cut::ByCaller) => Ok(run()),
             };
             worked = (handed, Instant::now());
-            in_time.unwrap_or_else(|| {
-                cut_at = Some(limit);
+            in_time.unwrap_or_else(|lost| {
+                cut_at = (lost == NoAnswer::Timeout).then_some(limit);
                 deadline_answer()
             })
         }
@@ -1237,7 +1237,9 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
 pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let method = called.method();
     let measured = crate::slow::measured_of(&called.verb, &method);
-    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children);
+    let content = content_call(&called.argv);
+    let ending = crate::slow::Ending { subcommand: content.as_deref(), cut: called.cut_at.is_some() };
+    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
 }
 
@@ -1463,6 +1465,21 @@ fn subverb_of(argv: &[String]) -> Option<&str> {
     plain.then_some(word.as_str())
 }
 
+/// Which `content` call `argv` is: its subcommand, with the second word where the first only
+/// names a group. Only words from the fixed list join it, so a bead id or a key never does.
+fn content_call(argv: &[String]) -> Option<String> {
+    if argv.first().map(String::as_str) != Some("content") {
+        return None;
+    }
+    let sub = subverb_of(argv)?;
+    let grouped = crate::content_write::names_a_group(sub);
+    let second = argv.get(2).map(String::as_str).filter(|w| grouped && matches!(*w, "add" | "check" | "clear" | "get" | "list" | "relate" | "remove" | "resolve" | "set"));
+    Some(match second {
+        Some(second) => format!("{sub}-{second}"),
+        None => sub.to_string(),
+    })
+}
+
 fn record_span(spans: Option<&spira_otel::Sink>, call: &spira_otel::Call) {
     if let Some(sink) = spans {
         sink.emit(call);
@@ -1500,8 +1517,11 @@ fn bind_deadline(received: Instant, limit: Duration) -> state_store::phases::Dea
     state_store::phases::deadline_scoped(received + limit)
 }
 
-/// `f`'s answer, or `None` once `deadline` passes; the abandoned work finishes unobserved.
-fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// Why there is no answer: `Timeout` is the deadline passing, `Disconnected` the work ending without one.
+use std::sync::mpsc::RecvTimeoutError as NoAnswer;
+
+/// `f`'s answer, or why there is none by `deadline`; abandoned work finishes unobserved.
+fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Result<T, NoAnswer> {
     let (tx, rx) = mpsc::channel();
     RUNNERS.run(Box::new(move || {
         let answer = f();
@@ -1509,7 +1529,7 @@ fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 
             let _ = tx.send(answer);
         })
     }));
-    rx.recv_timeout(deadline).ok()
+    rx.recv_timeout(deadline)
 }
 
 /// Runs the work and returns the delivery of its answer, which the runner makes only once it is idle again.

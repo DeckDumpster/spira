@@ -83,7 +83,8 @@ fn a_second_arrival_waits_only_to_its_own_deadline_and_the_worker_still_records_
         })
     };
     started_rx.recv().unwrap();
-    assert!(ledger.answer_in_time("r", Duration::from_millis(30), || panic!("a second arrival never runs the work")).is_none());
+    let second = ledger.answer_in_time("r", Duration::from_millis(30), || panic!("a second arrival never runs the work"));
+    assert!(matches!(second, Err(super::super::NoAnswer::Timeout)), "only a timeout is logged as a cut");
     release.send(()).unwrap();
     assert_eq!(first.join().unwrap().unwrap().stdout, "real");
     let replay = ledger.answer_in_time("r", Duration::from_secs(1), || panic!("a recorded answer is replayed, not run again")).unwrap();
@@ -103,6 +104,8 @@ fn an_empty_or_non_string_request_id_is_a_bad_request() {
 #[test_id(tysvjej)]
 #[test]
 fn a_retry_after_a_deadline_gets_the_workers_real_answer_and_the_note_exists_once() {
+    // Its cuts are logged: never into the log another test has pointed the environment at.
+    let _env = testkit::env_read();
     let r = rig(true, fifty_ms());
     let argv = ["content", "note", "sp-a", "x"];
     let first = send(&r.door, &argv, Some("req-1"));
@@ -191,7 +194,7 @@ fn a_refusal_that_outlived_its_send_is_given_to_the_next_one_before_it_is_judged
         release_rx.recv().unwrap();
         refusal()
     });
-    assert!(cut.is_none(), "the judging outlived the send");
+    assert!(cut.is_err(), "the judging outlived the send");
     release.send(()).unwrap();
     assert!(ledger.await_done("r", Duration::from_secs(5)));
     let late = ledger.answer_in_time("r", Duration::from_secs(1), || panic!("the stored refusal is owed to this send")).unwrap();

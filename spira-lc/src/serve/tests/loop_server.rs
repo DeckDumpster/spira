@@ -110,6 +110,7 @@ fn one_answer(mut s: UnixStream) -> (i64, String) {
 #[test_id(t7a5hs0)]
 #[test]
 fn with_the_show_work_blocked_list_live_is_still_answered() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let gate = Gate::closed();
     let (started, began) = std::sync::mpsc::channel::<()>();
@@ -132,6 +133,7 @@ fn with_the_show_work_blocked_list_live_is_still_answered() {
 #[test_id(ty6elsd)]
 #[test]
 fn a_refused_queue_answers_every_request_once_and_counts_the_refusals() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let gate = Gate::closed();
     let held = gate.clone();
@@ -147,6 +149,7 @@ fn a_refused_queue_answers_every_request_once_and_counts_the_refusals() {
 #[test_id(t49uqze)]
 #[test]
 fn a_refused_request_is_resubmitted_when_a_job_completes_and_gets_its_real_answer() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let gate = Gate::closed();
     let (started, began) = std::sync::mpsc::channel::<()>();
@@ -172,6 +175,7 @@ fn a_refused_request_is_resubmitted_when_a_job_completes_and_gets_its_real_answe
 #[test_id(tbmapcq)]
 #[test]
 fn a_request_sent_one_byte_at_a_time_is_answered() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = running(work_that(|_| {}), 1, 1, Duration::from_secs(30), DRAIN_BOUND);
     let mut s = UnixStream::connect(&server.path).unwrap();
@@ -187,6 +191,7 @@ fn a_request_sent_one_byte_at_a_time_is_answered() {
 #[test_id(t39i51s)]
 #[test]
 fn no_proper_prefix_of_a_request_is_a_whole_request() {
+    let _env = testkit::env_read();
     let wire = "{\"argv\":[\"show\",\"sp-x\"],\"len\":3}\nabc";
     for end in 0..wire.len() {
         assert!(matches!(crate::serve_loop::parse(&wire.as_bytes()[..end], false), crate::serve_loop::Parsed::Need), "{end} bytes");
@@ -197,6 +202,7 @@ fn no_proper_prefix_of_a_request_is_a_whole_request() {
 #[test_id(tz0udm7)]
 #[test]
 fn a_verb_other_than_show_and_list_live_is_answered_exit_2_naming_the_two() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = running(work_that(|_| panic!("no work runs for a refused verb")), 1, 1, Duration::from_secs(30), DRAIN_BOUND);
     for line in [r#"["history","sp-x"]"#, r#"["list","--state","READY"]"#, r#"[]"#] {
@@ -207,6 +213,7 @@ fn a_verb_other_than_show_and_list_live_is_answered_exit_2_naming_the_two() {
 #[test_id(t79dwui)]
 #[test]
 fn on_sigterm_the_loop_takes_its_socket_away_and_answers_what_it_cannot_wait_for() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut server = running(work_that(|_| {}), 1, 1, Duration::from_secs(30), Duration::from_millis(100));
     let mut idle = UnixStream::connect(&server.path).unwrap();
@@ -222,6 +229,7 @@ fn on_sigterm_the_loop_takes_its_socket_away_and_answers_what_it_cannot_wait_for
 #[test_id(t1vj3u8)]
 #[test]
 fn loop_socket_is_split_from_the_arguments_and_must_name_a_path() {
+    let _env = testkit::env_read();
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(split_loop_socket(&words(&["a.sock", "--loop-socket", "b.sock"])), Ok((words(&["a.sock"]), Some("b.sock".to_string()))));
     assert_eq!(split_loop_socket(&words(&["a.sock"])), Ok((words(&["a.sock"]), None)));
@@ -232,6 +240,7 @@ fn loop_socket_is_split_from_the_arguments_and_must_name_a_path() {
 #[test_id(ta2fg2i)]
 #[test]
 fn a_refused_span_job_is_counted_in_spilled_total() {
+    let _env = testkit::env_read();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let gate = Gate::closed();
     let (started, began) = std::sync::mpsc::channel::<()>();
@@ -251,4 +260,30 @@ fn a_refused_span_job_is_counted_in_spilled_total() {
         assert!(Instant::now() < until, "the span job the full queue refused was not counted"); // clock-safe: caps the wait for the refusal counter
         std::thread::yield_now();
     }
+}
+
+#[test_id(tyovlnk)]
+#[test]
+fn a_request_the_loop_cuts_at_its_deadline_is_logged_with_the_cut_shape() {
+    let dir = testkit::TempDir::new("lc-loop-cut-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let gate = Gate::closed();
+    let held = gate.clone();
+    let server = running(work_that(move |_| held.wait()), 2, 4, Duration::from_millis(50), DRAIN_BOUND).releasing(&gate);
+    assert_eq!(one_answer(send(&server.path, r#"["show","sp-held"]"#)), (2, spira_store::lc_call::DEADLINE_ANSWER.to_string()));
+    let mut polls = 0;
+    // The line is written by a job that follows the answer; the file is the signal it ran.
+    let line = loop {
+        match std::fs::read_to_string(&log) {
+            Ok(text) if text.ends_with('\n') => break text,
+            _ => {}
+        }
+        polls += 1;
+        assert!(polls < 3_000, "no request line in {}", log.display());
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on
+    };
+    let fields: Vec<&str> = line.trim_end().split('\t').collect();
+    assert_eq!((fields[1], fields[4]), ("show", "REQUEST-CUT"), "{line}");
 }
