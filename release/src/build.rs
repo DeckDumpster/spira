@@ -1,6 +1,5 @@
 //! `release build <commit>` (DESIGN.md "build").
 
-use crate::artifacts::{self, Dav, Fetched};
 use crate::config::Config;
 use crate::fsutil;
 use crate::git::Git;
@@ -64,15 +63,6 @@ pub struct BuildOpts<'a> {
     /// commit) instead of running cargo (law-deploy-the-tested-artifacts). The caller vouches
     /// that it holds `<commit>`'s build; the same every-declared-binary rule applies.
     pub bin_dir: Option<PathBuf>,
-    /// The shared artifact store: a cargo build is first looked up by the tree's identity and,
-    /// when it does run, stored (DESIGN.md "artifacts"). `None` builds as before.
-    pub artifacts: Option<ArtifactStore<'a>>,
-}
-
-pub struct ArtifactStore<'a> {
-    pub dav: &'a dyn Dav,
-    /// [`artifacts::toolchain_id`] of the compiler a build here would use.
-    pub toolchain: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -117,27 +107,24 @@ impl PhaseTimer {
     }
 }
 
-fn release_ops(sha: &str, build: &Phase, publish: Option<&Phase>) -> Vec<spira_otel::ops::Op> {
-    let op = |phase: &str, p: &Phase, result: &str| spira_otel::ops::Op {
+fn release_ops(sha: &str, build: &Phase) -> Vec<spira_otel::ops::Op> {
+    vec![spira_otel::ops::Op {
         operation: "release-build".into(),
-        phase: Some(phase.into()),
+        phase: Some("build".into()),
         subject: sha.into(),
         repo: None,
-        start: p.start,
-        duration: p.duration,
-        result: result.into(),
-        cost: p.cost.clone(),
+        start: build.start,
+        duration: build.duration,
+        result: if build.ok { "ok" } else { "failed" }.into(),
+        cost: build.cost.clone(),
         tests: None,
         place: None,
-    };
-    let mut ops = vec![op("build", build, if build.ok { "ok" } else { "failed" })];
-    ops.extend(publish.map(|p| op("publish", p, if p.ok { "stored" } else { "not-stored" })));
-    ops
+    }]
 }
 
-fn emit_phases(cfg: &Config, sha: &str, build: &Phase, publish: Option<&Phase>) {
+fn emit_phases(cfg: &Config, sha: &str, build: &Phase) {
     if let Some(run) = &cfg.run {
-        for op in release_ops(sha, build, publish) {
+        for op in release_ops(sha, build) {
             spira_otel::ops::emit(run, "release", &op);
         }
     }
@@ -183,74 +170,21 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
             (d.clone(), Cleanup(None))
         }
         None => {
-            let key = match &o.artifacts {
-                Some(a) => Some((artifacts::key(&git.tree(o.repo, &sha)?, &a.toolchain), a)),
-                None => None,
-            };
-            let fetched = match &key {
-                Some((k, a)) => {
-                    let scratch = artifacts::scratch_dir(&cfg.releases, "fetch")?;
-                    let into = scratch.join("bin");
-                    match artifacts::fetch(a.dav, k, &into, &scratch) {
-                        Fetched::Hit => {
-                            eprintln!("release: artifacts: hit {k} — {sha} takes its binaries from the store (no cargo build)");
-                            Some((into, Cleanup(Some(scratch))))
-                        }
-                        Fetched::Miss(why) => {
-                            eprintln!("release: artifacts: miss {k} ({why})");
-                            let _ = fsutil::remove_tree(&scratch);
-                            None
-                        }
-                    }
+            let (target, guard) = match (&o.target_dir, &cfg.run) {
+                (Some(t), _) => (t.clone(), Cleanup(None)),
+                (None, Some(run)) => (run.join("release").join("target"), Cleanup(None)),
+                (None, None) => {
+                    let t = cfg.releases.join(format!(".target-{pid}"));
+                    (t.clone(), Cleanup(Some(t)))
                 }
-                None => None,
             };
-            match fetched {
-                Some(hit) => hit,
-                None => {
-                    let (target, guard) = match (&o.target_dir, &cfg.run) {
-                        (Some(t), _) => (t.clone(), Cleanup(None)),
-                        (None, Some(run)) => (run.join("release").join("target"), Cleanup(None)),
-                        (None, None) => {
-                            let t = cfg.releases.join(format!(".target-{pid}"));
-                            (t.clone(), Cleanup(Some(t)))
-                        }
-                    };
-                    fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
-                    eprintln!("release: building {sha} (target {})", target.display());
-                    let timer = PhaseTimer::start();
-                    let built = cargo.build(&stage, &target);
-                    let build_phase = timer.finish(built.is_ok());
-                    if built.is_err() {
-                        emit_phases(cfg, &sha, &build_phase, None);
-                    }
-                    built?;
-                    let out = target.join("release");
-                    let mut publish_phase = None;
-                    if let Some((k, a)) = &key {
-                        let tree = match git.tree(o.repo, &sha) {
-                            Ok(t) => t,
-                            Err(e) => {
-                                emit_phases(cfg, &sha, &build_phase, None);
-                                return Err(e);
-                            }
-                        };
-                        let timer = PhaseTimer::start();
-                        let stored = artifacts::scratch_dir(&cfg.releases, "put").and_then(|s| {
-                            let r = artifacts::publish(a.dav, k, &tree, &a.toolchain, &out, &s);
-                            let _ = fsutil::remove_tree(&s);
-                            r
-                        });
-                        publish_phase = Some(timer.finish(stored.is_ok()));
-                        match stored {
-                            Ok(()) => eprintln!("release: artifacts: stored {k}"),
-                            Err(e) => eprintln!("release: artifacts: not stored ({e})"),
-                        }
-                    }
-                    emit_phases(cfg, &sha, &build_phase, publish_phase.as_ref());
-                    (out, guard)
-                }
-            }
+            fs::create_dir_all(&target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+            eprintln!("release: building {sha} (target {})", target.display());
+            let timer = PhaseTimer::start();
+            let built = cargo.build(&stage, &target);
+            emit_phases(cfg, &sha, &timer.finish(built.is_ok()));
+            built?;
+            (target.join("release"), guard)
         }
     };
 
@@ -380,14 +314,13 @@ mod op_tests {
         Phase { start: SystemTime::UNIX_EPOCH, duration: Duration::from_secs(2), ok, cost: None }
     }
 
-    #[test_id(tz2ghvg)]
+    #[test_id(tibegbe)]
     #[test]
-    fn a_cache_miss_with_a_key_sends_a_build_and_a_publish_record_and_a_failed_build_only_the_build() {
-        let ops = release_ops("abc123", &phase(true), Some(&phase(false)));
-        let seen: Vec<_> = ops.iter().map(|o| (o.operation.as_str(), o.phase.as_deref().unwrap(), o.subject.as_str(), o.result.as_str())).collect();
-        assert_eq!(seen, [("release-build", "build", "abc123", "ok"), ("release-build", "publish", "abc123", "not-stored")]);
-        let ops = release_ops("abc123", &phase(false), None);
-        assert_eq!(ops.len(), 1);
-        assert_eq!(ops[0].result, "failed");
+    fn a_cargo_build_sends_one_build_record_carrying_its_result() {
+        for (ok, result) in [(true, "ok"), (false, "failed")] {
+            let ops = release_ops("abc123", &phase(ok));
+            let seen: Vec<_> = ops.iter().map(|o| (o.operation.as_str(), o.phase.as_deref().unwrap(), o.subject.as_str(), o.result.as_str())).collect();
+            assert_eq!(seen, [("release-build", "build", "abc123", result)]);
+        }
     }
 }

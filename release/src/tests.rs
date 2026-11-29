@@ -3,7 +3,6 @@
 //! host's systemd or runs cargo: `FakeGit`, `FakeCargo` and `FakeSystemctl` stand in.
 
 use crate::activate;
-use crate::artifacts;
 use crate::config::{Config, Env, Flags, Registered};
 use crate::config_delta;
 use crate::fsutil;
@@ -89,9 +88,6 @@ impl Git for FakeGit {
         } else {
             Err(format!("{rev} is not a commit"))
         }
-    }
-    fn tree(&self, _repo: &Path, sha: &str) -> Result<String, String> {
-        Ok(format!("tree-of-{sha}"))
     }
     fn archive(&self, _repo: &Path, sha: &str, into: &Path) -> Result<(), String> {
         let members = match (self.validator, self.unit_ensure) {
@@ -859,6 +855,61 @@ fn a_failed_restart_puts_the_superseded_hotfix_record_back() {
     assert_eq!(fs::read_to_string(w.cfg.state_dir().unwrap().join("hotfix")).unwrap(), STANDING_HOTFIX);
 }
 
+// ---------------------------------------------------------------- build
+
+/// A cargo that records the target directory it was given and leaves `tool` there, or fails.
+struct FakeCargo {
+    targets: RefCell<Vec<PathBuf>>,
+    fails: bool,
+}
+
+impl crate::build::Cargo for FakeCargo {
+    fn build(&self, _tree: &Path, target: &Path) -> Result<(), String> {
+        self.targets.borrow_mut().push(target.to_path_buf());
+        if self.fails {
+            return Err("cargo said no".into());
+        }
+        exe(&target.join("release/tool"), "#!/bin/sh\n# cargo's\n");
+        Ok(())
+    }
+}
+
+fn build_a(w: &World, cargo: &FakeCargo, bin_dir: Option<PathBuf>) -> Result<crate::build::Built, String> {
+    let o = crate::build::BuildOpts { repo: Path::new("repo"), commit: A, target_dir: None, system_dirs: Vec::new(), bin_dir };
+    crate::build::build(&w.cfg, &w._git, cargo, &o)
+}
+
+#[test_id(tvid6zu)]
+#[test]
+fn a_build_without_a_bin_dir_releases_what_cargo_built_in_the_run_target() {
+    let w = World::with_git(FakeGit::default());
+    let cargo = FakeCargo { targets: RefCell::default(), fails: false };
+    let built = build_a(&w, &cargo, None).unwrap();
+    assert_eq!(*cargo.targets.borrow(), [w.cfg.run.as_ref().unwrap().join("release/target")]);
+    assert_eq!(fs::read_to_string(built.dir.join("bin/tool")).unwrap(), "#!/bin/sh\n# cargo's\n");
+}
+
+#[test_id(t1nfx76)]
+#[test]
+fn a_failed_cargo_build_is_returned_and_leaves_no_release() {
+    let w = World::with_git(FakeGit::default());
+    let cargo = FakeCargo { targets: RefCell::default(), fails: true };
+    assert_eq!(build_a(&w, &cargo, None).unwrap_err(), "cargo said no");
+    assert_eq!(fs::read_dir(&w.cfg.releases).unwrap().count(), 0);
+}
+
+#[test_id(t06bnft)]
+#[test]
+fn a_build_with_a_bin_dir_releases_those_binaries_and_runs_no_cargo() {
+    let w = World::with_git(FakeGit::default());
+    let tested = w._sb.p().join("tested");
+    exe(&tested.join("tool"), "#!/bin/sh\n# tested\n");
+    let cargo = FakeCargo { targets: RefCell::default(), fails: true };
+    let built = build_a(&w, &cargo, Some(tested)).unwrap();
+    assert!(cargo.targets.borrow().is_empty());
+    assert_eq!(fs::read_to_string(built.dir.join("bin/tool")).unwrap(), "#!/bin/sh\n# tested\n");
+}
+
 // ---------------------------------------------------------------- prune
 
 // ---------------------------------------------------------------- config
@@ -1240,19 +1291,6 @@ fn a_release_whose_two_changes_each_retire_a_key_in_their_own_fragment_loads_bot
     file(&tree.join("spira/config-delta.d/sp-d.toml"), "[spira]\nk = 3\n");
     let e = config_delta::load(&tree).unwrap_err();
     assert!(e.contains("sp-c.toml") && e.contains("sp-d.toml"), "{e}");
-}
-
-const TC: &str = "1.99.0 abc";
-
-#[test_id(tdp7d65)]
-#[test]
-fn the_manifest_round_trips_and_the_key_names_tree_and_toolchain() {
-    let m = artifacts::Manifest { key: "k".into(), tree: "t".into(), toolchain: TC.into(), tarball_sha256: "s".into(), tarball_bytes: 7, files: vec![("a".into(), "h1".into()), ("b".into(), "h2".into())] };
-    assert_eq!(artifacts::Manifest::parse(&m.render()).unwrap(), m);
-    assert_eq!(artifacts::key("t1", "deadbeef 1.99.0"), "55ff5d54bdd1a52763970e49c935c72df12820f8369f1e5d6ca4f4b1c2f56561", "the round VM's bash computes this same value");
-    assert_ne!(artifacts::key("t1", TC), artifacts::key("t2", TC));
-    assert_ne!(artifacts::key("t1", TC), artifacts::key("t1", "1.100.0 def"));
-    assert_eq!(artifacts::toolchain_id("rustc 1.99.0 (abc 2026)\nbinary: rustc\ncommit-hash: deadbeef\nrelease: 1.99.0\nhost: x\n"), "deadbeef 1.99.0");
 }
 
 #[test_id(talreuc)]
