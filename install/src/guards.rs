@@ -252,22 +252,6 @@ pub fn db_git_guard(db: &str, own_repo_remotes: &[String], ancestor_git_dir: Opt
     Ok(())
 }
 
-/// `_seed_when`: when phase 3 should run `seed.sh` — "now" unless the database already
-/// existed and its server is not yet up, in which case it defers to phase 4.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeedWhen {
-    Now,
-    Defer,
-}
-
-pub fn seed_when(fresh: bool, server_up: bool) -> SeedWhen {
-    if fresh || server_up {
-        SeedWhen::Now
-    } else {
-        SeedWhen::Defer
-    }
-}
-
 /// The beads store is always a server's: with no data directory there is no server to create it
 /// on, so install refuses by the key's name.
 pub fn require_dolt_data(dolt_data: Option<&str>) -> Result<String, String> {
@@ -426,14 +410,6 @@ mod tests {
         assert!(db_git_guard("db", &["origin".to_string()], Some("checkout")).unwrap_err().contains("remote"));
         assert!(db_git_guard("db", &[], Some("checkout")).unwrap_err().contains("checkout"));
         assert!(db_git_guard("db", &[], None).is_ok());
-    }
-
-    #[test_id(t3xr4jb)]
-    #[test]
-    fn seed_when_defers_only_for_an_existing_database_whose_server_is_down() {
-        assert_eq!(seed_when(true, false), SeedWhen::Now); // fresh always seeds now
-        assert_eq!(seed_when(false, true), SeedWhen::Now); // server already up
-        assert_eq!(seed_when(false, false), SeedWhen::Defer);
     }
 }
 

@@ -45,6 +45,11 @@ name = "metrics_stack"
 path = "tests/metrics_stack.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "seed"
+path = "tests/seed.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["lifecycle/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration"]
 [dependencies]

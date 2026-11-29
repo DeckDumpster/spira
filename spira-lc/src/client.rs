@@ -14,6 +14,9 @@ use std::time::Duration;
 
 /// law-calls-have-deadlines: a client waits at most 5 s; the service stops at 3 s.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a refused or absent socket is waited for: short of the 5 s a caller bounds this
+/// process by, or it is killed before it can say the store is not running.
+const NOT_RUNNING_WAIT: Duration = Duration::from_secs(4);
 /// The repair sweeps, which the service bounds at the query deadline, not 3 s.
 // batch-job: a sweep, bounded by the service's query deadline plus the reply.
 const BATCH_TIMEOUT: Duration = Duration::from_secs(12);
@@ -71,11 +74,11 @@ pub(crate) fn forward(socket_path: &str, args: &[String]) -> (i32, String) {
 }
 
 /// One request with `stdin` as its body; the answer's stdout and stderr apart. A refused or
-/// absent socket is waited for as long as the call's own limit.
+/// absent socket is waited for [`NOT_RUNNING_WAIT`].
 pub(crate) fn forward_with(socket_path: &str, args: &[String], stdin: Option<&str>) -> (i32, String, String) {
     let batch = args.first().is_some_and(|v| crate::composed::SWEEPS.contains(&v.as_str()));
     let limit = if batch { BATCH_TIMEOUT } else { TIMEOUT };
-    forward_within(socket_path, args, stdin, limit, limit)
+    forward_within(socket_path, args, stdin, limit, NOT_RUNNING_WAIT)
 }
 
 fn forward_within(socket_path: &str, args: &[String], stdin: Option<&str>, limit: Duration, not_running_wait: Duration) -> (i32, String, String) {
@@ -152,6 +155,14 @@ mod tests {
         let (code, out) = super::super::forward(path.to_str().unwrap(), &["show".to_string(), "sp-x".to_string()]);
         assert_eq!(code, 2, "{out}");
         assert!(out.starts_with("cannot tell") && out.contains("not answering") && out.contains(path.to_str().unwrap()), "names the socket: {out}");
+    }
+
+    #[test_id(t6rkenw)]
+    #[test]
+    fn a_store_not_running_is_said_before_a_callers_own_bound_cuts_the_client() {
+        let bound = std::time::Duration::from_secs(spira_config::bounded::CALL_TIMEOUT_SECS.parse().unwrap());
+        // The margin is the client's own start: config resolution ahead of the first connect.
+        assert!(super::super::NOT_RUNNING_WAIT + std::time::Duration::from_secs(1) <= bound);
     }
 
     #[test_id(txaf0bp)]
