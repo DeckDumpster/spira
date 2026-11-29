@@ -5,7 +5,7 @@ use rusqlite::params;
 use serde_json::Value;
 use state_store::{events_key, Backend, Result};
 
-use crate::{db, exec, lock, SqliteBackend};
+use crate::{db, exec, SqliteBackend};
 
 const CANDIDATES: &str = "SELECT substr(CAST(key AS TEXT), 11) FROM latest
     WHERE key >= CAST('lifecycle/' AS BLOB) AND key < CAST('lifecycle0' AS BLOB)
@@ -19,7 +19,7 @@ const CANDIDATES: &str = "SELECT substr(CAST(key AS TEXT), 11) FROM latest
 const PAGE: usize = 500;
 
 fn candidates(b: &SqliteBackend) -> Result<Vec<String>> {
-    let w = lock(&b.0.writer);
+    let w = b.0.writer.lock();
     let mut stmt = w.conn.prepare(CANDIDATES).map_err(db)?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
     rows.collect::<std::result::Result<_, _>>().map_err(db)
@@ -92,7 +92,7 @@ pub(crate) fn fill(b: &SqliteBackend) -> Result<Vec<String>> {
         }
     }
     {
-        let mut w = lock(&b.0.writer);
+        let mut w = b.0.writer.lock();
         let tx = w.conn.transaction().map_err(db)?;
         for (id, at) in &found {
             let key = format!("lifecycle/{id}");

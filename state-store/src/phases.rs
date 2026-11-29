@@ -3,9 +3,11 @@
 //! so the gc, the shipper and the sweep, which are never tracked, pay one thread-local read.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use runtime::ports::Clock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -202,19 +204,19 @@ thread_local! {
     static HOLDER: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-/// Clears the thread's holder label when dropped.
-pub struct HolderScope;
+/// Puts back the thread's earlier holder label when dropped.
+pub struct HolderScope(Option<(String, String)>);
 
 impl Drop for HolderScope {
     fn drop(&mut self) {
-        HOLDER.with(|h| *h.borrow_mut() = None);
+        let earlier = self.0.take();
+        HOLDER.with(|h| *h.borrow_mut() = earlier);
     }
 }
 
 /// Names this thread, to whoever reports a lock it holds, as `verb` called by `caller`.
 pub fn holder_scoped(verb: &str, caller: &str) -> HolderScope {
-    HOLDER.with(|h| *h.borrow_mut() = Some((verb.to_string(), caller.to_string())));
-    HolderScope
+    HolderScope(HOLDER.with(|h| h.borrow_mut().replace((verb.to_string(), caller.to_string()))))
 }
 
 /// The thread's `(verb, caller)`; `unlabelled` when nothing named it.
@@ -347,6 +349,62 @@ pub fn set_wal_over_line(over: bool) {
 
 pub fn wal_over_line() -> bool {
     WAL_OVER_LINE.load(Ordering::SeqCst)
+}
+
+/// Who holds, or held, the store's single writer, and for how long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriterHold {
+    pub verb: String,
+    pub caller: String,
+    pub held: Duration,
+}
+
+/// One taking of the writer, as [`writer_taken`] stamped it.
+#[derive(Clone)]
+pub struct WriterStamp {
+    taking: u64,
+    verb: String,
+    caller: String,
+    clock: Arc<dyn Clock>,
+    since_ms: u64,
+}
+
+impl WriterStamp {
+    fn hold(&self) -> WriterHold {
+        let held = Duration::from_millis(self.clock.now_ms().saturating_sub(self.since_ms));
+        WriterHold { verb: self.verb.clone(), caller: self.caller.clone(), held }
+    }
+}
+
+static WRITER_TAKINGS: AtomicU64 = AtomicU64::new(0);
+static WRITER_HELD: Mutex<Option<WriterStamp>> = Mutex::new(None);
+
+fn writer_held() -> std::sync::MutexGuard<'static, Option<WriterStamp>> {
+    WRITER_HELD.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Records this thread, by [`holder`], as the writer's holder from now on `clock`. Per process:
+/// only the store the process serves from may stamp.
+pub fn writer_taken(clock: Arc<dyn Clock>) -> WriterStamp {
+    let (verb, caller) = holder();
+    let since_ms = clock.now_ms();
+    let stamp = WriterStamp { taking: WRITER_TAKINGS.fetch_add(1, Ordering::SeqCst), verb, caller, clock, since_ms };
+    *writer_held() = Some(stamp.clone());
+    stamp
+}
+
+/// Ends `stamp`'s hold and returns it. A later taker's stamp is left in place.
+pub fn writer_released(stamp: &WriterStamp) -> WriterHold {
+    let mut slot = writer_held();
+    if slot.as_ref().is_some_and(|s| s.taking == stamp.taking) {
+        *slot = None;
+    }
+    stamp.hold()
+}
+
+/// The writer's holder now, `held` as of this call.
+pub fn writer_holder() -> Option<WriterHold> {
+    writer_held().as_ref().map(WriterStamp::hold)
 }
 
 /// Records one read transaction's own duration and how it ended; nothing when no recorder is installed.
@@ -529,6 +587,17 @@ mod tests {
         let s = rec.snapshot();
         assert_eq!((s.content_query_max_us, s.content_query_max_shape.as_str(), built.get()), (900, "b", 2));
         record_content_statement(Duration::from_micros(1), || unreachable!("no recorder installed"));
+    }
+
+    #[test_id(taoh0c1)]
+    #[test]
+    fn a_nested_holder_label_gives_the_thread_back_the_outer_one() {
+        let _outer = holder_scoped("sweep", "lc-serve");
+        {
+            let _inner = holder_scoped("stay-tally", "");
+            assert_eq!(holder().0, "stay-tally");
+        }
+        assert_eq!(holder(), ("sweep".to_string(), "lc-serve".to_string()));
     }
 
     #[test_id(t0pt99i)]

@@ -32,11 +32,11 @@ mod drains;
 mod migrations;
 pub mod outbox;
 pub mod relayout;
+mod writer;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::TryLockError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,8 @@ const SCHEMA: &[&str] = &[
 ];
 
 pub use migrations::MIGRATIONS;
+pub use writer::WriterHoldReport;
+use writer::WriterLock;
 
 /// How many schema migrations this binary knows: what a store's `user_version` is checked
 /// against (law-pin-by-migration-count).
@@ -177,10 +179,10 @@ struct RestartTerms<'a> {
 /// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
 /// The hold is timed on `clock`, the one the readers' deadlines run on.
-fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
+fn restart_wal(writer: &WriterLock, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
     let RestartTerms { clock, max_read_ms, line, queued } = *terms;
     queued.fetch_add(1, Ordering::SeqCst);
-    let first = lock(writer);
+    let first = writer.lock();
     queued.fetch_sub(1, Ordering::SeqCst);
     let started = clock.now_ms();
     let (mut pass, page_size) = truncate(&first)?;
@@ -206,11 +208,7 @@ fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -
             }
         }
         std::thread::sleep(RESTART_POLL);
-        let w = match writer.try_lock() {
-            Ok(w) => w,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => continue,
-        };
+        let Some(w) = writer.try_lock() else { continue };
         pass = truncate(&w)?.0;
         if !pass.busy {
             return Ok((pass, forced));
@@ -234,7 +232,7 @@ fn truncate(w: &Writer) -> std::result::Result<(Checkpoint, u64), String> {
 /// does not lose it), then the TRUNCATE restart.
 fn checkpoint_step(
     conn: &Connection,
-    writer: &Mutex<Writer>,
+    writer: &WriterLock,
     gate: &Mutex<()>,
     terms: &RestartTerms,
     passive: bool,
@@ -333,7 +331,7 @@ impl Checkpointer {
     fn run(
         &self,
         conn: Connection,
-        writer: Arc<Mutex<Writer>>,
+        writer: Arc<WriterLock>,
         gate: Arc<Mutex<()>>,
         path: &Path,
         metrics: Option<spira_otel::metrics::MetricsSink>,
@@ -462,6 +460,9 @@ pub struct Options {
     /// Drain on the store's own thread rather than inside the commit. For a process that outlives
     /// its commits: one that exits at once would leave their drains undone.
     pub drain_on_own_thread: bool,
+    /// Where holds of the writer are reported, and with it whether this store stamps
+    /// [`state_store::phases::writer_holder`]. Only the store a process serves from takes one.
+    pub writer_holds: Option<WriterHoldReport>,
     /// Where the checkpointer reports its gauge; `None` reports nowhere.
     pub metrics: Option<spira_otel::metrics::MetricsSink>,
 }
@@ -491,6 +492,7 @@ impl Default for Options {
             wal_line_bytes: WAL_LINE_BYTES,
             drain_probe: None,
             drain_on_own_thread: false,
+            writer_holds: None,
             metrics: None,
         }
     }
@@ -539,7 +541,7 @@ pub struct SqliteBackend(Arc<Inner>);
 
 struct Inner {
     path: PathBuf,
-    writer: Arc<Mutex<Writer>>,
+    writer: Arc<WriterLock>,
     read_gate: Arc<Mutex<()>>,
     readers: Vec<Reader>,
     next_reader: AtomicUsize,
@@ -1387,14 +1389,17 @@ impl SqliteBackend {
         checkpoint_conn.busy_timeout(Duration::ZERO).map_err(db)?;
         let metrics = opts.metrics;
         let max_read_ms = Arc::new(AtomicU64::new(opts.max_read_ms));
-        let writer = Arc::new(Mutex::new(Writer { conn }));
+        let writer = Arc::new(WriterLock::new(Writer { conn }, opts.clock.clone(), opts.writer_holds));
         let read_gate = Arc::new(Mutex::new(()));
         let thread = {
             let c = checkpointer.clone();
             let (w, g, p, mr) = (writer.clone(), read_gate.clone(), path.to_path_buf(), max_read_ms.clone());
             std::thread::Builder::new()
                 .name("sqlite-checkpoint".into())
-                .spawn(move || c.run(checkpoint_conn, w, g, &p, metrics, mr))
+                .spawn(move || {
+                    let _holder = phases::holder_scoped("sqlite-checkpoint", "");
+                    c.run(checkpoint_conn, w, g, &p, metrics, mr)
+                })
                 .map_err(|e| Error::Backend(format!("{}: the checkpointer: {e}", path.display())))?
         };
         let drains = Arc::new(drains::Drains {
@@ -1421,7 +1426,10 @@ impl SqliteBackend {
                 let (d, w, wall, p) = (drains.clone(), writer.clone(), opts.wall.clone(), path.to_path_buf());
                 std::thread::Builder::new()
                     .name("sqlite-drain".into())
-                    .spawn(move || d.run(w, wall, p))
+                    .spawn(move || {
+                        let _holder = phases::holder_scoped("sqlite-drain", "");
+                        d.run(w, wall, p)
+                    })
                     .map_err(|e| Error::Backend(format!("{}: the drain thread: {e}", path.display())))
             })
             .transpose()?;
@@ -1519,7 +1527,7 @@ impl SqliteBackend {
 
     /// How many schema migrations this store has applied (`PRAGMA user_version`).
     pub fn schema_migrations(&self) -> Result<usize> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let n: i64 = w
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -1528,12 +1536,12 @@ impl SqliteBackend {
     }
 
     pub fn synchronous(&self) -> Result<i64> {
-        lock(&self.0.writer).conn.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(db)
+        self.0.writer.lock().conn.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(db)
     }
 
     /// The recorded jumps that end after `after` and start at or before `through`, in order.
     pub fn jumps(&self, after: u64, through: u64) -> Result<Vec<(u64, u64)>> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let mut st = w
             .conn
             .prepare_cached("SELECT from_main, to_main FROM jumps WHERE to_main > ?1 AND from_main <= ?2 ORDER BY from_main")
@@ -1547,7 +1555,7 @@ impl SqliteBackend {
     /// Records a jump from the current head to `through`: a restore replaying one the original
     /// store took. Err when `from` is not the head plus one.
     pub fn jump(&self, from: u64, through: u64) -> Result<()> {
-        let mut w = lock(&self.0.writer);
+        let mut w = self.0.writer.lock();
         let head = self.0.head.load(Ordering::SeqCst);
         if from != head + 1 {
             return Err(Error::Backend(format!("a jump from {from} does not follow the head {head}")));
@@ -1608,7 +1616,7 @@ impl SqliteBackend {
 
     /// `journal_mode` and `synchronous` as the writer connection reads them back.
     pub fn pragmas(&self) -> Result<(String, i64)> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let mode: String = w
             .conn
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
@@ -1629,7 +1637,7 @@ impl SqliteBackend {
 
     /// A TRUNCATE checkpoint on the writer connection; it never waits for a reader.
     pub fn checkpoint(&self) -> Result<Checkpoint> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         w.conn
             .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
             .and_then(|mut s| {
@@ -1725,7 +1733,7 @@ impl SqliteBackend {
         rev: u64,
         items: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Result<()> {
-        let mut w = lock(&self.0.writer);
+        let mut w = self.0.writer.lock();
         let tx = w
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1764,7 +1772,7 @@ impl SqliteBackend {
 
     /// The names of the `latest` columns a row is stored in: every one that is not generated.
     pub fn latest_columns(&self) -> Result<Vec<String>> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let mut s = w.conn.prepare("SELECT name FROM pragma_table_xinfo('latest') WHERE hidden = 0 ORDER BY cid").map_err(db)?;
         let names = s.query_map([], |r| r.get(0)).map_err(db)?;
         names.collect::<std::result::Result<_, _>>().map_err(db)
@@ -1779,7 +1787,7 @@ impl SqliteBackend {
         jumps: &[(u64, u64)],
         rows: impl IntoIterator<Item = Result<StoredRow>>,
     ) -> Result<()> {
-        let mut w = lock(&self.0.writer);
+        let mut w = self.0.writer.lock();
         let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
         let any: Option<i64> = tx
             .prepare_cached("SELECT 1 FROM latest LIMIT 1")
@@ -2268,7 +2276,7 @@ impl Backend for SqliteBackend {
     fn commit(&self, expect: u64, batch: &[Write]) -> Result<u64> {
         let waiting = Instant::now();
         self.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
-        let mut w = phases::time(Phase::WriterWait, || lock(&self.0.writer));
+        let mut w = phases::time(Phase::WriterWait, || self.0.writer.lock());
         self.0.drains.commits_waiting.fetch_sub(1, Ordering::SeqCst);
         let writer_wait = waiting.elapsed();
         let head = self.0.head.load(Ordering::SeqCst);
@@ -2730,7 +2738,7 @@ mod tests {
         let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
         let size = |c: &Connection| c.pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(size(&lock(&b.0.readers[0].conn)), -CACHE_KIB);
-        assert_eq!(size(&lock(&b.0.writer).conn), -CACHE_KIB);
+        assert_eq!(size(&b.0.writer.lock().conn), -CACHE_KIB);
     }
 
     #[test_id(trl1khk)]
@@ -3083,7 +3091,7 @@ mod tests {
     }
 
     fn count(b: &SqliteBackend, table: &str) -> i64 {
-        lock(&b.0.writer)
+        b.0.writer.lock()
             .conn
             .prepare(&format!("SELECT count(*) FROM {table}"))
             .and_then(|mut s| s.query_row([], |r| r.get(0)))
@@ -3111,7 +3119,7 @@ mod tests {
         let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
         b.commit(0, &[put_write("a", b"1", 1, None)]).unwrap();
         {
-            let w = lock(&b.0.writer);
+            let w = b.0.writer.lock();
             for sql in [
                 "PRAGMA foreign_keys = ON",
                 "CREATE TABLE p (id INTEGER PRIMARY KEY)",
@@ -3125,7 +3133,7 @@ mod tests {
         assert_eq!(b.head().unwrap(), 1);
         assert_eq!(lock(&b.0.history).newest(), 1, "the ring holds nothing above the head");
         assert_eq!(b.outbox_mains().unwrap(), [1], "nor does the outbox");
-        exec(&lock(&b.0.writer).conn, "DROP TRIGGER refuse", []).unwrap();
+        exec(&b.0.writer.lock().conn, "DROP TRIGGER refuse", []).unwrap();
         b.commit(1, &[put_write("a", b"3", 2, Some(Rev::new(1, 0)))]).unwrap();
         let log = b.log(0, 10).unwrap();
         let seen: Vec<_> = log.iter().map(|e| (e.rev.main, e.value.clone().unwrap())).collect();
@@ -3234,7 +3242,7 @@ mod tests {
     }
 
     fn plan(b: &SqliteBackend, sql: &str) -> Vec<String> {
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mut stmt = w.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let mut rows = stmt.raw_query();
         let mut out = Vec::new();
@@ -3323,7 +3331,7 @@ mod tests {
         assert!(b.version_usage_page(None, 1000).unwrap().prefixes.is_empty(), "a commit writes no version row");
         for (i, key) in ["a/old", "a/older", "b/old"].iter().enumerate() {
             exec(
-                &lock(&b.0.writer).conn,
+                &b.0.writer.lock().conn,
                 "INSERT INTO versions (key, main, sub, value, version) VALUES (?1, ?2, 0, X'01020304', 1)",
                 params![key.as_bytes(), i as i64 + 1],
             )
@@ -3384,7 +3392,7 @@ mod tests {
         let items: Vec<(String, Vec<u8>)> = (0..KEYS).map(|i| (format!("a/{i:03}"), vec![7; VALUE])).collect();
         b.bulk_load(1, items).unwrap();
         let overflow = {
-            let w = lock(&b.0.writer);
+            let w = b.0.writer.lock();
             exec(&w.conn, "INSERT INTO versions (key, main, sub, value, version) SELECT key, main, sub, value, 1 FROM latest", []).unwrap();
             let size: i64 = w.conn.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap();
             (KEYS * (VALUE / size as usize)) as u64
@@ -3649,7 +3657,7 @@ mod tests {
         assert_eq!(entered("deliveries/sp-a"), serde_json::json!({ "QUEUED": 10, "BATCHED": 30 }));
         assert_eq!(entered("deliveries/sp-b"), serde_json::json!({}));
         assert_eq!(entered("deliveries/sp-c/x"), serde_json::Value::Null, "not a delivery");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare(
@@ -3759,7 +3767,7 @@ mod tests {
         );
         assert_eq!(events("batches/spira/b-2"), serde_json::json!({ "fetched": [], "last_at": null }));
         assert_eq!(events("batches/spira/b-1/progress"), serde_json::Value::Null, "not a round");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare(
@@ -3828,7 +3836,7 @@ mod tests {
         assert_eq!(manual_hold("lifecycle/sp-a"), serde_json::json!({ "at": 30, "cause": "supersede-request", "detail": "sp-z" }));
         assert_eq!(manual_hold("lifecycle/sp-b"), serde_json::Value::Null, "unheld");
         assert_eq!(manual_hold("lifecycle/sp-c"), serde_json::Value::Null, "no manual hold");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare("SELECT count(*) FROM versions v JOIN latest l ON l.key = v.key AND l.main = v.main WHERE v.value IS NOT l.value")
@@ -3893,7 +3901,7 @@ mod tests {
         };
         assert_eq!(ask_since("lifecycle/sp-a"), serde_json::json!(30));
         assert_eq!(b.get("lifecycle/sp-b", 9).unwrap().unwrap().value, plain, "no Ask hold: byte-identical");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let (mirrored, ask_in_versions): (i64, i64) = w
             .conn
             .prepare("SELECT (SELECT count(*) FROM versions v JOIN latest l ON l.key = v.key AND l.main = v.main WHERE v.value IS NOT l.value),
@@ -3937,7 +3945,7 @@ mod tests {
                 ask_put(&state_store::events_key(m), events, None),
             ])
             .unwrap();
-            let in_main: i64 = lock(&b.0.writer)
+            let in_main: i64 = b.0.writer.lock()
                 .conn
                 .prepare("SELECT count(*) FROM latest WHERE key >= CAST('events/' AS BLOB) AND key < CAST('events0' AS BLOB)")
                 .and_then(|mut s| s.query_row([], |r| r.get(0)))
@@ -4108,7 +4116,7 @@ mod tests {
         assert_eq!(expires("intents/b"), now - HOUR + 24 * HOUR);
         let s = expires("telemetry/s");
         assert!(before + HOUR <= s && s <= after + HOUR, "{before} <= {s} <= {after} + 1h");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare(
