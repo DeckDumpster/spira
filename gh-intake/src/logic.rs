@@ -28,6 +28,21 @@ pub fn valid_priority(p: &str) -> bool {
     matches!(p, "0" | "1" | "2" | "3" | "4")
 }
 
+/// The hand run's [`Config`] from the keys `key` answers; `Err` is the exit code and the refusal.
+pub fn config_from(key: &dyn Fn(&str) -> Result<String, String>, dry_run: bool) -> Result<Config, (u8, String)> {
+    let required = |name: &str| key(name).map_err(|e| (1, e));
+    let repo = required("SPIRA_GH_INTAKE_REPO")?;
+    let scope = required("SPIRA_SCOPE_LABEL")?;
+    let skuld_label = required("SPIRA_SKULD_LABEL")?;
+    let bead_repo = required("SPIRA_GH_INTAKE_BEAD_REPO")?;
+    let priority = required("SPIRA_GH_INTAKE_PRIORITY")?;
+    if !valid_priority(&priority) {
+        return Err((2, format!("SPIRA_GH_INTAKE_PRIORITY is {priority} — it must be 0-4")));
+    }
+    let api = key("SPIRA_GH_INTAKE_API").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| GITHUB_API.to_string());
+    Ok(Config { repo, bead_repo, scope, skuld_label, priority, api, untrusted_label: UNTRUSTED_LABEL.to_string(), dry_run })
+}
+
 pub struct Report {
     pub out: Vec<String>,
     pub err: Vec<String>,

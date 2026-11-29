@@ -5,7 +5,7 @@
 //! closeout-pending` drains the closeouts the lifecycle store has recorded.
 
 use gh_intake::closeout::{self, Ctx, Deps};
-use gh_intake::logic::{self, Config};
+use gh_intake::logic;
 use gh_intake::real::{RealBd, RealGh, RealCloseouts, RealGit, RealHttp, RealLifecycle, RealMail, RealRepo, FileSeen, FileStamp};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -170,39 +170,14 @@ fn dispatch() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    macro_rules! cfg_or_refuse {
-        ($key:expr) => {
-            match spira_config::process::cfg($key) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("gh-intake: {e}");
-                    return ExitCode::from(1);
-                }
-            }
-        };
-    }
     let stand_in = mail_stand_in();
 
-    let repo = cfg_or_refuse!("SPIRA_GH_INTAKE_REPO");
-    let scope = cfg_or_refuse!("SPIRA_SCOPE_LABEL");
-    let skuld_label = cfg_or_refuse!("SPIRA_SKULD_LABEL");
-    let bead_repo = cfg_or_refuse!("SPIRA_GH_INTAKE_BEAD_REPO");
-    let priority = cfg_or_refuse!("SPIRA_GH_INTAKE_PRIORITY");
-    if !logic::valid_priority(&priority) {
-        eprintln!("gh-intake: SPIRA_GH_INTAKE_PRIORITY is {priority} — it must be 0-4");
-        return ExitCode::from(2);
-    }
-    let api = spira_config::process::cfg("SPIRA_GH_INTAKE_API").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| logic::GITHUB_API.to_string());
-
-    let cfg = Config {
-        repo,
-        bead_repo,
-        scope,
-        skuld_label,
-        priority,
-        api,
-        untrusted_label: logic::UNTRUSTED_LABEL.to_string(),
-        dry_run,
+    let cfg = match logic::config_from(&spira_config::process::cfg, dry_run) {
+        Ok(c) => c,
+        Err((code, why)) => {
+            eprintln!("gh-intake: {why}");
+            return ExitCode::from(code);
+        }
     };
 
     let http = RealHttp::from_broker();
