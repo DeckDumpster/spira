@@ -308,8 +308,8 @@ fn to_candidates(planned: Vec<reclaim::Candidate>) -> Vec<Candidate> {
 
 /// The runner of [`OBSERVE`]: the host's facts, read in this process.
 pub fn observe(p: &Pinned, proc_root: &std::path::Path, mut repos: Vec<Repo>) -> Result<String, String> {
-    for r in &mut repos {
-        r.backlog = Some(&r.path).filter(|_| r.error.is_empty()).and_then(|path| reclaim::git_backlog(std::path::Path::new(path)).ok()).map(|b| Backlog { loose: b.loose, unindexed_packs: b.unindexed_packs });
+    for r in repos.iter_mut().filter(|r| r.error.is_empty()) {
+        r.backlog = reclaim::git_backlog(std::path::Path::new(&r.path)).ok().map(|b| Backlog { loose: b.loose, unindexed_packs: b.unindexed_packs });
     }
     let now = epoch_now();
     let held = reclaim::held_paths(proc_root);
