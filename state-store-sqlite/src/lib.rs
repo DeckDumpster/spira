@@ -563,6 +563,8 @@ struct Inner {
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The VM steps every range statement has taken since [`SqliteBackend::take_read_steps`].
     read_steps: AtomicU64,
+    /// The database pages the usage reads touched since [`SqliteBackend::take_usage_pages`].
+    usage_pages: AtomicU64,
     checkpointer: Arc<Checkpointer>,
     checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The WAL index (`<db>-shm`), whose backfill mark moves when a commit checkpoints.
@@ -806,11 +808,24 @@ fn version_row(r: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<Option<Ve
     })
 }
 
+/// The pages `conn` has fetched through its pager, hits and misses, resetting both.
+fn take_pages(conn: &Connection) -> u64 {
+    [rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS]
+        .into_iter()
+        .map(|op| {
+            let (mut now, mut high) = (0, 0);
+            // SAFETY: the handle is open while `conn` is borrowed; both out-pointers are live.
+            unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &mut now, &mut high, 1) };
+            u64::try_from(now).unwrap_or(0)
+        })
+        .sum()
+}
+
 /// The live keys after `?1`, each with its value's bytes: one key-ordered range over `latest`.
 const USAGE_KEYS: &str =
-    "SELECT key, length(CAST(value AS BLOB)) FROM latest WHERE key > ?1 ORDER BY key LIMIT ?2";
+    "SELECT key, length(value) FROM latest WHERE key > ?1 ORDER BY key LIMIT ?2";
 /// The version rows strictly after `(?1, ?2)`: one range of the `versions` primary key.
-const VERSION_USAGE: &str = "SELECT key, main, length(CAST(coalesce(value, X'') AS BLOB)) FROM versions
+const VERSION_USAGE: &str = "SELECT key, main, coalesce(length(value), 0) FROM versions
      WHERE (key, main) > (?1, ?2) ORDER BY key, main LIMIT ?3";
 
 /// The head's newest version of `?1`: one read of `latest`'s primary key.
@@ -1434,6 +1449,7 @@ impl SqliteBackend {
             drains,
             drain_thread: Mutex::new(drain_thread),
             read_steps: AtomicU64::new(0),
+            usage_pages: AtomicU64::new(0),
             shm: File::open(format!("{}-shm", path.display())).ok(),
             last_commit: Mutex::new(CommitNote::default()),
             _lock: OpenerLock(lock_file),
@@ -1477,6 +1493,13 @@ impl SqliteBackend {
     /// many rows a list read, for a test that holds a page to O(page).
     pub fn take_read_steps(&self) -> u64 {
         self.0.read_steps.swap(0, Ordering::Relaxed)
+    }
+
+    /// The pages `usage_page` and `version_usage_page` have fetched through the pager since the
+    /// last call, and resets the count. Unlike VM steps it sees overflow pages, but only those
+    /// still in the WAL: SQLite reads a checkpointed one straight from the file.
+    pub fn take_usage_pages(&self) -> u64 {
+        self.0.usage_pages.swap(0, Ordering::Relaxed)
     }
 
     /// Commits blocked on the writer now.
@@ -2111,6 +2134,7 @@ impl Backend for SqliteBackend {
             let mut page = UsagePage::default();
             let mut last = None;
             let mut stmt = conn.prepare_cached(USAGE_KEYS).map_err(db)?;
+            take_pages(conn);
             stmt.reset_status(rusqlite::StatementStatus::VmStep);
             {
                 let mut rows = stmt.query(params![lo, sql_limit]).map_err(db)?;
@@ -2126,6 +2150,7 @@ impl Backend for SqliteBackend {
                 }
             }
             steps.fetch_add(u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0), Ordering::Relaxed);
+            self.0.usage_pages.fetch_add(take_pages(conn), Ordering::Relaxed);
             if page.examined == limit {
                 page.next = last;
             }
@@ -2140,6 +2165,7 @@ impl Backend for SqliteBackend {
             let mut page = VersionUsagePage::default();
             let mut last = None;
             let mut stmt = conn.prepare_cached(VERSION_USAGE).map_err(db)?;
+            take_pages(conn);
             stmt.reset_status(rusqlite::StatementStatus::VmStep);
             {
                 let mut rows = stmt.query(params![key, main, sql_limit]).map_err(db)?;
@@ -2158,6 +2184,7 @@ impl Backend for SqliteBackend {
             self.0
                 .read_steps
                 .fetch_add(u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0), Ordering::Relaxed);
+            self.0.usage_pages.fetch_add(take_pages(conn), Ordering::Relaxed);
             if page.examined == limit {
                 page.next = last;
             }
@@ -3345,6 +3372,37 @@ mod tests {
         assert!(steps <= 20, "{steps} VM steps for a page of 1");
         assert_eq!(page.examined, 1);
         assert_eq!(page.next.as_deref(), Some("a/hot"));
+    }
+
+    #[test_id(tpoif78)]
+    #[test]
+    fn a_usage_page_over_values_larger_than_a_page_reads_no_overflow_pages() {
+        const KEYS: usize = 200;
+        const VALUE: usize = 16 * 1024;
+        let dir = testkit::TempDir::new("sqlite-usage-overflow");
+        let b = SqliteBackend::open(&dir.path().join("o.db"), Options { day_receipts: false, checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let items: Vec<(String, Vec<u8>)> = (0..KEYS).map(|i| (format!("a/{i:03}"), vec![7; VALUE])).collect();
+        b.bulk_load(1, items).unwrap();
+        let overflow = {
+            let w = lock(&b.0.writer);
+            exec(&w.conn, "INSERT INTO versions (key, main, sub, value, version) SELECT key, main, sub, value, 1 FROM latest", []).unwrap();
+            let size: i64 = w.conn.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap();
+            (KEYS * (VALUE / size as usize)) as u64
+        };
+        // A checkpointed overflow page is read straight from the file, past the pager's counters.
+        assert_eq!(b.backfill(), Some(0), "the values must still be in the WAL");
+        let ceiling = 2 * KEYS as u64;
+        assert!(ceiling < overflow, "the values must overflow far past the ceiling: {overflow} overflow pages");
+        b.take_usage_pages();
+        let page = b.usage_page(None, KEYS + 1).unwrap();
+        let keys = b.take_usage_pages();
+        let versions = b.version_usage_page(None, KEYS + 1).unwrap();
+        let version_pages = b.take_usage_pages();
+        assert_eq!(page.prefixes["a/"], usage(KEYS as u64, (KEYS * VALUE) as u64));
+        assert_eq!(versions.prefixes["a/"], vusage(KEYS as u64, (KEYS * VALUE) as u64));
+        for (what, pages) in [("keys", keys), ("versions", version_pages)] {
+            assert!(pages > 0 && pages <= ceiling, "{what}: {pages} pages for {KEYS} rows with {overflow} overflow pages");
+        }
     }
 
     #[test_id(t1n7qc9)]
