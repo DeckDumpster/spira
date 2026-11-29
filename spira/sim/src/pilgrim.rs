@@ -92,6 +92,12 @@ fn runtime_settings(world: &Path) -> Vec<(String, String)> {
     ]
 }
 
+/// The world's Loom: an address of its own, and no held factory floor, since a walk reads right
+/// after it writes.
+fn loom_settings(addr: String) -> Vec<(String, String)> {
+    vec![("spira.loom_addr".to_string(), addr), ("spira.loom_cache_s".to_string(), "0".to_string())]
+}
+
 /// Marks `world` a pilgrim world, records its release, seeds its store from `fixture`, gives its
 /// Loom an address of its own, so `lc-view` and `loom` run through [`exec`] read this world's
 /// socket, and starts the world's runtime.
@@ -100,7 +106,7 @@ pub fn up(world: &Path, fixture: &str, steps: &dyn Steps) -> Result<(), String> 
     let release = world.join("release");
     record_release(&world.join("run"), &walked_commit(&release)?)?;
     let mut settings = runtime_settings(world);
-    settings.push(("spira.loom_addr".to_string(), free_addr()?));
+    settings.extend(loom_settings(free_addr()?));
     steps.config_set_all(&release, &world.join("config/sim.toml"), &settings)?;
     crate::pilgrim_land::install_tree(&world.join("work"), world::LANDING_BASE)?;
     seed(world, fixture)?;
@@ -189,11 +195,25 @@ pub fn work_bound(world: &Path, session: &[(&str, &str)], worktree: &Path, verb:
     Ok((status.code().unwrap_or(-1), stdout + &stderr))
 }
 
-/// `lc-view once` under the world's own config and socket.
+/// An `lc-view` render without what changes while the store does not: the banner's clock, pass
+/// duration and failure count, and the tallies a just-started store is still filling.
+fn stable_render(render: &str) -> String {
+    let banner = |line: &str| {
+        let (title, rest) = line.split_once(" \u{1b}[2m")?;
+        let (_clock, fields) = rest.split_once("\u{1b}[0m")?;
+        let (fields, _timing) = fields.split_once("  \u{1b}[2mrefresh ")?;
+        Some(format!("{title}{fields}"))
+    };
+    render.lines().filter(|l| !(l.contains("source failed: ") && l.contains(" is filling: "))).map(|l| format!("{}\n", banner(l).unwrap_or_else(|| l.to_string()))).collect()
+}
+
+/// [`stable_render`] of `lc-view once` under the world's own config and socket, over a document
+/// published just before.
 pub fn lc_view_once(world: &Path) -> Result<String, String> {
+    world::publish_view(world)?;
     let out = exec(world, "lc-view once")?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(stable_render(&String::from_utf8_lossy(&out.stdout)))
     } else {
         Err(format!(
             "lc-view once: {}",
@@ -204,6 +224,7 @@ pub fn lc_view_once(world: &Path) -> Result<String, String> {
 
 /// A Loom serving the world's store on an ephemeral port; killed when dropped.
 pub struct Loom {
+    world: std::path::PathBuf,
     child: Child,
     addr: String,
 }
@@ -235,7 +256,7 @@ impl Loom {
             .recv_timeout(LOOM_START)
             .map_err(|_| "loom did not say where it serves".to_string());
         match addr {
-            Ok(addr) => Ok(Loom { child, addr }),
+            Ok(addr) => Ok(Loom { world: world.to_path_buf(), child, addr }),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -249,6 +270,7 @@ impl Loom {
         let url = format!("http://{}/api/factory", self.addr);
         let deadline = Instant::now() + LOOM_START;
         loop {
+            world::publish_view(&self.world)?;
             let out = Command::new("curl")
                 .args(["-fsS", "--max-time", "30", &url])
                 .output()
@@ -349,6 +371,26 @@ mod tests {
         let settings = runtime_settings(Path::new("w"));
         assert!(settings.contains(&("spira.units".to_string(), "process".to_string())), "{settings:?}");
         assert!(settings.contains(&("spira.task_modes".to_string(), task_modes())));
+    }
+
+    #[test_id(tlhftqf)]
+    #[test]
+    fn a_pilgrim_worlds_loom_holds_no_floor_so_a_read_after_a_write_sees_it() {
+        let settings = loom_settings("127.0.0.1:7".to_string());
+        assert!(settings.contains(&("spira.loom_cache_s".to_string(), "0".to_string())), "{settings:?}");
+        assert!(settings.contains(&("spira.loom_addr".to_string(), "127.0.0.1:7".to_string())), "{settings:?}");
+    }
+
+    #[test_id(thih5nh)]
+    #[test]
+    fn two_renders_of_one_store_read_the_same_and_a_source_that_failed_stays_named() {
+        let render = |clock: &str, ms: u32, label: &str, filling: &str| {
+            format!("\u{1b}[1mLIFECYCLE\u{1b}[0m \u{1b}[2m{clock}\u{1b}[0m  release r  world ?  \u{1b}[2mrefresh {ms}ms\u{1b}[0m  {label}\n  source failed: git: exit 1\n{filling}READY 1  claimable 1\n")
+        };
+        let first = stable_render(&render("23:09Z", 12, "2 sources failing", "  source failed: the edge tally is filling: covered from none\n"));
+        assert_eq!(first, stable_render(&render("23:10Z", 7, "1 source failing", "")));
+        assert_eq!(first, "\u{1b}[1mLIFECYCLE\u{1b}[0m  release r  world ?\n  source failed: git: exit 1\nREADY 1  claimable 1\n");
+        assert_eq!(stable_render("lc-view: cannot read the document\n"), "lc-view: cannot read the document\n");
     }
 
     #[test_id(tthgkyg)]

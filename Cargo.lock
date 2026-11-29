@@ -322,6 +322,7 @@ version = "1.0.0"
 dependencies = [
  "bead",
  "crossterm",
+ "ctx-meter",
  "hel",
  "libc",
  "mail",
