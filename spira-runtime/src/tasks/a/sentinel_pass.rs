@@ -889,7 +889,8 @@ pub fn land_log_tail(run: &std::path::Path) -> String {
 }
 
 /// The observe's read seam: a store read made on its thread, strand's and the watchtower's
-/// included, is answered by the held view when it holds it; any other is logged by name and sent.
+/// included, is answered by the held view when it holds it; any other is sent, and named the
+/// first time.
 fn from_view(argv: &[String]) -> Option<Result<Reply, LcError>> {
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     let held = match words.as_slice() {
@@ -897,10 +898,21 @@ fn from_view(argv: &[String]) -> Option<Result<Reply, LcError>> {
         _ => store_view::held_reply(&words),
     };
     if held.is_none() && store_view::shared().is_some() {
-        let name: Vec<&str> = words.iter().take_while(|w| !w.starts_with('-') && !w.contains(['/', '{'])).take(2).copied().collect();
-        eprintln!("sentinel-pass: the store view does not hold `{}`; asking the store", name.join(" "));
+        note_miss(&mut std::io::stderr(), &words);
     }
     held
+}
+
+/// Names a view miss by the read's leading words, once per name for this process.
+fn note_miss(out: &mut dyn std::io::Write, words: &[&str]) {
+    let name: Vec<&str> = words.iter().take_while(|w| !w.starts_with('-') && !w.contains(['/', '{'])).take(2).copied().collect();
+    let name = name.join(" ");
+    static SEEN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if !SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.clone()) {
+        return;
+    }
+    // A diagnostic that cannot be written has nowhere else to go.
+    let _ = writeln!(out, "sentinel-pass: the store view does not hold `{name}`; asking the store");
 }
 
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
@@ -1367,5 +1379,22 @@ mod land_ask_tests {
         for need in ["nothing has completed a landing pass in 7200s", "## Default", "landing gate keeps failing"] {
             assert!(text.contains(need), "{need}: {text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_miss;
+
+    #[test_id(tu5r884)]
+    #[test]
+    fn a_view_miss_is_named_once_per_read_name() {
+        let mut said = Vec::new();
+        note_miss(&mut said, &["probe-read", "--live"]);
+        note_miss(&mut said, &["probe-read", "--ids", "sp-a"]);
+        let first = "sentinel-pass: the store view does not hold `probe-read`; asking the store\n";
+        assert_eq!(String::from_utf8_lossy(&said), first);
+        note_miss(&mut said, &["probe-other", "ref", "incident:x/y"]);
+        assert_eq!(String::from_utf8_lossy(&said), format!("{first}sentinel-pass: the store view does not hold `probe-other ref`; asking the store\n"));
     }
 }
