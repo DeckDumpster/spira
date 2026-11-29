@@ -686,21 +686,6 @@ fn ensure_window_indexes(ctx: &Ctx, rel: &Path, sha: &str) {
     }
 }
 
-/// The first of `paths` (files, or directories taken whole) whose bytes differ between the old
-/// and new release root, as a reason; `None` when none does. No old root counts as changed.
-fn listed_paths_changed(paths: &[String], roots: &Roots) -> Option<String> {
-    let Some(old) = roots.old else { return Some("no previous release to compare against".into()) };
-    for p in paths {
-        let rel = Path::new(p);
-        match (tree_of(old, rel), tree_of(roots.new, rel)) {
-            (Some(o), Some(n)) if o == n => {}
-            (Some(_), Some(_)) => return Some(format!("{p} changed")),
-            _ => return Some(format!("cannot compare {p} between releases")),
-        }
-    }
-    None
-}
-
 /// Every file at `rel` under `root` by path (the file itself, or all under a directory); empty
 /// when it does not exist; `None` when it cannot be read.
 fn tree_of(root: &Path, rel: &Path) -> Option<std::collections::BTreeMap<PathBuf, Vec<u8>>> {
@@ -1179,7 +1164,7 @@ fn restart_reason(unit: &str, old: &str, new: &str, roots: &Roots) -> Option<Str
     if unit == COMPILER_CACHE_BACKEND {
         return backend_binary_changed(roots);
     }
-    inputs_changed(&REGISTRY, roots).or_else(|| program_changed(old, new, roots))
+    listed_paths_changed(&REGISTRY, roots).or_else(|| program_changed(old, new, roots))
 }
 
 fn backend_binary_changed(roots: &Roots) -> Option<String> {
@@ -1257,13 +1242,14 @@ fn collect_files(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap
     Some(())
 }
 
-/// The first file at or under `paths` that differs between the two release roots (or why they
-/// cannot be compared), as a reason; `None` when every one matches.
-fn inputs_changed(paths: &[&str], roots: &Roots) -> Option<String> {
-    let Some(old) = roots.old else { return Some("no previous release to compare against; restarted".into()) };
-    for p in paths {
+/// The first file at or under `paths` (files, or directories taken whole) whose bytes differ
+/// between the old and new release root, or why they cannot be compared, as a reason; `None`
+/// when every one matches. No old root counts as changed.
+fn listed_paths_changed<P: AsRef<str>>(paths: &[P], roots: &Roots) -> Option<String> {
+    let Some(old) = roots.old else { return Some("no previous release to compare against".into()) };
+    for p in paths.iter().map(AsRef::as_ref) {
         let (Some(mut o), Some(mut n)) = (tree_of(old, Path::new(p)), tree_of(roots.new, Path::new(p))) else {
-            return Some(format!("cannot compare {p} between releases; restarted"));
+            return Some(format!("cannot compare {p} between releases"));
         };
         o.remove(Path::new(REGISTRY_INDEX));
         n.remove(Path::new(REGISTRY_INDEX));
@@ -1274,13 +1260,13 @@ fn inputs_changed(paths: &[&str], roots: &Roots) -> Option<String> {
     None
 }
 
-/// [`inputs_changed`] over the tree scripts and release-pinned servers read; an old release
+/// [`listed_paths_changed`] over the tree scripts and release-pinned servers read; an old release
 /// without one cannot be shown to match.
 fn script_tree_changed(roots: &Roots) -> Option<String> {
     if roots.old.is_some_and(|old| !old.join(SCRIPT_TREE).is_dir()) {
-        return Some(format!("cannot compare {SCRIPT_TREE} between releases; restarted"));
+        return Some(format!("cannot compare {SCRIPT_TREE} between releases"));
     }
-    inputs_changed(&[SCRIPT_TREE], roots)
+    listed_paths_changed(&[SCRIPT_TREE], roots)
 }
 
 fn first_difference<'a>(o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>, n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<&'a PathBuf> {

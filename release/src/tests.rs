@@ -2370,18 +2370,7 @@ fn an_activation_restarts_a_watcher_whose_installed_idle_restart_reason_differs_
 /// `current` on the previous release `P`, whose installed `lc-serve` unit names it; release `A`
 /// ships `spira-lc` with `new_bytes`, `P` with the bytes `spira-lc v1`.
 fn world_switching_lc_serve_from_the_previous_release(new_bytes: &str) -> World {
-    let w = World::with_git(FakeGit::default());
-    let prev = "p".repeat(40);
-    for (name, bin) in [(prev.as_str(), "spira-lc v1"), (A, new_bytes)] {
-        file(&w.cfg.releases.join(name).join("systemd/lc-serve.service"), LC_UNIT);
-        exe(&w.cfg.releases.join(name).join("bin/spira-lc"), bin);
-    }
-    let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &LC_UNIT.replace("@SPIRA_PROD_ROOT@", &w.cfg.releases.join(&prev).display().to_string()));
-    w
+    world_activating_over_unchanged(LC_UNIT, "prev", &[("bin/spira-lc", new_bytes)])
 }
 
 fn running_lc_serve(w: &World) -> FakeSystemctl {
@@ -2438,7 +2427,6 @@ fn world_activating_over_unchanged(template: &str, installed_root: &str, incomin
         let rel = w.cfg.releases.join(name);
         file(&rel.join("systemd/lc-serve.service"), template);
         exe(&rel.join("bin/spira-lc"), "spira-lc v1");
-        exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
         file(&rel.join("spira/x.sh"), "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n");
         file(&rel.join("spira/conf.sh"), "A=1\n");
         file(&rel.join("spira/conf.d.index"), &format!("stamp {name}\n"));
@@ -2523,6 +2511,29 @@ fn an_environment_naming_a_release_by_sha_restarts_only_when_its_spira_tree_chan
     assert_eq!(restarts, ["lc-serve.service"]);
     let why = reason_for_restart(PINNED_UNIT, "prev", &changed);
     assert!(why.contains("Environment=SPIRA_HOME=") && why.contains("spira/conf.sh"), "{why}");
+}
+
+#[test_id(tcx0ryl)]
+#[test]
+fn a_binary_service_is_left_running_when_only_a_non_registry_file_under_spira_changed() {
+    let (out, restarts) = activate_unchanged(&world_activating_over_unchanged(LC_ENV_UNIT, "current", &[("spira/conf.sh", "A=2\n")]));
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"]);
+}
+
+#[test_id(t6rlcpo)]
+#[test]
+fn a_script_unit_with_identical_inputs_restarts_only_when_the_binary_it_execd_differs() {
+    for (new_loom, want) in [("loom v1", vec![]), ("loom v2", vec!["lc-serve.service".to_string()])] {
+        let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[("bin/loom", new_loom)]);
+        let old_loom = w.cfg.releases.join("p".repeat(40)).join("bin/loom");
+        file(&old_loom, "loom v1");
+        let mut sc = running_lc_serve(&w);
+        sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/loom"));
+        sc.exes.borrow_mut().insert("lc-serve.service".into(), old_loom);
+        activate_with(&w, &sc).unwrap();
+        assert_eq!(*sc.restarts.borrow(), want, "{new_loom}");
+    }
 }
 
 #[test_id(tqzhzbk)]
