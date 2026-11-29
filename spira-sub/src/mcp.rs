@@ -1,14 +1,21 @@
 //! `spira-sub channel`: a stdio MCP server, one JSON-RPC 2.0 message a line, that pushes each
 //! delivery into the Concierge session and acks it once the transcript holds its row.
 
-use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
+use spira_config::bounded::bounded;
+use spira_config::deps::which;
 use spira_pub::link::sleep_until_readable;
 
+use crate::cli::RESUMED;
 use crate::client::{self, Acker, Receiving};
 use crate::protocol::Delivery;
 use crate::transcript::{self, Watching};
@@ -77,6 +84,10 @@ pub fn frame(message: &Value) -> String {
 
 /// The Concierge session this server feeds.
 pub struct Session {
+    /// The subscriber's name, as `--as` takes it.
+    pub name: String,
+    /// The command the client started this server by.
+    pub command: String,
     pub socket: PathBuf,
     pub run: PathBuf,
     pub projects: PathBuf,
@@ -139,8 +150,95 @@ fn relay(receiving: &mut Receiving, unacked: &Mutex<Unacked>, out: &Out<impl Wri
     unacked.acker = None;
 }
 
+/// Held while bytes taken from the client are not yet answered. A successor inherits stdin but
+/// not this process's memory, so one is started only by whoever holds this.
+type Gate = Arc<Mutex<()>>;
+
+/// The file `command` names now, found as the client found it, with every link followed.
+fn resolve(command: &str) -> Result<PathBuf, String> {
+    let found = if command.contains('/') {
+        PathBuf::from(command)
+    } else {
+        // Unset or empty would search the current directory.
+        let path = std::env::var("PATH").ok().filter(|p| !p.is_empty()).ok_or("there is no PATH to search")?;
+        which(&path, command).ok_or_else(|| format!("{command:?} is not on PATH"))?
+    };
+    found.canonicalize().map_err(|e| format!("cannot resolve {}: {e}", found.display()))
+}
+
+/// An older binary would refuse the resume flag and end the session's channel, so its help
+/// must name it.
+fn takes_resumed(target: &Path) -> Result<(), String> {
+    let help = bounded(target).arg("-h").output().map_err(|e| format!("cannot run {}: {e}", target.display()))?;
+    let named = help.status.success() && String::from_utf8_lossy(&help.stdout).contains(RESUMED);
+    named.then_some(()).ok_or_else(|| format!("{} does not take {RESUMED}", target.display()))
+}
+
+/// What takes this server's place, on the same stdin and stdout, once another binary is active.
+struct Successor {
+    name: String,
+    command: String,
+    protocol: &'static str,
+    gate: Gate,
+    /// A binary that could not take over, and why: not tried again within one wait for a `run`.
+    refused: Option<(PathBuf, String)>,
+    /// Why this server last stayed, so a wait that asks again and again says it once.
+    stayed: Option<String>,
+}
+
+impl Successor {
+    /// A stream is attached: the next wait for a `run` judges and says everything afresh.
+    fn forget(&mut self) {
+        (self.refused, self.stayed) = (None, None);
+    }
+
+    fn newer(&mut self) -> Result<PathBuf, String> {
+        let target = resolve(&self.command)?;
+        if target == std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))? {
+            return Err("the same binary is still active".to_string());
+        }
+        if let Some((_, why)) = self.refused.as_ref().filter(|(refused, _)| *refused == target) {
+            return Err(why.clone());
+        }
+        takes_resumed(&target).inspect_err(|why| self.refused = Some((target.clone(), why.clone())))?;
+        Ok(target)
+    }
+
+    /// Execs `target`; returns only if that failed, with why.
+    fn exec(&self, target: &Path) -> String {
+        let _answered = lock(&self.gate);
+        // batch-job: exec replaces this process for the rest of the session
+        let mut successor = Command::new(target);
+        // argv[0] stays the client's command, so the successor resolves it the same way.
+        successor.arg0(&self.command).args(["channel", "--as", &self.name, RESUMED, self.protocol]);
+        let e = successor.exec();
+        // SAFETY: only sets a disposition. `exec` restored the default, under which a write to
+        // a closed pipe would end this server.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        format!("cannot exec {}: {e}", target.display())
+    }
+
+    /// Returns only to keep serving.
+    fn take_over(&mut self, note: &Note) {
+        let why = match self.newer() {
+            Ok(target) => {
+                note(&format!("switching to {}", target.display()));
+                let why = self.exec(&target);
+                self.refused = Some((target, why.clone()));
+                why
+            }
+            Err(why) => why,
+        };
+        if self.stayed.as_ref() != Some(&why) {
+            note(&format!("staying on this binary: {why}"));
+            self.stayed = Some(why);
+        }
+    }
+}
+
 /// Starts the two threads that feed the session: one reads `run`, one watches the transcript.
-fn attach(session: Session, out: Out<impl Write + Send + 'static>, note: Note, ended: Sender<Result<(), String>>) -> Result<(), String> {
+/// `resumed` says a predecessor had already lost a stream.
+fn attach(session: Session, successor: Successor, resumed: bool, out: Out<impl Write + Send + 'static>, note: Note, ended: Sender<Result<(), String>>) -> Result<(), String> {
     let run = session.run.clone();
     let watching = Watching::new(session.run, session.projects)?;
     let fd = watching.fd();
@@ -154,8 +252,21 @@ fn attach(session: Session, out: Out<impl Write + Send + 'static>, note: Note, e
         unacked.ack(acked, &noting);
     })?;
     aside("spira-sub-deliveries", move || {
-        let recorded = || transcript::read_record(&run).map(|r| r.id);
-        let refused = client::serve_channel(&session.socket, recorded, &mut |n| note(n), &mut |receiving| relay(receiving, &unacked, &out, &note, &ended));
+        // Once a stream has ended, each try for a `run` first looks for a newer binary: no
+        // stream is open then for a switch to drop.
+        let lost = Cell::new(resumed);
+        let successor = RefCell::new(successor);
+        let recorded = || {
+            if lost.get() {
+                successor.borrow_mut().take_over(&note);
+            }
+            transcript::read_record(&run).map(|r| r.id)
+        };
+        let refused = client::serve_channel(&session.socket, recorded, &mut |n| note(n), &mut |receiving| {
+            successor.borrow_mut().forget();
+            relay(receiving, &unacked, &out, &note, &ended);
+            lost.set(true);
+        });
         // Superseded, it stays up for the client: only stdin closing ends it.
         if let Err(why) = refused {
             let _ = ended.send(Err(why));
@@ -163,28 +274,66 @@ fn attach(session: Session, out: Out<impl Write + Send + 'static>, note: Note, e
     })
 }
 
+/// The client's lines, each handled with `gate` held until nothing read is left unhandled.
+fn each_line(mut from: BufReader<impl Read + AsRawFd>, gate: &Gate, mut handle: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
+    let fd: RawFd = from.get_ref().as_raw_fd();
+    let mut line = String::new();
+    loop {
+        // Waited for without the gate: what is not yet read is a successor's to read.
+        sleep_until_readable([Some(fd), None], None);
+        let _answered = lock(gate);
+        loop {
+            line.clear();
+            if from.read_line(&mut line).map_err(|e| format!("cannot read from the client: {e}"))? == 0 {
+                return Ok(());
+            }
+            handle(line.trim_end_matches(['\n', '\r']))?;
+            if from.buffer().is_empty() {
+                break;
+            }
+        }
+    }
+}
+
 /// Serves the client until it closes its end. Without a `session` it declares no channel and
-/// takes no deliveries. Nothing but JSON-RPC is written to `to_client`.
-pub fn serve(session: Option<Session>, from_client: impl BufRead + Send + 'static, to_client: impl Write + Send + 'static, note: Note) -> Result<(), String> {
+/// takes no deliveries. Nothing but JSON-RPC is written to `to_client`. `resumed` is the
+/// revision a predecessor had agreed with a client that is already initialized. `from_client`
+/// must read its descriptor with no buffer of its own beneath.
+pub fn serve(session: Option<Session>, resumed: Option<&str>, from_client: BufReader<impl Read + AsRawFd + Send + 'static>, to_client: impl Write + Send + 'static, note: Note) -> Result<(), String> {
     let out = Arc::new(Mutex::new(to_client));
     let (ended, first) = channel();
     let client_ended = ended.clone();
+    let mut protocol = revision(resumed);
+    let resumed = resumed.is_some();
     aside("spira-sub-client", move || {
         let declares = session.is_some();
         let mut session = session;
-        let served = from_client.lines().try_for_each(|line| {
-            let line = line.map_err(|e| format!("cannot read from the client: {e}"))?;
-            if line.trim().is_empty() {
-                return Ok(());
-            }
-            let answer = answer(&line, declares);
-            if let Some(reply) = answer.reply {
-                send(&out, &reply).map_err(|e| format!("cannot write to the client: {e}"))?;
-            }
-            match session.take_if(|_| answer.ready) {
-                Some(session) => attach(session, out.clone(), note.clone(), client_ended.clone()),
-                None => Ok(()),
-            }
+        let gate = Gate::default();
+        let start = |session: Session, protocol| {
+            let successor = Successor { name: session.name.clone(), command: session.command.clone(), protocol, gate: gate.clone(), refused: None, stayed: None };
+            attach(session, successor, resumed, out.clone(), note.clone(), client_ended.clone())
+        };
+        let ready = match session.take_if(|_| resumed) {
+            Some(session) => start(session, protocol),
+            None => Ok(()),
+        };
+        let served = ready.and_then(|()| {
+            each_line(from_client, &gate, |line| {
+                if line.trim().is_empty() {
+                    return Ok(());
+                }
+                let answer = answer(line, declares);
+                if let Some(reply) = answer.reply {
+                    if let Some(agreed) = reply.pointer("/result/protocolVersion").and_then(Value::as_str) {
+                        protocol = revision(Some(agreed));
+                    }
+                    send(&out, &reply).map_err(|e| format!("cannot write to the client: {e}"))?;
+                }
+                match session.take_if(|_| answer.ready) {
+                    Some(session) => start(session, protocol),
+                    None => Ok(()),
+                }
+            })
         });
         let _ = client_ended.send(served);
     })?;

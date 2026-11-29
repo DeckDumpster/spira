@@ -2688,6 +2688,7 @@ dependencies = [
  "spira-test-id",
  "spira-world",
  "strand",
+ "system-paths",
  "testkit",
 ]
 

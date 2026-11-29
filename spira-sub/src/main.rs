@@ -1,6 +1,8 @@
 //! `spira-sub <run|add|set|drop|list|follow|channel|hello>` — see `spira-sub -h`.
 
+use std::fs::File;
 use std::io::BufReader;
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -62,7 +64,7 @@ fn dispatch(name: String, command: Command) -> u8 {
                 Err(why) => fail(FAILED, &why),
             };
         }
-        Command::Channel => return channel(name, socket),
+        Command::Channel { resumed } => return channel(name, socket, resumed),
         Command::Hello => Request::Hello,
         // Judged before the client is looked for, so a bad filter is refused with it down.
         Command::Add { filter, .. } if !topics::filter_is_well_formed(&filter) => return fail(REFUSED, &spira_sub::core::malformed(&filter)),
@@ -88,15 +90,16 @@ fn dispatch(name: String, command: Command) -> u8 {
 }
 
 /// The session the channel feeds; `None` outside the Concierge, which only the launcher marks.
-fn session(socket: PathBuf) -> Result<Option<Session>, String> {
+fn session(name: &str, socket: PathBuf) -> Result<Option<Session>, String> {
     if std::env::var("SPIRA_CONCIERGE").as_deref() != Ok("1") {
         return Ok(None);
     }
-    Ok(Some(Session { socket, run: cfg("SPIRA_RUN")?.into(), projects: cfg("SPIRA_TOKEN_PROJECTS")?.into() }))
+    let command = std::env::args().next().ok_or("started with no command name")?;
+    Ok(Some(Session { name: name.to_string(), command, socket, run: cfg("SPIRA_RUN")?.into(), projects: cfg("SPIRA_TOKEN_PROJECTS")?.into() }))
 }
 
-fn channel(name: String, socket: PathBuf) -> u8 {
-    let session = match session(socket) {
+fn channel(name: String, socket: PathBuf, resumed: Option<String>) -> u8 {
+    let session = match session(&name, socket) {
         Ok(session) => session,
         Err(why) => return fail(REFUSED, &why),
     };
@@ -105,7 +108,12 @@ fn channel(name: String, socket: PathBuf) -> u8 {
     if outside {
         note("SPIRA_CONCIERGE is not 1, so this is not the Concierge: no channel is declared and no delivery is taken");
     }
-    match mcp::serve(session, BufReader::new(std::io::stdin()), std::io::stdout(), note) {
+    // The descriptor itself: `Stdin` buffers, and what it held would not reach a successor.
+    let stdin = match std::io::stdin().as_fd().try_clone_to_owned() {
+        Ok(stdin) => File::from(stdin),
+        Err(e) => return fail(FAILED, &format!("cannot read from the client: {e}")),
+    };
+    match mcp::serve(session, resumed.as_deref(), BufReader::new(stdin), std::io::stdout(), note) {
         Ok(()) => 0,
         Err(why) => fail(FAILED, &why),
     }
