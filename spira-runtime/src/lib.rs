@@ -222,7 +222,7 @@ pub struct Effects {
     pub reconciler: Option<watchers::reconciler::Reconciler>,
     pub landrefs: Arc<reconcile_host::Landrefs>,
     /// What the reconciler has asked git, by the shas that decided the answer.
-    pub memo: Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
     /// The programs the reconciler launches and the bus it reads, when not the installed ones.
     pub seams: Option<reconciler::Seams>,
     pub bus: Option<String>,

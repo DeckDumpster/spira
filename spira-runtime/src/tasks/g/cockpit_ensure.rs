@@ -181,7 +181,7 @@ impl Handler for CockpitEnsure {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NOW: u64 = 1_000_000;
@@ -286,7 +286,7 @@ mod tests {
         format!("1 ({comm}) S {ppid} 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 {tail} {started} 0\n")
     }
 
-    fn put(root: &Path, pid: u32, comm: &str, ppid: u32, started: u64) {
+    pub(crate) fn put(root: &Path, pid: u32, comm: &str, ppid: u32, started: u64) {
         std::fs::create_dir_all(root.join(pid.to_string())).unwrap();
         std::fs::write(root.join(pid.to_string()).join("stat"), stat(comm, ppid, started)).unwrap();
         std::fs::write(root.join(pid.to_string()).join("cmdline"), format!("{comm}\0tmux\0")).unwrap();

@@ -243,9 +243,9 @@ fn a_podman_that_fails_to_list_images_is_asked_again_on_the_next_pass() {
     assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2, "a failed listing is not held");
 }
 
-#[test_id(t2wpptx)]
+#[test_id(tup2aas)]
 #[test]
-fn a_store_with_no_images_file_asks_podman_on_every_pass() {
+fn a_store_with_no_images_file_is_counted_once_while_its_root_is_unmoved() {
     let _env = testkit::env_read();
     let dir = testkit::TempDir::new("untagged-no-file");
     let root = dir.join("graph");
@@ -258,7 +258,7 @@ fn a_store_with_no_images_file_asks_podman_on_every_pass() {
     for _ in 0..2 {
         reconciler::observe_untagged_images(&cfg);
     }
-    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2, "with no images.json there is nothing to key a held count on");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1, "with no images.json the graph root's own mtime keys the held count");
 }
 
 #[test_id(t0ikhij)]
