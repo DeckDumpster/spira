@@ -20,6 +20,8 @@ verbs
            unconfirmed (a delivery to an acking reader unacked for 15 minutes) or gone (no
            acking reader). Once subscriber/<name> reads gone, so has the reader. No
            subscription of this run is delivered its own reading topic.
+           An acked delivery of mail/<mailbox>/<id>, for a mailbox in SPIRA_MAIL_READERS,
+           marks that message seen in its maildir.
   add      subscribes, and prints the new subscription's id. The current value of every
            matching state topic is delivered at once, or in the first batch.
   set      changes whether one subscription is delivered at once or batched; its id stays.

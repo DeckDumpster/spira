@@ -111,10 +111,19 @@ fn channel(name: String, socket: PathBuf) -> u8 {
     }
 }
 
+fn seen() -> Result<run::Seen, String> {
+    let named = |key: &str| cfg(key).map_err(|why| format!("cannot resolve {key}: {why}"));
+    Ok(run::Seen { mail_root: named("SPIRA_MAIL")?.into(), mailboxes: mail::maildir::reader_mailboxes(&named("SPIRA_MAIL_READERS")?) })
+}
+
 fn serve(name: String, control_dir: PathBuf) -> u8 {
     let broker = cfg("SPIRA_RUN").and_then(|run| spira_config::broker::socket_path(&run, &cfg));
     let broker = match broker {
         Ok(broker) => PathBuf::from(broker),
+        Err(why) => return fail(REFUSED, &why),
+    };
+    let seen = match seen() {
+        Ok(seen) => seen,
         Err(why) => return fail(REFUSED, &why),
     };
     let clock: Arc<dyn Clock> = match spira_config::vtime::override_epoch() {
@@ -122,7 +131,7 @@ fn serve(name: String, control_dir: PathBuf) -> u8 {
         None => Arc::new(WallClock),
     };
     let metrics = cfg("SPIRA_METRICS_ENDPOINT").ok().map(|e| MetricsSink::for_component(Some(&e), "spira-sub"));
-    match run::run(Options { name, broker, control_dir, clock, metrics }) {
+    match run::run(Options { name, broker, control_dir, clock, metrics, seen }) {
         Ok(()) => 0,
         Err(why) => fail(FAILED, &why),
     }

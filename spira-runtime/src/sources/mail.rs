@@ -17,18 +17,10 @@ use crate::tasks::g::mail_arrived::Arrived;
 /// How long the source backs off after its watch fails.
 const BACKOFF: Duration = Duration::from_millis(500);
 
-/// The registered mailboxes in `readers` (`SPIRA_MAIL_READERS`: `<mailbox>=<wake command>`, one
-/// per line, `#` comments), each with its directory under `mail_root`, in the order given.
+/// The mailboxes [`mail::maildir::reader_mailboxes`] names in `readers`, each with its
+/// directory under `mail_root`.
 pub fn mailboxes(readers: &str, mail_root: &Path) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = vec![];
-    for line in readers.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let Some((mailbox, _)) = line.split_once('=') else { continue };
-        let mailbox = mailbox.trim();
-        if !mailbox.is_empty() && !out.iter().any(|(m, _)| m == mailbox) {
-            out.push((mailbox.to_string(), mail_root.join(mailbox)));
-        }
-    }
-    out
+    mail::maildir::reader_mailboxes(readers).into_iter().map(|m| (m.clone(), mail_root.join(m))).collect()
 }
 
 /// A message's `X-Spira-Kind` header, from the headers before the first blank line.

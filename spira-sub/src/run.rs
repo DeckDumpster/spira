@@ -52,6 +52,27 @@ pub struct Options {
     pub control_dir: PathBuf,
     pub clock: Arc<dyn Clock>,
     pub metrics: Option<MetricsSink>,
+    pub seen: Seen,
+}
+
+/// Where an acked delivery of `mail/<mailbox>/<id>` is filed as seen: only in a registered
+/// reader's mailbox, so the operator's own seen state is left to the operator.
+pub struct Seen {
+    pub mail_root: PathBuf,
+    pub mailboxes: Vec<String>,
+}
+
+impl Seen {
+    fn file(&self, subscriber: &str, topic: &str) {
+        let Some((mailbox, id)) = topic.strip_prefix("mail/").and_then(|rest| rest.split_once('/')) else { return };
+        // An id of more levels is a path, and could name a file in another mailbox.
+        if id.contains('/') || !self.mailboxes.iter().any(|m| m == mailbox) {
+            return;
+        }
+        if let Err(e) = mail::maildir::mark_seen_by_id(&self.mail_root.join(mailbox), id) {
+            say(subscriber, &format!("cannot mark {topic} seen: {e}"));
+        }
+    }
 }
 
 pub fn socket_path(control_dir: &Path, name: &str) -> PathBuf {
@@ -151,6 +172,7 @@ struct Server {
     telemetry: Option<SyncSender<Sample>>,
     /// Where the topic record is read, or why there is nowhere.
     store: Result<LcClient, String>,
+    seen: Seen,
 }
 
 fn say(name: &str, line: &str) {
@@ -610,10 +632,16 @@ impl Server {
             say(&self.name, &format!("ignored an ack of {seq}, which is not waiting for one"));
             return;
         }
-        let out = state.core.ack(seq);
+        let mut out = state.core.ack(seq);
+        let given = std::mem::take(&mut out.given);
         state.last_ack_ms = Some(state.core.now_ms());
         self.apply(&mut state, out);
         self.sample(&state, Happened::Delivered(1));
+        // Unlocked, so no delivery waits on the maildir.
+        drop(state);
+        for topic in given {
+            self.seen.file(&self.name, &topic);
+        }
     }
 
     /// Takes a receiving reader's acks until it goes or says anything else.
@@ -871,6 +899,7 @@ pub fn run(options: Options) -> Result<(), String> {
         state: Mutex::new(State::new(core)),
         changed: Condvar::new(),
         store,
+        seen: options.seen,
     });
     server.read_record_aside();
     let spawn = |name: &str, body: Box<dyn FnOnce() + Send>| {
@@ -914,7 +943,148 @@ mod tests {
             changed: Condvar::new(),
             telemetry: None,
             store: Err("this test has no store".to_string()),
+            seen: Seen { mail_root: dir.join("mail"), mailboxes: vec!["concierge".to_string()] },
         }
+    }
+
+    /// A server whose acking reader is sent `topics`, over a mail root holding `files`.
+    struct Mailed {
+        dir: TempDir,
+        server: Server,
+        lines: Receiver<String>,
+    }
+
+    impl Mailed {
+        fn new(files: &[&str]) -> Mailed {
+            let dir = TempDir::new("sub-seen");
+            for file in files {
+                let path = dir.join("mail").join(file);
+                let mailbox = path.parent().unwrap().parent().unwrap().to_path_buf();
+                mail::maildir::mail_ensure(&mailbox).unwrap();
+                std::fs::write(path, "msg").unwrap();
+            }
+            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+            for filter in ["mail/+/+", "ask/+"] {
+                core.add(filter, "", false, Mode::Nobody).unwrap();
+            }
+            let server = server(&dir, core);
+            let (_, lines) = server.attach(Request::Receive { session: None }, None);
+            Mailed { dir, server, lines }
+        }
+
+        /// Publishes `topic` and returns the seq of the line the reader was sent for it.
+        fn delivered(&self, topic: &str) -> u64 {
+            self.server.received(topic, br#"{"subject":"hi"}"#, true);
+            serde_json::from_str::<Delivery>(&self.lines.try_recv().expect("the reader is sent it")).unwrap().seq
+        }
+
+        /// Every file under the mail root, relative to it.
+        fn files(&self) -> Vec<String> {
+            let root = self.dir.join("mail");
+            let mut found = Vec::new();
+            let mut left = vec![root.clone()];
+            while let Some(at) = left.pop() {
+                for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+                    match entry.path() {
+                        path if path.is_dir() => left.push(path),
+                        path => found.push(path.strip_prefix(&root).unwrap().display().to_string()),
+                    }
+                }
+            }
+            found.sort();
+            found
+        }
+    }
+
+    #[test_id(ti09300)]
+    #[test]
+    fn an_acked_mail_delivery_files_the_message_as_seen() {
+        for (held, filed) in [("concierge/new/m1", "concierge/cur/m1:2,S"), ("concierge/cur/m1:2,R", "concierge/cur/m1:2,RS")] {
+            let mailed = Mailed::new(&[held]);
+            let seq = mailed.delivered("mail/concierge/m1");
+
+            mailed.server.ack(seq);
+
+            assert_eq!(mailed.files(), [filed], "{held}");
+        }
+    }
+
+    #[test_id(tzym4do)]
+    #[test]
+    fn a_mail_delivery_is_filed_by_its_ack_and_not_before() {
+        let mailed = Mailed::new(&["concierge/new/m1"]);
+        let seq = mailed.delivered("mail/concierge/m1");
+        assert_eq!(mailed.files(), ["concierge/new/m1"]);
+
+        mailed.server.ack(seq);
+
+        assert_eq!(mailed.files(), ["concierge/cur/m1:2,S"], "positive control");
+    }
+
+    #[test_id(txpoyrc)]
+    #[test]
+    fn an_ack_of_a_message_gone_from_the_maildir_changes_nothing_and_still_counts() {
+        let mailed = Mailed::new(&["concierge/new/other"]);
+        let seq = mailed.delivered("mail/concierge/m1");
+        assert_eq!(mailed.server.lock().core.unacked(), 1);
+
+        mailed.server.ack(seq);
+
+        assert_eq!(mailed.server.lock().core.unacked(), 0);
+        assert_eq!(mailed.files(), ["concierge/new/other"]);
+    }
+
+    #[test_id(t5jqn04)]
+    #[test]
+    fn a_mailbox_that_is_no_registered_reader_is_never_filed() {
+        let mailed = Mailed::new(&["operator/new/m1", "concierge/new/m2"]);
+        for topic in ["mail/operator/m1", "mail/concierge/m2"] {
+            let seq = mailed.delivered(topic);
+            mailed.server.ack(seq);
+        }
+
+        assert_eq!(mailed.files(), ["concierge/cur/m2:2,S", "operator/new/m1"]);
+    }
+
+    #[test_id(tt9v4mv)]
+    #[test]
+    fn a_topic_whose_id_is_more_than_one_level_cannot_reach_another_mailbox() {
+        let mailed = Mailed::new(&["operator/new/m1", "concierge/new/m2"]);
+        mailed.server.lock().core.add("mail/concierge/+/+/+/+/+", "", false, Mode::Nobody).unwrap();
+        let seq = mailed.delivered("mail/concierge/../../operator/new/m1");
+
+        mailed.server.ack(seq);
+
+        assert_eq!(mailed.files(), ["concierge/new/m2", "operator/new/m1"]);
+    }
+
+    #[test_id(ttjvu2v)]
+    #[test]
+    fn a_message_that_cannot_be_filed_fails_neither_its_ack_nor_the_next_filing() {
+        let mailed = Mailed::new(&["concierge/new/m1", "concierge/new/m2"]);
+        // A directory where the seen name goes, so the rename fails.
+        std::fs::create_dir(mailed.dir.join("mail/concierge/cur/m1:2,S")).unwrap();
+        for topic in ["mail/concierge/m1", "mail/concierge/m2"] {
+            let seq = mailed.delivered(topic);
+            mailed.server.ack(seq);
+        }
+
+        assert_eq!(mailed.server.lock().core.unacked(), 0);
+        assert_eq!(mailed.files(), ["concierge/cur/m2:2,S", "concierge/new/m1"]);
+    }
+
+    #[test_id(tcdkdsv)]
+    #[test]
+    fn an_acked_delivery_that_is_not_mail_touches_no_mail() {
+        let mailed = Mailed::new(&["concierge/new/sp-a", "concierge/new/m1"]);
+        let seq = mailed.delivered("ask/sp-a");
+        mailed.server.ack(seq);
+        assert_eq!(mailed.files(), ["concierge/new/m1", "concierge/new/sp-a"]);
+
+        let seq = mailed.delivered("mail/concierge/m1");
+        mailed.server.ack(seq);
+
+        assert_eq!(mailed.files(), ["concierge/cur/m1:2,S", "concierge/new/sp-a"], "positive control");
     }
 
     fn follow(server: &Server) -> (u64, Receiver<String>) {
