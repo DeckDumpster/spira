@@ -98,6 +98,11 @@ builds the binary, an unreadable manifest) it panics rather than pass.
 died and only awaits its parent. `testkit::gone(pid)` polls it under a cap and says whether
 the process died: a killed process that is not the test's child signals nothing to wait on.
 
+`testkit::index_touch_by(repo, file, read)` moves tracked `file`'s mtime back so the index's stat
+data is stale, runs `read`, and says whether `.git/index.lock` was created and whether the index
+was replaced. The lock is read from inotify after `read` returns, so one that came and went is
+still seen and nothing waits. A caller first shows it a plain git command that takes the lock.
+
 **The rule that holds every crate to it:** spira-lint's `tmp-leak` refuses a call to
 `temp_dir()` in test code anywhere outside testkit (see spira-lint/DESIGN.md). Test code
 that wants scratch space takes a `TempDir`; there is no second helper to forget to clean.
