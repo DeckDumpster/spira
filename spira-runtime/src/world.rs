@@ -1078,7 +1078,7 @@ impl World {
 
     /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
     fn live_rows(&self) -> Result<Vec<Value>, String> {
-        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")]) // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
+        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])
     }
 
     fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
