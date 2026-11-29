@@ -1038,6 +1038,93 @@ fn a_workspace_with_no_member_reports_an_unhashable_tree() {
     assert_eq!(kind(&only_act(&d)), ("whole-workspace", "unhashable-tree"));
 }
 
+/// A clean of `dir` that must fail, with a cargo that exits non-zero; the working stub is put back.
+fn failed_clean_as(b: &Box_, dir: &Path, release: bool) {
+    let cargo = Path::new(b.bin.split(':').next().unwrap()).join("cargo");
+    testkit::write_exe(&cargo, "#!/bin/sh\nexit 1\n");
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let r = spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, dir, &b.bin, release, "sp-test", None);
+    assert!(r.is_err(), "the clean must fail: {r:?}");
+    testkit::write_exe(&cargo, &stub_cargo(&b.log, Some("Removed 3 files, 1.5GiB total")));
+}
+
+/// Why the next lease-time clean of `dir` says the record is gone.
+fn missing_record_inputs(b: &Box_, dir: &Path) -> Vec<String> {
+    clean_tree(b, dir);
+    let a = only_act(dir);
+    assert_eq!(kind(&a), ("whole-workspace", "missing-record"));
+    a.inputs
+}
+
+#[test_id(t5rs45p)]
+#[test]
+fn a_wipe_after_a_failed_release_clean_names_the_release() {
+    let b = setup("bdcli-gone-release-failed");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::write(b.tree.join("Cargo.lock"), "# lock changed\n").unwrap();
+    failed_clean_as(&b, &d, true);
+    assert_eq!(missing_record_inputs(&b, &d), ["release-clean-failed"]);
+}
+
+#[test_id(txfuadj)]
+#[test]
+fn a_wipe_of_a_folder_never_recorded_says_so_and_a_recorded_clean_forgets_the_old_reason() {
+    let b = setup("bdcli-gone-never");
+    let d = b.base.join("dir.1");
+    assert_eq!(missing_record_inputs(&b, &d), ["never-recorded"]);
+    std::fs::write(b.tree.join("Cargo.lock"), "# lock changed\n").unwrap();
+    failed_clean_as(&b, &d, true);
+    clean_tree(&b, &d);
+    clean_tree(&b, &d);
+    assert_eq!(report(&d).acts, [], "positive control: the record is back");
+    std::fs::remove_file(d.join(".unit-tests-built-manifest")).unwrap();
+    assert_eq!(missing_record_inputs(&b, &d), ["never-recorded"]);
+}
+
+#[test_id(tmj1hbt)]
+#[test]
+fn a_wipe_after_a_failed_workspace_clean_names_the_failed_clean() {
+    let b = setup("bdcli-gone-clean-all");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    failed_clean_as(&b, &d, false);
+    assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
+}
+
+#[test_id(tudblhf)]
+#[test]
+fn a_wipe_after_a_failed_per_crate_clean_names_the_failed_clean() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = setup("bdcli-gone-per-crate");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let fingerprints = unit(&d, "crate-b-0123456789abcdef", None).parent().unwrap().to_path_buf();
+    let mode = |m: u32| std::fs::set_permissions(&fingerprints, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+    mode(0o555);
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let r = spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, &d, &b.bin, false, "sp-test", None);
+    mode(0o755);
+    assert!(r.is_err(), "the fingerprint cannot be removed: {r:?}");
+    assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
+}
+
+#[test_id(tkowt78)]
+#[test]
+fn a_wipe_after_a_release_of_an_unhashable_tree_names_that_release() {
+    let b = setup("bdcli-gone-unhashable");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let manifest = std::fs::read_to_string(b.tree.join("Cargo.toml")).unwrap();
+    std::fs::write(b.tree.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    clean_as(&b, &d, true);
+    std::fs::write(b.tree.join("Cargo.toml"), manifest).unwrap();
+    assert_eq!(missing_record_inputs(&b, &d), ["release-unhashable-tree"]);
+}
+
 #[test_id(tudphnf)]
 #[test]
 fn an_edited_crate_reports_a_per_crate_clean_naming_it() {

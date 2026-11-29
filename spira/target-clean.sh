@@ -65,6 +65,9 @@ trap write_report EXIT
 [ -f Cargo.toml ] || exit 0
 BUILT="$TARGET/.unit-tests-built-manifest"
 STAMP="$TARGET/.unit-tests-built-stamp"
+GONE="$TARGET/.unit-tests-built-gone"
+# record_gone <why>: why $BUILT was removed and not rewritten, for the next missing-record act.
+record_gone() { printf '%s\n' "$1" > "$GONE"; }
 if [ -n "$stamp_only" ]; then
   mkdir -p "$TARGET" && touch "$STAMP" || exit 2
   exit 0
@@ -204,15 +207,16 @@ manifest="$({ for r in "${roots[@]}"; do [ -f "$r" ] && printf '%s\0' "$r"; done
 mkdir -p "$TARGET" || exit 2
 if [ -n "$release" ] && [ -z "$manifest" ]; then
   rm -f "$BUILT" || exit 2
+  record_gone release-unhashable-tree || exit 2
   exit 0
 fi
-# clean_all <cause> [changed build input]...
+# clean_all <cause> [input]...: the changed build inputs, or why the record is missing.
 clean_all() {
   local cause="$1"
   shift
   rm -f "$BUILT" || exit 2
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
-    { echo "unit-tests: cargo clean --workspace failed" >&2; exit 2; }
+    { record_gone clean-failed; echo "unit-tests: cargo clean --workspace failed" >&2; exit 2; }
 }
 if [ -z "$release" ] && [ -f "$BUILT" ]; then
   since="$STAMP"
@@ -241,7 +245,13 @@ if [ -z "$release" ] && [ -f "$BUILT" ]; then
 fi
 if [ -z "$manifest" ] || [ ! -f "$BUILT" ]; then
   echo "unit-tests: no record of the tree this target was built from — cleaning the workspace crates"
-  if [ -z "$manifest" ]; then clean_all unhashable-tree; else clean_all missing-record; fi
+  if [ -z "$manifest" ]; then
+    clean_all unhashable-tree
+  else
+    gone=""
+    [ ! -f "$GONE" ] || read -r gone < "$GONE"
+    clean_all missing-record "${gone:-never-recorded}"
+  fi
 else
   changed="$(diff <(cat "$BUILT") <(printf '%s\n' "$manifest") | sed -n 's/^[<>] [0-9a-f]\{64\}  //p' | LC_ALL=C sort -u)"
   if [ -n "$release" ]; then
@@ -339,7 +349,7 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       for name in "${cleaned[@]}"; do
         while IFS= read -r u; do
           [ -n "$u" ] || continue
-          remove_unit "$u" || { echo "unit-tests: removing $name's fingerprint $u failed" >&2; exit 2; }
+          remove_unit "$u" || { record_gone clean-failed; echo "unit-tests: removing $name's fingerprint $u failed" >&2; exit 2; }
         done < <(units_of "$name")
       done
       add_act per-crate bytes-changed '[]' "$(json_list "${cleaned[@]}")" "$unit_bytes" "$unit_files"
@@ -354,5 +364,7 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
     fi
   fi
 fi
-[ -z "$manifest" ] || printf '%s\n' "$manifest" > "$BUILT" || exit 2
+if [ -n "$manifest" ]; then
+  printf '%s\n' "$manifest" > "$BUILT" && rm -f "$GONE" || exit 2
+fi
 touch "$STAMP" || exit 2

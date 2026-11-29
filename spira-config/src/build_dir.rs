@@ -1459,14 +1459,14 @@ pub fn owned(var: Option<std::ffi::OsString>, bases: &[PathBuf]) -> Option<PathB
 /// What the clean script writes in the build directory at exit.
 const CLEAN_REPORT: &str = ".target-clean-report.json";
 
-/// GB the cleans removed per day, by the script's branch, its cause and the build inputs that changed.
+/// GB the cleans removed per day, by the script's branch, its cause and its inputs: the build inputs that changed, or why the record was missing.
 pub const PANEL_CLEAN_GB_BY_CAUSE: &str = "sum by (branch, cause, inputs) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
 /// GB the cleans removed per day, by mode: lease, release and testenv's unit run.
 pub const PANEL_CLEAN_GB_BY_MODE: &str = "sum by (mode) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
 
 /// Leases per day, by repository and the state each started in.
 pub const PANEL_LEASES_BY_REPO_STATE: &str = "sum by (repo, state) (sum_over_time(build_dir_lease[1d]))";
-/// Leases per day that started on a wiped folder, by repository, cause and changed build inputs.
+/// Leases per day that started on a wiped folder, by repository, cause and the clean's inputs.
 pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
 /// The median of cargo's time for the lease's first unit-test or release build, by repository.
 pub const PANEL_FIRST_BUILD_BY_REPO: &str = "max by (repo) (quantile_over_time(0.5, build_dir_first_build_seconds[1d]))";
@@ -1555,6 +1555,8 @@ pub fn clean_series(report: &CleanReport, dir: &Path, mode: &str, item: &str, re
 
 const BUILT_RECORD: &str = ".unit-tests-built-manifest";
 const BUILT_STAMP: &str = ".unit-tests-built-stamp";
+/// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
+const BUILT_GONE: &str = ".unit-tests-built-gone";
 
 /// Run the shared selective clean (`script`, [`CLEAN_SCRIPT`]) for the tree at `root` against
 /// the build directory `dir`: only the workspace crates whose bytes differ from the tree the
@@ -1574,6 +1576,7 @@ pub fn clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool, 
     if release && r.is_err() {
         let _ = std::fs::remove_file(dir.join(BUILT_RECORD));
         let _ = std::fs::remove_file(dir.join(BUILT_STAMP));
+        let _ = std::fs::write(dir.join(BUILT_GONE), "release-clean-failed\n");
     }
     r
 }
