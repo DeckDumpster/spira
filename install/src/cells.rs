@@ -31,6 +31,7 @@ fn host(instance: &str) -> HostValues {
         sccache_dav_root: "run/sccache-dav".into(),
         repo_map: "".into(),
         lc_password_file: "h/lc.credential".into(),
+        lc_store_path: String::new(),
         watchdog_every_s: "60".into(),
         unit_user: String::new(),
         broker_socket: "run/broker.sock".into(),

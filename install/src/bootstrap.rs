@@ -144,6 +144,7 @@ pub fn host_from(instance: &str, env_map: &std::collections::BTreeMap<String, St
     Ok(HostValues {
         home,
         lc_password_file,
+        lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
         toml,
         repo,
         run,
@@ -596,6 +597,19 @@ mod stale_release_tests {
             .map(|(k, v)| (k.to_string(), v.display().to_string()))
             .collect();
         host_from("prod", &env, cfg, "t/cfg".into(), String::new())
+    }
+
+    #[test_id(tj2dry8)]
+    #[test]
+    fn the_control_store_path_reaches_the_host_values_from_its_key() {
+        let cfg = |k: &str| {
+            Ok(match k {
+                "SPIRA_LC_STORE_PATH" => "elsewhere/control.db".to_string(),
+                "SPIRA_BROKER_SOCKET" => "broker.sock".to_string(),
+                _ => String::new(),
+            })
+        };
+        assert_eq!(host_over_fixture(&cfg).expect("host values").lc_store_path, "elsewhere/control.db");
     }
 
     fn rendered_cache_root(configured: &str) -> String {
