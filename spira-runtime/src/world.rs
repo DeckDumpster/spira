@@ -1096,7 +1096,9 @@ impl World {
         let activated_at = crate::watchers::last_activation(&self.run_dir);
         let activation = crate::watchers::current_activation(&self.run_dir);
         let maintenance = spira_world::freeze::read_maintenance(&self.run_dir);
-        let blind = |why: String| ThroughputSnapshot { readable: false, halt: halt.clone(), activated_at, activation: activation.clone(), maintenance: maintenance.clone(), why, ..Default::default() };
+        let blind = |why: String| ThroughputSnapshot { readable: false, halt: halt.clone(), activated_at, maintenance: maintenance.clone(), why, ..Default::default() };
+        // Only a store read can fail because an activation is restarting the store.
+        let store_down = |why: String| ThroughputSnapshot { store_down: true, activation: activation.clone(), ..blind(why) };
         let prefix = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
             Ok(p) => p,
             Err(e) => return to_json(&blind(format!("SPIRA_ID_PREFIX: {e}"))),
@@ -1107,15 +1109,15 @@ impl World {
         };
         let live = match self.live_rows() {
             Ok(w) => w,
-            Err(e) => return to_json(&blind(format!("waiting rows: {e}"))),
+            Err(e) => return to_json(&store_down(format!("waiting rows: {e}"))),
         };
         let states: BTreeMap<String, String> = live.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r["state"].as_str()?.to_string()))).collect();
         let waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING").collect();
         let batches = match self.lc_json(&["list", "--batches", "--window", &day.to_string()]) {
             Ok(b) => b,
-            Err(e) => return to_json(&blind(format!("batches: {e}"))),
+            Err(e) => return to_json(&store_down(format!("batches: {e}"))),
         };
-        let Some(rows) = batches.as_array() else { return to_json(&blind("batches: not a list".into())) };
+        let Some(rows) = batches.as_array() else { return to_json(&store_down("batches: not a list".into())) };
         stamp_landings(&mut landings, rows);
         stamp_waiting(&mut landings, &waiting);
         let batches = batches.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -1993,6 +1995,29 @@ mod bounded_store_tests {
         let why = lc_bounded(&client, Duration::from_secs(25), Duration::from_secs(26), &["dwell"]).unwrap_err();
         assert!(why.contains("store unavailable") && why.contains("25 s"), "{why}");
         assert!(double.0.lock().unwrap().is_empty());
+    }
+
+    #[test_id(ts3cer5)]
+    #[test]
+    fn a_throughput_store_read_that_fails_during_an_activation_names_the_store_and_the_activation() {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("throughput-store-down");
+        std::fs::write(t.path().join("map"), "").unwrap();
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        for (n, (rows, batches, cause)) in [(None, None, "waiting rows:"), (Some("[]"), None, "batches:"), (Some("[]"), Some("{}"), "batches: not a list")].into_iter().enumerate() {
+            let sock = t.path().join(format!("lc{n}.sock"));
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            std::thread::spawn(move || {
+                runtime::socket::answer(&listener, &|argv| {
+                    let held = if argv.iter().any(|a| a == "--batches") { batches } else { rows };
+                    held.map(str::to_string).ok_or_else(|| runtime::RuntimeError::new("the store is restarting"))
+                })
+            });
+            let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, ..Default::default() };
+            let snap: crate::tasks::e::watch_throughput::Snapshot = serde_json::from_str(&world.throughput_snapshot(r#"{"now":1700000000,"abandon_window_s":7200}"#).unwrap()).unwrap();
+            assert!(!snap.readable && snap.why.starts_with(cause), "{cause}: {}", snap.why);
+            assert!(snap.store_down && snap.activation.is_some_and(|a| a.sha == "a".repeat(40)), "{cause}");
+        }
     }
 
     #[test_id(t4brhmz)]

@@ -441,14 +441,14 @@ fn flaky_git_bin(dir: &std::path::Path) -> std::path::PathBuf {
     let bin = dir.join("flaky-git-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = -C ] && [ -f \"$2/.git/flaky\" ] && [ ! -e \"$2/.git/flaky-fired\" ]; then\nread pat < \"$2/.git/flaky\"\ncase \" $* \" in *\"$pat\"*) : > \"$2/.git/flaky-fired\"; [ -f \"$2/.git/flaky-fix\" ] && {real} -C \"$2\" branch local/main; exit 1;; esac\nfi\nexec {real} \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" = -C ] && [ -f \"$2/.git/flaky\" ] && {{ [ ! -e \"$2/.git/flaky-fired\" ] || [ -f \"$2/.git/flaky-always\" ]; }}; then\nread pat < \"$2/.git/flaky\"\ncase \" $* \" in *\"$pat\"*) : > \"$2/.git/flaky-fired\"; [ -f \"$2/.git/flaky-fix\" ] && {real} -C \"$2\" branch local/main; exit 1;; esac\nfi\nexec {real} \"$@\"\n",
         real = real.display()
     );
     testkit::write_exe(bin.join("git"), &script);
     bin
 }
 
-/// A repo with one landed bead whose next git call matching `pat` fails once; `fix` makes the
+/// A repo with one landed bead whose next git call matching `pat` fails once (every time with `.git/flaky-always`); `fix` makes the
 /// failed call's ref appear behind it.
 fn flaky_git_repo(name: &str, pat: &str, fix: bool, now: u64) -> (testkit::TempDir, spira_runtime::world::World) {
     let dir = testkit::TempDir::new(name);
@@ -527,7 +527,7 @@ fn filed_and_said() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&filed_and_said(), NAME);
-    assert_eq!(rows, ["blind", "blind_since_ms", "conditions", "halted", "published/alpha", "resumed_at", "stalled/alpha"]);
+    assert_eq!(rows, ["blind", "blind_since_ms", "conditions", "halted", "published/alpha", "restarting", "resumed_at", "stalled/alpha"]);
 }
 
 #[test_id(t94hd7b)]
@@ -894,14 +894,99 @@ fn unreadable_during(activation: Option<spira_runtime::watchers::Activation>) ->
     Snapshot { readable: false, why: "spira-lc show: cannot tell: deadline".into(), activation, ..Default::default() }
 }
 
+fn store_down_during(activation: Option<spira_runtime::watchers::Activation>) -> Snapshot {
+    Snapshot { store_down: true, ..unreadable_during(activation) }
+}
+
+fn restart() -> spira_runtime::watchers::Activation {
+    spira_runtime::watchers::Activation { sha: "0123456789abcdef0123".into(), since: 1_000_000 }
+}
+
 #[test_id(tx163bs)]
 #[test]
 fn an_unreadable_store_inside_an_activation_window_waits_and_does_not_page() {
-    let a = spira_runtime::watchers::Activation { sha: "0123456789abcdef0123".into(), since: 1_000_000 };
-    let v = decide(&Carry::default(), &unreadable_during(Some(a)), 1_000_030_000, &config());
+    let v = decide(&Carry::default(), &store_down_during(Some(restart())), 1_000_030_000, &config());
     let said: Vec<&str> = v.acts.iter().map(|a| a.input.as_str()).collect();
     assert!(said.is_empty(), "{said:?}");
-    assert!(!v.carry.blind, "the first unreadable tick after the window pages");
+    assert!(!v.carry.blind);
+    assert_eq!(v.carry.restarting, Some(restart()));
+}
+
+#[test_id(tzuc10w)]
+#[test]
+fn a_restart_that_outruns_its_bound_pages_once_on_the_first_pass_after_it_and_a_good_read_clears_it() {
+    let passes = [store_down_during(Some(restart())), store_down_during(None), store_down_during(None)];
+    let (mut carry, mut lines) = (Carry::default(), vec![]);
+    for (n, snap) in passes.iter().enumerate() {
+        let v = decide(&carry, snap, 1_000_030_000 + 60_000 * n as u64, &config());
+        let pages: Vec<String> = said_in(&v.acts).into_iter().filter(|t| t.contains("P0 BLIND")).collect();
+        assert_eq!(pages.len(), usize::from(n == 1), "pass {n}: {pages:?}");
+        lines.extend(pages);
+        carry = v.carry;
+    }
+    assert!(lines[0].contains("outran its bound 75s") && lines[0].contains("0123456789ab") && !lines[0].contains("0123456789abc"), "{}", lines[0]);
+    assert!(lines[0].contains("1970-01-12T13:46:40Z") && lines[0].contains("(spira-lc show: cannot tell: deadline)"), "{}", lines[0]);
+    let good = decide(&carry, &Snapshot { readable: true, ..Default::default() }, 1_000_210_000, &config());
+    let cleared = good.acts.iter().filter(|a| a.name == WATCH_PUBLISH).any(|a| serde_json::from_str::<spira_runtime::watch_topics::Change>(&a.input).unwrap().clear.contains(&"all".to_string()));
+    assert!(cleared && !good.carry.blind && good.carry.restarting.is_none(), "{:?}", good.acts);
+}
+
+#[test_id(tvwlg2g)]
+#[test]
+fn a_restart_overrun_survives_the_stored_row_and_is_paged_by_the_running_task() {
+    let a = restart();
+    let host = Arc::new(Mutex::new(Host { snap: store_down_during(Some(a)), ..landed(24) }));
+    let mut r = blind_after_activation(host.clone());
+    assert!(crate::said(&r).is_empty(), "{:?}", crate::said(&r));
+    host.lock().unwrap().snap.activation = None;
+    for _ in 0..3 {
+        r.advance(CADENCE_MS).unwrap();
+    }
+    assert_eq!(blind_pages(&r), 1, "{:?}", crate::said(&r));
+    assert!(crate::said(&r)[0].contains("outran its bound 75s"), "{:?}", crate::said(&r));
+}
+
+#[test_id(t466sdt)]
+#[test]
+fn a_good_read_during_a_halt_forgets_the_restart() {
+    let down = decide(&Carry::default(), &store_down_during(Some(restart())), 1_000_030_000, &config());
+    let halted = |readable| Snapshot { halt: Some(spira_runtime::watchers::halt::Halt::default()), readable, ..Default::default() };
+    let blind_halt = decide(&down.carry, &halted(false), 1_000_090_000, &config());
+    assert_eq!(blind_halt.carry.restarting, Some(restart()));
+    let good_halt = decide(&down.carry, &halted(true), 1_000_090_000, &config());
+    let later = decide(&good_halt.carry, &store_down_during(None), 1_000_150_000, &config());
+    assert!(!said_in(&later.acts).iter().any(|t| t.contains("P0 BLIND")), "{:?}", later.acts);
+}
+
+#[test_id(t6jcxgs)]
+#[test]
+fn a_landings_read_that_fails_on_git_during_an_activation_is_not_put_down_to_the_restart() {
+    let why = "landings: r: git log local/main in /x: timed out after 4002 ms (deadline 4s)";
+    let snap = Snapshot { why: why.into(), activation: Some(restart()), ..Default::default() };
+    let first = decide(&Carry::default(), &snap, 1_000_030_000, &config());
+    assert!(!said_in(&first.acts).iter().any(|t| t.contains("restart")), "{:?}", first.acts);
+    assert_eq!(first.carry.blind_since_ms, Some(1_000_030_000));
+    assert_eq!(first.carry.restarting, None);
+    let past = decide(&first.carry, &snap, 1_000_691_000, &config());
+    let lines = said_in(&past.acts);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("P0 BLIND") && lines[0].contains(why) && !lines[0].contains("restart"), "{}", lines[0]);
+}
+
+#[test_id(ta0kapa)]
+#[test]
+fn a_git_log_failure_just_after_an_activation_is_observed_under_its_own_cause() {
+    acc::pinned_settings(&[]).expect("settings from the complete fixture");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let (dir, w) = flaky_git_repo("throughput-gitblame", " log local/main", false, now);
+    testkit::git(&dir.join("repo"), &["branch", "local/main"]);
+    std::fs::write(dir.join("repo/.git/flaky-always"), "").unwrap();
+    let w = spira_runtime::world::World { run_dir: dir.join("run"), ..w };
+    release::machine::enter(&w.run_dir.join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+    assert!(spira_runtime::watchers::current_activation(&w.run_dir).is_some(), "an activation is inside its bound");
+    let snap: Snapshot = serde_json::from_str(&w.throughput_snapshot(&format!(r#"{{"now":{now},"abandon_window_s":7200}}"#)).unwrap()).unwrap();
+    assert!(!snap.readable && snap.why.contains("landings:") && snap.why.contains("git log local/main"), "{}", snap.why);
+    assert_eq!((snap.store_down, snap.activation), (false, None));
 }
 
 fn maintained(pid: u32) -> spira_world::freeze::Maintenance {
