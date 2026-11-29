@@ -16,7 +16,7 @@ fn classified_with_lifecycle(live: &str, labels: Option<&str>) -> Classified {
     testkit::write_exe(&systemctl, "#!/bin/sh\n");
     std::fs::create_dir(&runes).unwrap();
     std::fs::write(runes.join("builder.rune"), "RUNE_LABELS=\"spira,plan\"\n").unwrap();
-    std::fs::write(t.join("sentinel").with_extension("log"), "t: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\n").unwrap();
+    std::fs::write(t.join("sentinel.log"), "t: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\n").unwrap();
     let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUNES_DIR", &runes.display().to_string())]);
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_RUNES_DIR", None), ("SPIRA_LC_BIN", lc.to_str()), ("SPIRA_LC_SOCKET", None)]);
     let cfg = Config { run: Some(t.path().to_path_buf()), home: Some(t.path().to_path_buf()), systemctl: systemctl.display().to_string(), labels: labels.map(str::to_string), ..Config::test_fixture() };
