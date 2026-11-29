@@ -41,7 +41,14 @@ fn sha_of(path: &str) -> &str {
 
 // ---- (a) units whose rendered release is not current -------------------------------
 
-pub fn units_off_current(units: &[UnitDetail], releases: &str, current: &str, running: &dyn Fn(u32) -> Option<PathBuf>) -> Vec<(String, String)> {
+/// A process's executable: the path `/proc/<pid>/exe` links to, which names its release, and
+/// a path its bytes can be read through, which outlasts a pruned release.
+pub struct Exe {
+    pub shown: PathBuf,
+    pub image: PathBuf,
+}
+
+pub fn units_off_current(units: &[UnitDetail], releases: &str, current: &str, running: &dyn Fn(u32) -> Option<Exe>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for u in units {
         let Some(release) = u.environment.iter().find_map(|e| e.strip_prefix("SPIRA_RELEASE=")) else { continue };
@@ -60,19 +67,22 @@ pub fn units_off_current(units: &[UnitDetail], releases: &str, current: &str, ru
 
 /// The release `exe` runs from, unless its bytes are still what `current` ships: activation
 /// leaves such a process running, by the same test.
-fn outlived_release(releases: &str, current: &str, exe: &Path) -> Option<String> {
+fn outlived_release(releases: &str, current: &str, exe: &Exe) -> Option<String> {
+    let shown = exe.shown.to_string_lossy();
+    let shown = Path::new(shown.strip_suffix(" (deleted)").unwrap_or(&shown));
     let canon_root = std::fs::canonicalize(releases).ok();
-    let rest = canon_root.and_then(|c| exe.strip_prefix(c).ok()).or_else(|| exe.strip_prefix(releases).ok())?;
+    let rest = canon_root.and_then(|c| shown.strip_prefix(c).ok()).or_else(|| shown.strip_prefix(releases).ok())?;
     let mut parts = rest.components();
     let started = parts.next()?.as_os_str().to_string_lossy().into_owned();
     if started != current {
-        release::units::outlived(exe, &Path::new(releases).join(current).join(parts.as_path()))?;
+        release::units::outlived(&exe.image, &Path::new(releases).join(current).join(parts.as_path()))?;
     }
     Some(started)
 }
 
-fn process_exe(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("{}/{pid}/exe", system_paths::PROC)).ok()
+fn process_exe(pid: u32) -> Option<Exe> {
+    let image = release::systemctl::main_pid_exe(&pid.to_string())?;
+    Some(Exe { shown: std::fs::read_link(&image).ok()?, image })
 }
 
 pub fn release_currency(cfg: &Cfg) -> Reading {
@@ -1069,7 +1079,8 @@ mod tests {
     fn a_unit_rendering_current_is_stale_only_when_its_process_started_from_another_release() {
         let cur = ["SPIRA_RELEASE=/r/current"];
         let show = [rendering("spira-a-prod.service", &cur, Some(11)), rendering("spira-b-prod.service", &cur, Some(22)), rendering("spira-c-prod.service", &cur, None), rendering("spira-d-prod.service", &cur, Some(33))];
-        let running = |pid: u32| match pid { 11 => Some(PathBuf::from("r/old/bin/x")), 22 => Some(PathBuf::from("r/new/bin/x")), _ => None };
+        let exe = |p: &str| Some(Exe { shown: p.into(), image: p.into() });
+        let running = |pid: u32| match pid { 11 => exe("r/old/bin/x"), 22 => exe("r/new/bin/x"), _ => None };
         assert_eq!(units_off_current(&show, "r", "new", &running), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
     }
 
@@ -1084,7 +1095,26 @@ mod tests {
         let root = d.path().to_str().unwrap();
         let env = format!("SPIRA_RELEASE={root}/current");
         let show = [rendering("spira-a-prod.service", &[&env], Some(11))];
-        units_off_current(&show, root, "new", &|_| Some(d.join("old/bin/x")))
+        units_off_current(&show, root, "new", &|_| Some(Exe { shown: d.join("old/bin/x"), image: d.join("old/bin/x") }))
+    }
+
+    /// `old/` is pruned: only the process's own image still holds its bytes.
+    fn off_current_after_prune(running_bytes: &[u8]) -> Vec<(String, String)> {
+        let d = testkit::TempDir::new("wt-stale-pruned");
+        std::fs::create_dir_all(d.join("new/bin")).unwrap();
+        std::fs::write(d.join("new/bin/x"), b"same").unwrap();
+        std::fs::write(d.join("image"), running_bytes).unwrap();
+        let root = d.path().to_str().unwrap();
+        let env = format!("SPIRA_RELEASE={root}/current");
+        let show = [rendering("spira-a-prod.service", &[&env], Some(11))];
+        units_off_current(&show, root, "new", &|_| Some(Exe { shown: format!("{root}/old/bin/x (deleted)").into(), image: d.join("image") }))
+    }
+
+    #[test_id(tfn0uhv)]
+    #[test]
+    fn a_pruned_release_is_judged_by_the_bytes_the_process_still_runs() {
+        assert_eq!(off_current_after_prune(b"same"), vec![]);
+        assert_eq!(off_current_after_prune(b"other"), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
     }
 
     #[test_id(td68zv9)]
