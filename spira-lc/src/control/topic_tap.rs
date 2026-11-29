@@ -149,6 +149,7 @@ fn write<B: Backend>(contract: &Contract<B>, rows: &[TopicRecord], writer: &str)
 
 /// Flushes, then pauses [`FLUSH`], for as long as `pause` says to go on.
 fn flush_every<B: Backend>(registry: &Mutex<Registry>, contract: &Contract<B>, writer: &str, mut pause: impl FnMut(Duration) -> bool) {
+    let _holder = state_store::phases::holder_scoped("topic-flush", crate::slow::SERVER_CALLER);
     loop {
         if let Err(e) = flush(registry, contract, writer) {
             say(&format!("topic tap: {e}"));
@@ -366,6 +367,17 @@ mod tests {
             pauses < 4
         });
         assert_eq!(contract.head().unwrap(), head + 3);
+    }
+
+    #[test_id(tfo83m4)]
+    #[test]
+    fn the_flush_loop_holds_the_writer_under_its_own_name() {
+        let mut label = None;
+        flush_every(&Mutex::new(Registry::default()), &contract(), "w", |_| {
+            label = Some(state_store::phases::holder());
+            false
+        });
+        assert_eq!(label, Some(("topic-flush".to_string(), crate::slow::SERVER_CALLER.to_string())));
     }
 
     #[test_id(thkmxbj)]
