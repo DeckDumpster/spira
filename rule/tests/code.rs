@@ -714,3 +714,25 @@ fn code_land_with_a_refusing_remote_fails_with_its_text_and_leaves_the_wiki_at_t
     assert!(said(&out).contains("REJECTED — refusing for the test"), "{}", said(&out));
     assert_eq!(testkit::git(&bare, &["rev-parse", "main"]), testkit::git(&world.wiki(), &["rev-parse", "HEAD"]));
 }
+
+#[test_id(tnbxudr)]
+#[test]
+fn listing_a_stale_wikis_book_changes_neither_takes_the_index_lock_nor_rewrites_the_index() {
+    let _env = testkit::env_read();
+    let wiki = testkit::TempDir::new("rule-status-lock");
+    testkit::git(&wiki, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(wiki.join("wiki/law")).unwrap();
+    std::fs::write(wiki.join("wiki/law/seed.md"), "seed\n").unwrap();
+    testkit::git(&wiki, &["add", "."]);
+    testkit::git(&wiki, &["commit", "-q", "-m", "seed"]);
+    std::fs::write(wiki.join("wiki/law/new.md"), "page\n").unwrap();
+    let control = testkit::index_touch_by(&wiki, "wiki/law/seed.md", || {
+        testkit::git(&wiki, &["status", "--porcelain"]);
+    });
+    assert_eq!(control, testkit::IndexTouch { took_lock: true, rewrote_index: true }, "the probe must see a plain status take the lock");
+
+    let read = testkit::index_touch_by(&wiki, "wiki/law/seed.md", || {
+        assert_eq!(rule::code::changed_paths(&wiki, "wiki/law").unwrap(), ["wiki/law/new.md"]);
+    });
+    assert_eq!(read, testkit::IndexTouch { took_lock: false, rewrote_index: false });
+}

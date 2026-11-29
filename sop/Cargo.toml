@@ -3,6 +3,7 @@ name = "sop"
 version = "1.0.0"
 edition = "2021"
 description = "sop — write, match, recall and synthesise a Standard Operating Procedure. Replaces spira/sop.sh."
+autotests = false
 
 [lib]
 name = "sop"
@@ -12,6 +13,11 @@ path = "src/lib.rs"
 name = "sop"
 path = "src/main.rs"
 test = false
+
+[[test]]
+name = "commit_page"
+path = "tests/commit_page.rs"
+required-features = ["integration"]
 
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "spira-store/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
