@@ -2,6 +2,7 @@
 //! is missing, timed out or answered unparseably — kept apart from `Some(empty)`, a real zero.
 
 use crate::io;
+use ports::state::{write_if_changed, Unchanged};
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
 use spira_store::lc_call::LcError;
@@ -57,7 +58,7 @@ fn last_good(dir: &std::path::Path, key: &str, now: i64, fetch: impl FnOnce() ->
     let (good, fails, stale, gone) = (dir.join(format!("{key}.json")), dir.join(format!("{key}.fails")), dir.join(format!("{key}.stale")), dir.join(format!("{key}.not-running")));
     let why = match fetch() {
         Ok(raw) => {
-            let _ = io::write_if_changed(&good, &raw);
+            let _ = write_if_changed(&good, &raw, Unchanged::Touch);
             let _ = std::fs::remove_file(&fails);
             let _ = std::fs::remove_file(&stale);
             let _ = std::fs::remove_file(&gone);
@@ -73,17 +74,17 @@ fn last_good(dir: &std::path::Path, key: &str, now: i64, fetch: impl FnOnce() ->
         })
         .unwrap_or((0, now));
     let (n, since) = (n + 1, since);
-    let _ = io::write_if_changed(&fails, format!("{n} {since}"));
+    let _ = write_if_changed(&fails, format!("{n} {since}"), Unchanged::Touch);
     let within_limit = why == Gone::NotRunning || (n < FAIL_LIMIT && now - since < FAIL_WINDOW_SECS);
     let raw = std::fs::read_to_string(&good).ok().filter(|_| within_limit);
     if raw.is_some() && why == Gone::NotRunning {
-        let _ = io::write_if_changed(&gone, "1");
+        let _ = write_if_changed(&gone, "1", Unchanged::Touch);
     } else {
         let _ = std::fs::remove_file(&gone);
     }
     let raw = raw?;
     let taken = std::fs::metadata(&good).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(now, |d| d.as_secs() as i64);
-    let _ = io::write_if_changed(&stale, (now - taken).max(0).to_string());
+    let _ = write_if_changed(&stale, (now - taken).max(0).to_string(), Unchanged::Touch);
     Some(raw)
 }
 
@@ -440,13 +441,13 @@ mod tests {
         last_good(&d, "k", 100, || Ok("[1]".into()));
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::OpenOptions::new().write(true).open(d.join("k.json")).unwrap().set_modified(past).unwrap();
-        let before = io::data_writes();
+        let before = ports::state::data_writes();
         last_good(&d, "k", 101, || Ok("[1]".into()));
-        assert_eq!(io::data_writes(), before, "same content writes no data");
+        assert_eq!(ports::state::data_writes(), before, "same content writes no data");
         // clock-safe: compares file mtimes against a stamp this test set; no duration is measured
         assert!(std::fs::metadata(d.join("k.json")).unwrap().modified().unwrap() > past, "mtime still marks the last good read");
         last_good(&d, "k", 102, || Ok("[2]".into()));
-        assert_eq!(io::data_writes(), before + 1, "changed content is written");
+        assert_eq!(ports::state::data_writes(), before + 1, "changed content is written");
     }
 
     #[test_id(tzxdihw)]

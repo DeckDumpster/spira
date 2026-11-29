@@ -1018,7 +1018,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     // CHECK 2b's read: what strand would act on or escalate; unreadable is nothing to act on.
     snap.strand = sentinel::edge::strand_observe().unwrap_or_default();
     // CHECK 6's twelve watchtower detectors: each reads and files in one call, so they run here.
-    snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::run(c) {
+    snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::run(c, &e.tower) {
         Ok(m) => m,
         Err(e) => format!("watchtower: {c} refused — {e}"),
     }).collect();
@@ -1086,9 +1086,9 @@ pub fn recompute_blocked(spec: &EffectSpec) -> Result<String, String> {
 
 /// `sentinel-pass.watchtower`: one of CHECK 6's detectors by name (`input` is its name), in
 /// process. The pass runs all twelve in its probe; this runs one on its own.
-pub fn watchtower(input: &str) -> Result<String, String> {
+pub fn watchtower(e: &Effects, input: &str) -> Result<String, String> {
     let check: String = serde_json::from_str(input).unwrap_or_else(|_| input.trim().to_string());
-    sentinel::tower::run(&check)
+    sentinel::tower::run(&check, &e.tower)
 }
 
 /// `sentinel-pass.strand`: CHECK 2b's act, strand's own check in-process.

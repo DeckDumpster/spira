@@ -135,7 +135,7 @@ duplication is exactly what let a timer added after a hand list was written esca
 - Probes: a `SPIRA_RELEASE_CURRENCY_UNITS` unit rendering a pinned release other than `current`, or rendering `current` while its MainPID runs from another release, for
   `SPIRA_RELEASE_STALE_SECS`; a spira unit failed `SPIRA_FAILED_UNIT_RUNS` consecutive
   invocations (shares `incident:failed-unit-<unit>` with the sweep, so the two never double-file);
-  `/tmp` free under `SPIRA_TMPFS_SHED_FREE_MIB`; every filesystem holding root, the run directory, `SPIRA_DWARF_BUILD_BASE`, a `SPIRA_HAND_TARGET_ROOTS` root, the store's data directory `SPIRA_DOLT_DATA` (empty: nothing extra) or a path in `SPIRA_DISK_WATCH_PATHS` (default the Nix store; one reading per device) free under `SPIRA_DISK_FLOOR_PCT` or filling fast enough to empty within `SPIRA_DISK_FILL_HOURS` (rate: the least-squares trend of free space over the samples kept in `conditions/disk-fill.state` plus the current reading, so a fall the window makes good is not a fill); io/memory
+  `/tmp` free under `SPIRA_TMPFS_SHED_FREE_MIB`; every filesystem holding root, the run directory, `SPIRA_DWARF_BUILD_BASE`, a `SPIRA_HAND_TARGET_ROOTS` root, the store's data directory `SPIRA_DOLT_DATA` (empty: nothing extra) or a path in `SPIRA_DISK_WATCH_PATHS` (default the Nix store; one reading per device) free under `SPIRA_DISK_FLOOR_PCT` or filling fast enough to empty within `SPIRA_DISK_FILL_HOURS` (rate: the least-squares trend of free space over the samples carried from pass to pass, seeded after a start from `conditions/disk-fill.state`, plus the current reading, so a fall the window makes good is not a fill); io/memory
   PSI `full avg60` at `SPIRA_PSI_FULL_AVG60` for `SPIRA_PSI_SUSTAIN_SECS`; release trees over
   `SPIRA_RELEASES_KEEP` + `SPIRA_RELEASE_STORE_SLACK`.
 - The io condition does not stand while build writers explain the stall (`io_writers.rs`): since
@@ -146,8 +146,13 @@ duplication is exactly what let a timer added after a hand list was written esca
   explained pass files nothing and restarts the sustain window; an incident already filed stays
   open until pressure falls or the stall goes unexplained (`Reading::Holding`). Memory pressure
   is never explained.
-- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>`, `failed-runs.tally`,
-  `io-writers.state`.
+- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>` and the state files
+  `failed-runs.tally`, `oom-restarts.state`, `content-drift.state`, `io-writers.state`,
+  `rowless.state` and `disk-fill.state`. A state file is written only when its bytes would
+  change. What moves every pass is held in `probes::Carry` by the process that runs the passes,
+  and a file only seeds it after a start: `io-writers.state` is written when the cgroup set
+  changes or a counter starts over, `rowless.state` when the last full sweep, the watermark or
+  the flagged beads change, and `disk-fill.state` at most hourly.
 - `host/pressure` (`pressure_topic.rs`, run by this pass and by the sentinel's in-process one):
   cpu PSI `some avg300` and io PSI `full avg300` against `SPIRA_PRESSURE_CPU_AVG300` and
   `SPIRA_PRESSURE_IO_AVG300`, published only when either changes side. The band the broker took

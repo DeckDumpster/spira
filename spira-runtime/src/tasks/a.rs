@@ -62,7 +62,7 @@ pub static TASKS: &[Task] = &[
             (sentinel_pass::STOP_HOLDER, |e, _, s| sentinel_pass::stop_holder(e, s)),
             (sentinel_pass::STOP_DOOMED, |e, _, s| sentinel_pass::stop_doomed(e, s)),
             (sentinel_pass::LANDING_START, |e, _, s| sentinel_pass::landing_start(e, s)),
-            (sentinel_pass::WATCHTOWER, |_, _, s| sentinel_pass::watchtower(&s.input)),
+            (sentinel_pass::WATCHTOWER, |e, _, s| sentinel_pass::watchtower(e, &s.input)),
             (sentinel_pass::STRAND, |_, _, s| sentinel_pass::strand(s)),
             (sentinel_pass::PILGRIMAGE_CLOSE, |e, _, s| sentinel_pass::pilgrimage_close(e, s)),
             (sentinel_pass::ASK, |_, _, s| sentinel_pass::ask(s)),

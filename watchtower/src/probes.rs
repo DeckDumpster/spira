@@ -4,6 +4,7 @@
 //! gathers, decides purely, and hands [`conditions`](crate::conditions) what stands.
 
 use crate::conditions::{Cond, Reading};
+use ports::state::{replace_if_changed, Unchanged};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +34,23 @@ pub struct Cfg {
     pub psi_sustain_secs: i64,
     pub cgroups: runtime::usage::Roots,
     pub io_state: std::path::PathBuf,
+}
+
+/// What one pass hands the next in the process that runs them; the default is a fresh start,
+/// which seeds itself from the state files.
+#[derive(Default)]
+pub struct Carry {
+    pub disk: DiskCarry,
+    pub rowless: RowlessCarry,
+    pub io: crate::io_writers::Carry,
+}
+
+/// Writes a state file only when its bytes would change; answers whether it now holds `text`.
+fn save_state(path: &Path, text: &str) -> bool {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    replace_if_changed(path, text, Unchanged::Leave).is_ok()
 }
 
 fn sha_of(path: &str) -> &str {
@@ -189,8 +207,7 @@ pub fn failing_units(cfg: &Cfg, run_dir: &Path) -> Reading {
         }
         next.insert(unit, (inv, n));
     }
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let _ = std::fs::write(&path, render_tally(&next));
+    save_state(&path, &render_tally(&next));
     Reading::Standing(standing)
 }
 
@@ -257,8 +274,7 @@ pub fn oom_restarts(cfg: &Cfg, now: i64, run_dir: &Path) -> Reading {
         }
         next.insert(s.unit, row);
     }
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let _ = std::fs::write(&path, next.iter().fold(String::new(), |mut a, (u, r)| {
+    save_state(&path, &next.iter().fold(String::new(), |mut a, (u, r)| {
         a.push_str(&format!("{u} {} {}\n", r.restarts, r.last_oom));
         a
     }));
@@ -289,8 +305,8 @@ fn cond(key: &str, title: String, body: String, sustain: i64) -> Cond {
     Cond { key: key.into(), reference: format!("incident:pressure-{key}"), title, body, priority: 1, sustain_secs: sustain }
 }
 
-pub fn pressure(cfg: &Cfg, now: i64) -> Reading {
-    pressure_with(cfg, now, &crate::fsstat::usage, &pid_alive)
+pub fn pressure(cfg: &Cfg, now: i64, io: &mut crate::io_writers::Carry) -> Reading {
+    pressure_with(cfg, now, io, &crate::fsstat::usage, &pid_alive)
 }
 
 fn wall_now() -> i64 {
@@ -429,7 +445,7 @@ pub fn render_tmp_classes(path: &str, classes: &[TmpClass]) -> String {
     out
 }
 
-pub fn pressure_with(cfg: &Cfg, now: i64, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
+pub fn pressure_with(cfg: &Cfg, now: i64, io: &mut crate::io_writers::Carry, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
     let mut standing = Vec::new();
     let mut held = Vec::new();
     let mut readable = false;
@@ -460,7 +476,7 @@ pub fn pressure_with(cfg: &Cfg, now: i64, usage: &dyn Fn(&str) -> Option<crate::
         }
     }
     // Read on every pass, pressed or not, so a stall's first pass has a baseline.
-    let writers = crate::io_writers::observe(&cfg.cgroups, &cfg.io_state, now, cfg.psi_sustain_secs);
+    let writers = crate::io_writers::observe(&cfg.cgroups, &cfg.io_state, io, now, cfg.psi_sustain_secs);
     for res in ["io", "memory"] {
         if let Some(v) = std::fs::read_to_string(Path::new(&cfg.psi_dir).join(res)).ok().and_then(|t| psi_full_avg60(&t)) {
             readable = true;
@@ -544,6 +560,27 @@ fn load_samples(path: &Path) -> BTreeMap<u64, Vec<(i64, i64)>> {
     m
 }
 
+/// The seed file's longest age, so a restart loses less than this much of the trend.
+const DISK_SEED_SECS: i64 = 3600;
+
+struct DiskHistory {
+    samples: BTreeMap<u64, Vec<(i64, i64)>>,
+    saved_at: Option<i64>,
+}
+
+impl DiskHistory {
+    /// The newest sample in the seed is the pass that wrote it.
+    fn seeded(path: &Path) -> Self {
+        let samples = load_samples(path);
+        let saved_at = samples.values().flatten().map(|(t, _)| *t).max();
+        DiskHistory { samples, saved_at }
+    }
+}
+
+/// Free-space samples per device; the state file only seeds them after a start.
+#[derive(Default)]
+pub struct DiskCarry(Option<DiskHistory>);
+
 fn path_key(path: &str) -> String {
     path.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }
@@ -559,9 +596,8 @@ pub fn watch_paths(run: &Path, extra: &str, build_base: &str, hand_roots: &str, 
     [ROOT_PATH, &run.to_string_lossy()].into_iter().chain(build_base.split_whitespace()).chain(hand_roots.split_whitespace()).chain(store_data.split_whitespace()).chain(extra.split_whitespace()).map(String::from).collect()
 }
 
-pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) -> Reading {
+pub fn disk_room(cfg: &Cfg, now: i64, carry: &mut DiskCarry, read: &dyn Fn(&str) -> Option<FsReading>) -> Reading {
     let window = cfg.disk_fill_hours.max(1) * 3600;
-    let mut history = load_samples(&cfg.disk_state);
     let mut seen = BTreeMap::new();
     for p in &cfg.disk_watch_paths {
         if let Some(r) = read(p) {
@@ -571,6 +607,7 @@ pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) 
     if seen.is_empty() {
         return Reading::Unknown;
     }
+    let held = carry.0.get_or_insert_with(|| DiskHistory::seeded(&cfg.disk_state));
     let mut standing = Vec::new();
     for (dev, (path, r)) in &seen {
         let free = 100 - r.used_pct;
@@ -583,7 +620,7 @@ pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) 
                 0,
             ));
         }
-        let samples = history.entry(*dev).or_default();
+        let samples = held.samples.entry(*dev).or_default();
         if let Some(secs) = secs_to_empty(samples, now, r.avail_mib).filter(|s| *s <= window) {
             let gib_per_hour = trend(samples, now, r.avail_mib).map_or(0.0, |(rise, run)| -rise as f64 / run as f64 * 3600.0 / 1024.0);
             standing.push(cond(
@@ -596,12 +633,13 @@ pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) 
         samples.push((now, r.avail_mib));
         samples.retain(|(t, _)| now - t <= window);
     }
-    history.retain(|d, _| seen.contains_key(d));
-    let text: String = history.iter().flat_map(|(d, v)| v.iter().map(move |(t, a)| format!("{d} {t} {a}\n"))).collect();
-    if let Some(parent) = cfg.disk_state.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    held.samples.retain(|d, _| seen.contains_key(d));
+    if held.saved_at.is_none_or(|at| !(0..DISK_SEED_SECS).contains(&(now - at))) {
+        let text: String = held.samples.iter().flat_map(|(d, v)| v.iter().map(move |(t, a)| format!("{d} {t} {a}\n"))).collect();
+        if save_state(&cfg.disk_state, &text) {
+            held.saved_at = Some(now);
+        }
     }
-    let _ = std::fs::write(&cfg.disk_state, text);
     Reading::Standing(standing)
 }
 
@@ -719,8 +757,8 @@ fn ids_of(stdout: &[u8], key: &str) -> Option<Vec<String>> {
 /// way to find one is to ask bd which beads it considers live and look for each in the
 /// machine; reading bd status here audits the machine's coverage and decides nothing about a
 /// bead the machine holds. The rule names this function; nothing else may do this.
-pub fn rowless_beads(cfg: &RowlessCfg, now: i64) -> Reading {
-    let prior = load_rowless_state(&cfg.state);
+pub fn rowless_beads(cfg: &RowlessCfg, now: i64, carry: &mut RowlessCarry) -> Reading {
+    let prior = carry.0.clone().or_else(|| load_rowless_state(&cfg.state));
     let plan = rowless_plan(prior.as_ref(), now, cfg.full_secs);
     // Read before the rows it stamps. No bead is created without moving it, so between full
     // sweeps an unmoved watermark leaves nothing new to read.
@@ -747,7 +785,12 @@ pub fn rowless_beads(cfg: &RowlessCfg, now: i64) -> Reading {
         rowless(&candidates, &rows)
     };
     let last_check = unmoved.map_or(now, |p| p.last_check);
-    save_rowless_state(&cfg.state, &RowlessState { last_full: if plan.created_after.is_none() { now } else { prior.map_or(now, |p| p.last_full) }, last_check, watermark, missing: missing.clone() });
+    let next = RowlessState { last_full: if plan.created_after.is_none() { now } else { prior.as_ref().map_or(now, |p| p.last_full) }, last_check, watermark, missing: missing.clone() };
+    // `last_check` alone is not written: a restart that reads an older one only looks further back.
+    if prior.is_none_or(|p| (p.last_full, p.watermark, &p.missing) != (next.last_full, next.watermark, &next.missing)) {
+        save_rowless_state(&cfg.state, &next);
+    }
+    carry.0 = Some(next);
     Reading::Standing(rowless_cond(&missing, cfg.cap, cfg.sustain_secs).into_iter().collect())
 }
 
@@ -755,7 +798,11 @@ fn planning_watermark(lc: &spira_store::lc_call::LcClient) -> Option<u64> {
     serde_json::from_str::<serde_json::Value>(&lc.answer(&["plan", "watermark"]).ok()?).ok()?["watermark"].as_u64()
 }
 
-#[derive(Debug, PartialEq)]
+/// The last sweep; the state file only seeds it after a start.
+#[derive(Default)]
+pub struct RowlessCarry(Option<RowlessState>);
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowlessState {
     pub last_full: i64,
     pub last_check: i64,
@@ -804,13 +851,7 @@ fn save_rowless_state(path: &Path, st: &RowlessState) {
         text.push_str(id);
         text.push('\n');
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    save_state(path, &text);
 }
 
 // ---- (f) content store open beads outrun the lifecycle's live rows ---------------------
@@ -868,13 +909,7 @@ fn save_drift_state(path: &Path, read: &DriftRead) {
         text.push_str(id);
         text.push('\n');
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    save_state(path, &text);
 }
 
 /// Reads content rows only for beads with a lifecycle event since the last pass plus those
@@ -902,7 +937,7 @@ mod tests {
             ("list", 0, r#"[{"bead_id":"sp-a"}]"#),
         ]);
         let cfg = RowlessCfg { lc, cap: 5, sustain_secs: 0, state: d.join("rowless.state"), full_secs: 3600 };
-        let conds = standing(rowless_beads(&cfg, 1_700_000_000));
+        let conds = standing(rowless_beads(&cfg, 1_700_000_000, &mut RowlessCarry::default()));
         assert_eq!(conds.len(), 1);
         assert!(conds[0].body.contains("sp-b") && !conds[0].body.contains("sp-a,"), "{}", conds[0].body);
         let seen = t.seen.lock().unwrap();
@@ -910,7 +945,7 @@ mod tests {
         assert_eq!(&content[..3], &["content", "list", "--status"]);
         let (_, down) = crate::lc::scripted::scripted(2, "cannot tell");
         let cfg = RowlessCfg { lc: down, cap: 5, sustain_secs: 0, state: d.join("rowless2.state"), full_secs: 3600 };
-        assert!(matches!(rowless_beads(&cfg, 1_700_000_000), Reading::Unknown), "no answer is unknown, never no rowless beads");
+        assert!(matches!(rowless_beads(&cfg, 1_700_000_000, &mut RowlessCarry::default()), Reading::Unknown), "no answer is unknown, never no rowless beads");
     }
 
     #[test_id(tlhoe7z)]
@@ -1000,10 +1035,11 @@ mod tests {
     #[test]
     fn a_pass_over_an_unmoved_planning_watermark_reads_no_content_rows_and_a_moved_one_does() {
         let d = testkit::TempDir::new("wt-rowless-watermark");
+        let carry = std::cell::RefCell::new(RowlessCarry::default());
         let sweep = |watermark: &str, now: i64| {
             let (t, lc) = crate::lc::scripted::scripted_by(&[("plan watermark", 0, watermark), ("content list", 0, "[]")]);
             let cfg = RowlessCfg { lc, cap: 5, sustain_secs: 0, state: d.join("rowless.state"), full_secs: 3600 };
-            assert!(matches!(rowless_beads(&cfg, now), Reading::Standing(_)));
+            assert!(matches!(rowless_beads(&cfg, now, &mut carry.borrow_mut()), Reading::Standing(_)));
             let seen = t.seen.lock().unwrap().iter().filter(|a| a[0] == "content").count();
             seen
         };
@@ -1228,6 +1264,7 @@ mod tests {
     struct Host {
         d: testkit::TempDir,
         c: Cfg,
+        carry: std::cell::RefCell<crate::io_writers::Carry>,
     }
 
     impl Host {
@@ -1238,7 +1275,7 @@ mod tests {
             std::fs::create_dir_all(&c.psi_dir).unwrap();
             std::fs::create_dir_all(c.cgroups.proc_dir.join("self")).unwrap();
             std::fs::write(c.cgroups.proc_dir.join("self/cgroup"), format!("0::/{MANAGER}/app.slice/spira-runtime-prod.service\n")).unwrap();
-            let h = Host { d, c };
+            let h = Host { d, c, carry: Default::default() };
             h.io_full(28.7);
             h
         }
@@ -1277,7 +1314,7 @@ mod tests {
         }
 
         fn pass(&self, now: i64) -> Vec<String> {
-            keys(pressure_with(&self.c, now, &|_| None, &|_| false))
+            keys(pressure_with(&self.c, now, &mut self.carry.borrow_mut(), &|_| None, &|_| false))
         }
     }
 
@@ -1391,7 +1428,7 @@ mod tests {
             true
         };
         let ctx = crate::conditions::Ctx { alarm: &alarm, clear: &clear, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
-        let pass = |now| crate::conditions::reconcile(now, &ctx, "pressure", pressure_with(&h.c, now, &|_| None, &|_| false));
+        let pass = |now| crate::conditions::reconcile(now, &ctx, "pressure", pressure_with(&h.c, now, &mut h.carry.borrow_mut(), &|_| None, &|_| false));
         let filed = h.d.join("conditions/filed/pressure/psi-io");
         h.unit(GATE, &["cargo"], 1000);
         h.wrote(5000);
@@ -1405,6 +1442,37 @@ mod tests {
         h.io_full(0.0);
         pass(420);
         assert_eq!((cleared.get(), filed.exists()), (1, false));
+    }
+
+    #[test_id(t6006r6)]
+    #[test]
+    fn a_restart_onto_an_old_io_seed_files_nothing_while_builds_still_explain_the_stall() {
+        let h = Host::new("wt-io-old-seed");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted(0, "[]").1;
+        let raised = std::cell::Cell::new(0);
+        let alarm = |_: &str, _: &crate::incident::Finding| {
+            raised.set(raised.get() + 1);
+            crate::incident::AlarmOutcome::Noted
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let pass = |minute: i64| {
+            h.unit(GATE, &["cargo"], 1000 + 900 * minute as u64);
+            h.wrote(5000 + 1000 * minute as u64);
+            let reading = pressure_with(&h.c, minute * 60, &mut h.carry.borrow_mut(), &|_| None, &|_| false);
+            let standing = matches!(&reading, Reading::Standing(s) if !s.is_empty());
+            crate::conditions::reconcile(minute * 60, &ctx, "pressure", reading);
+            standing
+        };
+        for minute in 0..=10 {
+            pass(minute);
+        }
+        h.carry.take();
+        let after: Vec<bool> = (11..=20).map(pass).collect();
+        assert_eq!(after, [[true].as_slice(), &[false; 9]].concat(), "only the first pass after the restart goes unexplained");
+        assert_eq!(raised.get(), 0);
+        assert!(!h.d.join("conditions/pending/pressure/psi-io").exists());
     }
 
     #[test_id(tv8jpna)]
@@ -1442,7 +1510,7 @@ mod tests {
             h.unit(GATE, &["cargo"], written);
             h.wrote(written + 4000);
             at.set(minute * 60);
-            crate::conditions::reconcile(minute * 60, &ctx, "pressure", pressure_with(&h.c, minute * 60, &|_| None, &|_| false));
+            crate::conditions::reconcile(minute * 60, &ctx, "pressure", pressure_with(&h.c, minute * 60, &mut h.carry.borrow_mut(), &|_| None, &|_| false));
         }
         assert_eq!(raised.borrow().first(), Some(&(960, "incident:pressure-psi-io".to_string())), "stalled from minute 11, filed 300s later");
     }
@@ -1453,12 +1521,12 @@ mod tests {
         let d = testkit::TempDir::new("wt-tmp-held");
         let c = tmp_cfg(&d);
         let none = |_: u32| false;
-        let at = |mib| keys(pressure_with(&c, 0, &usage_held(mib), &none));
+        let at = |mib| keys(pressure_with(&c, 0, &mut Default::default(), &usage_held(mib), &none));
         assert!(at(150).is_empty());
         assert!(at(200).is_empty(), "exactly the share is not over it");
         assert_eq!(at(250), vec!["tmp-held"]);
         std::fs::create_dir_all(Path::new(&c.tmp_path).join("repo-check-4242-1")).unwrap();
-        let s = standing(pressure_with(&c, 0, &usage_held(250), &none));
+        let s = standing(pressure_with(&c, 0, &mut Default::default(), &usage_held(250), &none));
         assert!(s[0].body.contains("- repo-check:") && s[0].body.contains("0 live / 1 dead"), "{}", s[0].body);
         assert!(s[0].title.starts_with("TMPFS HOLDS RAM:") && s[0].title.contains("250 MiB, 25% of 1000 MiB"), "{}", s[0].title);
     }
@@ -1469,7 +1537,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-tmp-held-nomem");
         let mut c = tmp_cfg(&d);
         c.meminfo_path = d.join("absent").to_string_lossy().into_owned();
-        assert!(keys(pressure_with(&c, 0, &usage_held(3000), &|_| false)).is_empty());
+        assert!(keys(pressure_with(&c, 0, &mut Default::default(), &usage_held(3000), &|_| false)).is_empty());
     }
 
     #[test_id(t57tp57)]
@@ -1561,7 +1629,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-disk-full");
         let c = cfg(&d);
         let read = |p: &str| if p == "run-dir" { fs(1, 28, 95) } else { fs(2, 400, 20) };
-        let s = standing(disk_room(&c, 1_000, &read));
+        let s = standing(disk_room(&c, 1_000, &mut DiskCarry::default(), &read));
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].key, "disk-free-run-dir");
         assert!(s[0].title.contains("5% free"), "{}", s[0].title);
@@ -1573,9 +1641,10 @@ mod tests {
         let d = testkit::TempDir::new("wt-disk-rate");
         let c = cfg(&d);
         let t0 = 1_000_000;
-        assert!(keys(disk_room(&c, t0, &|_| fs(1, 192, 64))).is_empty(), "the first sample has no rate");
+        let mut carry = DiskCarry::default();
+        assert!(keys(disk_room(&c, t0, &mut carry, &|_| fs(1, 192, 64))).is_empty(), "the first sample has no rate");
         let five_hours = t0 + 5 * 3600;
-        let s = standing(disk_room(&c, five_hours, &|_| fs(1, 29, 95 - 10)));
+        let s = standing(disk_room(&c, five_hours, &mut carry, &|_| fs(1, 29, 95 - 10)));
         assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["disk-fill-run-dir"]);
         assert!(s[0].title.contains("FILLING"), "{}", s[0].title);
     }
@@ -1605,7 +1674,8 @@ mod tests {
 
     /// Feeds every `(time, MiB free)` point through `disk_room`, one pass each, and returns what stands on the last.
     fn replay(c: &Cfg, series: &[(i64, i64)]) -> Vec<Cond> {
-        let pass = |&(t, avail_mib): &(i64, i64)| standing(disk_room(c, t, &|_| Some(FsReading { dev: 1, avail_mib, size_mib: 540 * 1024, used_pct: 50 })));
+        let mut carry = DiskCarry::default();
+        let pass = |&(t, avail_mib): &(i64, i64)| standing(disk_room(c, t, &mut carry, &|_| Some(FsReading { dev: 1, avail_mib, size_mib: 540 * 1024, used_pct: 50 })));
         series.iter().map(pass).fold(Vec::new(), |_, standing| standing)
     }
 
@@ -1644,8 +1714,9 @@ mod tests {
         let d = testkit::TempDir::new("wt-disk-slow");
         let c = cfg(&d);
         let t0 = 1_000_000;
-        disk_room(&c, t0, &|_| fs(1, 200, 60));
-        assert!(keys(disk_room(&c, t0 + 5 * 3600, &|_| fs(1, 190, 62))).is_empty());
+        let mut carry = DiskCarry::default();
+        disk_room(&c, t0, &mut carry, &|_| fs(1, 200, 60));
+        assert!(keys(disk_room(&c, t0 + 5 * 3600, &mut carry, &|_| fs(1, 190, 62))).is_empty());
     }
 
     #[test_id(t5x8evx)]
@@ -1657,7 +1728,7 @@ mod tests {
             "run-dir" | "nix-store" => fs(1, 10, 98),
             _ => fs(2, 10, 98),
         };
-        assert_eq!(keys(disk_room(&c, 1_000, &read)), vec!["disk-free-run-dir", "disk-free-build-pool"]);
+        assert_eq!(keys(disk_room(&c, 1_000, &mut DiskCarry::default(), &read)), vec!["disk-free-run-dir", "disk-free-build-pool"]);
     }
 
     #[test_id(tmkxny2)]
@@ -1667,7 +1738,7 @@ mod tests {
         let mut c = cfg(&d);
         c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "srv/scratch", "");
         let read = |p: &str| if p == "srv/scratch" { fs(3, 6, 99) } else { fs(1, 400, 20) };
-        let s = standing(disk_room(&c, 1_000, &read));
+        let s = standing(disk_room(&c, 1_000, &mut DiskCarry::default(), &read));
         assert_eq!(s.len(), 1, "{s:?}");
         assert_eq!(s[0].key, "disk-free-srv_scratch");
         assert!(s[0].title.contains("srv/scratch") && s[0].title.contains("1% free"), "{}", s[0].title);
@@ -1680,7 +1751,7 @@ mod tests {
         let mut c = cfg(&d);
         c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "", "srv/spira-dolt");
         let read = |p: &str| if p == "srv/spira-dolt" { fs(3, 6, 99) } else { fs(1, 400, 20) };
-        let s = standing(disk_room(&c, 1_000, &read));
+        let s = standing(disk_room(&c, 1_000, &mut DiskCarry::default(), &read));
         assert_eq!(s.len(), 1, "{s:?}");
         assert_eq!(s[0].key, "disk-free-srv_spira-dolt");
         assert!(s[0].title.contains("srv/spira-dolt"), "{}", s[0].title);
@@ -1702,7 +1773,127 @@ mod tests {
     #[test]
     fn disk_room_is_unknown_when_nothing_reads() {
         let d = testkit::TempDir::new("wt-disk-unk");
-        assert!(matches!(disk_room(&cfg(&d), 1, &|_| None), Reading::Unknown));
+        assert!(matches!(disk_room(&cfg(&d), 1, &mut DiskCarry::default(), &|_| None), Reading::Unknown));
     }
 
+    /// The file's mtime pinned to a stamp of the test's own, so any later write shows.
+    fn pinned(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(past).unwrap();
+        (std::fs::read(path).unwrap(), past)
+    }
+
+    fn untouched(path: &Path, (bytes, mtime): &(Vec<u8>, std::time::SystemTime)) {
+        assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
+        assert_eq!(std::fs::metadata(path).unwrap().modified().unwrap(), *mtime, "{} was rewritten", path.display());
+    }
+
+    fn scripted_units(c: &mut Cfg, details: Vec<UnitDetail>) {
+        let units = runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
+        details.into_iter().for_each(|d| units.install_detail(d));
+        c.units = Arc::new(units);
+    }
+
+    #[test_id(t28qn9m)]
+    #[test]
+    fn an_unchanged_failed_run_tally_is_not_rewritten() {
+        let d = testkit::TempDir::new("wt-idle-tally");
+        let c = cfg(&d);
+        let path = d.join("conditions/failed-runs.tally");
+        failing_units(&c, d.path());
+        let before = pinned(&path);
+        failing_units(&c, d.path());
+        untouched(&path, &before);
+    }
+
+    #[test_id(tcd9isu)]
+    #[test]
+    fn an_unchanged_oom_state_is_not_rewritten() {
+        let d = testkit::TempDir::new("wt-idle-oom");
+        let mut c = cfg(&d);
+        scripted_units(&mut c, vec![restarted("spira-a.service", 4, "success")]);
+        let path = d.join("conditions/oom-restarts.state");
+        oom_restarts(&c, 100, d.path());
+        let before = pinned(&path);
+        oom_restarts(&c, 160, d.path());
+        untouched(&path, &before);
+    }
+
+    #[test_id(tkiqgjl)]
+    #[test]
+    fn a_rising_restart_count_with_an_oom_kill_raises_and_is_held_across_a_restart() {
+        let d = testkit::TempDir::new("wt-oom-rising");
+        let mut c = cfg(&d);
+        scripted_units(&mut c, vec![restarted("spira-hog.service", 2, "success")]);
+        assert!(standing(oom_restarts(&c, 100, d.path())).is_empty());
+        scripted_units(&mut c, vec![restarted("spira-hog.service", 3, "oom-kill")]);
+        assert_eq!(standing(oom_restarts(&c, 160, d.path()))[0].reference, "incident:oom-killed-spira-hog.service");
+        scripted_units(&mut c, vec![restarted("spira-hog.service", 4, "success")]);
+        assert_eq!(standing(oom_restarts(&c, 220, d.path()))[0].reference, "incident:oom-killed-spira-hog.service");
+    }
+
+    #[test_id(tau1ivy)]
+    #[test]
+    fn the_disk_seed_is_not_rewritten_by_a_pass_within_the_hour() {
+        let d = testkit::TempDir::new("wt-idle-disk");
+        let c = cfg(&d);
+        let mut carry = DiskCarry::default();
+        let read = |_: &str| fs(1, 200, 60);
+        disk_room(&c, 10_000, &mut carry, &read);
+        let before = pinned(&c.disk_state);
+        disk_room(&c, 10_060, &mut carry, &read);
+        disk_room(&c, 10_000 + DISK_SEED_SECS - 1, &mut carry, &read);
+        untouched(&c.disk_state, &before);
+        disk_room(&c, 10_000 + DISK_SEED_SECS, &mut carry, &read);
+        assert_eq!(load_samples(&c.disk_state)[&1].len(), 4, "the hourly write holds every pass since");
+    }
+
+    #[test_id(trpi6u0)]
+    #[test]
+    fn a_restart_carries_the_fill_trend_on_from_the_seed_file_and_does_not_rewrite_it_early() {
+        let d = testkit::TempDir::new("wt-disk-restart");
+        let c = cfg(&d);
+        let t0 = 1_000_000;
+        std::fs::write(&c.disk_state, format!("1 {t0} {}\n", 50 * 1024)).unwrap();
+        let before = pinned(&c.disk_state);
+        let s = standing(disk_room(&c, t0 + 1800, &mut DiskCarry::default(), &|_| fs(1, 45, 50)));
+        assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["disk-fill-run-dir"]);
+        untouched(&c.disk_state, &before);
+    }
+
+    #[test_id(tllce1p)]
+    #[test]
+    fn an_unmoved_rowless_sweep_is_not_rewritten_and_a_restart_still_carries_the_flagged_bead() {
+        let d = testkit::TempDir::new("wt-idle-rowless");
+        let path = d.join("rowless.state");
+        let sweep = |carry: &mut RowlessCarry, now: i64| {
+            let (_, lc) = crate::lc::scripted::scripted_by(&[("plan watermark", 0, r#"{"watermark":7}"#), ("content list", 0, r#"[{"id":"sp-m"}]"#), ("list", 0, "[]")]);
+            let cfg = RowlessCfg { lc, cap: 5, sustain_secs: 0, state: path.clone(), full_secs: 3600 };
+            standing(rowless_beads(&cfg, now, carry))
+        };
+        let mut carry = RowlessCarry::default();
+        let now = 1_700_000_000;
+        sweep(&mut carry, now);
+        let before = pinned(&path);
+        sweep(&mut carry, now + 120);
+        sweep(&mut carry, now + 240);
+        untouched(&path, &before);
+        assert!(sweep(&mut RowlessCarry::default(), now + 360)[0].body.contains("sp-m"));
+        untouched(&path, &before);
+    }
+
+    #[test_id(tnah43g)]
+    #[test]
+    fn an_unchanged_content_drift_read_is_not_rewritten() {
+        let d = testkit::TempDir::new("wt-idle-drift");
+        let path = d.join("content-drift.state");
+        let pass = || {
+            let lc = crate::lc::scripted::scripted(0, "through-seq: 42\nreconcile-content: 0 would close\n").1;
+            assert!(matches!(content_drift(&ContentDriftCfg { lc, slack: 1, sustain_secs: 0, state: path.clone() }), Reading::Standing(_)));
+        };
+        pass();
+        let before = pinned(&path);
+        pass();
+        untouched(&path, &before);
+    }
 }
