@@ -3,6 +3,7 @@
 //! fail-closed answer and the JSON-shaped decisions forge.sh's inline Python made.
 
 use crate::cmds::*;
+use crate::finished::Finished;
 use crate::ports::{Gh, GhOut, Proc};
 use crate::time::epoch;
 use std::cell::RefCell;
@@ -87,7 +88,7 @@ fn repo() -> &'static Path {
 #[test]
 fn check_status_with_no_branch_is_pending_never_a_guess() {
     let gh = FakeGh::default();
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "", &Finished::new());
     assert_eq!(out.lines, vec!["pending"]);
     assert!(
         gh.calls.borrow().is_empty(),
@@ -108,14 +109,14 @@ fn check_status_no_run_is_pending() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
         0,
         "[]",
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["pending", "no-run: Gate"]);
 }
 
@@ -132,14 +133,14 @@ fn check_status_failed_listing_is_pending_without_no_run() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
         1,
         "",
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["pending"]);
 }
 
@@ -156,7 +157,7 @@ fn check_status_runs_of_another_workflow_only_is_a_fault_naming_the_missing_one(
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -184,7 +185,7 @@ fn check_status_runs_of_another_workflow_only_is_a_fault_naming_the_missing_one(
         0,
         r#"[{"name":"CI"}]"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["harness_fault", "missing-workflow: Gate"]);
 }
 
@@ -201,7 +202,7 @@ fn check_status_other_workflow_ran_but_mapped_one_exists_is_pending() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -229,7 +230,7 @@ fn check_status_other_workflow_ran_but_mapped_one_exists_is_pending() {
         0,
         r#"[{"name":"Gate"},{"name":"Test image"}]"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["pending", "no-run: Gate"]);
 }
 
@@ -246,7 +247,7 @@ fn check_status_failed_run_list_is_never_a_mapping_fault() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -267,7 +268,7 @@ fn check_status_failed_run_list_is_never_a_mapping_fault() {
         0,
         r#"[{"workflowName":"CI"}]"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines, vec!["pending"]);
 }
 
@@ -276,7 +277,7 @@ fn check_status_failed_run_list_is_never_a_mapping_fault() {
 fn check_status_green_on_success() {
     let gh = FakeGh::default();
     gh.on(
-        &["run", "list", "--branch", "spira/sp-x", "--workflow", "Gate", "--json", "databaseId,status,conclusion,headSha,url", "--limit", "1"],
+        &["run", "list", "--branch", "spira/sp-x", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
         0,
         r#"[{"databaseId":42,"status":"completed","conclusion":"success","headSha":"abc123","url":"https://x/42"}]"#,
     );
@@ -285,7 +286,7 @@ fn check_status_green_on_success() {
         0,
         r#"{"jobs":[]}"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "spira/sp-x", &Finished::new());
     assert_eq!(out.lines[0], "green");
     assert!(out.lines.contains(&"head-sha: abc123".to_string()));
     assert!(out.lines.contains(&"run-url: https://x/42".to_string()));
@@ -304,7 +305,7 @@ fn check_status_cancelled_conclusion_is_harness_fault_not_red() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -316,7 +317,7 @@ fn check_status_cancelled_conclusion_is_harness_fault_not_red() {
         0,
         r#"{"jobs":[]}"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!(out.lines[0], "harness_fault");
 }
 
@@ -333,7 +334,7 @@ fn check_status_provision_job_failure_overrides_red() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -345,7 +346,7 @@ fn check_status_provision_job_failure_overrides_red() {
         0,
         r#"{"jobs":[{"name":"provision","conclusion":"failure"},{"name":"suites","conclusion":"failure"}]}"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!(out.lines[0], "provision_fault");
 }
 
@@ -362,7 +363,7 @@ fn check_status_provision_fault_names_a_capacity_marker_from_the_provision_log()
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -379,7 +380,7 @@ fn check_status_provision_fault_names_a_capacity_marker_from_the_provision_log()
         0,
         "2026-10-14T01:00:00.000Z Error: VcpuLimitExceeded: current vCPU limit of 64\n",
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!(out.lines[0], "provision_fault");
     assert!(
         out.lines
@@ -397,7 +398,7 @@ fn check_status_provision_fault_names_a_capacity_marker_from_the_provision_log()
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -414,7 +415,7 @@ fn check_status_provision_fault_names_a_capacity_marker_from_the_provision_log()
         0,
         "Error: ssh timed out\n",
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert!(
         !out.lines.iter().any(|l| l.starts_with("capacity: ")),
         "{:?}",
@@ -435,7 +436,7 @@ fn check_status_red_with_only_a_non_suite_step_names_the_step_and_its_log_tail()
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -457,7 +458,7 @@ fn check_status_red_with_only_a_non_suite_step_names_the_step_and_its_log_tail()
         0,
         &log,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!(out.lines[0], "red");
     assert!(
         out.lines.contains(&"run-id: 7".to_string()),
@@ -499,7 +500,7 @@ fn check_status_red_carries_every_failing_line_with_context_counts_and_no_secret
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -527,7 +528,7 @@ fn check_status_red_carries_every_failing_line_with_context_counts_and_no_secret
         0,
         &log,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     let ev: Vec<&str> = out
         .lines
         .iter()
@@ -570,7 +571,7 @@ fn red_gate_evidence(log: &str) -> Vec<String> {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -583,7 +584,7 @@ fn red_gate_evidence(log: &str) -> Vec<String> {
         0,
         log,
     );
-    check_status(&gh, &NoProc, repo(), "Gate", "b")
+    check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new())
         .lines
         .iter()
         .filter_map(|l| l.strip_prefix("fail-evidence: ").map(str::to_string))
@@ -656,7 +657,7 @@ fn check_status_suites_job_cancelled_is_harness_fault_not_a_verdict() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -668,7 +669,7 @@ fn check_status_suites_job_cancelled_is_harness_fault_not_a_verdict() {
         0,
         r#"{"jobs":[{"name":"suites","conclusion":"cancelled"}]}"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!(out.lines[0], "harness_fault");
 }
 
@@ -685,7 +686,7 @@ fn check_status_run_ci_cancelled_by_a_runner_loss_is_harness_fault_with_its_mark
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -707,7 +708,7 @@ fn check_status_run_ci_cancelled_by_a_runner_loss_is_harness_fault_with_its_mark
         0,
         r#"{"name":"SPILL_MARKET","value":"spot"}"#,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!(out.lines[0], "harness_fault");
     assert!(
         out.lines.contains(&"runner-lost: ci / Run CI".to_string()),
@@ -734,7 +735,7 @@ fn check_status_gate_declared_fault_in_a_failed_step_is_harness_fault_not_red() 
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -753,7 +754,7 @@ fn check_status_gate_declared_fault_in_a_failed_step_is_harness_fault_not_red() 
         log,
     );
     assert_eq!(
-        check_status(&gh, &NoProc, repo(), "Gate", "b").lines[0],
+        check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines[0],
         "harness_fault"
     );
 
@@ -768,7 +769,7 @@ fn check_status_gate_declared_fault_in_a_failed_step_is_harness_fault_not_red() 
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -786,7 +787,7 @@ fn check_status_gate_declared_fault_in_a_failed_step_is_harness_fault_not_red() 
         log,
     );
     assert_eq!(
-        check_status(&gh2, &NoProc, repo(), "Gate", "b").lines[0],
+        check_status(&gh2, &NoProc, repo(), "Gate", "b", &Finished::new()).lines[0],
         "red"
     );
 }
@@ -804,7 +805,7 @@ fn check_status_build_failure_extracts_deduped_capped_error_lines() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -825,7 +826,7 @@ fn check_status_build_failure_extracts_deduped_capped_error_lines() {
         0,
         log,
     );
-    let out = check_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     let errs: Vec<&String> = out
         .lines
         .iter()
@@ -1330,14 +1331,14 @@ fn batch_ci_status_no_run_says_runs_zero() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,conclusion,status,updatedAt,headSha,url",
+            "databaseId,attempt,conclusion,status,updatedAt,headSha,url",
             "--limit",
             "1",
         ],
         0,
         "[]",
     );
-    let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_eq!((out.code, out.lines), (0, vec!["runs: 0".to_string()]));
 }
 
@@ -1354,14 +1355,14 @@ fn batch_ci_status_failed_run_list_fails() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,conclusion,status,updatedAt,headSha,url",
+            "databaseId,attempt,conclusion,status,updatedAt,headSha,url",
             "--limit",
             "1",
         ],
         1,
         "HTTP 403",
     );
-    let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert_ne!(out.code, 0);
     assert!(out.lines.iter().any(|l| l.contains("HTTP 403")), "{:?}", out.lines);
 }
@@ -1379,7 +1380,7 @@ fn batch_ci_status_reports_queued_since_from_jobs() {
             "--workflow",
             "Gate",
             "--json",
-            "databaseId,conclusion,status,updatedAt,headSha,url",
+            "databaseId,attempt,conclusion,status,updatedAt,headSha,url",
             "--limit",
             "1",
         ],
@@ -1391,7 +1392,7 @@ fn batch_ci_status_reports_queued_since_from_jobs() {
         0,
         r#"{"jobs":[{"status":"queued","created_at":"2026-09-29T00:00:00Z"}]}"#,
     );
-    let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b");
+    let out = batch_ci_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
     assert!(out.lines.contains(&"run-id: 3".to_string()));
     assert!(out.lines.iter().any(|l| l.starts_with("queued-since:")));
 }
@@ -1573,7 +1574,7 @@ fn rerun_gh_with_log(jobs: &str, log: &str) -> FakeGh {
     let gh = rerun_gh("failure", jobs);
     gh.on(&["api", "repos/{owner}/{repo}/actions/jobs/99/logs"], 0, log);
     gh.on(
-        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,status,conclusion,headSha,url", "--limit", "1"],
+        &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"],
         0,
         r#"[{"databaseId":9,"status":"completed","conclusion":"failure"}]"#,
     );
@@ -1606,7 +1607,7 @@ fn check_status_and_workflow_rerun_agree_on_which_failed_runs_were_never_tested(
     ];
     for (name, jobs, log, untested) in shapes {
         let gh = rerun_gh_with_log(jobs, log);
-        let status = check_status(&gh, &NoProc, repo(), "Gate", "b").lines[0].clone();
+        let status = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines[0].clone();
         assert_eq!(status != "red", untested, "{name}: check_status said {status}");
         assert_eq!(rerun_refusal(&gh, repo(), "9").is_none(), untested, "{name}");
     }
@@ -1798,7 +1799,7 @@ fn check_status_reads_the_named_workflow_so_a_ci_repo_goes_green() {
             "--workflow",
             "CI",
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -1811,11 +1812,11 @@ fn check_status_reads_the_named_workflow_so_a_ci_repo_goes_green() {
         r#"{"jobs":[]}"#,
     );
     assert_eq!(
-        check_status(&gh, &NoProc, repo(), "CI", "b").lines[0],
+        check_status(&gh, &NoProc, repo(), "CI", "b", &Finished::new()).lines[0],
         "green"
     );
     assert_eq!(
-        check_status(&gh, &NoProc, repo(), "Gate", "b").lines[0],
+        check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new()).lines[0],
         "pending"
     );
 }
@@ -1826,7 +1827,7 @@ fn every_run_list_verb_filters_on_the_workflow_it_is_given() {
     let gh = FakeGh::default();
     runs_for_branch(&gh, repo(), "CI", "b");
     runs_queue_branches(&gh, repo(), "CI");
-    batch_ci_status(&gh, &NoProc, repo(), "CI", "b");
+    batch_ci_status(&gh, &NoProc, repo(), "CI", "b", &Finished::new());
     dispatch(&gh, repo(), "CI", "main", "s");
     let calls = gh.calls.borrow();
     assert!(calls.len() >= 4);
@@ -2121,7 +2122,7 @@ fn the_verb_table_routes_ami_at_with_its_prefix_then_its_tip() {
     gh.on(&["run", "list", "--workflow", "round-ami-build.yml", "--commit", "aaaaaaa", "--json", "databaseId,status,conclusion,headBranch"], 0, r#"[{"databaseId":4,"status":"in_progress","headBranch":"cand/sp-x-4"}]"#);
     gh.on(&["run", "list", "--workflow", "round-ami-build.yml", "--limit", "50", "--json", "databaseId,status,headBranch,headSha"], 0, "[]");
     let args = ["cand/sp-x-".to_string(), "aaaaaaa".to_string()];
-    let out = crate::client::dispatch(&gh, &NoProc, "ami-at", repo(), &args, None);
+    let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "ami-at", repo(), &args, None);
     assert_eq!(out.lines, ["running 4 cand/sp-x-4"], "{:?}", crate::diag::take());
 }
 
@@ -2319,7 +2320,185 @@ fn the_verb_table_routes_variable_set_with_its_stdin() {
     let _env = testkit::env(&edits);
     let gh = FakeGh::default();
     gh.on(&["variable", "set", "NAME"], 0, "");
-    let out = crate::client::dispatch(&gh, &NoProc, "variable-set", repo(), &["NAME".to_string()], Some(b"v\n"));
+    let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "variable-set", repo(), &["NAME".to_string()], Some(b"v\n"));
     assert_eq!(out.code, 0, "{:?}", crate::diag::take());
     assert_eq!(*gh.inputs.borrow(), [Some(b"v\n".to_vec())]);
+}
+
+// ── finished-run memo ────────────────────────────────────────────────────────────────────
+
+/// Records each program it is asked to run; the job-id reader answers with two ids.
+#[derive(Default)]
+struct CountingProc {
+    ran: RefCell<Vec<String>>,
+    /// A script holding this text exits non-zero.
+    broken: Option<&'static str>,
+}
+
+impl Proc for CountingProc {
+    fn run(&self, program: &str, args: &[&str], _input: Option<&[u8]>) -> (i32, Vec<u8>) {
+        self.ran.borrow_mut().push(program.to_string());
+        let script = args.get(1).copied().unwrap_or_default();
+        if self.broken.is_some_and(|text| script.contains(text)) {
+            return (1, Vec::new());
+        }
+        let ids = script.contains("get('jobs'");
+        (0, if ids { b"11\n12\n".to_vec() } else { Vec::new() })
+    }
+}
+
+type Verb = fn(&dyn Gh, &dyn Proc, &Path, &str, &str, &Finished) -> Out;
+
+const STATUS_LIST: &[&str] = &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,status,conclusion,headSha,url", "--limit", "1"];
+const BATCH_LIST: &[&str] = &["run", "list", "--branch", "b", "--workflow", "Gate", "--json", "databaseId,attempt,conclusion,status,updatedAt,headSha,url", "--limit", "1"];
+const RUN_JOBS: &[&str] = &["api", "repos/{owner}/{repo}/actions/runs/5/jobs"];
+
+fn run_row(status: &str, conclusion: &str, attempt: u32) -> String {
+    format!(r#"[{{"databaseId":5,"attempt":{attempt},"status":"{status}","conclusion":"{conclusion}","headSha":"abc","url":"https://x/5","updatedAt":"2026-01-01T00:00:00Z"}}]"#)
+}
+
+/// A run of two jobs, every read of it answering.
+fn two_job_gh(list: &[&str], row: &str) -> FakeGh {
+    let gh = FakeGh::default();
+    gh.on(list, 0, row);
+    gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"conclusion":"success"},{"id":12,"conclusion":"success"}]}"#);
+    gh.on(&["api", "repos/{owner}/{repo}/actions/runs/5/artifacts"], 0, r#"{"artifacts":[]}"#);
+    for job in ["11", "12"] {
+        gh.on(&["api", &format!("repos/{{owner}}/{{repo}}/check-runs/{job}/annotations")], 0, "[]");
+    }
+    gh
+}
+
+/// One call's answer, the `gh` argvs it made and how many programs it ran.
+fn observed(verb: Verb, gh: &FakeGh, finished: &Finished) -> (Vec<String>, Vec<Vec<String>>, usize) {
+    let proc = CountingProc::default();
+    gh.calls.borrow_mut().clear();
+    let out = verb(gh, &proc, repo(), "Gate", "b", finished);
+    let ran = proc.ran.borrow().len();
+    (out.lines, gh.calls.take(), ran)
+}
+
+fn answers_a_finished_run_once(verb: Verb, list: &[&str], conclusion: &str) {
+    let gh = two_job_gh(list, &run_row("completed", conclusion, 1));
+    let finished = Finished::new();
+    let (first, first_calls, first_ran) = observed(verb, &gh, &finished);
+    assert!(first_calls.len() >= 4 && first_ran >= 3, "the fixture must reach jobs and annotations: {first_calls:?}");
+    let (again, calls, ran) = observed(verb, &gh, &finished);
+    assert_eq!(calls, vec![list.to_vec()]);
+    assert_eq!(ran, 0);
+    assert_eq!(again, first);
+}
+
+#[test_id(tu2s78g)]
+#[test]
+fn check_status_answers_a_finished_green_run_from_the_run_list_alone_the_second_time() {
+    answers_a_finished_run_once(check_status, STATUS_LIST, "success");
+}
+
+#[test_id(tgbq7qr)]
+#[test]
+fn batch_ci_status_answers_a_finished_failed_run_from_the_run_list_alone_the_second_time() {
+    answers_a_finished_run_once(batch_ci_status, BATCH_LIST, "failure");
+}
+
+#[test_id(tc147q0)]
+#[test]
+fn a_rerun_at_a_higher_attempt_reads_jobs_and_annotations_again() {
+    for (verb, list, conclusion) in [(check_status as Verb, STATUS_LIST, "success"), (batch_ci_status as Verb, BATCH_LIST, "failure")] {
+        let gh = two_job_gh(list, &run_row("completed", conclusion, 2));
+        gh.on_in_turn(list, &[&run_row("completed", conclusion, 1)]);
+        let finished = Finished::new();
+        let (_, first_calls, first_ran) = observed(verb, &gh, &finished);
+        let (_, calls, ran) = observed(verb, &gh, &finished);
+        assert_eq!((calls, ran), (first_calls, first_ran));
+    }
+}
+
+#[test_id(t4lhxvr)]
+#[test]
+fn an_unfinished_run_or_a_failed_read_is_read_again_every_time() {
+    let verbs = [(check_status as Verb, STATUS_LIST, "success"), (batch_ci_status as Verb, BATCH_LIST, "failure")];
+    for (verb, list, conclusion) in verbs {
+        let running = two_job_gh(list, &run_row("in_progress", "", 1));
+        // `batch-ci-status` reads the jobs of a run still going; `check-status` does not.
+        let broken_jobs = two_job_gh(list, &run_row("completed", conclusion, 1));
+        broken_jobs.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
+        broken_jobs.on(RUN_JOBS, 1, "");
+        let broken_annotation = two_job_gh(list, &run_row("completed", conclusion, 1));
+        let annotation = "repos/{owner}/{repo}/check-runs/12/annotations";
+        broken_annotation.answers.borrow_mut().retain(|(argv, ..)| argv[1] != annotation);
+        for (name, gh) in [("in_progress", running), ("jobs read fails", broken_jobs), ("annotation read fails", broken_annotation)] {
+            let finished = Finished::new();
+            let first = observed(verb, &gh, &finished);
+            assert_eq!(observed(verb, &gh, &finished), first, "{name}");
+        }
+    }
+}
+
+#[test_id(t1gjv9r)]
+#[test]
+fn the_oldest_held_answer_is_dropped_at_the_cap() {
+    let key = |attempt: usize| {
+        let row = serde_json::json!({"databaseId": 5, "attempt": attempt, "status": "completed"});
+        crate::finished::Key::of("check-status", repo(), "Gate", "b", &row).unwrap()
+    };
+    let finished = Finished::new();
+    for attempt in 0..=crate::finished::MAX_HELD {
+        finished.keep(key(attempt), &Out { code: 0, lines: vec![] });
+    }
+    assert!(finished.get(&key(0)).is_none());
+    assert!(finished.get(&key(1)).is_some());
+    assert!(finished.get(&key(crate::finished::MAX_HELD)).is_some());
+}
+
+#[test_id(trxiefk)]
+#[test]
+fn a_failed_program_or_an_empty_artifact_download_is_read_again_next_time() {
+    for (verb, list, conclusion) in [(check_status as Verb, STATUS_LIST, "failure"), (batch_ci_status as Verb, BATCH_LIST, "failure")] {
+        let empty_zip = two_job_gh(list, &run_row("completed", conclusion, 1));
+        empty_zip.on(&["api", "repos/{owner}/{repo}/actions/artifacts/77/zip"], 0, "");
+        for (name, gh, broken) in [
+            ("job-id reader", two_job_gh(list, &run_row("completed", conclusion, 1)), Some("get('jobs'")),
+            ("annotation reader", two_job_gh(list, &run_row("completed", conclusion, 1)), Some("annotation_level")),
+            ("empty artifact zip", empty_zip, None),
+        ] {
+            let finished = Finished::new();
+            let calls: Vec<usize> = (0..2)
+                .map(|_| {
+                    let proc = ArtifactProc { inner: CountingProc { broken, ..Default::default() }, artifact: name == "empty artifact zip" };
+                    gh.calls.borrow_mut().clear();
+                    verb(&gh, &proc, repo(), "Gate", "b", &finished);
+                    gh.calls.take().len()
+                })
+                .collect();
+            assert!(calls[0] > 1 && calls[1] == calls[0], "{name}: {calls:?}");
+        }
+    }
+}
+
+/// [`CountingProc`] that, when asked to, names an artifact in the run's listing.
+struct ArtifactProc {
+    inner: CountingProc,
+    artifact: bool,
+}
+
+impl Proc for ArtifactProc {
+    fn run(&self, program: &str, args: &[&str], input: Option<&[u8]>) -> (i32, Vec<u8>) {
+        if self.artifact && args.get(1).is_some_and(|script| script.contains("batch-results-")) {
+            return (0, b"77\n".to_vec());
+        }
+        self.inner.run(program, args, input)
+    }
+}
+
+#[test_id(t8w5kge)]
+#[test]
+fn one_verb_is_never_given_the_other_verbs_held_answer() {
+    let gh = two_job_gh(STATUS_LIST, &run_row("completed", "success", 1));
+    gh.on(BATCH_LIST, 0, &run_row("completed", "success", 1));
+    let finished = Finished::new();
+    let (status, ..) = observed(check_status, &gh, &finished);
+    let (batch, calls, _) = observed(batch_ci_status, &gh, &finished);
+    assert!(calls.len() > 1, "{calls:?}");
+    assert_ne!(batch, status);
 }

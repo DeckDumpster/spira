@@ -75,6 +75,11 @@ terms). Body payloads that were `stdin` in bash (`pr-create`) stay stdin, and so
 | `branch-protect` | `<base-branch>` | GitHub's response (stdout+stderr merged, as bash did) |
 | `branch-protection-status` | `<base-branch>` | `protected \| unprotected` |
 
+`check-status` and `batch-ci-status` list the branch's latest run on every call. When that run
+is `completed` and its run id and `attempt` have been answered before in this process, the held
+answer is given and nothing else is read. An answer with a failed read among its sources is not
+held. The hold is capped (`finished::MAX_HELD`, oldest dropped); the binary starts empty.
+
 ### 3.2 Fail closed
 
 Every verb that answers a yes/no or a status prints the "cannot tell" answer — never a
