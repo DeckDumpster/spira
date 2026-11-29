@@ -226,6 +226,26 @@ fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_
     drop(release);
 }
 
+#[test_id(t8lv83h)]
+#[test]
+fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phase_open_at_the_cut() {
+    let dir = testkit::TempDir::new("lc-serve-journal-cut-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let work: super::Work = Arc::new(move |_| {
+        let _waiting = state_store::phases::begin(state_store::phases::Phase::WriterWait);
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: fifty_ms() });
+    let got = send(&door, &["journal", "turn", "{}"], None);
+    assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    assert_eq!(logged_fields(&log), [("journal:turn@writer_wait".to_string(), "REQUEST-CUT".to_string())]);
+    drop(release);
+}
+
 #[test_id(ttrkeum)]
 #[test]
 fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of_a_grouped_subcommand() {

@@ -1143,6 +1143,8 @@ pub(crate) struct Called {
     argv: Vec<String>,
     task: Option<String>,
     pub(crate) cut_at: Option<Duration>,
+    /// The store phase open when the deadline passed; the worker runs on, so a later look differs.
+    cut_open: Option<&'static str>,
     accepted: Instant,
     worked: (Instant, Instant),
     began: Arc<std::sync::Mutex<Option<Instant>>>,
@@ -1161,6 +1163,7 @@ impl Called {
             argv: req.argv.clone(),
             task: req.task.clone(),
             cut_at,
+            cut_open: None,
             accepted,
             worked: (now, now),
             began: Default::default(),
@@ -1189,6 +1192,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let recorder = Arc::new(state_store::phases::Recorder::default());
     let started_work = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut cut_at = None;
+    let mut cut_open = None;
     let worked;
     let ans = match crate::work::bind_peer(&req.argv, peer.uid, &map) {
         Ok(argv) => {
@@ -1221,6 +1225,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             worked = (handed, Instant::now());
             in_time.unwrap_or_else(|lost| {
                 cut_at = (lost == NoAnswer::Timeout).then_some(limit);
+                cut_open = cut_at.and(recorder.snapshot().open);
                 deadline_answer()
             })
         }
@@ -1230,15 +1235,15 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             Answer::out(code, out)
         }
     };
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, accepted, worked, began: started_work, recorder }
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, accepted, worked, began: started_work, recorder }
 }
 
 /// The slow-call counters for an answer that went out `answered` after its request was read.
 pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let method = called.method();
     let measured = crate::slow::measured_of(&called.verb, &method);
-    let content = content_call(&called.argv);
-    let ending = crate::slow::Ending { subcommand: content.as_deref(), cut: called.cut_at.is_some() };
+    let subcommand = logged_subcommand(&called.argv);
+    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open };
     crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
 }
@@ -1465,11 +1470,14 @@ fn subverb_of(argv: &[String]) -> Option<&str> {
     plain.then_some(word.as_str())
 }
 
-/// Which `content` call `argv` is: its subcommand, with the second word where the first only
-/// names a group. Only words from the fixed list join it, so a bead id or a key never does.
-fn content_call(argv: &[String]) -> Option<String> {
-    if argv.first().map(String::as_str) != Some("content") {
-        return None;
+/// Which `content` or `journal` call `argv` is: its subcommand, with the second word where a
+/// `content` first word only names a group. Only words from the fixed list join it, so a bead id
+/// or a key never does.
+fn logged_subcommand(argv: &[String]) -> Option<String> {
+    match argv.first().map(String::as_str) {
+        Some("journal") => return subverb_of(argv).map(str::to_string),
+        Some("content") => {}
+        _ => return None,
     }
     let sub = subverb_of(argv)?;
     let grouped = crate::content_write::names_a_group(sub);

@@ -88,7 +88,7 @@ fn backend_at(path: &str, opts: Options) -> Result<Served, String> {
 }
 
 fn served_options(history_bytes: usize, wal_line_bytes: u64, max_read_ms: u64, metrics: Option<spira_otel::metrics::MetricsSink>) -> Options {
-    Options { history_bytes, wal_line_bytes, max_read_ms, wall: Arc::new(Wall), metrics, readers: READERS, ..Options::default() }
+    Options { history_bytes, wal_line_bytes, max_read_ms, wall: Arc::new(Wall), metrics, readers: READERS, drain_on_own_thread: true, ..Options::default() }
 }
 
 fn open(path: &str) -> Result<Store<Served>, String> {
@@ -449,6 +449,44 @@ mod tests {
             assert_eq!(code, CANNOT_TELL, "{verb}: {out}");
             assert!(out.contains(state_store::READ_ENDED), "{verb}: {out}");
         }
+    }
+
+    #[test_id(tl21ykh)]
+    #[test]
+    fn journal_turns_just_after_a_restart_answer_inside_the_deadline_while_the_drain_is_stalled() {
+        let _env = testkit::env_read();
+        let dir = testkit::TempDir::new("lc-served-restart-journal");
+        let path = dir.join("control.db");
+        drop(SqliteBackend::open(&path, Options::default()).unwrap());
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let stalls = std::sync::atomic::AtomicBool::new(true);
+        let opts = Options {
+            drain_probe: Some(Arc::new(move || {
+                if stalls.swap(false, Ordering::SeqCst) {
+                    // The cap lets a drain run inline end, so the cut it causes is reported rather than hung on.
+                    let _ = released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10));
+                }
+            })),
+            ..served_options(1 << 20, 8 << 20, testkit::LOADED_HOST_MAX_READ_MS, None)
+        };
+        let backend = backend_at(path.to_str().unwrap(), opts).unwrap();
+        let clock = runtime::ports::VirtualClock::new(0);
+        let store = Arc::new(Store::new(Contract::open(backend, Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000));
+        let served = Arc::clone(&store);
+        let work: crate::serve::Work = Arc::new(move |req| {
+            let (code, out) = crate::journal::answer(crate::journal::run(&req.argv[1..], &served));
+            crate::callers::Answer::out(code, out)
+        });
+        let deadlines = crate::serve::Deadlines { default: std::time::Duration::from_millis(1000) };
+        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, personas: Default::default(), deadlines };
+        let turn = r#"{"state":[{"task":"watch.tower","skey":"k","value":"v","at":1}]}"#;
+        let req = crate::serve::Request { argv: ["journal", "turn", turn].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let now = std::time::Instant::now();
+        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, now, now, crate::serve::Cut::Within);
+        let (cut, code, out) = (called.cut_at, called.ans.code, called.ans.stdout.clone());
+        let _ = release.send(());
+        assert_eq!((cut, code), (None, 0), "{out}");
     }
 
     #[test_id(tpsnny7)]
