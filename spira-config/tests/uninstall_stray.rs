@@ -16,26 +16,52 @@ fn unit_dir(d: &Path) -> PathBuf {
 /// Runs `uninstall.sh --yes` for instance `t1` with `d` as HOME; returns its combined output.
 fn uninstall_t1(d: &Path) -> String {
     let (code, out) = uninstall_t1_status(d);
+    assert!(out.contains("Spira instance: t1"), "{out}");
     assert_eq!(code, Some(0), "{out}");
     out
 }
 
-fn uninstall_t1_status(d: &Path) -> (Option<i32>, String) {
-    let spira = testkit::manifest_dir().parent().unwrap().join("spira");
+/// What the fixture's `release/bin` holds under the name `units-install`.
+enum UnitsInstall {
+    Real,
+    Script(&'static str),
+    Missing,
+}
+
+const FAILING: &str = "#!/bin/bash\nexit 1\n";
+
+fn spira_dir() -> PathBuf {
+    testkit::manifest_dir().parent().unwrap().join("spira")
+}
+
+/// A `bash spira/<script>` for instance `t1`, with `d` as HOME and a throwaway release under it.
+fn t1_script(d: &Path, script: &str, units_install: UnitsInstall) -> Command {
+    let spira = spira_dir();
     let release = d.join("release");
     std::fs::create_dir_all(release.join("bin")).unwrap();
     std::os::unix::fs::symlink(testkit::bin_exe("spira-config"), release.join("bin/spira-config")).unwrap();
-    let install = testkit::manifest_dir().parent().unwrap().join("install");
-    let units_install = testkit::built_beside(&install, &std::env::current_exe().unwrap(), "units-install");
-    std::os::unix::fs::symlink(units_install, release.join("bin/units-install")).unwrap();
+    let at = release.join("bin/units-install");
+    match units_install {
+        UnitsInstall::Real => {
+            // units-install reads the watcher manifest from its release's watchd, which sources
+            // that release's spira/conf.sh.
+            std::os::unix::fs::symlink(&spira, release.join("spira")).unwrap();
+            for (krate, bin) in [("install", "units-install"), ("watchd", "watchd")] {
+                let dir = testkit::manifest_dir().parent().unwrap().join(krate);
+                let real = testkit::built_beside(&dir, &std::env::current_exe().unwrap(), bin);
+                std::os::unix::fs::symlink(real, release.join("bin").join(bin)).unwrap();
+            }
+        }
+        UnitsInstall::Script(body) => testkit::write_exe(at, body),
+        UnitsInstall::Missing => {}
+    }
     testkit::write_exe(d.join("systemctl"), "#!/bin/bash\nexit 0\n");
     testkit::write_exe(d.join("loginctl"), "#!/bin/bash\nexit 0\n");
     let toml = spira_config::process::fixture_toml(d, &[("SPIRA_INSTANCE", "t1")]);
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let o = Command::new("bash")
-        .env_clear()
-        .arg(spira.join("uninstall.sh"))
-        .arg("--yes")
+    let mut c = Command::new("bash");
+    c.env_clear()
+        .arg(spira.join(script))
         .env("PATH", format!("{}:{}:/usr/bin:/bin", release.join("bin").display(), spira.display()))
         .env("HOME", d)
         .env("SPIRA_RELEASE", &release)
@@ -43,12 +69,28 @@ fn uninstall_t1_status(d: &Path) -> (Option<i32>, String) {
         .env("SPIRA_TOML", toml)
         .env("SPIRA_INSTANCE", "t1")
         .env("SPIRA_SYSTEMCTL", d.join("systemctl"))
-        .env("SPIRA_LOGINCTL", d.join("loginctl"))
-        .output()
-        .unwrap();
+        .env("SPIRA_LOGINCTL", d.join("loginctl"));
+    c
+}
+
+fn uninstall_t1_status(d: &Path) -> (Option<i32>, String) {
+    uninstall_t1_with(d, UnitsInstall::Real)
+}
+
+fn uninstall_t1_with(d: &Path, units_install: UnitsInstall) -> (Option<i32>, String) {
+    let o = t1_script(d, "uninstall.sh", units_install).arg("--yes").output().unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    assert!(out.contains("Spira instance: t1"), "{out}");
     (o.status.code(), out)
+}
+
+/// `owned.sh list t1` must refuse: nonzero, `units-install` on stderr, and no manifest rows.
+fn assert_owned_list_refuses(d: &Path, units_install: UnitsInstall) {
+    let o = t1_script(d, "owned.sh", units_install).args(["list", "t1"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    assert!(stderr.contains("owned.sh: units-install"), "{stderr}");
+    assert!(stdout.is_empty(), "a partial manifest is not printed: {stdout}");
 }
 
 // covers: UC-instance-lifecycle-40
@@ -112,4 +154,45 @@ fn uninstall_leaves_a_ledger_it_cannot_rewrite_and_exits_nonzero() {
     assert_eq!(std::fs::read_to_string(units.join(LEDGERS[0])).unwrap_or_default(), body, "{out}");
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("could not prune .spira-installed-units"), "{out}");
+}
+
+// Spawns bash: an exception to law-a-unit-test-calls-no-binary, as this file's subject is a script.
+// The stub stands in because the real units-install cannot be made to fail on demand.
+#[test_id(t03z8ta)]
+#[test]
+fn owned_list_refuses_when_units_install_fails() {
+    let dir = testkit::TempDir::new("owned-failing");
+    assert_owned_list_refuses(dir.path(), UnitsInstall::Script(FAILING));
+}
+
+// Spawns bash and a stub, the same exception.
+#[test_id(tj1bv4s)]
+#[test]
+fn owned_list_refuses_when_only_the_union_listing_fails() {
+    let dir = testkit::TempDir::new("owned-failing-union");
+    let stub = "#!/bin/bash\n[ \"$1\" = --list-manifest ] && { echo 'unit dolt-beads.service'; exit 0; }\nexit 1\n";
+    assert_owned_list_refuses(dir.path(), UnitsInstall::Script(stub));
+}
+
+// Spawns bash, the same exception.
+#[test_id(teze6va)]
+#[test]
+fn owned_list_refuses_when_units_install_is_not_on_path() {
+    let dir = testkit::TempDir::new("owned-missing");
+    assert_owned_list_refuses(dir.path(), UnitsInstall::Missing);
+}
+
+// Spawns bash and a stub, the same exception.
+#[test_id(tptd9jc)]
+#[test]
+fn uninstall_refuses_and_removes_nothing_when_units_install_fails() {
+    let dir = testkit::TempDir::new("uninstall-failing");
+    let d = dir.path();
+    let units = unit_dir(d);
+    std::fs::write(units.join("dolt-beads.service"), "[Unit]\nDescription=owned\n").unwrap();
+    let (code, out) = uninstall_t1_with(d, UnitsInstall::Script(FAILING));
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("uninstall: owned.sh list failed"), "{out}");
+    assert!(units.join("dolt-beads.service").exists(), "{out}");
+    assert!(!out.contains("sweep clean"), "{out}");
 }
