@@ -1509,6 +1509,201 @@ fn reconcile_content_reads_no_bd_and_cannot_tell_when_the_store_is_down() {
     assert_eq!(reconcile_content(&v(&["--bogus"]), &mut f, &mut b).code, 2);
 }
 
+// ---- reconcile-content: asks over a finished work item ------------------------------------
+
+const TIP: &str = "1111111111111111111111111111111111111111";
+
+type World = super::world::World;
+
+fn ask_on(w: &World, ask: &str, work: &str) {
+    w.file(work, "task", None, &[]);
+    w.ok(&["create-bead", work, "--repo", "spira", "--ready"]);
+    w.file(ask, "decision", None, &["ask"]);
+    w.ok(&["create-ask", ask, "--work-bead", work]);
+}
+
+fn shown_ask(w: &World, ask: &str) -> Value {
+    serde_json::from_str(&w.ok(&["show-ask", ask])).unwrap()
+}
+
+fn work_state(w: &World, id: &str) -> String {
+    serde_json::from_str::<Value>(&w.ok(&["show", id])).unwrap()["bead"]["state"].as_str().unwrap().to_string()
+}
+
+fn head_seq(w: &World) -> String {
+    serde_json::from_str::<Value>(&w.ok(&["event-seq", "--head"])).unwrap()["seq"].as_u64().unwrap().to_string()
+}
+
+fn submit(w: &World, id: &str) {
+    let claim = r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#;
+    w.ok(&["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "test", "--kind", claim]);
+    let submit = format!(r#"{{"Submit":{{"tip":"{TIP}"}}}}"#);
+    w.ok(&["event", "bead", id, "--expect", "WORKING", "--version", "1", "--actor", "test", "--kind", &submit]);
+}
+
+fn land(w: &World, id: &str) {
+    submit(w, id);
+    let pass = format!(r#"{{"GatePass":{{"tip":"{TIP}","gate_key":"k1"}}}}"#);
+    w.ok(&["event", "bead", id, "--expect", "SUBMITTED", "--version", "2", "--actor", "test", "--kind", &pass]);
+    w.ok(&["cut", "b-1", "--repo", "spira", "--head", "H", "--base", "B", "--members", &format!("{id}:{TIP}"), "--actor", "test"]);
+    w.ok(&["event", "batch", "b-1", "--expect", "OPEN", "--version", "1", "--actor", "test", "--kind", r#"{"CiStarted":{"run":"r1"}}"#]);
+    w.ok(&["event", "batch", "b-1", "--expect", "CI_RUNNING", "--version", "2", "--actor", "test", "--kind", r#""Green""#]);
+    w.ok(&["land", "b-1", "--expect", "GREEN", "--version", "3", "--actor", "test", "--sha", "M1"]);
+}
+
+fn supersede(w: &World, id: &str) {
+    let mut m = w;
+    let a = run("supersede", &v(&[id, "sp-next"]), &mut m);
+    assert_eq!(a.code, APPLIED, "{a:?}");
+}
+
+fn dropped(w: &World, id: &str) {
+    let (mut m, mut b) = (w, w);
+    let a = drop_bead(&v(&[id, "--reason", "unwanted"]), &mut m, &mut b);
+    assert_eq!(a.code, APPLIED, "{a:?}");
+}
+
+fn pass(w: &World, args: &[&str]) -> Answer {
+    let (mut m, mut b) = (w, w);
+    reconcile_content(&v(args), &mut m, &mut b)
+}
+
+#[test_id(tmwl4na)]
+#[test]
+fn an_open_ask_is_withdrawn_on_the_next_incremental_pass_once_its_work_item_is_over() {
+    type End = fn(&World, &str);
+    for (end, state) in [(land as End, "LANDED"), (supersede, "SUPERSEDED"), (dropped, "DROPPED")] {
+        let w = World::new();
+        ask_on(&w, "sp-a", "sp-w");
+        let since = head_seq(&w);
+        end(&w, "sp-w");
+        assert_eq!(work_state(&w, "sp-w"), state);
+        let a = pass(&w, &["--since-seq", &since, "--apply"]);
+        assert_eq!(a.code, APPLIED, "{state}: {a:?}");
+        let ask = shown_ask(&w, "sp-a");
+        assert_eq!((ask["state"].as_str(), ask["closed_by"].as_str()), (Some("WITHDRAWN"), Some("reconcile-content")), "{state}: {}", a.stdout);
+        assert_eq!(ask["quote"], format!("work item sp-w is {state}; this ask no longer holds anything"));
+        assert_eq!(w.status("sp-a"), "closed", "{state}: the decision bead closes in the same pass: {}", a.stdout);
+        assert_eq!(serde_json::from_str::<Value>(&w.ok(&["list-asks"])).unwrap(), json!([]), "{state}: nothing is waiting");
+    }
+}
+
+#[test_id(tdzgi4u)]
+#[test]
+fn an_ask_over_a_done_or_unfinished_work_item_stays_open() {
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-done");
+    ask_on(&w, "sp-b", "sp-sub");
+    let (mut m, mut b) = (&w, &w);
+    let done = close(&v(&["sp-done", "--delivered", "--reason", "design written"]), &mut m, &mut b, &mut no_file);
+    assert_eq!(done.code, APPLIED, "{done:?}");
+    submit(&w, "sp-sub");
+    assert_eq!((work_state(&w, "sp-done"), work_state(&w, "sp-sub")), ("DONE".to_string(), "SUBMITTED".to_string()));
+    for args in [&["--since-seq", "0", "--apply"][..], &["--apply"], &["--apply", "sp-a", "sp-b"]] {
+        let a = pass(&w, args);
+        assert_eq!(a.code, APPLIED, "{args:?}: {a:?}");
+        for ask in ["sp-a", "sp-b"] {
+            assert_eq!((shown_ask(&w, ask)["state"].as_str(), w.status(ask)), (Some("OPEN"), "open".to_string()), "{args:?} {ask}: {}", a.stdout);
+        }
+    }
+}
+
+#[test_id(t2xgb8i)]
+#[test]
+fn a_dry_run_lists_a_withdrawal_and_writes_nothing_and_apply_by_ask_id_makes_it() {
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    land(&w, "sp-w");
+    for args in [&[][..], &["--since-seq", "0"], &["sp-a"]] {
+        let dry = pass(&w, args);
+        assert!(dry.stdout.lines().any(|l| l == "would withdraw ask sp-a (work item sp-w LANDED)"), "{args:?}: {}", dry.stdout);
+    }
+    assert_eq!((shown_ask(&w, "sp-a")["state"].as_str(), w.status("sp-a")), (Some("OPEN"), "open".to_string()));
+    let a = pass(&w, &["--apply", "sp-a"]);
+    assert_eq!(a.code, APPLIED, "{a:?}");
+    assert_eq!((shown_ask(&w, "sp-a")["state"].as_str(), w.status("sp-a")), (Some("WITHDRAWN"), "closed".to_string()), "{}", a.stdout);
+    assert_eq!(*w.writes.borrow(), ["close sp-a"]);
+}
+
+#[test_id(tpra9y8)]
+#[test]
+fn inside_lc_serve_the_ask_is_withdrawn_in_the_request_and_only_its_bead_close_is_owed() {
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    land(&w, "sp-w");
+    let _settler = crate::settle::install_for_test();
+    let a = pass(&w, &["--apply", "sp-a"]);
+    assert_eq!(a.code, APPLIED, "{a:?}");
+    assert_eq!(shown_ask(&w, "sp-a")["state"], "WITHDRAWN");
+    assert!(w.writes.borrow().is_empty(), "the bd close is owed: {}", a.stdout);
+    assert_eq!(a.owed.to_vec(), vec![("sp-a".to_string(), "ask withdrawn: work item sp-w is LANDED; this ask no longer holds anything".to_string())]);
+}
+
+#[test_id(t07zr91)]
+#[test]
+fn reconcile_asks_lists_and_makes_the_same_withdrawals_as_the_whole_pass() {
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    dropped(&w, "sp-w");
+    let (mut m, mut b) = (&w, &w);
+    let dry = crate::reconcile_content::reconcile_asks(&[], &mut m, &mut b);
+    assert!(dry.stdout.contains("would withdraw ask sp-a (work item sp-w DROPPED)"), "{}", dry.stdout);
+    assert_eq!(shown_ask(&w, "sp-a")["state"], "OPEN");
+    let a = crate::reconcile_content::reconcile_asks(&v(&["--apply"]), &mut m, &mut b);
+    assert_eq!(a.code, APPLIED, "{a:?}");
+    assert_eq!((shown_ask(&w, "sp-a")["state"].as_str(), w.status("sp-a")), (Some("WITHDRAWN"), "closed".to_string()), "{}", a.stdout);
+}
+
+/// Answers `close-ask` by first closing the ask for someone else, so the pass's own close is refused.
+struct Beaten<'a>(&'a World);
+
+impl Machine for Beaten<'_> {
+    fn call(&mut self, args: &[String]) -> (i32, String) {
+        if args[0] == "close-ask" {
+            self.0.ok(&["close-ask", &args[1], "--exit", "answered", "--quote", "ship it", "--actor", "operator", "--channel", "pane"]);
+        }
+        let mut w = self.0;
+        w.call(args)
+    }
+}
+
+#[test_id(ttanzht)]
+#[test]
+fn an_ask_answered_between_the_read_and_the_withdrawal_keeps_its_answer_quietly() {
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    dropped(&w, "sp-w");
+    let (mut m, mut b) = (Beaten(&w), &w);
+    let a = reconcile_content(&v(&["--apply", "sp-a"]), &mut m, &mut b);
+    assert_eq!(a.code, APPLIED, "{a:?}");
+    assert!(!a.stdout.contains("failed") && a.stderr.is_empty(), "{a:?}");
+    assert_eq!(shown_ask(&w, "sp-a")["state"], "ANSWERED");
+    assert_eq!(w.status("sp-a"), "closed", "the bead follows the exit the ask took: {}", a.stdout);
+}
+
+#[test_id(twqhj8z)]
+#[test]
+fn an_unreadable_ask_list_never_holds_back_the_work_bead_closes() {
+    struct NoAsks<'a>(&'a World);
+    impl Machine for NoAsks<'_> {
+        fn call(&mut self, args: &[String]) -> (i32, String) {
+            if args[0] == "list-asks" {
+                return (CANNOT_TELL, "cannot tell: deadline".into());
+            }
+            let mut w = self.0;
+            w.call(args)
+        }
+    }
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    land(&w, "sp-w");
+    let (mut m, mut b) = (NoAsks(&w), &w);
+    let a = reconcile_content(&v(&["--since-seq", "0", "--apply"]), &mut m, &mut b);
+    assert_eq!(a.code, CANNOT_TELL, "{a:?}");
+    assert!(a.stderr.contains("list-asks failed"), "{}", a.stderr);
+    assert_eq!((w.status("sp-w"), shown_ask(&w, "sp-a")["state"].clone()), ("closed".to_string(), json!("OPEN")), "{}", a.stdout);
+}
+
 // ---- drop-orphans (sp-b411iv) ------------------------------------------------------------
 
 #[test_id(to39ezp)]

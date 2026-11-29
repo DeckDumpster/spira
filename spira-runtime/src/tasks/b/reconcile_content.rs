@@ -32,7 +32,8 @@
 //! | lifecycle records | `list`, `list --ids` | `reconcile_content.rs:52-77` |
 //! | scope since the carried seq | `event-seq --since N` | `reconcile_content.rs:131-138` |
 //! | open planning items | `plan items --ids … --open`, `plan items --type epic --open` | `reconcile_content.rs:26-49,170` |
-//! | closed asks | `list-asks --state ALL` | `reconcile_content.rs:213-235` |
+//! | closed asks (full pass) | `list-asks --state ALL` | `reconcile_content.rs:213-235` |
+//! | open asks (every pass) | `list-asks --state OPEN`; by id, `show-ask` | `moot_asks` in `reconcile_content.rs` |
 //! | epic children | `plan children` (`unverified` verb name) | `complete_epics` at `reconcile_content.rs:259` |
 //!
 //! `world_halted` comes from the halt stamp, through the same function `world guard` uses
@@ -40,6 +41,10 @@
 //! a tick precondition: a halted world makes the tick a no-op, as the ExecStartPre does today.
 //!
 //! ## Decide
+//!
+//! Every pass, incremental ones included, also lists each OPEN ask whose work item is LANDED,
+//! SUPERSEDED or DROPPED, as `would withdraw ask <ask> (work item <id> <STATE>)`. It is a close
+//! under the **ask** id, so it takes the same path as any other. A DONE item's ask stays open.
 //!
 //! The computation of the closes is already a pure function of `Machine` answers. Splitting
 //! `reconcile_content` at its `apply` branch (`reconcile_content.rs:176`) gives the decide:
@@ -66,6 +71,9 @@
 //!
 //! Notes on the act:
 //!
+//! - A `close` of an ask id listed for withdrawal makes the store's apply withdraw the ask
+//!   (`close-ask --exit withdrawn`, actor `reconcile-content`) and then close its decision
+//!   bead. An ask that closed in between keeps its own exit, and that is success.
 //! - One `close` effect per bead, not one per batch, so a single failure does not hold back the
 //!   rest. Today a failure sets exit 3 and the pass continues (`reconcile_content.rs:193-196`).
 //! - The bd fork lives inside the runner until design step 5 moves content behind the socket's
@@ -301,11 +309,15 @@ pub fn closed_id(body: &str) -> &str {
 /// A close's deadline: bd's write bound (`WRITE_SECS`), which the store's apply rides.
 pub const CLOSE_DEADLINE_MS: u64 = 60_000;
 
-/// The store's dry run as closes: each `would close <id> (<why>)` line. The reason is the
-/// store's own, written when it closes the id.
+/// The store's dry run as closes: each `would close <id> (<why>)` line, and each
+/// `would withdraw ask <id> (<why>)` line under the ask's id. The reason is the store's own,
+/// written when it closes the id.
 pub fn parse_dry_run(out: &str) -> Vec<Close> {
     out.lines()
-        .filter_map(|l| l.trim().strip_prefix("would close "))
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("would close ").or_else(|| l.strip_prefix("would withdraw ask "))
+        })
         .map(|rest| {
             let (id, why) = rest.split_once(' ').unwrap_or((rest, ""));
             let why = why.trim().trim_start_matches('(').trim_end_matches(')').to_string();
