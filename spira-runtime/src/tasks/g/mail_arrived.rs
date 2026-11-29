@@ -7,10 +7,11 @@
 //! # Tick
 //!
 //! No timer. Watches on `<mailbox>/new` and `<mailbox>/cur` per registered mailbox (close-write
-//! and moved-to), for every `SPIRA_MAIL_READERS` line `<mailbox>=<wake cmd>`, through the portable
-//! `sources::watch::Watch` (inotify on Linux, a listing comparison elsewhere). A reader that moves a message from `new/` to
-//! `cur/` lands a file in `cur/`. Unregistered mailboxes are never watched. One catch-up submit
-//! per mailbox holding unread mail at source start, because mail already unread gets no watch event.
+//! and moved-to), for every `SPIRA_MAIL_READERS` line `<mailbox>=<wake cmd>`, through the
+//! portable `sources::watch::Watch` (inotify on Linux, a listing comparison elsewhere). A reader
+//! that moves a message from `new/` to `cur/` lands a file in `cur/`. Unregistered mailboxes are
+//! never watched. One catch-up submit per mailbox holding unread mail at source start, because
+//! mail already unread gets no watch event.
 //!
 //! # Observe
 //!
