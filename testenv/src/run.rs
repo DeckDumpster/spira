@@ -1144,6 +1144,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             &util::hostname(),
             &SuiteTimingRow {
                 setup_secs: Some(setup_so_far()),
+                excused_secs: Some(excused.get().as_secs()),
                 phases: Some(phases),
                 ..SuiteTimingRow::new(
                     &s.run_id,
@@ -2388,6 +2389,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             mode: args.mode.as_str().into(),
             tier: tiers.get(suite).cloned().unwrap_or_default(),
             setup_secs: None,
+            excused_secs: None,
             phases: None,
             warm: None,
             suites: None,
@@ -2674,6 +2676,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         &host,
         &SuiteTimingRow {
             setup_secs: Some(setup_secs),
+            excused_secs: Some(excused.get().as_secs()),
             phases: Some(ph.render()),
             warm: Some(warm_word.into()),
             suites: Some(ran as u64),

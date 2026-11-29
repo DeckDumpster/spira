@@ -270,9 +270,11 @@ pub fn bd_wait(textual: &str, w: Window) -> BTreeMap<String, SuiteBd> {
 
 /// One test-runner trial: the `__batch__` suite-timing row of a run that recorded its
 /// phases (testenv DESIGN.md §11, sp-govet). Older rows carry no `setup_secs` and are skipped.
+/// A row without `excused_secs` excused nothing from its `setup_secs`, so it reads as 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunnerTrial {
     pub setup_secs: f64,
+    pub excused_secs: f64,
     pub wall_secs: f64,
     pub rc: i64,
     pub warm: String,
@@ -286,6 +288,7 @@ pub fn runner_trials(textual: &str, w: Window) -> Vec<RunnerTrial> {
         .filter_map(|(_, v)| {
             Some(RunnerTrial {
                 setup_secs: num(v.get("setup_secs"))?,
+                excused_secs: num(v.get("excused_secs")).unwrap_or(0.0),
                 wall_secs: num(v.get("wall_secs")).unwrap_or(0.0),
                 rc: v.get("rc").and_then(Value::as_i64).unwrap_or(0),
                 warm: text(&v, "warm").to_string(),
@@ -595,17 +598,20 @@ pub fn render(inp: &Inputs, w: Window) -> String {
     let rest: Vec<f64> = rt
         .iter()
         .filter(|r| r.rc != 2)
-        .map(|r| (r.wall_secs - r.setup_secs).max(0.0))
+        .map(|r| (r.wall_secs - r.setup_secs - r.excused_secs).max(0.0))
         .collect();
+    let excused: Vec<f64> = rt.iter().map(|r| r.excused_secs).collect();
     let warm = |k: &str| rt.iter().filter(|r| r.warm == k).count();
     let _ = writeln!(
         o,
-        "6. Test-runner trials with phases: {}; setup median {} s, p90 {} s; suites+teardown median {} s, p90 {} s",
+        "6. Test-runner trials with phases: {}; setup median {} s, p90 {} s; suites+teardown median {} s, p90 {} s; build+admission median {} s, p90 {} s",
         rt.len(),
         q(quantile(&setup, 0.5)),
         q(quantile(&setup, 0.9)),
         q(quantile(&rest, 0.5)),
-        q(quantile(&rest, 0.9))
+        q(quantile(&rest, 0.9)),
+        q(quantile(&excused, 0.5)),
+        q(quantile(&excused, 0.9))
     );
     let _ = writeln!(
         o,

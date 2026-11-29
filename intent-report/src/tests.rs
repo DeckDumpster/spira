@@ -320,6 +320,59 @@ fn runner_trials_split_setup_from_suites_and_skip_rows_without_phases() {
     );
 }
 
+#[test_id(t9zu0n7)]
+#[test]
+fn suites_and_teardown_leave_out_the_seconds_testenv_excused_and_report_them_apart() {
+    let st = format!(
+        "{{\"ts\":\"{}\",\"family\":\"suite-timing\",\"suite\":\"__batch__\",\"rc\":0,\"wall_secs\":300,\"setup_secs\":20,\"excused_secs\":200}}\n",
+        ts(1)
+    );
+    let out = render(
+        &Inputs {
+            gate_run: "",
+            gate_log: None,
+            round_attribution: "",
+            suite_timing: &st,
+            landing_event: "",
+            landing_event_error: None,
+            round_vm_timing: "",
+        },
+        all(),
+    );
+    assert!(out.contains("suites+teardown median 80 s"), "{out}");
+    assert!(out.contains("build+admission median 200 s"), "{out}");
+}
+
+#[test_id(t00n3ps)]
+#[test]
+fn build_and_admission_are_taken_over_all_trials_counting_a_row_without_the_field_as_zero() {
+    let row = |off: u64, extra: &str| {
+        format!(
+            "{{\"ts\":\"{}\",\"family\":\"suite-timing\",\"suite\":\"__batch__\",\"wall_secs\":500,\"setup_secs\":20,{extra}}}\n",
+            ts(off)
+        )
+    };
+    let st = [
+        row(1, "\"rc\":0,\"excused_secs\":100"),
+        row(2, "\"rc\":0"),
+        row(3, "\"rc\":2,\"excused_secs\":400"),
+    ]
+    .concat();
+    let out = render(
+        &Inputs {
+            gate_run: "",
+            gate_log: None,
+            round_attribution: "",
+            suite_timing: &st,
+            landing_event: "",
+            landing_event_error: None,
+            round_vm_timing: "",
+        },
+        all(),
+    );
+    assert!(out.contains("build+admission median 100 s, p90 340 s"), "{out}");
+}
+
 #[test_id(t0ytuh9)]
 #[test]
 fn the_report_shows_the_queue_wait_inside_ran_from_rows_and_the_log() {

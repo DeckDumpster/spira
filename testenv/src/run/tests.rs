@@ -1291,10 +1291,16 @@ fn assert_host_build_hang(lines: &[String], guard: u64) {
 /// One green suite behind `builder`'s host build. The output, the `__batch__` timing row and
 /// `runner.meta`.
 fn built_run(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild) -> (Vec<String>, Option<serde_json::Value>, String) {
+    built_run_on(flags, keys, builder, &|_| {})
+}
+
+/// [`built_run`] with `script` adding to the fake container's answers.
+fn built_run_on(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild, script: &dyn Fn(&crate::fixture::fake::FakeRuntime)) -> (Vec<String>, Option<serde_json::Value>, String) {
     let at = std::sync::Mutex::new(PathBuf::new());
     let setup = |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
         *at.lock().unwrap() = root.to_path_buf();
         rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        script(rt);
     };
     let left = std::cell::RefCell::new((None, String::new()));
     let after = || {
@@ -1339,7 +1345,24 @@ fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() 
     let (setup, wall) = (field("setup_secs"), field("wall_secs"));
     // However loaded the host, a run's wall holds its setup and, apart from it, its build.
     assert!(setup + 4 <= wall, "setup_secs {setup} of {wall}s wall counts the 4s build");
+    let excused = field("excused_secs");
+    assert!(excused >= 4, "excused_secs {excused} leaves out part of the 4s build");
+    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
     assert!(meta.lines().any(|l| l == "build_wall_s=4"), "{meta}");
+}
+
+#[test_id(toaicv5)]
+#[test]
+fn a_trial_cut_at_its_setup_share_still_records_the_seconds_it_excused() {
+    let cut_at_up = |rt: &crate::fixture::fake::FakeRuntime| {
+        rt.testenv_rc.lock().unwrap().insert("up".into(), crate::runtime::RC_DEADLINE);
+    };
+    let (lines, row, _) = built_run_on(&["--deadline", "600"], &[], &SlowBuild::taking(2), &cut_at_up);
+    let field = |k: &str| row.as_ref().and_then(|r| r[k].as_u64()).unwrap_or_else(|| panic!("no {k}: {row:?} {lines:?}"));
+    assert_eq!(field("rc"), 2, "{row:?}");
+    let (setup, excused, wall) = (field("setup_secs"), field("excused_secs"), field("wall_secs"));
+    assert!(excused >= 2, "excused_secs {excused} leaves out part of the 2s build");
+    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
 }
 
 #[test_id(ta5k0j2)]
