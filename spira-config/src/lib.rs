@@ -1015,6 +1015,7 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "ideas_wake_until", bead: "sp-w0qece" },
     RetiredKey { key: "ideas_tz", bead: "sp-w0qece" },
     RetiredKey { key: "ideas_min_gap_secs", bead: "sp-w0qece" },
+    RetiredKey { key: "sccache_dav_artifact_days", bead: "sp-w0jw0v" },
 ];
 
 /// A retired `batcher_bin` value that is not the batcher itself (e.g. "/bin/true", the old
