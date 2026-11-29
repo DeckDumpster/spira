@@ -86,6 +86,48 @@ fn a_run_whose_build_step_fails_records_no_build_seconds() {
     assert!(!f.d.path().join("cargo-target/debug/.lease-first-build-secs").exists());
 }
 
+/// A cap's cut stops the script while its tests run, so nothing after them executes.
+#[test_id(t8y84nu)]
+#[test]
+fn a_run_killed_in_its_test_step_keeps_the_units_its_build_step_built() {
+    a_cut_run_keeps_what_its_build_step_built("true", "kill -KILL $PPID $$", None);
+}
+
+#[test_id(tr94dx8)]
+#[test]
+fn a_run_whose_build_step_fails_keeps_the_units_it_did_build() {
+    a_cut_run_keeps_what_its_build_step_built("exit 101", "exit 0", Some(1));
+}
+
+/// The first run's build step builds a unit, then `build_then`; its test step does `test_step`.
+/// `status` is the script's exit code, `None` when a signal ended it.
+fn a_cut_run_keeps_what_its_build_step_built(build_then: &str, test_step: &str, status: Option<i32>) {
+    let f = fixture("unit-tests-script-cut", "cargo\ncompile\n");
+    let target = f.d.path().join("cargo-target");
+    let unit = target.join("debug/.fingerprint/crate-a-0123456789abcdef");
+    testkit::write_exe(
+        f.d.path().join("bin/cargo"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = test ] && {{ {test_step}; }}\n[ \"$1\" = compile ] || exit 0\n\
+             [ -d {0} ] || {{ mkdir -p {0} && touch {0}/invoked.timestamp; }}\n{build_then}\n",
+            unit.display()
+        ),
+    );
+    let run = || {
+        let out = f.run(&target);
+        let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), status, "{said}");
+        said
+    };
+    run();
+    assert!(unit.exists(), "the stub built a unit");
+    std::fs::write(unit.join("marker"), "first run").unwrap();
+    let said = run();
+    let report = spira_config::build_dir::clean_report_at(&f.tree.join("target/unit-tests.clean.json")).expect("the copy parses");
+    assert_eq!(report.acts, [], "{said}");
+    assert!(unit.join("marker").exists(), "the second run keeps the unit: {said}");
+}
+
 /// A tree's own target whose `debug/` links into a leased folder.
 #[test_id(tvlus2z)]
 #[test]
