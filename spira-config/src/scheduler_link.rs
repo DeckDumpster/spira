@@ -143,7 +143,12 @@ impl Limit {
     }
 
     pub fn read(key: &str, file: Option<&str>) -> Limit {
-        let sock = match crate::process::cfg("SPIRA_RUNTIME_SOCKET") {
+        Limit::read_at(key, file, crate::process::cfg("SPIRA_RUNTIME_SOCKET"))
+    }
+
+    /// [`Limit::read`] asking the scheduler on `sock`, or saying why there is no socket to ask.
+    pub fn read_at(key: &str, file: Option<&str>, sock: Result<String, String>) -> Limit {
+        let sock = match sock {
             Ok(s) if !s.trim().is_empty() => s,
             Ok(_) => return Limit::Unanswered { file: file.map(str::to_string), why: "no scheduler control socket is configured".into() },
             Err(e) => return Limit::Unanswered { file: file.map(str::to_string), why: e },
@@ -289,6 +294,13 @@ mod tests {
         let l = Limit::from_parts("SPIRA_MAX_DWARVES", Some("9"), Err("the scheduler is not answering on /s: refused".into()), None);
         assert_eq!(l.held(), None);
         assert!(l.render().starts_with("9 per the config file, NOT confirmed held"), "{}", l.render());
+    }
+
+    #[test_id(tefavwe)]
+    #[test]
+    fn a_limit_read_with_no_socket_to_ask_is_unanswered_with_that_reason_and_the_file_value() {
+        let l = Limit::read_at("SPIRA_MAX_DWARVES", Some("9"), Err("SPIRA_RUNTIME_SOCKET is not declared".into()));
+        assert_eq!(l, Limit::Unanswered { file: Some("9".into()), why: "SPIRA_RUNTIME_SOCKET is not declared".into() });
     }
 
     #[test_id(t4ht5lk)]

@@ -80,7 +80,12 @@ pub fn spira_prod_or_home(home: &Path, prod: &str) -> PathBuf {
 
 /// The world-halt stamp path: `$SPIRA_RUN/world.halted`.
 pub fn halt_stamp() -> Result<PathBuf, String> {
-    spira_run().map(|r| r.join("world.halted"))
+    spira_run().map(|r| halt_stamp_in(&r))
+}
+
+/// [`halt_stamp`] under the run directory `run`.
+pub fn halt_stamp_in(run: &Path) -> PathBuf {
+    run.join("world.halted")
 }
 
 /// The argv paths `live_workers` matches against — every one of them, not just gate.sh:

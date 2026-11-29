@@ -464,7 +464,16 @@ pub mod cockpit {
                 }
             };
             let status = || pool.as_ref().ok_or_else(|| "round-vm status: no pool configured".to_string())?.status_json();
-            let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: units.as_deref(), vm_status: Some(&status) };
+            let release = spira_config::release_env::release_root_for_process().ok();
+            let env = lcgather::Env {
+                run_dir: &run_dir,
+                lc: &read,
+                units: units.as_deref(),
+                vm_status: Some(&status),
+                cfg: &spira_config::process::cfg,
+                release: release.as_deref(),
+                repo: &lcgather::repo_root_and_base,
+            };
             let mut next = held(slot).clone().unwrap_or_default();
             if fast {
                 lcgather::gather_fast(&env, now(), &mut next);

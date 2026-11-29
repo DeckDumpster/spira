@@ -13,12 +13,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// What one gather reads through: the store's served reads, the unit manager, the VM pool.
+/// What one gather reads through: the store's served reads, the unit manager, the VM pool, and the
+/// config, release and repositories of the world it describes.
 pub struct Env<'a> {
     pub run_dir: &'a Path,
     pub lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>,
     pub units: Option<&'a dyn runtime::units::Units>,
     pub vm_status: Option<&'a dyn Fn() -> Result<String, String>>,
+    pub cfg: &'a dyn Fn(&str) -> Result<String, String>,
+    /// The release root the document names; `None` shows `?`.
+    pub release: Option<&'a Path>,
+    /// A repository's root and base, by name.
+    pub repo: &'a dyn Fn(&str) -> Result<(String, String), String>,
 }
 
 #[derive(Default, Clone)]
@@ -105,10 +111,10 @@ fn plan_items(env: &Env, args: &[&str]) -> Result<Vec<serde_json::Value>, LcErro
     v["items"].as_array().cloned().ok_or_else(|| LcError::Fault(format!("{name}: no items in the answer")))
 }
 
-fn world_plane() -> Result<String, String> {
-    let stamp = spira_world::halt_stamp()?;
+fn world_plane(run_dir: &Path) -> String {
+    let stamp = spira_world::halt_stamp_in(run_dir);
     let text = stamp.is_file().then(|| std::fs::read_to_string(&stamp).unwrap_or_default());
-    Ok(crate::lcview::world_line(text.as_deref()))
+    crate::lcview::world_line(text.as_deref())
 }
 
 fn read_tail(path: &Path) -> Option<Tail> {
@@ -122,18 +128,23 @@ fn read_tail(path: &Path) -> Option<Tail> {
     Some(Tail { lines: tail_lines(&buf, start > 0, 2), mtime })
 }
 
-fn repo_root_and_base(name: &str) -> Result<(String, String), String> {
-    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+/// `name`'s root and base as this process's environment registers them.
+pub fn repo_root_and_base(name: &str) -> Result<(String, String), String> {
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let reg = spira_config::repos::Registry::from_env_checkout(env, &home);
+    repo_root_and_base_in(std::env::vars().collect(), &home, name)
+}
+
+/// [`repo_root_and_base`] for the registry `env` and `home` name.
+pub fn repo_root_and_base_in(env: std::collections::BTreeMap<String, String>, home: &Path, name: &str) -> Result<(String, String), String> {
+    let reg = spira_config::repos::Registry::from_env_checkout(env, home);
     let root = reg.root(name).ok_or_else(|| format!("spira-config repo root {name}: exit 1 "))?;
     let base = reg.base(name).ok_or_else(|| format!("spira-config repo base {name}: exit 1 "))?;
     Ok((root, base))
 }
 
 /// The base's name and the commits that name their own beads, re-read only when the base moves.
-fn base_commits() -> Result<(String, HashMap<String, String>), String> {
-    let (root, base) = repo_root_and_base("spira")?;
+fn base_commits(env: &Env) -> Result<(String, HashMap<String, String>), String> {
+    let (root, base) = (env.repo)("spira")?;
     let (root, base) = (root.trim().to_string(), base.trim().to_string());
     let repo = Path::new(&root);
     let log = || -> Result<HashMap<String, String>, String> {
@@ -341,7 +352,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
 fn gather_asks(env: &Env, s: &mut Snapshot) {
     match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault)) {
         Ok(asks) => {
-            let label = spira_config::process::cfg("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
+            let label = (env.cfg)("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
             if !label.is_empty() {
                 for a in &asks {
                     s.meta.entry(a.id.clone()).or_default().labels.push(label.clone());
@@ -363,17 +374,18 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
-fn gather_config(s: &mut Snapshot) {
-    s.release = spira_config::release_env::release_root_for_process()
-        .ok()
+fn gather_config(env: &Env, s: &mut Snapshot) {
+    let cfg = |key: &str| (env.cfg)(key).map(|v| v.trim().to_string());
+    s.release = env
+        .release
         .and_then(|p| std::fs::canonicalize(p).ok())
         .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "?".into());
-    s.ask_label = spira_config::process::cfg("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
-    s.forge_base = spira_config::process::cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.trim().split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default();
-    s.loom_base = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1)));
-    let file_ceiling = spira_config::process::cfg("SPIRA_MAX_LIVE_DWARVES").ok().map(|v| v.trim().to_string());
-    let limit = spira_config::scheduler_link::Limit::read("SPIRA_MAX_LIVE_DWARVES", file_ceiling.as_deref());
+    s.ask_label = cfg("SPIRA_ASK_LABEL").unwrap_or_default();
+    s.forge_base = cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default();
+    s.loom_base = cfg("SPIRA_LOOM_ADDR").ok().filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1)));
+    let file_ceiling = cfg("SPIRA_MAX_LIVE_DWARVES").ok();
+    let limit = spira_config::scheduler_link::Limit::read_at("SPIRA_MAX_LIVE_DWARVES", file_ceiling.as_deref(), (env.cfg)("SPIRA_RUNTIME_SOCKET"));
     s.ceiling = limit.shown().and_then(|v| v.parse().ok()).unwrap_or(0);
     if let Some(p) = limit.pending() {
         s.ceiling_pending = p.config.clone();
@@ -391,12 +403,12 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     let started = std::time::Instant::now();
     let last = held.fast.take();
     let mut s = Snapshot { now, ..Default::default() };
-    gather_config(&mut s);
+    gather_config(env, &mut s);
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
-    match base_commits() {
+    match base_commits(env) {
         Ok((base, m)) => (s.base, s.on_base) = (base, m),
         Err(e) => {
             s.errors.push(e);
@@ -405,10 +417,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             }
         }
     }
-    s.world = world_plane().unwrap_or_else(|e| {
-        s.errors.push(e);
-        "?".into()
-    });
+    s.world = world_plane(env.run_dir);
     s.live = match live_dwarves(env) {
         Ok(mut l) => {
             for a in l.iter_mut() {
@@ -459,7 +468,7 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
         Ok(rows) => s.dwell = rows.iter().map(|d| DwellRow { bead_id: text(&d["bead_id"]), state: text(&d["state"]), entered_at: num(&d["entered_at"]).unwrap_or(0), p95_s: num(&d["p95_s"]) }).collect(),
         Err(e) => store_failed(&mut s, e),
     }
-    let closed = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL")
+    let closed = (env.cfg)("SPIRA_VICTORIALOGS_URL")
         .and_then(|url| spira_otel::vlogs::Logs::new(&url).map_err(|e| e.to_string()))
         .and_then(|logs| Ok((crate::lcview::closed_24h(&logs)?, crate::lcview::applied_edges_1h(&logs)?)));
     match closed {
@@ -493,7 +502,15 @@ mod tests {
     }
 
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
-        Env { run_dir, lc, units: None, vm_status: None }
+        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repo: &unmapped }
+    }
+
+    fn undeclared(key: &str) -> Result<String, String> {
+        Err(format!("{key} is not declared"))
+    }
+
+    fn unmapped(name: &str) -> Result<(String, String), String> {
+        Err(format!("{name} is not mapped"))
     }
 
     #[test_id(ta6v4al)]
@@ -539,6 +556,38 @@ mod tests {
         publish_once(&env(dir.path(), &lc), 1_000, &view).unwrap();
         let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
         assert_eq!(doc.claimable, Some(vec!["sp-seed".to_string()]), "{:?}", doc.failed);
+    }
+
+    #[test_id(tnxvcrf)]
+    #[test]
+    fn the_fields_the_store_does_not_serve_come_from_the_environment_the_gather_was_handed() {
+        let dir = testkit::TempDir::new("lcgather-world");
+        let release = dir.path().join("rel-world");
+        std::fs::create_dir_all(&release).unwrap();
+        let stamp = "2026-11-20T00:00:00Z world stop";
+        std::fs::write(dir.path().join("world.halted"), stamp).unwrap();
+        let cfg = |key: &str| match key {
+            "SPIRA_ASK_LABEL" => Ok("world-asks".to_string()),
+            "SPIRA_FORGE_REPO" => Ok("world-org/spira".to_string()),
+            "SPIRA_LOOM_ADDR" => Ok("0.0.0.0:7777".to_string()),
+            "SPIRA_MAX_LIVE_DWARVES" => Ok("3".to_string()),
+            other => Err(format!("{other} is not in the world's config")),
+        };
+        let repo = |_: &str| Err::<(String, String), String>("world-repo has no row".to_string());
+        let lc = answered;
+        let e = Env { cfg: &cfg, release: Some(&release), repo: &repo, ..env(dir.path(), &lc) };
+        let view = dir.path().join("xdg/spira-cockpit");
+        publish_once(&e, 1_000, &view).unwrap();
+        let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
+        assert_eq!(
+            (doc.release.as_str(), doc.ask_label.as_str(), doc.forge_base.as_str(), doc.loom_base.as_deref(), doc.ceiling),
+            ("rel-world", "world-asks", "https://github.com/world-org", Some("http://localhost:7777"), 3)
+        );
+        assert_eq!(doc.world, crate::lcview::world_line(Some(stamp)));
+        for want in ["world-repo has no row", "SPIRA_VICTORIALOGS_URL is not in the world's config"] {
+            assert!(doc.failed.iter().any(|f| f.contains(want)), "{want}: {:?}", doc.failed);
+        }
+        assert!(doc.closed.is_none(), "{:?}", doc.closed);
     }
 
     struct Counting(Mutex<Vec<String>>);
