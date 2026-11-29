@@ -116,7 +116,7 @@ fn intake_in(dir: &std::path::Path) -> Env {
         unit: "u.service".into(),
         path: "?".into(),
         lock_path: dir.join("incident.lock"),
-        lock_wait_s: 0,
+        lock_wait_s: 30,
         retired_keys: vec![],
         repo_map: None,
     }
