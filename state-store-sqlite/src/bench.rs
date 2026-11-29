@@ -461,6 +461,7 @@ pub fn run_cas(a: &CasArgs) -> std::result::Result<Quantiles, String> {
     let ports = Ports {
         mono: mono.clone(),
         wall: Arc::new(runtime::ports::WallClock),
+        watch_slice: None,
     };
     let c = Contract::open(
         backend,

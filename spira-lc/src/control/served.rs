@@ -106,6 +106,7 @@ fn open(path: &str) -> Result<Store<Served>, String> {
     let ports = Ports {
         mono: Arc::new(MonotonicClock::new()),
         wall: Arc::new(Wall),
+        watch_slice: None,
     };
     let contract = Contract::open(
         backend,

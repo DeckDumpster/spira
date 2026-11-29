@@ -331,6 +331,7 @@ pub mod mem {
             let ports = Ports {
                 mono: Arc::new(MonotonicClock::new()),
                 wall: Arc::new(MonotonicClock::new()),
+                watch_slice: None,
             };
             MemDoor {
                 store: Contract::open(MemBackend::new(), ports, Config { min_lock_ttl_ms: 1 })

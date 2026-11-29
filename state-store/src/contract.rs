@@ -15,11 +15,17 @@ use crate::{
     MAX_WATCH_WAIT_MS, ORPHANS_PREFIX, REQUESTS_PREFIX, REQUEST_TTL_SECS, RETAINED_PREFIXES, TELEMETRY_PREFIX, TTL_PREFIXES,
 };
 
+/// In real time: advancing a virtual clock wakes nothing.
+const VIRTUAL_WATCH_SLICE: Duration = Duration::from_millis(10);
+
 pub struct Ports {
     /// TTLs and locks run on this; `MonotonicClock` in a server, `VirtualClock` in a test.
     pub mono: Arc<dyn Clock>,
     /// Only stamps `deletionTimestamp`, which is for display.
     pub wall: Arc<dyn Clock>,
+    /// How often a held watch wakes to re-read `mono`, for a clock that cannot wake it; `None`
+    /// for one that moves on its own, and the watch sleeps to its deadline.
+    pub watch_slice: Option<Duration>,
 }
 
 impl Ports {
@@ -27,6 +33,7 @@ impl Ports {
         Ports {
             mono: Arc::new(c.clone()),
             wall: Arc::new(c.clone()),
+            watch_slice: Some(VIRTUAL_WATCH_SLICE),
         }
     }
 }
@@ -393,9 +400,6 @@ fn recorded_at(v: &Version) -> Result<Option<u64>> {
     Ok(r.data.and_then(|d| d.at))
 }
 const WATCH_MAINS: usize = 1_000;
-/// The real-time slice a waiting watch re-reads the injected clock at: the virtual clock has
-/// no wake-up of its own.
-const WATCH_SLICE: Duration = Duration::from_millis(10);
 
 fn lock_err<T>(p: std::sync::PoisonError<T>) -> T {
     p.into_inner()
@@ -964,10 +968,13 @@ impl<B: Backend> Contract<B> {
                 });
             }
             let g = self.commits.lock().unwrap_or_else(lock_err);
-            if *g == seen {
+            // `closing` is read again under the lock `wake_watchers` takes, or a close landing
+            // after the check above notifies nobody and the watch sleeps out its deadline.
+            if *g == seen && !self.closing.load(Ordering::SeqCst) {
+                let wait = self.ports.watch_slice.unwrap_or_else(|| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
                 let _ = self
                     .committed
-                    .wait_timeout(g, WATCH_SLICE)
+                    .wait_timeout(g, wait)
                     .unwrap_or_else(lock_err);
             }
         }
@@ -975,6 +982,7 @@ impl<B: Backend> Contract<B> {
 
     /// Wakes every waiting watch to re-read the log and the clock.
     pub fn wake_watchers(&self) {
+        drop(self.commits.lock().unwrap_or_else(lock_err));
         self.committed.notify_all();
     }
 
@@ -1895,5 +1903,133 @@ mod phase_tests {
         assert!(c.lock("r", 100_000, &Request::new("lb", "t", "lock")).is_err());
         clock.advance(3_000);
         assert!(!c.live(&format!("{LOCKS_PREFIX}r")), "a failed renew left the lock live for its new TTL");
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::backend::LogEntry;
+    use crate::mem::MemBackend;
+    use crate::MonotonicClock;
+
+    /// Counts `log` reads and signals each one.
+    struct Counting {
+        inner: MemBackend,
+        logs: AtomicUsize,
+        read: Mutex<Option<mpsc::Sender<()>>>,
+    }
+
+    impl Counting {
+        fn new() -> Self {
+            Counting { inner: MemBackend::new(), logs: AtomicUsize::new(0), read: Mutex::new(None) }
+        }
+    }
+
+    impl Backend for Counting {
+        fn head(&self) -> Result<u64> {
+            self.inner.head()
+        }
+        fn get(&self, key: &str, at: u64) -> Result<Option<Version>> {
+            self.inner.get(key, at)
+        }
+        fn range(&self, prefix: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<(String, Version)>> {
+            self.inner.range(prefix, after, limit, at)
+        }
+        fn owned_by(&self, owner: &str, after: Option<&str>, limit: usize, at: u64) -> Result<Vec<String>> {
+            self.inner.owned_by(owner, after, limit, at)
+        }
+        fn due(&self, now: u64, limit: usize, at: u64) -> Result<Vec<String>> {
+            self.inner.due(now, limit, at)
+        }
+        fn commit(&self, expect: u64, batch: &[Write]) -> Result<u64> {
+            self.inner.commit(expect, batch)
+        }
+        fn log(&self, from: u64, max_mains: usize) -> Result<Vec<LogEntry>> {
+            let out = self.inner.log(from, max_mains);
+            self.logs.fetch_add(1, Ordering::SeqCst);
+            if let Some(tx) = &*self.read.lock().unwrap() {
+                let _ = tx.send(());
+            }
+            out
+        }
+        fn compact(&self, rev: u64) -> Result<()> {
+            self.inner.compact(rev)
+        }
+    }
+
+    fn open_on(mono: Arc<dyn Clock>) -> Contract<Counting> {
+        let ports = Ports { mono, wall: Arc::new(MonotonicClock::new()), watch_slice: None };
+        Contract::open(Counting::new(), ports, Config { min_lock_ttl_ms: 1 }).unwrap()
+    }
+
+    #[test_id(tnhye2w)]
+    #[test]
+    fn a_held_watch_on_a_quiet_store_sleeps_to_its_deadline_without_polling_the_log() {
+        let c = open_on(Arc::new(MonotonicClock::new()));
+        let head = c.head().unwrap();
+        let got = c.watch("w/", head, 50).unwrap();
+        assert_eq!(got, Watched::Progress { progress_rev: head });
+        let logs = c.backend().logs.load(Ordering::SeqCst);
+        assert!(logs <= 2, "{logs} log reads");
+    }
+
+    #[test_id(ttcbsht)]
+    #[test]
+    fn a_commit_under_the_prefix_ends_a_held_watch_with_its_event() {
+        let c = Arc::new(open_on(Arc::new(MonotonicClock::new())));
+        let head = c.head().unwrap();
+        let (read_tx, read) = mpsc::channel();
+        *c.backend().read.lock().unwrap() = Some(read_tx);
+        let (tx, rx) = mpsc::channel();
+        let held = c.clone();
+        std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
+        read.recv().unwrap();
+        let rev = c.txn(&Txn::new().put("w/a", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w")).unwrap().rev;
+        // A hang guard well inside the watch's own deadline: only the commit's wake gets here.
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the commit did not wake the watch").unwrap();
+        let Watched::Events { events, through } = got else { panic!("{got:?}") };
+        assert_eq!(events.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["w/a"]);
+        assert_eq!(through, rev);
+    }
+
+    /// Closes the watches from another thread during one armed clock read: the one a watch makes
+    /// after it has found `closing` unset and before it waits.
+    struct CloseOnRead {
+        inner: MonotonicClock,
+        reads_left: AtomicUsize,
+        store: OnceLock<Weak<Contract<Counting>>>,
+    }
+
+    impl Clock for CloseOnRead {
+        fn now_ms(&self) -> u64 {
+            let left = self.reads_left.load(Ordering::SeqCst);
+            self.reads_left.store(left.saturating_sub(1), Ordering::SeqCst);
+            if left == 1 {
+                let c = self.store.get().and_then(Weak::upgrade).expect("armed with a store");
+                std::thread::spawn(move || c.close_watches()).join().unwrap();
+            }
+            self.inner.now_ms()
+        }
+    }
+
+    #[test_id(turmek2)]
+    #[test]
+    fn a_close_that_lands_just_before_the_wait_still_ends_the_watch() {
+        let clock = Arc::new(CloseOnRead { inner: MonotonicClock::new(), reads_left: AtomicUsize::new(0), store: OnceLock::new() });
+        let c = Arc::new(open_on(clock.clone()));
+        clock.store.set(Arc::downgrade(&c)).ok().expect("set once");
+        let head = c.head().unwrap();
+        // The watch reads the clock for its deadline, then once more after the `closing` check.
+        clock.reads_left.store(2, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let held = c.clone();
+        std::thread::spawn(move || tx.send(held.watch("w/", head, 30_000)));
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the close's wake-up was lost");
+        assert_eq!(got, Ok(Watched::Progress { progress_rev: head }));
     }
 }
