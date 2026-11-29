@@ -1586,6 +1586,26 @@ const MARKETPLACE_FILE: &str = "spira/claude-plugins/.claude-plugin/marketplace.
 fn activate_shipping(files: &[&str], answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
     let w = world_activating_a_changed_unit();
     release_gains(&w, A, files);
+    activate_with_plugin_step(w, answer)
+}
+
+/// Activates `A` over a current `B`, each shipping the plugin tree holding its files (path
+/// under `spira/claude-plugins`, text) besides the marketplace both have.
+fn activate_over_plugin_tree(before: &[(&str, &str)], after: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let w = world_activating_a_changed_unit();
+    for (sha, files) in [(B, before), (A, after)] {
+        for (path, text) in files {
+            file(&w.cfg.releases.join(sha).join("spira/claude-plugins").join(path), text);
+        }
+        release_gains(&w, sha, &[MARKETPLACE_FILE]);
+    }
+    std::os::unix::fs::symlink(B, w.cfg.releases.join("current")).unwrap();
+    let (out, asked, said, _) = activate_with_plugin_step(w, Ok(()));
+    out.unwrap();
+    (asked, said)
+}
+
+fn activate_with_plugin_step(w: World, answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
     let (sc, reads, nix) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), FakeNix::default());
     let (asked, said) = (RefCell::new(vec![]), RefCell::new(vec![]));
     let channel_plugin = |_: &Config, sha: &str| {
@@ -1605,6 +1625,32 @@ fn activating_a_release_that_ships_the_channel_plugin_installs_it_once() {
     let (out, asked, _, _) = activate_shipping(&[MARKETPLACE_FILE], Ok(()));
     out.unwrap();
     assert_eq!(asked, [A], "the plugin step runs once, for the activated release");
+}
+
+const PLUGIN_UNCHANGED: &str = "release: spira-sub channel plugin unchanged; not reinstalled";
+
+#[test_id(tyqmxyo)]
+#[test]
+fn an_unchanged_channel_plugin_is_not_reinstalled() {
+    let tree = [("spira-sub/.mcp.json", "{}\n")];
+    let (asked, said) = activate_over_plugin_tree(&tree, &tree);
+    assert_eq!(asked, Vec::<String>::new());
+    assert!(said.iter().any(|l| l == PLUGIN_UNCHANGED), "{said:?}");
+}
+
+#[test_id(tjfp1bd)]
+#[test]
+fn a_changed_channel_plugin_file_reinstalls_the_plugin_and_names_the_change() {
+    let (asked, said) = activate_over_plugin_tree(&[("spira-sub/.mcp.json", "{}\n")], &[("spira-sub/.mcp.json", "{\"a\": 1}\n")]);
+    assert_eq!(asked, [A]);
+    assert!(said.iter().any(|l| l == "release: installing the spira-sub channel plugin: spira/claude-plugins changed"), "{said:?}");
+}
+
+#[test_id(tsyv52x)]
+#[test]
+fn an_added_channel_plugin_file_reinstalls_the_plugin() {
+    let (asked, _) = activate_over_plugin_tree(&[], &[("spira-sub/.mcp.json", "{}\n")]);
+    assert_eq!(asked, [A]);
 }
 
 #[test_id(t7mdezx)]
