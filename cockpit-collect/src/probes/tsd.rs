@@ -57,8 +57,8 @@ thread_local! {
 /// the next full read.
 const LOOKBACK_SECS: u64 = 3600;
 
-/// The applied bead moves of the query window, kept between refreshes. Holding none means the
-/// next refresh reads the whole window.
+/// The applied bead moves of the query window, kept between refreshes. A window with no row of
+/// any kind means the next refresh reads the whole of it.
 #[derive(Default)]
 struct StageRows {
     /// Oldest first, so ageing out looks only at the front.
@@ -66,6 +66,8 @@ struct StageRows {
     /// Fingerprint and `ts` of each row, used or not, that a later slice can bring again.
     recent: HashMap<u64, u64>,
     aggregates: Aggregates,
+    /// `ts` of the newest row fetched, used or not: the window is empty once it falls below it.
+    newest: Option<u64>,
     last_now: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     converted: u64,
@@ -86,7 +88,7 @@ impl StageRows {
     fn refresh(&mut self, now: u64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&Aggregates> {
         let floor = tsd::query::since(now, QUERY_HOURS);
         let behind = self.last_now.saturating_sub(LOOKBACK_SECS);
-        let full = self.rows.is_empty() || behind <= floor;
+        let full = self.newest.is_none_or(|ts| ts < floor) || behind <= floor;
         if full {
             self.drop_held();
         }
@@ -94,7 +96,7 @@ impl StageRows {
             self.drop_held();
             return None;
         };
-        let mut changed = false;
+        let mut changed = full;
         while self.rows.front().is_some_and(|r| r.ts < floor) {
             self.rows.pop_front();
             changed = true;
@@ -109,7 +111,7 @@ impl StageRows {
             self.recomputes += 1;
         }
         self.last_now = now;
-        (!self.rows.is_empty()).then_some(&self.aggregates)
+        self.newest.is_some_and(|ts| ts >= floor).then_some(&self.aggregates)
     }
 
     /// Takes one fetched row, converting it only if no earlier fetch brought it; true when the
@@ -121,7 +123,9 @@ impl StageRows {
         }
         self.converted += 1;
         let stage = StageRow::from_value(row);
-        if let Some(ts) = stage.as_ref().map(|s| s.ts).or_else(|| ts_of(row)).filter(|ts| *ts >= horizon) {
+        let ts = stage.as_ref().map(|s| s.ts).or_else(|| ts_of(row));
+        self.newest = self.newest.max(ts);
+        if let Some(ts) = ts.filter(|ts| *ts >= horizon) {
             self.recent.insert(print.unwrap_or_else(|| fingerprint(row)), ts);
         }
         let Some(stage) = stage else { return false };
@@ -134,6 +138,7 @@ impl StageRows {
         self.rows.clear();
         self.recent.clear();
         self.aggregates = Aggregates::default();
+        self.newest = None;
     }
 }
 
@@ -491,6 +496,39 @@ mod tests {
         // sp-c arrived late and is older than sp-b: it must still be the first of the two to age out.
         let late = NOW - 1200 + WINDOW + 1;
         assert_eq!(headlines(&mut cache, late, from_on(&stored)).1, "0 reopened / 0 landed");
+    }
+
+    #[test_id(tn37w6q)]
+    #[test]
+    fn a_window_of_unused_rows_is_read_once_and_renders_as_empty_not_unread() {
+        let mut unused = stage_value(NOW - 600, "b-1", 1, "OPEN");
+        unused["machine"] = json!("batch");
+        let stored = [unused];
+        let mut cache = StageRows::default();
+        let empty = ("nothing in flight".to_string(), "0 reopened / 0 landed".to_string());
+        assert_eq!(headlines(&mut cache, NOW, from_on(&stored)), empty);
+        let from = std::cell::Cell::new(0);
+        let idle = headlines(&mut cache, NOW + 60, |f| {
+            from.set(f);
+            from_on(&stored)(f)
+        });
+        assert_eq!(idle, empty);
+        assert_eq!(from.get(), (NOW - HOUR) as u64, "only the trailing slice");
+        assert_eq!((cache.converted, cache.recomputes), (1, 1));
+    }
+
+    #[test_id(tqfcvyp)]
+    #[test]
+    fn a_distinct_row_with_the_same_move_is_counted_as_a_full_read_counts_it() {
+        let mut stored = vec![stage_value(NOW - 600, "sp-a", 1, "REWORK")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        let mut twin = stored[0].clone();
+        twin["host"] = json!("h2");
+        stored.push(twin);
+        let sliced = headlines(&mut cache, NOW + 60, from_on(&stored));
+        assert_eq!(sliced, headlines(&mut StageRows::default(), NOW + 60, from_on(&stored)));
+        assert_eq!(sliced.1, "2 reopened / 0 landed  gate 2");
     }
 
     #[test_id(tadkr6j)]
