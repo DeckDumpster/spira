@@ -104,18 +104,10 @@ pub struct MailWake {
     pub backoff_ms: Vec<u64>,
 }
 
-/// `<mailbox>=<wake command>` lines, `#` comments and blanks skipped, the first line for a
-/// mailbox winning (as the source's own reading of the same key).
+/// Each mailbox with a wake command to run, by the line rules of
+/// [`mail::maildir::reader_entries`]; an empty command registers no wake.
 pub fn readers(text: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let Some((mailbox, cmd)) = line.split_once('=') else { continue };
-        let (mailbox, cmd) = (mailbox.trim(), cmd.trim());
-        if !mailbox.is_empty() && !cmd.is_empty() {
-            out.entry(mailbox.to_string()).or_insert_with(|| cmd.to_string());
-        }
-    }
-    out
+    mail::maildir::reader_entries(text).into_iter().filter(|(_, cmd)| !cmd.is_empty()).collect()
 }
 
 fn secs(key: &str, v: &str) -> Result<u64, String> {
@@ -313,6 +305,13 @@ mod tests {
 
     fn event(stream: &str, id: &str, at: u64, kind: EventKind, cause: Option<&str>) -> Event {
         Event { id: EventId(id.into()), stream: StreamKey(stream.into()), kind, at, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) }
+    }
+
+    #[test_id(t1a6cqx)]
+    #[test]
+    fn readers_are_the_registered_mailboxes_that_have_a_wake_command() {
+        let r = readers("# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n");
+        assert_eq!(r, BTreeMap::from([("concierge".to_string(), "echo wake".to_string()), ("ops".to_string(), "wake ops".to_string())]));
     }
 
     #[test_id(t73z0bz)]

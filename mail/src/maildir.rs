@@ -157,17 +157,23 @@ pub fn mark_seen_by_id(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> 
 }
 
 /// The mailboxes registered in `readers` (`SPIRA_MAIL_READERS`: `<mailbox>=<wake command>`, one
-/// per line, `#` comments), in the order given.
-pub fn reader_mailboxes(readers: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
+/// per line, `#` comments), each with its trimmed command, in the order given; the first line
+/// for a mailbox wins.
+pub fn reader_entries(readers: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
     for line in readers.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let Some((mailbox, _)) = line.split_once('=') else { continue };
+        let Some((mailbox, command)) = line.split_once('=') else { continue };
         let mailbox = mailbox.trim();
-        if !mailbox.is_empty() && !out.iter().any(|m| m == mailbox) {
-            out.push(mailbox.to_string());
+        if !mailbox.is_empty() && !out.iter().any(|(m, _)| m == mailbox) {
+            out.push((mailbox.to_string(), command.trim().to_string()));
         }
     }
     out
+}
+
+/// The names of [`reader_entries`].
+pub fn reader_mailboxes(readers: &str) -> Vec<String> {
+    reader_entries(readers).into_iter().map(|(mailbox, _)| mailbox).collect()
 }
 
 /// Directory entries, sorted by filename — the ordering a bash glob (`for f in "$d"/*`)
@@ -299,6 +305,15 @@ mod tests {
     #[test]
     fn reader_mailboxes_are_the_registered_names_in_order_once_each() {
         assert_eq!(reader_mailboxes("# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n =blank\n"), ["concierge", "ops"]);
+    }
+
+    #[test_id(ty2o0gm)]
+    #[test]
+    fn reader_entries_pair_each_registered_name_with_its_trimmed_command() {
+        let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
+        let entries = reader_entries(v);
+        assert_eq!(entries, [("concierge", "echo wake"), ("ops", "wake ops"), ("quiet", "")].map(|(m, c)| (m.to_string(), c.to_string())));
+        assert_eq!(entries.into_iter().map(|(m, _)| m).collect::<Vec<_>>(), reader_mailboxes(v));
     }
 
     #[test_id(txpr0qy)]

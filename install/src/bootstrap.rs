@@ -75,16 +75,12 @@ pub fn units_repo(mapped: Option<String>, derived: String, is_git: impl Fn(&Path
     }
 }
 
-/// The mailbox names `SPIRA_MAIL_READERS` registers (`name=command` entries, whitespace-
-/// separated) — a registered key (spira/conf.d), through the one door, never a
-/// competing environment override (per Ryan 2026-10-05: one source of config).
+/// The mailbox names `SPIRA_MAIL_READERS` registers — a registered key (spira/conf.d), through
+/// the one door, never a competing environment override (per Ryan 2026-10-05: one source of
+/// config).
 pub fn reader_mailboxes() -> Result<Vec<String>, String> {
     let raw = spira_config::process::cfg("SPIRA_MAIL_READERS")?;
-    Ok(parse_reader_mailboxes(&raw))
-}
-
-fn parse_reader_mailboxes(raw: &str) -> Vec<String> {
-    raw.split_whitespace().filter_map(|e| e.split('=').next()).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect()
+    Ok(mail::maildir::reader_mailboxes(&raw))
 }
 
 /// `mail ensure <name>` for every registered reader mailbox (sp-xp0u2). A fresh install made
@@ -840,5 +836,15 @@ mod proc_starts_env_tests {
         assert_eq!(user, "operator");
         assert_eq!(env["SPIRA_HOME"], format!("{release}/spira"));
         assert_eq!(env["HOME"], r.td.path().join("home").display().to_string());
+    }
+}
+
+#[cfg(test)]
+mod reader_mailbox_tests {
+    #[test_id(ti9lk94)]
+    #[test]
+    fn install_ensures_only_the_registered_mailboxes_never_a_word_of_a_wake_command() {
+        let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
+        assert_eq!(mail::maildir::reader_mailboxes(v), ["concierge", "ops", "quiet"]);
     }
 }
