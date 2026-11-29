@@ -46,6 +46,9 @@ pub struct Settings {
     /// 0 disables.
     pub suite_timeout: u64,
     pub suite_cap: u64,
+    /// How long the unit tier's compile may run before it is cut as a hang
+    /// (`SPIRA_TESTENV_BUILD_HANG_SECS`); the suite cap does not count it.
+    pub build_hang_secs: u64,
     pub gate_cap: u64,
     /// Per-core load ceiling, percent, before a capped run starts; 0 disables.
     pub load_max_pct: u64,
@@ -201,6 +204,7 @@ impl Settings {
             repeat_reason: src.get("SPIRA_VERDICT_REPEAT_CONSIDERED"),
             suite_timeout: cfg_parse("SPIRA_SUITE_TIMEOUT")?,
             suite_cap: cfg_parse("SPIRA_TESTENV_SUITE_CAP")?,
+            build_hang_secs: cfg_parse("SPIRA_TESTENV_BUILD_HANG_SECS")?,
             gate_cap: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
             load_max_pct: cfg_parse("SPIRA_TESTENV_LOAD_MAX_PCT")?,
             load_wait: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,

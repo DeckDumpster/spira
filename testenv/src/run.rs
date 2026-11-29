@@ -32,6 +32,24 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+/// Why the unit script shares the box with no suite: the cap stands still while it compiles,
+/// and would stop metering whatever ran beside it.
+const UNIT_ALONE: &str = "the suite cap stands still while it compiles";
+
+/// The sandbox's program.
+fn bwrap() -> String {
+    #[cfg(test)]
+    if let Some(stand_in) = BWRAP_STAND_IN.with(|b| b.borrow().clone()) {
+        return stand_in;
+    }
+    "bwrap".into()
+}
+
+#[cfg(test)]
+thread_local! {
+    static BWRAP_STAND_IN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Exit code of a run whose every selected suite was skipped: not green, not a harness fault.
 pub const RC_EMPTY: i32 = 5;
 
@@ -1013,7 +1031,7 @@ pub fn run(args: &RunArgs, deps: &Deps) -> Finish {
         for line in &trip.report {
             deps.log(line);
         }
-        fin = Finish::fault(2, "over-cap", fin.ran);
+        fin = Finish::fault(2, trip.reason, fin.ran);
     }
     fin.timing = Some(Box::new((queued, began.elapsed().as_secs().saturating_sub(queued))));
     if let Some(path) = &args.record {
@@ -2302,7 +2320,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         .map(|n| Job {
             weight: headers[n].pids.unwrap_or(schedule::DEFAULT_PIDS_WEIGHT),
             lane: headers[n].lane.clone(),
-            ..Job::new(n, headers[n].exclusive.clone())
+            ..Job::new(n, headers[n].exclusive.clone().or_else(|| (n == crate::unit::SCRIPT && runnable.len() > 1).then(|| UNIT_ALONE.to_string())))
         })
         .collect();
     // Order is never implicit (per Ryan 2026-10-03, sp-kitrt). An explicit --suites list is the
@@ -2421,6 +2439,11 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             .cloned()
             .collect(),
         resume: resume.clone(),
+        unit_build: unit_batch.then(|| crate::unit::BuildGuard {
+            tree: wt.path.clone(),
+            hang: Duration::from_secs(s.build_hang_secs),
+            cap: cap::handle(),
+        }),
     };
     if let (Some(d), Some(left)) = (args.deadline, cfg.deadline) {
         deps.log(&format!(
@@ -3061,7 +3084,7 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
         deps.log("unit-tests: runner=sandbox needs SPIRA_TESTENV_SANDBOX_TARGET_ROOT (where each branch's cargo target lives) — set it, or run with --runner container");
         return Finish::fault(2, "sandbox-target-root", 0);
     };
-    if let Err(e) = crate::sandbox::usable("bwrap") {
+    if let Err(e) = crate::sandbox::usable(&bwrap()) {
         deps.log(&format!("unit-tests: runner=sandbox: {e} — run with --runner container, or set SPIRA_TESTENV_UNIT_RUNNER=container"));
         return Finish::fault(2, "sandbox-unusable", 0);
     }
@@ -3076,13 +3099,21 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
     let profile = crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
     let out = results.join(format!("{script}.out"));
     deps.log(&format!("unit-tests: runner=sandbox tree={} target={}", tree.display(), target.display()));
-    let ran = match crate::sandbox::run("bwrap", &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs)) {
+    let building = match crate::unit::hold_until_built(tree, Duration::from_secs(s.build_hang_secs)) {
+        Ok(w) => w,
+        Err(e) => {
+            deps.log(&format!("unit-tests: {e}"));
+            return Finish::fault(2, "unit-built-marker", 0);
+        }
+    };
+    let ran = match crate::sandbox::run(&bwrap(), &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs)) {
         Ok(r) => r,
         Err(e) => {
             deps.log(&format!("unit-tests: runner=sandbox could not start: {e}"));
             return Finish::fault(2, "sandbox-start", 0);
         }
     };
+    let hung = building.finish();
     crate::unit::push_clean_report(tree, &target.display().to_string(), item, repo, &clean_sink());
     let pruned = if !is_owned && !root.is_empty() { crate::sandbox::prune_targets(Path::new(root), &target, s.sandbox_target_keep) } else { Vec::new() };
     for gone in pruned {
@@ -3091,6 +3122,9 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
     let text = fs::read_to_string(&out).unwrap_or_default();
     let compiled = text.lines().filter(|l| l.trim_start().starts_with("Compiling ")).count();
     deps.log(&sandbox_metrics(&ran, compiled));
+    if hung {
+        return Finish::fault(2, crate::unit::BUILD_HANG, 0);
+    }
     if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
         deps.log(l);
     }

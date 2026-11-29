@@ -23,6 +23,9 @@ pub fn now_epoch() -> u64 {
 
 #[derive(Clone)]
 pub struct BatchCfg {
+    /// Set when the unit tier is among the jobs: its script is bounded by this guard while it
+    /// compiles and by the suite cap after, never by `timeout`.
+    pub unit_build: Option<crate::unit::BuildGuard>,
     pub mode: Mode,
     pub producer: Producer,
     pub results: PathBuf,
@@ -51,6 +54,7 @@ pub struct BatchCfg {
 /// applies, so the per-lane cap of the shared pool is off.
 pub fn sim_cfg(main: &BatchCfg) -> BatchCfg {
     BatchCfg {
+        unit_build: None,
         maxpar: crate::schedule::SIM_SLOTS,
         pids_budget: crate::schedule::sim_pids_budget(),
         lane_slots: 0,
@@ -241,6 +245,11 @@ impl Shared<'_> {
             req.env.retain(|(k, _)| k != "SPIRA_TESTDB_MODE");
         }
         req.timeout = self.cfg.timeout;
+        let build = self.cfg.unit_build.as_ref().filter(|_| suite == crate::unit::SCRIPT);
+        let _building = build.and_then(|g| {
+            req.timeout = None;
+            g.watch().map_err(|e| (self.hooks.log)(&format!("unit-tests: the suite cap meters this run's compile: {e}"))).ok()
+        });
         req.deadline = self.deadline_at;
         let raw = self.raw_path(suite);
         req.output = Some(raw.clone());
@@ -664,6 +673,7 @@ mod tests {
             deadline: None,
             embedded_only: BTreeSet::new(),
             resume: None,
+            unit_build: None,
         }
     }
 
