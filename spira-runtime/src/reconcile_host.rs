@@ -167,12 +167,16 @@ fn tmux_socket_identity(socket_dir: &Path) -> Option<String> {
     Some(format!("{}:{}.{}", meta.ino(), meta.ctime(), meta.ctime_nsec()))
 }
 
-/// Each distinct line once in the life of the process: a pass a minute would repeat it forever.
-fn log_once(line: String) {
-    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if SAID.lock().unwrap_or_else(|p| p.into_inner()).insert(line.clone()) {
+static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Each distinct line once in the life of the process, since a pass a minute would repeat it
+/// forever; true when this call wrote it.
+fn log_once(line: String) -> bool {
+    let new = SAID.lock().unwrap_or_else(|p| p.into_inner()).insert(line.clone());
+    if new {
         eprintln!("{line}");
     }
+    new
 }
 
 pub fn send_mail(env: Option<&mail::env::Env>, m: &Mail) -> Result<(), String> {
@@ -344,6 +348,7 @@ impl Host for RuntimeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::g::cockpit_ensure::tests::put;
 
     #[test_id(tn4efjk)]
     #[test]
@@ -396,11 +401,6 @@ mod tests {
         assert!(tmux_socket_identity(&d.join("tmux-1")).is_some());
     }
 
-    fn proc_stat(root: &Path, pid: u32, comm: &str, ppid: u32, started: u64) {
-        fs::create_dir_all(root.join(pid.to_string())).unwrap();
-        fs::write(root.join(pid.to_string()).join("stat"), format!("{pid} ({comm}) S {ppid} 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 0 0 {started} 0\n")).unwrap();
-    }
-
     #[test_id(tv56sei)]
     #[test]
     fn the_tmux_identity_moves_when_a_pane_of_the_server_goes_and_holds_when_nothing_does() {
@@ -410,16 +410,16 @@ mod tests {
         let _listener = std::os::unix::net::UnixListener::bind(sockets.join("default")).unwrap();
         fs::create_dir_all(&procs).unwrap();
         assert_eq!(tmux_identity(&sockets, &procs), None, "a socket with no server process in sight is tmux's to judge");
-        proc_stat(&procs, 100, "tmux: server", 1, 5000);
-        proc_stat(&procs, 101, "bash", 100, 5001);
-        proc_stat(&procs, 102, "health", 100, 5002);
+        put(&procs, 100, "tmux: server", 1, 5000);
+        put(&procs, 101, "bash", 100, 5001);
+        put(&procs, 102, "health", 100, 5002);
         let before = tmux_identity(&sockets, &procs).expect("an identity");
-        proc_stat(&procs, 300, "vim", 1, 7000);
+        put(&procs, 300, "vim", 1, 7000);
         assert_eq!(tmux_identity(&sockets, &procs), Some(before.clone()), "a process outside the server moves nothing");
         fs::remove_dir_all(procs.join("102")).unwrap();
         let after = tmux_identity(&sockets, &procs).expect("an identity");
         assert_ne!(after, before);
-        proc_stat(&procs, 102, "health", 100, 9000);
+        put(&procs, 102, "health", 100, 9000);
         assert_ne!(tmux_identity(&sockets, &procs), Some(before), "a reused pid is another process");
     }
 
@@ -436,6 +436,11 @@ mod tests {
         let ((certified, config), started) = spira_config::bounded::counting(|| (host.certified_list(&d.join("not-a-checkout")), host.config(&["repo", "root", "spira"])));
         assert_eq!(started, BTreeMap::new());
         assert_eq!((certified.as_str(), config.as_str()), ("", ""));
+        let said: Vec<String> = SAID.lock().unwrap().iter().cloned().collect();
+        for named in ["not-a-checkout", r#"["repo", "root", "spira"]"#] {
+            let line = said.iter().find(|l| l.contains(named)).unwrap_or_else(|| panic!("{named} was not logged: {said:?}"));
+            assert!(!log_once(line.clone()), "a line already said is not said again");
+        }
     }
 
     #[test_id(t1k657y)]

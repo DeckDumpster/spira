@@ -574,13 +574,15 @@ impl Config {
         }
     }
 
-    /// The commit `name` names in `repo`, or empty. With a host [`Config::ref_read`] is the whole
-    /// answer: git is asked about a name, which has no object to hold an answer under, only unhosted.
+    /// The commit `name` names in `repo`, or empty. Where the ref files do not say, a hosted pass
+    /// asks git once per state of the refs, and not at all where that state cannot be read.
     fn commit_of(&self, repo: &Path, name: &str) -> String {
         match self.ref_read(repo, name) {
             Ref::Sha(sha) => sha,
             Ref::Absent => String::new(),
-            _ if self.host.is_some() => String::new(),
+            _ if self.host.is_some() => spira_config::git_refs::refs_digest(repo)
+                .and_then(|refs| self.remembered(Some(format!("rev:{}:{name}:{refs}", repo.display())), || peel(&self.seams.git, repo, name)))
+                .unwrap_or_default(),
             _ => run_cmd(&self.seams.git, &["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).trim().to_string(),
         }
     }
@@ -641,8 +643,8 @@ impl Config {
     }
 }
 
-/// The commit `object` peels to, empty when git says it is none (exit 1); `None` when git did
-/// not answer, which is not an answer to hold.
+/// The commit `object` (an id or a name) peels to, empty when git says it is none (exit 1);
+/// `None` when git did not answer, which is not an answer to hold.
 fn peel(git: &str, repo: &Path, object: &str) -> Option<String> {
     let out = spira_config::bounded::bounded(git)
         .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{object}^{{commit}}")])
@@ -3870,6 +3872,23 @@ mod tests {
             let again = second_pass(&mut cfg, &log, unobservable);
             assert_eq!(launched(&log, "git"), 0, "{answer:?}: {again}");
         }
+    }
+
+    #[test_id(t3g4pnt)]
+    #[test]
+    fn a_ref_the_files_do_not_spell_out_is_still_resolved_once_per_state_of_the_refs() {
+        let dir = scratch_dir("unknown-ref-resolved");
+        let (mut cfg, log) = tripwired(&dir, Some(Arc::new(Refs(Ref::Unknown))));
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join(".git/refs/heads")).unwrap();
+        cfg.seams.git = dir.join("bin/git").display().to_string();
+        let mut cfg = cfg.with_memo(Arc::default());
+        let resolve = |c: &Config| assert_eq!(c.commit_of(&repo, MAIN_REF), "c".repeat(40));
+        let again = second_pass(&mut cfg, &log, resolve);
+        assert_eq!(launched(&log, "git"), 0, "{again}");
+        fs::write(repo.join(".git/refs/heads/moved"), "f".repeat(40)).unwrap();
+        resolve(&cfg);
+        assert_eq!(launched(&log, "git"), 1, "a moved ref is asked about: {}", launches(&log));
     }
 
     #[test_id(tvc8idw)]
