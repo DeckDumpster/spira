@@ -1501,6 +1501,9 @@ impl activate::Reads for FakeReads {
         if self.refuses.is_some_and(|r| call.starts_with(r)) {
             return Err(format!("{call} (exit status: 2): spira-lc content: cannot tell: the beads database spira does not have the layout the content reads query (missing events.issue_id, ...)"));
         }
+        if call == "admin-ensure-indexes" {
+            return Ok("admin-ensure-indexes: the window indexes are present: nothing changed".into());
+        }
         Ok(if call.starts_with("list") { r#"[{"bead_id":"sp-first"},{"bead_id":"sp-second"}]"#.into() } else { "[]".into() })
     }
 }
@@ -1980,6 +1983,17 @@ fn a_refused_index_step_is_warned_of_with_its_words_and_the_activation_stands() 
     assert!(said.iter().any(|l| l.starts_with(&prefix) && l.contains("admin-ensure-indexes (exit status: 2)") && l.contains("missing events.issue_id")), "{said:?}");
 }
 
+#[test_id(tvr5i4s)]
+#[test]
+fn the_index_verbs_answer_is_reported_as_one_release_line() {
+    let w = world_activating_a_changed_unit();
+    let said = RefCell::new(Vec::new());
+    activate_reporting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    let said = said.into_inner();
+    let about: Vec<&String> = said.iter().filter(|l| l.contains("window indexes")).collect();
+    assert_eq!(about, ["release: admin-ensure-indexes: the window indexes are present: nothing changed"], "{said:?}");
+}
+
 #[test_id(t2uyxbn)]
 #[test]
 fn the_index_step_gets_the_two_minutes_install_allows_it() {
@@ -2089,7 +2103,8 @@ fn an_activation_that_restarts_the_store_states_how_long_it_took_to_answer() {
 fn an_activation_whose_restarted_store_never_answers_warns_and_still_is_not_rolled_back() {
     let reads = FakeReads::serving();
     reads.cold_dwells.set(u32::MAX);
-    let said = store_restart_report(&reads, Duration::from_millis(200));
+    let mut said = store_restart_report(&reads, Duration::from_millis(200));
+    said.retain(|l| l.contains("the store"));
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("release: WARN: the store did not answer inside ") && said[0].ends_with(" s of its restart"), "{said:?}");
 }
@@ -2101,7 +2116,8 @@ fn an_activation_that_leaves_the_store_running_states_nothing_about_it() {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let said = RefCell::new(Vec::new());
     activate_reporting(&w, &sc, &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
-    assert!(said.into_inner().is_empty());
+    let said = said.into_inner();
+    assert!(!said.iter().any(|l| l.contains("the store")), "{said:?}");
 }
 
 #[test_id(t6va949)]
@@ -2195,6 +2211,21 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
     assert!(e.contains("content show sp-q") && e.contains("cannot tell: layout"), "{e}");
     let missing = activate::Reads::lc(&reads, &w.cfg.releases.join(B), &["list"]).unwrap_err();
     assert!(!missing.is_empty());
+}
+
+// Exception to law-a-unit-test-calls-no-binary: the bound is only real in the command line the
+// runner builds, so the stub it writes reads its parent's.
+#[test_id(ttc1jc2)]
+#[test]
+fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    exe(&rel.join("bin/spira-lc"), "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n");
+    let reads = activate::RealReads(&w.cfg);
+    let bounded = activate::Reads::lc_within(&reads, &rel, Duration::from_secs(120), &["admin-ensure-indexes"]).unwrap();
+    assert!(bounded.starts_with("timeout 120 "), "{bounded}");
+    let read = activate::Reads::lc(&reads, &rel, &["list"]).unwrap();
+    assert!(read.starts_with("timeout 20 "), "{read}");
 }
 
 fn lc_serve_running_old_binary_under(installed: &str, shipped: &str) -> (activate::Switched, Vec<String>) {

@@ -672,7 +672,7 @@ fn ensure_window_indexes(ctx: &Ctx, rel: &Path, sha: &str) {
         (ctx.report)("release: window indexes not ensured: SPIRA_INSTALL_LC_STORE_CONSIDERED is set");
     } else {
         match ctx.reads.lc_within(rel, INDEX_BOUND, &["admin-ensure-indexes"]) {
-            Ok(line) => eprintln!("release: {}", one_line(&line)),
+            Ok(line) => (ctx.report)(&format!("release: {}", one_line(&line))),
             Err(e) => (ctx.report)(&format!("release: WARN: {sha} is active; the window indexes were not ensured: {e}")),
         }
     }
