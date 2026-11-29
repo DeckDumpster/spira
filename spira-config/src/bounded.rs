@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One tally serves this spawn path and `ports::SysProc`.
-pub use ports::tally::{counting, in_tally, started, tally, Tally};
+pub use ports::tally::{count_start, counting, in_tally, started, tally, Tally};
 
 pub const CALL_TIMEOUT_SECS: &str = "5";
 

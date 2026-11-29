@@ -29,16 +29,25 @@ fn spira_gh() -> Result<String, String> {
 }
 
 fn run(repo: Option<&Path>, args: &[&str], input: Option<&[u8]>, merge_stderr: bool) -> GhOut {
-    let gh = match spira_gh() {
-        Ok(g) => g,
+    match spira_gh() {
+        Ok(gh) => run_as(&gh, repo, args, input, merge_stderr),
         Err(e) => {
             warn!("forge: {e}");
-            return GhOut {
+            GhOut {
                 code: -1,
                 stdout: Vec::new(),
-            };
+            }
         }
-    };
+    }
+}
+
+fn run_as(
+    gh: &str,
+    repo: Option<&Path>,
+    args: &[&str],
+    input: Option<&[u8]>,
+    merge_stderr: bool,
+) -> GhOut {
     // EXTERNAL: gh, under timeout
     let mut c = Command::new("timeout");
     c.arg(gh_timeout()).arg(gh).args(args);
@@ -56,6 +65,8 @@ fn run(repo: Option<&Path>, args: &[&str], input: Option<&[u8]>, merge_stderr: b
     } else {
         Stdio::null()
     });
+    spira_config::bounded::count_start(c.get_program());
+    spira_config::bounded::count_start(gh.as_ref());
     let mut child = match c.spawn() {
         Ok(c) => c,
         Err(_) => {
@@ -135,5 +146,24 @@ impl Proc for RealProc {
             Ok(o) => (o.status.code().unwrap_or(-1), o.stdout),
             Err(_) => (-1, Vec::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tgdec8d)]
+    #[test]
+    fn a_gh_call_counts_timeout_and_the_gh_it_runs_in_the_threads_tally() {
+        let (out, got) =
+            spira_config::bounded::counting(|| run_as("true", None, &["x"], None, false));
+        assert_eq!(out.code, 0);
+        assert_eq!(
+            got,
+            std::collections::BTreeMap::from([("timeout".to_string(), 1), ("true".to_string(), 1)])
+        );
     }
 }
