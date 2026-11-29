@@ -675,9 +675,14 @@ fn denied(what: &str, sql: &str, dolt: &str) -> String {
     format!("{what} was not applied: the content writer lacks {lacks}; its grants predate this write — run `spira-lc admin-provision-writer`\n{dolt}")
 }
 
+/// Whether a content verb's first word only names a group, so the second says which call it is.
+pub(crate) fn names_a_group(word: &str) -> bool {
+    matches!(word, "comments" | "config" | "dep" | "gate" | "kv" | "label")
+}
+
 /// The door's verb words for `argv`: `dep add`, `close`.
 fn verb_of(argv: &[String]) -> String {
-    let two = matches!(argv.first().map(String::as_str), Some("dep" | "label" | "comments" | "gate" | "kv"));
+    let two = argv.first().is_some_and(|w| names_a_group(w));
     argv.iter().take(if two { 2 } else { 1 }).cloned().collect::<Vec<_>>().join(" ")
 }
 

@@ -83,7 +83,7 @@ fn a_second_arrival_waits_only_to_its_own_deadline_and_the_worker_still_records_
         })
     };
     started_rx.recv().unwrap();
-    assert!(ledger.answer_in_time("r", Duration::from_millis(30), || panic!("a second arrival never runs the work")).is_none());
+    assert!(ledger.answer_in_time("r", Duration::from_millis(30), || panic!("a second arrival never runs the work")).is_err());
     release.send(()).unwrap();
     assert_eq!(first.join().unwrap().unwrap().stdout, "real");
     let replay = ledger.answer_in_time("r", Duration::from_secs(1), || panic!("a recorded answer is replayed, not run again")).unwrap();
@@ -191,7 +191,7 @@ fn a_refusal_that_outlived_its_send_is_given_to_the_next_one_before_it_is_judged
         release_rx.recv().unwrap();
         refusal()
     });
-    assert!(cut.is_none(), "the judging outlived the send");
+    assert!(cut.is_err(), "the judging outlived the send");
     release.send(()).unwrap();
     assert!(ledger.await_done("r", Duration::from_secs(5)));
     let late = ledger.answer_in_time("r", Duration::from_secs(1), || panic!("the stored refusal is owed to this send")).unwrap();

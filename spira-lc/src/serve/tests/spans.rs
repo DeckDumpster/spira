@@ -196,7 +196,7 @@ fn a_request_cut_at_its_deadline_leaves_the_phase_it_was_in_on_the_recorder() {
         let _open = begin(Phase::WriterWait);
         let _ = release_rx.recv();
     });
-    assert!(out.is_none());
+    assert!(out.is_err());
     let patience = std::time::Instant::now() + Duration::from_secs(5);
     while rec.snapshot().open.is_none() && std::time::Instant::now() < patience { // clock-safe: caps the wait for the worker to open its phase
         std::thread::yield_now();

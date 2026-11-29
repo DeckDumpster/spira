@@ -252,3 +252,30 @@ fn a_refused_span_job_is_counted_in_spilled_total() {
         std::thread::yield_now();
     }
 }
+
+#[test_id(tyovlnk)]
+#[test]
+fn a_request_the_loop_cuts_at_its_deadline_is_logged_with_the_cut_shape() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = testkit::TempDir::new("lc-loop-cut-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let gate = Gate::closed();
+    let held = gate.clone();
+    let server = running(work_that(move |_| held.wait()), 2, 4, Duration::from_millis(50), DRAIN_BOUND).releasing(&gate);
+    assert_eq!(one_answer(send(&server.path, r#"["show","sp-held"]"#)), (2, spira_store::lc_call::DEADLINE_ANSWER.to_string()));
+    let mut polls = 0;
+    // The line is written by a job that follows the answer; the file is the signal it ran.
+    let line = loop {
+        match std::fs::read_to_string(&log) {
+            Ok(text) if text.ends_with('\n') => break text,
+            _ => {}
+        }
+        polls += 1;
+        assert!(polls < 3_000, "no request line in {}", log.display());
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on
+    };
+    let fields: Vec<&str> = line.trim_end().split('\t').collect();
+    assert_eq!((fields[1], fields[4]), ("show", "REQUEST-CUT"), "{line}");
+}
+

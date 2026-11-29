@@ -18,7 +18,7 @@ fn a_write_held_past_its_request_deadline_answers_cannot_tell_and_never_commits(
         let r = worker.txn(&Txn::new().put("late", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w"));
         let _ = done.send(state_store::wire::answer(&r));
     });
-    assert!(out.is_none());
+    assert!(out.is_err());
     drop(release);
     let (code, text) = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!((code, text.as_str()), (2, r#"{"cannot_tell":"deadline"}"#));
@@ -187,7 +187,7 @@ fn work_outliving_its_deadline_holds_its_runner_and_the_next_call_runs_on_anothe
         started_tx.send(std::thread::current().id()).unwrap();
         let _ = hold_rx.recv();
     });
-    assert!(out.is_none());
+    assert!(out.is_err());
     let held = started_rx.recv().unwrap();
     let other = super::within(Duration::from_secs(5), || std::thread::current().id());
     assert_ne!(other.expect("answered in time"), held, "a runner still on abandoned work is not reused");
@@ -198,8 +198,8 @@ fn work_outliving_its_deadline_holds_its_runner_and_the_next_call_runs_on_anothe
 #[test]
 fn work_that_panics_answers_none_and_the_pool_still_answers() {
     let _env = testkit::env_read();
-    assert!(super::within(Duration::from_secs(5), || -> u8 { panic!("work failed") }).is_none());
-    assert_eq!(super::within(Duration::from_secs(5), || 7), Some(7));
+    assert!(super::within(Duration::from_secs(5), || -> u8 { panic!("work failed") }).is_err());
+    assert_eq!(super::within(Duration::from_secs(5), || 7), Ok(7));
 }
 
 fn logged_fields(log: &std::path::Path) -> Vec<(String, String)> {
@@ -242,4 +242,18 @@ fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of
     }
     let want = ["content:dep-list", "content:show", "content:comments", "history"].map(|v| (v.to_string(), "REQUEST".to_string()));
     assert_eq!(logged_fields(&log), want, "a bead id is never part of the name");
+}
+
+#[test_id(tewhjup)]
+#[test]
+fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
+    let dir = testkit::TempDir::new("lc-serve-panic-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work = Arc::new(|_| panic!("work failed"));
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: three_seconds() });
+    for request_id in [None, Some("req-panic")] {
+        send(&door, &["content", "label", "add", "sp-a", "x"], request_id);
+    }
+    assert_eq!(logged_fields(&log), []);
 }

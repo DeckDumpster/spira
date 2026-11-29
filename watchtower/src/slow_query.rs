@@ -112,8 +112,10 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         return;
     }
     let contended = shapes.iter().any(|s| is_host_bound(&s.shape));
-    let slowest = shapes.iter().max_by_key(|s| s.max()).expect("shapes is non-empty");
-    let worst = slowest.max();
+    let cut = shapes.iter().find(|s| is_cut(&s.shape));
+    let cuts = cut.map_or(0, Shape::count);
+    let slowest = shapes.iter().filter(|s| !is_cut(&s.shape)).max_by_key(|s| s.max());
+    let worst = shapes.iter().map(Shape::max).max().unwrap_or(0);
     let hits: usize = shapes.iter().map(Shape::count).sum();
     let mut body = String::from("The lifecycle store is responding slowly. One incident covers every statement seen slow; the shapes are listed as evidence.\n\n");
     let wal: Vec<&Shape> = shapes.iter().filter(|s| is_wal(&s.shape)).collect();
@@ -130,7 +132,6 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         let scope = if shapes.iter().any(|s| is_cut(&s.shape)) { " For the shapes other than REQUEST-CUT:" } else { "" };
         body.push_str(&format!("Verdict: query-attributable.{scope} No connect or transaction-start was slow in this window; find each verb's query and fix its plan or its index.\n\n"));
     }
-    let cut = shapes.iter().find(|s| is_cut(&s.shape));
     if let Some(c) = cut {
         body.push_str(&format!(
             "Abandoned at the deadline: {} (callers: {}). The server stopped waiting at its request deadline and answered \"cannot tell: deadline\". The logged time is not how long the work takes, and the line names no query: find why that call does not answer inside the deadline.\n\n",
@@ -143,10 +144,12 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     }
     let title = if !wal.is_empty() {
         format!("WAL PRESSURE: {} open; {} shape(s) in window", wal.iter().flat_map(|s| s.verbs.iter().cloned()).collect::<Vec<_>>().join("/"), wal.len())
-    } else if let Some(c) = cut.filter(|_| shapes.len() == 1) {
-        format!("DEADLINE CUT: {} abandoned at the request deadline; {hits} call(s) cut in window", c.verbs.join("/"))
+    } else if let Some(s) = slowest {
+        let slow = format!("SLOW STORE: {} by {} {}ms over {threshold_ms}ms; {} call(s) over in window", s.slowest.0, s.slowest.1, s.max(), hits - cuts);
+        if cuts == 0 { slow } else { format!("{slow}; {cuts} call(s) cut at the deadline") }
     } else {
-        format!("SLOW STORE: {} by {} {worst}ms over {threshold_ms}ms; {hits} call(s) over in window", slowest.slowest.0, slowest.slowest.1)
+        let verbs = cut.map(|c| c.verbs.join("/")).unwrap_or_default();
+        format!("DEADLINE CUT: {verbs} abandoned at the request deadline; {cuts} call(s) cut in window")
     };
     let f = Finding::new(db, home_repo, &title, &body)
         .priority(1)
@@ -249,6 +252,14 @@ mod tests {
         for want in ["SLOW STORE", "Verdict: query-attributable", "other than REQUEST-CUT", "Abandoned at the deadline: content:list"] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
+    }
+
+    #[test_id(tpqusaa)]
+    #[test]
+    fn a_cut_slower_than_every_slow_statement_is_not_titled_or_counted_as_a_slow_call() {
+        let got = filed_for("1\tcontent:list\tspira-runtime\t1900\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n");
+        let want = "SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 call(s) cut at the deadline";
+        assert!(got.contains(want), "{want} missing from {got}");
     }
 
     #[test_id(ts328nc)]
