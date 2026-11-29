@@ -119,7 +119,9 @@ pub fn run(proc_root: &Path, cfg: &Cfg) -> usize {
             ancestry(proc_root, p.pid, 6).join(" < ")
         ));
     }
-    log(&format!("watchtower: load-fence-check — {} watched process(es), {fenced} newly fenced", found.len()));
+    if fenced > 0 {
+        log(&format!("watchtower: load-fence-check — {} watched process(es), {fenced} newly fenced", found.len()));
+    }
     fenced
 }
 
@@ -165,5 +167,15 @@ mod tests {
         fake(&r, 8, "tmux", 0, 1, "x");
         assert_eq!(ancestry(&r, 10, 6), vec!["rustc", "cargo", "tmux"]);
         assert_eq!(ancestry(&r, 10, 2), vec!["rustc", "cargo"]);
+    }
+
+    #[test_id(t9465r9)]
+    #[test]
+    fn a_pass_that_fences_nothing_logs_nothing() {
+        let dir = testkit::TempDir::new("wt-fence-quiet");
+        let cfg = Cfg { comms: vec!["rustc".into()], owner_mark: "spira".into() };
+        crate::log::capture::start();
+        assert_eq!(run(&dir.join("proc"), &cfg), 0);
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
     }
 }

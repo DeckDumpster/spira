@@ -95,9 +95,9 @@ impl Pressure {
         }
     }
 
-    /// One pass over `psi_dir`'s `cpu` and `io` files. The band is recorded only once the
+    /// One pass over `psi_dir`'s `cpu` and `io` files; `None` when neither crossed. The band is recorded only once the
     /// broker has taken it, so an undelivered crossing is published by a later pass.
-    pub fn pass(&self, psi_dir: &Path, lines: &Lines, at: u64) -> Result<String, String> {
+    pub fn pass(&self, psi_dir: &Path, lines: &Lines, at: u64) -> Result<Option<String>, String> {
         let read = |resource: &str, line: &str, parse: fn(&str) -> Option<f64>| {
             let path = psi_dir.join(resource);
             let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -107,18 +107,19 @@ impl Pressure {
         let cpu = read("cpu", "some", crate::probes::psi_some_avg300)?;
         let io = read("io", "full", crate::probes::psi_full_avg300)?;
         let Some(band) = crossing(recorded(&self.record).as_ref(), cpu, io, lines, at) else {
-            return Ok(format!("no crossing (cpu {cpu}, io {io})"));
+            return Ok(None);
         };
         self.publisher.publish(Class::State, TOPIC, &serde_json::json!(band)).and_then(|()| self.publisher.flush(FLUSH)).map_err(|e| format!("{TOPIC} not published: {e}"))?;
         record(&self.record, &band)?;
-        Ok(format!("published {TOPIC} (cpu {cpu} over={}, io {io} over={})", band.cpu_over, band.io_over))
+        Ok(Some(format!("published {TOPIC} (cpu {cpu} over={}, io {io} over={})", band.cpu_over, band.io_over)))
     }
 }
 
-/// A conditions pass's `host/pressure` step, as its log line. It never fails the pass.
-pub fn run_pass(pressure: Result<&Pressure, &String>, psi_dir: &Path, cfg: &dyn Fn(&str) -> Result<String, String>, at: u64) -> String {
+/// A conditions pass's `host/pressure` step, as its log line when it published or was refused.
+/// It never fails the pass.
+pub fn run_pass(pressure: Result<&Pressure, &String>, psi_dir: &Path, cfg: &dyn Fn(&str) -> Result<String, String>, at: u64) -> Option<String> {
     let said = pressure.map_err(String::clone).and_then(|p| lines(cfg).and_then(|l| p.pass(psi_dir, &l, at)));
-    format!("watchtower: pressure topic — {}", said.unwrap_or_else(|e| e))
+    said.unwrap_or_else(Some).map(|s| format!("watchtower: pressure topic — {s}"))
 }
 
 #[cfg(test)]

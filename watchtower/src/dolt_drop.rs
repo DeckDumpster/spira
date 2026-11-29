@@ -35,12 +35,10 @@ pub fn run(log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_
     let start = bytes.len().saturating_sub(4 << 20);
     let text = String::from_utf8_lossy(&bytes[start..]).into_owned();
     let Some((minute, n)) = peak(&per_minute(&text), window) else {
-        log("watchtower: dolt-drop-check — no drop warnings");
         ended();
         return;
     };
     if n < threshold {
-        log(&format!("watchtower: dolt-drop-check — peak {n}/min below {threshold}"));
         ended();
         return;
     }
@@ -97,5 +95,23 @@ mod tests {
         std::fs::write(d.join("dolt.log"), "all well\n").unwrap();
         check("dolt.log");
         assert_eq!(incident::recorder::calls(), [incident::recorder::Call::Cleared("incident:dolt-client-drop-burst".into())]);
+    }
+
+    #[test_id(tvd13s6)]
+    #[test]
+    fn a_log_with_no_burst_logs_nothing_and_a_burst_is_named() {
+        let d = testkit::TempDir::new("wt-dolt-lines");
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
+        incident::recorder::start();
+        crate::log::capture::start();
+        let check = |text: String| {
+            std::fs::write(d.join("dolt.log"), text).unwrap();
+            run(&d.join("dolt.log"), &d, "db", "spira", inc.to_str().unwrap(), 5, 3);
+            crate::log::capture::take()
+        };
+        assert_eq!(check("all well\n".into()), Vec::<String>::new());
+        assert_eq!(check(line("13:15").repeat(2)), Vec::<String>::new());
+        assert_eq!(check(line("13:15").repeat(3)), ["watchtower: dolt-drop-check filed incident (peak 3/min)"]);
     }
 }

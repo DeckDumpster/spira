@@ -267,6 +267,7 @@ fn pass(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut
         return seen;
     };
     seen.stalled = Some(stalled.iter().map(|s| (s.repo.clone(), s.id.clone())).collect());
+    let found = !stalled.is_empty() || seen.unopened.as_ref().is_some_and(|u| !u.is_empty());
     for s in stalled {
         let repo_path = match reg.root(&s.repo) {
             Some(p) if Path::new(&p).join(".git").exists() => p,
@@ -288,7 +289,9 @@ fn pass(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut
         }
         handle(&s, &repo_path, &facts, act, raise);
     }
-    log("watchtower: pr-stall-check complete");
+    if found {
+        log("watchtower: pr-stall-check complete");
+    }
     seen
 }
 
@@ -621,6 +624,23 @@ mod tests {
         assert_eq!(with(30).stall_secs, 1800);
         assert_eq!(passed(&reg, &lc, &with(30)).len(), 1, "30 minutes old against a 30 minute threshold");
         assert!(passed(&reg, &lc, &with(31)).is_empty(), "and not against 31: the threshold is the configured one");
+    }
+
+    #[test_id(t1e6nnc)]
+    #[test]
+    fn a_pass_with_no_stall_logs_nothing_and_one_with_a_stall_says_it_completed() {
+        let d = testkit::TempDir::new("wt-prs-lines");
+        let reg = world(d.path(), &["sp-stale"]);
+        let cfg = stub_gh(&d, "false", "MERGEABLE\\tSUCCESS");
+        let (_, quiet) = scripted_by(&[("list --delivery", 0, "[]"), ("list --state CERTIFIED", 0, "[]")]);
+        crate::log::capture::start();
+        assert!(passed(&reg, &quiet, &cfg).is_empty());
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        let rows = r#"[{"bead_id":"sp-stale","mode":"pr","entered_at":4000,"version":"3"}]"#;
+        let (_, stale) = scripted_by(&[("list --delivery", 0, rows), ("list --state CERTIFIED", 0, "[]")]);
+        assert_eq!(passed(&reg, &stale, &cfg).len(), 1);
+        let said = crate::log::capture::take();
+        assert_eq!(said.last().map(String::as_str), Some("watchtower: pr-stall-check complete"), "{said:?}");
     }
 
     #[test_id(t7whl3c)]

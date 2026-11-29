@@ -42,11 +42,12 @@ fn a_pass_over_the_line_publishes_and_an_identical_pass_publishes_nothing() {
         IO_LINE_KEY => Ok("45".to_string()),
         other => Err(format!("{other} is not declared")),
     };
-    run_pass(Ok(&p), d.path(), &cfg, 100);
+    let said = run_pass(Ok(&p), d.path(), &cfg, 100);
+    assert_eq!(said.as_deref(), Some("watchtower: pressure topic — published host/pressure (cpu 1 over=false, io 45.5 over=true)"));
     let first = serde_json::json!({"cpu": 1.0, "io": 45.5, "cpu_over": false, "io_over": true, "at": 100});
     assert_eq!(held(&broker), std::slice::from_ref(&first));
 
-    run_pass(Ok(&p), d.path(), &cfg, 200);
+    assert_eq!(run_pass(Ok(&p), d.path(), &cfg, 200), None, "no crossing is no line");
     assert_eq!(held(&broker), [first], "a second publish would carry at=200");
     assert!(record_path(d.path()).is_file());
     assert_eq!(std::fs::read_dir(d.path().join("conditions")).unwrap().count(), 1, "one file, overwritten");
