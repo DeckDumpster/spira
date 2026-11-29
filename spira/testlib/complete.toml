@@ -791,6 +791,7 @@ lc_history_ring_bytes = 33554432
 lc_wal_line_bytes = 8388608
 lc_max_read_ms = 120000
 testenv_sandbox_target_keep = 24
+testenv_build_hang_secs = 2222
 testenv_scratch_root = "/tmp/spira-testenv-scratch"
 preflight_cache_root = "/tmp/spira-preflight-cache"
 testenv_foreign_target_max_gib = 40
