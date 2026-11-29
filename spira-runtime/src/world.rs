@@ -1078,7 +1078,7 @@ impl World {
 
     /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
     fn live_rows(&self) -> Result<Vec<Value>, String> {
-        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])
+        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")]) // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
     }
 
     fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
@@ -1120,7 +1120,7 @@ impl World {
         let waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING").collect();
         let idle: BTreeSet<&str> = waiting.iter().filter_map(|r| blocked.get(r["bead_id"].as_str()?)).filter(|dep| !states.contains_key(*dep)).map(String::as_str).collect();
         if !idle.is_empty() {
-            match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) {
+            match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
                 Ok(rows) => states.extend(prerequisite_states(&rows)),
                 Err(e) => return to_json(&store_down(format!("prerequisite rows: {e}"))),
             }
