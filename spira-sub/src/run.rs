@@ -65,7 +65,8 @@ pub struct Seen {
 impl Seen {
     fn file(&self, subscriber: &str, topic: &str) {
         let Some((mailbox, id)) = topic.strip_prefix("mail/").and_then(|rest| rest.split_once('/')) else { return };
-        if !self.mailboxes.iter().any(|m| m == mailbox) {
+        // An id of more levels is a path, and could name a file in another mailbox.
+        if id.contains('/') || !self.mailboxes.iter().any(|m| m == mailbox) {
             return;
         }
         if let Err(e) = mail::maildir::mark_seen_by_id(&self.mail_root.join(mailbox), id) {
@@ -1043,6 +1044,33 @@ mod tests {
         }
 
         assert_eq!(mailed.files(), ["concierge/cur/m2:2,S", "operator/new/m1"]);
+    }
+
+    #[test_id(tt9v4mv)]
+    #[test]
+    fn a_topic_whose_id_is_more_than_one_level_cannot_reach_another_mailbox() {
+        let mailed = Mailed::new(&["operator/new/m1", "concierge/new/m2"]);
+        mailed.server.lock().core.add("mail/concierge/+/+/+/+/+", "", false, Mode::Nobody).unwrap();
+        let seq = mailed.delivered("mail/concierge/../../operator/new/m1");
+
+        mailed.server.ack(seq);
+
+        assert_eq!(mailed.files(), ["concierge/new/m2", "operator/new/m1"]);
+    }
+
+    #[test_id(ttjvu2v)]
+    #[test]
+    fn a_message_that_cannot_be_filed_fails_neither_its_ack_nor_the_next_filing() {
+        let mailed = Mailed::new(&["concierge/new/m1", "concierge/new/m2"]);
+        // A directory where the seen name goes, so the rename fails.
+        std::fs::create_dir(mailed.dir.join("mail/concierge/cur/m1:2,S")).unwrap();
+        for topic in ["mail/concierge/m1", "mail/concierge/m2"] {
+            let seq = mailed.delivered(topic);
+            mailed.server.ack(seq);
+        }
+
+        assert_eq!(mailed.server.lock().core.unacked(), 0);
+        assert_eq!(mailed.files(), ["concierge/cur/m2:2,S", "concierge/new/m1"]);
     }
 
     #[test_id(tcdkdsv)]

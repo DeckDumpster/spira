@@ -1449,6 +1449,33 @@ fn the_concierges_channel_is_refused_by_name_when_the_transcript_root_is_not_con
     assert!(out.status.code() == Some(2) && err.to_ascii_lowercase().contains("token_projects"), "{:?} {err}", out.status.code());
 }
 
+#[test_id(t1b750y)]
+#[test]
+fn an_ack_on_the_receive_stream_files_mail_where_the_configured_keys_say() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let (_, toml) = world.env.iter().find(|(name, _)| *name == "SPIRA_TOML").unwrap();
+    let root = world.dir.join("post");
+    spira_config::set_paths_in_file(Path::new(toml), &[("spira.mail", root.to_str().unwrap()), ("spira.mail_readers", "clerk=")]).unwrap();
+    mail::maildir::mail_ensure(&root.join("clerk")).unwrap();
+    std::fs::write(root.join("clerk/new/m1"), "msg").unwrap();
+    let _run = world.run(broker.socket());
+    let (code, _, err) = world.call(&["add", "mail/clerk/+"]);
+    assert_eq!(code, Some(0), "{err}");
+    let mut reader = world.receive();
+    let mut filed = inotify::Inotify::init().unwrap();
+    filed.watches().add(root.join("clerk/cur"), inotify::WatchMask::MOVED_TO).unwrap();
+    publish(&publisher("t", broker.socket()), "mail/clerk/m1", json!({"subject": "hi"}));
+
+    let delivery = reader.next().expect("the mail is delivered");
+    reader.ack(delivery.seq).unwrap();
+
+    let (moved, filing) = channel();
+    std::thread::spawn(move || moved.send(filed.read_events_blocking(&mut [0u8; 4096]).map(drop)));
+    filing.recv_timeout(FAILSAFE).expect("nothing was filed into cur/").unwrap();
+    assert!(root.join("clerk/cur/m1:2,S").is_file() && !root.join("clerk/new/m1").exists());
+}
+
 #[test_id(tjrfzdj)]
 #[test]
 fn run_is_refused_by_name_when_a_key_that_files_acked_mail_is_not_configured() {
