@@ -468,10 +468,9 @@ fn a_held_run_sees_an_empty_rustc_wrapper_whatever_wrapper_its_caller_names() {
 }
 
 fn conf_default(key: &str) -> u64 {
-    let text = fs::read_to_string(workspace().join("spira/conf.d.defaults.generated.sh")).unwrap();
-    let marker = format!("${{{key}:=");
-    let at = text.find(&marker).unwrap_or_else(|| panic!("{key} has a default")) + marker.len();
-    text[at..].split('}').next().unwrap().parse().unwrap()
+    let registry = spira_config::registry::Registry::from_dirs(&workspace().join("spira")).unwrap();
+    let expr = registry.get(key).and_then(|k| k.default_expr()).unwrap_or_else(|| panic!("{key} has a default"));
+    expr.trim_matches('"').parse().unwrap()
 }
 
 #[test_id(tpzzf50)]
