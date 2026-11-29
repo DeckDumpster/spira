@@ -627,11 +627,11 @@ mod tests {
             steps: vec![step(Drain::Receipts, 12, 500, None), step(Drain::Events, 480, 0, Some(Cut::OutOfTime)), step(Drain::Versions, 8, 31, None)],
         };
         assert_eq!(
-            passed.slow_line(Path::new("/s.db"), 1_700_000_000_042).as_deref(),
-            Some("2023-11-14T22:13:20.042Z sqlite-drain: /s.db: a drain pass held the writer 500 ms, at most 480 ms at once; could yield: no; receipts 12 ms 500 rows, events 480 ms 0 rows (cut: out of time), versions 8 ms 31 rows")
+            passed.slow_line(Path::new("s.db"), 1_700_000_000_042).as_deref(),
+            Some("2023-11-14T22:13:20.042Z sqlite-drain: s.db: a drain pass held the writer 500 ms, at most 480 ms at once; could yield: no; receipts 12 ms 500 rows, events 480 ms 0 rows (cut: out of time), versions 8 ms 31 rows")
         );
         let quick = Passed { yields: true, gave_up: false, steps: vec![step(Drain::Receipts, 499, 1, None)] };
-        assert_eq!(quick.slow_line(Path::new("/s.db"), 0), None);
+        assert_eq!(quick.slow_line(Path::new("s.db"), 0), None);
     }
 
     #[test_id(t710dlj)]
