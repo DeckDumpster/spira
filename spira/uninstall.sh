@@ -291,6 +291,24 @@ if [ "${#_un_unit_names[@]}" -gt 0 ]; then
             _un_removed=$((_un_removed+1))
         fi
     done
+    for _un_ledger in "$UNITDIR/.spira-installed-units" "$UNITDIR/.spira-deferred-enable"; do
+        [ -f "$_un_ledger" ] || continue
+        # No redirect on the grep: a failed one also exits 1, which here means "nothing kept".
+        _un_kept="$(printf '%s\n' "${_un_unit_names[@]}" | grep -vxF -f - "$_un_ledger")"
+        if [ $? -le 1 ]; then
+            if [[ ! "$_un_kept" =~ [^[:space:]] ]]; then
+                rm -f "$_un_ledger" && { printf '  removed %s\n' "$(basename "$_un_ledger")"; continue; }
+            elif [ "$_un_kept" = "$(cat "$_un_ledger")" ]; then
+                continue
+            else
+                printf '%s\n' "$_un_kept" > "$_un_ledger.tmp" && mv "$_un_ledger.tmp" "$_un_ledger" &&
+                    { printf '  pruned %s\n' "$(basename "$_un_ledger")"; continue; }
+            fi
+        fi
+        printf 'uninstall: could not prune %s\n' "$(basename "$_un_ledger")" >&2
+        _un_exit=1
+    done
+    unset _un_ledger _un_kept
     "${SPIRA_SYSTEMCTL:-systemctl}" --user daemon-reload 2>/dev/null || true
     # CLEAR THE FAILED STATE THE REMOVED UNITS LEAVE BEHIND. systemd keeps a unit that
     # ended failed in `list-units --state=failed` — as "not-found failed" once its file is
