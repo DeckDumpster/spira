@@ -11,6 +11,9 @@
 # one shared dolt-beads.service, and two instances' copies would fight over one socket.
 Description=spira-lc — the lifecycle store's same-user service (bead/delivery/batch state)
 After=dolt-beads.service
+# Units that Wants= this one can pull it in before install has made the control store: that start
+# is skipped, not failed and retried. An empty value resets the list, so there is no condition.
+ConditionPathExists=@SPIRA_LC_STORE_PATH@
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

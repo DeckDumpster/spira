@@ -42,8 +42,8 @@ pub struct HostValues {
     pub sccache_dav_root: String,
     pub repo_map: String,
     pub lc_password_file: String,
-    /// `SPIRA_LC_STORE_PATH`: the control store lc-serve refuses to start without. Empty: no
-    /// store to wait for.
+    /// `SPIRA_LC_STORE_PATH`: the control store lc-serve is conditioned on. Empty: no store to
+    /// wait for.
     pub lc_store_path: String,
     /// The spec SPIRA_TOML names — the one source every rendered unit runs under.
     pub toml: String,
@@ -68,6 +68,7 @@ impl HostValues {
         m.insert("SPIRA_DB".into(), self.db.clone());
         m.insert("SPIRA_REPO_MAP".into(), self.repo_map.clone());
         m.insert("SPIRA_LC_PASSWORD_FILE".into(), self.lc_password_file.clone());
+        m.insert("SPIRA_LC_STORE_PATH".into(), self.lc_store_path.clone());
         m.insert("SPIRA_TOML".into(), self.toml.clone());
         m.insert("SPIRA_COCKPIT".into(), self.cockpit.clone());
         m.insert("SPIRA_DOLT_DATA".into(), self.dolt_data.clone());
@@ -179,6 +180,27 @@ mod tests {
 
     fn directives(text: &str) -> Vec<&str> {
         text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    }
+
+    fn lc_serve_conditions(store: &str) -> (String, Vec<String>) {
+        let path = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/lc-serve.service");
+        let out = render_file(&path, &HostValues { lc_store_path: store.into(), ..hv() }, None).unwrap();
+        let conditions = directives(&out).into_iter().filter(|l| l.starts_with("ConditionPathExists=")).map(str::to_string).collect();
+        (out, conditions)
+    }
+
+    #[test_id(t7v01bv)]
+    #[test]
+    fn lc_serve_waits_on_the_configured_control_store() {
+        assert_eq!(lc_serve_conditions("/s/control.db").1, ["ConditionPathExists=/s/control.db"]);
+    }
+
+    #[test_id(tpu77n2)]
+    #[test]
+    fn lc_serve_has_no_condition_when_no_control_store_is_configured() {
+        let (out, conditions) = lc_serve_conditions("");
+        assert_eq!(conditions, ["ConditionPathExists="], "an empty assignment resets the list");
+        assert!(!out.contains("@SPIRA_LC_STORE_PATH@"), "{out}");
     }
 
     #[test_id(t74h6zj)]
