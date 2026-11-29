@@ -146,8 +146,13 @@ duplication is exactly what let a timer added after a hand list was written esca
   explained pass files nothing and restarts the sustain window; an incident already filed stays
   open until pressure falls or the stall goes unexplained (`Reading::Holding`). Memory pressure
   is never explained.
-- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>`, `failed-runs.tally`,
-  `io-writers.state`.
+- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>` and the state files
+  `failed-runs.tally`, `oom-restarts.state`, `content-drift.state`, `io-writers.state`,
+  `rowless.state` and `disk-fill.state`. A state file is written only when its bytes would
+  change. What moves every pass is held in `probes::Carry` by the process that runs the passes,
+  and a file only seeds it after a start: `io-writers.state` is written when the cgroup set
+  changes or a counter starts over, `rowless.state` when the last full sweep, the watermark or
+  the flagged beads change, and `disk-fill.state` at most hourly.
 - `host/pressure` (`pressure_topic.rs`, run by this pass and by the sentinel's in-process one):
   cpu PSI `some avg300` and io PSI `full avg300` against `SPIRA_PRESSURE_CPU_AVG300` and
   `SPIRA_PRESSURE_IO_AVG300`, published only when either changes side. The band the broker took
