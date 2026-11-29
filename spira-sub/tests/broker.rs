@@ -1390,6 +1390,197 @@ fn a_channel_waiting_out_a_restarted_run_is_sent_nothing_it_acked() {
     assert_eq!(sent_after_a_restart("sess-a"), Vec::<String>::new());
 }
 
+/// A `PATH` whose `spira-sub` is a link into the active release, as an install lays it out.
+impl World {
+    /// Puts a new copy of the built binary in `release` and makes it the active one; its path.
+    fn activate(&self, release: &str) -> PathBuf {
+        let dir = self.dir.join(release);
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("spira-sub");
+        // A child writes the copy, so no fork in this process holds it open when it is run.
+        assert!(Command::new("cp").arg(testkit::bin_exe("spira-sub")).arg(&copy).status().unwrap().success());
+        self.point_at(&copy);
+        copy.canonicalize().unwrap()
+    }
+
+    fn point_at(&self, target: &Path) {
+        let bin = self.dir.join("path");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(target, bin.join("next")).unwrap();
+        std::fs::rename(bin.join("next"), bin.join("spira-sub")).unwrap();
+    }
+
+    /// The Concierge's channel, started by name from that `PATH`, as the client starts it.
+    fn installed_channel(&self) -> Command {
+        let mut command = Command::new("spira-sub");
+        command.args(["channel", "--as", "concierge"]).env_clear().envs(self.env.clone());
+        command.env("PATH", self.dir.join("path")).env("SPIRA_CONCIERGE", "1");
+        command
+    }
+}
+
+fn exe_of(pid: u32) -> PathBuf {
+    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+}
+
+impl Channel {
+    fn answers_ping(&mut self, id: u64) {
+        writeln!(self.stdin.as_mut().unwrap(), "{}", json!({"jsonrpc": "2.0", "id": id, "method": "ping"})).unwrap();
+        assert_eq!(self.message(), json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+    }
+}
+
+#[test_id(txhyymn)]
+#[test]
+fn a_channel_takes_up_each_newly_activated_binary_in_the_same_mcp_session() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let first = world.activate("release-a");
+    let mut run = world.run(broker.socket());
+    let p = publisher("t", broker.socket());
+    assert_eq!(world.call(&["add", "ask/#"]).0, Some(0));
+    let mut channel = Channel::initialize(world.installed_channel());
+    let greeting = channel.delivery();
+    world.append("sess-a", &channel_row(&greeting.seq, "sess-a"));
+    let pid = channel.child.0.id();
+    assert_eq!(exe_of(pid), first);
+
+    // The second activation shows the successor still resolves the command, not its own path.
+    for (n, release) in [(1, "release-b"), (2, "release-c")] {
+        let acked = format!("ask/sp-acked{n}");
+        publish(&p, &acked, json!({"n": n}));
+        let pushed = channel.delivery();
+        world.append("sess-a", &channel_row(&pushed.seq, "sess-a"));
+        world.until_set(&acked, "given", |set| set.contains(&format!("\"{acked}\":")));
+        let newer = world.activate(release);
+        stop_run(broker.socket(), run);
+        publish(&p, &format!("ask/sp-missed{n}"), json!({"n": n}));
+
+        run = world.run(broker.socket());
+
+        let greeting = channel.delivery();
+        assert!(greeting.content.contains("channel attached"), "{greeting:?}");
+        world.append("sess-a", &channel_row(&greeting.seq, "sess-a"));
+        assert_eq!((channel.child.0.id(), exe_of(pid)), (pid, newer));
+        let missed = channel.delivery();
+        assert_eq!(missed.content, format!("[sub:s1] ask/sp-missed{n} n={n}"));
+        channel.answers_ping(100 + n);
+        world.append("sess-a", &channel_row(&missed.seq, "sess-a"));
+        world.caught_up();
+        publish(&p, "ask/sp-marker", json!({"n": n}));
+        let marker = channel.delivery();
+        assert!(marker.content.contains("ask/sp-marker"), "something acked was sent again: {marker:?}");
+        world.append("sess-a", &channel_row(&marker.seq, "sess-a"));
+        world.until_set("ask/sp-marker", "given", |set| !world.screen().contains("undelivered") && set.contains("\"ask/sp-marker\":"));
+    }
+    assert_eq!(channel.close(), Some(0));
+}
+
+#[test_id(t1wtovg)]
+#[test]
+fn a_channel_that_cannot_run_the_active_binary_says_why_and_keeps_serving() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let first = world.activate("release-a");
+    let run = world.run(broker.socket());
+    let mut channel = Channel::initialize(world.installed_channel());
+    channel.delivery();
+    let older = world.dir.join("older");
+    testkit::write_exe(&older, "#!/bin/sh\necho 'usage: spira-sub channel [--as <name>]'\n");
+    world.point_at(&older);
+    stop_run(broker.socket(), run);
+    channel.noted("does not take --resumed");
+
+    let _again = world.run(broker.socket());
+
+    assert!(channel.delivery().content.contains("channel attached"));
+    assert_eq!(exe_of(channel.child.0.id()), first);
+    channel.answers_ping(2);
+    assert_eq!(channel.close(), Some(0));
+}
+
+/// The bytes waiting in the pipe `fd` reads.
+fn waiting_in(fd: std::os::fd::RawFd) -> usize {
+    let mut waiting: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int, to one that lives across the call.
+    assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut waiting) }, 0);
+    usize::try_from(waiting).unwrap()
+}
+
+#[test_id(tva9vh5)]
+#[test]
+fn requests_in_flight_as_the_channel_switches_binaries_are_each_answered_once() {
+    const PINGS: u64 = 2000;
+    const REPLY_PIPE: usize = 4096;
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    world.activate("release-a");
+    let run = world.run(broker.socket());
+    let mut command = world.installed_channel();
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = Server(command.spawn().unwrap());
+    let (pid, notes) = (child.0.id(), pipe(child.0.stderr.take().unwrap()));
+    let mut stdin = child.0.stdin.take().unwrap();
+    let stdout = child.0.stdout.take().unwrap();
+    let replies = std::os::fd::AsRawFd::as_raw_fd(&stdout);
+    // SAFETY: resizes a pipe this test owns.
+    assert_eq!(unsafe { libc::fcntl(replies, libc::F_SETPIPE_SZ, REPLY_PIPE as libc::c_int) }, REPLY_PIPE as libc::c_int);
+    // Passes on the handshake's two lines, then reads no more until released.
+    let (release, released) = channel::<()>();
+    let (tx, lines) = channel();
+    std::thread::spawn(move || {
+        let mut read = BufReader::new(stdout).lines().map_while(Result::ok);
+        read.by_ref().take(2).try_for_each(|l| tx.send(l).ok());
+        let _ = released.recv();
+        read.try_for_each(|l| tx.send(l).ok());
+    });
+    writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})).unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).unwrap();
+    for _ in 0..2 {
+        lines.recv_timeout(FAILSAFE).expect("no handshake");
+    }
+    let burst: String = (1..=PINGS).map(|id| format!("{}\n", json!({"jsonrpc": "2.0", "id": id, "method": "ping"}))).collect();
+    let writer = std::thread::spawn(move || {
+        stdin.write_all(burst.as_bytes()).unwrap();
+        stdin
+    });
+    // A full reply pipe holds the channel in the middle of the requests it has read.
+    let asked = std::time::Instant::now();
+    while waiting_in(replies) < REPLY_PIPE - 64 {
+        assert!(asked.elapsed() < FAILSAFE, "the replies never filled the pipe");
+        std::thread::yield_now();
+    }
+    let newer = world.activate("release-b");
+    stop_run(broker.socket(), run);
+    while !notes.recv_timeout(FAILSAFE).expect("the channel never said it was switching").contains("switching to") {}
+
+    release.send(()).unwrap();
+    let _again = world.run(broker.socket());
+
+    let mut stdin = writer.join().unwrap();
+    let mut answered = std::collections::BTreeMap::new();
+    let (mut greeted, mut last_asked) = (false, false);
+    loop {
+        let line = lines.recv_timeout(FAILSAFE).unwrap_or_else(|e| panic!("{e} with {} of {PINGS} answered", answered.len()));
+        let message: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line:?} on stdout: {e}"));
+        assert!(message.get("error").is_none(), "a request arrived in pieces: {message}");
+        match message["id"].as_u64() {
+            Some(id) if id > PINGS => break,
+            Some(id) => *answered.entry(id).or_insert(0) += 1,
+            None => greeted = true,
+        }
+        if greeted && !last_asked {
+            writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": PINGS + 1, "method": "ping"})).unwrap();
+            last_asked = true;
+        }
+    }
+    assert_eq!(answered.into_iter().collect::<Vec<_>>(), (1..=PINGS).map(|id| (id, 1)).collect::<Vec<_>>());
+    assert_eq!(exe_of(pid), newer);
+}
+
 #[test_id(tqv0gq6)]
 #[test]
 fn a_channel_names_the_session_recorded_when_it_attaches_again_not_when_it_started() {

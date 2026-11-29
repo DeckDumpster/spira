@@ -10,7 +10,7 @@ usage: spira-sub run --as <name>
        spira-sub drop <id> [--as <name>]
        spira-sub list [--as <name>]
        spira-sub follow [--as <name>]
-       spira-sub channel [--as <name>]
+       spira-sub channel [--as <name>] [--resumed <version>]
        spira-sub hello [--as <name>]
 
 verbs
@@ -36,7 +36,9 @@ verbs
            row: the channel prompt, or the queued-command attachment of a delivery that
            arrived mid-turn. Without SPIRA_CONCIERGE=1 it declares no channel and takes no
            delivery. A channel for a new session is first sent the current value of every
-           state topic it subscribes to.
+           state topic it subscribes to. When the `spira-sub` its own command names becomes
+           another binary while `run` is down, it execs that one with --resumed, keeping the
+           client's session.
   hello    sends the attached channel a channel-attached delivery, to be acked like any
            other; fails when no acking reader is attached.
 
@@ -48,6 +50,9 @@ arguments
   --as <name>        the subscriber's name: one topic segment (default: concierge; run
                      requires it)
   --note <text>      said after each line this subscription delivers
+  --resumed <version>
+                     (channel; one channel passes it to the binary taking its place) the
+                     client is already initialized, at this MCP protocol revision
   --once             drop the subscription after its first delivery
   --batch <interval> deliver in batches, one per interval (10m, 90s, 2h); not with --once
                      or --at
@@ -77,6 +82,9 @@ exit codes:
 
 pub const DEFAULT_NAME: &str = "concierge";
 
+/// A channel looks for this in another binary's help before handing over to it.
+pub const RESUMED: &str = "--resumed";
+
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Run,
@@ -86,7 +94,7 @@ pub enum Command {
     Set { id: String, batch_s: Option<u64> },
     List,
     Follow,
-    Channel,
+    Channel { resumed: Option<String> },
     Hello,
 }
 
@@ -136,7 +144,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         _ => None,
     };
     let (mut name, mut note, mut at, mut operand, mut once) = (None, None, None, None, false);
-    let (mut batch, mut now) = (None, false);
+    let (mut batch, mut now, mut resumed) = (None, false, None);
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         let slot = match word.as_str() {
@@ -149,6 +157,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
                 continue;
             }
             "--as" => &mut name,
+            RESUMED if verb == "channel" => &mut resumed,
             "--batch" if verb == "add" || verb == "set" => &mut batch,
             "--note" if verb == "add" => &mut note,
             "--at" if verb == "add" => &mut at,
@@ -192,7 +201,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed, String> {
         }
         "drop" => Command::Drop { id: operand.ok_or("drop needs an <id>")? },
         "list" => Command::List,
-        "channel" => Command::Channel,
+        "channel" => Command::Channel { resumed },
         "hello" => Command::Hello,
         _ => Command::Follow,
     };
@@ -219,9 +228,19 @@ mod tests {
         assert_eq!(of(&["add", "--filter", "round/#"]), of(&["add", "round/#"]));
         let at = of(&["add", "--at", "1970-01-01T01:00:00+00:00", "--note", "n"]).unwrap();
         assert_eq!(at, Parsed::Command { name: "concierge".into(), command: Command::At { at_ms: 3_600_000, note: "n".into() } });
-        assert_eq!(of(&["channel", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Channel });
+        assert_eq!(of(&["channel", "--as", "pane"]).unwrap(), Parsed::Command { name: "pane".into(), command: Command::Channel { resumed: None } });
         assert_eq!(of(&["hello"]).unwrap(), Parsed::Command { name: "concierge".into(), command: Command::Hello });
         assert_eq!(of(&["list", "-h"]).unwrap(), Parsed::Help);
+    }
+
+    #[test_id(toizntq)]
+    #[test]
+    fn only_a_channel_takes_the_revision_it_resumes_at() {
+        let resumed = Command::Channel { resumed: Some("2025-06-18".into()) };
+        assert_eq!(of(&["channel", "--resumed", "2025-06-18"]), Ok(Parsed::Command { name: "concierge".into(), command: resumed }));
+        assert!(of(&["follow", "--resumed", "2025-06-18"]).unwrap_err().contains("--resumed"));
+        assert!(of(&["channel", "--resumed"]).unwrap_err().contains("needs a value"));
+        assert!(HELP.contains(RESUMED));
     }
 
     #[test_id(tcxh23f)]

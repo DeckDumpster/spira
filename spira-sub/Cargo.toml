@@ -25,6 +25,7 @@ integration = ["mail/integration", "ports/integration", "spira-config/integratio
 
 [dependencies]
 inotify = { version = "0.11", default-features = false }
+libc = "0.2"
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }
 mail = { path = "../mail" }
@@ -40,6 +41,5 @@ spira-world = { path = "../spira-world" }
 strand = { path = "../strand" }
 
 [dev-dependencies]
-libc = "0.2"
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
