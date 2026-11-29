@@ -24,49 +24,33 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use spira_pub::report::Reporter;
+use incident::alarm::Raised;
 use incident::ports::{Bd, Clock, Mailer};
 use incident::real::{RealBd, RealClock, RealMailer};
 use incident::intake::*;
 use incident::run;
 
 fn cmd_alarm(env: &Env, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Clock, title: &str) -> ExitCode {
-    let reference = env.repo_override_ref().unwrap_or_else(|| format!("incident:{title}"));
-    let reporter = Reporter::new("incident");
-    let state_path = env.spira_run_path("incident-alarms.tsv");
-    let was_due = std::cell::Cell::new(false);
-    let noted = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
-        let noted = incident::alarm::note(&reporter, &state_path, &reference, title);
-        was_due.set(!matches!(noted, Ok(false)));
-        noted.map_err(|e| eprintln!("incident: {e}")).is_ok()
-    });
-    if was_due.get() || noted.is_none() {
-        let outcome = match noted {
-            Some(true) => tsd::alarm::Outcome::Delivered { id: incident::alarm::topic(&reference) },
-            Some(false) => tsd::alarm::Outcome::Failed { reason: format!("{} was not published", incident::alarm::topic(&reference)) },
-            None => tsd::alarm::Outcome::Failed { reason: "another intake held the lock".into() },
-        };
-        let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. }).then(|| note_of(title, incident::alarm::line(title, &reference).as_bytes()));
-        record_attempt(env, "incident-alarm", "alarm", &reference, outcome, message);
-    }
-    if noted == Some(true) {
-        if let (true, Some(bd), Some(_)) = (was_due.get(), bd, env.db.as_deref()) {
-            let mut body = Vec::new();
-            let _ = std::io::stdin().read_to_end(&mut body);
-            own_alarm(env, bd, mailer, clock, title, &reference, &body);
+    let mut body = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut body);
+    match incident::alarm::raise(env, &Reporter::new("incident"), bd, mailer, clock, title, &body) {
+        Ok(raised) => {
+            println!("{}", match raised {
+                Raised::Noted => "noted",
+                Raised::Deduped => "deduped",
+            });
+            ExitCode::SUCCESS
         }
-        println!("{}", if was_due.get() { "noted" } else { "deduped" });
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+        Err(e) => {
+            eprintln!("incident: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
 /// `incident alarm --clear <reference>`: the detector saw its condition end.
 fn cmd_alarm_clear(env: &Env, reference: &str) -> ExitCode {
-    let state_path = env.spira_run_path("incident-alarms.tsv");
-    let reporter = Reporter::new("incident");
-    let cleared = with_incident_lock(&env.lock_path, env.lock_wait_s, || incident::alarm::clear(&reporter, &state_path, reference)).unwrap_or_else(|| Err("another intake held the lock".into()));
-    match cleared {
+    match incident::alarm::clear_held(env, &Reporter::new("incident"), reference) {
         Ok(()) => {
             println!("cleared");
             ExitCode::SUCCESS

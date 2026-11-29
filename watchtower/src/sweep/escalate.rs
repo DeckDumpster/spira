@@ -466,17 +466,10 @@ mod tests {
         assert_eq!(stranded_ages("", "sp-a sp-b"), "  sp-a — (age unknown)\n  sp-b — (age unknown)", "a collector with no ages still names the beads");
     }
 
-    fn fake_incident(d: &std::path::Path) -> String {
+    fn recording_incident(d: &std::path::Path) -> String {
+        incident::recorder::start();
         let inc = d.join("inc.sh");
-        let capture = d.join("captured.txt");
-        std::fs::write(
-            &inc,
-            format!(
-                "#!/usr/bin/env bash\n{{ echo \"REF=$SPIRA_INCIDENT_REF\"; echo \"TITLE=$2\"; echo \"FENRIR=$SPIRA_FENRIR_EXEMPT\"; cat; echo '---'; }} >> {}\n",
-                capture.display()
-            ),
-        )
-        .unwrap();
+        std::fs::write(&inc, "").unwrap();
         inc.to_str().unwrap().to_string()
     }
 
@@ -489,26 +482,15 @@ mod tests {
     #[test]
     fn a_question_mark_never_fires_the_unsent_escalation() {
         let d = testkit::TempDir::new("wt-escalate-unsent-unknown");
-        let inc = fake_incident(&d);
+        let inc = recording_incident(&d);
         let cfg = cfg_with(&d, inc);
         let data = SweepData::fixture_nominal(1_700_000_000); // SP_UNSENT_OLDEST_H unset -> "?"
         hel_oldest_unsent(&data, &cfg, &mut alarm(&cfg));
-        assert!(!d.join("captured.txt").exists());
+        assert!(captured().is_empty());
     }
 
-    #[test_id(tpcdzjw)]
-    #[test]
-    fn a_missing_incident_sh_never_panics_it_just_skips() {
-        let d = testkit::TempDir::new("wt-escalate-missing-inc");
-        let cfg = cfg_with(&d, "does/not/exist/incident.sh".into());
-        let mut data = SweepData::fixture_nominal(1_700_000_000);
-        data.env.set("SP_UNADOPTED", "5");
-        unadopted_refs(&data, &cfg, &mut alarm(&cfg)); // must not panic, and files nothing
-        assert!(!d.join("captured.txt").exists());
-    }
-
-    fn captured(d: &std::path::Path) -> String {
-        std::fs::read_to_string(d.join("captured.txt")).unwrap_or_default()
+    fn captured() -> String {
+        incident::recorder::raised_text()
     }
 
     #[test_id(teyv1id)]
@@ -531,11 +513,11 @@ mod tests {
     #[test]
     fn drain_escalation_is_silent_when_not_draining_or_the_age_is_unreadable() {
         let d = testkit::TempDir::new("wt-esc-drain-quiet");
-        let mut cfg = cfg_with(&d, fake_incident(&d));
+        let mut cfg = cfg_with(&d, recording_incident(&d));
         cfg.drain_warn_mins = 0;
         drain_escalation(&SweepData::fixture_nominal(1_700_000_000), &cfg, &mut alarm(&cfg));
         drain_escalation(&drain(None), &cfg, &mut alarm(&cfg));
-        assert!(captured(&d).is_empty());
+        assert!(captured().is_empty());
     }
 
     // covers: UC-ops-detection-remediation-07 UC-ops-detection-remediation-27
@@ -543,7 +525,7 @@ mod tests {
     #[test]
     fn the_draining_escalation_is_filed_fenrir_exempt() {
         let d = testkit::TempDir::new("wt-esc-drain-exempt");
-        let mut cfg = cfg_with(&d, fake_incident(&d));
+        let mut cfg = cfg_with(&d, recording_incident(&d));
         cfg.drain_warn_mins = 0;
         let mut raised: Vec<Finding> = Vec::new();
         drain_escalation(&drain(Some(600)), &cfg, &mut |f| {
@@ -556,13 +538,13 @@ mod tests {
 
     fn file_one(tag: &str, f: fn(&SweepData, &Cfg, Raise), pairs: &[(&str, &str)]) -> String {
         let d = testkit::TempDir::new(tag);
-        let cfg = cfg_with(&d, fake_incident(&d));
+        let cfg = cfg_with(&d, recording_incident(&d));
         let mut data = SweepData::fixture_nominal(1_700_000_000);
         for (k, v) in pairs {
             data.env.set(*k, *v);
         }
         f(&data, &cfg, &mut alarm(&cfg));
-        captured(&d)
+        captured()
     }
 
     #[test_id(tudp2ms)]
@@ -574,7 +556,7 @@ mod tests {
 
     fn stranded_raised(tag: &str, names: &str, ages: &str, lc: spira_store::lc_call::LcClient) -> Vec<Finding> {
         let d = testkit::TempDir::new(tag);
-        let mut cfg = cfg_with(&d, fake_incident(&d));
+        let mut cfg = cfg_with(&d, recording_incident(&d));
         cfg.lc = lc;
         let mut data = SweepData::fixture_nominal(1_700_000_000);
         data.env.set("SP_BATCHED_STRANDED", names.split_whitespace().count().to_string());
@@ -633,7 +615,7 @@ mod tests {
     #[test]
     fn gate_slow_files_the_deadline_it_was_configured_with() {
         let d = testkit::TempDir::new("wt-esc-gslow");
-        let mut cfg = cfg_with(&d, fake_incident(&d));
+        let mut cfg = cfg_with(&d, recording_incident(&d));
         cfg.gate_deadline_s = 777;
         let mut data = SweepData::fixture_nominal(1_700_000_000);
         let mut raised: Vec<Finding> = Vec::new();
@@ -653,17 +635,17 @@ mod tests {
     #[test]
     fn an_unread_oldest_unsent_is_silent_even_at_a_zero_threshold() {
         let d = testkit::TempDir::new("wt-esc-unsent0");
-        let mut cfg = cfg_with(&d, fake_incident(&d));
+        let mut cfg = cfg_with(&d, recording_incident(&d));
         cfg.unsent_warn_h = 0;
         let mut data = SweepData::fixture_nominal(1_700_000_000);
         data.env.set("SP_UNSENT_OLDEST_H", "?");
         hel_oldest_unsent(&data, &cfg, &mut alarm(&cfg));
-        assert!(captured(&d).is_empty());
+        assert!(captured().is_empty());
     }
 
     fn raised(tag: &str, f: fn(&SweepData, &Cfg, Raise), mutate: &dyn Fn(&mut SweepData, &mut Cfg)) -> Vec<Finding> {
         let d = testkit::TempDir::new(tag);
-        let mut cfg = cfg_with(&d, fake_incident(&d));
+        let mut cfg = cfg_with(&d, recording_incident(&d));
         let mut data = SweepData::fixture_nominal(1_700_000_000);
         mutate(&mut data, &mut cfg);
         let mut out = Vec::new();
@@ -759,7 +741,7 @@ mod tests {
     #[test]
     fn a_threshold_ends_only_on_a_reading_that_says_so() {
         let d = testkit::TempDir::new("wt-escalate-ended");
-        let cfg = cfg_with(&d, fake_incident(&d));
+        let cfg = cfg_with(&d, recording_incident(&d));
         let mut unread = SweepData::fixture_nominal(1_700_000_000);
         (unread.failed_units, unread.release_status, unread.gate_read, unread.idle_read) = (None, None, false, false);
         unread.gate_slow_judged = false;

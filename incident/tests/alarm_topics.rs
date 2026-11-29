@@ -4,7 +4,9 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use incident::alarm::{clear, note};
+use incident::alarm::{clear, note, raise, Raised};
+use incident::intake::Env;
+use incident::real::{RealClock, RealMailer};
 use serde_json::Value;
 use spira_pub::report::{Bus, Reporter};
 use testkit::broker::Broker;
@@ -86,4 +88,49 @@ fn the_command_line_clears_the_alarm_a_detector_names() {
     assert!(cleared.status.success(), "{}", String::from_utf8_lossy(&cleared.stderr));
     assert_eq!(alarms(&broker), vec![]);
     assert_eq!(std::fs::read_to_string(&state).unwrap(), "");
+}
+
+/// An intake over `dir` alone, with no database: an alarm is noted and nothing is filed.
+fn intake_in(dir: &std::path::Path) -> Env {
+    Env {
+        db: None,
+        fenrir_at: 5,
+        fenrir_exempt: false,
+        dedup_lookback_days: 7,
+        watcher_interval_s: 1800,
+        cause: "unrecorded".into(),
+        labels: "spira,incident".into(),
+        plan_labels: None,
+        repo: Some("spira".into()),
+        kind: "bug".into(),
+        priority: "3".into(),
+        actor: None,
+        delivers_pref: None,
+        sop_ledger: dir.join("applied.jsonl").display().to_string(),
+        spira_run: dir.display().to_string(),
+        home_repo: "spira".into(),
+        known_repos: vec!["spira".into()],
+        ask_label: "needs-operator".into(), // literal-ok: test fixture
+        express: false,
+        reference: Some(REFERENCE.into()),
+        unit: "u.service".into(),
+        path: "?".into(),
+        lock_path: dir.join("incident.lock"),
+        lock_wait_s: 0,
+        retired_keys: vec![],
+        repo_map: None,
+    }
+}
+
+#[test_id(t03p3cn)]
+#[test]
+fn a_condition_raised_ten_times_is_noted_once() {
+    let (broker, d) = (Broker::up(), testkit::TempDir::new("incident-alarm-raise"));
+    let (env, writer) = (intake_in(d.path()), on(&broker));
+
+    let raised: Vec<_> = (0..10).map(|_| raise(&env, &writer, None, &RealMailer, &RealClock, "DOLT DROP", b"body")).collect();
+
+    assert_eq!(raised[0], Ok(Raised::Noted));
+    assert!(raised[1..].iter().all(|r| *r == Ok(Raised::Deduped)), "{raised:?}");
+    assert_eq!(alarms(&broker).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [TOPIC]);
 }

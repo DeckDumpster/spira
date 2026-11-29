@@ -9,7 +9,8 @@ use std::path::Path;
 use serde_json::json;
 use spira_pub::report::Reporter;
 
-use crate::intake::now_epoch;
+use crate::intake::{self, now_epoch, note_of, own_alarm, record_attempt, with_incident_lock};
+use crate::ports::{Bd, Clock, Mailer};
 
 pub const REMINDER_S: i64 = 86_400;
 
@@ -108,6 +109,44 @@ pub fn clear(reporter: &Reporter, state_path: &Path, reference: &str) -> Result<
     let mut kept = rows(&state);
     kept.retain(|r| r.reference != reference);
     std::fs::write(state_path, render(&kept)).map_err(|e| format!("{}: {e}", state_path.display()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Raised {
+    Noted,
+    Deduped,
+}
+
+/// `incident alarm <title>`: [`note`]s the condition under the incident lock, records the
+/// attempt when one was due, and files the incident that owns a newly noted one.
+#[allow(clippy::too_many_arguments)]
+pub fn raise(env: &intake::Env, reporter: &Reporter, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Clock, title: &str, body: &[u8]) -> Result<Raised, String> {
+    let reference = env.repo_override_ref().unwrap_or_else(|| format!("incident:{title}"));
+    let state_path = env.spira_run_path("incident-alarms.tsv");
+    let noted = with_incident_lock(&env.lock_path, env.lock_wait_s, || note(reporter, &state_path, &reference, title));
+    let outcome = match &noted {
+        Some(Ok(false)) => None,
+        Some(Ok(true)) => Some(tsd::alarm::Outcome::Delivered { id: topic(&reference) }),
+        Some(Err(_)) => Some(tsd::alarm::Outcome::Failed { reason: format!("{} was not published", topic(&reference)) }),
+        None => Some(tsd::alarm::Outcome::Failed { reason: "another intake held the lock".into() }),
+    };
+    if let Some(outcome) = outcome {
+        let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. }).then(|| note_of(title, line(title, &reference).as_bytes()));
+        record_attempt(env, "incident-alarm", "alarm", &reference, outcome, message);
+    }
+    if !noted.ok_or("another intake held the lock")?? {
+        return Ok(Raised::Deduped);
+    }
+    if let (Some(bd), Some(_)) = (bd, env.db.as_deref()) {
+        own_alarm(env, bd, mailer, clock, title, &reference, body);
+    }
+    Ok(Raised::Noted)
+}
+
+/// `incident alarm --clear <reference>`: [`clear`] under the incident lock.
+pub fn clear_held(env: &intake::Env, reporter: &Reporter, reference: &str) -> Result<(), String> {
+    let state_path = env.spira_run_path("incident-alarms.tsv");
+    with_incident_lock(&env.lock_path, env.lock_wait_s, || clear(reporter, &state_path, reference)).unwrap_or_else(|| Err("another intake held the lock".into()))
 }
 
 fn flat(s: &str) -> String {

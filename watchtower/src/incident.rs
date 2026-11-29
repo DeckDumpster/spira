@@ -1,9 +1,10 @@
-//! The one seam every check and the sweep use to hand a finding to `incident.sh` — out of
-//! this bead's scope (DESIGN.md §3), called exactly as the bash called it: `bash <inc> file
-//! <title> -` with the body on stdin and the same `SPIRA_INCIDENT_*` environment.
+//! The one seam every check and the sweep use to hand a finding to the intake: the `incident`
+//! library, in the calling process. A condition held across passes starts no program.
 
-use std::io::Write;
-use std::process::Stdio;
+use ::incident::alarm::Raised;
+use ::incident::intake::Env;
+use ::incident::real::{RealBd, RealClock, RealMailer};
+use spira_pub::report::Reporter;
 
 /// Resolves `$SPIRA_INCIDENT_SH`, falling back to `incident.sh` on PATH — the same
 /// `${SPIRA_INCIDENT_SH:-$(command -v incident.sh)}` every bash call site used.
@@ -102,12 +103,12 @@ impl Finding {
     }
 }
 
-/// Holds a detector's condition on its alarm topic (`incident.sh alarm`), never a bead.
+/// Holds a detector's condition on its alarm topic (`incident alarm`), never a bead.
 pub fn alarm(incident_sh: &str, f: &Finding) -> bool {
-    run_verb(incident_sh, "alarm", f).is_some()
+    alarm_outcome(incident_sh, f) != AlarmOutcome::Failed
 }
 
-/// `alarm`, started only when the intake would write a note: the intake's own state file says
+/// `alarm`, raised only when the intake would write a note: the intake's own state file says
 /// the reference is due. It writes nothing; the intake keeps the file.
 pub fn alarm_if_due(incident_sh: &str, run_dir: &std::path::Path, now: i64, f: &Finding) -> bool {
     alarm_if_due_with(run_dir, now, f, |f| alarm(incident_sh, f))
@@ -127,9 +128,9 @@ pub fn noted(run_dir: &std::path::Path) -> Vec<String> {
     ::incident::alarm::references(&std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default())
 }
 
-/// Tells the intake (`incident.sh alarm --clear`) that each held reference `ended` picks has
+/// Tells the intake (`incident alarm --clear`) that each held reference `ended` picks has
 /// ended. A detector calls it only on a positive reading: a probe that could not read ends
-/// nothing. Nothing is started when none is held, and a clear that fails leaves the reference
+/// nothing. Nothing is asked when none is held, and a clear that fails leaves the reference
 /// held, for the next pass. False when one failed.
 pub fn clear_ended(incident_sh: &str, run_dir: &std::path::Path, ended: impl Fn(&str) -> bool) -> bool {
     clear_ended_with(run_dir, ended, |reference| clear(incident_sh, reference))
@@ -146,16 +147,13 @@ fn clear_ended_with(run_dir: &std::path::Path, ended: impl Fn(&str) -> bool, mut
     all
 }
 
-/// `incident.sh alarm --clear <reference>`, held by the intake or not.
-pub fn clear(incident_sh: &str, reference: &str) -> Result<(), String> {
-    if !is_usable(incident_sh) {
-        return Err(format!("{incident_sh} is not readable"));
+/// `incident alarm --clear <reference>`, held by the intake or not.
+pub fn clear(_incident_sh: &str, reference: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if recorder::took(|| recorder::Call::Cleared(reference.to_string())) {
+        return Ok(());
     }
-    // FORK-EDGE: the same shim `run_verb` runs
-    let mut cmd = spira_config::bounded::bounded("bash");
-    cmd.envs(spira_config::release_env::child_path_env_for_process().map_err(|e| e.to_string())?);
-    let status = cmd.arg(incident_sh).args(["alarm", "--clear", reference]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| e.to_string())?;
-    status.success().then_some(()).ok_or_else(|| format!("incident alarm --clear: {status}"))
+    ::incident::alarm::clear_held(&Env::load(), &Reporter::new("incident"), reference)
 }
 
 #[derive(Debug, PartialEq)]
@@ -167,60 +165,85 @@ pub enum AlarmOutcome {
 
 /// `alarm`, reporting whether the condition was newly noted or was already noted within the
 /// reminder interval.
-pub fn alarm_outcome(incident_sh: &str, f: &Finding) -> AlarmOutcome {
-    match run_verb(incident_sh, "alarm", f) {
-        None => AlarmOutcome::Failed,
-        Some(out) if out.trim() == "deduped" => AlarmOutcome::Deduped,
-        Some(_) => AlarmOutcome::Noted,
+pub fn alarm_outcome(_incident_sh: &str, f: &Finding) -> AlarmOutcome {
+    if let Some(cause) = f.cause.as_deref().filter(|c| crate::ctrl_gate::condition_suspended(c)) {
+        crate::log::log(&format!("watchtower: {cause} is suspended in the control plane — not filing {}", f.title));
+        return AlarmOutcome::Failed;
+    }
+    #[cfg(test)]
+    if recorder::took(|| recorder::Call::Raised(f.clone())) {
+        return AlarmOutcome::Noted;
+    }
+    let raised = RealBd::from_env().and_then(|bd| {
+        ::incident::alarm::raise(&intake_env(f), &Reporter::new("incident"), Some(&bd), &RealMailer, &RealClock, &f.title, f.body.as_bytes())
+    });
+    match raised {
+        Ok(Raised::Noted) => AlarmOutcome::Noted,
+        Ok(Raised::Deduped) => AlarmOutcome::Deduped,
+        Err(e) => {
+            crate::log::log(&format!("watchtower: not filing {}: {e}", f.title));
+            AlarmOutcome::Failed
+        }
     }
 }
 
-fn run_verb(incident_sh: &str, verb: &str, f: &Finding) -> Option<String> {
-    if let Some(cause) = f.cause.as_deref().filter(|c| crate::ctrl_gate::condition_suspended(c)) {
-        crate::log::log(&format!("watchtower: {cause} is suspended in the control plane — not filing {}", f.title));
-        return None;
-    }
-    // FORK-EDGE: needs incident::intake's alarm entry taking a Finding's fields explicitly (cmd_alarm is binary-private; file_payload has no alarm and reads type/priority/ref/cause from process env); bash only runs the incident.sh shim
-    let mut cmd = spira_config::bounded::bounded("bash");
-    cmd.envs(match spira_config::release_env::child_path_env_for_process() {
-        Ok(e) => e,
-        Err(e) => {
-            crate::log::log(&format!("watchtower: not filing {}: {e}", f.title));
-            return None;
-        }
-    });
-    cmd.arg(incident_sh).arg(verb).arg(&f.title).arg("-");
-    cmd.env("SPIRA_DB", &f.db);
-    cmd.env("SPIRA_INCIDENT_TYPE", &f.incident_type);
-    cmd.env("SPIRA_INCIDENT_PRIORITY", f.priority.to_string());
-    cmd.env("SPIRA_INCIDENT_ACTOR", &f.actor);
-    if f.fenrir_exempt {
-        cmd.env("SPIRA_FENRIR_EXEMPT", "1");
-    }
-    cmd.env("SPIRA_INCIDENT_REPO", &f.repo);
-    if let Some(r) = &f.reference {
-        cmd.env("SPIRA_INCIDENT_REF", r);
-    }
-    if let Some(c) = &f.cause {
-        cmd.env("SPIRA_INCIDENT_CAUSE", c);
-    }
+/// The intake's configured environment with the finding's own fields over it.
+fn intake_env(f: &Finding) -> Env {
+    let given = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    let mut env = Env::load();
+    env.db = given(&f.db);
+    env.kind = f.incident_type.clone();
+    env.priority = f.priority.to_string();
+    env.actor = given(&f.actor);
+    env.fenrir_exempt = f.fenrir_exempt;
+    env.repo = given(&f.repo);
+    env.reference = f.reference.as_deref().and_then(given);
+    env.cause = ::incident::decide::sanitize_cause(f.cause.as_deref().unwrap_or_default());
     if f.delivers_action {
-        cmd.env("SPIRA_INCIDENT_DELIVERS", "action");
+        env.delivers_pref = Some("action".to_string());
     }
-    let child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(_) => return None,
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(f.body.as_bytes());
+    env
+}
+
+/// A detector's unit test reads what it raised and cleared here instead of from a broker. Per
+/// thread, and only once [`recorder::start`] has been called on it.
+#[cfg(test)]
+pub(crate) mod recorder {
+    use super::Finding;
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) enum Call {
+        Raised(Finding),
+        Cleared(String),
     }
-    let out = child.wait_with_output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+
+    thread_local! {
+        static CALLS: RefCell<Option<Vec<Call>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn start() {
+        CALLS.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    }
+
+    pub(crate) fn calls() -> Vec<Call> {
+        CALLS.with(|c| c.borrow().clone().expect("recorder::start was not called on this thread"))
+    }
+
+    /// Each raise as its reference, priority, title and body.
+    pub(crate) fn raised_text() -> String {
+        calls()
+            .iter()
+            .filter_map(|c| match c {
+                Call::Raised(f) => Some(format!("{}|{}|{}\n{}\n", f.reference.as_deref().unwrap_or_default(), f.priority, f.title, f.body)),
+                Call::Cleared(_) => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn took(call: impl FnOnce() -> Call) -> bool {
+        CALLS.with(|c| c.borrow_mut().as_mut().map(|calls| calls.push(call())).is_some())
+    }
 }
 
 #[cfg(test)]
