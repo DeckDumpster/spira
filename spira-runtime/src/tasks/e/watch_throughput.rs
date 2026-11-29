@@ -31,8 +31,9 @@
 //!
 //! A landing is a commit naming a bead on a repo's landing ref (resolved as `spira_landref` does,
 //! never the lane name): the ref is the authority on what landed. A count that cannot be read
-//! files nothing, and holds BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, until the next good read; inside an activation's store-restart window (`SPIRA_ACTIVATION_STORE_BOUND`) the tick says nothing. A git ref read is
-//! retried once in the same pass; store reads are not.
+//! files nothing, and holds BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, until the next good read. A store read that fails inside an activation's restart window
+//! (`SPIRA_ACTIVATION_STORE_BOUND`) says nothing; if the store is still unreadable on a later pass past that bound, BLIND is held at once, naming the activation and the bound. A git
+//! failure is never put down to the restart. A git ref read is retried once in the same pass; store reads are not.
 //!
 //! A filed stall episode, an undated waiting bead, an abandon-count breach, a ratio breach and an
 //! unlanded passed round are held on `watch/throughput/<repo>`, BLIND and a refused record on
@@ -173,6 +174,9 @@ pub struct Snapshot {
     /// The refusal the failing read returned; empty when the snapshot is readable.
     #[serde(default)]
     pub why: String,
+    /// The refusal came from a lifecycle-store read.
+    #[serde(default)]
+    pub store_down: bool,
     /// Lifecycle state of every bead in a live state (`dependency::LIVE`), in any repo.
     #[serde(default)]
     pub states: BTreeMap<String, String>,
@@ -206,6 +210,8 @@ pub struct Carry {
     pub blind: bool,
     /// When the landings first went unreadable; none while they read.
     pub blind_since_ms: Option<u64>,
+    /// The activation whose restart the store was last seen down for; none once a read is good.
+    pub restarting: Option<crate::watchers::Activation>,
     /// Repo → the last landing of the stall episode already filed.
     pub stalled: BTreeMap<String, u64>,
     /// What holds the stall conditions while the work plane is halted; empty when it is not.
@@ -308,8 +314,19 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
             }
             return Verdict { carry: next, acts };
         }
-        if snap.activation.is_some() {
-            return Verdict { carry: next, acts };
+        if snap.store_down {
+            if let Some(a) = &snap.activation {
+                next.restarting = Some(a.clone());
+                return Verdict { carry: next, acts };
+            }
+            if let Some(a) = &carry.restarting {
+                if !carry.blind {
+                    let page = crate::watchers::restart_overrun(a, cfg.activation_bound_s, &snap.why);
+                    watch_topics::lead(&mut next.conditions, blind_condition(page));
+                    next.blind = true;
+                }
+                return Verdict { carry: next, acts };
+            }
         }
         let since = *next.blind_since_ms.get_or_insert(now_ms);
         let blind_ms = now_ms.saturating_sub(since);
@@ -325,6 +342,7 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     }
     next.blind = false;
     next.blind_since_ms = None;
+    next.restarting = None;
 
     next.waiting_on.clear();
     next.stalled.retain(|repo, _| snap.landings.iter().any(|l| l.repo == *repo && is_stalled(l, now_ms, cfg)));
@@ -389,7 +407,7 @@ impl WatchThroughput {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("restarting"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
 
 impl Handler for WatchThroughput {
     fn interests(&self) -> &[EventKindTag] {

@@ -64,6 +64,11 @@ pub fn restart_wait(a: &Activation, bound_s: u64, why: &str) -> String {
     format!("WAIT BLIND: store restarting for activation of {} since {} (bound {bound_s}s): {why}", a.sha.chars().take(12).collect::<String>(), iso8601(a.since))
 }
 
+/// The page for an unreadable store whose activation restart has outrun its bound.
+pub fn restart_overrun(a: &Activation, bound_s: u64, why: &str) -> String {
+    format!("P0 BLIND: the store restart for activation {} since {} outran its bound {bound_s}s ({why}), so landing stalls are not being checked", a.sha.chars().take(12).collect::<String>(), iso8601(a.since))
+}
+
 /// The line the transitions log keeps for an unreadable store held stopped by a live maintenance.
 pub fn maintenance_wait(m: &spira_world::freeze::Maintenance) -> String {
     format!("WAIT BLIND: store stopped for maintenance by {} since {}: {}", m.owner, iso8601(m.since), m.why)
