@@ -185,7 +185,7 @@ fn dispatch() -> ExitCode {
 
     let repo = cfg_or_refuse!("SPIRA_GH_INTAKE_REPO");
     let scope = cfg_or_refuse!("SPIRA_SCOPE_LABEL");
-    let lane = cfg_or_refuse!("SPIRA_PLAN_LABEL");
+    let skuld_label = cfg_or_refuse!("SPIRA_SKULD_LABEL");
     let bead_repo = cfg_or_refuse!("SPIRA_GH_INTAKE_BEAD_REPO");
     let priority = cfg_or_refuse!("SPIRA_GH_INTAKE_PRIORITY");
     if !logic::valid_priority(&priority) {
@@ -198,7 +198,7 @@ fn dispatch() -> ExitCode {
         repo,
         bead_repo,
         scope,
-        lane,
+        skuld_label,
         priority,
         api,
         untrusted_label: logic::UNTRUSTED_LABEL.to_string(),

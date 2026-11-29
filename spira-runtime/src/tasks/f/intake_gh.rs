@@ -94,7 +94,7 @@ pub const UNVERIFIABLE: &str = "intake.gh.unverifiable";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CLOSE_PROMOTED, DIGEST, UNVERIFIABLE, WATCH_PUBLISH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INTAKE_GH_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_PLAN_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
+pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
 
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const STORE_DEADLINE_MS: u64 = 120_000;
@@ -193,7 +193,7 @@ pub fn step(from: IssueState, on: &str) -> Result<IssueState, String> {
 }
 
 /// A bead `file_work` or `file_untrusted` writes. The labels and priority are the runner's,
-/// from the pinned config: `<scope>,<lane>,repo:<bead_repo>` at the configured priority for
+/// from the pinned config: `gh::work_labels` at the configured priority for
 /// work, `gh-untrusted` at 4 for an untrusted record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filing {
@@ -600,16 +600,16 @@ fn file(e: &Effects, s: &EffectSpec, labels: impl Fn(&BTreeMap<String, String>, 
         return Err(format!("{} is already in the store — refusing a second bead", p.act.ext_ref));
     }
     let (labels, priority) = labels(&p.cfg, &p.act);
-    if bd()?.create(&p.act.title, &p.act.ext_ref, &labels, &priority, p.act.body.as_bytes()).is_some() {
-        Ok(format!("filed {}", p.act.ext_ref))
-    } else {
-        Err(format!("could not create a bead for {}", p.act.ext_ref))
+    let store = gh_intake::real::RealBd { lc: Some(spira_store::lc_call::LcClient::socket(&e.world.lc_socket)) };
+    match store.create(&p.act.title, &p.act.ext_ref, &labels, &priority, p.act.body.as_bytes()) {
+        Ok(_) => Ok(format!("filed {}", p.act.ext_ref)),
+        Err(why) => Err(format!("could not create a bead for {}: {why}", p.act.ext_ref)),
     }
 }
 
 /// `intake.gh.file_work`: a work bead for a trusted issue, refused when its ref is already filed.
 pub fn run_file_work(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    file(e, s, |cfg, f| (format!("{},{},repo:{}", get(cfg, "SPIRA_SCOPE_LABEL"), get(cfg, "SPIRA_PLAN_LABEL"), f.bead_repo), get(cfg, "SPIRA_GH_INTAKE_PRIORITY").to_string()))
+    file(e, s, |cfg, f| (gh::work_labels(get(cfg, "SPIRA_SCOPE_LABEL"), get(cfg, "SPIRA_SKULD_LABEL"), &f.bead_repo), get(cfg, "SPIRA_GH_INTAKE_PRIORITY").to_string()))
 }
 
 /// `intake.gh.file_untrusted`: the untrusted record, refused when it already exists.
