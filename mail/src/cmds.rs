@@ -1484,13 +1484,16 @@ mod probe_tests {
     #[test_id(tjm3mqf)]
     #[test]
     fn a_question_to_the_concierge_opens_no_ask_row_and_the_same_one_to_the_operator_opens_one() {
-        let body = "## Question\nDispatch the run?\n\n## Default\nwait\n\n## Class basis\nit is policy\n";
-        for (mailbox, class, rows) in [("concierge", "", 0), ("operator", "policy", 1)] {
+        let unclassed = "## Question\nDispatch the run?\n\n## Default\nwait\n";
+        let classed = format!("{unclassed}\n## Class basis\nit is policy\n");
+        for (mailbox, class, body, rows) in [("concierge", "", unclassed, 0), ("operator", "policy", classed.as_str(), 1)] {
             let t = testkit::TempDir::new("mail-ask-row-by-mailbox");
-            let e = ask_env(t.path());
+            let mut e = ask_env(t.path());
+            e.lint_considered = None;
+            e.kinds_dir = spira_config::resolve::locate_home_for_process().unwrap().join("mail/kinds");
             std::fs::create_dir_all(t.path().join("mail/concierge/new")).unwrap();
             let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]);
-            let ask = SendArgs { mailbox, class, bead: "sp-w1", default: "wait", subject: "Dispatch the run?", ..ask_args() };
+            let ask = SendArgs { mailbox, class, from: Some("builder <builder@spira>"), bead: "sp-w1", default: "wait", subject: "Dispatch the run?", ..ask_args() };
             let out = send_with(&bd, &e, &ask, body.into(), &deliver_to_maildir).unwrap();
             assert_eq!(out.mailbox, mailbox);
             assert_eq!(bd.ask_rows.borrow().len(), rows, "{mailbox}");
