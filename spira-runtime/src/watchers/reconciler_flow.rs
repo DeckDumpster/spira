@@ -78,10 +78,11 @@ impl From<Slots> for SlotsSample {
     }
 }
 
-/// What the `bead-stage` family read as, each metric already cut to its window.
+/// What the `bead-stage` family read as, each metric already cut to its window. `waiting` is the
+/// lifecycle's own count, since a stage row carries no holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
-    pub waiting: u64,
+    pub waiting: Result<u64, String>,
     pub velocity: (f64, f64),
     pub dwell: (f64, u64, f64, u64),
     pub round_health: (u64, u64, u64, u64),
@@ -232,7 +233,10 @@ pub fn judge(cfg: &ReconcilerFlow, now: u64, carry: &Carry, snap: &FlowSnapshot,
     j.evaluate("flow:bead-stage", family_raw, true);
 
     let velocity_raw_status = match &snap.stage {
-        Ok(s) => velocity_raw(&VelocityObserved { current_per_hour: s.velocity.0, baseline_per_hour: s.velocity.1, waiting: s.waiting }, snap.velocity_floor),
+        Ok(s) => match &s.waiting {
+            Ok(waiting) => velocity_raw(&VelocityObserved { current_per_hour: s.velocity.0, baseline_per_hour: s.velocity.1, waiting: *waiting }, snap.velocity_floor),
+            Err(e) => unobservable(e.clone()),
+        },
         Err(e) => unobservable(e.clone()),
     };
     j.evaluate("flow:velocity:queue", fresh(&snap.export, velocity_raw_status), family_readable);
@@ -366,7 +370,7 @@ mod tests {
             dwell_limit: None,
             backlog: Ok(10),
             baseline: Ok(10.0),
-            stage: Ok(Stage { waiting: 0, velocity: (1.0, 1.0), dwell: (10.0, 5, 10.0, 50), round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
+            stage: Ok(Stage { waiting: Ok(0), velocity: (1.0, 1.0), dwell: (10.0, 5, 10.0, 50), round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false }, Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false })),
             sentinel: Ok(10),
         }
@@ -385,7 +389,7 @@ mod tests {
     fn stalled() -> FlowSnapshot {
         let mut snap = quiet();
         snap.velocity_floor = Some(5.0);
-        snap.stage = Ok(Stage { waiting: 3, velocity: (1.0, 1.0), round_health: (10, 20, 0, 40), ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
+        snap.stage = Ok(Stage { waiting: Ok(3), velocity: (1.0, 1.0), round_health: (10, 20, 0, 40), ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
         snap
     }
 

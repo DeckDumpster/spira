@@ -95,18 +95,10 @@ fn cutoff(now: u64, hours: f64) -> f64 {
     now as f64 - hours * 3600.0
 }
 
-/// How many beads are in a state that still needs to land — submitted, certified or already
-/// handed to delivery, but not there yet — read from each bead's latest applied `bead-stage` row.
-pub fn waiting_to_land(rows: &[Value]) -> u64 {
-    let mut latest: std::collections::HashMap<&str, (f64, &str)> = std::collections::HashMap::new();
-    for r in rows.iter().filter(|r| machine(r) == "bead" && applied(r)) {
-        let Some(key) = tsd::query::text(r, "key") else { continue };
-        let q = seq(r);
-        if latest.get(key).is_none_or(|(s, _)| q > *s) {
-            latest.insert(key, (q, to_state(r)));
-        }
-    }
-    latest.values().filter(|(_, st)| ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(st)).count() as u64
+/// How many beads still need to land and are not held on purpose. A `wait` hold lifts itself and
+/// a poisoned bead that does not move is a fault, so both still count.
+pub fn waiting_unheld(rows: &[spira_store::lc_state::Row]) -> u64 {
+    rows.iter().filter(|r| ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(&r.state.as_str()) && !r.held("manual") && !r.held("ask")).count() as u64
 }
 
 /// Current-window and trailing-baseline land rate (events/hour) — a bead reaching LANDED, the
@@ -427,6 +419,22 @@ mod backlog_tests {
             .collect();
         let ids: Vec<String> = (0..6).map(|i| format!("sp-{i}")).collect();
         assert_eq!(backlog_of(&ids, &lc), 3);
+    }
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+    use spira_store::lc_state::Row;
+
+    #[test_id(tvcp224)]
+    #[test]
+    fn only_unlanded_work_with_no_manual_or_ask_hold_is_waiting() {
+        let rows: Vec<Row> = [("CERTIFIED", Some("manual")), ("SUBMITTED", Some("ask")), ("CERTIFIED", None), ("IN_DELIVERY", None), ("REWORK", None), ("LANDED", None)]
+            .iter()
+            .map(|(state, hold)| Row { state: state.to_string(), holds: hold.iter().map(|h| h.to_string()).collect(), ..Default::default() })
+            .collect();
+        assert_eq!(waiting_unheld(&rows), 2);
     }
 }
 
