@@ -208,7 +208,7 @@ fn mailbox_pass(cfg: &Config, mailer: &dyn Mailer, mailbox: &str) -> Pass {
         eprintln!("mail-health: mailbox {mailbox} cannot be read");
         return Pass::Failed;
     }
-    let unread = mail::maildir::sorted_entries(&dir.join("new"));
+    let unread = mail::maildir::unread_entries(&dir);
     let Some(oldest) = unread.iter().map(|p| mail::maildir::mtime_secs(p)).min() else {
         let _ = std::fs::remove_file(&state);
         return Pass::Quiet;
@@ -275,11 +275,19 @@ mod tests {
         }
 
         fn deliver(&self, mailbox: &str, name: &str, age_s: u64) {
+            self.deliver_in(mailbox, "new", name, age_s);
+        }
+
+        fn deliver_cur(&self, mailbox: &str, name: &str, age_s: u64) {
+            self.deliver_in(mailbox, "cur", name, age_s);
+        }
+
+        fn deliver_in(&self, mailbox: &str, sub: &str, name: &str, age_s: u64) {
             let dir = self.t.path().join("mail").join(mailbox);
             for sub in ["new", "cur"] {
                 fs::create_dir_all(dir.join(sub)).unwrap();
             }
-            let f = fs::File::create(dir.join("new").join(name)).unwrap();
+            let f = fs::File::create(dir.join(sub).join(name)).unwrap();
             f.set_modified(SystemTime::now() - Duration::from_secs(age_s)).unwrap();
         }
 
@@ -338,6 +346,20 @@ mod tests {
         assert_eq!(*out.0.borrow(), vec![("concierge is not reading its mail".to_string(), "mail-health:concierge".to_string())]);
         assert_eq!(run(&fx, &["concierge"], &out), 0);
         assert_eq!(out.0.borrow().len(), 1);
+    }
+
+    // covers: UC-operator-channel-09
+    #[test_id(ttd88ne)]
+    #[test]
+    fn mail_in_cur_without_the_seen_flag_ages_into_the_alert_and_seen_mail_stays_quiet() {
+        let fx = Fx::new("mh-cur");
+        let out = Outbox::default();
+        fx.deliver_cur("concierge", "f1", 120);
+        fx.deliver_cur("ops", "r1:2,S", 120);
+        assert_eq!(run(&fx, &["ops"], &out), 0);
+        assert!(out.0.borrow().is_empty(), "seen mail never alerts");
+        assert_eq!(run(&fx, &["concierge"], &out), 1);
+        assert_eq!(*out.0.borrow(), vec![("concierge is not reading its mail".to_string(), "mail-health:concierge".to_string())]);
     }
 
     #[test_id(t5d2hzc)]
