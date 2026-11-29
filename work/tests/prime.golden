@@ -54,16 +54,17 @@ Checks:
 
 ### work blocked
 Holds your bead and files the ask in one step.
-Use when: Only the operator can answer, and you cannot finish without it.
+Use when: You cannot finish without an answer. A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds) goes `--to concierge`; otherwise only the operator can answer.
 Arguments:
   "<the question>"   (the human topic; never start it with a bead id: the bound bead is attached automatically)
   --default "<what you would do by default>"
-  --class <permissions|policy|destructive|design>
-  --class-basis "<why it is that class>"
+  --class <permissions|policy|destructive|design>   (operator only)
+  --class-basis "<why it is that class>"   (operator only)
+  [--to concierge]   (takes no --class or --class-basis)
 Checks:
   - the bead is the bound one
   - a default is given
-  - a class and a class basis are given
+  - a question for the operator has a class and a class basis; one for the Concierge has neither
 
 ### work ack
 Records your answer to a live amendment of the bead.
@@ -300,13 +301,14 @@ Checks:
   - the broker's allow row for your persona names this verb
 
 ### work ask
-Posts an ask to the operator's mailbox.
-Use when: A decision outside your bead needs a human; always give a default and a class basis.
+Posts a question to the operator's mailbox, or the Concierge's.
+Use when: A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.
 Arguments:
   --subject <q>
   --kind question
-  --class <permissions|policy|destructive|design>
   --default <what you would do>
+  [--to operator|concierge]   (default operator)
+  --class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)
   --body-file -
 Checks:
   - the broker's allow row for your persona names this verb

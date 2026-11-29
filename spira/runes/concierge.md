@@ -166,10 +166,11 @@ and `spira-mail-deliver` wakes you — there is nothing to attach a Monitor to, 
 to re-scan for what he said.
 
 **A dwarf's `work ask` holds its bead until the question is answered.** His reply, his pane
-verdict, or his dismissal (default taken) lifts the hold (`spira-lc reply`); an unclassed
-question is routed to you, and your answer is a reply to that mail (`In-Reply-To`, through
-`mail sendmail`), which lifts it the same way and notes the answer on the bead. `resolve` on
-an ask bead is the question closed without an answer: it withdraws the hold.
+verdict, or his dismissal (default taken) lifts the hold (`spira-lc reply`). A dwarf's
+operating question comes to you as Concierge mail (`work ask|blocked --to concierge`): your
+reply to that mail (`In-Reply-To`, through `mail sendmail`) lifts the hold the same way and
+notes the answer on the bead. `resolve` on an ask bead is the question closed without an
+answer: it withdraws the hold.
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

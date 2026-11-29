@@ -190,14 +190,14 @@ pub static ENTRIES: &[Entry] = &[
         checks: &["the citation rule is the one `work submit` and the gate apply"],
         refusals: &[],
     },
-    lane("ask", "Posts an ask to the operator's mailbox.", "A decision outside your bead needs a human; always give a default and a class basis.", &["--subject <q>", "--kind question", "--class <permissions|policy|destructive|design>", "--default <what you would do>", "--body-file -"]),
+    lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -"]),
     Entry {
         verb: "blocked",
         group: Group::Ask,
         does: "Holds your bead and files the ask in one step.",
-        when: "Only the operator can answer, and you cannot finish without it.",
-        args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>", "--class-basis \"<why it is that class>\""],
-        checks: &["the bead is the bound one", "a default is given", "a class and a class basis are given"],
+        when: "You cannot finish without an answer. A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds) goes `--to concierge`; otherwise only the operator can answer.",
+        args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>   (operator only)", "--class-basis \"<why it is that class>\"   (operator only)", "[--to concierge]   (takes no --class or --class-basis)"],
+        checks: &["the bead is the bound one", "a default is given", "a question for the operator has a class and a class basis; one for the Concierge has neither"],
         refusals: &[],
     },
     Entry {

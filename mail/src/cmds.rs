@@ -1481,6 +1481,24 @@ mod probe_tests {
         assert!(!closed(&bd));
     }
 
+    #[test_id(tjm3mqf)]
+    #[test]
+    fn a_question_to_the_concierge_opens_no_ask_row_and_the_same_one_to_the_operator_opens_one() {
+        let body = "## Question\nDispatch the run?\n\n## Default\nwait\n\n## Class basis\nit is policy\n";
+        for (mailbox, class, rows) in [("concierge", "", 0), ("operator", "policy", 1)] {
+            let t = testkit::TempDir::new("mail-ask-row-by-mailbox");
+            let e = ask_env(t.path());
+            std::fs::create_dir_all(t.path().join("mail/concierge/new")).unwrap();
+            let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]);
+            let ask = SendArgs { mailbox, class, bead: "sp-w1", default: "wait", subject: "Dispatch the run?", ..ask_args() };
+            let out = send_with(&bd, &e, &ask, body.into(), &deliver_to_maildir).unwrap();
+            assert_eq!(out.mailbox, mailbox);
+            assert_eq!(bd.ask_rows.borrow().len(), rows, "{mailbox}");
+            let filed = bd.calls().iter().any(|c| c.0[0] == "create");
+            assert_eq!(filed, rows == 1, "{mailbox}: {:?}", bd.calls());
+        }
+    }
+
     #[test_id(twm9w02)]
     #[test]
     fn a_delivered_ask_names_its_bead_in_subject_and_first_body_line() {
