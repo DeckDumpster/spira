@@ -76,12 +76,39 @@ fn an_id_list_selects_exactly_those_ids_whatever_their_status() {
     assert!(!sql.contains("status <> 'closed'") && !sql.contains("issue_type NOT IN"), "--all and --id hide nothing: {sql}");
 }
 
+#[test_id(t3tgtwa)]
+#[test]
+fn a_parent_list_finds_the_children_by_the_edge_index_and_reads_them_by_id() {
+    let f = Fake { issues: vec![issue("sp-a", "A")], reply: Mutex::new(vec![json!({ "issue_id": "sp-a" }), json!({ "issue_id": "sp-b" })]), ..Fake::default() };
+    answer(&f, DB, &v(&["list", "--all", "--limit", "0", "--brief", "--json", "--parent", "sp-e"])).unwrap();
+    let seen = f.seen.lock().unwrap().clone();
+    assert_eq!(seen[0], "SELECT issue_id FROM `beads`.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = 'sp-e'");
+    assert!(seen[1].contains("FROM `beads`.issues WHERE") && seen[1].contains("id IN ('sp-a','sp-b')"), "{}", seen[1]);
+    assert!(!seen[1].contains("depends_on_issue_id"), "no subquery for the planner to scan under: {}", seen[1]);
+    assert!(seen[1].contains("issue_type NOT IN"), "a parent list hides the types a list hides: {}", seen[1]);
+}
+
+#[test_id(t8uta4v)]
+#[test]
+fn a_parent_whose_children_were_never_read_selects_nothing() {
+    let w = parsed_list(&["list", "--parent", "sp-e"]).where_clause(DB);
+    assert!(w.contains("FALSE"), "{w}");
+}
+
+#[test_id(tv9n9li)]
+#[test]
+fn a_childless_parent_reads_no_issue() {
+    let f = Fake { issues: vec![issue("sp-a", "A")], ..Fake::default() };
+    assert_eq!(answer(&f, DB, &v(&["list", "--all", "--limit", "0", "--json", "--parent", "sp-e"])).unwrap(), "[]");
+    assert!(!f.seen.lock().unwrap().iter().any(|q| q.contains(".issues")));
+}
+
 #[test_id(tbmny87)]
 #[test]
 fn a_filter_is_never_applied_in_process() {
     // The store answers every bead whatever the filter; the reader returns what the query
     // selected and does not narrow it again.
-    let f = Fake { issues: vec![issue("sp-a", "A"), issue("sp-b", "B")], ..Fake::default() };
+    let f = Fake { issues: vec![issue("sp-a", "A"), issue("sp-b", "B")], reply: Mutex::new(vec![json!({ "issue_id": "sp-c" })]), ..Fake::default() };
     let out: Vec<Value> = serde_json::from_str(&answer(&f, DB, &v(&["list", "--label", "x", "--parent", "sp-e"])).unwrap()).unwrap();
     assert_eq!(out.len(), 2);
 }
@@ -90,9 +117,10 @@ fn a_filter_is_never_applied_in_process() {
 #[test]
 fn every_list_filter_the_call_sites_use_becomes_a_where_clause() {
     let l = parsed_list(&["list", "--all", "--limit", "0", "--brief", "--json", "--parent", "sp-e", "--label", "a,b", "--external-ref", "incident:x", "--status", "open,blocked", "--closed-after", "2026-11-01", "--updated-after", "2026-11-02T10:11:12Z"]);
-    let w = l.where_clause(DB);
+    assert_eq!(l.parent.as_deref(), Some("sp-e"));
+    let w = List { children: Some(vec!["sp-c".into()]), ..l }.where_clause(DB);
     for part in [
-        "id IN (SELECT issue_id FROM `beads`.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = 'sp-e')",
+        "id IN ('sp-c')",
         "id IN (SELECT issue_id FROM `beads`.labels WHERE label = 'a')",
         "id IN (SELECT issue_id FROM `beads`.labels WHERE label = 'b')",
         "external_ref = 'incident:x'",

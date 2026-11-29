@@ -146,6 +146,8 @@ pub struct List {
     pub labels_any: Vec<String>,
     pub labels_none: Vec<String>,
     pub parent: Option<String>,
+    /// `parent`'s children, read from the edges before the list: what its WHERE selects by.
+    pub children: Option<Vec<String>>,
     pub no_parent: bool,
     pub external_ref: Option<String>,
     pub external_contains: Option<String>,
@@ -439,8 +441,10 @@ impl List {
         if !self.labels_none.is_empty() {
             w.push(format!("id NOT IN (SELECT issue_id FROM {db}.labels WHERE label IN ({}))", quoted(&self.labels_none)));
         }
-        if let Some(p) = &self.parent {
-            w.push(format!("id IN (SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = '{}')", escape(p)));
+        match (&self.parent, &self.children) {
+            (_, Some(children)) => w.push(format!("id IN ({})", quoted(children))),
+            (Some(_), None) => w.push("FALSE".into()),
+            (None, None) => {}
         }
         if self.no_parent {
             w.push(format!("id NOT IN (SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child')"));
@@ -552,7 +556,16 @@ fn array(beads: Vec<Bead>) -> String {
 /// Answers one content read from `sql`.
 pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
     match parse(args).map_err(Failure::Request)? {
-        Read::List(l) => {
+        Read::List(mut l) => {
+            if let Some(parent) = &l.parent {
+                // A subquery here is planned as a walk of every issue once no status narrows it.
+                let edges = sql.rows(&format!("SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = '{}'", escape(parent)))?;
+                let children: Vec<String> = edges.iter().filter_map(|r| present(r, "issue_id")).collect();
+                if children.is_empty() {
+                    return Ok("[]".to_string());
+                }
+                l.children = Some(children);
+            }
             let issues = sql.rows(&l.issues_sql(db))?;
             Ok(array(fill(sql, db, &issues, l.brief)?))
         }
