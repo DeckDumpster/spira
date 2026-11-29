@@ -592,9 +592,12 @@ fn split_retired(retired: Vec<String>, active: &Path) -> Result<(Vec<String>, Ve
     if retired.is_empty() || !active.exists() {
         return Ok((retired, Vec::new()));
     }
-    let declared: std::collections::BTreeSet<String> =
-        registry_keys(active)?.into_iter().map(|k| key_path(&k.name)).collect();
+    let declared = declared_paths(active)?;
     Ok(retired.into_iter().partition(|k| !declared.contains(k)))
+}
+
+fn declared_paths(rel: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    Ok(registry_keys(rel)?.into_iter().map(|k| key_path(&k.name)).collect())
 }
 
 /// The retired keys `rel`'s registry does not declare; one it declares again is live, not retired.
@@ -602,7 +605,7 @@ fn still_retired(retired: Vec<String>, rel: &Path) -> Result<Vec<String>, String
     if retired.is_empty() {
         return Ok(retired);
     }
-    let declared: std::collections::BTreeSet<String> = registry_keys(rel)?.into_iter().map(|k| key_path(&k.name)).collect();
+    let declared = declared_paths(rel)?;
     Ok(retired.into_iter().filter(|k| !declared.contains(k)).collect())
 }
 

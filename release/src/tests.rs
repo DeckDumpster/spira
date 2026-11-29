@@ -1276,9 +1276,22 @@ fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
     }
 
     tree_declaring(&rel, &["SPIRA_ROUND_VM_DISK_NEED_GIB"]);
+    fs::remove_file(w.cfg.releases.join("current")).unwrap();
+    std::os::unix::fs::symlink(w.cfg.releases.join("old-false"), w.cfg.releases.join("current")).unwrap();
     let (staged, txn) = activate(&config_delta::Delta::default());
     assert!(staged.contains("round_vm_disk_need_gib = 7"), "the new release's registry declares it again: {staged}");
     assert!(txn.deferred.is_empty(), "{:?}", txn.deferred);
+}
+
+#[test_id(tn52767)]
+#[test]
+fn a_release_whose_fragment_revives_a_removed_key_declares_it_added() {
+    let d = testkit::TempDir::new("release-delta-revive");
+    file(&d.path().join(config_delta::DELTA_PATH), "removed = [\"spira.k\"]\n");
+    file(&d.path().join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n");
+    let delta = config_delta::load(d.path()).unwrap().unwrap();
+    assert_eq!(delta.added.get("spira.k").and_then(|v| v.as_str()), Some("v"), "{delta:?}");
+    assert!(delta.removed.is_empty(), "{delta:?}");
 }
 
 #[test_id(tn5ziug)]
