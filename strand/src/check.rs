@@ -169,7 +169,6 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
 
     let store = Store::new(probe::load_store(&spira_store::lc_call::LcClient::configured()?)?);
     let now = timefmt::now();
-    let log_text = cfg.sentinel_log().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
     let run_dir = cfg.run.clone().ok_or("SPIRA_RUN is unknown (not in the environment, no [spira].run)")?;
     let live = probe::live_units(cfg)?;
     let total_live = live.len() as u32;
@@ -212,7 +211,6 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             capacity_paused: capacity.clone(),
             pool_paused: cfg.max_dwarves == Some(0),
             world: world_state(&run_dir),
-            pass_truncated: probe::pass_truncated(&log_text, &runes),
             throttle: throttle.clone(),
             scheduler_reason: Some(probe::scheduler_reason(&uncalled, &runes)),
         };
@@ -707,17 +705,6 @@ pub fn condition_exit(cfg: &Config, episode: &str) -> i32 {
 
 pub const OPERATOR_CONSIDERED: (&str, &str) = ("SPIRA_MAIL_OPERATOR_CONSIDERED", "strand-check alerts the operator about stranded work whoever reads the concierge");
 
-fn tail_lines(path: Option<&Path>, n: usize) -> String {
-    match path.and_then(|p| fs::read(p).ok()) {
-        Some(b) => {
-            let text = String::from_utf8_lossy(&b);
-            let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(n)..].join("\n")
-        }
-        None => "(sentinel log unreadable)".into(),
-    }
-}
-
 fn report_line(title: &str, detail: &str, action: &str) -> String {
     format!("[strand] {title}: {detail} — {action}").replace('\n', " ")
 }
@@ -825,10 +812,9 @@ fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str,
             }
         } };
     let ctx = format!(
-        "{}\n\nWHY THIS IS ESCALATED\n{}\n\nSENTINEL STATE\n{}",
+        "{}\n\nWHY THIS IS ESCALATED\n{}",
         bead_context(bead.as_ref(), id, timefmt::now()),
-        detail,
-        tail_lines(cfg.sentinel_log().as_deref(), 12)
+        detail
     );
     let why = if kind == "reclaim-ceiling" {
         format!("{detail} — the bead is still claimable and nothing below it is blocked")

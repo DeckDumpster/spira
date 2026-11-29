@@ -93,8 +93,7 @@ The format is `<YYYY-MM-DDTHH:MM:SSZ> spira: <msg>` (lib.sh `log`), in UTC.
 
 | line | parsed by |
 |---|---|
-| `state: open=<n> plan_ready=<n> in_progress=<n> dwarves=<n> runes=[<f …>]` | strand (`: state: open=` marks a pass start, `probe::PASS_MARKER`), cockpit-collect metrics:64,75, runes/czar.md |
-| `CHECK7 <rune>: not evaluated (pass budget exhausted)` (the seam emits it) | strand probe.rs:363, strand.sh:369 |
+| `state: open=<n> plan_ready=<n> in_progress=<n> dwarves=<n> runes=[<f …>]` | cockpit-collect metrics:64,75, runes/czar.md |
 | `ACT <msg>` for every act/progress (`called a <f> dwarf`, `invoked reflection`, `poisoned <id> after <n> attempts`, `reclaimed <n> stale lease(s)`, …) | cockpit-collect metrics:65,69, cockpit.sh:626 |
 | `pass complete — <a> action(s), <p> progress` | people reading the log |
 | untimestamped `RECLAIMED`, `SENT`, `HELD`, `KEEP`, `FAILED` lines passed through from strand and hel | cockpit.sh:637, cockpit-collect metrics:236 |
@@ -783,8 +782,7 @@ continuously. What the pass keeps, and what it drops:
   visible change is that the phase row `CHECK8` is written on every complete pass and the
   `pass complete` line never carries `, goal reached`.
 - **Dropped: `GOAL UNRESOLVABLE`.** Nothing is configured that could fail to resolve.
-- **Changed: the state line.** `state: goal=<g> open=…` → `state: open=…`. strand's
-  pass-start marker moves with it (`: state: open=`, `strand::probe::PASS_MARKER`), and the
+- **Changed: the state line.** `state: goal=<g> open=…` → `state: open=…`. The
   two Python readers of rotated logs accept one leading `<field>=<value>` so a tail that
   still holds old passes parses.
 - **Bounded: what judgement is shown.** reflect.sh runs one `bd show` per id it is given.
