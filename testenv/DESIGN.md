@@ -1193,7 +1193,9 @@ compile step and before its first test binary; testenv leaves that file empty an
 starts the script, and the script exits 2 if it cannot write it. The compile is bounded only by
 `SPIRA_TESTENV_BUILD_HANG_SECS`: one still running then is cut by the cap's own path and finishes
 `VERDICT FAULT rc=2 reason=build-hang`, naming the guard and the elapsed seconds, with no test
-verdict. In the container the unit script also takes no `SPIRA_SUITE_TIMEOUT`. A `--deadline`
+verdict. In the container the unit script also takes no `SPIRA_SUITE_TIMEOUT`, and in a mixed
+selection it runs as an exclusive suite, so nothing runs beside it unmetered. The compile hold is
+not reported as `slot_wait`. A `--deadline`
 still ends the run when it passes. The compile's seconds stay the unit record's `build_s`.
 
 `testenv-cap` (a `watchd` daemon row) scans live runs and kills any past cap + 60 s (a suite-tier

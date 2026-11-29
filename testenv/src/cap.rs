@@ -72,9 +72,11 @@ pub fn tripped() -> bool {
     TRIPPED.load(Ordering::SeqCst) > 0
 }
 
+/// A thread with a cap of its own sees only that cap's trip: tests run beside one another.
 #[cfg(test)]
 pub fn tripped() -> bool {
-    OBSERVE_CAP.with(|o| o.get()) && TRIPPED.load(Ordering::SeqCst) > 0
+    let own = CURRENT.with(|c| c.borrow().as_ref().map(|k| k.lock().unwrap().tripped));
+    OBSERVE_CAP.with(|o| o.get()) && own.unwrap_or_else(tripped_anywhere)
 }
 
 /// The wall-clock cap a run carries, and where it came from.
@@ -314,6 +316,8 @@ struct Clock {
     /// Live [`Held`] guards: concurrent tiers wait at once and finish waiting in any order.
     holds: u32,
     excused: Duration,
+    /// The part of `excused` that was compiling, not queueing.
+    compiled: Duration,
     ledger: Option<PathBuf>,
     /// A cut asked for before the limit: its reason and the report's first line.
     cut: Option<(&'static str, String)>,
@@ -415,12 +419,6 @@ pub(crate) fn left() -> Option<Duration> {
     Some(k.left())
 }
 
-/// Whether the cap armed on this thread has tripped; other caps in the process do not count.
-#[cfg(test)]
-pub(crate) fn tripped_here() -> bool {
-    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|k| k.lock().unwrap().tripped))
-}
-
 /// The cap armed on a thread, for a thread it spawns to [`hold`].
 #[derive(Clone)]
 pub struct Handle(Option<Arc<Mutex<Clock>>>);
@@ -432,6 +430,13 @@ pub fn handle() -> Handle {
 impl Handle {
     pub fn adopt(self) {
         CURRENT.with(|c| *c.borrow_mut() = self.0);
+    }
+
+    /// Marks `held` of the time excused as compiling, so it is not reported as queueing.
+    pub fn compiled_for(&self, held: Duration) {
+        if let Some(k) = &self.0 {
+            k.lock().unwrap().compiled += held;
+        }
     }
 
     /// Cuts the run now, held or not, as the cap itself would, but finishing `reason`.
@@ -478,7 +483,8 @@ pub struct Armed(Arc<AtomicBool>, Trip, Arc<Mutex<Clock>>);
 impl Armed {
     /// Time spent held for admission slots so far.
     pub fn waited(&self) -> Duration {
-        self.2.lock().unwrap().excused()
+        let k = self.2.lock().unwrap();
+        k.excused().saturating_sub(k.compiled)
     }
 
     /// Stops the watchdog; what was running when the cap fired, if it did.
@@ -519,6 +525,7 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
         held_since: None,
         holds: 0,
         excused: Duration::ZERO,
+        compiled: Duration::ZERO,
         ledger,
         cut: None,
         #[cfg(test)]
@@ -559,11 +566,11 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
             // Under the slot's lock, so `finish` never takes a trip that is not yet counted.
             let mut slot = slot.lock().unwrap();
             TRIPPED.fetch_add(1, Ordering::SeqCst);
+            #[cfg(test)]
+            {
+                clock.lock().unwrap().tripped = true;
+            }
             *slot = Some(Tripped { report, reason });
-        }
-        #[cfg(test)]
-        {
-            clock.lock().unwrap().tripped = true;
         }
         // The unwind is timed on the wall clock: a hold taken after the trip must not delay it.
         let tripped = Instant::now();
@@ -911,7 +918,7 @@ mod tests {
         armed.finish();
         assert_eq!(remaining(), None);
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, ledger: None, cut: None, tripped: false };
+        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, ledger: None, cut: None, tripped: false };
         assert!((1_599..=1_600).contains(&queued.left().as_secs()), "{:?}", queued.left());
     }
 
@@ -932,9 +939,9 @@ mod tests {
     #[test]
     fn a_run_admitted_after_a_slot_wait_longer_than_the_cap_gets_its_whole_cap() {
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), ledger: None, cut: None, tripped: false };
+        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), compiled: Duration::ZERO, ledger: None, cut: None, tripped: false };
         assert!(admitted.counted() < Duration::from_secs(10), "the wait is not the run's time");
-        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, ledger: None, cut: None, tripped: false };
+        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, ledger: None, cut: None, tripped: false };
         assert!(queued.counted() < Duration::from_secs(10));
     }
 

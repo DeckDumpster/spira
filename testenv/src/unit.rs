@@ -88,10 +88,14 @@ pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, Strin
     let held = crate::cap::hold();
     let began = Instant::now();
     let thread = std::thread::spawn(move || {
-        let _held = held;
+        // Counted before the release, so no reader sees this compile as queueing.
+        let release = |held| {
+            cap.compiled_for(began.elapsed());
+            drop(held);
+        };
         while !stop.load(Ordering::SeqCst) {
             if std::fs::metadata(&marker).is_ok_and(|m| m.len() > 0) {
-                return;
+                break;
             }
             if began.elapsed() >= hang {
                 cut.store(true, Ordering::SeqCst);
@@ -107,10 +111,11 @@ pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, Strin
                 while !stop.load(Ordering::SeqCst) {
                     std::thread::park_timeout(Duration::from_millis(50));
                 }
-                return;
+                break;
             }
             std::thread::park_timeout(Duration::from_millis(50));
         }
+        release(held);
     });
     Ok(BuildWatch { done, hung, thread: Some(thread) })
 }

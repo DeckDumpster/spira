@@ -240,7 +240,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         max_runs: num!("SPIRA_TESTENV_MAX_RUNS"),
         scratch_root: run.join("scratch"),
         unit_runner: crate::sandbox::Runner::Container,
-        sandbox_target_root: String::new(),
+        sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
         sandbox_target_keep: 24,
         results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
         pids_limit: 32768,
@@ -285,7 +285,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     }
 
     /// As above with the run's own flags; `shell_only` makes the branch touch a script, not crate `c`.
-    fn run_flags(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str) -> (String, Vec<String>, usize, Vec<String>) {
         run_flags_env(pool, suite, deny, state, flags, shell_only, &[])
     }
 
@@ -1082,25 +1082,27 @@ fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_
 
 /// A unit run whose stub script compiles for `compile`, writes the built marker if testenv left
 /// one, then tests for `tests`. Either step ends early when this run's cap trips. The run's
-/// output, and the unit result record it left.
-fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>) {
+/// output, the unit result record it left, and the per-suite timeout the script was run under.
+fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
     use crate::fixture::fake::FakeRuntime;
     let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
-    let seen = at.clone();
+    let timeout = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (seen, timed) = (at.clone(), timeout.clone());
     let setup = move |rt: &FakeRuntime, root: &Path| {
         *seen.lock().unwrap() = root.to_path_buf();
-        let root = root.to_path_buf();
+        let (root, timed) = (root.to_path_buf(), timed.clone());
         rt.on(
             |r| r.argv.get(1).is_some_and(|a| a.ends_with("spira/unit-tests.sh")),
-            move |_| {
+            move |req| {
+                *timed.lock().unwrap() = Some(req.timeout);
                 // Serial mode: the script runs on the thread the run's cap is armed on.
                 crate::cap::OBSERVE_CAP.with(|o| o.set(true));
                 let cut_within = |step: Duration| {
                     let began = Instant::now();
-                    while began.elapsed() < step && !crate::cap::tripped_here() { // clock-safe: the stub step's length, cut short by the cap's trip signal; the cap has no injectable clock
+                    while began.elapsed() < step && !crate::cap::tripped() { // clock-safe: the stub step's length, cut short by the cap's trip signal; the cap has no injectable clock
                         std::thread::yield_now();
                     }
-                    crate::cap::tripped_here()
+                    crate::cap::tripped()
                 };
                 let killed = || crate::runtime::ExecOutcome { rc: crate::runtime::RC_CANCELLED, ..Default::default() };
                 if cut_within(compile) {
@@ -1117,42 +1119,106 @@ fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> 
         );
     };
     let record = std::cell::RefCell::new(None);
-    let after = || {
-        let run = at.lock().unwrap().join("run");
-        *record.borrow_mut() = admission_wait::find_file(&run.join("batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap());
-    };
+    let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
     let flags = ["--mode", "serial", "--suites", "unit-tests.sh"];
     let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", keys, &setup, &after);
     crate::cap::OBSERVE_CAP.with(|o| o.set(false));
+    let timeout = *timeout.lock().unwrap();
+    (lines, record.into_inner(), timeout)
+}
+
+fn unit_result(root: &Path) -> Option<String> {
+    admission_wait::find_file(&root.join("run/batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap())
+}
+
+/// A unit run in the sandbox runner, with `stub` standing in for bwrap and all it runs: `$tree`
+/// is the run's worktree. The run's output and the unit result record it left.
+fn sandboxed_unit_run(keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option<String>) {
+    let tools = testkit::TempDir::new("testenv-bwrap-stand-in");
+    let bwrap = tools.path().join("bwrap");
+    testkit::write_exe(
+        &bwrap,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\"-- true\") exit 0 ;; esac\n\
+             while [ $# -gt 0 ]; do if [ \"$1\" = --bind ] && [ -f \"$2/spira/unit-tests.sh\" ]; then tree=$2; fi; shift; done\n{stub}\n"
+        ),
+    );
+    BWRAP_STAND_IN.with(|b| *b.borrow_mut() = Some(bwrap.display().to_string()));
+    crate::cap::OBSERVE_CAP.with(|o| o.set(true));
+    let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
+    let seen = at.clone();
+    let setup = move |_: &crate::fixture::fake::FakeRuntime, root: &Path| *seen.lock().unwrap() = root.to_path_buf();
+    let record = std::cell::RefCell::new(None);
+    let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
+    let target = tools.path().join("targets").display().to_string();
+    let keys: Vec<(&str, &str)> = keys.iter().copied().chain([("SPIRA_TESTENV_SANDBOX_TARGET_ROOT", target.as_str())]).collect();
+    let flags = ["--runner", "sandbox", "--suites", "unit-tests.sh"];
+    let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", &keys, &setup, &after);
+    crate::cap::OBSERVE_CAP.with(|o| o.set(false));
+    BWRAP_STAND_IN.with(|b| *b.borrow_mut() = None);
     (lines, record.into_inner())
+}
+
+fn assert_build_hang(lines: &[String]) {
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=build-hang "), "{lines:?}");
+    let want = "unit-tests: compile still running at the 1s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ";
+    assert!(lines.iter().any(|l| l.contains(want) && l.ends_with("s — a hang, not a test verdict")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("over-cap")), "{lines:?}");
 }
 
 #[test_id(t8vl4hd)]
 #[test]
 fn a_compile_longer_than_the_suite_cap_does_not_spend_it_and_the_tests_verdict_stands() {
-    let (lines, _) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::from_secs(6), Duration::ZERO);
-    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    let (lines, _, timeout) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::from_secs(6), Duration::ZERO);
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    assert!(last.contains(" slot_wait=0s "), "a compile is not queueing: {lines:?}");
+    assert_eq!(timeout, Some(None), "the per-suite timeout bounds no compile");
 }
 
 #[test_id(txa9gwx)]
 #[test]
 fn a_compile_still_running_at_the_hang_guard_is_a_build_hang_and_no_test_verdict() {
     let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
-    let (lines, record) = timed_unit_run(&keys, Duration::from_secs(15), Duration::ZERO);
-    let last = lines.last().unwrap();
-    assert!(last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=build-hang "), "{lines:?}");
-    let want = "unit-tests: compile still running at the 1s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ";
-    assert!(lines.iter().any(|l| l.contains(want) && l.ends_with("s — a hang, not a test verdict")), "{lines:?}");
-    assert!(!lines.iter().any(|l| l.contains("over-cap")), "{lines:?}");
+    let (lines, record, _) = timed_unit_run(&keys, Duration::from_secs(15), Duration::ZERO);
+    assert_build_hang(&lines);
     assert!(record.as_deref().is_none_or(|r| r.starts_with("unreached ")), "{record:?}");
 }
 
 #[test_id(t15699s)]
 #[test]
 fn tests_that_outlive_the_suite_cap_after_the_compile_are_still_over_cap() {
-    let (lines, _) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::ZERO, Duration::from_secs(20));
+    let (lines, ..) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::ZERO, Duration::from_secs(20));
     assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("was still running at the 5s cap (suite cap)")), "{lines:?}");
+}
+
+#[test_id(tc60liy)]
+#[test]
+fn a_sandboxed_compile_longer_than_the_suite_cap_does_not_spend_it() {
+    let stub = "sleep 6; echo built > \"$tree/target/unit-tests.built\"";
+    let (lines, record) = sandboxed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], stub);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 slot_wait=0s "), "{lines:?}");
+    assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
+}
+
+#[test_id(tm48ky5)]
+#[test]
+fn a_sandboxed_compile_at_the_hang_guard_is_a_build_hang_that_leaves_no_result_record() {
+    // Ends with its supervisor, which the cut kills.
+    let stub = "n=0; while kill -0 $PPID 2>/dev/null && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done";
+    let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
+    let (lines, record) = sandboxed_unit_run(&keys, stub);
+    assert_build_hang(&lines);
+    assert_eq!(record, None);
+}
+
+#[test_id(t11y1jt)]
+#[test]
+fn in_a_mixed_selection_the_unit_script_runs_with_no_suite_beside_it() {
+    let (.., lines) = admission_wait::run_flags("none", "unit-tests.sh,test-a.sh", None, None, &["--suites", "test-a.sh,unit-tests.sh"], "");
+    assert!(lines.iter().any(|l| l.contains("draining for exclusive suite unit-tests.sh (the suite cap stands still while it compiles)")), "{lines:?}");
 }
 
 #[test_id(tbvge1g)]
