@@ -3,7 +3,10 @@
 //! (in `tasks::f::TASKS`). T6 runs two virtual days (the contract asks seven).
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use runtime::journal::Journal;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
@@ -299,4 +302,49 @@ fn the_digest_record_is_kept_as_rows() {
     running(&r);
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
     assert!(rows.iter().any(|k| k == "digested/o/r"), "{rows:?}");
+}
+
+/// A store on `path` that holds no ref and refuses every create with `why` on stderr; each
+/// request's argv goes to the returned log.
+fn refusing_store(path: &std::path::Path, why: &'static str) -> Arc<Mutex<Vec<Vec<String>>>> {
+    let listener = UnixListener::bind(path).unwrap();
+    let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let head: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let argv: Vec<String> = serde_json::from_value(if head.is_array() { head.clone() } else { head["argv"].clone() }).unwrap();
+            let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
+            reader.read_exact(&mut body).unwrap();
+            let (code, out, err) = if argv.get(1).map(String::as_str) == Some("create") { (1, "", why) } else { (0, "[]", "") };
+            log.lock().unwrap().push(argv);
+            write!(reader.get_mut(), "{}\n{out}{err}", serde_json::json!({ "exit_code": code, "len": out.len(), "err_len": err.len() })).unwrap();
+        }
+    });
+    asked
+}
+
+#[test_id(tff5135)]
+#[test]
+fn a_refused_work_filing_fails_with_the_stores_reason_under_the_skuld_partition() {
+    let why = "bead: refusing: a bead for builder must name what to build";
+    let dir = testkit::TempDir::new("intake-gh-refused");
+    let mut e = spira_runtime::Effects::default();
+    e.world.lc_socket = dir.path().join("lc.sock");
+    let asked = refusing_store(&e.world.lc_socket, why);
+    let cfg = [("SPIRA_SCOPE_LABEL", "spira"), ("SPIRA_SKULD_LABEL", "scribe"), ("SPIRA_PLAN_LABEL", "plan"), ("SPIRA_GH_INTAKE_PRIORITY", "1")];
+    let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into() };
+    let input = serde_json::json!({ "cfg": BTreeMap::from(cfg), "act": filing }).to_string();
+
+    let got = run_file_work(&e, "github:o/r#2", &runtime::event::EffectSpec::keyed(FILE_WORK, "github:o/r#2", input, 1_000));
+
+    assert_eq!(got, Err(format!("could not create a bead for github:o/r#2: {why}")));
+    let asked = asked.lock().unwrap();
+    let create = asked.iter().find(|a| a.get(1).map(String::as_str) == Some("create")).unwrap_or_else(|| panic!("{asked:?}"));
+    let labels = create.iter().position(|a| a == "--labels").map(|i| create[i + 1].as_str());
+    assert_eq!(labels, Some("spira,scribe,repo:widgets"), "{create:?}");
+    assert!(KEYS.contains(&"SPIRA_SKULD_LABEL") && !KEYS.contains(&"SPIRA_PLAN_LABEL"), "the label is pinned config: {KEYS:?}");
 }

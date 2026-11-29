@@ -408,8 +408,8 @@ mod tests {
         fn by_ref(&self, _: &str) -> Result<Vec<crate::store::KnownRef>, String> {
             Err("closeout reads no reference".into())
         }
-        fn create(&self, _: &str, _: &str, _: &str, _: &str, _: &[u8]) -> Option<String> {
-            None
+        fn create(&self, _: &str, _: &str, _: &str, _: &str, _: &[u8]) -> Result<String, String> {
+            Err("closeout files nothing".into())
         }
         fn note(&self, _: &str, _: &str) -> bool {
             true

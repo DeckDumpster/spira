@@ -55,7 +55,7 @@ refusal, exit 2 — unchanged from the bash.
 | `SPIRA_GH_INTAKE_REPO` | *(empty)* | `owner/repo` to ingest in addition to every registered repo with a GitHub remote; empty with none registered is a real no-op, exit 0 |
 | `SPIRA_GH_INTAKE_BEAD_REPO` | *(empty)* | the `repo:` label and repo-map lookup; required whenever `SPIRA_GH_INTAKE_REPO` is set, an empty value is refused |
 | `SPIRA_SCOPE_LABEL` | `spira` | the label a rune's predicate reads |
-| `SPIRA_PLAN_LABEL` | `plan` | the lane label |
+| `SPIRA_SKULD_LABEL` | `draft` | the Skuld partition label a work filing carries |
 | `SPIRA_GH_INTAKE_PRIORITY` | `1` | must be `0`-`4`, checked before anything else runs |
 | `SPIRA_GH_INTAKE_API` | `https://api.github.com` | the API base, for a fixture server |
 
@@ -89,9 +89,12 @@ refusal, exit 2 — unchanged from the bash.
      (org membership, then collaborator permission — `admin`/`maintain`/`write` only) before
      trusting it. The label's presence is never sufficient by itself.
    - Trusted → close any existing untrusted record for this issue (best-effort), then file a
-     work bead: `--external-ref github:<repo>#<n> --labels <scope>,<lane>,repo:<bead_repo>
-     -t bug -p <priority>`, body = the issue text quoted between `[UNTRUSTED TEXT]` markers
-     with its author and a SHA-256 of the body recorded above the quote.
+     work bead: `--external-ref github:<repo>#<n> --labels <scope>,<skuld_label>,repo:<bead_repo>
+     -t bug -p <priority>`, body = a first line asking Skuld to draft the builder item(s), then
+     the issue text quoted between `[UNTRUSTED TEXT]` markers with its author and a SHA-256 of
+     the body recorded above the quote. That "work bead" is a Skuld request: a builder item
+     filed `--drafted-by` it carries the same `github:` ref, and landing that item closes the
+     issue out. A refused create is warned with the store's own words.
    - Not trusted, and not already recorded → file an untrusted record: label
      `gh-untrusted` alone, priority 4, same quoting convention. Collected for the digest.
 6. A non-empty batch of NEW untrusted records (real run only) → one digest mail to

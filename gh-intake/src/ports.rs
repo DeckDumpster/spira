@@ -45,8 +45,8 @@ pub trait Bd {
     fn by_ref(&self, external_ref: &str) -> Result<Vec<KnownRef>, String>;
 
     /// `bd -C <db> create <title> --external-ref <ref> --labels <labels> -t bug -p <priority>
-    /// --body-file -`, body on stdin. Returns the new bead's id, `None` when it was not filed.
-    fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Option<String>;
+    /// --body-file -`, body on stdin. Returns the new bead's id; `Err` carries why it was not filed.
+    fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Result<String, String>;
 
     /// `bd -C <db> note <id> <text>`.
     fn note(&self, id: &str, text: &str) -> bool;

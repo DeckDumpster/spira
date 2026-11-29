@@ -246,20 +246,28 @@ pub fn github_refs_on(lc: &spira_store::lc_call::LcClient, needle: &str) -> Resu
     }
 }
 
+fn said_nothing(code: i32) -> String {
+    format!("store replied rc={code} and said nothing")
+}
+
 impl RealBd {
     /// One call through the store's content door, which writes a create's lifecycle row
-    /// itself: its stdout when it applied, `None` otherwise.
-    fn content<S: AsRef<str>>(&self, argv: &[S], body: Option<&str>) -> Option<String> {
+    /// itself: its stdout when it applied; `Err` the store's stderr, else why no answer came.
+    fn content<S: AsRef<str>>(&self, argv: &[S], body: Option<&str>) -> Result<String, String> {
         let lc = match &self.lc {
             Some(lc) => lc.clone(),
-            None => spira_store::lc_call::LcClient::configured().ok()?,
+            None => spira_store::lc_call::LcClient::configured()?,
         };
         let r = match body {
             Some(b) => lc.call_stdin(argv, b),
             None => lc.call(argv),
         }
-        .ok()?;
-        (r.code == 0).then_some(r.out)
+        .map_err(String::from)?;
+        match r.err.trim() {
+            _ if r.code == 0 => Ok(r.out),
+            "" => Err(said_nothing(r.code)),
+            why => Err(why.to_string()),
+        }
     }
 }
 
@@ -268,14 +276,14 @@ impl Bd for RealBd {
         by_ref_on(&spira_store::lc_call::LcClient::configured()?, external_ref)
     }
 
-    fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Option<String> {
+    fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Result<String, String> {
         let argv = ["content", "create", title, "--external-ref", external_ref, "--labels", labels, "-t", "bug", "-p", priority, "--body-file", "-", "--silent"];
         let id = self.content(&argv, Some(&String::from_utf8_lossy(body)))?.trim().to_string();
-        (!id.is_empty()).then_some(id)
+        (!id.is_empty()).then_some(id).ok_or_else(|| said_nothing(0))
     }
 
     fn note(&self, id: &str, text: &str) -> bool {
-        self.content(&["content", "note", id, "--stdin"], Some(text)).is_some()
+        self.content(&["content", "note", id, "--stdin"], Some(text)).is_ok()
     }
 
     // Through the lifecycle machine (sp-3fue0j), never a raw bd close.
@@ -284,15 +292,15 @@ impl Bd for RealBd {
     }
 
     fn show_json(&self, id: &str) -> Option<serde_json::Value> {
-        serde_json::from_str(&self.content(&["content", "show", id, "--json"], None)?).ok()
+        serde_json::from_str(&self.content(&["content", "show", id, "--json"], None).ok()?).ok()
     }
 
     fn dep_remove(&self, id: &str, other: &str) -> bool {
-        self.content(&["content", "dep", "remove", id, other], None).is_some()
+        self.content(&["content", "dep", "remove", id, other], None).is_ok()
     }
 
     fn dep_relate(&self, from: &str, to: &str) -> bool {
-        self.content(&["content", "dep", "relate", from, to], None).is_some()
+        self.content(&["content", "dep", "relate", from, to], None).is_ok()
     }
 }
 
@@ -645,6 +653,30 @@ mod transport_tests {
         assert_eq!(crate::store::ingested(&got)[0].id, "sp-1");
         let refused = github_refs_on(&LcClient::over(Arc::new(Bounded(Mutex::default(), 3)), true), "o/r#").unwrap_err();
         assert!(refused.contains("reads every bead"), "{refused}");
+    }
+
+    struct Answers(Result<(i32, &'static str), &'static str>);
+
+    impl Transport for Answers {
+        fn exchange(&self, _: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            let (code, err) = self.0.map_err(str::to_string)?;
+            Ok(Reply { code, out: String::new(), err: err.into(), read_ended: false })
+        }
+    }
+
+    #[test_id(tepk14e)]
+    #[test]
+    fn a_create_that_files_nothing_says_why() {
+        for (answer, why) in [
+            (Ok((1, "bead: refusing: no `## Build`\n")), "bead: refusing: no `## Build`"),
+            (Err("deadline passed"), "deadline passed"),
+            (Ok((3, " \n")), "store replied rc=3 and said nothing"),
+            (Ok((0, "")), "store replied rc=0 and said nothing"),
+        ] {
+            let bd = RealBd { lc: Some(LcClient::over(Arc::new(Answers(answer)), true)) };
+            let got = bd.create("t", "github:o/r#1", "a", "1", b"body").unwrap_err();
+            assert_eq!(got, why, "{answer:?}");
+        }
     }
 
     type Sent = Arc<Mutex<Vec<(String, String, String, String, String, String)>>>;

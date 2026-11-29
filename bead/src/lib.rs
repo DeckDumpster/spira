@@ -763,6 +763,7 @@ pub struct ShowRow {
     pub description: String,
     pub notes: String,
     pub parent: Option<String>,
+    pub external_ref: String,
 }
 
 /// Parses one `bd show --json` payload — an object, or a one-element array of one (both
@@ -798,7 +799,9 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .unwrap_or("")
         .to_string();
     let notes = obj.get("notes").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let external_ref = obj.get("external_ref").and_then(|s| s.as_str()).unwrap_or("").to_string();
     Some(ShowRow {
+        external_ref,
         labels,
         status,
         issue_type,
@@ -2015,7 +2018,7 @@ mod tests {
     #[test_id(t23ego9)]
     #[test]
     fn a_stack_base_must_be_live_same_repo_work() {
-        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None };
+        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None, external_ref: String::new() };
         assert_eq!(stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"), None);
         assert!(stack_after_refusal("sp-a", None, false, "r").is_some());
         assert!(stack_after_refusal("sp-a", Some(&row("epic", "open", "repo:r")), false, "r").is_some());
@@ -2049,6 +2052,7 @@ mod tests {
                 description: desc.into(),
                 notes: String::new(),
                 parent: None,
+                external_ref: String::new(),
             };
             self.beads.push((id.into(), row));
             self.lc.push((id.into(), "READY".into()));
