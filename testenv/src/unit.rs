@@ -4,6 +4,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The name callers use; the script that runs it is [`SCRIPT`].
 pub const NAME: &str = "unit-tests";
@@ -11,6 +14,11 @@ pub const SCRIPT: &str = "unit-tests.sh";
 pub const CRATES_REL: &str = "target/unit-tests.crates";
 /// The script's copy of its clean's report: the host cannot read the container's target volume.
 pub const CLEAN_REPORT_REL: &str = "target/unit-tests.clean.json";
+/// Written by the script once its compile steps end and before its first test binary runs.
+pub const BUILT_REL: &str = "target/unit-tests.built";
+/// The reason of a run whose compile outlived [`HANG_KEY`].
+pub const BUILD_HANG: &str = "build-hang";
+pub const HANG_KEY: &str = "SPIRA_TESTENV_BUILD_HANG_SECS";
 pub const BINS_REL: &str = "target/unit-tests.bins";
 pub const BUILD_REL: &str = "target/unit-tests.build";
 pub const FILTER_REL: &str = "target/unit-tests.filter";
@@ -39,14 +47,101 @@ pub fn bins_path(tree: &Path) -> PathBuf {
 /// Leaves an empty copy file for the script, in place of any an earlier run left. The
 /// container's user cannot create a file in the checkout, only rewrite one its mode lets it.
 pub fn prepare_clean_report(tree: &Path) -> Result<(), String> {
+    empty_for_script(tree, CLEAN_REPORT_REL)
+}
+
+fn empty_for_script(tree: &Path, rel: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let path = tree.join(CLEAN_REPORT_REL);
+    let path = tree.join(rel);
     let _ = std::fs::remove_file(&path);
     std::fs::create_dir_all(path.parent().unwrap_or(tree))
         .and_then(|_| std::fs::write(&path, ""))
         // Set after the write: the umask narrows a mode given at creation.
         .and_then(|_| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// What the container runner needs to start a [`BuildWatch`] on the thread that runs the script.
+#[derive(Clone)]
+pub struct BuildGuard {
+    pub tree: PathBuf,
+    pub hang: Duration,
+    pub cap: crate::cap::Handle,
+}
+
+impl BuildGuard {
+    pub fn watch(&self) -> Result<BuildWatch, String> {
+        self.cap.clone().adopt();
+        hold_until_built(&self.tree, self.hang)
+    }
+}
+
+/// While the script compiles, the cap armed on this thread does not count; a compile still
+/// running after `hang` cuts the run. Started as the script is: it empties any old marker, and
+/// a marker with something in it means the compile is over.
+pub fn hold_until_built(tree: &Path, hang: Duration) -> Result<BuildWatch, String> {
+    empty_for_script(tree, BUILT_REL)?;
+    let marker = tree.join(BUILT_REL);
+    let (done, hung) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (stop, cut) = (done.clone(), hung.clone());
+    let cap = crate::cap::handle();
+    let held = crate::cap::hold();
+    let began = Instant::now();
+    let thread = std::thread::spawn(move || {
+        let _held = held;
+        while !stop.load(Ordering::SeqCst) {
+            if std::fs::metadata(&marker).is_ok_and(|m| m.len() > 0) {
+                return;
+            }
+            if began.elapsed() >= hang {
+                cut.store(true, Ordering::SeqCst);
+                cap.cut(
+                    BUILD_HANG,
+                    format!(
+                        "unit-tests: compile still running at the {}s hang guard ({HANG_KEY}) after {}s — a hang, not a test verdict",
+                        hang.as_secs(),
+                        began.elapsed().as_secs()
+                    ),
+                );
+                // Held until the script is gone: the unwind is not the suite cap's time.
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::park_timeout(Duration::from_millis(50));
+                }
+                return;
+            }
+            std::thread::park_timeout(Duration::from_millis(50));
+        }
+    });
+    Ok(BuildWatch { done, hung, thread: Some(thread) })
+}
+
+/// Lives as long as the script does.
+pub struct BuildWatch {
+    done: Arc<AtomicBool>,
+    hung: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BuildWatch {
+    /// Ends the watch; whether it cut the run for a hung compile.
+    pub fn finish(mut self) -> bool {
+        self.stop();
+        self.hung.load(Ordering::SeqCst)
+    }
+
+    fn stop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for BuildWatch {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// Pushes the report the unit run's clean left, in the lease's and release's series, and removes
@@ -689,5 +784,47 @@ mod tests {
         read_back(out, &mut r);
         assert_eq!((r.compiled, r.fresh, r.build_s, r.skipped), (Some(2), None, Some(2.0), Some(2)));
         assert_eq!(r.failing, vec!["m::bad".to_string()]);
+    }
+
+    /// Spins until the cap's clock has had `span` of wall time to move in.
+    fn pass(span: Duration) {
+        let began = Instant::now();
+        while began.elapsed() < span {
+            std::thread::yield_now(); // clock-safe: the cap's own clock is what is under test
+        }
+    }
+
+    #[test_id(tcpwolh)]
+    #[test]
+    fn the_cap_stands_still_while_the_script_compiles_and_runs_once_the_marker_is_written() {
+        let tree = testkit::TempDir::new("testenv-build-watch");
+        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" }, None);
+        let watch = hold_until_built(tree.path(), Duration::from_secs(600)).unwrap();
+        let (before, shown) = (crate::cap::left().unwrap(), crate::cap::remaining());
+        pass(Duration::from_millis(100));
+        let held = crate::cap::left().unwrap();
+        assert!(before - held.min(before) < Duration::from_millis(50), "{before:?} -> {held:?}");
+        assert_eq!(crate::cap::remaining(), shown);
+        std::fs::write(tree.path().join(BUILT_REL), "built\n").unwrap();
+        // clock-safe: waits for the watch's signal, its released hold
+        while !crate::cap::armed_here() {
+            std::thread::yield_now();
+        }
+        let built = crate::cap::left().unwrap();
+        pass(Duration::from_millis(100));
+        assert!(built - crate::cap::left().unwrap() >= Duration::from_millis(100));
+        assert!(!watch.finish());
+        armed.finish();
+    }
+
+    #[test_id(tiu9i90)]
+    #[test]
+    fn a_new_watch_empties_the_marker_an_earlier_run_left() {
+        let tree = testkit::TempDir::new("testenv-build-watch-old");
+        std::fs::create_dir_all(tree.path().join("target")).unwrap();
+        std::fs::write(tree.path().join(BUILT_REL), "built\n").unwrap();
+        let watch = hold_until_built(tree.path(), Duration::from_secs(600)).unwrap();
+        assert_eq!(std::fs::read_to_string(tree.path().join(BUILT_REL)).unwrap(), "");
+        assert!(!watch.finish());
     }
 }

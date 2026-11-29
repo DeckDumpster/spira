@@ -207,6 +207,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         suite_timeout: num!("SPIRA_SUITE_TIMEOUT").unwrap_or(600),
         suite_cap: num!("SPIRA_TESTENV_SUITE_CAP").unwrap_or(900),
         gate_cap: num!("SPIRA_TESTENV_GATE_CAP").unwrap_or(300),
+        build_hang_secs: num!("SPIRA_TESTENV_BUILD_HANG_SECS").unwrap_or(1800),
         load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
         load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
         slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
@@ -296,7 +297,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     /// As above; `setup` adds the fake container's answers, given the run's scratch root, and
     /// `after` looks at that root once the run is over, before it is removed.
     #[allow(clippy::too_many_arguments)]
-    fn run_flags_rt(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn()) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags_rt(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn()) -> (String, Vec<String>, usize, Vec<String>) {
         let root = testkit::TempDir::new("testenv-admission-cancel");
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join("spira"), &harness.join("spira"), &owner] {
@@ -402,7 +403,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         (last, left, sleeps.load(Ordering::SeqCst), all)
     }
 
-    fn find_file(dir: &Path, rel: &str) -> Option<PathBuf> {
+    pub(super) fn find_file(dir: &Path, rel: &str) -> Option<PathBuf> {
         let here = dir.join(rel);
         if here.is_file() {
             return Some(here);
@@ -1077,6 +1078,81 @@ fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_
     let plain = crate::sandbox::Ran { stopped: None, ..ran };
     assert_eq!(sandbox_metrics(&plain, 320), "sandbox-metrics runner=sandbox secs=424 compiled=320 rc=143 timed_out=false");
     assert_eq!(sandbox_red("unit-tests.sh", &plain).verdict_line(), "VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143");
+}
+
+/// A unit run whose stub script compiles for `compile`, writes the built marker if testenv left
+/// one, then tests for `tests`. Either step ends early when this run's cap trips. The run's
+/// output, and the unit result record it left.
+fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>) {
+    use crate::fixture::fake::FakeRuntime;
+    let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
+    let seen = at.clone();
+    let setup = move |rt: &FakeRuntime, root: &Path| {
+        *seen.lock().unwrap() = root.to_path_buf();
+        let root = root.to_path_buf();
+        rt.on(
+            |r| r.argv.get(1).is_some_and(|a| a.ends_with("spira/unit-tests.sh")),
+            move |_| {
+                // Serial mode: the script runs on the thread the run's cap is armed on.
+                crate::cap::OBSERVE_CAP.with(|o| o.set(true));
+                let cut_within = |step: Duration| {
+                    let began = Instant::now();
+                    while began.elapsed() < step && !crate::cap::tripped_here() {
+                        std::thread::yield_now(); // clock-safe: the step's length is what is under test
+                    }
+                    crate::cap::tripped_here()
+                };
+                let killed = || crate::runtime::ExecOutcome { rc: crate::runtime::RC_CANCELLED, ..Default::default() };
+                if cut_within(compile) {
+                    return killed();
+                }
+                if let Some(marker) = admission_wait::find_file(&root, "target/unit-tests.built") {
+                    fs::write(marker, "built\n").unwrap();
+                }
+                if cut_within(tests) {
+                    return killed();
+                }
+                Default::default()
+            },
+        );
+    };
+    let record = std::cell::RefCell::new(None);
+    let after = || {
+        let run = at.lock().unwrap().join("run");
+        *record.borrow_mut() = admission_wait::find_file(&run.join("batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap());
+    };
+    let flags = ["--mode", "serial", "--suites", "unit-tests.sh"];
+    let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", keys, &setup, &after);
+    crate::cap::OBSERVE_CAP.with(|o| o.set(false));
+    (lines, record.into_inner())
+}
+
+#[test_id(t8vl4hd)]
+#[test]
+fn a_compile_longer_than_the_suite_cap_does_not_spend_it_and_the_tests_verdict_stands() {
+    let (lines, _) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::from_secs(6), Duration::ZERO);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+}
+
+#[test_id(txa9gwx)]
+#[test]
+fn a_compile_still_running_at_the_hang_guard_is_a_build_hang_and_no_test_verdict() {
+    let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
+    let (lines, record) = timed_unit_run(&keys, Duration::from_secs(15), Duration::ZERO);
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=build-hang "), "{lines:?}");
+    let want = "unit-tests: compile still running at the 1s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ";
+    assert!(lines.iter().any(|l| l.contains(want) && l.ends_with("s — a hang, not a test verdict")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("over-cap")), "{lines:?}");
+    assert!(record.as_deref().is_none_or(|r| r.starts_with("unreached ")), "{record:?}");
+}
+
+#[test_id(t15699s)]
+#[test]
+fn tests_that_outlive_the_suite_cap_after_the_compile_are_still_over_cap() {
+    let (lines, _) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::ZERO, Duration::from_secs(20));
+    assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("was still running at the 5s cap (suite cap)")), "{lines:?}");
 }
 
 #[test_id(tbvge1g)]

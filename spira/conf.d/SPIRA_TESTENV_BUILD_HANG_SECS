@@ -1,0 +1,9 @@
+TYPE=u64
+GROUP=testenv
+DOC=Hang guard, in seconds, on the unit tier's compile in a testenv run. The suite cap does not count the compile; one still running at this is cut as VERDICT FAULT reason=build-hang, never a test verdict.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Hang guard, in seconds, on the unit tier's compile (spira/unit-tests.sh up to its first test
+    # binary). It is a guard against a hang, not a budget: set it far above a cold build on a
+    # loaded host.
+    : "${SPIRA_TESTENV_BUILD_HANG_SECS:=3600}"
+SPIRA_CONF_DEFAULT_EOF

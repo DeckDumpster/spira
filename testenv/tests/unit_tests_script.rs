@@ -130,6 +130,22 @@ fn a_cut_run_keeps_what_its_build_step_built(bins: &str, build_then: &str, test_
     assert!(unit.join("marker").exists(), "the second run keeps the unit: {said}");
 }
 
+#[test_id(tm4w2qt)]
+#[test]
+fn the_built_marker_is_written_after_every_compile_step_and_before_the_tests() {
+    let f = fixture("unit-tests-script-built", "cargo\ncompile\n");
+    let marker = f.tree.join("target/unit-tests.built");
+    let seen = f.d.path().join("seen");
+    drop(testenv::unit::hold_until_built(&f.tree, std::time::Duration::from_secs(600)).unwrap());
+    std::fs::write(f.tree.join("target/unit-tests.bins"), "crate-a\n").unwrap();
+    testkit::write_exe(
+        f.d.path().join("bin/cargo"),
+        &format!("#!/bin/sh\nif [ -s {} ]; then s=built; else s=compiling; fi\necho \"$1 $s\" >> {}\n", marker.display(), seen.display()),
+    );
+    f.run_expecting(&f.d.path().join("cargo-target"), Some(0));
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "clean compiling\nbuild compiling\ncompile compiling\ntest built\n");
+}
+
 /// A tree's own target whose `debug/` links into a leased folder.
 #[test_id(tvlus2z)]
 #[test]
@@ -211,6 +227,7 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
     let lock = |mode| std::fs::set_permissions(tree.join("target"), std::fs::Permissions::from_mode(mode)).unwrap();
     if locked_target {
         testenv::unit::prepare_clean_report(tree).unwrap();
+        drop(testenv::unit::hold_until_built(tree, std::time::Duration::from_secs(600)).unwrap());
         assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o666, "another uid can rewrite it");
         lock(0o555);
     }

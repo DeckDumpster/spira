@@ -7,7 +7,8 @@
 //! bound for a suite-tier run, whose cap starts only once load admission lets it in. The run's
 //! own clock stands still for the whole of every admission-slot or warm-cache wait ([`hold`]) and it
 //! publishes the waits in a ledger the scan subtracts ([`uncounted`]); a run with no ledger
-//! gets the flat slot-wait bound instead.
+//! gets the flat slot-wait bound instead. The unit tier's compile is held the same way, and its
+//! hang guard trips the cap through [`Handle::cut`] under its own reason.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -205,18 +206,21 @@ pub(crate) fn log_line(unit: &str, path: &Path) -> String {
     format!("  log ({unit}): {}", path.display())
 }
 
+/// The reason of a run cut at its cap.
+pub const OVER_CAP: &str = "over-cap";
+
 /// A cut run's whole explanation: nothing the run buffers or prints later survives `_exit`.
 pub fn trip_report(what: &str, secs: u64, source: &str) -> Vec<String> {
-    with_verdict(explain(&units(), what, secs, source))
+    with_verdict(explain(&units(), over_cap_line(what, secs, source)), OVER_CAP)
 }
 
-fn with_verdict(mut lines: Vec<String>) -> Vec<String> {
-    lines.push("VERDICT FAULT rc=2 ran=0 reason=over-cap".to_string());
+fn with_verdict(mut lines: Vec<String>, reason: &str) -> Vec<String> {
+    lines.push(format!("VERDICT FAULT rc=2 ran=0 reason={reason}"));
     lines
 }
 
-fn explain(cut: &[Unit], what: &str, secs: u64, source: &str) -> Vec<String> {
-    let mut out = vec![over_cap_line(what, secs, source)];
+fn explain(cut: &[Unit], headline: String) -> Vec<String> {
+    let mut out = vec![headline];
     let mut held_back = Vec::new();
     for (i, (u, path)) in cut.iter().filter_map(|u| Some((u, u.log.as_ref()?))).enumerate() {
         out.push(log_line(&u.name, path));
@@ -297,6 +301,7 @@ pub fn over_cap_line(what: &str, secs: u64, source: &str) -> String {
 /// Read as the cap fired: an unwound run has dropped its guards by the time it reports.
 pub struct Tripped {
     pub report: Vec<String>,
+    pub reason: &'static str,
 }
 
 type Trip = Arc<Mutex<Option<Tripped>>>;
@@ -310,6 +315,10 @@ struct Clock {
     holds: u32,
     excused: Duration,
     ledger: Option<PathBuf>,
+    /// A cut asked for before the limit: its reason and the report's first line.
+    cut: Option<(&'static str, String)>,
+    #[cfg(test)]
+    tripped: bool,
 }
 
 fn epoch() -> u64 {
@@ -397,9 +406,19 @@ impl Clock {
 
 /// Seconds left of the cap armed on this thread; `None` when nothing is armed.
 pub fn remaining() -> Option<u64> {
+    left().map(|d| d.as_secs())
+}
+
+pub(crate) fn left() -> Option<Duration> {
     let k = CURRENT.with(|c| c.borrow().clone())?;
     let k = k.lock().unwrap();
-    Some(k.left().as_secs())
+    Some(k.left())
+}
+
+/// Whether the cap armed on this thread has tripped; other caps in the process do not count.
+#[cfg(test)]
+pub(crate) fn tripped_here() -> bool {
+    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|k| k.lock().unwrap().tripped))
 }
 
 /// The cap armed on a thread, for a thread it spawns to [`hold`].
@@ -413,6 +432,13 @@ pub fn handle() -> Handle {
 impl Handle {
     pub fn adopt(self) {
         CURRENT.with(|c| *c.borrow_mut() = self.0);
+    }
+
+    /// Cuts the run now, held or not, as the cap itself would, but finishing `reason`.
+    pub fn cut(&self, reason: &'static str, headline: String) {
+        if let Some(k) = &self.0 {
+            k.lock().unwrap().cut = Some((reason, headline));
+        }
     }
 }
 
@@ -494,6 +520,9 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
         holds: 0,
         excused: Duration::ZERO,
         ledger,
+        cut: None,
+        #[cfg(test)]
+        tripped: false,
     }));
     let shared = clock.clone();
     if let Some(dir) = clock.lock().unwrap().ledger.as_ref().and_then(|l| l.parent()) {
@@ -515,29 +544,40 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
             }
             !seen.load(Ordering::SeqCst)
         };
-        if !wait(&|| clock.lock().unwrap().counted() < limit) {
+        let running = || {
+            let k = clock.lock().unwrap();
+            k.cut.is_none() && k.counted() < limit
+        };
+        if !wait(&running) {
             return;
         }
+        let asked = clock.lock().unwrap().cut.take();
         let cut = cut_units(pin_under.as_deref());
-        let what = describe_units(&cut);
-        let report = explain(&cut, &what, limit.as_secs(), source);
+        let (reason, headline) = asked.unwrap_or_else(|| (OVER_CAP, over_cap_line(&describe_units(&cut), limit.as_secs(), source)));
+        let report = explain(&cut, headline.clone());
         {
             // Under the slot's lock, so `finish` never takes a trip that is not yet counted.
             let mut slot = slot.lock().unwrap();
             TRIPPED.fetch_add(1, Ordering::SeqCst);
-            *slot = Some(Tripped { report });
+            *slot = Some(Tripped { report, reason });
+        }
+        #[cfg(test)]
+        {
+            clock.lock().unwrap().tripped = true;
         }
         // The unwind is timed on the wall clock: a hold taken after the trip must not delay it.
         let tripped = Instant::now();
         if wait(&|| tripped.elapsed() < UNWIND) {
             // The units as cut, with their logs as they are now: a tier may since have dropped its guard.
-            let report = with_verdict(explain(&cut, &what, limit.as_secs(), source));
+            let report = with_verdict(explain(&cut, headline), reason);
             kill_descendants(std::process::id());
             remove_held(&|n| {
                 use crate::runtime::ContainerRuntime;
                 crate::runtime::Podman { exe: Default::default(), harness: Default::default() }.purge(n)
             });
-            crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self");
+            if reason == OVER_CAP {
+                crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self");
+            }
             for line in report {
                 println!("{line}");
             }
@@ -871,7 +911,7 @@ mod tests {
         armed.finish();
         assert_eq!(remaining(), None);
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, ledger: None };
+        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, ledger: None, cut: None, tripped: false };
         assert!((1_599..=1_600).contains(&queued.left().as_secs()), "{:?}", queued.left());
     }
 
@@ -892,9 +932,9 @@ mod tests {
     #[test]
     fn a_run_admitted_after_a_slot_wait_longer_than_the_cap_gets_its_whole_cap() {
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), ledger: None };
+        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), ledger: None, cut: None, tripped: false };
         assert!(admitted.counted() < Duration::from_secs(10), "the wait is not the run's time");
-        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, ledger: None };
+        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, ledger: None, cut: None, tripped: false };
         assert!(queued.counted() < Duration::from_secs(10));
     }
 

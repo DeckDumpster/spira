@@ -1187,6 +1187,15 @@ suite cut with no record, lasts until the results dir is pruned;
 the verdict is recorded in `run.events`. If it has not unwound 30 s later it kills its descendants
 and exits itself, printing the same report before the VERDICT line: nothing buffered survives that
 exit.
+The cap meters tests, not the unit tier's compile. In either unit runner the clock stands still
+from the start of `spira/unit-tests.sh` until it writes `target/unit-tests.built`, after its last
+compile step and before its first test binary; testenv leaves that file empty and mode 0666 as it
+starts the script, and the script exits 2 if it cannot write it. The compile is bounded only by
+`SPIRA_TESTENV_BUILD_HANG_SECS`: one still running then is cut by the cap's own path and finishes
+`VERDICT FAULT rc=2 reason=build-hang`, naming the guard and the elapsed seconds, with no test
+verdict. In the container the unit script also takes no `SPIRA_SUITE_TIMEOUT`. A `--deadline`
+still ends the run when it passes. The compile's seconds stay the unit record's `build_s`.
+
 `testenv-cap` (a `watchd` daemon row) scans live runs and kills any past cap + 60 s (a suite-tier
 run also gets its load-wait bound on top, and every run its slot-wait bound) by pid, after
 re-reading the cmdline and start time, and reports each kill, with its tier and wall, on

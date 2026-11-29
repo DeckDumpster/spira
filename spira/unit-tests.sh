@@ -82,6 +82,8 @@ profile="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
 noted="$profile/.lease-first-build-secs"
 [ -e "$noted" ] || { mkdir -p "$profile" && echo "$((SECONDS - build_from))" > "$noted"; } ||
   echo "unit-tests: could not record the build's seconds in $noted" >&2
+# Compiling is over: testenv's suite cap starts here (it leaves the file empty and writable).
+echo built > "$ROOT/target/unit-tests.built" || exit 2
 env -u SPIRA_RELEASE -u SPIRA_TOML -u SPIRA_HOME PATH="$unit_path" \
     "$ROOT/tools/test-sandbox/runner" --around cargo test "${words[@]}" --no-fail-fast --features integration -j "$jobs" -- --test-threads="$threads" "${filters[@]}" "${skips[@]}"
 rc=$?
