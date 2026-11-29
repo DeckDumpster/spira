@@ -146,7 +146,7 @@ impl Lease {
         let crates: std::collections::BTreeSet<&String> = report.acts.iter().flat_map(|a| &a.crates).collect();
         self.cleaned = Some(match wiped {
             _ if !self.reused => LeaseState::New,
-            Some(act) => LeaseState::Wiped { cause: act.cause.clone() },
+            Some(act) => LeaseState::Wiped { cause: act.cause.clone(), inputs: act.inputs.clone() },
             None if crates.is_empty() => LeaseState::Warm,
             None => LeaseState::CleanedCrates { crates: crates.len() },
         });
@@ -155,7 +155,7 @@ impl Lease {
     /// [`empty`] the folder because its lease-time clean failed.
     pub fn empty_after_failed_clean(&mut self) {
         empty(&self.dir);
-        self.cleaned = Some(LeaseState::Wiped { cause: "clean failed".into() });
+        self.cleaned = Some(LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
     }
 
     /// What this lease reports for `item`. Read it before releasing: the next lease removes the
@@ -497,7 +497,7 @@ pub enum LeaseState {
     Warm,
     New,
     CleanedCrates { crates: usize },
-    Wiped { cause: String },
+    Wiped { cause: String, inputs: Vec<String> },
 }
 
 impl LeaseState {
@@ -512,10 +512,22 @@ impl LeaseState {
 
     fn cause(&self) -> Option<&str> {
         match self {
-            LeaseState::Wiped { cause } => Some(cause),
+            LeaseState::Wiped { cause, .. } => Some(cause),
             _ => None,
         }
     }
+
+    fn inputs(&self) -> &[String] {
+        match self {
+            LeaseState::Wiped { inputs, .. } => inputs,
+            _ => &[],
+        }
+    }
+}
+
+/// The `inputs` label: one value for the clean's series and the lease's sample, so one query matches both.
+fn inputs_label(inputs: &[String]) -> String {
+    inputs.join(" ")
 }
 
 /// One lease, as its holder reports it at release.
@@ -535,6 +547,9 @@ impl std::fmt::Display for LeaseReport {
         write!(f, "build folder {} repo:{} item:{} state:{}", self.folder.display(), self.repo, self.item, self.state.name())?;
         if let Some(cause) = self.state.cause() {
             write!(f, " cause:{cause}")?;
+        }
+        if !self.state.inputs().is_empty() {
+            write!(f, " inputs:{}", self.state.inputs().join(","))?;
         }
         match self.first_build_secs {
             Some(secs) => write!(f, " first_build_secs:{secs}"),
@@ -1381,6 +1396,7 @@ pub fn report_samples(report: &LeaseReport) -> Vec<Sample> {
         ("folder", report.folder.display().to_string()),
         state.clone(),
         ("cause", report.state.cause().unwrap_or_default().to_string()),
+        ("inputs", inputs_label(report.state.inputs())),
     ];
     let mut out = vec![Sample { name: "build_dir_lease", value: 1.0, labels }];
     if let Some(secs) = report.first_build_secs {
@@ -1443,15 +1459,15 @@ pub fn owned(var: Option<std::ffi::OsString>, bases: &[PathBuf]) -> Option<PathB
 /// What the clean script writes in the build directory at exit.
 const CLEAN_REPORT: &str = ".target-clean-report.json";
 
-/// GB the cleans removed per day, by the script's branch and its cause.
-pub const PANEL_CLEAN_GB_BY_CAUSE: &str = "sum by (branch, cause) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
+/// GB the cleans removed per day, by the script's branch, its cause and the build inputs that changed.
+pub const PANEL_CLEAN_GB_BY_CAUSE: &str = "sum by (branch, cause, inputs) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
 /// GB the cleans removed per day, by mode: lease, release and testenv's unit run.
 pub const PANEL_CLEAN_GB_BY_MODE: &str = "sum by (mode) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
 
 /// Leases per day, by repository and the state each started in.
 pub const PANEL_LEASES_BY_REPO_STATE: &str = "sum by (repo, state) (sum_over_time(build_dir_lease[1d]))";
-/// Leases per day that started on a wiped folder, by repository and cause.
-pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
+/// Leases per day that started on a wiped folder, by repository, cause and changed build inputs.
+pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
 /// The median of cargo's time for the lease's first unit-test or release build, by repository.
 pub const PANEL_FIRST_BUILD_BY_REPO: &str = "max by (repo) (quantile_over_time(0.5, build_dir_first_build_seconds[1d]))";
 
@@ -1516,6 +1532,7 @@ pub fn clean_series(report: &CleanReport, dir: &Path, mode: &str, item: &str, re
             ("mode", mode.into()),
             ("branch", act.branch.clone()),
             ("cause", act.cause.clone()),
+            ("inputs", inputs_label(&act.inputs)),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -2056,9 +2073,9 @@ mod tests {
             [("build_dir_clean_bytes", 10.0), ("build_dir_clean_files", 2.0), ("build_dir_clean_crates", 2.0), ("build_dir_clean_files", 4.0), ("build_dir_clean_crates", 0.0)],
             "an act whose bytes are unknown has no bytes sample"
         );
-        let want = [("dir", "pool/dir.7"), ("item", "sp-x"), ("repo", "spira"), ("mode", "lease"), ("branch", "units-built-after-stamp"), ("cause", ""), ("crates", "crate-a crate-b")];
+        let want = [("dir", "pool/dir.7"), ("item", "sp-x"), ("repo", "spira"), ("mode", "lease"), ("branch", "units-built-after-stamp"), ("cause", ""), ("inputs", ""), ("crates", "crate-a crate-b")];
         let labels = |i: usize| series[i].labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>();
-        assert_eq!(labels(0), want[..6]);
+        assert_eq!(labels(0), want[..7]);
         assert_eq!(labels(2), want);
         assert!(labels(3).contains(&("cause", "missing-record")));
     }
@@ -2144,7 +2161,7 @@ mod tests {
         assert_eq!(l.report("sp-a").state, LeaseState::New, "a lease that reused nothing is new, whatever its clean removed");
         l.reused = true;
         l.note_clean(&clean_of(&[("per-crate", "bytes-changed", &["a"]), ("whole-workspace", "build-input-changed", &[])]));
-        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "build-input-changed".into() });
+        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "build-input-changed".into(), inputs: Vec::new() });
         l.note_clean(&clean_of(&[("units-built-after-stamp", "", &["a", "b"]), ("per-crate", "bytes-changed", &["b"])]));
         assert_eq!(l.report("sp-a").state, LeaseState::CleanedCrates { crates: 2 });
         l.note_clean(&clean_of(&[]));
@@ -2160,7 +2177,7 @@ mod tests {
         fill(&l.dir().join("debug/x"), 1);
         l.empty_after_failed_clean();
         assert!(!holds_anything(l.dir()));
-        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "clean failed".into() });
+        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
     }
 
     #[test_id(t3vcu7b)]
@@ -2187,8 +2204,37 @@ mod tests {
         assert_eq!(last.report("sp-c").first_build_secs, None, "release/ is cleared too");
     }
 
+    #[test_id(tdv17az)]
+    #[test]
+    fn a_build_input_wipe_names_the_inputs_on_its_clean_series_lease_line_and_lease_sample() {
+        let d = testkit::TempDir::new("bdir-wipe-inputs");
+        let base = d.path().join("base");
+        let mut l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
+        l.reused = true;
+        for (inputs, label, line) in [
+            (r#"[".cargo/config.toml"]"#, ".cargo/config.toml", ".cargo/config.toml"),
+            (r#"[".cargo/config.toml",".cargo/config"]"#, ".cargo/config.toml .cargo/config", ".cargo/config.toml,.cargo/config"),
+        ] {
+            let r = report_of(&format!(
+                r#"{{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[{{"branch":"whole-workspace","cause":"build-input-changed","inputs":{inputs},"crates":[],"bytes":9,"files":1}}]}}"#
+            ));
+            let series = clean_series(&r, Path::new("pool/dir.7"), "lease", "sp-a", Some("spira"));
+            assert_eq!(series.len(), 3, "{series:?}");
+            for s in &series {
+                assert!(s.labels.contains(&("inputs".to_string(), label.to_string())), "{s:?}");
+            }
+            l.note_clean(&r);
+            let report = l.report("sp-a");
+            let said = report.to_string();
+            assert!(said.contains(&format!(" state:wiped cause:build-input-changed inputs:{line} first_build_secs:")), "{said}");
+            let sample = &report_samples(&report)[0];
+            assert_eq!(sample.name, "build_dir_lease");
+            assert!(sample.labels.contains(&("inputs", label.to_string())), "{:?}", sample.labels);
+        }
+    }
+
     fn wiped_report(first_build_secs: Option<u64>) -> LeaseReport {
-        LeaseReport { item: "sp-a".into(), repo: "spira".into(), folder: PathBuf::from("pool/spira/1"), state: LeaseState::Wiped { cause: "missing-record".into() }, first_build_secs }
+        LeaseReport { item: "sp-a".into(), repo: "spira".into(), folder: PathBuf::from("pool/spira/1"), state: LeaseState::Wiped { cause: "missing-record".into(), inputs: Vec::new() }, first_build_secs }
     }
 
     #[test_id(tai517f)]
@@ -2206,7 +2252,7 @@ mod tests {
         let without = report_samples(&wiped_report(None));
         assert_eq!(without.len(), 1, "{without:?}");
         assert_eq!((without[0].name, without[0].value), ("build_dir_lease", 1.0));
-        assert_eq!(labels(&without[0]), ["item=sp-a", "repo=spira", "folder=pool/spira/1", "state=wiped", "cause=missing-record"]);
+        assert_eq!(labels(&without[0]), ["item=sp-a", "repo=spira", "folder=pool/spira/1", "state=wiped", "cause=missing-record", "inputs="]);
         let with = report_samples(&wiped_report(Some(7)));
         assert_eq!((with[1].name, with[1].value), ("build_dir_first_build_seconds", 7.0));
         assert_eq!(labels(&with[1]), ["repo=spira", "state=wiped"]);
