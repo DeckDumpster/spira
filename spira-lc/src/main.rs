@@ -236,11 +236,7 @@ fn main() {
         match client::route() {
             Ok(client::Route::Service(socket)) => {
                 let (argv, body) = composed::client_request(&args, &mut stdin);
-                let (code, out, err) = client::forward_with(&socket, &argv, body.as_deref());
-                let (code, out) = match spira_store::lc_call::queued_id(&out) {
-                    Some(id) if code == 0 => client::await_request(&socket, id),
-                    _ => (code, out),
-                };
+                let (code, out, err) = client::served(&socket, &argv, body.as_deref());
                 std::process::exit(emit(&[], callers::Answer { code, stdout: out, stderr: err, ..Default::default() }));
             }
             Ok(client::Route::Direct) => {
@@ -323,17 +319,19 @@ impl callers::Machine for Live {
     }
 }
 
+/// `text` as printed: its last line ended, and nothing for no text.
+fn ended(text: &str) -> String {
+    match text {
+        "" => String::new(),
+        t if t.ends_with('\n') => t.to_string(),
+        t => format!("{t}\n"),
+    }
+}
+
 /// Print a caller verb's answer and write its certification log line; returns the exit code.
 fn emit(args: &[String], ans: callers::Answer) -> i32 {
-    if !ans.stdout.is_empty() {
-        print!("{}", ans.stdout);
-        if !ans.stdout.ends_with('\n') {
-            println!();
-        }
-    }
-    if !ans.stderr.is_empty() {
-        eprint!("{}", ans.stderr);
-    }
+    print!("{}", ended(&ans.stdout));
+    eprint!("{}", ended(&ans.stderr));
     let id = args.first().map(String::as_str).unwrap_or("");
     if let Some(e) = composed::write_cert_log(id, &ans, lifecycle_run_dir(), db::now_epoch()) {
         eprintln!("{e}");
@@ -472,6 +470,13 @@ pub(crate) fn refusal_name(r: &lifecycle::Refusal) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tj77216)]
+    #[test]
+    fn printed_text_ends_its_last_line_once_and_no_text_prints_nothing() {
+        let printed = ["store not running", "refused\n", ""].map(super::ended);
+        assert_eq!(printed, ["store not running\n", "refused\n", ""]);
+    }
+
     #[test_id(tl427wy)]
     #[test]
     fn the_collection_pins_its_waiting_verbs_and_refuses_by_key_when_the_config_errs() {
