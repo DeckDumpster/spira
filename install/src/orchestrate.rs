@@ -160,6 +160,8 @@ pub fn seed_statutes(deps: &dyn Deps, lc: &str, service: &StoreService, max_secs
 }
 
 const STORE_LOG_LINES: usize = 20;
+/// The restart of a `Type=notify` store service returns only once the store answers.
+const STORE_RESTART_SECS: &str = "30";
 
 /// Phase 4.5's start of the store service, once the control store exists. The failed state is
 /// cleared first: a unit past its start limit refuses a restart. `log` is the unit's
@@ -167,7 +169,7 @@ const STORE_LOG_LINES: usize = 20;
 pub fn start_store_service(systemctl: &dyn Systemctl, deps: &dyn Deps, unit: &str, log: &Path, max_secs: u64) -> Result<(), String> {
     // Neither refusal decides: whether the unit is active does.
     let _ = systemctl.reset_failed(unit);
-    let restarted = systemctl.restart(unit);
+    let restarted = systemctl.restart_within(unit, STORE_RESTART_SECS);
     let start = deps.now_secs();
     while !systemctl.is_active(unit) {
         if deps.now_secs().saturating_sub(start) >= max_secs {
@@ -180,13 +182,9 @@ pub fn start_store_service(systemctl: &dyn Systemctl, deps: &dyn Deps, unit: &st
 }
 
 fn last_lines(log: &Path, n: usize) -> String {
-    match std::fs::read(log) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text.lines().collect();
-            format!("the last lines of {}:\n{}", log.display(), lines[lines.len().saturating_sub(n)..].join("\n"))
-        }
-        Err(e) => format!("its log {} could not be read: {e}", log.display()),
+    match watchdog::log_tail(log, n) {
+        Ok(lines) => format!("the last lines of {}:\n{}", log.display(), lines.join("\n")),
+        Err(e) => format!("its log could not be read: {e}"),
     }
 }
 
@@ -520,6 +518,15 @@ mod tests {
         let (out, _) = starting(&never_active(), &td.path().join("absent.log"));
         let why = out.unwrap_err();
         assert!(why.contains("could not be read") && why.contains("absent.log") && why.contains("No such file"), "{why}");
+    }
+
+    #[test_id(tmrd5r8)]
+    #[test]
+    fn a_refused_restart_of_a_store_service_that_stays_down_is_quoted() {
+        let sc = never_active();
+        sc.restart_refusals.borrow_mut().insert("lc-serve.service".into(), "start request repeated too quickly\n".into());
+        let why = starting(&sc, Path::new("absent.log")).0.unwrap_err();
+        assert!(why.contains("; the restart said: start request repeated too quickly;"), "{why}");
     }
 
     /// A fresh host: the forwarded read is answered only once the content users and the control
