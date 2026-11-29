@@ -1129,6 +1129,23 @@ mod tests {
         check(now + 14 * DAY_S + 1, Value::Null, Value::Null);
     }
 
+    #[test_id(t04odgz)]
+    #[test]
+    fn a_fold_that_skips_still_folds_the_readable_stays_past_the_floor() {
+        let now = 1_000_000_000;
+        let (s, _) = worked(5, now);
+        s.fold_stays(now, 10_000).unwrap();
+        one_stay(&s, "sp-lost", now - 100, now - 80);
+        let floor = s.contract().head().unwrap();
+        one_stay(&s, "sp-kept", now - 60, now - 40);
+        let head = s.contract().head().unwrap();
+        s.contract().compact(floor).unwrap();
+        let done = s.fold_stays(now, 10_000).unwrap();
+        assert_eq!((done.skipped_to, done.committed), (Some(floor), true), "{done:?}");
+        assert_eq!(working_samples(&s, now), 6, "the stay past the floor is folded on the same tick");
+        assert_eq!(stays_cursor_of(&s)["rev"], head, "a floor that keeps rising must not catch the cursor");
+    }
+
     fn landed_keys<B: Backend>(s: &Store<B>) -> Vec<(String, Value)> {
         let (items, _) = s.contract().list(&["landed/"], &state_store::Selector::Everything).unwrap();
         items.into_iter().map(|i| (i.key, i.value.data)).collect()

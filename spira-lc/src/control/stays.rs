@@ -78,7 +78,7 @@ pub struct Folded {
     /// Stays dropped because the record held no `since` before the change.
     pub skipped: usize,
     pub committed: bool,
-    /// The revision the cursor jumped to when history behind it was compacted.
+    /// The history floor, when stays at or below it were unreadable and left out.
     pub skipped_to: Option<u64>,
 }
 
@@ -157,20 +157,16 @@ impl<B: Backend> Store<B> {
         Ok(Cursor { rev: start.saturating_sub(1), filled_from, fill_to: head, uncovered: None })
     }
 
-    /// Moves the cursor to the history floor. The floor only rises, so a stay behind it can
-    /// never be folded: the span is recorded as uncovered instead.
-    fn skip_to(&self, cursor: &mut Cursor, floor_rev: u64, now: i64, head: u64) -> Result<()> {
+    /// When the oldest audit past `rev` was written, or `now` if one page holds none.
+    fn first_at_after(&self, rev: u64, now: i64, head: u64) -> Result<i64> {
         // Not just the first row: a fold's own commit is logged with no audit, so no time.
-        let from = self.events_from(cursor.rev + 1, SPAN_PROBE, head)?.iter().find_map(newest_at).unwrap_or(now);
-        cursor.widen_uncovered(from, now);
-        cursor.rev = floor_rev;
-        Ok(())
+        Ok(self.events_from(rev + 1, SPAN_PROBE, head)?.iter().find_map(newest_at).unwrap_or(now))
     }
 
     /// Folds the ended stays of at most `max_revs` revisions past the cursor into the tally, in
     /// one txn guarded by the cursor. The first call with no cursor starts from the oldest
-    /// revision holding an audit within the window. A cursor behind the history floor jumps to it
-    /// and folds nothing from that page.
+    /// revision holding an audit within the window. A stay behind the history floor can never be
+    /// folded: its span is recorded as uncovered and the cursor moves at least to the floor.
     pub fn fold_stays(&self, now: i64, max_revs: usize) -> Result<Folded> {
         let head = self.contract().head()?;
         let floor = now - WINDOW_S;
@@ -186,13 +182,16 @@ impl<B: Backend> Store<B> {
         let mut done = Folded { revs: page.len(), ..Folded::default() };
         'page: for item in &page {
             let rev = item.mod_rev.main;
+            if done.skipped_to.is_some_and(|unreadable| rev <= unreadable) {
+                continue;
+            }
             for a in branch(item) {
                 let Some(m) = move_of(rev, a).filter(|m| m.machine == "bead" && m.applied && m.from_state != m.to_state && m.at >= floor) else { continue };
                 let key = keys::lifecycle(m.lc_key);
                 let prior = match self.contract().get_at(&key, rev - 1) {
                     Err(Error::TooOld { compacted }) => {
                         done.skipped_to = Some(compacted);
-                        break 'page;
+                        continue 'page;
                     }
                     read => read?,
                 };
@@ -213,14 +212,13 @@ impl<B: Backend> Store<B> {
                 done.stays += 1;
             }
         }
-        match done.skipped_to {
-            Some(floor_rev) => {
-                days.clear();
-                (done.stays, done.skipped) = (0, 0);
-                self.skip_to(&mut cursor, floor_rev, now, head)?;
-            }
-            None => cursor.rev = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) },
+        let mut next = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) };
+        if let Some(unreadable) = done.skipped_to {
+            cursor.widen_uncovered(self.first_at_after(cursor.rev, now, head)?, now);
+            // Not the floor alone: on a full ring it rises again before the next tick.
+            next = next.max(unreadable);
         }
+        cursor.rev = next;
         let filling = cursor.rev < cursor.fill_to;
         if guard.is_some() && done.skipped_to.is_none() && done.stays == 0 && page.len() < max_revs && !filling {
             return Ok(done);
@@ -239,7 +237,7 @@ impl<B: Backend> Store<B> {
         let req = Request::new(&format!("stays-{}-{}", guard.map_or(0, |g| g.main), cursor.rev), "spira-lc.stays", "fold-stays");
         done.committed = self.contract().txn(&t, &req)?.succeeded;
         if let Some(rev) = done.skipped_to.filter(|_| done.committed) {
-            eprintln!("spira-lc serve: stay tally: history compacted past the cursor; skipped to rev {rev}");
+            eprintln!("spira-lc serve: stay tally: history compacted past the cursor; skipped stays through rev {rev}");
         }
         Ok(done)
     }
