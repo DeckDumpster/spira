@@ -1517,10 +1517,24 @@ mod tests {
         assert_eq!(secs_to_empty(&[(0, 50), (h, 90)], 2 * h, 100), None, "a disk gaining space is not filling");
     }
 
+    #[test_id(tnejwh1)]
+    #[test]
+    fn a_reading_below_the_first_is_not_a_fill_while_the_trend_rises() {
+        let h = 3600;
+        assert_eq!(secs_to_empty(&[(0, 100), (h, 50), (2 * h, 150)], 3 * h, 99), None);
+    }
+
+    #[test_id(th11hxh)]
+    #[test]
+    fn a_fall_is_not_trusted_until_the_samples_span_ten_minutes() {
+        assert_eq!(secs_to_empty(&[(0, 200)], 599, 100), None);
+        assert_eq!(secs_to_empty(&[(0, 200)], 600, 100), Some(600));
+    }
+
     /// Feeds every `(time, MiB free)` point through `disk_room`, one pass each, and returns what stands on the last.
     fn replay(c: &Cfg, series: &[(i64, i64)]) -> Vec<Cond> {
         let pass = |&(t, avail_mib): &(i64, i64)| standing(disk_room(c, t, &|_| Some(FsReading { dev: 1, avail_mib, size_mib: 540 * 1024, used_pct: 50 })));
-        series.iter().map(pass).last().unwrap()
+        series.iter().map(pass).fold(Vec::new(), |_, standing| standing)
     }
 
     #[test_id(thmks8d)]
