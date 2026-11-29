@@ -49,10 +49,9 @@ impl Passed {
 }
 
 fn utc(ms: u64) -> String {
-    let (y, m, d) = dated::civil_from_days(dated::day_of(ms));
     let in_day = ms % dated::DAY_MS;
-    let (h, min, s, milli) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1_000 % 60, in_day % 1_000);
-    format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{milli:03}Z")
+    let (h, min, sec, milli) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1_000 % 60, in_day % 1_000);
+    format!("{}T{h:02}:{min:02}:{sec:02}.{milli:03}Z", dated::date_of(dated::day_of(ms)))
 }
 
 struct StepNote {
@@ -105,14 +104,14 @@ struct Took {
     rows: u64,
 }
 
-/// How many rows each drain's next step takes: fewer once a step runs long, more again while
-/// they are quick. The time cut cannot end a commit or a blocked page read, so a slow disk is
+/// How many rows each drain's next step takes: few at first, more while steps are quick, fewer
+/// once one runs long. The time cut cannot end a commit or a blocked page read, so a slow disk is
 /// met by asking it for less.
 struct Pace([usize; 4]);
 
 impl Default for Pace {
     fn default() -> Self {
-        Pace(Drain::ALL.map(Drain::most))
+        Pace([FIRST_BATCH; 4])
     }
 }
 
@@ -171,6 +170,9 @@ const MAX_YIELDS_IN_A_ROW: u32 = 8;
 /// cut at. A step of one row is never ended for time, so every drain advances on any disk.
 const STEP_BUDGET: Duration = Duration::from_millis(100);
 
+/// What a drain's first step takes, before anything is known of the disk.
+const FIRST_BATCH: usize = 16;
+
 /// A pass whose holds add up to this says which drain the time went to.
 const SLOW_PASS: Duration = Duration::from_millis(500);
 
@@ -180,7 +182,7 @@ const PROGRESS_STEPS_PER_LOOK: i32 = 20;
 
 /// The most one-millisecond waits a no-yield pass spends, between two steps, for a waiting
 /// commit to take the writer: the mutex would otherwise let the pass take it straight back.
-const ADMIT_LOOKS: u32 = 20;
+const ADMIT_LOOKS: u32 = 50;
 
 impl Drains {
     /// Every drain once, inside the commit that owes them, with the writer it already holds.
@@ -410,6 +412,7 @@ impl Drains {
             return Took::default();
         }
         let rows_before = self.rows.load(Ordering::Relaxed);
+        let mut deleted = 0;
         let cutoff = now.saturating_sub(state_store::gc::EVENT_WINDOW_MS);
         let lo = EVENTS.prefix.as_bytes();
         let hi = successor(lo);
@@ -466,9 +469,9 @@ impl Drains {
                 last = Some(k);
             }
             if let Some(last) = last {
-                exec(&tx, "DELETE FROM latest WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
+                deleted += exec(&tx, "DELETE FROM latest WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
                 // A key may hold many legacy versions; what is left here `drain_versions` takes.
-                exec(
+                deleted += exec(
                     &tx,
                     "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE key >= ?1 AND key <= ?2 LIMIT ?3)",
                     params![lo, last, i64::try_from(batch).unwrap_or(i64::MAX)],
@@ -486,13 +489,14 @@ impl Drains {
                 None => Events::More,
             })
         })();
+        let outcome_ok = outcome.is_ok();
         match outcome {
             Ok(Events::Empty) => self.events_drained.store(true, Ordering::SeqCst),
             Ok(Events::Waiting(due)) => self.events_due.store(due.max(now.saturating_add(1)), Ordering::SeqCst),
             Ok(Events::More) | Err(_) => {}
         }
-        let rows = self.rows.load(Ordering::Relaxed).saturating_sub(rows_before);
-        Took { worked: rows > 0, rows }
+        let worked = self.rows.load(Ordering::Relaxed) > rows_before;
+        Took { worked, rows: if outcome_ok { deleted as u64 } else { 0 } }
     }
 }
 
@@ -524,16 +528,20 @@ mod tests {
         SqliteBackend::open(path, opts).unwrap()
     }
 
-    /// A store holding legacy `versions` rows, which the first commit's drain deletes.
+    /// A store holding as many legacy `versions` rows as one first step deletes.
+    fn store_owing_a_drain(path: &Path) {
+        store_owing_legacy_rows(path, FIRST_BATCH);
+    }
+
     /// Raw SQL: no store verb writes that table.
     #[allow(clippy::disallowed_methods)]
-    fn store_owing_a_drain(path: &Path) {
+    fn store_owing_legacy_rows(path: &Path, rows: usize) {
         drop(SqliteBackend::open(path, Options::default()).unwrap());
         let conn = Connection::open(path).unwrap();
         conn.execute(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
              INSERT INTO versions (key, main, sub, value, version) SELECT CAST('old/' || i AS BLOB), 1, i, x'31', 1 FROM n",
-            [],
+            [rows],
         )
         .unwrap();
     }
@@ -611,7 +619,7 @@ mod tests {
             committing(&b, "live/yielding").recv_timeout(CAP).unwrap().unwrap();
             b.0.drains.await_pass(pass, CAP).unwrap();
         }
-        assert_eq!((legacy_rows(&path), b.drains_yielded()), (400, u64::from(MAX_YIELDS_IN_A_ROW)));
+        assert_eq!((legacy_rows(&path), b.drains_yielded()), (FIRST_BATCH as i64, u64::from(MAX_YIELDS_IN_A_ROW)));
         committing(&b, "live/kept").recv_timeout(CAP).unwrap().unwrap();
         b.0.drains.await_pass(u64::from(MAX_YIELDS_IN_A_ROW), CAP).unwrap();
         assert_eq!(legacy_rows(&path), 0);
@@ -637,7 +645,8 @@ mod tests {
     #[test_id(t710dlj)]
     #[test]
     fn a_drain_asks_for_less_once_a_step_runs_long_and_for_more_once_steps_are_quick() {
-        let mut pace = Pace::default();
+        assert_eq!(Pace::default().0, [FIRST_BATCH; 4]);
+        let mut pace = Pace(Drain::ALL.map(Drain::most));
         let mut after = |held_ms, cut| {
             pace.learn(Drain::Versions, held_ms, true, cut);
             pace.0[Drain::Versions as usize]
@@ -645,6 +654,161 @@ mod tests {
         let slow = [after(100, Some(Cut::OutOfTime)), after(101, None), after(5, Some(Cut::Wanted)), after(60, None)];
         assert_eq!(slow, [125, 31, 31, 31]);
         assert_eq!([after(5, None), after(5, None), after(5, None), after(5, None), after(5, None)], [62, 124, 248, 496, 500]);
+    }
+
+    /// A look's cost where one row is deleted from every index: ten or more looks to the row.
+    const INDEXED_LOOK_MS: u64 = 60;
+
+    /// A wall time at which everything the stores below hold is past its retention.
+    fn long_after() -> runtime::ports::VirtualClock {
+        runtime::ports::VirtualClock::new(runtime::ports::WallClock.now_ms() + 100 * dated::DAY_MS)
+    }
+
+    /// 64 receipts, 4 unstamped then 60 old events, 64 legacy rows and some free pages: work for
+    /// every drain. Raw SQL: no store verb writes the main file's receipts, events or versions.
+    #[allow(clippy::disallowed_methods)]
+    fn store_owing_every_drain(path: &Path) {
+        drop(SqliteBackend::open(path, Options::default()).unwrap());
+        let conn = Connection::open(path).unwrap();
+        let (receipts, events) = (state_store::REQUESTS_PREFIX, EVENTS.prefix);
+        conn.execute_batch(&format!(
+            "CREATE TABLE junk (b BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+             INSERT INTO junk SELECT zeroblob(8000) FROM n;
+             DROP TABLE junk;
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 63)
+             INSERT INTO latest (key, main, sub, value, create_main, create_sub, version)
+             SELECT CAST(printf('{receipts}old%03d', i) AS BLOB), 1, 0, CAST('{{}}' AS BLOB), 1, 0, 1 FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 63)
+             INSERT INTO latest (key, main, sub, value, create_main, create_sub, version)
+             SELECT CAST(printf('{events}old%03d', i) AS BLOB), 1, 0,
+                    CAST(CASE WHEN i < 4 THEN '{{}}' ELSE '{{\"data\":{{\"at\":1}}}}' END AS BLOB), 1, 0, 1 FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+             INSERT INTO versions (key, main, sub, value, version) SELECT CAST('old/' || i AS BLOB), 1, i, x'31', 1 FROM n"
+        ))
+        .unwrap();
+    }
+
+    /// What each drain has left to do, in [`Drain::ALL`]'s order.
+    #[allow(clippy::disallowed_methods)]
+    fn owed_work(path: &Path) -> [i64; 4] {
+        let conn = Connection::open(path).unwrap();
+        let count = |sql: String| conn.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let under = |prefix: &str| count(format!("SELECT count(*) FROM latest WHERE CAST(key AS TEXT) LIKE '{prefix}%'"));
+        [under(state_store::REQUESTS_PREFIX), under(EVENTS.prefix), count("SELECT count(*) FROM versions".into()), count("PRAGMA freelist_count".into())]
+    }
+
+    #[test_id(twfwowo)]
+    #[test]
+    fn every_drain_advances_on_a_slow_disk_in_holds_short_of_the_deadline_and_says_what_each_step_did() {
+        let dir = testkit::TempDir::new("sqlite-drain-every-slow");
+        let path = dir.path().join("s.db");
+        store_owing_every_drain(&path);
+        let before = owed_work(&path);
+        assert!(before.iter().all(|n| *n > 0), "every drain has work: {before:?}");
+        let clock = runtime::ports::VirtualClock::new(0);
+        let disk = clock.clone();
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            drain_probe: Some(Arc::new(move || {
+                disk.advance(INDEXED_LOOK_MS);
+            })),
+            clock: Arc::new(clock),
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        let (wall, mut pace) = (long_after(), Pace::default());
+        let passes: Vec<Passed> = (0..24).map(|_| b.0.drains.pass(&b.0.writer, &wall, false, &mut pace)).collect();
+        drop(b);
+        let held: Vec<u64> = passes.iter().flat_map(|p| p.steps.iter().map(|s| s.held_ms)).collect();
+        assert!(held.iter().all(|ms| u128::from(*ms) < REQUEST_DEADLINE.as_millis()), "{held:?}");
+        let left = owed_work(&path);
+        for (drain, (before, left)) in Drain::ALL.into_iter().zip(before.into_iter().zip(left)) {
+            assert!(left < before, "{}: {left} of {before} left", drain.name());
+            let reported: u64 = passes.iter().flat_map(|p| &p.steps).filter(|s| s.drain as usize == drain as usize).map(|s| s.rows).sum();
+            assert!(reported > 0, "{}: no row was reported", drain.name());
+        }
+        let first = &passes[0].steps[0];
+        assert_eq!((first.cut, first.rows), (Some(Cut::OutOfTime), 0), "a step that rolled back took nothing");
+        assert!(u128::from(first.held_ms) >= STEP_BUDGET.as_millis(), "{}", first.held_ms);
+        let lines: Vec<String> = passes.iter().filter_map(|p| p.slow_line(&path, 0)).collect();
+        assert!(lines.iter().any(|l| l.contains("could yield: no") && l.contains("receipts") && l.contains(" 1 rows")), "{lines:?}");
+    }
+
+    #[test_id(tdnwagm)]
+    #[test]
+    fn a_commit_queued_during_a_no_yield_pass_gets_the_writer_before_the_next_step() {
+        let dir = testkit::TempDir::new("sqlite-drain-admits");
+        let path = dir.path().join("s.db");
+        store_owing_every_drain(&path);
+        let (order_tx, order) = mpsc::channel();
+        let (stall, stalled, release) = stalling_at(1);
+        let order_drain = Mutex::new(order_tx.clone());
+        let order_commit = Mutex::new(order_tx);
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            // The commit's own inline drain probes too; only the pass's looks are of interest.
+            drain_probe: Some(Arc::new(move || {
+                if std::thread::current().name() == Some("test-drain") {
+                    let _ = lock(&order_drain).send("drain");
+                    stall();
+                }
+            })),
+            commit_probe: Some(Arc::new(move || {
+                let _ = lock(&order_commit).send("commit");
+                Ok(())
+            })),
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        let pass = {
+            let b = b.clone();
+            std::thread::Builder::new()
+                .name("test-drain".into())
+                .spawn(move || drop(b.0.drains.pass(&b.0.writer, &long_after(), false, &mut Pace::default())))
+                .unwrap()
+        };
+        stalled.recv_timeout(CAP).expect("the pass started");
+        let answered = committing(&b, "live/queued");
+        while b.commits_waiting() == 0 {
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        answered.recv_timeout(CAP).unwrap().unwrap();
+        pass.join().unwrap();
+        let order: Vec<&str> = order.try_iter().collect();
+        let commit = order.iter().position(|e| *e == "commit").expect("the commit ran");
+        assert!(order[commit..].contains(&"drain"), "the pass finished before the commit got the writer: {order:?}");
+    }
+
+    #[test_id(tztjatu)]
+    #[test]
+    fn an_events_step_removes_no_more_legacy_versions_than_its_batch_and_leaves_the_rest() {
+        let dir = testkit::TempDir::new("sqlite-drain-event-versions");
+        let path = dir.path().join("s.db");
+        store_owing_every_drain(&path);
+        #[allow(clippy::disallowed_methods)]
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "DELETE FROM versions;
+                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 39)
+                 INSERT INTO versions (key, main, sub, value, version)
+                 SELECT CAST(printf('{}old%03d', 4 + i % 4) AS BLOB), 1 + i, 0, x'31', 1 FROM n",
+                EVENTS.prefix
+            ))
+            .unwrap();
+        let b = SqliteBackend::open(&path, Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let now = long_after().now_ms();
+        let step = |drain, batch| b.0.drains.run_drain(drain, &mut b.0.writer.lock(), now, batch).rows;
+        assert_eq!(step(Drain::Events, 8), 8 + 8, "8 events and 8 of their 40 versions");
+        assert_eq!(owed_work(&path)[2], 32);
+        assert_eq!(step(Drain::Versions, 100), 32);
+        assert_eq!(owed_work(&path)[2], 0);
     }
 
     /// What one look at a running drain costs on the slow disk these tests simulate.
@@ -658,7 +822,7 @@ mod tests {
         let _turn = crate::writer::stamping_tests();
         let dir = testkit::TempDir::new(name);
         let path = dir.path().join("s.db");
-        store_owing_a_drain(&path);
+        store_owing_legacy_rows(&path, 400);
         let clock = runtime::ports::VirtualClock::new(0);
         let disk = clock.clone();
         let (held_tx, held) = mpsc::channel();
@@ -707,7 +871,7 @@ mod tests {
     #[test_id(tkcecli)]
     #[test]
     fn the_no_yield_pass_on_a_slow_disk_is_bounded_too() {
-        let passes = u64::from(MAX_YIELDS_IN_A_ROW) + 12;
+        let passes = u64::from(MAX_YIELDS_IN_A_ROW) + 4;
         let (holds, left) = drain_holds_on_a_slow_disk("sqlite-drain-slow-floor", true, passes);
         assert!(holds.iter().all(|h| *h < REQUEST_DEADLINE), "{holds:?}");
         assert!(left < 400, "no row was drained: {holds:?}");

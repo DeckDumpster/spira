@@ -454,8 +454,8 @@ pub struct Options {
     /// WAL bytes past which a restart is forced and waits out every read in flight; see
     /// [`restart_wal`]. The routine background reset starts at half of this.
     pub wal_line_bytes: u64,
-    /// Runs on the draining thread, holding the writer, as a drain pass starts and then every few
-    /// VM steps of its statements: the seam a test slows a drain with.
+    /// Runs on the draining thread, holding the writer, as a drain pass starts and, on the drain
+    /// thread, every few VM steps of its statements: the seam a test slows a drain with.
     pub drain_probe: Option<DrainProbe>,
     /// Drain on the store's own thread rather than inside the commit. For a process that outlives
     /// its commits: one that exits at once would leave their drains undone.
