@@ -1,8 +1,9 @@
 //! Wall time of every Dolt query and of every served request. One over the threshold appends a
 //! line to the slow-query log; watchtower's `--slow-query-check` turns the log into one
 //! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
-//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline, and its `content` verb
-//! is written `content:<subcommand>`. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
+//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. Its `content` or
+//! `journal` verb is written `<verb>:<subcommand>`, and a cut's ends `@<phase>`, the store phase
+//! open at the cut, when one was. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
@@ -199,10 +200,12 @@ pub fn push_gate_waits(sink: &spira_otel::metrics::MetricsSink) {
 /// What a request's slow-log line says beyond what the request is counted under.
 #[derive(Default)]
 pub struct Ending<'a> {
-    /// The `content` call, which the line's verb carries; counts and metrics do not.
+    /// The `content` or `journal` call, which the line's verb carries; counts and metrics do not.
     pub subcommand: Option<&'a str>,
     /// The request was abandoned at its deadline, so its time is not how long its work takes.
     pub cut: bool,
+    /// The innermost store phase still running at the cut.
+    pub open: Option<&'a str>,
 }
 
 pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64, ending: Ending) {
@@ -227,6 +230,10 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         None => verb,
     };
     if ending.cut {
+        let logged = match ending.open {
+            Some(open) => format!("{logged}@{open}"),
+            None => logged,
+        };
         // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
         write_line(&line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT));
     } else {

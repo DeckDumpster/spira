@@ -28,6 +28,7 @@ pub mod dated;
 pub mod durability;
 pub mod live;
 mod ask_since;
+mod drains;
 mod migrations;
 pub mod outbox;
 pub mod relayout;
@@ -35,6 +36,7 @@ pub mod relayout;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::TryLockError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -161,36 +163,35 @@ struct RestartTerms<'a> {
     clock: &'a dyn Clock,
     max_read_ms: u64,
     line: u64,
+    /// Counts the restarts queued for the writer.
+    queued: &'a AtomicUsize,
 }
 
-/// A TRUNCATE checkpoint that never waits for a reader under the writer mutex. Each attempt
-/// holds that mutex only for its own I/O, with the writer connection's timeout at zero, so a read
-/// in flight makes it `busy` at once and commits run between attempts. It polls for the readers
-/// to drain with `gate` held, so no new read starts meanwhile: for `GATE_HOLD` while the WAL
-/// holds at most `line` bytes, and past `line` until every read in flight has ended, so the WAL
-/// is bounded by `line` plus the commits of one `max_read_ms`. Commits never wait either way.
+/// A TRUNCATE checkpoint that never waits for a reader under the writer mutex. The first
+/// attempt queues for that mutex without the read gate; only if a reader makes it `busy` is
+/// `gate` taken, so no new read starts, and the attempt repeated while the readers drain: for
+/// `GATE_HOLD` while the WAL holds at most `line` bytes, and past `line` until every read in
+/// flight has ended, so the WAL is bounded by `line` plus the commits of one `max_read_ms`.
+/// Each attempt holds the mutex only for its own I/O, with the writer connection's timeout at
+/// zero, so commits run between attempts. Neither is ever waited for while the other is held:
+/// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
 /// The hold is timed on `clock`, the one the readers' deadlines run on.
 fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
-    let RestartTerms { clock, max_read_ms, line } = *terms;
+    let RestartTerms { clock, max_read_ms, line, queued } = *terms;
+    queued.fetch_add(1, Ordering::SeqCst);
+    let first = lock(writer);
+    queued.fetch_sub(1, Ordering::SeqCst);
+    let started = clock.now_ms();
+    let (mut pass, page_size) = truncate(&first)?;
+    drop(first);
+    if !pass.busy {
+        return Ok((pass, false));
+    }
     let mut forced = false;
     let mut forcing = None;
-    let started = clock.now_ms();
     let _gate = lock(gate);
     loop {
-        let (pass, page_size) = {
-            let w = lock(writer);
-            let pass = w
-                .conn
-                .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
-                .and_then(|mut s| s.query_row([], checkpoint_row))
-                .map_err(|e| e.to_string())?;
-            let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
-            (pass, page_size.max(0) as u64)
-        };
-        if !pass.busy {
-            return Ok((pass, forced));
-        }
         let held = clock.now_ms().saturating_sub(started);
         let wal_bytes = (pass.wal_frames.max(0) as u64).saturating_mul(page_size);
         if wal_bytes <= line {
@@ -205,7 +206,27 @@ fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -
             }
         }
         std::thread::sleep(RESTART_POLL);
+        let w = match writer.try_lock() {
+            Ok(w) => w,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => continue,
+        };
+        pass = truncate(&w)?.0;
+        if !pass.busy {
+            return Ok((pass, forced));
+        }
     }
+}
+
+/// One TRUNCATE attempt on the writer connection, and the page size its frame count is in.
+fn truncate(w: &Writer) -> std::result::Result<(Checkpoint, u64), String> {
+    let pass = w
+        .conn
+        .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
+        .and_then(|mut s| s.query_row([], checkpoint_row))
+        .map_err(|e| e.to_string())?;
+    let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+    Ok((pass, page_size.max(0) as u64))
 }
 
 /// One pass of the checkpointer's work, shared by its thread and the bench: PASSIVE when
@@ -287,6 +308,7 @@ struct Checkpointer {
     line: u64,
     wal: PathBuf,
     clock: Arc<dyn Clock>,
+    queued: AtomicUsize,
 }
 
 /// Whether a commit wakes the checkpointer. Crossing `early` wakes it once, not every commit
@@ -344,7 +366,7 @@ impl Checkpointer {
             wait = GAUGE_EVERY;
             if seen >= self.every || owed || size >= self.early {
                 let mut passive_done = None;
-                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line }, seen >= self.every, |done| {
+                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line, queued: &self.queued }, seen >= self.every, |done| {
                     passive_done = Some(done);
                     if done {
                         lock(&self.state).pending -= seen;
@@ -434,9 +456,18 @@ pub struct Options {
     /// WAL bytes past which a restart is forced and waits out every read in flight; see
     /// [`restart_wal`]. The routine background reset starts at half of this.
     pub wal_line_bytes: u64,
+    /// Runs on the draining thread, holding the writer, as a drain pass starts and then every few
+    /// steps of its statements: the seam a test slows a drain with.
+    pub drain_probe: Option<DrainProbe>,
+    /// Drain on the store's own thread rather than inside the commit. For a process that outlives
+    /// its commits: one that exits at once would leave their drains undone.
+    pub drain_on_own_thread: bool,
     /// Where the checkpointer reports its gauge; `None` reports nowhere.
     pub metrics: Option<spira_otel::metrics::MetricsSink>,
 }
+
+/// See [`Options::drain_probe`].
+pub type DrainProbe = Arc<dyn Fn() + Send + Sync>;
 
 /// See [`Options::commit_probe`].
 pub type CommitProbe = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -458,6 +489,8 @@ impl Default for Options {
             day_receipts: true,
             checkpoint_every: CHECKPOINT_EVERY,
             wal_line_bytes: WAL_LINE_BYTES,
+            drain_probe: None,
+            drain_on_own_thread: false,
             metrics: None,
         }
     }
@@ -525,24 +558,9 @@ struct Inner {
     /// Names the side file a failed commit could not clear: every commit is refused until a
     /// reopen trims it.
     unclear: Mutex<Option<String>>,
-    /// When the store first opened with receipts in day files (wall ms).
-    receipts_from_at: u64,
-    /// The main file holds no receipt left to drain.
-    drained: AtomicBool,
-    events_drained: AtomicBool,
-    /// The legacy `versions` table holds no row left to drain.
-    versions_drained: AtomicBool,
-    /// The file was created `auto_vacuum=INCREMENTAL`, so freed pages can be given back.
-    incremental: bool,
-    /// Wall ms before which the main file's oldest event is within the retention window.
-    events_due: AtomicU64,
-    /// Where an unfinished scan for the first stamped event resumes; the next commit continues it.
-    events_scan_from: Mutex<Option<Vec<u8>>>,
-    /// The first stamped event a finished scan found, with its key: the unstamped events before
-    /// it are as old as it is, so the next page need not scan again.
-    events_stamped: Mutex<Option<(Vec<u8>, u64)>>,
-    /// Rows the drains have examined since [`SqliteBackend::take_drain_rows`].
-    drain_rows: AtomicU64,
+    drains: Arc<drains::Drains>,
+    /// The thread that runs the drains; `None` when each commit runs its own.
+    drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The VM steps every range statement has taken since [`SqliteBackend::take_read_steps`].
     read_steps: AtomicU64,
     checkpointer: Arc<Checkpointer>,
@@ -561,6 +579,10 @@ impl Drop for Inner {
         lock(&self.checkpointer.state).stop = true;
         self.checkpointer.wake.notify_one();
         if let Some(t) = lock(&self.checkpoint_thread).take() {
+            let _ = t.join();
+        }
+        self.drains.stop();
+        if let Some(t) = lock(&self.drain_thread).take() {
             let _ = t.join();
         }
     }
@@ -1344,6 +1366,7 @@ impl SqliteBackend {
             line: opts.wal_line_bytes,
             wal: wal_of(path),
             clock: opts.clock.clone(),
+            queued: AtomicUsize::new(0),
         });
         let checkpoint_conn = connect(path)?;
         checkpoint_conn.busy_timeout(Duration::ZERO).map_err(db)?;
@@ -1359,6 +1382,34 @@ impl SqliteBackend {
                 .spawn(move || c.run(checkpoint_conn, w, g, &p, metrics, mr))
                 .map_err(|e| Error::Backend(format!("{}: the checkpointer: {e}", path.display())))?
         };
+        let drains = Arc::new(drains::Drains {
+            day_receipts: opts.day_receipts,
+            incremental,
+            receipts_from_at,
+            receipts_drained: AtomicBool::new(false),
+            events_drained: AtomicBool::new(false),
+            versions_drained: AtomicBool::new(false),
+            events_due: AtomicU64::new(events_due),
+            events_scan_from: Mutex::new(events_scan_from),
+            events_stamped: Mutex::new(events_stamped),
+            rows: AtomicU64::new(0),
+            probe: opts.drain_probe,
+            commits_waiting: AtomicUsize::new(0),
+            yielded: AtomicU64::new(0),
+            state: Default::default(),
+            wake: Condvar::new(),
+            wake_passed: Condvar::new(),
+        });
+        let drain_thread = opts
+            .drain_on_own_thread
+            .then(|| {
+                let (d, w, wall, p) = (drains.clone(), writer.clone(), opts.wall.clone(), path.to_path_buf());
+                std::thread::Builder::new()
+                    .name("sqlite-drain".into())
+                    .spawn(move || d.run(w, wall, p))
+                    .map_err(|e| Error::Backend(format!("{}: the drain thread: {e}", path.display())))
+            })
+            .transpose()?;
         let opened = SqliteBackend(Arc::new(Inner {
             checkpointer,
             checkpoint_thread: Mutex::new(Some(thread)),
@@ -1380,15 +1431,8 @@ impl SqliteBackend {
             commit_probe: opts.commit_probe,
             day_receipts: opts.day_receipts,
             unclear: Mutex::new(None),
-            receipts_from_at,
-            drained: AtomicBool::new(false),
-            events_drained: AtomicBool::new(false),
-            versions_drained: AtomicBool::new(false),
-            incremental,
-            events_due: AtomicU64::new(events_due),
-            events_scan_from: Mutex::new(events_scan_from),
-            events_stamped: Mutex::new(events_stamped),
-            drain_rows: AtomicU64::new(0),
+            drains,
+            drain_thread: Mutex::new(drain_thread),
             read_steps: AtomicU64::new(0),
             shm: File::open(format!("{}-shm", path.display())).ok(),
             last_commit: Mutex::new(CommitNote::default()),
@@ -1428,166 +1472,6 @@ impl SqliteBackend {
         cause
     }
 
-    /// Deletes up to [`DRAIN_PER_COMMIT`] receipts from the main file once all of them are a
-    /// day old: a key-range delete that writes no log entry and does not move the head. A
-    /// failure is retried by the next commit.
-    fn drain_receipts(&self, w: &mut Writer, now: u64) -> bool {
-        let due = self.0.receipts_from_at.saturating_add(state_store::REQUEST_TTL_SECS * 1_000);
-        if !self.0.day_receipts || now < due || self.0.drained.load(Ordering::SeqCst) {
-            return false;
-        }
-        let lo = state_store::REQUESTS_PREFIX.as_bytes();
-        let hi = successor(lo);
-        let drained = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let n = i64::try_from(DRAIN_PER_COMMIT).unwrap_or(i64::MAX);
-            let latest = exec(
-                &tx,
-                "DELETE FROM latest WHERE key IN (SELECT key FROM latest WHERE key >= ?1 AND key < ?2 LIMIT ?3)",
-                params![lo, hi, n],
-            )?;
-            let versions = exec(
-                &tx,
-                "DELETE FROM versions WHERE rowid IN
-                 (SELECT rowid FROM versions WHERE key >= ?1 AND key < ?2 LIMIT ?3)",
-                params![lo, hi, n],
-            )?;
-            tx.commit().map_err(db)?;
-            Ok::<bool, Error>(latest < DRAIN_PER_COMMIT && versions < DRAIN_PER_COMMIT)
-        })();
-        if drained == Ok(true) {
-            self.0.drained.store(true, Ordering::SeqCst);
-        }
-        true
-    }
-
-    /// Deletes up to [`DRAIN_PER_COMMIT`] rows of the legacy `versions` table, which nothing
-    /// reads: no log entry, the head unmoved. A failure is retried by the next commit.
-    fn drain_versions(&self, w: &mut Writer) -> bool {
-        if !self.0.day_receipts || self.0.versions_drained.load(Ordering::SeqCst) {
-            return false;
-        }
-        let drained = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let n = i64::try_from(DRAIN_PER_COMMIT).unwrap_or(i64::MAX);
-            let gone = exec(&tx, "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions LIMIT ?1)", params![n])?;
-            tx.commit().map_err(db)?;
-            Ok::<bool, Error>(gone < DRAIN_PER_COMMIT)
-        })();
-        if drained == Ok(true) {
-            self.0.versions_drained.store(true, Ordering::SeqCst);
-        }
-        true
-    }
-
-    /// Returns up to [`VACUUM_PAGES_PER_COMMIT`] free pages to the filesystem; a no-op on a file
-    /// created without `auto_vacuum=INCREMENTAL`. A failure is retried by the next commit.
-    fn reclaim_pages(&self, w: &mut Writer) -> bool {
-        if !self.0.day_receipts || !self.0.incremental {
-            return false;
-        }
-        let mut reclaimed = false;
-        let _ = (|| {
-            let free: i64 = w.conn.pragma_query_value(None, "freelist_count", |r| r.get(0))?;
-            if free == 0 {
-                return Ok(());
-            }
-            reclaimed = true;
-            let mut stmt = w.conn.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES_PER_COMMIT})"))?;
-            let mut rows = stmt.query([])?;
-            while rows.next()?.is_some() {}
-            Ok::<(), rusqlite::Error>(())
-        })();
-        reclaimed
-    }
-
-    /// Deletes up to [`DRAIN_PER_COMMIT`] events from the main file, oldest first, while they are
-    /// older than the retention window: no log entry, the head unmoved. A failure is retried by
-    /// the next commit.
-    fn drain_events(&self, w: &mut Writer, now: u64) -> bool {
-        if !self.0.day_receipts || self.0.events_drained.load(Ordering::SeqCst) || now < self.0.events_due.load(Ordering::SeqCst) {
-            return false;
-        }
-        let rows_before = self.0.drain_rows.load(Ordering::Relaxed);
-        let cutoff = now.saturating_sub(state_store::gc::EVENT_WINDOW_MS);
-        let lo = EVENTS.prefix.as_bytes();
-        let hi = successor(lo);
-        let outcome = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let page = event_page(&tx, lo, hi.as_deref(), DRAIN_PER_COMMIT)?;
-            self.0.drain_rows.fetch_add(page.len() as u64, Ordering::Relaxed);
-            if page.is_empty() {
-                return Ok::<Drain, Error>(Drain::Empty);
-            }
-            let unstamped_age = match page.iter().find_map(|(_, v)| recorded_at(v)) {
-                Some(at) => Some(at),
-                None if page.len() < DRAIN_PER_COMMIT => None,
-                None if lock(&self.0.events_stamped).as_ref().is_some_and(|(k, _)| page[page.len() - 1].0 < *k) => {
-                    lock(&self.0.events_stamped).as_ref().map(|(_, at)| *at)
-                }
-                None => {
-                    let resume = lock(&self.0.events_scan_from).clone().unwrap_or_else(|| {
-                        let mut c = page[page.len() - 1].0.clone();
-                        c.push(0);
-                        c
-                    });
-                    match first_stamped_from(&tx, resume, hi.as_deref(), DRAIN_PER_COMMIT, &self.0.drain_rows)? {
-                        Scan::Found(k, at) => {
-                            set_stamped_found(&tx, &k, at)?;
-                            *lock(&self.0.events_stamped) = Some((k, at));
-                            Some(at)
-                        }
-                        Scan::NoneLeft => None,
-                        Scan::Spent(cursor) => {
-                            set_scan_from(&tx, Some(&cursor))?;
-                            tx.commit().map_err(db)?;
-                            *lock(&self.0.events_scan_from) = Some(cursor);
-                            return Ok(Drain::More);
-                        }
-                    }
-                }
-            };
-            let had_cursor = lock(&self.0.events_scan_from).is_some();
-            if had_cursor {
-                set_scan_from(&tx, None)?;
-            }
-            let mut last = None;
-            let mut blocked_at = None;
-            for (k, v) in &page {
-                let Some(at) = recorded_at(v).or(unstamped_age) else {
-                    blocked_at = Some(now.saturating_add(dated::DAY_MS));
-                    break;
-                };
-                if at >= cutoff {
-                    blocked_at = Some(at.saturating_add(state_store::gc::EVENT_WINDOW_MS));
-                    break;
-                }
-                last = Some(k);
-            }
-            if let Some(last) = last {
-                exec(&tx, "DELETE FROM latest WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
-                exec(&tx, "DELETE FROM versions WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
-            }
-            if let Some(due) = blocked_at {
-                set_meta(&tx, EVENTS_DUE, due.max(now.saturating_add(1)))?;
-            }
-            tx.commit().map_err(db)?;
-            if had_cursor {
-                *lock(&self.0.events_scan_from) = None;
-            }
-            Ok(match blocked_at {
-                Some(due) => Drain::Waiting(due),
-                None => Drain::More,
-            })
-        })();
-        match outcome {
-            Ok(Drain::Empty) => self.0.events_drained.store(true, Ordering::SeqCst),
-            Ok(Drain::Waiting(due)) => self.0.events_due.store(due.max(now.saturating_add(1)), Ordering::SeqCst),
-            Ok(Drain::More) | Err(_) => {}
-        }
-        self.0.drain_rows.load(Ordering::Relaxed) > rows_before
-    }
-
     /// The writer connection's `synchronous` setting: 1 is NORMAL, 2 is FULL.
     /// The VM steps the range reads have taken since the last call, and resets the count: how
     /// many rows a list read, for a test that holds a page to O(page).
@@ -1595,9 +1479,19 @@ impl SqliteBackend {
         self.0.read_steps.swap(0, Ordering::Relaxed)
     }
 
+    /// Commits blocked on the writer now.
+    pub fn commits_waiting(&self) -> usize {
+        self.0.drains.commits_waiting.load(Ordering::SeqCst)
+    }
+
+    /// Drain passes that gave the writer up to a waiting commit.
+    pub fn drains_yielded(&self) -> u64 {
+        self.0.drains.yielded.load(Ordering::SeqCst)
+    }
+
     /// The rows the drains have examined since the last call, and resets the count.
     pub fn take_drain_rows(&self) -> u64 {
-        self.0.drain_rows.swap(0, Ordering::Relaxed)
+        self.0.drains.rows.swap(0, Ordering::Relaxed)
     }
 
     /// How many schema migrations this store has applied (`PRAGMA user_version`).
@@ -1706,7 +1600,7 @@ impl SqliteBackend {
     /// One restart of the WAL as the checkpointer runs it, past `line` WAL bytes: the read gate held while readers drain.
     pub fn restart_wal_now(&self, line: u64) -> std::result::Result<(Checkpoint, bool), String> {
         let inner = &self.0;
-        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line };
+        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line, queued: &inner.checkpointer.queued };
         restart_wal(&inner.writer, &inner.read_gate, &terms)
     }
 
@@ -2346,7 +2240,9 @@ impl Backend for SqliteBackend {
 
     fn commit(&self, expect: u64, batch: &[Write]) -> Result<u64> {
         let waiting = Instant::now();
+        self.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
         let mut w = phases::time(Phase::WriterWait, || lock(&self.0.writer));
+        self.0.drains.commits_waiting.fetch_sub(1, Ordering::SeqCst);
         let writer_wait = waiting.elapsed();
         let head = self.0.head.load(Ordering::SeqCst);
         if head != expect {
@@ -2521,10 +2417,11 @@ impl Backend for SqliteBackend {
                 }
             }
         }
-        drained |= self.drain_receipts(&mut w, now);
-        drained |= self.drain_events(&mut w, now);
-        drained |= self.drain_versions(&mut w);
-        drained |= self.reclaim_pages(&mut w);
+        if lock(&self.0.drain_thread).is_some() {
+            self.0.drains.owe();
+        } else {
+            drained |= self.0.drains.pass(&mut w, now, false).drained;
+        }
         if drained {
             draining.confirm();
         }
@@ -2918,7 +2815,7 @@ mod tests {
         conn.busy_timeout(Duration::ZERO).unwrap();
         let mut counts = PassCounts::default();
         let restart = |clock: &ReleasingClock, counts: &mut PassCounts| {
-            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line };
+            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line, queued: &b.0.checkpointer.queued };
             let (pass, forced) = checkpoint_step(&conn, &b.0.writer, &b.0.read_gate, &terms, false, |_| {}).unwrap();
             counts.record(&pass, forced);
         };
