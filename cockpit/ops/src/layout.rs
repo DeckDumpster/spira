@@ -1627,6 +1627,30 @@ mod tests {
         assert!(pane_writes(&calls).is_empty(), "{calls:?}");
     }
 
+    #[test_id(t68gges)]
+    #[test]
+    fn ensure_rewrites_each_unset_or_differing_change_hook_and_then_touches_the_stamp() {
+        let dir = testkit::TempDir::new("layout-ensure-hooks");
+        let want = cockpit_hooks::command(dir.path());
+        let elsewhere = cockpit_hooks::command(&dir.join("another-run"));
+        let listing: String = cockpit_hooks::HOOKS
+            .iter()
+            .map(|(hook, _)| match *hook {
+                "session-renamed" => format!("{hook}[0] {elsewhere}\n"),
+                "window-layout-changed" => format!("{hook}\n"),
+                _ => format!("{hook}[0] {want}\n"),
+            })
+            .collect();
+        let fake = FakeTmux::new(&dir).answer("list-panes -a", &format!("{HOOKS_MARK}\n{listing}"));
+        let mut conf = conf_with("", "");
+        conf.run = dir.path().to_path_buf();
+        fs::write(conf.down_marker(), "").unwrap();
+        let me = std::env::current_exe().unwrap();
+        Layout { tmux: fake.tmux(), conf }.ensure(&me, &me).unwrap();
+        assert_eq!(fake.calls()[1..], [format!("set-hook -g session-renamed {want}"), format!("set-hook -gw window-layout-changed {want}")]);
+        assert!(cockpit_hooks::stamp(dir.path()).is_file(), "the fake runs no hook, so only ensure can have touched it");
+    }
+
     fn healthy_rows() -> Vec<PaneRow> {
         let text = format!(
             "{}\n{}\n{}\n",
