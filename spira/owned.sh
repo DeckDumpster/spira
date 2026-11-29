@@ -51,12 +51,15 @@ _owned_user="${USER:-$(id -un 2>/dev/null || true)}"
 # $SPIRA_INSTANCE, so this reads them directly rather than re-deriving inst_name/
 # inst_watch_name in bash a second time (law-prefer-the-real-dependency).
 declare -a _OWNED_UNIT_NAMES=() _OWNED_UNBUILT_NAMES=()
+# Captured first: a failure inside <(...) is invisible, and reads as a box that owns no units.
+_owned_manifest="$(units-install --list-manifest)" || {
+    printf 'owned.sh: units-install --list-manifest failed\n' >&2; exit 1; }
 while IFS=' ' read -r _kind _name; do
     case "$_kind" in
         unit)    _OWNED_UNIT_NAMES+=("$_name") ;;
         unbuilt) _OWNED_UNBUILT_NAMES+=("$_name") ;;
     esac
-done < <(units-install --list-manifest) || exit 1
+done <<< "$_owned_manifest"
 
 # UNION IN EVERY TEMPLATE units-install COULD EVER INSTALL FOR THIS INSTANCE (sp-da4y0).
 # `--list-manifest` reflects this box's CURRENT resolution of conditional inputs (e.g.
@@ -79,14 +82,16 @@ _owned_known_union=" "
 for _ou_n in "${_OWNED_UNIT_NAMES[@]+"${_OWNED_UNIT_NAMES[@]}"}"; do
     _owned_known_union="$_owned_known_union$_ou_n "
 done
+_owned_union="$(units-install --list-manifest-union)" || {
+    printf 'owned.sh: units-install --list-manifest-union failed\n' >&2; exit 1; }
 while IFS=' ' read -r _kind _name; do
     [ "$_kind" = unit ] || continue
     case "$_owned_known_union" in
         *" $_name "*) ;;
         *) _OWNED_UNIT_NAMES+=("$_name"); _owned_known_union="$_owned_known_union$_name " ;;
     esac
-done < <(units-install --list-manifest-union) || exit 1
-unset _owned_known_union _ou_n
+done <<< "$_owned_union"
+unset _owned_manifest _owned_union _owned_known_union _ou_n
 
 # ---------------------------------------------------------------------------
 # LIST: kind|id|location|phase|retention
