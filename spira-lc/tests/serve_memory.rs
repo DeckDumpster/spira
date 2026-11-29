@@ -183,6 +183,16 @@ fn the_ready_line_is_written_once_the_accept_thread_runs() {
     assert!(names.iter().any(|n| n == "lc-accept"), "ready was said before the accept thread ran; threads: {}", names.join(", "));
 }
 
+#[test_id(telf9ws)]
+#[test]
+fn the_server_drains_its_store_on_a_thread_of_its_own() {
+    let Server { mut child, pid, .. } = start_server(None);
+    let names = thread_names(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(names.iter().any(|n| n == "sqlite-drain"), "threads: {}", names.join(", "));
+}
+
 /// A cap on a wait for the fixture's own signal.
 const CAP: Duration = Duration::from_secs(30);
 

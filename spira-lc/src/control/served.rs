@@ -87,8 +87,10 @@ fn backend_at(path: &str, opts: Options) -> Result<Served, String> {
     Ok(backend)
 }
 
-fn served_options(history_bytes: usize, wal_line_bytes: u64, max_read_ms: u64, metrics: Option<spira_otel::metrics::MetricsSink>) -> Options {
-    Options { history_bytes, wal_line_bytes, max_read_ms, wall: Arc::new(Wall), metrics, readers: READERS, drain_on_own_thread: true, ..Options::default() }
+/// `serving` is lc-serve, which outlives its commits and so drains off them; any other opener
+/// may exit as soon as it has committed.
+fn served_options(serving: bool, history_bytes: usize, wal_line_bytes: u64, max_read_ms: u64, metrics: Option<spira_otel::metrics::MetricsSink>) -> Options {
+    Options { history_bytes, wal_line_bytes, max_read_ms, wall: Arc::new(Wall), metrics, readers: READERS, drain_on_own_thread: serving, ..Options::default() }
 }
 
 fn open(path: &str) -> Result<Store<Served>, String> {
@@ -97,7 +99,7 @@ fn open(path: &str) -> Result<Store<Served>, String> {
     let max_read_ms = max_read_ms()?;
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
     let metrics = Some(spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", std::time::Duration::from_millis(250)));
-    let backend = backend_at(path, served_options(history_bytes, wal_line_bytes, max_read_ms, metrics))?;
+    let backend = backend_at(path, served_options(crate::plan::serving(), history_bytes, wal_line_bytes, max_read_ms, metrics))?;
     let floor = lock_floor_ms()?;
     let ports = Ports {
         mono: Arc::new(MonotonicClock::new()),
@@ -430,7 +432,7 @@ mod tests {
                     probe_clock.0.fetch_add(150, Ordering::SeqCst);
                 }
             })),
-            ..served_options(1 << 20, 8 << 20, 100, None)
+            ..served_options(false, 1 << 20, 8 << 20, 100, None)
         };
         let backend = backend_at(path.to_str().unwrap(), opts).unwrap();
         let vclock = runtime::ports::VirtualClock::new(0);
@@ -468,7 +470,7 @@ mod tests {
                     let _ = released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10));
                 }
             })),
-            ..served_options(1 << 20, 8 << 20, testkit::LOADED_HOST_MAX_READ_MS, None)
+            ..served_options(true, 1 << 20, 8 << 20, testkit::LOADED_HOST_MAX_READ_MS, None)
         };
         let backend = backend_at(path.to_str().unwrap(), opts).unwrap();
         let clock = runtime::ports::VirtualClock::new(0);
@@ -523,7 +525,7 @@ mod tests {
         let toml = spira_config::process::fixture_toml(dir.path(), &[]);
         let doc = spira_config::validate(&std::fs::read_to_string(toml).unwrap()).unwrap();
         let declared = doc.spira.as_ref().unwrap().get_u64("SPIRA_LC_MAX_READ_MS").unwrap().expect("the fixture declares the key");
-        let opts = served_options(1, 1, nonzero_read_limit(declared).unwrap(), None);
+        let opts = served_options(false, 1, 1, nonzero_read_limit(declared).unwrap(), None);
         assert_eq!(opts.max_read_ms, testkit::LOADED_HOST_MAX_READ_MS);
     }
 

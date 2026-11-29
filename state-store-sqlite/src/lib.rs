@@ -163,50 +163,35 @@ struct RestartTerms<'a> {
     clock: &'a dyn Clock,
     max_read_ms: u64,
     line: u64,
+    /// Counts the restarts queued for the writer.
+    queued: &'a AtomicUsize,
 }
 
-/// A TRUNCATE checkpoint that never waits for a reader under the writer mutex, nor for that
-/// mutex under the gate: a writer held past the hold's bound gives the pass up, reported busy
-/// with no frame counts. Each attempt
-/// holds that mutex only for its own I/O, with the writer connection's timeout at zero, so a read
-/// in flight makes it `busy` at once and commits run between attempts. It polls for the readers
-/// to drain with `gate` held, so no new read starts meanwhile: for `GATE_HOLD` while the WAL
-/// holds at most `line` bytes, and past `line` until every read in flight has ended, so the WAL
-/// is bounded by `line` plus the commits of one `max_read_ms`. Commits never wait either way.
+/// A TRUNCATE checkpoint that never waits for a reader under the writer mutex. The first
+/// attempt queues for that mutex without the read gate; only if a reader makes it `busy` is
+/// `gate` taken, so no new read starts, and the attempt repeated while the readers drain: for
+/// `GATE_HOLD` while the WAL holds at most `line` bytes, and past `line` until every read in
+/// flight has ended, so the WAL is bounded by `line` plus the commits of one `max_read_ms`.
+/// Each attempt holds the mutex only for its own I/O, with the writer connection's timeout at
+/// zero, so commits run between attempts. Neither is ever waited for while the other is held:
+/// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
 /// The hold is timed on `clock`, the one the readers' deadlines run on.
 fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
-    let RestartTerms { clock, max_read_ms, line } = *terms;
+    let RestartTerms { clock, max_read_ms, line, queued } = *terms;
+    queued.fetch_add(1, Ordering::SeqCst);
+    let first = lock(writer);
+    queued.fetch_sub(1, Ordering::SeqCst);
+    let started = clock.now_ms();
+    let (mut pass, page_size) = truncate(&first)?;
+    drop(first);
+    if !pass.busy {
+        return Ok((pass, false));
+    }
     let mut forced = false;
     let mut forcing = None;
-    let started = clock.now_ms();
     let _gate = lock(gate);
     loop {
-        let w = match writer.try_lock() {
-            Ok(w) => w,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                let bound = if forced { max_read_ms } else { (GATE_HOLD.as_millis() as u64).min(max_read_ms) };
-                if clock.now_ms().saturating_sub(started) >= bound {
-                    return Ok((Checkpoint { busy: true, wal_frames: -1, checkpointed: -1 }, forced));
-                }
-                std::thread::sleep(RESTART_POLL);
-                continue;
-            }
-        };
-        let (pass, page_size) = {
-            let pass = w
-                .conn
-                .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
-                .and_then(|mut s| s.query_row([], checkpoint_row))
-                .map_err(|e| e.to_string())?;
-            let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
-            drop(w);
-            (pass, page_size.max(0) as u64)
-        };
-        if !pass.busy {
-            return Ok((pass, forced));
-        }
         let held = clock.now_ms().saturating_sub(started);
         let wal_bytes = (pass.wal_frames.max(0) as u64).saturating_mul(page_size);
         if wal_bytes <= line {
@@ -221,7 +206,27 @@ fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -
             }
         }
         std::thread::sleep(RESTART_POLL);
+        let w = match writer.try_lock() {
+            Ok(w) => w,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => continue,
+        };
+        pass = truncate(&w)?.0;
+        if !pass.busy {
+            return Ok((pass, forced));
+        }
     }
+}
+
+/// One TRUNCATE attempt on the writer connection, and the page size its frame count is in.
+fn truncate(w: &Writer) -> std::result::Result<(Checkpoint, u64), String> {
+    let pass = w
+        .conn
+        .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
+        .and_then(|mut s| s.query_row([], checkpoint_row))
+        .map_err(|e| e.to_string())?;
+    let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+    Ok((pass, page_size.max(0) as u64))
 }
 
 /// One pass of the checkpointer's work, shared by its thread and the bench: PASSIVE when
@@ -303,6 +308,7 @@ struct Checkpointer {
     line: u64,
     wal: PathBuf,
     clock: Arc<dyn Clock>,
+    queued: AtomicUsize,
 }
 
 /// Whether a commit wakes the checkpointer. Crossing `early` wakes it once, not every commit
@@ -360,7 +366,7 @@ impl Checkpointer {
             wait = GAUGE_EVERY;
             if seen >= self.every || owed || size >= self.early {
                 let mut passive_done = None;
-                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line }, seen >= self.every, |done| {
+                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line, queued: &self.queued }, seen >= self.every, |done| {
                     passive_done = Some(done);
                     if done {
                         lock(&self.state).pending -= seen;
@@ -1360,6 +1366,7 @@ impl SqliteBackend {
             line: opts.wal_line_bytes,
             wal: wal_of(path),
             clock: opts.clock.clone(),
+            queued: AtomicUsize::new(0),
         });
         let checkpoint_conn = connect(path)?;
         checkpoint_conn.busy_timeout(Duration::ZERO).map_err(db)?;
@@ -1391,6 +1398,7 @@ impl SqliteBackend {
             yielded: AtomicU64::new(0),
             state: Default::default(),
             wake: Condvar::new(),
+            wake_passed: Condvar::new(),
         });
         let drain_thread = opts
             .drain_on_own_thread
@@ -1592,7 +1600,7 @@ impl SqliteBackend {
     /// One restart of the WAL as the checkpointer runs it, past `line` WAL bytes: the read gate held while readers drain.
     pub fn restart_wal_now(&self, line: u64) -> std::result::Result<(Checkpoint, bool), String> {
         let inner = &self.0;
-        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line };
+        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line, queued: &inner.checkpointer.queued };
         restart_wal(&inner.writer, &inner.read_gate, &terms)
     }
 
@@ -2412,7 +2420,7 @@ impl Backend for SqliteBackend {
         if lock(&self.0.drain_thread).is_some() {
             self.0.drains.owe();
         } else {
-            drained |= self.0.drains.pass(&mut w, now, false);
+            drained |= self.0.drains.pass(&mut w, now, false).drained;
         }
         if drained {
             draining.confirm();
@@ -2807,7 +2815,7 @@ mod tests {
         conn.busy_timeout(Duration::ZERO).unwrap();
         let mut counts = PassCounts::default();
         let restart = |clock: &ReleasingClock, counts: &mut PassCounts| {
-            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line };
+            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line, queued: &b.0.checkpointer.queued };
             let (pass, forced) = checkpoint_step(&conn, &b.0.writer, &b.0.read_gate, &terms, false, |_| {}).unwrap();
             counts.record(&pass, forced);
         };

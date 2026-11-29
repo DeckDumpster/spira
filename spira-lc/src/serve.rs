@@ -367,6 +367,9 @@ pub fn run(args: &[String]) -> i32 {
 
     startup.mark("config");
 
+    // Before the store opens: this process's writes stamp in-process, and its drains run off its commits.
+    crate::plan::serve_here();
+
     // With SPIRA_LC_STORE_PATH set the control store is opened here, once, so a store that
     // cannot be opened stops the service instead of failing every request it would serve.
     let control = match crate::control::served::configured() {
@@ -413,7 +416,6 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     stop_on_sigterm();
-    crate::plan::serve_here();
     crate::settle::install();
     startup.mark("plan");
     match crate::plan::read_watermark() {

@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// What one pass did: whether any drain had work, and whether it gave the writer up.
+pub(crate) struct Passed {
+    pub(crate) drained: bool,
+    gave_up: bool,
+}
+
 pub(crate) struct Drains {
     pub(crate) day_receipts: bool,
     /// The file was created `auto_vacuum=INCREMENTAL`, so freed pages can be given back.
@@ -26,13 +32,19 @@ pub(crate) struct Drains {
     pub(crate) yielded: AtomicU64,
     pub(crate) state: Mutex<DrainState>,
     pub(crate) wake: Condvar,
+    pub(crate) wake_passed: Condvar,
 }
 
 #[derive(Default)]
 pub(crate) struct DrainState {
     owed: bool,
     stop: bool,
+    passes: u64,
 }
+
+/// Passes in a row that may give the writer up. The next one keeps it to the end, so commits
+/// that never stop arriving cannot keep the drains from ever finishing.
+const MAX_YIELDS_IN_A_ROW: u32 = 8;
 
 /// A pass that holds the writer longer than this says which drain the time went to.
 const SLOW_PASS: Duration = Duration::from_millis(500);
@@ -41,32 +53,39 @@ const SLOW_PASS: Duration = Duration::from_millis(500);
 const PROGRESS_STEPS_PER_LOOK: i32 = 100;
 
 impl Drains {
-    /// Every drain once, in turn; true when any of them had work. With `yields`, the running
-    /// statement is ended, and the rest are left, once a commit waits for the writer.
-    pub(crate) fn pass(self: &Arc<Self>, w: &mut Writer, now: u64, yields: bool) -> bool {
+    /// Every drain once, in turn. With `yields`, the running statement is ended, and the rest
+    /// are left, once a commit waits for the writer.
+    pub(crate) fn pass(self: &Arc<Self>, w: &mut Writer, now: u64, yields: bool) -> Passed {
         if let Some(probe) = &self.probe {
             probe();
         }
         let me = self.clone();
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let ended = gave_up.clone();
         w.conn.progress_handler(
             PROGRESS_STEPS_PER_LOOK,
             Some(move || {
                 if let Some(probe) = &me.probe {
                     probe();
                 }
-                yields && me.wanted()
+                let end = yields && me.wanted();
+                if end {
+                    ended.store(true, Ordering::SeqCst);
+                }
+                end
             }),
         );
         let drains: [&dyn Fn(&mut Writer) -> bool; 4] = [&|w| self.drain_receipts(w, now), &|w| self.drain_events(w, now), &|w| self.drain_versions(w), &|w| self.reclaim_pages(w)];
         let mut drained = false;
         for drain in drains {
             if yields && self.wanted() {
+                gave_up.store(true, Ordering::SeqCst);
                 break;
             }
             drained |= drain(w);
         }
         w.conn.progress_handler(0, None::<fn() -> bool>);
-        drained
+        Passed { drained, gave_up: gave_up.load(Ordering::SeqCst) }
     }
 
     fn wanted(&self) -> bool {
@@ -79,6 +98,14 @@ impl Drains {
         self.wake.notify_one();
     }
 
+    /// Waits until the drain thread has finished more than `after` passes; the count then, or
+    /// `None` once `cap` passes without one.
+    #[cfg(test)]
+    fn await_pass(&self, after: u64, cap: Duration) -> Option<u64> {
+        let (s, _) = self.wake_passed.wait_timeout_while(lock(&self.state), cap, |s| s.passes <= after).unwrap_or_else(|p| p.into_inner());
+        (s.passes > after).then_some(s.passes)
+    }
+
     pub(crate) fn stop(&self) {
         lock(&self.state).stop = true;
         self.wake.notify_one();
@@ -86,6 +113,7 @@ impl Drains {
 
     /// Runs on the drain thread until [`Drains::stop`]: one pass for the commits since the last.
     pub(crate) fn run(self: Arc<Self>, writer: Arc<Mutex<Writer>>, wall: Arc<dyn Clock>, path: PathBuf) {
+        let mut in_a_row = 0;
         loop {
             {
                 let mut s = lock(&self.state);
@@ -99,11 +127,15 @@ impl Drains {
             }
             let mut w = lock(&writer);
             let began = std::time::Instant::now();
-            self.pass(&mut w, wall.now_ms(), true);
-            if self.wanted() {
+            if self.pass(&mut w, wall.now_ms(), in_a_row < MAX_YIELDS_IN_A_ROW).gave_up {
+                in_a_row += 1;
                 self.yielded.fetch_add(1, Ordering::SeqCst);
+            } else {
+                in_a_row = 0;
             }
             drop(w);
+            lock(&self.state).passes += 1;
+            self.wake_passed.notify_all();
             let held = began.elapsed();
             if held >= SLOW_PASS {
                 eprintln!("sqlite-drain: {}: a drain pass held the writer {} ms", path.display(), held.as_millis());
@@ -304,11 +336,16 @@ mod tests {
     fn store_owing_a_drain(path: &Path) {
         drop(SqliteBackend::open(path, Options::default()).unwrap());
         let conn = Connection::open(path).unwrap();
-        conn.execute_batch(
+        conn.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
              INSERT INTO versions (key, main, sub, value, version) SELECT CAST('old/' || i AS BLOB), 1, i, x'31', 1 FROM n",
+            [],
         )
         .unwrap();
+    }
+
+    fn legacy_rows(path: &Path) -> i64 {
+        Connection::open(path).unwrap().query_row("SELECT count(*) FROM versions", [], |r| r.get(0)).unwrap()
     }
 
     fn committing(b: &SqliteBackend, key: &'static str) -> mpsc::Receiver<Result<u64>> {
@@ -355,33 +392,56 @@ mod tests {
         let first = committing(&b, "live/1");
         stalled.recv_timeout(CAP).expect("a drain statement is running");
         let second = committing(&b, "live/2");
-        let began = std::time::Instant::now();
-        while b.commits_waiting() == 0 && began.elapsed() < CAP {
+        while b.commits_waiting() == 0 {
+            assert!(second.try_recv().is_err(), "the second commit got past a drain that holds the writer");
             std::thread::yield_now();
         }
         release.send(()).unwrap();
         first.recv_timeout(CAP).unwrap().unwrap();
         second.recv_timeout(CAP).unwrap().unwrap();
         assert_eq!(b.drains_yielded(), 1, "the running statement was ended for the commit");
+        b.0.drains.await_pass(1, CAP).expect("the second commit owes a pass");
+        assert_eq!(legacy_rows(&path), 0, "a later pass redoes what the ended statement rolled back");
     }
 
-    #[test_id(t538jiy)]
+    #[test_id(ti418hm)]
     #[test]
-    fn a_wal_restart_that_cannot_take_the_writer_gives_up_and_leaves_reads_answering() {
+    fn commits_that_never_stop_waiting_cannot_keep_the_drain_from_finishing() {
+        let dir = testkit::TempDir::new("sqlite-drain-floor");
+        let path = dir.path().join("s.db");
+        store_owing_a_drain(&path);
+        let b = open_served(&path, Arc::new(|| {}));
+        b.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
+        for pass in 0..u64::from(MAX_YIELDS_IN_A_ROW) {
+            committing(&b, "live/yielding").recv_timeout(CAP).unwrap().unwrap();
+            b.0.drains.await_pass(pass, CAP).unwrap();
+        }
+        assert_eq!((legacy_rows(&path), b.drains_yielded()), (400, u64::from(MAX_YIELDS_IN_A_ROW)));
+        committing(&b, "live/kept").recv_timeout(CAP).unwrap().unwrap();
+        b.0.drains.await_pass(u64::from(MAX_YIELDS_IN_A_ROW), CAP).unwrap();
+        assert_eq!(legacy_rows(&path), 0);
+    }
+
+    #[test_id(tc5t6pq)]
+    #[test]
+    fn a_wal_restart_queued_behind_a_held_writer_leaves_reads_answering_and_then_restarts() {
         let dir = testkit::TempDir::new("sqlite-restart-writer-held");
         let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
         committing(&b, "live/1").recv_timeout(CAP).unwrap().unwrap();
         let writer = lock(&b.0.writer);
-        let (done, restarted) = mpsc::channel();
         let other = b.clone();
-        let thread = std::thread::spawn(move || done.send(other.restart_wal_now(WAL_LINE_BYTES)));
-        let out = restarted.recv_timeout(CAP);
-        if out.is_ok() {
-            assert!(b.get("live/1", b.head().unwrap()).unwrap().is_some(), "a read answers with the writer still held");
+        let restart = std::thread::spawn(move || other.restart_wal_now(WAL_LINE_BYTES));
+        while b.0.checkpointer.queued.load(Ordering::SeqCst) == 0 {
+            assert!(!restart.is_finished(), "the restart ended without ever queueing for the writer");
+            std::thread::yield_now();
         }
+        let (done, answered) = mpsc::channel();
+        let reader = b.clone();
+        std::thread::spawn(move || done.send(reader.get("live/1", reader.head().unwrap()).map(|v| v.is_some())));
+        let read = answered.recv_timeout(CAP);
         drop(writer);
-        thread.join().unwrap().unwrap();
-        let (pass, _) = out.expect("the restart gave up while the writer was held").unwrap();
-        assert!(pass.busy, "{pass:?}");
+        let (pass, _) = restart.join().unwrap().unwrap();
+        assert!(read.expect("a read answers while the restart waits for the writer").unwrap());
+        assert!(!pass.busy, "the restart ran once the writer was free: {pass:?}");
     }
 }
