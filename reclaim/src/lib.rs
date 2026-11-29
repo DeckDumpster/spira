@@ -1,4 +1,5 @@
-//! Lossless reclamation of idle tmp directories and the shared compilation cache. Everything removed here is rebuildable.
+//! Lossless reclamation of idle tmp directories and the shared compilation cache, and the read of what git
+//! maintenance would find to do. Everything removed here is rebuildable.
 
 #[cfg(test)]
 #[macro_use]
@@ -166,6 +167,66 @@ pub fn trim_selection<P: Clone>(files: &[(u64, u64, P)], cap_bytes: u64) -> Vec<
         out.push(p.clone());
     }
     out
+}
+
+/// What `git maintenance` has to work on in one repo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backlog {
+    pub loose: u64,
+    /// Packs written since the `multi-pack-index`; all of them when there is none.
+    pub unindexed_packs: u64,
+}
+
+fn at<T>(path: &Path, r: std::io::Result<T>) -> Result<T, String> {
+    r.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn if_present<T>(path: &Path, r: std::io::Result<T>) -> Result<Option<T>, String> {
+    match r {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => at(path, r).map(Some),
+    }
+}
+
+fn object_dir(checkout: &Path) -> Result<PathBuf, String> {
+    // Also refuses an empty path, which would otherwise join to the working directory's own `.git`.
+    at(checkout, fs::metadata(checkout))?;
+    let dot_git = checkout.join(".git");
+    if if_present(&dot_git, fs::metadata(&dot_git))?.is_none() {
+        return Ok(checkout.join("objects"));
+    }
+    // A pointer `git_dirs` cannot follow lands on a directory with no `objects/pack`, which the caller refuses.
+    let (_, common) = spira_config::git_refs::git_dirs(checkout).ok_or_else(|| format!("{}: names no git directory", dot_git.display()))?;
+    Ok(common.join("objects"))
+}
+
+/// Reads the repo's object directory; starts no program.
+pub fn git_backlog(checkout: &Path) -> Result<Backlog, String> {
+    let objects = object_dir(checkout)?;
+    let pack = objects.join("pack");
+    let midx = pack.join("multi-pack-index");
+    let entries = at(&pack, fs::read_dir(&pack))?;
+    let indexed_at = match if_present(&midx, fs::metadata(&midx))? {
+        Some(md) => Some(at(&midx, md.modified())?),
+        None => None,
+    };
+    let mut unindexed_packs = 0;
+    for e in entries {
+        let path = at(&pack, e)?.path();
+        if path.extension().is_some_and(|x| x == "pack") {
+            let written = at(&path, fs::metadata(&path).and_then(|m| m.modified()))?;
+            unindexed_packs += u64::from(indexed_at.is_none_or(|t| written > t));
+        }
+    }
+    let mut loose = 0;
+    for byte in 0..=u8::MAX {
+        let dir = objects.join(format!("{byte:02x}"));
+        for e in if_present(&dir, fs::read_dir(&dir))?.into_iter().flatten() {
+            at(&dir, e)?;
+            loose += 1;
+        }
+    }
+    Ok(Backlog { loose, unindexed_packs })
 }
 
 #[cfg(test)]
