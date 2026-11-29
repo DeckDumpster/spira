@@ -330,6 +330,9 @@ pub mod run {
         let mut chunk = [0u8; 4096];
         loop {
             let n = c.read(&mut chunk).unwrap();
+            if n == 0 {
+                return String::from_utf8_lossy(&buf).into_owned();
+            }
             buf.extend_from_slice(&chunk[..n]);
             let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
             let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
@@ -378,6 +381,17 @@ pub mod run {
 
             let (_addr, sink) = fixture_sink_settled();
             assert_eq!(sink.settle(), None);
+        }
+
+        #[test_id(tmow409)]
+        #[test]
+        fn a_push_abandoned_before_its_request_settles_instead_of_hanging() {
+            let (addr, sink) = fixture_sink_settled();
+            drop(std::net::TcpStream::connect(&addr).unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(sink.settle()).unwrap());
+            let got = rx.recv_timeout(Duration::from_secs(10)).expect("the sink hung on a connection closed before its request");
+            assert!(got.is_some_and(|b| b.is_empty()));
         }
     }
 }
