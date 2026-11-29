@@ -45,7 +45,9 @@ thread_local! {
 }
 
 /// How far behind the last refresh a slice reaches. Rows carry their event time, so this must
-/// exceed the lag the exporter is allowed (`tsd_lifecycle_export::LAG_LIMIT_SECS`, 600).
+/// exceed the lag at which the exporter's check fails (`tsd_lifecycle_export::LAG_LIMIT_SECS`,
+/// 600). That does not bound lateness: a row arriving further back than this is not read until
+/// the next full read.
 const LOOKBACK_SECS: u64 = 3600;
 
 /// The `bead-stage` rows of the query window, kept between refreshes. Holding none means the
@@ -244,9 +246,7 @@ mod tests {
     }
 
     fn push_stage(store: &spira_otel::fixture::FakeStore, ts: &str) {
-        let pusher = tsd::store::Pusher::new(Some(store.addr().to_string()));
-        let fields = vec![("machine".to_string(), "bead".into()), ("applied".to_string(), true.into()), ("key".to_string(), "sp-a".into()), ("seq".to_string(), 1.into()), ("to_state".to_string(), "WORKING".into())];
-        pusher.push("bead-stage", ts, &fields).unwrap();
+        push_move(store, tsd::parse_ts(ts).unwrap() as i64, "sp-a", 1, "WORKING");
     }
 
     #[test_id(tekb7ql)]
@@ -319,8 +319,11 @@ mod tests {
         let store = spira_otel::fixture::FakeStore::start();
         push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
         flow(Some(store.addr()), NOW);
-        flow(Some(store.addr()), NOW + 60);
-        assert_eq!(store.export_starts(), vec![NOW - WINDOW, NOW - 3600]);
+        let idle = flow(Some(store.addr()), NOW + 60);
+        flow(Some(store.addr()), NOW + 120);
+        assert_eq!(store.export_starts(), vec![NOW - WINDOW, NOW - 3600, NOW + 60 - 3600], "an empty slice keeps the cache");
+        assert_eq!(idle, full_read(store.addr(), NOW + 60));
+        assert_eq!(idle.0, "WORKING 1 (120h)");
     }
 
     #[test_id(tqpl2j0)]
@@ -347,6 +350,15 @@ mod tests {
         let later = flow(Some(store.addr()), NOW + 2 * HOUR);
         assert_eq!(later.1, "0 reopened / 1 landed");
         assert_eq!(later, full_read(store.addr(), NOW + 2 * HOUR));
+    }
+
+    #[test_id(t00fdbi)]
+    #[test]
+    fn a_window_whose_cached_rows_all_aged_out_is_a_question_mark() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 719 * HOUR, "sp-a", 1, "WORKING");
+        assert_eq!(flow(Some(store.addr()), NOW).0, "WORKING 1 (719h)");
+        assert_eq!(flow(Some(store.addr()), NOW + 2 * HOUR), ("?".to_string(), "?".to_string()));
     }
 
     #[test_id(t3vns3u)]
