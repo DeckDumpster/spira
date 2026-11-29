@@ -899,6 +899,20 @@ fn queued_command_row(seq: &str, session: &str) -> String {
     QUEUED_ROW.trim_end().replace("@SEQ@", seq).replace("@SESSION@", session)
 }
 
+/// The command and arguments the shipped plugin declares for its server.
+fn shipped_server() -> Command {
+    let path = testkit::manifest_dir().join("../spira/claude-plugins/spira-sub/.mcp.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let declared: Value = serde_json::from_str(&text).unwrap();
+    let servers = declared["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1, "{declared}");
+    let server = &servers["spira-sub"];
+    assert!(!text.contains("\"/"), "the cached copy must name no path: {text}");
+    let mut command = Command::new(server["command"].as_str().unwrap());
+    command.args(server["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()));
+    command
+}
+
 impl World {
     /// Records `session` as the Concierge's, as the session-start hook does.
     fn record_session(&self, session: &str) {
@@ -927,19 +941,12 @@ impl World {
     /// The server the shipped plugin declares, started as the client starts it: its command
     /// found on `PATH`, here the built binary's directory.
     fn shipped_channel(&self, env: &[(&str, &str)]) -> Channel {
-        let path = testkit::manifest_dir().join("../spira/claude-plugins/spira-sub/.mcp.json");
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let declared: Value = serde_json::from_str(&text).unwrap();
-        let servers = declared["mcpServers"].as_object().unwrap();
-        assert_eq!(servers.len(), 1, "{declared}");
-        let server = &servers["spira-sub"];
-        assert!(!text.contains("\"/"), "the cached copy must name no path: {text}");
-        let mut command = Command::new(server["command"].as_str().unwrap());
-        command.args(server["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()));
+        let mut command = shipped_server();
         let bin = testkit::bin_exe("spira-sub");
         command.env_clear().envs(self.env.clone()).env("PATH", Path::new(&bin).parent().unwrap()).envs(env.iter().copied());
         Channel::initialize(command)
     }
+
     /// A channel that is the Concierge's, past the greeting its attach is sent; with that seq.
     fn concierge(&self) -> (Channel, String) {
         let channel = self.channel(&[("SPIRA_CONCIERGE", "1")]);
@@ -1412,15 +1419,15 @@ impl World {
 
     /// The Concierge's channel, started by name from that `PATH`, as the client starts it.
     fn installed_channel(&self) -> Command {
-        let mut command = Command::new("spira-sub");
-        command.args(["channel", "--as", "concierge"]).env_clear().envs(self.env.clone());
+        let mut command = shipped_server();
+        command.env_clear().envs(self.env.clone());
         command.env("PATH", self.dir.join("path")).env("SPIRA_CONCIERGE", "1");
         command
     }
 }
 
 fn exe_of(pid: u32) -> PathBuf {
-    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+    std::fs::read_link(Path::new(system_paths::PROC).join(pid.to_string()).join("exe")).unwrap()
 }
 
 impl Channel {
@@ -1548,11 +1555,14 @@ fn requests_in_flight_as_the_channel_switches_binaries_are_each_answered_once() 
         stdin
     });
     // A full reply pipe holds the channel in the middle of the requests it has read.
-    let asked = std::time::Instant::now();
-    while waiting_in(replies) < REPLY_PIPE - 64 {
-        assert!(asked.elapsed() < FAILSAFE, "the replies never filled the pipe");
-        std::thread::yield_now();
-    }
+    let (full, filled) = channel();
+    std::thread::spawn(move || {
+        while waiting_in(replies) < REPLY_PIPE - 64 {
+            std::thread::yield_now();
+        }
+        full.send(())
+    });
+    filled.recv_timeout(FAILSAFE).expect("the replies never filled the pipe");
     let newer = world.activate("release-b");
     stop_run(broker.socket(), run);
     while !notes.recv_timeout(FAILSAFE).expect("the channel never said it was switching").contains("switching to") {}

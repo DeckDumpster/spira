@@ -8,11 +8,12 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
+use spira_config::bounded::bounded;
 use spira_pub::link::sleep_until_readable;
 
 use crate::cli::RESUMED;
@@ -175,7 +176,7 @@ fn newer(command: &OsStr) -> Result<PathBuf, String> {
     if target == current {
         return Err("the same binary is still active".to_string());
     }
-    let help = Command::new(&target).arg("-h").stdin(Stdio::null()).output().map_err(|e| format!("cannot run {}: {e}", target.display()))?;
+    let help = bounded(&target).arg("-h").output().map_err(|e| format!("cannot run {}: {e}", target.display()))?;
     if !help.status.success() || !String::from_utf8_lossy(&help.stdout).contains(RESUMED) {
         return Err(format!("{} does not take {RESUMED}", target.display()));
     }
@@ -200,7 +201,9 @@ impl Successor {
                 note(&format!("switching to {}", target.display()));
                 let _answered = lock(&self.gate);
                 // argv[0] stays the client's command, so the successor resolves it the same way.
-                let e = Command::new(&target).arg0(&self.command).args(["channel", "--as", &self.name, RESUMED, self.protocol]).exec();
+                let mut successor = Command::new(&target);
+                successor.arg0(&self.command).args(["channel", "--as", &self.name, RESUMED, self.protocol]);
+                let e = successor.exec(); // batch-job: replaces this process for the rest of the session
                 // SAFETY: only sets a disposition. `exec` restored the default, under which a
                 // write to a closed pipe would end this server.
                 unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
