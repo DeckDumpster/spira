@@ -236,11 +236,7 @@ fn main() {
         match client::route() {
             Ok(client::Route::Service(socket)) => {
                 let (argv, body) = composed::client_request(&args, &mut stdin);
-                let (code, out, err) = client::forward_with(&socket, &argv, body.as_deref());
-                let (code, out) = match spira_store::lc_call::queued_id(&out) {
-                    Some(id) if code == 0 => client::await_request(&socket, id),
-                    _ => (code, out),
-                };
+                let (code, out, err) = client::served(&socket, &argv, body.as_deref());
                 std::process::exit(emit(&[], callers::Answer { code, stdout: out, stderr: err, ..Default::default() }));
             }
             Ok(client::Route::Direct) => {
@@ -333,6 +329,9 @@ fn emit(args: &[String], ans: callers::Answer) -> i32 {
     }
     if !ans.stderr.is_empty() {
         eprint!("{}", ans.stderr);
+        if !ans.stderr.ends_with('\n') {
+            eprintln!();
+        }
     }
     let id = args.first().map(String::as_str).unwrap_or("");
     if let Some(e) = composed::write_cert_log(id, &ans, lifecycle_run_dir(), db::now_epoch()) {

@@ -87,7 +87,7 @@ fn forward_within(socket_path: &str, args: &[String], stdin: Option<&str>, limit
     let answer = retrying_resent(args, path, limit, not_running_wait, |left| spira_store::lc_call::exchange_once(connect_within(path, left)?, args, stdin));
     match answer {
         Ok(r) => (r.code, r.out, r.err),
-        Err(f) => (2, f.into_text(), String::new()),
+        Err(f) => (2, String::new(), f.into_text()),
     }
 }
 
@@ -98,6 +98,18 @@ pub(crate) fn exchange(stream: std::os::unix::net::UnixStream, args: &[String], 
     match spira_store::lc_call::exchange(Box::new(spira_store::lc_call::UnixPort::from(stream)), args, stdin) {
         Ok(r) => (r.code, r.out, r.err),
         Err(msg) => (2, msg, String::new()),
+    }
+}
+
+/// A served verb's answer, awaited when the service recorded it: code, stdout, stderr.
+pub(crate) fn served(socket_path: &str, argv: &[String], body: Option<&str>) -> (i32, String, String) {
+    let (code, out, err) = forward_with(socket_path, argv, body);
+    match spira_store::lc_call::queued_id(&out) {
+        Some(id) if code == 0 => match await_request(socket_path, id) {
+            (code, why) if spira_store::lc_call::cannot_tell(code) => (code, String::new(), why),
+            (code, out) => (code, out, err),
+        },
+        _ => (code, out, err),
     }
 }
 
@@ -171,9 +183,54 @@ mod tests {
         let dir = testkit::TempDir::new("lc-client-not-running");
         let path = dir.join("no-such.sock");
         let wait = std::time::Duration::from_millis(200);
-        let (code, out, _) = super::super::forward_within(path.to_str().unwrap(), &["hold".to_string(), "sp-a".to_string()], None, wait, wait);
-        assert_eq!(code, 2, "{out}");
-        assert!(out.contains("store not running") && out.contains("nothing was sent") && out.contains(path.to_str().unwrap()), "{out}");
+        let (code, out, err) = super::super::forward_within(path.to_str().unwrap(), &["hold".to_string(), "sp-a".to_string()], None, wait, wait);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains("store not running") && err.contains("nothing was sent") && err.contains(path.to_str().unwrap()), "{err}");
+    }
+
+    #[test_id(t3m5ehj)]
+    #[test]
+    fn a_served_verb_with_no_store_says_so_on_stderr_and_prints_no_value() {
+        let dir = testkit::TempDir::new("lc-client-served-down");
+        let path = dir.join("no-such.sock");
+        let (code, out, err) = super::super::served(path.to_str().unwrap(), &["close".to_string(), "sp-a".to_string()], None);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.contains("store not running") && err.contains(path.to_str().unwrap()), "{err}");
+    }
+
+    fn replying_socket(replies: Vec<(i32, &'static str)>) -> (testkit::TempDir, String) {
+        let dir = testkit::TempDir::new("lc-client-replying");
+        let path = dir.join("sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            for (stream, (code, body)) in listener.incoming().flatten().zip(replies) {
+                let mut line = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line).unwrap();
+                let frame = format!("{{\"exit_code\":{code},\"len\":{}}}\n{body}", body.len());
+                std::io::Write::write_all(&mut &stream, frame.as_bytes()).unwrap();
+            }
+        });
+        (dir, path.to_str().unwrap().to_string())
+    }
+
+    #[test_id(t48z11n)]
+    #[test]
+    fn an_awaited_answer_that_cannot_tell_is_said_on_stderr_and_prints_no_value() {
+        let refused_poll = (2, "no recorded answer");
+        let ended_cannot_tell = (0, r#"{"state":"done","code":2,"output":"no recorded answer"}"#);
+        for poll in [refused_poll, ended_cannot_tell] {
+            let (_dir, path) = replying_socket(vec![(0, "queued wr-1"), poll]);
+            let answer = super::super::served(&path, &["close".to_string(), "sp-a".to_string()], None);
+            assert_eq!(answer, (2, String::new(), "no recorded answer".to_string()), "{poll:?}");
+        }
+    }
+
+    #[test_id(t7cxdio)]
+    #[test]
+    fn an_awaited_answer_the_machine_gave_stays_on_stdout() {
+        let (_dir, path) = replying_socket(vec![(0, "queued wr-1"), (0, r#"{"state":"done","code":3,"output":"refused"}"#)]);
+        let answer = super::super::served(&path, &["close".to_string(), "sp-a".to_string()], None);
+        assert_eq!((answer.0, answer.1.as_str()), (3, "refused"), "{}", answer.2);
     }
 
     fn serve_once(reply: &'static [u8]) -> (std::os::unix::net::UnixStream, std::thread::JoinHandle<()>) {
@@ -231,8 +288,9 @@ mod tests {
     #[test]
     fn a_write_dropped_by_a_restarting_service_is_cannot_tell_after_one_attempt() {
         let (_dir, path, seen) = flaky_socket(1);
-        let (code, out, _) = super::super::forward_with(&path, &["hold".to_string(), "sp-a".to_string()], None);
-        assert!(code == 2 && out.starts_with("cannot tell"), "{out}");
+        let (code, out, err) = super::super::forward_with(&path, &["hold".to_string(), "sp-a".to_string()], None);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(err.starts_with("cannot tell"), "{err}");
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
