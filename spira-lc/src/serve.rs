@@ -1237,7 +1237,9 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
 pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let method = called.method();
     let measured = crate::slow::measured_of(&called.verb, &method);
-    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children);
+    let content = content_call(&called.argv);
+    let ending = crate::slow::Ending { subcommand: content.as_deref(), cut: called.cut_at.is_some() };
+    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
 }
 
@@ -1461,6 +1463,21 @@ fn subverb_of(argv: &[String]) -> Option<&str> {
     let mut chars = word.chars();
     let plain = chars.next().is_some_and(|c| c.is_ascii_lowercase()) && word.len() <= 32 && chars.all(|c| c.is_ascii_lowercase() || c == '-');
     plain.then_some(word.as_str())
+}
+
+/// Which `content` call `argv` is: its subcommand, with the second word where the first only
+/// names a group. Only words from the fixed list join it, so a bead id or a key never does.
+fn content_call(argv: &[String]) -> Option<String> {
+    if argv.first().map(String::as_str) != Some("content") {
+        return None;
+    }
+    let sub = subverb_of(argv)?;
+    let grouped = matches!(sub, "comments" | "config" | "dep" | "gate" | "kv" | "label");
+    let second = argv.get(2).map(String::as_str).filter(|w| grouped && matches!(*w, "add" | "check" | "clear" | "get" | "list" | "relate" | "remove" | "resolve" | "set"));
+    Some(match second {
+        Some(second) => format!("{sub}-{second}"),
+        None => sub.to_string(),
+    })
 }
 
 fn record_span(spans: Option<&spira_otel::Sink>, call: &spira_otel::Call) {

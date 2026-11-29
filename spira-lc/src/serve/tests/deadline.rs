@@ -201,3 +201,45 @@ fn work_that_panics_answers_none_and_the_pool_still_answers() {
     assert!(super::within(Duration::from_secs(5), || -> u8 { panic!("work failed") }).is_none());
     assert_eq!(super::within(Duration::from_secs(5), || 7), Some(7));
 }
+
+fn logged_fields(log: &std::path::Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).map(|f| (f[1].to_string(), f[4].to_string())).collect()
+}
+
+#[test_id(tk1j8ji)]
+#[test]
+fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_shape() {
+    let dir = testkit::TempDir::new("lc-serve-cut-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let work: super::Work = Arc::new(move |_| {
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: fifty_ms() });
+    let got = send(&door, &["content", "list", "--limit", "0"], None);
+    assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    assert_eq!(logged_fields(&log), [("content:list".to_string(), "REQUEST-CUT".to_string())], "a cut is logged even under the slow threshold");
+    drop(release);
+}
+
+#[test_id(ttrkeum)]
+#[test]
+fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of_a_grouped_subcommand() {
+    let dir = testkit::TempDir::new("lc-serve-served-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
+    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: test_deadlines() };
+    for argv in [&["content", "dep", "list", "sp-a"][..], &["content", "show", "sp-a"], &["content", "comments", "sp-abc"], &["history", "sp-a"]] {
+        let req = super::Request { argv: argv.iter().map(|s| s.to_string()).collect(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let now = std::time::Instant::now();
+        let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now, super::Cut::ByCaller);
+        super::count_answer(&called, Duration::from_millis(1500));
+    }
+    let want = ["content:dep-list", "content:show", "content:comments", "history"].map(|v| (v.to_string(), "REQUEST".to_string()));
+    assert_eq!(logged_fields(&log), want, "a bead id is never part of the name");
+}

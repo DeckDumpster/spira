@@ -61,6 +61,11 @@ fn is_host_bound(shape: &str) -> bool {
     u == "CONNECT" || u.starts_with("START TRANSACTION") || u.starts_with("BEGIN")
 }
 
+/// A request the server abandoned at its deadline: its time is the deadline, and no statement is on the line.
+fn is_cut(shape: &str) -> bool {
+    shape == "REQUEST-CUT"
+}
+
 fn is_wal(shape: &str) -> bool {
     shape == "WAL-RESET-ENDED" || shape == "WAL-OVER-LINE"
 }
@@ -119,13 +124,30 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         ));
     } else if contended {
         body.push_str("Verdict: host contention. A connection handshake or transaction start has no plan and no index, and it was slow in the same window, so the latency is the host (process churn, CPU or memory pressure), not any one query. Do not tune indexes; find what is loading the box.\n\n");
+    } else if shapes.iter().all(|s| is_cut(&s.shape)) {
+        body.push_str("Verdict: abandoned at the deadline.\n\n");
     } else {
-        body.push_str("Verdict: query-attributable. No connect or transaction-start was slow in this window; find each verb's query and fix its plan or its index.\n\n");
+        let scope = if shapes.iter().any(|s| is_cut(&s.shape)) { " For the shapes other than REQUEST-CUT:" } else { "" };
+        body.push_str(&format!("Verdict: query-attributable.{scope} No connect or transaction-start was slow in this window; find each verb's query and fix its plan or its index.\n\n"));
+    }
+    let cut = shapes.iter().find(|s| is_cut(&s.shape));
+    if let Some(c) = cut {
+        body.push_str(&format!(
+            "Abandoned at the deadline: {} (callers: {}). The server stopped waiting at its request deadline and answered \"cannot tell: deadline\". The logged time is not how long the work takes, and the line names no query: find why that call does not answer inside the deadline.\n\n",
+            c.verbs.join(", "),
+            c.callers.join(", ")
+        ));
     }
     for s in &shapes {
         body.push_str(&format!("shape: {}\nverbs: {}\ncallers: {}\ncount: {}\np50: {}ms\nmax: {}ms\n\n", s.shape, s.verbs.join(", "), s.callers.join(", "), s.count(), s.p50(), s.max()));
     }
-    let title = if wal.is_empty() { format!("SLOW STORE: {} by {} {worst}ms over {threshold_ms}ms; {hits} call(s) over in window", slowest.slowest.0, slowest.slowest.1) } else { format!("WAL PRESSURE: {} open; {} shape(s) in window", wal.iter().flat_map(|s| s.verbs.iter().cloned()).collect::<Vec<_>>().join("/"), wal.len()) };
+    let title = if !wal.is_empty() {
+        format!("WAL PRESSURE: {} open; {} shape(s) in window", wal.iter().flat_map(|s| s.verbs.iter().cloned()).collect::<Vec<_>>().join("/"), wal.len())
+    } else if let Some(c) = cut.filter(|_| shapes.len() == 1) {
+        format!("DEADLINE CUT: {} abandoned at the request deadline; {hits} call(s) cut in window", c.verbs.join("/"))
+    } else {
+        format!("SLOW STORE: {} by {} {worst}ms over {threshold_ms}ms; {hits} call(s) over in window", slowest.slowest.0, slowest.slowest.1)
+    };
     let f = Finding::new(db, home_repo, &title, &body)
         .priority(1)
         .reference("incident:slow-query".to_string())
@@ -193,6 +215,48 @@ mod tests {
             assert!(got.contains(want), "{want} missing from {got}");
         }
         assert!(!got.contains("query-attributable"), "{got}");
+    }
+
+    fn filed_for(lines: &str) -> String {
+        let d = testkit::TempDir::new("wt-slow-cut");
+        let (inc, calls) = fake_incident(&d);
+        let log_path = d.join("slow-queries.log");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        std::fs::write(&log_path, lines).unwrap();
+        run(0, &d, &log_path, "db", "spira", &inc, 1000);
+        std::fs::read_to_string(&calls).unwrap()
+    }
+
+    #[test_id(tts5vyb)]
+    #[test]
+    fn a_window_of_cuts_says_the_requests_were_abandoned_at_the_deadline_and_blames_no_plan() {
+        let got = filed_for("1\tcontent:list\tspira-runtime\t999\tREQUEST-CUT\n");
+        for want in ["DEADLINE CUT: content:list", "Verdict: abandoned at the deadline", "content:list", "spira-runtime", "shape: REQUEST-CUT"] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
+        for never in ["query-attributable", "fix its plan", "SLOW STORE"] {
+            assert!(!got.contains(never), "{never} in {got}");
+        }
+    }
+
+    #[test_id(t2xjtzs)]
+    #[test]
+    fn cuts_beside_a_slow_statement_keep_the_query_verdict_off_the_cut_lines() {
+        let got = filed_for("1\tcontent:list\tspira-runtime\t1000\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n");
+        for want in ["SLOW STORE", "Verdict: query-attributable", "other than REQUEST-CUT", "Abandoned at the deadline: content:list"] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
+    }
+
+    #[test_id(ts328nc)]
+    #[test]
+    fn older_line_forms_still_parse_beside_the_cut_form() {
+        let g = group("1\tcontent\tspira-runtime\t1000\tREQUEST\n2\tcontent\t1200\tREQUEST\n3\tcontent:list\tspira-runtime\t1000\tREQUEST-CUT\n");
+        let shapes: Vec<(&str, usize)> = g.iter().map(|s| (s.shape.as_str(), s.count())).collect();
+        assert_eq!(shapes, [("REQUEST", 2), ("REQUEST-CUT", 1)]);
     }
 
     #[test_id(tg3e7xv)]

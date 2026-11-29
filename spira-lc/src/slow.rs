@@ -1,7 +1,8 @@
 //! Wall time of every Dolt query and of every served request. One over the threshold appends a
 //! line to the slow-query log; watchtower's `--slow-query-check` turns the log into one
 //! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
-//! the shape `REQUEST`. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
+//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline, and its `content` verb
+//! is written `content:<subcommand>`. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
@@ -195,7 +196,16 @@ pub fn push_gate_waits(sink: &spira_otel::metrics::MetricsSink) {
     }
 }
 
-pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64) {
+/// What a request's slow-log line says beyond what the request is counted under.
+#[derive(Default)]
+pub struct Ending<'a> {
+    /// The `content` call, which the line's verb carries; counts and metrics do not.
+    pub subcommand: Option<&'a str>,
+    /// The request was abandoned at its deadline, so its time is not how long its work takes.
+    pub cut: bool,
+}
+
+pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64, ending: Ending) {
     let (verb, caller, task) = (clean(verb), clean(caller), clean(task.unwrap_or("")));
     let over = limits().is_some_and(|l| l.is_over(method, took.as_millis() as u64));
     PROCESS_CHILDREN.fetch_add(children, Ordering::Relaxed);
@@ -209,8 +219,18 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         t.2 += u64::from(over);
         t.3 += children;
     }
-    if !is_batch_method(method) && !limits().is_some_and(|l| l.waits(method)) {
-        append(took, &verb, &caller, "REQUEST");
+    if is_batch_method(method) || limits().is_some_and(|l| l.waits(method)) {
+        return;
+    }
+    let logged = match ending.subcommand {
+        Some(sub) => format!("{verb}:{}", clean(sub)),
+        None => verb,
+    };
+    if ending.cut {
+        // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
+        write_line(&line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT));
+    } else {
+        append(took, &logged, &caller, "REQUEST");
     }
 }
 
@@ -639,6 +659,8 @@ fn write_line(l: &str) {
     crate::disk::log_line(&path, l.to_string());
 }
 
+/// Shape of a request answered "cannot tell: deadline" because the deadline passed with its work unfinished.
+pub const REQUEST_CUT: &str = "REQUEST-CUT";
 /// Shape of a request one of whose reads a forced WAL restart waited on until the limit cut it.
 pub const WAL_RESET_ENDED: &str = "WAL-RESET-ENDED";
 /// Shape of a request served while the WAL stood past its line.
@@ -776,9 +798,9 @@ mod tests {
     #[test_id(tlpkksv)]
     #[test]
     fn calls_over_the_limit_are_counted_by_verb_and_caller() {
-        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(150), 0);
-        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(20), 0);
-        request_done("over-probe-wait", "watch", "over-probe-caller", None, Duration::from_millis(5000), 0);
+        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(150), 0, Ending::default());
+        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(20), 0, Ending::default());
+        request_done("over-probe-wait", "watch", "over-probe-caller", None, Duration::from_millis(5000), 0, Ending::default());
         let c = COUNTERS.lock().unwrap();
         let got = series_since(&c, &BTreeMap::new(), std::time::SystemTime::now());
         let over = |verb: &str| got.iter().find(|s| s.name == "spira_lc_requests_over" && s.labels.contains(&("verb".into(), verb.into())) && s.labels.contains(&("caller".into(), "over-probe-caller".into()))).map(|s| s.value);
@@ -945,10 +967,10 @@ mod tests {
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
         THRESHOLD_MS.with(|t| t.set(0));
-        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(40), 0);
-        request_done("other-verb", "other-verb", "other", None, Duration::from_millis(7), 0);
-        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(60), 0);
-        request_done("work", "work:read", "probe\tcaller", None, Duration::from_millis(9000), 0);
+        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(40), 0, Ending::default());
+        request_done("other-verb", "other-verb", "other", None, Duration::from_millis(7), 0, Ending::default());
+        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(60), 0, Ending::default());
+        request_done("work", "work:read", "probe\tcaller", None, Duration::from_millis(9000), 0, Ending::default());
         let got: String = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("\tprobe-verb\t")).map(|l| format!("{l}\n")).collect();
         assert_eq!(got.lines().count(), 2, "{got}");
         let all = std::fs::read_to_string(&log).unwrap();
@@ -988,8 +1010,8 @@ mod tests {
     #[test_id(t3o0b28)]
     #[test]
     fn children_started_are_pushed_by_verb_caller_and_task_as_the_delta() {
-        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 2);
-        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 1);
+        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 2, Ending::default());
+        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 1, Ending::default());
         let at = std::time::SystemTime::now();
         let c = COUNTERS.lock().unwrap();
         let mine = |series: Vec<spira_otel::metrics::Series>| series.into_iter().filter(|s| s.labels.contains(&("verb".to_string(), "kid-verb".to_string()))).collect::<Vec<_>>();
@@ -1031,7 +1053,7 @@ mod tests {
     #[test]
     fn a_child_a_request_started_moves_the_whole_process_count() {
         let before = PROCESS_CHILDREN.load(Ordering::Relaxed);
-        request_done("whole-verb", "whole-verb", "whole-caller", None, Duration::from_millis(1), 4);
+        request_done("whole-verb", "whole-verb", "whole-caller", None, Duration::from_millis(1), 4, Ending::default());
         assert!(PROCESS_CHILDREN.load(Ordering::Relaxed) >= before + 4);
     }
 
@@ -1226,7 +1248,7 @@ mod tests {
     #[test_id(t4lq1md)]
     #[test]
     fn a_failed_push_keeps_the_delta_for_the_next_period() {
-        request_done("push-probe", "push-probe", "who", Some("t"), Duration::from_millis(3), 0);
+        request_done("push-probe", "push-probe", "who", Some("t"), Duration::from_millis(3), 0, Ending::default());
         let unreachable = spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
         let mut pushed = BTreeMap::new();
         push_counts(&unreachable, &mut pushed);
