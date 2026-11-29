@@ -1495,7 +1495,8 @@ fn a_channel_that_cannot_run_the_active_binary_says_why_and_keeps_serving() {
     let mut channel = Channel::initialize(world.installed_channel());
     channel.delivery();
     let older = world.dir.join("older");
-    testkit::write_exe(&older, "#!/bin/sh\necho 'usage: spira-sub channel [--as <name>]'\n");
+    let probes = world.dir.join("probes");
+    testkit::write_exe(&older, &format!("#!/bin/sh\necho probed >> '{}'\necho 'usage: spira-sub channel [--as <name>]'\n", probes.display()));
     world.point_at(&older);
     stop_run(broker.socket(), run);
     channel.noted("does not take --resumed");
@@ -1504,6 +1505,42 @@ fn a_channel_that_cannot_run_the_active_binary_says_why_and_keeps_serving() {
 
     assert!(channel.delivery().content.contains("channel attached"));
     assert_eq!(exe_of(channel.child.0.id()), first);
+    channel.answers_ping(2);
+    assert_eq!(std::fs::read_to_string(probes).unwrap(), "probed\n", "one wait, however often it tries, judges a binary once");
+    assert_eq!(channel.close(), Some(0));
+}
+
+/// Whether the process ignores SIGPIPE, as the kernel reports it.
+fn ignores_sigpipe(pid: u32) -> bool {
+    let status = std::fs::read_to_string(Path::new(system_paths::PROC).join(pid.to_string()).join("status")).unwrap();
+    let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:")).expect("a SigIgn line");
+    u64::from_str_radix(mask.trim(), 16).unwrap() & (1 << (libc::SIGPIPE - 1)) != 0
+}
+
+#[test_id(txnlflp)]
+#[test]
+fn a_failed_exec_and_a_command_that_no_longer_resolves_leave_the_channel_serving() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    world.record_session("sess-a");
+    let first = world.activate("release-a");
+    let run = world.run(broker.socket());
+    let mut channel = Channel::initialize(world.installed_channel());
+    channel.delivery();
+    // Passes the probe and removes itself, so there is nothing left to exec.
+    let vanishing = world.dir.join("vanishing");
+    testkit::write_exe(&vanishing, &format!("#!/bin/sh\necho -- --resumed\n{}/rm \"$0\"\n", system_paths::BIN));
+    world.point_at(&vanishing);
+    stop_run(broker.socket(), run);
+    channel.noted("cannot exec");
+
+    let _again = world.run(broker.socket());
+
+    channel.noted("is not on PATH");
+    assert!(channel.delivery().content.contains("channel attached"));
+    let pid = channel.child.0.id();
+    assert_eq!(exe_of(pid), first);
+    assert!(ignores_sigpipe(pid), "a write to a closed pipe would kill the channel");
     channel.answers_ping(2);
     assert_eq!(channel.close(), Some(0));
 }

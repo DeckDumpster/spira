@@ -94,7 +94,7 @@ fn session(name: &str, socket: PathBuf) -> Result<Option<Session>, String> {
     if std::env::var("SPIRA_CONCIERGE").as_deref() != Ok("1") {
         return Ok(None);
     }
-    let command = std::env::args_os().next().ok_or("started with no command name")?;
+    let command = std::env::args().next().ok_or("started with no command name")?;
     Ok(Some(Session { name: name.to_string(), command, socket, run: cfg("SPIRA_RUN")?.into(), projects: cfg("SPIRA_TOKEN_PROJECTS")?.into() }))
 }
 

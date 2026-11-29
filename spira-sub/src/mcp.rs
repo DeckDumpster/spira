@@ -2,18 +2,17 @@
 //! delivery into the Concierge session and acks it once the transcript holds its row.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 use spira_config::bounded::bounded;
+use spira_config::deps::which;
 use spira_pub::link::sleep_until_readable;
 
 use crate::cli::RESUMED;
@@ -88,7 +87,7 @@ pub struct Session {
     /// The subscriber's name, as `--as` takes it.
     pub name: String,
     /// The command the client started this server by.
-    pub command: OsString,
+    pub command: String,
     pub socket: PathBuf,
     pub run: PathBuf,
     pub projects: PathBuf,
@@ -156,59 +155,77 @@ fn relay(receiving: &mut Receiving, unacked: &Mutex<Unacked>, out: &Out<impl Wri
 type Gate = Arc<Mutex<()>>;
 
 /// The file `command` names now, found as the client found it, with every link followed.
-fn resolve(command: &OsStr) -> Result<PathBuf, String> {
-    let named = PathBuf::from(command);
-    let found = if named.components().count() > 1 {
-        named
+fn resolve(command: &str) -> Result<PathBuf, String> {
+    let found = if command.contains('/') {
+        PathBuf::from(command)
     } else {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let runs = |file: &PathBuf| file.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        std::env::split_paths(&path).map(|dir| dir.join(command)).find(runs).ok_or_else(|| format!("{command:?} is not on PATH"))?
+        // Unset or empty would search the current directory.
+        let path = std::env::var("PATH").ok().filter(|p| !p.is_empty()).ok_or("there is no PATH to search")?;
+        which(&path, command).ok_or_else(|| format!("{command:?} is not on PATH"))?
     };
     found.canonicalize().map_err(|e| format!("cannot resolve {}: {e}", found.display()))
 }
 
-/// The binary to hand over to. An older one would refuse the resume flag and end the session's
-/// channel, so its help must name it.
-fn newer(command: &OsStr) -> Result<PathBuf, String> {
-    let target = resolve(command)?;
-    let current = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
-    if target == current {
-        return Err("the same binary is still active".to_string());
-    }
-    let help = bounded(&target).arg("-h").output().map_err(|e| format!("cannot run {}: {e}", target.display()))?;
-    if !help.status.success() || !String::from_utf8_lossy(&help.stdout).contains(RESUMED) {
-        return Err(format!("{} does not take {RESUMED}", target.display()));
-    }
-    Ok(target)
+/// An older binary would refuse the resume flag and end the session's channel, so its help
+/// must name it.
+fn takes_resumed(target: &Path) -> Result<(), String> {
+    let help = bounded(target).arg("-h").output().map_err(|e| format!("cannot run {}: {e}", target.display()))?;
+    let named = help.status.success() && String::from_utf8_lossy(&help.stdout).contains(RESUMED);
+    named.then_some(()).ok_or_else(|| format!("{} does not take {RESUMED}", target.display()))
 }
 
 /// What takes this server's place, on the same stdin and stdout, once another binary is active.
 struct Successor {
     name: String,
-    command: OsString,
+    command: String,
     protocol: &'static str,
     gate: Gate,
+    /// A binary that could not take over, and why: not tried again within one wait for a `run`.
+    refused: Option<(PathBuf, String)>,
     /// Why this server last stayed, so a wait that asks again and again says it once.
     stayed: Option<String>,
 }
 
 impl Successor {
+    /// A stream is attached: the next wait for a `run` judges and says everything afresh.
+    fn forget(&mut self) {
+        (self.refused, self.stayed) = (None, None);
+    }
+
+    fn newer(&mut self) -> Result<PathBuf, String> {
+        let target = resolve(&self.command)?;
+        if target == std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))? {
+            return Err("the same binary is still active".to_string());
+        }
+        if let Some((_, why)) = self.refused.as_ref().filter(|(refused, _)| *refused == target) {
+            return Err(why.clone());
+        }
+        takes_resumed(&target).inspect_err(|why| self.refused = Some((target.clone(), why.clone())))?;
+        Ok(target)
+    }
+
+    /// Execs `target`; returns only if that failed, with why.
+    fn exec(&self, target: &Path) -> String {
+        let _answered = lock(&self.gate);
+        // batch-job: exec replaces this process for the rest of the session
+        let mut successor = Command::new(target);
+        // argv[0] stays the client's command, so the successor resolves it the same way.
+        successor.arg0(&self.command).args(["channel", "--as", &self.name, RESUMED, self.protocol]);
+        let e = successor.exec();
+        // SAFETY: only sets a disposition. `exec` restored the default, under which a write to
+        // a closed pipe would end this server.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        format!("cannot exec {}: {e}", target.display())
+    }
+
     /// Returns only to keep serving.
     fn take_over(&mut self, note: &Note) {
-        let why = match newer(&self.command) {
+        let why = match self.newer() {
             Ok(target) => {
                 note(&format!("switching to {}", target.display()));
-                let _answered = lock(&self.gate);
-                // argv[0] stays the client's command, so the successor resolves it the same way.
-                // batch-job: exec replaces this process for the rest of the session
-                let mut successor = Command::new(&target);
-                successor.arg0(&self.command).args(["channel", "--as", &self.name, RESUMED, self.protocol]);
-                let e = successor.exec();
-                // SAFETY: only sets a disposition. `exec` restored the default, under which a
-                // write to a closed pipe would end this server.
-                unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-                format!("cannot exec {}: {e}", target.display())
+                let why = self.exec(&target);
+                self.refused = Some((target, why.clone()));
+                why
             }
             Err(why) => why,
         };
@@ -246,7 +263,7 @@ fn attach(session: Session, successor: Successor, resumed: bool, out: Out<impl W
             transcript::read_record(&run).map(|r| r.id)
         };
         let refused = client::serve_channel(&session.socket, recorded, &mut |n| note(n), &mut |receiving| {
-            successor.borrow_mut().stayed = None;
+            successor.borrow_mut().forget();
             relay(receiving, &unacked, &out, &note, &ended);
             lost.set(true);
         });
@@ -293,7 +310,7 @@ pub fn serve(session: Option<Session>, resumed: Option<&str>, from_client: BufRe
         let mut session = session;
         let gate = Gate::default();
         let start = |session: Session, protocol| {
-            let successor = Successor { name: session.name.clone(), command: session.command.clone(), protocol, gate: gate.clone(), stayed: None };
+            let successor = Successor { name: session.name.clone(), command: session.command.clone(), protocol, gate: gate.clone(), refused: None, stayed: None };
             attach(session, successor, resumed, out.clone(), note.clone(), client_ended.clone())
         };
         let ready = match session.take_if(|_| resumed) {
