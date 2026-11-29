@@ -2,9 +2,10 @@
 #
 # concierge.sh — the single Remote Control session the operator talks to from their phone.
 #
-#   concierge.sh start [--opening-prompt-file F]
+#   concierge.sh start [--opening-prompt-file F] [--model M]
 #                          launch it in tmux for the phone (idempotent; converges if running);
-#                          F is the session's opening prompt, used only on a fresh start
+#                          F is the session's opening prompt, used only on a fresh start; M
+#                          replaces the resumed session's own model, or the persona's
 #   concierge.sh here      attach to the running session (start first if needed)
 #   concierge.sh attach    attach locally
 #   concierge.sh brief     render the system prompt and print its path; change nothing
@@ -233,6 +234,26 @@ concierge_transcript_path() {
     find "$SPIRA_TOKEN_PROJECTS" -name "$1.jsonl" -print -quit 2>/dev/null
 }
 
+# concierge_session_model <session-id> -> the model of that session's last real answer, or empty.
+# `<synthetic>` marks the rows the client writes itself for errors and interrupts.
+concierge_session_model() {
+    local transcript
+    transcript="$(concierge_transcript_path "$1")"
+    [ -n "$transcript" ] || return 0
+    tail -n 500 "$transcript" | python3 -I -c '
+import json, sys
+model = ""
+for line in sys.stdin.buffer:
+    try:
+        row = json.loads(line)
+        if row["type"] == "assistant" and row["message"]["model"] != "<synthetic>":
+            model = row["message"]["model"]
+    except (ValueError, KeyError, TypeError):
+        pass
+sys.stdout.write(model)
+'
+}
+
 # concierge_live_pid <session-id> -> pid holding that session id, or non-zero.
 #
 # IDENTITY IS THE OPEN TRANSCRIPT, NOT ARGV (sp-epe0m). A bare `claude --resume` resolved via
@@ -362,6 +383,7 @@ case "${1:-status}" in
 
 start)
     OPENING_PROMPT=""
+    MODEL_FLAG=""
     shift
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -371,7 +393,11 @@ start)
             OPENING_PROMPT="$(cat "$2")"
             [ -n "$OPENING_PROMPT" ] || { echo "concierge: --opening-prompt-file: '$2' is empty" >&2; exit 2; }
             shift 2 ;;
-        *) echo "concierge: start: unexpected argument '$1' (only --opening-prompt-file <path> is taken)" >&2; exit 2 ;;
+        --model)
+            [ -n "${2:-}" ] || { echo "concierge: --model needs a model id" >&2; exit 2; }
+            MODEL_FLAG="$2"
+            shift 2 ;;
+        *) echo "concierge: start: unexpected argument '$1' (only --opening-prompt-file <path> and --model <id> are taken)" >&2; exit 2 ;;
         esac
     done
     # The launcher's release (sp-31gtu): the session's gates, dwarves and panes build PATH from
@@ -481,7 +507,10 @@ start)
     bash "$_tmuxenv" scrub -L "$SOCKET" 2>/dev/null
     unset $(bash "$_tmuxenv" names) 2>/dev/null || true
     BRIEF="$(compose_brief)" || exit 1
-    MODEL="$(persona_model "$RUNE")"
+    # A resume runs the conversation under --model, so it must name the session's own.
+    MODEL="$MODEL_FLAG"
+    [ -z "$MODEL" ] && [ -n "$RESUME_ID" ] && MODEL="$(concierge_session_model "$RESUME_ID")"
+    [ -n "$MODEL" ] || MODEL="$(persona_model "$RUNE")"
     brief_summary "$BRIEF" "$MODEL"
     SHIM_DIR="$(write_tmux_shim)" || exit 1
 
@@ -701,9 +730,10 @@ stop)    $TM kill-session -t "$SESSION" 2>/dev/null && echo "concierge: stopped"
 
 _resume-id)      concierge_resume_id ;;      # internal: used by test suite
 _live-pid)       concierge_live_pid "${2:-}" ;;      # internal: used by test suite
+_session-model)  concierge_session_model "${2:-}" ;; # internal: used by test suite
 _settings)       session_settings ;;  # internal: used by test suite
 _stray-holders)  concierge_stray_holders ;;  # internal: used by test suite and doctor.sh
 _write-tmux-shim) write_tmux_shim ;;         # internal: used by test suite
 
-*)       sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+*)       sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
