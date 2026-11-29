@@ -181,8 +181,9 @@ runs `cockpit/moot-sweep.sh --apply`.
   seam fail closed with no error. `SPIRA_HOME` still reaches lib.sh's own functions
   correctly either way — it is inherited in the seam's subprocess environment, never
   passed as the sourcing path.
-- `incident::file` — spawns `bash $SPIRA_INCIDENT_SH file <title> -` with the same
-  `SPIRA_INCIDENT_*` env and body-on-stdin contract as every bash call site.
+- `incident::alarm` / `incident::clear` — call the `incident` library's `alarm::raise` and
+  `alarm::clear_held` in the calling process, the `Finding`'s fields set on the intake's
+  loaded environment. A condition held across passes starts no program.
 - `czar_outcome::classify` is a pure function over `&[TriggerBead]` — no IO, table-tested
   against fixtures.
 - `throttle::decide`, `pr_stall::decide` are pure decision functions over already-gathered
@@ -202,5 +203,5 @@ fake systemctl).
 - **Not the collector.** `collect.sh`/`cockpit.sh` write `cockpit.env`; this only reads it.
 - **Not the yield meter.** `strand::yield_report` computes `YIELD_*` from the records
   `yield.sh record` writes and from `gate.log`; this only calls it.
-- **Not incident.sh's dedup.** That logic (lookback window, `SPIRA_FENRIR_EXEMPT`) lives in
-  incident.sh; this crate only calls it with the same `SPIRA_INCIDENT_*` env the bash used.
+- **Not the intake's dedup.** That logic (reminder interval, lookback window, the Fenrir
+  exemption) lives in the `incident` crate; this crate only hands it a `Finding`.

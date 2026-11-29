@@ -453,7 +453,7 @@ mod tests {
     use super::super::collect::SweepData;
     use crate::sweep::cfg::Cfg;
 
-    /// The raise `run` gives the escalations: `incident alarm` on the cfg's incident.sh.
+    /// The raise `run` gives the escalations: `incident alarm`.
     fn alarm(cfg: &Cfg) -> impl FnMut(&Finding) -> incident::AlarmOutcome + '_ {
         move |f| incident::alarm_outcome(&cfg.incident_sh, f)
     }
