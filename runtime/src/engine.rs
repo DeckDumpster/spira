@@ -176,6 +176,8 @@ pub struct TaskStatus {
     pub lag_ms: Option<u64>,
     /// The earliest schedule row or timer waiting for a tag the task handles.
     pub next_due_at: Option<u64>,
+    /// Engine clock when the task's own `<task>.observe` probe last answered `Ok`.
+    pub observed_at: Option<u64>,
     pub last_outcome: Option<LastOutcome>,
     /// What its last fire returned and how much of it the engine took up.
     pub last_commands: Option<FireCommands>,
@@ -233,6 +235,7 @@ struct Track {
     state: Option<CarriedState>,
     fired_at: Option<u64>,
     due_at: Option<u64>,
+    observed_at: Option<u64>,
     outcome: Option<LastOutcome>,
     commands: Option<FireCommands>,
     runs_by_wake: BTreeMap<String, u64>,
@@ -682,6 +685,7 @@ impl Engine {
                     last_due_at: t.and_then(|t| t.due_at),
                     lag_ms: t.and_then(|t| Some(t.fired_at?.saturating_sub(t.due_at?))),
                     next_due_at: rows.iter().filter(|row| interests.contains(&row.kind.tag.as_str())).map(|row| row.at).chain(self.ticking.get(&r.name).filter(|t| t.stream.is_some()).and_then(|t| t.pending_at())).chain(self.ticking.get(&r.name).filter(|t| !t.wake.polls).and_then(|_| self.sweep.as_ref().map(|w| w.at))).min(),
+                    observed_at: t.and_then(|t| t.observed_at),
                     last_outcome: t.and_then(|t| t.outcome),
                     last_commands: t.and_then(|t| t.commands),
                     in_flight: self.pending.keys().filter(|k| self.owners.get(*k) == Some(&r.name)).cloned().collect(),
@@ -1864,7 +1868,12 @@ impl Executor for Engine {
         self.committed.remove(key);
         self.queued.remove(key);
         if let Some(owner) = self.owners.remove(key) {
-            self.tracks.entry(owner).or_default().outcome = Some(match outcome {
+            let observed = matches!(outcome, Outcome::Succeeded(_)) && spira_config::ticked::task_of_probe(&p.spec.name) == Some(owner.as_str());
+            let track = self.tracks.entry(owner).or_default();
+            if observed {
+                track.observed_at = Some(ev.at);
+            }
+            track.outcome = Some(match outcome {
                 Outcome::Succeeded(_) => LastOutcome::Succeeded,
                 Outcome::Failed(_) => LastOutcome::Failed,
                 Outcome::TimedOut | Outcome::Lost => LastOutcome::TimedOut,
@@ -2103,6 +2112,42 @@ mod tests {
         e.run_until_idle().unwrap();
         let resolved = turn();
         assert_eq!((resolved.resolved.len(), resolved.state.len() + resolved.effects.len()), (1, 0));
+    }
+
+    struct Asks;
+
+    impl Handler for Asks {
+        fn interests(&self) -> &[EventKindTag] {
+            &["ask"]
+        }
+        fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            vec![Command::Probe(EffectSpec::probe(&ev.kind.body, "", 10_000))]
+        }
+    }
+
+    #[test_id(tk4t452)]
+    #[test]
+    fn only_a_tasks_own_observe_that_answers_ok_moves_when_it_last_observed() {
+        let clock = VirtualClock::new(0);
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![Registration::new("w", Asks)], 1).unwrap();
+        let mut answered = |at: u64, effect: &str, outcome: Outcome| {
+            clock.advance_to(at);
+            e.submit(&format!("{at}"), "s", EventKind::new("ask", effect)).unwrap();
+            e.run_until_idle().unwrap();
+            let key = e.pending_effects()[0].key.clone();
+            assert!(e.complete(&key, outcome).unwrap());
+            e.run_until_idle().unwrap();
+            e.status().tasks[0].observed_at
+        };
+        let ok = || Outcome::Succeeded(String::new());
+        assert_eq!(answered(100, "w.observe", Outcome::Failed("store down".into())), None);
+        assert_eq!(answered(200, "w.observe", Outcome::TimedOut), None);
+        assert_eq!(answered(300, "w.land", ok()), None);
+        assert_eq!(answered(400, "other.observe", ok()), None);
+        assert_eq!(answered(500, "w.observe", ok()), Some(500));
+        assert_eq!(answered(600, "w.observe", Outcome::Failed("store down".into())), Some(500));
+        assert_eq!(answered(700, "w.land", ok()), Some(500));
+        assert_eq!(answered(800, "w.observe", ok()), Some(800));
     }
 
     struct Waker(std::sync::atomic::AtomicBool);

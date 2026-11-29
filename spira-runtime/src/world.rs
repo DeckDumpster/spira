@@ -43,6 +43,8 @@ pub struct World {
     pub repo_map: PathBuf,
     pub home_repo: String,
     pub lc_socket: PathBuf,
+    /// The runtime's control socket, which `scheduler status` is asked on.
+    pub control_socket: PathBuf,
     pub proc_dir: PathBuf,
     pub mail: PathBuf,
     pub ask_label: String,
@@ -1262,6 +1264,8 @@ impl World {
             enter(name);
         };
         let ancestor = wt::repo_ancestor(&self.repo_map, &p.release_repo);
+        phase("scheduler");
+        let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
         phase("dwell");
         let mut snap = wt::observe(
             &self.run_dir,
@@ -1270,6 +1274,7 @@ impl World {
             &|argv| self.lc_json(argv),
             &ancestor,
             p.window_s,
+            scheduler.as_deref(),
         );
         phase("blocked");
         if snap.readable {
@@ -1299,7 +1304,8 @@ impl World {
             let reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
             wt::mark_prs(&mut snap, &|repo| reg.land(repo) == "pr");
         }
-        snap.landing_quiet_s = spira_config::ticked::quiet_secs(&self.run_dir, "landing");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        snap.landing_quiet_s = wt::task_quiet_s(scheduler.as_deref(), "landing", now);
         progress.lock().unwrap_or_else(|e| e.into_inner()).enter("done");
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }

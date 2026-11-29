@@ -105,9 +105,9 @@ fn expired_wait_alone(r: &spira_store::lc_state::Row, now: i64) -> bool {
 pub const TASK_SILENT_S: u64 = 120;
 
 /// A row when `waiting` work is parked on `task` and it has not observed for `TASK_SILENT_S`.
-/// A host with no stamp at all has never run the task, which is silence too.
-fn task_silent(run_dir: &Path, task: &str, waiting: usize, what: &str) -> Option<PartRow> {
-    task_silent_past(run_dir, task, TASK_SILENT_S, waiting, what)
+/// A task the scheduler has no observe for, or a scheduler that gave no reply, is silent too.
+fn task_silent(pulse: &Pulse, task: &str, waiting: usize, what: &str) -> Option<PartRow> {
+    task_silent_past(pulse, task, TASK_SILENT_S, waiting, what)
 }
 
 /// The scheduler's own tick, `watch.transitions`, which runs whether or not work waits: silent
@@ -115,15 +115,21 @@ fn task_silent(run_dir: &Path, task: &str, waiting: usize, what: &str) -> Option
 pub const SCHEDULER_TASK: &str = "watch.transitions";
 pub const SCHEDULER_MISSED_TICKS: u64 = 3;
 
-fn scheduler_silent(run_dir: &Path, period_s: u64) -> Option<PartRow> {
-    task_silent_past(run_dir, SCHEDULER_TASK, period_s * SCHEDULER_MISSED_TICKS, 1, "lifecycle wait(s) unwatched")
+fn scheduler_silent(pulse: &Pulse, period_s: u64) -> Option<PartRow> {
+    task_silent_past(pulse, SCHEDULER_TASK, period_s * SCHEDULER_MISSED_TICKS, 1, "lifecycle wait(s) unwatched")
 }
 
-fn task_silent_past(run_dir: &Path, task: &str, silent_s: u64, waiting: usize, what: &str) -> Option<PartRow> {
+/// One pass's `scheduler status` reply, `None` when there was none, and when it is judged.
+struct Pulse<'a> {
+    status: Option<&'a str>,
+    now_ms: u64,
+}
+
+fn task_silent_past(pulse: &Pulse, task: &str, silent_s: u64, waiting: usize, what: &str) -> Option<PartRow> {
     if waiting == 0 {
         return None;
     }
-    let quiet = spira_config::ticked::quiet_secs(run_dir, task);
+    let quiet = pulse.status.and_then(|s| spira_config::ticked::quiet_secs(s, task, pulse.now_ms));
     if quiet.is_some_and(|s| s <= silent_s) {
         return None;
     }
@@ -231,9 +237,11 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         rows.extend(p.classify().into_iter().map(|row| PartRow { part: labels.clone(), row }));
     }
     let certified = lc_rows.iter().filter(|r| r.state == "CERTIFIED" && !r.terminal()).count();
-    rows.extend(task_silent(&run_dir, "gate.worker", ungated.len(), "SUBMITTED bead(s) ungated"));
-    rows.extend(task_silent(&run_dir, "batcher.local", certified, "CERTIFIED bead(s) waiting for a round"));
-    rows.extend(scheduler_silent(&run_dir, spira_config::process::cfg_parse("SPIRA_TRANSITIONS_PERIOD")?));
+    let status = spira_config::ticked::status().ok();
+    let pulse = Pulse { status: status.as_deref(), now_ms: timefmt::now().max(0) as u64 * 1000 };
+    rows.extend(task_silent(&pulse, "gate.worker", ungated.len(), "SUBMITTED bead(s) ungated"));
+    rows.extend(task_silent(&pulse, "batcher.local", certified, "CERTIFIED bead(s) waiting for a round"));
+    rows.extend(scheduler_silent(&pulse, spira_config::process::cfg_parse("SPIRA_TRANSITIONS_PERIOD")?));
     let mut unrostered_judged = false;
     if cfg.labels.is_none() {
         let claimable: std::collections::HashSet<String> = lc_rows
@@ -365,7 +373,7 @@ pub fn render_json(live: &[String], age: i64, rows: &[AgedRow]) -> String {
 pub fn report(cfg: &Config, c: &Classified, json: bool) {
     let st = cfg.state_path().map(|p| state::load(&p)).unwrap_or_default();
     let (aged, _) = state::apply(&st, &c.rows, timefmt::now());
-    let age = probe::last_pass_age(cfg);
+    let age = probe::last_pass_age(spira_config::ticked::status().ok().as_deref(), timefmt::now().max(0) as u64 * 1000);
     if json {
         print!("{}", render_json(&c.live, age, &aged));
     } else {
@@ -1123,35 +1131,37 @@ mod ungated_submitted_tests {
         assert_eq!(ungated_submitted(&run, &rows, &Default::default(), now).len(), 2, "an ended backoff is a stranding again");
     }
 
-    #[test_id(tx1f0ud)]
+    const NOW_MS: u64 = 10_000_000;
+
+    fn observed_ago(task: &str, secs: u64) -> String {
+        serde_json::json!({ "at": NOW_MS, "tasks": [{ "name": task, "observed_at": NOW_MS - secs * 1000 }] }).to_string()
+    }
+
+    fn pulse(status: Option<&str>) -> Pulse<'_> {
+        Pulse { status, now_ms: NOW_MS }
+    }
+
+    #[test_id(t351c7y)]
     #[test]
-    fn work_waiting_on_a_task_that_has_not_ticked_is_reported_and_a_fresh_tick_is_not() {
-        let run = testkit::TempDir::new("strand-task-silent");
+    fn work_waiting_on_a_task_the_scheduler_has_not_seen_observe_lately_is_reported_and_a_fresh_one_is_not() {
         for task in ["gate.worker", "batcher.local"] {
-            assert!(task_silent(&run, task, 0, "waiting").is_none(), "no work waiting, nothing to report");
-            let silent = task_silent(&run, task, 1, "waiting").expect("never ticked");
+            let never = serde_json::json!({ "at": NOW_MS, "tasks": [{ "name": task, "observed_at": null }] }).to_string();
+            assert!(task_silent(&pulse(Some(&never)), task, 0, "waiting").is_none(), "no work waiting, nothing to report");
+            let silent = task_silent(&pulse(Some(&never)), task, 1, "waiting").expect("never observed");
             assert_eq!(silent.row.kind, format!("{}-silent", task.replace('.', "-")));
-            spira_config::ticked::stamp(&run, task);
-            assert!(task_silent(&run, task, 1, "waiting").is_none(), "ticked just now");
-            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(TASK_SILENT_S + 60);
-            fs::File::options().write(true).open(spira_config::ticked::path(&run, task)).unwrap().set_modified(old).unwrap();
-            assert!(task_silent(&run, task, 1, "waiting").is_some(), "ticked over two minutes ago");
+            assert!(task_silent(&pulse(Some(&observed_ago(task, 0))), task, 1, "waiting").is_none(), "observed just now");
+            assert!(task_silent(&pulse(Some(&observed_ago(task, TASK_SILENT_S + 60))), task, 1, "waiting").is_some(), "observed over two minutes ago");
+            assert!(task_silent(&pulse(None), task, 1, "waiting").is_some(), "no scheduler to ask");
         }
     }
 
-    #[test_id(tupi8yf)]
+    #[test_id(t72ply8)]
     #[test]
-    fn a_scheduler_whose_transitions_tick_went_stale_is_reported_whether_or_not_work_waits() {
-        let run = testkit::TempDir::new("strand-scheduler-silent");
-        let silent = scheduler_silent(&run, 300).expect("never ticked");
-        assert_eq!(silent.row.kind, "watch-transitions-silent");
-        spira_config::ticked::stamp(&run, SCHEDULER_TASK);
-        assert!(scheduler_silent(&run, 300).is_none(), "ticked just now");
-        let late = std::time::SystemTime::now() - std::time::Duration::from_secs(300 * SCHEDULER_MISSED_TICKS - 60);
-        fs::File::options().write(true).open(spira_config::ticked::path(&run, SCHEDULER_TASK)).unwrap().set_modified(late).unwrap();
-        assert!(scheduler_silent(&run, 300).is_none(), "two periods late is not yet three missed ticks");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(300 * SCHEDULER_MISSED_TICKS + 60);
-        fs::File::options().write(true).open(spira_config::ticked::path(&run, SCHEDULER_TASK)).unwrap().set_modified(old).unwrap();
-        assert!(scheduler_silent(&run, 300).is_some(), "three periods without a tick");
+    fn a_scheduler_whose_transitions_observe_went_stale_or_that_does_not_answer_is_reported_whether_or_not_work_waits() {
+        let judged = |reply: Option<&str>| scheduler_silent(&pulse(reply), 300);
+        assert_eq!(judged(None).expect("no scheduler to ask").row.kind, "watch-transitions-silent");
+        assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 0))).is_none(), "observed just now");
+        assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 300 * SCHEDULER_MISSED_TICKS - 60))).is_none(), "two periods late is not yet three missed ticks");
+        assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 300 * SCHEDULER_MISSED_TICKS + 60))).is_some(), "three periods without a tick");
     }
 }

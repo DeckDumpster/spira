@@ -373,8 +373,8 @@ pub fn task_owner_of(edge: &str) -> Option<&'static str> {
     TASK_OWNERS.iter().find(|(e, _)| *e == edge).map(|(_, t)| *t)
 }
 
-/// The owner a task's pulse makes: it beat `quiet_s` seconds before `now`; a task that never
-/// stamped has not beaten.
+/// The owner a task's pulse makes: it beat `quiet_s` seconds before `now`; a task with no
+/// known observe has not beaten.
 pub fn task_owner(quiet_s: Option<u64>, now: u64) -> Owner {
     Owner { beat: quiet_s.map(|q| now.saturating_sub(q)), failed: None }
 }
@@ -910,6 +910,7 @@ pub fn observe(
     lc: &dyn Fn(&[&str]) -> Result<serde_json::Value, String>,
     ancestor: Ancestor,
     window_s: u64,
+    scheduler: Option<&str>,
 ) -> Snapshot {
     let releases = match release::machine::all(&run_dir.join("release")) {
         Ok(r) => r,
@@ -968,8 +969,14 @@ pub fn observe(
         .extend(progress.map(|o| (DELIVERY_EDGE.to_string(), o)));
     snap.owners.extend(pace_owners(run_dir));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(spira_config::ticked::quiet_secs(run_dir, task), now))));
+    snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(task_quiet_s(scheduler, task, now), now))));
     snap
+}
+
+/// Seconds since `task` observed, by a `scheduler status` reply read at `now` (seconds); no reply
+/// is a task that has not.
+pub fn task_quiet_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u64> {
+    spira_config::ticked::quiet_secs(scheduler?, task, now.saturating_mul(1000))
 }
 
 fn log_line(now_ms: u64, line: &str) -> EffectSpec {

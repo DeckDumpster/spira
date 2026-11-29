@@ -30,6 +30,7 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
                 "last_due_at": t.last_due_at,
                 "lag_ms": t.lag_ms,
                 "next_due_at": t.next_due_at,
+                "observed_at": t.observed_at,
                 "last_outcome": t.last_outcome.map(|o| match o {
                     LastOutcome::Succeeded => "succeeded",
                     LastOutcome::Failed => "failed",
