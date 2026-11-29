@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use runtime::ports::cpu_charge::{self, Charge};
+
 use crate::probes::{self, Kv};
 use crate::{io, quoting};
 
@@ -37,6 +39,7 @@ pub const TIER_DIR: &str = "cockpit.tiers";
 struct Job {
     run: fn(&str) -> Option<Kv>,
     task: Option<String>,
+    cpu: Charge,
     reply: mpsc::Sender<Option<(i64, Kv)>>,
 }
 
@@ -44,11 +47,13 @@ struct Memory {
     running: HashSet<String>,
     last_good: HashMap<String, (i64, Kv)>,
     workers: HashMap<String, mpsc::Sender<Job>>,
+    /// Per observing task, the probe CPU no observe has handed on yet.
+    unbilled: HashMap<Option<String>, Charge>,
 }
 
 fn memory() -> &'static Mutex<Memory> {
     static M: OnceLock<Mutex<Memory>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), workers: HashMap::new() }))
+    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), workers: HashMap::new(), unbilled: HashMap::new() }))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Memory> {
@@ -84,9 +89,10 @@ fn dispatch(name: &str, job: Job) -> bool {
 }
 
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
-    while let Ok(Job { run, task, reply }) = jobs.recv() {
+    while let Ok(Job { run, task, cpu, reply }) = jobs.recv() {
         let at = io::now();
-        let got = std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten();
+        // Added before the reply, so the observe that waited for it finds it.
+        let got = cpu.measure(|| std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten());
         let mut m = lock();
         m.running.remove(n);
         if let Some(kv) = &got {
@@ -101,14 +107,17 @@ fn work(n: &str, jobs: mpsc::Receiver<Job>) {
 /// timeout. A probe whose previous run is still going is not started again.
 pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
     observe_with(probes, |name| {
-        let cfg = probes::Cfg::load().ok()?;
-        probes::run(name, &cfg)
+        probes::run(name, probes::Cfg::pinned().ok()?)
     })
 }
 
-/// [`observe`] over `run`, the probe library or a test's stand-in.
+/// [`observe`] over `run`, the probe library or a test's stand-in. The CPU the probes' threads
+/// spent is added to the caller's [`cpu_charge::current`]; a probe that outlives this call is
+/// added to the charge of the next observe by the same task.
 pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
     let start = Instant::now();
+    let task = spira_store::lc_call::current_task();
+    let cpu = lock().unbilled.entry(task.clone()).or_default().clone();
     let mut waiting = vec![];
     for (name, timeout) in probes {
         if !lock().running.insert(name.clone()) {
@@ -116,15 +125,14 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
             continue;
         }
         let (tx, rx) = mpsc::channel();
-        let task = spira_store::lc_call::current_task();
-        if dispatch(name, Job { run, task, reply: tx }) {
+        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), reply: tx }) {
             waiting.push((name.clone(), *timeout, Some(rx)));
         } else {
             lock().running.remove(name);
             waiting.push((name.clone(), *timeout, None));
         }
     }
-    waiting
+    let fragments = waiting
         .into_iter()
         .map(|(name, timeout, rx)| {
             let Some(rx) = rx else { return fault(&name, "timeout") };
@@ -134,7 +142,11 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
                 Err(mpsc::RecvTimeoutError::Timeout) => fault(&name, "timeout"),
             }
         })
-        .collect()
+        .collect();
+    if let Some(charge) = cpu_charge::current() {
+        charge.add(cpu.take());
+    }
+    fragments
 }
 
 fn parse_lines(text: &str) -> Vec<(String, String)> {
@@ -337,6 +349,57 @@ mod tests {
         }
         let got = spira_store::lc_call::as_task("cockpit-tier-5s", || observe_with(&[("task-probe".to_string(), Duration::from_secs(5))], task_probe));
         assert_eq!(got[0].kv, vec![("TASK".to_string(), "cockpit-tier-5s".to_string())]);
+    }
+
+    #[test_id(t31eosb)]
+    #[test]
+    fn a_probes_cpu_on_its_own_thread_is_in_the_charge_the_observe_hands_back() {
+        const BURN_US: u64 = 20_000;
+        fn burn(_: &str) -> Option<Kv> {
+            let from = runtime::ports::thread_cpu_us()?;
+            while runtime::ports::thread_cpu_us()? - from < BURN_US {
+                std::hint::black_box(0);
+            }
+            Some(Kv::new())
+        }
+        let charge = Charge::default();
+        let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("cpu-charge-task", || observe_with(&[("cpu-charge-probe".to_string(), Duration::from_secs(30))], burn)));
+        assert_eq!(got[0].status, "ok");
+        assert!(charge.take() >= BURN_US);
+    }
+
+    /// A probe that outlives its observe is billed to the same task's next one, never dropped.
+    #[test_id(t9965sv)]
+    #[test]
+    fn a_late_probes_cpu_is_charged_to_the_next_observe_of_its_task() {
+        const BURN_US: u64 = 20_000;
+        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        fn late(_: &str) -> Option<Kv> {
+            let _open = HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap();
+            let from = runtime::ports::thread_cpu_us()?;
+            while runtime::ports::thread_cpu_us()? - from < BURN_US {
+                std::hint::black_box(0);
+            }
+            Some(Kv::new())
+        }
+        fn nothing(_: &str) -> Option<Kv> {
+            Some(Kv::new())
+        }
+        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
+            let charge = Charge::default();
+            let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("late-charge-task", || observe_with(&[(name.to_string(), wait)], run)));
+            (got[0].status, charge.take())
+        };
+        assert_eq!(observe("late-charge-probe", Duration::from_millis(1), late).0, "timeout");
+        *HELD.0.lock().unwrap() = true;
+        HELD.1.notify_all();
+        // The same worker takes its jobs in order, so this answer follows the late one's billing.
+        let (tx, rx) = mpsc::channel();
+        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), reply: tx }));
+        rx.recv().unwrap();
+        let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
+        assert_eq!(status, "ok");
+        assert!(charged >= BURN_US, "{charged}");
     }
 
     #[test_id(tb23owa)]

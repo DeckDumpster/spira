@@ -6,6 +6,7 @@ extern crate spira_test_id;
 
 pub mod fs;
 pub mod net;
+pub mod cpu_charge;
 pub mod tally;
 
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};

@@ -256,6 +256,41 @@ async fn an_offloaded_effect_records_what_sysproc_started_and_the_cpu_its_thread
     assert!(matches!(effects[0].get("effect.cpu_us"), Some(Value::Int(us)) if *us >= BURN_US as i64), "{effects:?}");
 }
 
+/// Hands its work to a thread of its own, which carries the effect's charge.
+struct BurnsOnAnotherThread;
+impl EffectRunner for BurnsOnAnotherThread {
+    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        use runtime::ports::{cpu_charge, thread_cpu_us};
+        let charge = cpu_charge::current().ok_or("the runner was given no charge")?;
+        std::thread::spawn(move || {
+            charge.measure(|| {
+                let from = thread_cpu_us().unwrap_or(0);
+                while thread_cpu_us().unwrap_or(u64::MAX) - from < BURN_US {
+                    std::hint::black_box(0);
+                }
+            })
+        })
+        .join()
+        .map_err(|_| "the worker panicked")?;
+        Ok(spec.input.clone())
+    }
+}
+
+#[test_id(te03wdt)]
+#[tokio::test]
+async fn an_effect_is_charged_the_cpu_a_thread_carrying_its_charge_spent() {
+    let j: Arc<dyn Journal> = MemJournal::new();
+    let sink = MemSink::new();
+    let mut e = engine(j.clone()).with_sink(sink.clone());
+    e.submit("b0", "s0", EventKind::new("build", "b0")).unwrap();
+    let (tx, rx) = mpsc::channel::<Submit>(4);
+    drop(tx);
+    let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(BurnsOnAnotherThread), PoolCaps::default(), rx, opts(&sink)));
+    tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
+    let effects: Vec<_> = sink.records().into_iter().filter(|f| f.get("unit") == Some(&Value::from("effect"))).collect();
+    assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.cpu_us"), Some(Value::Int(us)) if *us >= BURN_US as i64)), "{effects:?}");
+}
+
 /// Burns on whichever effect runs first and does next to nothing on the other.
 #[derive(Default)]
 struct BurnsOnce(std::sync::atomic::AtomicBool);
