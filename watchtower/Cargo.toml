@@ -26,6 +26,11 @@ path = "tests/conditions_on_store.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "alarm_in_process"
+path = "tests/alarm_in_process.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "pressure_topic"
 path = "tests/pressure_topic.rs"
 required-features = ["integration"]

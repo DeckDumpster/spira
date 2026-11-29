@@ -87,14 +87,15 @@ mod tests {
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
-        let (inc, asked) = (d.join("inc.sh"), d.join("asked"));
-        std::fs::write(&inc, format!("echo \"$*\" >> {}\n", asked.display())).unwrap();
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
+        incident::recorder::start();
         std::fs::write(d.join("incident-alarms.tsv"), "incident:dolt-client-drop-burst\t1\t1\tburst\n").unwrap();
         let check = |log: &str| run(&d.join(log), &d, "db", "spira", inc.to_str().unwrap(), 5, 30);
         check("absent.log");
-        assert!(!asked.exists());
+        assert!(incident::recorder::calls().is_empty());
         std::fs::write(d.join("dolt.log"), "all well\n").unwrap();
         check("dolt.log");
-        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "alarm --clear incident:dolt-client-drop-burst\n");
+        assert_eq!(incident::recorder::calls(), [incident::recorder::Call::Cleared("incident:dolt-client-drop-burst".into())]);
     }
 }
