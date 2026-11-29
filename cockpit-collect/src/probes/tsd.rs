@@ -9,8 +9,10 @@ use spira_otel::query::QueryError;
 use spira_otel::testresult::Summary;
 use spira_otel::vlogs::Logs;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use tsd::query::{ts_of, Failure, Source, STAGE};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use tsd::query::{ts_of, Failure, LiveStage, Source, StageRow, STAGE};
 
 pub fn tsd_keys() -> Kv {
     let logs = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL").ok();
@@ -29,15 +31,20 @@ fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, logs: Option<&str
     let tests = test_summary(logs);
     STAGE_CACHE.with_borrow_mut(|caches| {
         let cache = caches.entry(endpoint.unwrap_or_default().to_string()).or_default();
-        let stage = cache.refresh(now, |from| fetch_stage(&src, now, from));
-        tsd_keys_with(
-            |q| match q {
-                "where" => stage.map(|r| tsd::query::wip_of(r, now).to_string()),
-                _ => stage.map(|r| tsd::query::rework_of(r).to_string()),
-            },
-            tests,
-        )
+        flow_keys(cache.refresh(now, |from| fetch_stage(&src, now, from)), now, tests)
     })
+}
+
+fn flow_keys(stage: Option<&Aggregates>, now: u64, tests: Option<Summary>) -> Kv {
+    tsd_keys_with(
+        |q| {
+            stage.map(|a| match q {
+                "where" => tsd::query::wip_at(&a.live, now),
+                _ => a.rework.clone(),
+            })
+        },
+        tests,
+    )
 }
 
 thread_local! {
@@ -50,28 +57,106 @@ thread_local! {
 /// the next full read.
 const LOOKBACK_SECS: u64 = 3600;
 
-/// The `bead-stage` rows of the query window, kept between refreshes. Holding none means the
-/// next refresh reads the whole window.
+/// The applied bead moves of the query window, kept between refreshes. A window with no row of
+/// any kind means the next refresh reads the whole of it.
 #[derive(Default)]
 struct StageRows {
-    rows: Vec<Value>,
+    /// Oldest first, so ageing out looks only at the front.
+    rows: VecDeque<StageRow>,
+    /// Fingerprint and `ts` of each row, used or not, that a later slice can bring again.
+    recent: HashMap<u64, u64>,
+    aggregates: Aggregates,
+    /// `ts` of the newest row fetched, used or not: the window is empty once it falls below it.
+    newest: Option<u64>,
     last_now: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    converted: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    recomputes: u64,
+}
+
+/// What the headlines need from the held rows; `where`'s dwell is left to the time of rendering.
+#[derive(Default)]
+struct Aggregates {
+    live: Vec<LiveStage>,
+    rework: Value,
 }
 
 impl StageRows {
-    /// The window's rows at `now`, oldest first; `fetch(from)` reads the store from `from` on.
-    /// A failed read or an empty window is `None` and drops what was held.
-    fn refresh(&mut self, now: u64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&[Value]> {
+    /// The window's aggregates at `now`; `fetch(from)` reads the store from `from` on.
+    /// A failed read or an empty window is `None`; a failed read also drops what was held.
+    fn refresh(&mut self, now: u64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&Aggregates> {
         let floor = tsd::query::since(now, QUERY_HOURS);
-        let from = if self.rows.is_empty() { floor } else { floor.max(self.last_now.saturating_sub(LOOKBACK_SECS)) };
-        let mut rows = std::mem::take(&mut self.rows);
-        let fresh = fetch(from).ok()?;
-        rows.retain(|r| ts_of(r).is_some_and(|t| t >= floor && t < from));
-        rows.extend(fresh);
-        self.rows = rows;
+        let behind = self.last_now.saturating_sub(LOOKBACK_SECS);
+        let full = self.newest.is_none_or(|ts| ts < floor) || behind <= floor;
+        if full {
+            self.drop_held();
+        }
+        let Ok(fresh) = fetch(if full { floor } else { behind }) else {
+            self.drop_held();
+            return None;
+        };
+        let mut changed = full;
+        while self.rows.front().is_some_and(|r| r.ts < floor) {
+            self.rows.pop_front();
+            changed = true;
+        }
+        let horizon = now.saturating_sub(LOOKBACK_SECS);
+        for row in &fresh {
+            changed |= self.admit(row, full, horizon);
+        }
+        self.recent.retain(|_, ts| *ts >= horizon);
+        if changed {
+            self.aggregates = Aggregates { live: tsd::query::live_stages(&self.rows), rework: tsd::query::rework_of_typed(&self.rows) };
+            self.recomputes += 1;
+        }
         self.last_now = now;
-        (!self.rows.is_empty()).then_some(self.rows.as_slice())
+        self.newest.is_some_and(|ts| ts >= floor).then_some(&self.aggregates)
     }
+
+    /// Takes one fetched row, converting it only if no earlier fetch brought it; true when the
+    /// held rows grew. A full read starts from nothing, so none of its rows can be a repeat.
+    fn admit(&mut self, row: &Value, full: bool, horizon: u64) -> bool {
+        let print = (!full).then(|| fingerprint(row));
+        if print.is_some_and(|p| self.recent.contains_key(&p)) {
+            return false;
+        }
+        self.converted += 1;
+        let stage = StageRow::from_value(row);
+        let ts = stage.as_ref().map(|s| s.ts).or_else(|| ts_of(row));
+        self.newest = self.newest.max(ts);
+        if let Some(ts) = ts.filter(|ts| *ts >= horizon) {
+            self.recent.insert(print.unwrap_or_else(|| fingerprint(row)), ts);
+        }
+        let Some(stage) = stage else { return false };
+        let at = self.rows.partition_point(|held| held.ts <= stage.ts);
+        self.rows.insert(at, stage);
+        true
+    }
+
+    fn drop_held(&mut self) {
+        self.rows.clear();
+        self.recent.clear();
+        self.aggregates = Aggregates::default();
+        self.newest = None;
+    }
+}
+
+/// A hash of the whole row that looks no key up and does not depend on the order of the fields.
+fn fingerprint(row: &Value) -> u64 {
+    let Value::Object(fields) = row else { return 0 };
+    fields.iter().fold(0, |sum: u64, (key, value)| {
+        let mut h = DefaultHasher::new();
+        key.hash(&mut h);
+        match value {
+            Value::String(s) => s.hash(&mut h),
+            other => {
+                std::mem::discriminant(other).hash(&mut h);
+                other.to_string().hash(&mut h);
+            }
+        }
+        sum.wrapping_add(h.finish())
+    })
 }
 
 /// The whole window must hold a row; a trailing slice may hold none.
@@ -88,7 +173,7 @@ fn test_summary(logs: Option<&str>) -> Option<Summary> {
     Logs::new(logs?).ok()?.test_summary(TESTS_WINDOW_HOURS * 3600).ok()
 }
 
-fn tsd_keys_with(run: impl Fn(&str) -> Option<String>, tests: Option<Summary>) -> Kv {
+fn tsd_keys_with(run: impl Fn(&str) -> Option<Value>, tests: Option<Summary>) -> Kv {
     let mut out = Kv::new();
     push(&mut out, "SP_TSD_WHERE", rows(run("where")).and_then(|r| where_line(&r)).unwrap_or_else(unread));
     push(&mut out, "SP_TSD_REWORK", rows(run("rework")).and_then(|r| rework_line(&r)).unwrap_or_else(unread));
@@ -127,8 +212,8 @@ fn unread() -> String {
     "?".to_string()
 }
 
-fn rows(raw: Option<String>) -> Option<Vec<Value>> {
-    match serde_json::from_str::<Value>(raw?.trim()).ok()? {
+fn rows(rendered: Option<Value>) -> Option<Vec<Value>> {
+    match rendered? {
         Value::Array(a) => Some(a),
         _ => None,
     }
@@ -169,6 +254,7 @@ fn rework_line(rows: &[Value]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use spira_otel::vlogs::fake::{FakeLogs, Script};
 
     fn get<'a>(kv: &'a Kv, k: &str) -> &'a str {
@@ -180,10 +266,9 @@ mod tests {
     fn known_rows_render_the_headlines() {
         let kv = tsd_keys_with(|q| {
             Some(match q {
-                "where" => r#"[{"state":"WORKING","wip":3,"dwell_p50_s":720,"dwell_max_s":900},{"state":"REWORK","wip":1,"dwell_p50_s":7300,"dwell_max_s":7300}]"#,
-                _ => r#"[{"reason":"*","reopens":3,"landed":9},{"reason":"gate-red","reopens":2,"landed":9},{"reason":"ejected","reopens":1,"landed":9}]"#,
-            }
-            .to_string())
+                "where" => json!([{"state":"WORKING","wip":3,"dwell_p50_s":720,"dwell_max_s":900},{"state":"REWORK","wip":1,"dwell_p50_s":7300,"dwell_max_s":7300}]),
+                _ => json!([{"reason":"*","reopens":3,"landed":9},{"reason":"gate-red","reopens":2,"landed":9},{"reason":"ejected","reopens":1,"landed":9}]),
+            })
         }, None);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "3 reopened / 9 landed  gate-red 2, ejected 1");
@@ -232,7 +317,7 @@ mod tests {
     #[test_id(t7vdn3h)]
     #[test]
     fn unparseable_or_foreign_output_is_a_question_mark() {
-        let kv = tsd_keys_with(|q| Some(if q == "where" { "Conversion Error: nope".into() } else { r#"[{"x":1}]"#.into() }), None);
+        let kv = tsd_keys_with(|q| Some(if q == "where" { json!("Conversion Error: nope") } else { json!([{"x":1}]) }), None);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "?");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -240,7 +325,7 @@ mod tests {
     #[test_id(t3ttwpy)]
     #[test]
     fn an_empty_pipeline_says_so() {
-        let kv = tsd_keys_with(|_| Some("[]".to_string()), None);
+        let kv = tsd_keys_with(|_| Some(json!([])), None);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "nothing in flight");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -350,6 +435,110 @@ mod tests {
         let later = flow(Some(store.addr()), NOW + 2 * HOUR);
         assert_eq!(later.1, "0 reopened / 1 landed");
         assert_eq!(later, full_read(store.addr(), NOW + 2 * HOUR));
+    }
+
+    fn stage_value(at: i64, key: &str, seq: i64, to: &str) -> Value {
+        json!({"ts": tsd::iso_utc(at as u64), "machine": "bead", "applied": true, "key": key, "seq": seq, "to_state": to, "reason": "gate"})
+    }
+
+    /// What a store holding `stored` answers a read from any `from` on.
+    fn from_on(stored: &[Value]) -> impl Fn(u64) -> Result<Vec<Value>, Failure> + '_ {
+        |from| Ok(stored.iter().filter(|r| ts_of(r).unwrap() >= from).cloned().collect())
+    }
+
+    fn headlines(cache: &mut StageRows, now: i64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> (String, String) {
+        let kv = flow_keys(cache.refresh(now as u64, fetch), now as u64, None);
+        (get(&kv, "SP_TSD_WHERE").to_string(), get(&kv, "SP_TSD_REWORK").to_string())
+    }
+
+    #[test_id(t8r0ipu)]
+    #[test]
+    fn a_pass_that_brings_nothing_new_converts_no_row_and_recomputes_nothing() {
+        let mut unused = stage_value(NOW - 300, "b-1", 1, "OPEN");
+        unused["machine"] = json!("batch");
+        let stored = [stage_value(NOW - 120 * HOUR, "sp-a", 1, "WORKING"), stage_value(NOW - 600, "sp-b", 1, "LANDED"), unused];
+        let mut cache = StageRows::default();
+        assert_eq!(headlines(&mut cache, NOW, from_on(&stored)).0, "WORKING 1 (120h)");
+        let first = (cache.converted, cache.recomputes);
+        assert_eq!(first, (3, 1));
+
+        assert_eq!(headlines(&mut cache, NOW + HOUR, |_| Ok(vec![])).0, "WORKING 1 (121h)");
+        assert_eq!((cache.converted, cache.recomputes), first, "an empty slice");
+
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        headlines(&mut cache, NOW + 60, |_| Ok(vec![]));
+        let repeated = headlines(&mut cache, NOW + 120, from_on(&stored[1..]));
+        assert_eq!((cache.converted, cache.recomputes), first, "a slice of held rows");
+        assert_eq!(repeated, ("WORKING 1 (120h)".to_string(), "0 reopened / 1 landed".to_string()));
+        assert_eq!(headlines(&mut cache, NOW + HOUR, from_on(&stored[1..])).0, "WORKING 1 (121h)");
+        assert_eq!((cache.converted, cache.recomputes), first, "dwell advances without either");
+    }
+
+    #[test_id(tg6yzrk)]
+    #[test]
+    fn a_new_row_and_an_aged_out_row_each_recompute_once_and_match_a_full_read() {
+        let mut stored = vec![stage_value(NOW - 719 * HOUR, "sp-a", 1, "REWORK"), stage_value(NOW - 600, "sp-b", 1, "WORKING")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        assert_eq!(cache.recomputes, 1);
+
+        stored.push(stage_value(NOW - 1200, "sp-c", 1, "LANDED"));
+        let grown = headlines(&mut cache, NOW + 60, from_on(&stored));
+        assert_eq!((cache.converted, cache.recomputes), (3, 2));
+        assert_eq!(grown, headlines(&mut StageRows::default(), NOW + 60, from_on(&stored)));
+
+        let aged = headlines(&mut cache, NOW + 2 * HOUR, from_on(&stored));
+        assert_eq!((cache.converted, cache.recomputes), (3, 3));
+        assert_eq!(aged, headlines(&mut StageRows::default(), NOW + 2 * HOUR, from_on(&stored)));
+        assert_eq!(aged, ("WORKING 1 (2h)".to_string(), "0 reopened / 1 landed".to_string()));
+
+        // sp-c arrived late and is older than sp-b: it must still be the first of the two to age out.
+        let late = NOW - 1200 + WINDOW + 1;
+        assert_eq!(headlines(&mut cache, late, from_on(&stored)).1, "0 reopened / 0 landed");
+    }
+
+    #[test_id(tn37w6q)]
+    #[test]
+    fn a_window_of_unused_rows_is_read_once_and_renders_as_empty_not_unread() {
+        let mut unused = stage_value(NOW - 600, "b-1", 1, "OPEN");
+        unused["machine"] = json!("batch");
+        let stored = [unused];
+        let mut cache = StageRows::default();
+        let empty = ("nothing in flight".to_string(), "0 reopened / 0 landed".to_string());
+        assert_eq!(headlines(&mut cache, NOW, from_on(&stored)), empty);
+        let from = std::cell::Cell::new(0);
+        let idle = headlines(&mut cache, NOW + 60, |f| {
+            from.set(f);
+            from_on(&stored)(f)
+        });
+        assert_eq!(idle, empty);
+        assert_eq!(from.get(), (NOW - HOUR) as u64, "only the trailing slice");
+        assert_eq!((cache.converted, cache.recomputes), (1, 1));
+    }
+
+    #[test_id(tqfcvyp)]
+    #[test]
+    fn a_distinct_row_with_the_same_move_is_counted_as_a_full_read_counts_it() {
+        let mut stored = vec![stage_value(NOW - 600, "sp-a", 1, "REWORK")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        let mut twin = stored[0].clone();
+        twin["host"] = json!("h2");
+        stored.push(twin);
+        let sliced = headlines(&mut cache, NOW + 60, from_on(&stored));
+        assert_eq!(sliced, headlines(&mut StageRows::default(), NOW + 60, from_on(&stored)));
+        assert_eq!(sliced.1, "2 reopened / 0 landed  gate 2");
+    }
+
+    #[test_id(tadkr6j)]
+    #[test]
+    fn a_gap_longer_than_the_window_reads_it_whole_and_holds_each_row_once() {
+        let stored = [stage_value(NOW + WINDOW, "sp-a", 1, "REWORK")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW + WINDOW, from_on(&stored));
+        let after = headlines(&mut cache, NOW + 2 * WINDOW - 60, from_on(&stored));
+        assert_eq!(after.1, "1 reopened / 0 landed  gate 1");
     }
 
     #[test_id(t00fdbi)]
