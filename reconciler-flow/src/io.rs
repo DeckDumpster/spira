@@ -12,7 +12,7 @@ use std::process::Stdio;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::{BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_PERCENTILE};
+use crate::core::{BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_PERCENTILE, DWELL_REGRESSION_STATES};
 
 /// One duckdb -json -c invocation, parsed. Empty stdout (a `SELECT` with no matching rows in
 /// an old duckdb, or a query that legitimately returns nothing) is `Ok(vec![])`, not an
@@ -370,39 +370,28 @@ pub struct StateDwell {
     pub slowest: Vec<(String, f64)>,
 }
 
-/// Per lifecycle state, the p90 dwell (seconds) for the current window and the trailing
-/// baseline, plus how many completed transitions (a bead entering the state, then leaving it
-/// for any next state) each is drawn from. A state with no completed transition in either
-/// window is simply absent from the result — the caller (main.rs) evaluates every state in
-/// [`crate::core::DWELL_REGRESSION_STATES`] regardless, defaulting an absent one to "no
-/// history", the same as a fresh install.
+/// The p90 whole bead stay per lifecycle state: stays that ended in the current window, against
+/// those that ended in the `baseline_hours` before it. A state no bead has ever left is absent;
+/// the caller reads it as "no history".
 pub fn dwell_regression_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64) -> Vec<StateDwell> {
-    // Bucketed by when a dwell COMPLETED (the row leaving the state), not when it started —
-    // the same convention `dwell_metrics` uses: a dwell is only knowable
-    // once it is over, so "the current window" means "finished recently", and a dwell that
-    // started long ago but only just ended still counts as current.
-    let bead = |r: &Value| tsd::query::text(r, "key").unwrap_or("").to_string();
-    let mut by_state: std::collections::BTreeMap<&str, Vec<(f64, f64, String)>> = Default::default();
-    for (r, before) in transitions(rows, bead, |_| true) {
-        let Some((prev_state, prev_ts)) = before else { continue };
-        let Some(t) = ts_secs(r) else { continue };
-        by_state.entry(prev_state).or_default().push((t, t - prev_ts, bead(r)));
-    }
-    let within = |dwells: &[(f64, f64, String)], hours: f64| -> Vec<(String, f64)> {
-        dwells.iter().filter(|(t, ..)| *t >= cutoff(now, hours)).map(|(_, d, id)| (id.clone(), *d)).collect()
-    };
+    let window_start = cutoff(now, window_hours);
+    let baseline_start = cutoff(now, window_hours + baseline_hours);
     let percentile = |dwells: &[(String, f64)]| percentile_of(dwells, DWELL_REGRESSION_PERCENTILE as f64 / 100.0);
-    by_state
+    stays(rows, "bead", &DWELL_REGRESSION_STATES)
         .into_iter()
         .map(|(state, dwells)| {
-            let current = within(&dwells, window_hours);
-            let baseline = within(&dwells, baseline_hours);
-            let p90_seconds = percentile(&current);
-            let n = current.len() as u64;
+            let (mut current, mut baseline) = (Vec::new(), Vec::new());
+            for (left, secs, key) in dwells {
+                if left >= window_start && left <= now as f64 {
+                    current.push((key, secs));
+                } else if left >= baseline_start && left < window_start {
+                    baseline.push((key, secs));
+                }
+            }
             StateDwell {
                 state: state.to_string(),
-                p90_seconds,
-                n,
+                p90_seconds: percentile(&current),
+                n: current.len() as u64,
                 baseline_p90_seconds: percentile(&baseline),
                 baseline_n: baseline.len() as u64,
                 slowest: longest_first(current),
@@ -519,10 +508,55 @@ mod dwell_regression_tests {
         let got = dwell_regression_metrics(&rows, NOW, 1.0, 24.0);
         let ready = got.iter().find(|s| s.state == "READY").expect("a READY reading");
         assert_eq!(ready.n, 12);
-        assert_eq!(ready.baseline_n, 13);
+        assert_eq!(ready.baseline_n, 1);
         assert!((ready.p90_seconds - 199.0).abs() < 1e-9, "{ready:?}");
-        assert!((ready.baseline_p90_seconds - 208.0).abs() < 1e-9, "{ready:?}");
+        assert!((ready.baseline_p90_seconds - 50_000.0).abs() < 1e-9, "{ready:?}");
         assert_eq!(ready.slowest, [("sp-7".to_string(), 210.0), ("sp-2".to_string(), 200.0), ("sp-9".to_string(), 190.0)]);
+    }
+
+    fn row(machine: &str, to: &str, seq: u64, ts: u64) -> Value {
+        json!({"machine": machine, "key": "b-1", "to_state": to, "seq": seq, "applied": true, "ts": tsd::iso_utc(ts)})
+    }
+
+    fn reading<'a>(got: &'a [StateDwell], state: &str) -> &'a StateDwell {
+        got.iter().find(|s| s.state == state).unwrap()
+    }
+
+    #[test_id(th9t869)]
+    #[test]
+    fn heartbeats_extend_a_working_stay() {
+        let states = ["READY", "WORKING", "WORKING", "WORKING", "WORKING", "SUBMITTED"];
+        let rows: Vec<Value> = states.iter().zip(0u64..).map(|(to, i)| row("bead", to, i, 100 + 30 * i)).collect();
+        let got = dwell_regression_metrics(&rows, 250, 1.0, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!(working.n, 1, "{working:?}");
+        assert_eq!(working.slowest, [("b-1".to_string(), 120.0)]);
+    }
+
+    #[test_id(tmaq65o)]
+    #[test]
+    fn delivery_rows_sharing_the_key_do_not_cut_a_bead_stay() {
+        let rows = [
+            row("bead", "SUBMITTED", 1, 100),
+            row("bead", "IN_DELIVERY", 2, 200),
+            row("delivery", "QUEUED", 3, 300),
+            row("delivery", "BATCHED", 4, 400),
+            row("bead", "LANDED", 5, 900),
+        ];
+        let got = dwell_regression_metrics(&rows, 900, 1.0, 24.0);
+        let delivery = reading(&got, "IN_DELIVERY");
+        assert_eq!(delivery.n, 1, "{delivery:?}");
+        assert_eq!(delivery.slowest, [("b-1".to_string(), 700.0)]);
+        assert!(got.iter().all(|s| s.state != "QUEUED" && s.state != "BATCHED"), "{got:?}");
+    }
+
+    #[test_id(t08aul2)]
+    #[test]
+    fn the_recorded_slice_reads_whole_working_stays() {
+        let rows: Vec<Value> = include_str!("../tests/fixtures/bead-stage-20261127.ndjson").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let got = dwell_regression_metrics(&rows, 1_795_794_263, 0.5, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!((working.baseline_n, working.baseline_p90_seconds.round()), (324, 3376.0), "{working:?}");
     }
 }
 
