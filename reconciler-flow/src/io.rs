@@ -632,7 +632,8 @@ mod dwell_tests {
     fn the_baseline_excludes_the_window_it_judges() {
         const NOW: u64 = 1_000_000;
         let mut rows = Vec::new();
-        for (k, (left, secs)) in [(NOW - 7200, 100), (NOW - 7000, 100), (NOW - 600, 1000), (NOW - 500, 1000)].into_iter().enumerate() {
+        let older_than_the_baseline = (NOW - 25 * 3600, 5000);
+        for (k, (left, secs)) in [older_than_the_baseline, (NOW - 7200, 100), (NOW - 7000, 100), (NOW - 600, 1000), (NOW - 500, 1000)].into_iter().enumerate() {
             rows.push(row(&format!("b-{k}"), "SUBMITTED", 2 * k as u64, left - secs));
             rows.push(row(&format!("b-{k}"), "CERTIFIED", 2 * k as u64 + 1, left));
         }

@@ -569,6 +569,18 @@ mod tests {
         assert!(!p.carry.state.contains_key(&retired) && !p.carry.alerted.contains_key(&retired), "{:?}", p.carry);
     }
 
+    #[test_id(tx5ybs9)]
+    #[test]
+    fn the_configured_dwell_limit_binds_the_gate_stay_and_no_other_state() {
+        let over_the_limit = |state: &str| DwellReading { machine: "bead".into(), state: state.into(), p95_seconds: 700.0, n: 5, baseline_p95_seconds: 600.0, baseline_n: 40, slowest: vec![] };
+        let mut snap = quiet();
+        snap.dwell_limit = Some(500);
+        snap.stage = Ok(Stage { dwell: vec![over_the_limit("SUBMITTED"), over_the_limit("WORKING")], ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
+        let p = judge(&ReconcilerFlow { grace_secs: 0, ..cfg() }, 1_000, &Carry::default(), &snap, Some(&pool(3)));
+        assert_eq!(subjects(&p.mails), ["RECONCILER: flow gap — flow:dwell:bead:submitted"]);
+        assert!(p.mails[0].body.contains("p95 <= 500s (the configured limit)"), "{}", p.mails[0].body);
+    }
+
     fn waiting_on_the_pool() -> FlowSnapshot {
         let slots = Slots { live: 6, ceiling: 40, ready: 2, capacity_paused: false };
         FlowSnapshot { slots: Ok((slots, slots)), ..quiet() }
