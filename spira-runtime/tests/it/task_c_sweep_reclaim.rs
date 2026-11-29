@@ -2,15 +2,16 @@
 //! `wiki/projects/spira/designs/tasks/sweep-reclaim.md`. Red until the task is ported.
 
 use spira_runtime::tasks::b::kit::{names, testing as t, Input};
-use spira_runtime::tasks::c::sweep_reclaim::{self as task, CacheFile, Candidate, Carry, Phase, Snapshot, SweepReclaim as H, Verdict};
+use spira_runtime::tasks::c::sweep_reclaim::{self as task, CacheFile, Candidate, Carry, LogFile, Phase, Snapshot, SweepReclaim as H, Verdict};
 
-const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "3600"), (task::CACHE_CAP_KEY, "40"), (task::TMP_ROOT_KEY, "tmp"), (task::TMP_IDLE_KEY, "6")];
+const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "3600"), (task::CACHE_CAP_KEY, "40"), (task::TMP_ROOT_KEY, "tmp"), (task::TMP_IDLE_KEY, "6"), (task::LOG_CAP_KEY, "7"), (task::LOG_KEEP_KEY, "2")];
 const HOUR: u64 = 3_600_000;
 const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
 
-/// The cache at 1 GiB under a 40 GiB cap, nothing to reap.
+/// The cache at 1 GiB under a 40 GiB cap, a log at its 7 MiB cap, nothing to reap.
 fn idle() -> Snapshot {
-    Snapshot { repos: vec![], cache: vec![CacheFile { mtime: 1, bytes: GIB, path: "r/sccache-dav/a".into() }], tmp: vec![] }
+    Snapshot { repos: vec![], cache: vec![CacheFile { mtime: 1, bytes: GIB, path: "r/sccache-dav/a".into() }], tmp: vec![], logs: vec![LogFile { path: "r/a.log".into(), bytes: 7 * MIB }] }
 }
 
 fn json(s: &Snapshot) -> String {
@@ -228,7 +229,7 @@ fn observed(scratch: &std::path::Path, name: &str, repo: &std::path::Path) -> St
     for d in [&tmp, &proc_root] {
         std::fs::create_dir_all(d).unwrap();
     }
-    let pinned = task::Pinned { cache_dir: None, tmp_root: Some(tmp), tmp_idle_secs: 6 * 3_600 };
+    let pinned = task::Pinned { cache_dir: None, tmp_root: Some(tmp), tmp_idle_secs: 6 * 3_600, ..Default::default() };
     task::observe(&pinned, &proc_root, vec![serde_json::from_str(&input(name, repo)).unwrap()]).unwrap()
 }
 
@@ -332,6 +333,74 @@ fn maintenance_starts_at_gits_own_thresholds_and_not_below_them() {
 fn an_unreadable_repo_map_still_reaches_maintain_through_a_whole_observation() {
     let d = testkit::TempDir::new("reclaim-lost-map");
     let rows = spira_runtime::world::World { repo_map: d.path().join("missing"), ..Default::default() }.repos();
-    let pinned = task::Pinned { cache_dir: None, tmp_root: None, tmp_idle_secs: 0 };
+    let pinned = task::Pinned::default();
     assert_eq!(maintain_keys(&task::observe(&pinned, d.path(), rows).unwrap()), ["maintain:repo map"]);
+}
+
+#[test_id(tesn0bx)]
+#[test]
+fn one_log_over_its_cap_plans_exactly_one_cap_of_that_log() {
+    let log = |path: &str, bytes| LogFile { path: path.into(), bytes };
+    let snap = Snapshot { logs: vec![log("r/small.log", MIB), log("r/big.log", 7 * MIB + 1)], ..idle() };
+    let (_, acts) = decided(&json(&snap));
+    assert_eq!(names(&acts), [task::CAP_LOG]);
+    assert_eq!((acts[0].key.clone(), acts[0].input.as_str(), acts[0].deadline_ms), (format!("log:r/big.log:{}", 7 * MIB + 1), "r/big.log", 120_000));
+}
+
+#[test_id(tyfw6ec)]
+#[test]
+fn a_capped_log_settles_the_pass_so_the_next_tick_is_accepted() {
+    let world = json(&Snapshot { logs: vec![LogFile { path: "r/big.log".into(), bytes: 8 * MIB }], ..idle() });
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::CAP_LOG, |_| Ok("capped".into()));
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+    r.run_until_idle().unwrap();
+    let asked: Vec<String> = r.requested().iter().map(|q| q.name.clone()).collect();
+    assert_eq!(asked, [task::OBSERVE, task::CAP_LOG], "{asked:?}");
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).expect("the cap's outcome closes the pass");
+    assert!(spira_runtime::tasks::routes().contains_key(task::CAP_LOG));
+}
+
+/// A run dir holding a unit's log, `reconciler.log` and a file no unit writes, each 2 KiB over a 1 KiB cap.
+fn host_with_logs(root: &std::path::Path) -> task::Pinned {
+    let (units, run) = (root.join("units"), root.join("run"));
+    for d in [&units, &run] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(units.join("a.service"), format!("[Service]\nStandardOutput=append:{}\nStandardError=append:{}\n", run.join("a.log").display(), run.join("absent.log").display())).unwrap();
+    for name in ["a.log", "reconciler.log", "stray.log"] {
+        std::fs::write(run.join(name), "line\n".repeat(600)).unwrap();
+    }
+    task::Pinned { run_dir: Some(run), unit_dir: Some(units), log_cap_bytes: 1024, log_keep: 2, ..Default::default() }
+}
+
+#[test_id(tg53sdm)]
+#[test]
+fn observe_sizes_the_units_logs_and_reconciler_log_and_nothing_else() {
+    let d = testkit::TempDir::new("reclaim-logs-observe");
+    let p = host_with_logs(d.path());
+    let snap: Snapshot = serde_json::from_str(&task::observe(&p, d.path(), vec![]).unwrap()).unwrap();
+    let run = d.path().join("run");
+    let want = |name: &str| LogFile { path: run.join(name).display().to_string(), bytes: 3000 };
+    assert_eq!(snap.logs, [want("a.log"), want("reconciler.log")]);
+}
+
+#[test_id(txgn1jz)]
+#[test]
+fn cap_log_caps_a_target_and_refuses_a_path_that_is_not_one_at_act_time() {
+    let d = testkit::TempDir::new("reclaim-logs-act");
+    let p = host_with_logs(d.path());
+    let run = d.path().join("run");
+    let len = |name: &str| std::fs::metadata(run.join(name)).unwrap().len();
+    let err = task::cap_log(&p, &run.join("stray.log").display().to_string()).unwrap_err();
+    assert!(err.contains("refusing"), "{err}");
+    assert_eq!(len("stray.log"), 3000);
+    let a = run.join("a.log").display().to_string();
+    task::cap_log(&p, &a).unwrap();
+    assert_eq!((len("a.log"), len("a.log.1") <= 1024), (0, true));
+    // The unit that named it is gone, so it is no longer a target.
+    std::fs::write(run.join("a.log"), "line\n".repeat(600)).unwrap();
+    std::fs::remove_file(d.path().join("units/a.service")).unwrap();
+    assert!(task::cap_log(&p, &a).unwrap_err().contains("refusing"));
+    assert_eq!(len("a.log"), 3000);
 }
