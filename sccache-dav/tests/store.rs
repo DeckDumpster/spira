@@ -210,10 +210,13 @@ fn starts_and_sweeps_to_the_cap_with_no_artifact_retention_key() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the binary starts");
+    let (tx, lines) = std::sync::mpsc::channel();
+    let stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    std::thread::spawn(move || std::io::BufRead::lines(stderr).map_while(Result::ok).try_for_each(|l| tx.send(l)));
     let mut said = String::new();
     let mut swept = false;
-    for line in std::io::BufRead::lines(std::io::BufReader::new(child.stderr.take().unwrap())) {
-        let line = line.unwrap();
+    // The cap only bounds a failure: a service that serves but never sweeps keeps stderr open.
+    while let Ok(line) = lines.recv_timeout(std::time::Duration::from_secs(60)) {
         swept = line.starts_with("sccache-dav: evicted 1 files");
         said.push_str(&line);
         said.push('\n');
