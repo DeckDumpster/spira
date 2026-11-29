@@ -183,13 +183,8 @@ pub fn push(tracker: &mut Tracker, rows: &[UnitCounters], exporter: &dyn Exporte
 
 static TRACKER: Mutex<Option<Tracker>> = Mutex::new(None);
 
-/// The first field of a `schedstat`: nanoseconds the thread has spent on a CPU.
-pub fn schedstat_cpu_ns(text: &str) -> u64 {
-    text.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0)
-}
-
 fn thread_cpu_ns() -> u64 {
-    schedstat_cpu_ns(&std::fs::read_to_string(format!("{}/thread-self/schedstat", system_paths::PROC)).unwrap_or_default())
+    runtime::ports::thread_cpu_us().unwrap_or(0) * 1_000
 }
 
 /// `watch.unit_usage.sample`: the live host's units, pushed to the configured store. The

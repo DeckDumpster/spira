@@ -2402,6 +2402,7 @@ dependencies = [
  "install",
  "libc",
  "lifecycle",
+ "ports",
  "schemars",
  "serde",
  "serde_json",
