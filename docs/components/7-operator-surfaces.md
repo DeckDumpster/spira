@@ -1,7 +1,7 @@
 ## 4.7 Operator surfaces
 
 Signals reach the Concierge as broker topics, published by the component that owns the fact (the
-watch, ask, mail and alarm families among them) and read through one `spira-sub follow` stream. No
+watch, ask, mail and alarm families among them) and reach it as `spira-sub channel` events. No
 file or pane carries them.
 
 | Component | Binaries / units | Purpose, reads and writes |

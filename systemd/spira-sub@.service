@@ -1,6 +1,6 @@
 [Unit]
 # One template for every subscriber: the instance name is the subscriber's, and install's
-# manifest names them. A reader attaches to the running client (`spira-sub follow`).
+# manifest names them. A reader attaches to the running client (`spira-sub channel`).
 Description=Spira subscriber %i
 StartLimitIntervalSec=300
 StartLimitBurst=5

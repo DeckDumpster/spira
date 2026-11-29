@@ -97,6 +97,7 @@ impl std::fmt::Display for Owed {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Sub {
     pub(crate) entry: Entry,
     pub(crate) last_fired_ms: Option<u64>,
@@ -120,7 +121,7 @@ pub(crate) struct Sub {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Nobody,
-    /// A line counts as delivered as it is sent.
+    /// A line counts as delivered as it is sent: an observer's view, which nothing saves.
     Spending,
     /// A line counts once [`Core::ack`] says so.
     Acking,
@@ -131,18 +132,17 @@ pub enum Mode {
 pub struct Receipt {
     pub seq: u64,
     pub subs: Vec<String>,
-    /// Counts as delivered only once acked.
-    pub held: bool,
 }
 
 /// A line still to be acked: its subscriptions, and when it was sent.
+#[derive(Clone)]
 struct Waiting {
     subs: Vec<String>,
     sent_ms: u64,
 }
 
 /// The seq of every line made, and each one still to be acked.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Ledger {
     last: u64,
     unacked: BTreeMap<u64, Waiting>,
@@ -165,12 +165,11 @@ impl Ledger {
     }
 
     fn send(&mut self, mode: Mode, now: u64, seq: u64, subs: Vec<String>, text: String, out: &mut Out) {
-        let held = mode == Mode::Acking;
-        if held {
+        if mode == Mode::Acking {
             self.unacked.insert(seq, Waiting { subs: subs.clone(), sent_ms: now });
         }
         out.lines.push(text);
-        out.receipts.push(Receipt { seq, subs, held });
+        out.receipts.push(Receipt { seq, subs });
     }
 }
 
@@ -201,6 +200,7 @@ pub struct Out {
     pub owed: Owed,
 }
 
+#[derive(Clone)]
 pub struct Core {
     clock: Arc<dyn Clock>,
     next: u64,
@@ -494,6 +494,14 @@ impl Core {
         // Seqs start at the clock, so a transcript row from an earlier `run` names none of ours.
         let ledger = Ledger { last: clock.now_ms(), ..Ledger::default() };
         Core { clock, next: saved.next.max(1), session: saved.session, subs, unrepeated: saved.unrepeated, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
+    }
+
+    /// A copy for a reader that spends nothing, to be driven in [`Mode::Spending`]: what it
+    /// gives and spends is its own, and what waits for an ack here is yet to be given there.
+    pub fn observer(&self) -> Core {
+        let mut view = self.clone();
+        view.released();
+        view
     }
 
     pub fn saved(&self) -> Saved {
@@ -1070,12 +1078,15 @@ mod tests {
 
     #[test_id(t3vsp7h)]
     #[test]
-    fn once_waits_for_a_reader_and_is_spent_by_the_replay() {
+    fn once_waits_for_an_acking_reader_and_is_spent_by_its_ack_of_the_replay() {
         let (mut c, _) = core();
         c.add("bead/sp-a/state", "", true, Mode::Nobody).unwrap();
         let unheard = c.message("bead/sp-a/state", br#"{"state":"LANDED"}"#, true, Mode::Nobody);
         assert!(unheard.lines.is_empty() && c.len() == 1, "{unheard:?}");
-        assert_eq!(c.attach(Mode::Spending).lines, ["[sub:s1] bead/sp-a/state state=LANDED"]);
+        let replay = c.attach(Mode::Acking);
+        assert_eq!(replay.lines, ["[sub:s1] bead/sp-a/state state=LANDED"]);
+        assert_eq!(c.len(), 1, "the replay alone spends nothing");
+        c.ack(replay.receipts[0].seq);
         assert!(c.is_empty());
     }
 
@@ -1724,7 +1735,7 @@ mod tests {
         let (mut c, _) = core();
         c.add("progress/+", "", false, Mode::Acking).unwrap();
         let sent = c.message("progress/sp-a", br#"{"note":"n"}"#, false, Mode::Acking);
-        assert_eq!((c.unacked(), sent.receipts[0].held), (1, true));
+        assert_eq!(c.unacked(), 1);
         assert_eq!(c.ack(only_seq(&sent)), Out::default());
         c.message("progress/sp-a", br#"{"note":"m"}"#, false, Mode::Acking);
         c.released();

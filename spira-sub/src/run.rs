@@ -102,10 +102,17 @@ struct Reader {
     id: u64,
     /// Each element is written as it is, with a newline.
     lines: SyncSender<String>,
-    /// Whether it acks: a `receive` rather than a `follow`.
-    receiving: bool,
+    /// What a `follow`, which acks nothing, would be sent were it the only reader. Its lines go
+    /// to it while no reader acks; otherwise it is sent copies of the acking reader's.
+    view: Option<Box<Core>>,
     /// The socket of a receiving reader, closed once a newer one takes its place.
     socket: Option<UnixStream>,
+}
+
+impl Reader {
+    fn receiving(&self) -> bool {
+        self.view.is_none()
+    }
 }
 
 struct State {
@@ -207,7 +214,7 @@ impl State {
     }
 
     fn acking_reader(&self) -> bool {
-        self.readers.iter().any(|r| r.receiving)
+        self.readers.iter().any(Reader::receiving)
     }
 
     /// When the longest-waiting line makes an attached reader unconfirmed.
@@ -233,21 +240,38 @@ impl State {
         self.unconfirmed_at().filter(|_| self.entered.0 == ReadingState::Reading)
     }
 
-    /// A plain `follow` spends on send whoever else is attached.
+    /// Only an acking reader is anybody to the set: an observer spends nothing.
     fn mode(&self) -> Mode {
-        if self.readers.iter().any(|r| !r.receiving) {
-            Mode::Spending
-        } else if self.readers.is_empty() {
-            Mode::Nobody
-        } else {
+        if self.acking_reader() {
             Mode::Acking
+        } else {
+            Mode::Nobody
         }
+    }
+
+    /// Takes every observer's view through one step.
+    fn observe(&mut self, mut step: impl FnMut(&mut Core) -> Out) {
+        let heard = !self.acking_reader();
+        let mut cut = Vec::new();
+        for reader in &mut self.readers {
+            let Some(view) = &mut reader.view else { continue };
+            let out = step(view);
+            if heard && out.lines.into_iter().any(|line| reader.lines.try_send(line).is_err()) {
+                cut.push(reader.id);
+            }
+        }
+        self.remove_readers(|r| cut.contains(&r.id));
+    }
+
+    /// When the earliest timer or batch of any observer's view is due.
+    fn observers_due_ms(&self) -> Option<u64> {
+        self.readers.iter().filter_map(|r| r.view.as_ref()?.next_due_ms()).min()
     }
 
     /// Queues the greeting for the acking reader, and for it alone; false when none is attached
     /// or it takes no more.
     fn greet(&mut self, subscriber: &str) -> bool {
-        let Some(at) = self.readers.iter().position(|r| r.receiving) else { return false };
+        let Some(at) = self.readers.iter().position(Reader::receiving) else { return false };
         let (seq, text) = self.core.hello(subscriber);
         let greeting = Delivery { seq, subs: Vec::new(), text };
         let wire = serde_json::to_string(&greeting).expect("strings and a number serialise");
@@ -265,7 +289,7 @@ impl State {
         self.readers.retain(|r| {
             let gone = goes(r);
             removed |= gone;
-            receiving |= gone && r.receiving;
+            receiving |= gone && r.receiving();
             !gone
         });
         if receiving {
@@ -322,7 +346,7 @@ impl Server {
                     if cut.contains(&reader.id) {
                         continue;
                     }
-                    let wire = match reader.receiving {
+                    let wire = match reader.receiving() {
                         true => serde_json::to_string(&numbered).expect("strings and a number serialise"),
                         false => text.clone(),
                     };
@@ -333,9 +357,8 @@ impl Server {
             }
             // After the last line, so none is held for a reader that has just been released.
             state.remove_readers(|r| cut.contains(&r.id));
-            // A held line is counted by its ack.
-            let sent = out.receipts.iter().filter(|r| !r.held).count();
-            self.sample(state, if sent > 0 { Happened::Delivered(sent) } else { Happened::Held });
+            // A line is counted as delivered by its ack.
+            self.sample(state, Happened::Held);
         }
         let mut ticket = None;
         for filter in &out.unsubscribe {
@@ -376,14 +399,22 @@ impl Server {
         match read {
             Ok(rows) => {
                 state.record_failing = false;
-                state.core.set_topics(rows);
+                state.core.set_topics(rows.clone());
                 let mode = state.mode();
                 let out = state.core.gone_notices(mode);
                 self.apply(&mut state, out);
+                state.observe(|view| {
+                    view.set_topics(rows.clone());
+                    view.gone_notices(Mode::Spending)
+                });
                 None
             }
             Err(why) => {
                 state.core.topics_unread();
+                state.observe(|view| {
+                    view.topics_unread();
+                    Out::default()
+                });
                 let first = !std::mem::replace(&mut state.record_failing, true);
                 first.then(|| format!("spira-sub: cannot read the topic record: {why}")).inspect(|line| eprintln!("{line}"))
             }
@@ -415,7 +446,9 @@ impl Server {
                         // Asked even when the filter is already held: that is what resends the
                         // retained values, which the other holders recognise and skip.
                         let ticket = state.ask(&filter, true);
-                        if let Some(why) = self.apply(&mut state, out).unsaved {
+                        let failed = self.apply(&mut state, out).unsaved;
+                        state.observe(|view| view.add_classed(&filter, &note, once, batch_s, Mode::Spending).map(|(_, out)| out).unwrap_or_default());
+                        if let Some(why) = failed {
                             return unsaved(&format!("{id} is live"), &why);
                         }
                         (id, ticket)
@@ -425,7 +458,9 @@ impl Server {
             }
             Request::At { at_ms, note } => {
                 let (id, out) = state.core.add_at(at_ms, &note);
-                return match self.apply(&mut state, out).unsaved {
+                let failed = self.apply(&mut state, out).unsaved;
+                state.observe(|view| view.add_at(at_ms, &note).1);
+                return match failed {
                     Some(why) => unsaved(&format!("{id} is set"), &why),
                     None => Reply::Done { out: id, warning: None },
                 };
@@ -434,6 +469,8 @@ impl Server {
                 Ok(out) => {
                     let owes = !out.unsubscribe.is_empty();
                     let applied = self.apply(&mut state, out);
+                    // A view that has spent it no longer holds it.
+                    state.observe(|view| view.remove(&id).unwrap_or_default());
                     if let Some(why) = applied.unsaved {
                         return unsaved(&format!("{id} is dropped"), &why);
                     }
@@ -447,10 +484,14 @@ impl Server {
             Request::Set { id, batch_s } => {
                 let mode = state.mode();
                 return match state.core.set_class(&id, batch_s, mode) {
-                    Ok(out) => match self.apply(&mut state, out).unsaved {
-                        Some(why) => unsaved(&format!("{id} is changed"), &why),
-                        None => Reply::Done { out: String::new(), warning: None },
-                    },
+                    Ok(out) => {
+                        let failed = self.apply(&mut state, out).unsaved;
+                        state.observe(|view| view.set_class(&id, batch_s, Mode::Spending).unwrap_or_default());
+                        match failed {
+                            Some(why) => unsaved(&format!("{id} is changed"), &why),
+                            None => Reply::Done { out: String::new(), warning: None },
+                        }
+                    }
                     Err(why) => Reply::Refused(why),
                 };
             }
@@ -492,24 +533,24 @@ impl Server {
     /// newer. There is one receiving reader at a time: a new one cuts off the one before it.
     fn attach(&self, request: Request, socket: Option<UnixStream>) -> (u64, Receiver<String>) {
         let (tx, rx) = sync_channel(BACKLOG);
-        let receiving = request != Request::Follow;
         let mut state = self.lock();
         self.sample(&state, Happened::Command(request.name()));
-        if receiving {
-            // Dropping it ends its writer, which closes the socket once this line is out.
-            for reader in state.readers.iter().filter(|r| r.receiving) {
-                let told = reader.socket.as_ref().is_some_and(|s| s.set_write_timeout(Some(FAREWELL_DEADLINE)).is_ok())
-                    && reader.lines.try_send(SUPERSEDED.to_string()).is_ok();
-                if let Some(socket) = reader.socket.as_ref().filter(|_| !told) {
-                    let _ = socket.shutdown(Shutdown::Both);
-                }
-            }
-            state.remove_readers(|r| r.receiving);
+        if request == Request::Follow {
+            let id = self.attach_observer(&mut state, tx);
+            return (id, rx);
         }
+        // Dropping it ends its writer, which closes the socket once this line is out.
+        for reader in state.readers.iter().filter(|r| r.receiving()) {
+            let told = reader.socket.as_ref().is_some_and(|s| s.set_write_timeout(Some(FAREWELL_DEADLINE)).is_ok())
+                && reader.lines.try_send(SUPERSEDED.to_string()).is_ok();
+            if let Some(socket) = reader.socket.as_ref().filter(|_| !told) {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        }
+        state.remove_readers(Reader::receiving);
         state.next_reader += 1;
         let id = state.next_reader;
-        // The replay goes to every reader, even a `follow` that had what a new session is owed.
-        state.readers.push(Reader { id, lines: tx, receiving, socket });
+        state.readers.push(Reader { id, lines: tx, view: None, socket });
         if matches!(request, Request::Channel { .. }) {
             state.greet(&self.name);
         }
@@ -518,6 +559,7 @@ impl Server {
             _ => false,
         };
         let mode = state.mode();
+        // Observers are sent copies, even one that had what a new session is owed.
         let mut replay = state.core.attach(mode);
         replay.changed |= changed_reader;
         state.owed.add(replay.owed);
@@ -529,6 +571,19 @@ impl Server {
         (id, rx)
     }
 
+    /// The new observer alone is replayed what no ack has said arrived; the set is untouched.
+    fn attach_observer(&self, state: &mut State, lines: SyncSender<String>) -> u64 {
+        let mut view = Box::new(state.core.observer());
+        let _ = view.attach(Mode::Spending).lines.into_iter().try_for_each(|line| lines.try_send(line));
+        state.next_reader += 1;
+        let id = state.next_reader;
+        state.readers.push(Reader { id, lines, view: Some(view), socket: None });
+        self.sample(state, Happened::Held);
+        // Its view may hold the earliest timer.
+        self.changed.notify_all();
+        id
+    }
+
     /// Logs, and returns, why the state values replayed since the last such line were owed.
     fn say_owed(&self, state: &mut State) -> Option<String> {
         let owed = std::mem::take(&mut state.owed);
@@ -537,7 +592,7 @@ impl Server {
 
     fn detach(&self, id: u64) {
         let mut state = self.lock();
-        let receiving = state.readers.iter().any(|r| r.id == id && r.receiving);
+        let receiving = state.readers.iter().any(|r| r.id == id && r.receiving());
         if state.remove_readers(|r| r.id == id) {
             if receiving {
                 say(&self.name, "the receiving reader went; what it had not acked waits again");
@@ -624,7 +679,7 @@ impl Server {
         let mut state = self.lock();
         loop {
             let timers = state.core.next_due_ms().filter(|_| state.mode() != Mode::Nobody);
-            let due = [timers, state.reading_due_ms()].into_iter().flatten().min();
+            let due = [timers, state.observers_due_ms(), state.reading_due_ms()].into_iter().flatten().min();
             let now = state.core.now_ms();
             state = match due {
                 Some(at) if at <= now => {
@@ -633,6 +688,7 @@ impl Server {
                         let mode = state.mode();
                         let out = step(&mut state.core, mode);
                         self.apply(&mut state, out);
+                        state.observe(|view| step(view, Mode::Spending));
                     }
                     state
                 }
@@ -664,6 +720,10 @@ impl Server {
         state.client = Some(client.clone());
         state.connection += 1;
         state.core.reconnected();
+        state.observe(|view| {
+            view.reconnected();
+            Out::default()
+        });
         (state.asked, state.acked) = (0, 0);
         for filter in [self.own_topic(), LIVENESS.to_string()].into_iter().chain(state.core.filters()) {
             if state.ask(&filter, true).is_none() {
@@ -688,8 +748,11 @@ impl Server {
     fn end_of_retained(&self, state: &mut State, payload: &[u8], retain: bool) -> Option<String> {
         if state.up.as_ref().is_some_and(|up| up.as_bytes() == payload) {
             state.up = None;
-            let out = if state.kept { state.core.synced() } else { state.core.broker_is_new() };
+            let kept = state.kept;
+            let end = |core: &mut Core| if kept { core.synced() } else { core.broker_is_new() };
+            let out = end(&mut state.core);
             self.apply(state, out);
+            state.observe(end);
             // A reader that attached before the burst was replayed by it.
             return self.say_owed(state);
         }
@@ -708,6 +771,7 @@ impl Server {
             state.owed.add(out.owed);
         }
         self.apply(&mut state, out);
+        state.observe(|view| view.message(topic, payload, retain, Mode::Spending));
         line
     }
 
@@ -861,20 +925,20 @@ mod tests {
     // so no timer thread runs here.
     #[test_id(tzdad0i)]
     #[test]
-    fn what_an_attach_replays_reaches_the_readers_already_attached() {
+    fn what_an_acking_attach_replays_reaches_the_observers_already_attached() {
         let dir = TempDir::new("sub-attach");
         let clock = VirtualClock::new(1_000_000);
         let mut core = Core::new(Arc::new(clock.clone()), Saved::default());
-        core.add_classed("release/active", "", false, Some(60), Mode::Spending).unwrap();
+        core.add_classed("release/active", "", false, Some(60), Mode::Nobody).unwrap();
         let server = server(&dir, core);
         let (_, standing) = follow(&server);
-        server.lock().core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
+        server.lock().core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Nobody);
         clock.advance(60_000);
 
-        let (_, newcomer) = follow(&server);
+        let (_, newcomer) = server.attach(Request::Receive { session: None }, None);
 
-        for reader in [standing, newcomer] {
-            let delivery = reader.try_recv().unwrap();
+        let sent: Delivery = serde_json::from_str(&newcomer.try_recv().unwrap()).unwrap();
+        for delivery in [standing.try_recv().unwrap(), sent.text] {
             assert!(delivery.ends_with("[sub:s1] release/active release=r1"), "{delivery}");
         }
     }
@@ -900,6 +964,32 @@ mod tests {
             server.end_of_retained(&mut state, b"up", true);
             assert_eq!(digests(&state), left, "held before: {held_before}");
         }
+    }
+
+    #[test_id(tfrp4io)]
+    #[test]
+    fn a_follow_is_told_again_of_a_topic_cleared_while_the_connection_was_away() {
+        let dir = TempDir::new("sub-follow-cleared");
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        core.add("release/active", "", false, Mode::Nobody).unwrap();
+        let server = server(&dir, core);
+        let (_, watching) = follow(&server);
+        let said = || server.received("release/active", br#"{"release":"r1"}"#, true);
+        said();
+        assert!(watching.try_recv().is_ok(), "positive control");
+
+        let mut state = server.lock();
+        state.observe(|view| {
+            view.reconnected();
+            Out::default()
+        });
+        (state.up, state.kept) = (Some("up".to_string()), false);
+        server.end_of_retained(&mut state, b"gone", true);
+        server.end_of_retained(&mut state, b"up", true);
+        drop(state);
+        said();
+
+        assert!(watching.try_recv().is_ok_and(|line| line.contains("release=r1")));
     }
 
     #[test_id(ty9wmim)]
@@ -958,9 +1048,9 @@ mod tests {
         assert_eq!((state.reading().state, state.reading_due_ms()), (ReadingState::Unconfirmed, None), "once judged unconfirmed it is not woken for again");
     }
 
-    #[test_id(totfrfr)]
+    #[test_id(t7ec4a4)]
     #[test]
-    fn a_line_only_a_receiver_got_is_counted_by_its_ack_and_one_a_follow_got_as_it_is_sent() {
+    fn a_delivery_is_counted_by_its_ack_and_a_line_only_a_follow_got_is_never_counted() {
         let dir = TempDir::new("sub-counted");
         let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
         core.add("release/active", "", false, Mode::Nobody).unwrap();
@@ -974,7 +1064,7 @@ mod tests {
             let out = state.core.message("release/active", format!(r#"{{"release":"{release}"}}"#).as_bytes(), true, mode);
             server.apply(&mut state, out);
         };
-        let (_, receiver) = server.attach(Request::Receive { session: None }, None);
+        let (receiving, receiver) = server.attach(Request::Receive { session: None }, None);
         counted();
 
         say("r1");
@@ -985,10 +1075,12 @@ mod tests {
         server.ack(delivery.seq);
         assert_eq!(counted(), [], "an ack counts once");
 
-        let (_, _follow) = follow(&server);
+        server.detach(receiving);
+        let (_, watching) = follow(&server);
         counted();
-        say("r2");
-        assert_eq!(counted(), [(Happened::Delivered(1), 0)]);
+        server.received("release/active", br#"{"release":"r2"}"#, true);
+        assert!(watching.try_iter().any(|line| line.contains("release=r2")), "positive control: the follow was sent it");
+        assert!(counted().iter().all(|(what, unacked)| (what, unacked) == (&Happened::Held, &0)));
     }
 
     #[test_id(teis9zo)]

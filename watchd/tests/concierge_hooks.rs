@@ -93,14 +93,14 @@ fn a_hello_that_fails_says_why_on_one_line_and_the_session_still_starts() {
 /// What the Concierge must hold on its stream.
 const STANDING: [&str; 7] = ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", "round/#", "session/+/age/#", "test/+/red"];
 
-#[test_id(t616ksq)]
+#[test_id(tlyqnrs)]
 #[test]
-fn the_concierges_session_start_names_the_event_stream_and_no_one_shot_waiter() {
+fn the_concierges_session_start_names_its_subscriptions_and_asks_for_no_reader() {
     let out = session_start(&[("SPIRA_CONCIERGE", "1")]);
-    for gone in ["watchd drain", "watchd next"] {
+    for gone in ["watchd drain", "watchd next", "follow", "MANDATORY FIRST ACTION"] {
         assert!(!out.contains(gone), "{gone}: {out}");
     }
-    for want in ["spira-sub follow --as concierge", "spira-sub list", "spira-sub add <filter>", "spira-sub add|drop|list", "fixture.toml"] {
+    for want in ["spira-sub list", "spira-sub add <filter>", "spira-sub add|drop|list", "fixture.toml"] {
         assert!(out.contains(want), "{want}: {out}");
     }
     let demanded = format!("for each of {} it does not show", STANDING.join(", "));
