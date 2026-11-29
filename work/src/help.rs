@@ -131,6 +131,7 @@ pub const GENERAL: Entry = Entry {
     args: &[],
     checks: &[
         "the verb is one `work` serves",
+        "`--help` or `-h` anywhere in the arguments prints the verb's entry and does nothing else",
         "no argument is `--actor` or `--stdin`: the client sends those itself",
         "a bound verb runs only inside a bead's environment and names no bead but the bound one",
         "at most one body (`--body-file`, `--reason-file`, `--why`, or a lone `-`) per request",
@@ -297,7 +298,7 @@ pub static ENTRIES: &[Entry] = &[
         does: "Launches one read-only reviewer session over your bead's text and your branch's diff, and prints its findings, one `- file:line — what to change` per line. It changes nothing.",
         when: "Before you submit. Answer each finding in your submission.",
         args: &["[--timeout SECONDS]   (default 600)", "[--base REF]   (default local/main)"],
-        checks: &["the bead's text is read through `work show`", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124"],
+        checks: &["the bead's text is read through `work show`", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124", "a review that cannot run exits 3"],
         refusals: &[
             Refusal { id: R::ReviewArgs, text: "{err}", fix: "`work review [--timeout SECONDS] [--base REF]`; the timeout is a whole number of seconds, at least 1" },
             Refusal { id: R::ReviewShow, text: "work show refused (exit {code}): {err}", fix: "run it from your bead's own session; `work show` must answer first" },
@@ -465,6 +466,15 @@ pub fn help(verb: &str) -> Result<String, String> {
     e.map(render_entry).ok_or_else(|| refusal(R::HelpUnknown, "help", &[("verb", verb)]))
 }
 
+/// The verb's entry when its arguments ask for help; the client prints it and does nothing else.
+pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
+    let served = crate::VERBS.contains(&verb) || crate::LOCAL_VERBS.contains(&verb);
+    if !served || !args.iter().any(|a| a == "--help" || a == "-h") {
+        return None;
+    }
+    entry(verb).map(render_entry)
+}
+
 pub fn prime() -> String {
     let mut s = String::from("# work — the builder's manual\n\nEvery verb below is run as `work <verb>`. Generated from the verb definitions; it cannot drift from them.\n\n");
     for g in Group::FLOW {
@@ -526,5 +536,32 @@ mod tests {
     #[test]
     fn prime_matches_its_golden() {
         assert_eq!(prime(), include_str!("../tests/prime.golden"));
+    }
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test_id(tdvlunl)]
+    #[test]
+    fn every_verb_answers_both_help_flags_wherever_they_sit() {
+        for verb in crate::VERBS.iter().chain(crate::LOCAL_VERBS) {
+            for flag in ["--help", "-h"] {
+                for args in [argv(&[flag]), argv(&["x", flag])] {
+                    let text = help_requested(verb, &args).unwrap_or_else(|| panic!("work {verb} {args:?}: no help for {flag}"));
+                    assert!(text.starts_with(&format!("### work {verb}\n")), "{verb} {flag}: {text}");
+                    assert_eq!(text, help(verb).unwrap(), "{verb} {flag}");
+                }
+            }
+        }
+    }
+
+    #[test_id(tmyurj7)]
+    #[test]
+    fn a_call_that_asks_for_no_help_reaches_its_verb() {
+        assert_eq!(help_requested("nonesuch", &argv(&["--help"])), None);
+        assert_eq!(help_requested("note", &argv(&["-"])), None);
+        assert_eq!(help_requested("submit", &argv(&[])), None);
+        assert_eq!(help_requested("done", &argv(&["--delivers", "x"])), None);
     }
 }

@@ -40,6 +40,10 @@ fn main() {
     };
     let mut verb_args = args[1..].to_vec();
     spira_otel::run::operation(if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) { &verb } else { "unknown" });
+    if let Some(t) = work::help::help_requested(&verb, &verb_args) {
+        print!("{t}");
+        { spira_otel::run::finish(0); std::process::exit(0) };
+    }
     if verb == "prime" {
         print!("{}", work::help::prime());
         for w in unresolved_programs() {
@@ -467,10 +471,6 @@ fn crates(args: &[String]) -> i32 {
 
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
 fn review(args: &[String]) -> i32 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{}", work::review::HELP);
-        return 0;
-    }
     let opts = match work::review::parse_args(args) {
         Ok(o) => o,
         Err(e) => {
