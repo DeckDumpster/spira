@@ -107,6 +107,9 @@ pub(crate) struct Sub {
     due_ms: Option<u64>,
     /// Per topic, the line carrying a state value that is not yet acked, and the value's digest.
     unacked_given: BTreeMap<String, (u64, String)>,
+    /// Per publisher, the line saying it is back while not yet acked: until then, still told
+    /// that it went.
+    returning: BTreeMap<String, u64>,
     /// The unacked line that spends this `--once` or `--at`: it sends nothing more meanwhile.
     spent_by: Option<u64>,
     /// Per topic whose digest was taken back, why, until it is sent again.
@@ -278,7 +281,7 @@ const NOT_BATCHED: &str = "delivers at once, so it cannot be batched";
 
 impl Sub {
     fn new(entry: Entry) -> Sub {
-        Sub { entry, last_fired_ms: None, pending: BTreeMap::new(), since_ms: 0, due_ms: None, unacked_given: BTreeMap::new(), spent_by: None, forgotten: BTreeMap::new() }
+        Sub { entry, last_fired_ms: None, pending: BTreeMap::new(), since_ms: 0, due_ms: None, unacked_given: BTreeMap::new(), returning: BTreeMap::new(), spent_by: None, forgotten: BTreeMap::new() }
     }
 
     /// The topics this holds something of, given or about to be.
@@ -369,6 +372,7 @@ impl Sub {
     /// Forgets the topic, pending value included, so its next one is news.
     fn clear(&mut self, topic: &str, out: &mut Out) {
         self.pending.remove(topic);
+        self.returning.remove(topic);
         let unacked = self.unacked_given.remove(topic).is_some();
         if self.pending.is_empty() {
             self.due_ms = None;
@@ -392,6 +396,24 @@ impl Sub {
             // `clear` disarms a batch this value was all of.
             self.due_ms = due_ms;
         }
+    }
+
+    /// Whether the line `seq` is to tell this subscription that the publisher at `topic`, whose
+    /// going it was told, is back. Its next going is news from the ack, or at once with no ack.
+    fn give_return(&mut self, topic: &str, mode: Mode, seq: u64, out: &mut Out) -> bool {
+        if self.returning.contains_key(topic) {
+            return false;
+        }
+        let unacked = self.unacked_given.get(topic).map(|(_, digest)| digest);
+        let Some(told) = unacked.or_else(|| self.entry.delivered.get(topic)).cloned() else { return false };
+        if mode == Mode::Acking {
+            self.unacked_given.remove(topic);
+            out.changed |= self.entry.delivered.insert(topic.to_string(), told.clone()) != Some(told);
+            self.returning.insert(topic.to_string(), seq);
+        } else {
+            self.clear(topic, out);
+        }
+        true
     }
 
     /// Ends the batch being gathered and returns what it held.
@@ -426,6 +448,10 @@ fn tell_gone(subs: &mut [Sub], topic: &str, value: &Value, record: &[TopicRow], 
         if !sub.filter().is_some_and(|f| !topics::filter_selects(f, topic) && depends_on(record, f, publisher)) {
             continue;
         }
+        // Told it is back, if not yet confirmed: this going is another one.
+        if sub.returning.contains_key(topic) {
+            sub.clear(topic, out);
+        }
         let Some(why) = sub.give(topic, value, true, now, mode, seq, out) else { continue };
         first_why = first_why.or(why);
         blinds.push(sub.entry.id.clone());
@@ -447,9 +473,7 @@ fn tell_back(subs: &mut [Sub], topic: &str, value: &Value, now: u64, mode: Mode,
     let seq = ledger.next();
     let mut blinds = Vec::new();
     for sub in subs {
-        let told = sub.entry.delivered.contains_key(topic) || sub.unacked_given.contains_key(topic);
-        if told && sub.filter().is_some_and(|f| !topics::filter_selects(f, topic)) {
-            sub.clear(topic, out);
+        if sub.filter().is_some_and(|f| !topics::filter_selects(f, topic)) && sub.give_return(topic, mode, seq, out) {
             sub.last_fired_ms = Some(now);
             blinds.push(sub.entry.id.clone());
         }
@@ -734,6 +758,7 @@ impl Core {
             return Out::default();
         }
         for sub in &mut self.subs {
+            sub.returning.clear();
             let taken_back = std::mem::take(&mut sub.entry.delivered).into_keys().chain(std::mem::take(&mut sub.unacked_given).into_keys());
             sub.forgotten.extend(taken_back.map(|topic| (topic, Why::SessionChanged)));
         }
@@ -895,6 +920,10 @@ impl Core {
                 out.changed = true;
                 false
             });
+            let back: Vec<String> = sub.returning.iter().filter(|(_, by)| **by == seq).map(|(topic, _)| topic.clone()).collect();
+            for topic in back {
+                sub.clear(&topic, &mut out);
+            }
             if sub.spent_by == Some(seq) {
                 spent.push(at);
             }
@@ -909,6 +938,7 @@ impl Core {
         self.ledger.unacked.clear();
         for sub in &mut self.subs {
             sub.unacked_given.clear();
+            sub.returning.clear();
             sub.spent_by = None;
         }
     }
@@ -1942,5 +1972,35 @@ mod tests {
         let held = say(&mut c, "bead/sp-a/state", json!({"state": "SUBMITTED", "from": "WORKING", "actor": "a", "at": 1795850641}));
         assert!(held.lines.is_empty() && held.changed, "{held:?}");
         assert!(say(&mut c, "bead/sp-a/state", json!({"state": "SUBMITTED", "at": 1795850641})).lines.is_empty());
+    }
+
+    #[test_id(toz3dl6)]
+    #[test]
+    fn an_unacked_return_is_said_again_and_a_going_while_it_is_unacked_is_news() {
+        for gone_acked in [true, false] {
+            let (mut c, _) = core();
+            c.add("bead/+/state", "", false, Mode::Acking).unwrap();
+            let went = say_acking(&mut c, "publisher/lc-serve", gone());
+            if gone_acked {
+                c.ack(only_seq(&went));
+            }
+            let back = say_acking(&mut c, "publisher/lc-serve", up());
+            assert_eq!(back.lines, ["[publisher] publisher/lc-serve state=up since_ms=1 — blinds s1"]);
+            assert!(say_acking(&mut c, "publisher/lc-serve", up()).lines.is_empty(), "already on its way");
+
+            c.released();
+            let again = c.attach(Mode::Acking);
+            assert_eq!(again.lines, back.lines, "gone acked: {gone_acked}");
+
+            assert_eq!(say_acking(&mut c, "publisher/lc-serve", gone()).lines, went.lines, "a new going");
+            c.ack(only_seq(&again));
+            c.released();
+            assert!(c.attach(Mode::Acking).lines == went.lines, "the older return's ack takes nothing from the new going");
+
+            let last = say_acking(&mut c, "publisher/lc-serve", up());
+            assert!(c.ack(only_seq(&last)).changed);
+            c.released();
+            assert!(c.attach(Mode::Acking).lines.is_empty() && c.saved().subs[0].delivered.is_empty());
+        }
     }
 }

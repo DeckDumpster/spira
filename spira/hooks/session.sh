@@ -88,7 +88,7 @@ except Exception: print("")' 2>/dev/null)"
 if [ -n "${SPIRA_CONCIERGE:-}" ]; then
     _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red'
     _sub="$(command -v spira-sub || printf spira-sub)"
-    printf 'MANDATORY FIRST ACTION: start your event stream, once, before anything else — one long-running background reader, command=SPIRA_TOML=%s %s follow --as concierge. It prints one line per delivery, [sub:<id>] <topic> <fields> — <note>, and keeps running; do not restart it per line. Change what it watches with spira-sub add|drop|list (same SPIRA_TOML; `%s add -h`), never by starting or stopping a reader. Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
+    printf 'MANDATORY FIRST ACTION: start your event stream, once, before anything else — one long-running background reader, command=SPIRA_TOML=%s %s follow --as concierge. It prints one line per delivery, [sub:<id>] <topic> <fields> — <note>, or [publisher] <topic> <fields> — blinds <id> … when a publisher those watch goes or returns, and keeps running; do not restart it per line. Change what it watches with spira-sub add|drop|list (same SPIRA_TOML; `%s add -h`), never by starting or stopping a reader. Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
         "${SPIRA_TOML:-}" "$_sub" "$_sub" "${_standing// /, }"
 fi
 
