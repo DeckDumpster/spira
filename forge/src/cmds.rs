@@ -2,12 +2,14 @@
 //! code — ported from forge.sh's case branches. Fail-closed answers (`pending`, `UNKNOWN`,
 //! `unknown`, `unprotected`, `?`, empty) are the same word forge.sh printed for "cannot tell".
 
+use crate::finished::{Finished, Key, Witness};
 use crate::ports::{Gh, GhOut, Proc};
 use crate::time::epoch;
 use crate::zipread;
 use serde_json::Value;
 use std::path::Path;
 
+#[derive(Debug, Clone)]
 pub struct Out {
     pub code: i32,
     pub lines: Vec<String>,
@@ -518,6 +520,7 @@ pub fn check_status(
     repo: &Path,
     workflow: &str,
     branch: &str,
+    finished: &Finished,
 ) -> Out {
     if branch.is_empty() {
         // Without a branch there is no way to tell two PRs sharing a head commit apart
@@ -534,7 +537,7 @@ pub fn check_status(
             "--workflow",
             workflow,
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -547,6 +550,12 @@ pub fn check_status(
             .is_some_and(Vec::is_empty);
     let rl = listed.unwrap_or(Value::Array(vec![]));
     let first = first_elem(&rl);
+    let key = first.and_then(|r| Key::of("check-status", repo, workflow, branch, r));
+    if let Some(held) = key.as_ref().and_then(|k| finished.get(k)) {
+        return held;
+    }
+    let reads = Witness::new(gh, proc);
+    let (gh, proc): (&dyn Gh, &dyn Proc) = (&reads, &reads);
     let run_id = first
         .and_then(|r| r.get("databaseId"))
         .map(|v| v.to_string());
@@ -710,18 +719,18 @@ pub fn check_status(
             lines.push(format!("build-error: {l}"));
         }
     }
-    if status != "green" && status != "red" {
-        return ok(lines);
+    if (status == "green" || status == "red") && run_id.is_some() {
+        if !artifact_out.is_empty() {
+            lines.extend(artifact_out.lines().map(str::to_string));
+        } else {
+            lines.extend(zipread::red_suites_annotations(gh, proc, repo, &jobs_json));
+        }
     }
-    if run_id.is_none() {
-        return ok(lines);
+    let out = ok(lines);
+    if let Some(key) = key.filter(|_| reads.all_answered()) {
+        finished.keep(key, &out);
     }
-    if !artifact_out.is_empty() {
-        lines.extend(artifact_out.lines().map(str::to_string));
-    } else {
-        lines.extend(zipread::red_suites_annotations(gh, proc, repo, &jobs_json));
-    }
-    ok(lines)
+    out
 }
 
 /// A job named `name` exists and its conclusion is neither empty nor `success`.
@@ -1207,6 +1216,7 @@ pub fn batch_ci_status(
     repo: &Path,
     workflow: &str,
     branch: &str,
+    finished: &Finished,
 ) -> Out {
     let run_list = gh.call_merged(
         Some(repo),
@@ -1218,7 +1228,7 @@ pub fn batch_ci_status(
             "--workflow",
             workflow,
             "--json",
-            "databaseId,conclusion,status,updatedAt,headSha,url",
+            "databaseId,attempt,conclusion,status,updatedAt,headSha,url",
             "--limit",
             "1",
         ],
@@ -1235,6 +1245,12 @@ pub fn batch_ci_status(
     let Some(first) = first_elem(&rl) else {
         return ok(vec!["runs: 0".into()]);
     };
+    let key = Key::of("batch-ci-status", repo, workflow, branch, first);
+    if let Some(held) = key.as_ref().and_then(|k| finished.get(k)) {
+        return held;
+    }
+    let reads = Witness::new(gh, proc);
+    let (gh, proc): (&dyn Gh, &dyn Proc) = (&reads, &reads);
     let Some(run_id) = first.get("databaseId").map(|v| v.to_string()) else {
         return ok(vec![]);
     };
@@ -1286,7 +1302,11 @@ pub fn batch_ci_status(
             ));
         }
     }
-    ok(lines)
+    let out = ok(lines);
+    if let Some(key) = key.filter(|_| reads.all_answered()) {
+        finished.keep(key, &out);
+    }
+    out
 }
 
 fn queued_since_of(jobs_json: &[u8]) -> Option<u64> {

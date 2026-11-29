@@ -4,6 +4,7 @@
 //! fixture's stand-in, and runs that program instead, so a suite's fake never reaches GitHub.
 
 use crate::cmds::Out;
+use crate::finished::Finished;
 use crate::ports::{Gh, Proc};
 use crate::real::{RealGh, RealProc};
 use std::io::Write;
@@ -83,13 +84,16 @@ pub fn run(route: &Route, cmd: &str, repo: &Path, args: &[&str], input: Option<&
     }
 }
 
+/// Shared by every in-process caller.
+static FINISHED: Finished = Finished::new();
+
 /// One verb in this process, counted as the binary counts a run.
 pub fn call(cmd: &str, repo: &Path, args: &[&str], input: Option<&[u8]>) -> Reply {
     let mut reply = Reply::default();
     crate::telemetry::run(&crate::telemetry::sink(), Some(cmd), || {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let _ = crate::diag::take();
-        let out = dispatch(&RealGh, &RealProc, cmd, repo, &args, input);
+        let out = dispatch(&RealGh, &RealProc, &FINISHED, cmd, repo, &args, input);
         reply = Reply::of(out, crate::diag::take());
         reply.code
     });
@@ -137,7 +141,7 @@ fn refused(e: String) -> Out {
 }
 
 /// The verb table: `forge <cmd> <repo> [args...]`, with `input` as the verb's stdin.
-pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, cmd: &str, repo: &Path, args: &[String], input: Option<&[u8]>) -> Out {
+pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, repo: &Path, args: &[String], input: Option<&[u8]>) -> Out {
     use crate::cmds::*;
     let workflow = match workflow_of(repo) {
         Ok(w) => w,
@@ -159,11 +163,11 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, cmd: &str, repo: &Path, args: &[St
         "pr-red" => pr_red(gh, repo, arg(args, 0)),
         "pr-automerge" => pr_automerge(gh, repo, arg(args, 0), arg(args, 1)),
         "pr-arm-queue" => pr_arm_queue(gh, repo, arg(args, 0)),
-        "check-status" => check_status(gh, proc, repo, workflow, arg(args, 1)),
+        "check-status" => check_status(gh, proc, repo, workflow, arg(args, 1), finished),
         "run-id" => run_id(gh, repo, workflow, arg(args, 0)),
         "runs-for-branch" => runs_for_branch(gh, repo, workflow, arg(args, 0)),
         "runs-queue-branches" => runs_queue_branches(gh, repo, workflow),
-        "batch-ci-status" => batch_ci_status(gh, proc, repo, workflow, arg(args, 0)),
+        "batch-ci-status" => batch_ci_status(gh, proc, repo, workflow, arg(args, 0), finished),
         "queued-since" => queued_since(gh, repo, arg(args, 0)),
         "runs-active" => runs_active(gh, repo),
         "stranded-runners" => {
