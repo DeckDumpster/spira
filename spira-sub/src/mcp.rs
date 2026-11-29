@@ -201,9 +201,10 @@ impl Successor {
                 note(&format!("switching to {}", target.display()));
                 let _answered = lock(&self.gate);
                 // argv[0] stays the client's command, so the successor resolves it the same way.
+                // batch-job: exec replaces this process for the rest of the session
                 let mut successor = Command::new(&target);
                 successor.arg0(&self.command).args(["channel", "--as", &self.name, RESUMED, self.protocol]);
-                let e = successor.exec(); // batch-job: replaces this process for the rest of the session
+                let e = successor.exec();
                 // SAFETY: only sets a disposition. `exec` restored the default, under which a
                 // write to a closed pipe would end this server.
                 unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
