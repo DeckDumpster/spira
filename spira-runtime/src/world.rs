@@ -1078,7 +1078,11 @@ impl World {
 
     /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
     fn live_rows(&self) -> Result<Vec<Value>, String> {
-        let rows: Value = serde_json::from_str(&self.lc_listed(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])?).map_err(|e| e.to_string())?;
+        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])
+    }
+
+    fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
+        let rows: Value = serde_json::from_str(&self.lc_listed(argv)?).map_err(|e| e.to_string())?;
         Ok(rows.as_array().cloned().unwrap_or_default())
     }
 
@@ -1111,8 +1115,16 @@ impl World {
             Ok(w) => w,
             Err(e) => return to_json(&store_down(format!("waiting rows: {e}"))),
         };
-        let states: BTreeMap<String, String> = live.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r["state"].as_str()?.to_string()))).collect();
+        let mut states = prerequisite_states(&live);
+        let blocked = crate::watchers::dependency::store_blocks(&live);
         let waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING").collect();
+        let idle: BTreeSet<&str> = waiting.iter().filter_map(|r| blocked.get(r["bead_id"].as_str()?)).filter(|dep| !states.contains_key(*dep)).map(String::as_str).collect();
+        if !idle.is_empty() {
+            match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
+                Ok(rows) => states.extend(prerequisite_states(&rows)),
+                Err(e) => return to_json(&store_down(format!("prerequisite rows: {e}"))),
+            }
+        }
         let batches = match self.lc_json(&["list", "--batches", "--window", &day.to_string()]) {
             Ok(b) => b,
             Err(e) => return to_json(&store_down(format!("batches: {e}"))),
@@ -1125,7 +1137,7 @@ impl World {
         let unlanded = unlanded_rounds(batches, p.now);
         let parts = self.round_record_partition();
         let records = Records { clear: parts.clear.iter().map(|f| f.display().to_string()).collect(), held: parts.held };
-        to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, ..Default::default() })
+        to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, blocked, ..Default::default() })
     }
 
     /// Every checkout of the repo map, as the registry resolves it. An unreadable map is one
@@ -1259,6 +1271,13 @@ impl World {
             &ancestor,
             p.window_s,
         );
+        phase("blocked");
+        if snap.readable {
+            match self.listed_rows(&["list", "--state", "SUBMITTED,CERTIFIED"]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
+                Ok(rows) => snap.blocked = crate::watchers::dependency::store_blocks(&rows),
+                Err(why) => snap = wt::Snapshot { activated_at: snap.activated_at, activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), ..wt::blind(&format!("spira-lc list: {why}")) },
+            }
+        }
         phase("open_rounds");
         snap.open_rounds = self.open_rounds();
         snap.halt = read_halt(&self.run_dir);
@@ -1357,6 +1376,7 @@ impl Phases {
     fn enter(&mut self, next: &'static str) {
         let name = match self.current {
             "dwell" => "spira_observe_phase_seconds_dwell",
+            "blocked" => "spira_observe_phase_seconds_blocked",
             "open_rounds" => "spira_observe_phase_seconds_open_rounds",
             "mark_landed" => "spira_observe_phase_seconds_mark_landed",
             "mark_gated" => "spira_observe_phase_seconds_mark_gated",
@@ -1402,6 +1422,10 @@ use crate::tasks::e::watch_throughput::{RepoLanding, RepoRounds, Records, Snapsh
 
 fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
     serde_json::to_string(s).map_err(|e| e.to_string())
+}
+
+fn prerequisite_states(rows: &[Value]) -> BTreeMap<String, String> {
+    rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), crate::watchers::dependency::prerequisite_state(r["state"].as_str()?, !strings(&r["holds"]).is_empty())))).collect()
 }
 
 /// The distinct bead ids (`<prefix>-<word>`) named in commit subjects.
@@ -2033,6 +2057,43 @@ mod bounded_store_tests {
         assert!(!snap.readable && snap.why.contains("store unavailable"), "{}", snap.why);
     }
 
+    fn transitions_with_list(list: Option<&'static str>) -> crate::tasks::e::watch_transitions::Snapshot {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("transitions-store-blocks");
+        let rel = t.path().join("releases");
+        std::fs::create_dir_all(&rel).unwrap();
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        let sock = t.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|argv| {
+                if argv.iter().any(|a| a == "dwell") {
+                    return Ok(r#"{"beads":[],"horizon":1,"last":{}}"#.to_string());
+                }
+                let held = list.filter(|_| argv.iter().any(|a| a == "SUBMITTED,CERTIFIED"));
+                held.map(str::to_string).ok_or_else(|| runtime::RuntimeError::new("the list is refused"))
+            })
+        });
+        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, observe_bound: Some((std::time::Instant::now(), Duration::from_millis(600))), ..Default::default() };
+        let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira" }).to_string();
+        serde_json::from_str(&world.transitions_observed(&input).unwrap()).unwrap()
+    }
+
+    #[test_id(tia6jvw)]
+    #[test]
+    fn the_transitions_snapshot_carries_each_waiting_rows_first_prerequisite() {
+        let snap = transitions_with_list(Some(r#"[{"bead_id":"sp-kid","state":"SUBMITTED","blocked_by":["sp-parent"]}]"#));
+        assert!(snap.readable, "{}", snap.why);
+        assert_eq!(snap.blocked, std::collections::BTreeMap::from([("sp-kid".to_string(), "sp-parent".to_string())]));
+    }
+
+    #[test_id(taye2hv)]
+    #[test]
+    fn a_prerequisite_read_that_fails_makes_the_transitions_snapshot_blind() {
+        let snap = transitions_with_list(None);
+        assert!(!snap.readable && snap.why.contains("spira-lc list"), "{}", snap.why);
+    }
+
     fn blocked_in(phase: &'static str, release: Arc<(Mutex<bool>, std::sync::Condvar)>) -> Arc<dyn Fn(&str) + Send + Sync> {
         Arc::new(move |entered| {
             if entered == phase {
@@ -2064,6 +2125,12 @@ mod bounded_store_tests {
     #[test]
     fn a_held_read_that_blocks_past_the_bound_is_blind_naming_the_dwell_phase() {
         slow_phase_is_blind("dwell");
+    }
+
+    #[test_id(tu10i5l)]
+    #[test]
+    fn a_slow_prerequisite_read_is_blind_naming_the_blocked_phase() {
+        slow_phase_is_blind("blocked");
     }
 
     #[test_id(tnrq5te)]

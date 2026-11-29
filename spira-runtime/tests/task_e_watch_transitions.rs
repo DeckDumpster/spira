@@ -70,6 +70,7 @@ fn healthy(now: u64) -> Snapshot {
         owners: BTreeMap::new(),
         halt: None,
         landing_quiet_s: None,
+        blocked: BTreeMap::new(),
     }
 }
 
@@ -1639,6 +1640,103 @@ fn a_prerequisite_absent_from_the_dwell_rows_is_not_live() {
     s.beads.retain(|b| b.id != "sp-f0cw5z");
     mark_blocked(&mut s, &BTreeMap::from([("sp-um4jw9".to_string(), "sp-f0cw5z".to_string())]));
     assert!(s.beads.iter().all(|b| b.waits_on.is_none()));
+}
+
+/// A gateless SUBMITTED bead, older than the cut bound, whose row names a prerequisite in `state`.
+fn gateless_with_prerequisite(state: &str) -> (Snapshot, u64) {
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
+    s.beads.push(bead("sp-dep", "spira", state, now - MIN));
+    s.blocked = BTreeMap::from([("sp-0m57dx".to_string(), "sp-dep".to_string())]);
+    let blocked = s.blocked.clone();
+    mark_blocked(&mut s, &blocked);
+    (s, now)
+}
+
+#[test_id(tv4rmgu)]
+#[test]
+fn a_gateless_submitted_bead_waiting_on_a_working_prerequisite_is_not_a_cut_stall() {
+    let (mut s, now) = gateless_with_prerequisite("WORKING");
+    assert_eq!(cut_stalls(&s, now), vec![]);
+    s.beads.push(bead("sp-c2", "spira", "CERTIFIED", now - 6 * MIN));
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("sp-0m57dx waiting on sp-dep (WORKING)"), "{}", found[0].evidence);
+    assert!(found[0].evidence.contains("oldest uncovered: sp-c2"), "{}", found[0].evidence);
+}
+
+#[test_id(tfk3c8t)]
+#[test]
+fn a_gateless_submitted_bead_behind_an_idle_prerequisite_pages_naming_it_and_its_state() {
+    let (s, now) = gateless_with_prerequisite("READY");
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("oldest uncovered: sp-0m57dx SUBMITTED 8m (blocked by sp-dep (READY))"), "{}", found[0].evidence);
+}
+
+#[test_id(ta101ha)]
+#[test]
+fn a_prerequisite_the_table_does_not_hold_pages_as_unknown() {
+    let (mut s, now) = gateless_with_prerequisite("READY");
+    s.beads.retain(|b| b.id != "sp-dep");
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("(blocked by sp-dep (unknown))"), "{}", found[0].evidence);
+}
+
+#[test_id(tkneosb)]
+#[test]
+fn a_held_prerequisite_does_not_excuse_the_wait_and_the_page_says_it_is_held() {
+    let (mut s, now) = gateless_with_prerequisite("WORKING");
+    s.beads[1].held = true;
+    let blocked = s.blocked.clone();
+    mark_blocked(&mut s, &blocked);
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("(blocked by sp-dep (held))"), "{}", found[0].evidence);
+}
+
+#[test_id(tz9fm5m)]
+#[test]
+fn a_hung_gate_stays_named_beside_an_idle_prerequisite() {
+    let (mut s, now) = gateless_with_prerequisite("REWORK");
+    s.beads[0].since = now - 50 * MIN;
+    s.beads[0].gate = Some(Gating::Running { since: now - 46 * MIN });
+    let found = cut_stalls(&s, now);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].evidence.contains("past SPIRA_GATE_TIMEOUT 45m; blocked by sp-dep (REWORK))"), "{}", found[0].evidence);
+}
+
+#[test_id(t0toge0)]
+#[test]
+fn the_rows_own_prerequisite_excuses_a_submitted_bead_no_batcher_has_seen() {
+    let r = dependency_rig(
+        |now| {
+            let mut s = dependency_page_world(now);
+            s.beads.retain(|b| b.state != "SUBMITTED" || b.id == "sp-s1");
+            s.beads.retain(|b| b.id != "sp-um4jw9");
+            s.beads[0].gate = None;
+            s.blocked = BTreeMap::from([("sp-s1".to_string(), "sp-f0cw5z".to_string())]);
+            s
+        },
+        None,
+    );
+    assert_eq!(stalls(&r), Vec::<String>::new());
+    assert!(log_lines(&r).iter().any(|l| l.contains("WAIT ") && l.contains("sp-s1 waiting on sp-f0cw5z (WORKING)")), "{:?}", log_lines(&r));
+}
+
+#[test_id(tsp26ts)]
+#[test]
+fn the_batchers_prerequisite_wins_over_the_rows() {
+    let r = dependency_rig(
+        |now| {
+            let mut s = dependency_page_world(now);
+            s.blocked = BTreeMap::from([("sp-um4jw9".to_string(), "sp-idle".to_string())]);
+            s
+        },
+        Some(BLOCKED_CARRY),
+    );
+    assert_eq!(stalls(&r), Vec::<String>::new());
+    assert!(log_lines(&r).iter().any(|l| l.contains("sp-um4jw9 waiting on sp-f0cw5z (WORKING)")), "{:?}", log_lines(&r));
 }
 
 fn unreadable_during(activation: Option<spira_runtime::watchers::Activation>) -> Snapshot {
