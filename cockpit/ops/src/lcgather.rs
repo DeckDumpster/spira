@@ -514,11 +514,11 @@ mod tests {
     #[test]
     fn the_base_is_read_for_the_registrys_home_repository_never_one_named_in_the_code() {
         let dir = testkit::TempDir::new("lcgather-home");
-        let sim = "sim|/w/sim|queue.local|local/main|||plan\n";
-        let both = format!("spira|/w/spira|push|origin/main|||plan\n{sim}");
+        let sim = "sim|w/sim|queue.local|local/main|||plan\n";
+        let both = format!("spira|w/spira|push|origin/main|||plan\n{sim}");
         let at = |root: &str, base: &str| Ok((root.to_string(), base.to_string()));
-        assert_eq!(home_root_and_base(&registry(dir.path(), "sim", sim)), at("/w/sim", "local/main"));
-        assert_eq!(home_root_and_base(&registry(dir.path(), "spira", &both)), at("/w/spira", "origin/main"));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "sim", sim)), at("w/sim", "local/main"));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "spira", &both)), at("w/spira", "origin/main"));
         assert_eq!(home_root_and_base(&registry(dir.path(), "elsewhere", &both)), Err("spira-config repo root elsewhere: exit 1 ".to_string()));
     }
 
@@ -582,7 +582,7 @@ mod tests {
             "SPIRA_MAX_LIVE_DWARVES" => Ok("3".to_string()),
             other => Err(format!("{other} is not in the world's config")),
         };
-        let repos = registry(dir.path(), "world-repo", "sim|/w/sim|queue.local|local/main|||plan\n");
+        let repos = registry(dir.path(), "world-repo", "sim|w/sim|queue.local|local/main|||plan\n");
         let lc = |args: &[&str]| -> Result<String, LcError> {
             Ok(match args {
                 ["list-asks"] => r#"[{"ask_id":"sp-ask","title":"which world?"}]"#.into(),
