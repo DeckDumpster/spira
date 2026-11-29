@@ -465,6 +465,8 @@ pub mod cockpit {
             };
             let status = || pool.as_ref().ok_or_else(|| "round-vm status: no pool configured".to_string())?.status_json();
             let release = spira_config::release_env::release_root_for_process().ok();
+            let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
+            let repos = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home);
             let env = lcgather::Env {
                 run_dir: &run_dir,
                 lc: &read,
@@ -472,7 +474,7 @@ pub mod cockpit {
                 vm_status: Some(&status),
                 cfg: &spira_config::process::cfg,
                 release: release.as_deref(),
-                repo: &lcgather::repo_root_and_base,
+                repos: &repos,
             };
             let mut next = held(slot).clone().unwrap_or_default();
             if fast {

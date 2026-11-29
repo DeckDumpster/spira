@@ -115,6 +115,14 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
     pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
     let loom = pilgrim::Loom::start(&dir).unwrap();
     let (base_claimable, _) = pilgrim::view_counts(&pilgrim::lc_view_once(&dir).unwrap());
+    let view = spira_config::cockpit_view_dir(&world::runtime_dir(&dir));
+    let (doc, _) = cockpit_ops::lcview::read_document(&view, 0).unwrap();
+    assert!(
+        !doc.base.is_empty() && !doc.failed.iter().any(|f| f.contains("repo root")),
+        "the document names the world's own base: {:?} {:?}",
+        doc.base,
+        doc.failed
+    );
     assert!(
         base_claimable >= 1,
         "the fixture bead is claimable in the seeded world"
