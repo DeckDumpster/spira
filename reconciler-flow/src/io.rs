@@ -141,6 +141,22 @@ fn stays<'a>(rows: &'a [Value], of: &str, states: &[&str]) -> std::collections::
     out
 }
 
+type Dwells = Vec<(String, f64)>;
+
+/// (key, seconds) of the stays that ended since `window_start`, and of those that ended in
+/// `[baseline_start, window_start)`.
+fn window_and_baseline(stays: impl IntoIterator<Item = (f64, f64, String)>, window_start: f64, baseline_start: f64) -> (Dwells, Dwells) {
+    let (mut current, mut baseline) = (Vec::new(), Vec::new());
+    for (left, secs, key) in stays {
+        if left >= window_start {
+            current.push((key, secs));
+        } else if left >= baseline_start {
+            baseline.push((key, secs));
+        }
+    }
+    (current, baseline)
+}
+
 fn longest_first(mut dwells: Vec<(String, f64)>) -> Vec<(String, f64)> {
     dwells.sort_by(|a, b| b.1.total_cmp(&a.1));
     dwells.truncate(SLOWEST_NAMED);
@@ -175,14 +191,7 @@ pub fn dwell_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours
     for (of, states) in [("bead", BEAD_DWELL_STATES), ("batch", BATCH_DWELL_STATES)] {
         let mut by_state = stays(rows, of, &states);
         for state in states {
-            let (mut current, mut baseline) = (Vec::new(), Vec::new());
-            for (left, secs, key) in by_state.remove(state).unwrap_or_default() {
-                if left >= window_start {
-                    current.push((key, secs));
-                } else if left >= baseline_start && left < window_start {
-                    baseline.push((key, secs));
-                }
-            }
+            let (current, baseline) = window_and_baseline(by_state.remove(state).unwrap_or_default(), window_start, baseline_start);
             out.push(DwellReading {
                 machine: of.to_string(),
                 state: state.to_string(),
@@ -380,14 +389,8 @@ pub fn dwell_regression_metrics(rows: &[Value], now: u64, window_hours: f64, bas
     stays(rows, "bead", &DWELL_REGRESSION_STATES)
         .into_iter()
         .map(|(state, dwells)| {
-            let (mut current, mut baseline) = (Vec::new(), Vec::new());
-            for (left, secs, key) in dwells {
-                if left >= window_start && left <= now as f64 {
-                    current.push((key, secs));
-                } else if left >= baseline_start && left < window_start {
-                    baseline.push((key, secs));
-                }
-            }
+            let ended = dwells.into_iter().filter(|(left, ..)| *left <= now as f64);
+            let (current, baseline) = window_and_baseline(ended, window_start, baseline_start);
             StateDwell {
                 state: state.to_string(),
                 p90_seconds: percentile(&current),
@@ -486,7 +489,22 @@ mod backlog_sample_tests {
 }
 
 #[cfg(test)]
+mod recorded_slice {
+    use serde_json::Value;
+    use std::sync::OnceLock;
+
+    /// The instant of the recorded page; provenance in `tests/fixtures/MANIFEST.md`.
+    pub const PAGE: u64 = 1_795_794_263;
+
+    pub fn recorded() -> &'static [Value] {
+        static ROWS: OnceLock<Vec<Value>> = OnceLock::new();
+        ROWS.get_or_init(|| include_str!("../tests/fixtures/bead-stage-20261127.ndjson").lines().map(|l| serde_json::from_str(l).unwrap()).collect())
+    }
+}
+
+#[cfg(test)]
 mod dwell_regression_tests {
+    use super::recorded_slice::{recorded, PAGE};
     use super::*;
     use serde_json::json;
 
@@ -550,11 +568,19 @@ mod dwell_regression_tests {
         assert!(got.iter().all(|s| s.state != "QUEUED" && s.state != "BATCHED"), "{got:?}");
     }
 
+    #[test_id(tm4ocix)]
+    #[test]
+    fn a_stay_that_ends_after_now_is_in_neither_sample() {
+        let rows = [row("bead", "WORKING", 1, 100), row("bead", "SUBMITTED", 2, 500)];
+        let got = dwell_regression_metrics(&rows, 400, 1.0, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!((working.n, working.baseline_n), (0, 0), "{working:?}");
+    }
+
     #[test_id(t08aul2)]
     #[test]
     fn the_recorded_slice_reads_whole_working_stays() {
-        let rows: Vec<Value> = include_str!("../tests/fixtures/bead-stage-20261127.ndjson").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        let got = dwell_regression_metrics(&rows, 1_795_794_263, 0.5, 24.0);
+        let got = dwell_regression_metrics(recorded(), PAGE, 0.5, 24.0);
         let working = reading(&got, "WORKING");
         assert_eq!((working.baseline_n, working.baseline_p90_seconds.round()), (324, 3376.0), "{working:?}");
     }
@@ -562,19 +588,11 @@ mod dwell_regression_tests {
 
 #[cfg(test)]
 mod dwell_tests {
+    use super::recorded_slice::{recorded, PAGE};
     use super::*;
     use crate::core::{dwell_key, dwell_raw, DwellObserved};
     use reconciler_engine::core::RawStatus;
     use serde_json::json;
-    use std::sync::OnceLock;
-
-    /// The instant of the recorded page; provenance in `tests/fixtures/MANIFEST.md`.
-    const PAGE: u64 = 1_795_794_263;
-
-    fn recorded() -> &'static [Value] {
-        static ROWS: OnceLock<Vec<Value>> = OnceLock::new();
-        ROWS.get_or_init(|| include_str!("../tests/fixtures/bead-stage-20261127.ndjson").lines().map(|l| serde_json::from_str(l).unwrap()).collect())
-    }
 
     fn judged(rows: &[Value]) -> Vec<(DwellReading, RawStatus)> {
         dwell_metrics(rows, PAGE, 0.5, 24.0)
