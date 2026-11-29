@@ -80,17 +80,17 @@ fn run(check_only: bool) -> Result<(), Stamped> {
         println!("ok {}", settings.hash());
         return Ok(());
     }
-    settings.marker_path()?;
+    let marker = Arc::new(FileMarker::open(settings.marker_path()?).map_err(|e| e.to_string())?);
     if let Some(credential) = settings.reconciler.values.get("SPIRA_LC_PASSWORD_FILE") {
         // Before any thread exists: the programs the reconciler launches read the store's credential from their environment.
         std::env::set_var("SPIRA_LC_PASSWORD_FILE", credential);
     }
     let notifier = Arc::new(spira_runtime::notify::Notifier::from_env().map_err(|e| format!("notify socket: {e}"))?);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("tokio runtime: {e}"))?;
-    rt.block_on(serve(settings, notifier))
+    rt.block_on(serve(settings, notifier, marker))
 }
 
-async fn serve(settings: Settings, notifier: Arc<Notifier>) -> Result<(), Stamped> {
+async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMarker>) -> Result<(), Stamped> {
     let base_mail = mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?;
     let mail_env = spira_runtime::operator_mail(base_mail.clone());
     let concierge_mail = spira_runtime::concierge_mail(base_mail);
@@ -112,7 +112,7 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>) -> Result<(), Stampe
     let startup = Arc::new(spira_runtime::Startup::new(deadline));
     let boot = {
         let (settings, clock, sink, board, startup) = (settings.clone(), clock.clone(), sink.clone(), board.clone(), startup.clone());
-        move || spira_runtime::start_engine(&settings, journal, clock, Arc::new(FileMarker(settings.marker_path().expect("checked before the engine boots"))), sink, board, &startup)
+        move || spira_runtime::start_engine(&settings, journal, clock, marker, sink, board, &startup)
     };
     let mut starting = runtime::offload::offload("startup", None, boot).map_err(|e| e.to_string())?;
     let started = tokio::time::timeout(deadline, &mut starting).await.map_err(|_| Stamped(startup.unfinished()))?.map_err(|e| e.to_string())?;
