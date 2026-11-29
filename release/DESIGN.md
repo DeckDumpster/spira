@@ -150,8 +150,15 @@ about which release they name.
    the installers call too), before `unit-ensure` can. A rewrite restarts the broker in step 7
    with "its config changed", whatever its `Exec*=` lines say; a refusal to render, like any
    later failure, puts the old file back. `rollback` does the same for its target.
-7. Restart each **service whose `Exec*=` lines changed, that is active, and is not a
-   oneshot**. An active oneshot finishes its run from the old release, which is still on
+7. Restart each **service that is active, is not a oneshot, and whose inputs changed**: its
+   unit text with the release root collapsed; the bytes of a program an `Exec*=` line runs;
+   for a script, anything under `spira/`; or the config registry (`spira/conf.d`,
+   `spira/conf.toml.d`). An `Environment=` line naming a release by sha makes `spira/` an
+   input too. `spira/conf.d.index` is left out of every comparison: it is derived from the
+   registry and its stamp differs on every build. No previous tree to compare is a change.
+   A process also restarts when it started under another release or still executes a binary
+   whose bytes differ. A unit left running has its new file on disk for its next start. An
+   active oneshot finishes its run from the old release, which is still on
    disk and still immutable, and its next start reads the new unit file. Inactive units are
    not started: that is their timer's job.
 8. Check each restarted unit came up (after `--settle` seconds, default 3): `ActiveState`
@@ -344,7 +351,9 @@ are the only mutable state, and both live in `$SPIRA_RUN`.
 
 Keep the newest `--keep` releases (else `$SPIRA_RELEASES_KEEP`, else
 `spira.releases_keep`, else 5 (the shipped conf default is 10); about 120 MB each) by the MANIFEST's `built` time. Never
-removed, whatever their age: what `current` names, the rollback target, a standing hotfix.
+removed, whatever their age: what `current` names, the rollback target, a standing hotfix,
+and any release named by a worktree git hook or by a live process's command line or
+environment (a server left running may read its registry from a release by sha).
 Stage directories whose builder process is gone are removed too. A release is made writable
 before removal; one that still cannot be removed is reported, and prune exits 1.
 `activate` runs the same prune after a successful switch; a prune failure warns and never
