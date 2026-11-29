@@ -1255,7 +1255,31 @@ fn not_a_question(text: &str) -> Option<String> {
     (text.trim().is_empty() || text.starts_with("--")).then(|| format!("{text:?} is not a question"))
 }
 
-const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\"";
+const BLOCKED_USAGE: &str = "usage: work blocked \"<the question>\" --default \"<what you would do>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\" | work blocked \"<the question>\" --default \"<what you would do>\" --to concierge";
+
+/// Whose mailbox a dwarf's question goes to: a decision is the operator's, running the loop is the Concierge's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskTo {
+    Operator,
+    Concierge,
+}
+
+impl AskTo {
+    fn parse(to: Option<&str>) -> Result<Self, String> {
+        match to {
+            None | Some("operator") => Ok(Self::Operator),
+            Some("concierge") => Ok(Self::Concierge),
+            Some(other) => Err(format!("--to {other:?} (want operator or concierge)")),
+        }
+    }
+
+    fn mailbox(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Concierge => "concierge",
+        }
+    }
+}
 
 fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
@@ -1274,15 +1298,35 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     let Some(default) = flag(args, "--default") else {
         return (CANNOT_TELL, format!("work blocked: --default <default> is required; {BLOCKED_USAGE}"));
     };
-    let required = |name: &str| {
-        flag(args, name).filter(|v| !v.trim().is_empty() && !v.starts_with("--")).ok_or_else(|| (CANNOT_TELL, format!("work blocked: {name} is required; {BLOCKED_USAGE}")))
+    let given = |name: &str| args.iter().any(|a| a == name);
+    let to = flag(args, "--to");
+    if given("--to") && to.is_none() {
+        return (CANNOT_TELL, format!("work blocked: --to needs a value; {BLOCKED_USAGE}"));
+    }
+    let to = match AskTo::parse(to.as_deref()) {
+        Ok(to) => to,
+        Err(e) => return (CANNOT_TELL, format!("work blocked: {e}; {BLOCKED_USAGE}")),
     };
-    let (class, class_basis) = match (required("--class"), required("--class-basis")) {
-        (Ok(c), Ok(b)) => (c, b),
-        (Err(e), _) | (_, Err(e)) => return e,
+    let from = format!("{actor} <{actor}@spira>");
+    let sent = match to {
+        AskTo::Concierge => {
+            if given("--class") || given("--class-basis") {
+                return (CANNOT_TELL, format!("work blocked: --class and --class-basis are the operator's; a Concierge question has no class; {BLOCKED_USAGE}"));
+            }
+            crate::bd::ask_concierge(&from, question, &default, bead_id, &question_body(question, &default))
+        }
+        AskTo::Operator => {
+            let required = |name: &str| {
+                flag(args, name).filter(|v| !v.trim().is_empty() && !v.starts_with("--")).ok_or_else(|| (CANNOT_TELL, format!("work blocked: {name} is required; {BLOCKED_USAGE}")))
+            };
+            let (class, class_basis) = match (required("--class"), required("--class-basis")) {
+                (Ok(c), Ok(b)) => (c, b),
+                (Err(e), _) | (_, Err(e)) => return e,
+            };
+            crate::bd::ask_operator_classed(&from, question, &default, Some(&class), bead_id, &blocked_ask_body(question, &default, &class_basis))
+        }
     };
-    let body = blocked_ask_body(question, &default, &class_basis);
-    if let Err(e) = crate::bd::ask_operator_classed(&format!("{actor} <{actor}@spira>"), question, &default, Some(&class), bead_id, &body) {
+    if let Err(e) = sent {
         return (REFUSED, format!("refused: work blocked: the question could not be delivered, so no hold was applied: {e}"));
     }
     let hold = BeadEventKind::Hold { kind: HoldKind::Ask, cause: HoldCause::OperatorQuestion, detail: Some(question.clone()) };
@@ -1292,8 +1336,13 @@ fn cmd_blocked(bead_id: &str, args: &[String]) -> (i32, String) {
     }
 }
 
+/// The sections mail's "question" kind requires filled.
+fn question_body(question: &str, default: &str) -> String {
+    format!("## Question\n{question}\n\n## Default\n{default}\n")
+}
+
 fn blocked_ask_body(question: &str, default: &str, class_basis: &str) -> String {
-    format!("## Question\n{question}\n\n## Default\n{default}\n\n## Class basis\n{class_basis}\n")
+    format!("{}\n## Class basis\n{class_basis}\n", question_body(question, default))
 }
 
 /// A hold write whose reply was lost may still have applied: read the row back before
@@ -2068,17 +2117,14 @@ pub enum Step {
     /// `work claim`: the caller takes a READY bead as a builder; served only in a pilgrim world.
     Claim { bead: String },
     CreateRow { repo: String },
-    /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the operator's answer
+    /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
     /// (only a `Reply` or `AskWithdrawn` lifts it), and dwarf's teardown reads the hold to
     /// release the session operator-wait, uncharged (sp-v62vn follow-up: it replaced the
     /// `<bead>.operator-wait` marker `mail` wrote, which a restricted model cannot run).
     AskHold { bead: String, question: String },
-    /// `mail send operator ...` for `work ask`, run with `BEAD_ID=<classify_as>`: mail's
-    /// escalation-class check (`mail::cmds::class_refusal`) engages only when BEAD_ID is set —
-    /// the old direct-mail path had it from the dwarf's own environment, the broker's process
-    /// does not — so without it an unclassed question went straight to the operator. With it,
-    /// an ask lacking a PERMISSIONS/POLICY/DESTRUCTIVE `--class` and a `## Class basis` is
-    /// routed to the concierge mailbox (law-escalate-decisions-not-problems).
+    /// `mail send operator|concierge ...` for `work ask`, run with `BEAD_ID=<classify_as>`: mail's
+    /// escalation-class check (`mail::cmds::class_refusal`) engages only when BEAD_ID is set, and
+    /// the broker's own process has none.
     Ask { args: Vec<String>, stdin: String, classify_as: String },
 }
 
@@ -2334,7 +2380,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             Ok(steps)
         }
         "ask" => {
-            let f = parse_flags(verb, a, 0, &["--subject", "--kind", "--default", "--class", "--bead", "--body-file"], &["--dry-run"])?;
+            let f = parse_flags(verb, a, 0, &["--subject", "--kind", "--default", "--class", "--to", "--bead", "--body-file"], &["--dry-run"])?;
             let dry_run = f.iter().any(|(k, _)| k == "--dry-run");
             let (Some(subject), Some(kind), Some(default)) = (get(&f, "--subject"), get(&f, "--kind"), get(&f, "--default")) else {
                 return Err(usage(verb, "--subject, --kind and --default are all required (an ask without a default is incomplete)"));
@@ -2354,13 +2400,16 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             let body = match (get(&f, "--body-file"), &call.stdin) {
                 (Some("-"), Some(text)) => text.clone(),
                 (Some(other), _) => return Err(usage(verb, &format!("--body-file {other:?}: the client sends the body on stdin"))),
-                // mail's "question" kind requires filled "## Question"/"## Default" sections
-                // (see cmd_blocked); a bare ask gets them from its own flags.
-                (None, _) => format!("## Question\n{subject}\n\n## Default\n{default}\n"),
+                (None, _) => question_body(subject, default),
             };
+            let to = AskTo::parse(get(&f, "--to"))
+                .map_err(|e| usage(verb, &format!("{e}; usage: work ask --subject \"<the question>\" --kind question --default \"<what you would do>\" [--to operator|concierge]")))?;
+            if to == AskTo::Concierge && get(&f, "--class").is_some() {
+                return Err(usage(verb, "--class is the operator's; a Concierge question has no class"));
+            }
             let mut args = vec![
                 s("send"),
-                s("operator"),
+                s(to.mailbox()),
                 s("--from"),
                 format!("{} <{actor}@spira>", display_name(actor)),
                 s("--subject"),
@@ -2385,7 +2434,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
                 return Ok(vec![Step::Ask { args, stdin: body, classify_as }]);
             }
             let mut steps = vec![Step::Ask { args, stdin: body, classify_as }];
-            // A bound session's question about its OWN bead is a wait on the operator: that
+            // A bound session's question about its OWN bead is a wait on the answer: that
             // bead is held once the question is delivered (the mail goes first, so a hold
             // never stands without a question behind it). A question citing another bead —
             // the groomer's "Close <id>?" — is not this session's wait, and holds nothing.
@@ -2851,7 +2900,7 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
             Step::AskHold { bead, question } => {
                 let hold = BeadEventKind::Hold { kind: HoldKind::Ask, cause: HoldCause::OperatorQuestion, detail: Some(question) };
                 match apply_ask_hold(&bead, actor, hold) {
-                    (0, _) => (0, format!("question delivered; {bead} is held (ask) until the operator answers\n")),
+                    (0, _) => (0, format!("question delivered; {bead} is held (ask) until it is answered\n")),
                     (code, e) => (
                         code,
                         format!("the question WAS delivered (do not ask again), but the ask hold on {bead} was not applied: {e}"),
@@ -3768,6 +3817,31 @@ mod tests {
             let (code, out) = super::cmd_blocked("sp-x", &args);
             assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
             assert!(out.contains(&format!("{missing} is required;")) && out.ends_with(super::BLOCKED_USAGE), "{extra:?}: {out}");
+        }
+    }
+
+    #[test_id(tphowxs)]
+    #[test]
+    fn a_blocked_call_to_the_concierge_with_a_class_or_an_unknown_recipient_sends_nothing() {
+        let dir = testkit::TempDir::new("blocked-concierge-refused");
+        let sent = dir.path().join("sent");
+        let mail = dir.path().join("mail");
+        testkit::write_exe(&mail, &format!("#!/bin/sh\necho \"$@\" > '{}'\n", sent.display()));
+        let _env = testkit::env(&[("SPIRA_MAIL_SH", Some(&mail.to_string_lossy()))]);
+        let calls: [&[&str]; 6] = [
+            &["--to", "concierge", "--class", "policy", "--class-basis", "it is policy"],
+            &["--to", "concierge", "--class", "policy"],
+            &["--to", "concierge", "--class-basis", "it is policy"],
+            &["--to", "concierge", "--class"],
+            &["--to", "elsewhere"],
+            &["--to"],
+        ];
+        for extra in calls {
+            let args: Vec<String> = ["Dispatch the run?", "--default", "wait"].iter().chain(extra).chain(&["--actor", "builder"]).map(|a| a.to_string()).collect();
+            let (code, out) = super::cmd_blocked("sp-x", &args);
+            assert_eq!(code, super::CANNOT_TELL, "{extra:?}: {out}");
+            assert!(out.ends_with(super::BLOCKED_USAGE), "{extra:?}: {out}");
+            assert!(!sent.exists(), "{extra:?}");
         }
     }
 
@@ -4780,6 +4854,32 @@ mod tests {
         assert_eq!(p.len(), 1, "no AskHold: {p:?}");
         let Step::Ask { args, .. } = &p[0] else { panic!() };
         assert!(args.contains(&s("--dry-run")), "{args:?}");
+    }
+
+    #[test_id(tym9jwa)]
+    #[test]
+    fn a_concierge_ask_takes_no_class_and_holds_the_bound_bead() {
+        let p = plan("ask", "sp-me1", &call(&["--subject", "May I submit?", "--kind", "question", "--default", "d", "--to", "concierge"], "builder")).unwrap();
+        let Step::Ask { args, .. } = &p[0] else { panic!("{p:?}") };
+        assert_eq!(args[..2], v(&["send", "concierge"])[..], "{args:?}");
+        assert!(!args.contains(&s("--class")) && !args.contains(&s("--to")), "{args:?}");
+        assert_eq!(p[1..], [Step::AskHold { bead: s("sp-me1"), question: s("May I submit?") }]);
+        let named = plan("ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d", "--to", "operator"], "builder")).unwrap();
+        let unnamed = plan("ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d"], "builder")).unwrap();
+        assert_eq!(named, unnamed);
+    }
+
+    #[test_id(tdeir39)]
+    #[test]
+    fn a_concierge_ask_with_a_class_or_an_unknown_recipient_is_refused() {
+        let ask = |extra: &[&str]| {
+            let args = [&["--subject", "May I?", "--kind", "question", "--default", "d"][..], extra].concat();
+            plan("ask", "sp-me1", &call(&args, "builder")).unwrap_err().1
+        };
+        let classed = ask(&["--to", "concierge", "--class", "policy"]);
+        assert!(classed.contains("--class is the operator's; a Concierge question has no class"), "{classed}");
+        let elsewhere = ask(&["--to", "elsewhere"]);
+        assert!(elsewhere.contains("elsewhere") && elsewhere.contains("usage: work ask --subject"), "{elsewhere}");
     }
 
     #[test_id(tbrg284)]

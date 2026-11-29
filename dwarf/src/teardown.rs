@@ -573,8 +573,8 @@ impl Run<'_> {
             }
             NoteKey::OperatorWait => {
                 self.bump_requeue(&cause);
-                self.note("Released by dwarf.sh: the session asked the operator a question (work ask) and exited awaiting the answer; the bead's lifecycle row carries the ask hold. No attempt charged; the bead becomes claimable when the operator's reply lifts the hold.");
-                self.log(&format!("{f}: {id} operator-wait — asked the operator (ask hold on the row), released, no attempt charged"));
+                self.note("Released by dwarf.sh: the session asked a question (work ask or work blocked) and exited awaiting the answer; the bead's lifecycle row carries the ask hold. No attempt charged; the bead becomes claimable when the reply lifts the hold.");
+                self.log(&format!("{f}: {id} operator-wait — asked a question (ask hold on the row), released, no attempt charged"));
                 self.release();
                 return self.finish(rc, &status);
             }

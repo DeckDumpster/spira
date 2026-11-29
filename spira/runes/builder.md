@@ -31,6 +31,8 @@ holds at your tip, the work is done.
 4. **Settle ambiguity before building.** When the work item can be read two ways, settle it
    from the codebase and the cited design. If it is still open, ask the operator, say the
    default you will take, and continue on that default. This is performed using a `work` command.
+   A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds)
+   goes `--to concierge`, and a class is claimed only for a decision that is the operator's.
 5. **Write the test first and see it fail.** Test through the same entry point a real caller
    uses. Name each test for the behaviour it protects. Keep unit tests under a second by
    injecting clocks and processes. Behaviour over time or across actors (scheduling,
