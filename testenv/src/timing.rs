@@ -29,6 +29,9 @@ pub struct SuiteTimingRow {
     /// `__batch__` only (DESIGN.md §11.2, D11): seconds from start to the first suite's launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_secs: Option<u64>,
+    /// `__batch__` only: the host build plus the admission waits, which `setup_secs` leaves out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excused_secs: Option<u64>,
     /// `__batch__` only: `<phase>:<secs>,…` in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phases: Option<String>,
@@ -77,6 +80,7 @@ impl SuiteTimingRow {
             mode: mode.into(),
             tier: String::new(),
             setup_secs: None,
+            excused_secs: None,
             phases: None,
             warm: None,
             suites: None,
@@ -254,6 +258,7 @@ mod tests {
             mode: "parallel".into(),
             tier: String::new(),
             setup_secs: None,
+            excused_secs: None,
             phases: None,
             warm: None,
             suites: None,
@@ -273,6 +278,7 @@ mod tests {
         )
         .unwrap();
         assert!(!plain.contains("setup_secs") && !plain.contains("phases"));
+        assert!(!plain.contains("excused_secs"));
         let b = SuiteTimingRow {
             setup_secs: Some(31),
             phases: Some("resolve:1,up:0".into()),

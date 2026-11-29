@@ -306,7 +306,7 @@ searches only the PATH entries after that directory, so a `bd` wrapper ahead of 
 other until fork failed with EAGAIN.
 
 The `__batch__` row also carries the trial's phases (sp-govet, §11.2):
-`"setup_secs":<n>` (everything before the first suite could start, less the host build and the admission waits that moved the deadline), `"phases":"build:20,up:2,…"`
+`"setup_secs":<n>` (everything before the first suite could start, less the host build and the admission waits that moved the deadline), `"excused_secs":<n>` (that host build and those admission waits, summed), `"phases":"build:20,up:2,…"`
 and `"warm":"spare|cold|off"`. Per-suite rows are unchanged; readers that do not know the
 fields ignore them.
 
@@ -813,8 +813,8 @@ slots before the §4.1 rules:
 **Phase timings (D11).** Every trial records its phases, in order, in seconds:
 `resolve, build, sweep, up, install, requirements, testdb, suites, post, teardown`
 (`up` covers claiming a spare). Written to the log line `phases: …`, `batch.meta` (`phases=`,
-`warm=`) and the `__batch__` suite-timing row (`setup_secs`, `phases`, `warm`, §3.4).
-`setup_secs` = the time from start to the first suite's launch, less the host build and the admission waits that moved the deadline; the build's seconds are `runner.meta`'s `build_wall_s`. A trial cut at its setup share still writes its `__batch__` row, with `rc` 2 and the
+`warm=`) and the `__batch__` suite-timing row (`setup_secs`, `excused_secs`, `phases`, `warm`, §3.4).
+`setup_secs` = the time from start to the first suite's launch, less the host build and the admission waits that moved the deadline, and `excused_secs` = the sum of what was left out; the build's own seconds are `runner.meta`'s `build_wall_s`. A trial cut at its setup share still writes its `__batch__` row, with `rc` 2 and the
 cut phase last in `phases`, so an overrun is visible to every reader of the family.
 
 ### 11.3 Decisions

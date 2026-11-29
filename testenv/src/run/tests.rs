@@ -1339,6 +1339,9 @@ fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() 
     let (setup, wall) = (field("setup_secs"), field("wall_secs"));
     // However loaded the host, a run's wall holds its setup and, apart from it, its build.
     assert!(setup + 4 <= wall, "setup_secs {setup} of {wall}s wall counts the 4s build");
+    let excused = field("excused_secs");
+    assert!(excused >= 4, "excused_secs {excused} leaves out part of the 4s build");
+    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
     assert!(meta.lines().any(|l| l == "build_wall_s=4"), "{meta}");
 }
 
