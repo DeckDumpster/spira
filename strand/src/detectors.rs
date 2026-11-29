@@ -286,11 +286,12 @@ fn newest_close(raw: &str) -> Option<String> {
 /// lib.sh `detect_invalid_closed`: `INVALID-CLOSED`/`UNFILED-FOLLOW`/`ALLOWED-IC` lines for
 /// closed beads whose close reasons admit unfinished work or imply untracked follow-on work.
 /// Reads only closes after the watermark file's instant, so each close is classified once; an
-/// absent watermark reads the whole history. The watermark moves only after a successful read.
+/// absent watermark reads the whole history. The watermark moves only over closes that were read.
 pub fn detect_invalid_closed(cfg: &Config, door: &LcClient) -> String {
     let mark_file = watermark_path(cfg);
     let mark = mark_file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-    let Some(raw) = read_closed(cfg, door, mark.as_deref()) else { return String::new() };
+    // A part is kept: a mark that had to be read whole to move would fall further behind with every refusal.
+    let Some(ClosedRead { rows: raw, .. }) = read_closed(cfg, door, mark.as_deref()) else { return String::new() };
     if let (Some(p), Some(newest)) = (&mark_file, newest_close(&raw)) {
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(p));
         let _ = std::fs::write(p, format!("{newest}\n"));
@@ -307,16 +308,53 @@ pub fn detect_invalid_closed_since(cfg: &Config, door: &LcClient, after: &str) -
 /// [`detect_invalid_closed_since`] that keeps a refused read apart from an answered empty one:
 /// `None` is the store not answering, `Some("")` is it answering with no invalid close.
 pub fn invalid_closed_since(cfg: &Config, door: &LcClient, after: &str) -> Option<String> {
-    read_closed(cfg, door, Some(after)).map(|raw| classify_closed(&raw, cfg))
+    read_closed(cfg, door, Some(after)).filter(|read| read.complete).map(|read| classify_closed(&read.rows, cfg))
 }
 
-fn read_closed(cfg: &Config, door: &LcClient, after: Option<&str>) -> Option<String> {
+/// The widest close window one request asks for: a week of closes does not answer within the store's request deadline.
+const CLOSED_SLICE_SECS: i64 = 86_400;
+
+/// What a sliced close read answered: the rows of the oldest slices up to the first refusal.
+struct ClosedRead {
+    rows: String,
+    complete: bool,
+}
+
+/// The scope's closes after `after`, a slice per request, oldest first; `None` when the first is refused.
+fn read_closed(cfg: &Config, door: &LcClient, after: Option<&str>) -> Option<ClosedRead> {
+    let Some((after, mut from)) = after.and_then(|a| Some((a, crate::timefmt::parse_rfc3339(a)?))) else {
+        return read_closed_slice(cfg, door, after, None).map(|rows| ClosedRead { rows, complete: true });
+    };
+    let now = crate::timefmt::now();
+    let mut lower = after.to_string();
+    let mut seen = HashSet::new();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let mut answered = false;
+    let complete = loop {
+        let edge = Some(from + CLOSED_SLICE_SECS).filter(|edge| *edge < now);
+        // Both bounds are strict and closes are whole seconds: one past the edge takes the edge itself.
+        let before = edge.map(|e| crate::timefmt::utc_stamp(e + 1));
+        let slice = read_closed_slice(cfg, door, Some(&lower), before.as_deref()).and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw.trim()).ok());
+        let Some(slice) = slice else { break false };
+        answered = true;
+        rows.extend(slice.into_iter().filter(|r| seen.insert(r["id"].to_string())));
+        let Some(edge) = edge else { break true };
+        from = edge;
+        lower = crate::timefmt::utc_stamp(edge);
+    };
+    answered.then(|| ClosedRead { rows: serde_json::Value::Array(rows).to_string(), complete })
+}
+
+fn read_closed_slice(cfg: &Config, door: &LcClient, after: Option<&str>, before: Option<&str>) -> Option<String> {
     let mut args: Vec<&str> = vec!["content", "list", "--all"];
     if !cfg.scope_label.is_empty() {
         args.extend(["--label", &cfg.scope_label]);
     }
     if let Some(t) = after {
         args.extend(["--closed-after", t]);
+    }
+    if let Some(t) = before {
+        args.extend(["--closed-before", t]);
     }
     args.extend(["--limit", "0", "--brief", "--json"]);
     door.answer(&args).ok().filter(|raw| !raw.trim().is_empty())
@@ -468,8 +506,93 @@ mod tests {
         let second = std::sync::Arc::new(Closes(Default::default(), "[]", 0));
         detect_invalid_closed(&cfg, &LcClient::over(second.clone(), true));
         let seen = second.0.lock().unwrap().clone();
-        assert_eq!(seen[0], ["content", "list", "--all", "--closed-after", "2026-11-03T00:00:00Z", "--limit", "0", "--brief", "--json"]);
+        assert_eq!(seen[0][..5], ["content", "list", "--all", "--closed-after", "2026-11-03T00:00:00Z"]);
+        assert!(seen.iter().all(|a| a.ends_with(&["--limit".to_string(), "0".into(), "--brief".into(), "--json".into()])), "{seen:?}");
         assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "2026-11-03T00:00:00Z", "an empty read leaves the watermark");
+    }
+
+    fn flag<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
+        argv.iter().position(|a| a == name).map(|i| argv[i + 1].as_str())
+    }
+
+    #[test_id(tvx3mqh)]
+    #[test]
+    fn a_long_invalid_closed_window_is_read_a_day_at_a_time_with_no_gap() {
+        let after = crate::timefmt::utc_stamp(crate::timefmt::now() - 7 * 86_400 + 3_600);
+        let door = std::sync::Arc::new(Closes(Default::default(), r#"[{"id":"sp-b","close_reason":"TODO later","title":"B"}]"#, 0));
+        let out = invalid_closed_since(&Config::test_fixture(), &LcClient::over(door.clone(), true), &after).unwrap();
+        let seen = door.0.lock().unwrap().clone();
+        assert_eq!(seen.len(), 7, "{seen:?}");
+        assert_eq!(flag(&seen[0], "--closed-after"), Some(after.as_str()));
+        assert_eq!(flag(&seen[6], "--closed-before"), None, "the newest slice is open-ended: {:?}", seen[6]);
+        for pair in seen.windows(2) {
+            let epoch = |a: &[String], f| crate::timefmt::parse_rfc3339(flag(a, f).unwrap()).unwrap();
+            let (from, before, next) = (epoch(&pair[0], "--closed-after"), epoch(&pair[0], "--closed-before"), epoch(&pair[1], "--closed-after"));
+            assert_eq!(before, next + 1, "both bounds are strict, so a close on the edge is in exactly one slice");
+            assert_eq!(next - from, 86_400);
+        }
+        assert_eq!(out.lines().count(), 1, "a bead two slices answer is classified once: {out}");
+    }
+
+    /// Answers each request with its own closed bead, stamped at that slice's `--closed-after`, until `refuse_from`.
+    struct PerSlice {
+        seen: std::sync::Mutex<Vec<String>>,
+        refuse_from: usize,
+    }
+
+    impl spira_store::lc_call::Transport for PerSlice {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+            let mut seen = self.seen.lock().unwrap();
+            let n = seen.len();
+            let from = crate::timefmt::parse_rfc3339(flag(argv, "--closed-after").unwrap()).unwrap();
+            let closed = crate::timefmt::utc_stamp(from + 60);
+            seen.push(closed.clone());
+            let refused = n >= self.refuse_from;
+            let out = if refused { String::new() } else { format!(r#"[{{"id":"sp-{n}","closed_at":"{closed}","close_reason":"TODO later"}}]"#) };
+            Ok(spira_store::lc_call::Reply { code: if refused { 2 } else { 0 }, out, err: String::new(), read_ended: false })
+        }
+    }
+
+    fn marked_two_and_a_half_days_ago(tag: &str) -> (testkit::TempDir, Config, std::path::PathBuf, String) {
+        let run = testkit::TempDir::new(tag);
+        let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
+        let file = run.join("strand").join("invalid-closed.watermark");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mark = crate::timefmt::utc_stamp(crate::timefmt::now() - 216_000);
+        std::fs::write(&file, format!("{mark}\n")).unwrap();
+        (run, cfg, file, mark)
+    }
+
+    fn classified(out: &str) -> Vec<&str> {
+        out.lines().filter_map(|l| l.split_whitespace().nth(1)).collect()
+    }
+
+    #[test_id(t8rxljd)]
+    #[test]
+    fn every_slices_closes_are_classified_and_the_watermark_reaches_the_newest() {
+        let (_run, cfg, file, _) = marked_two_and_a_half_days_ago("strand-ic-slices");
+        let door = std::sync::Arc::new(PerSlice { seen: Default::default(), refuse_from: usize::MAX });
+        let out = detect_invalid_closed(&cfg, &LcClient::over(door.clone(), true));
+        assert_eq!(classified(&out), ["sp-0", "sp-1", "sp-2"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), door.seen.lock().unwrap()[2]);
+    }
+
+    #[test_id(t8rvy9z)]
+    #[test]
+    fn a_refused_slice_keeps_the_older_ones_and_the_watermark_stops_at_them() {
+        let (_run, cfg, file, _) = marked_two_and_a_half_days_ago("strand-ic-slice-refused");
+        let door = std::sync::Arc::new(PerSlice { seen: Default::default(), refuse_from: 2 });
+        let out = detect_invalid_closed(&cfg, &LcClient::over(door.clone(), true));
+        assert_eq!(classified(&out), ["sp-0", "sp-1"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), door.seen.lock().unwrap()[1]);
+    }
+
+    #[test_id(tb4pj9p)]
+    #[test]
+    fn a_display_read_with_a_refused_slice_answers_nothing_rather_than_a_part() {
+        let after = crate::timefmt::utc_stamp(crate::timefmt::now() - 216_000);
+        let door = std::sync::Arc::new(PerSlice { seen: Default::default(), refuse_from: 2 });
+        assert_eq!(invalid_closed_since(&Config::test_fixture(), &LcClient::over(door, true), &after), None);
     }
 
     #[test_id(ttbw9m6)]
