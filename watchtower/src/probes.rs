@@ -1372,6 +1372,37 @@ mod tests {
         assert_eq!((cleared.get(), filed.exists()), (1, false));
     }
 
+    #[test_id(t6006r6)]
+    #[test]
+    fn a_restart_onto_an_old_io_seed_files_nothing_while_builds_still_explain_the_stall() {
+        let h = Host::new("wt-io-old-seed");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted(0, "[]").1;
+        let raised = std::cell::Cell::new(0);
+        let alarm = |_: &str, _: &crate::incident::Finding| {
+            raised.set(raised.get() + 1);
+            crate::incident::AlarmOutcome::Noted
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let pass = |minute: i64| {
+            h.unit(GATE, &["cargo"], 1000 + 900 * minute as u64);
+            h.wrote(5000 + 1000 * minute as u64);
+            let reading = pressure_with(&h.c, minute * 60, &mut h.carry.borrow_mut(), &|_| None, &|_| false);
+            let standing = matches!(&reading, Reading::Standing(s) if !s.is_empty());
+            crate::conditions::reconcile(minute * 60, &ctx, "pressure", reading);
+            standing
+        };
+        for minute in 0..=10 {
+            pass(minute);
+        }
+        h.carry.take();
+        let after: Vec<bool> = (11..=20).map(pass).collect();
+        assert_eq!(after, [[true].as_slice(), &[false; 9]].concat(), "only the first pass after the restart goes unexplained");
+        assert_eq!(raised.get(), 0);
+        assert!(!h.d.join("conditions/pending/pressure/psi-io").exists());
+    }
+
     #[test_id(tv8jpna)]
     #[test]
     fn progressing_builds_do_not_explain_memory_pressure() {
