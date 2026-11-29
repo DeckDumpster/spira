@@ -23,21 +23,32 @@ const HOTFIX: &str = "hotfix";
 /// History is a rollback stack, not an audit log: the oldest entries go past this depth.
 const HISTORY_DEPTH: usize = 50;
 
-/// The reads activation makes through the new release's own `spira-lc`, once its units are up.
+/// The bound on one read; a hung store is a refusal.
+const READ_BOUND: Duration = Duration::from_secs(20);
+
+/// The bound on `admin-ensure-indexes`: building an index walks every bead.
+const INDEX_BOUND: Duration = Duration::from_secs(120);
+
+/// The calls activation makes through the new release's own `spira-lc`, once its units are up.
 pub trait Reads {
-    /// `spira-lc <args>` from the release at `rel`: its stdout, or the refusal in its words.
-    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String>;
+    /// `spira-lc <args>` from the release at `rel`, cut at `bound`: its stdout, or the refusal in its words.
+    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String>;
+
+    /// [`Reads::lc_within`] bounded as a read.
+    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String> {
+        self.lc_within(rel, READ_BOUND, args)
+    }
 }
 
 /// Runs the release's own `spira-lc` under the environment its services get.
 pub struct RealReads<'a>(pub &'a Config);
 
 impl Reads for RealReads<'_> {
-    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String> {
+    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String> {
         let bin = rel.join("bin/spira-lc");
-        // batch-job: one bounded read through the new release; a hung store is a refusal
+        // batch-job: one call through the new release, bounded by timeout(1)
         let mut cmd = Command::new("timeout");
-        cmd.arg("20").arg(&bin).args(args).env_remove("SPIRA_REPO");
+        cmd.arg(bound.as_secs().to_string()).arg(&bin).args(args).env_remove("SPIRA_REPO");
         for (k, v) in verify::pre_activate_env(self.0, rel)? {
             cmd.env(k, v);
         }
@@ -617,6 +628,7 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     if install_new {
         start_changed_triggers(ctx, &rendered, &roots, &mut out);
         give_channel_plugin(ctx, &rel, sha);
+        ensure_window_indexes(ctx, &rel, sha);
     }
     Ok(out)
 }
@@ -647,6 +659,22 @@ fn give_channel_plugin(ctx: &Ctx, rel: &Path, sha: &str) {
     }
     if let Err(e) = (ctx.channel_plugin)(ctx.cfg, sha) {
         (ctx.report)(&format!("release: WARN: {sha} is active; the spira-sub channel plugin was not installed: {e}"));
+    }
+}
+
+/// Has the new release create whichever window indexes the beads database lacks. Skipped where
+/// install's phase 4.4 skips it; a failure is warned of and never undoes the activation, because
+/// the content door serves without them.
+fn ensure_window_indexes(ctx: &Ctx, rel: &Path, sha: &str) {
+    if ctx.cfg.lc_system_mode {
+        (ctx.report)("release: window indexes not ensured: spira-lc runs as a system service, and its credentials are under /etc/spira-lc");
+    } else if ctx.cfg.lc_store_considered() {
+        (ctx.report)("release: window indexes not ensured: SPIRA_INSTALL_LC_STORE_CONSIDERED is set");
+    } else {
+        match ctx.reads.lc_within(rel, INDEX_BOUND, &["admin-ensure-indexes"]) {
+            Ok(line) => (ctx.report)(&format!("release: {}", one_line(&line))),
+            Err(e) => (ctx.report)(&format!("release: WARN: {sha} is active; the window indexes were not ensured: {e}")),
+        }
     }
 }
 

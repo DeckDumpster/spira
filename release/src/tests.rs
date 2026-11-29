@@ -1477,24 +1477,32 @@ struct FakeReads {
     asked: RefCell<Vec<String>>,
     /// How many `dwell` reads answer "deadline" before the server is warm.
     cold_dwells: Cell<u32>,
+    /// The time bound the index step was asked under.
+    index_bound: Cell<Option<Duration>>,
 }
 
 impl FakeReads {
     fn serving() -> FakeReads {
-        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0) }
+        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0), index_bound: Cell::new(None) }
     }
 }
 
 impl activate::Reads for FakeReads {
-    fn lc(&self, _rel: &Path, args: &[&str]) -> Result<String, String> {
+    fn lc_within(&self, _rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String> {
         let call = args.join(" ");
         self.asked.borrow_mut().push(call.clone());
+        if call == "admin-ensure-indexes" {
+            self.index_bound.set(Some(bound));
+        }
         if call.starts_with("dwell") && self.cold_dwells.get() > 0 {
             self.cold_dwells.set(self.cold_dwells.get() - 1);
             return Err("dwell (exit status: 2): spira-lc: cannot tell: deadline".into());
         }
         if self.refuses.is_some_and(|r| call.starts_with(r)) {
             return Err(format!("{call} (exit status: 2): spira-lc content: cannot tell: the beads database spira does not have the layout the content reads query (missing events.issue_id, ...)"));
+        }
+        if call == "admin-ensure-indexes" {
+            return Ok("admin-ensure-indexes: the window indexes are present: nothing changed".into());
         }
         Ok(if call.starts_with("list") { r#"[{"bead_id":"sp-first"},{"bead_id":"sp-second"}]"#.into() } else { "[]".into() })
     }
@@ -1958,7 +1966,91 @@ fn an_activation_reads_the_lifecycle_and_the_first_beads_content_through_the_new
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let reads = FakeReads::serving();
     activate_reading(&w, &sc, &reads).unwrap();
-    assert_eq!(*reads.asked.borrow(), vec!["list --state READY".to_string(), "content show sp-first".to_string(), "dwell".to_string(), "list --state READY".to_string()]);
+    assert_eq!(*reads.asked.borrow(), vec!["list --state READY".to_string(), "content show sp-first".to_string(), "dwell".to_string(), "list --state READY".to_string(), "admin-ensure-indexes".to_string()]);
+}
+
+#[test_id(t7cfryh)]
+#[test]
+fn a_refused_index_step_is_warned_of_with_its_words_and_the_activation_stands() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let reads = FakeReads { refuses: Some("admin-ensure-indexes"), ..FakeReads::serving() };
+    let said = RefCell::new(Vec::new());
+    activate_reporting(&w, &sc, &reads, Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
+    let said = said.into_inner();
+    let prefix = format!("release: WARN: {A} is active; the window indexes were not ensured: ");
+    assert!(said.iter().any(|l| l.starts_with(&prefix) && l.contains("admin-ensure-indexes (exit status: 2)") && l.contains("missing events.issue_id")), "{said:?}");
+}
+
+#[test_id(tvr5i4s)]
+#[test]
+fn the_index_verbs_answer_is_reported_as_one_release_line() {
+    let w = world_activating_a_changed_unit();
+    let said = RefCell::new(Vec::new());
+    activate_reporting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    let said = said.into_inner();
+    let about: Vec<&String> = said.iter().filter(|l| l.contains("window indexes")).collect();
+    assert_eq!(about, ["release: admin-ensure-indexes: the window indexes are present: nothing changed"], "{said:?}");
+}
+
+#[test_id(t2uyxbn)]
+#[test]
+fn the_index_step_gets_the_two_minutes_install_allows_it() {
+    let w = world_activating_a_changed_unit();
+    let reads = FakeReads::serving();
+    activate_reading(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &reads).unwrap();
+    assert_eq!(reads.index_bound.get(), Some(Duration::from_secs(120)));
+}
+
+/// Activates `A` on a box `set_up` has altered: what the new release was asked, and what was reported.
+fn activate_on_a_box(set_up: impl FnOnce(World) -> World) -> (Vec<String>, Vec<String>) {
+    let w = set_up(world_activating_a_changed_unit());
+    let (sc, reads, said) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), RefCell::new(vec![]));
+    activate_reporting(&w, &sc, &reads, Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    (reads.asked.into_inner(), said.into_inner())
+}
+
+fn assert_index_step_skipped(asked: &[String], said: &[String], why: &str) {
+    assert!(!asked.iter().any(|a| a == "admin-ensure-indexes"), "{asked:?}");
+    assert!(said.len() == 1 && said[0].starts_with("release: window indexes not ensured: ") && said[0].contains(why), "{said:?}");
+}
+
+#[test_id(tc8rxqn)]
+#[test]
+fn a_system_mode_box_skips_the_index_step_and_says_why() {
+    let (asked, said) = activate_on_a_box(|mut w| {
+        w.cfg.lc_system_mode = true;
+        w
+    });
+    assert_index_step_skipped(&asked, &said, "system service");
+}
+
+#[test_id(toirc0a)]
+#[test]
+fn a_run_that_leaves_the_lifecycle_store_alone_skips_the_index_step_and_says_why() {
+    let (asked, said) = activate_on_a_box(|w| {
+        let mut env = Env::new();
+        env.insert("HOME".into(), w.cfg.home().unwrap().display().to_string());
+        env.insert("SPIRA_UNIT_DIR".into(), w.cfg.unit_dir.display().to_string());
+        env.insert("SPIRA_TOML".into(), w.cfg.toml_spec().unwrap());
+        env.insert("SPIRA_INSTALL_LC_STORE_CONSIDERED".into(), "1".into());
+        let flags = Flags { releases: Some(w.cfg.releases.clone()), run: w.cfg.run.clone(), keep: Some(2) };
+        let reg = Registered { instance: "prod".into(), ..Default::default() };
+        World { cfg: Config::resolve_with(&flags, &env, None, &reg).unwrap(), ..w }
+    });
+    assert_index_step_skipped(&asked, &said, "SPIRA_INSTALL_LC_STORE_CONSIDERED");
+}
+
+#[test_id(tv0sw8v)]
+#[test]
+fn a_rollback_never_asks_for_the_window_indexes() {
+    let w = world_rolling_back_to_a();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let (reads, nix) = (FakeReads::serving(), FakeNix::default());
+    activate::rollback(&ctx_with_nix(&w, &sc, &nix, &reads)).unwrap();
+    assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
+    assert!(!reads.asked.borrow().iter().any(|a| a == "admin-ensure-indexes"), "{:?}", reads.asked.borrow());
 }
 
 #[test_id(t1r5ccu)]
@@ -1971,7 +2063,8 @@ fn an_activation_waits_for_a_cold_store_server_to_answer_a_dwell_and_a_list_befo
     activate_reading(&w, &sc, &reads).unwrap();
     let asked = reads.asked.borrow();
     assert_eq!(asked.iter().filter(|a| a.starts_with("dwell")).count(), 4, "{asked:?}");
-    assert_eq!(asked.last().map(String::as_str), Some("list --state READY"), "the list read follows the warm dwell: {asked:?}");
+    let warm = asked.iter().rposition(|a| a == "dwell").unwrap();
+    assert_eq!(asked.get(warm + 1).map(String::as_str), Some("list --state READY"), "the list read follows the warm dwell: {asked:?}");
 }
 
 #[test_id(t8fsycc)]
@@ -2010,7 +2103,8 @@ fn an_activation_that_restarts_the_store_states_how_long_it_took_to_answer() {
 fn an_activation_whose_restarted_store_never_answers_warns_and_still_is_not_rolled_back() {
     let reads = FakeReads::serving();
     reads.cold_dwells.set(u32::MAX);
-    let said = store_restart_report(&reads, Duration::from_millis(200));
+    let mut said = store_restart_report(&reads, Duration::from_millis(200));
+    said.retain(|l| l.contains("the store"));
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("release: WARN: the store did not answer inside ") && said[0].ends_with(" s of its restart"), "{said:?}");
 }
@@ -2022,7 +2116,8 @@ fn an_activation_that_leaves_the_store_running_states_nothing_about_it() {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let said = RefCell::new(Vec::new());
     activate_reporting(&w, &sc, &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
-    assert!(said.into_inner().is_empty());
+    let said = said.into_inner();
+    assert!(!said.iter().any(|l| l.contains("the store")), "{said:?}");
 }
 
 #[test_id(t6va949)]
@@ -2116,6 +2211,21 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
     assert!(e.contains("content show sp-q") && e.contains("cannot tell: layout"), "{e}");
     let missing = activate::Reads::lc(&reads, &w.cfg.releases.join(B), &["list"]).unwrap_err();
     assert!(!missing.is_empty());
+}
+
+// Exception to law-a-unit-test-calls-no-binary: the bound is only real in the command line the
+// runner builds, so the stub it writes reads its parent's.
+#[test_id(ttc1jc2)]
+#[test]
+fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    exe(&rel.join("bin/spira-lc"), "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n");
+    let reads = activate::RealReads(&w.cfg);
+    let bounded = activate::Reads::lc_within(&reads, &rel, Duration::from_secs(120), &["admin-ensure-indexes"]).unwrap();
+    assert!(bounded.starts_with("timeout 120 "), "{bounded}");
+    let read = activate::Reads::lc(&reads, &rel, &["list"]).unwrap();
+    assert!(read.starts_with("timeout 20 "), "{read}");
 }
 
 fn lc_serve_running_old_binary_under(installed: &str, shipped: &str) -> (activate::Switched, Vec<String>) {

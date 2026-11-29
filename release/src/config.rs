@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// The environment a `Config` is resolved from — a map, so tests pass their own. Only ever
 /// consulted for keys that are NOT registered config (`SPIRA_UNIT_DIR`, `HOME`,
-/// `XDG_CONFIG_HOME`, `SPIRA_HOTFIX_ALERT_HOURS`, `DOLT`) — every registered key comes from
+/// `XDG_CONFIG_HOME`, `SPIRA_HOTFIX_ALERT_HOURS`, `DOLT`, `SPIRA_INSTALL_LC_STORE_CONSIDERED`) — every registered key comes from
 /// [`Registered`] instead.
 pub type Env = BTreeMap<String, String>;
 
@@ -97,6 +97,9 @@ pub struct Config {
     /// is not a registered key, so this one field is still read from the typed document
     /// rather than `cfg_parse` (see [`Config::hotfix_alert_hours`]).
     hotfix_alert_hours_toml: Option<u32>,
+    /// Whether spira-lc runs as a system service here (`spira_config::resolve::lc_system_mode`):
+    /// a fact about the host, so only [`Config::resolve`] looks.
+    pub lc_system_mode: bool,
 }
 
 /// Default hours a standing hotfix may run before `release status` alerts (DESIGN.md
@@ -159,7 +162,8 @@ impl Config {
             broker_socket_refusal: broker_socket.as_ref().err().cloned().unwrap_or_default(),
             broker_socket: broker_socket.unwrap_or_default(),
         };
-        Config::resolve_with(flags, env, doc, &reg)
+        let cfg = Config::resolve_with(flags, env, doc, &reg)?;
+        Ok(Config { lc_system_mode: spira_config::resolve::lc_system_mode(), ..cfg })
     }
 
     /// The pure half of resolution: `flags` override `reg` (every registered key, already
@@ -208,12 +212,18 @@ impl Config {
             broker_socket: reg.broker_socket.clone(),
             broker_socket_refusal: reg.broker_socket_refusal.clone(),
             hotfix_alert_hours_toml,
+            lc_system_mode: false,
         })
     }
 
     /// The `SPIRA_TOML` spec (one file, or `base:override` layers) the running system reads.
     pub fn toml_spec(&self) -> Option<String> {
         self.env("SPIRA_TOML")
+    }
+
+    /// Whether `SPIRA_INSTALL_LC_STORE_CONSIDERED` says this run leaves the lifecycle store alone.
+    pub fn lc_store_considered(&self) -> bool {
+        self.env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some()
     }
 
     /// `$SPIRA_RUN/release`, where the history and the hotfix record live.
@@ -224,8 +234,8 @@ impl Config {
             .ok_or_else(|| "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file".to_string())
     }
 
-    /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`], or
-    /// `SPIRA_HOTFIX_ALERT_HOURS`) — never a registered config key, which always comes
+    /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`],
+    /// `SPIRA_INSTALL_LC_STORE_CONSIDERED` or `SPIRA_HOTFIX_ALERT_HOURS`) — never a registered config key, which always comes
     /// through a [`Config`] field resolved at construction instead.
     fn env(&self, key: &str) -> Option<String> {
         nonempty_opt(self.env.get(key))
