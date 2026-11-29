@@ -333,6 +333,8 @@ mod tests {
     }
 
     /// A store holding legacy `versions` rows, which the first commit's drain deletes.
+    /// Raw SQL: no store verb writes that table.
+    #[allow(clippy::disallowed_methods)]
     fn store_owing_a_drain(path: &Path) {
         drop(SqliteBackend::open(path, Options::default()).unwrap());
         let conn = Connection::open(path).unwrap();
@@ -344,6 +346,7 @@ mod tests {
         .unwrap();
     }
 
+    #[allow(clippy::disallowed_methods)]
     fn legacy_rows(path: &Path) -> i64 {
         Connection::open(path).unwrap().query_row("SELECT count(*) FROM versions", [], |r| r.get(0)).unwrap()
     }
