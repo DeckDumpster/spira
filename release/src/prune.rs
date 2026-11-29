@@ -61,26 +61,31 @@ fn shas_after(text: &str, prefix: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Releases named on any live process's command line: a long-lived session launched with
-/// `--settings` hooks inside a release runs them from that path, and a pruned path fails
-/// every hook as non-blocking, switching its guards off silently.
-fn process_referenced(cfg: &Config) -> BTreeSet<String> {
+/// Releases named on any live process's command line or in its environment. A session launched
+/// with `--settings` hooks inside a release runs them from that path, and a pruned path fails
+/// every hook as non-blocking, switching its guards off silently; a server activation left
+/// running reads its registry from the release its environment names.
+fn process_referenced_in(proc: &Path, releases: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let prefix = format!("{}/", cfg.releases.display());
-    let Ok(rd) = fs::read_dir(system_paths::PROC) else { return out };
+    let prefix = format!("{}/", releases.display());
+    let Ok(rd) = fs::read_dir(proc) else { return out };
     for e in rd.flatten() {
         if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let Ok(raw) = fs::read(e.path().join("cmdline")) else { continue };
-        shas_after(&String::from_utf8_lossy(&raw).replace('\0', " "), &prefix, &mut out);
+        for part in ["cmdline", "environ"] {
+            // Another user's `environ` is unreadable.
+            let Ok(raw) = fs::read(e.path().join(part)) else { continue };
+            shas_after(&String::from_utf8_lossy(&raw).replace('\0', " "), &prefix, &mut out);
+        }
     }
     out
 }
 
 /// Keep the newest `cfg.keep` releases by MANIFEST `built` time, plus whatever `current`
-/// names, the rollback target, a standing hotfix and any release a worktree git hook or a live process's command line names; remove the rest, and any stage or
-/// throw-away target directory whose builder is gone.
+/// names, the rollback target, a standing hotfix and any release a worktree git hook, or a live
+/// process's command line or environment, names; remove the rest, and any stage or throw-away
+/// target directory whose builder is gone.
 pub fn prune(cfg: &Config) -> Result<Pruned, String> {
     let mut protected = BTreeSet::new();
     if let Some(c) = activate::current(cfg) {
@@ -96,7 +101,7 @@ pub fn prune(cfg: &Config) -> Result<Pruned, String> {
         }
     }
     protected.extend(hook_referenced(cfg));
-    protected.extend(process_referenced(cfg));
+    protected.extend(process_referenced_in(Path::new(system_paths::PROC), &cfg.releases));
     let rd = match fs::read_dir(&cfg.releases) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Pruned::default()),
@@ -140,4 +145,24 @@ pub fn activate_and_prune(ctx: &activate::Ctx, sha: &str, hotfix_reason: Option<
     let switched = activate::activate(ctx, sha, hotfix_reason)?;
     let pruned = prune(ctx.cfg).unwrap_or_else(|e| Pruned { failed: vec![e], ..Pruned::default() });
     Ok((switched, pruned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_referenced_in;
+    use std::fs;
+
+    #[test_id(tnk7z3d)]
+    #[test]
+    fn a_release_named_only_in_a_live_processs_environment_is_referenced() {
+        let t = testkit::TempDir::new("release-prune-environ");
+        let (proc, releases) = (t.path().join("proc"), t.path().join("releases"));
+        let sha = "e".repeat(40);
+        let pid = proc.join("4242");
+        fs::create_dir_all(&pid).unwrap();
+        fs::write(pid.join("cmdline"), format!("{r}/current/bin/spira-lc\0serve\0", r = releases.display())).unwrap();
+        fs::write(pid.join("environ"), format!("A=1\0SPIRA_HOME={r}/{sha}/spira\0", r = releases.display())).unwrap();
+        fs::create_dir_all(proc.join("77")).unwrap();
+        assert_eq!(process_referenced_in(&proc, &releases), [sha].into(), "a pid with nothing readable is skipped");
+    }
 }

@@ -1125,6 +1125,13 @@ const KILL_RESTARTED: &str = "dolt-beads.service";
 const COMPILER_CACHE_BACKEND: &str = "sccache-dav.service";
 const BACKEND_CRATE_DIR: &str = "sccache-dav";
 
+/// Every file a Spira script sources is in here, some by a name computed at run time.
+const SCRIPT_TREE: &str = "spira";
+/// Every service reads the config registry from its release.
+const REGISTRY: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
+/// Derived from [`REGISTRY`], with a stat-derived stamp that differs on every build.
+const REGISTRY_INDEX: &str = "spira/conf.d.index";
+
 /// The two release roots a unit's paths resolve under (sp-m9rruh): the one `current` named
 /// before this switch, which the running process started from, and the one it switches to.
 /// Installed units name their programs through `<releases>/current/`, and the switch compares
@@ -1153,12 +1160,11 @@ impl Roots<'_> {
 }
 
 /// Why a rendered service must be restarted whatever its run state (over-broad-scopes #4,
-/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed, or a program
-/// one of its `Exec*=` lines runs differs in bytes between the release it ran and the one it
-/// switches to. Every unit names the release root, so comparing exec lines verbatim restarted
-/// 80 of 82 services on every release — a single changed binary cycled loom, watchd and the
-/// scheduler and drained every running oneshot. A program that cannot be read, or one that is
-/// a script (it reads siblings such as `lib.sh` that its bytes do not show), is a change.
+/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed; the config
+/// registry changed; or [`program_changed`] finds that what it runs did. Every unit names the
+/// release root, so comparing exec lines verbatim restarted 80 of 82 services on every release
+/// — a single changed binary cycled loom, watchd and the scheduler and drained every running
+/// oneshot.
 ///
 /// The store server restarts like any other service: when its unit text or `bin/spira-lc`'s
 /// bytes change, and a restart is an outage for every caller.
@@ -1173,7 +1179,7 @@ fn restart_reason(unit: &str, old: &str, new: &str, roots: &Roots) -> Option<Str
     if unit == COMPILER_CACHE_BACKEND {
         return backend_binary_changed(roots);
     }
-    program_changed(old, new, roots)
+    inputs_changed(&REGISTRY, roots).or_else(|| program_changed(old, new, roots))
 }
 
 fn backend_binary_changed(roots: &Roots) -> Option<String> {
@@ -1189,8 +1195,7 @@ fn backend_binary_changed(roots: &Roots) -> Option<String> {
     }
     match (backend_source(old), backend_source(roots.new)) {
         (Some(o), Some(n)) => {
-            let first = o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min();
-            first.map(|p| format!("its backend's source changed ({})", p.display()))
+            first_difference(&o, &n).map(|p| format!("its backend's source changed ({})", p.display()))
         }
         _ => unreadable(),
     }
@@ -1252,8 +1257,40 @@ fn collect_files(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap
     Some(())
 }
 
+/// The first file at or under `paths` that differs between the two release roots (or why they
+/// cannot be compared), as a reason; `None` when every one matches.
+fn inputs_changed(paths: &[&str], roots: &Roots) -> Option<String> {
+    let Some(old) = roots.old else { return Some("no previous release to compare against; restarted".into()) };
+    for p in paths {
+        let (Some(mut o), Some(mut n)) = (tree_of(old, Path::new(p)), tree_of(roots.new, Path::new(p))) else {
+            return Some(format!("cannot compare {p} between releases; restarted"));
+        };
+        o.remove(Path::new(REGISTRY_INDEX));
+        n.remove(Path::new(REGISTRY_INDEX));
+        if let Some(file) = first_difference(&o, &n) {
+            return Some(format!("{} changed", file.display()));
+        }
+    }
+    None
+}
+
+/// [`inputs_changed`] over the tree scripts and release-pinned servers read; an old release
+/// without one cannot be shown to match.
+fn script_tree_changed(roots: &Roots) -> Option<String> {
+    if roots.old.is_some_and(|old| !old.join(SCRIPT_TREE).is_dir()) {
+        return Some(format!("cannot compare {SCRIPT_TREE} between releases; restarted"));
+    }
+    inputs_changed(&[SCRIPT_TREE], roots)
+}
+
+fn first_difference<'a>(o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>, n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<&'a PathBuf> {
+    o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min()
+}
+
 /// The first program an `Exec*=` line runs whose content differs between the two roots (or
-/// cannot be shown to match), as a reason; `None` when every one matches.
+/// cannot be shown to match), as a reason; `None` when every one matches. A script also reads
+/// files its bytes do not show, so it matches only when the whole `spira/` tree does too. A
+/// binary it goes on to exec is [`stale_executables`]'s to compare.
 fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
     let path_of = |w: &str| w.find('/').map(|i| w[i..].trim_end_matches(['"', '\'', ';']).to_string());
     for (o, n) in units::exec_lines(old).iter().zip(units::exec_lines(new).iter()) {
@@ -1272,8 +1309,11 @@ fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
                 continue;
             }
             match (std::fs::read(&or), std::fs::read(&nr)) {
-                (Ok(a), Ok(b)) if a == b && !b.starts_with(b"#!") => {}
-                (Ok(_), Ok(b)) if b.starts_with(b"#!") => return Some(format!("{} is a script; restarted", nr.display())),
+                (Ok(a), Ok(b)) if a == b => {
+                    if let Some(why) = b.starts_with(b"#!").then(|| script_tree_changed(roots)).flatten() {
+                        return Some(format!("{} is a script and {why}", nr.display()));
+                    }
+                }
                 (Ok(_), Ok(_)) => return Some(format!("{} differs from {}", nr.display(), or.display())),
                 _ => return Some(format!("cannot compare {} with {}; restarted", or.display(), nr.display())),
             }
@@ -1283,9 +1323,9 @@ fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
 }
 
 /// Why a RUNNING long-lived service is on old code although its unit's programs match
-/// (sp-m9rruh), or `None`: an `Environment=` line pins a release by name other than the one it
-/// switches to (lc-serve's `SPIRA_HOME=<sha>/spira` kept its broker resolving the old
-/// release's registry for hours), or the executable its main process runs (`exe`, from
+/// (sp-m9rruh), or `None`: its process started under another release; its environment differs
+/// by more than how it names the release root; it names a release by sha, which it reads at run
+/// time, and `spira/` changed; or the executable its main process runs (`exe`, from
 /// [`Systemctl::running_exe`]) differs in bytes from the program its `ExecStart=` names — a
 /// process left behind by an earlier activation, whatever the unit file now says.
 fn live_reason(old: &str, new: &str, roots: &Roots, exe: Option<&Path>, started_under: Option<&str>) -> Option<String> {
@@ -1294,12 +1334,16 @@ fn live_reason(old: &str, new: &str, roots: &Roots, exe: Option<&Path>, started_
             return Some(format!("its process started under release {r}"));
         }
     }
-    let cur = roots.current_prefix();
-    let now = format!("{}/", roots.new.display());
-    let env = |t: &str| t.lines().filter(|l| l.starts_with("Environment=")).map(|l| l.replace(&cur, &now)).collect::<Vec<_>>();
-    let (oe, ne) = (env(old), env(new));
-    if let Some((o, n)) = oe.iter().zip(ne.iter()).find(|(o, n)| o != n) {
-        return Some(format!("its environment pins the previous release ({o}; now {n})"));
+    fn env(t: &str) -> impl Iterator<Item = &str> {
+        t.lines().filter(|l| l.starts_with("Environment="))
+    }
+    if let Some((o, n)) = env(old).zip(env(new)).find(|(o, n)| unrooted(o, roots.new) != unrooted(n, roots.new)) {
+        return Some(format!("its environment changed ({o}; now {n})"));
+    }
+    if let Some(line) = env(old).find(|l| pins_another_release(l, roots)) {
+        if let Some(why) = script_tree_changed(roots) {
+            return Some(format!("its environment names a release by sha ({line}) and {why}"));
+        }
     }
     let exe = exe?;
     let prog = units::exec_start_program(new)?;
@@ -1307,6 +1351,16 @@ fn live_reason(old: &str, new: &str, roots: &Roots, exe: Option<&Path>, started_
         return None;
     }
     units::outlived(exe, &roots.resolve(&prog, Some(roots.new))?)
+}
+
+/// Whether `line` names, other than through `current`, a release that is not the one being
+/// switched to.
+fn pins_another_release(line: &str, roots: &Roots) -> bool {
+    let prefix = format!("{}/", roots.releases.display());
+    line.split(&prefix).skip(1).any(|tail| {
+        let name = tail.split(|c: char| matches!(c, '/' | ':' | '"') || c.is_whitespace()).next().unwrap_or(tail);
+        name != CURRENT && Some(name) != roots.new.file_name().and_then(|n| n.to_str())
+    })
 }
 
 /// The text with every `<releases>/<name>` prefix collapsed, whatever `<name>` is: an installed

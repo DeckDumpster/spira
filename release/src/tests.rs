@@ -2416,6 +2416,127 @@ fn an_activation_that_leaves_spira_lc_identical_records_no_lc_serve_restart() {
     assert!(!recorded_restarts(&w).contains(&"lc-serve.service".to_string()));
 }
 
+const SCRIPT_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_RELEASE=@SPIRA_RELEASE@\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD@/x.sh\n";
+
+const LC_ENV_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_RELEASE=@SPIRA_RELEASE@\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
+
+const PINNED_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_HOME=@SPIRA_HOME@\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
+
+/// `template`'s render against `root`, for the three keys the unchanged-unit templates use.
+fn rendered_at(template: &str, root: &Path) -> String {
+    let r = root.display().to_string();
+    template.replace("@SPIRA_RELEASE@", &r).replace("@SPIRA_PROD_ROOT@", &r).replace("@SPIRA_PROD@", &format!("{r}/spira")).replace("@SPIRA_HOME@", &format!("{r}/spira"))
+}
+
+/// A running `lc-serve.service` rendered from `template`, `current` on a previous release `P`:
+/// `P` and `A` ship identical `files` except what `incoming` overwrites in `A`. The installed
+/// unit names `installed_root`: `current`, as install writes it, or `P`.
+fn world_activating_over_unchanged(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> World {
+    let w = World::with_git(FakeGit::default());
+    let prev = "p".repeat(40);
+    for name in [prev.as_str(), A] {
+        let rel = w.cfg.releases.join(name);
+        file(&rel.join("systemd/lc-serve.service"), template);
+        exe(&rel.join("bin/spira-lc"), "spira-lc v1");
+        exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+        file(&rel.join("spira/x.sh"), "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n");
+        file(&rel.join("spira/conf.sh"), "A=1\n");
+        file(&rel.join("spira/conf.d.index"), &format!("stamp {name}\n"));
+    }
+    for (path, body) in incoming {
+        file(&w.cfg.releases.join(A).join(path), body);
+    }
+    release_gains(&w, A, &[]);
+    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\n");
+    std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
+    let root = match installed_root {
+        "prev" => w.cfg.releases.join(&prev),
+        name => w.cfg.releases.join(name),
+    };
+    file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(template, &root));
+    w
+}
+
+fn activate_unchanged(w: &World) -> (activate::Switched, Vec<String>) {
+    let sc = running_lc_serve(w);
+    let out = activate_with(w, &sc).unwrap();
+    let restarts = sc.restarts.borrow().clone();
+    (out, restarts)
+}
+
+/// Why activation would restart the unit, read from the STALE line of the same world with a
+/// template that forbids the restart.
+fn reason_for_restart(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> String {
+    let exempt = format!("{template}X-Spira-NoRestart=to read the reason\n");
+    let (out, restarts) = activate_unchanged(&world_activating_over_unchanged(&exempt, installed_root, incoming));
+    assert!(restarts.is_empty(), "{restarts:?}");
+    out.stale.join("\n")
+}
+
+fn assert_left_running_on_the_new_unit_file(w: &World, template: &str) {
+    let (out, restarts) = activate_unchanged(w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
+    assert_eq!(out.rewritten, ["lc-serve.service"], "{out:?}");
+    let written = fs::read_to_string(w.cfg.unit_dir.join("lc-serve.service")).unwrap();
+    assert_eq!(written.trim_end(), rendered_at(template, &w.cfg.releases.join(A)).trim_end(), "its next start runs the new release");
+}
+
+#[test_id(t448zlr)]
+#[test]
+fn a_script_unit_with_identical_inputs_is_left_running_on_its_new_unit_file() {
+    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[]), SCRIPT_UNIT);
+}
+
+#[test_id(ttoyv1k)]
+#[test]
+fn a_changed_sourced_file_or_script_restarts_the_script_unit_and_names_it() {
+    for (path, body) in [("spira/conf.sh", "A=2\n"), ("spira/x.sh", "#!/bin/sh\nexit 0\n"), ("spira/new/sourced.sh", "B=1\n")] {
+        let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[(path, body)]));
+        assert_eq!(restarts, ["lc-serve.service"], "{path}");
+        let why = reason_for_restart(SCRIPT_UNIT, "current", &[(path, body)]);
+        assert!(why.contains(path), "{path}: {why}");
+    }
+}
+
+#[test_id(txl9dgb)]
+#[test]
+fn a_registry_index_differing_only_in_its_build_stamp_leaves_the_script_unit_running() {
+    let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[("spira/conf.d.index", "stamp 2a0b003eec156e56\n")]);
+    let (out, restarts) = activate_unchanged(&w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"]);
+}
+
+#[test_id(ttdwc4i)]
+#[test]
+fn a_unit_whose_environment_differs_only_in_how_it_names_the_root_is_left_running() {
+    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(LC_ENV_UNIT, "current", &[]), LC_ENV_UNIT);
+}
+
+#[test_id(tllhcri)]
+#[test]
+fn an_environment_naming_a_release_by_sha_restarts_only_when_its_spira_tree_changed() {
+    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(PINNED_UNIT, "prev", &[]), PINNED_UNIT);
+    let changed = [("spira/conf.sh", "A=2\n")];
+    let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(PINNED_UNIT, "prev", &changed));
+    assert_eq!(restarts, ["lc-serve.service"]);
+    let why = reason_for_restart(PINNED_UNIT, "prev", &changed);
+    assert!(why.contains("Environment=SPIRA_HOME=") && why.contains("spira/conf.sh"), "{why}");
+}
+
+#[test_id(tqzhzbk)]
+#[test]
+fn a_registry_change_restarts_a_service_whose_binary_is_identical() {
+    for path in ["spira/conf.d/SPIRA_NEW_KEY", "spira/conf.toml.d/new.toml"] {
+        let changed = [(path, "TYPE=string\n")];
+        let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(LC_UNIT, "current", &changed));
+        assert_eq!(restarts, ["lc-serve.service"], "{path}");
+        let why = reason_for_restart(LC_UNIT, "current", &changed);
+        assert!(why.contains(path), "{path}: {why}");
+    }
+}
+
 const DRILL_UNIT: &str = "[Unit]\nX-Spira-StartWhenChanged=spira/lc-backup.sh state-store-sqlite/src/durability/\n[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/lc-backup.sh drill\n";
 
 /// Release `A` over a previous release `P` (current) when `with_previous`, each carrying the
