@@ -1190,7 +1190,7 @@ exit.
 The cap meters tests, not the unit tier's compile. In either unit runner the clock stands still
 from the start of `spira/unit-tests.sh` until it writes `target/unit-tests.built`, after its last
 compile step and before its first test binary; testenv leaves that file empty and mode 0666 as it
-starts the script, and the script exits 2 if it cannot write it. The compile is bounded only by
+starts the script, and the script exits 2 if that file is there and it cannot write it. The compile is bounded only by
 `SPIRA_TESTENV_BUILD_HANG_SECS`: one still running then is cut by the cap's own path and finishes
 `VERDICT FAULT rc=2 reason=build-hang`, naming the guard and the elapsed seconds, with no test
 verdict. In the container the unit script also takes no `SPIRA_SUITE_TIMEOUT`, and in a mixed

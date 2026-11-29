@@ -226,8 +226,8 @@ fn two_runs(test_exit: i32, locked_target: bool, root_manifest_between: Option<&
     let copy = tree.join("target/unit-tests.clean.json");
     let lock = |mode| std::fs::set_permissions(tree.join("target"), std::fs::Permissions::from_mode(mode)).unwrap();
     if locked_target {
+        // No built marker: a testenv that leaves none must still get its tests run.
         testenv::unit::prepare_clean_report(tree).unwrap();
-        drop(testenv::unit::hold_until_built(tree, std::time::Duration::from_secs(600)).unwrap());
         assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o666, "another uid can rewrite it");
         lock(0o555);
     }
