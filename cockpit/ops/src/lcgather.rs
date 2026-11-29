@@ -24,8 +24,11 @@ pub struct Env<'a> {
     /// The release root the document names; `None` shows `?`.
     pub release: Option<&'a Path>,
     /// A repository's root and base, by name.
-    pub repo: &'a dyn Fn(&str) -> Result<(String, String), String>,
+    pub repo: &'a dyn Fn(&str) -> RootAndBase,
 }
+
+/// A repository's root and base, or why they cannot be read.
+pub type RootAndBase = Result<(String, String), String>;
 
 #[derive(Default, Clone)]
 struct GateRead {
@@ -129,13 +132,13 @@ fn read_tail(path: &Path) -> Option<Tail> {
 }
 
 /// `name`'s root and base as this process's environment registers them.
-pub fn repo_root_and_base(name: &str) -> Result<(String, String), String> {
+pub fn repo_root_and_base(name: &str) -> RootAndBase {
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
     repo_root_and_base_in(std::env::vars().collect(), &home, name)
 }
 
 /// [`repo_root_and_base`] for the registry `env` and `home` name.
-pub fn repo_root_and_base_in(env: std::collections::BTreeMap<String, String>, home: &Path, name: &str) -> Result<(String, String), String> {
+pub fn repo_root_and_base_in(env: std::collections::BTreeMap<String, String>, home: &Path, name: &str) -> RootAndBase {
     let reg = spira_config::repos::Registry::from_env_checkout(env, home);
     let root = reg.root(name).ok_or_else(|| format!("spira-config repo root {name}: exit 1 "))?;
     let base = reg.base(name).ok_or_else(|| format!("spira-config repo base {name}: exit 1 "))?;
@@ -509,7 +512,7 @@ mod tests {
         Err(format!("{key} is not declared"))
     }
 
-    fn unmapped(name: &str) -> Result<(String, String), String> {
+    fn unmapped(name: &str) -> RootAndBase {
         Err(format!("{name} is not mapped"))
     }
 
@@ -574,7 +577,12 @@ mod tests {
             other => Err(format!("{other} is not in the world's config")),
         };
         let repo = |_: &str| Err::<(String, String), String>("world-repo has no row".to_string());
-        let lc = answered;
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list-asks"] => r#"[{"ask_id":"sp-ask","title":"which world?"}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
         let e = Env { cfg: &cfg, release: Some(&release), repo: &repo, ..env(dir.path(), &lc) };
         let view = dir.path().join("xdg/spira-cockpit");
         publish_once(&e, 1_000, &view).unwrap();
@@ -583,6 +591,7 @@ mod tests {
             (doc.release.as_str(), doc.ask_label.as_str(), doc.forge_base.as_str(), doc.loom_base.as_deref(), doc.ceiling),
             ("rel-world", "world-asks", "https://github.com/world-org", Some("http://localhost:7777"), 3)
         );
+        assert_eq!(doc.meta["sp-ask"].labels, ["world-asks"], "an ask row carries the world's label");
         assert_eq!(doc.world, crate::lcview::world_line(Some(stamp)));
         for want in ["world-repo has no row", "SPIRA_VICTORIALOGS_URL is not in the world's config"] {
             assert!(doc.failed.iter().any(|f| f.contains(want)), "{want}: {:?}", doc.failed);
