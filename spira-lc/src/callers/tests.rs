@@ -1704,6 +1704,56 @@ fn an_unreadable_ask_list_never_holds_back_the_work_bead_closes() {
     assert_eq!((w.status("sp-w"), shown_ask(&w, "sp-a")["state"].clone()), ("closed".to_string(), json!("OPEN")), "{}", a.stdout);
 }
 
+#[test_id(tz9hyzg)]
+#[test]
+fn a_refused_withdrawal_that_leaves_the_ask_open_fails_so_it_is_tried_again() {
+    struct Refuses<'a>(&'a World);
+    impl Machine for Refuses<'_> {
+        fn call(&mut self, args: &[String]) -> (i32, String) {
+            if args[0] == "close-ask" {
+                return (REFUSED, "refused: lost the race to another writer".into());
+            }
+            let mut w = self.0;
+            w.call(args)
+        }
+    }
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    dropped(&w, "sp-w");
+    let (mut m, mut b) = (Refuses(&w), &w);
+    let a = reconcile_content(&v(&["--apply", "sp-a"]), &mut m, &mut b);
+    assert_eq!(a.code, REFUSED, "{a:?}");
+    assert!(a.stdout.contains("failed sp-a: refused: lost the race"), "{}", a.stdout);
+    let alone = crate::reconcile_content::reconcile_asks(&v(&["--apply"]), &mut m, &mut b);
+    assert_ne!(alone.code, APPLIED, "{alone:?}");
+    assert_eq!((shown_ask(&w, "sp-a")["state"].clone(), w.status("sp-a")), (json!("OPEN"), "open".to_string()));
+}
+
+#[test_id(thw88sq)]
+#[test]
+fn reconcile_asks_still_closes_a_closed_asks_bead_when_the_work_records_are_unreadable() {
+    struct NoRecords<'a>(&'a World);
+    impl Machine for NoRecords<'_> {
+        fn call(&mut self, args: &[String]) -> (i32, String) {
+            if args[0] == "list" {
+                return (CANNOT_TELL, "cannot tell: deadline".into());
+            }
+            let mut w = self.0;
+            w.call(args)
+        }
+    }
+    let w = World::new();
+    ask_on(&w, "sp-a", "sp-w");
+    w.file("sp-old", "decision", None, &["ask"]);
+    w.ok(&["create-ask", "sp-old"]);
+    w.ok(&["close-ask", "sp-old", "--exit", "answered", "--quote", "ship it", "--actor", "operator", "--channel", "pane"]);
+    let (mut m, mut b) = (NoRecords(&w), &w);
+    let a = crate::reconcile_content::reconcile_asks(&v(&["--apply"]), &mut m, &mut b);
+    assert_eq!(a.code, CANNOT_TELL, "{a:?}");
+    assert!(a.stderr.contains("lifecycle list failed"), "{}", a.stderr);
+    assert_eq!((w.status("sp-old"), w.status("sp-a")), ("closed".to_string(), "open".to_string()), "{}", a.stdout);
+}
+
 // ---- drop-orphans (sp-b411iv) ------------------------------------------------------------
 
 #[test_id(to39ezp)]

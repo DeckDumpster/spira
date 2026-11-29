@@ -491,13 +491,7 @@ pub(crate) fn record_state(m: &mut dyn Machine, id: &str) -> Result<Option<Strin
 
 /// Close the decision bead of ask `id` when its ask is closed; `false` when there is no ask.
 pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str) -> Result<bool, String> {
-    let (rc, out) = m.call(&["show-ask".into(), id.into()]);
-    match rc {
-        0 => {}
-        1 => return Ok(false),
-        _ => return Err(format!("show-ask failed: {}", out.trim())),
-    }
-    let ask: Value = serde_json::from_str(out.trim()).map_err(|e| format!("show-ask: not JSON: {e}"))?;
+    let Some(ask) = shown_ask(m, id)? else { return Ok(false) };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Ok(true);
@@ -508,13 +502,7 @@ pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str) -> Result<bool
 
 /// The store close owed for ask `id` once its ask row is closed: `None` when there is no ask.
 pub fn owed_ask_close(m: &mut dyn Machine, id: &str) -> Result<Option<(String, String)>, String> {
-    let (rc, out) = m.call(&["show-ask".into(), id.into()]);
-    match rc {
-        0 => {}
-        1 => return Ok(None),
-        _ => return Err(format!("show-ask failed: {}", out.trim())),
-    }
-    let ask: Value = serde_json::from_str(out.trim()).map_err(|e| format!("show-ask: not JSON: {e}"))?;
+    let Some(ask) = shown_ask(m, id)? else { return Ok(None) };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Err("the ask is still open".into());
@@ -567,15 +555,17 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
         return usage(&format!("reconcile-asks [--apply] [<ask-id>...] (unknown flag {bad})"));
     }
     let only: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
-    let cannot = |e: String| Answer { code: CANNOT_TELL, stderr: format!("spira-lc reconcile-asks: {e}\n"), ..Default::default() };
-    let mut closes = match closed_asks(m, &only, None) {
-        Ok(c) => c,
-        Err(e) => return cannot(e),
-    };
-    let withdrawals = match moot_asks(m, &only) {
-        Ok(w) => w,
-        Err(e) => return cannot(e),
-    };
+    // One unreadable half never holds back what the other found.
+    let mut unread = Vec::new();
+    let mut or_unread = |e: String| unread.push(e);
+    let mut closes = closed_asks(m, &only, None).unwrap_or_else(|e| {
+        or_unread(e);
+        Vec::new()
+    });
+    let withdrawals = moot_asks(m, &only).unwrap_or_else(|e| {
+        or_unread(e);
+        Vec::new()
+    });
     let (mut lines, mut code) = (Vec::new(), APPLIED);
     if apply {
         let w = withdraw(m, &withdrawals);
@@ -585,7 +575,7 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
         }
         match beads_of(m, w.ended, None) {
             Ok(beads) => closes.extend(beads),
-            Err(e) => return cannot(e),
+            Err(e) => or_unread(e),
         }
     } else {
         lines.extend(withdrawals.iter().map(would_withdraw));
@@ -604,5 +594,10 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
         }
     }
     lines.push(format!("reconcile-asks: {} closed asks with an open bead{}", closes.len(), if apply { "" } else { " (dry run; --apply to write)" }));
-    Answer::out(code, lines.join("\n"))
+    let mut a = Answer::out(code, lines.join("\n"));
+    if !unread.is_empty() {
+        a.code = CANNOT_TELL;
+        a.stderr = unread.iter().map(|e| format!("spira-lc reconcile-asks: {e}\n")).collect();
+    }
+    a
 }
