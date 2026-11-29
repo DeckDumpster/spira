@@ -769,7 +769,10 @@ impl Engine {
 
     /// What the effect `key` spent, written on its `effect` record when it completes.
     pub fn note_spent(&mut self, key: &str, spent: Spent) {
-        self.spent.insert(key.into(), spent);
+        // An answer for an effect already completed has no record to go on, and would never leave.
+        if self.pending.contains_key(key) {
+            self.spent.insert(key.into(), spent);
+        }
     }
 
     /// The executor started the runner for effect `key`; its deadline counts from now.

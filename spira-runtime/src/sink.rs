@@ -20,6 +20,8 @@ const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 
 pub struct OtlpSink {
     queue: LogQueue,
+    /// Pushes metrics on a thread of its own: a store that stalls costs samples, never log records.
+    meter: Option<LogQueue>,
     debug: bool,
 }
 
@@ -40,17 +42,22 @@ pub fn is_routine(fields: &Fields) -> bool {
 
 impl OtlpSink {
     pub fn new(sink: LogSink, cap: usize, debug: bool) -> OtlpSink {
-        OtlpSink { queue: sink.queue(cap), debug }
+        OtlpSink { queue: sink.queue(cap), meter: None, debug }
     }
 
-    /// Each offload spill record also pushes its running total as a metric, from the writer thread.
-    /// Returns once every record taken so far is written.
+    /// Each record that carries a measurement also pushes it, from a second queue of `cap` records.
+    pub fn with_metrics(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
+        // Fed by `pass_on` alone, so this queue's own log sink is never written.
+        let meter = LogSink::new(std::path::PathBuf::new(), "").queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs));
+        OtlpSink { meter: Some(meter), ..OtlpSink::new(sink, cap, debug) }
+    }
+
+    /// Returns once every record taken so far is written and its metrics pushed.
     pub fn close(self) {
         self.queue.close();
-    }
-
-    pub fn with_metrics(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
-        OtlpSink { queue: sink.queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs)), debug }
+        if let Some(meter) = self.meter {
+            meter.close();
+        }
     }
 }
 
@@ -108,10 +115,11 @@ impl WideSink for OtlpSink {
             _ => "unit",
         };
         let attrs: Vec<(String, Attr)> = fields.iter().map(|(k, v)| (k.clone(), attr(v))).collect();
-        if unwritten {
-            self.queue.pass_on(unit, &attrs);
-        } else {
+        if !unwritten {
             self.queue.emit(unit, &attrs);
+        }
+        if let Some(meter) = &self.meter {
+            meter.pass_on(unit, &attrs);
         }
     }
 }
@@ -256,6 +264,27 @@ mod tests {
         assert_eq!(exprs.iter().filter(|e| e.contains("spira_lc_requests") && e.contains(r#"caller="spira-runtime""#) && e.contains(r#"verb!="watch""#)).count(), 2);
         let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
         assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+    }
+
+    #[test_id(te20smz)]
+    #[test]
+    fn a_metrics_store_that_never_answers_costs_no_log_record() {
+        let stalled = spira_otel::fixture::Collector::hanging();
+        let d = testkit::TempDir::new("sink-stalled-metrics");
+        // Each push waits out this deadline, far longer than the emits below take.
+        let metrics = MetricsSink::new(Some(stalled.addr()), "svc", std::time::Duration::from_millis(50));
+        let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 4, metrics, false);
+        let mut spent = effect_succeeded(false);
+        for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+            spent.insert(k.into(), Value::Str(v.into()));
+        }
+        spent.insert(CPU_US.into(), Value::Int(1));
+        for _ in 0..64 {
+            s.emit(&spent);
+        }
+        s.emit(&rec(&[("unit", "dispatch"), ("outcome", "error")]));
+        s.close();
+        assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 1);
     }
 
     // The store holds one gauge sample per event, so a window is summed: `increase` and `rate` read these as counters.
