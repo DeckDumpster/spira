@@ -67,7 +67,7 @@ fn empty_for_script(tree: &Path, rel: &str) -> Result<(), String> {
 pub struct CompileTime(Arc<Mutex<(Duration, Option<Instant>)>>);
 
 impl CompileTime {
-    fn begin(&self) {
+    pub(crate) fn begin(&self) {
         self.0.lock().unwrap().1 = Some(Instant::now());
     }
 

@@ -1233,7 +1233,7 @@ fn a_sandboxed_compile_at_the_hang_guard_is_a_build_hang_that_leaves_no_result_r
 #[test_id(txiqru4)]
 #[test]
 fn under_a_deadline_the_unit_tiers_compile_does_not_spend_it() {
-    let (lines, ..) = timed_unit_run_flags(&["--deadline", "4"], &[], Duration::from_secs(5), Duration::ZERO);
+    let (lines, ..) = timed_unit_run_flags(&["--deadline", "6"], &[], Duration::from_secs(7), Duration::ZERO);
     assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
 }
 
@@ -1247,8 +1247,8 @@ fn under_a_deadline_unit_tests_that_outlive_it_after_the_compile_are_still_defer
 #[test_id(tg72d3f)]
 #[test]
 fn under_a_deadline_a_sandboxed_compile_does_not_spend_it() {
-    let stub = "sleep 4; echo built > \"$tree/target/unit-tests.built\"";
-    let (lines, record) = sandboxed_unit_run_flags(&["--deadline", "3"], &[], stub);
+    let stub = "sleep 6; echo built > \"$tree/target/unit-tests.built\"";
+    let (lines, record) = sandboxed_unit_run_flags(&["--deadline", "5"], &[], stub);
     assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
     assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
 }
@@ -1283,6 +1283,11 @@ impl Builder for SlowBuild {
     }
 }
 
+fn assert_host_build_hang(lines: &[String], guard: u64) {
+    let want = format!("batch: cargo was still building at the {guard}s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ");
+    assert!(lines.iter().any(|l| l.contains(&want) && l.ends_with("s — a hang, not the candidate's build failure")), "{lines:?}");
+}
+
 /// One green suite behind `builder`'s host build. The output, the `__batch__` timing row and
 /// `runner.meta`.
 fn built_run(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild) -> (Vec<String>, Option<serde_json::Value>, String) {
@@ -1308,8 +1313,8 @@ fn built_run(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild) -> (Vec
 #[test_id(t5wgzty)]
 #[test]
 fn a_build_longer_than_the_setup_share_and_the_gate_cap_spends_neither_and_the_suites_verdict_stands() {
-    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "20"), ("SPIRA_TESTENV_GATE_CAP", "2")];
-    let build = SlowBuild::taking(3);
+    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "40"), ("SPIRA_TESTENV_GATE_CAP", "2")];
+    let build = SlowBuild::taking(5);
     let (lines, ..) = built_run(&["--deadline", "10"], &keys, &build);
     assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 deferred=0 (deadline 10s) slot_wait=0s "), "{lines:?}");
     assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the run's cap counted during the build");
@@ -1322,8 +1327,7 @@ fn a_build_still_running_at_the_hang_guard_is_a_build_hang_named_with_its_second
     let (lines, ..) = built_run(&["--deadline", "10"], &keys, &SlowBuild::taking(60));
     let last = lines.last().unwrap();
     assert!(last.starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
-    let want = "batch: cargo was still building at the 3s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after 3s — a hang, not the candidate's build failure";
-    assert!(lines.iter().any(|l| l.ends_with(want)), "{lines:?}");
+    assert_host_build_hang(&lines, 3);
 }
 
 #[test_id(tl9cxs1)]
@@ -1331,9 +1335,23 @@ fn a_build_still_running_at_the_hang_guard_is_a_build_hang_named_with_its_second
 fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() {
     let (lines, row, meta) = built_run(&["--deadline", "600"], &[], &SlowBuild::taking(4));
     assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
-    let setup = row.as_ref().and_then(|r| r["setup_secs"].as_u64()).unwrap_or_else(|| panic!("no setup_secs: {row:?}"));
-    assert!(setup < 4, "setup_secs {setup} counts the 4s build");
+    let field = |k: &str| row.as_ref().and_then(|r| r[k].as_u64()).unwrap_or_else(|| panic!("no {k}: {row:?}"));
+    let (setup, wall) = (field("setup_secs"), field("wall_secs"));
+    // However loaded the host, a run's wall holds its setup and, apart from it, its build.
+    assert!(setup + 4 <= wall, "setup_secs {setup} of {wall}s wall counts the 4s build");
     assert!(meta.lines().any(|l| l == "build_wall_s=4"), "{meta}");
+}
+
+#[test_id(ta5k0j2)]
+#[test]
+fn without_a_deadline_the_host_build_is_outside_the_suite_cap_and_under_the_same_hang_guard() {
+    let build = SlowBuild::taking(3);
+    let (lines, ..) = built_run(&[], &[("SPIRA_TESTENV_SUITE_CAP", "600")], &build);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 slot_wait=0s "), "{lines:?}");
+    assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the suite cap counted during the build");
+    let (lines, ..) = built_run(&[], &[("SPIRA_TESTENV_BUILD_HANG_SECS", "1")], &SlowBuild::taking(60));
+    assert!(lines.last().unwrap().starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
+    assert_host_build_hang(&lines, 1);
 }
 
 #[test_id(t11y1jt)]

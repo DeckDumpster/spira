@@ -1212,6 +1212,44 @@ mod tests {
         );
     }
 
+    #[test_id(t45kkbv)]
+    #[test]
+    fn a_suite_after_the_unit_tiers_compile_still_has_the_deadline_the_compile_did_not_spend() {
+        let rt = FakeRuntime::new();
+        let tree = tmpdir("dl-compile-tree");
+        let marker = tree.path().join(crate::unit::BUILT_REL);
+        rt.on(
+            |r| r.argv.iter().any(|a| a.ends_with(crate::unit::SCRIPT)),
+            move |_| {
+                // clock-safe: the stub compile's length, longer than the whole deadline
+                std::thread::sleep(Duration::from_millis(2500));
+                std::fs::write(&marker, "built\n").unwrap();
+                Default::default()
+            },
+        );
+        rt.on(
+            |r| r.argv.iter().any(|a| a.ends_with("test-a.sh")),
+            |r| {
+                // clock-safe: reads the deadline the batch put on this exec, as run_bounded does
+                let cut = r.live_deadline().is_some_and(|d| Instant::now() >= d);
+                ExecOutcome { rc: if cut { crate::runtime::RC_DEADLINE } else { 0 }, output: "ok\n".into() }
+            },
+        );
+        let dir = tmpdir("dl-compile");
+        let s = session(&rt);
+        let mut c = cfg(Mode::Serial, &dir, 1);
+        c.deadline = Some(Duration::from_secs(2));
+        c.unit_build = Some(crate::unit::BuildGuard {
+            tree: tree.path().to_path_buf(),
+            hang: Duration::from_secs(600),
+            cap: crate::cap::handle(),
+            compile: Default::default(),
+        });
+        let out = with_hooks(|h, _| run(&s, &c, h, &Fixtures::PerSuite, &jobs(&[crate::unit::SCRIPT, "test-a.sh"])));
+        assert!(!out.deadline_hit, "{:?}", out.records);
+        assert_eq!(out.records["test-a.sh"].status, Status::Ok);
+    }
+
     #[test_id(te6ykvk)]
     #[test]
     fn without_a_deadline_nothing_is_deferred_and_no_exec_carries_one() {
