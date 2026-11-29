@@ -517,9 +517,13 @@ fn a_unit_with_no_timestamp_is_removed_and_a_deleted_file_cleans_its_crate() {
 }
 
 // These spawn the clean script because it is what is under test: the rule exists only in it.
-fn clean_as(b: &Box_, dir: &Path, release: bool) -> String {
+fn try_clean_as(b: &Box_, dir: &Path, release: bool) -> Result<String, String> {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, dir, &b.bin, release, "sp-test", None).unwrap()
+    spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, dir, &b.bin, release, "sp-test", None)
+}
+
+fn clean_as(b: &Box_, dir: &Path, release: bool) -> String {
+    try_clean_as(b, dir, release).unwrap()
 }
 
 fn clean_tree(b: &Box_, dir: &Path) -> String {
@@ -1042,8 +1046,7 @@ fn a_workspace_with_no_member_reports_an_unhashable_tree() {
 fn failed_clean_as(b: &Box_, dir: &Path, release: bool) {
     let cargo = Path::new(b.bin.split(':').next().unwrap()).join("cargo");
     testkit::write_exe(&cargo, "#!/bin/sh\nexit 1\n");
-    let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let r = spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, dir, &b.bin, release, "sp-test", None);
+    let r = try_clean_as(b, dir, release);
     assert!(r.is_err(), "the clean must fail: {r:?}");
     testkit::write_exe(&cargo, &stub_cargo(&b.log, Some("Removed 3 files, 1.5GiB total")));
 }
@@ -1105,10 +1108,37 @@ fn a_wipe_after_a_failed_per_crate_clean_names_the_failed_clean() {
     let mode = |m: u32| std::fs::set_permissions(&fingerprints, std::fs::Permissions::from_mode(m)).unwrap();
     std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
     mode(0o555);
-    let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let r = spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, &d, &b.bin, false, "sp-test", None);
+    let r = try_clean_as(&b, &d, false);
     mode(0o755);
     assert!(r.is_err(), "the fingerprint cannot be removed: {r:?}");
+    assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
+}
+
+// A script killed at its deadline runs nothing after cargo, so the reason must be on disk before it.
+#[test_id(tzjf6e6)]
+#[test]
+fn the_reason_is_on_disk_before_a_workspace_clean_removes_anything() {
+    let b = setup("bdcli-gone-before-cargo");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let seen = b._d.path().join("seen");
+    let stub = format!("#!/bin/sh\ncat \"$CARGO_TARGET_DIR/.unit-tests-built-gone\" > {}\n", seen.display());
+    testkit::write_exe(Path::new(b.bin.split(':').next().unwrap()).join("cargo"), &stub);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    clean_tree(&b, &d);
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "clean-failed\n");
+    assert!(!d.join(".unit-tests-built-gone").exists(), "the rewritten record drops the reason");
+}
+
+#[test_id(te45pjo)]
+#[test]
+fn a_folder_emptied_after_a_failed_lease_clean_still_names_the_failed_clean() {
+    let b = setup("bdcli-gone-emptied");
+    let mut lease = spira_config::build_dir::lease_for(std::slice::from_ref(&b.base), "sp-test", "spira", 5).unwrap();
+    let d = lease.dir().to_path_buf();
+    clean_tree(&b, &d);
+    lease.empty_after_failed_clean();
     assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
 }
 

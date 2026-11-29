@@ -155,6 +155,7 @@ impl Lease {
     /// [`empty`] the folder because its lease-time clean failed.
     pub fn empty_after_failed_clean(&mut self) {
         empty(&self.dir);
+        let _ = std::fs::write(self.dir.join(BUILT_GONE), "clean-failed\n");
         self.cleaned = Some(LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
     }
 
@@ -715,7 +716,7 @@ fn last_used(dir: &Path) -> SystemTime {
 }
 
 fn holds_anything(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some())
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name() != BUILT_GONE))
 }
 
 /// The holder's name as [`claim`] wrote it; empty on a released folder.

@@ -214,9 +214,13 @@ fi
 clean_all() {
   local cause="$1"
   shift
+  local had=""
+  [ ! -f "$BUILT" ] || { had=1; record_gone clean-failed; }
   rm -f "$BUILT" || exit 2
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
     { record_gone clean-failed; echo "unit-tests: cargo clean --workspace failed" >&2; exit 2; }
+  # An unhashable tree writes no record to drop the reason, and this clean did not fail.
+  [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }
 if [ -z "$release" ] && [ -f "$BUILT" ]; then
   since="$STAMP"
@@ -341,6 +345,7 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       clean_all build-input-changed "${root_changed[@]}"
     elif [ "${#to_clean[@]}" -gt 0 ]; then
       echo "unit-tests: cleaning the workspace crates whose bytes changed:${to_clean[*]//-p/}"
+      record_gone clean-failed
       rm -f "$BUILT" || exit 2
       # Dropping a changed crate's fingerprints makes cargo rebuild it and its dependents; its
       # outputs stay for rustc to overwrite. Deleting them (cargo clean -p) cost gigabytes a lease.
@@ -349,7 +354,7 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       for name in "${cleaned[@]}"; do
         while IFS= read -r u; do
           [ -n "$u" ] || continue
-          remove_unit "$u" || { record_gone clean-failed; echo "unit-tests: removing $name's fingerprint $u failed" >&2; exit 2; }
+          remove_unit "$u" || { echo "unit-tests: removing $name's fingerprint $u failed" >&2; exit 2; }
         done < <(units_of "$name")
       done
       add_act per-crate bytes-changed '[]' "$(json_list "${cleaned[@]}")" "$unit_bytes" "$unit_files"
