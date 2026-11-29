@@ -31,7 +31,7 @@ fn a_caller_on_a_registry_older_than_the_broker_still_places_the_targets_broker_
     // Not `fixture_toml`: it pins the process registry from the tree, whose full key set then
     // answers for the old home too.
     let reg = Registry::load(&rel.join("spira")).unwrap();
-    let spec = fixture_toml_with(&reg, dir.path(), &[("SPIRA_RELEASES", releases.to_str().unwrap()), ("SPIRA_RUN", run.to_str().unwrap())]);
+    let spec = fixture_toml_with(&reg, dir.path(), &[("SPIRA_RELEASES", releases.to_str().unwrap()), ("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_LC_STORE_PATH", "elsewhere/control.db")]);
 
     let _env = testkit::env(&[("SPIRA_HOME", Some(old.to_str().unwrap())), ("SPIRA_TOML", Some(spec.to_str().unwrap()))]);
     let cfg = resolve_as_release(&Flags::default(), &process_env(), &rel).unwrap();
@@ -39,6 +39,7 @@ fn a_caller_on_a_registry_older_than_the_broker_still_places_the_targets_broker_
     assert_eq!(spira_config::process::cfg("SPIRA_BROKER_SOCKET").as_deref(), Ok("fixture-broker.sock"), "a later read judges the same registry");
 
     let values = cfg.host_values().unwrap();
+    assert_eq!(values.get("SPIRA_LC_STORE_PATH").map(String::as_str), Some("elsewhere/control.db"), "the configured control store reaches the units");
     let socket = &values["SPIRA_BROKER_SOCKET"];
     assert_eq!(cfg.broker_socket_refusal, "", "socket={socket:?}");
     assert_eq!(*socket, run.join("fixture-broker.sock").display().to_string());

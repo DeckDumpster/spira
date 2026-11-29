@@ -211,9 +211,10 @@ pub fn gate_open(template_name: &str, host: &BTreeMap<String, String>) -> bool {
 /// Placeholders an empty value fills rather than refuses: `SPIRA_PATH_TAIL` ("nothing
 /// configured" is its ordinary case) and `SPIRA_REPO_MAP` (conf.sh falls back to its own
 /// candidate search on an empty value, and the pass refuses to run when that finds nothing),
-/// and `SPIRA_LC_PASSWORD_FILE` (empty until a same-user credential exists; spira-lc then reads
-/// SPIRA_LC_PASSWORD).
-const OPTIONAL_EMPTY: &[&str] = &["SPIRA_PATH_TAIL", "SPIRA_REPO_MAP", "SPIRA_LC_PASSWORD_FILE"];
+/// `SPIRA_LC_PASSWORD_FILE` (empty until a same-user credential exists; spira-lc then reads
+/// SPIRA_LC_PASSWORD), and `SPIRA_LC_STORE_PATH` (empty when no control store is configured;
+/// lc-serve's `ConditionPathExists=` is then no condition).
+const OPTIONAL_EMPTY: &[&str] = &["SPIRA_PATH_TAIL", "SPIRA_REPO_MAP", "SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_STORE_PATH"];
 
 /// Render one template against release `rel` (systemd/render.py's rules, in Rust).
 /// `host` supplies the host keys. A placeholder no key fills, or a key the template uses
@@ -263,10 +264,10 @@ pub fn render_from_values(template_name: &str, text: &str, values: &BTreeMap<Str
     render_from_lookup(template_name, text, |k| values.get(k).cloned(), watcher, instance)
 }
 
-/// Optional keys a host map may omit entirely; they render empty. `SPIRA_LC_PASSWORD_FILE`
-/// (sp-9c2o5) is new to every unit, and a host map written before it — a test fixture or a
+/// Optional keys a host map may omit entirely; they render empty. A host map written before a
+/// unit used `SPIRA_LC_PASSWORD_FILE` or `SPIRA_LC_STORE_PATH` — a test fixture or a
 /// predecessor's activation — must not be refused for lacking a value that may be empty anyway.
-const ABSENT_IS_EMPTY: &[&str] = &["SPIRA_LC_PASSWORD_FILE"];
+const ABSENT_IS_EMPTY: &[&str] = &["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_STORE_PATH"];
 
 fn render_from_lookup(template_name: &str, text: &str, lookup: impl Fn(&str) -> Option<String>, watcher: Option<&str>, instance: &str) -> Result<String, String> {
     let lookup = |k: &str| lookup(k).or_else(|| ABSENT_IS_EMPTY.contains(&k).then(String::new));
@@ -449,6 +450,19 @@ mod absent_is_empty_tests {
     fn an_omitted_lc_password_file_renders_empty_and_an_omitted_other_key_still_refuses() {
         let ok = render_from_lookup("x.service", "Environment=SPIRA_LC_PASSWORD_FILE=@SPIRA_LC_PASSWORD_FILE@\n", |_| None, None, "prod").unwrap();
         assert_eq!(ok, "Environment=SPIRA_LC_PASSWORD_FILE=\n");
+        let err = render_from_lookup("x.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", |_| None, None, "prod").unwrap_err();
+        assert!(err.contains("SPIRA_DB"), "{err}");
+    }
+
+    const STORE_CONDITION: &str = "ConditionPathExists=@SPIRA_LC_STORE_PATH@\n";
+
+    #[test_id(tmkg4k3)]
+    #[test]
+    fn an_omitted_or_empty_lc_store_path_renders_no_condition_and_an_omitted_other_key_still_refuses() {
+        let omitted = render_from_lookup("x.service", STORE_CONDITION, |_| None, None, "prod");
+        assert_eq!(omitted.as_deref(), Ok("ConditionPathExists=\n"));
+        let empty = render_from_lookup("x.service", STORE_CONDITION, |_| Some(String::new()), None, "prod");
+        assert_eq!(empty.as_deref(), Ok("ConditionPathExists=\n"));
         let err = render_from_lookup("x.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", |_| None, None, "prod").unwrap_err();
         assert!(err.contains("SPIRA_DB"), "{err}");
     }

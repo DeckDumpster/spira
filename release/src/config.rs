@@ -63,6 +63,7 @@ pub struct Registered {
     pub sccache_dav_addr: String,
     pub sccache_dav_root: String,
     pub lc_password_file: String,
+    pub lc_store_path: String,
     pub repo_map: String,
     pub broker_socket: String,
     /// Why `broker_socket` could not be read, when it could not.
@@ -88,6 +89,7 @@ pub struct Config {
     sccache_dav_addr: String,
     sccache_dav_root: String,
     lc_password_file: String,
+    lc_store_path: String,
     repo_map: String,
     broker_socket: String,
     pub broker_socket_refusal: String,
@@ -150,6 +152,7 @@ impl Config {
             // unregistered there is unset, and unset means the run directory's store.
             sccache_dav_root: cfg("SPIRA_SCCACHE_DAV_ROOT").unwrap_or_default(),
             lc_password_file: cfg("SPIRA_LC_PASSWORD_FILE")?,
+            lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
             // An active registry older than the key refuses it. That must not refuse every
             // release command: only placing the broker's config needs it, and says why.
@@ -200,6 +203,7 @@ impl Config {
             sccache_dav_addr: reg.sccache_dav_addr.clone(),
             sccache_dav_root: reg.sccache_dav_root.clone(),
             lc_password_file: reg.lc_password_file.clone(),
+            lc_store_path: reg.lc_store_path.clone(),
             repo_map: reg.repo_map.clone(),
             broker_socket: reg.broker_socket.clone(),
             broker_socket_refusal: reg.broker_socket_refusal.clone(),
@@ -281,6 +285,7 @@ impl Config {
         let socket = spira_config::broker::socket_path(&run, &|_| Ok(self.broker_socket.clone()));
         m.insert(spira_config::broker::SOCKET_KEY.into(), socket.unwrap_or_default());
         m.insert("SPIRA_LC_PASSWORD_FILE".into(), self.lc_password_file.clone());
+        m.insert("SPIRA_LC_STORE_PATH".into(), self.lc_store_path.clone());
         // The spec every unit runs under (the one source); empty refuses any template using it.
         m.insert("SPIRA_TOML".into(), self.env("SPIRA_TOML").unwrap_or_default());
         m.insert("SPIRA_REPO_MAP".into(), self.repo_map.clone());

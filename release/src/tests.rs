@@ -970,6 +970,26 @@ fn host_values_carries_the_cache_store_root_the_sccache_dav_unit_renders() {
     assert!(!rendered.as_ref().err().is_some_and(|e| e.contains("SPIRA_SCCACHE_DAV_ROOT")), "{rendered:?}");
 }
 
+#[test_id(tp5onbz)]
+#[test]
+fn activation_renders_the_store_server_unit_conditioned_on_the_configured_control_store() {
+    let mut env = Env::new();
+    env.insert("HOME".into(), "h".into());
+    env.insert("SPIRA_TOML".into(), "h/cfg.toml".into());
+    let reg = Registered {
+        releases: "e".into(),
+        run: "h/run".into(),
+        releases_keep: "10".into(),
+        db: "h/db".into(),
+        lc_store_path: "s/control.db".into(),
+        ..Default::default()
+    };
+    let host = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap().host_values().unwrap();
+    assert_eq!(host.get("SPIRA_LC_STORE_PATH").map(String::as_str), Some("s/control.db"));
+    let rendered = units::render("lc-serve.service", &shipped_unit("lc-serve.service"), Path::new("e/0123"), &host, None, "prod").unwrap();
+    assert!(rendered.lines().any(|l| l == "ConditionPathExists=s/control.db"), "{rendered}");
+}
+
 #[test_id(t6bnbe0)]
 #[test]
 fn rfc3339_is_correct() {

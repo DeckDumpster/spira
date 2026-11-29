@@ -187,7 +187,9 @@ string. **`SPIRA_PATH_TAIL`** is the one exception to that refusal (sp-c7b85): t
 tool-directory tail (`spira.path`, or its `SPIRA_PATH` environment override), appended after
 `Environment=PATH=`'s system directories — empty when nothing is configured, which is the
 ordinary case, not a refusal. `host_values` itself refuses (naming the entry) before
-rendering anything when a tail segment resolves inside a release or a checkout.
+rendering anything when a tail segment resolves inside a release or a checkout. The other
+keys an empty value fills are listed in `units.rs` `OPTIONAL_EMPTY`; `SPIRA_LC_STORE_PATH`
+is one, and empty leaves `lc-serve.service` with no `ConditionPathExists=`.
 
 **Live dwarves.** `activate.sh` refused while dwarves ran. Activation here never restarts an
 dwarf (they are transient units with no file in the unit directory) and never restarts a
