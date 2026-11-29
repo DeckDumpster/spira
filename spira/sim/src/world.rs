@@ -828,7 +828,13 @@ pub fn publish_view(world: &Path) -> Result<(), String> {
     let client = spira_store::lc_call::LcClient::socket(lc_socket(world));
     let read = |args: &[&str]| cockpit_ops::lcio::answer(&client, args);
     let run_dir = world.join("run");
-    let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: None, vm_status: None };
+    let release = world.join("release");
+    let vars: std::collections::BTreeMap<String, String> = runtime_env(world, &std::env::var("PATH").unwrap_or_default()).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let home = spira_config::resolve::locate_home(&vars, Path::new(""))?;
+    let config = spira_config::resolve::resolve_for_process(&home, &spira_config::resolve::derive_home_repo(&home, &vars), &vars)?;
+    let cfg = |key: &str| config.values.get(key).cloned().ok_or_else(|| format!("{key} is not in the config of the world {}", world.display()));
+    let repo = |name: &str| lcgather::repo_root_and_base_in(vars.clone(), &home, name);
+    let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: None, vm_status: None, cfg: &cfg, release: Some(&release), repo: &repo };
     let now = spira_config::vtime::now_epoch() as i64;
     lcgather::publish_once(&env, now, &spira_config::cockpit_view_dir(&runtime_dir(world)))
 }
