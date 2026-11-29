@@ -781,6 +781,16 @@ impl Run<'_> {
 mod tests {
     use super::*;
 
+    #[test_id(taqz5tw)]
+    #[test]
+    fn two_beads_refused_inside_the_window_are_one_page_naming_the_latest_first() {
+        let log = "2027-01-15T07:55:00Z SUBMIT REFUSED sp-b: work submit refuses\n\
+                   2027-01-15T08:00:00Z SUBMIT REFUSED sp-a: work submit refuses for good\n";
+        let page = page_over(log, "2027-01-15T07:50:00Z").expect("two beads are a page");
+        assert_eq!(page, "P0 SUBMIT BLOCKED: work submit refused for sp-a and sp-b within 10 minutes: work submit refuses for good");
+        assert_eq!(page_over(log, "2027-01-15T07:56:00Z"), None, "a refusal before the window is not a second bead");
+    }
+
     #[test_id(t2bdp19)]
     #[test]
     fn removing_the_session_tmpdir_leaves_a_newer_sibling_of_the_same_user_alone() {
