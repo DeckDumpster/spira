@@ -13,7 +13,7 @@
 //! restart the ring is empty and its floor is the head the file held at open. The off-box
 //! shipper reads the [`outbox`] instead, which every commit appends to before the main commit.
 //! The `versions` table is neither written nor read; a store that predates this drains those
-//! rows itself, [`DRAIN_PER_COMMIT`] a commit. The `main` counter lives in `meta`, never in a rowid, which SQLite may reuse.
+//! rows itself, at most [`DRAIN_PER_COMMIT`] a commit. The `main` counter lives in `meta`, never in a rowid, which SQLite may reuse.
 //!
 //! The schema is versioned: `PRAGMA user_version` counts the [`MIGRATIONS`] a store has applied,
 //! and every open applies the ones it lacks in place. A store that counts more migrations than
@@ -454,9 +454,11 @@ pub struct Options {
     /// WAL bytes past which a restart is forced and waits out every read in flight; see
     /// [`restart_wal`]. The routine background reset starts at half of this.
     pub wal_line_bytes: u64,
-    /// Runs on the draining thread, holding the writer, as a drain pass starts and then every few
-    /// steps of its statements: the seam a test slows a drain with.
+    /// Runs on the draining thread, holding the writer, as a drain pass starts and, on the drain
+    /// thread, every few VM steps of its statements: the seam a test slows a drain with.
     pub drain_probe: Option<DrainProbe>,
+    /// Where the drain thread sends the line about a slow pass.
+    pub drain_report: DrainReport,
     /// Drain on the store's own thread rather than inside the commit. For a process that outlives
     /// its commits: one that exits at once would leave their drains undone.
     pub drain_on_own_thread: bool,
@@ -469,6 +471,9 @@ pub struct Options {
 
 /// See [`Options::drain_probe`].
 pub type DrainProbe = Arc<dyn Fn() + Send + Sync>;
+
+/// See [`Options::drain_report`].
+pub type DrainReport = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// See [`Options::commit_probe`].
 pub type CommitProbe = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -491,6 +496,7 @@ impl Default for Options {
             checkpoint_every: CHECKPOINT_EVERY,
             wal_line_bytes: WAL_LINE_BYTES,
             drain_probe: None,
+            drain_report: Arc::new(|line| eprintln!("{line}")),
             drain_on_own_thread: false,
             writer_holds: None,
             metrics: None,
@@ -895,7 +901,7 @@ fn set_owner_refs(tx: &rusqlite::Transaction<'_>, key: &str, value: Option<&[u8]
     Ok(())
 }
 
-enum Drain {
+enum Events {
     Empty,
     More,
     /// The oldest event left is inside the window until this wall ms.
@@ -1414,7 +1420,10 @@ impl SqliteBackend {
             events_stamped: Mutex::new(events_stamped),
             rows: AtomicU64::new(0),
             probe: opts.drain_probe,
+            report: opts.drain_report,
+            clock: opts.clock.clone(),
             commits_waiting: AtomicUsize::new(0),
+            commits_admitted: AtomicU64::new(0),
             yielded: AtomicU64::new(0),
             state: Default::default(),
             wake: Condvar::new(),
@@ -2278,6 +2287,7 @@ impl Backend for SqliteBackend {
         self.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
         let mut w = phases::time(Phase::WriterWait, || self.0.writer.lock());
         self.0.drains.commits_waiting.fetch_sub(1, Ordering::SeqCst);
+        self.0.drains.commits_admitted.fetch_add(1, Ordering::SeqCst);
         let writer_wait = waiting.elapsed();
         let head = self.0.head.load(Ordering::SeqCst);
         if head != expect {
@@ -2455,7 +2465,7 @@ impl Backend for SqliteBackend {
         if lock(&self.0.drain_thread).is_some() {
             self.0.drains.owe();
         } else {
-            drained |= self.0.drains.pass(&mut w, now, false).drained;
+            drained |= self.0.drains.drain_inline(&mut w, now);
         }
         if drained {
             draining.confirm();
