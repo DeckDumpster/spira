@@ -124,7 +124,8 @@ pub struct FileMarkerAge(pub PathBuf);
 
 impl MarkerSource for FileMarkerAge {
     fn in_flight_since(&self) -> Option<u64> {
-        let t = std::fs::metadata(&self.0).ok()?.modified().ok()?;
+        // The runtime keeps the file and truncates it when a call returns: empty is no call.
+        let t = std::fs::metadata(&self.0).ok().filter(|m| m.len() > 0)?.modified().ok()?;
         t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
     }
 }
@@ -921,6 +922,15 @@ mod tests {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000);
         std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
         assert_eq!(FileMarkerAge(p).in_flight_since(), Some(1_700_000_000_000));
+    }
+
+    #[test_id(t25kluk)]
+    #[test]
+    fn an_empty_marker_file_is_no_call_in_flight() {
+        let tmp = testkit::TempDir::new("watchdog");
+        let p = tmp.path().join("runtime-inflight.json");
+        std::fs::write(&p, "").unwrap();
+        assert_eq!(FileMarkerAge(p).in_flight_since(), None);
     }
 
     #[test_id(to9pkpn)]
