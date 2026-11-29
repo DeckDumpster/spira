@@ -67,6 +67,47 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+/// What a git read did to `repo`'s index while `file`'s cached stat data was stale.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IndexTouch {
+    pub took_lock: bool,
+    pub rewrote_index: bool,
+}
+
+/// Moves tracked `file`'s mtime back, so the index's stat data for it is stale, then runs `read`.
+/// The lock is seen through inotify, so one created and removed within `read` still counts.
+pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouch {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let f = std::fs::File::options().write(true).open(repo.join(file)).expect("open the file to age");
+    let aged = f.metadata().and_then(|m| m.modified()).expect("mtime") - std::time::Duration::from_secs(3600);
+    f.set_modified(aged).expect("age the file");
+    let index = repo.join(".git/index");
+    let state = || (std::fs::metadata(&index).expect("stat index").ino(), std::fs::read(&index).expect("read index"));
+    let before = state();
+    let dir = std::ffi::CString::new(repo.join(".git").as_os_str().as_bytes()).expect("path");
+    // SAFETY: the fd is checked, then owned by `events`; `dir` is NUL-terminated and outlives the call.
+    let mut events = unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+        std::fs::File::from_raw_fd(fd)
+    };
+    let added = unsafe { libc::inotify_add_watch(events.as_raw_fd(), dir.as_ptr(), libc::IN_CREATE) };
+    assert!(added >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+    read();
+    let mut took_lock = false;
+    let mut buf = [0u8; 4096];
+    loop {
+        match events.read(&mut buf) {
+            Ok(n) => took_lock |= buf[..n].windows(11).any(|w| w == b"index.lock\0"),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("inotify read: {e}"),
+        }
+    }
+    IndexTouch { took_lock, rewrote_index: state() != before }
+}
+
 /// A repo where `main` declares `f merge=union` and holds one side's edit of `f`, `b` holds
 /// the other side's, and the checked-out branch (`stale`) carries no attributes. `b` merges
 /// onto `main` clean only when the merge reads attributes from `main`'s tree.

@@ -146,3 +146,4 @@ mod watcher_claim_count;
 mod watcher_margin_comments;
 mod watcher_supersede_duty;
 mod watcher_view;
+mod wiki_read_locks;

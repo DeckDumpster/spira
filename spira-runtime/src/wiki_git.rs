@@ -14,8 +14,7 @@ const GIT_DEADLINE: Duration = Duration::from_secs(4);
 /// `GIT_DEADLINE`. Stdout is drained while git runs so a large listing cannot fill the pipe and
 /// stall it into the deadline.
 pub fn git(dir: &Path, args: &[&str]) -> Result<(Option<i32>, Vec<u8>), String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
+    let cmd = reading(Path::new("git"), dir, args);
     bounded(cmd, GIT_DEADLINE).map(|(code, out, _)| (code, out))
 }
 
@@ -27,9 +26,14 @@ pub fn git_ok(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 
 /// [`git_ok`] through the git program `program`.
 pub fn git_ok_with(program: &Path, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    ok_or_cause(reading(program, dir, args), GIT_DEADLINE)
+}
+
+/// For reads only. No optional lock: the deadline's SIGKILL would leave `index.lock` behind.
+fn reading(program: &Path, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(program);
-    cmd.arg("-C").arg(dir).args(args);
-    ok_or_cause(cmd, GIT_DEADLINE)
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").arg("-C").arg(dir).args(args);
+    cmd
 }
 
 fn ok_or_cause(cmd: Command, deadline: Duration) -> Result<Vec<u8>, String> {

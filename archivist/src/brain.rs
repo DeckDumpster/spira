@@ -37,7 +37,9 @@ fn run_git(g: &Git, dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<St
     let network = matches!(args.first(), Some(&"pull") | Some(&"push"));
     let deadline = if network { NETWORK_DEADLINE_SECS } else { g.local_deadline.as_str() };
     let mut c = Command::new("timeout");
-    c.arg(deadline)
+    // A read killed at its deadline must not leave `index.lock`; writes still take their required locks.
+    c.env("GIT_OPTIONAL_LOCKS", "0")
+        .arg(deadline)
         .arg(&g.program)
         .arg("-C")
         .arg(dir)
@@ -117,7 +119,8 @@ pub fn announced_dirty(added: &str, dirty: &Snapshot, have: &[String]) -> Vec<St
 pub fn with_announced(dir: &Path, touched: Vec<String>, after: &Snapshot) -> Vec<String> {
     let mut added = String::new();
     for p in touched.iter().filter(|p| *p == "log.md" || *p == "index.md") {
-        match git(dir, &["diff", "HEAD", "-U0", "--", p], None) {
+        // `diff` refreshes the index whatever GIT_OPTIONAL_LOCKS says.
+        match git(dir, &["-c", "diff.autoRefreshIndex=false", "diff", "HEAD", "-U0", "--", p], None) {
             Ok(d) if !d.is_empty() => added.extend(d.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(|l| format!("{l}\n"))),
             _ => added.push_str(&std::fs::read_to_string(dir.join(p)).unwrap_or_default()),
         }
