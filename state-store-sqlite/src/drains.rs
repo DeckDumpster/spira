@@ -144,6 +144,7 @@ pub(crate) struct Drains {
     /// Rows the drains have examined since [`SqliteBackend::take_drain_rows`].
     pub(crate) rows: AtomicU64,
     pub(crate) probe: Option<DrainProbe>,
+    pub(crate) report: DrainReport,
     /// The clock a step's time budget runs on.
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) commits_waiting: AtomicUsize,
@@ -324,7 +325,7 @@ impl Drains {
             lock(&self.state).passes += 1;
             self.wake_passed.notify_all();
             if let Some(line) = passed.slow_line(&path, wall.now_ms()) {
-                eprintln!("{line}");
+                (self.report)(&line);
             }
         }
     }
@@ -743,21 +744,21 @@ mod tests {
         let dir = testkit::TempDir::new("sqlite-drain-admits");
         let path = dir.path().join("s.db");
         store_owing_every_drain(&path);
-        let (order_tx, order) = mpsc::channel();
+        let before = owed_work(&path);
         let (stall, stalled, release) = stalling_at(1);
-        let order_drain = Mutex::new(order_tx.clone());
-        let order_commit = Mutex::new(order_tx);
+        let (seen_tx, seen) = mpsc::channel();
+        let seen_tx = Mutex::new(seen_tx);
+        let at = path.clone();
         let opts = Options {
             max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
-            // The commit's own inline drain probes too; only the pass's looks are of interest.
+            // The commit's own inline drain probes too; only the pass's looks may stall.
             drain_probe: Some(Arc::new(move || {
                 if std::thread::current().name() == Some("test-drain") {
-                    let _ = lock(&order_drain).send("drain");
                     stall();
                 }
             })),
             commit_probe: Some(Arc::new(move || {
-                let _ = lock(&order_commit).send("commit");
+                let _ = lock(&seen_tx).send(owed_work(&at));
                 Ok(())
             })),
             checkpoint_every: u64::MAX,
@@ -772,7 +773,7 @@ mod tests {
                 .spawn(move || drop(b.0.drains.pass(&b.0.writer, &long_after(), false, &mut Pace::default())))
                 .unwrap()
         };
-        stalled.recv_timeout(CAP).expect("the pass started");
+        stalled.recv_timeout(CAP).expect("the first step is running");
         let answered = committing(&b, "live/queued");
         while b.commits_waiting() == 0 {
             std::thread::yield_now();
@@ -780,9 +781,8 @@ mod tests {
         release.send(()).unwrap();
         answered.recv_timeout(CAP).unwrap().unwrap();
         pass.join().unwrap();
-        let order: Vec<&str> = order.try_iter().collect();
-        let commit = order.iter().position(|e| *e == "commit").expect("the commit ran");
-        assert!(order[commit..].contains(&"drain"), "the pass finished before the commit got the writer: {order:?}");
+        let at_commit = seen.try_recv().expect("the commit ran");
+        assert_eq!(at_commit[1..], before[1..], "a step after the first ran before the queued commit got the writer");
     }
 
     #[test_id(tztjatu)]
@@ -809,6 +809,50 @@ mod tests {
         assert_eq!(owed_work(&path)[2], 32);
         assert_eq!(step(Drain::Versions, 100), 32);
         assert_eq!(owed_work(&path)[2], 0);
+    }
+
+    #[test_id(t5abkht)]
+    #[test]
+    fn a_step_that_ran_long_with_nothing_cut_still_makes_the_next_one_smaller() {
+        let dir = testkit::TempDir::new("sqlite-drain-uncut-slow");
+        let path = dir.path().join("s.db");
+        let clock = runtime::ports::VirtualClock::new(0);
+        let disk = clock.clone();
+        // The pass's first look comes before any statement runs: time passes, nothing is ended.
+        let opts = Options { drain_probe: Some(Arc::new(move || drop(disk.advance(SLOW_LOOK_MS)))), clock: Arc::new(clock), ..Options::default() };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        let mut pace = Pace::default();
+        let passed = b.0.drains.pass(&b.0.writer, &runtime::ports::WallClock, false, &mut pace);
+        assert_eq!((passed.steps[0].cut, passed.steps[0].held_ms), (None, SLOW_LOOK_MS));
+        assert!(pace.0[Drain::Receipts as usize] < FIRST_BATCH, "{:?}", pace.0);
+    }
+
+    #[test_id(t00cpda)]
+    #[test]
+    fn the_drain_thread_reports_a_slow_pass_stamped_with_the_wall_time() {
+        let dir = testkit::TempDir::new("sqlite-drain-reports");
+        let path = dir.path().join("s.db");
+        store_owing_legacy_rows(&path, 400);
+        let clock = runtime::ports::VirtualClock::new(0);
+        let disk = clock.clone();
+        let (line_tx, lines) = mpsc::channel();
+        let line_tx = Mutex::new(line_tx);
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            drain_on_own_thread: true,
+            drain_probe: Some(Arc::new(move || drop(disk.advance(SLOW_PASS.as_millis() as u64)))),
+            drain_report: Arc::new(move |line| drop(lock(&line_tx).send(line.to_string()))),
+            clock: Arc::new(clock),
+            wall: Arc::new(runtime::ports::VirtualClock::new(1_700_000_000_042)),
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        committing(&b, "live/1").recv_timeout(CAP).unwrap().unwrap();
+        let line = lines.recv_timeout(CAP).expect("the slow pass was reported");
+        assert!(line.starts_with("2023-11-14T22:13:20.042Z sqlite-drain: "), "{line}");
+        assert!(line.contains("could yield: yes") && line.contains("receipts ") && line.contains("versions "), "{line}");
     }
 
     /// What one look at a running drain costs on the slow disk these tests simulate.

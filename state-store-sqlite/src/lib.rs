@@ -457,6 +457,8 @@ pub struct Options {
     /// Runs on the draining thread, holding the writer, as a drain pass starts and, on the drain
     /// thread, every few VM steps of its statements: the seam a test slows a drain with.
     pub drain_probe: Option<DrainProbe>,
+    /// Where the drain thread sends the line about a slow pass.
+    pub drain_report: DrainReport,
     /// Drain on the store's own thread rather than inside the commit. For a process that outlives
     /// its commits: one that exits at once would leave their drains undone.
     pub drain_on_own_thread: bool,
@@ -469,6 +471,9 @@ pub struct Options {
 
 /// See [`Options::drain_probe`].
 pub type DrainProbe = Arc<dyn Fn() + Send + Sync>;
+
+/// See [`Options::drain_report`].
+pub type DrainReport = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// See [`Options::commit_probe`].
 pub type CommitProbe = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -491,6 +496,7 @@ impl Default for Options {
             checkpoint_every: CHECKPOINT_EVERY,
             wal_line_bytes: WAL_LINE_BYTES,
             drain_probe: None,
+            drain_report: Arc::new(|line| eprintln!("{line}")),
             drain_on_own_thread: false,
             writer_holds: None,
             metrics: None,
@@ -1414,6 +1420,7 @@ impl SqliteBackend {
             events_stamped: Mutex::new(events_stamped),
             rows: AtomicU64::new(0),
             probe: opts.drain_probe,
+            report: opts.drain_report,
             clock: opts.clock.clone(),
             commits_waiting: AtomicUsize::new(0),
             commits_admitted: AtomicU64::new(0),
