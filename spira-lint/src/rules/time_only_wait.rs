@@ -25,6 +25,31 @@ fn is_test_path(path: &str) -> bool {
 
 type Hit = (usize, &'static str);
 
+fn code_of(line: &str) -> &str {
+    line.find(" #").map_or(line, |p| &line[..p])
+}
+
+fn words(code: &str) -> impl Iterator<Item = &str> {
+    code.split(|c: char| c.is_whitespace() || c == ';')
+}
+
+fn closes_loop(word: &str) -> bool {
+    word.strip_prefix("done").is_some_and(|r| r.is_empty() || r.starts_with([')', '"', '\'', '|', '&', '<', '>']))
+}
+
+/// A shell loop cannot run without `do`; a loop keyword without one is another language or prose.
+fn has_do(rest: &str, below: &[&[u8]]) -> bool {
+    let mut below = below.iter().map(|l| String::from_utf8_lossy(l));
+    let mut head = rest.to_string();
+    while let Some(joined) = head.trim_end().strip_suffix('\\') {
+        let Some(next) = below.next() else { break };
+        head = format!("{joined} {}", code_of(&next));
+    }
+    let next = below.find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+    let is_do = |code: &str| words(code).any(|w| w == "do");
+    is_do(&head) || next.is_some_and(|l| is_do(code_of(&l)))
+}
+
 const SLEEP_THEN_PROCEED: &str = "sleep outside any polling loop: the code proceeds on the clock, not on the thing it waits for";
 const COUNTED_SLEEP: &str = "loop of sleeps with no exit on a condition: it waits a fixed time and proceeds";
 const UNCAPPED_POLL: &str = "polling loop with no cap (deadline, attempt count or timeout) in sight";
@@ -71,7 +96,8 @@ fn shell_hits(src: &[u8]) -> Vec<Hit> {
         out.extend(f.sleeps.iter().map(|l| (*l, msg)));
     };
 
-    for (i, raw) in crate::lines(src).iter().enumerate() {
+    let lines = crate::lines(src);
+    for (i, raw) in lines.iter().enumerate() {
         let n = i + 1;
         let line = String::from_utf8_lossy(raw).into_owned();
         if let Some(tag) = &ending {
@@ -87,14 +113,11 @@ fn shell_hits(src: &[u8]) -> Vec<Hit> {
         }
         let marked = prev_marked || line.contains(MARKER);
         prev_marked = false;
-        let code = match line.find(" #") {
-            Some(p) => &line[..p],
-            None => &line[..],
-        };
+        let code = code_of(&line);
         if let Some(c) = heredoc.captures(code.as_bytes()) {
             ending = Some(String::from_utf8_lossy(&c[1]).into_owned());
         }
-        if let Some(m) = loop_head.find(code.as_bytes()) {
+        if let Some(m) = loop_head.find(code.as_bytes()).filter(|m| has_do(&code[m.end()..], &lines[i + 1..])) {
             frames.push(Frame { header: code[m.start()..].trim_start_matches([';', '&', '|', ' ']).to_string(), body: String::new(), sleeps: Vec::new() });
         }
         if exp.is_match(code.as_bytes()) && !marked {
@@ -110,7 +133,7 @@ fn shell_hits(src: &[u8]) -> Vec<Hit> {
             f.body.push_str(code);
             f.body.push('\n');
         }
-        let dones = code.split(|c: char| c.is_whitespace() || c == ';').filter(|w| *w == "done").count();
+        let dones = words(code).filter(|w| closes_loop(w)).count();
         for _ in 0..dones {
             if let Some(f) = frames.pop() {
                 judge(&f, &mut out);
@@ -334,6 +357,26 @@ mod tests {
         t.write(ALLOW_FILE, "");
         t.write("spira/w.sh", "#!/bin/bash\nwhile kill -0 \"$pid\" 2>/dev/null; do\n  sleep 1\ndone\n");
         assert_eq!(run(&t, &["spira/w.sh"]).unwrap(), vec![format!("time-only-wait: spira/w.sh:3: {UNCAPPED_POLL}")]);
+    }
+
+    #[test_id(tx29704)]
+    #[test]
+    fn a_loop_keyword_without_do_or_a_glued_done_hides_no_later_sleep() {
+        let t = TempDir::new("tow-blind");
+        t.write(ALLOW_FILE, "");
+        t.write("spira/emb.sh", "#!/bin/bash\nrows=\"$(python3 -c '\nimport sys\nfor r in sys.argv[1:]:\n    print(r)\n' a b)\"\nsleep 3\nproceed\n");
+        t.write("spira/glued.sh", "#!/bin/bash\nx=\"$(ls | while IFS= read -r p; do printf '%s\\n' \"$p\"; done)\"\nsleep 3\n");
+        assert_eq!(
+            run(&t, &["spira/emb.sh", "spira/glued.sh"]).unwrap(),
+            vec![
+                format!("time-only-wait: spira/emb.sh:7: {SLEEP_THEN_PROCEED}"),
+                format!("time-only-wait: spira/glued.sh:3: {SLEEP_THEN_PROCEED}"),
+            ]
+        );
+        t.write("spira/below.sh", "#!/bin/bash\nwhile [ -f \"$f\" ]\ndo\n  sleep 1\ndone\n");
+        assert_eq!(run(&t, &["spira/below.sh"]).unwrap(), vec![format!("time-only-wait: spira/below.sh:4: {UNCAPPED_POLL}")]);
+        t.write("spira/joined.sh", "#!/bin/bash\nwhile a \\\n  && b \\\n  && c; do\n  sleep 1\ndone\n");
+        assert_eq!(run(&t, &["spira/joined.sh"]).unwrap(), vec![format!("time-only-wait: spira/joined.sh:5: {UNCAPPED_POLL}")]);
     }
 
     #[test_id(tm0qu7b)]

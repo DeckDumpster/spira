@@ -1420,6 +1420,8 @@ header or body. `while true`/`while :` ticks are not waits. Rust: a `sleep(…)`
 `loop`/`while`/`for`/`(0..n)` body, other than a `sleep(d)` pass-through or a function named
 `sleep*`/`wait`. Both: an `expires` stamp written into a string, or a `*drain|gate|hold|pause|
 stamp*_ttl` name. A line marked `# waits-on: <object>; cap <bound>` (on it or the line above) is exempt.
+A shell loop opens at its `do` (on the head line, its `\` continuations or the next code line), so loop
+keywords in embedded programs and prose open nothing.
 
 **Allow list.** `spira-lint/time-only-wait-allow`, `<count> <path> <converting-bead>`, shrink-only;
 a count above the file's findings is itself a finding. Inventory: `docs/time-only-waits.md`.
