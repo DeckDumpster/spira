@@ -282,6 +282,42 @@ pub mod run {
         (addr, h)
     }
 
+    /// A one-shot sink that serves until [`SettledSink::settle`]: a push made before that is
+    /// answered however long the caller's run took, and a run that made none yields `None`.
+    pub fn fixture_sink_settled() -> (String, SettledSink) {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (l, addr) = loopback();
+        let settled = std::sync::Arc::new(AtomicBool::new(false));
+        let done = settled.clone();
+        let handle = std::thread::spawn(move || loop {
+            // Read before polling: a push completes only once answered, so after settle nothing is pending.
+            let last = done.load(Ordering::SeqCst);
+            let mut fd = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd, and `l` keeps its descriptor open across the call.
+            match unsafe { libc::poll(&mut fd, 1, 50) } {
+                0 if last => return None,
+                0 => {}
+                n if n > 0 => return Some(answer_one(l.accept().unwrap().0)),
+                _ => assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::Interrupted, "poll failed"),
+            }
+        });
+        (addr, SettledSink { settled, handle })
+    }
+
+    pub struct SettledSink {
+        settled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: std::thread::JoinHandle<Option<String>>,
+    }
+
+    impl SettledSink {
+        /// Call once the run that would push has returned: the request it made, if any.
+        pub fn settle(self) -> Option<String> {
+            self.settled.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.handle.join().unwrap()
+        }
+    }
+
     fn loopback() -> (std::net::TcpListener, String) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
@@ -331,6 +367,17 @@ pub mod run {
             assert_eq!(operation_label(Some("--weird"), &["a", "b"]), "unknown");
             assert_eq!(operation_label(Some("b"), &["a", "b"]), "b");
             assert_eq!(operation_label(None, &["a"]), "unknown");
+        }
+
+        #[test_id(tyobx53)]
+        #[test]
+        fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
+            let (addr, sink) = fixture_sink_settled();
+            metered_code(|| Some(addr), "c", "o", || 0);
+            assert!(sink.settle().is_some_and(|b| b.contains("spira_component_invocations")));
+
+            let (_addr, sink) = fixture_sink_settled();
+            assert_eq!(sink.settle(), None);
         }
     }
 }

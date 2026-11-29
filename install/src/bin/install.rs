@@ -2598,12 +2598,12 @@ mod proc_starts_phase_tests {
 
     /// The push of one plain-sudo run, metered as `main` meters it.
     fn metered_plain_sudo(case: Case) -> String {
-        let (addr, sink) = spira_otel::metrics::run::fixture_sink_within(std::time::Duration::from_secs(2));
+        let (addr, sink) = spira_otel::metrics::run::fixture_sink_settled();
         install::telemetry::metered_exit_to("install", || {
             let (_td, _, _, ran) = plain_sudo_metered(Case { metrics_endpoint: Some(addr), ..case });
             proc_starts_report(ran)
         });
-        let body = sink.join().unwrap().expect("no push reached the fixture sink");
+        let body = sink.settle().expect("no push reached the fixture sink");
         for want in ["spira_component_invocations", "spira_component_duration_seconds", "install"] {
             assert!(body.contains(want), "{want} missing from the push");
         }
