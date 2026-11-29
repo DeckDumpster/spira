@@ -240,10 +240,10 @@ concierge_session_model() {
     local transcript
     transcript="$(concierge_transcript_path "$1")"
     [ -n "$transcript" ] || return 0
-    tail -n 500 "$transcript" | python3 -I -c '
+    python3 -I - <(tail -n 500 "$transcript") <<'PY'
 import json, sys
 model = ""
-for line in sys.stdin.buffer:
+for line in open(sys.argv[1], "rb"):
     try:
         row = json.loads(line)
         if row["type"] == "assistant" and row["message"]["model"] != "<synthetic>":
@@ -251,7 +251,7 @@ for line in sys.stdin.buffer:
     except (ValueError, KeyError, TypeError):
         pass
 sys.stdout.write(model)
-'
+PY
 }
 
 # concierge_live_pid <session-id> -> pid holding that session id, or non-zero.
