@@ -13,12 +13,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 fn touches_the_stamp(stamp: &Path, change: impl FnOnce()) -> bool {
     fs::File::create(stamp).and_then(|f| f.set_modified(UNIX_EPOCH)).expect("backdate the stamp");
     change();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(5); // clock-safe: caps the wait for the stamp the hook touches
     while fs::metadata(stamp).and_then(|m| m.modified()).expect("stamp") == UNIX_EPOCH {
-        if Instant::now() > deadline {
+        if Instant::now() > deadline { // clock-safe: the same cap
             return false;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2)); // clock-safe: tmux runs the hook in the background; the stamp is its only signal
     }
     true
 }
