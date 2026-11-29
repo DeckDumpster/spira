@@ -1097,8 +1097,8 @@ fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> 
                 crate::cap::OBSERVE_CAP.with(|o| o.set(true));
                 let cut_within = |step: Duration| {
                     let began = Instant::now();
-                    while began.elapsed() < step && !crate::cap::tripped_here() {
-                        std::thread::yield_now(); // clock-safe: the step's length is what is under test
+                    while began.elapsed() < step && !crate::cap::tripped_here() { // clock-safe: the stub step's length, cut short by the cap's trip signal; the cap has no injectable clock
+                        std::thread::yield_now();
                     }
                     crate::cap::tripped_here()
                 };

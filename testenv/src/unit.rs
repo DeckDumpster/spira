@@ -789,8 +789,8 @@ mod tests {
     /// Spins until the cap's clock has had `span` of wall time to move in.
     fn pass(span: Duration) {
         let began = Instant::now();
-        while began.elapsed() < span {
-            std::thread::yield_now(); // clock-safe: the cap's own clock is what is under test
+        while began.elapsed() < span { // clock-safe: the cap meters Instant and takes no injected clock; this is the time it must or must not count
+            std::thread::yield_now();
         }
     }
 
