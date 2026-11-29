@@ -27,7 +27,7 @@
 //! else gets an untrusted record; one digest mail per slug; a rate-limit deferral alarms after
 //! 3 h. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
 //! and is asked for again each tick it stays open, with no second digest.
-//! Carried state is `intake.gh.state { seen, filing, last_ok_hour }`. Fixtures port
+//! Carried state is `intake.gh.state { seen, filing, digested, last_ok_hour }`. Fixtures port
 //! `gh-intake/src/tests.rs` (13 cases) and `spira/test-gh-intake.sh`.
 //!
 //! # Act
@@ -54,8 +54,8 @@
 //! # Silence
 //!
 //! An idle tick (no new issues, every number seen) emits only the probe, and no
-//! `intake.gh.state` when the `seen` and `filing` sets and `last_ok` (carried at hour granularity)
-//! are unchanged.
+//! `intake.gh.state` when the `seen`, `filing` and `digested` sets and `last_ok` (carried at hour
+//! granularity) are unchanged.
 //!
 //! # Replaces
 //!
@@ -157,13 +157,15 @@ pub struct Snapshot {
 }
 
 /// `intake.gh.state`: per slug, `seen` holds the numbers settled (the first read's baseline, a
-/// tracked ref, a filing the store shows) and `filing` those asked for whose ref the store has
-/// not shown; and the last good fetch, by hour.
+/// tracked ref, a filing the store shows), `filing` those asked for whose ref the store has
+/// not shown, and `digested` those of `filing` whose digest has been asked for; and the last
+/// good fetch, by hour.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub seen: BTreeMap<String, Vec<u64>>,
     pub filing: BTreeMap<String, Vec<u64>>,
+    pub digested: BTreeMap<String, Vec<u64>>,
     pub last_ok_hour: Option<u64>,
     pub watch: Watched,
 }
@@ -287,9 +289,11 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             continue;
         };
         let mut handled = skip.clone();
-        // Rebuilt from this page, so a number no longer open drops out.
+        // Both rebuilt from this page, so a number no longer open drops out.
         let asked = next.filing.remove(&t.slug).unwrap_or_default();
+        let told = next.digested.remove(&t.slug).unwrap_or_default();
         let mut filing = vec![];
+        let mut digested = vec![];
         let mut new_untrusted = vec![];
         let mut unverifiable: Vec<String> = vec![];
         let mut note_unverifiable = |login: &str, acts: &mut Vec<EffectSpec>| {
@@ -320,6 +324,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 let body = gh::work_body(&ext_ref, &issue.author, own_bot, &issue.body);
                 acts.push(act(FILE_WORK, ext_ref.clone(), &Filing { title: issue.title.clone(), ext_ref, bead_repo: t.bead_repo.clone(), body }, STORE_DEADLINE_MS));
                 filing.push(issue.number);
+                if told.contains(&issue.number) {
+                    digested.push(issue.number);
+                }
                 continue;
             }
             if accept.is_some_and(|a| a.hidden) && !actor.is_empty() {
@@ -335,7 +342,8 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             let body = gh::untrusted_body(&uref, &issue.author, &issue.body);
             acts.push(act(FILE_UNTRUSTED, uref.clone(), &Filing { title: issue.title.clone(), ext_ref: uref, bead_repo: t.bead_repo.clone(), body }, STORE_DEADLINE_MS));
             filing.push(issue.number);
-            if !retry {
+            digested.push(issue.number);
+            if !told.contains(&issue.number) {
                 new_untrusted.push((issue.number, issue.author.clone(), issue.title.clone(), issue.body.clone()));
             }
         }
@@ -347,6 +355,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         next.seen.insert(t.slug.clone(), handled);
         if !filing.is_empty() {
             next.filing.insert(t.slug.clone(), filing);
+        }
+        if !digested.is_empty() {
+            next.digested.insert(t.slug.clone(), digested);
         }
     }
     (next, acts, refused)
@@ -409,7 +420,7 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
