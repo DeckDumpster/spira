@@ -253,6 +253,12 @@ struct Fuse<'a> {
 }
 
 impl Fuse<'_> {
+    /// The real clock, walk and gate check, over the one memo every pass of this process shares.
+    fn live() -> Fuse<'static> {
+        static HELD: LazyLock<Mutex<HeldWalks>> = LazyLock::new(Default::default);
+        Fuse { now: &io::now, walk: &dwarf::trace::newest_mtime, is_gate: &dwarf::trace::pid_cmdline_names_gate, held: &HELD }
+    }
+
     fn held(&self) -> MutexGuard<'_, HeldWalks> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -273,9 +279,7 @@ impl Fuse<'_> {
 }
 
 pub fn now_keys(cfg: &Cfg) -> Kv {
-    static HELD: LazyLock<Mutex<HeldWalks>> = LazyLock::new(Default::default);
-    let fuse = Fuse { now: &io::now, walk: &dwarf::trace::newest_mtime, is_gate: &dwarf::trace::pid_cmdline_names_gate, held: &HELD };
-    now_keys_with(cfg, &io::run_dir(), &list_dwarf_files, &fuse)
+    now_keys_with(cfg, &io::run_dir(), &list_dwarf_files, &Fuse::live())
 }
 
 fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles, fuse: &Fuse) -> Kv {
@@ -951,7 +955,26 @@ mod now_listing_tests {
         assert_eq!(at_55, read("10"), "the held reading ages by the clock");
         assert_eq!(pass(T + 60, &pids), read("0"), "the file written at T+10 is in");
         assert_eq!(walks.get(), 2);
-        assert_eq!(pass(T + 65, &[]), (None, 0), "a worktree no longer live is dropped");
+
+        newest.set(T - 600);
+        assert_eq!(pass(T + 120, &pids), read("12"));
+        std::fs::create_dir_all(&gate).unwrap();
+        let rc = std::fs::File::create(gate.join("rc")).unwrap();
+        rc.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(T as u64 + 120)).unwrap();
+        assert_eq!(pass(T + 125, &pids), read("0"), "a gate's own write shows over a held walk");
+        std::fs::remove_dir_all(&gate).unwrap();
+        let committed = Fuse { now: &|| T + 130, walk: &walk, is_gate: &|_| false, held: &held };
+        let wt = run.join("worktree/sp-one");
+        assert_eq!(committed.minutes("sp-one", &wt, &run, Some(T + 70)), "1", "a commit shows over a held walk");
+        assert_eq!(walks.get(), 3);
+
+        assert_eq!(pass(T + 135, &[]), (None, 0), "a worktree no longer live is dropped");
+    }
+
+    #[test_id(tvt3otd)]
+    #[test]
+    fn every_production_pass_shares_one_held_walk_memo() {
+        assert!(std::ptr::eq(Fuse::live().held, Fuse::live().held));
     }
 }
 
