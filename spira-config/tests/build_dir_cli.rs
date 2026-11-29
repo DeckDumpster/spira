@@ -619,6 +619,48 @@ fn a_changed_cargo_config_still_cleans_the_workspace_at_lease() {
     assert_eq!(a.inputs, [".cargo/config.toml"]);
 }
 
+#[test_id(tdz8wsf)]
+#[test]
+fn a_lease_time_wipe_by_a_cargo_config_names_the_file_on_every_clean_series() {
+    let b = setup("bdcli-cargo-config-series");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    clean_tree(&b, &d);
+    let series = spira_config::build_dir::clean_series(&report(&d), &d, "lease", "sp-test", Some("spira"));
+    assert!(!series.is_empty());
+    for s in &series {
+        assert!(s.labels.contains(&("inputs".to_string(), ".cargo/config.toml".to_string())), "{s:?}");
+    }
+}
+
+/// A record written before `.cargo` configs were hashed canonically holds the file's raw hash.
+#[test_id(t1d3c42)]
+#[test]
+fn a_record_holding_a_cargo_configs_raw_hash_wipes_the_unchanged_tree_once() {
+    let b = setup("bdcli-cargo-config-raw-record");
+    let d = b.base.join("dir.1");
+    let (host, _) = host_and_sandbox_cargo_configs();
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), &host).unwrap();
+    clean_tree(&b, &d);
+    let sum = Command::new("sha256sum").current_dir(&b.tree).arg(".cargo/config.toml").output().expect("sha256sum spawns");
+    assert!(sum.status.success());
+    let raw = String::from_utf8(sum.stdout).unwrap();
+    let record = d.join(".unit-tests-built-manifest");
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    let canonical = recorded.lines().find(|l| l.ends_with("  .cargo/config.toml")).expect("the record names the config");
+    assert_ne!(canonical, raw.trim_end(), "the two forms must differ, or the old record is the new one");
+    std::fs::write(&record, recorded.replace(canonical, raw.trim_end())).unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, [".cargo/config.toml"]);
+    clean_tree(&b, &d);
+    assert_eq!(report(&d).acts, [], "the wipe rewrote the record, so it happens once");
+}
+
 /// This repository's `.cargo/config.toml` as the host sees it, and testenv's overlay of it. A
 /// sandboxed test sees the overlay at the first path too, so that one is read from the commit.
 fn host_and_sandbox_cargo_configs() -> (String, String) {
