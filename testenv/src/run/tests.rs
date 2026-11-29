@@ -1107,6 +1107,7 @@ fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Dur
                 *timed.lock().unwrap() = Some(req.timeout);
                 // Serial mode: the script runs on the thread the run's cap is armed on.
                 crate::cap::OBSERVE_CAP.with(|o| o.set(true));
+                // clock-safe: the exec deadline the run under test set; the stub plays run_bounded, which reads the real clock
                 let past_deadline = || req.live_deadline().is_some_and(|d| Instant::now() >= d);
                 let cut_within = |step: Duration| {
                     let began = Instant::now();
@@ -1270,7 +1271,9 @@ impl Builder for SlowBuild {
     fn build(&self, _: &Path, _: &str, cutoff: Option<Instant>) -> Result<Duration, BuildError> {
         self.cap_counted.store(crate::cap::armed_here(), std::sync::atomic::Ordering::SeqCst);
         let began = Instant::now();
+        // clock-safe: the stub build's length; the Builder seam takes no clock
         while began.elapsed() < self.takes {
+            // clock-safe: the real cutoff the run under test hands its builder, as cargo is killed at it
             if cutoff.is_some_and(|c| Instant::now() >= c) {
                 return Err(BuildError::Deadline);
             }
