@@ -72,6 +72,10 @@ derived from it.
   a tmux process, the down marker, the release's `health`/`layout` or a cockpit conf value
   moved, or the last start is older than `$COCKPIT_CLIENT_IDLE_SECS`; the task never judges
   health, this verb does.
+  It also keeps the global hooks of `spira_config::cockpit_hooks` set, each touching
+  `$SPIRA_RUN/cockpit.moved`: a change that ends no process (a linked session killed, a
+  rename, a moved pane, a `@cockpit` tag) moves nothing else the reconciler's held answer
+  watches. The reconciler reports a server lacking one as a gap.
   Refuses (exit 0, not an error) when the running binary is not the one installed at
   `$SPIRA_RELEASE/bin/layout` — a worktree copy must never adopt and respawn the operator's
   live panes with its own paths. Calls `rebuild` (bare name, by way of `$PATH`) only when

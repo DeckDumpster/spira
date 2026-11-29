@@ -26,6 +26,7 @@ use reconciler_engine::effect::{
     PendingEffect, PendingMap, RemedyEvent,
 };
 use reconciler_engine::holds::{self, Outcome as HoldOutcome};
+use spira_config::cockpit_hooks;
 use spira_desired_state::compose::Composite;
 use spira_desired_state::resource::{parse_resource, CockpitSpec, DiskSpec, FleetSpec, KindSpec, ReleaseSpec, UnitsSpec};
 use spira_desired_state::store::FsStore;
@@ -35,6 +36,7 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1393,7 +1395,7 @@ fn observe_fleet(cfg: &Config) -> Vec<Check> {
 // absence of every @cockpit pane says `layout down` was run on purpose.
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// Memo key of the server identity the cockpit was last found satisfied under.
+/// Memo key of the server identity and change stamp the cockpit was last found satisfied under.
 const COCKPIT_HELD: &str = "cockpit-held";
 
 fn observe_cockpit(cfg: &Config) -> Check {
@@ -1431,7 +1433,9 @@ fn observe_cockpit(cfg: &Config) -> Check {
             d
         }
     };
-    let identity = server.flatten().map(|id| format!("{id}:{}:{}", cfg.cockpit_sessions.join(","), want_dashboards.join(",")));
+    // The stamp is read before the look, so a change during it is asked about again.
+    let moved = std::fs::metadata(cockpit_hooks::stamp(&cfg.spira_run)).map_or_else(|_| "absent".to_string(), |m| format!("{}.{}", m.mtime(), m.mtime_nsec()));
+    let identity = server.flatten().map(|id| format!("{id}:{}:{}:{moved}", cfg.cockpit_sessions.join(","), want_dashboards.join(",")));
     if let Some(identity) = &identity {
         if cfg.held_answer(COCKPIT_HELD).as_ref() == Some(identity) {
             return satisfied;
@@ -1473,6 +1477,16 @@ fn observe_cockpit(cfg: &Config) -> Check {
                 observed: tags.join(","),
                 since_hint: None,
             },
+            remedy: ensure_remedy(cfg),
+        };
+    }
+
+    // Without every hook a later change could leave the held answer standing for ever.
+    let hooks = run_cmd(&cfg.seams.tmux, &cockpit_hooks::SHOW);
+    if let Some((name, _)) = cockpit_hooks::missing(&hooks, &cfg.spira_run).first() {
+        return Check {
+            key: "cockpit".into(),
+            raw: RawStatus::Gap { desired: "cockpit change hooks".into(), observed: format!("hook {name} missing"), since_hint: None },
             remedy: ensure_remedy(cfg),
         };
     }
@@ -1665,7 +1679,6 @@ fn podman_graph_root(cfg: &Config) -> String {
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
     let mut stamps: Vec<String> = std::fs::read_dir(graph_root.trim()).ok()?.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with("-images")).filter_map(|e| {
         let m = std::fs::metadata(e.path().join("images.json")).ok()?;
         Some(format!("{}:{}.{}:{}", e.file_name().to_string_lossy(), m.mtime(), m.mtime_nsec(), m.len()))
@@ -1677,7 +1690,6 @@ fn images_stamp(graph_root: &str) -> Option<String> {
 /// What moves when the store's images do, from stats alone: the image indexes, else the root's
 /// own mtime. A root that cannot be stat'ed is counted once per grace period.
 fn storage_stamp(cfg: &Config, graph_root: &str) -> String {
-    use std::os::unix::fs::MetadataExt;
     images_stamp(graph_root)
         .or_else(|| std::fs::metadata(graph_root.trim()).ok().map(|m| format!("root:{}.{}", m.mtime(), m.mtime_nsec())))
         .unwrap_or_else(|| format!("unstatable:{}", cfg.now_secs / cfg.grace_secs.max(1)))
@@ -3621,11 +3633,13 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         let graph = dir.join("graph");
         fs::create_dir_all(&graph).unwrap();
+        let hooks = dir.join("hooks");
+        fs::write(&hooks, hook_listing(dir, "")).unwrap();
         let log_text = log.display().to_string();
         let bin_text = bin.display().to_string();
         let seams = Seams::resolving(|name| {
             let script = format!("{bin_text}/{name}");
-            let body = format!("#!/bin/sh\necho \"{name} $*\" >> {log_text}\ncase \"$*\" in\ninfo*) echo {graph};;\n*\"worktree add\"*) mkdir -p \"$6\";;\n*list-panes*) echo health;;\n*rev-parse*) echo {SHA};;\n\"rune task\"*|\"rune for-labels\"*) echo builder;;\n\"rune reactive\"*) echo czar;;\n\"rune partitions\"*) printf 'plan\\\\tpoison\\\\n';;\nesac\nexit 0\n", SHA = "c".repeat(40), graph = graph.display());
+            let body = format!("#!/bin/sh\necho \"{name} $*\" >> {log_text}\ncase \"$*\" in\ninfo*) echo {graph};;\n*\"worktree add\"*) mkdir -p \"$6\";;\n*list-panes*) echo health;;\n*show-hooks*) cat {hooks};;\n*rev-parse*) echo {SHA};;\n\"rune task\"*|\"rune for-labels\"*) echo builder;;\n\"rune reactive\"*) echo czar;;\n\"rune partitions\"*) printf 'plan\\\\tpoison\\\\n';;\nesac\nexit 0\n", SHA = "c".repeat(40), graph = graph.display(), hooks = hooks.display());
             testkit::write_exe(&script, &body);
             Ok(script)
         })
@@ -3633,7 +3647,16 @@ mod tests {
         let mut cfg = test_config();
         cfg.seams = seams;
         cfg.host = host;
+        cfg.spira_run = dir.to_path_buf();
         (cfg, log)
+    }
+
+    /// What real tmux prints for the change hooks under `run`, all but `without` set.
+    fn hook_listing(run: &Path, without: &str) -> String {
+        ["session-closed", "session-renamed", "window-unlinked", "after-set-option", "window-layout-changed"]
+            .iter()
+            .map(|h| if *h == without { format!("{h}\n") } else { format!("{h}[0] run-shell -b \"touch {}/cockpit.moved\"\n", run.display()) })
+            .collect()
     }
 
     fn launched(log: &Path, program: &str) -> usize {
@@ -3667,8 +3690,8 @@ mod tests {
         }
         let seen = launches(&log);
         assert_eq!(launched(&log, "git"), 1, "one peel for the one tag sha, never again: {seen}");
-        assert_eq!(launched(&log, "tmux"), cfg.cockpit_sessions.len() + 2, "one look at the sessions and the panes, on the first tick only: {seen}");
-        assert_eq!(seen.lines().count(), 1 + cfg.cockpit_sessions.len() + 2, "no strand, spira-claim or bead launch: {seen}");
+        assert_eq!(launched(&log, "tmux"), cfg.cockpit_sessions.len() + 3, "one look at the sessions, the panes and the hooks, on the first tick only: {seen}");
+        assert_eq!(seen.lines().count(), 1 + cfg.cockpit_sessions.len() + 3, "no strand, spira-claim or bead launch: {seen}");
 
         let oracle_dir = scratch_dir("quiet-oracle");
         let (bare, log) = tripwired(&oracle_dir, None);
@@ -3696,7 +3719,7 @@ mod tests {
     /// A `tmux` whose `has-session` fails for the session named in `gone`.
     fn tmux_missing(dir: &Path, log: &Path) -> (String, PathBuf) {
         let (script, gone) = (dir.join("tmux-gone"), dir.join("gone"));
-        let body = format!("#!/bin/sh\necho \"tmux $*\" >> {}\ncase \"$*\" in\n*list-panes*) echo health;;\nhas-session*) [ \"$3\" != \"=$(cat {} 2>/dev/null)\" ];;\nesac\n", log.display(), gone.display());
+        let body = format!("#!/bin/sh\necho \"tmux $*\" >> {}\ncase \"$*\" in\n*list-panes*) echo health;;\n*show-hooks*) cat {};;\nhas-session*) [ \"$3\" != \"=$(cat {} 2>/dev/null)\" ];;\nesac\n", log.display(), dir.join("hooks").display(), gone.display());
         testkit::write_exe(&script, &body);
         (script.display().to_string(), gone)
     }
@@ -3709,7 +3732,7 @@ mod tests {
         let (tmux, gone) = tmux_missing(&dir, &log);
         cfg.seams.tmux = tmux;
         let mut cfg = cfg.with_memo(Arc::default());
-        let one_look = cfg.cockpit_sessions.len() + 2;
+        let one_look = cfg.cockpit_sessions.len() + 3;
         for tick in 0..30 {
             cfg.now_secs = tick * 60;
             assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
@@ -3732,6 +3755,42 @@ mod tests {
             assert!(matches!(observe_cockpit(&down).raw, RawStatus::Gap { observed, .. } if observed == "no server"));
         }
         assert_eq!(launches(&log), "", "a server the host knows is down needs no tmux to say so");
+    }
+
+    #[test_id(txpwfgd)]
+    #[test]
+    fn a_change_that_ends_no_process_is_seen_when_the_change_stamp_moves() {
+        let dir = scratch_dir("cockpit-moved");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let (tmux, gone) = tmux_missing(&dir, &log);
+        cfg.seams.tmux = tmux;
+        let cfg = cfg.with_memo(Arc::default());
+        assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
+        let held = launched(&log, "tmux");
+        assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
+        assert_eq!(launched(&log, "tmux"), held, "held under an unmoved server and stamp");
+
+        fs::write(&gone, "hunk").unwrap();
+        fs::write(dir.join("cockpit.moved"), "").unwrap();
+        let raw = observe_cockpit(&cfg).raw;
+        assert!(matches!(&raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing"), "{raw:?}");
+    }
+
+    #[test_id(tuvdxmv)]
+    #[test]
+    fn a_server_without_a_change_hook_is_a_gap_for_ensure_and_is_never_held() {
+        let dir = scratch_dir("cockpit-hookless");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let (tmux, _gone) = tmux_missing(&dir, &log);
+        cfg.seams.tmux = tmux;
+        let cfg = cfg.with_memo(Arc::default());
+        fs::write(dir.join("hooks"), hook_listing(&dir, "session-closed")).unwrap();
+        for looks in 1..=2 {
+            let check = observe_cockpit(&cfg);
+            assert!(matches!(&check.raw, RawStatus::Gap { desired, observed, .. } if desired == "cockpit change hooks" && observed == "hook session-closed missing"), "{:?}", check.raw);
+            assert!(matches!(&check.remedy, Remedy::Command { program, args } if *program == cfg.seams.layout && args == &["ensure"]));
+            assert_eq!(launched(&log, "tmux"), looks * (cfg.cockpit_sessions.len() + 3), "{}", launches(&log));
+        }
     }
 
     #[test_id(t512kpb)]
