@@ -117,7 +117,12 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     let slowest = shapes.iter().filter(|s| !is_cut(&s.shape)).max_by_key(|s| s.max());
     let worst = shapes.iter().map(Shape::max).max().unwrap_or(0);
     let hits: usize = shapes.iter().map(Shape::count).sum();
-    let mut body = String::from("The lifecycle store is responding slowly. One incident covers every statement seen slow; the shapes are listed as evidence.\n\n");
+    let only_cuts = shapes.iter().all(|s| is_cut(&s.shape));
+    let mut body = String::from(if only_cuts {
+        "Requests were abandoned at the server's request deadline. No statement was logged as slow in this window.\n\n"
+    } else {
+        "The lifecycle store is responding slowly. One incident covers every statement seen slow; the shapes are listed as evidence.\n\n"
+    });
     let wal: Vec<&Shape> = shapes.iter().filter(|s| is_wal(&s.shape)).collect();
     if !wal.is_empty() {
         body.push_str(&format!(
@@ -126,7 +131,7 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         ));
     } else if contended {
         body.push_str("Verdict: host contention. A connection handshake or transaction start has no plan and no index, and it was slow in the same window, so the latency is the host (process churn, CPU or memory pressure), not any one query. Do not tune indexes; find what is loading the box.\n\n");
-    } else if shapes.iter().all(|s| is_cut(&s.shape)) {
+    } else if only_cuts {
         body.push_str("Verdict: abandoned at the deadline.\n\n");
     } else {
         let scope = if shapes.iter().any(|s| is_cut(&s.shape)) { " For the shapes other than REQUEST-CUT:" } else { "" };
@@ -240,7 +245,7 @@ mod tests {
         for want in ["DEADLINE CUT: content:list", "Verdict: abandoned at the deadline", "content:list", "spira-runtime", "shape: REQUEST-CUT"] {
             assert!(got.contains(want), "{want} missing from {got}");
         }
-        for never in ["query-attributable", "fix its plan", "SLOW STORE"] {
+        for never in ["query-attributable", "fix its plan", "SLOW STORE", "responding slowly"] {
             assert!(!got.contains(never), "{never} in {got}");
         }
     }
