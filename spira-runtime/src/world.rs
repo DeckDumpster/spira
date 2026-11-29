@@ -1150,7 +1150,7 @@ impl World {
         };
         let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), self.home_repo.clone())]);
         let reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
-        reg.names().into_iter().map(|name| Repo { path: reg.root(&name).unwrap_or_default(), name, error: String::new() }).collect()
+        reg.names().into_iter().map(|name| Repo { path: reg.root(&name).unwrap_or_default(), name, ..Repo::default() }).collect()
     }
 
     /// A git re-read is spent only while less than half the observe bound is gone, so the store

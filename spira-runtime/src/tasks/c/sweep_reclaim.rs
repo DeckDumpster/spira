@@ -4,7 +4,7 @@
 //! its Acceptance section is the test file `tests/it/task_c_sweep_reclaim.rs`.
 //!
 //! Three lossless clean-ups, nothing else: the sccache store is trimmed to its cap, idle top-level tmp
-//! directories are reaped, and git maintenance runs on each mapped repo. Build-target directories and
+//! directories are reaped, and git maintenance runs on each mapped repo with a backlog. Build-target directories and
 //! free space belong to `sweep.target` and the reconciler's disk remedy; this task does not react to them.
 //!
 //! ## Tick
@@ -16,7 +16,9 @@
 //! ## Observe
 //!
 //! `sweep.reclaim.observe` (class `host`, deadline 120 s). Snapshot:
-//! `{repos:[{name, path, error}], cache:[{mtime, bytes, path}], tmp:[{path, bytes, age, verdict}]}`.
+//! `{repos:[{name, path, error, backlog}], cache:[{mtime, bytes, path}], tmp:[{path, bytes, age, verdict}]}`.
+//! - `backlog` is `{loose, unindexed_packs}`, read from the repo's object directory in this process
+//!   (`reclaim::git_backlog`), or null when the row has an `error` or the directory cannot be read.
 //! - `cache` is the file list under the cache dir, leaving out `.tmp` files younger than 1 h
 //!   (`reclaim::cache_files`).
 //! - `tmp` is `reclaim::tmp_plan(tmp_root, uid, now, tmp_idle, held)`: the top-level directories of
@@ -32,7 +34,9 @@
 //!
 //! 1. One `remove_tmp` per `Reclaim` tmp candidate, whatever the free space: a tmpfs costs RAM before it
 //!    costs space.
-//! 2. One `maintain` per row of the repo map.
+//! 2. One `maintain` per row of the repo map that has an `error`, an unknown backlog, at least 100 loose
+//!    objects, or at least 10 packs newer than its `multi-pack-index` (what `git maintenance run --auto`
+//!    asks for at git's defaults).
 //! 3. If the cache total is over the cap (`SPIRA_RECLAIM_CACHE_CAP_GIB`), one `trim_cache` for the oldest
 //!    files until the total is under it (`reclaim::trim_selection`).
 //!
@@ -55,7 +59,7 @@
 //!
 //! ## Silence
 //!
-//! An idle tick issues the observe probe and, apart from the maintenance leg, emits nothing.
+//! An idle tick issues the observe probe and nothing else.
 //!
 //! ## Pinned keys
 //!
@@ -85,6 +89,10 @@ pub const EFFECTS: &[&str] = &[OBSERVE, TRIM_CACHE, MAINTAIN, REMOVE_TMP];
 /// The only git maintenance tasks ever run: both lossless, neither prunes reachable history.
 pub const MAINTAIN_ARGS: &[&str] = &["maintenance", "run", "--task=loose-objects", "--task=incremental-repack"];
 const MAINTAIN_DEADLINE_MS: u64 = 600_000;
+/// git's default for `maintenance.loose-objects.auto`.
+const LOOSE_OBJECTS_AUTO: u64 = 100;
+/// git's default for `maintenance.incremental-repack.auto`.
+const INCREMENTAL_REPACK_AUTO: u64 = 10;
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_RECLAIM_SECS";
 pub const CACHE_DIR_KEY: &str = "SPIRA_RECLAIM_CACHE_DIR";
@@ -133,12 +141,28 @@ pub struct Repo {
     pub path: String,
     /// Set when the row could not be read; the effect reports it instead of maintaining.
     pub error: String,
+    /// `None` when unknown.
+    pub backlog: Option<Backlog>,
+}
+
+/// `reclaim::Backlog` as the snapshot carries it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backlog {
+    pub loose: u64,
+    pub unindexed_packs: u64,
+}
+
+impl Repo {
+    /// An unknown backlog is maintained, so git itself reports what is wrong with the row.
+    fn needs_maintenance(&self) -> bool {
+        !self.error.is_empty() || self.backlog.is_none_or(|b| b.loose >= LOOSE_OBJECTS_AUTO || b.unindexed_packs >= INCREMENTAL_REPACK_AUTO)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
-    /// Every registered checkout; each gets one [`MAINTAIN`] per pass.
+    /// Every registered checkout; each with something to maintain gets one [`MAINTAIN`] per pass.
     pub repos: Vec<Repo>,
     pub cache: Vec<CacheFile>,
     /// Top-level directories of the tmp root, oldest first.
@@ -198,7 +222,7 @@ pub fn plan(cfg: &Cfg, snap: &Snapshot) -> Result<Vec<Act>, String> {
     for c in snap.tmp.iter().filter(|c| c.verdict == Verdict::Reclaim) {
         acts.push(act(REMOVE_TMP, format!("{}:{}", c.path, c.age), c.path.clone(), 300_000));
     }
-    for r in &snap.repos {
+    for r in snap.repos.iter().filter(|r| r.needs_maintenance()) {
         acts.push(act(MAINTAIN, format!("maintain:{}", r.name), serde_json::to_string(r).map_err(|e| e.to_string())?, MAINTAIN_DEADLINE_MS));
     }
     let files: Vec<(u64, u64, String)> = snap.cache.iter().map(|f| (f.mtime, f.bytes, f.path.clone())).collect();
@@ -283,7 +307,10 @@ fn to_candidates(planned: Vec<reclaim::Candidate>) -> Vec<Candidate> {
 }
 
 /// The runner of [`OBSERVE`]: the host's facts, read in this process.
-pub fn observe(p: &Pinned, proc_root: &std::path::Path, repos: Vec<Repo>) -> Result<String, String> {
+pub fn observe(p: &Pinned, proc_root: &std::path::Path, mut repos: Vec<Repo>) -> Result<String, String> {
+    for r in &mut repos {
+        r.backlog = Some(&r.path).filter(|_| r.error.is_empty()).and_then(|path| reclaim::git_backlog(std::path::Path::new(path)).ok()).map(|b| Backlog { loose: b.loose, unindexed_packs: b.unindexed_packs });
+    }
     let now = epoch_now();
     let held = reclaim::held_paths(proc_root);
     let tmp = p.tmp_root.as_deref().map(|r| to_candidates(reclaim::tmp_plan(r, reclaim::own_uid(), now, p.tmp_idle_secs, &held))).unwrap_or_default();

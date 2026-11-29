@@ -221,3 +221,100 @@ fn a_fresh_maintenance_lock_is_an_error_naming_the_repo_and_is_left_alone() {
     assert!(err.starts_with("alpha (") && err.contains("is held"), "{err}");
     assert!(lock.exists());
 }
+
+/// What the real runner reports for one mapped repo, with an empty tmp root and no cache.
+fn observed(scratch: &std::path::Path, name: &str, repo: &std::path::Path) -> String {
+    let (tmp, proc_root) = (scratch.join("tmp"), scratch.join("proc"));
+    for d in [&tmp, &proc_root] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let pinned = task::Pinned { cache_dir: None, tmp_root: Some(tmp), tmp_idle_secs: 6 * 3_600 };
+    task::observe(&pinned, &proc_root, vec![serde_json::from_str(&input(name, repo)).unwrap()]).unwrap()
+}
+
+fn decided(world: &str) -> (Carry, Vec<spira_runtime::tasks::b::kit::Act>) {
+    let h = t::handler::<H>(SET);
+    let observing = Carry { phase: Phase::Observing, ..Carry::default() };
+    task::decide(&h.cfg, &observing, &Input::Observed(serde_json::from_str(world).unwrap()), HOUR).unwrap()
+}
+
+fn maintain_keys(world: &str) -> Vec<String> {
+    let acts = decided(world).1;
+    assert!(acts.iter().all(|a| a.name == task::MAINTAIN), "{:?}", names(&acts));
+    acts.into_iter().map(|a| a.key).collect()
+}
+
+/// 5 blobs, a tree and a commit in one pack, nothing loose.
+fn packed_repo(dir: &std::path::Path) {
+    repo_with_loose_blobs(dir, 5);
+    git(dir, &["repack", "-adq"]);
+    assert_eq!(loose(dir), 0);
+}
+
+#[test_id(t3cpy5h)]
+#[test]
+fn a_repo_with_no_backlog_plans_no_maintenance_and_leaves_the_carry_idle() {
+    let d = testkit::TempDir::new("reclaim-idle");
+    let repo = d.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    packed_repo(&repo);
+    let (carry, acts) = decided(&observed(d.path(), "alpha", &repo));
+    assert_eq!(names(&acts), Vec::<&str>::new());
+    assert_eq!(carry, Carry::default());
+}
+
+#[test_id(tykthmk)]
+#[test]
+fn a_whole_idle_pass_is_the_probe_alone() {
+    let d = testkit::TempDir::new("reclaim-idle-pass");
+    let repo = d.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    packed_repo(&repo);
+    let world = observed(d.path(), "alpha", &repo);
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::MAINTAIN, |_| Ok("maintained".into()));
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+    r.run_until_idle().unwrap();
+    let asked: Vec<String> = r.requested().iter().map(|q| q.name.clone()).collect();
+    assert_eq!(asked, [task::OBSERVE], "{asked:?}");
+}
+
+#[test_id(t6h9njo)]
+#[test]
+fn a_repo_with_a_loose_object_backlog_is_still_maintained() {
+    let d = testkit::TempDir::new("reclaim-backlog");
+    let repo = d.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    repo_with_loose_blobs(&repo, 200);
+    assert_eq!(maintain_keys(&observed(d.path(), "alpha", &repo)), ["maintain:alpha"]);
+}
+
+#[test_id(ti3woli)]
+#[test]
+fn ten_packs_newer_than_the_multi_pack_index_are_still_maintained() {
+    let d = testkit::TempDir::new("reclaim-packs");
+    let repo = d.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    for i in 0..10 {
+        let f = d.path().join("blob");
+        std::fs::write(&f, format!("pack {i}\n")).unwrap();
+        let sha = git(&repo, &["hash-object", "-w", f.to_str().unwrap()]);
+        git(&repo, &["update-ref", &format!("refs/tags/t{i}"), &sha]);
+        git(&repo, &["repack", "-dq"]);
+    }
+    assert_eq!(maintain_keys(&observed(d.path(), "alpha", &repo)), ["maintain:alpha"], "with no multi-pack-index");
+    git(&repo, &["multi-pack-index", "write"]);
+    assert_eq!(maintain_keys(&observed(d.path(), "alpha", &repo)), Vec::<String>::new(), "every pack is indexed");
+    // git writes the index read-only; setting its time needs only ownership.
+    let midx = std::fs::File::open(repo.join(".git/objects/pack/multi-pack-index")).unwrap();
+    midx.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3_600)).unwrap();
+    assert_eq!(maintain_keys(&observed(d.path(), "alpha", &repo)), ["maintain:alpha"], "every pack is newer than the index");
+}
+
+#[test_id(tx4i77h)]
+#[test]
+fn a_row_whose_object_directory_cannot_be_read_is_still_maintained() {
+    let d = testkit::TempDir::new("reclaim-unreadable");
+    assert_eq!(maintain_keys(&observed(d.path(), "ghost", std::path::Path::new("nowhere"))), ["maintain:ghost"]);
+}
