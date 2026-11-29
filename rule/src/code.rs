@@ -680,7 +680,9 @@ pub fn book_dir() -> Result<std::path::PathBuf, String> {
 
 /// Paths, relative to `wiki`, under `rel` that git sees as added, modified or deleted.
 pub fn changed_paths(wiki: &Path, rel: &str) -> Result<Vec<String>, String> {
+    // A status killed at its deadline while refreshing the index would orphan index.lock.
     let out = spira_config::bounded::bounded("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(wiki)
         .args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])
