@@ -584,8 +584,7 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
     let dir = require_mailbox(env, mailbox)?;
 
     let path = if let Some(msg) = msg {
-        let candidates = [dir.join("new").join(msg), dir.join("cur").join(msg)];
-        candidates.into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(&dir, msg)).ok_or_else(|| format!("{msg}: not found"))?
+        maildir::find_message(&dir, msg).ok_or_else(|| format!("{msg}: not found"))?
     } else {
         let mut oldest: Option<(u64, PathBuf)> = None;
         for c in maildir::sorted_entries(&dir.join("new")) {
@@ -598,26 +597,8 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
     };
 
     let content = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    mark_seen(&dir, &path).map_err(|e| format!("cannot mark {} read: {e}", path.display()))?;
+    maildir::mark_seen(&dir, &path).map_err(|e| format!("cannot mark {} read: {e}", path.display()))?;
     Ok(content)
-}
-
-/// Moves `path` into `cur/` carrying the maildir `S` flag, so `is_unread`, `count` and
-/// `unread-age` agree it was read. Returns the new path.
-fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let Some(name) = path.file_name().and_then(|f| f.to_str()) else { return Ok(path.to_path_buf()) };
-    let new_name = maildir::add_flag(name, 'S').unwrap_or_else(|| name.to_string());
-    let dest = dir.join("cur").join(new_name);
-    if dest == path {
-        return Ok(dest);
-    }
-    fs::rename(path, &dest).map_err(|e| e.to_string())?;
-    Ok(dest)
-}
-
-fn find_in_cur(dir: &Path, msgid: &str) -> Option<PathBuf> {
-    let prefix = format!("{msgid}:");
-    maildir::sorted_entries(&dir.join("cur")).into_iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&prefix)))
 }
 
 pub fn count(env: &Env, mailbox: &str) -> Result<usize, String> {
@@ -644,10 +625,9 @@ pub fn done(env: &Env, mailbox: &str, msgid: &str, note: Option<&str>) -> Result
     }
     let dir = require_mailbox(env, mailbox)?;
 
-    let found = [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(&dir, msgid));
-    let mut path = found.ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
+    let mut path = maildir::find_message(&dir, msgid).ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
 
-    path = mark_seen(&dir, &path).map_err(|e| format!("cannot move to cur: {e}"))?;
+    path = maildir::mark_seen(&dir, &path).map_err(|e| format!("cannot move to cur: {e}"))?;
 
     if let Some(base) = path.file_name().and_then(|f| f.to_str()) {
         if let Some(new_name) = maildir::add_flag(base, 'R') {
@@ -677,7 +657,7 @@ pub fn archive(env: &Env, mailbox: &str, msgid: &str, why: &str, actor: &str) ->
         return Err("--why <text> is required: an archive by hand records who and why".to_string());
     }
     let dir = require_mailbox(env, mailbox)?;
-    let path = [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(&dir, msgid)).ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
+    let path = maildir::find_message(&dir, msgid).ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
     let name = path.file_name().map(|f| f.to_owned()).ok_or_else(|| format!("{msgid}: not a message"))?;
     tidy::archive(&env.mail_root, std::slice::from_ref(&path))?;
     let dest = env.mail_root.join("archive").join("cur").join(name);

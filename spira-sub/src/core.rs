@@ -198,6 +198,8 @@ pub struct Out {
     pub warning: Option<String>,
     /// The state lines among `lines`.
     pub owed: Owed,
+    /// The topics whose values an ack has just confirmed as given.
+    pub given: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -925,6 +927,7 @@ impl Core {
                     return true;
                 }
                 delivered.insert(topic.clone(), std::mem::take(digest));
+                out.given.push(topic.clone());
                 out.changed = true;
                 false
             });
@@ -1639,6 +1642,20 @@ mod tests {
         assert_eq!(acked.unsubscribe, ["bead/+/state"]);
         assert!(acked.changed && c.saved().subs.is_empty() && c.unacked() == 0, "{acked:?}");
         assert_eq!(c.ack(only_seq(&sent)), Out::default(), "an ack counts once");
+    }
+
+    #[test_id(t9zzws5)]
+    #[test]
+    fn an_ack_names_exactly_the_topics_its_line_gave() {
+        let (mut c, _) = core();
+        c.add("bead/+/state", "", false, Mode::Acking).unwrap();
+        let first = say_acking(&mut c, "bead/sp-a/state", json!({"state": "LANDED"}));
+        let second = say_acking(&mut c, "bead/sp-b/state", json!({"state": "LANDED"}));
+
+        assert_eq!(c.ack(only_seq(&second)).given, ["bead/sp-b/state"]);
+        assert_eq!(c.ack(only_seq(&first)).given, ["bead/sp-a/state"]);
+        assert!(c.ack(only_seq(&first)).given.is_empty(), "an ack counts once");
+        assert!(c.ack(9_999).given.is_empty(), "no such line");
     }
 
     #[test_id(tsq80ao)]

@@ -1449,6 +1449,24 @@ fn the_concierges_channel_is_refused_by_name_when_the_transcript_root_is_not_con
     assert!(out.status.code() == Some(2) && err.to_ascii_lowercase().contains("token_projects"), "{:?} {err}", out.status.code());
 }
 
+#[test_id(tjrfzdj)]
+#[test]
+fn run_is_refused_by_name_when_a_key_that_files_acked_mail_is_not_configured() {
+    let broker = Broker::up();
+    for key in ["mail", "mail_readers"] {
+        let world = World::new(broker.socket());
+        let (_, toml) = world.env.iter().find(|(name, _)| *name == "SPIRA_TOML").unwrap();
+        spira_config::unset_paths_in_file(Path::new(toml), &[&format!("spira.{key}")]).unwrap();
+        // Held here, so a `run` that did not refuse exits on it instead of serving for ever.
+        std::fs::create_dir_all(world.dir.join("c")).unwrap();
+        let _held = strand::state::try_lock(&world.dir.join("c/concierge.lock")).unwrap().expect("the lock is free");
+
+        let (code, _, err) = world.call(&["run", "--as", "concierge"]);
+
+        assert!(code == Some(2) && err.contains(&format!("cannot resolve SPIRA_{}:", key.to_ascii_uppercase())), "{key}: {code:?} {err}");
+    }
+}
+
 const READING_TOPIC: &str = "subscriber/concierge/reading";
 const FIFTEEN_MINUTES_MS: u64 = 15 * 60 * 1000;
 
@@ -1461,7 +1479,7 @@ impl World {
     /// with the test process.
     fn run_in_process(&self, broker: &Path, clock: &VirtualClock) {
         let mut watching = Subscriber::to(broker, &["subscriber/concierge"]);
-        let options = spira_sub::run::Options { name: "concierge".into(), broker: broker.to_path_buf(), control_dir: self.dir.join("c"), clock: Arc::new(clock.clone()), metrics: None };
+        let options = spira_sub::run::Options { name: "concierge".into(), broker: broker.to_path_buf(), control_dir: self.dir.join("c"), clock: Arc::new(clock.clone()), metrics: None, seen: spira_sub::run::Seen { mail_root: self.dir.join("mail"), mailboxes: Vec::new() } };
         std::thread::spawn(move || spira_sub::run::run(options));
         until(&mut watching, "up");
     }

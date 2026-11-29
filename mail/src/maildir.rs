@@ -121,6 +121,48 @@ pub fn add_flag(filename: &str, flag: char) -> Option<String> {
     }
 }
 
+/// Moves `path` into `cur/` carrying the maildir `S` flag, so `is_unread`, `count` and
+/// `unread-age` agree it was read. Returns the new path.
+pub fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let Some(name) = path.file_name().and_then(|f| f.to_str()) else { return Ok(path.to_path_buf()) };
+    let new_name = add_flag(name, 'S').unwrap_or_else(|| name.to_string());
+    let dest = dir.join("cur").join(new_name);
+    if dest == path {
+        return Ok(dest);
+    }
+    fs::rename(path, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// The message `msgid` where it now lies: `new/<id>`, `cur/<id>` or `cur/<id>:2,*`.
+pub fn find_message(dir: &Path, msgid: &str) -> Option<PathBuf> {
+    [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(dir, msgid))
+}
+
+fn find_in_cur(dir: &Path, msgid: &str) -> Option<PathBuf> {
+    let prefix = format!("{msgid}:");
+    sorted_entries(&dir.join("cur")).into_iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&prefix)))
+}
+
+/// [`mark_seen`] on the message `msgid`; `None` when the mailbox does not hold it.
+pub fn mark_seen_by_id(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    find_message(dir, id).map(|path| mark_seen(dir, &path)).transpose()
+}
+
+/// The mailboxes registered in `readers` (`SPIRA_MAIL_READERS`: `<mailbox>=<wake command>`, one
+/// per line, `#` comments), in the order given.
+pub fn reader_mailboxes(readers: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for line in readers.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let Some((mailbox, _)) = line.split_once('=') else { continue };
+        let mailbox = mailbox.trim();
+        if !mailbox.is_empty() && !out.iter().any(|m| m == mailbox) {
+            out.push(mailbox.to_string());
+        }
+    }
+    out
+}
+
 /// Directory entries, sorted by filename — the ordering a bash glob (`for f in "$d"/*`)
 /// produces, which `list`/`read`/`tidy`'s dedup all rely on implicitly.
 pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
@@ -217,6 +259,39 @@ mod tests {
         assert!(is_unread(Path::new("m/box/cur/123:2,R"))); // R but no S
         assert!(!is_unread(Path::new("m/box/cur/123:2,S")));
         assert!(!is_unread(Path::new("m/box/cur/123:2,RS")));
+    }
+
+    #[test_id(t6b8zvv)]
+    #[test]
+    fn mark_seen_by_id_files_the_message_wherever_it_lies() {
+        let d = testkit::TempDir::new("mail-seen-by-id");
+        for (at, want) in [("new/m", "cur/m:2,S"), ("cur/m", "cur/m:2,S"), ("cur/m:2,R", "cur/m:2,RS"), ("cur/m:2,S", "cur/m:2,S")] {
+            let dir = d.path().join(at.replace('/', "-"));
+            mail_ensure(&dir).unwrap();
+            fs::write(dir.join(at), "msg").unwrap();
+            assert_eq!(mark_seen_by_id(&dir, "m"), Ok(Some(dir.join(want))), "{at}");
+            assert!(dir.join(want).is_file(), "{at}");
+            assert_eq!(dir.join(at).exists(), at == want, "{at}");
+        }
+    }
+
+    #[test_id(t4r58wx)]
+    #[test]
+    fn mark_seen_by_id_answers_none_for_a_message_the_mailbox_does_not_hold() {
+        let d = testkit::TempDir::new("mail-seen-missing");
+        let dir = d.path().join("box");
+        mail_ensure(&dir).unwrap();
+        fs::write(dir.join("new/other"), "msg").unwrap();
+        fs::write(dir.join("new/m"), "msg").unwrap();
+        assert!(matches!(mark_seen_by_id(&dir, "m"), Ok(Some(_))), "positive control");
+        assert_eq!(mark_seen_by_id(&dir, "gone"), Ok(None));
+        assert!(dir.join("new/other").is_file());
+    }
+
+    #[test_id(t9983yl)]
+    #[test]
+    fn reader_mailboxes_are_the_registered_names_in_order_once_each() {
+        assert_eq!(reader_mailboxes("# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n =blank\n"), ["concierge", "ops"]);
     }
 
     #[test_id(txpr0qy)]
