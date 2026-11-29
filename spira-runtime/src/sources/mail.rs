@@ -1,6 +1,7 @@
 //! The real `mail.arrived` source (`tasks::g::mail_arrived`): watches on `<mailbox>/new` and
 //! `<mailbox>/cur` per registered reader, a catch-up submit per mailbox already holding unread
-//! mail, then one submit per wait that saw unread mail arrive. Replaces the watch half of `spira/spira-mail-deliver.sh`.
+//! mail, then one submit per wait that saw unread mail arrive. Replaces the watch half of
+//! `spira/spira-mail-deliver.sh`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -57,7 +58,8 @@ async fn add(watch: &Arc<tokio::sync::Mutex<Box<dyn Watch>>>, dir: PathBuf) -> R
 
 /// Runs the source over `mailboxes` on `watch` until `tx` closes. A mailbox whose `new/` cannot
 /// be watched is said once on stderr and left out; the rest are still watched. One whose `cur/`
-/// cannot be watched is said once and keeps its `new/`. A full channel holds this source at its send; arrivals wait in the watch.
+/// cannot be watched is said once and keeps its `new/`. A full channel holds this source at its
+/// send; arrivals wait in the watch.
 pub async fn run(mailboxes: &[(String, PathBuf)], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
     if tx.is_closed() {
         return;
@@ -181,8 +183,7 @@ mod tests {
     fn full_mailbox(tag: &str) -> (testkit::TempDir, PathBuf) {
         let dir = testkit::TempDir::new(tag);
         let ops = dir.path().join("ops");
-        std::fs::create_dir_all(ops.join("new")).unwrap();
-        std::fs::create_dir_all(ops.join("cur")).unwrap();
+        mail::maildir::mail_ensure(&ops).unwrap();
         (dir, ops)
     }
 
@@ -251,5 +252,21 @@ mod tests {
         h.await.unwrap();
         assert_arrival(&got, "mail.arrived/ops/2", true);
         assert!(extra.is_err(), "the seen rename submitted nothing");
+    }
+
+    #[test_id(tcvvj1y)]
+    #[tokio::test]
+    async fn seen_mail_already_in_cur_is_not_caught_up() {
+        let (_dir, ops) = full_mailbox("mail-arrived-cur-seen-catch-up");
+        file_mail(&ops, "cur/m0:2,S", "event");
+        let (mut rx, waiting, h) = start(&ops);
+        waiting.await.expect("the source caught up and waits");
+        let caught_up = rx.try_recv();
+        file_mail(&ops, "new/m1", "note");
+        let got = rx.recv().await.expect("the delivery");
+        drop(rx);
+        h.await.unwrap();
+        assert!(caught_up.is_err(), "seen mail submitted nothing");
+        assert_arrival(&got, "mail.arrived/ops/1", false);
     }
 }
