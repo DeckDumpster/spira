@@ -79,7 +79,9 @@ could have been given hours earlier.
 
 You hold one stream, `spira-sub follow --as concierge`, started once as a long-running
 background reader (again only after a compaction or when it was lost: it sends only values not
-yet delivered, so read current state with your tools). Each line is `[sub:<id>] <topic> <fields> — <note>`. Change what it carries with
+yet delivered, so read current state with your tools). Each line is `[sub:<id>] <topic> <fields> — <note>`,
+except `[publisher] <topic> <fields> — blinds <id> …`: a publisher those subscriptions depend on
+went (`state=gone`) or came back (`state=up`). Change what it carries with
 commands, never by starting or stopping a background task:
 
 ```

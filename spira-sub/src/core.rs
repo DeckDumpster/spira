@@ -246,8 +246,21 @@ fn key_ordered(value: &Value) -> Value {
     }
 }
 
+/// Of what makes `value` the same value of `topic` as another.
+fn digest(topic: &str, value: &Value) -> String {
+    let identity = topics::identity(topic);
+    match value {
+        Value::Object(map) if !identity.is_empty() => {
+            let mut same = map.clone();
+            same.retain(|key, _| identity.contains(&key.as_str()));
+            whole_digest(&Value::Object(same))
+        }
+        _ => whole_digest(value),
+    }
+}
+
 /// Of the value as the reader is shown it, so one that prints the same line is no news.
-fn digest(value: &Value) -> String {
+fn whole_digest(value: &Value) -> String {
     let mut shown = key_ordered(value);
     if let Value::Object(map) = &mut shown {
         map.retain(|_, v| !v.is_null());
@@ -281,35 +294,58 @@ impl Sub {
     /// Whether `value` is the one last sent here, acked or still waiting to be.
     fn already_given(&self, topic: &str, value: &Value) -> bool {
         let last = self.unacked_given.get(topic).map(|(_, digest)| digest).or_else(|| self.entry.delivered.get(topic));
-        last == Some(&digest(value))
+        // A set file may still hold the digest of the whole value.
+        last.is_some_and(|last| *last == digest(topic, value) || *last == whole_digest(value))
     }
 
-    /// The line `seq` for `topic` = `value`, unless it is the state value last sent here or this
-    /// subscription is waiting to be spent. With [`Core::ack`], the one place a value counts as
-    /// given.
+    /// Rewrites what is held of a value just found already given: left as a whole-value digest,
+    /// it would make that value news once a republish left a field out.
+    fn redigest(&mut self, topic: &str, value: &Value, out: &mut Out) {
+        let Some(held) = self.entry.delivered.get_mut(topic) else { return };
+        let now = digest(topic, value);
+        if *held != now {
+            *held = now;
+            out.changed = true;
+        }
+    }
+
+    /// Whether the line `seq` is to carry `topic` = `value` here, and why if it is state: not
+    /// the state value last sent here, nor while this subscription waits to be spent. With
+    /// [`Core::ack`], the one place a value counts as given.
     #[allow(clippy::too_many_arguments)]
-    fn deliver(&mut self, topic: &str, value: &Value, state: bool, now: u64, mode: Mode, seq: u64, out: &mut Out) -> Option<String> {
+    fn give(&mut self, topic: &str, value: &Value, state: bool, now: u64, mode: Mode, seq: u64, out: &mut Out) -> Option<Option<Why>> {
         if self.spent_by.is_some() {
             return None;
         }
+        let mut why = None;
         if state {
             if self.already_given(topic, value) {
+                self.redigest(topic, value, out);
                 return None;
             }
             let held = self.entry.delivered.contains_key(topic) || self.unacked_given.contains_key(topic);
-            out.owed.count(self.forgotten.remove(topic).unwrap_or(if held { Why::Changed } else { Why::NeverAcked }));
+            why = Some(self.forgotten.remove(topic).unwrap_or(if held { Why::Changed } else { Why::NeverAcked }));
             if mode == Mode::Acking {
-                self.unacked_given.insert(topic.to_string(), (seq, digest(value)));
+                self.unacked_given.insert(topic.to_string(), (seq, digest(topic, value)));
                 // Which value the reader holds is unknown until the ack, so an older one kept
                 // here would silence a return to it.
                 out.changed |= self.entry.delivered.remove(topic).is_some();
             } else {
                 self.unacked_given.remove(topic);
-                self.entry.delivered.insert(topic.to_string(), digest(value));
+                self.entry.delivered.insert(topic.to_string(), digest(topic, value));
                 out.changed = true;
             }
         }
         self.last_fired_ms = Some(now);
+        Some(why)
+    }
+
+    /// This subscription's own line `seq`, when [`Sub::give`] says there is one.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver(&mut self, topic: &str, value: &Value, state: bool, now: u64, mode: Mode, seq: u64, out: &mut Out) -> Option<String> {
+        if let Some(why) = self.give(topic, value, state, now, mode, seq, out)? {
+            out.owed.count(why);
+        }
         Some(render::line(&self.entry.id, topic, value, &self.entry.note))
     }
 
@@ -358,24 +394,73 @@ impl Sub {
         }
     }
 
-    /// A line for each gone publisher the filter depends on but does not itself select.
-    #[allow(clippy::too_many_arguments)]
-    fn notify_gone(&mut self, publishers: &BTreeMap<String, Value>, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
-        let Some(filter) = self.entry.filter.clone() else { return };
-        for (topic, value) in publishers {
-            if is_gone(value) && !topics::filter_selects(&filter, topic) && depends_on(record, &filter, topic.trim_start_matches("publisher/")) {
-                let seq = ledger.next();
-                if let Some(line) = self.deliver(topic, value, true, now, mode, seq, out) {
-                    ledger.send(mode, now, seq, vec![self.entry.id.clone()], line, out);
-                }
-            }
-        }
-    }
-
     /// Ends the batch being gathered and returns what it held.
     fn take_pending(&mut self) -> BTreeMap<String, (Value, bool)> {
         self.due_ms = None;
         std::mem::take(&mut self.pending)
+    }
+}
+
+/// Sends the one presence line `seq` to the subscriptions it names, if it names any.
+#[allow(clippy::too_many_arguments)]
+fn say_presence(ledger: &mut Ledger, mode: Mode, now: u64, seq: u64, blinds: Vec<String>, topic: &str, value: &Value, out: &mut Out) {
+    if blinds.is_empty() {
+        return;
+    }
+    let text = render::presence_line(topic, value, &blinds.iter().map(String::as_str).collect::<Vec<_>>());
+    ledger.send(mode, now, seq, blinds, text, out);
+}
+
+/// Tells of the publisher gone at `topic`, once, each of `subs` that depends on it, does not
+/// itself select it and has not been told.
+#[allow(clippy::too_many_arguments)]
+fn tell_gone(subs: &mut [Sub], topic: &str, value: &Value, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
+    if mode == Mode::Nobody {
+        return;
+    }
+    let publisher = topic.trim_start_matches("publisher/");
+    let seq = ledger.next();
+    let mut blinds = Vec::new();
+    let mut first_why = None;
+    for sub in subs {
+        if !sub.filter().is_some_and(|f| !topics::filter_selects(f, topic) && depends_on(record, f, publisher)) {
+            continue;
+        }
+        let Some(why) = sub.give(topic, value, true, now, mode, seq, out) else { continue };
+        first_why = first_why.or(why);
+        blinds.push(sub.entry.id.clone());
+    }
+    // One line is one value owed, however many it names.
+    if let Some(why) = first_why {
+        out.owed.count(why);
+    }
+    say_presence(ledger, mode, now, seq, blinds, topic, value, out);
+}
+
+/// Tells those told that the publisher at `topic` went that it is back, whatever the record says
+/// by now, and makes its next going news. With no reader they stay told, so the next one hears.
+#[allow(clippy::too_many_arguments)]
+fn tell_back(subs: &mut [Sub], topic: &str, value: &Value, now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
+    if mode == Mode::Nobody {
+        return;
+    }
+    let seq = ledger.next();
+    let mut blinds = Vec::new();
+    for sub in subs {
+        let told = sub.entry.delivered.contains_key(topic) || sub.unacked_given.contains_key(topic);
+        if told && sub.filter().is_some_and(|f| !topics::filter_selects(f, topic)) {
+            sub.clear(topic, out);
+            sub.last_fired_ms = Some(now);
+            blinds.push(sub.entry.id.clone());
+        }
+    }
+    say_presence(ledger, mode, now, seq, blinds, topic, value, out);
+}
+
+/// [`tell_gone`] for each publisher known to be gone.
+fn tell_all_gone(subs: &mut [Sub], publishers: &BTreeMap<String, Value>, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
+    for (topic, value) in publishers.iter().filter(|(_, v)| is_gone(v)) {
+        tell_gone(subs, topic, value, record, now, mode, ledger, out);
     }
 }
 
@@ -417,13 +502,8 @@ impl Core {
     /// Tells each subscription of the gone publishers it depends on and has not been told of.
     pub fn gone_notices(&mut self, mode: Mode) -> Out {
         let mut out = Out::default();
-        if mode == Mode::Nobody {
-            return out;
-        }
         let now = self.now_ms();
-        for sub in &mut self.subs {
-            sub.notify_gone(&self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
-        }
+        tell_all_gone(&mut self.subs, &self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
         out
     }
 
@@ -495,11 +575,9 @@ impl Core {
         };
         let id = self.push(Some(filter.to_string()), None, note, once);
         let mut out = Out { changed: true, warning, ..Out::default() };
-        if mode != Mode::Nobody {
-            let now = self.now_ms();
-            let sub = self.subs.last_mut().expect("just pushed");
-            sub.notify_gone(&self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
-        }
+        let now = self.now_ms();
+        let just_pushed = self.subs.len() - 1;
+        tell_all_gone(&mut self.subs[just_pushed..], &self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
         self.subs.last_mut().expect("just pushed").entry.batch_s = batch_s;
         Ok((id, out))
     }
@@ -619,27 +697,29 @@ impl Core {
             self.current.insert(topic.to_string(), value.clone());
         }
         let now = self.now_ms();
+        if liveness {
+            if is_gone(&value) {
+                tell_gone(&mut self.subs, topic, &value, &self.topics, now, mode, &mut self.ledger, &mut out);
+            } else {
+                tell_back(&mut self.subs, topic, &value, now, mode, &mut self.ledger, &mut out);
+            }
+        }
         let mut spent = Vec::new();
         for (at, sub) in self.subs.iter_mut().enumerate() {
-            let Some(filter) = sub.entry.filter.clone() else { continue };
-            let direct = topics::filter_selects(&filter, topic);
-            if liveness && !direct && !is_gone(&value) {
-                // Back up: its next going is news again, whatever the record says by now.
-                sub.clear(topic, &mut out);
+            if !sub.filter().is_some_and(|f| topics::filter_selects(f, topic)) {
                 continue;
             }
-            let notice = !direct && liveness && depends_on(&self.topics, &filter, topic.trim_start_matches("publisher/"));
-            if let Some(batch_s) = sub.entry.batch_s.filter(|_| direct) {
+            if let Some(batch_s) = sub.entry.batch_s {
                 sub.hold(topic, &value, state, batch_s, now);
                 continue;
             }
-            if mode == Mode::Nobody || !(direct || notice) {
+            if mode == Mode::Nobody {
                 continue;
             }
             let seq = self.ledger.next();
             let Some(line) = sub.deliver(topic, &value, state, now, mode, seq, &mut out) else { continue };
             self.ledger.send(mode, now, seq, vec![sub.entry.id.clone()], line, &mut out);
-            if direct && sub.entry.once && sub.spend(mode, seq) {
+            if sub.entry.once && sub.spend(mode, seq) {
                 spent.push(at);
             }
         }
@@ -666,10 +746,13 @@ impl Core {
     pub fn attach(&mut self, mode: Mode) -> Out {
         let mut out = Out::default();
         let now = self.now_ms();
+        tell_all_gone(&mut self.subs, &self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
+        for (topic, value) in self.publishers.iter().filter(|(_, v)| !is_gone(v)) {
+            tell_back(&mut self.subs, topic, value, now, mode, &mut self.ledger, &mut out);
+        }
         let mut spent = Vec::new();
         for (at, sub) in self.subs.iter_mut().enumerate() {
             let Some(filter) = sub.entry.filter.clone() else { continue };
-            sub.notify_gone(&self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
             for (topic, value) in self.current.iter().filter(|(t, _)| topics::filter_selects(&filter, t)) {
                 if let Some(batch_s) = sub.entry.batch_s {
                     // Unheard while it was delivered at once, so no batch holds it yet.
@@ -917,7 +1000,7 @@ mod tests {
         assert_eq!(say(&mut c, "bead/sp-a/state", json!({"state": "WORKING"})).lines, ["[sub:s1] bead/sp-a/state state=WORKING"]);
         assert!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines.is_empty(), "no record, no resident");
         c.set_topics(vec![row("bead/+/state", &["lc-serve"])]);
-        assert_eq!(c.gone_notices(Mode::Spending).lines, ["[sub:s1] publisher/lc-serve state=gone"]);
+        assert_eq!(c.gone_notices(Mode::Spending).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
         assert!(c.gone_notices(Mode::Spending).lines.is_empty(), "told once");
     }
 
@@ -930,7 +1013,7 @@ mod tests {
         let mut c = Core::new(Arc::new(clock), before.saved());
         say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 2}));
         c.set_topics(record());
-        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines, ["[sub:s1] publisher/lc-serve state=gone"]);
+        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
     }
 
     #[test_id(ts3ekw7)]
@@ -1068,10 +1151,10 @@ mod tests {
         c.add("release/active", "", false, Mode::Spending).unwrap();
         let gone = json!({"state": "gone"});
         let first = say(&mut c, "publisher/lc-serve", gone.clone());
-        assert_eq!(first.lines, ["[sub:s1] publisher/lc-serve state=gone — n"]);
+        assert_eq!(first.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
         assert_eq!(c.len(), 2, "a notice does not spend --once");
         assert!(say(&mut c, "publisher/lc-serve", gone.clone()).lines.is_empty());
-        assert!(say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 1})).lines.is_empty());
+        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 1})).lines, ["[publisher] publisher/lc-serve state=up since_ms=1 — blinds s1"]);
         assert_eq!(say(&mut c, "publisher/lc-serve", gone.clone()).lines.len(), 1);
         assert!(say(&mut c, "publisher/queue", gone).lines.is_empty(), "a publisher that exits after each message is not news");
     }
@@ -1082,7 +1165,7 @@ mod tests {
         let (mut c, _) = core();
         c.add("host/pressure", "n", false, Mode::Spending).unwrap();
         let out = say(&mut c, "publisher/watchtower", json!({"state": "gone"}));
-        assert_eq!(out.lines, ["[sub:s1] publisher/watchtower state=gone — n"]);
+        assert_eq!(out.lines, ["[publisher] publisher/watchtower state=gone — blinds s1"]);
     }
 
     #[test_id(twwgm2e)]
@@ -1091,7 +1174,7 @@ mod tests {
         let (mut c, _) = core();
         say(&mut c, "publisher/lc-serve", json!({"state": "gone"}));
         let (_, out) = c.add("bead/sp-a/state", "", false, Mode::Spending).unwrap();
-        assert_eq!(out.lines, ["[sub:s1] publisher/lc-serve state=gone"]);
+        assert_eq!(out.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
     }
 
     #[test_id(t88gcae)]
@@ -1284,7 +1367,7 @@ mod tests {
     fn a_publisher_going_is_told_to_a_batched_subscription_at_once() {
         let (mut c, _) = core();
         batched(&mut c, "bead/+/state");
-        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines, ["[sub:s1] publisher/lc-serve state=gone"]);
+        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
     }
 
     #[test_id(trisuar)]
@@ -1725,11 +1808,11 @@ mod tests {
     #[test]
     fn a_payload_that_only_gains_or_loses_a_null_field_prints_the_same_line_and_is_not_news() {
         let (mut c, _) = core();
-        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
-        assert_eq!(say(&mut c, "bead/sp-a/state", json!({"state": "A", "from": null})).lines, ["[sub:s1] bead/sp-a/state state=A"]);
-        assert!(say(&mut c, "bead/sp-a/state", json!({"state": "A"})).lines.is_empty());
-        assert!(say(&mut c, "bead/sp-a/state", json!({"state": "A", "actor": null})).lines.is_empty());
-        assert_eq!(say(&mut c, "bead/sp-a/state", json!({"state": "A", "from": "READY"})).lines.len(), 1, "positive control");
+        c.add("unlisted/x", "", false, Mode::Spending).unwrap();
+        assert_eq!(say(&mut c, "unlisted/x", json!({"state": "A", "from": null})).lines, ["[sub:s1] unlisted/x state=A"]);
+        assert!(say(&mut c, "unlisted/x", json!({"state": "A"})).lines.is_empty());
+        assert!(say(&mut c, "unlisted/x", json!({"state": "A", "actor": null})).lines.is_empty());
+        assert_eq!(say(&mut c, "unlisted/x", json!({"state": "A", "from": "READY"})).lines.len(), 1, "positive control");
     }
 
     #[test_id(tm2ii01)]
@@ -1752,5 +1835,112 @@ mod tests {
         restarted.reconnected();
         restarted.synced();
         assert_eq!(say(&mut restarted, "bead/sp-a/state", json!({"state": "A"})).lines.len(), 1, "a kept broker holding nothing was cleared");
+    }
+
+    fn gone() -> Value {
+        json!({"state": "gone"})
+    }
+
+    fn up() -> Value {
+        json!({"state": "up", "since_ms": 1})
+    }
+
+    #[test_id(t4lsbmk)]
+    #[test]
+    fn a_going_is_one_presence_line_naming_every_subscription_it_blinds_and_no_note() {
+        let (mut c, _) = core();
+        c.add("bead/sp-amrtoc/state", "n", false, Mode::Spending).unwrap();
+        let lines = say(&mut c, "publisher/lc-serve", gone()).lines;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("[publisher] publisher/lc-serve state=gone") && lines[0].contains("s1"), "{lines:?}");
+        assert!(!lines[0].contains("[sub:s1]") && !lines[0].contains("— n"), "{lines:?}");
+
+        let (mut c, _) = core();
+        c.add("bead/sp-amrtoc/state", "n", false, Mode::Spending).unwrap();
+        c.add("release/active", "", false, Mode::Spending).unwrap();
+        batched(&mut c, "bead/+/state");
+        let out = say(&mut c, "publisher/lc-serve", gone());
+        assert_eq!(out.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1 s3"]);
+        assert_eq!(out.receipts[0].subs, ["s1", "s3"]);
+    }
+
+    #[test_id(t6bpwj5)]
+    #[test]
+    fn an_attach_tells_one_line_per_going_to_all_it_blinds() {
+        let (mut c, _) = core();
+        c.add("bead/+/state", "", false, Mode::Nobody).unwrap();
+        c.add("bead/sp-a/state", "", false, Mode::Nobody).unwrap();
+        c.message("publisher/lc-serve", br#"{"state":"gone"}"#, true, Mode::Nobody);
+        let out = c.attach(Mode::Spending);
+        assert_eq!(out.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1 s2"]);
+        assert_eq!(out.owed.total(), 1, "one line is one value replayed");
+        assert!(c.attach(Mode::Spending).lines.is_empty(), "told once");
+    }
+
+    #[test_id(t1i6uoi)]
+    #[test]
+    fn the_return_of_a_publisher_whose_going_was_told_is_said_once() {
+        let (mut c, _) = core();
+        c.add("bead/+/state", "n", false, Mode::Spending).unwrap();
+        assert!(say(&mut c, "publisher/lc-serve", up()).lines.is_empty(), "no going was told");
+        say(&mut c, "publisher/lc-serve", gone());
+        let back = say(&mut c, "publisher/lc-serve", up());
+        assert_eq!(back.lines.len(), 1, "{back:?}");
+        assert!(back.lines[0].starts_with("[publisher] publisher/lc-serve state=up") && back.changed, "{back:?}");
+        assert!(say(&mut c, "publisher/lc-serve", up()).lines.is_empty());
+        assert!(c.attach(Mode::Spending).lines.is_empty());
+    }
+
+    #[test_id(ttdh0lr)]
+    #[test]
+    fn a_return_heard_with_no_reader_is_told_to_the_next_one_even_after_a_restart() {
+        let (mut before, clock) = core();
+        before.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        say(&mut before, "publisher/lc-serve", gone());
+        let mut c = recorded(&clock, before.saved());
+        assert!(c.message("publisher/lc-serve", br#"{"state":"up","since_ms":1}"#, true, Mode::Nobody).lines.is_empty());
+        assert_eq!(c.attach(Mode::Spending).lines, ["[publisher] publisher/lc-serve state=up since_ms=1 — blinds s1"]);
+        assert!(c.attach(Mode::Spending).lines.is_empty());
+    }
+
+    #[test_id(tc0yi1v)]
+    #[test]
+    fn a_shared_presence_line_is_given_to_all_it_names_by_its_one_ack() {
+        let (mut c, _) = core();
+        c.add("bead/+/state", "", true, Mode::Acking).unwrap();
+        c.add("bead/sp-a/state", "", false, Mode::Acking).unwrap();
+        let sent = say_acking(&mut c, "publisher/lc-serve", gone());
+        assert!(c.saved().subs.iter().all(|s| s.delivered.is_empty()));
+        c.ack(only_seq(&sent));
+        assert_eq!(c.len(), 2, "a notice does not spend --once");
+        assert!(c.saved().subs.iter().all(|s| s.delivered.contains_key("publisher/lc-serve")));
+        c.released();
+        assert!(c.attach(Mode::Acking).lines.is_empty());
+    }
+
+    #[test_id(tfq84jd)]
+    #[test]
+    fn a_bead_state_republished_without_who_moved_it_is_not_delivered_again() {
+        let (mut c, _) = core();
+        c.add("bead/sp-a/state", "", false, Mode::Spending).unwrap();
+        let first = json!({"state": "SUBMITTED", "from": "WORKING", "actor": "a", "at": 1795850641});
+        assert_eq!(say(&mut c, "bead/sp-a/state", first).lines, ["[sub:s1] bead/sp-a/state state=SUBMITTED from=WORKING actor=a at=1795850641"]);
+        c.reconnected();
+        let again = json!({"state": "SUBMITTED", "from": null, "actor": null, "at": 1795850641});
+        assert!(say(&mut c, "bead/sp-a/state", again).lines.is_empty());
+        let later = json!({"state": "SUBMITTED", "from": null, "actor": null, "at": 1795850700});
+        assert_eq!(say(&mut c, "bead/sp-a/state", later).lines, ["[sub:s1] bead/sp-a/state state=SUBMITTED at=1795850700"]);
+    }
+
+    #[test_id(tzq1iyt)]
+    #[test]
+    fn a_whole_value_digest_in_an_older_set_file_counts_as_given_and_is_replaced() {
+        // sha256 of the key-ordered value, as set files written so far hold it.
+        let old = "2d95b7dbf11342bd0fc505cfd098ecacda5b9ff63b85819bfeb98802a43eb7cb";
+        let saved: Saved = serde_json::from_value(json!({"next": 2, "subs": [{"id": "s1", "filter": "bead/sp-a/state", "delivered": {"bead/sp-a/state": old}}]})).unwrap();
+        let mut c = recorded(&VirtualClock::new(1_000_000), saved);
+        let held = say(&mut c, "bead/sp-a/state", json!({"state": "SUBMITTED", "from": "WORKING", "actor": "a", "at": 1795850641}));
+        assert!(held.lines.is_empty() && held.changed, "{held:?}");
+        assert!(say(&mut c, "bead/sp-a/state", json!({"state": "SUBMITTED", "at": 1795850641})).lines.is_empty());
     }
 }

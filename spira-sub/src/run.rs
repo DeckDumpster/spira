@@ -1023,7 +1023,7 @@ mod tests {
 
         assert_eq!(server.read_record(), None);
 
-        assert_eq!(reader.try_recv().unwrap(), "[sub:s1] publisher/lc-serve state=gone");
+        assert_eq!(reader.try_recv().unwrap(), "[publisher] publisher/lc-serve state=gone — blinds s1");
         assert_eq!(*store.asked.lock().unwrap(), ["topics", "topics", "topics", "topics --after a/+"]);
         assert!(server.read_record().is_some(), "a new streak is logged again");
     }
