@@ -176,7 +176,7 @@ mod tests {
         let procr = dir.join("proc");
         let cfg = Cfg { comms: vec!["rustc".into()], owner_mark: "spira".into() };
         // Past the kernel's largest pid, so there is nothing to lower.
-        fake(&procr, 2_000_000_000, "rustc", 19, 1, "/x/spira.service");
+        fake(&procr, 2_000_000_000, "rustc", 19, 1, "x/spira.service");
         crate::log::capture::start();
         assert_eq!(run(&procr, &cfg), 0);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
@@ -188,7 +188,7 @@ mod tests {
             tell.send(unsafe { libc::syscall(libc::SYS_gettid) } as u32).unwrap();
             let _ = held.recv();
         });
-        fake(&procr, told.recv().unwrap(), "rustc", 0, 1, "/x/spira.service");
+        fake(&procr, told.recv().unwrap(), "rustc", 0, 1, "x/spira.service");
         assert_eq!(run(&procr, &cfg), 1);
         let said = crate::log::capture::take();
         assert_eq!(said.last().map(String::as_str), Some("watchtower: load-fence-check — 2 watched process(es), 1 newly fenced"), "{said:?}");
