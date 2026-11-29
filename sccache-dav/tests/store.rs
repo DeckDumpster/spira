@@ -201,7 +201,7 @@ fn starts_and_sweeps_to_the_cap_with_no_artifact_retention_key() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::File::create(root.join("oversize")).unwrap().set_len((1 << 30) + 1).unwrap();
 
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_sccache-dav"))
+    let mut child = std::process::Command::new(testkit::bin_exe("sccache-dav"))
         .env_clear()
         .env("SPIRA_TOML", &toml)
         .env("SPIRA_HOME", spira_config::process::fixture_home())
