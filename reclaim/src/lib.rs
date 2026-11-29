@@ -192,20 +192,11 @@ fn object_dir(checkout: &Path) -> Result<PathBuf, String> {
     // Also refuses an empty path, which would otherwise join to the working directory's own `.git`.
     at(checkout, fs::metadata(checkout))?;
     let dot_git = checkout.join(".git");
-    let git_dir = match if_present(&dot_git, fs::metadata(&dot_git))? {
-        None => return Ok(checkout.join("objects")),
-        Some(md) if md.is_dir() => dot_git,
-        Some(_) => {
-            let text = at(&dot_git, fs::read_to_string(&dot_git))?;
-            let target = text.trim().strip_prefix("gitdir: ").ok_or_else(|| format!("{}: no gitdir line", dot_git.display()))?;
-            checkout.join(target)
-        }
-    };
-    let pointer = git_dir.join("commondir");
-    let common = match if_present(&pointer, fs::read_to_string(&pointer))? {
-        Some(rel) => git_dir.join(rel.trim()),
-        None => git_dir,
-    };
+    if if_present(&dot_git, fs::metadata(&dot_git))?.is_none() {
+        return Ok(checkout.join("objects"));
+    }
+    // A pointer `git_dirs` cannot follow lands on a directory with no `objects/pack`, which the caller refuses.
+    let (_, common) = spira_config::git_refs::git_dirs(checkout).ok_or_else(|| format!("{}: names no git directory", dot_git.display()))?;
     Ok(common.join("objects"))
 }
 

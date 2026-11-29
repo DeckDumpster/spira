@@ -9,8 +9,9 @@ name = "reclaim"
 path = "src/lib.rs"
 
 [features]
-integration = ["testkit/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
+spira-config = { path = "../spira-config" }
 system-paths = { path = "../system-paths" }
 
 [dev-dependencies]

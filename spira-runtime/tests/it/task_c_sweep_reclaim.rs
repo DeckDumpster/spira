@@ -318,3 +318,20 @@ fn a_row_whose_object_directory_cannot_be_read_is_still_maintained() {
     let d = testkit::TempDir::new("reclaim-unreadable");
     assert_eq!(maintain_keys(&observed(d.path(), "ghost", std::path::Path::new("nowhere"))), ["maintain:ghost"]);
 }
+
+#[test_id(ttd5eo3)]
+#[test]
+fn maintenance_starts_at_gits_own_thresholds_and_not_below_them() {
+    let row = |name: &str, loose, unindexed_packs| task::Repo { name: name.into(), path: name.into(), backlog: Some(task::Backlog { loose, unindexed_packs }), ..Default::default() };
+    let repos = vec![row("under", 99, 9), row("loose", 100, 0), row("packs", 0, 10)];
+    assert_eq!(maintain_keys(&json(&Snapshot { repos, ..idle() })), ["maintain:loose", "maintain:packs"]);
+}
+
+#[test_id(ta2h0jp)]
+#[test]
+fn an_unreadable_repo_map_still_reaches_maintain_through_a_whole_observation() {
+    let d = testkit::TempDir::new("reclaim-lost-map");
+    let rows = spira_runtime::world::World { repo_map: d.path().join("missing"), ..Default::default() }.repos();
+    let pinned = task::Pinned { cache_dir: None, tmp_root: None, tmp_idle_secs: 0 };
+    assert_eq!(maintain_keys(&task::observe(&pinned, d.path(), rows).unwrap()), ["maintain:repo map"]);
+}
