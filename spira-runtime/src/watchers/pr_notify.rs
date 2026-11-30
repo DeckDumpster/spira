@@ -787,11 +787,11 @@ mod tests {
         let seen = world.clone();
         let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, |_| Ok(String::new())).hanging(WATCH_PUBLISH);
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let landed = |tip: &str, mut obs: RepoObs| {
+        let tipped = |tip: &str, mut obs: RepoObs| {
             obs.tip = Some(tip.into());
             one(obs)
         };
-        for next in [one(merged_at(SHA)), one(answered(SHA, failed_run(&["boom"]))), landed(OLD, open(vec![])), landed(NEW, open(vec![])), landed(NEW, answered(NEW, completed("success", 1)))] {
+        for next in [one(merged_at(SHA)), one(answered(SHA, failed_run(&["boom"]))), tipped(OLD, open(vec![])), tipped(NEW, open(vec![])), tipped(NEW, answered(NEW, completed("success", 1)))] {
             *world.lock().unwrap() = next;
             rig.advance(cfg().interval_ms).unwrap();
         }

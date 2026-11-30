@@ -1786,9 +1786,9 @@ mod pr_snapshot_tests {
         let asked = std::cell::RefCell::new(vec![]);
         let get = |_: &str, path: &str| {
             asked.borrow_mut().push(path.to_string());
-            let body = if path.contains("/workflows/deploy.yml/") {
+            let body = if path.contains("/workflows/deploy.yml/") { // not a path: request URL path
                 format!(r#"{{"workflow_runs":[{{"id":9,"status":"completed","conclusion":"{conclusion}","html_url":"http://u"}}]}}"#)
-            } else if path.contains("/actions/runs/9/jobs?") {
+            } else if path.contains("/actions/runs/9/jobs?") { // not a path: request URL path
                 jobs.to_string()
             } else {
                 annotations.clone().map_err(str::to_string)?
