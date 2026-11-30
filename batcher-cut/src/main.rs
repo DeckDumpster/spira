@@ -2667,6 +2667,7 @@ fn dispatch() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use batcher_cut::gitport::FakeGit;
 
     #[test_id(ts0qpfv)]
     #[test]
@@ -2894,44 +2895,63 @@ mod tests {
     #[test]
     fn a_cut_round_lands_the_config_delta_folded_and_its_fragments_gone() {
         let root = testkit::TempDir::new("batcher-cut-fold");
-        let d = root.path().join("repo");
-        std::fs::create_dir_all(d.join("spira/config-delta.d")).unwrap();
-        let g = |args: &[&str]| testkit::git(&d, args);
-        g(&["init", "-q", "-b", "main"]);
-        std::fs::write(d.join("spira/config-delta.toml"), "# base\n[spira]\nk = 1\n").unwrap();
-        let commit = |msg: &str| {
-            g(&["add", "-A"]);
-            g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg]);
-            g(&["rev-parse", "HEAD"]).trim().to_string()
-        };
-        let base = commit("base");
-        let mut members = Vec::new();
-        for (id, key) in [("sp-a", "spira.x"), ("sp-b", "spira.y")] {
-            g(&["checkout", "-q", "-b", id, &base]);
-            std::fs::create_dir_all(d.join("spira/config-delta.d")).unwrap();
-            std::fs::write(d.join(format!("spira/config-delta.d/{id}.toml")), format!("removed = [\"{key}\"]\n")).unwrap();
-            members.push(Member { id: id.into(), tip: commit(id), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false });
-        }
-        g(&["checkout", "-q", "main"]);
-        let env = io::lifecycle_tests_env(root.path());
-        let repo = Repo { name: "alpha".into(), path: d.clone(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
         let wt = root.path().join("wt");
-        let merged = merge_round(&env, &repo, &wt, &base, members, &Default::default()).unwrap();
-        assert_eq!(merged.len(), 2);
-        let delta = std::fs::read_to_string(wt.join("spira/config-delta.toml")).unwrap();
-        assert!(delta.contains("# base") && delta.contains("spira.x") && delta.contains("spira.y"), "{delta}");
-        assert!(!wt.join("spira/config-delta.d/sp-a.toml").exists() && !wt.join("spira/config-delta.d/sp-b.toml").exists());
-        let status = testkit::git(&wt, &["status", "--porcelain"]);
-        assert!(status.trim().is_empty(), "the fold is committed, not left dirty: {status}");
-        assert!(testkit::git(&wt, &["log", "-1", "--format=%B"]).contains("Members: sp-a sp-b"));
+        let spira = wt.join("spira");
+        let tree = spira.clone();
+        let git = FakeGit::install(move |c| {
+            let fresh = || {
+                let _ = std::fs::remove_dir_all(&tree);
+                std::fs::create_dir_all(tree.join("config-delta.d")).unwrap();
+                std::fs::write(tree.join("config-delta.toml"), "# base\n[spira]\nk = 1\n").unwrap();
+            };
+            Some(match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["worktree", "prune"] => Ok(String::new()),
+                ["worktree", "list", "--porcelain"] => Ok(format!("worktree {}\n", tree.parent().unwrap().display())),
+                ["worktree", "add", "-q", "--detach", at, "base"] => {
+                    std::fs::create_dir_all(Path::new(at).join(".git")).unwrap();
+                    fresh();
+                    Ok(String::new())
+                }
+                ["reset", "-q", "--hard", "base"] => {
+                    fresh();
+                    Ok(String::new())
+                }
+                ["clean", "-qfd"] => Ok(String::new()),
+                ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
+                ["merge", "--no-edit", "--no-ff", "-m", _, tip] => {
+                    let (id, key) = tip.split_once(':').unwrap();
+                    std::fs::write(tree.join(format!("config-delta.d/{id}.toml")), format!("removed = [\"{key}\"]\n")).unwrap();
+                    Ok(String::new())
+                }
+                ["add", "-A", "--", ..] | ["commit", "-q", "-m", _] => Ok(String::new()),
+                ["rev-parse", "HEAD"] => Ok("foldsha\n".into()),
+                _ => return None,
+            })
+        });
+        let members: Vec<Member> = [("sp-a", "spira.x"), ("sp-b", "spira.y")]
+            .iter()
+            .map(|(id, key)| judge::bare_member(id, &format!("{id}:{key}")))
+            .collect();
+        let env = io::lifecycle_tests_env(root.path());
+        let repo = Repo { name: "alpha".into(), path: root.path().join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
         let own = vm::RoundCommits::default();
-        merge_round(&env, &repo, &wt, &base, merged.clone(), &own).unwrap();
-        let head = testkit::git(&wt, &["rev-parse", "HEAD"]).trim().to_string();
-        assert_eq!(*own.borrow(), vec![head], "the fold commit's sha is recorded as the round's own");
-        merge_round(&env, &repo, &wt, &base, merged.clone(), &Default::default()).unwrap();
-        assert_eq!(testkit::git(&wt, &["rev-list", "--count", &format!("{base}..HEAD")]).trim(), "5", "a rebuild folds once from a reset tree: two members, two merges, one fold");
-        g(&["-C", wt.to_str().unwrap(), "checkout", "-q", "--detach", &base]);
+        let merged = merge_round(&env, &repo, &wt, "base", members, &own).unwrap();
+        assert_eq!(merged.len(), 2);
+        let delta = std::fs::read_to_string(spira.join("config-delta.toml")).unwrap();
+        assert!(delta.contains("# base") && delta.contains("spira.x") && delta.contains("spira.y"), "{delta}");
+        assert!(!spira.join("config-delta.d/sp-a.toml").exists() && !spira.join("config-delta.d/sp-b.toml").exists());
+        let commit = git.calls().into_iter().find(|c| c.args[0] == "commit").expect("the fold is committed");
+        assert!(commit.args.last().unwrap().contains("Members: sp-a sp-b"), "{commit:?}");
+        assert_eq!(*own.borrow(), ["foldsha"], "the fold commit's sha is recorded as the round's own");
+        let before = git.lines().len();
+        merge_round(&env, &repo, &wt, "base", merged.clone(), &Default::default()).unwrap();
+        let rebuild = git.lines().split_off(before);
+        assert_eq!(rebuild[..4], ["worktree prune", "worktree list --porcelain", "reset -q --hard base", "clean -qfd"], "a rebuild starts from a reset tree: {rebuild:?}");
+        assert_eq!(rebuild.iter().filter(|l| l.starts_with("commit ")).count(), 1, "a rebuild folds once");
+        let before = git.lines().len();
+        std::fs::remove_dir_all(spira.join("config-delta.d")).unwrap();
         assert_eq!(io::fold_config_delta(&env, &wt, &merged).unwrap(), None, "a tree with no fragments gets no commit");
+        assert_eq!(git.lines().len(), before);
     }
 
     #[test_id(tpxp74f)]
@@ -2940,15 +2960,16 @@ mod tests {
         let root = testkit::TempDir::new("batcher-cut-fold-revive");
         let d = root.path().join("repo");
         std::fs::create_dir_all(d.join("spira/config-delta.d")).unwrap();
-        let g = |args: &[&str]| testkit::git(&d, args);
-        g(&["init", "-q", "-b", "main"]);
         std::fs::write(d.join("spira/config-delta.toml"), "removed = [\"spira.k\", \"spira.gone\"]\n").unwrap();
         std::fs::write(d.join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n").unwrap();
-        g(&["add", "-A"]);
-        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+        let _git = FakeGit::install(|c| match c.args[0].as_str() {
+            "add" | "commit" => Some(Ok(String::new())),
+            "rev-parse" => Some(Ok("foldsha\n".into())),
+            _ => None,
+        });
         let env = io::lifecycle_tests_env(root.path());
         assert!(io::fold_config_delta(&env, &d, &[]).unwrap().is_some());
-        let folded: toml::Value = g(&["show", "HEAD:spira/config-delta.toml"]).parse().unwrap();
+        let folded: toml::Value = std::fs::read_to_string(d.join("spira/config-delta.toml")).unwrap().parse().unwrap();
         assert_eq!(folded["spira"]["k"].as_str(), Some("v"), "{folded}");
         assert_eq!(folded["removed"].as_array().unwrap(), &[toml::Value::String("spira.gone".into())], "{folded}");
         assert!(!d.join("spira/config-delta.d/sp-a.toml").exists());
@@ -3220,6 +3241,7 @@ mod fork_fence {
 #[cfg(test)]
 mod cut_tests {
     use super::*;
+    use batcher_cut::gitport::FakeGit;
 
     #[test_id(ta0ngxn)]
     #[test]
@@ -3300,11 +3322,7 @@ mod cut_tests {
     fn a_flip_files_one_bead_per_test_then_writes_one_row_naming_it_as_the_batcher_and_extends_the_deny_list() {
         let d = testkit::TempDir::new("batcher-cut-flip-rows");
         let (env, results, bin, calls) = flip_fixture(&d);
-        let wt = d.join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
-        testkit::git(&wt, &["init", "-q", "-b", "main"]);
-        testkit::git(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        let head = io::head_of(&wt).unwrap();
+        let git = FakeGit::install(|_| None);
         let mut filed = vec![];
         let mut n = 0;
         let rows = io::disable_flips_with(
@@ -3332,7 +3350,7 @@ mod cut_tests {
             list.text,
             "# test-registry deny-list at=77 rows=3\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\ttest:t0aaaaa\tsp-new1\t5000\ndisabled\tsuite:test-x.sh\tsp-new2\t5000\n"
         );
-        assert_eq!(io::head_of(&wt).unwrap(), head, "no commit is made in the round tree");
+        assert_eq!(git.lines(), Vec::<String>::new(), "no commit is made in the round tree");
     }
 
     #[test_id(tco3ojg)]
@@ -3507,26 +3525,29 @@ mod cut_tests {
         batch: Option<&str>,
     ) -> (Result<String, String>, PathBuf) {
         let repo_dir = d.join("repo");
-        std::fs::create_dir_all(repo_dir.join("spira")).unwrap();
-        testkit::git(&repo_dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo_dir.join("spira/test-a.sh"), "").unwrap();
-        testkit::git(&repo_dir, &["add", "-A"]);
-        testkit::git(&repo_dir, &["commit", "-q", "-m", "base"]);
-        let start = testkit::git(&repo_dir, &["rev-parse", "HEAD"]);
-        let mut tips = vec![];
-        for (id, file) in members {
-            testkit::git(&repo_dir, &["checkout", "-q", "-b", &format!("spira/{id}"), &start]);
-            std::fs::write(repo_dir.join(file), "x\n").unwrap();
-            testkit::git(&repo_dir, &["add", "-A"]);
-            testkit::git(&repo_dir, &["commit", "-q", "-m", id]);
-            tips.push(testkit::git(&repo_dir, &["rev-parse", "HEAD"]));
-        }
-        testkit::git(&repo_dir, &["checkout", "-q", "main"]);
         let wt = d.join("round-wt");
-        testkit::git(&repo_dir, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), &start]);
-        for tip in &tips {
-            testkit::git(&wt, &["merge", "-q", "--no-ff", "--no-edit", tip]);
-        }
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(wt.join(".git")).unwrap();
+        let listed = format!("worktree {}\n", wt.display());
+        let start = "start".to_string();
+        let tips: Vec<String> = members.iter().map(|(id, _)| format!("tip-{id}")).collect();
+        let changed: BTreeMap<String, String> = members.iter().zip(&tips).map(|((_, file), tip)| (format!("diff --name-only start...{tip}"), format!("{file}\n"))).collect();
+        let _git = FakeGit::install(move |c| {
+            let line = c.line();
+            if let Some(files) = changed.get(&line) {
+                return Some(Ok(files.clone()));
+            }
+            Some(match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["rev-parse", "HEAD"] => Ok("round-head\n".into()),
+                ["worktree", "prune"] => Ok(String::new()),
+                ["worktree", "list", "--porcelain"] => Ok(listed.clone()),
+                ["reset", "-q", "--hard", "start"] | ["clean", "-qfd"] | ["merge", "--no-edit", "--no-ff", "-m", _, _] => Ok(String::new()),
+                ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
+                ["branch", "-f", _, "round-head"] => Ok(String::new()),
+                ["ls-tree", "-r", "--name-only", _, "--", "spira/"] => Ok("spira/test-a.sh\n".into()),
+                _ => return None,
+            })
+        });
         let pass = d.join("rounds/b-1.results");
         std::fs::create_dir_all(&pass).unwrap();
         for f in ["disk-usage", "fence-times", "round-phase", "round-script.log", "run.events", "runner.out", "unit-build", "vm-batch.err", "vm-batch.out"] {
@@ -3648,8 +3669,11 @@ mod cut_tests {
         let d = testkit::TempDir::new("batcher-cut-no-refresh");
         let repo_dir = d.join("repo");
         std::fs::create_dir_all(&repo_dir).unwrap();
-        testkit::git(&repo_dir, &["init", "-q", "-b", "main"]);
-        testkit::git(&repo_dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let git = FakeGit::install(|c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["rev-parse", "main"] => Some(Ok("base\n".into())),
+            ["worktree", "prune"] | ["worktree", "add", "-q", "--detach", _, "base"] => Some(Ok(String::new())),
+            _ => None,
+        });
         let mut env = io::lifecycle_tests_env(&d);
         let calls = d.join("round-vm-calls");
         env.round_vm = d.join("round-vm-stub");
@@ -3664,7 +3688,8 @@ mod cut_tests {
             forge: PathBuf::new(),
             land: io::Land::Local,
         };
-        let _ = cut_new_round_inner(&env, &repo, &[], &TriggerReason::MainRed);
+        cut_new_round_inner(&env, &repo, &[], &TriggerReason::MainRed).unwrap();
+        assert!(git.lines().iter().any(|l| l.starts_with("worktree add")), "the cut reached its round tree: {:?}", git.lines());
         let got = std::fs::read_to_string(&calls).unwrap_or_default();
         assert_eq!(got, "", "the cut called round-vm: {got}");
     }

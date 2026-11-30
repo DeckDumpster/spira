@@ -13,6 +13,10 @@ Carrying it out means merges, the round's suites, the PR, the open-batch record 
 - **In:** `SPIRA_HOME` (lib.sh, forge.sh), `SPIRA_RUN` (landstate, queue dir), `SPIRA_DB`,
   and the repo map through lib.sh (`repo_land`, `repo_root`, `spira_landref`), never
   spira.toml.
+- **Git port:** git commands execute through `gitport`. A unit test installs `gitport::FakeGit`
+  and spawns no git; what only git can answer (merges, pathspecs, diff filters, ref globs) is
+  asserted in `tests/git_real.rs`. The round's unit tier builds `--lib --bins` with
+  `integration` on, so a feature gate in `src/` does not take a test out of it.
 - **Out:** a pushed `spira/queue/<stamp>` branch and a PR (or a force-pushed stack onto the
   open one). Also the open-batch record `$SPIRA_QUEUE_DIR/<repo>/open` (key=value, read by
   verdict.sh and queue-watch), `land_mark BATCHED|RED`, and the local verdict. Events go to
