@@ -503,7 +503,9 @@ thread_local! {
 fn cut_off_for_this_thread() -> CutOff {
     #[cfg(test)]
     if let Some(cut) = CUT_OFF_STAND_IN.with(|c| c.borrow_mut().take()) {
-        return CutOff { unwind: Duration::ZERO, halt: Box::new(|_| {}), exit: Box::new(move || drop(cut.send(()))) };
+        return CutOff { unwind: Duration::ZERO, halt: Box::new(|_| {}), exit: Box::new(move || {
+            let _ = cut.send(());
+        }) };
     }
     CutOff {
         unwind: UNWIND,
