@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(later, first);
         assert_eq!(get(&first, "SP_TSD_FLOW_AT"), NOW.to_string());
         for stamp in ["SP_TSD_FLOW_AT", "SP_TSD_TESTS_AT"] {
-            assert!(super::super::COMPUTED_AT_KEYS.contains(&stamp), "else {stamp} alone republishes the tier");
+            assert!(crate::probes::COMPUTED_AT_KEYS.contains(&stamp), "else {stamp} alone republishes the tier");
         }
 
         push_move(&store, NOW + 2 * HOUR + 30, "sp-c", 1, "LANDED");
