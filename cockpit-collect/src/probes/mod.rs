@@ -7,6 +7,7 @@
 
 mod admission;
 mod core_detail;
+mod dwarflog;
 mod follow;
 mod goodput;
 mod inflight;
@@ -364,6 +365,7 @@ struct Held {
     release: Option<release::config::Config>,
     hotfix: Option<(HotfixSig, Hotfix)>,
     lc: Option<(Option<std::time::SystemTime>, lc::Markers)>,
+    logs: dwarflog::DwarfLogs,
 }
 
 /// The reads a `now` pass is built from.
@@ -512,7 +514,7 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     // SP_DWARF_N counts the rows that follow, so it is `?` only with no list at all; the total is
     // `?` whenever a live dwarf may be missing from it.
     let (rows, live_dwarves) = match &found {
-        Ok(f) => dwarf_rows(cfg, &run, &f.dwarves, fuse),
+        Ok(f) => dwarf_rows(cfg, &run, &f.dwarves, fuse, &mut held.logs),
         Err(_) => (vec![("SP_DWARF_N".to_string(), "?".to_string())], 0),
     };
     out.extend(rows);
@@ -584,10 +586,11 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
 }
 
 /// One `SP_DWARF<i>_*` row per live dwarf among `dwarves` then `SP_DWARF_N`, and how many were live.
-fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv, usize) {
+fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse, logs: &mut dwarflog::DwarfLogs) -> (Kv, usize) {
     let home = io::home_dir();
     let mut out = Kv::new();
     let mut walked: Vec<PathBuf> = Vec::new();
+    let mut followed: Vec<PathBuf> = Vec::new();
     let mut i = 0usize;
     for DwarfProc { record: pf, pid } in dwarves {
         if !dwarf_alive(pf) {
@@ -631,7 +634,12 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv,
         let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
         let log_path = run.join(format!("{bead}.log"));
         let read_at = io::now();
-        let stats = dwarf::trace::trace_stats(&log_path, &mark, read_at);
+        let tl = usize::try_from(cfg.trace_lines).unwrap_or(0);
+        let (stats, tail) = match logs.read(&log_path, &mark, tl) {
+            Some((fold, mtime)) => (fold.render_stats(mtime, read_at), fold.render_tail()),
+            None => (dwarf::trace::unreadable_stats(), dwarf::trace::NO_SESSION_LOG.to_string()),
+        };
+        followed.push(log_path);
         for line in stats.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 // QUIET is `read_at - mtime`; the snapshot stores the mtime.
@@ -639,13 +647,11 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv,
                 push(&mut out, &format!("SP_DWARF{i}_{k}"), v);
             }
         }
-        let tl: i64 = cfg.trace_lines;
         if tl > 0 {
-            let tail = dwarf::trace::trace_tail(&log_path, &mark, tl as usize);
             let lines: Vec<&str> = tail.lines().map(sanitize_line).collect();
             let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
             let n = lines.len();
-            let start_n = n.saturating_sub(tl as usize);
+            let start_n = n.saturating_sub(tl);
             for (j, l) in lines[start_n..].iter().enumerate() {
                 push(&mut out, &format!("SP_DWARF{i}_ACT{j}"), l.to_string());
             }
@@ -653,6 +659,7 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv,
         i += 1;
     }
     fuse.held().retain(|wt, _| walked.contains(wt));
+    logs.retain(&followed);
     push(&mut out, "SP_DWARF_N", i.to_string());
     (out, i)
 }
@@ -1197,6 +1204,7 @@ mod now_pass_tests {
         marker_reads: Cell<u32>,
         hotfix_fails: Cell<bool>,
         held: RefCell<Held>,
+        trace_lines: Cell<i64>,
         walks: Mutex<HeldWalks>,
     }
 
@@ -1229,6 +1237,7 @@ mod now_pass_tests {
                 marker_reads: Cell::default(),
                 hotfix_fails: Cell::default(),
                 held: RefCell::default(),
+                trace_lines: Cell::default(),
                 walks: Mutex::default(),
                 dir,
             }
@@ -1314,7 +1323,8 @@ mod now_pass_tests {
                 argv_of: &|_| Some("gate-run.sh".into()),
             };
             let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &self.walks };
-            now_keys_with(&Cfg::default(), &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
+            let cfg = Cfg { trace_lines: self.trace_lines.get(), ..Cfg::default() };
+            now_keys_with(&cfg, &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
         }
 
         fn expensive_reads(&self) -> [u32; 6] {
@@ -1502,6 +1512,61 @@ mod now_pass_tests {
         assert!(fresh.exists(), "a fresh cache stays");
     }
 
+    fn tool_line(id: &str, command: &str) -> String {
+        format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"{command}\"}}}}]}}}}\n")
+    }
+
+    #[test_id(t32vdza)]
+    #[test]
+    fn a_pass_over_a_log_that_has_not_grown_reads_none_of_it() {
+        let w = World::new("cockpit-now-unread");
+        w.dwarf(41, "sp-one");
+        let log = w.run.join("sp-one.log");
+        let first = tool_line("m1", "aaaa") + &tool_line("m1", "bbbb");
+        let other = tool_line("m1", "cccc") + &tool_line("m2", "dddd");
+        assert_eq!(first.len(), other.len());
+        std::fs::write(&log, &first).unwrap();
+        let read = |kv: &HashMap<String, String>| (kv["SP_DWARF0_TURNS"].clone(), kv["SP_DWARF0_ACT"].clone());
+        let held = ("1".to_string(), "Bash bbbb".to_string());
+        assert_eq!(read(&w.pass()), held);
+
+        let written = std::fs::metadata(&log).unwrap().modified().unwrap();
+        let mut f = std::fs::File::options().write(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut f, other.as_bytes()).unwrap();
+        f.set_modified(written).unwrap();
+        assert_eq!(read(&w.pass()), held, "nothing was appended, so nothing is read");
+
+        *w.held.borrow_mut() = Held::default();
+        assert_eq!(read(&w.pass()), ("2".to_string(), "Bash dddd".to_string()), "a whole read would have shown the new content");
+    }
+
+    #[test_id(tgb8jzo)]
+    #[test]
+    fn the_tail_lines_follow_appends_and_a_dwarf_no_longer_live_is_forgotten() {
+        let w = World::new("cockpit-now-tail");
+        w.trace_lines.set(2);
+        w.dwarf(42, "sp-one");
+        let log = w.run.join("sp-one.log");
+        let unlogged = w.pass();
+        assert_eq!((unlogged["SP_DWARF0_TURNS"].as_str(), unlogged["SP_DWARF0_QUIET"].as_str()), ("?", "?"));
+        assert_eq!(unlogged["SP_DWARF0_ACT0"], "(no session log)");
+
+        std::fs::write(&log, tool_line("m1", "first")).unwrap();
+        assert_eq!(w.pass()["SP_DWARF0_ACT0"], "  $ Bash first");
+
+        let appended = tool_line("m2", "second") + &tool_line("m3", "third");
+        std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&log).unwrap(), appended.as_bytes()).unwrap();
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF0_ACT0"].as_str(), kv["SP_DWARF0_ACT1"].as_str()), ("  $ Bash second", "  $ Bash third"));
+        assert!(!kv.contains_key("SP_DWARF0_ACT2"));
+        assert_eq!(kv["SP_DWARF0_TURNS"], "3");
+        assert!(w.held.borrow().logs.holds(&log));
+
+        w.unit(42, UnitState::Failed);
+        assert_eq!(w.pass()["SP_DWARF_N"], "0");
+        assert!(!w.held.borrow().logs.holds(&log));
+    }
+
     fn pid_file(run: &Path, rune: &str, bead: &str) -> PathBuf {
         run.join(format!("dwarf-{rune}-{bead}.{}", "pid"))
     }
@@ -1537,11 +1602,12 @@ mod now_pass_tests {
             Some(newest.get())
         };
         let held = Mutex::default();
+        let logs = RefCell::new(dwarflog::DwarfLogs::default());
         let pass = |at: i64, pids: &[PathBuf]| {
             clock.set(at);
             let fuse = Fuse { now: &now, walk: &walk, is_gate: &|pid| pid == "4242", held: &held };
             let dwarves: Vec<DwarfProc> = pids.iter().cloned().map(DwarfProc::of_pidfile).collect();
-            let (kv, _) = dwarf_rows(&Cfg::default(), &run, &dwarves, &fuse);
+            let (kv, _) = dwarf_rows(&Cfg::default(), &run, &dwarves, &fuse, &mut logs.borrow_mut());
             let held = fuse.held().len();
             (kv.into_iter().find(|(k, _)| k == "SP_DWARF0_FUSE").map(|(_, v)| v), held)
         };

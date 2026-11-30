@@ -154,7 +154,12 @@ pub fn session_fields(segment: &str) -> SessionFields {
 /// the end; the whole file when it holds no mark; at most `cap` trailing bytes when cap > 0.
 /// Read backwards in 64 KiB chunks so the cost does not grow with the bead's history.
 pub fn attempt_trace(path: &Path, cap: u64, mark: &str) -> Vec<u8> {
-    let Ok(mut fh) = std::fs::File::open(path) else { return Vec::new() };
+    attempt_trace_at(path, cap, mark).map(|(_, bytes)| bytes).unwrap_or_default()
+}
+
+/// [`attempt_trace`] and the offset in the file its bytes start at; `None` when it cannot be opened.
+pub fn attempt_trace_at(path: &Path, cap: u64, mark: &str) -> Option<(u64, Vec<u8>)> {
+    let mut fh = std::fs::File::open(path).ok()?;
     let size = fh.metadata().map(|m| m.len()).unwrap_or(0);
     let mark = mark.as_bytes();
     const CH: u64 = 1 << 16;
@@ -185,7 +190,7 @@ pub fn attempt_trace(path: &Path, cap: u64, mark: &str) -> Vec<u8> {
     if fh.seek(SeekFrom::Start(from)).is_ok() {
         let _ = fh.read_to_end(&mut out);
     }
-    out
+    Some((from, out))
 }
 
 fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
