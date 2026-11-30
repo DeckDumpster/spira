@@ -1077,17 +1077,58 @@ mod tests {
         assert!(w.rows.borrow().is_empty() && mail.sent.borrow().is_empty());
     }
 
-    #[test_id(t9s24s5)]
-    #[test]
-    fn a_superseded_item_dropped_by_its_successor_on_the_issue_is_counted_once() {
-        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair");
-        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+    /// `drafted_world` with `sp-a` superseded by `sp-c`, itself dropped under `close_reason`.
+    fn superseded_pair_world(close_reason: &str) -> World {
+        let w = drafted_world();
         w.bead("sp-a", SHARED, "SUPERSEDED", "sp-c", "", "");
-        w.bead("sp-c", SHARED, "DROPPED", "unwanted", "", "won't-fix by operator");
-        w.rows.borrow_mut().retain(|id, _| id == "sp-a");
+        w.bead("sp-c", SHARED, "DROPPED", "unwanted", "", close_reason);
+        w
+    }
+
+    #[test_id(trvjqlo)]
+    #[test]
+    fn a_superseded_pair_with_a_sibling_in_flight_is_counted_once_and_posts_one_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair");
+        let (w, gh, mail) = (superseded_pair_world("won't-fix by operator"), FakeGh::default(), FakeMail::default());
         drain_over(&w, &gh, &mail, tmp.path());
         let bodies = bodies(&gh);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
         assert!(bodies[0].ends_with("\n\n1 of 2 items settled; this issue closes when the rest settle."), "{bodies:?}");
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+        assert!(w.rows.borrow().is_empty(), "both rows are done");
+    }
+
+    #[test_id(tpaz83y)]
+    #[test]
+    fn a_superseded_pair_settling_last_posts_one_outcome_and_closes_once() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair-last");
+        let (w, gh, mail) = (superseded_pair_world("moot: the importer was removed"), FakeGh::default(), FakeMail::default());
+        w.bead("sp-b", SHARED, "LANDED", "", "bbbbbbb2222", "");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let outcome = format!("No longer applicable: the importer was removed\n\n{}", block("bbbbbbb", "bbbbbbb2222"));
+        assert_eq!(bodies(&gh), [outcome]);
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(tc7wfxs)]
+    #[test]
+    fn a_supersede_after_its_successor_settled_closes_the_issue_without_a_second_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-successor-first");
+        let (w, gh, mail) = (superseded_pair_world("moot: the importer was removed"), FakeGh::default(), FakeMail::default());
+        w.show.borrow_mut().remove("sp-b");
+        w.bead("sp-a", SHARED, "CERTIFIED", "", "", "");
+        w.rows.borrow_mut().remove("sp-a");
+        w.rows.borrow_mut().remove("sp-b");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let part = "No longer applicable: the importer was removed\n\n1 of 2 items settled; this issue closes when the rest settle.";
+        assert_eq!(bodies(&gh), [part]);
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-c", "", "");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert_eq!(bodies(&gh), [part]);
+        assert!(w.rows.borrow().is_empty());
     }
 
     #[test_id(thbti1p)]
