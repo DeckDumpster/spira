@@ -208,19 +208,23 @@ fn banner(v: &View) -> Vec<String> {
 
 /// The width the week line must fit whole, whatever it has to say.
 const WEEK_COLS: usize = 84;
-/// How many ways the week line can be shortened, each giving up filler words and never a reading.
-const TIGHTEST: u8 = 5;
+/// Shortening steps, cumulative: separators, then filler words; never a reading.
+const TIGHTEST: u8 = 4;
 
 /// The 7-day window and the Concierge session's archive state, pinned under the banner; a second
 /// line only when the archive needs the operator to act. Loom's header draws these same lines.
 pub fn week_lines(v: &View) -> Vec<String> {
-    let line = |tight| format!("{} · concierge {}", week_clause(v, tight), archive_clause(v, tight));
+    let line = |tight| format!("{}{}concierge {}", week_clause(v, tight), separator(tight), archive_clause(v, tight));
     let fitted = (0..TIGHTEST).map(line).find(|l| visible_len(l) <= WEEK_COLS).unwrap_or_else(|| line(TIGHTEST));
     let mut out = vec![fitted];
     if let Some(c) = v.concierge.as_ref().filter(|c| failed_for_good(c)) {
         out.push(format!("{RED}  archive failed for good — run: archivist now {}{R}", c.session));
     }
     out
+}
+
+fn separator(tight: u8) -> &'static str {
+    if tight >= 1 { " " } else { " · " }
 }
 
 fn week_clause(v: &View, tight: u8) -> String {
@@ -238,11 +242,11 @@ fn week_clause(v: &View, tight: u8) -> String {
     let full = match w.full {
         FullAt::At(at) => format!("{lead}~{}", until(at)),
         FullAt::Full => format!("{RED}FULL{R}"),
-        FullAt::NotBeforeReset => if tight >= 1 { "not full" } else { "not full before reset" }.into(),
+        FullAt::NotBeforeReset => if tight >= 3 { "not full" } else { "not full before reset" }.into(),
         FullAt::Unknown => format!("{lead}?"),
     };
     let reset = w.resets_at.map_or("?".into(), until);
-    let sep = if tight >= 4 { " " } else { " · " };
+    let sep = separator(tight);
     let stale = match w.observed_at.map(|at| v.now - at) {
         Some(age) if age >= RATELIM_STALE_SECS => format!(" {D}({}m{}){R}", age / 60, if tight >= 2 { "" } else { " ago" }),
         _ => String::new(),
@@ -257,13 +261,13 @@ fn failed_for_good(c: &ConciergeArchive) -> bool {
 fn archive_clause(v: &View, tight: u8) -> String {
     let unknown = || format!("{RED}archive ?{R}");
     let Some(c) = &v.concierge else { return unknown() };
-    let archive = if tight >= 5 { "" } else { "archive " };
+    let archive = if tight >= 4 { "" } else { "archive " };
     match c.state.as_str() {
         "none" if c.sweep_skipped => format!("{archive}skipped (capacity)"),
         "none" => "not archived".into(),
         "safe" => {
             let age = c.state_mtime.map_or("?".into(), |at| ctx_meter::fmt::dur((v.now - at) as f64 / 60.0));
-            let filed = if tight >= 5 { "" } else { " filed" };
+            let filed = if tight >= 4 { "" } else { " filed" };
             format!("archived {age} ago ({}{filed})", c.items_filed)
         }
         "sweeping" | "archiving" => "archiving now".into(),
@@ -1393,6 +1397,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(tqjlo5z)]
+    #[test]
+    fn a_line_too_long_gives_up_separators_before_any_wording() {
+        let safe = ConciergeArchive { items_filed: "3".into(), state_mtime: Some(NOW - 720), ..concierge("safe") };
+        let v = week_view(Week { full: FullAt::NotBeforeReset, ..live_week() }, Some(safe));
+        assert_eq!(week_frame(&v)[1], "week 13% not full before reset resets 6d5h concierge archived 12m ago (3 filed)");
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(t002o1z)]
+    #[test]
+    fn the_shortest_forms_still_say_what_the_archive_is_doing() {
+        let day = 23 * 3600 + 59 * 60;
+        let week = Week { pct: Some(100), full: FullAt::At(NOW + day), resets_at: Some(NOW + day), observed_at: Some(NOW - 99_999 * 60) };
+        let read = |c: ConciergeArchive| week_frame(&week_view(week.clone(), Some(c)))[1].clone();
+        let safe = ConciergeArchive { items_filed: "999".into(), state_mtime: Some(NOW - day), ..concierge("safe") };
+        assert_eq!(read(safe), "week 100% full ~23h59m resets 23h59m (99999m) concierge archived 23h59m ago (999)");
+        let retry = ConciergeArchive { retry_at: NOW, ..concierge("retry") };
+        let hhmm = ctx_meter::fmt::local_hhmm(NOW);
+        assert_eq!(read(retry), format!("week 100% full ~23h59m resets 23h59m (99999m) concierge deferred, retry {hhmm}"));
     }
 
     #[test_id(tm5asba)]

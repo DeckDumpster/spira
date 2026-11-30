@@ -392,14 +392,14 @@ fn mtime_secs(path: &Path) -> Option<i64> {
     Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
-/// The probe's ages and countdowns count from when it wrote the file, not from this gather: a
-/// collector that stopped writing must age, and an unchanged file must not change the document.
 fn gather_cockpit_env(run: &Path, now: i64, s: &mut Snapshot) {
     let path = run.join("cockpit.env");
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let kv = crate::health::model::Snapshot::parse(&text);
     s.inflight = crate::lcview::Inflight::from_cockpit_env(&kv);
-    s.week = Week::from_cockpit_env(&kv, mtime_secs(&path).map_or(now, |m| m.min(now)));
+    // Every tier's publish rewrites the file, so only the probe's own read time anchors its ages.
+    let read_at = kv.get("_PROBE_AT_ratelim").and_then(|v| v.parse().ok()).filter(|at| *at > 0).unwrap_or(now);
+    s.week = Week::from_cockpit_env(&kv, read_at);
 }
 
 fn concierge_archive(run: &Path) -> Option<ConciergeArchive> {
@@ -709,14 +709,32 @@ mod tests {
         write("concierge-session", &format!("{sid}\n/brain\n"));
         write(&format!("archivist/{sid}.state"), "state=safe\nitems_filed=3\nat_turn=4\n");
         let both = read(dir.path());
-        let written = 1_999_999_000;
-        assert_eq!(both.week, Week { pct: Some(13), full: crate::lcview::FullAt::At(written + 100_630), resets_at: Some(written + 8_970 * 60), observed_at: Some(written) }, "counted from the probe's write, not from the gather");
+        let (now, written) = (2_000_000_000, 1_999_999_000);
+        assert_eq!(both.week, Week { pct: Some(13), full: crate::lcview::FullAt::At(now + 100_630), resets_at: Some(now + 8_970 * 60), observed_at: Some(now) });
         let want = ConciergeArchive { session: sid.into(), state: "safe".into(), items_filed: "3".into(), retry_at: 0, state_mtime: Some(written), sweep_skipped: false };
         assert_eq!(both.concierge, Some(want));
 
         std::fs::remove_file(dir.path().join(format!("archivist/{sid}.state"))).unwrap();
         let unarchived = read(dir.path()).concierge.unwrap();
         assert_eq!((unarchived.state.as_str(), unarchived.state_mtime), ("none", None));
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(tmx37e4)]
+    #[test]
+    fn another_tiers_publish_neither_moves_the_week_nor_keeps_a_stopped_probe_fresh() {
+        let dir = testkit::TempDir::new("lcgather-week-republish");
+        let lc = answered;
+        let (e, mut held) = (env(dir.path(), &lc), Held::default());
+        let mut at = |now: i64| {
+            let body = format!("SP_AT='{now}'\n_PROBE_AT_ratelim='1000'\nSP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='8970'\nSP_RATELIM_AGE='7'\n");
+            std::fs::write(dir.path().join("cockpit.env"), body).unwrap();
+            gather_fast(&e, now, &mut held);
+            held.fast.clone().unwrap().week
+        };
+        let first = at(1_005);
+        assert_eq!(first, Week { pct: Some(13), full: crate::lcview::FullAt::At(101_630), resets_at: Some(1_000 + 8_970 * 60), observed_at: Some(993) });
+        assert_eq!(at(5_000), first, "the file was rewritten and the probe did not run");
     }
 
     #[test_id(t3z239u)]

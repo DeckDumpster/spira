@@ -52,19 +52,19 @@ pub struct Week {
 }
 
 impl Week {
-    /// `content`'s `SP_RATELIM_*` ages and countdowns, made absolute against `written_at`.
-    pub fn from_cockpit_env(env: &crate::health::model::Snapshot, written_at: i64) -> Week {
+    /// `env`'s `SP_RATELIM_*` ages and countdowns, made absolute against `read_at`.
+    pub fn from_cockpit_env(env: &crate::health::model::Snapshot, read_at: i64) -> Week {
         let n = |key: &str| env.get(key).and_then(|v| v.parse::<i64>().ok());
         Week {
             pct: n("SP_RATELIM_7D_PCT"),
             full: match (env.get("SP_RATELIM_7D_ETA"), n("SP_RATELIM_7D_ETA")) {
                 (Some("-"), _) => FullAt::NotBeforeReset,
                 (_, Some(0)) => FullAt::Full,
-                (_, Some(secs)) => FullAt::At(written_at + secs),
+                (_, Some(secs)) => FullAt::At(read_at + secs),
                 _ => FullAt::Unknown,
             },
-            resets_at: n("SP_RATELIM_7D_MIN").map(|m| written_at + m * 60),
-            observed_at: n("SP_RATELIM_AGE").map(|a| written_at - a),
+            resets_at: n("SP_RATELIM_7D_MIN").map(|m| read_at + m * 60),
+            observed_at: n("SP_RATELIM_AGE").map(|a| read_at - a),
         }
     }
 }
