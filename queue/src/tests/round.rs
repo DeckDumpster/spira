@@ -12199,3 +12199,25 @@ fn a_round_the_store_ended_with_no_event_is_not_republished_after_the_next_event
 
     assert_eq!(republished(&mut broker, "round/spira/spira-next"), ["round/spira/spira-next"]);
 }
+
+#[cfg(feature = "integration")]
+#[test_id(t9d57p1)]
+#[test]
+fn a_subscriber_attaching_after_a_round_is_forgotten_is_handed_nothing_for_it() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.rounds = bus_on(broker.socket());
+    let store = t.lc.store.get_or_init(crate::batches::mem::MemDoor::default);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    let ended = batch_of(&t);
+    store.step("spira", &ended, "ABANDONED", None);
+    store.put_round("spira", "spira-next", "OPEN", &[("sp-c", "tc")], 10);
+
+    t.with_world(|w| crate::ops::round_event(w, &t.s().run, "red", "spira", "spira-next", "batcher", &[]));
+    t.rounds.flush(std::time::Duration::from_secs(30)).unwrap();
+
+    // Retained messages arrive in subscription order, so a retained round topic would be first.
+    let topic = format!("round/spira/{ended}");
+    let first = testkit::broker::Subscriber::to(broker.socket(), &[&topic, "publisher/queue"]).recv();
+    assert_eq!(first.topic, "publisher/queue", "{}: {}", first.topic, String::from_utf8_lossy(&first.payload));
+}
