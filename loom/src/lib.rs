@@ -1292,7 +1292,7 @@ pub(crate) mod in_process_tests {
                 }
                 let history = self.history.lock().unwrap();
                 let settled = !self.recheck_unsettled.load(Ordering::SeqCst);
-                (history.revision() > after_rev).then(|| units_source::Taken { snap: units::snapshot(&job_listing(), now_s(), &history), settled, history_rev: history.revision() })
+                (!settled || history.revision() > after_rev).then(|| units_source::Taken { snap: units::snapshot(&job_listing(), now_s(), &history), settled, history_rev: history.revision() })
             })
         }
     }
@@ -1459,6 +1459,23 @@ pub(crate) mod in_process_tests {
     #[tokio::test]
     async fn an_unsettled_recheck_leaves_the_take_to_be_retaken_past_the_cache() {
         assert_eq!(takes_after_a_recheck(|s| &s.recheck_unsettled).await, 2);
+    }
+
+    #[test_id(t2bc3hp)]
+    #[tokio::test]
+    async fn a_run_the_unfinished_recheck_missed_is_shown_by_a_retake_past_the_cache() {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        source.recheck_unsettled.store(true, Ordering::SeqCst);
+        held_then_settled(&loom).await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        let ran = now_s() - 5;
+        source.store_run("job.service", ran);
+        let page = loom.units_snapshot().await;
+        assert_eq!(source.takes(), 2);
+        assert_eq!(job_row(&page).last_success, Some(ran));
+        assert_eq!(source.heard.load(Ordering::SeqCst), 0, "no unit changed");
     }
 
     #[test_id(tna71p7)]

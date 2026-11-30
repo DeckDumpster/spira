@@ -24,7 +24,7 @@ pub trait UnitsSource: Send + Sync {
 
     fn take(&self) -> Pin<Box<dyn Future<Output = Taken> + Send + '_>>;
 
-    /// The last take's units over the history as it is now, listing nothing again; `None` unless the history moved past `after_rev`.
+    /// The last take's units over the history as it is now, listing nothing again. `None` only when the history top-up finished and the history did not move past `after_rev`; an unfinished top-up answers unsettled.
     fn recheck(&self, after_rev: u64) -> Pin<Box<dyn Future<Output = Option<Taken>> + Send + '_>>;
 }
 
@@ -184,7 +184,7 @@ impl UnitsSource for HostUnitsSource {
             let synced = self.sync_history().await;
             let listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
             let history = self.history.lock().await;
-            (history.revision() > after_rev).then(|| Self::built(&listing, synced, &history))
+            (!synced || history.revision() > after_rev).then(|| Self::built(&listing, synced, &history))
         })
     }
 }
@@ -258,6 +258,9 @@ mod tests {
         let taken = source.take().await;
         let by_the_take = started();
         assert!(by_the_take.contains("systemctl") && by_the_take.contains("units-install"), "{by_the_take}");
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
         assert!(source.recheck(taken.history_rev).await.is_none(), "the history has not moved");
         while source.syncing.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
@@ -276,6 +279,32 @@ mod tests {
         assert_eq!(started(), by_the_take);
         assert!(again.history_rev > taken.history_rev);
         assert!(again.snap.errors.iter().any(|e| e.starts_with("unit list:")), "the held listing's errors: {:?}", again.snap.errors);
+    }
+
+    #[test_id(tw79qac)]
+    #[tokio::test]
+    async fn a_host_recheck_whose_top_up_is_unfinished_answers_unsettled_though_nothing_moved() {
+        let d = testkit::TempDir::new("loom-units-recheck-unfinished");
+        std::fs::create_dir(d.join("desired")).unwrap();
+        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..crate::in_process_tests::test_config() };
+        let source = HostUnitsSource::following(cfg, Box::new(|| Err("none".into())));
+        let taken = source.take().await;
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        // An error-free reading, so only the top-up can leave it unsettled.
+        *source.listing.lock().unwrap() = Some(Arc::new(units::Listing { names: vec![], live: Default::default(), declared: None, errors: vec![] }));
+        {
+            let mut history = source.history.lock().await;
+            (history.error, history.synced) = (None, true);
+        }
+        source.syncing.store(true, Ordering::Release);
+        let unfinished = source.recheck(taken.history_rev).await.expect("an unfinished top-up is not nothing new");
+        assert!(unfinished.snap.errors.is_empty(), "{:?}", unfinished.snap.errors);
+        assert!(!unfinished.settled);
+        assert_eq!(unfinished.history_rev, taken.history_rev);
+        source.syncing.store(false, Ordering::Release);
+        assert!(source.recheck(taken.history_rev).await.is_none(), "a finished top-up over an unmoved history");
     }
 
     #[test_id(t2p1009)]
