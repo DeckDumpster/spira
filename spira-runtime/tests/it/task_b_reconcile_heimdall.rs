@@ -1307,7 +1307,7 @@ fn restarting(world: &World, delta: Option<u64>) {
 fn an_alert_that_keeps_firing_is_one_retained_value_a_subscriber_hears_once_until_it_passes() {
     let broker = testkit::broker::Broker::up();
     let mut raw = testkit::broker::Subscriber::to(broker.socket(), &["alarm/#"]);
-    let mut subscriber = spira_sub::core::Core::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), spira_sub::core::Saved::default());
+    let mut subscriber = spira_sub::core::Core::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), spira_sub::core::Saved::default(), std::time::Duration::ZERO);
     let (mut r, world) = alarming_with(&broker, PASS_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
 
     for delta in [6, 7] {

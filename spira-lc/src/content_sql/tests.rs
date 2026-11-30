@@ -132,6 +132,18 @@ fn every_list_filter_the_call_sites_use_becomes_a_where_clause() {
     }
 }
 
+#[test_id(tq7778m)]
+#[test]
+fn changed_after_is_the_rows_rewritten_or_evented_since_the_instant() {
+    let args = ["list", "--changed-after", "2026-11-02T10:11:12Z", "--brief", "--all", "--limit", "0"];
+    let changed = "id IN (SELECT id FROM `beads`.issues WHERE updated_at > '2026-11-02 10:11:12' UNION SELECT issue_id FROM `beads`.events WHERE created_at > '2026-11-02 10:11:12')";
+    let sql = parsed_list(&args).issues_sql(DB);
+    assert!(sql.contains(changed) && !sql.contains("LIMIT"), "{sql}");
+    let w = parsed_list(&[&args[..], &["--status", "open"]].concat()).where_clause(DB);
+    assert!(w.starts_with("status IN ('open') AND ") && w.ends_with(&format!(" AND {changed}")), "{w}");
+    assert!(parse(&v(&["list", "--changed-after", "x' OR 1=1"])).unwrap_err().contains("--changed-after"));
+}
+
 #[test_id(tcnsbnt)]
 #[test]
 fn the_default_list_is_the_first_fifty_open_beads() {
@@ -344,6 +356,13 @@ fn a_store_without_the_events_columns_still_serves_show_list_and_label_list() {
 fn a_store_without_the_events_columns_refuses_events_alone_naming_them() {
     let e = without_events().read(&v(&["events", "--id", "sp-a"])).unwrap_err();
     assert!(matches!(&e, Failure::Store(t) if ["events.issue_id", "events.event_type", "events.new_value", "events.created_at"].iter().all(|c| t.contains(c)) && t.contains("exit 2")), "{e:?}");
+}
+
+#[test_id(tkbd12w)]
+#[test]
+fn a_store_without_the_events_columns_refuses_a_changed_after_list_naming_them() {
+    let e = without_events().read(&v(&["list", "--changed-after", "2026-11-02"])).unwrap_err();
+    assert!(matches!(&e, Failure::Store(t) if t.contains("events.created_at")), "{e:?}");
 }
 
 #[test_id(txygxjz)]

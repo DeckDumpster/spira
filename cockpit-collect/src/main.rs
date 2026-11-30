@@ -97,7 +97,11 @@ fn cmd_probe(name: Option<&str>) -> i32 {
             return 1;
         }
     };
-    match probes::run(name, &pcfg) {
+    let answered = match name {
+        "drift" => Some(probes::drift_keys_one_shot()),
+        _ => probes::run(name, &pcfg),
+    };
+    match answered {
         Some(kv) => {
             print!("{}", probes::render(&kv));
             0

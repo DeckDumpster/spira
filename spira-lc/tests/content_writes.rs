@@ -1106,6 +1106,22 @@ fn the_exporters_event_query_answers_rows_it_can_parse_and_stamp() {
     assert!(tsd::parse_ts(&events[0].created_at).is_some());
 }
 
+#[test_id(tktq8jo)]
+#[test]
+fn changed_after_lists_a_bead_whose_only_change_is_a_label_add_and_not_an_untouched_one() {
+    let Some(store) = Store::up() else { return };
+    let (labelled, untouched) = (store.create_bead(), store.create_bead());
+    store.sql("UPDATE issues SET created_at = '2026-01-01 00:00:00', updated_at = '2026-01-01 00:00:00'");
+    let lc = writer_lc(&store, "ca");
+    let (rc, out) = lc.settled(&["content", "label", "add", &labelled, "writes:changed"], None);
+    assert_eq!(rc, 0, "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-06-01T00:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains(&labelled) && !out.contains(&untouched), "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--updated-after", "2026-06-01T00:00:00Z", "--all", "--limit", "0", "--json"], None);
+    assert!(rc == 0 && !out.contains(&labelled), "the label add left updated_at alone ({rc}): {out}");
+}
+
 #[test_id(tu3jyzu)]
 #[test]
 fn a_planning_write_moves_the_kv_watermark_in_sql_and_starts_no_bd_kv() {

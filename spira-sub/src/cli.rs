@@ -27,6 +27,8 @@ verbs
   set      changes whether one subscription is delivered at once or batched; its id stays.
   drop     removes one subscription.
   list     each subscription, when it last fired, and whether each publisher is connected.
+           Subscriptions are told a publisher went only once it has stayed gone for
+           SPIRA_SUB_GONE_GRACE_SECS; list shows it gone at once.
   follow   an observer, for debugging: prints every delivery line it is sent until killed,
            first what no ack has said arrived, and spends nothing. While no acking reader is
            attached it is sent what one would be. It waits out a `run` that is down or
