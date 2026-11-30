@@ -1318,16 +1318,19 @@ mod tests {
     #[test_id(t6d2y38)]
     #[test]
     fn a_base_run_still_in_progress_says_no_would_line_in_shadow() {
-        let (_, acts) = base_read_decided_at(Stage::Shadow, Ok(BASE_IN_PROGRESS.into()));
-        assert!(!acts.iter().any(|a| a.input.contains("CZAR-WOULD: base-red")), "{acts:?}");
+        let would = |out| base_read_decided_at(Stage::Shadow, out).1.iter().any(|a| a.input.contains("CZAR-WOULD: base-red"));
+        assert!(would(Err("HTTP 403".into())), "a failed read must be seen to say its line");
+        assert!(!would(Ok(BASE_IN_PROGRESS.into())));
     }
 
     #[test_id(tce9pwp)]
     #[test]
     fn a_base_read_naming_neither_a_run_nor_zero_runs_files_unreadable() {
-        let (_, acts) = base_read_decided(Ok(String::new()));
-        let filed = acts.iter().find(|a| a.effect == FILE_BASE_RED).expect("files");
-        assert!(filed.input.contains("base CI status could not be read") && filed.input.contains("forge batch-ci-status"), "{filed:?}");
+        for (out, quoted) in [("", "empty output"), ("  head-sha: abc\n", "head-sha: abc")] {
+            let (_, acts) = base_read_decided(Ok(out.into()));
+            let filed = acts.iter().find(|a| a.effect == FILE_BASE_RED).expect("files");
+            assert!(["base CI status could not be read", "forge batch-ci-status", quoted].iter().all(|t| filed.input.contains(t)), "{filed:?}");
+        }
     }
 
     #[test_id(trl7yvh)]
