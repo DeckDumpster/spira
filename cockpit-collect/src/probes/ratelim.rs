@@ -562,6 +562,16 @@ mod tests {
             serde_json::json!({"seven_day": window(0.27, NOW - 1)}),
         );
         assert_eq!(get(&k, "SP_RATELIM_7D"), "0.010", "an expired window is skipped");
+
+        let same = serde_json::json!({"seven_day": window(0.08, later)});
+        let k = probe(same.clone(), same);
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), "60", "among equal readings the newest trace dates it");
+
+        let k = probe(
+            serde_json::json!({"five_hour": window(0.30, NOW + 3600)}),
+            serde_json::json!({"five_hour": window(0.40, NOW - 1)}),
+        );
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), "900", "with no seven-day reading the five-hour one dates it");
     }
 
     #[test_id(t4pqp0k)]
