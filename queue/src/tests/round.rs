@@ -7812,6 +7812,7 @@ fn a_ci_entry_round_takes_no_vm_when_the_deny_list_cannot_be_resolved() {
     declare_own_testenv(&t);
     assert_ne!(t.run(&["round", "certify", &batch]), 0);
     assert!(t.err().contains("the deny list could not be resolved: registry busy"), "{}", t.err());
+    assert!(t.out().lines().any(|l| l == "fault=FAULT the deny list could not be resolved: registry busy"), "{}", t.out());
     assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("repo-round-vm ")));
     assert!(events_of(&t, &batch).iter().any(|e| e.contains("PassIncomplete")), "{:?}", events_of(&t, &batch));
 }

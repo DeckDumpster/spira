@@ -670,74 +670,28 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         assert!(again.contains("not found: nothing to publish"), "{again}");
     }
 
-    #[test_id(tjnhyc9)]
-    #[test]
-    fn a_foreign_tier_run_records_each_tier_status_beside_its_results_and_in_the_file_the_caller_named() {
-        let root = testkit::TempDir::new("testenv-tier-events");
-        let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
-        for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
-            fs::create_dir_all(d).unwrap();
-        }
-        fs::write(repo.join(".spira/testenv.toml"), "image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n").unwrap();
-        fs::write(repo.join("f"), "1").unwrap();
-        git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
-        let env: HashMap<String, String> = [
-            ("SPIRA_RUN", root.join("run").display().to_string()),
-            ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
-            ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
-            ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
-            ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
-            (gate::tier::EVENTS_ENV, root.join("handed.events").display().to_string()),
-            ("HOME", root.display().to_string()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-        let lines = std::sync::Mutex::new(vec![]);
-        let envf = |k: &str| env.get(k).cloned();
-        let out = |l: &str| lines.lock().unwrap().push(l.to_string());
-        let sleep = |_: Duration| {};
-        let rt = FakeRuntime::new();
-        let exe = root.join("runner-exe");
-        fs::write(&exe, b"runner").unwrap();
-        let deps = Deps {
-            rt: &rt,
-            builder: &NoBuild,
-            harness: Harness { root: harness.clone() },
-            env: &envf,
-            config: None,
-            repo_root: &|_| None,
-            settings: test_settings(&env),
-            stdin: &String::new,
-            out: &out,
-            owner_dir: owner.clone(),
-            cwd: root.to_path_buf(),
-            runner_identity: b"runner-v1".to_vec(),
-            warm_refill: &|_, _, _| {},
-            spawn_sweep: &|_| {},
-            runner_exe: exe,
-            load1: &|| Some(0.0),
-            sleep: &sleep,
-        };
-        let argv: Vec<String> = ["--suites", "gate", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
-        execute(parse(&argv).unwrap(), &deps);
-        let seen = lines.lock().unwrap().join("\n");
-        let handed = fs::read_to_string(root.join("handed.events")).unwrap_or_default();
-        assert_eq!(gate::tier::read(&handed), [gate::tier::Tier { name: "gate".into(), status: gate::tier::Status::Ok }], "{seen}");
-        let results = fs::read_dir(root.join("run/batch-results")).unwrap().flatten().next().expect("a results dir").path();
-        let kept = crate::phase::RunLog::in_dir(&results).load().unwrap();
-        assert_eq!(kept.suites().get("gate").map(String::as_str), Some("ok"), "{seen}");
+    struct ForeignRun {
+        root: testkit::TempDir,
+        seen: String,
+        calls: Vec<crate::runtime::RunRequest>,
+        deny_file: PathBuf,
     }
 
-    /// A foreign run of one declared tier handed `deny` as its deny-list file: the output, the
-    /// containers it started and the file's path.
-    fn foreign_run_handed(name: &str, deny: Option<&str>) -> (String, Vec<crate::runtime::RunRequest>, PathBuf) {
+    impl ForeignRun {
+        fn results(&self) -> PathBuf {
+            fs::read_dir(self.root.join("run/batch-results")).unwrap().flatten().next().expect("a results dir").path()
+        }
+    }
+
+    /// A run of tier `gate`, declared with `tier_extra` lines, over a foreign repository, handed
+    /// `deny` as its deny-list file. Real git: `execute` resolves and checks out the tree itself.
+    fn foreign_run(name: &str, tier_extra: &str, deny: Option<&str>) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(repo.join(".spira/testenv.toml"), "image = \"i\"\n[tier.gate]\nargv = [\"x\"]\nenv = { SPIRA_TEST_DENY_LIST = \"declared\" }\n").unwrap();
+        fs::write(repo.join(".spira/testenv.toml"), format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}")).unwrap();
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
         let deny_file = root.join("deny-list");
@@ -747,6 +701,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
             ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
+            (gate::tier::EVENTS_ENV, root.join("handed.events").display().to_string()),
             ("HOME", root.display().to_string()),
         ]
         .into_iter()
@@ -786,29 +741,54 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         execute(parse(&argv).unwrap(), &deps);
         let seen = lines.lock().unwrap().join("\n");
         let calls = rt.once_calls.lock().unwrap().clone();
-        (seen, calls, deny_file)
+        ForeignRun { root, seen, calls, deny_file }
     }
+
+    #[test_id(tjnhyc9)]
+    #[test]
+    fn a_foreign_tier_run_records_each_tier_status_beside_its_results_and_in_the_file_the_caller_named() {
+        let run = foreign_run("testenv-tier-events", "", None);
+        let seen = &run.seen;
+        let handed = fs::read_to_string(run.root.join("handed.events")).unwrap_or_default();
+        assert_eq!(gate::tier::read(&handed), [gate::tier::Tier { name: "gate".into(), status: gate::tier::Status::Ok }], "{seen}");
+        let kept = crate::phase::RunLog::in_dir(&run.results()).load().unwrap();
+        assert_eq!(kept.suites().get("gate").map(String::as_str), Some("ok"), "{seen}");
+    }
+
+    const DECLARED_DENY: &str = "env = { SPIRA_TEST_DENY_LIST = \"declared\" }\n";
+    const ONE_DENIED: &str = "disabled\ttest:t0aaaaa\tsp-1\t-\n";
 
     #[test_id(tpwja6m)]
     #[test]
     fn a_foreign_tier_gets_the_handed_deny_list_as_a_file_and_only_when_one_is_handed() {
         use system_paths::guest::FOREIGN_DENY_LIST;
-        let handed = |c: &crate::runtime::RunRequest| c.env.iter().filter(|(k, _)| k == "SPIRA_TEST_DENY_LIST").map(|(_, v)| v.clone()).collect::<Vec<_>>();
-        let (seen, calls, file) = foreign_run_handed("testenv-tier-deny", Some("disabled\ttest:t0aaaaa\tsp-1\t-\n"));
-        assert!(calls[0].mounts.contains(&(file, FOREIGN_DENY_LIST.to_string())), "{:?}\n{seen}", calls[0].mounts);
-        assert_eq!(handed(&calls[0]), [FOREIGN_DENY_LIST], "{seen}");
-        let (seen, calls, _) = foreign_run_handed("testenv-tier-no-deny", None);
-        assert!(calls[0].mounts.iter().all(|(_, at)| at != FOREIGN_DENY_LIST), "{:?}\n{seen}", calls[0].mounts);
-        assert_eq!(handed(&calls[0]), ["declared"], "{seen}");
+        let handed = |r: &ForeignRun| r.calls[0].env.iter().filter(|(k, _)| k == "SPIRA_TEST_DENY_LIST").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        let with = foreign_run("testenv-tier-deny", DECLARED_DENY, Some(ONE_DENIED));
+        assert!(with.calls[0].mounts.contains(&(with.deny_file.clone(), FOREIGN_DENY_LIST.to_string())), "{:?}\n{}", with.calls[0].mounts, with.seen);
+        assert_eq!(handed(&with), [FOREIGN_DENY_LIST], "{}", with.seen);
+        let without = foreign_run("testenv-tier-no-deny", DECLARED_DENY, None);
+        assert!(without.calls[0].mounts.iter().all(|(_, at)| at != FOREIGN_DENY_LIST), "{:?}\n{}", without.calls[0].mounts, without.seen);
+        assert_eq!(handed(&without), ["declared"], "{}", without.seen);
     }
 
     #[test_id(t9lo8sh)]
     #[test]
     fn a_foreign_run_handed_a_malformed_deny_list_faults_before_any_container() {
-        let (seen, calls, _) = foreign_run_handed("testenv-tier-bad-deny", Some("disabled\tsuite:x\n"));
-        let last = seen.lines().last().unwrap_or_default();
-        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"), "{seen}");
-        assert!(calls.is_empty(), "{} containers started", calls.len());
+        let run = foreign_run("testenv-tier-bad-deny", "", Some("disabled\tsuite:x\n"));
+        let last = run.seen.lines().last().unwrap_or_default();
+        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"), "{}", run.seen);
+        assert!(run.calls.is_empty(), "{} containers started", run.calls.len());
+    }
+
+    #[test_id(tpth8tu)]
+    #[test]
+    fn a_foreign_verdict_is_filed_under_the_deny_list_it_was_reached_under() {
+        let key = |name: &str, deny: Option<&str>| foreign_run(name, "", deny).results().file_name().unwrap().to_owned();
+        let none = key("testenv-key-none", None);
+        assert_eq!(key("testenv-key-none-again", None), none, "positive control: the same tree and tiers share a key");
+        let one = key("testenv-key-one", Some(ONE_DENIED));
+        let other = key("testenv-key-other", Some("disabled\ttest:t0bbbbb\tsp-1\t-\n"));
+        assert!(one != none && other != none && one != other, "{none:?} {one:?} {other:?}");
     }
 
     #[test_id(txd1ajj)]

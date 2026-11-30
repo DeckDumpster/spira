@@ -4239,6 +4239,7 @@ fn certify_pass(
         };
         let deny_path = results.join(DENY_LIST);
         if let Err(e) = w.scripts.deny_list(w.clock.now()).and_then(|text| write_atomic(&deny_path, &text)) {
+            say_fault(w, &format!("the deny list could not be resolved: {e}"));
             return deny_list_unresolved(w, by, label, c, batch, &e);
         }
         let began = w.clock.now();
