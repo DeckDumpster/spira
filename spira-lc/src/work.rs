@@ -1379,9 +1379,9 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     if prerequisite && after_landing {
         return (REFUSED, format!("refused: work {verb}: --prerequisite and --after-landing contradict each other: --after-landing makes the new bead wait, --prerequisite makes your bead wait; pass one"));
     }
-    let rank = match followup_rank(verb, &split_reserved(args).args) {
+    let rank = match followup_rank(verb, &split_reserved(args).args, crate::cutover::row_prefix) {
         Ok(r) => r,
-        Err(why) => return (REFUSED, why),
+        Err(why) => return why,
     };
     let Some(filer) = flag(args, "--for") else {
         return (CANNOT_TELL, format!("work {verb}: --for <persona> is required"));
@@ -1440,21 +1440,22 @@ const FOLLOWUP_PRIORITY: i64 = 3;
 const STATED_PRIORITY: i64 = 2;
 
 /// `None` for any other verb: a `split` files at the store's default.
-fn followup_rank(verb: &str, args: &[String]) -> Result<Option<Rank>, String> {
+fn followup_rank(verb: &str, args: &[String], prefix: impl FnOnce() -> Result<String, String>) -> Result<Option<Rank>, (i32, String)> {
     if verb != "file-followup" {
         return Ok(None);
     }
-    let refuse = |why: String| Err(format!("refused: work file-followup: {why}; nothing was filed"));
+    let refuse = |why: String| Err((REFUSED, format!("refused: work file-followup: {why}; nothing was filed")));
     let value = |name: &str| match args.iter().position(|a| a == name) {
         None => Ok(None),
         Some(i) => match args.get(i + 1).map(|v| v.trim()) {
             Some(v) if !v.is_empty() && !v.starts_with("--") => Ok(Some(v.to_string())),
-            _ => Err(format!("refused: work file-followup: {name} needs a value; nothing was filed")),
+            _ => Err((REFUSED, format!("refused: work file-followup: {name} needs a value; nothing was filed"))),
         },
     };
     let (blocks, defect) = (value("--blocks")?, value("--defect")?);
     if let Some(b) = &blocks {
-        let names_a_bead = b.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).any(|w| ::bead::looks_like_bead_id(w.trim_end_matches('.')));
+        let prefix = prefix().map_err(|e| (CANNOT_TELL, format!("cannot tell: work file-followup: {e}; nothing was filed")))?;
+        let names_a_bead = b.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).any(|w| is_bead_id(&prefix, w.trim_end_matches('.')));
         if !names_a_bead {
             return refuse(format!("--blocks {b:?} names no bead id; name the work it blocks"));
         }
@@ -2986,7 +2987,7 @@ mod tests {
     /// The priority the injected filer receives when `args` are filed, and the note recorded after.
     fn filed_with(verb: &'static str, args: &[&str]) -> Result<(Option<i64>, Vec<String>), String> {
         let args: Vec<String> = args.iter().map(|x| x.to_string()).collect();
-        let rank = super::followup_rank(verb, &args)?;
+        let rank = super::followup_rank(verb, &args, || Ok("sp".into())).map_err(|(_, why)| why)?;
         let f = super::Filing { verb, priority: rank.as_ref().map(|r| r.priority), statement: rank.as_ref().and_then(|r| r.statement.as_deref()), ..filing() };
         let seen = std::cell::Cell::new(None);
         let mut notes = vec![];
@@ -3031,6 +3032,21 @@ mod tests {
             assert!(filed_with("file-followup", &args).unwrap_err().contains("needs a value"), "{args:?}");
         }
         assert!(filed_with("file-followup", &["t", "--priority", "9"]).is_err());
+    }
+
+    #[test_id(tlz7vqj)]
+    #[test]
+    fn a_blocks_statement_is_judged_by_the_configured_prefix_which_only_it_reads() {
+        let rank = |args: &[&str], prefix: Result<&str, &str>| {
+            let args: Vec<String> = args.iter().map(|x| x.to_string()).collect();
+            super::followup_rank("file-followup", &args, || prefix.map(str::to_string).map_err(str::to_string))
+        };
+        assert!(rank(&["t", "--blocks", "blocks zz-b9."], Ok("zz")).is_ok());
+        let (code, why) = rank(&["t", "--blocks", "blocks sp-b9"], Ok("zz")).unwrap_err();
+        assert!(code == super::REFUSED && why.contains("names no bead id"), "({code}) {why}");
+        let (code, why) = rank(&["t", "--blocks", "blocks zz-b9"], Err("spira.id_prefix is unreadable")).unwrap_err();
+        assert!(code == super::CANNOT_TELL && why.contains("spira.id_prefix"), "({code}) {why}");
+        assert!(rank(&["t", "--defect", "login fails"], Err("spira.id_prefix is unreadable")).is_ok());
     }
 
     #[test_id(tlxnxhu)]
