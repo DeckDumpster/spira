@@ -97,6 +97,15 @@ fn main() {
         }
     };
     let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
+    // A lane verb never consults the prefix, so it never reads it and never fails on it.
+    let prefix = if work::needs_binding(&verb) {
+        match id_prefix() {
+            Ok(p) => p,
+            Err(code) => { spira_otel::run::finish(code); std::process::exit(code) }
+        }
+    } else {
+        String::new()
+    };
 
     let mut image_rebuild = None;
     if verb == "submit" {
@@ -110,7 +119,7 @@ fn main() {
     }
 
     let mut red_tests = Vec::new();
-    let base_red = if verb == "submit" { work::unit_red_on_base(&verb_args).is_some() } else { false };
+    let base_red = if verb == "submit" { work::unit_red_on_base(&prefix, &verb_args).is_some() } else { false };
     if verb == "submit" && !checks_passed_at_tip() && {
         let (code, waived) = run_checks(&[], base_red, "submit");
         red_tests = waived;
@@ -171,7 +180,7 @@ fn main() {
     };
 
     let build_dir = if verb == "submit" { owned_build_dir() } else { None };
-    let req = match work::build_request_in(&bound, &verb, &verb_args, tip.as_deref(), &actor, body.as_deref(), build_dir.as_deref()) {
+    let req = match work::build_request_in(&prefix, &bound, &verb, &verb_args, tip.as_deref(), &actor, body.as_deref(), build_dir.as_deref()) {
         Ok(mut r) => {
             if base_red {
                 r.extend([work::UNIT_RED_TESTS.to_string(), red_tests.join(",")]);
@@ -231,6 +240,18 @@ fn answered(send: Transport, req: &[String], wait: Duration) -> Result<(i32, Str
         }
         std::thread::sleep(RECORD_POLL); // waits-on: the scheduler finishing the recorded request; cap RECORD_WAIT
     }
+}
+
+/// `spira.id_prefix`, which every bound request is judged by. Unreadable or empty is reported
+/// here and returned as the exit code.
+fn id_prefix() -> Result<String, i32> {
+    let why = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
+        Ok(p) if !p.is_empty() => return Ok(p),
+        Ok(_) => "SPIRA_ID_PREFIX is empty".to_string(),
+        Err(e) => e,
+    };
+    eprintln!("{}", refusal(R::IdPrefix, "", &[("err", &why)]));
+    Err(CANNOT_TELL)
 }
 
 /// The build directory this session owns: `CARGO_TARGET_DIR` when it is one under the configured base.
@@ -417,7 +438,11 @@ fn statute_check(args: &[String]) -> i32 {
         }
     };
     let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
-    let req = match work::build_request_with_body(&bound, "note", &["-".to_string()], None, &actor, Some(&note)) {
+    let prefix = match id_prefix() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let req = match work::build_request_with_body(&prefix, &bound, "note", &["-".to_string()], None, &actor, Some(&note)) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -486,7 +511,11 @@ fn review(args: &[String]) -> i32 {
         }
     };
     let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
-    let req = match work::build_request_with_body(&bound, "show", &[], None, &actor, None) {
+    let prefix = match id_prefix() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let req = match work::build_request_with_body(&prefix, &bound, "show", &[], None, &actor, None) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -605,7 +634,7 @@ impl ImagePorts {
     /// The session holds no forge credentials: the forge is reached through the broker's `forge` verb.
     fn forge(&self, args: &[&str]) -> Result<String, String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let req = work::build_request_in(&self.bound, "forge", &args, None, &self.actor, None, None)?;
+        let req = work::build_request_in("", &self.bound, "forge", &args, None, &self.actor, None, None)?;
         let socket = spira_config::process::cfg("SPIRA_LC_SOCKET").unwrap_or_default();
         let route = format!("`work forge {}` via the broker at {socket}", args[0]);
         match answered(&*self.transport, &req, TOOL_TIMEOUT) {

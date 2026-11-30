@@ -146,8 +146,8 @@ pub fn failing_tests(output: &str) -> Vec<String> {
 }
 
 /// The value of `--unit-red-on-base` in a `submit`'s arguments.
-pub fn unit_red_on_base(args: &[String]) -> Option<&str> {
-    args.iter().position(|a| a == UNIT_RED_ON_BASE).and_then(|i| args.get(i + 1)).map(String::as_str).filter(|v| looks_like_bead_id(v))
+pub fn unit_red_on_base<'a>(prefix: &str, args: &'a [String]) -> Option<&'a str> {
+    args.iter().position(|a| a == UNIT_RED_ON_BASE).and_then(|i| args.get(i + 1)).map(String::as_str).filter(|v| looks_like_bead_id(prefix, v))
 }
 
 pub const IMAGE_REBUILD: &str = "--image-rebuild";
@@ -311,7 +311,7 @@ pub fn checks_already_passed(recorded: Option<&str>, key: &str, clean: bool) -> 
 /// dwarf filed: another bead by design, validated by the broker.
 const TARGET_EXIT_FLAGS: &[&str] = &["--follow-on", "--escalation"];
 
-pub fn foreign_bead_reference<'a>(verb: &str, bound: &str, args: &'a [String]) -> Option<&'a str> {
+pub fn foreign_bead_reference<'a>(prefix: &str, verb: &str, bound: &str, args: &'a [String]) -> Option<&'a str> {
     for (i, a) in args.iter().enumerate() {
         if verb == "superseded-by" && i == 0 {
             continue;
@@ -325,7 +325,7 @@ pub fn foreign_bead_reference<'a>(verb: &str, bound: &str, args: &'a [String]) -
         if i > 0 && matches!(verb, "submit" | "done") && TARGET_EXIT_FLAGS.contains(&args[i - 1].as_str()) {
             continue;
         }
-        if looks_like_bead_id(a) && !a.eq_ignore_ascii_case(bound) {
+        if looks_like_bead_id(prefix, a) && !a.eq_ignore_ascii_case(bound) {
             return Some(a);
         }
     }
@@ -458,19 +458,21 @@ pub fn collect_mender_body(args: &[String], read_stdin: impl FnOnce() -> Result<
 /// dwarf's own environment must supply (git's HEAD for `submit`, the actor) is threaded in
 /// by the caller, already computed — this function only assembles the wire request, it
 /// never reaches out for anything itself.
-pub fn build_request(bound: &str, verb: &str, verb_args: &[String], tip: Option<&str>, actor: &str) -> Result<Vec<String>, String> {
-    build_request_with_body(bound, verb, verb_args, tip, actor, None)
+pub fn build_request(prefix: &str, bound: &str, verb: &str, verb_args: &[String], tip: Option<&str>, actor: &str) -> Result<Vec<String>, String> {
+    build_request_with_body(prefix, bound, verb, verb_args, tip, actor, None)
 }
 
 /// [`build_request`], with the body [`collect_body`] gathered carried as `--stdin <text>`
 /// just before the client's own `--actor`.
-pub fn build_request_with_body(bound: &str, verb: &str, verb_args: &[String], tip: Option<&str>, actor: &str, body: Option<&str>) -> Result<Vec<String>, String> {
-    build_request_in(bound, verb, verb_args, tip, actor, body, None)
+pub fn build_request_with_body(prefix: &str, bound: &str, verb: &str, verb_args: &[String], tip: Option<&str>, actor: &str, body: Option<&str>) -> Result<Vec<String>, String> {
+    build_request_in(prefix, bound, verb, verb_args, tip, actor, body, None)
 }
 
 /// [`build_request_with_body`], with the build directory the client owns: `submit` carries it
-/// as `--build-dir`, so the gate builds where the builder built.
-pub fn build_request_in(bound: &str, verb: &str, verb_args: &[String], tip: Option<&str>, actor: &str, body: Option<&str>, build_dir: Option<&str>) -> Result<Vec<String>, String> {
+/// as `--build-dir`, so the gate builds where the builder built. `prefix` is the installation's
+/// `spira.id_prefix`; a lane verb never consults it.
+#[allow(clippy::too_many_arguments)]
+pub fn build_request_in(prefix: &str, bound: &str, verb: &str, verb_args: &[String], tip: Option<&str>, actor: &str, body: Option<&str>, build_dir: Option<&str>) -> Result<Vec<String>, String> {
     if !VERBS.contains(&verb) {
         return Err(refusal(R::UnknownVerb, "", &[("verb", verb), ("want", &VERBS.join(", "))]));
     }
@@ -489,10 +491,10 @@ pub fn build_request_in(bound: &str, verb: &str, verb_args: &[String], tip: Opti
         req.extend(["--actor".to_string(), actor.to_string()]);
         return Ok(req);
     }
-    if !looks_like_bead_id(bound) {
+    if !looks_like_bead_id(prefix, bound) {
         return Err(refusal(R::NotBound, verb, &[]));
     }
-    if let Some(foreign) = foreign_bead_reference(verb, bound, verb_args) {
+    if let Some(foreign) = foreign_bead_reference(prefix, verb, bound, verb_args) {
         return Err(refusal(R::ForeignBead, verb, &[("foreign", foreign), ("bound", bound)]));
     }
 
@@ -665,44 +667,44 @@ mod tests {
     #[test_id(t3f37ta)]
     #[test]
     fn accepts_bound_bead_everywhere() {
-        assert!(foreign_bead_reference("done", "sp-3m1p9", &["--delivers".into(), "sp-3m1p9".into()]).is_none());
+        assert!(foreign_bead_reference("sp", "done", "sp-3m1p9", &["--delivers".into(), "sp-3m1p9".into()]).is_none());
     }
 
     #[test_id(tirlgwo)]
     #[test]
     fn refuses_a_foreign_bead_in_note() {
-        assert_eq!(foreign_bead_reference("note", "sp-3m1p9", &["see sp-other1".into()]), None);
+        assert_eq!(foreign_bead_reference("sp", "note", "sp-3m1p9", &["see sp-other1".into()]), None);
         // A token must be *exactly* a bead id shape, not merely contain one as a substring —
         // free text like a note body is not scanned word-by-word here.
-        assert_eq!(foreign_bead_reference("note", "sp-3m1p9", &["sp-other1".into()]), Some("sp-other1"));
+        assert_eq!(foreign_bead_reference("sp", "note", "sp-3m1p9", &["sp-other1".into()]), Some("sp-other1"));
     }
 
     #[test_id(tfjpxde)]
     #[test]
     fn a_target_exit_may_name_the_follow_on_bead() {
         let args = ["--short".to_string(), "37 s".into(), "--follow-on".into(), "sp-next1".into()];
-        assert_eq!(foreign_bead_reference("submit", "sp-3m1p9", &args), None);
-        assert_eq!(foreign_bead_reference("done", "sp-3m1p9", &args), None);
-        assert_eq!(foreign_bead_reference("note", "sp-3m1p9", &args), Some("sp-next1"));
+        assert_eq!(foreign_bead_reference("sp", "submit", "sp-3m1p9", &args), None);
+        assert_eq!(foreign_bead_reference("sp", "done", "sp-3m1p9", &args), None);
+        assert_eq!(foreign_bead_reference("sp", "note", "sp-3m1p9", &args), Some("sp-next1"));
     }
 
     #[test_id(tj4wji0)]
     #[test]
     fn refuses_a_foreign_bead_as_a_flag_value() {
-        assert_eq!(foreign_bead_reference("done", "sp-3m1p9", &["--delivers".into(), "sp-other1".into()]), Some("sp-other1"));
+        assert_eq!(foreign_bead_reference("sp", "done", "sp-3m1p9", &["--delivers".into(), "sp-other1".into()]), Some("sp-other1"));
     }
 
     #[test_id(tcfjo56)]
     #[test]
     fn superseded_by_names_a_different_bead_by_design() {
-        assert_eq!(foreign_bead_reference("superseded-by", "sp-3m1p9", &["sp-other1".into()]), None);
+        assert_eq!(foreign_bead_reference("sp", "superseded-by", "sp-3m1p9", &["sp-other1".into()]), None);
     }
 
     #[test_id(tlqdeeb)]
     #[test]
     fn superseded_by_still_refuses_a_second_foreign_reference() {
         assert_eq!(
-            foreign_bead_reference("superseded-by", "sp-3m1p9", &["sp-other1".into(), "sp-other2".into()]),
+            foreign_bead_reference("sp", "superseded-by", "sp-3m1p9", &["sp-other1".into(), "sp-other2".into()]),
             Some("sp-other2")
         );
     }
@@ -710,15 +712,15 @@ mod tests {
     #[test_id(t6gsfsl)]
     #[test]
     fn build_request_show_is_bare() {
-        assert_eq!(build_request("sp-3m1p9", "show", &[], None, "a").unwrap(), vec!["work", "sp-3m1p9", "show"]);
+        assert_eq!(build_request("sp", "sp-3m1p9", "show", &[], None, "a").unwrap(), vec!["work", "sp-3m1p9", "show"]);
     }
 
     #[test_id(teey8pt)]
     #[test]
     fn build_request_submit_needs_a_tip() {
-        assert!(build_request("sp-3m1p9", "submit", &[], None, "a").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "submit", &[], None, "a").is_err());
         assert_eq!(
-            build_request("sp-3m1p9", "submit", &[], Some("deadbeef"), "a").unwrap(),
+            build_request("sp", "sp-3m1p9", "submit", &[], Some("deadbeef"), "a").unwrap(),
             vec!["work", "sp-3m1p9", "submit", "--tip", "deadbeef", "--actor", "a"]
         );
     }
@@ -726,24 +728,24 @@ mod tests {
     #[test_id(tj6d57j)]
     #[test]
     fn submit_carries_the_clients_build_dir_and_refuses_a_typed_one() {
-        let req = build_request_in("sp-3m1p9", "submit", &[], Some("deadbeef"), "a", None, Some("b/dir.2")).unwrap();
+        let req = build_request_in("sp", "sp-3m1p9", "submit", &[], Some("deadbeef"), "a", None, Some("b/dir.2")).unwrap();
         assert_eq!(req, vec!["work", "sp-3m1p9", "submit", "--tip", "deadbeef", "--build-dir", "b/dir.2", "--actor", "a"]);
         let typed = vec!["--build-dir".to_string(), "elsewhere".to_string()];
-        assert!(build_request_in("sp-3m1p9", "submit", &typed, Some("deadbeef"), "a", None, Some("b/dir.2")).is_err());
-        assert!(build_request_in("sp-3m1p9", "submit", &[], Some("deadbeef"), "a", None, None).unwrap().iter().all(|a| a != "--build-dir"));
+        assert!(build_request_in("sp", "sp-3m1p9", "submit", &typed, Some("deadbeef"), "a", None, Some("b/dir.2")).is_err());
+        assert!(build_request_in("sp", "sp-3m1p9", "submit", &[], Some("deadbeef"), "a", None, None).unwrap().iter().all(|a| a != "--build-dir"));
     }
 
     #[test_id(tm11axf)]
     #[test]
     fn build_request_never_lets_submit_take_a_tip_argument() {
-        assert!(build_request("sp-3m1p9", "submit", &["--tip".into(), "usersupplied".into()], Some("real"), "a").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "submit", &["--tip".into(), "usersupplied".into()], Some("real"), "a").is_err());
     }
 
     #[test_id(tu0ipkf)]
     #[test]
     fn build_request_ack_carries_the_answer_and_the_actor() {
         assert_eq!(
-            build_request("sp-3m1p9", "ack", &["am-fc37e168a5".into(), "--accept".into()], None, "warden").unwrap(),
+            build_request("sp", "sp-3m1p9", "ack", &["am-fc37e168a5".into(), "--accept".into()], None, "warden").unwrap(),
             vec!["work", "sp-3m1p9", "ack", "am-fc37e168a5", "--accept", "--actor", "warden"]
         );
     }
@@ -751,20 +753,20 @@ mod tests {
     #[test_id(t3mxszq)]
     #[test]
     fn build_request_refuses_foreign_bead_before_touching_the_network() {
-        assert!(build_request("sp-3m1p9", "note", &["sp-other1".into()], None, "a").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "note", &["sp-other1".into()], None, "a").is_err());
     }
 
     #[test_id(tvv50ob)]
     #[test]
     fn build_request_file_followup_infers_persona_from_actor() {
-        let req = build_request("sp-3m1p9", "file-followup", &["a title".into()], None, "builder").unwrap();
+        let req = build_request("sp", "sp-3m1p9", "file-followup", &["a title".into()], None, "builder").unwrap();
         assert_eq!(req, vec!["work", "sp-3m1p9", "file-followup", "a title", "--for", "builder", "--actor", "builder"]);
     }
 
     #[test_id(thwzi7a)]
     #[test]
     fn file_followup_carries_a_stdin_body() {
-        let req = build_request_with_body("sp-3m1p9", "file-followup", &["t".into(), "--body-file".into(), "-".into()], None, "builder", Some("## Build\nx")).unwrap();
+        let req = build_request_with_body("sp", "sp-3m1p9", "file-followup", &["t".into(), "--body-file".into(), "-".into()], None, "builder", Some("## Build\nx")).unwrap();
         assert_eq!(req, vec!["work", "sp-3m1p9", "file-followup", "t", "--body-file", "-", "--for", "builder", "--stdin", "## Build\nx", "--actor", "builder"]);
     }
 
@@ -776,7 +778,7 @@ mod tests {
     #[test]
     fn a_lane_verb_names_another_bead_and_carries_the_persona() {
         assert_eq!(
-            build_request("sp-3m1p9", "note-on", &v(&["sp-other1", "hi"]), None, "groomer").unwrap(),
+            build_request("sp", "sp-3m1p9", "note-on", &v(&["sp-other1", "hi"]), None, "groomer").unwrap(),
             v(&["work", "sp-3m1p9", "note-on", "sp-other1", "hi", "--actor", "groomer"])
         );
     }
@@ -785,7 +787,7 @@ mod tests {
     #[test]
     fn the_image_gate_reaches_the_forge_as_a_brokered_verb_of_the_bound_bead() {
         assert_eq!(
-            build_request("sp-95s21z.2", "forge", &v(&["ami-result", "spira-round-candidate/sp-95s21z.2-abc-1"]), None, "builder").unwrap(),
+            build_request("sp", "sp-95s21z.2", "forge", &v(&["ami-result", "spira-round-candidate/sp-95s21z.2-abc-1"]), None, "builder").unwrap(),
             v(&["work", "sp-95s21z.2", "forge", "ami-result", "spira-round-candidate/sp-95s21z.2-abc-1", "--actor", "builder"])
         );
     }
@@ -805,7 +807,7 @@ mod tests {
     #[test]
     fn a_lane_verb_runs_unbound() {
         assert_eq!(
-            build_request_with_body("-", "file", &v(&["t", "--kind", "insight", "--body-file", "-"]), None, "archivist", Some("b")).unwrap(),
+            build_request_with_body("sp", "-", "file", &v(&["t", "--kind", "insight", "--body-file", "-"]), None, "archivist", Some("b")).unwrap(),
             v(&["work", "-", "file", "t", "--kind", "insight", "--body-file", "-", "--stdin", "b", "--actor", "archivist"])
         );
         assert!(needs_binding("note") && !needs_binding("ask"));
@@ -814,23 +816,23 @@ mod tests {
     #[test_id(tjwq4zh)]
     #[test]
     fn a_bound_verb_unbound_is_refused() {
-        assert!(build_request("-", "note", &v(&["hi"]), None, "a").is_err());
+        assert!(build_request("sp", "-", "note", &v(&["hi"]), None, "a").is_err());
     }
 
     #[test_id(tu05goh)]
     #[test]
     fn the_caller_never_names_its_own_persona() {
-        assert!(build_request("sp-3m1p9", "queue", &v(&["eject", "sp-x", "--actor", "czar"]), None, "builder").is_err());
-        assert!(build_request("sp-3m1p9", "done", &v(&["--delivers", "x", "--actor", "czar"]), None, "builder").is_err());
-        assert!(build_request("sp-3m1p9", "note-on", &v(&["sp-x", "--stdin", "y"]), None, "czar").is_err());
-        assert!(build_request("sp-3m1p9", "split", &v(&["t", "--for", "ops"]), None, "builder").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "queue", &v(&["eject", "sp-x", "--actor", "czar"]), None, "builder").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "done", &v(&["--delivers", "x", "--actor", "czar"]), None, "builder").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "note-on", &v(&["sp-x", "--stdin", "y"]), None, "czar").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "split", &v(&["t", "--for", "ops"]), None, "builder").is_err());
     }
 
     #[test_id(taa17bm)]
     #[test]
     fn cite_check_carries_the_message_as_a_stdin_body() {
         assert_eq!(
-            build_request_with_body("sp-3m1p9", "cite-check", &v(&["-"]), None, "a", Some("sp-x: m")).unwrap(),
+            build_request_with_body("sp", "sp-3m1p9", "cite-check", &v(&["-"]), None, "a", Some("sp-x: m")).unwrap(),
             v(&["work", "sp-3m1p9", "cite-check", "-", "--stdin", "sp-x: m"])
         );
     }
@@ -839,7 +841,7 @@ mod tests {
     #[test]
     fn note_carries_a_stdin_body() {
         assert_eq!(
-            build_request_with_body("sp-3m1p9", "note", &v(&["-"]), None, "a", Some("prose")).unwrap(),
+            build_request_with_body("sp", "sp-3m1p9", "note", &v(&["-"]), None, "a", Some("prose")).unwrap(),
             v(&["work", "sp-3m1p9", "note", "-", "--stdin", "prose"])
         );
     }
@@ -850,7 +852,7 @@ mod tests {
         for args in [v(&["outcome", "s", "return"]), v(&["outcome", "s", "return", "-"])] {
             let (a, b) = collect_mender_body(&args, || Ok("why".to_string())).unwrap();
             assert_eq!((a.clone(), b.as_deref()), (v(&["outcome", "s", "return"]), Some("why")));
-            let req = build_request_with_body("-", "mender", &a, None, "mender", b.as_deref()).unwrap();
+            let req = build_request_with_body("sp", "-", "mender", &a, None, "mender", b.as_deref()).unwrap();
             assert_eq!(req, v(&["work", "-", "mender", "outcome", "s", "return", "--stdin", "why", "--actor", "mender"]));
         }
         let (a, b) = collect_mender_body(&v(&["diagnose", "s"]), || Ok("d".to_string())).unwrap();
@@ -862,7 +864,21 @@ mod tests {
     #[test_id(t9njotm)]
     #[test]
     fn build_request_refuses_unknown_verb() {
-        assert!(build_request("sp-3m1p9", "close", &[], None, "a").is_err());
+        assert!(build_request("sp", "sp-3m1p9", "close", &[], None, "a").is_err());
+    }
+
+    #[test_id(ta5ll6c)]
+    #[test]
+    fn bead_ids_are_judged_by_the_installations_prefix() {
+        let req = |bound: &str, verb: &str, args: &[&str]| build_request_in("zz", bound, verb, &v(args), None, "a", None, None);
+        assert_eq!(req("zz-b1", "show", &[]).unwrap(), v(&["work", "zz-b1", "show"]));
+        assert!(req("zz-b1", "superseded-by", &["zz-b2"]).is_ok());
+        let foreign = req("zz-b1", "note", &["zz-other1"]).unwrap_err();
+        assert!(foreign.contains("zz-other1 is not the bound bead"), "{foreign}");
+        assert!(req("zz-b1", "note", &["sp-other1"]).is_ok(), "another installation's prefix is an ordinary word");
+        assert!(req("sp-b1", "show", &[]).unwrap_err().contains("not bound to a bead"));
+        assert_eq!(unit_red_on_base("zz", &v(&["--unit-red-on-base", "zz-a1"])), Some("zz-a1"));
+        assert_eq!(unit_red_on_base("zz", &v(&["--unit-red-on-base", "sp-a1"])), None);
     }
 
     const META: &str = r#"{"workspace_root":"/w","workspace_members":["p#a 0.1.0 (path+file:///w/a)","p#b 0.1.0 (path+file:///w/b)","p#c 0.1.0 (path+file:///w/c)"],"packages":[
@@ -1023,19 +1039,19 @@ mod tests {
     #[test]
     fn a_submit_may_name_the_bead_recording_the_base_red_and_a_bare_foreign_id_is_still_refused() {
         let args = ["--unit-red-on-base".to_string(), "sp-other1".into()];
-        assert_eq!(foreign_bead_reference("submit", "sp-3m1p9", &args), None);
-        assert_eq!(foreign_bead_reference("done", "sp-3m1p9", &args), Some("sp-other1"));
-        assert_eq!(foreign_bead_reference("submit", "sp-3m1p9", &["sp-other1".to_string()]), Some("sp-other1"));
-        assert_eq!(unit_red_on_base(&args), Some("sp-other1"));
+        assert_eq!(foreign_bead_reference("sp", "submit", "sp-3m1p9", &args), None);
+        assert_eq!(foreign_bead_reference("sp", "done", "sp-3m1p9", &args), Some("sp-other1"));
+        assert_eq!(foreign_bead_reference("sp", "submit", "sp-3m1p9", &["sp-other1".to_string()]), Some("sp-other1"));
+        assert_eq!(unit_red_on_base("sp", &args), Some("sp-other1"));
     }
 
     #[test_id(t11r8ee)]
     #[test]
     fn the_work_a_followup_blocks_may_be_named_as_a_bare_foreign_id() {
         let args = ["t".to_string(), "--blocks".into(), "sp-abc".into()];
-        assert_eq!(foreign_bead_reference("file-followup", "sp-3m1p9", &args), None);
-        assert_eq!(foreign_bead_reference("note", "sp-3m1p9", &args), Some("sp-abc"));
-        assert_eq!(foreign_bead_reference("file-followup", "sp-3m1p9", &["sp-abc".to_string()]), Some("sp-abc"));
+        assert_eq!(foreign_bead_reference("sp", "file-followup", "sp-3m1p9", &args), None);
+        assert_eq!(foreign_bead_reference("sp", "note", "sp-3m1p9", &args), Some("sp-abc"));
+        assert_eq!(foreign_bead_reference("sp", "file-followup", "sp-3m1p9", &["sp-abc".to_string()]), Some("sp-abc"));
     }
 
     #[test_id(t8wn1aq)]
