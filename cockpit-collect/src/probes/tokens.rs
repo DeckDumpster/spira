@@ -10,6 +10,7 @@ use super::{push, Kv};
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -56,9 +57,15 @@ struct Turn {
     usage: [i64; 4],
 }
 
+struct Listing {
+    mtime: (i64, i64),
+    transcripts: Vec<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct Reader {
     source: Option<Source>,
+    dirs: HashMap<PathBuf, Listing>,
     files: HashMap<PathBuf, FileState>,
     turns: HashMap<String, Turn>,
     /// Bytes read from transcripts over this reader's life; what a test counts.
@@ -103,10 +110,26 @@ fn encoded(p: &Path) -> String {
     norm.to_string_lossy().replace(['/', '.'], "-")
 }
 
-fn sorted_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).collect();
-    v.sort();
-    Ok(v)
+fn sorted_dir(dir: &Path, keep: impl Fn(&OsStr) -> bool) -> std::io::Result<Vec<PathBuf>> {
+    let mut names: Vec<OsString> = std::fs::read_dir(dir)?.flatten().map(|e| e.file_name()).filter(|n| keep(n)).collect();
+    names.sort_unstable();
+    Ok(names.into_iter().map(|n| dir.join(n)).collect())
+}
+
+fn has_extension(name: &OsStr, ext: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == ext)
+}
+
+/// The held listing while the directory's mtime stands, else a fresh one; `None` for what
+/// cannot be listed. The mtime is read before the listing, so a change during it moves past.
+fn listing(dir: &Path, held: Option<Listing>) -> Option<Listing> {
+    let meta = std::fs::metadata(dir).ok()?;
+    let mtime = (meta.mtime(), meta.mtime_nsec());
+    if let Some(held) = held.filter(|l| l.mtime == mtime) {
+        return Some(held);
+    }
+    let transcripts = sorted_dir(dir, |n| has_extension(n, "jsonl")).ok()?;
+    Some(Listing { mtime, transcripts })
 }
 
 impl Reader {
@@ -148,17 +171,19 @@ impl Reader {
         Ok(out)
     }
 
-    fn inputs(&self, src: &Source) -> Result<Vec<(PathBuf, Rank)>, String> {
+    fn inputs(&mut self, src: &Source) -> Result<Vec<(PathBuf, Rank)>, String> {
         let wt_prefix = format!("{}-", encoded(&src.run.join("worktree")));
         let arc_name = encoded(&src.run.join("archivist").join("cwd"));
         let mut v = Vec::new();
-        for p in sorted_dir(&src.run).map_err(|e| format!("{}: {e}", src.run.display()))? {
-            if p.extension().is_some_and(|e| e == "log") && p.is_file() {
+        for p in sorted_dir(&src.run, |n| has_extension(n, "log")).map_err(|e| format!("{}: {e}", src.run.display()))? {
+            if p.is_file() {
                 v.push((p, Rank::DwarfLog));
             }
         }
         let mut transcripts: Vec<(PathBuf, Rank)> = Vec::new();
-        for dir in sorted_dir(&src.projects).map_err(|e| format!("{}: {e}", src.projects.display()))? {
+        let dirs = sorted_dir(&src.projects, |_| true).map_err(|e| format!("{}: {e}", src.projects.display()))?;
+        let mut held = std::mem::take(&mut self.dirs);
+        for dir in dirs {
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let rank = if name.starts_with(&wt_prefix) {
                 Rank::Worktree
@@ -167,8 +192,9 @@ impl Reader {
             } else {
                 Rank::Session
             };
-            let Ok(files) = sorted_dir(&dir) else { continue };
-            transcripts.extend(files.into_iter().filter(|f| f.extension().is_some_and(|e| e == "jsonl")).map(|f| (f, rank)));
+            let Some(found) = listing(&dir, held.remove(&dir)) else { continue };
+            transcripts.extend(found.transcripts.iter().map(|f| (f.clone(), rank)));
+            self.dirs.insert(dir, found);
         }
         transcripts.sort_by_key(|(_, r)| *r);
         v.extend(transcripts);
@@ -393,6 +419,50 @@ mod tests {
         with_stale_counted.pass(&w.src, NOW - 3 * 3600).unwrap();
         assert_eq!(get(&fresh_only, "SP_TOK_SESS_TURNS"), "2", "m-stale is in a file the window cannot touch");
         assert!(with_stale_counted.bytes_read > r.bytes_read, "a cutoff before the file's mtime reads it");
+    }
+
+    fn dir_mtime(dir: &Path) -> std::time::SystemTime {
+        std::fs::metadata(dir).unwrap().modified().unwrap()
+    }
+
+    fn set_dir_mtime(dir: &Path, at: std::time::SystemTime) {
+        std::fs::File::open(dir).unwrap().set_modified(at).unwrap();
+    }
+
+    #[test_id(tc43cgy)]
+    #[test]
+    fn a_project_directory_is_listed_again_only_when_its_mtime_moved() {
+        let w = world();
+        let dir = w.sess.parent().unwrap();
+        let mut r = Reader::new();
+        r.pass(&w.src, NOW).unwrap();
+        let listed_at = dir_mtime(dir);
+
+        write(&dir.join("new.jsonl"), &turn("assistant", "m-new", IN_WINDOW, [1, 0, 0, 0]));
+        set_dir_mtime(dir, listed_at);
+        let kv = r.pass(&w.src, NOW).unwrap();
+        assert_eq!(get(&kv, "SP_TOK_SESS_TURNS"), "2", "an unmoved directory was listed again");
+
+        set_dir_mtime(dir, listed_at + std::time::Duration::from_secs(1));
+        let kv = r.pass(&w.src, NOW).unwrap();
+        assert_eq!(get(&kv, "SP_TOK_SESS_TURNS"), "3");
+    }
+
+    #[test_id(t339ilc)]
+    #[test]
+    fn a_directory_that_is_gone_is_forgotten_and_one_back_under_its_name_is_listed() {
+        let w = world();
+        let dir = w.sess.parent().unwrap();
+        let mut r = Reader::new();
+        r.pass(&w.src, NOW).unwrap();
+        let listed_at = dir_mtime(dir);
+
+        std::fs::remove_dir_all(dir).unwrap();
+        r.pass(&w.src, NOW).unwrap();
+        write(&dir.join("other.jsonl"), &turn("assistant", "m-back", IN_WINDOW, [1, 0, 0, 0]));
+        set_dir_mtime(dir, listed_at);
+        let kv = r.pass(&w.src, NOW).unwrap();
+        assert_eq!(get(&kv, "SP_TOK_SESS_TURNS"), "3");
     }
 
     #[test_id(tlcbx91)]
