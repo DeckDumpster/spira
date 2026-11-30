@@ -1181,7 +1181,7 @@ pub fn drop_bead(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answe
             return Answer { code: if rc == REFUSED { REFUSED } else { CANNOT_TELL }, stderr: format!("spira-lc drop-bead: {id}: could not leave batch {batch} ({state}): {} — nothing dropped\n", out.trim()), ..Default::default() };
         }
     }
-    let close_args = vec![id.clone(), "--reason".into(), format!("dropped: {reason}"), "--dropped".into(), "--actor".into(), actor];
+    let close_args = vec![id.clone(), "--reason".into(), reason, "--dropped".into(), "--actor".into(), actor];
     close(&close_args, m, bd, &mut |_| Err("no reason file".into()))
 }
 
