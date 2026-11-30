@@ -305,6 +305,7 @@ pub async fn gather(client: LcClient, views: Option<&Projection>, budget: Durati
                 &ask,
                 &wt::repo_ancestor(&repo_map, &cfg_repo),
                 window,
+                spira_config::ticked::status().ok().as_deref(),
             )
         })
         .await

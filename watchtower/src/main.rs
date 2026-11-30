@@ -330,8 +330,9 @@ fn main() {
             conditions::reconcile(n, &ctx, "release-currency", probes::release_currency(&cfg));
             conditions::reconcile(n, &ctx, "failing-units", probes::failing_units(&cfg, &run));
             conditions::reconcile(n, &ctx, "oom-restarts", probes::oom_restarts(&cfg, n, &run));
-            conditions::reconcile(n, &ctx, "pressure", probes::pressure(&cfg, n));
-            conditions::reconcile(n, &ctx, "disk-room", probes::disk_room(&cfg, n, &probes::read_fs));
+            let mut carry = probes::Carry::default();
+            conditions::reconcile(n, &ctx, "pressure", probes::pressure(&cfg, n, &mut carry.io));
+            conditions::reconcile(n, &ctx, "disk-room", probes::disk_room(&cfg, n, &mut carry.disk, &probes::read_fs));
             conditions::reconcile(n, &ctx, "cold-overlap", probes::cold_overlap(&cfg, &run));
             conditions::reconcile(n, &ctx, "release-store", probes::release_store(&cfg));
             let rowless_cfg = probes::RowlessCfg {
@@ -341,7 +342,7 @@ fn main() {
                 state: run.join("conditions").join("rowless.state"),
                 full_secs: getenv_i64("SPIRA_ROWLESS_FULL_SWEEP_SECS", 3600).max(1),
             };
-            conditions::reconcile(n, &ctx, "rowless-beads", probes::rowless_beads(&rowless_cfg, n));
+            conditions::reconcile(n, &ctx, "rowless-beads", probes::rowless_beads(&rowless_cfg, n, &mut carry.rowless));
             let drift_cfg = probes::ContentDriftCfg {
                 lc: required_client(),
                 slack: getenv_i64("SPIRA_CONTENT_DRIFT_SLACK", 10).max(0) as usize,
@@ -350,7 +351,9 @@ fn main() {
             };
             conditions::reconcile(n, &ctx, "content-drift", probes::content_drift(&drift_cfg));
             ctx.end_pass();
-            log::log(&pressure_topic::run_pass(pressure_topic::Pressure::configured(&run).as_ref(), std::path::Path::new(&cfg.psi_dir), &spira_config::process::cfg, n as u64));
+            if let Some(line) = pressure_topic::run_pass(pressure_topic::Pressure::configured(&run).as_ref(), std::path::Path::new(&cfg.psi_dir), &spira_config::process::cfg, n as u64) {
+                log::log(&line);
+            }
             match host_real::cfg_of(&run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| host_real::pass(n as u64, &c, &run)) {
                 Ok(m) => log::log(&m),
                 Err(e) => log::log(&format!("watchtower: host section refused — {e}")),

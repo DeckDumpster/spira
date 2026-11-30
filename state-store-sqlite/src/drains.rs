@@ -603,6 +603,8 @@ mod tests {
         release.send(()).unwrap();
         first.recv_timeout(CAP).unwrap().unwrap();
         second.recv_timeout(CAP).unwrap().unwrap();
+        // The commit can answer before the drain thread counts the pass it gave up.
+        b.0.drains.await_pass(0, CAP).expect("the yielding pass ends");
         assert_eq!(b.drains_yielded(), 1, "the running statement was ended for the commit");
         b.0.drains.await_pass(1, CAP).expect("the second commit owes a pass");
         assert_eq!(legacy_rows(&path), 0, "a later pass redoes what the ended statement rolled back");

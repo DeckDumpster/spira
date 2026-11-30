@@ -235,7 +235,9 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
             }
         }
     }
-    log("watchtower: czar-outcome-check complete");
+    if !standing.is_empty() {
+        log("watchtower: czar-outcome-check complete");
+    }
     Some(standing)
 }
 
@@ -255,6 +257,20 @@ mod tests {
         let since = crate::log::fmt_iso(crate::lc::held_bound(NOW - 24 * 3600));
         assert_eq!(seen[1], vec!["content", "list", "--label", "czar-trigger", "--all", "--limit", "0", "--closed-after", &since, "--json", "--brief"]);
         assert!(query_bd(&crate::lc::scripted::scripted(2, "cannot tell").1, "x", NOW, 24).is_err());
+    }
+
+    #[test_id(t1pvfx1)]
+    #[test]
+    fn the_check_logs_only_when_a_trigger_is_overdue() {
+        let (_, lc) = crate::lc::scripted::scripted(0, "[]");
+        let cfg = Cfg { outcome_mins: 30, unclaimed_mins: 10, label: "czar-trigger".into(), lookback_hours: 24 };
+        crate::log::capture::start();
+        assert_eq!(check(NOW, &lc, "db", "spira", &cfg, &mut |f| panic!("{f:?}")), Some(vec![]));
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        let rows = format!(r#"[{{"id":"sp-a","external_ref":"incident:queue-x","created_at":"{}"}}]"#, minsago(60));
+        let (_, lc) = crate::lc::scripted::scripted_by(&[("content list", 0, &rows), ("list", 0, r#"[{"bead_id":"sp-a","state":"READY"}]"#)]);
+        assert_eq!(check(NOW, &lc, "db", "spira", &cfg, &mut |_| {}).map(|s| s.len()), Some(1));
+        assert_eq!(crate::log::capture::take(), ["watchtower: czar-outcome-check filed unclaimed escalation for sp-a", "watchtower: czar-outcome-check complete"]);
     }
 
     /// The fixtures name the old bd words; each stands for the lifecycle state it meant.

@@ -309,7 +309,7 @@ pub struct Carry {
     pub refusal: Option<String>,
     /// Since when a task slot has been open on every pass; `None` while none is.
     pub room_since_ms: Option<u64>,
-    /// When the scheduler last judged the room.
+    /// When the scheduler last judged the room. Not in [`ROW_PARTS`]: it moves every pass.
     pub room_at_ms: Option<u64>,
     /// Each bound class as the last pass left it, for `scheduler bound`; `None` before the first pass.
     pub bound: Option<Vec<plan::Bound>>,
@@ -463,7 +463,7 @@ impl SentinelCall {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("room_at_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
 
 impl Handler for SentinelCall {
     fn interests(&self) -> &[EventKindTag] {
@@ -879,5 +879,43 @@ mod tests {
             ..Snapshot::default()
         };
         assert_eq!(decide(&Carry::default(), &snap).0.task_limit.unwrap().holders, ["sp-b"]);
+    }
+
+    #[test_id(teo12k6)]
+    #[test]
+    fn the_time_of_the_last_judgement_is_not_a_stored_row() {
+        let carry = Carry { room_since_ms: Some(1), room_at_ms: Some(2), ..Carry::default() };
+        let rows = runtime::rows::split(&serde_json::to_string(&carry).unwrap(), ROW_PARTS);
+        assert!(rows.contains_key("room_since_ms"), "{rows:?}");
+        assert!(!rows.contains_key("room_at_ms"), "{rows:?}");
+    }
+
+    #[test_id(tv247vk)]
+    #[test]
+    fn a_pass_that_judges_the_same_room_stores_no_row_and_still_says_when_it_judged() {
+        use runtime::ports::{Clock, VirtualClock};
+        use runtime::{Engine, Executor, MemJournal, Outcome};
+        let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
+        let mut e = Engine::open(journal.clone(), std::sync::Arc::new(clock.clone()), vec![SentinelCall::new(BTreeMap::new()).registration()], 1).unwrap();
+        let (_, stream, tick) = SentinelCall::boot();
+        e.start(stream, tick);
+        let mut judged = vec![];
+        let mut pass = |e: &mut Engine| {
+            let before = journal.commits().len();
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            let observe = e.pending_effects().into_iter().find(|p| p.spec.name == OBSERVE).expect("the pass observes");
+            let snap = Snapshot { now_ms: clock.now_ms(), ready_by_rune: [("builder".to_string(), Some(0))].into(), max_live: Some(4), ..Snapshot::default() };
+            e.complete(&observe.key, Outcome::Succeeded(serde_json::to_string(&snap).unwrap())).unwrap();
+            e.run_until_idle().unwrap();
+            judged.push(serde_json::from_str::<ObserveIn>(&observe.spec.input).unwrap().carry.room_at_ms);
+            journal.commits().split_off(before)
+        };
+        let first = pass(&mut e);
+        assert!(first.iter().flat_map(|t| &t.state).any(|r| r.task == NAME && r.skey == "room_since_ms"), "the first judgement is stored: {first:?}");
+        assert_eq!(pass(&mut e), []);
+        assert_eq!(pass(&mut e), []);
+        assert_eq!(judged[1..], [judged[1], judged[1].map(|at| at + 60_000)], "memory keeps the time of the last pass");
+        assert!(judged[1].is_some());
     }
 }

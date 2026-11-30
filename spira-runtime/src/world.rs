@@ -43,6 +43,8 @@ pub struct World {
     pub repo_map: PathBuf,
     pub home_repo: String,
     pub lc_socket: PathBuf,
+    /// The runtime's control socket, which `scheduler status` is asked on.
+    pub control_socket: PathBuf,
     pub proc_dir: PathBuf,
     pub mail: PathBuf,
     pub ask_label: String,
@@ -1262,6 +1264,8 @@ impl World {
             enter(name);
         };
         let ancestor = wt::repo_ancestor(&self.repo_map, &p.release_repo);
+        phase("scheduler");
+        let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
         phase("dwell");
         let mut snap = wt::observe(
             &self.run_dir,
@@ -1270,6 +1274,7 @@ impl World {
             &|argv| self.lc_json(argv),
             &ancestor,
             p.window_s,
+            scheduler.as_deref(),
         );
         phase("blocked");
         if snap.readable {
@@ -1299,7 +1304,8 @@ impl World {
             let reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
             wt::mark_prs(&mut snap, &|repo| reg.land(repo) == "pr");
         }
-        snap.landing_quiet_s = spira_config::ticked::quiet_secs(&self.run_dir, "landing");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        snap.landing_quiet_s = wt::task_quiet_s(scheduler.as_deref(), "landing", now);
         progress.lock().unwrap_or_else(|e| e.into_inner()).enter("done");
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
@@ -2058,6 +2064,10 @@ mod bounded_store_tests {
     }
 
     fn transitions_with_list(list: Option<&'static str>) -> crate::tasks::e::watch_transitions::Snapshot {
+        transitions_with(list, None)
+    }
+
+    fn transitions_with(list: Option<&'static str>, scheduler: Option<String>) -> crate::tasks::e::watch_transitions::Snapshot {
         crate::fixture::fixture_config_door();
         let t = testkit::TempDir::new("transitions-store-blocks");
         let rel = t.path().join("releases");
@@ -2074,9 +2084,28 @@ mod bounded_store_tests {
                 held.map(str::to_string).ok_or_else(|| runtime::RuntimeError::new("the list is refused"))
             })
         });
-        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, observe_bound: Some((std::time::Instant::now(), Duration::from_millis(600))), ..Default::default() };
+        let control_socket = t.path().join("control.sock");
+        if let Some(reply) = scheduler {
+            let control = std::os::unix::net::UnixListener::bind(&control_socket).unwrap();
+            std::thread::spawn(move || runtime::socket::answer(&control, &|_| Ok(reply.clone())));
+        }
+        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, control_socket, observe_bound: Some((std::time::Instant::now(), Duration::from_millis(600))), ..Default::default() };
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira" }).to_string();
         serde_json::from_str(&world.transitions_observed(&input).unwrap()).unwrap()
+    }
+
+    #[test_id(tj18jjp)]
+    #[test]
+    fn the_transitions_snapshot_asks_the_scheduler_when_the_owner_and_landing_tasks_observed() {
+        use crate::tasks::e::watch_transitions::TASK_OWNERS;
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let tasks: Vec<_> = TASK_OWNERS.iter().map(|(_, task)| *task).chain(["landing"]).map(|task| serde_json::json!({ "name": task, "observed_at": now_ms })).collect();
+        let snap = transitions_with(Some("[]"), Some(serde_json::json!({ "at": now_ms, "tasks": tasks }).to_string()));
+        assert!(snap.landing_quiet_s.is_some(), "{}", snap.why);
+        assert!(TASK_OWNERS.iter().all(|(edge, _)| snap.owners[*edge].beat.is_some()), "{:?}", snap.owners);
+        let silent = transitions_with(Some("[]"), None);
+        assert_eq!(silent.landing_quiet_s, None);
+        assert!(TASK_OWNERS.iter().all(|(edge, _)| silent.owners[*edge].beat.is_none()), "{:?}", silent.owners);
     }
 
     #[test_id(tia6jvw)]

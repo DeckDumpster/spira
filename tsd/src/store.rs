@@ -18,6 +18,7 @@ pub const MOVED: &[&str] = &[
     "dwarf-session",
     "reconciler-status",
     "reconciler-remedy",
+    "reconciler-invariant",
     "unit-run-dbus",
     "vm-signals",
     "landing-event",

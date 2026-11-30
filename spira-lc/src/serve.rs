@@ -15,10 +15,13 @@
 //! answered here too, their bd half included; a verb neither serves is refused, never handed on.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
+
+use spira_pub::link::poll_readable;
 
 use crate::callers::Answer;
 
@@ -418,7 +421,13 @@ pub fn run(args: &[String]) -> i32 {
         crate::control::topic_tap::serve(store);
     }
 
-    stop_on_sigterm();
+    let stop = match stop_on_sigterm() {
+        Ok(stop) => stop,
+        Err(e) => {
+            eprintln!("spira-lc serve: cannot make the stop signal: {e}");
+            return 2;
+        }
+    };
     crate::settle::install();
     startup.mark("plan");
     match crate::plan::read_watermark() {
@@ -567,10 +576,11 @@ pub fn run(args: &[String]) -> i32 {
         let flights = flights.clone();
         let spawned = std::thread::Builder::new().name("lc-accept".into()).spawn(move || {
             let _ = running.send(());
-            std::thread::scope(|scope| {
-                accept_until_stopped(&listener, &socket_path, scope, &STOPPING, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+            accept_then_report(stop, done, || {
+                std::thread::scope(|scope| {
+                    accept_until_stopped(&listener, &socket_path, scope, stop, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+                });
             });
-            let _ = done.send(());
         });
         if let Err(e) = spawned {
             eprintln!("spira-lc serve: cannot start the accept thread: {e}");
@@ -583,7 +593,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spira-lc serve: {e}");
     }
     let mut seen = None;
-    let (drained, answered) = drain(&flights, &STOPPING, &finished, DRAIN_BOUND, || {
+    let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
         seen = Some(Instant::now());
         end_watches(crate::control::served::configured());
     });
@@ -820,24 +830,23 @@ fn end_watches<B: state_store::Backend>(store: Option<Result<Arc<crate::control:
 }
 
 /// Wait for the accept loop and its connections to finish (`finished`), but for no more than
-/// `bound` after `stopping` was seen, running `on_stop` before that wait; then answer every
+/// `bound` after the stop was seen, running `on_stop` before that wait; then answer every
 /// connection still unanswered. Returns (in flight when the stop was seen, answered at the bound).
-fn drain(flights: &Flights, stopping: &AtomicBool, finished: &std::sync::mpsc::Receiver<()>, bound: Duration, on_stop: impl FnOnce()) -> (usize, usize) {
+fn drain(flights: &Flights, stop: &Stop, finished: &std::sync::mpsc::Receiver<()>, bound: Duration, on_stop: impl FnOnce()) -> (usize, usize) {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-    let mut done = false;
-    while !done && !stopping.load(Ordering::SeqCst) {
-        done = !matches!(finished.recv_timeout(Duration::from_millis(50)), Err(Timeout));
+    while !stop.stopping() {
+        // waits-on: SIGTERM or the accept thread's end; no cap, an idle server waits for ever
+        if stop.wait(Idle::Drain, None, None).woken {
+            break;
+        }
     }
-    // An idle accept loop can finish between the stop and this thread seeing it.
-    if !stopping.load(Ordering::SeqCst) {
+    // Woken without a stop: the accept thread ended on its own.
+    if !stop.stopping() {
         return (0, 0);
     }
     let drained = flights.len();
     eprintln!("{}", stopping_line(drained, wall_ms()));
     on_stop();
-    if done {
-        return (drained, 0);
-    }
     match finished.recv_timeout(bound) {
         Ok(()) | Err(Disconnected) => (drained, 0),
         Err(Timeout) => (drained, flights.refuse_unanswered()),
@@ -845,29 +854,109 @@ fn drain(flights: &Flights, stopping: &AtomicBool, finished: &std::sync::mpsc::R
 }
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
+static SIGTERM_STOP: std::sync::OnceLock<Stop<'static>> = std::sync::OnceLock::new();
+/// `SIGTERM_STOP`'s waker as a bare descriptor, which is all the signal handler may touch.
+static SIGTERM_WAKER: AtomicI32 = AtomicI32::new(-1);
 const SIGTERM: i32 = 15;
-const POLLIN: i16 = 1;
 
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
+/// Which idle wait is recorded for a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Idle {
+    Accept,
+    Drain,
+}
+
+/// Where a test is sent each idle wait and the timeout it is given.
+#[cfg(test)]
+type Waits = std::sync::Mutex<Option<mpsc::Sender<(Idle, Option<Duration>)>>>;
+
+/// A stop a thread can block on: `flag` says whether to stop, and `wake` turns readable once a
+/// byte is written to `waker` and stays so for every waiter, because nothing reads it.
+struct Stop<'a> {
+    flag: &'a AtomicBool,
+    wake: UnixStream,
+    waker: UnixStream,
+    #[cfg(test)]
+    waits: Waits,
+}
+
+impl<'a> Stop<'a> {
+    fn new(flag: &'a AtomicBool) -> std::io::Result<Self> {
+        let (wake, waker) = UnixStream::pair()?;
+        // A signal handler must never block on a full buffer.
+        waker.set_nonblocking(true)?;
+        Ok(Stop {
+            flag,
+            wake,
+            waker,
+            #[cfg(test)]
+            waits: Default::default(),
+        })
+    }
+
+    fn stopping(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// What SIGTERM does, in the same order: a waiter that is woken must find the flag set.
+    #[cfg(test)]
+    fn signal(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        wake(self.waker.as_raw_fd());
+    }
+
+    /// Blocks until the waker has been written or `also` turns readable, for at most `timeout`
+    /// (`None`: no limit). A wait a signal interrupts returns with neither.
+    fn wait(&self, _idle: Idle, also: Option<RawFd>, timeout: Option<Duration>) -> Ready {
+        #[cfg(test)]
+        if let Some(seen) = &*self.waits.lock().unwrap() {
+            let _ = seen.send((_idle, timeout));
+        }
+        let [woken, also] = poll_readable([Some(self.wake.as_raw_fd()), also], timeout).expect("spira-lc serve: poll");
+        Ready { woken, also }
+    }
+}
+
+struct Ready {
+    woken: bool,
+    also: bool,
+}
+
+/// The accept thread's body. However `accept` ends, a thread blocked on the stop is woken.
+fn accept_then_report(stop: &Stop, done: mpsc::Sender<()>, accept: impl FnOnce()) {
+    struct WakeAtEnd<'s, 'a>(&'s Stop<'a>);
+    impl Drop for WakeAtEnd<'_, '_> {
+        fn drop(&mut self) {
+            wake(self.0.waker.as_raw_fd());
+        }
+    }
+    let _end = WakeAtEnd(stop);
+    accept();
+    let _ = done.send(());
+}
+
+fn wake(waker: RawFd) {
+    // SAFETY: write(2) of one byte from a live buffer; it is async-signal-safe.
+    unsafe { libc::write(waker, [1u8].as_ptr().cast(), 1) };
 }
 
 extern "C" {
     fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
-    fn poll(fds: *mut PollFd, nfds: u64, timeout_ms: i32) -> i32;
 }
 
 extern "C" fn on_sigterm(_: i32) {
     STOPPING.store(true, Ordering::SeqCst);
+    wake(SIGTERM_WAKER.load(Ordering::SeqCst));
 }
 
 /// SIGTERM stops accepting and drains instead of killing the requests this process has taken.
-fn stop_on_sigterm() {
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+fn stop_on_sigterm() -> std::io::Result<&'static Stop<'static>> {
+    let made = Stop::new(&STOPPING)?;
+    let stop = SIGTERM_STOP.get_or_init(|| made);
+    SIGTERM_WAKER.store(stop.waker.as_raw_fd(), Ordering::SeqCst);
+    // SAFETY: the handler only touches atomics and calls write(2), both async-signal-safe.
     unsafe { signal(SIGTERM, on_sigterm) };
+    Ok(stop)
 }
 
 /// Hands each connection to an idle worker, and starts a worker only when none is idle, so a
@@ -923,13 +1012,13 @@ fn accept_until_stopped<'scope, 'env, F, R>(
     listener: &UnixListener,
     socket_path: &str,
     scope: &'scope std::thread::Scope<'scope, 'env>,
-    stopping: &AtomicBool,
+    stop: &Stop,
     serve: F,
 ) -> usize
 where
     F: Fn(UnixStream) -> R + Send + Sync + Clone + 'scope,
 {
-    accept_counting_idle(listener, socket_path, scope, stopping, serve, Arc::default())
+    accept_counting_idle(listener, socket_path, scope, stop, serve, Arc::default())
 }
 
 /// `accept_until_stopped` with the idle-worker count shared with the caller, which a test reads
@@ -938,20 +1027,17 @@ fn accept_counting_idle<'scope, 'env, F, R>(
     listener: &UnixListener,
     socket_path: &str,
     scope: &'scope std::thread::Scope<'scope, 'env>,
-    stopping: &AtomicBool,
+    stop: &Stop,
     serve: F,
     idle: Arc<AtomicUsize>,
 ) -> usize
 where
     F: Fn(UnixStream) -> R + Send + Sync + Clone + 'scope,
 {
-    use std::os::unix::io::AsRawFd;
     let mut workers = Workers::new(scope, serve, idle);
-    let mut ready = PollFd { fd: listener.as_raw_fd(), events: POLLIN, revents: 0 };
-    while !stopping.load(Ordering::SeqCst) {
-        ready.revents = 0;
-        // SAFETY: one valid pollfd for a descriptor this function borrows.
-        if unsafe { poll(&mut ready, 1, 100) } <= 0 || ready.revents & POLLIN == 0 {
+    while !stop.stopping() {
+        // waits-on: a connection or the stop; no cap, an idle server waits for ever
+        if !stop.wait(Idle::Accept, Some(listener.as_raw_fd()), None).also {
             continue;
         }
         match listener.accept() {

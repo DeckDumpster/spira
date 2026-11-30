@@ -22,10 +22,11 @@ fn sequential_requests_are_served_by_one_worker_thread() {
     let path = dir.join("sock");
     let listener = UnixListener::bind(&path).unwrap();
     let stopping = AtomicBool::new(false);
+    let stop = Stop::new(&stopping).unwrap();
     let idle = Arc::new(AtomicUsize::new(0));
     let mut started = 0;
     std::thread::scope(|scope| {
-        let (stopping, path) = (&stopping, &path);
+        let (stop, path) = (&stop, &path);
         let waiting = idle.clone();
         let client = scope.spawn(move || {
             for i in 0..50 {
@@ -34,9 +35,9 @@ fn sequential_requests_are_served_by_one_worker_thread() {
                     std::thread::yield_now();
                 }
             }
-            stopping.store(true, Ordering::SeqCst);
+            stop.signal();
         });
-        started = accept_counting_idle(&listener, path.to_str().unwrap(), scope, stopping, |stream| {
+        started = accept_counting_idle(&listener, path.to_str().unwrap(), scope, stop, |stream| {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             reply(&stream, "ok");
@@ -53,14 +54,15 @@ fn a_request_that_calls_back_into_the_socket_does_not_deadlock() {
     let path = dir.join("sock");
     let listener = UnixListener::bind(&path).unwrap();
     let stopping = AtomicBool::new(false);
+    let stop = Stop::new(&stopping).unwrap();
     let mut started = 0;
     std::thread::scope(|scope| {
-        let (stopping, path) = (&stopping, &path);
+        let (stop, path) = (&stop, &path);
         let client = scope.spawn(move || {
             assert_eq!(ask(path, "outer"), "outer+inner\n");
-            stopping.store(true, Ordering::SeqCst);
+            stop.signal();
         });
-        started = accept_until_stopped(&listener, path.to_str().unwrap(), scope, stopping, move |stream| {
+        started = accept_until_stopped(&listener, path.to_str().unwrap(), scope, stop, move |stream| {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             if line == "outer\n" {
@@ -82,11 +84,12 @@ fn a_reused_worker_registers_each_connection_as_its_own_flight() {
     let path = dir.join("sock");
     let listener = UnixListener::bind(&path).unwrap();
     let stopping = AtomicBool::new(false);
+    let stop = Stop::new(&stopping).unwrap();
     let idle = Arc::new(AtomicUsize::new(0));
     let flights = Flights::default();
     let seen = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        let (stopping, path, flights, seen) = (&stopping, &path, &flights, &seen);
+        let (stop, path, flights, seen) = (&stop, &path, &flights, &seen);
         let waiting = idle.clone();
         let client = scope.spawn(move || {
             for _ in 0..2 {
@@ -95,9 +98,9 @@ fn a_reused_worker_registers_each_connection_as_its_own_flight() {
                     std::thread::yield_now();
                 }
             }
-            stopping.store(true, Ordering::SeqCst);
+            stop.signal();
         });
-        accept_counting_idle(&listener, path.to_str().unwrap(), scope, stopping, move |stream| {
+        accept_counting_idle(&listener, path.to_str().unwrap(), scope, stop, move |stream| {
             flights.serve(stream, |stream| {
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();
@@ -138,6 +141,7 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
     let path = dir.join("sock");
     let listener = UnixListener::bind(&path).unwrap();
     let stopping = AtomicBool::new(false);
+    let stop = Stop::new(&stopping).unwrap();
     let idle = Arc::new(AtomicUsize::new(0));
     let ran = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     let (parked_tx, parked_rx) = std::sync::mpsc::channel::<()>();
@@ -156,7 +160,7 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
     };
     let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: super::Deadlines { default: Duration::from_secs(60) } });
     std::thread::scope(|scope| {
-        let (stopping, path) = (&stopping, &path);
+        let (stop, path) = (&stop, &path);
         let waiting = idle.clone();
         let client = scope.spawn(move || {
             let parked: Vec<_> = (0..2).map(|_| scope.spawn(move || send_head(path, &["list", "park"], None))).collect();
@@ -176,10 +180,10 @@ fn request_work_reuses_runner_threads_beside_parked_watches() {
             for p in parked {
                 p.join().unwrap();
             }
-            stopping.store(true, Ordering::SeqCst);
+            stop.signal();
         });
         let door = &door;
-        accept_counting_idle(&listener, path.to_str().unwrap(), scope, stopping, move |stream| {
+        accept_counting_idle(&listener, path.to_str().unwrap(), scope, stop, move |stream| {
             super::serve_one(stream, None, Instant::now(), door)
         }, idle.clone());
         client.join().unwrap();
@@ -202,24 +206,25 @@ fn a_value_the_serve_closure_returns_is_dropped_only_after_its_worker_counts_its
     let path = dir.join("sock");
     let listener = UnixListener::bind(&path).unwrap();
     let stopping = AtomicBool::new(false);
+    let stop = Stop::new(&stopping).unwrap();
     let idle = Arc::new(AtomicUsize::new(0));
     let at_drop = Arc::new(AtomicUsize::new(usize::MAX));
     std::thread::scope(|scope| {
-        let (stopping, path, waiting, dropped) = (&stopping, &path, idle.clone(), at_drop.clone());
+        let (stop, path, waiting, dropped) = (&stop, &path, idle.clone(), at_drop.clone());
         let client = scope.spawn(move || {
             ask(path, "x");
             while dropped.load(Ordering::SeqCst) == usize::MAX {
                 std::thread::yield_now();
             }
             assert!(waiting.load(Ordering::SeqCst) >= 1);
-            stopping.store(true, Ordering::SeqCst);
+            stop.signal();
         });
         let (idle_seen, recorded) = (idle.clone(), at_drop.clone());
         accept_counting_idle(
             &listener,
             path.to_str().unwrap(),
             scope,
-            stopping,
+            stop,
             move |stream| {
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();

@@ -107,9 +107,18 @@ pub fn gone() -> serde_json::Value {
 /// takes. `None` is ignored. An interrupted call only returns early, and a caller looks at its
 /// state again.
 pub fn sleep_until_readable(fds: [Option<RawFd>; 2], timeout: Option<Duration>) {
+    let _ = poll_readable(fds, timeout);
+}
+
+/// [`sleep_until_readable`], saying which of `fds` is readable; neither after an interrupt.
+pub fn poll_readable(fds: [Option<RawFd>; 2], timeout: Option<Duration>) -> std::io::Result<[bool; 2]> {
     // poll(2) ignores a negative descriptor.
     let mut fds = fds.map(|fd| libc::pollfd { fd: fd.unwrap_or(-1), events: libc::POLLIN, revents: 0 });
     let ms = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
     // SAFETY: `fds` is a live array of the length passed.
-    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) } < 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::Interrupted { Ok([false; 2]) } else { Err(e) };
+    }
+    Ok(fds.map(|fd| fd.revents & libc::POLLIN != 0))
 }

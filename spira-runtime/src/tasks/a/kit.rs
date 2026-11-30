@@ -205,6 +205,21 @@ pub fn assert_kept_as_rows(rig: &TaskRig, task: &str) -> Vec<String> {
 /// store asks for exactly what the same tick asks of a process that never stopped. `make` builds a
 /// rig and drives it to a carry worth keeping, the same way each time.
 pub fn assert_boot_matches_an_unstopped_run(make: impl Fn() -> TaskRig, registration: impl Fn() -> runtime::event::Registration, stream: &str, tick: EventKind) {
+    assert_boot_matches_but_for(&[], make, registration, stream, tick)
+}
+
+/// [`assert_boot_matches_an_unstopped_run`] for a carry with fields kept in memory only: each of
+/// `memory_only` is left out of an input before the two runs are compared.
+pub fn assert_boot_matches_but_for(memory_only: &[&str], make: impl Fn() -> TaskRig, registration: impl Fn() -> runtime::event::Registration, stream: &str, tick: EventKind) {
+    let stored = |input: &str| match serde_json::from_str::<serde_json::Value>(input) {
+        Ok(serde_json::Value::Object(mut o)) => {
+            memory_only.iter().for_each(|f| {
+                o.remove(*f);
+            });
+            serde_json::Value::Object(o).to_string()
+        }
+        _ => input.to_string(),
+    };
     let after = |restart: bool| {
         let mut r = make();
         if restart {
@@ -212,7 +227,7 @@ pub fn assert_boot_matches_an_unstopped_run(make: impl Fn() -> TaskRig, registra
         }
         let mark = r.requested().len();
         r.tick(stream, tick.clone()).expect("first tick");
-        let mut asked = r.requested()[mark..].iter().map(|q| (q.name.clone(), q.input.clone())).collect::<Vec<_>>();
+        let mut asked = r.requested()[mark..].iter().map(|q| (q.name.clone(), stored(&q.input))).collect::<Vec<_>>();
         asked.sort();
         asked
     };

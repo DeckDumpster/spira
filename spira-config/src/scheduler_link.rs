@@ -70,12 +70,6 @@ pub fn cockpit_writer_age(reply: Option<&str>, now: i64) -> Option<i64> {
     Some((now - last_fired_secs(reply?, COCKPIT_WRITER_TASK)?).max(0))
 }
 
-/// The configured scheduler's `scheduler status` reply.
-pub fn status() -> Result<String, String> {
-    let sock = crate::process::cfg("SPIRA_RUNTIME_SOCKET")?;
-    call(Path::new(sock.trim()), &["scheduler", "status"])
-}
-
 /// The registry key a dotted `spira.<field>` path names; `None` for a path outside `[spira]`.
 pub fn key_of_path(path: &str) -> Option<String> {
     let field = path.strip_prefix("spira.")?;

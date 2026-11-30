@@ -19,6 +19,7 @@ mod tsd;
 mod unsent;
 
 use crate::io;
+use ports::state::{replace_if_changed, Unchanged};
 use crate::quoting::{sanitize, sanitize_title};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
@@ -343,7 +344,7 @@ fn read_leases(run: &Path) -> Leases {
 fn write_leases(run: &Path, leases: &Leases) {
     let saved: Vec<_> = leases.iter().filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?))).collect();
     // A lost write costs only the rows of dwarves that submitted before a restart.
-    let _ = io::replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string());
+    let _ = replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string(), Unchanged::Touch);
 }
 
 /// What a `now` pass keeps for the next one: each answer beside what it was read from.

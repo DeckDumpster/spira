@@ -643,6 +643,8 @@ reclaim_cache_dir
 reclaim_globs
 reclaim_idle_days
 reclaim_lease_dir
+reclaim_log_cap_mb
+reclaim_log_keep
 reclaim_min_free_gib
 reclaim_podman
 reclaim_podman_cap_gib

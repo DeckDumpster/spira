@@ -62,12 +62,12 @@ impl Config {
     }
 }
 
-pub(crate) struct Archivist {
-    name: String,
-    behind: i64,
-    filed: String,
-    retry_at: i64,
-    sweep_skipped: bool,
+pub struct Archivist {
+    pub name: String,
+    pub behind: i64,
+    pub filed: String,
+    pub retry_at: i64,
+    pub sweep_skipped: bool,
 }
 
 fn int_of(v: Option<&String>) -> Result<i64, ()> {
@@ -78,7 +78,7 @@ fn int_of(v: Option<&String>) -> Result<i64, ()> {
 }
 
 /// The archivist's state for one session. No file is a real state (`none`), an unreadable one is `?`.
-pub(crate) fn archivist(run: &Path, key: &str, turns: i64) -> Archivist {
+pub fn archivist(run: &Path, key: &str, turns: i64) -> Archivist {
     let mut a = Archivist { name: String::new(), behind: 0, filed: "0".into(), retry_at: 0, sweep_skipped: false };
     match read_kv(&run.join("archivist").join(format!("{key}.state")), true) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => a.name = "none".into(),

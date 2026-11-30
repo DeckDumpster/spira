@@ -19,6 +19,7 @@ use runtime::ports::cpu_charge::{self, Charge};
 
 use crate::probes::{self, Kv};
 use crate::{io, quoting};
+use ports::state::{replace_if_changed, Unchanged};
 
 /// One probe's answer, in the supervisor's fragment terms.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +159,7 @@ fn parse_lines(text: &str) -> Vec<(String, String)> {
 fn write_atomic(path: &Path, content: &str) -> Result<bool, String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    io::replace_if_changed(path, content).map_err(|e| format!("{}: {e}", path.display()))
+    replace_if_changed(path, content, Unchanged::Leave).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Every tier's merged `Kv`, tiers in name order, the first value of a key winning.
@@ -436,13 +437,13 @@ mod tests {
         let _env = testkit::env_read();
         let run = testkit::TempDir::new("tier-nowrite");
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
-        let before = io::data_writes();
+        let before = ports::state::data_writes();
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
-        assert_eq!(io::data_writes(), before);
+        assert_eq!(ports::state::data_writes(), before);
         let history = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count();
         assert_eq!(history(), 2, "a publish that left the snapshot alone appends no row");
         publish(run.path(), Path::new(""), "5s", "SP_A=2\n").unwrap();
-        assert_eq!(io::data_writes(), before + 2, "tier file and merged snapshot both changed");
+        assert_eq!(ports::state::data_writes(), before + 2, "tier file and merged snapshot both changed");
     }
 
     #[test_id(t98o5f7)]

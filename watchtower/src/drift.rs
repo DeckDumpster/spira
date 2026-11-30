@@ -38,7 +38,26 @@ fn bump(state: &std::path::Path, unreadable: bool) -> u32 {
     n
 }
 
+/// The retired checkout already named by this process: a standing fact is said once, and
+/// again only when it changes.
+static RETIRED_SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Records `retired` as the standing fact; true when it differs from the one last named.
+fn newly_retired(retired: Option<&str>) -> bool {
+    let mut said = RETIRED_SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said.as_deref() == retired {
+        return false;
+    }
+    *said = retired.map(str::to_string);
+    retired.is_some()
+}
+
 pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path) {
+    let units = || probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir()));
+    pass(now, repo, db, home_repo, incident_sh, run_dir, &units);
+}
+
+fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, units: &dyn Fn() -> Probe) {
     if !incident::is_usable(incident_sh) {
         log("watchtower: drift-check skipped — incident.sh not readable");
         return;
@@ -55,17 +74,23 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
             "UNIT DRIFT: the installed unit directory carries files this install does not ship".to_string(),
         ),
     ];
+    let mut found = false;
     for (cause, what, title) in classes {
         let state = run_dir.join("conditions").join(format!("drift-unreadable-{what}.count"));
         if what == "checkout" && !repo.is_empty() && is_retired_release(repo) {
             bump(&state, false);
             let retired = [format!("incident:{cause}"), format!("incident:drift-unreadable-{what}")];
             incident::clear_ended(incident_sh, run_dir, |r| retired.iter().any(|x| x == r));
-            log(&format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout"));
+            if newly_retired(Some(repo)) {
+                log(&format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout"));
+            }
             continue;
         }
+        if what == "checkout" {
+            newly_retired(None);
+        }
         let probe = match what {
-            "units" => probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir())),
+            "units" => units(),
             _ if repo.is_empty() => Probe::Unreadable,
             _ => checkout(repo),
         };
@@ -73,6 +98,7 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
         if !matches!(probe, Probe::Unreadable) {
             incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:drift-unreadable-{what}"));
         }
+        found |= !matches!(probe, Probe::Clean);
         match probe {
             Probe::Drift(out) => {
                 let mut f = Finding::new(db, home_repo, &title, &out)
@@ -99,7 +125,9 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
             }
         }
     }
-    log("watchtower: drift-check complete");
+    if found {
+        log("watchtower: drift-check complete");
+    }
 }
 
 #[cfg(test)]
@@ -190,5 +218,30 @@ mod tests {
         let local = "[[unit]]\n  path = \"foo.service\"  # why\n[[unit]]\npath = \"ok.service\" # x\npermanent = true # y\n";
         let want = format!("UNSHIPPED {}/foo.service (declared but names no bead and is not permanent = true)", d.path().display());
         assert!(matches!(probe(&d, shipped(), local), Probe::Drift(t) if t.lines().next() == Some(want.as_str()) && !t.contains("ok.service")));
+    }
+
+    #[test_id(t3dzum5)]
+    #[test]
+    fn the_retired_checkout_half_is_said_once_however_many_passes_see_it() {
+        let d = testkit::TempDir::new("wt-drift-retired");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        incident::recorder::start();
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
+        let repo = d.join("a-release");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_string_lossy().into_owned();
+        crate::log::capture::start();
+        let said = |units: &dyn Fn() -> Probe| {
+            super::pass(0, &repo, "db", "spira", inc.to_str().unwrap(), &d, units);
+            crate::log::capture::take()
+        };
+        let want = format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout");
+        assert_eq!(said(&|| Probe::Clean), [want]);
+        assert_eq!(said(&|| Probe::Clean), Vec::<String>::new(), "a clean pass over an unchanged release says nothing");
+        assert_eq!(said(&|| Probe::Drift("UNSHIPPED x\n".into())), ["watchtower: drift-check filed unit-drift escalation", "watchtower: drift-check complete"]);
     }
 }

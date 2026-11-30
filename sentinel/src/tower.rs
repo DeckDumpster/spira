@@ -28,8 +28,11 @@ fn client() -> Result<spira_store::lc_call::LcClient, String> {
     spira_store::lc_call::LcClient::configured()
 }
 
+/// What the checks keep from pass to pass, held by the process that runs them.
+pub type Carry = std::sync::Mutex<probes::Carry>;
+
 /// One check, by its CHECKS name; `Ok` names what ran.
-pub fn run(check: &str) -> Result<String, String> {
+pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
     let run = PathBuf::from(reg("SPIRA_RUN")?);
     if check != "load-fence-check" && run.join("world.halted").is_file() {
         return Ok(format!("watchtower: {check} skipped — world is halted"));
@@ -69,7 +72,7 @@ pub fn run(check: &str) -> Result<String, String> {
             };
             load_fence::run(Path::new(system_paths::PROC), &cfg);
         }
-        "conditions-check" => return Ok(format!("watchtower: conditions-check ran; {}", conditions_check(n, &run)?)),
+        "conditions-check" => return Ok(format!("watchtower: conditions-check ran; {}", conditions_check(n, &run, &mut carry.lock().unwrap_or_else(|e| e.into_inner()))?)),
         "slow-query-check" => {
             let log = getenv("SPIRA_SLOW_QUERY_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("slow-queries.log"));
             let threshold_ms = reg("SPIRA_SLOW_QUERY_MS")?.trim().parse::<u64>().map_err(|e| format!("SPIRA_SLOW_QUERY_MS: {e}"))?;
@@ -119,7 +122,7 @@ fn lock_holders_check(n: i64, run: &Path) -> Result<String, String> {
     Ok("watchtower: lock-holders-check ran".into())
 }
 
-fn conditions_check(n: i64, run: &Path) -> Result<String, String> {
+fn conditions_check(n: i64, run: &Path, carry: &mut probes::Carry) -> Result<String, String> {
     let releases = reg("SPIRA_RELEASES")?;
     let cfg = probes::Cfg {
         units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()),
@@ -152,22 +155,24 @@ fn conditions_check(n: i64, run: &Path) -> Result<String, String> {
     conditions::reconcile(n, &ctx, "release-currency", probes::release_currency(&cfg));
     conditions::reconcile(n, &ctx, "failing-units", probes::failing_units(&cfg, run));
     conditions::reconcile(n, &ctx, "oom-restarts", probes::oom_restarts(&cfg, n, run));
-    conditions::reconcile(n, &ctx, "pressure", probes::pressure(&cfg, n));
-    conditions::reconcile(n, &ctx, "disk-room", probes::disk_room(&cfg, n, &probes::read_fs));
+    conditions::reconcile(n, &ctx, "pressure", probes::pressure(&cfg, n, &mut carry.io));
+    conditions::reconcile(n, &ctx, "disk-room", probes::disk_room(&cfg, n, &mut carry.disk, &probes::read_fs));
     conditions::reconcile(n, &ctx, "cold-overlap", probes::cold_overlap(&cfg, run));
     conditions::reconcile(n, &ctx, "release-store", probes::release_store(&cfg));
     let rowless = probes::RowlessCfg { lc: client()?, cap: getenv_i64("SPIRA_ROWLESS_CAP", 20).max(1) as usize, sustain_secs: getenv_i64("SPIRA_ROWLESS_SUSTAIN_SECS", 300), state: run.join("conditions").join("rowless.state"), full_secs: getenv_i64("SPIRA_ROWLESS_FULL_SWEEP_SECS", 3600).max(1) };
-    conditions::reconcile(n, &ctx, "rowless-beads", probes::rowless_beads(&rowless, n));
+    conditions::reconcile(n, &ctx, "rowless-beads", probes::rowless_beads(&rowless, n, &mut carry.rowless));
     let drift = probes::ContentDriftCfg { lc: client()?, slack: getenv_i64("SPIRA_CONTENT_DRIFT_SLACK", 10).max(0) as usize, sustain_secs: getenv_i64("SPIRA_CONTENT_DRIFT_SUSTAIN_SECS", 1800), state: run.join("conditions").join("content-drift.state") };
     conditions::reconcile(n, &ctx, "content-drift", probes::content_drift(&drift));
     ctx.end_pass();
-    watchtower::log::log(&publish_pressure(n, run, Path::new(&cfg.psi_dir)));
+    if let Some(line) = publish_pressure(n, run, Path::new(&cfg.psi_dir)) {
+        watchtower::log::log(&line);
+    }
     watchtower::host_real::cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| watchtower::host_real::pass(n as u64, &c, run))
 }
 
 /// This process outlives its passes, so it keeps one publisher: it stays connected and
 /// republishes the recorded band to a broker that comes back.
-fn publish_pressure(n: i64, run: &Path, psi_dir: &Path) -> String {
+fn publish_pressure(n: i64, run: &Path, psi_dir: &Path) -> Option<String> {
     use watchtower::pressure_topic::{run_pass, Pressure};
     static PRESSURE: std::sync::OnceLock<Result<Pressure, String>> = std::sync::OnceLock::new();
     let held = PRESSURE.get_or_init(|| Pressure::configured(run).inspect(Pressure::reconnect_recorded));

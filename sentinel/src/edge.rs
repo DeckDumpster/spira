@@ -77,4 +77,33 @@ mod tests {
         let said = strand_observe().unwrap();
         assert!(said.iter().any(|l| l.starts_with("unrostered\talarm\tunrostered:unrostered:sp-x\t")), "{said:?}");
     }
+
+    #[test_id(th45fmo)]
+    #[test]
+    fn a_pass_asks_the_running_scheduler_whether_its_transitions_task_observed() {
+        let t = testkit::TempDir::new("edge-scheduler-status");
+        let lc = t.join("spira-lc");
+        testkit::write_exe(&lc, "#!/bin/sh\ncase \"$1\" in\nclaimable) echo '{\"beads\":[]}';;\n*) echo '[]';;\nesac\n");
+        let systemctl = t.join("systemctl");
+        testkit::write_exe(&systemctl, "#!/bin/sh\n");
+        std::fs::create_dir(t.join("runes")).unwrap();
+        std::fs::write(t.join("runes/builder.rune"), "RUNE_LABELS=\"spira,plan\"\n").unwrap();
+        let sock = t.join("control.sock");
+        let (run, runes, control) = (t.display().to_string(), t.join("runes").display().to_string(), sock.display().to_string());
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run), ("SPIRA_RUNES_DIR", &runes), ("SPIRA_RUNTIME_SOCKET", &control)]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&run)), ("SPIRA_LC_BIN", lc.to_str()), ("SPIRA_LC_SOCKET", None), ("SPIRA_LABELS", None), ("SPIRA_RUNES_DIR", None), ("SPIRA_SYSTEMCTL", systemctl.to_str())]);
+        let silent_kinds = || {
+            let c = spira_config::process::with_fresh(|| strand::check::classify_live(&strand_cfg().unwrap(), &ready_in_process)).unwrap().unwrap();
+            c.rows.into_iter().map(|r| r.row.kind).filter(|k| k.ends_with("-silent")).collect::<Vec<_>>()
+        };
+        assert_eq!(silent_kinds(), ["watch-transitions-silent"], "no scheduler on the socket");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|_| {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+                Ok(serde_json::json!({ "at": now, "tasks": [{ "name": strand::check::SCHEDULER_TASK, "observed_at": now }] }).to_string())
+            })
+        });
+        assert_eq!(silent_kinds(), Vec::<String>::new());
+    }
 }

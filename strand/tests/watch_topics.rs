@@ -21,7 +21,7 @@ fn escalate(d: &testkit::TempDir, writer: &Reporter) -> i32 {
 }
 
 fn check(d: &testkit::TempDir, writer: &Reporter, rows: Vec<PartRow>) -> i32 {
-    pass(d, writer, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true })
+    pass(d, writer, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None })
 }
 
 fn pass(d: &testkit::TempDir, writer: &Reporter, c: Classified) -> i32 {
@@ -105,7 +105,7 @@ fn a_pass_that_did_not_look_for_unrostered_beads_clears_nothing() {
     assert_eq!(escalate(&d, &writer), 0);
     let (first, marked) = (alarm(&broker), escalated(&d));
 
-    assert_eq!(pass(&d, &writer, Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false }), 0);
+    assert_eq!(pass(&d, &writer, Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: None }), 0);
 
     assert_eq!(alarm(&broker), first);
     assert_eq!(escalated(&d), marked, "the episode goes on");
@@ -121,7 +121,7 @@ fn a_pass_that_did_not_look_says_a_kept_alarm_again() {
     broker.restart();
     assert_eq!(broker.retained("alarm/#"), vec![], "positive control: the restarted broker kept nothing");
 
-    assert_eq!(pass(&d, &on(&broker), Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false }), 0);
+    assert_eq!(pass(&d, &on(&broker), Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: None }), 0);
 
     assert_eq!(alarm(&broker), first);
 }

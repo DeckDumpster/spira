@@ -249,7 +249,12 @@ impl Settings {
         let reconciler = Reconciler { interval_ms: secs("SPIRA_RUNTIME_RECONCILER_SECS")? * 1000, rules: reads.rules(), values, home: String::new() };
         let overrides = Overrides { interval_ms: secs("SPIRA_RUNTIME_OVERRIDES_SECS")? * 1000 };
         let readiness_dependents = ReadinessDependents { interval_ms: secs("SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS")? * 1000 };
+        let control_socket = get("SPIRA_RUNTIME_SOCKET")?;
+        if control_socket.trim().is_empty() {
+            return Err("SPIRA_RUNTIME_SOCKET is empty — scheduler status|halt|resume has no door".into());
+        }
         let world = World {
+            control_socket: PathBuf::from(&control_socket),
             cockpit_session: view_session,
             tmux: PathBuf::from("tmux"),
             proc_dir: PathBuf::from(system_paths::PROC),
@@ -275,10 +280,6 @@ impl Settings {
             },
             ..World::default()
         };
-        let control_socket = get("SPIRA_RUNTIME_SOCKET")?;
-        if control_socket.trim().is_empty() {
-            return Err("SPIRA_RUNTIME_SOCKET is empty — scheduler status|halt|resume has no door".into());
-        }
         let units = get(runtime::units::UNITS_KEY)?;
         if units.trim().is_empty() {
             return Err("SPIRA_UNITS is empty — it names the unit backend, and there is no fallback".into());
@@ -560,6 +561,7 @@ mod tests {
         let modes: Vec<(String, runtime::Mode)> = crate::registrations(&s).into_iter().map(|r| (r.name, r.mode)).filter(|(_, m)| *m == runtime::Mode::Observe).collect();
         assert_eq!(modes, [("design-asks".to_string(), runtime::Mode::Observe), ("view".to_string(), runtime::Mode::Observe)]);
         assert_eq!(s.control_socket, PathBuf::from("d/control.sock"));
+        assert_eq!(s.world.control_socket, s.control_socket);
         let base = lookup("7");
         let short = move |k: &str| if k == crate::modes::KEY { Ok("heartbeat=act".to_string()) } else { base(k) };
         let e = Settings::from_lookup(&short).unwrap_err();
