@@ -53,6 +53,8 @@ pub struct Options {
     pub clock: Arc<dyn Clock>,
     pub metrics: Option<MetricsSink>,
     pub seen: Seen,
+    /// How long a publisher stays gone before a subscription is told.
+    pub gone_grace: Duration,
 }
 
 /// Where an acked delivery of `mail/<mailbox>/<id>` is filed as seen: only in a registered
@@ -701,7 +703,7 @@ impl Server {
         Ok(())
     }
 
-    /// Fires `--at` timers and due batches, and judges a reading deadline: asleep for good
+    /// Fires `--at` timers, due goings and due batches, and judges a reading deadline: asleep for good
     /// while there is none pending, or nobody to tell.
     fn timers(&self) {
         let mut state = self.lock();
@@ -886,7 +888,7 @@ pub fn run(options: Options) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let _only = only_instance(&options)?;
     let set = set_path(dir, &options.name);
-    let core = Core::new(options.clock.clone(), load(&set)?);
+    let core = Core::new(options.clock.clone(), load(&set)?, options.gone_grace);
     let socket = socket_path(dir, &options.name);
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).map_err(|e| format!("cannot listen on {}: {e}", socket.display()))?;
@@ -963,7 +965,7 @@ mod tests {
                 mail::maildir::mail_ensure(&mailbox).unwrap();
                 std::fs::write(path, "msg").unwrap();
             }
-            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
             for filter in ["mail/+/+", "ask/+"] {
                 core.add(filter, "", false, Mode::Nobody).unwrap();
             }
@@ -1098,7 +1100,7 @@ mod tests {
     fn what_an_acking_attach_replays_reaches_the_observers_already_attached() {
         let dir = TempDir::new("sub-attach");
         let clock = VirtualClock::new(1_000_000);
-        let mut core = Core::new(Arc::new(clock.clone()), Saved::default());
+        let mut core = Core::new(Arc::new(clock.clone()), Saved::default(), Duration::ZERO);
         core.add_classed("release/active", "", false, Some(60), Mode::Nobody).unwrap();
         let server = server(&dir, core);
         let (_, standing) = follow(&server);
@@ -1119,7 +1121,7 @@ mod tests {
         let digests = |state: &State| state.core.saved().subs[0].delivered.len();
         for (held_before, left) in [(false, 1), (true, 0)] {
             let dir = TempDir::new("sub-kept");
-            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+            let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
             core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
             core.message("release/active", br#"{"release":"r1"}"#, true, Mode::Spending);
             let server = server(&dir, core);
@@ -1140,7 +1142,7 @@ mod tests {
     #[test]
     fn a_follow_is_told_again_of_a_topic_cleared_while_the_connection_was_away() {
         let dir = TempDir::new("sub-follow-cleared");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
         core.add("release/active", "", false, Mode::Nobody).unwrap();
         let server = server(&dir, core);
         let (_, watching) = follow(&server);
@@ -1166,7 +1168,7 @@ mod tests {
     #[test]
     fn a_reader_attached_before_the_retained_burst_has_its_replay_counted_in_one_line_when_the_burst_ends() {
         let dir = TempDir::new("sub-burst");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
         core.add("bead/+/state", "", false, Mode::Nobody).unwrap();
         let server = server(&dir, core);
         server.lock().up = Some("up".to_string());
@@ -1201,7 +1203,7 @@ mod tests {
     fn the_timing_thread_has_a_reading_deadline_only_while_a_reading_session_owes_an_ack() {
         let dir = TempDir::new("sub-reading-due");
         let clock = VirtualClock::new(1_000_000);
-        let server = server(&dir, Core::new(Arc::new(clock.clone()), Saved::default()));
+        let server = server(&dir, Core::new(Arc::new(clock.clone()), Saved::default(), Duration::ZERO));
         let due = || server.lock().reading_due_ms();
         assert_eq!(due(), None, "nobody attached");
 
@@ -1222,7 +1224,7 @@ mod tests {
     #[test]
     fn a_delivery_is_counted_by_its_ack_and_a_line_only_a_follow_got_is_never_counted() {
         let dir = TempDir::new("sub-counted");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
         core.add("release/active", "", false, Mode::Nobody).unwrap();
         let mut server = server(&dir, core);
         let (tx, samples) = sync_channel(16);
@@ -1257,7 +1259,7 @@ mod tests {
     #[test]
     fn every_page_of_the_record_is_read_and_a_resident_on_the_last_is_announced_once_it_reads() {
         let dir = TempDir::new("sub-record");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
         core.add("bead/+/state", "", false, Mode::Nobody).unwrap();
         core.message("publisher/lc-serve", br#"{"state":"gone"}"#, true, Mode::Nobody);
         let store = Arc::new(Pages::default());
@@ -1296,7 +1298,7 @@ mod tests {
     #[test]
     fn a_value_reaches_no_reader_before_the_set_file_is_written_with_it_as_given() {
         let dir = TempDir::new("sub-order");
-        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default());
+        let mut core = Core::new(Arc::new(VirtualClock::new(1_000_000)), Saved::default(), Duration::ZERO);
         core.add_classed("release/active", "", false, None, Mode::Spending).unwrap();
         let mut server = server(&dir, core);
         let (_, reader) = follow(&server);

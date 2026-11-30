@@ -1,9 +1,10 @@
-//! `ratelim_keys` — the account's two rate-limit windows, read from the newest
-//! `rate_limit_event` across live dwarf traces, plus an ETA extrapolated from the collector's
-//! own history CSV: the 5-hour one over the last hour, the 7-day one over the last 24 h or
-//! since that window last reset, if later. The history is held in memory and each pass reads
-//! only the bytes appended since the one before. Ported from the `python3 /dev/fd/3` heredoc in `spira/cockpit.sh`
-//! (DESIGN.md "Design" — native `serde_json` in place of the embedded interpreter).
+//! `ratelim_keys` — the account's two rate-limit windows, each the highest reading of its
+//! latest window across the last `rate_limit_event` of the newest dwarf traces, plus an ETA
+//! extrapolated from the collector's own history CSV: the 5-hour one over the last hour, the
+//! 7-day one over the last 24 h or since that window last reset, if later. The history is held
+//! in memory and each pass reads only the bytes appended since the one before. Ported from the
+//! `python3 /dev/fd/3` heredoc in `spira/cockpit.sh` (DESIGN.md "Design" — native
+//! `serde_json` in place of the embedded interpreter).
 
 use super::{push, Kv};
 use crate::io;
@@ -38,6 +39,20 @@ fn win_vals(w: &Value, now: i64) -> Window {
         (Some(u), Some(r)) if (0.0..=1.0).contains(&u) && (r as i64) > now => Window { util: Some(u), reset: Some(r as i64) },
         _ => Window { util: None, reset: None },
     }
+}
+
+/// A trace written to last may hold an old event, and events carry no time. Utilization only
+/// rises inside a window, so the current reading is the highest one of the latest window.
+/// Also returns the mtime of its trace: the first offered among equals.
+fn current<'a>(readings: impl Iterator<Item = (&'a Value, i64)>, now: i64) -> (Window, Option<i64>) {
+    let mut best = (Window { util: None, reset: None }, None);
+    for (raw, mtime) in readings {
+        let w = win_vals(raw, now);
+        if w.util.is_some() && (w.reset, w.util) > (best.0.reset, best.0.util) {
+            best = (w, Some(mtime));
+        }
+    }
+    best
 }
 
 fn tail_file(path: &Path, max: u64) -> Option<String> {
@@ -203,11 +218,10 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
     };
     logs.sort_by_key(|e| std::cmp::Reverse(e.1));
 
-    let mut five_h: Option<Value> = None;
-    let mut seven_d: Option<Value> = None;
-    let mut file_mtime: Option<i64> = None;
+    // Each trace's last event; newest file first.
+    let mut events: Vec<(Option<Value>, Option<Value>, i64)> = Vec::new();
 
-    'outer: for (path, mtime) in logs.iter().take(30) {
+    for (path, mtime) in logs.iter().take(30) {
         let Some(chunk) = tail_file(path, TAIL) else { continue };
         let mut last: Option<(Option<Value>, Option<Value>)> = None;
         for line in chunk.lines() {
@@ -227,19 +241,17 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
             }
         }
         if let Some((fh, sd)) = last {
-            five_h = fh;
-            seven_d = sd;
-            file_mtime = Some(*mtime);
-            break 'outer;
+            events.push((fh, sd, *mtime));
         }
     }
 
-    if five_h.is_none() && seven_d.is_none() {
+    let Some(&(_, _, newest)) = events.first() else {
         return all_question_marks();
-    }
+    };
 
-    let w5 = five_h.as_ref().map(|w| win_vals(w, now)).unwrap_or(Window { util: None, reset: None });
-    let w7 = seven_d.as_ref().map(|w| win_vals(w, now)).unwrap_or(Window { util: None, reset: None });
+    let (w5, from5) = current(events.iter().filter_map(|e| Some((e.0.as_ref()?, e.2))), now);
+    let (w7, from7) = current(events.iter().filter_map(|e| Some((e.1.as_ref()?, e.2))), now);
+    let read_at = from7.or(from5).unwrap_or(newest);
 
     let mins_to = |epoch: Option<i64>| epoch.map(|e| ((e - now) / 60).max(0).to_string()).unwrap_or_else(|| "?".to_string());
 
@@ -259,7 +271,7 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
     push(&mut out, "SP_RATELIM_7D_MIN", mins_to(w7.reset));
     push(&mut out, "SP_RATELIM_5H_ETA", eta_5h);
     push(&mut out, "SP_RATELIM_7D_ETA", eta_7d);
-    push(&mut out, "SP_RATELIM_AGE", file_mtime.map(|m| (now - m).to_string()).unwrap_or_else(|| "?".to_string()));
+    push(&mut out, "SP_RATELIM_AGE", (now - read_at).to_string());
     out
 }
 
@@ -510,6 +522,56 @@ mod tests {
         history(run, &(series(NOW - 500, NOW - 250, "?", "0.150") + &series(NOW - 250, NOW, "?", "0.160")));
         trace(run, (0.1, NOW + 3600), (0.16, NOW + 90 * DAY));
         assert_eq!(eta_7d_at(run, NOW), "?");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tlyf01n)]
+    #[test]
+    fn each_window_is_the_highest_reading_of_its_latest_window_across_the_traces() {
+        let write = |run: &Path, name: &str, mtime: i64, windows: Value| {
+            let line = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}});
+            let path = run.join(name);
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime as u64);
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+        };
+        let window = |util: f64, reset: i64| serde_json::json!({"utilization": util, "resetsAt": reset});
+        let probe = |old: Value, new: Value| {
+            let tmp = testkit::TempDir::new("ratelim-traces");
+            write(tmp.path(), "old.log", NOW - 900, old);
+            write(tmp.path(), "new.log", NOW - 60, new);
+            ratelim_in(tmp.path(), NOW)
+        };
+        let later = NOW + 6 * DAY;
+
+        let k = probe(
+            serde_json::json!({"seven_day": window(0.08, later)}),
+            serde_json::json!({"seven_day": window(0.07, later)}),
+        );
+        assert_eq!(get(&k, "SP_RATELIM_7D"), "0.080", "a stale trace written to last must not win");
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), "900", "the age is the chosen reading's trace's");
+
+        let k = probe(
+            serde_json::json!({"five_hour": window(0.30, NOW + 3600)}),
+            serde_json::json!({"seven_day": window(0.07, later)}),
+        );
+        assert_eq!(get(&k, "SP_RATELIM_5H"), "0.300", "a window one trace lacks is read from another");
+
+        let k = probe(
+            serde_json::json!({"seven_day": window(0.01, later)}),
+            serde_json::json!({"seven_day": window(0.27, NOW - 1)}),
+        );
+        assert_eq!(get(&k, "SP_RATELIM_7D"), "0.010", "an expired window is skipped");
+
+        let same = serde_json::json!({"seven_day": window(0.08, later)});
+        let k = probe(same.clone(), same);
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), "60", "among equal readings the newest trace dates it");
+
+        let k = probe(
+            serde_json::json!({"five_hour": window(0.30, NOW + 3600)}),
+            serde_json::json!({"five_hour": window(0.40, NOW - 1)}),
+        );
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), "900", "with no seven-day reading the five-hour one dates it");
     }
 
     #[test_id(t4pqp0k)]
