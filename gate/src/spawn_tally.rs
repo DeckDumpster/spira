@@ -218,8 +218,7 @@ mod tests {
     use super::*;
 
     fn metadata() -> String {
-        // not a path: cargo metadata's JSON, never opened
-        let workspace_root = "/ws";
+        let workspace_root = "/ws"; // not a path: cargo metadata's JSON, never opened
         let package = |name: &str| serde_json::json!({"id": format!("id-{name}"), "name": name, "manifest_path": format!("{workspace_root}/{name}/Cargo.toml")});
         let dep = |name: &str, kind: Option<&str>| serde_json::json!({"pkg": format!("id-{name}"), "dep_kinds": [{"kind": kind}]});
         let node = |name: &str, deps: Vec<serde_json::Value>| serde_json::json!({"id": format!("id-{name}"), "deps": deps});
