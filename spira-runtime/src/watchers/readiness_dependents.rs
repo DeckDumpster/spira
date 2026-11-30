@@ -1,9 +1,9 @@
 //! Readiness of the records that wait on, or sit under, a record that changed. Each tick asks the
 //! store which records had an event since the carried revision, and has their dependents judged
 //! again; the revision moves only once that has been done, so a failed pass is asked for again.
-//! The cursor is journaled only after a pass that judged records; a look that names none moves it
-//! in memory, so a restart reads once more from the last journaled revision. With none journaled,
-//! a restart takes a new baseline and does not judge what changed before it.
+//! The first cursor, the baseline, is journaled once, and after that only a pass that judged
+//! records journals it; a look that names none moves it in memory, so a restart reads once more
+//! from the last journaled revision.
 
 use runtime::event::*;
 use runtime::rows::Part;
@@ -100,8 +100,10 @@ impl Handler for ReadinessDependents {
             if next == carry {
                 return vec![];
             }
-            // Journaled, this write would move the head the next look reads.
-            return vec![Command::Note(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default()))];
+            let state = EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default());
+            // The baseline is journaled so a restart judges what changed since. Any later write here
+            // would move the head the next look reads, and so never stop.
+            return vec![if carry.through.is_none() { Command::Emit(state) } else { Command::Note(state) }];
         }
         if answered_effect(view, ev).as_deref() != Some(RUN) {
             return vec![];

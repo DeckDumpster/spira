@@ -61,14 +61,14 @@ fn states(r: &TaskRig) -> Vec<String> {
 
 #[test_id(tl1qy2q)]
 #[test]
-fn a_head_moved_by_other_writers_advances_the_cursor_without_journaling_it() {
+fn a_head_moved_by_other_writers_journals_the_baseline_once_and_advances_the_cursor_without_journaling_it() {
     let head = std::sync::atomic::AtomicU64::new(100);
     let mut r = TaskRig::new(1, registration()).unwrap().double(LOOK, move |_| Ok(format!(r#"{{"through":{},"keys":[]}}"#, head.fetch_add(1, std::sync::atomic::Ordering::SeqCst))));
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     for _ in 1..40 {
         r.advance(60_000).unwrap();
     }
-    assert_eq!(states(&r).len(), 0, "{:?}", states(&r));
+    assert_eq!(states(&r), [r#"{"through":100}"#]);
     let asked: Vec<Option<u64>> = r.requested().iter().filter(|q| q.name == LOOK).map(|q| serde_json::from_str::<Pass>(&q.input).unwrap().through).collect();
     let expected: Vec<Option<u64>> = std::iter::once(None).chain((100..139).map(Some)).collect();
     assert_eq!(asked, expected);
@@ -92,7 +92,7 @@ fn a_run_that_judged_a_record_journals_the_cursor_once_carrying_its_revision() {
     for _ in 0..3 {
         r.advance(60_000).unwrap();
     }
-    assert_eq!(states(&r), [r#"{"through":45}"#]);
+    assert_eq!(states(&r), [r#"{"through":41}"#, r#"{"through":45}"#]);
 }
 
 fn last_asked(r: &TaskRig) -> Option<u64> {
@@ -125,8 +125,32 @@ fn a_restart_looks_from_the_journaled_cursor_not_the_one_idle_looks_advanced() {
 
 #[test_id(tkbur6u)]
 #[test]
-fn a_restart_before_any_judging_pass_takes_a_new_baseline() {
+fn a_restart_before_any_judging_pass_looks_from_the_journaled_baseline() {
     let mut r = TaskRig::new(1, registration()).unwrap().double(LOOK, |_| Ok(r#"{"through":41,"keys":[]}"#.into()));
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    assert_eq!(restarted_after_idle_looks(r), None);
+    assert_eq!(restarted_after_idle_looks(r), Some(41));
+}
+
+#[test_id(tmw6d69)]
+#[test]
+fn a_restart_after_a_failed_run_judges_the_changes_it_missed() {
+    let looks = std::sync::atomic::AtomicU64::new(0);
+    let mut r = TaskRig::new(1, registration())
+        .unwrap()
+        .double(LOOK, move |_| {
+            Ok(match looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => r#"{"through":41,"keys":[]}"#.into(),
+                _ => r#"{"through":45,"keys":["sp-a"]}"#.into(),
+            })
+        })
+        .double(RUN, |_| Err("store down".into()));
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(60_000).unwrap();
+    let before = r.requested().len();
+    r.reopen(registration()).unwrap();
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    let after = &r.requested()[before..];
+    let look = after.iter().find(|q| q.name == LOOK).unwrap();
+    assert_eq!(serde_json::from_str::<Pass>(&look.input).unwrap().through, Some(41));
+    assert!(after.iter().any(|q| q.name == RUN), "{after:?}");
 }
