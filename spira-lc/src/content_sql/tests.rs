@@ -136,7 +136,7 @@ fn every_list_filter_the_call_sites_use_becomes_a_where_clause() {
 #[test]
 fn changed_after_is_the_rows_rewritten_or_evented_since_the_instant() {
     let args = ["list", "--changed-after", "2026-11-02T10:11:12Z", "--brief", "--all", "--limit", "0"];
-    let changed = "id IN (SELECT id FROM `beads`.issues WHERE updated_at > '2026-11-02 10:11:12' UNION SELECT issue_id FROM `beads`.events WHERE created_at > '2026-11-02 10:11:12')";
+    let changed = "id IN (SELECT id FROM `beads`.issues WHERE updated_at > '2026-11-02 10:11:12' UNION SELECT issue_id FROM `beads`.events WHERE created_at > '2026-11-02 10:11:12' UNION SELECT issue_id FROM `beads`.comments WHERE created_at > '2026-11-02 10:11:12')";
     let sql = parsed_list(&args).issues_sql(DB);
     assert!(sql.contains(changed) && !sql.contains("LIMIT"), "{sql}");
     let w = parsed_list(&[&args[..], &["--status", "open"]].concat()).where_clause(DB);
