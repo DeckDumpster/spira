@@ -818,16 +818,28 @@ pub fn layout_gaps(sql: &dyn Sql, db: &str) -> Res<Vec<String>> {
     Ok(crate::plan::missing_columns(&columns(sql, db)?))
 }
 
-/// The `table.column` names of [`crate::admin_indexes::WINDOW_INDEXES`] that no index of the beads database leads with.
+/// The `table.column` names of [`crate::admin_indexes::WINDOW_INDEXES`] whose window no index of the beads database bounds.
+/// With no statistics, Dolt bounds a range by a column two indexes hold only when the first of them by name leads with it;
+/// otherwise it walks a whole index and filters, however narrow the window.
 pub fn index_gaps(sql: &dyn Sql, db: &str) -> Res<Vec<String>> {
-    let rows = sql.rows(&format!("SELECT table_name AS t, column_name AS c FROM information_schema.statistics WHERE table_schema = '{}' AND seq_in_index = 1", escape(db.trim_matches('`'))))?;
-    let have: BTreeSet<(String, String)> = rows.iter().filter_map(|r| Some((cell(r, "t")?.to_lowercase(), cell(r, "c")?.to_lowercase()))).collect();
-    Ok(crate::admin_indexes::WINDOW_INDEXES.iter().filter(|(t, c)| !have.contains(&(t.to_string(), c.to_string()))).map(|(t, c)| format!("{t}.{c}")).collect())
+    let rows = sql.rows(&format!("SELECT table_name AS t, column_name AS c, index_name AS i, seq_in_index AS n FROM information_schema.statistics WHERE table_schema = '{}'", escape(db.trim_matches('`'))))?;
+    // (table, column) to the first index by name holding it, and whether that one leads with it.
+    let mut first: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
+    for r in &rows {
+        let (Some(t), Some(c), Some(i), Some(n)) = (cell(r, "t"), cell(r, "c"), cell(r, "i"), cell(r, "n")) else { continue };
+        let held = (i.to_lowercase(), n == "1");
+        let best = first.entry((t.to_lowercase(), c.to_lowercase())).or_insert_with(|| held.clone());
+        if held.0 < best.0 {
+            *best = held;
+        }
+    }
+    let bounded = |t: &str, c: &str| first.get(&(t.to_string(), c.to_string())).is_some_and(|(_, leads)| *leads);
+    Ok(crate::admin_indexes::WINDOW_INDEXES.iter().filter(|(t, c)| !bounded(t, c)).map(|(t, c)| format!("{t}.{c}")).collect())
 }
 
 fn index_warning(db: &str, gaps: &[String]) -> String {
     format!(
-        "the beads database {} has no index on {}; windowed content reads scan every bead (served anyway); run `spira-lc admin-ensure-indexes`",
+        "the beads database {} has no index that bounds a window on {}; windowed content reads scan every bead (served anyway); run `spira-lc admin-ensure-indexes`",
         db.trim_matches('`'),
         gaps.join(", ")
     )

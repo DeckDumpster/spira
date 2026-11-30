@@ -1175,9 +1175,9 @@ fn changed_after_lists_a_closed_bead_marked_a_duplicate_or_superseded_after_the_
     assert!(out.contains(&duplicate) && out.contains(&superseded), "{out}");
 }
 
-#[test_id(t6ht9t3)]
+#[test_id(tuf1yb2)]
 #[test]
-fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_analyzed() {
+fn changed_after_bounds_every_source_by_its_window_in_the_index_on_a_store_never_analyzed() {
     let Some(store) = Store::up() else { return };
     let digits = "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
     store.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, created_at, updated_at) SELECT CONCAT('sp-w', x), 't', '', '', '', '', TIMESTAMPADD(MINUTE, x, '2026-05-01 00:00:00'), TIMESTAMPADD(MINUTE, x, '2026-05-01 00:00:00') FROM (SELECT a.n + 10 * b.n + 100 * c.n AS x FROM {digits} a, {digits} b, {digits} c) q"));
@@ -1185,12 +1185,17 @@ fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_an
     store.sql("INSERT INTO comments (id, issue_id, author, text, created_at) SELECT UUID(), id, 'a', 'c', created_at FROM issues");
     let mut lc = Lc::with_keys(&store, "cx", "", &[("SPIRA_SLOW_QUERY_MS", "0")]);
     provision(&lc);
-    // As an install leaves a populated store: the window index made after its rows, no ANALYZE.
+    // As a populated store may already be: an index leading with the column whose name sorts after
+    // bd's `(status, updated_at)`, made after its rows, and no ANALYZE.
+    store.sql("CREATE INDEX idx_issues_updated_at ON issues (updated_at)");
     lc.admin("admin-ensure-indexes");
     lc.serve();
     let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-05-01T16:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
     assert_eq!(rc, 0, "{out}");
     assert!(out.contains("\"sp-w999\"") && !out.contains("\"sp-w1\""), "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-05-01T16:00:00Z", "--changed-before", "2026-05-01T16:30:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("\"sp-w970\"") && !out.contains("\"sp-w999\""), "{out}");
     let log = lc.dir.join("run/slow-queries.log");
     let window_reads = || -> Vec<String> {
         let said = std::fs::read_to_string(&log).unwrap_or_default();
@@ -1203,23 +1208,65 @@ fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_an
         std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on
     }
     let mut tables = std::collections::BTreeSet::new();
-    let through_window_index = |plan: &str, table: &str| {
+    // The index's name alone proves nothing: a walk of the whole of it, filtered afterwards, names it too.
+    let bounded_by_window = |plan: &str, table: &str| {
         let column = if table == "issues" { "updated_at" } else { "created_at" };
-        plan.contains(&format!("IndexedTableAccess({table})")) && plan.contains(&format!("index: [{table}.{column}]"))
+        plan.contains(&format!("IndexedTableAccess({table})")) && plan.contains(&format!("index: [{table}.{column}")) && plan.contains("filters: [{(2026-05-01 16:00:00")
     };
-    let other_index = store.dolt_sql("EXPLAIN PLAN SELECT issue_id FROM events WHERE issue_id > 'sp-w'", &["-r", "csv"]);
-    assert!(other_index.contains("IndexedTableAccess(events)") && !through_window_index(&other_index, "events"), "{other_index}");
+    let whole_walk = store.dolt_sql("EXPLAIN PLAN SELECT id FROM issues ORDER BY updated_at", &["-r", "csv"]);
+    assert!(whole_walk.contains("index: [issues.updated_at") && !bounded_by_window(&whole_walk, "issues"), "{whole_walk}");
     for shape in window_reads() {
-        let statement = shape.replace('?', "'2026-05-01 16:00:00'");
+        let mut ends = ["'2026-05-01 16:00:00'", "'2026-05-01 16:30:00'"].into_iter();
+        let statement = shape.split('?').enumerate().map(|(i, part)| if i == 0 { part.to_string() } else { format!("{}{part}", ends.next().unwrap()) }).collect::<String>();
         let plan = store.dolt_sql(&format!("EXPLAIN PLAN {statement}"), &["-r", "csv"]);
         for table in ["issues", "events", "comments"] {
             if shape.contains(&format!(".{table} WHERE")) {
-                assert!(through_window_index(&plan, table), "{statement}\n{plan}");
-                tables.insert(table);
+                assert!(bounded_by_window(&plan, table), "{statement}\n{plan}");
+                tables.insert((table, shape.matches('?').count()));
             }
         }
     }
-    assert_eq!(tables.into_iter().collect::<Vec<_>>(), ["comments", "events", "issues"]);
+    let tables: Vec<_> = tables.into_iter().collect();
+    assert_eq!(tables, [("comments", 1), ("comments", 2), ("events", 1), ("events", 2), ("issues", 1), ("issues", 2)]);
+}
+
+#[test_id(tenai7j)]
+#[test]
+fn a_read_after_cut_reads_is_answered_because_their_statements_ended_with_them() {
+    // Some hold a session at the cut and the rest are waiting for one.
+    const TWICE_THE_READER_SESSIONS: usize = 8;
+    let Some(store) = Store::up() else { return };
+    let digits = "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+    store.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) SELECT CONCAT('sp-s', x), 't', REPEAT('a', 60000), '', '', 'zz' FROM (SELECT a.n + 10 * b.n + 100 * c.n AS x FROM {digits} a, {digits} b, {digits} c) q"));
+    let bead = store.create_bead();
+    let mut lc = Lc::new(&store, "cut", "");
+    provision(&lc);
+    lc.serve();
+    let (rc, out) = lc.settled(&["content", "label", "list", &bead, "--json"], None);
+    assert_eq!(rc, 0, "the quick read is answered on an idle store: {out}");
+    // Every word is found only in the last column searched, so each is looked for in every long text before it.
+    let slow = vec!["zz"; 600].join(" ");
+    let running = || store.dolt_sql("SHOW PROCESSLIST", &["-r", "csv"]).matches("LOCATE(").count();
+    std::thread::scope(|s| {
+        let reads: Vec<_> = (0..TWICE_THE_READER_SESSIONS).map(|_| s.spawn(|| lc.run(&["content", "search", &slow, "--all", "--json"], None))).collect();
+        // The zero below is believed only from a match that has found a search in flight.
+        while running() == 0 {
+            assert!(!reads.iter().all(|r| r.is_finished()), "no slow search was ever seen on the server");
+            std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the process list, the signal waited on
+        }
+        for read in reads {
+            let (rc, out) = read.join().unwrap();
+            assert!(rc == 2 && out.contains("deadline"), "a slow read is cut: {rc} {out}");
+        }
+    });
+    let (rc, out) = lc.run(&["content", "label", "list", &bead, "--json"], None);
+    assert_eq!(rc, 0, "the next read waited behind the cut ones: {out}");
+    let mut polls = 0;
+    while running() > 0 {
+        polls += 1;
+        assert!(polls < 100, "a cut read's statement is still running on the server");
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the process list, the signal waited on
+    }
 }
 
 #[test_id(tu3jyzu)]

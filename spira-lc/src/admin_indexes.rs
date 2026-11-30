@@ -16,8 +16,9 @@ impl crate::content_sql::Sql for Via<'_> {
     }
 }
 
+/// `__` sorts before every `idx_<table>_<column…>` name bd gives its own indexes: see [`crate::content_sql::index_gaps`].
 fn index_name((table, column): (&str, &str)) -> String {
-    format!("idx_{table}_{column}")
+    format!("idx_{table}__{column}")
 }
 
 /// Creates each window index the database lacks and no other; returns the `table.column` names it created.
@@ -66,7 +67,7 @@ mod tests {
 
     impl Dolt for Server {
         fn rows(&self, _sql: &str) -> Result<Vec<Value>, String> {
-            Ok(self.indexed.iter().map(|c| json!({ "t": "issues", "c": c })).collect())
+            Ok(self.indexed.iter().map(|c| json!({ "t": "issues", "c": c, "i": format!("idx_issues_{c}"), "n": "1" })).collect())
         }
         fn execute(&self, sql: &str) -> Result<(), String> {
             self.seen.borrow_mut().push(sql.to_string());
@@ -80,7 +81,7 @@ mod tests {
         let s = Server { indexed: vec!["updated_at"], seen: RefCell::new(vec![]) };
         assert_eq!(ensure(&s, "`beadsdb`").unwrap(), vec!["issues.closed_at".to_string()]);
         let seen = s.seen.borrow();
-        assert_eq!(*seen, vec!["CREATE INDEX `idx_issues_closed_at` ON `beadsdb`.`issues` (`closed_at`)".to_string()]);
+        assert_eq!(*seen, vec!["CREATE INDEX `idx_issues__closed_at` ON `beadsdb`.`issues` (`closed_at`)".to_string()]);
     }
 
     #[test_id(t0wgtpn)]

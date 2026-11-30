@@ -277,3 +277,16 @@ fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
     }
     assert_eq!(logged_fields(&log), []);
 }
+
+#[test_id(tuoucbj)]
+#[test]
+fn every_content_read_may_end_at_its_deadline_and_no_write_may() {
+    let _env = testkit::env_read();
+    let reads = |said: &str| only_reads(&said.split(' ').map(str::to_string).collect::<Vec<_>>());
+    for said in ["list --state READY", "content list --changed-after x", "content comments sp-a", "content gate list", "content ref x", "content recall k", "content kv get k", "content config get types.custom", "content dep list sp-a"] {
+        assert!(reads(said), "{said}");
+    }
+    for said in ["content comments add sp-a word", "content kv set k v", "content label add sp-a l", "content update sp-a --add-label l", "content close sp-a", "event bead sp-a", "hold sp-a"] {
+        assert!(!reads(said), "{said}");
+    }
+}
