@@ -396,14 +396,14 @@ mod retired_keys {
 #[test_id(tegb0az)]
 #[test]
 fn no_key_leaves_the_registry_unretired() {
-    let history: BTreeSet<String> = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../spira/conf.key-history"))
+    let history: BTreeSet<String> = fs::read_to_string(manifest_path("../spira/conf.key-history"))
         .expect("conf.key-history reads")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    let registry = spira_config::registry::Registry::from_dirs(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../spira"))).expect("the registry reads");
+    let registry = spira_config::registry::Registry::from_dirs(&testkit::manifest_dir().join("../spira")).expect("the registry reads");
     let active: BTreeSet<String> = registry.keys.values().map(|k| k.field.clone()).collect();
     assert!(!history.is_empty() && !active.is_empty(), "nothing to compare");
     let missing = missing_from_retirement(&history, &active);
