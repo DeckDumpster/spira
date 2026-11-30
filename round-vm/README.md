@@ -51,7 +51,7 @@ Flags of `run`:
 | `--on-red CMD` | run CMD with a suite's name the moment that suite goes red |
 | `--ci-entry CMD --ci-image IMG [--ci-workdir DIR]` | judge a repository that is not the harness by its own CI entry point |
 | `--only STEP` | after set-up run that one step whole and nothing else |
-| `--place host` | run on this host only; wait for the host slot within the run's wall |
+| `--place host` | run on this host or not at all; `host` is the only value, and any other is a usage error |
 
 Exit codes of `run`:
 
@@ -68,8 +68,8 @@ Exit codes of `run`:
 | 128 + signal | stopped by a signal, after salvaging what results it could |
 
 Config keys, from `spira-config`: `SPIRA_RUN`, `SPIRA_ROUND_VM_STATE_DIR`, `SPIRA_ROUND_VM_HOST`
-(`on` or `off`), `SPIRA_ROUND_VM_HOST_IO_FULL_5M_TM90`, `SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90`,
-`SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_HOST_KEY`, `SPIRA_ROUND_VM_HOST_PUBKEY`,
+(`on` or `off`; any other word is refused), `SPIRA_ROUND_VM_HOST_ADDR`, `SPIRA_ROUND_VM_HOST_KEY`,
+`SPIRA_ROUND_VM_HOST_PUBKEY`,
 `SPIRA_ROUND_VM_SSH_USER`, `SPIRA_ROUND_VM_SSH_PORT`, `SPIRA_ROUND_VM_SSH_TRIES`,
 `SPIRA_ROUND_VM_MIRROR_PORT`, `SPIRA_ROUND_VM_CACHE_HOME`, `SPIRA_ROUND_VM_MAXPAR`, `SPIRA_ROUND_VM_VCPUS`,
 `SPIRA_ROUND_VM_MEM_MIB`, `SPIRA_ROUND_VM_ACQUIRE_DEADLINE`, `SPIRA_ROUND_VM_BOOT_TRIES`,
@@ -119,18 +119,32 @@ The program also writes pass boundaries onto the round's record through `spira-l
 
 ### Placement
 
-A pass runs in one of two places. `place_on_host` offers it to the host first. The host takes it when
-`SPIRA_ROUND_VM_HOST` is `on`, the host's container store already holds the image the tree needs, the host
-slot is free, and the host's five-minute io and cpu pressure are under their thresholds. A round never
-builds an image on the host. A pressure that cannot be read never refuses the host; a slot that cannot be
-read does. Otherwise the pass takes a machine from the pool on the local hypervisor, at once: a pass that is
-not pinned does not wait for a busy host slot.
+A pass runs in one of two places, and `place_on_host` decides which from three facts. The pass belongs to
+the host when `SPIRA_ROUND_VM_HOST` is `on` (the default), the host's container store already holds the
+image the tree needs, and a pass for a foreign repository names its `--round-repo`. A round never builds an
+image on the host. When any of the three is missing, the pass takes a machine from the pool on the local
+hypervisor instead. Nothing else moves a pass: not a busy host slot, and not the host's load.
 
-`--place host` removes the alternative. The pass polls for the host slot until it is free or the run's wall
-(`SPIRA_ROUND_CERTIFY_WALL_SECS`) has passed, and then refuses, naming the holder. Host pressure does not
-move a pinned pass. A pinned pass is refused at once when the host is `off`, when the host's store lacks the
-image, or when a foreign pass names no `--round-repo`. Where the pass ran, and why, is written to
-`runner.place` beside the results.
+The host runs one pass at a time, and the host slot (`host-round.lock`) is what holds that. A pass that
+belongs to the host and finds the slot taken waits for it. It tries the lock again at the pool's poll
+interval, writes `waiting for the host round slot held by pid <n> (<waited>s of <wall>s)` to the progress
+file at every try, and prints the same line on stderr every 30 seconds. The wait is bounded by the run's
+wall, `SPIRA_ROUND_CERTIFY_WALL_SECS`. A slot still taken when the wall has passed refuses the pass with
+exit 2, naming the holder and both durations; a slot whose lock file cannot be opened refuses it at once.
+A refused pass leases no machine: it does not fall back to the pool.
+
+Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
+five-minute averages of io `full` and cpu `some` pressure and writes them to `runner.place`; no threshold
+is compared with them, and a reading that is absent is written as an empty value. The registry also
+declares `SPIRA_ROUND_VM_HOST_IO_FULL_5M_TM90` and `SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90`; no program reads
+either.
+
+`--place host` removes the pool as an alternative. A pinned pass waits for the slot in the same way, and is
+refused at once, with exit 2, when the host is `off`, when the host's store lacks the image, or when a
+foreign pass names no `--round-repo`. `host` is the only value `--place` takes.
+
+Where the pass ran, and why, is written to `runner.place` beside the results as four lines: `place`, `why`,
+`io_full_avg300` and `cpu_some_avg300`.
 
 ### A pass on the host
 
@@ -299,8 +313,13 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 | What you see | Cause | What clears it |
 |---|---|---|
 | exit 2, "not a git checkout", "host key not readable", "host address unresolved" | the pass was refused before it began | fix the named setting |
-| exit 2, pinned run refused naming the slot holder | `--place host` and the slot stayed taken for the wall | wait for the holder |
-| exit 2, pinned run refused naming an image tag | the host's store lacks the tree's image | build the image, or drop the pin |
+| `waiting for the host round slot held by pid <n> (<s>s of <wall>s)` on stderr every 30 seconds | another pass holds the host slot | nothing to do; the pass starts when the holder ends |
+| exit 2, "the host round slot stayed taken by pid <n> for <s>s, past the run's <wall>s wall", ending "no VM is leased" or, when pinned, "the run was pinned by --place host and does not spill" | the slot stayed taken for `SPIRA_ROUND_CERTIFY_WALL_SECS` | wait for the holder, then run the pass again |
+| exit 2, "the host round slot is unreadable" | `host-round.lock` in the state directory could not be opened | fix the file or the directory's permissions |
+| exit 2, pinned run refused naming an image tag | `--place host` and the host's store lacks the tree's image | build the image, or drop the pin |
+| exit 2, pinned run refused, "the host is off" or "no --round-repo names the repository's warm cache" | `--place host` on a pass the host cannot take | set `SPIRA_ROUND_VM_HOST` to `on`, name the repository, or drop the pin |
+| exit 2, "--place takes `host`" | `--place` was given another value | pass `host` or leave the flag out |
+| exit 2, "SPIRA_ROUND_VM_HOST = ... is not on or off" | the key holds another word | set it to `on` or `off` |
 | exit 2, "outside testenv's contract" | the round script ended on a code that is no verdict | read the output; `round-fault.out` names the phase |
 | exit 2, "cannot list the tree's fences" | `gate fences` failed on the tree, so the round would judge nothing they guard | fix the tree's `gate.steps` |
 | exit 3, `IMAGE-ABSENT` | the machine's container store lacks the tree's test image | refresh the template, or put the image in the host's store |

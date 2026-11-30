@@ -58,8 +58,9 @@ the queued modes.
 
 5. **Certify.** For `queue.local`, `batcher-cut` runs the test corpus on the merged tree through
    [`round-vm`](../../round-vm/README.md), which places the pass on the host or in a virtual machine on the
-   local hypervisor, and whose builds share a compiler cache served by
-   [`sccache-dav`](../../sccache-dav/README.md). For `queue.forge`, [`queue`](../../queue/README.md) opens a
+   local hypervisor. The host runs one pass at a time: a pass placed there waits for the host slot, within
+   the round's wall, and host pressure never moves it to a machine. Its builds share a compiler cache
+   served by [`sccache-dav`](../../sccache-dav/README.md). For `queue.forge`, [`queue`](../../queue/README.md) opens a
    batch pull request through [`forge`](../../forge/README.md) and the forge's CI runs the corpus.
 
 6. **Attribute.** If the pass is red, the round is not sent back whole. The `batcher` library's attribution

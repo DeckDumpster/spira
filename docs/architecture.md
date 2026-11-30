@@ -76,7 +76,8 @@ Only three timers exist outside the scheduler. Everything else periodic is a sch
 | Planning store collection | the reconciler | `dolt-store-gc.service`, when the store's disk runs short. |
 
 A round pass runs either on the host or in a virtual machine on a local hypervisor; `round-vm` decides and
-keeps the pool of machines. The Concierge is neither long-lived by unit nor transient by task: it is an
+keeps the pool of machines. The host is the default and runs one pass at a time: a pass waits for a busy
+host slot, and the machine is used only when the host is switched off or lacks the pass's image. The Concierge is neither long-lived by unit nor transient by task: it is an
 agent client in its own terminal-multiplexer server, started by `concierge.sh` and kept present by
 `concierge.ensure`.
 

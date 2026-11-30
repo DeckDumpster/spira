@@ -295,7 +295,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   `manual`. [lifecycle](components/lifecycle.md)
 - **Holder**: (1) the identity on a claimed row; (2) whoever is working in a worktree, as witnesses show.
   [dwarf](../dwarf/README.md), [hel](../hel/README.md)
-- **Host slot**: the kernel lock allowing one host round at a time. [round-vm](../round-vm/README.md)
+- **Host slot**: the kernel lock allowing one host round at a time; a pass that finds it taken waits for
+  it within the round's wall and is then refused. [round-vm](../round-vm/README.md)
 - **Hotfix**: an activation of an unlanded commit, recorded with a reason; it blocks plain activations
   until landed. [release](../release/README.md)
 - **Incident**: a bead for a fault, one per reference, deduplicated by `incident`.
