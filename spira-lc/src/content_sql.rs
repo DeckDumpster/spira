@@ -154,6 +154,8 @@ pub struct List {
     pub title_contains: Option<String>,
     pub priority: Option<i64>,
     pub times: Vec<(&'static str, &'static str, String)>,
+    /// The row was rewritten or an event was filed after this: a label change moves only the latter.
+    pub changed_after: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -178,6 +180,7 @@ impl Read {
     /// The tables this read selects from: the layout it needs, and no more.
     pub fn tables(&self) -> &'static [&'static str] {
         match self {
+            Read::List(l) if l.changed_after.is_some() => &["issues", "labels", "dependencies", "comments", "events"],
             Read::List(_) | Read::Show(_) | Read::Search { .. } => &["issues", "labels", "dependencies", "comments"],
             Read::Ref(_) => &["issues", "labels"],
             Read::Comments(_) => &["comments"],
@@ -271,6 +274,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
                     "--updated-before" => l.times.push(("updated_at", "<", instant(f, &v)?)),
                     "--created-after" => l.times.push(("created_at", ">", instant(f, &v)?)),
                     "--created-before" => l.times.push(("created_at", "<", instant(f, &v)?)),
+                    "--changed-after" => l.changed_after = Some(instant(f, &v)?),
                     other => return Err(format!("list takes no `{other}`: the content door reads the filters it serves as SQL")),
                 }
             }
@@ -463,6 +467,11 @@ impl List {
         }
         for (col, op, at) in &self.times {
             w.push(format!("{col} {op} '{}'", escape(at)));
+        }
+        // A UNION, not an OR across the tables, so each arm reads through its own index.
+        if let Some(at) = &self.changed_after {
+            let at = escape(at);
+            w.push(format!("id IN (SELECT id FROM {db}.issues WHERE updated_at > '{at}' UNION SELECT issue_id FROM {db}.events WHERE created_at > '{at}')"));
         }
         w.join(" AND ")
     }
