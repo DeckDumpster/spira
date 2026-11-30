@@ -71,19 +71,68 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_five_minute_tick() {
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
 }
 
-/// The contract's silence: the probe, one metrics push and the state Emit, never an alarm line.
-#[test_id(tlt5nuf)]
+fn states(r: &TaskRig) -> usize {
+    r.journaled().iter().filter(|e| e.kind.tag == STATE).count()
+}
+
+fn pushes(r: &TaskRig) -> usize {
+    r.requested().iter().filter(|q| q.name == METRICS).count()
+}
+
+fn rising(world: &World) {
+    world.lock().unwrap().callers.values_mut().for_each(|n| *n += 7);
+}
+
+/// The contract's silence: the probe and one metrics push, with nothing journaled and no row written.
+#[test_id(tx1u23x)]
 #[test]
-fn t2_an_idle_pass_pushes_metrics_and_its_state_and_says_nothing() {
+fn t2_an_idle_pass_pushes_metrics_journals_nothing_and_says_nothing() {
     let mut r = rig(1, Arc::new(Mutex::new(idle())));
-    let (journal, asked) = (r.journaled().len(), r.requested().len());
+    let (journal, rows, asked) = (r.journaled().len(), r.journal.state(), r.requested().len());
     r.advance(CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
     let names: Vec<&str> = r.requested()[asked..].iter().map(|q| q.name.as_str()).collect();
     assert_eq!(names, [OBSERVE, METRICS]);
-    let tags: Vec<String> = r.journaled()[journal..].iter().map(|e| e.kind.tag.clone()).filter(|t| t == STATE).collect();
-    assert_eq!(tags, [STATE]);
+    assert_eq!(r.journaled()[journal..], []);
+    assert_eq!(r.journal.state(), rows);
     assert!(said(&r).is_empty());
+}
+
+#[test_id(tuzc7cq)]
+#[test]
+fn twelve_idle_passes_with_rising_caller_counts_journal_no_state_after_the_first_and_each_pushes_metrics() {
+    let world = Arc::new(Mutex::new(idle()));
+    let mut r = rig(1, world.clone());
+    let (after_first, rows) = (states(&r), r.journal.state());
+    for pass in 2..=12 {
+        rising(&world);
+        r.advance(CADENCE_MS).unwrap();
+        assert_eq!(pushes(&r), pass, "every pass pushes");
+    }
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(states(&r), after_first);
+    assert_eq!(r.journal.state(), rows);
+}
+
+/// The callers are rated against the sample of the pass before, which only memory holds.
+#[test_id(tanffy3)]
+#[test]
+fn a_pass_that_opens_an_alarm_journals_its_state_once_and_a_held_one_journals_none() {
+    let world = Arc::new(Mutex::new(idle()));
+    let mut r = rig(1, world.clone());
+    rising(&world);
+    r.advance(CADENCE_MS).unwrap();
+    let before = states(&r);
+    let callers = world.lock().unwrap().callers.clone();
+    *world.lock().unwrap() = Snapshot { callers, ..slow("lc-list", 900) };
+    rising(&world);
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(said(&r), ["PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: concierge=1.4/min, sentinel=1.4/min"]);
+    assert_eq!(states(&r), before + 1);
+    rising(&world);
+    r.advance(CADENCE_MS).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!((said(&r).len(), states(&r)), (1, before + 1));
 }
 
 #[test_id(tmoovo8)]
@@ -204,5 +253,22 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(tiu14cq)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_alarm, || WatchPerf::new(config()).registration(), STREAM, WatchPerf::boot().2);
+    // One pass, which opened the alarm: the store holds all that memory does. A later quiet pass
+    // would be remembered only, and the restarted runtime rightly runs it again.
+    let opened = || rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(opened, || WatchPerf::new(config()).registration(), STREAM, WatchPerf::boot().2);
+}
+
+#[test_id(txo61vr)]
+#[test]
+fn a_restart_with_a_standing_alarm_does_not_print_it_again_before_the_remind_window() {
+    let mut r = standing_alarm();
+    let journaled = states(&r);
+    r.reopen(WatchPerf::new(config()).registration()).unwrap();
+    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.advance(50 * MIN).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!((said(&r).len(), states(&r)), (1, journaled));
+    r.advance(11 * MIN).unwrap();
+    assert_eq!(said(&r).len(), 2, "the restarted runtime still reminds once the window has passed");
 }
