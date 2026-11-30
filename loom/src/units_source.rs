@@ -258,6 +258,9 @@ mod tests {
         let taken = source.take().await;
         let by_the_take = started();
         assert!(by_the_take.contains("systemctl") && by_the_take.contains("units-install"), "{by_the_take}");
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
         assert!(source.recheck(taken.history_rev).await.is_none(), "the history has not moved");
         while source.syncing.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
