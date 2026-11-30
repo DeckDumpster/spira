@@ -94,8 +94,9 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_
             _ if repo.is_empty() => Probe::Unreadable,
             _ => checkout(repo),
         };
-        let n = bump(&state, matches!(probe, Probe::Unreadable));
-        if !matches!(probe, Probe::Unreadable) {
+        let blind = matches!(probe, Probe::Unreadable | Probe::NoAnswer);
+        let n = bump(&state, blind);
+        if !blind {
             incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:drift-unreadable-{what}"));
         }
         found |= !matches!(probe, Probe::Clean);
@@ -108,7 +109,7 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_
                 incident::alarm_if_due(incident_sh, run_dir, now, &f);
                 log(&format!("watchtower: drift-check filed {cause} escalation"));
             }
-            Probe::Unreadable => {
+            Probe::Unreadable | Probe::NoAnswer => {
                 log(&format!("watchtower: drift-check: {what} check could not run ({n} consecutive)"));
                 if n >= UNREADABLE_LIMIT {
                     let title = format!("DRIFT CHECK BLIND: the {what} drift check could not run {n} times in a row");

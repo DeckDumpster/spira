@@ -61,11 +61,12 @@ fn lock() -> std::sync::MutexGuard<'static, Memory> {
     memory().lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The fault answer: the last good values as `stale`, or none as `fault` when there are none.
+/// The fault answer: the last good values as `stale`, or `fault` with only
+/// [`probes::unread_keys`] when there are none.
 fn fault(name: &str, fault: &'static str) -> Fragment {
     match lock().last_good.get(name) {
         Some((at, kv)) => Fragment { name: name.into(), status: "stale", at: *at, killed: true, kv: kv.clone() },
-        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: Kv::new() },
+        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: probes::unread_keys(name) },
     }
 }
 
