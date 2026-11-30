@@ -9,6 +9,8 @@ pub struct GhIssue {
     pub user_type: String,
     pub labels: Vec<String>,
     pub association: String,
+    /// An open issue GitHub says was reopened (`state_reason`).
+    pub reopened: bool,
 }
 
 /// Parses one page's body as the `GET /repos/:r/issues` array. Mirrors gh-intake.sh's
@@ -66,7 +68,8 @@ pub fn parse_issues_page(body: &[u8]) -> Result<Vec<GhIssue>, String> {
                     .and_then(|a| a.as_str())
                     .unwrap_or("NONE")
                     .to_string();
-                out.push(GhIssue { number, title, body, login, user_type, labels, association });
+                let reopened = i.get("state_reason").and_then(|r| r.as_str()) == Some("reopened");
+                out.push(GhIssue { number, title, body, login, user_type, labels, association, reopened });
             }
             Ok(out)
         }
@@ -144,6 +147,79 @@ pub fn last_accept_actor(events_body: &[u8]) -> String {
         actor = ev.get("actor").and_then(|a| a.get("login")).and_then(|l| l.as_str()).unwrap_or("").to_string();
     }
     actor
+}
+
+/// Epoch seconds of GitHub's `YYYY-MM-DDTHH:MM:SSZ`; `None` for any other shape.
+pub fn epoch(t: &str) -> Option<u64> {
+    let b = t.as_bytes();
+    if b.len() != 20 || [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':'), (19, b'Z')].iter().any(|(i, c)| b[*i] != *c) {
+        return None;
+    }
+    let n = |from: usize, to: usize| t.get(from..to).filter(|d| d.bytes().all(|c| c.is_ascii_digit()))?.parse::<u64>().ok();
+    let (year, month, day) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let (hour, minute, second) = (n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days since 1970-01-01, counting years from March so the leap day falls last.
+    let y = if month <= 2 { year - 1 } else { year };
+    let from_march = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + from_march - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// The last `reopened` event of an issue and the `closed` event it undid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReopenEvent {
+    pub at: u64,
+    /// `at` as GitHub wrote it.
+    pub at_text: String,
+    pub actor: String,
+    /// The last `closed` event before the reopen.
+    pub closed_at: Option<u64>,
+}
+
+fn list(body: &[u8]) -> Result<Vec<serde_json::Value>, String> {
+    match serde_json::from_slice(body) {
+        Ok(serde_json::Value::Array(rows)) => Ok(rows),
+        _ => Err("the API returned something that is not a list".to_string()),
+    }
+}
+
+fn text_at<'a>(v: &'a serde_json::Value, path: &str) -> &'a str {
+    v.pointer(path).and_then(|t| t.as_str()).unwrap_or("")
+}
+
+fn created_at(v: &serde_json::Value) -> Result<u64, String> {
+    let t = text_at(v, "/created_at");
+    epoch(t).ok_or_else(|| format!("unreadable created_at {t:?}"))
+}
+
+/// From an issue's events, oldest first. `Ok(None)` when none is a `reopened`.
+pub fn last_reopen(events_body: &[u8]) -> Result<Option<ReopenEvent>, String> {
+    let (mut closed, mut reopen) = (None, None);
+    for ev in list(events_body)? {
+        match text_at(&ev, "/event") {
+            "closed" => closed = Some(created_at(&ev)?),
+            "reopened" => reopen = Some(ReopenEvent { at: created_at(&ev)?, at_text: text_at(&ev, "/created_at").to_string(), actor: text_at(&ev, "/actor/login").to_string(), closed_at: closed }),
+            _ => {}
+        }
+    }
+    Ok(reopen)
+}
+
+/// One issue comment: (login, time as GitHub wrote it, text).
+pub type Comment = (String, String, String);
+
+/// The comments of an `/issues/{n}/comments` body created after `since` (epoch seconds).
+pub fn comments_after(body: &[u8], since: u64) -> Result<Vec<Comment>, String> {
+    let mut out = Vec::new();
+    for c in list(body)? {
+        if created_at(&c)? > since {
+            out.push((text_at(&c, "/user/login").to_string(), text_at(&c, "/created_at").to_string(), text_at(&c, "/body").to_string()));
+        }
+    }
+    Ok(out)
 }
 
 /// `owner/name` of a GitHub remote URL (scp-style, `https://` or `ssh://`), `.git` dropped.

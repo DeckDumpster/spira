@@ -35,18 +35,19 @@ fn running(r: &TaskRig) {
 }
 
 fn issue(n: u64, author: &str) -> GhIssue {
-    GhIssue { number: n, title: format!("issue {n}"), body: "b".into(), author: author.into(), is_pr: false }
+    GhIssue { number: n, title: format!("issue {n}"), body: "b".into(), author: author.into(), is_pr: false, reopened: false }
 }
 
 fn snap(issues: Vec<GhIssue>, accept: Vec<Accept>) -> Snapshot {
     Snapshot {
         halted: false,
         targets: vec![Target { slug: "o/r".into(), bead_repo: "spira".into(), root_ok: true }],
-        store: vec![KnownRef { id: "sp-1".into(), ext_ref: "github:o/r#1".into(), labels: vec!["spira".into()] }],
+        store: vec![KnownRef { id: "sp-1".into(), ext_ref: "github:o/r#1".into(), labels: vec!["spira".into()], state: String::new(), updated_at: 0 }],
         now: 0,
         pages: [("o/r".to_string(), Pages::Issues(issues))].into(),
         accept,
         contributor_hidden: vec![],
+        reopens: vec![],
     }
 }
 
@@ -179,7 +180,7 @@ fn a_trusted_issue(_: u64) -> Snapshot {
 }
 
 fn holding(mut world: Snapshot, ext_ref: &str) -> Snapshot {
-    world.store.push(KnownRef { id: "sp-2".into(), ext_ref: ext_ref.into(), labels: vec!["spira".into()] });
+    world.store.push(KnownRef { id: "sp-2".into(), ext_ref: ext_ref.into(), labels: vec!["spira".into()], state: String::new(), updated_at: 0 });
     world
 }
 
@@ -304,9 +305,9 @@ fn the_digest_record_is_kept_as_rows() {
     assert!(rows.iter().any(|k| k == "digested/o/r"), "{rows:?}");
 }
 
-/// A store on `path` that holds no ref and refuses every create with `why` on stderr; each
-/// request's argv goes to the returned log.
-fn refusing_store(path: &std::path::Path, why: &'static str) -> Arc<Mutex<Vec<Vec<String>>>> {
+/// A store on `path` that answers every ref lookup with `rows` and refuses every create with
+/// `why` on stderr; each request's argv goes to the returned log.
+fn refusing_store(path: &std::path::Path, rows: &'static str, why: &'static str) -> Arc<Mutex<Vec<Vec<String>>>> {
     let listener = UnixListener::bind(path).unwrap();
     let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let log = asked.clone();
@@ -319,7 +320,7 @@ fn refusing_store(path: &std::path::Path, why: &'static str) -> Arc<Mutex<Vec<Ve
             let argv: Vec<String> = serde_json::from_value(if head.is_array() { head.clone() } else { head["argv"].clone() }).unwrap();
             let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
             reader.read_exact(&mut body).unwrap();
-            let (code, out, err) = if argv.get(1).map(String::as_str) == Some("create") { (1, "", why) } else { (0, "[]", "") };
+            let (code, out, err) = if argv.get(1).map(String::as_str) == Some("create") { (1, "", why) } else { (0, rows, "") };
             log.lock().unwrap().push(argv);
             write!(reader.get_mut(), "{}\n{out}{err}", serde_json::json!({ "exit_code": code, "len": out.len(), "err_len": err.len() })).unwrap();
         }
@@ -334,9 +335,9 @@ fn a_refused_work_filing_fails_with_the_stores_reason_under_the_skuld_partition(
     let dir = testkit::TempDir::new("intake-gh-refused");
     let mut e = spira_runtime::Effects::default();
     e.world.lc_socket = dir.path().join("lc.sock");
-    let asked = refusing_store(&e.world.lc_socket, why);
+    let asked = refusing_store(&e.world.lc_socket, "[]", why);
     let cfg = [("SPIRA_SCOPE_LABEL", "spira"), ("SPIRA_SKULD_LABEL", "scribe"), ("SPIRA_PLAN_LABEL", "plan"), ("SPIRA_GH_INTAKE_PRIORITY", "1")];
-    let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into() };
+    let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into(), reopen_of: vec![] };
     let input = serde_json::json!({ "cfg": BTreeMap::from(cfg), "act": filing }).to_string();
 
     let got = run_file_work(&e, "github:o/r#2", &runtime::event::EffectSpec::keyed(FILE_WORK, "github:o/r#2", input, 1_000));
@@ -347,4 +348,20 @@ fn a_refused_work_filing_fails_with_the_stores_reason_under_the_skuld_partition(
     let labels = create.iter().position(|a| a == "--labels").map(|i| create[i + 1].as_str());
     assert_eq!(labels, Some("spira,scribe,repo:widgets"), "{create:?}");
     assert!(KEYS.contains(&"SPIRA_SKULD_LABEL") && !KEYS.contains(&"SPIRA_PLAN_LABEL"), "the label is pinned config: {KEYS:?}");
+}
+
+#[test_id(tgv43a2)]
+#[test]
+fn a_reopen_filing_goes_to_the_store_past_the_settled_beads_it_names() {
+    let dir = testkit::TempDir::new("intake-gh-reopen");
+    let mut e = spira_runtime::Effects::default();
+    e.world.lc_socket = dir.path().join("lc.sock");
+    let asked = refusing_store(&e.world.lc_socket, r#"[{"id":"sp-a","external_ref":"github:o/r#2"}]"#, "no");
+    let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into(), reopen_of: vec!["sp-a".into()] };
+    let input = serde_json::json!({ "cfg": {}, "act": filing }).to_string();
+
+    let got = run_file_work(&e, "github:o/r#2@sp-a", &runtime::event::EffectSpec::keyed(FILE_WORK, "github:o/r#2@sp-a", input, 1_000));
+
+    assert_eq!(got, Err("could not create a bead for github:o/r#2: no".to_string()));
+    assert!(asked.lock().unwrap().iter().any(|a| a.get(1).map(String::as_str) == Some("create")));
 }
