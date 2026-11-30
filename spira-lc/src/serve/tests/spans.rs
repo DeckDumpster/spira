@@ -447,7 +447,7 @@ fn a_served_journal_turns_span_names_the_tasks_of_its_rows() {
 
 #[test_id(t6w3iz7)]
 #[test]
-fn a_cut_requests_span_names_the_phase_open_at_the_cut_not_where_the_abandoned_work_got_to() {
+fn a_cut_requests_span_times_every_phase_open_at_the_cut_not_where_the_abandoned_work_got_to() {
     let _env = testkit::env_read();
     use opentelemetry_proto::tonic::common::v1::any_value::Value;
     use state_store::phases::{begin, Phase};
@@ -458,9 +458,11 @@ fn a_cut_requests_span_names_the_phase_open_at_the_cut_not_where_the_abandoned_w
     let held = Mutex::new((go_on_rx, moved, done_rx));
     let work: super::super::Work = Arc::new(move |_| {
         let held = held.lock().unwrap_or_else(|e| e.into_inner());
-        let first = begin(Phase::RunRows);
+        let step = begin(Phase::LoopTransitions);
+        let read = begin(Phase::Read);
         let _ = held.0.recv();
-        drop(first);
+        drop(read);
+        drop(step);
         let _later = begin(Phase::RecordsPage);
         let _ = held.1.send(());
         let _ = held.2.recv();
@@ -479,7 +481,19 @@ fn a_cut_requests_span_names_the_phase_open_at_the_cut_not_where_the_abandoned_w
     super::super::record_served(Some(&spans.sink), &called, 0, std::time::SystemTime::now(), now, std::time::Duration::ZERO);
     let got = spans.received();
     let attr = |k: &str| got[0].attributes.iter().find(|a| a.key == k).and_then(|a| a.value.clone()).and_then(|v| v.value);
-    assert!(matches!(attr("spira.phase.open"), Some(Value::StringValue(s)) if s == "run_rows"), "{:?}", attr("spira.phase.open"));
-    assert!(attr("spira.phase.run_rows_us").is_some(), "a step that ended after the cut still carries its time");
+    assert!(matches!(attr("spira.phase.open"), Some(Value::StringValue(s)) if s == "read"), "{:?}", attr("spira.phase.open"));
+    for outer_and_inner in ["spira.phase.loop_transitions_at_cut_us", "spira.phase.read_at_cut_us"] {
+        assert!(matches!(attr(outer_and_inner), Some(Value::IntValue(us)) if us > 0), "{outer_and_inner}: {:?}", attr(outer_and_inner));
+    }
+    assert!(attr("spira.phase.records_page_at_cut_us").is_none(), "opened after the cut");
     drop(done);
+}
+
+#[test_id(t93m7eh)]
+#[test]
+fn work_that_outlived_its_deadline_is_reported_with_every_phase_it_finished() {
+    let _env = testkit::env_read();
+    let store = state_store::phases::Snapshot { phases: vec![("run_rows", 40), ("loop_transitions", 5_100_000)], ..Default::default() };
+    let line = super::super::finished_late_line("publish-section", std::time::Duration::from_millis(5270), &store);
+    assert_eq!(line, "spira-lc serve: publish-section finished 5270 ms after receipt, past its deadline: run_rows_us=40 loop_transitions_us=5100000");
 }
