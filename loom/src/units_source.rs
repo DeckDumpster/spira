@@ -14,6 +14,8 @@ pub struct Taken {
     pub snap: units::Snapshot,
     /// False when part of the reading failed or is still arriving, so only another take completes it.
     pub settled: bool,
+    /// The history revision `snap` was built from.
+    pub history_rev: u64,
 }
 
 pub trait UnitsSource: Send + Sync {
@@ -21,6 +23,9 @@ pub trait UnitsSource: Send + Sync {
     fn changes(&self) -> Result<u64, String>;
 
     fn take(&self) -> Pin<Box<dyn Future<Output = Taken> + Send + '_>>;
+
+    /// The last take's units over the history as it is now, listing nothing again; `None` unless the history moved past `after_rev`.
+    fn recheck(&self, after_rev: u64) -> Pin<Box<dyn Future<Output = Option<Taken>> + Send + '_>>;
 }
 
 #[derive(Default)]
@@ -112,6 +117,8 @@ pub struct HostUnitsSource {
     cfg: Config,
     installed: Arc<Mutex<Option<std::collections::BTreeSet<String>>>>,
     history: Arc<tokio::sync::Mutex<units::History>>,
+    /// What the last take listed.
+    listing: Mutex<Option<Arc<units::Listing>>>,
     syncing: Arc<AtomicBool>,
     manager: Box<dyn Fn() -> Manager + Send + Sync>,
     follower: OnceLock<Follower>,
@@ -124,7 +131,7 @@ impl HostUnitsSource {
 
     /// `new`, hearing changes from the manager `manager` opens.
     pub fn following(cfg: Config, manager: Box<dyn Fn() -> Manager + Send + Sync>) -> HostUnitsSource {
-        HostUnitsSource { cfg, installed: Default::default(), history: Default::default(), syncing: Default::default(), manager, follower: OnceLock::new() }
+        HostUnitsSource { cfg, installed: Default::default(), history: Default::default(), listing: Default::default(), syncing: Default::default(), manager, follower: OnceLock::new() }
     }
 
     /// Tops the execution history up from the store in the background, waiting a bounded moment for it: a store slower than that is served as the history held. True when the top-up finished in time.
@@ -138,6 +145,13 @@ impl HostUnitsSource {
             syncing.store(false, Ordering::Release);
         });
         tokio::time::timeout(HISTORY_WAIT, task).await.is_ok()
+    }
+
+    /// `listing` over the history held; `synced` is whether the top-up before it finished.
+    fn built(listing: &units::Listing, synced: bool, history: &units::History) -> Taken {
+        let snap = units::snapshot(listing, crate::now_s(), history);
+        let settled = synced && snap.errors.is_empty();
+        Taken { snap, settled, history_rev: history.revision() }
     }
 }
 
@@ -159,9 +173,18 @@ impl UnitsSource for HostUnitsSource {
                 installed: self.installed.clone(),
             };
             let synced = self.sync_history().await;
-            let snap = units::take(&src, crate::now_s(), &*self.history.lock().await).await;
-            let settled = synced && snap.errors.is_empty();
-            Taken { snap, settled }
+            let listing = Arc::new(units::list(&src).await);
+            *self.listing.lock().unwrap_or_else(PoisonError::into_inner) = Some(listing.clone());
+            Self::built(&listing, synced, &*self.history.lock().await)
+        })
+    }
+
+    fn recheck(&self, after_rev: u64) -> Pin<Box<dyn Future<Output = Option<Taken>> + Send + '_>> {
+        Box::pin(async move {
+            let synced = self.sync_history().await;
+            let listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+            let history = self.history.lock().await;
+            (history.revision() > after_rev).then(|| Self::built(&listing, synced, &history))
         })
     }
 }
@@ -216,6 +239,43 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(follower.changes().unwrap_err().contains("bus closed the connection"));
+    }
+
+    #[test_id(tn78lfw)]
+    #[tokio::test]
+    async fn a_host_recheck_rereads_the_history_over_the_held_listing_and_starts_no_process() {
+        let d = testkit::TempDir::new("loom-units-recheck");
+        std::fs::create_dir(d.join("desired")).unwrap();
+        let starts = d.join("starts");
+        // Real scripts, because a nonexistent program cannot show it was never run. Each fails, so
+        // neither answer is held and any second listing would run it again.
+        for name in ["systemctl", "units-install"] {
+            testkit::write_exe(d.join(name), &format!("#!/bin/sh\necho {name} >> '{}'\nexit 3\n", starts.display()));
+        }
+        let cfg = Config { systemctl: d.join("systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("units-install").display().to_string(), ..crate::in_process_tests::test_config() };
+        let source = HostUnitsSource::following(cfg, Box::new(|| Err("none".into())));
+        let started = || std::fs::read_to_string(&starts).unwrap();
+        let taken = source.take().await;
+        let by_the_take = started();
+        assert!(by_the_take.contains("systemctl") && by_the_take.contains("units-install"), "{by_the_take}");
+        assert!(source.recheck(taken.history_rev).await.is_none(), "the history has not moved");
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        {
+            let mut history = source.history.lock().await;
+            history.error = None;
+            history.insert(&units::store_row("job.service", crate::now_s()));
+        }
+        let again = source.recheck(taken.history_rev).await.expect("the history moved");
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        let synced = source.history.lock().await.error.clone();
+        assert!(synced.is_some_and(|e| e.starts_with("unit-run:")), "the recheck syncs: with no store configured, a sync records its failure");
+        assert_eq!(started(), by_the_take);
+        assert!(again.history_rev > taken.history_rev);
+        assert!(again.snap.errors.iter().any(|e| e.starts_with("unit list:")), "the held listing's errors: {:?}", again.snap.errors);
     }
 
     #[test_id(t2p1009)]

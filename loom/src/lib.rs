@@ -149,18 +149,30 @@ impl Config {
     }
 }
 
+/// How old a take is when its history is read once more: unit-run hears the same signal and stores
+/// the run only after it.
+const UNITS_RECHECK_AFTER: Duration = Duration::from_secs(2);
+
 /// The units snapshot as taken, with what was heard of unit changes when the take began.
 struct HeldUnits {
     snap: units::Snapshot,
     heard: Option<u64>,
     settled: bool,
+    rechecked: bool,
+    history_rev: u64,
+}
+
+impl HeldUnits {
+    fn recheck_due(&self) -> bool {
+        !self.rechecked && self.snap.taken.elapsed() >= UNITS_RECHECK_AFTER
+    }
 }
 
 /// The held units snapshot as read now.
 pub struct UnitsReading {
     pub snap: Arc<units::Snapshot>,
     pub age: Duration,
-    /// A retake is due, so this reading is out of date.
+    /// A retake or a recheck is due, so this reading may be out of date.
     pub due: bool,
 }
 
@@ -236,22 +248,42 @@ impl Loom {
 
     pub async fn units_snapshot(self: &Arc<Self>) -> Arc<units::Snapshot> {
         let _taking = self.units_taking.lock().await;
-        if let Some(held) = self.held_units().filter(|h| !self.units_due(h)) {
-            return self.read_units(&held);
-        }
-        // Heard before the take begins, so a change during it makes the next read due.
-        let heard = self.units.changes().ok();
-        let units_source::Taken { snap, settled } = self.units.take().await;
-        let held = Arc::new(HeldUnits { snap, heard, settled });
+        let next = match self.held_units() {
+            Some(held) if !self.units_due(&held) => {
+                if !held.recheck_due() {
+                    return self.read_units(&held);
+                }
+                self.recheck_units(&held).await
+            }
+            _ => self.take_units().await,
+        };
+        let held = Arc::new(next);
         *self.units_cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(held.clone());
         self.read_units(&held)
     }
 
+    async fn take_units(&self) -> HeldUnits {
+        // Heard before the take begins, so a change during it makes the next read due.
+        let heard = self.units.changes().ok();
+        let units_source::Taken { snap, settled, history_rev } = self.units.take().await;
+        HeldUnits { snap, heard, settled, rechecked: false, history_rev }
+    }
+
+    /// `held` after the one re-read of its history. It stays as old as its take, so a re-read never
+    /// puts off a retake.
+    async fn recheck_units(&self, held: &HeldUnits) -> HeldUnits {
+        let (snap, settled, history_rev) = match self.units.recheck(held.history_rev).await {
+            Some(new) => (units::Snapshot { taken: held.snap.taken, ..new.snap }, held.settled && new.settled, new.history_rev),
+            None => (held.snap.clone(), held.settled, held.history_rev),
+        };
+        HeldUnits { snap, heard: held.heard, settled, rechecked: true, history_rev }
+    }
+
     /// The units snapshot as held, never waiting on the source: a page with a latency budget
-    /// shows what it has and, when a retake is due, starts at most one behind it.
+    /// shows what it has and, when a retake or a recheck is due, starts at most one behind it.
     pub fn units_held(self: &Arc<Self>) -> Option<UnitsReading> {
         let held = self.held_units();
-        let due = held.as_deref().is_none_or(|h| self.units_due(h));
+        let due = held.as_deref().is_none_or(|h| self.units_due(h) || h.recheck_due());
         if due && !self.units_refreshing.swap(true, Ordering::AcqRel) {
             let me = self.clone();
             tokio::spawn(async move {
@@ -1124,7 +1156,7 @@ mod shot_path_tests {
 }
 
 #[cfg(test)]
-mod in_process_tests {
+pub(crate) mod in_process_tests {
     use super::*;
     use crate::ops::check_sentinel;
     use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
@@ -1156,7 +1188,7 @@ mod in_process_tests {
         assert!(e.contains("exited 3") && e.contains("no such ask"), "{e}");
     }
 
-    fn test_config() -> Config {
+    pub(crate) fn test_config() -> Config {
         Config {
             lc: "spira-lc".into(),
             path: String::new(),
@@ -1204,12 +1236,31 @@ mod in_process_tests {
         unsettled: AtomicBool,
         /// When set, every take is dated here and holds a timer's job last successful then.
         taken_at: std::sync::atomic::AtomicI64,
+        rechecks: std::sync::atomic::AtomicUsize,
+        /// When set, every take is dated `UNITS_RECHECK_AFTER` ago, so no test waits for it to age.
+        backdate: AtomicBool,
+        recheck_unsettled: AtomicBool,
+        change_during_recheck: AtomicBool,
+        history: std::sync::Mutex<units::History>,
     }
 
     impl CountingUnits {
         fn takes(&self) -> usize {
             self.takes.load(Ordering::SeqCst)
         }
+
+        fn rechecks(&self) -> usize {
+            self.rechecks.load(Ordering::SeqCst)
+        }
+
+        fn store_run(&self, unit: &str, t: i64) {
+            self.history.lock().unwrap().insert(&units::store_row(unit, t));
+        }
+    }
+
+    fn job_listing() -> units::Listing {
+        let live = [("job.timer".to_string(), units::Live { active: "active".into(), ..Default::default() })].into();
+        units::Listing { names: vec!["job.service".into(), "job.timer".into()], live, declared: None, errors: vec![] }
     }
 
     impl UnitsSource for CountingUnits {
@@ -1224,9 +1275,24 @@ mod in_process_tests {
             self.takes.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 let at = Some(self.taken_at.load(Ordering::SeqCst)).filter(|t| *t > 0);
-                let rows = at.map_or_else(Vec::new, timer_job_rows);
-                let snap = units::Snapshot { taken: std::time::Instant::now(), now: at.unwrap_or_else(now_s), rows, foreign: 0, errors: vec![] };
-                units_source::Taken { snap, settled: !self.unsettled.load(Ordering::SeqCst) }
+                let history = self.history.lock().unwrap();
+                let rows = at.map_or_else(|| units::snapshot(&job_listing(), now_s(), &history).rows, timer_job_rows);
+                let age = if self.backdate.load(Ordering::SeqCst) { UNITS_RECHECK_AFTER } else { Duration::ZERO };
+                let taken = std::time::Instant::now().checked_sub(age).expect("the host has been up longer than the recheck delay");
+                let snap = units::Snapshot { taken, now: at.unwrap_or_else(now_s), rows, foreign: 0, errors: vec![] };
+                units_source::Taken { snap, settled: !self.unsettled.load(Ordering::SeqCst), history_rev: history.revision() }
+            })
+        }
+
+        fn recheck(&self, after_rev: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<units_source::Taken>> + Send + '_>> {
+            self.rechecks.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if self.change_during_recheck.load(Ordering::SeqCst) {
+                    self.heard.fetch_add(1, Ordering::SeqCst);
+                }
+                let history = self.history.lock().unwrap();
+                let settled = !self.recheck_unsettled.load(Ordering::SeqCst);
+                (history.revision() > after_rev).then(|| units_source::Taken { snap: units::snapshot(&job_listing(), now_s(), &history), settled, history_rev: history.revision() })
             })
         }
     }
@@ -1319,6 +1385,86 @@ mod in_process_tests {
         held_then_settled(&loom).await;
         held_then_settled(&loom).await;
         assert_eq!(source.takes(), 2);
+    }
+
+    fn job_row(snap: &units::Snapshot) -> &units::Row {
+        snap.rows.iter().find(|r| r.unit == "job.service").expect("a job.service row")
+    }
+
+    #[test_id(toqsvp4)]
+    #[tokio::test]
+    async fn a_run_stored_after_the_take_is_shown_by_one_recheck_with_no_retake() {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        let page = loom.units_snapshot().await;
+        assert_eq!(job_row(&page).last_success, None);
+        let ran = now_s() - 5;
+        source.store_run("job.service", ran);
+        assert!(held_then_settled(&loom).await.unwrap().due, "a pending recheck marks the reading stale");
+        let second = held_then_settled(&loom).await.unwrap();
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        assert_eq!(job_row(&second.snap).last_success, Some(ran));
+        assert!(!second.due);
+        assert!(second.age >= UNITS_RECHECK_AFTER, "the reading is as old as its take");
+        held_then_settled(&loom).await;
+        loom.units_snapshot().await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+    }
+
+    #[test_id(tdxsmlf)]
+    #[tokio::test]
+    async fn a_take_younger_than_the_recheck_delay_is_not_rechecked() {
+        let (loom, source) = counting_loom();
+        held_then_settled(&loom).await;
+        source.store_run("job.service", now_s());
+        assert!(!held_then_settled(&loom).await.unwrap().due);
+        loom.units_snapshot().await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 0));
+    }
+
+    #[test_id(t1ia4n3)]
+    #[tokio::test]
+    async fn a_recheck_that_finds_nothing_new_keeps_the_held_rows_and_is_not_repeated() {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        let then = now_s() - 60;
+        source.taken_at.store(then, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        assert!(held_then_settled(&loom).await.unwrap().due);
+        for _ in 0..2 {
+            let held = held_then_settled(&loom).await.unwrap();
+            assert!(!held.due);
+            assert_eq!(job_row(&held.snap).last_success, Some(then));
+        }
+        let page = loom.units_snapshot().await;
+        assert_eq!(job_row(&page).last_success, Some(then));
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+    }
+
+    /// A settled take, then one run stored late and the recheck that finds it, with `set` applied to
+    /// the source first. Returns the takes made by the end of the read after the recheck.
+    async fn takes_after_a_recheck(set: fn(&CountingUnits) -> &AtomicBool) -> usize {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        source.store_run("job.service", now_s());
+        set(&source).store(true, Ordering::SeqCst);
+        held_then_settled(&loom).await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        held_then_settled(&loom).await;
+        source.takes()
+    }
+
+    #[test_id(t66xq9z)]
+    #[tokio::test]
+    async fn an_unsettled_recheck_leaves_the_take_to_be_retaken_past_the_cache() {
+        assert_eq!(takes_after_a_recheck(|s| &s.recheck_unsettled).await, 2);
+    }
+
+    #[test_id(tna71p7)]
+    #[tokio::test]
+    async fn a_change_signalled_during_a_recheck_still_causes_a_retake() {
+        assert_eq!(takes_after_a_recheck(|s| &s.change_during_recheck).await, 2);
     }
 
     fn serve_claim_snapshot(run: &std::path::Path, ids: &[&str], at: i64) {
