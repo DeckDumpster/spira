@@ -1,4 +1,4 @@
-//! `manifest`, `units`, `keys`, `exec`, `status`, `drain`/`peek`, `tailers`, `restart`,
+//! `manifest`, `keys`, `status`, `drain`/`peek`, `tailers`, `restart`,
 //! `prune`, `health-ids` — every subcommand except `tail` (its own module,
 //! `tail.rs`, for the streaming/locking machinery) and `notify` (`notify.rs`, for the
 //! two-half escalation logic).
@@ -47,69 +47,10 @@ pub fn cmd_manifest(rows: &[Row]) {
     }
 }
 
-/// The TEMPLATE form (`spira-watch@<name>.service`), never the installed, instance-qualified
-/// form (`paths::watch_unit_name`) — `systemd/units.sh` is what turns this into the installed
-/// name (`inst_watch_name`), same as the bash's own `cmd_units` did (a literal `@%s.service`,
-/// not a call through `watch_unit_name`). Scar: calling `watch_unit_name` here doubled the
-/// instance suffix on install, since units.sh re-qualifies whatever this prints.
-pub fn cmd_units(rows: &[Row]) -> String {
-    let mut out = String::new();
-    for r in rows {
-        if r.kind == Kind::Daemon {
-            out.push_str(&format!("spira-watch@{}.service\n", r.name));
-        }
-    }
-    out
-}
-
 pub fn cmd_keys() {
     for k in crate::manifest::KEYS {
         println!("{k}");
     }
-}
-
-/// `exec <name>` — becomes the watcher; this is what `ExecStart` calls. Never returns on
-/// success: it execs the target program in place of this process, the same way the bash's
-/// `exec "${argv[@]}"` did, so systemd supervises the real watcher rather than a wrapper.
-pub fn cmd_exec(rows: &[Row], name: &str, run: &str) -> i32 {
-    let Some(row) = rows.iter().find(|r| r.name == name) else {
-        eprintln!("watchd: no watcher named '{name}' in the manifest");
-        return 2;
-    };
-    match row.kind {
-        Kind::Off => {
-            eprintln!("watchd: '{name}' is optional and {} is not set in spira.conf — there is nothing to run", row.target);
-            return 2;
-        }
-        Kind::Daemon => {}
-        _ => {
-            eprintln!("watchd: '{name}' is a {} row — {} is written by something else and there is nothing here to run", row.kind, row.target);
-            return 2;
-        }
-    }
-    let _ = std::fs::create_dir_all(paths::watchd_dir(run));
-    let mut argv = row.target.split_whitespace();
-    let Some(prog) = argv.next() else {
-        eprintln!("watchd: '{name}' has no program to run");
-        return 2;
-    };
-    let args: Vec<&str> = argv.collect();
-    if which(prog).is_none() {
-        eprintln!("watchd: {name}: {prog} is not on PATH — starting it anyway so the failure is systemd's to report");
-    }
-    use std::os::unix::process::CommandExt;
-    // batch-job: child is spawned or exec-replaced, not awaited under a deadline
-    let err = std::process::Command::new(prog).args(&args).exec();
-    eprintln!("watchd: could not exec {prog}: {err}");
-    1
-}
-
-fn which(prog: &str) -> Option<PathBuf> {
-    if prog.contains('/') {
-        return Some(PathBuf::from(prog)).filter(|p| p.exists());
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(prog)).find(|p| p.is_file())
 }
 
 fn logpath(run: &str, row: &Row) -> Option<PathBuf> {
@@ -127,16 +68,9 @@ pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool
     let mut units = Vec::new();
     let mut unit_kind_idx = Vec::new(); // index into rows for each unit, in order
     for (i, r) in rows.iter().enumerate() {
-        match r.kind {
-            Kind::Daemon => {
-                units.push(paths::watch_unit_name(&r.name, &ctx.instance));
-                unit_kind_idx.push(i);
-            }
-            Kind::Extern => {
-                units.push(ops.spira_unit(&r.target, "service", &ctx.instance));
-                unit_kind_idx.push(i);
-            }
-            _ => {}
+        if r.kind == Kind::Extern {
+            units.push(ops.spira_unit(&r.target, "service", &ctx.instance));
+            unit_kind_idx.push(i);
         }
     }
     let states = ops.is_active(&units);
@@ -161,7 +95,7 @@ pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool
         let total = lf.as_deref().map(fs_ops::total_lines).unwrap_or(0);
         let pos = fs_ops::read_pos(&paths::cursorfile(&ctx.run, &r.name), total);
 
-        let (state, restarts) = if r.kind == Kind::Daemon || r.kind == Kind::Extern {
+        let (state, restarts) = if r.kind == Kind::Extern {
             let state = state_by_row.get(&i).cloned().unwrap_or_else(|| "?".to_string());
             let restarts = fs_ops::read_u64_file(&paths::restartfile(&ctx.run, &r.name)).unwrap_or(0).to_string();
             (state, restarts)
@@ -175,7 +109,7 @@ pub fn cmd_status(rows: &[Row], ops: &dyn Ops, ctx: &Context, world_halted: bool
             .map(|mt| cursor::format_age(now - mt))
             .unwrap_or_else(|| "-".to_string());
 
-        let (hstate, hwhy): (&str, String) = if (r.kind == Kind::Daemon || r.kind == Kind::Extern) && state != "active" {
+        let (hstate, hwhy): (&str, String) = if r.kind == Kind::Extern && state != "active" {
             if world_halted {
                 ("HALTED", String::new())
             } else {
@@ -324,61 +258,20 @@ pub fn cmd_tailers(rows: &[Row], run: &str) -> String {
     out
 }
 
-pub fn cmd_restart(rows: &[Row], ops: &dyn Ops, ctx: &Context, only: Option<&str>) -> Result<String, i32> {
-    let mut units = Vec::new();
-    let mut names = Vec::new();
-    let mut found = false;
-    for r in rows {
-        if let Some(only) = only {
-            if r.name != only {
-                continue;
-            }
-        }
-        found = true;
-        match r.kind {
-            Kind::Off => {
-                if only.is_some() {
-                    eprintln!("watchd: '{}' is optional and {} is not set in {} — there is no unit to restart", r.name, r.target, ctx.conf_file);
-                    return Err(2);
-                }
-            }
-            Kind::Extern => {
-                if only.is_some() {
-                    eprintln!("watchd: {} is an extern row — use: systemctl --user restart {}", r.name, ops.spira_unit(&r.target, "service", &ctx.instance));
-                    return Err(2);
-                }
-            }
-            Kind::Log => {
-                if only.is_some() {
-                    eprintln!("watchd: {} is a log row — {} is written by something else, so there is no unit to restart", r.name, r.target);
-                    return Err(2);
-                }
-            }
-            Kind::Daemon => {
-                units.push(paths::watch_unit_name(&r.name, &ctx.instance));
-                names.push(r.name.clone());
-            }
-        }
+/// `restart` restarts nothing, because no row's unit is watchd's own: naming one row says who
+/// to ask instead.
+pub fn cmd_restart(rows: &[Row], ops: &dyn Ops, ctx: &Context, only: Option<&str>) -> Result<(), i32> {
+    let Some(only) = only else { return Ok(()) };
+    let Some(r) = rows.iter().find(|r| r.name == only) else {
+        eprintln!("watchd: no watcher named '{only}' in the manifest");
+        return Err(2);
+    };
+    match r.kind {
+        Kind::Off => eprintln!("watchd: '{}' is optional and {} is not set in {} — there is no unit to restart", r.name, r.target, ctx.conf_file),
+        Kind::Extern => eprintln!("watchd: {} is an extern row — use: systemctl --user restart {}", r.name, ops.spira_unit(&r.target, "service", &ctx.instance)),
+        Kind::Log => eprintln!("watchd: {} is a log row — {} is written by something else, so there is no unit to restart", r.name, r.target),
     }
-    if let Some(only) = only {
-        if !found {
-            eprintln!("watchd: no watcher named '{only}' in the manifest");
-            return Err(2);
-        }
-    }
-    if units.is_empty() {
-        return Ok(String::new());
-    }
-    ops.restart(&units).map_err(|e| {
-        eprintln!("watchd: {e}");
-        1
-    })?;
-    for n in &names {
-        let rf = paths::restartfile(&ctx.run, n);
-        let current = fs_ops::read_u64_file(&rf).unwrap_or(0);
-        let _ = fs_ops::write_u64_file(&rf, current + 1);
-    }
-    Ok(format!("restarted: {}\n", units.join(" ")))
+    Err(2)
 }
 
 pub fn cmd_health_ids(ctx: &Context, file: &str) -> i32 {
@@ -416,13 +309,9 @@ pub fn cmd_health_ids(ctx: &Context, file: &str) -> i32 {
 }
 
 
-/// `prune` — removes lock/cursor/pending files and retired `daemon` units for watchers no
-/// longer named by the manifest. The log itself is never pruned: it is evidence, not state.
-///
-/// `unit_dir` is the systemd user unit directory to scan and write to — an explicit
-/// parameter, never read from `$HOME` inside this function, so a test can never reach the
-/// real one by accident (scar 2026-09-30, see `Ops::disable_now`).
-pub fn cmd_prune(rows: &[Row], ops: &dyn Ops, ctx: &Context, unit_dir: &std::path::Path) -> String {
+/// `prune` — removes lock/cursor/pending files for watchers no longer named by the manifest.
+/// The log itself is never pruned: it is evidence, not state.
+pub fn cmd_prune(rows: &[Row], ctx: &Context) -> String {
     let dir = ctx.watchd_dir();
     let mut out = String::new();
     if !dir.is_dir() {
@@ -430,7 +319,6 @@ pub fn cmd_prune(rows: &[Row], ops: &dyn Ops, ctx: &Context, unit_dir: &std::pat
         return out;
     }
     let known: std::collections::HashSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    let known_daemons: std::collections::HashSet<&str> = rows.iter().filter(|r| r.kind == Kind::Daemon).map(|r| r.name.as_str()).collect();
 
     let mut removed = 0;
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -447,43 +335,10 @@ pub fn cmd_prune(rows: &[Row], ops: &dyn Ops, ctx: &Context, unit_dir: &std::pat
         }
     }
 
-    for unit in retired_watch_units(ops, unit_dir, &known_daemons, &ctx.instance) {
-        ops.disable_now(&unit);
-        let _ = std::fs::remove_file(unit_dir.join(&unit));
-        out.push_str(&format!("pruned unit: {unit}\n"));
-        removed += 1;
-    }
-
     if removed == 0 {
         out.push_str("watchd: prune: nothing to remove\n");
     }
     out
-}
-
-/// Every `spira-watch-<name>-<instance>.service` unit systemd or `unit_dir` knows about
-/// whose `<name>` is not among the manifest's own `daemon` rows. `unit_dir` is scanned
-/// directly (a plain, explicitly-passed directory) rather than through `Ops`, because it is
-/// filesystem state, not a systemd query.
-fn retired_watch_units(ops: &dyn Ops, unit_dir: &std::path::Path, known_daemons: &std::collections::HashSet<&str>, instance: &str) -> Vec<String> {
-    let mut names: std::collections::BTreeSet<String> = ops.list_watch_units(instance).into_iter().collect();
-    let suffix = format!("-{instance}.service");
-    if let Ok(entries) = std::fs::read_dir(unit_dir) {
-        for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("spira-watch-") && n.ends_with(&suffix) {
-                names.insert(n);
-            }
-        }
-    }
-    names
-        .into_iter()
-        .filter(|u| {
-            u.strip_prefix("spira-watch-")
-                .and_then(|rest| rest.strip_suffix(&suffix))
-                .map(|wname| !known_daemons.contains(wname))
-                .unwrap_or(false)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -515,22 +370,11 @@ mod tests {
         Row { name: name.into(), kind, target: target.into(), health: health.into() }
     }
 
-    /// Scar: `cmd_units` once printed the INSTALLED, instance-qualified unit name
-    /// (`paths::watch_unit_name`) instead of the TEMPLATE form — `systemd/units.sh` applies
-    /// its own instance qualification to whatever this prints, so the installed name came
-    /// out with the instance suffix (and the "spira-watch-" prefix) doubled. Caught only by
-    /// running a real install inside a testenv container; this is the regression test that
-    /// should have caught it first.
-    #[test_id(t8hvwth)]
-    #[test]
-    fn units_prints_the_template_form_never_the_instance_qualified_one() {
-        let rows = vec![
-            row("pool", Kind::Daemon, "pool.sh", ""),
-            row("mail-deliver", Kind::Extern, "mail-deliver", ""),
-            row("view", Kind::Off, "@SPIRA_VIEW@", ""),
-        ];
-        let out = cmd_units(&rows);
-        assert_eq!(out, "spira-watch@pool.service\n", "only daemon rows, and never instance-qualified: {out}");
+    fn down_pool() -> Fake {
+        let mut ops = Fake::default();
+        ops.units.insert(("pool".into(), "service".into()), "spira-pool-prod.service".into());
+        ops.active.insert("spira-pool-prod.service".into(), "inactive".into());
+        ops
     }
 
     #[test_id(te1j3ky)]
@@ -551,9 +395,8 @@ mod tests {
     fn status_reports_degraded_when_the_unit_is_down_and_the_world_is_not_halted() {
         let d = TempDir::new("watchd-cmd");
         let c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let mut ops = Fake::default();
-        ops.active.insert(paths::watch_unit_name("pool", "prod"), "inactive".into());
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let ops = down_pool();
         let out = cmd_status(&rows, &ops, &c, false);
         assert!(out.contains("DEGRADED\n  pool: unit is inactive"), "{out}");
     }
@@ -563,9 +406,8 @@ mod tests {
     fn status_reports_halted_instead_of_degraded_when_the_world_is_halted() {
         let d = TempDir::new("watchd-cmd");
         let c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let mut ops = Fake::default();
-        ops.active.insert(paths::watch_unit_name("pool", "prod"), "inactive".into());
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let ops = down_pool();
         let out = cmd_status(&rows, &ops, &c, true);
         assert!(!out.contains("DEGRADED"), "{out}");
         let row_line = out.lines().find(|l| l.starts_with("pool")).unwrap();
@@ -577,27 +419,14 @@ mod tests {
     fn peek_does_not_move_the_cursor() {
         let d = TempDir::new("watchd-cmd");
         let c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "2026-09-30T00:00:00Z pool: FAIL suite x\n").unwrap();
         let f = Filter::compile(crate::filter::DEFAULT).unwrap();
         cmd_drain(&rows, &c, Some(&f), &DrainArgs { name: None, all: false, peek: true, limit: 0 }).unwrap();
         let out2 = cmd_drain(&rows, &c, Some(&f), &DrainArgs { name: None, all: false, peek: false, limit: 0 }).unwrap();
         assert!(out2.contains("FAIL suite x"), "peek must not have advanced the cursor: {out2}");
-    }
-
-    #[test_id(txaxit9)]
-    #[test]
-    fn restart_bumps_the_meter_only_for_daemon_rows_that_were_actually_restarted() {
-        let d = TempDir::new("watchd-cmd");
-        let c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", ""), row("mail-deliver", Kind::Extern, "mail-deliver", "")];
-        let ops = Fake::default();
-        let out = cmd_restart(&rows, &ops, &c, None).unwrap();
-        assert!(out.contains("restarted:"));
-        assert_eq!(ops.restarted.borrow().len(), 1);
-        assert_eq!(fs_ops::read_u64_file(&paths::restartfile(&c.run, "pool")), Some(1));
     }
 
     #[test_id(t2ce69f)]
@@ -611,25 +440,25 @@ mod tests {
         assert_eq!(r, Err(2));
     }
 
-    /// The whole point of this test: prune must never reach a real systemd user manager or
-    /// the real `$HOME/.config/systemd/user`, even when `unit_dir` holds actual unit files —
-    /// everything about units goes through `Fake`, and the directory it scans is the
-    /// TempDir given to it, never `$HOME` (scar 2026-09-30).
-    #[test_id(ti5j06b)]
+    #[test_id(teiwejg)]
     #[test]
-    fn prune_touches_only_the_injected_unit_dir_never_a_real_one() {
+    fn prune_removes_the_mechanism_files_of_an_unnamed_watcher_and_never_a_log() {
         let d = TempDir::new("watchd-cmd");
         let c = ctx(d.path().to_str().unwrap());
-        std::fs::create_dir_all(c.watchd_dir()).unwrap();
-        let units = TempDir::new("watchd-cmd-units");
-        std::fs::write(units.join("spira-watch-gone-prod.service"), "[Unit]\n").unwrap();
-        std::fs::write(units.join("spira-watch-kept-prod.service"), "[Unit]\n").unwrap();
-        let rows = vec![row("kept", Kind::Daemon, "kept.sh", "")];
-        let ops = Fake::default();
-        cmd_prune(&rows, &ops, &c, &units);
-        assert!(!units.join("spira-watch-gone-prod.service").exists());
-        assert!(units.join("spira-watch-kept-prod.service").exists());
-        assert_eq!(*ops.disabled.borrow(), vec!["spira-watch-gone-prod.service".to_string()]);
+        let dir = c.watchd_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mechanism = ["tail.lock", "cursor", "pending", "sop-runs"];
+        for suffix in mechanism {
+            std::fs::write(dir.join(format!("gone.{suffix}")), "1").unwrap();
+            std::fs::write(dir.join(format!("kept.{suffix}")), "1").unwrap();
+        }
+        std::fs::write(dir.join("gone.log"), "evidence\n").unwrap();
+        cmd_prune(&[row("kept", Kind::Log, "kept.log", "")], &c);
+        for suffix in mechanism {
+            assert!(!dir.join(format!("gone.{suffix}")).exists(), "gone.{suffix} survived");
+            assert!(dir.join(format!("kept.{suffix}")).exists(), "kept.{suffix} was removed");
+        }
+        assert!(dir.join("gone.log").exists(), "a log is never pruned");
     }
 
     // health-ids: ported from test-watchd-health-ids.sh (retired, UC-operator-channel-34;

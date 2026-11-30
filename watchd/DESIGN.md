@@ -17,8 +17,8 @@ from the release PATH (law-new-subsystems-are-rust, sp-gypjk). Bead: sp-48f6g (r
 * when a standing backlog or a dead watcher has waited long enough that a session boundary is
   not enough, and a headless channel (mail) has to be told (`notify`, for a timer).
 
-Systemd owns every process; `watchd` decides nothing about whether one is running and starts
-nothing except when it IS the process (`exec`, what `ExecStart` calls). Two files per watcher —
+`watchd` starts no watcher: another component writes each log, and an `extern` row's unit is
+systemd's. Two files per watcher —
 `<name>.log`, `<name>.cursor` — are the entire contract a reader depends on; every subcommand
 below is arithmetic over those two files and the manifest, which is what keeps the contract
 agent-agnostic: `tail -n +$((cursor+1)) -F <log>` remains a conforming client even though the
@@ -47,9 +47,7 @@ canonical reader is now this binary.
 
 ```
 watchd manifest                every valid row, expanded: name|kind|target|health
-watchd units                   the unit name of every `daemon` row, one per line
 watchd keys                    the placeholders a row may name, one per line
-watchd exec <name>              become that watcher; this is what ExecStart calls
 watchd status                  a table, one line per watcher, then a DEGRADED/NOT INSTALLED block
 watchd drain [name] [--all]    print what nobody has read, and mark it read
 watchd peek [name] [--all] [--limit N]
@@ -57,9 +55,9 @@ watchd peek [name] [--all] [--limit N]
 watchd tail <name> [--all] [--takeover] [--from-start]
                                 replay from the cursor, then stream; for a Monitor
 watchd tailers                 name|pid|since for every watcher being tailed now
-watchd restart [name]          restart the unit behind a watcher
+watchd restart [name]          restarts nothing; for one row, says what to restart instead (exit 2)
 watchd notify                  escalate events nobody has drained, and watchers unwell too long
-watchd prune                   remove lock/cursor/pending files and retired units
+watchd prune                   remove lock/cursor/pending files of watchers no longer named
 watchd health-ids <file>       assert a state file names at least one of our own beads
 ```
 
@@ -86,8 +84,9 @@ A `SPIRA_WATCHERS` that names the active release's own copy
 `release verify` is judging a candidate, and a placeholder or kind the candidate drops must not
 be read out of the release it replaces. Any other path is read as configured.
 
-Kinds: `daemon` (we run it, via `exec`), `log` (something else writes it, the target is the log
-path itself), `extern` (an existing unit we only monitor), `off` (optional, not configured).
+Kinds: `log` (something else writes it, the target is the log path itself), `extern` (an
+existing unit we only monitor), `off` (optional, not configured; never written in a row). Any
+other kind refuses the manifest, naming the row and these three.
 
 Placeholders (`WATCHD_KEYS`, unchanged): `SPIRA_HOME SPIRA_REPO SPIRA_RUN SPIRA_COCKPIT
 SPIRA_DB SPIRA_WORKSPACES SPIRA_TOWN SPIRA_WIKI SPIRA_VIEW SPIRA_VIEW_SESSION`.
@@ -103,7 +102,7 @@ SPIRA_DB SPIRA_WORKSPACES SPIRA_TOWN SPIRA_WIKI SPIRA_VIEW SPIRA_VIEW_SESSION`.
 | `SPIRA_ACTIONABLE` | the default filter regex (`drain`/`tail`/`notify`) | a fixed alternation |
 | `SPIRA_HEALTH_TIMEOUT` | bound on a health probe, seconds | 10 |
 | `SPIRA_NOTIFY_AGE` | backlog/unhealthy age before `notify` escalates, seconds | 1800 |
-| `SPIRA_INSTANCE` | unit-name suffix (`watch_unit_name`) | `prod` |
+| `SPIRA_INSTANCE` | suffix of an `extern` row's unit name | `prod` |
 | `SPIRA_SYSTEMCTL` | override for `systemctl` (tests) | `systemctl` |
 | `SPIRA_ID_PREFIX` (the store's own prefix via `bdq config get` wins) | `health-ids`' own-prefix derivation | — |
 | `SPIRA_NOW` | frozen clock for tests | wall clock |
@@ -114,7 +113,7 @@ watcher.
 
 ### Files under `$SPIRA_RUN/watchd/`
 
-Unchanged: `<name>.log` (daemon target's stdout, or the `log`-kind target itself),
+`<name>.log` (an `extern` row's log; a `log` row's is its target),
 `<name>.cursor` (integer, delivered-through count), `<name>.tail.lock` (the flock — no pid
 file decides anything; a pid is recorded inside it for the message only), `<name>.pending`
 (`<line> <epoch>` — the backlog clock), `<name>.restarts`, `<name>.unhealthy`.
@@ -178,9 +177,9 @@ unchanged with a unit test asserting it.
   child, not an in-process fd (sp-os3of) — a concurrent fork anywhere in the
   `cargo test -p watchd` binary can duplicate an in-process fd and keep a flock held past
   this process's own drop, which flipped the equivalent spira-config test at round 209.
-* **Unit with a fake `Ops`** (`src/ops.rs` trait: `is_active`, `unit_show`, `restart`,
+* **Unit with a fake `Ops`** (`src/ops.rs` trait: `is_active`, `unit_show`,
   `mail_ask`, `orphan_lock`): `status`'s three-column logic, `notify`'s two-half behaviour
-  (backlog vs. dead watcher), `restart`'s all-vs-one framing — without a systemd user manager
+  (backlog vs. dead watcher), `restart`'s refusals — without a systemd user manager
   or a mailbox.
 * **Cannot be verified without a real systemd/tmux/mail**: exercised instead by parity runs
   against the bash on this box (below) and left to the round's integration tier per

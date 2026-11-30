@@ -1,5 +1,5 @@
 //! Everything `watchd` asks systemd, `mail` or `/proc` to do, behind one trait so the
-//! command logic (`cmd_status`, `cmd_notify`, `cmd_restart`, …) is unit tested with a Fake
+//! command logic (`cmd_status`, `cmd_notify`, …) is unit tested with a Fake
 //! rather than a real systemd user manager or mailbox. `Real` is the production
 //! implementation; DESIGN.md "Test strategy".
 
@@ -45,8 +45,6 @@ pub trait Ops {
     /// answers onto its neighbour; a unit the manager cannot be asked about is left out.
     fn show(&self, units: &[String]) -> HashMap<String, (String, String)>;
 
-    fn restart(&self, units: &[String]) -> Result<(), String>;
-
     /// `spira_unit` (conf.sh): the instance-qualified unit name if systemd knows it, else
     /// the plain form if THAT is known, else `"?"`.
     fn spira_unit(&self, base: &str, kind: &str, instance: &str) -> String;
@@ -61,17 +59,6 @@ pub trait Ops {
 
     /// `watchd::mail_health`'s exit code (0 nothing to say, 1 escalated, 3 could not check).
     fn mail_health(&self) -> i32;
-
-    /// Every `spira-watch-*-<instance>.service` unit the manager knows, loaded or only
-    /// installed, so `prune` can find a retired daemon's unit.
-    fn list_watch_units(&self, instance: &str) -> Vec<String>;
-
-    /// `systemctl --user disable --now <unit>` — never touched directly by command logic,
-    /// so a test's Fake can never reach a real systemd user manager
-    /// (scar 2026-09-30: a `cmd_prune` test that called `Real`'s systemctl and `$HOME`
-    /// directly, instead of going through this trait, disabled and deleted ten live
-    /// production watcher units).
-    fn disable_now(&self, unit: &str);
 
     /// `sop match`: every SOP whose `MATCH:` fires on the payload, best first.
     fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String>;
@@ -127,7 +114,7 @@ fn release_bin_tool(program: &str) -> Result<std::path::PathBuf, String> {
     }
 }
 
-// FORK-EDGE: needs a Units restart of several units with systemd's own refusal, and `disable --now`; reads go through `Real::units`.
+// FORK-EDGE: `spira_unit` asks `is-enabled`, which Units does not serve; other reads go through `Real::units`.
 fn systemctl_cmd(systemctl: &str) -> Command {
     let mut c = Command::new(systemctl);
     c.arg("--user");
@@ -147,20 +134,6 @@ impl Ops for Real {
                 Some((u.clone(), (d.active_state.unwrap_or_else(|| "inactive".into()), d.n_restarts.unwrap_or(0).to_string())))
             })
             .collect()
-    }
-
-    fn restart(&self, units: &[String]) -> Result<(), String> {
-        let st = systemctl_cmd(&self.systemctl)
-            .arg("restart")
-            .args(units)
-            .stdin(Stdio::null())
-            .counted().status()
-            .map_err(|e| e.to_string())?;
-        if st.success() {
-            Ok(())
-        } else {
-            Err(format!("systemd refused the restart — ask it why with 'systemctl --user status {}'", units.first().cloned().unwrap_or_default()))
-        }
     }
 
     fn spira_unit(&self, base: &str, kind: &str, instance: &str) -> String {
@@ -213,14 +186,6 @@ impl Ops for Real {
 
     fn mail_health(&self) -> i32 {
         crate::mail_health::run()
-    }
-
-    fn list_watch_units(&self, instance: &str) -> Vec<String> {
-        self.units.list(&format!("spira-watch-*-{instance}.service")).map(|found| found.into_iter().map(|d| d.name).collect()).unwrap_or_default()
-    }
-
-    fn disable_now(&self, unit: &str) {
-        let _ = systemctl_cmd(&self.systemctl).args(["disable", "--now", unit]).stdin(Stdio::null()).counted().status();
     }
 
     fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String> {
@@ -349,15 +314,11 @@ pub mod fake {
     pub struct Fake {
         pub active: HashMap<String, String>,
         pub shown: HashMap<String, (String, String)>,
-        pub restarted: RefCell<Vec<Vec<String>>>,
-        pub restart_fails: bool,
         pub units: HashMap<(String, String), String>,
         pub orphans: HashMap<String, String>,
         pub asks: RefCell<Vec<(String, String, String, String)>>,
         pub refuse_asks: bool,
         pub mail_health_rc: i32,
-        pub watch_units: Vec<String>,
-        pub disabled: RefCell<Vec<String>>,
         /// (slug, full text): `sop_match` fires on a slug whose text's `MATCH:` regex hits.
         pub sops: Vec<(String, String)>,
         pub tool_result: Option<ToolRunFake>,
@@ -380,13 +341,6 @@ pub mod fake {
         fn show(&self, units: &[String]) -> HashMap<String, (String, String)> {
             units.iter().filter_map(|u| self.shown.get(u).cloned().map(|v| (u.clone(), v))).collect()
         }
-        fn restart(&self, units: &[String]) -> Result<(), String> {
-            if self.restart_fails {
-                return Err("systemd refused".into());
-            }
-            self.restarted.borrow_mut().push(units.to_vec());
-            Ok(())
-        }
         fn spira_unit(&self, base: &str, kind: &str, _instance: &str) -> String {
             self.units.get(&(base.to_string(), kind.to_string())).cloned().unwrap_or_else(|| "?".to_string())
         }
@@ -402,12 +356,6 @@ pub mod fake {
         }
         fn mail_health(&self) -> i32 {
             self.mail_health_rc
-        }
-        fn list_watch_units(&self, _instance: &str) -> Vec<String> {
-            self.watch_units.clone()
-        }
-        fn disable_now(&self, unit: &str) {
-            self.disabled.borrow_mut().push(unit.to_string());
         }
         fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String> {
             Ok(self
@@ -445,13 +393,6 @@ pub mod fake {
         }
     }
 
-    #[test_id(tlo7jgx)]
-    #[test]
-    fn fake_records_restarts() {
-        let f = Fake::default();
-        f.restart(&["a".into(), "b".into()]).unwrap();
-        assert_eq!(f.restarted.borrow().len(), 1);
-    }
 }
 
 #[cfg(test)]
@@ -509,22 +450,12 @@ mod real_tests {
         assert_eq!(m.get("a.service"), Some(&("active".to_string(), "3".to_string())));
     }
 
-    #[test_id(t32dnsr)]
-    #[test]
-    fn list_watch_units_names_loaded_and_installed_units_of_the_instance() {
-        let u = scripted();
-        u.install_detail(installed("spira-watch-x-prod.service", "active", 0));
-        u.install_detail(installed("spira-watch-y-other.service", "active", 0));
-        assert_eq!(real_over(u).list_watch_units("prod"), ["spira-watch-x-prod.service"]);
-    }
-
     #[test_id(txfqpy3)]
     #[test]
     fn an_unreachable_manager_reads_as_unknown_not_inactive() {
         let r = Real { systemctl: "x".into(), units: runtime::units::unreachable("down"), systemd_run: "x".into() };
         assert_eq!(r.is_active(&["a.service".into()]), ["?"]);
         assert!(r.show(&["a.service".into()]).is_empty());
-        assert!(r.list_watch_units("prod").is_empty());
     }
 
     #[test_id(t3hw5ch)]
@@ -532,9 +463,9 @@ mod real_tests {
     fn a_systemctl_override_decides_what_status_reads_instead_of_the_live_manager() {
         let tmp = testkit::TempDir::new("watchd-stub");
         let stub = tmp.path().join("stubctl");
-        testkit::write_exe(&stub, "#!/bin/sh\nprintf 'Id=spira-watch-a-prod.service\\nLoadState=loaded\\nActiveState=failed\\nNRestarts=7\\n'\n");
+        testkit::write_exe(&stub, "#!/bin/sh\nprintf 'Id=spira-a-prod.service\\nLoadState=loaded\\nActiveState=failed\\nNRestarts=7\\n'\n");
         let r = Real::new(stub.to_string_lossy().into_owned(), Some(&stub.to_string_lossy()));
-        assert_eq!(r.is_active(&["spira-watch-a-prod.service".into()]), ["failed"]);
-        assert_eq!(r.show(&["spira-watch-a-prod.service".into()]).get("spira-watch-a-prod.service"), Some(&("failed".to_string(), "7".to_string())));
+        assert_eq!(r.is_active(&["spira-a-prod.service".into()]), ["failed"]);
+        assert_eq!(r.show(&["spira-a-prod.service".into()]).get("spira-a-prod.service"), Some(&("failed".to_string(), "7".to_string())));
     }
 }

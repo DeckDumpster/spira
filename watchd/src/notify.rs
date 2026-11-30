@@ -28,7 +28,7 @@ pub const BACKLOG_DEFAULT: &str = "read them below and act on them here — noth
 pub const BACKLOG_WHY: &str = "delivery of a watcher's events otherwise depends on a session existing to drain them, and a session hook fires at a session boundary — so an event produced while nothing is running waits for the next session to open, which for a headless agent never comes. Nothing else will surface these.";
 /// The health ask (`notify_health`): subject, default and why, as mailed.
 pub const HEALTH_SUBJECT: &str = "A watcher has stopped producing events";
-pub const HEALTH_DEFAULT: &str = "restart it with `watchd restart <name>`, then read the last line above. A unit that restarts without ever becoming active is usually a second copy started by hand holding its lock — retiring that copy is the fix, and `Restart=always` respawns on a clean exit too, so the loop never ends on its own. If the watcher is meant to be stopped, take its row out of the manifest instead of leaving a unit systemd will respawn forever.";
+pub const HEALTH_DEFAULT: &str = "restart the unit named above (`watchd restart <name>` prints the command), then read the last line above. A unit that restarts without ever becoming active is usually a second copy started by hand holding its lock — retiring that copy is the fix. If the watcher is meant to be stopped, take its row out of the manifest.";
 pub const HEALTH_WHY: &str = "a watcher that is not running produces no events, and a watcher producing no events is indistinguishable from one with nothing to say. Nothing else escalates this: the other half of `notify` reports events that WERE produced, so the failure that stops production is exactly the one it cannot see.";
 
 /// The `X-Spira-Condition` of an operator alarm, by its subject: the escalation stamp that
@@ -228,10 +228,7 @@ fn notify_health(rows: &[Row], ops: &dyn Ops, ctx: &Context) -> Result<NotifyOut
     let mut units = Vec::new();
     let mut idxs = Vec::new();
     for (i, r) in rows.iter().enumerate() {
-        if r.kind == Kind::Daemon {
-            units.push(paths::watch_unit_name(&r.name, &ctx.instance));
-            idxs.push(i);
-        } else if r.kind == Kind::Extern {
+        if r.kind == Kind::Extern {
             units.push(ops.spira_unit(&r.target, "service", &ctx.instance));
             idxs.push(i);
         }
@@ -381,8 +378,8 @@ mod tests {
         let d = TempDir::new("watchd-notify");
         let mut c = ctx(d.path().to_str().unwrap());
         c.notify_age = "1800".into();
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "pool: FAIL suite x\n").unwrap();
         let ops = Fake::default();
@@ -398,8 +395,8 @@ mod tests {
         let mut c = ctx(d.path().to_str().unwrap());
         c.notify_age = "60".into();
         c.now = iso8601::parse_utc("2026-09-30T01:00:00Z").unwrap();
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "[2026-09-30T00:00:00Z] pool: FAIL suite x\n").unwrap();
         let ops = Fake::default();
@@ -415,8 +412,8 @@ mod tests {
         let mut c = ctx(d.path().to_str().unwrap());
         c.notify_age = "60".into();
         c.now = iso8601::parse_utc("2026-09-30T01:00:00Z").unwrap();
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "[2026-09-30T00:00:00Z] pool: FAIL suite x\n").unwrap();
         let ops = Fake::default();
@@ -433,8 +430,8 @@ mod tests {
         let mut c = ctx(d.path().to_str().unwrap());
         c.notify_age = "60".into();
         c.now = iso8601::parse_utc("2026-09-30T01:00:00Z").unwrap();
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "[2026-09-30T00:00:00Z] pool: FAIL suite x\n").unwrap();
         let out = cmd_notify(&rows, &Fake { refuse_asks: true, ..Fake::default() }, &c).unwrap();
@@ -444,13 +441,12 @@ mod tests {
 
     #[test_id(t6t8xyn)]
     #[test]
-    fn a_dead_daemon_escalates_through_notify_health() {
+    fn a_dead_extern_unit_escalates_through_notify_health() {
         let d = TempDir::new("watchd-notify");
         let mut c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
         let mut ops = Fake::default();
-        let unit = paths::watch_unit_name("pool", "prod");
-        ops.shown.insert(unit, ("failed".into(), "3".into()));
+        shown(&mut ops, "pool", "failed", "3");
         let out = cmd_notify(&rows, &ops, &c).unwrap();
         assert_eq!(out.code, 0, "first sighting starts the clock, does not fire yet: {}", out.report);
         // second pass, past the notify_age threshold.
@@ -466,9 +462,9 @@ mod tests {
         let d = TempDir::new("watchd-notify");
         let c = ctx(d.path().to_str().unwrap());
         std::fs::write(std::path::Path::new(&c.run).join("world.halted"), "").unwrap();
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
         let mut ops = Fake::default();
-        ops.shown.insert(paths::watch_unit_name("pool", "prod"), ("inactive".into(), "0".into()));
+        shown(&mut ops, "pool", "inactive", "0");
         let out = cmd_notify(&rows, &ops, &c).unwrap();
         assert_eq!(out.code, 0);
         assert_eq!(ops.asks.borrow().len(), 0);
@@ -479,12 +475,12 @@ mod tests {
     fn an_unread_backlog_and_a_dead_watcher_escalate_as_two_asks_from_two_stamps() {
         let d = TempDir::new("watchd-notify");
         let mut c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", ""), row("gamma", Kind::Daemon, "gamma.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", ""), row("gamma", Kind::Extern, "gamma", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "pool: FAIL suite x\n").unwrap();
         let mut ops = Fake::default();
-        ops.shown.insert(paths::watch_unit_name("gamma", "prod"), ("failed".into(), "3".into()));
+        shown(&mut ops, "gamma", "failed", "3");
         assert_eq!(cmd_notify(&rows, &ops, &c).unwrap().code, 0);
         c.now += 3600;
         let out = cmd_notify(&rows, &ops, &c).unwrap();
@@ -496,12 +492,18 @@ mod tests {
         assert_eq!(ops.asks.borrow().len(), 2, "a pass at the same instant asks nothing new");
     }
 
+    fn shown(ops: &mut Fake, target: &str, state: &str, restarts: &str) {
+        let unit = format!("spira-{target}-prod.service");
+        ops.units.insert((target.into(), "service".into()), unit.clone());
+        ops.shown.insert(unit, (state.into(), restarts.into()));
+    }
+
     fn stale_pool(d: &TempDir) -> (Context, Vec<Row>) {
         let mut c = ctx(d.path().to_str().unwrap());
         c.notify_age = "60".into();
         c.now = iso8601::parse_utc("2026-09-30T01:00:00Z").unwrap();
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
-        let lf = paths::logfile(&c.run, "pool", Kind::Daemon, "pool.sh").unwrap();
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
+        let lf = paths::logfile(&c.run, "pool", Kind::Extern, "pool").unwrap();
         std::fs::create_dir_all(lf.parent().unwrap()).unwrap();
         std::fs::write(&lf, "[2026-09-30T00:00:00Z] pool: FAIL round batch=b42 ended with no verdict\n").unwrap();
         (c, rows)
@@ -574,9 +576,9 @@ mod tests {
     fn a_dead_watcher_matching_a_runnable_sop_runs_the_tool_instead_of_asking() {
         let d = TempDir::new("watchd-notify");
         let mut c = ctx(d.path().to_str().unwrap());
-        let rows = vec![row("pool", Kind::Daemon, "pool.sh", "")];
+        let rows = vec![row("pool", Kind::Extern, "pool", "")];
         let mut ops = Fake { sops: vec![("sop-dead".into(), "MATCH: no writer\nSYMPTOM: s\nCHECK: c\nFIX: f\nRUN: revive\nDEADLINE: 30".into())], ..Fake::default() };
-        ops.shown.insert(paths::watch_unit_name("pool", "prod"), ("failed".into(), "3".into()));
+        shown(&mut ops, "pool", "failed", "3");
         cmd_notify(&rows, &ops, &c).unwrap();
         c.now += 3600;
         let out = cmd_notify(&rows, &ops, &c).unwrap();

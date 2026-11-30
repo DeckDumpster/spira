@@ -7,26 +7,18 @@
 # operator's or the Concierge's own watcher joins this one without a change here — see
 # watchd for why a name must still be unique across both.
 #
-# ONE ROW IS ONE WATCHER, and one `daemon` row is one systemd unit: `install.sh` renders
-# `spira-watch@.service` and enables `spira-watch@<name>.service` for every daemon row here,
-# and disables any instance whose row has gone. Adding a watcher is a row plus an install
-# run — never a new unit file, because a unit file is a path baked onto one box.
+# ONE ROW IS ONE WATCHER, and a row starts nothing: it names a log something else writes, or a
+# unit something else owns. Adding a watcher is a row, never a new unit file.
 #
 # KINDS
 #
-#   daemon   we own the process. The target is a program that loops forever; systemd runs
-#            it through `watchd exec <name>` and appends its stdout to the watcher's log.
-#            NOTHING ELSE MAY BE RUNNING IT. A target that notices a second copy and exits
-#            CLEANLY is restarted anyway — `Restart=always` restarts on exit 0 too — so a
-#            copy somebody started by hand turns its unit into a loop that spawns and dies on
-#            every RestartSec. Retire the hand-started one when you add the row.
-#   log      something else already writes that log — a cron job, another harness — so the
-#            target is the log file itself and there is no unit. Running it here as well
-#            would double it up.
+#   log      something else already writes that log — a task of the scheduler, a cron job,
+#            another harness — so the target is the log file itself.
+#   extern   an existing unit this manifest only watches; the target is its base name.
 #
 # and one you never write, only read back: `off`, what a `?` row becomes when the key it
-# names is unset. Its target is the empty placeholder, it gets no unit, and `status` renders
-# it as not installed.
+# names is unset. Its target is the empty placeholder, and `status` renders it as not
+# installed. Any other kind refuses the manifest.
 #
 # THE CONTRACT A READER LATCHES ONTO is two files per watcher and nothing else:
 #
@@ -40,25 +32,20 @@
 # a path off this box: the placeholder is filled from spira.conf, so an operator who moves
 # the cockpit does not have to remember this file. A placeholder that is unknown, or that
 # resolves to empty because the key is an optional one nobody set, REFUSES the manifest —
-# an empty expansion would silently produce `/x.sh` and run whatever is there. A relative
-# target is refused for the same reason: systemd starts a unit with no working directory
-# worth the name, so a relative path resolves against `/`.
+# an empty expansion would silently produce `/x.log` and read whatever is there. A `log`
+# row's relative target is refused for the same reason: it names a different file in every
+# directory it is read from.
 #
 # A LEADING `?` ON THE NAME IS THE ONE EXEMPTION, and only from the empty-key half of that.
 # It marks a row as watching something not every installation has, so an unset key renders it
-# as kind `off`: `status` prints a line saying the watcher exists and is not installed, and
-# nothing tries to start it. Without the marker, one row for a program the operator has not
+# as kind `off`: `status` prints a line saying the watcher exists and is not installed. Without the marker, one row for a program the operator has not
 # got would take every OTHER watcher on the box down with it, because a manifest that refuses
-# installs none of itself. An unknown placeholder, a bad kind or a relative target still refuse
+# answers for none of itself. An unknown placeholder, a bad kind or a relative target still refuse
 # the file even in a marked row — those are faults whatever the configuration says.
 #
-# A TARGET IS NOT SHELL. It is a program and its arguments, split on whitespace. Nothing is
-# expanded, globbed or substituted — a row that needs shell should point at a script that is
-# one. This file is read by the process systemd starts as you.
-#
 # THE FOURTH FIELD is a command that must exit 0 for the watcher to be reported healthy. It
-# may contain `|`, and unlike a target it IS shell — a target is what systemd starts, so it
-# must be a program; an assertion is a question asked once, and the useful ones are pipelines.
+# may contain `|`, and it IS shell: an assertion is a question asked once, and the useful ones
+# are pipelines.
 # It runs only under `watchd status`, never on a timer, so it costs nothing in the steady
 # state. Leave it empty and `status` renders `-`: no assertion was made, which is a different
 # fact from one that passed, and a watcher judged on its unit state alone cannot be told from
@@ -77,10 +64,8 @@
 
 # MAIL-DELIVER has no row: the scheduler's mail.arrived source and mail.wake task deliver the wake.
 
-# THE DAEMON ROWS ARE GONE. Every watcher that looped here as a `daemon` row is a task of
-# `spira-runtime serve` or retired (scheduler-consolidation-2026-11-03 §1 E, §3 P5), and the
-# install that drops a row retires its `spira-watch-<name>` unit. The rows below name logs
-# that some other component writes. Hosted, with no row:
+# HOSTED BY THE SCHEDULER, WITH NO ROW (the rows below name logs that some other component
+# writes):
 #
 #   pr-notify, view, publish-backlog, supersede-duty, asks,
 #   brain-dirty, design-asks, claim-count,

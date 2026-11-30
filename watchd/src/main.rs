@@ -10,7 +10,7 @@ use manifest::Row;
 use ops::Real;
 
 fn usage() -> &'static str {
-    "usage: watchd manifest|units|keys|exec <name>|status|drain [name] [--all]|peek [name] [--all] [--limit N]|tail <name> [--all] [--takeover] [--from-start]|tailers|restart [name]|notify|prune|health-ids <file>"
+    "usage: watchd manifest|keys|status|drain [name] [--all]|peek [name] [--all] [--limit N]|tail <name> [--all] [--takeover] [--from-start]|tailers|restart [name]|notify|prune|health-ids <file>"
 }
 
 fn load_context() -> context::Context {
@@ -55,12 +55,6 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
             commands::cmd_manifest(&rows);
             0
         }
-        "units" => {
-            let ctx = load_context();
-            let rows = need_rows(&ctx);
-            print!("{}", commands::cmd_units(&rows));
-            0
-        }
         "condition" => {
             let Some(name) = rest.first() else {
                 eprintln!("usage: watchd condition <notify|notify-health>");
@@ -73,19 +67,6 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
             0
         }
         "check-config" => spira_config::process::check_config_verb("watchd", &[]),
-        "exec" => {
-            let Some(name) = rest.first() else {
-                eprintln!("usage: watchd exec <name>");
-                std::process::exit(2);
-            };
-            if let Err(e) = spira_config::process::check_config(&[]) {
-                eprintln!("watchd: {e}");
-                std::process::exit(1);
-            }
-            let ctx = load_context();
-            let rows = need_rows(&ctx);
-            commands::cmd_exec(&rows, name, &ctx.run)
-        }
         "status" => {
             let ctx = load_context();
             let real = Real::new(ctx.systemctl.clone(), ctx.systemctl_override.as_deref());
@@ -170,10 +151,7 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
             let real = Real::new(ctx.systemctl.clone(), ctx.systemctl_override.as_deref());
             let rows = need_rows(&ctx);
             match commands::cmd_restart(&rows, &real, &ctx, rest.first().map(|s| s.as_str())) {
-                Ok(out) => {
-                    print!("{out}");
-                    0
-                }
+                Ok(()) => 0,
                 Err(code) => code,
             }
         }
@@ -198,10 +176,8 @@ fn dispatch(sub: &str, rest: &[String]) -> Option<i32> {
         }
         "prune" => {
             let ctx = load_context();
-            let real = Real::new(ctx.systemctl.clone(), ctx.systemctl_override.as_deref());
             let rows = need_rows(&ctx);
-            let unit_dir = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(".config/systemd/user");
-            print!("{}", commands::cmd_prune(&rows, &real, &ctx, &unit_dir));
+            print!("{}", commands::cmd_prune(&rows, &ctx));
             0
         }
         "health-ids" => {
@@ -329,7 +305,7 @@ mod tests {
     #[test]
     fn the_retired_verbs_are_refused_as_unknown() {
         assert_eq!(dispatch("keys", &[]), Some(0), "control: a known verb is dispatched");
-        for verb in ["next", "undeliver", "page"] {
+        for verb in ["next", "undeliver", "page", "units", "exec"] {
             assert_eq!(dispatch(verb, &[]), None, "{verb}");
         }
     }
