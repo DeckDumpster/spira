@@ -218,11 +218,13 @@ mod tests {
     use super::*;
 
     fn metadata() -> String {
-        let package = |name: &str| serde_json::json!({"id": format!("id-{name}"), "name": name, "manifest_path": format!("/ws/{name}/Cargo.toml")});
+        // not a path: cargo metadata's JSON, never opened
+        let workspace_root = "/ws";
+        let package = |name: &str| serde_json::json!({"id": format!("id-{name}"), "name": name, "manifest_path": format!("{workspace_root}/{name}/Cargo.toml")});
         let dep = |name: &str, kind: Option<&str>| serde_json::json!({"pkg": format!("id-{name}"), "dep_kinds": [{"kind": kind}]});
         let node = |name: &str, deps: Vec<serde_json::Value>| serde_json::json!({"id": format!("id-{name}"), "deps": deps});
         serde_json::json!({
-            "workspace_root": "/ws",
+            "workspace_root": workspace_root,
             "packages": (["spira-runtime", "a", "b", "c", "d"].map(package)),
             "workspace_members": ["id-spira-runtime", "id-a", "id-b", "id-c", "id-d"],
             "resolve": {"nodes": [

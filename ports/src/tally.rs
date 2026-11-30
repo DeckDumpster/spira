@@ -187,7 +187,7 @@ mod tests {
     #[test_id(tlsqh4o)]
     #[test]
     fn a_counted_start_that_fails_is_counted_once_under_its_program_name() {
-        let (out, starts) = counting(|| Command::new("/nonexistent/prog").counted().status());
+        let (out, starts) = counting(|| Command::new("nonexistent/prog").counted().status());
         assert!(out.is_err(), "{out:?}");
         assert_eq!(starts, BTreeMap::from([("prog".to_string(), 1)]));
     }
