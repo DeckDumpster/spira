@@ -5,7 +5,6 @@
 use std::sync::{Arc, Mutex};
 
 use runtime::engine::LastOutcome;
-use runtime::event::EFFECT_REQUESTED;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::units::UNIT_START;
 use spira_runtime::tasks::d::acceptance as acc;
@@ -29,7 +28,7 @@ fn caught_up() -> Snapshot {
         rows: vec![row("gate", 40, 40, &[]), row("mail-deliver", 3, 3, &[])],
         units: [("spira-mail-deliver-prod.service".to_string(), ("active".to_string(), 0))].into(),
         health: [("mail-deliver".to_string(), Health::Ok)].into(),
-        mail_health: Some(0),
+        mail: Some(MailInputs { fingerprint: "quiet".into(), due: vec![] }),
     }
 }
 
@@ -250,35 +249,144 @@ fn a_candidate_a_sop_handled_is_offered_again_next_pass() {
     assert_eq!(matches(&r), m + 1);
 }
 
-#[test_id(tqeugtr)]
-#[test]
-fn a_quiet_system_checks_mail_health_every_tick_and_journals_no_request_for_it() {
-    let calls = Arc::new(Mutex::new(0));
-    let counted = calls.clone();
-    let unchecked = Snapshot { mail_health: None, ..caught_up() };
+/// A reader mailbox and a reply path on disk, observed by the function the real observe calls.
+struct MailWorld {
+    dir: testkit::TempDir,
+}
+
+impl MailWorld {
+    fn new(tag: &str) -> Arc<MailWorld> {
+        let w = MailWorld { dir: testkit::TempDir::new(tag) };
+        for sub in ["mail/concierge/new", "mail/concierge/cur", "mail/ops/new", "mail/ops/cur"] {
+            std::fs::create_dir_all(w.dir.path().join(sub)).unwrap();
+        }
+        w.accounts("/bin/true");
+        Arc::new(w)
+    }
+
+    fn config(&self) -> watchd::mail_health::Config {
+        let d = self.dir.path();
+        watchd::mail_health::Config { mail_root: d.join("mail"), run_dir: d.join("run"), readers: vec!["concierge".into(), "ops".into()], unread_age_s: 1800, accounts_conf: d.join("accounts.conf") }
+    }
+
+    fn accounts(&self, outgoing: &str) {
+        std::fs::write(self.dir.path().join("accounts.conf"), format!("outgoing = {outgoing}\n")).unwrap();
+    }
+
+    /// An unread message whose mtime is `at_s` on the rig's clock.
+    fn deliver(&self, mailbox: &str, name: &str, at_s: u64) {
+        let f = std::fs::File::create(self.dir.path().join("mail").join(mailbox).join("new").join(name)).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at_s)).unwrap();
+    }
+}
+
+/// A booted rig over `world` whose mail check answers what `answer` holds.
+fn mail_rig(world: &Arc<MailWorld>, answer: Arc<Mutex<Result<String, String>>>) -> TaskRig {
+    let w = world.clone();
     let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(1, registration())
         .unwrap()
-        .double(OBSERVE, move |_| Ok(serde_json::to_string(&unchecked).unwrap()))
-        .double(MAIL_HEALTH, move |_| {
-            *counted.lock().unwrap() += 1;
-            Ok("0".into())
-        });
+        .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { mail: Some(mail_inputs(&w.config())), ..caught_up() }).unwrap()))
+        .double(MAIL_HEALTH, move |_| answer.lock().unwrap().clone());
     r.tick(stream, kind).unwrap();
-    r.advance(12 * CADENCE_MS - 1).unwrap();
+    r
+}
+
+fn passing() -> Arc<Mutex<Result<String, String>>> {
+    Arc::new(Mutex::new(Ok("0".into())))
+}
+
+/// The virtual times the mail check was asked at.
+fn checks(r: &TaskRig) -> Vec<u64> {
+    r.requested().iter().filter(|q| q.name == MAIL_HEALTH).map(|q| q.at).collect()
+}
+
+#[test_id(tnx3x92)]
+#[test]
+fn an_unchanged_mailbox_and_reply_path_are_checked_once_and_not_again() {
+    let w = MailWorld::new("inbox-idle");
+    let mut r = mail_rig(&w, passing());
+    r.advance(2 * CADENCE_MS).unwrap();
+    assert_eq!(checks(&r), [0]);
+    r.advance(10 * CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
-    let journaled = r.journaled().iter().filter(|e| e.kind.tag == EFFECT_REQUESTED && serde_json::from_str::<serde_json::Value>(&e.kind.body).unwrap()["spec"]["name"] == MAIL_HEALTH).count();
-    assert_eq!((*calls.lock().unwrap(), journaled), (12, 0), "(checks run, requests journaled)");
+    assert_eq!(checks(&r), [0]);
+    assert!(r.requested().iter().all(|q| q.name != MAIL_HEALTH || !q.journaled), "the check stays a probe");
+    assert_silent_tick(&mut r, STREAM);
+}
+
+#[test_id(tas6mc8)]
+#[test]
+fn a_new_unread_message_is_checked_on_the_next_tick() {
+    let w = MailWorld::new("inbox-new");
+    let mut r = mail_rig(&w, passing());
+    r.advance(CADENCE_MS).unwrap();
+    w.deliver("concierge", "a", 400);
+    r.advance(CADENCE_MS).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(checks(&r), [0, 2 * CADENCE_MS]);
+}
+
+#[test_id(tfelp97)]
+#[test]
+fn each_unread_mailbox_is_checked_once_when_its_oldest_message_comes_due() {
+    let w = MailWorld::new("inbox-due");
+    w.deliver("concierge", "a", 0);
+    w.deliver("ops", "b", 600);
+    let mut r = mail_rig(&w, passing());
+    r.advance(30 * MIN - 1).unwrap();
+    assert_eq!(checks(&r), [0]);
+    r.advance(1).unwrap();
+    assert_eq!(checks(&r), [0, 30 * MIN]);
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(checks(&r), [0, 30 * MIN]);
+    r.advance(30 * MIN).unwrap();
+    assert_eq!(checks(&r), [0, 30 * MIN, 40 * MIN]);
+}
+
+#[test_id(two0353)]
+#[test]
+fn a_rewritten_accounts_conf_is_checked_on_the_next_tick() {
+    let w = MailWorld::new("inbox-accounts");
+    let mut r = mail_rig(&w, passing());
+    r.advance(CADENCE_MS).unwrap();
+    w.accounts("/bin/true --changed");
+    r.advance(CADENCE_MS).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(checks(&r), [0, 2 * CADENCE_MS]);
+}
+
+#[test_id(t6jthuh)]
+#[test]
+fn a_check_that_could_not_run_is_asked_every_tick_until_it_succeeds() {
+    let w = MailWorld::new("inbox-failed");
+    let answer = Arc::new(Mutex::new(Err("watchd: mail-health could not check".to_string())));
+    let mut r = mail_rig(&w, answer.clone());
+    r.advance(CADENCE_MS).unwrap();
+    *answer.lock().unwrap() = Ok("0".into());
+    r.advance(3 * CADENCE_MS).unwrap();
+    assert_eq!(checks(&r), [0, CADENCE_MS, 2 * CADENCE_MS]);
+}
+
+#[test_id(t06phte)]
+#[test]
+fn a_restart_does_not_repeat_a_check_whose_inputs_did_not_move() {
+    let w = MailWorld::new("inbox-restart");
+    let mut r = mail_rig(&w, passing());
+    r.reopen(registration()).unwrap();
+    let (_, stream, kind) = InboxNotify::boot();
+    r.tick(stream, kind).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(checks(&r), [0]);
 }
 
 #[test_id(tcvfha6)]
 #[test]
 fn a_mail_health_probe_that_could_not_check_shows_as_the_tasks_failed_outcome() {
-    let unchecked = Snapshot { mail_health: None, ..caught_up() };
     let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(1, registration())
         .unwrap()
-        .double(OBSERVE, move |_| Ok(serde_json::to_string(&unchecked).unwrap()))
+        .double(OBSERVE, |_| Ok(serde_json::to_string(&caught_up()).unwrap()))
         .double(MAIL_HEALTH, |_| Err("watchd: mail-health could not check".into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);

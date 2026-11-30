@@ -122,6 +122,39 @@ pub fn check(cfg: &Config, mailer: &dyn Mailer, memo: &CheckMemo, sendmail_check
     }
 }
 
+/// What [`check`] reads, from stats and listings alone. `fingerprint` moves when anything but the
+/// passing of time could change the check's answer; `due` holds, ascending, the second at which
+/// each unread mailbox's oldest message reaches the age.
+pub fn inputs(cfg: &Config) -> (String, Vec<u64>) {
+    let outgoing = aerc_outgoing(&cfg.accounts_conf);
+    let exe = outgoing.as_deref().map(|c| Path::new(outgoing_exe(c)));
+    let mut seen = format!("{:?}\n{:?}\n", stamp(&cfg.accounts_conf), exe.map(|e| (e, stamp(e), is_executable_file(e))));
+    let mut due = vec![];
+    for mailbox in &cfg.readers {
+        let unread = unread_mail(cfg, mailbox);
+        seen.push_str(&format!("{mailbox} {unread:?}\n"));
+        if let Some((_, Some(oldest))) = unread {
+            due.push(oldest.saturating_add(cfg.unread_age_s));
+        }
+    }
+    due.sort_unstable();
+    (crate::notify::fingerprint(&seen), due)
+}
+
+/// A mailbox's unread count and oldest unread mtime; `None` when it cannot be read.
+fn unread_mail(cfg: &Config, mailbox: &str) -> Option<(usize, Option<u64>)> {
+    let dir = cfg.mail_root.join(mailbox);
+    if mail::maildir::mailbox_valid(mailbox).is_err() || !mail::maildir::mailbox_exists(&dir) {
+        return None;
+    }
+    let unread = mail::maildir::unread_entries(&dir);
+    Some((unread.len(), unread.iter().map(|p| mail::maildir::mtime_secs(p)).min()))
+}
+
+fn outgoing_exe(command: &str) -> &str {
+    command.split(' ').next().unwrap_or_default()
+}
+
 enum Outbound {
     Fine,
     Mailed,
@@ -160,7 +193,7 @@ fn outbound_fault(command: &str, conf: &Path, memo: &CheckMemo, sendmail_check: 
     if command.is_empty() {
         return Some("aerc has an empty outgoing command".into());
     }
-    let exe = command.split(' ').next().unwrap_or_default();
+    let exe = outgoing_exe(command);
     let exe_path = Path::new(exe);
     if !is_executable_file(exe_path) {
         return Some(format!("aerc outgoing command {exe} is not an executable file"));
@@ -200,13 +233,11 @@ enum Pass {
 
 fn mailbox_pass(cfg: &Config, mailer: &dyn Mailer, mailbox: &str) -> Pass {
     let state = cfg.state_dir().join(mailbox);
-    let dir = cfg.mail_root.join(mailbox);
-    if mail::maildir::mailbox_valid(mailbox).is_err() || !mail::maildir::mailbox_exists(&dir) {
+    let Some((count, oldest)) = unread_mail(cfg, mailbox) else {
         eprintln!("mail-health: mailbox {mailbox} cannot be read");
         return Pass::Failed;
-    }
-    let unread = mail::maildir::unread_entries(&dir);
-    let Some(oldest) = unread.iter().map(|p| mail::maildir::mtime_secs(p)).min() else {
+    };
+    let Some(oldest) = oldest else {
         let _ = std::fs::remove_file(&state);
         return Pass::Quiet;
     };
@@ -215,7 +246,7 @@ fn mailbox_pass(cfg: &Config, mailer: &dyn Mailer, mailbox: &str) -> Pass {
     if age < cfg.unread_age_s || read_state(&state).as_deref() == Some(oldest.to_string().as_str()) {
         return Pass::Quiet;
     }
-    let body = format!("## Alert\n{mailbox} is not reading its mail ({} message(s), oldest {} minutes unread).\n", unread.len(), age / 60);
+    let body = format!("## Alert\n{mailbox} is not reading its mail ({count} message(s), oldest {} minutes unread).\n", age / 60);
     if let Err(e) = mailer.send(&format!("{mailbox} is not reading its mail"), &format!("mail-health:{mailbox}"), &body) {
         eprintln!("mail-health: could not mail the operator about {mailbox}: {e}");
         return Pass::Failed;
@@ -459,6 +490,27 @@ mod tests {
         check(&cfg, &out, &memo, &|_| false);
         check(&cfg, &out, &memo, &pass);
         assert_eq!(spawned.get(), 4, "a failed check is never remembered");
+    }
+
+    #[test_id(t6m0n33)]
+    #[test]
+    fn the_inputs_move_with_the_reply_binary_and_each_unread_set_and_not_with_time() {
+        let fx = Fx::new("mh-inputs");
+        let sendmail = fx.t.path().join("spira-sendmail");
+        testkit::write_exe(&sendmail, "#!/bin/sh\nexit 0\n");
+        fx.aerc_outgoing(sendmail.to_str().unwrap());
+        fx.deliver("concierge", "a", 5);
+        let cfg = fx.cfg(&["concierge"]);
+        let first = inputs(&cfg);
+        assert_eq!(inputs(&cfg), first);
+        assert_eq!(first.1, [mail::maildir::mtime_secs(&fx.t.path().join("mail/concierge/new/a")) + 60]);
+        testkit::write_exe(&sendmail, "#!/bin/sh\n# changed\nexit 0\n");
+        let moved = inputs(&cfg);
+        assert_ne!(moved.0, first.0, "a moved binary");
+        fx.drain("concierge");
+        let drained = inputs(&cfg);
+        assert_ne!(drained.0, moved.0, "a drained mailbox");
+        assert!(drained.1.is_empty());
     }
 
     #[test_id(te2r5hn)]
