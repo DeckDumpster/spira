@@ -1,13 +1,14 @@
 //! Declared operator overrides: `overrides.sh apply` holds every unlanded override in place and
 //! retires the ones whose bead reached the landing ref. It runs at boot, when the land leg ends
-//! (the only thing that moves the landing ref), and on a backstop tick.
+//! (the only thing that moves the landing ref), and on a backstop tick. The tick's pass is a probe,
+//! so an idle tick writes no store row; the land leg's is journaled.
 //! Topic: a condition, retained on `watch/overrides/all` while the apply pass fails.
 
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
-use super::{answered_effect, carried, lost_at_restart};
+use super::{answered_effect, carried, lost_at_restart, requested_name};
 use crate::tasks::a::sentinel_pass::LANDING_UNIT;
 use crate::watch_topics::{self, Watched};
 
@@ -43,6 +44,18 @@ impl Overrides {
     }
 }
 
+/// A probe is outside single flight, so the tick looks for itself, on both streams a pass is asked on.
+fn apply_unanswered(view: &Projection) -> bool {
+    [STREAM, runtime::sources::UNITS_STREAM].iter().any(|stream| {
+        let events = view.events(&StreamKey((*stream).into()));
+        events.iter().any(|req| {
+            req.kind.tag == EFFECT_REQUESTED
+                && requested_name(req).as_deref() == Some(APPLY)
+                && !events.iter().any(|e| e.cause.as_ref() == Some(&req.id) && runtime::journal::is_outcome(&e.kind.tag))
+        })
+    })
+}
+
 fn failed_line(why: &str) -> String {
     format!("overrides: apply pass failed: {why}")
 }
@@ -62,10 +75,10 @@ impl Handler for Overrides {
         }
         let published = || carried::<Carry>(view, &ev.stream, STATE).watch.published;
         if ev.kind.tag == TICK {
-            let mut cmds = vec![
-                Command::Effect(EffectSpec::keyed(APPLY, format!("{NAME}:apply:{}", ev.at), ev.at.to_string(), DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
-            ];
+            let mut cmds = vec![Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") }];
+            if !apply_unanswered(view) {
+                cmds.push(Command::Probe(EffectSpec::keyed(APPLY, format!("{NAME}:apply:{}", ev.at), ev.at.to_string(), DEADLINE_MS)));
+            }
             cmds.extend(watch_topics::say_again(NAME, &published(), ev.at).map(Command::Effect));
             return cmds;
         }
@@ -212,5 +225,100 @@ mod tests {
         rig.advance(3_600_000).unwrap();
         let again: Vec<String> = rig.requested().iter().filter(|q| q.name == crate::watchers::WATCH_PUBLISH && watch_topics::carries(&q.input)).map(|q| q.input.clone()).collect();
         assert_eq!(again, [watch_topics::carried(NAME, &[("all".to_string(), first.set["all"].clone())].into())]);
+    }
+
+    fn journaled_engine(interval_ms: u64) -> (std::sync::Arc<runtime::MemJournal>, runtime::ports::VirtualClock, runtime::Engine) {
+        use runtime::ports::VirtualClock;
+        let (journal, clock) = (runtime::MemJournal::new(), VirtualClock::new(1_800_000_000_000));
+        let e = runtime::Engine::open(journal.clone(), std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms }.registration()], 0).unwrap();
+        (journal, clock, e)
+    }
+
+    fn effect_rows(journal: &runtime::MemJournal) -> Vec<runtime::journal::EffectRow> {
+        journal.commits().into_iter().flat_map(|t| t.effects).filter(|r| r.task == NAME).collect()
+    }
+
+    fn succeed_apply(e: &mut runtime::Engine) {
+        use runtime::Executor;
+        let apply = e.pending_effects().into_iter().find(|p| p.spec.name == APPLY).expect("a pass was asked for");
+        e.complete(&apply.key, runtime::Outcome::Succeeded(String::new())).unwrap();
+        e.run_until_idle().unwrap();
+    }
+
+    #[test_id(t9sg2s5)]
+    #[test]
+    fn the_backstop_tick_writes_no_effect_row() {
+        use runtime::Executor;
+        let (journal, clock, mut e) = journaled_engine(60_000);
+        let (id, stream, kind) = Overrides::boot();
+        e.submit(id, stream, kind).unwrap();
+        e.run_until_idle().unwrap();
+        succeed_apply(&mut e);
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        succeed_apply(&mut e);
+        let rows = effect_rows(&journal);
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test_id(tzjlmhn)]
+    #[test]
+    fn the_land_leg_pass_stays_a_journaled_effect() {
+        use runtime::Executor;
+        let (journal, _clock, mut e) = journaled_engine(3_600_000);
+        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT)).unwrap();
+        e.run_until_idle().unwrap();
+        let names: Vec<String> = effect_rows(&journal).into_iter().map(|r| r.spec.name).collect();
+        assert_eq!(names, [APPLY]);
+    }
+
+    #[test_id(tuol6pu)]
+    #[test]
+    fn a_tick_asks_for_no_second_pass_while_one_is_unanswered_and_keeps_ticking() {
+        use runtime::Executor;
+        let (_journal, clock, mut e) = journaled_engine(1000);
+        let (id, stream, kind) = Overrides::boot();
+        e.submit(id, stream, kind).unwrap();
+        e.run_until_idle().unwrap();
+        for _ in 0..2 {
+            clock.advance(1000);
+            e.run_until_idle().unwrap();
+            assert_eq!(applies(&e), 1);
+        }
+        succeed_apply(&mut e);
+        assert_eq!(applies(&e), 0);
+        clock.advance(1000);
+        e.run_until_idle().unwrap();
+        assert_eq!(applies(&e), 1, "the timer was still set while the pass was unanswered");
+    }
+
+    #[test_id(tf8vsg9)]
+    #[test]
+    fn a_tick_asks_for_no_pass_while_the_land_leg_pass_is_unanswered() {
+        use runtime::Executor;
+        let (_journal, _clock, mut e) = journaled_engine(3_600_000);
+        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT)).unwrap();
+        e.run_until_idle().unwrap();
+        let (id, stream, kind) = Overrides::boot();
+        e.submit(id, stream, kind).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(applies(&e), 1);
+        succeed_apply(&mut e);
+        assert_eq!(applies(&e), 0);
+    }
+
+    #[test_id(tc2fe4n)]
+    #[test]
+    fn the_boot_tick_asks_for_a_pass_when_a_restart_lost_the_land_leg_pass() {
+        use runtime::Executor;
+        let (journal, clock, mut e) = journaled_engine(3_600_000);
+        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT)).unwrap();
+        e.run_until_idle().unwrap();
+        drop(e);
+        let mut e = runtime::Engine::open(journal, std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms: 3_600_000 }.registration()], 0).unwrap();
+        let (_, stream, kind) = Overrides::boot();
+        e.start(stream, kind);
+        e.run_until_idle().unwrap();
+        assert_eq!(applies(&e), 1);
     }
 }

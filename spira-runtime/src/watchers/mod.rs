@@ -88,6 +88,11 @@ pub fn lost_at_restart(ev: &Event) -> bool {
 pub fn answered_effect(view: &Projection, ev: &Event) -> Option<String> {
     let cause = ev.cause.as_ref()?;
     let requested = view.events(&ev.stream).iter().rev().find(|e| &e.id == cause && e.kind.tag == EFFECT_REQUESTED)?;
+    requested_name(requested)
+}
+
+/// The effect name an `effect.requested` event asked for.
+pub fn requested_name(requested: &Event) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(&requested.kind.body).ok()?["spec"]["name"].as_str().map(str::to_string)
 }
 
