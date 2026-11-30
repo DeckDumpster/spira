@@ -280,10 +280,18 @@ mod idle {
         let s = &rig.store;
         use crate::control::keys;
         let folds: [(&str, &dyn Fn(usize)); 4] = [
-            (keys::STAYS_CURSOR, &|page| drop(s.fold_stays(AT, page).unwrap())),
-            (keys::EDGES_CURSOR, &|page| drop(s.fold_edges(AT, page).unwrap())),
-            (keys::REFUSALS_CURSOR, &|page| drop(s.fold_refusals(AT, page).unwrap())),
-            (keys::LANDED_CURSOR, &|page| drop(s.fold_landed(AT, page).unwrap())),
+            (keys::STAYS_CURSOR, &|page| {
+                s.fold_stays(AT, page).unwrap();
+            }),
+            (keys::EDGES_CURSOR, &|page| {
+                s.fold_edges(AT, page).unwrap();
+            }),
+            (keys::REFUSALS_CURSOR, &|page| {
+                s.fold_refusals(AT, page).unwrap();
+            }),
+            (keys::LANDED_CURSOR, &|page| {
+                s.fold_landed(AT, page).unwrap();
+            }),
         ];
         for (key, fold) in folds {
             let stored = || s.contract().get(key).unwrap().unwrap().value.data["rev"].as_u64().unwrap();
