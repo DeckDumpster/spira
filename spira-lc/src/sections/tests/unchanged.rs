@@ -2,10 +2,11 @@
 //! the newer observation.
 
 use super::*;
+use crate::sections::rfc3339;
 use spira_desired_state::section::parse_section;
 
 fn at(r: &Rig<MemBackend>) -> String {
-    spira_desired_state::store::format_rfc3339(r.clock.now_ms() / 1000)
+    rfc3339(r.clock.now_ms())
 }
 
 fn observed(r: &Rig<MemBackend>) -> String {
@@ -117,4 +118,28 @@ fn a_spec_change_keeps_the_newest_observation_heard() {
     r.publish(&status("a", 0, &second));
     r.apply_spec(&spec("a", 4.0));
     assert_eq!(observed(&r), second);
+}
+
+#[test_id(tmi18j4)]
+#[test]
+fn an_older_unchanged_publish_never_moves_the_answered_observation_back() {
+    let r = rig();
+    r.publish(&status("a", 0, NOW));
+    r.clock.advance(2 * MIN);
+    let newest = at(&r);
+    r.publish(&status("a", 0, &newest));
+    let older = rfc3339(r.clock.now_ms() - MIN);
+    r.publish(&status("a", 0, &older));
+    assert_eq!(observed(&r), newest);
+}
+
+#[test_id(tq4behf)]
+#[test]
+fn a_replayed_observation_past_half_its_max_age_commits_nothing() {
+    let r = rig();
+    r.publish(&status("a", 0, NOW));
+    let head = r.head();
+    r.clock.advance(8 * MIN);
+    r.publish(&status("a", 0, NOW));
+    assert_eq!(r.head(), head);
 }
