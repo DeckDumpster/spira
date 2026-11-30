@@ -290,3 +290,105 @@ fn every_content_read_may_end_at_its_deadline_and_no_write_may() {
         assert!(!reads(said), "{said}");
     }
 }
+
+/// A reader session that never answers the pool's first statement: it fails at its limit, and without one holds until the test ends.
+struct Stalling {
+    stall: Arc<std::sync::atomic::AtomicBool>,
+    ended: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+    limit: Option<std::time::Instant>,
+}
+
+impl crate::db::Session for Stalling {
+    fn exec(&mut self, _: &str) -> Result<Vec<Vec<serde_json::Value>>, crate::db::ScriptFailure> {
+        if self.stall.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+            match self.limit {
+                Some(until) => drop(ended.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))), // clock-safe: the limit under test is a monotonic instant
+                None => drop(ended.recv()),
+            }
+            return Err(crate::db::ScriptFailure::CannotTell(crate::db::DEADLINE_MESSAGE.to_string()));
+        }
+        Ok(vec![Vec::new()])
+    }
+    fn limit(&mut self, until: Option<std::time::Instant>) -> bool {
+        self.limit = until;
+        true
+    }
+    fn idle_too_long(&self) -> bool {
+        false
+    }
+    fn ping(&mut self) -> bool {
+        true
+    }
+}
+
+struct OneSession(crate::db::Sessions<Stalling>, Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+
+impl crate::content_sql::Sql for OneSession {
+    fn rows(&self, sql: &str) -> Result<Vec<serde_json::Value>, crate::content_sql::Failure> {
+        let open = || Ok(Stalling { stall: Arc::clone(&self.1), ended: Arc::clone(&self.2), limit: None });
+        match self.0.run(open, sql) {
+            Ok(mut sets) => Ok(sets.pop().unwrap_or_default()),
+            Err(_) => Err(crate::content_sql::Failure::Store("the statement was not answered".into())),
+        }
+    }
+}
+
+/// A door whose work is the plan reader over one session; dropping the sender ends a statement still held.
+fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>) {
+    let (end, ended) = std::sync::mpsc::channel();
+    let conn = OneSession(crate::db::Sessions::new(1), Arc::new(true.into()), Arc::new(Mutex::new(ended)));
+    let held: crate::plan::HeldAnswers = Mutex::new((None, Default::default()));
+    let work: super::Work = Arc::new(move |req| match crate::plan::answer_with(&req.argv[1..], &conn, "`db`", None, std::time::Instant::now(), &held) {
+        Ok(v) => crate::callers::Answer::out(0, v.to_string()),
+        Err(e) => crate::callers::Answer::out(2, e),
+    });
+    let deadlines = super::Deadlines { default: Duration::from_millis(200) };
+    (Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines }), end)
+}
+
+const PLAN_EDGES: &[&str] = &["plan", "edges", "--ids", "sp-a"];
+const NO_EDGES: &str = r#"{"watermark":null,"edges":[]}"#;
+
+#[test_id(tzjqbtu)]
+#[test]
+fn a_plan_read_cut_at_its_deadline_gives_its_session_to_the_next_plan_read() {
+    let _env = testkit::env_read();
+    let (door, _end) = stalling_plan_door();
+    assert_eq!(send(&door, PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
+    assert_eq!(send(&door, PLAN_EDGES, Some("req-2")), (0, NO_EDGES.to_string()));
+}
+
+#[test_id(tm2z5ow)]
+#[test]
+fn a_cut_plan_read_sent_again_under_its_request_id_runs_again() {
+    let _env = testkit::env_read();
+    let (door, _end) = stalling_plan_door();
+    assert_eq!(send(&door, PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
+    assert_eq!(send(&door, PLAN_EDGES, Some("req-1")), (0, NO_EDGES.to_string()), "neither queued behind the first send nor given its answer");
+}
+
+#[test_id(tc18z7g)]
+#[test]
+fn every_plan_read_may_end_at_its_deadline_and_the_stamp_may_not() {
+    let _env = testkit::env_read();
+    let reads = |said: &str| only_reads(&said.split(' ').map(str::to_string).collect::<Vec<_>>());
+    for said in ["plan items --ids sp-a", "plan edges --ids sp-a --dependents", "plan children --ids sp-a", "plan watermark", "plan inflow --window-secs 60", "plan repo-labels --valid a", "plan schema"] {
+        assert!(reads(said), "{said}");
+    }
+    for said in ["plan stamp", "plan", "plan unheard-of"] {
+        assert!(!reads(said), "{said}");
+    }
+}
+
+#[test_id(t6zi7b3)]
+#[test]
+fn a_content_read_a_client_does_not_call_a_read_runs_each_time_it_is_sent_under_one_id() {
+    let _env = testkit::env_read();
+    let runs = std::sync::atomic::AtomicUsize::new(0);
+    let work: super::Work = Arc::new(move |_| crate::callers::Answer::out(0, runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst).to_string()));
+    let door = door_of(work);
+    let argv = ["content", "comments", "sp-a"];
+    assert_eq!(send(&door, &argv, Some("req-1")), (0, "0".to_string()));
+    assert_eq!(send(&door, &argv, Some("req-1")), (0, "1".to_string()), "a read is never answered from the ledger");
+}

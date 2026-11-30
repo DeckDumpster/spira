@@ -111,6 +111,11 @@ pub fn assemble(issues: &[Value], labels: &[Value], deps: &[Value]) -> Vec<Value
         .collect()
 }
 
+/// Whether `plan args…` writes nothing. A new subcommand is a write until it is named here.
+pub(crate) fn is_read(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("items" | "edges" | "children" | "inflow" | "repo-labels" | "watermark" | "schema"))
+}
+
 /// `plan items|edges|children|inflow|repo-labels|watermark|stamp|schema …`: JSON with the watermark on every read.
 pub fn cmd_plan(args: &[String]) -> (i32, String) {
     static HELD: HeldAnswers = Mutex::new((None, BTreeMap::new()));
@@ -136,11 +141,11 @@ const INFLOW_HOLD: Duration = Duration::from_secs(60);
 const HELD_ANSWERS: usize = 256;
 
 /// Whole answers by joined argv, held under the planning watermark they were read at.
-type HeldAnswers = Mutex<(Option<u64>, BTreeMap<String, (Value, Instant)>)>;
+pub(crate) type HeldAnswers = Mutex<(Option<u64>, BTreeMap<String, (Value, Instant)>)>;
 
 /// The read forms of `plan`, answered from `held` while `watermark` is where it was when the
 /// same argv was last answered; only a good answer is held, and with no watermark nothing is.
-fn answer_with(args: &[String], conn: &dyn Sql, cdb: &str, watermark: Option<u64>, now: Instant, held: &HeldAnswers) -> Result<Value, String> {
+pub(crate) fn answer_with(args: &[String], conn: &dyn Sql, cdb: &str, watermark: Option<u64>, now: Instant, held: &HeldAnswers) -> Result<Value, String> {
     let key = args.join("\u{1f}");
     let ttl = (args.first().map(String::as_str) == Some("inflow")).then_some(INFLOW_HOLD);
     let lock = || held.lock().unwrap_or_else(|p| p.into_inner());
