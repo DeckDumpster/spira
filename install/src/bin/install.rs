@@ -1123,7 +1123,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let templates_dir = bootstrap::templates_dir();
         let suspended = bootstrap::suspended_set();
         let no = |s: &str| suspended.contains(s);
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no, world_halted: bootstrap::world_halted(), skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no, world_halted: bootstrap::world_halted() };
         match install_units::diff(&ctx) {
             Ok(lines) if lines.is_empty() => skip("all units match what would be rendered"),
             Ok(lines) => {
@@ -1164,7 +1164,7 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let templates_dir = bootstrap::templates_dir();
         let suspended = bootstrap::suspended_set();
         let no = |s: &str| suspended.contains(s);
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no, world_halted: bootstrap::world_halted(), skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no, world_halted: bootstrap::world_halted() };
         let report = install_units::run(&ctx);
         for e in &report.errors {
             eprintln!("install: {e}");

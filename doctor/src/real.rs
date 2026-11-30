@@ -354,29 +354,6 @@ impl World for Real {
             Err(e) => Err(e.to_string()),
         }
     }
-    fn watchd_manifest(&self) -> Result<String, String> {
-        // watchd is the Rust binary now (sp-07yxy's own concurrent landing) -- was
-        // watchd.sh; carried into this port per the coordinator's instruction, sp-yyk47.
-        let out = spira_config::bounded::bounded("watchd").arg("manifest").stdin(Stdio::null()).output();
-        match out {
-            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-            Ok(_) => Err("watchd manifest failed".into()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-    fn systemd_enabled_unit_files(&self, pattern: &str) -> Result<Vec<String>, String> {
-        let out = spira_config::bounded::bounded(self.env("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".to_string()))
-            .args(["--user", "list-unit-files", "--no-legend", "--state=enabled"])
-            .arg(pattern)
-            .stdin(Stdio::null())
-            .output();
-        match out {
-            Ok(o) if o.status.success() => Ok(loaded_failed_units(&String::from_utf8_lossy(&o.stdout))),
-            Ok(o) if String::from_utf8_lossy(&o.stdout).trim().is_empty() && String::from_utf8_lossy(&o.stderr).trim().is_empty() => Ok(Vec::new()),
-            Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
-            Err(e) => Err(e.to_string()),
-        }
-    }
     fn systemd_installed_unit_execs(&self) -> Result<Vec<(String, String, String)>, String> {
         let sc = self.env("SPIRA_SYSTEMCTL").unwrap_or_else(|| "systemctl".to_string());
         let out = spira_config::bounded::bounded(&sc)
@@ -387,8 +364,8 @@ impl World for Real {
         if !out.status.success() {
             let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             // No unit matched: systemd answers exit 1 with no output at all — a fresh host
-            // before install. That is an empty list, as systemd_enabled_unit_files already
-            // treats it; any real failure prints its reason and still errors (sp-47myv).
+            // before install. That is an empty list; any real failure prints its reason and still
+            // errors (sp-47myv).
             if text.trim().is_empty() {
                 return Ok(Vec::new());
             }

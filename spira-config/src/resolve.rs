@@ -39,7 +39,7 @@
 //! them a home anyway, since conf.sh no longer carries ANY hand-written config value once
 //! this lands.
 //!
-//! WHAT IS STILL DELIBERATELY NOT HERE: `spira_unit`/`watch_unit_name` and the deps.toml
+//! WHAT IS STILL DELIBERATELY NOT HERE: `spira_unit` and the deps.toml
 //! family (also bead sp-wqj3o, but living in [`crate::unit`]/[`crate::deps`] instead) —
 //! both do their own I/O (a `systemctl` query, a second file read), which is exactly why
 //! [`crate::env_bootstrap`] is already a separate module rather than part of this pure

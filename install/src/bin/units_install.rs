@@ -3,10 +3,9 @@
 //! DESIGN.md "Callers".
 //!
 //! usage: units-install [<instance>] [--diff | --render | --laptop | --list-manifest]
-//!                       [--no-migrate-watchers]
 //!
 //! `--list-manifest` prints `unit <installed-name>` for every unit this box installs
-//! (watchers included, the watcher template itself excluded) and `unbuilt <installed-name>`
+//! (instances included, instanced templates excluded) and `unbuilt <installed-name>`
 //! for a unit declined only because something buildable is missing right now — the read
 //! `owned.sh` needs instead of sourcing the retired `systemd/units.sh` itself.
 //!
@@ -67,11 +66,9 @@ fn run_main() -> ExitCode {
 
     let mut instance_arg: Option<String> = None;
     let mut mode: Option<&str> = None;
-    let mut skip_migrate_watchers = false;
     for a in &args {
         match a.as_str() {
             "--diff" | "--render" | "--laptop" | "--list-manifest" | "--list-enable" | "--list-optional" | "--list-templates" | "--list-union" | "--list-manifest-union" => mode = Some(Box::leak(a.clone().into_boxed_str())),
-            "--no-migrate-watchers" => skip_migrate_watchers = true,
             _ if !a.starts_with("--") && instance_arg.is_none() => instance_arg = Some(a.clone()),
             _ => {}
         }
@@ -107,9 +104,8 @@ fn run_main() -> ExitCode {
             for sccache in [false, true] {
                 for lc_system in [false, true] {
                     for repo_git in [false, true] {
-                        if let Ok(m) = install::manifest::build(&install::manifest::Inputs { instance: instance.clone(), dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, repo_is_git_checkout: repo_git, lc_system_mode: lc_system, watch_names: Ok(Vec::new()) }) {
-                            union.extend(m.optional);
-                        }
+                        let m = install::manifest::build(&install::manifest::Inputs { instance: instance.clone(), dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, repo_is_git_checkout: repo_git, lc_system_mode: lc_system });
+                        union.extend(m.optional);
                     }
                 }
             }
@@ -127,15 +123,14 @@ fn run_main() -> ExitCode {
         for dolt in [false, true] {
             for (sccache, lc_system) in [(false, false), (false, true), (true, false), (true, true)] {
                 for repo_git in [false, true] {
-                    if let Ok(m) = install::manifest::build(&install::manifest::Inputs { instance: instance.clone(), dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, repo_is_git_checkout: repo_git, lc_system_mode: lc_system, watch_names: Ok(Vec::new()) }) {
-                        for u in &m.units {
-                            units.insert(u.name.clone());
-                            if u.enable {
-                                enable.insert(u.name.clone());
-                            }
+                    let m = install::manifest::build(&install::manifest::Inputs { instance: instance.clone(), dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, repo_is_git_checkout: repo_git, lc_system_mode: lc_system });
+                    for u in &m.units {
+                        units.insert(u.name.clone());
+                        if u.enable {
+                            enable.insert(u.name.clone());
                         }
-                        optional.extend(m.optional);
                     }
+                    optional.extend(m.optional);
                 }
             }
         }
@@ -215,7 +210,7 @@ fn run_main() -> ExitCode {
     let world_halted = bootstrap::world_halted();
 
     if mode == Some("--render") {
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted, skip_migrate_watchers };
+        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
         match install_units::render_all(&ctx) {
             Ok(rendered) => {
                 for (inst, _tpl, text) in rendered {
@@ -232,7 +227,7 @@ fn run_main() -> ExitCode {
     }
 
     if mode == Some("--diff") {
-        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted, skip_migrate_watchers };
+        let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
         match install_units::diff(&ctx) {
             Ok(lines) => {
                 if lines.is_empty() {
@@ -286,7 +281,7 @@ fn run_main() -> ExitCode {
         let _ = std::fs::create_dir_all(Path::new(&run).join("watchd"));
     }
 
-    let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted, skip_migrate_watchers };
+    let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
     let report = install_units::run(&ctx);
     for e in &report.errors {
         eprintln!("install: {e}");
@@ -320,7 +315,7 @@ fn run_main() -> ExitCode {
         }
     }
 
-    // Prune watcher and non-watcher spira-* units this manifest no longer names.
+    // Prune spira-* units this manifest no longer names.
     //
     // DEST SCAN, ALONGSIDE systemctl's OWN LISTS, not instead of them: a unit file here
     // that systemd has not indexed yet (before this run's own daemon-reload, or when the
@@ -330,26 +325,10 @@ fn run_main() -> ExitCode {
     // where this binary writes unit files, so it is the ground truth a mocked or
     // not-yet-reloaded `systemctl` cannot be.
     let expected = install_units::expected_installed_names(&manifest, &instance);
-    let watch_glob = format!("spira-watch-*-{instance}.service");
-    let mut candidates = systemctl.list_matching(&watch_glob);
-    candidates.extend(glob_dir(&dir, &watch_glob));
-    for u in install_units::prune_targets(candidates.iter().map(|s| s.as_str()), &expected, |_| false) {
-        // A mask is the operator's own answer; deleting it would unmask the unit.
-        if install_units::is_masked(&dir.join(&u)) {
-            continue;
-        }
-        if systemctl.disable_now(&u).is_ok() {
-            println!("disabled  {u} (no row in the manifest)");
-        }
-        // A unit file left behind is re-listed as a candidate each run and blocks `mask`.
-        if std::fs::remove_file(dir.join(&u)).is_ok() {
-            println!("removed   {u} (no row in the manifest)");
-        }
-    }
     for glob in [format!("spira-*-{instance}.service"), format!("spira-*-{instance}.timer")] {
         let mut candidates = systemctl.list_matching(&glob);
         candidates.extend(glob_dir(&dir, &glob));
-        for u in install_units::prune_targets(candidates.iter().map(|s| s.as_str()), &expected, |n| n.starts_with("spira-watch-") || n.starts_with("spira-dwarf-")) {
+        for u in install_units::prune_targets(candidates.iter().map(|s| s.as_str()), &expected, |n| n.starts_with("spira-dwarf-")) {
             let _ = systemctl.disable_now(&u);
             let _ = std::fs::remove_file(dir.join(&u));
             println!("pruned    {u} (no longer in the manifest)");
@@ -438,23 +417,9 @@ fn run_main() -> ExitCode {
         }
         not_active.retain(|u| !starting.contains(u));
         if !not_active.is_empty() {
-            // sp-e5v53-4: inside a test fixture, a watcher (every `spira-watch-*` instance
-            // of the one template, DESIGN.md "the watcher template") reaches outside this
-            // box entirely — GitHub, mail, the forge — and a sandboxed container's point is
-            // exactly that it cannot. It genuinely not reaching active there says nothing about
-            // whether the units this run actually needs (the suite's own dependencies) are
-            // fine, so it is named — "exactly why not", never silently dropped — but does
-            // not fault a run that tests no watcher. Outside a test fixture this still
-            // faults: a watcher that cannot start in production is still worth knowing.
             let split = install_units::split_not_active(&not_active, in_testenv, &instance);
             if !split.warn_only.is_empty() {
-                eprintln!(
-                    "\ninstall: {} watcher unit(s) did not reach active inside this test \
-                     fixture — expected: a watcher reaches outside the container \
-                     (GitHub, mail, the forge), which a sandboxed fixture cannot, and no \
-                     suite here is what tests a watcher:",
-                    split.warn_only.len()
-                );
+                eprintln!("\ninstall: {} unit(s) did not reach active inside this test fixture — expected where the install builds no lifecycle store:", split.warn_only.len());
                 for u in &split.warn_only {
                     eprintln!("    {u}");
                 }

@@ -99,7 +99,7 @@ mod tests {
 
     #[test_id(tjxi8ob)]
     #[test]
-    fn the_scheduler_watch_names_no_prefix_its_own_journal_turn_writes() {
+    fn the_prefixes_the_scheduler_watches_include_none_its_own_journal_turn_writes() {
         struct Silent;
         impl spira_store::lc_call::Transport for Silent {
             fn exchange(&self, _: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {

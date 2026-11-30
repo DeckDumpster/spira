@@ -15,17 +15,9 @@ use std::time::{Duration, Instant};
 /// Units suspended (ctrl.sh) before install, each with the reason it cannot run in the
 /// container. Loom and the cockpit collector need a live Dolt data directory, and the
 /// container is configured with none (`CONFIGURE_DOLT_DATA=`); the image's rustc is not the
-/// reason. The queue-watch watcher execs `/workspace/bin/queue-watch`, which the
-/// container never has (artifacts live under `target/<profile>`), so it exits 127 on every
-/// start: a CPUQuota on its unit used to keep it `active` long enough to pass install's
-/// is-active check; with quotas retired (sp-b4oct) it is seen in `activating` (auto-restart)
-/// and install refuses, so it is suspended like the other Rust-backed units.
-pub const SUSPENDED_UNITS: [(&str, &str); 3] = [
+/// reason.
+pub const SUSPENDED_UNITS: [(&str, &str); 2] = [
     ("spira-loom", "container is configured without a Dolt data directory, so it has no backing store"),
-    (
-        "spira-watch-queue-watch",
-        "renders /workspace/bin/queue-watch, which the container does not have",
-    ),
     (
         "spira-call",
         "polls bd ready every 15s, which a batch's bd-meter must not count",
@@ -638,10 +630,8 @@ impl<'a> Session<'a> {
             kv("SPIRA_PROD", self.in_release("spira")),
             kv("SPIRA_INSTALL_FORCE", "1"),
             kv("SPIRA_RUN", self.batch_run()),
-            // sp-e5v53-4: a watcher daemon (pr-notify, inbox-keeper, publish-backlog — every
-            // spira-watch-* unit) reaches outside this container — GitHub, mail, the forge —
-            // which a fixture, by design, cannot; units-install reads this to warn about one
-            // that never reaches active rather than fault a run no watcher is what is tested.
+            // A fixture builds no lifecycle store, so units-install warns, not faults, when
+            // the units that serve or open it never reach active.
             kv("SPIRA_IN_TESTENV", "1"),
         ]);
         env.extend(self.release_env());
@@ -1690,25 +1680,24 @@ mod tests {
         let rt = FakeRuntime::new();
         let s = session(&rt);
         run_setup(&s, Provision::Install, &[]).unwrap();
-        // stage first, then configure, three suspends, install, then the template
+        // stage first, then configure, two suspends, install, then the template
         let mut argv = rt.exec_argv();
         assert_eq!(argv.remove(0)[..3], ["bash", "-c", STAGE_SCRIPT]);
-        assert_eq!(argv.len(), 6);
-        assert_eq!(argv[5][1..3], ["testdb", "template"]);
+        assert_eq!(argv.len(), 5);
+        assert_eq!(argv[4][1..3], ["testdb", "template"]);
         rt.execs.lock().unwrap().remove(0);
         assert_eq!(argv[0], vec!["bash", "-c", CONFIGURE_SCRIPT]);
         assert_eq!(
             argv[1][..6],
             ["bash", "-c", "exec \"$0\" \"$@\"", &format!("{}/bin/ctrl", rel()), "suspend", "spira-loom"]
         );
-        assert_eq!(argv[2][5], "spira-watch-queue-watch");
-        assert_eq!(argv[3][5], "spira-call");
+        assert_eq!(argv[2][5], "spira-call");
         assert_eq!(
-            argv[4],
+            argv[3],
             vec![format!("{}/bin/units-install", rel()).as_str(), "abc123"]
         );
         let execs = rt.execs.lock().unwrap();
-        for r in execs.iter().take(5) {
+        for r in execs.iter().take(4) {
             assert_eq!(r.user.as_deref(), Some("spirauser"));
             assert_eq!(r.env_value("SPIRA_RELEASE"), Some(rel().as_str()));
             assert_eq!(
@@ -1724,14 +1713,14 @@ mod tests {
             Some(format!("{}/spira", rel()).as_str())
         );
         assert_eq!(
-            execs[4].env_value("SPIRA_PROD"),
+            execs[3].env_value("SPIRA_PROD"),
             Some(format!("{}/spira", rel()).as_str()),
             "units render against the staged release's root, which has bin/"
         );
         assert_eq!(execs[0].env_value("CONFIGURE_DOLT_DATA"), Some(""));
-        assert_eq!(execs[4].env_value("SPIRA_INSTALL_FORCE"), Some("1"));
+        assert_eq!(execs[3].env_value("SPIRA_INSTALL_FORCE"), Some("1"));
         assert_eq!(
-            execs[4].env_value("SPIRA_RUN"),
+            execs[3].env_value("SPIRA_RUN"),
             Some(run().as_str())
         );
     }
@@ -1821,7 +1810,7 @@ mod tests {
         s.setup_deadline = Some(cut);
         let got = run_setup(&s, Provision::Install, &["jq", "dolt"]).unwrap();
         assert_eq!(*rt.plans.lock().unwrap(), 1, "one podman exec for every setup step");
-        assert_eq!(rt.exec_argv().len(), 9, "stage, configure, 3 suspends, install, 2 checks, template");
+        assert_eq!(rt.exec_argv().len(), 8, "stage, configure, 2 suspends, install, 2 checks, template");
         for r in rt.execs.lock().unwrap().iter() {
             assert_eq!(r.user.as_deref(), Some(SPIRA_USER));
             assert_eq!(r.deadline, Some(cut));

@@ -184,7 +184,7 @@ about which release they name.
 (`$SPIRA_UNIT_DIR`, else `$XDG_CONFIG_HOME/systemd/user`) that maps back to a template in
 the new release's `systemd/`: a shared unit by its own name (`concierge.service`); a
 per-instance unit `spira-<x>-<instance>.<service|timer>` to `spira-<x>.<service|timer>`; a
-watcher `spira-watch-<name>-<instance>.service` to `spira-watch@.service`. Masked units
+subscriber's `spira-sub-<name>-<instance>.service` to `spira-sub@.service`. Masked units
 (symlinks) and units with no template are not touched. Installing a unit for the first time
 and removing a retired one remain `systemd/install.sh`'s job; activation re-renders what
 is installed. (Decided in sp-gkfg1, queue/DESIGN.md §8 D13: which units a host runs is host
@@ -192,7 +192,7 @@ policy with one reader, units.sh; a unit a release adds or retires is a design c
 cutover steps run install.sh.)
 
 **Render.** `systemd/render.py`'s rules, in Rust: every `@KEY@` is replaced; `%i` becomes
-the watcher name; a `spira-*.timer`'s `Unit=spira-<x>.service` gains the instance suffix;
+the instance name; a `spira-*.timer`'s `Unit=spira-<x>.service` gains the instance suffix;
 the output is compared and written with exactly one trailing newline (what `install.sh` and
 `unit-ensure.sh` write). Release keys come from the release: `SPIRA_HOME` and `SPIRA_PROD`
 are `<rel>/spira`, `SPIRA_PROD_ROOT`, `SPIRA_REPO` and `SPIRA_RELEASE` are `<rel>` (every

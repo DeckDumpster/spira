@@ -443,8 +443,8 @@ mod tests {
     #[test_id(tuii4po)]
     #[test]
     fn the_unit_name_is_the_one_the_manifest_ships() {
-        let inputs = install::manifest::Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec![]) };
-        let m = install::manifest::build(&inputs).unwrap();
+        let inputs = install::manifest::Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false };
+        let m = install::manifest::build(&inputs);
         assert!(m.units.iter().any(|u| install::manifest::inst_name(&u.name, "prod") == SERVICE), "{SERVICE} is not in the manifest");
     }
 

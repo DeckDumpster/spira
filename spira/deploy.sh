@@ -477,13 +477,11 @@ _render_release_units() {
 # that predates the launcher-PATH invariant (sp-gypjk: the launcher's bin/ and spira/ come
 # first and are never rewritten) can instead OVERWRITE $PATH wholesale, and every bare-name
 # call this process makes for the rest of its life — doctor, skew — then resolves
-# through whatever the box happens to fall back to, not the release under test. Health-
-# checking then judged a manifest that was never the one just activated: a release that
-# added spira-watch-inbox-keeper/pr-notify/publish-backlog read back as ORPHANS with "no
-# daemon row in the manifest", and a good upgrade rolled itself back (acceptance phase B,
-# sp-r15cf). $_spira_orig_env is the environment as invoked, captured before ANY conf.sh —
-# predecessor's or this one's — had a chance to touch PATH, so re-pinning under it here
-# finds the release actually activated regardless of what ran this deploy.
+# through whatever the box happens to fall back to, not the release under test: a health
+# check judging the predecessor's manifest can roll a good upgrade back. $_spira_orig_env is
+# the environment as invoked, captured before ANY conf.sh — predecessor's or this one's —
+# had a chance to touch PATH, so re-pinning under it here finds the release actually
+# activated regardless of what ran this deploy.
 _activated_release_cmd() {
     env -i "${_spira_orig_env[@]}" \
         SPIRA_REPO="$SPIRA_RELEASES/current" \

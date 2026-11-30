@@ -36,7 +36,7 @@ release="${RANGE##*..}"
 marker="first-run [$release]"
 
 inst_name() {
-    case "$1" in spira-watch@.service) printf '%s\n' "$1" ;;
+    case "$1" in *@.service) printf '%s\n' "$1" ;;
         spira-*.service) printf '%s-%s.service\n' "${1%.service}" "$SPIRA_INSTANCE" ;;
         *) printf '%s\n' "$1" ;; esac
 }

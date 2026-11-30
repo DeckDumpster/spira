@@ -48,7 +48,7 @@
 //!
 //! ## Replaces
 //!
-//! - `spira-watch-ci-spill-guard-prod.service` and its watchd row.
+//! - The `ci-spill-guard` watcher row and its unit.
 //! - Children: `bash lib.sh`, `git rev-parse`, `git archive` + `tar`, `mktemp`/`rm -rf`, `awk`.
 //! - Files retired: `run/watchd/ci-spill-guard.{said,health,log,restarts}`, `run/watchd/ci-spill-guard.refs/`.
 //! - Config pinned: the repo map behind `repo_names`/`repo_root`/`spira_landref`.

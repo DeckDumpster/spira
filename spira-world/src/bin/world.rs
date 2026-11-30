@@ -407,26 +407,6 @@ fn cmd_stop(args: &[String]) -> i32 {
         }
     }
 
-    if planes.contains(&Plane::Observability) {
-        let mut units = BTreeSet::new();
-        for l in sysctl::run_lines(&["list-units", "spira-watch@*", "--no-legend"]) {
-            if let Some(u) = sysctl::first_field(&l) {
-                units.insert(u.to_string());
-            }
-        }
-        let sfx = sfx_or_die();
-        for l in sysctl::run_lines(&["list-units", &format!("spira-watch-*{sfx}.service"), "--state=active", "--no-legend"]) {
-            if let Some(u) = sysctl::first_field(&l) {
-                units.insert(u.to_string());
-            }
-        }
-        for u in units {
-            if sysctl::run_ok(&["stop", &u]) {
-                println!("  stopped {u}");
-            }
-        }
-    }
-
     let svc_failed = !sysctl::stop_all(&work_services(&planes), |svc| {
         let ok = sysctl::run_ok(&["stop", svc]);
         if ok {
@@ -519,32 +499,6 @@ fn cmd_start(args: &[String]) -> i32 {
     let mut degraded = Vec::new();
     if planes.contains(&Plane::Work) && !resume_scheduler() {
         degraded.push(format!("the scheduler did not take the resume; check: systemctl --user status spira-runtime{}.service", sfx_or_die()));
-    }
-
-    let sfx = sfx_or_die();
-    let mut watchers = BTreeSet::new();
-    if planes.contains(&Plane::Observability) {
-        for l in sysctl::run_lines(&["list-unit-files", "spira-watch@*", "--no-legend"]) {
-            if let Some(u) = sysctl::first_field(&l) {
-                watchers.insert(u.to_string());
-            }
-        }
-        for l in sysctl::run_lines(&["list-unit-files", &format!("spira-watch-*{sfx}.service"), "--no-legend"]) {
-            if let Some(u) = sysctl::first_field(&l) {
-                watchers.insert(u.to_string());
-            }
-        }
-    }
-    for u in watchers {
-        if sysctl::run(&["show", &u, "-p", "Type", "--value"]) == "oneshot" {
-            continue;
-        }
-        if sysctl::run(&["is-active", &u]) == "active" {
-            continue;
-        }
-        if sysctl::run_ok(&["start", &u]) {
-            println!("  started {u}");
-        }
     }
 
     // A work-plane daemon has no timer to bring it back, and booting while halted leaves it
@@ -1022,7 +976,7 @@ fn cmd_status() -> i32 {
     }
     for line in sysctl::run_lines(&["list-units", "spira-*.service", "--state=active", "--no-legend"]) {
         let Some(svc) = sysctl::first_field(&line) else { continue };
-        if scheduler::is_kept(svc, &sfx) || svc.starts_with("spira-loom") || svc.starts_with("spira-watch@") {
+        if scheduler::is_kept(svc, &sfx) || svc.starts_with("spira-loom") {
             continue;
         }
         println!("  {:<30} {}", svc, sysctl::run(&["is-active", svc]));

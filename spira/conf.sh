@@ -496,19 +496,6 @@ spira_bin_absent() {      # spira_bin_absent <bin> -> what happens on a box with
     SPIRA_HOME="$SPIRA_HOME" spira-config deps absent "$1"
 }
 
-# watch_unit_name <watcher-name> -> the installed systemd unit name for a daemon watcher.
-#
-# MIRRORS inst_watch_name IN systemd/units.sh — one formula, two callers. A watcher named
-# "answers" installs as spira-watch-answers-prod.service (not spira-watch@answers.service,
-# which is the template form and is never instantiated). Querying the template form always
-# returns 'inactive', so a stopped watcher and a running watcher are indistinguishable.
-# Every caller that queries or restarts a watcher unit goes through this function so the two
-# cannot drift.
-#
-# WAVE 4.10 (sp-wqj3o): one-line shim onto `spira-config unit --watch` (pure string
-# formatting in Rust now; see spira-config/src/unit.rs — no systemctl call either side).
-watch_unit_name() { SPIRA_INSTANCE="${SPIRA_INSTANCE:-}" spira-config unit --watch "$1"; }
-
 # spira_unit <base> [service|timer] -> the unit name for this installation.
 # Tries the instance-qualified form first (spira-<base>-<instance>.<type>); if that
 # unit is not loaded (neither enabled nor active), falls back to the plain form.

@@ -86,14 +86,6 @@ pub trait World {
     /// `systemctl --user list-units --state=failed --no-legend --plain <pattern>`.
     /// Err only when the query itself could not run; Ok(unit names) otherwise (empty = none).
     fn systemd_failed_units(&self, pattern: &str) -> Result<Vec<String>, String>;
-    /// `watchd manifest` (the Rust binary, was `watchd.sh`) -> Ok(its stdout) or
-    /// Err(query failed).
-    fn watchd_manifest(&self) -> Result<String, String>;
-    /// `systemctl --user list-unit-files --no-legend --state=enabled <pattern>`. Ok(unit
-    /// names); Err(first output line) only when the manager itself could not be reached
-    /// (distinguishing "no match" — silent, exit 1, Ok(vec![]) — from a real query fault,
-    /// which DOES print something even on a non-zero exit).
-    fn systemd_enabled_unit_files(&self, pattern: &str) -> Result<Vec<String>, String>;
     /// Every installed `spira-*` unit file as (unit, state, ExecStart path),
     /// path empty when none resolves. Err(first output line) when the manager cannot be
     /// queried.

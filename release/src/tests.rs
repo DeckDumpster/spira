@@ -60,7 +60,7 @@ const SVC: &str = "[Service]\nType=simple\nExecStart=@SPIRA_TOOL_BIN@ --serve\nS
 const JOB: &str = "[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/job.sh\n";
 const JOB_TIMER: &str = "[Timer]\nOnCalendar=hourly\nUnit=spira-job.service\n";
 const SHARED: &str = "[Service]\nType=oneshot\nExecStart=@SPIRA_PROD_ROOT@/shared.sh start\n";
-const WATCH: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD@/watchd.sh exec %i\n";
+const SUB: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD@/sub.sh run %i\n";
 
 /// A git that "archives" a small workspace: one binary crate `tool`, unit templates, and the
 /// scripts they run. `extra` adds files; `ancestors` answers is-ancestor.
@@ -110,9 +110,9 @@ impl Git for FakeGit {
         file(&into.join("systemd/spira-job.service"), JOB);
         file(&into.join("systemd/spira-job.timer"), JOB_TIMER);
         file(&into.join("systemd/shared.service"), SHARED);
-        file(&into.join("systemd/spira-watch@.service"), WATCH);
+        file(&into.join("systemd/spira-sub@.service"), SUB);
         exe(&into.join("spira/job.sh"), &format!("#!/bin/sh\n# {sha}\n"));
-        exe(&into.join("spira/watchd.sh"), "#!/bin/sh\n");
+        exe(&into.join("spira/sub.sh"), "#!/bin/sh\n");
         exe(&into.join("shared.sh"), "#!/bin/sh\n");
         std::os::unix::fs::symlink("CLAUDE.md", into.join("AGENTS.md")).unwrap();
         file(&into.join("CLAUDE.md"), "hi\n");
@@ -214,7 +214,7 @@ impl FakeSystemctl {
         let mut s = BTreeMap::new();
         let st = |a: &str, k: &str| UnitState { active: a.into(), result: "success".into(), kind: k.into() };
         s.insert("spira-tool-prod.service".into(), st("active", "simple"));
-        s.insert("spira-watch-pool-prod.service".into(), st("active", "simple"));
+        s.insert("spira-sub-concierge-prod.service".into(), st("active", "simple"));
         s.insert("spira-job-prod.service".into(), st("active", "oneshot"));
         s.insert("shared.service".into(), st("inactive", "oneshot"));
         FakeSystemctl {
@@ -440,12 +440,11 @@ fn pre_activate_env_refuses_a_tail_inside_a_release_or_checkout() {
 #[test_id(tv3ox10)]
 #[test]
 fn installed_units_map_back_to_their_templates() {
-    let t: BTreeSet<String> = ["spira-tool.service", "spira-job.timer", "shared.service", "spira-watch@.service", "spira-sub@.service", "spira-notify.service"].iter().map(|s| s.to_string()).collect();
+    let t: BTreeSet<String> = ["spira-tool.service", "spira-job.timer", "shared.service", "spira-sub@.service", "spira-notify.service"].iter().map(|s| s.to_string()).collect();
     let m = |n: &str| units::template_for(n, &t, "prod").map(|m| (m.template, m.watcher));
     assert_eq!(m("spira-tool-prod.service"), Some(("spira-tool.service".into(), None)));
     assert_eq!(m("spira-job-prod.timer"), Some(("spira-job.timer".into(), None)));
     assert_eq!(m("shared.service"), Some(("shared.service".into(), None)));
-    assert_eq!(m("spira-watch-pool-prod.service"), Some(("spira-watch@.service".into(), Some("pool".into()))));
     assert_eq!(m("spira-notify-prod.service"), Some(("spira-notify.service".into(), None)));
     assert_eq!(m("spira-sub-concierge-prod.service"), Some(("spira-sub@.service".into(), Some("concierge".into()))));
     assert_eq!(m("spira-tool-test.service"), None, "another instance's unit is not ours");
@@ -466,8 +465,8 @@ fn render_names_the_release_and_refuses_what_it_cannot_fill() {
     assert!(out.ends_with("--serve\nStandardOutput=append:run/x/tool.log\n"));
     let t = units::render("spira-job.timer", JOB_TIMER, &rel, &host, None, "prod").unwrap();
     assert!(t.contains("Unit=spira-job-prod.service"), "{t}");
-    let wt = units::render("spira-watch@.service", WATCH, &rel, &host, Some("pool"), "prod").unwrap();
-    assert!(wt.contains("watchd.sh exec pool"));
+    let wt = units::render("spira-sub@.service", SUB, &rel, &host, Some("concierge"), "prod").unwrap();
+    assert!(wt.contains("sub.sh run concierge"));
     let sup = units::render("x.service", "ExecStart=@SPIRA_SUPERVISE_BIN@ @SPIRA_HOME@/c.sh\n", &rel, &host, None, "prod").unwrap();
     // path-ok: a unit rendered against a release names that release's own binary.
     assert!(sup.contains(&format!("{A}/bin/spira-supervise {}/{A}/spira/c.sh", "r/spira-releases")), "{sup}");
