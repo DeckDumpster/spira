@@ -625,6 +625,7 @@ fn stalls_for_landing(at: u64, commit: &'static str, contained: bool, now: u64) 
         &dwell_with_a_landing(at, commit),
         &ancestor,
         3_600,
+        None,
     );
     assert!(snap.readable, "{}", snap.why);
     if !commit.is_empty() {
@@ -677,7 +678,7 @@ fn current_release_published_not_activated() -> (testkit::TempDir, testkit::Temp
 fn stalls_with_current_published_only(at: u64, commit: &'static str, contained: bool, now: u64) -> Vec<String> {
     let (run, rel) = current_release_published_not_activated();
     let ancestor = |_: &str, _: &str| Ok(contained);
-    let snap = observe(run.path(), rel.path(), "spira", &dwell_with_a_landing(at, commit), &ancestor, 3_600);
+    let snap = observe(run.path(), rel.path(), "spira", &dwell_with_a_landing(at, commit), &ancestor, 3_600, None);
     assert!(snap.readable, "{}", snap.why);
     spira_runtime::tasks::e::watch_transitions::stalls(&snap, now, &config()).into_iter().map(|s| s.key()).collect()
 }
@@ -731,7 +732,7 @@ fn the_stall_ages_from_the_oldest_landing_the_release_lacks_not_from_a_contained
             "landed_after": { "spira": [{ "at": new, "commit": "bbbb" }, { "at": old, "commit": "aaaa" }] } }))
     };
     let ancestor = |c: &str, _: &str| Ok(c == "aaaa");
-    let snap = observe(run.path(), rel.path(), "spira", &dwell, &ancestor, 3_600);
+    let snap = observe(run.path(), rel.path(), "spira", &dwell, &ancestor, 3_600, None);
     let keys = |now| -> Vec<String> {
         spira_runtime::tasks::e::watch_transitions::stalls(&snap, now, &config()).into_iter().map(|s| s.key()).collect()
     };
@@ -750,7 +751,7 @@ fn a_release_containing_the_newest_landing_clears_every_landing_without_testing_
             "landed_after": { "spira": [{ "at": new, "commit": "bbbb" }, { "at": old, "commit": "aaaa" }] } }))
     };
     let ancestor = |c: &str, _: &str| Ok(c == "bbbb");
-    let snap = observe(run.path(), rel.path(), "spira", &dwell, &ancestor, 3_600);
+    let snap = observe(run.path(), rel.path(), "spira", &dwell, &ancestor, 3_600, None);
     let found: Vec<String> = spira_runtime::tasks::e::watch_transitions::stalls(&snap, new + 16 * MIN, &config()).into_iter().map(|s| s.key()).collect();
     assert!(!found.iter().any(|k| k.starts_with("LANDED→ACTIVATED")), "{found:?}");
 }
@@ -766,7 +767,7 @@ fn an_old_landing_without_a_commit_is_judged_by_time_while_a_newer_one_is_tested
             "landed_after": { "spira": [{ "at": new, "commit": "bbbb" }, { "at": old, "commit": "" }] } }))
     };
     let ancestor = |c: &str, _: &str| Ok(c == "bbbb");
-    let snap = observe(run.path(), rel.path(), "spira", &dwell, &ancestor, 3_600);
+    let snap = observe(run.path(), rel.path(), "spira", &dwell, &ancestor, 3_600, None);
     let found: Vec<String> = spira_runtime::tasks::e::watch_transitions::stalls(&snap, new + 16 * MIN, &config()).into_iter().map(|s| s.key()).collect();
     assert!(!found.iter().any(|k| k.starts_with("LANDED→ACTIVATED")), "{found:?}");
 }
@@ -777,7 +778,7 @@ fn with_no_current_link_a_landing_is_tested_against_the_newest_activated_release
     let (run, rel) = stale_record_other_release_in_effect();
     std::fs::remove_file(rel.path().join("current")).unwrap();
     let only_recorded = |_: &str, r: &str| -> Result<bool, String> { assert_eq!(r, "a".repeat(40)); Ok(false) };
-    let snap = observe(run.path(), rel.path(), "spira", &dwell_with_a_landing(1_000, LANDED), &only_recorded, 3_600);
+    let snap = observe(run.path(), rel.path(), "spira", &dwell_with_a_landing(1_000, LANDED), &only_recorded, 3_600, None);
     assert!(snap.readable, "{}", snap.why);
     let found: Vec<String> = spira_runtime::tasks::e::watch_transitions::stalls(&snap, 1_000 + 16 * MIN, &config()).into_iter().map(|s| s.key()).collect();
     assert!(found.contains(&"LANDED→ACTIVATED spira".to_string()), "{found:?}");
@@ -787,7 +788,7 @@ fn with_no_current_link_a_landing_is_tested_against_the_newest_activated_release
 #[test]
 fn a_landing_whose_ancestry_cannot_be_tested_pages_its_edge_and_leaves_the_rest_watched() {
     let (run, rel) = stale_record_other_release_in_effect();
-    let snap = observe(run.path(), rel.path(), "spira", &dwell_with_a_landing(1_000, LANDED), &|_, _| Err("bad object".into()), 3_600);
+    let snap = observe(run.path(), rel.path(), "spira", &dwell_with_a_landing(1_000, LANDED), &|_, _| Err("bad object".into()), 3_600, None);
     assert!(snap.readable, "one edge's failed test must not blind the others: {}", snap.why);
     let found: Vec<String> = spira_runtime::tasks::e::watch_transitions::stalls(&snap, 1_000 + 16 * MIN, &config()).into_iter().map(|s| s.key()).collect();
     assert!(found.contains(&"LANDED→ACTIVATED spira".to_string()), "{found:?}");
@@ -966,7 +967,7 @@ fn landing_stalls(l: &Lineage, at: u64, commit: &str, now: u64) -> Vec<String> {
         Ok(serde_json::json!({ "beads": [], "horizon": 0, "last": { "spira": { "Delivered": at } }, "landed_after": landed }))
     };
     let ancestor = repo_ancestor(&l.map, "spira");
-    let snap = observe(l.run.path(), l.rel.path(), "spira", &dwell, &ancestor, 3_600);
+    let snap = observe(l.run.path(), l.rel.path(), "spira", &dwell, &ancestor, 3_600, None);
     assert!(snap.readable, "{}", snap.why);
     spira_runtime::tasks::e::watch_transitions::stalls(&snap, now, &config()).into_iter().map(|s| s.key()).collect()
 }
@@ -1254,23 +1255,25 @@ fn the_task_pulse_window_is_the_task_bound_not_the_round_heartbeat_bound() {
     assert!(spira_runtime::tasks::e::watch_transitions::stalls(&s, now, &cfg).iter().all(|x| x.edge != "ASK→ANSWERED"));
 }
 
-#[test_id(to62pyd)]
+#[test_id(t5pw71e)]
 #[test]
-fn an_observe_reads_each_owner_task_pulse_from_the_run_dir() {
+fn an_observe_reads_each_owner_task_pulse_from_the_scheduler_status() {
     let lc = |_: &[&str]| Ok(serde_json::json!({ "beads": [], "horizon": 0, "last": {}, "landed_after": {} }));
     let ancestor = |_: &str, _: &str| Ok(true);
     let (rec, rel) = stale_record_other_release_in_effect();
-    let before = observe(rec.path(), rel.path(), "spira", &lc, &ancestor, 3_600);
-    assert!(before.readable, "{}", before.why);
+    let owners = |status: Option<&str>| {
+        let snap = observe(rec.path(), rel.path(), "spira", &lc, &ancestor, 3_600, status);
+        assert!(snap.readable, "{}", snap.why);
+        snap.owners
+    };
+    let reply = |observed_at: Option<u64>| {
+        let tasks: Vec<_> = TASK_OWNERS.iter().map(|(_, task)| serde_json::json!({ "name": task, "observed_at": observed_at })).collect();
+        serde_json::json!({ "at": 1_000, "tasks": tasks }).to_string()
+    };
     for (edge, _) in TASK_OWNERS {
-        assert_eq!(before.owners[edge].beat, None, "{edge}: nothing stamped yet");
-    }
-    for (_, task) in TASK_OWNERS {
-        spira_config::ticked::stamp(rec.path(), task);
-    }
-    let after = observe(rec.path(), rel.path(), "spira", &lc, &ancestor, 3_600);
-    for (edge, _) in TASK_OWNERS {
-        assert!(after.owners[edge].beat.is_some(), "{edge}: stamped");
+        assert_eq!(owners(None)[edge].beat, None, "{edge}: no scheduler to ask");
+        assert_eq!(owners(Some(&reply(None)))[edge].beat, None, "{edge}: never observed");
+        assert!(owners(Some(&reply(Some(1_000))))[edge].beat.is_some(), "{edge}: observed");
     }
 }
 

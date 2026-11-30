@@ -295,7 +295,7 @@ fn main() {
                 check::warn(&format!("FATAL cannot read {f}: {e}"));
                 std::process::exit(1);
             }
-            check::from_tsv(&cfg, &text)
+            check::Classified { scheduler: spira_config::ticked::status().ok(), ..check::from_tsv(&cfg, &text) }
         }
         None => match check::classify_live(&cfg, &|labels, excl| probe::ready(&cfg, labels, excl)) {
             Ok(c) => c,

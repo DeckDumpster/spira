@@ -120,6 +120,7 @@ fn boot_retry(s: &Settings, bound: Duration) -> runtime::engine::BootRetry {
 
 /// `bound` is how long the journal may stay unanswered before the open gives up.
 pub fn open_engine(s: &Settings, journal: Arc<dyn Journal>, clock: Arc<dyn runtime::ports::Clock>, marker: Arc<dyn Marker>, sink: Arc<dyn WideSink>, extra: Vec<Registration>, bound: Duration) -> runtime::Result<Engine> {
+    remove_pulse_files(&s.run_dir);
     let mut regs = registrations(s);
     regs.extend(extra);
     let mut engine = Engine::open_with(journal, clock, regs, 0, boot_retry(s, bound))?;
@@ -193,6 +194,16 @@ impl Journal for Overheard {
 
 /// The installed store views, the table of the revision applied to them, and the store's socket.
 pub type StoreViews = (Arc<store_view::Projection>, Arc<store::ChangeTable>, std::path::PathBuf);
+
+/// Removes the per-task pulse files an older release left; nothing writes them now.
+fn remove_pulse_files(run_dir: &std::path::Path) {
+    let dir = run_dir.join("task-ticked");
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("{}", stamped(&format!("spira-runtime: cannot remove {}: {e}", dir.display())));
+        }
+    }
+}
 
 /// Everything that must finish before the dispatch loop can start. The journal is asked for at
 /// most half of `deadline`, so a store that cannot tell is reported here with time left to print it.
@@ -463,14 +474,6 @@ impl Effects {
     }
 }
 
-/// An observe that answered is a tick; one that failed is not, so a task whose observe errors
-/// every time goes quiet to whoever reads the stamp.
-fn stamp_answered_probe(run_dir: &std::path::Path, effect: &str, answered: &Result<String, String>) {
-    if let (Ok(_), Some(task)) = (answered, spira_config::ticked::task_of_probe(effect)) {
-        spira_config::ticked::stamp(run_dir, task);
-    }
-}
-
 #[cfg(test)]
 mod remedy_note_tests {
     use super::*;
@@ -559,24 +562,6 @@ mod operator_note_tests {
     }
 }
 
-#[cfg(test)]
-mod probe_stamp_tests {
-    use super::stamp_answered_probe;
-
-    #[test_id(t1oc6ke)]
-    #[test]
-    fn an_observe_that_answers_stamps_its_task_and_one_that_errs_or_is_no_probe_does_not() {
-        let run = testkit::TempDir::new("probe-stamp");
-        stamp_answered_probe(&run, "batcher.local.observe", &Err("store down".into()));
-        stamp_answered_probe(&run, "batcher.local.land", &Ok("{}".into()));
-        assert_eq!(spira_config::ticked::quiet_secs(&run, "batcher.local"), None);
-        for task in ["batcher.local", "gate.worker"] {
-            stamp_answered_probe(&run, &format!("{task}.observe"), &Ok("{}".into()));
-            assert!(spira_config::ticked::path(&run, task).exists(), "{task}");
-        }
-    }
-}
-
 /// Runs one named effect: `(effects, idempotency key, spec)`.
 pub type Runner = fn(&Effects, &str, &EffectSpec) -> Result<String, String>;
 
@@ -587,12 +572,10 @@ fn routes() -> &'static std::collections::BTreeMap<&'static str, Runner> {
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
-        let answered = match routes().get(spec.name.as_str()) {
+        match routes().get(spec.name.as_str()) {
             Some(runner) => runner(self, key, spec),
             None => Err(format!("no runner for effect {}", spec.name)),
-        };
-        stamp_answered_probe(&self.world.run_dir, &spec.name, &answered);
-        answered
+        }
     }
 
     fn run_for_task(&self, task: &str, key: &str, spec: &EffectSpec) -> Result<String, String> {

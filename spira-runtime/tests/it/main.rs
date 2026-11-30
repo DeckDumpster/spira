@@ -35,6 +35,7 @@ mod cr_cadence_restart;
 mod effects_runnable;
 mod idle_hour;
 mod no_fork_edges_ops;
+mod no_pulse_files;
 mod no_spawn;
 mod pinned_settings_env;
 mod pr_notify_parity;
