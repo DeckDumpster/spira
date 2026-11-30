@@ -72,6 +72,7 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
     pass(now, repo, db, home_repo, incident_sh, run_dir, bdi, &units);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg, units: &dyn Fn() -> Probe) {
     if !incident::is_usable(incident_sh) {
         log("watchtower: drift-check skipped — incident.sh not readable");
