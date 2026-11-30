@@ -1227,6 +1227,34 @@ mod tests {
         }
     }
 
+    #[test_id(tfumwz8)]
+    #[test]
+    fn an_item_superseded_through_an_item_off_the_issue_is_counted_once_while_in_flight() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-supersede-off-issue-flight");
+        let (w, gh, mail) = (World::default(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-x", "", "");
+        w.bead("sp-x", "", "SUPERSEDED", "sp-c", "", "");
+        w.bead("sp-c", SHARED, "CERTIFIED", "", "", "");
+        w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "moot: the exporter was removed");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let part = "No longer applicable: the exporter was removed\n\n1 of 2 items settled; this issue closes when the rest settle.";
+        assert_eq!(bodies(&gh), [part]);
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+    }
+
+    #[test_id(tlqy9ij)]
+    #[test]
+    fn a_supersede_cycle_off_the_issue_ends_the_walk() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-supersede-off-issue-cycle");
+        let (w, gh, mail) = (World::default(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-x", "", "");
+        w.bead("sp-x", "", "SUPERSEDED", "sp-y", "", "");
+        w.bead("sp-y", "", "SUPERSEDED", "sp-x", "", "");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(mail.sent.borrow().len(), 1, "{:?}", mail.sent.borrow());
+        assert!(gh.comments.borrow().is_empty() && gh.closes.borrow().is_empty());
+    }
+
     #[test_id(thwyhtf)]
     #[test]
     fn drops_that_no_supersede_joins_each_post_their_own_comment() {
