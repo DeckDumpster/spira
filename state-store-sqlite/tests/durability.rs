@@ -879,6 +879,7 @@ fn an_idle_store_takes_no_second_snapshot_at_the_same_revision_and_another_histo
     );
     put(&c, "k", Object::new(json!(2)), "2");
     assert!(tick(&mut s).snapshot.is_some());
+    assert_eq!(copies.load(std::sync::atomic::Ordering::SeqCst), 1, "the counter sees a copy");
 
     let other = open(&dir.path().join("restored.db"));
     let err = Shipper::open(

@@ -146,10 +146,20 @@ mod idle {
             assert_eq!(code, 0, "{argv:?}: {out}");
         }
 
-        /// Audited commits the folds count: a claim, a submit and a refused claim.
+        /// Audited commits the folds count: a claim and a refused claim.
         fn busy(&self, id: &str, now: i64) {
             self.run(&["create-bead", id, "--repo", "spira", "--ready"], now);
             self.run(&["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#], now);
+            let again: Vec<String> = ["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "u", "--kind", r#"{"Claim":{"holder":"dwarf-2","lease_until":1767229200}}"#].map(String::from).to_vec();
+            let request = crate::control::served::request_id();
+            let (code, out) = crate::control::state::run(&self.store, &again, &crate::control::state::Call { now, request: &request, inputs: &crate::control::claimable::FIXED });
+            assert_eq!(code, crate::REFUSED, "{out}");
+        }
+
+        /// The rows under a tally's prefix, its cursor aside.
+        fn tallied(&self, prefix: &str) -> usize {
+            let held = self.store.contract().list(&[prefix], &state_store::Selector::Everything).unwrap().0;
+            held.iter().filter(|i| !i.key.ends_with("/cursor")).count()
         }
 
         fn sweep(&self, now: i64) {
@@ -162,6 +172,21 @@ mod idle {
 
         fn head(&self) -> u64 {
             self.store.contract().head().unwrap()
+        }
+
+        /// A mending row a mender picks up, due `secs` after `AT`.
+        fn mending(&self, secs: &str) {
+            let tip = "1".repeat(40);
+            let run = |argv: &[&str]| self.run(argv, AT);
+            run(&["create-bead", "sp-m", "--repo", "spira", "--ready"]);
+            run(&["event", "bead", "sp-m", "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
+            run(&["event", "bead", "sp-m", "--expect", "WORKING", "--version", "1", "--actor", "t", "--kind", &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#)]);
+            run(&["cut", "b-1", "--repo", "spira", "--head", "H", "--base", "B", "--members", &format!("sp-m:{tip}"), "--actor", "t"]);
+            let round = |expect: &str, v: u64, kind: &str| run(&["event", "batch", "b-1", "--expect", expect, "--version", &v.to_string(), "--actor", "t", "--kind", kind]);
+            round("OPEN", 1, r#"{"PassStarted":{"n":1,"head":"H"}}"#);
+            round("CI_RUNNING", 2, r#"{"SuitesStarted":{"n":1}}"#);
+            round("CI_RUNNING", 3, r#"{"Failed":{"suite":"test-a.sh","n":1}}"#);
+            run(&["mending", "pickup", "b-1", "--pass", "1", "--suite", "test-a.sh", "--deadline-secs", secs, "--actor", "mender"]);
         }
     }
 
@@ -208,16 +233,13 @@ mod idle {
         rig.sweep(AT + 5);
         rig.sweep(AT + 10);
         rig.calls();
-        let minutes = || {
-            let held = rig.store.contract().list(&[crate::control::keys::EDGES], &state_store::Selector::Everything).unwrap().0;
-            held.iter().filter(|i| i.key != crate::control::keys::EDGES_CURSOR).count()
-        };
-        assert!(minutes() > 0, "there is a minute to age out");
+        let held = || [crate::control::keys::EDGES, crate::control::keys::REFUSALS].map(|p| rig.tallied(p));
+        assert!(held().iter().all(|n| *n > 0), "there are minutes to age out: {:?}", held());
         rig.calls();
         rig.sweep(AT + DAY - 60);
         assert_eq!(rig.calls(), vec![], "nothing is due inside the day");
         rig.sweep(AT + DAY + 120);
-        assert_eq!(minutes(), 0);
+        assert_eq!(held(), [0, 0]);
         rig.sweep(AT + DAY + 125);
         rig.calls();
         rig.sweep(AT + DAY + 130);
@@ -228,17 +250,7 @@ mod idle {
     #[test]
     fn the_mending_sweep_asks_nothing_until_its_earliest_deadline_and_then_expires_the_row() {
         let rig = Rig::new();
-        let tip = "1".repeat(40);
-        let run = |argv: &[&str]| rig.run(argv, AT);
-        run(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
-        run(&["event", "bead", "sp-a", "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
-        run(&["event", "bead", "sp-a", "--expect", "WORKING", "--version", "1", "--actor", "t", "--kind", &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#)]);
-        run(&["cut", "b-1", "--repo", "spira", "--head", "H", "--base", "B", "--members", &format!("sp-a:{tip}"), "--actor", "t"]);
-        let round = |expect: &str, v: u64, kind: &str| run(&["event", "batch", "b-1", "--expect", expect, "--version", &v.to_string(), "--actor", "t", "--kind", kind]);
-        round("OPEN", 1, r#"{"PassStarted":{"n":1,"head":"H"}}"#);
-        round("CI_RUNNING", 2, r#"{"SuitesStarted":{"n":1}}"#);
-        round("CI_RUNNING", 3, r#"{"Failed":{"suite":"test-a.sh","n":1}}"#);
-        run(&["mending", "pickup", "b-1", "--pass", "1", "--suite", "test-a.sh", "--deadline-secs", "60", "--actor", "mender"]);
+        rig.mending("60");
         let sweep = |now| super::super::store_sweep(&rig.store, now);
         rig.calls();
         assert_eq!(sweep(AT + 5), Ok(0));
@@ -248,6 +260,46 @@ mod idle {
         rig.clock.advance(61_000);
         assert_eq!(sweep(AT + 61), Ok(1));
         assert_eq!(rig.store.mending("b-1", 1, "test-a.sh").unwrap().unwrap().row.state.as_str(), "RETURNED");
+    }
+
+    #[test_id(tlhio17)]
+    #[test]
+    fn a_pickup_after_a_sweep_that_found_no_deadline_is_expired_when_it_falls_due() {
+        let rig = Rig::new();
+        assert_eq!(super::super::store_sweep(&rig.store, AT), Ok(0));
+        rig.mending("60");
+        assert_eq!(super::super::store_sweep(&rig.store, AT + 5), Ok(0));
+        assert_eq!(super::super::store_sweep(&rig.store, AT + 61), Ok(1));
+    }
+
+    #[test_id(ti7nxs3)]
+    #[test]
+    fn a_cursor_with_nothing_to_write_is_stored_once_it_runs_a_page_ahead() {
+        const PAGE: usize = 5;
+        let rig = Rig::new();
+        let s = &rig.store;
+        use crate::control::keys;
+        let folds: [(&str, &dyn Fn(usize)); 4] = [
+            (keys::STAYS_CURSOR, &|page| drop(s.fold_stays(AT, page).unwrap())),
+            (keys::EDGES_CURSOR, &|page| drop(s.fold_edges(AT, page).unwrap())),
+            (keys::REFUSALS_CURSOR, &|page| drop(s.fold_refusals(AT, page).unwrap())),
+            (keys::LANDED_CURSOR, &|page| drop(s.fold_landed(AT, page).unwrap())),
+        ];
+        for (key, fold) in folds {
+            let stored = || s.contract().get(key).unwrap().unwrap().value.data["rev"].as_u64().unwrap();
+            fold(1_000);
+            let first = stored();
+            let written: Vec<u64> = (0..PAGE - 1)
+                .map(|n| {
+                    let put = state_store::Txn::new().put(&format!("unrelated/{key}/{n}"), state_store::Object::new(serde_json::json!(1)));
+                    s.contract().txn(&put, &state_store::Request::new(&format!("{key}-{n}"), "t", "t")).unwrap();
+                    fold(PAGE);
+                    stored()
+                })
+                .collect();
+            assert_eq!(written[..PAGE - 2], [first; PAGE - 2], "{key}: nothing is written inside a page");
+            assert_eq!(written[PAGE - 2], rig.head() - 1, "{key}: written once a page ahead");
+        }
     }
 }
 

@@ -83,13 +83,9 @@ impl<B: Backend> Store<B> {
         if self.idle.mending_waits(head, now) {
             return Ok(false);
         }
-        let next = self
-            .live_mendings()?
-            .iter()
-            .filter(|m| m.row.state == MendingState::Mending && m.row.awaiting_ask.is_none())
-            .filter_map(|m| m.row.deadline)
-            .min();
-        let overdue = next.is_some_and(|d| d <= now);
+        let rows = self.live_mendings()?;
+        let next = rows.iter().filter_map(|m| m.row.live_deadline()).min();
+        let overdue = rows.iter().any(|m| m.row.overdue(now));
         // An overdue row is not remembered: an expiry that fails is tried again next turn.
         if !overdue {
             self.idle.mending_read(head, next);

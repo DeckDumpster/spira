@@ -285,7 +285,8 @@ pub struct SideRow<'a> {
 
 fn span_of(conn: &Connection) -> Result<Option<(u64, u64)>> {
     let (first, last): (Option<i64>, Option<i64>) = conn
-        .query_row("SELECT (SELECT min(main) FROM rows), (SELECT max(main) FROM rows)", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .prepare_cached("SELECT (SELECT min(main) FROM rows), (SELECT max(main) FROM rows)")
+        .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
         .map_err(db)?;
     Ok(first.zip(last).map(|(a, b)| (u64::try_from(a).unwrap_or(0), u64::try_from(b).unwrap_or(0))))
 }

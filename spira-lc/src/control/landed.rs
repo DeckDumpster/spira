@@ -36,8 +36,8 @@ fn expires_at(at: i64) -> i64 {
 }
 
 impl<B: Backend> Store<B> {
-    fn landed_cursor(&self) -> Result<Option<(Cursor, state_store::Rev)>> {
-        Ok(self.contract().get(keys::LANDED_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.mod_rev))))
+    fn landed_cursor(&self) -> Result<Option<(Cursor, Object)>> {
+        Ok(self.contract().get(keys::LANDED_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
     }
 
     /// Folds the landings of at most `max_revs` revisions past the cursor into the list and
@@ -59,7 +59,7 @@ impl<B: Backend> Store<B> {
         };
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
         let mut done = Folded { revs: page.len(), ..Folded::default() };
-        let mut t = Txn::new().when(Compare::ModRev(keys::LANDED_CURSOR.into(), guard));
+        let mut t = Txn::new().when(Compare::Value(keys::LANDED_CURSOR.into(), guard.clone()));
         let mut first_new = None::<i64>;
         for item in &page {
             for a in branch(item) {
@@ -83,16 +83,16 @@ impl<B: Backend> Store<B> {
         cursor.rev = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) };
         let filling = cursor.rev < cursor.fill_to;
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
-        if let Some(guard) = guard.filter(|_| done.landed == 0 && done.expired == 0 && page.len() < max_revs && !filling && !lags) {
+        if let Some(guard) = guard.clone().filter(|_| done.landed == 0 && done.expired == 0 && page.len() < max_revs && !filling && !lags) {
             self.idle.landed.keep(Mark { cursor, guard, stored, due });
             return Ok(done);
         }
-        t = t.put(keys::LANDED_CURSOR, Object::new(json!({ "rev": cursor.rev, "filled_from": cursor.filled_from, "fill_to": cursor.fill_to })));
-        let req = Request::new(&format!("landed-{}-{}", guard.map_or(0, |g| g.main), cursor.rev), "spira-lc.landed", "fold-landed");
+        t = t.put(keys::LANDED_CURSOR, Object::new(cursor.stored()));
+        let req = Request::new(&format!("landed-{}-{}", stored, cursor.rev), "spira-lc.landed", "fold-landed");
         let result = self.contract().txn(&t, &req)?;
         done.committed = result.succeeded;
         if done.committed {
-            self.fold_committed(&self.idle.landed, result.rev, due, Self::landed_cursor)?;
+            self.fold_committed(&self.idle.landed, result.rev, cursor, due);
         }
         Ok(done)
     }

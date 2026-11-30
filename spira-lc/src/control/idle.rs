@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use state_store::Rev;
+use state_store::Object;
 
 use super::stays::Cursor;
 
@@ -24,8 +24,8 @@ struct Own {
 #[derive(Clone)]
 pub(super) struct Mark {
     pub cursor: Cursor,
-    /// The stored cursor's revision, which a fold's txn compares.
-    pub guard: Rev,
+    /// The stored cursor row, which a fold's txn compares.
+    pub guard: Object,
     /// The revision the stored cursor says, which `cursor.rev` runs ahead of while there is
     /// nothing to write.
     pub stored: u64,

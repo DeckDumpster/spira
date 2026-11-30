@@ -89,9 +89,13 @@ impl MendingRow {
         key(&self.batch_id, self.pass, &self.suite)
     }
 
-    /// Only a MENDING row carries a deadline that can be overdue; WAITING has none.
+    /// The deadline running on this row. Only a MENDING row not waiting on an ask has one.
+    pub fn live_deadline(&self) -> Option<i64> {
+        self.deadline.filter(|_| self.state == MendingState::Mending && self.awaiting_ask.is_none())
+    }
+
     pub fn overdue(&self, now: i64) -> bool {
-        self.state == MendingState::Mending && self.awaiting_ask.is_none() && self.deadline.is_some_and(|d| now >= d)
+        self.live_deadline().is_some_and(|d| now >= d)
     }
 }
 

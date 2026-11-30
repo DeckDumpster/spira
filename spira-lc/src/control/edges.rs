@@ -100,11 +100,11 @@ impl<B: Backend> Store<B> {
         Ok((stale, next))
     }
 
-    fn edges_cursor(&self) -> Result<Option<(Cursor, state_store::Rev)>> {
+    fn edges_cursor(&self) -> Result<Option<(Cursor, Object)>> {
         Ok(self
             .contract()
             .get(keys::EDGES_CURSOR)?
-            .and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.mod_rev))))
+            .and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
     }
 
     /// Folds the edges of at most `max_revs` revisions past the cursor into the tally, in one txn
@@ -198,11 +198,11 @@ impl<B: Backend> Store<B> {
         let (stale, due) = self.stale_minutes(keys::EDGES, minute_of, now, floor, held_due, head)?;
         let due = due.into_iter().chain(minutes.keys().map(|m| expires_at(*m))).min();
         let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
-        if let Some(guard) = guard.filter(|_| done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() && !lags) {
+        if let Some(guard) = guard.clone().filter(|_| done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() && !lags) {
             self.idle.edges.keep(Mark { cursor, guard, stored, due });
             return Ok((done, false));
         }
-        let mut t = Txn::new().when(Compare::ModRev(keys::EDGES_CURSOR.into(), guard));
+        let mut t = Txn::new().when(Compare::Value(keys::EDGES_CURSOR.into(), guard));
         for (minute, m) in &minutes {
             t = t.put(&keys::edge_minute(*minute), Object::new(stored_minute(m)));
         }
@@ -211,14 +211,14 @@ impl<B: Backend> Store<B> {
         }
         t = t.put(keys::EDGES_CURSOR, Object::new(cursor.stored()));
         let req = Request::new(
-            &format!("edges-{}-{}", guard.map_or(0, |g| g.main), cursor.rev),
+            &format!("edges-{}-{}", stored, cursor.rev),
             "spira-lc.edges",
             "fold-edges",
         );
         let result = self.contract().txn(&t, &req)?;
         done.committed = result.succeeded;
         if done.committed {
-            self.fold_committed(&self.idle.edges, result.rev, due, Self::edges_cursor)?;
+            self.fold_committed(&self.idle.edges, result.rev, cursor, due);
         }
         Ok((done, capped))
     }
