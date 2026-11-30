@@ -22,7 +22,7 @@
 //!
 //! ## Observe
 //!
-//! `queue.step.observe{repo}` → `Snapshot{mode, lc_ok, open_batch?, publish_rec?, pr_state, check, base_sha, lock_skips, provisional_reds}`:
+//! `queue.step.observe{repo}` → `Snapshot{mode, lc_ok, open_batch?, publish_rec?, pr_state, check, base_sha, lock_skips, provisional_reds, batches_on_store}`:
 //!
 //! - repo list and per-repo settings: `Settings` (S10) replacing `Lib::repos` (`real.rs:614`) and the
 //!   `bash lib.sh` `Op::Context` fork (`real.rs:515`, keys in `seam.rs:54-80`).
@@ -59,6 +59,7 @@
 //! | Observing | check `harness_fault` | Settling | `queue.step.rerun` or `queue.step.notify` |
 //! | Observing | PR `closed`/`merged` | Settling | `queue.step.reconcile` (`ops/reconcile.rs:22`) |
 //! | Observing | the flip rerun's check ([`Flip::VerdictPass`]) | Waiting | `queue.step.reconcile` (`queue verdict`), anew each tick |
+//! | Observing | batcher-owned record with no PR, batches on the store | Waiting | `queue.step.sweep`, anew each tick |
 //! | Pushing | `effect.succeeded` | Landing | `queue.step.land` |
 //! | Pushing | `effect.failed` | Idle | `queue.step.notify` (ff refused, `:301-311`) |
 //! | Pushing | `effect.timed_out`, lost at a restart | Pushing | `queue.step.push`, the same input |
@@ -338,6 +339,9 @@ pub struct Snapshot {
     pub repos: BTreeMap<String, Repo>,
     /// The world is RUNNING; otherwise every repo's pass refuses.
     pub world_running: bool,
+    /// The batch machine is on the control store; `batch sweep` refuses otherwise.
+    #[serde(default)]
+    pub batches_on_store: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -367,6 +371,8 @@ pub enum Trigger {
     PrClosedOrMerged,
     /// The flip rerun hands this check to the queue's verdict pass.
     FlipDue,
+    /// A batcher-owned record on the store with no PR: a `batch open` cut short.
+    OpeningNoPr,
     EffectSucceeded,
     EffectFailed,
     JudgementRanOk,
@@ -395,6 +401,8 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Observing, Trigger::PrClosedOrMerged, State::Settling),
     // Never settled: the batch stays open and the next tick observes it again.
     (State::Observing, Trigger::FlipDue, State::Waiting),
+    // Never settled either: a sweep inside the lease TTL leaves the record for a later one.
+    (State::Observing, Trigger::OpeningNoPr, State::Waiting),
     (State::Observing, Trigger::Nothing, State::Idle),
     (State::Pushing, Trigger::EffectSucceeded, State::Landing),
     (State::Pushing, Trigger::EffectFailed, State::Idle),
@@ -628,7 +636,7 @@ impl Machine<'_> {
         }
     }
 
-    fn observe(&mut self, policy: &Policy, repo: &Repo) {
+    fn observe(&mut self, policy: &Policy, repo: &Repo, batches_on_store: bool) {
         if self.rc.state == State::Judging {
             // The leg's end arrives as its own `unit.ran` (`on_ran`); none by the cap is a failure.
             if self.now_ms.saturating_sub(self.rc.leg_at_ms) > JUDGEMENT_CAP_MS {
@@ -685,6 +693,13 @@ impl Machine<'_> {
         if ended {
             self.go(Trigger::PrClosedOrMerged);
             self.acts.push(Step { key: b.id.clone(), ..at }.act(RECONCILE));
+            return;
+        }
+        if b.batcher_owned && b.pr.is_none() && batches_on_store {
+            self.go(Trigger::OpeningNoPr);
+            self.acts.push(Step { key: format!("{}/opening/{}", self.repo, self.now_ms), ..at }.act(SWEEP));
+            self.rc.batch = None;
+            self.rc.last_check = repo.check;
             return;
         }
         match repo.check {
@@ -816,7 +831,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
     }
     for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
         let mut m = Machine { repo: name, mode: repo.mode.clone(), rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now_ms };
-        m.observe(policy, repo);
+        m.observe(policy, repo, snap.batches_on_store);
         let red = m.publish_red(repo);
         let before = next.clone();
         store(&mut next, name, m.rc);
@@ -1008,7 +1023,7 @@ pub mod edge {
             Some(held) => held.rows(&store_view::RowQuery { states: &["IN_DELIVERY"], ..Default::default() }).is_some_and(|r| r.is_ok()),
             None => lc.call(&["list", "--state", "IN_DELIVERY"]).is_ok_and(|r| r.code == 0),
         };
-        let mut snap = Snapshot { world_running: !e.world.run_dir.join("world.halted").exists(), ..Snapshot::default() };
+        let mut snap = Snapshot { world_running: !e.world.run_dir.join("world.halted").exists(), batches_on_store: e.world.batches_on_store, ..Snapshot::default() };
         for name in reg.names().into_iter().filter(|n| reg.land_queued(n)) {
             let dir = root(&reg, &name)?;
             let mode = reg.land(&name);
