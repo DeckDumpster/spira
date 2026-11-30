@@ -15,7 +15,7 @@
 //! answered here too, their bd half included; a verb neither serves is refused, never handed on.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -574,10 +574,11 @@ pub fn run(args: &[String]) -> i32 {
         let flights = flights.clone();
         let spawned = std::thread::Builder::new().name("lc-accept".into()).spawn(move || {
             let _ = running.send(());
-            std::thread::scope(|scope| {
-                accept_until_stopped(&listener, &socket_path, scope, stop, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+            accept_then_report(stop, done, || {
+                std::thread::scope(|scope| {
+                    accept_until_stopped(&listener, &socket_path, scope, stop, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+                });
             });
-            let _ = done.send(());
         });
         if let Err(e) = spawned {
             eprintln!("spira-lc serve: cannot start the accept thread: {e}");
@@ -831,21 +832,19 @@ fn end_watches<B: state_store::Backend>(store: Option<Result<Arc<crate::control:
 /// connection still unanswered. Returns (in flight when the stop was seen, answered at the bound).
 fn drain(flights: &Flights, stop: &Stop, finished: &std::sync::mpsc::Receiver<()>, bound: Duration, on_stop: impl FnOnce()) -> (usize, usize) {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-    let mut done = false;
-    while !done && !stop.stopping() {
-        stop.record(Idle::Drain, Some(Duration::from_millis(50)));
-        done = !matches!(finished.recv_timeout(Duration::from_millis(50)), Err(Timeout));
+    while !stop.stopping() {
+        // waits-on: SIGTERM or the accept thread's end; no cap, an idle server waits for ever
+        if stop.wait(Idle::Drain, None, None).woken {
+            break;
+        }
     }
-    // An idle accept loop can finish between the stop and this thread seeing it.
+    // Woken without a stop: the accept thread ended on its own.
     if !stop.stopping() {
         return (0, 0);
     }
     let drained = flights.len();
     eprintln!("{}", stopping_line(drained, wall_ms()));
     on_stop();
-    if done {
-        return (drained, 0);
-    }
     match finished.recv_timeout(bound) {
         Ok(()) | Err(Disconnected) => (drained, 0),
         Err(Timeout) => (drained, flights.refuse_unanswered()),
@@ -900,16 +899,47 @@ impl<'a> Stop<'a> {
         wake(self.waker.as_raw_fd());
     }
 
-    /// Reports the timeout an idle wait is about to be given.
-    fn record(&self, _wait: Idle, _timeout: Option<Duration>) {
+    /// Blocks until the waker has been written or `also` turns readable, for at most `timeout`
+    /// (`None`: no limit). A wait a signal interrupts returns with neither.
+    fn wait(&self, _idle: Idle, also: Option<RawFd>, timeout: Option<Duration>) -> Ready {
         #[cfg(test)]
         if let Some(seen) = &*self.waits.lock().unwrap() {
-            let _ = seen.send((_wait, _timeout));
+            let _ = seen.send((_idle, timeout));
         }
+        // poll(2) skips a negative descriptor.
+        let mut fds = [self.wake.as_raw_fd(), also.unwrap_or(-1)].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        let millis = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
+        // SAFETY: two valid pollfds, each for a descriptor that outlives the call.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
+            let e = std::io::Error::last_os_error();
+            assert!(e.kind() == std::io::ErrorKind::Interrupted, "spira-lc serve: poll: {e}");
+            return Ready::default();
+        }
+        let [woken, also] = fds.map(|fd| fd.revents & libc::POLLIN != 0);
+        Ready { woken, also }
     }
 }
 
-fn wake(waker: i32) {
+#[derive(Default)]
+struct Ready {
+    woken: bool,
+    also: bool,
+}
+
+/// The accept thread's body. However `accept` ends, a thread blocked on the stop is woken.
+fn accept_then_report(stop: &Stop, done: mpsc::Sender<()>, accept: impl FnOnce()) {
+    struct WakeAtEnd<'s, 'a>(&'s Stop<'a>);
+    impl Drop for WakeAtEnd<'_, '_> {
+        fn drop(&mut self) {
+            wake(self.0.waker.as_raw_fd());
+        }
+    }
+    let _end = WakeAtEnd(stop);
+    accept();
+    let _ = done.send(());
+}
+
+fn wake(waker: RawFd) {
     // SAFETY: write(2) of one byte from a live buffer; it is async-signal-safe.
     unsafe { libc::write(waker, [1u8].as_ptr().cast(), 1) };
 }
@@ -1009,12 +1039,9 @@ where
     F: Fn(UnixStream) -> R + Send + Sync + Clone + 'scope,
 {
     let mut workers = Workers::new(scope, serve, idle);
-    let mut ready = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     while !stop.stopping() {
-        ready.revents = 0;
-        stop.record(Idle::Accept, Some(Duration::from_millis(100)));
-        // SAFETY: one valid pollfd for a descriptor this function borrows.
-        if unsafe { libc::poll(&mut ready, 1, 100) } <= 0 || ready.revents & libc::POLLIN == 0 {
+        // waits-on: a connection or the stop; no cap, an idle server waits for ever
+        if !stop.wait(Idle::Accept, Some(listener.as_raw_fd()), None).also {
             continue;
         }
         match listener.accept() {

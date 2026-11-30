@@ -183,11 +183,14 @@ fn sigterm_sets_the_stop_flag_instead_of_ending_the_process() {
     extern "C" {
         fn raise(sig: i32) -> i32;
     }
-    super::stop_on_sigterm().unwrap();
+    let stop = super::stop_on_sigterm().unwrap();
+    let woken = || stop.wait(super::Idle::Drain, None, Some(std::time::Duration::ZERO)).woken;
     assert!(!super::STOPPING.load(std::sync::atomic::Ordering::SeqCst));
-    // SAFETY: the handler installed above only stores to an atomic.
+    assert!(!woken());
+    // SAFETY: the handler installed above touches only atomics and calls write(2).
     unsafe { raise(15) };
     assert!(super::STOPPING.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(woken(), "a thread blocked on the stop is woken");
 }
 
 /// The timeouts `stop`'s idle waits are given, as each wait begins.
@@ -252,6 +255,23 @@ fn an_idle_accept_loop_returns_once_the_stop_is_signalled_with_no_connection() {
     waits.recv_timeout(CAP).expect("the loop reaches its idle wait");
     stop.signal();
     assert_eq!(returned.recv_timeout(CAP), Ok(0), "the stop alone ends the loop, which started no worker");
+}
+
+#[test_id(tcjefyo)]
+#[test]
+fn an_accept_thread_that_dies_without_a_stop_does_not_leave_the_drain_blocked() {
+    let stop = leaked_stop();
+    let waits = recorded(&stop);
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let (verdict_tx, verdict) = std::sync::mpsc::channel();
+    {
+        let stop = stop.clone();
+        std::thread::spawn(move || verdict_tx.send(super::drain(&super::Flights::default(), &stop, &finished, super::DRAIN_BOUND, || {})));
+    }
+    waits.recv_timeout(CAP).expect("the drain reaches its idle wait");
+    let died = std::thread::spawn(move || super::accept_then_report(&stop, done, || panic!("the accept loop dies")));
+    assert!(died.join().is_err());
+    assert_eq!(verdict.recv_timeout(CAP), Ok((0, 0)));
 }
 
 #[test_id(ttfbbd2)]
