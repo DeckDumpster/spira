@@ -43,7 +43,7 @@ impl std::fmt::Display for Pressure {
     }
 }
 
-/// The host's io `full` and cpu `some` pressure as the placement judges them.
+/// The host's io `full` and cpu `some` pressure.
 pub fn host_load() -> HostLoad {
     host_load_with(read_psi(PSI_IO, "full", "avg300"), read_psi(PSI_CPU, "some", "avg300"))
 }
@@ -83,42 +83,11 @@ pub fn decide(
 
 pub const PSI_CPU: &str = system_paths::PSI_CPU;
 
-/// The host's own limits on taking a round: past either pressure the round goes to EC2.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HostRule {
-    pub io_full_5m_tm90: f64,
-    pub cpu_some_5m_tm90: f64,
-}
-
+/// The host's pressure as read when a round is placed on it: recorded, never judged.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HostLoad {
     pub io_full: Option<Pressure>,
     pub cpu_some: Option<Pressure>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostPlace {
-    Host(String),
-    Ec2(String),
-}
-
-/// A round runs on the host only when the host slot is free and neither pressure is over its
-/// threshold; an unreadable pressure never spills (the same rule as [`decide`]).
-pub fn decide_host(rule: &HostRule, slot_free: bool, load: HostLoad) -> HostPlace {
-    if !slot_free {
-        return HostPlace::Ec2("the host round slot is taken".into());
-    }
-    if let Some(p) = load.io_full.filter(|p| p.value > rule.io_full_5m_tm90) {
-        return HostPlace::Ec2(format!("host io pressure full {p} above {:.1}", rule.io_full_5m_tm90));
-    }
-    if let Some(p) = load.cpu_some.filter(|p| p.value > rule.cpu_some_5m_tm90) {
-        return HostPlace::Ec2(format!("host cpu pressure some {p} above {:.1}", rule.cpu_some_5m_tm90));
-    }
-    let line = match load.io_full {
-        Some(p) => format!("host io pressure full {p} at or under {:.1} — on the host", rule.io_full_5m_tm90),
-        None => "host io pressure unreadable — on the host".to_string(),
-    };
-    HostPlace::Host(line)
 }
 
 #[cfg(test)]
@@ -188,46 +157,5 @@ mod tests {
         );
         assert!(matches!(decide(&ALWAYS, false, None, None), Place::Ec2(_)));
         assert_eq!(decide(&RULE, false, None, None), Place::Local);
-    }
-
-    const HOST: HostRule = HostRule { io_full_5m_tm90: 50.0, cpu_some_5m_tm90: 60.0 };
-    const CALM: HostLoad = HostLoad { io_full: Some(Pressure { value: 1.0 }), cpu_some: Some(Pressure { value: 2.0 }) };
-
-    #[test_id(tofs7hv)]
-    #[test]
-    fn a_free_host_slot_under_both_thresholds_runs_the_round_on_the_host() {
-        assert!(matches!(decide_host(&HOST, true, CALM), HostPlace::Host(_)));
-        assert!(matches!(decide_host(&HOST, true, HostLoad::default()), HostPlace::Host(_)));
-        let at_limit = HostLoad { io_full: Some(tm(50.0)), cpu_some: Some(tm(60.0)) };
-        assert!(matches!(decide_host(&HOST, true, at_limit), HostPlace::Host(_)));
-    }
-
-    #[test_id(t6t5vsq)]
-    #[test]
-    fn the_host_line_names_the_kernels_five_minute_average() {
-        assert_eq!(
-            decide_host(&HOST, true, host_load_with(Some(70.0), Some(1.0))),
-            HostPlace::Ec2("host io pressure full avg300 70.0 above 50.0".into())
-        );
-        assert_eq!(
-            decide_host(&HOST, true, host_load_with(Some(37.25), Some(1.0))),
-            HostPlace::Host("host io pressure full avg300 37.2 at or under 50.0 — on the host".into())
-        );
-    }
-
-    #[test_id(t76jic4)]
-    #[test]
-    fn a_busy_host_slot_spills_whatever_the_pressure() {
-        assert!(matches!(decide_host(&HOST, false, CALM), HostPlace::Ec2(r) if r.contains("slot")));
-        assert!(matches!(decide_host(&HOST, false, HostLoad::default()), HostPlace::Ec2(_)));
-    }
-
-    #[test_id(t23qrvu)]
-    #[test]
-    fn host_pressure_over_either_threshold_spills() {
-        let io = HostLoad { io_full: Some(tm(61.25)), ..CALM };
-        assert!(matches!(decide_host(&HOST, true, io), HostPlace::Ec2(r) if r.contains("io") && r.contains("61.2") && r.contains("avg300")));
-        let cpu = HostLoad { cpu_some: Some(tm(75.0)), ..CALM };
-        assert!(matches!(decide_host(&HOST, true, cpu), HostPlace::Ec2(r) if r.contains("cpu") && r.contains("75.0")));
     }
 }

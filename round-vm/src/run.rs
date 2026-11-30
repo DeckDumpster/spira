@@ -2847,7 +2847,7 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         f.tree = Some(tree_sha.clone());
         f.marks = Some(progress.lock().unwrap_or_else(|e| e.into_inner()).marks());
     }
-    let (host_slot, spill_reason, decision) = match place_on_host(env, args, &commit_sha) {
+    let (host_slot, spill_reason, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir) {
         HostPlacement::Host(slot, d) => (Some(slot), None, Some(d)),
         HostPlacement::Spill(why, d) => (None, Some(why), Some(d)),
         HostPlacement::NotOffered => (None, None, None),
@@ -3185,14 +3185,13 @@ enum HostPlacement {
     Refused(String),
 }
 
-/// Offers a round to this host: it runs here only with the host slot free and the host
-/// under both pressure thresholds. A slot that cannot be read is a refusal, never a free slot.
-fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str) -> HostPlacement {
-    use crate::spill::{decide_host, HostPlace};
+/// Offers a round to this host. A busy slot is waited for and pressure is only recorded; a
+/// slot that cannot be had is a refusal, never a reason to run elsewhere.
+fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> HostPlacement {
     let absent = host_lacks_image(env, args, commit);
     let nameless = (args.ci_entry.is_some() && args.round_repo.is_none()).then(|| "no --round-repo names the repository's warm cache".to_string());
     if args.pin_host {
-        return pin_to_host(env, absent, nameless);
+        return pin_to_host(env, absent, nameless, progress, results_dir);
     }
     let Some(plan) = env.host_plan else { return HostPlacement::NotOffered };
     if let Some(why) = nameless {
@@ -3201,20 +3200,45 @@ fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str) -> HostPlacement {
     if absent.is_some() {
         return HostPlacement::NotOffered;
     }
-    let slot = match crate::host::HostSlot::try_take(&env.cfg.state_dir) {
-        Ok(slot) => slot,
-        Err(e) => {
-            let why = format!("the host round slot is unreadable: {e}");
-            return HostPlacement::Spill(why.clone(), Decision { why, load: Default::default() });
+    match wait_for_host_slot(env, progress, results_dir) {
+        Ok((slot, waited)) => {
+            let why = match waited {
+                Some(w) => format!("the host round slot was free after {}s of waiting", w.as_secs()),
+                None => "the host round slot was free".to_string(),
+            };
+            eprintln!("round-vm run: {why}");
+            HostPlacement::Host(slot, Decision { why, load: (plan.load)() })
         }
-    };
-    let load = (plan.load)();
-    match decide_host(&plan.rule, slot.is_some(), load) {
-        HostPlace::Host(line) => {
-            eprintln!("round-vm run: {line}");
-            slot.map_or(HostPlacement::NotOffered, |s| HostPlacement::Host(s, Decision { why: line, load }))
+        Err(why) => HostPlacement::Refused(format!("{why}; no VM is leased")),
+    }
+}
+
+/// The seconds change the detail, so a long wait still beats and is not read as a stalled phase.
+fn slot_wait_detail(holder: &str, waited_secs: u64, wall_secs: u64) -> String {
+    format!("waiting for the host round slot held by {holder} ({waited_secs}s of {wall_secs}s)")
+}
+
+/// The host slot, waited for within the run's wall, and how long the wait was if there was one.
+fn wait_for_host_slot(env: &RunEnv, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> Result<(crate::host::HostSlot, Option<Duration>), String> {
+    let wall = Duration::from_secs(env.cfg.cap_secs);
+    let started = Instant::now();
+    let mut waited = false;
+    loop {
+        match crate::host::HostSlot::try_take(&env.cfg.state_dir) {
+            Ok(Some(slot)) => return Ok((slot, waited.then(|| started.elapsed()))),
+            Ok(None) => {}
+            Err(e) => return Err(format!("the host round slot is unreadable: {e}")),
         }
-        HostPlace::Ec2(why) => HostPlacement::Spill(why.clone(), Decision { why, load }),
+        let holder = crate::host::HostSlot::holder(&env.cfg.state_dir);
+        if started.elapsed() >= wall {
+            return Err(format!("the host round slot stayed taken by {holder} for {}s, past the run's {}s wall", started.elapsed().as_secs(), wall.as_secs()));
+        }
+        let detail = slot_wait_detail(&holder, started.elapsed().as_secs(), wall.as_secs());
+        if !std::mem::replace(&mut waited, true) {
+            eprintln!("round-vm run: {detail}");
+        }
+        progress.lock().unwrap_or_else(|e| e.into_inner()).detail(results_dir, detail);
+        std::thread::sleep(env.pool.wait_poll.max(Duration::from_millis(5)));
     }
 }
 
@@ -3237,8 +3261,8 @@ fn host_lacks_image(env: &RunEnv, args: &RunArgs, commit: &str) -> Option<String
 
 const PINNED_WHY: &str = "pinned: --place host";
 
-/// `--place host`: the host slot is waited for within the run's wall, and load never spills the run.
-fn pin_to_host(env: &RunEnv, absent: Option<String>, nameless: Option<String>) -> HostPlacement {
+/// `--place host`: the round runs on this host or not at all.
+fn pin_to_host(env: &RunEnv, absent: Option<String>, nameless: Option<String>, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> HostPlacement {
     let refuse = |why: String| HostPlacement::Refused(format!("{why}; the run was pinned by --place host and does not spill"));
     if let Some(tag) = absent {
         return refuse(format!("the host's container store does not hold localhost/spira-testenv:{tag}, and a round never builds an image"));
@@ -3249,18 +3273,9 @@ fn pin_to_host(env: &RunEnv, absent: Option<String>, nameless: Option<String>) -
     let Some(plan) = env.host_plan else {
         return refuse("this run cannot be placed on the host (the host is off)".into());
     };
-    let wall = Duration::from_secs(env.cfg.cap_secs);
-    let waited = Instant::now();
-    loop {
-        match crate::host::HostSlot::try_take(&env.cfg.state_dir) {
-            Ok(Some(slot)) => return HostPlacement::Host(slot, Decision { why: PINNED_WHY.into(), load: (plan.load)() }),
-            Ok(None) if waited.elapsed() >= wall => {
-                let holder = crate::host::HostSlot::holder(&env.cfg.state_dir);
-                return refuse(format!("the host round slot stayed taken by {holder} for the run's {}s wall", wall.as_secs()));
-            }
-            Ok(None) => std::thread::sleep(env.pool.wait_poll.max(Duration::from_millis(5))),
-            Err(e) => return refuse(format!("the host round slot is unreadable: {e}")),
-        }
+    match wait_for_host_slot(env, progress, results_dir) {
+        Ok((slot, _)) => HostPlacement::Host(slot, Decision { why: PINNED_WHY.into(), load: (plan.load)() }),
+        Err(why) => refuse(why),
     }
 }
 
@@ -7094,7 +7109,6 @@ mod tests {
 
     fn host_plan(remote: FakeRemote, load: crate::spill::HostLoad) -> crate::host::HostPlan {
         crate::host::HostPlan {
-            rule: crate::spill::HostRule { io_full_5m_tm90: 50.0, cpu_some_5m_tm90: 60.0 },
             home: PathBuf::from("unused"),
             load: Box::new(move || load),
             remote: Box::new(remote),
@@ -7132,7 +7146,7 @@ mod tests {
         assert_eq!(recorded_where(&fx), "host");
         let placed = runner_place(&fx);
         assert_eq!(placed["place"], "host");
-        assert!(placed["why"].contains("at or under"), "{placed:?}");
+        assert_eq!(placed["why"], "the host round slot was free");
         assert_eq!(placed["io_full_avg300"], "1.0");
     }
 
@@ -7256,17 +7270,101 @@ mod tests {
         assert!(image_check(&FakeHost, Path::new("tag-unreadable"), "x").is_err());
     }
 
-    #[test_id(t0tyvzb)]
+    /// Runs the round while the test holds the host slot, and frees it once the round says it
+    /// is waiting, or once the round has ended without waiting. Returns what it said.
+    fn round_over_a_busy_slot(fx: &Fixture, vm_remote: &FakeRemote, plan: &crate::host::HostPlan, a: &RunArgs) -> (i32, Option<String>) {
+        let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("the slot was free");
+        let progress = fx.cfg.run_dir.join(crate::progress::FILE);
+        std::thread::scope(|sc| {
+            let run = sc.spawn(|| go_with_host(fx, vm_remote, plan, a));
+            let mut said = None;
+            for _ in 0..2000 {
+                said = fs::read_to_string(&progress).ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .and_then(|v| v["detail"].as_str().map(str::to_string))
+                    .filter(|d| d.contains("waiting for the host round slot"));
+                if said.is_some() || run.is_finished() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5)); // clock-safe: a cap on the wait for the round to say it is waiting
+            }
+            drop(held);
+            (run.join().unwrap(), said)
+        })
+    }
+
+    #[test_id(t5rutcl)]
     #[test]
-    fn a_round_cut_while_the_host_slot_is_busy_does_not_run_on_the_host() {
+    fn a_round_with_the_host_slot_taken_waits_for_it_and_runs_on_the_host() {
         let fx = fixture();
         let vm_remote = FakeRemote::green();
-        let host_remote = FakeRemote::green();
-        let plan = host_plan(host_remote, CALM);
-        let _taken = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("the slot was free");
-        go_with_host(&fx, &vm_remote, &plan, &round_args(&fx));
-        assert_eq!(fx.fp.count("clone"), 1, "the round went to a VM");
-        assert_ne!(recorded_where(&fx), "host");
+        let plan = host_plan(FakeRemote::green(), CALM);
+        let (code, _) = round_over_a_busy_slot(&fx, &vm_remote, &plan, &round_args(&fx));
+        assert_ne!(code, 2);
+        assert_eq!(fx.fp.count("clone"), 0, "no VM is leased for a busy slot");
+        assert_eq!(recorded_where(&fx), "host");
+        let placed = runner_place(&fx);
+        assert_eq!(placed["place"], "host");
+        assert!(placed["why"].starts_with("the host round slot was free after ") && placed["why"].ends_with("s of waiting"), "{placed:?}");
+    }
+
+    #[test_id(tyj6p6l)]
+    #[test]
+    fn a_round_waiting_for_the_slot_names_the_holder_in_its_progress() {
+        let fx = fixture();
+        let plan = host_plan(FakeRemote::green(), CALM);
+        let (_, said) = round_over_a_busy_slot(&fx, &FakeRemote::green(), &plan, &round_args(&fx));
+        let holder = format!("held by pid {}", std::process::id());
+        assert!(said.as_deref().is_some_and(|d| d.contains(&holder)), "{said:?}");
+    }
+
+    #[test_id(tz4j6l1)]
+    #[test]
+    fn a_round_whose_slot_stays_taken_past_the_cap_leases_no_vm_and_names_the_holder() {
+        let mut fx = fixture();
+        fx.cfg.cap_secs = 0;
+        let _held = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("slot free");
+        let plan = host_plan(FakeRemote::green(), CALM);
+        assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx)), 2);
+        assert_eq!(fx.fp.count("clone"), 0);
+        let why = refusal(&fx);
+        assert!(why.contains(&format!("pid {}", std::process::id())) && why.contains("for 0s"), "{why}");
+        assert!(!why.contains("--place host"), "an unpinned round does not name the flag: {why}");
+    }
+
+    #[test_id(txaygtk)]
+    #[test]
+    fn a_round_whose_host_slot_cannot_be_read_leases_no_vm() {
+        let fx = fixture();
+        fs::create_dir_all(fx.cfg.state_dir.join(crate::host::SLOT_FILE)).unwrap();
+        let plan = host_plan(FakeRemote::green(), CALM);
+        assert_eq!(go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx)), 2);
+        assert_eq!(fx.fp.count("clone"), 0);
+        let why = refusal(&fx);
+        assert!(why.contains("the host round slot is unreadable"), "{why}");
+    }
+
+    #[test_id(ten36xa)]
+    #[test]
+    fn a_wait_for_the_slot_longer_than_the_vm_budget_never_reads_as_stalled() {
+        let d = fixture();
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000));
+        let clock = { let now = now.clone(); Box::new(move || now.load(Ordering::SeqCst)) };
+        let results = d.cfg.run_dir.join("results");
+        let budgets = crate::progress::Budgets { vm: 300, build: 600 };
+        let mut p = crate::progress::Progress::start_with_clock(&d.cfg.run_dir, &results, "c", "t", 0, 7200, budgets, clock);
+        for waited in [1, 299, 301, 3000] {
+            now.store(1000 + waited, Ordering::SeqCst);
+            p.detail(&results, slot_wait_detail("pid 7", waited, 7200));
+            let v: Value = serde_json::from_str(&fs::read_to_string(d.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();
+            assert_eq!(v["updated_at"], 1000 + waited, "each wait beats");
+            assert!(v["detail"].as_str().unwrap().starts_with("waiting for the host round slot held by pid 7"), "{v}");
+        }
+    }
+
+    fn refusal(fx: &Fixture) -> String {
+        let v: Value = serde_json::from_str(&fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();
+        v["placement"]["refusal"].as_str().unwrap_or_default().to_string()
     }
 
     #[test_id(tip293a)]
@@ -7301,20 +7399,20 @@ mod tests {
         assert!(v["placement"]["pool_history"].as_array().unwrap().iter().any(|h| h.as_str().unwrap().contains("spilled to ec2: placement ec2-always")), "{v}");
     }
 
-    #[test_id(tbkqcdu)]
+    #[test_id(tpza3st)]
     #[test]
-    fn a_round_cut_under_host_pressure_does_not_run_on_the_host() {
+    fn a_round_under_host_pressure_runs_on_the_host() {
         let fx = fixture();
-        let vm_remote = FakeRemote::green();
-        let hot = crate::spill::HostLoad { io_full: Some(crate::spill::Pressure { value: 55.0 }), ..CALM };
+        let hot = crate::spill::HostLoad { io_full: Some(crate::spill::Pressure { value: 99.0 }), cpu_some: Some(crate::spill::Pressure { value: 99.0 }) };
         let plan = host_plan(FakeRemote::green(), hot);
-        go_with_host(&fx, &vm_remote, &plan, &round_args(&fx));
-        assert_eq!(fx.fp.count("clone"), 1);
-        assert_ne!(recorded_where(&fx), "host");
+        go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx));
+        assert_eq!(fx.fp.count("clone"), 0);
+        assert_eq!(recorded_where(&fx), "host");
         let placed = runner_place(&fx);
-        assert_ne!(placed["place"], "host");
-        assert!(placed["why"].contains("above"), "{placed:?}");
-        assert_eq!(placed["io_full_avg300"], "55.0");
+        assert_eq!(placed["place"], "host");
+        assert_eq!(placed["why"], "the host round slot was free");
+        assert_eq!(placed["io_full_avg300"], "99.0");
+        assert_eq!(placed["cpu_some_avg300"], "99.0");
     }
 
     #[test_id(tqiad2d)]
@@ -7327,16 +7425,16 @@ mod tests {
         assert_eq!(fx.fp.count("clone"), 0, "no VM is leased for a host round");
     }
 
-    #[test_id(t2e5hps)]
+    #[test_id(t9gerdq)]
     #[test]
-    fn a_foreign_round_with_the_host_slot_taken_spills_and_says_the_slot_is_why() {
+    fn a_foreign_round_with_the_host_slot_taken_waits_for_it() {
         let fx = fixture();
         let plan = host_plan(FakeRemote::green(), CALM);
-        let _taken = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("the slot was free");
-        go_with_host(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
-        assert_eq!(fx.fp.count("clone"), 1, "the round went to a VM");
-        let why = &runner_place(&fx)["why"];
-        assert!(why.contains("slot is taken"), "{why}");
+        let (code, said) = round_over_a_busy_slot(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
+        assert_ne!(code, 2);
+        assert!(said.is_some(), "the round said it was waiting");
+        assert_eq!(fx.fp.count("clone"), 0);
+        assert_eq!(recorded_where(&fx), "host");
     }
 
     #[test_id(t9lyvlv)]
@@ -7510,12 +7608,10 @@ mod tests {
 
     #[test_id(t0r7boe)]
     #[test]
-    fn a_spilled_foreign_round_is_sent_no_cache_home() {
+    fn a_foreign_round_on_a_vm_is_sent_no_cache_home() {
         let fx = fixture();
         let vm_remote = FakeRemote::green();
-        let plan = host_plan(FakeRemote::green(), CALM);
-        let _taken = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("the slot was free");
-        go_with_host(&fx, &vm_remote, &plan, &foreign_args(&fx));
+        go(&fx, &vm_remote, &foreign_args(&fx));
         let jobs = vm_remote.jobs.lock().unwrap();
         let template = fx.cfg.cache_home.clone().expect("the fixture names a template cache home");
         assert!(!jobs.is_empty() && jobs.iter().all(|j| !j.contains(&template) && !j.contains("foreign-cache")), "{jobs:?}");
@@ -7642,8 +7738,8 @@ mod tests {
         plant_home(&home);
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.home = home.clone();
-        let _taken = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("the slot was free");
-        go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx));
+        let a = RunArgs { tree_dir: fx.d.path().join("newer-image"), base: Some("main".into()), ..round_args(&fx) };
+        go_with_host(&fx, &FakeRemote::green(), &plan, &a);
         assert_eq!(fx.fp.count("clone"), 1, "the round went to a VM");
         for n in crate::host::RECLAIMED {
             assert!(home.join(n).join("deep/big").exists(), "{n} was reclaimed by a VM round");
