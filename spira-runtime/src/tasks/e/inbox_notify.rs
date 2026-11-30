@@ -19,15 +19,15 @@
 //!
 //! ## Observe
 //!
-//! `inbox.notify.observe` returns `Snapshot { now, halted, rows: [RowView], units: {unit→(ActiveState, NRestarts)}, health: {row→Ok|Degraded(why)}, mail: {fingerprint, due} }`. It reads:
+//! `inbox.notify.observe` returns `Snapshot { now, halted, rows: [RowView], units: {unit→(ActiveState, NRestarts)}, health: {row→Ok|Degraded(why)}, mail: {fingerprint, due, reply_fault} }`. It reads:
 //!
 //! - **Manifest rows.** These come from `SPIRA_WATCHERS` plus the overlay (`watchd/src/manifest.rs`). Kind `off` is skipped (`watchd/src/notify.rs:92-95`).
 //! - **Per row (`RowView`).** The row's log line count, its cursor, the unread chunk, and its `.pending` (`pos`, `epoch`) and `.unhealthy` stamps (`notify.rs:96-122`, `:242-262`). These are files under `run/watchd/`, which is the log+cursor contract, and they stay.
 //! - **Units.** Today: `systemctl --user show -p ActiveState -p NRestarts` for each daemon/extern row (`ops.rs:156-162`, `notify.rs:216-233`). Target: `unit.facts` over D-Bus (S6). Hosted tasks get their health from `scheduler status` (S13), not from units. After W2 no `daemon` rows remain, only `extern` rows (mail-deliver, spira-submission).
 //! - **Health.** Each row's health command, run under `SPIRA_HEALTH_TIMEOUT` (`health.rs:25`). It is probed only for rows whose unit is active (`notify.rs:244-255`).
 //! - **`halted`.** Whether `run/world.halted` exists (`notify.rs:74-76`).
-//! - **`mail`.** `watchd::mail_health::inputs`, stats and directory listings only. The fingerprint covers `accounts.conf`'s mtime and length, the outgoing binary's stamp and each reader mailbox's unread count and oldest mtime; `due` is when each unread mailbox's oldest message reaches `SPIRA_MAIL_UNREAD_AGE`. The next due time is reported as `Due`.
-//! - **`mail_health`.** `watchd::mail_health` exits 0, 1 or 3. It is asked only when the fingerprint differs from the last successful check's, or a due time passed after that check was asked. That check is its own check over `SPIRA_MAIL_READERS` and mails the operator itself. It should become its own task `mail.health` (unverified that anyone else wants it); until then it is folded in here as a probe.
+//! - **`mail`.** `watchd::mail_health::inputs`, stats and directory listings only. The fingerprint covers `accounts.conf`'s mtime and length, the outgoing binary's stamp and each reader mailbox's unread count and oldest mtime; `due` is when each unread mailbox's oldest message reaches `SPIRA_MAIL_UNREAD_AGE`; `reply_fault` is the check's raised reply-path alarm. The next due time is reported as `Due`, which the engine ignores while this row declares no wake: the 300 s tick then meets a due time within one cadence.
+//! - **`mail_health`.** `watchd::mail_health` exits 0, 1 or 3. It is asked only when the fingerprint differs from the last successful check's, a due time passed after that check was asked, or `reply_fault` stands (`--check` can recover with no stamp moving). That check is its own check over `SPIRA_MAIL_READERS` and mails the operator itself. It should become its own task `mail.health` (unverified that anyone else wants it); until then it is folded in here as a probe.
 //!
 //! ## Decide
 //!
@@ -72,7 +72,7 @@
 //!
 //! ## Silence
 //!
-//! Every row is caught up or younger than `SPIRA_NOTIFY_AGE`, no unit is degraded, and the mail inputs are unmoved with no due time newly passed. The tick then emits the probe and nothing else. Carry is emitted only when a pending or unhealthy clock starts or clears, a stamp moves, or a mail check succeeds.
+//! Every row is caught up or younger than `SPIRA_NOTIFY_AGE`, no unit is degraded, the reply path alarm is down, and the mail inputs are unmoved with no due time newly passed. The tick then emits the probe and nothing else. Carry is emitted only when a pending or unhealthy clock starts or clears, a stamp moves, or a mail check succeeds.
 //!
 //! ## Replaces
 //!
@@ -188,11 +188,12 @@ pub struct MailInputs {
     pub fingerprint: String,
     /// Epoch seconds, one per unread mailbox, ascending.
     pub due: Vec<u64>,
+    pub reply_fault: bool,
 }
 
 pub fn mail_inputs(cfg: &watchd::mail_health::Config) -> MailInputs {
-    let (fingerprint, due) = watchd::mail_health::inputs(cfg);
-    MailInputs { fingerprint, due }
+    let watchd::mail_health::Inputs { fingerprint, due, reply_fault } = watchd::mail_health::inputs(cfg);
+    MailInputs { fingerprint, due, reply_fault }
 }
 
 /// `mail_health`'s input, and the carry once that check succeeded: what it saw, and when it was
@@ -203,14 +204,15 @@ pub struct MailCheck {
     pub at: u64,
 }
 
-/// The check, when the inputs moved since the last successful one or a due time passed after it.
+/// The check, when the inputs moved since the last successful one, a due time passed after it,
+/// or the reply path alarm is raised. The last alone carries nothing, so it journals nothing.
 fn mail_check(checked: Option<&MailCheck>, mail: Option<&MailInputs>, now: u64) -> Option<EffectSpec> {
     let Some(mail) = mail else {
         return Some(EffectSpec::probe(MAIL_HEALTH, "", LONG_DEADLINE_MS));
     };
     let unasked = |c: &MailCheck| c.fingerprint != mail.fingerprint || mail.due.iter().any(|&d| c.at < d && d <= now);
     if !checked.is_none_or(unasked) {
-        return None;
+        return mail.reply_fault.then(|| EffectSpec::probe(MAIL_HEALTH, "", LONG_DEADLINE_MS));
     }
     let passed = mail.due.iter().rev().find(|&&d| d <= now).copied().unwrap_or(0);
     let input = serde_json::to_string(&MailCheck { fingerprint: mail.fingerprint.clone(), at: now }).unwrap_or_default();

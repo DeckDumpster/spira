@@ -122,10 +122,18 @@ pub fn check(cfg: &Config, mailer: &dyn Mailer, memo: &CheckMemo, sendmail_check
     }
 }
 
-/// What [`check`] reads, from stats and listings alone. `fingerprint` moves when anything but the
-/// passing of time could change the check's answer; `due` holds, ascending, the second at which
-/// each unread mailbox's oldest message reaches the age.
-pub fn inputs(cfg: &Config) -> (String, Vec<u64>) {
+pub struct Inputs {
+    /// Moves with the stats and listings [`check`] reads.
+    pub fingerprint: String,
+    /// Ascending: the second at which each unread mailbox's oldest message reaches the age.
+    pub due: Vec<u64>,
+    /// The reply path alarm is raised. `--check` reads more than any stamp shows, so only
+    /// running it again can clear this.
+    pub reply_fault: bool,
+}
+
+/// No process is started and nothing is mailed.
+pub fn inputs(cfg: &Config) -> Inputs {
     let outgoing = aerc_outgoing(&cfg.accounts_conf);
     let exe = outgoing.as_deref().map(|c| Path::new(outgoing_exe(c)));
     let mut seen = format!("{:?}\n{:?}\n", stamp(&cfg.accounts_conf), exe.map(|e| (e, stamp(e), is_executable_file(e))));
@@ -138,7 +146,7 @@ pub fn inputs(cfg: &Config) -> (String, Vec<u64>) {
         }
     }
     due.sort_unstable();
-    (crate::notify::fingerprint(&seen), due)
+    Inputs { fingerprint: crate::notify::fingerprint(&seen), due, reply_fault: cfg.state_dir().join(OUTBOUND).exists() }
 }
 
 /// A mailbox's unread count and oldest unread mtime; `None` when it cannot be read.
@@ -502,15 +510,17 @@ mod tests {
         fx.deliver("concierge", "a", 5);
         let cfg = fx.cfg(&["concierge"]);
         let first = inputs(&cfg);
-        assert_eq!(inputs(&cfg), first);
-        assert_eq!(first.1, [mail::maildir::mtime_secs(&fx.t.path().join("mail/concierge/new/a")) + 60]);
+        assert_eq!(inputs(&cfg).fingerprint, first.fingerprint);
+        assert_eq!(first.due, [mail::maildir::mtime_secs(&fx.t.path().join("mail/concierge/new/a")) + 60]);
         testkit::write_exe(&sendmail, "#!/bin/sh\n# changed\nexit 0\n");
         let moved = inputs(&cfg);
-        assert_ne!(moved.0, first.0, "a moved binary");
+        assert_ne!(moved.fingerprint, first.fingerprint, "a moved binary");
         fx.drain("concierge");
         let drained = inputs(&cfg);
-        assert_ne!(drained.0, moved.0, "a drained mailbox");
-        assert!(drained.1.is_empty());
+        assert_ne!(drained.fingerprint, moved.fingerprint, "a drained mailbox");
+        assert!(drained.due.is_empty() && !drained.reply_fault);
+        check(&cfg, &Outbox::default(), &CheckMemo::default(), &|_| false);
+        assert!(inputs(&cfg).reply_fault);
     }
 
     #[test_id(te2r5hn)]

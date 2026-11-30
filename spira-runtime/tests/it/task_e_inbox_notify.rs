@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use runtime::engine::LastOutcome;
+use runtime::event::{Command, CorrelationId, Ctx, EffectSpec, Event, EventId, EventKind, Projection, StreamKey, EFFECT_REQUESTED, EFFECT_SUCCEEDED};
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::units::UNIT_START;
 use spira_runtime::tasks::d::acceptance as acc;
@@ -28,7 +29,7 @@ fn caught_up() -> Snapshot {
         rows: vec![row("gate", 40, 40, &[]), row("mail-deliver", 3, 3, &[])],
         units: [("spira-mail-deliver-prod.service".to_string(), ("active".to_string(), 0))].into(),
         health: [("mail-deliver".to_string(), Health::Ok)].into(),
-        mail: Some(MailInputs { fingerprint: "quiet".into(), due: vec![] }),
+        mail: Some(MailInputs { fingerprint: "quiet".into(), ..MailInputs::default() }),
     }
 }
 
@@ -168,7 +169,7 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(to6ce8f)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(asked_once, registration, STREAM, runtime::event::EventKind::new(TICK, ""));
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(asked_once, registration, STREAM, EventKind::new(TICK, ""));
 }
 
 fn matches(r: &TaskRig) -> usize {
@@ -378,6 +379,79 @@ fn a_restart_does_not_repeat_a_check_whose_inputs_did_not_move() {
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
     assert_eq!(checks(&r), [0]);
+}
+
+#[test_id(tbiwa32)]
+#[test]
+fn a_raised_reply_path_alarm_is_checked_every_tick_until_it_clears_and_journals_nothing_more() {
+    let w = MailWorld::new("inbox-fault");
+    let state = w.config().run_dir.join("mail-health");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("outbound"), "reply-tool --check failed\n").unwrap();
+    let mut r = mail_rig(&w, passing());
+    let journal = r.trace().len();
+    r.advance(2 * CADENCE_MS).unwrap();
+    assert_eq!((checks(&r), r.trace().len()), (vec![0, CADENCE_MS, 2 * CADENCE_MS], journal));
+    std::fs::remove_file(state.join("outbound")).unwrap();
+    r.advance(3 * CADENCE_MS).unwrap();
+    assert_eq!(checks(&r).len(), 3);
+}
+
+#[test_id(tpd00aq)]
+#[test]
+fn the_next_due_time_still_ahead_is_reported_to_the_engine() {
+    let stream = StreamKey(STREAM.into());
+    let event = |id: &str, tag: &str, body: String, cause: Option<&str>| Event { id: EventId(id.into()), stream: stream.clone(), kind: EventKind::new(tag, &body), at: 200_000, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) };
+    let asked = event("q", EFFECT_REQUESTED, serde_json::json!({ "spec": EffectSpec::probe(OBSERVE, "", 1000), "deadline_at": 0 }).to_string(), None);
+    let mail = MailInputs { fingerprint: "f".into(), due: vec![100, 1900, 2400], reply_fault: false };
+    let answer = event("a", EFFECT_SUCCEEDED, serde_json::to_string(&Snapshot { mail: Some(mail), ..caught_up() }).unwrap(), Some("q"));
+    let mut view = Projection::default();
+    view.push(&asked);
+    view.push(&answer);
+    let dues: Vec<u64> = registration().handler.handle(&Ctx::new(200_000, 0), &view, &answer).iter().filter_map(|c| match c {
+        Command::Due { at } => Some(*at),
+        _ => None,
+    }).collect();
+    assert_eq!(dues, [1_900_000]);
+}
+
+#[test_id(tlzey4z)]
+#[test]
+fn the_real_observe_carries_the_inputs_of_the_configured_check() {
+    const CHILD: &str = "INBOX_NOTIFY_OBSERVE_CHILD";
+    if let Ok(dir) = std::env::var(CHILD) {
+        let snap: Snapshot = serde_json::from_str(&observe(None).expect("observe")).unwrap();
+        let config = watchd::mail_health::Config::load().expect("the check's config");
+        assert_eq!(config.mail_root, std::path::Path::new(&dir).join("mail"));
+        let want = mail_inputs(&config);
+        assert_eq!((want.due.len(), snap.mail), (1, Some(want)));
+        return;
+    }
+    // watchd's context reads the process environment, so the observe runs in a child with its own.
+    let dir = testkit::TempDir::new("inbox-observe");
+    for sub in ["run", "mail/concierge/new", "mail/concierge/cur"] {
+        std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+    }
+    std::fs::write(dir.path().join("mail/concierge/new/a"), "x").unwrap();
+    std::fs::write(dir.path().join("watchers"), "").unwrap();
+    let release = spira_config::process::fixture_release(dir.path(), true);
+    std::fs::write(release.join("spira/conf.sh"), "").unwrap();
+    let at = |p: &str| dir.path().join(p).display().to_string();
+    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &at("run")), ("SPIRA_MAIL", &at("mail")), ("SPIRA_MAIL_READERS", "concierge=wake"), ("SPIRA_WATCHERS", &at("watchers"))]);
+    let name = module_path!().split_once("::").unwrap().1;
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{name}::"), "--nocapture"])
+        .env_clear()
+        .env("CARGO_MANIFEST_DIR", testkit::manifest_dir())
+        .env("HOME", dir.path())
+        .env("SPIRA_HOME", testkit::manifest_dir().join("../spira"))
+        .env("SPIRA_RELEASE", &release)
+        .env("SPIRA_TOML", toml)
+        .env(CHILD, dir.path())
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
 
 #[test_id(tcvfha6)]
