@@ -74,6 +74,15 @@ fn rig(name: &str) -> Rig {
     // The configured client names the release's `spira-lc` even on the socket route; none is run.
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), dir.join("bin/spira-lc")).unwrap();
+    // Run, unlike `spira-lc`: the unit manifest has no seam for the watcher names but the
+    // release's `watchd`, and without them `SP_UNIT_DRIFT` is `?` whatever directory it reads.
+    testkit::write_exe(dir.join("bin/watchd"), "#!/bin/sh\n");
+    // What the probes read outside the run directory. The checkout and the wiki hold no `.git`.
+    let (checkout, home_dir) = (dir.join("checkout"), dir.join("home"));
+    let (wiki, projects, prod) = (dir.join("wiki"), dir.join("projects"), dir.join("prod/spira"));
+    for d in [&checkout, &home_dir.join(".config/systemd/user"), &wiki, &projects, &prod] {
+        std::fs::create_dir_all(d).unwrap();
+    }
     let socket = dir.join("lc.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let store = Arc::new(Mutex::new(Store::default()));
@@ -84,10 +93,10 @@ fn rig(name: &str) -> Rig {
     let text = |p: &std::path::Path| p.display().to_string();
     let toml = spira_config::process::fixture_toml(
         dir.path(),
-        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_MAIL", &text(&mail))],
+        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_MAIL", &text(&mail)), ("SPIRA_WIKI", &text(&wiki)), ("SPIRA_TOKEN_PROJECTS", &text(&projects)), ("SPIRA_PROD", &text(&prod)), ("SPIRA_LOCAL_UNITS", &text(&dir.join("local-units.toml"))), ("SPIRA_VICTORIALOGS_URL", "")],
     );
     let home = spira_config::process::fixture_home();
-    let env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(dir.path()))), ("SPIRA_LC_BIN", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("SPIRA_BDJSON_FIXTURE", None)]);
+    let env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(dir.path()))), ("SPIRA_LC_BIN", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("SPIRA_BDJSON_FIXTURE", None), ("SPIRA_REPO", Some(&text(&checkout))), ("HOME", Some(&text(&home_dir)))]);
 
     let frozen = Instant::now();
     let views = Projection::new(LcClient::socket(&socket), Duration::from_secs(600), Arc::new(move || frozen)).with_prefixes(&spira_runtime::tasks::watched_prefixes());
@@ -219,6 +228,10 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
     quiet_after_one_read(&r, MINUTE, &["list", "claimable", "list-asks", "ops-graph", "ops-view ops_dwell", "ops-view ops_edges", "plan repo-labels", "section snapshot", "content list"]);
 
     quiet_after_one_read(&r, TEN_MINUTES, &["list --live", "content list", "content memories", "content gate list", "plan inflow"]);
+    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
+    for line in ["SP_CHECKOUT_DRIFT='?'", "SP_UNIT_DRIFT='OK'"] {
+        assert!(env.lines().any(|l| l == line), "the drift probe reads the rig's checkout and unit directory, wanted {line}: {env}");
+    }
     {
         let _watching = r.watch();
         r.changed("planning/watermark");
