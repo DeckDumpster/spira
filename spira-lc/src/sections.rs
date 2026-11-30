@@ -4,6 +4,9 @@
 //! answer is JSON: the value on exit 0, `{}`-shaped not-found on 1, `{"cannot_tell": …}` on 2
 //! and `{"refused": {"field", "rule", "code"}}` on 3.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use serde_json::{json, Value};
 use spira_desired_state::intent::{
     admit_put, parse_intent, parse_key, Ack, AckResult, Intent, Judgement, JudgementResult,
@@ -27,9 +30,64 @@ pub const VERBS: &[&str] = &["section", "intent", "lock", "pass"];
 pub const WRITES: &str = "spira_section_writes";
 pub const REFUSALS: &str = "spira_section_refusals";
 
+/// The `observedAt` of each publish that moved nothing else, so was not committed. It is held
+/// against the revision it matched: a section written since never wears it.
+#[derive(Default)]
+pub struct Heard(Mutex<BTreeMap<String, (Rev, String)>>);
+
+impl Heard {
+    fn hear(&self, key: &str, at: Rev, observed: &str) {
+        let mut heard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if heard.get(key).is_none_or(|(rev, held)| *rev != at || newer(observed, Some(held))) {
+            heard.insert(key.to_string(), (at, observed.to_string()));
+        }
+    }
+
+    /// `s`, stored at `item`, wearing the newer of its own `observedAt` and the one heard.
+    pub fn overlay(&self, item: &Item, s: &mut Section) {
+        let heard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((rev, observed)) = heard.get(&item.key) {
+            if *rev == item.mod_rev && newer(observed, s.metadata.observed_at.as_deref()) {
+                s.metadata.observed_at = Some(observed.clone());
+            }
+        }
+    }
+}
+
+fn newer(observed: &str, than: Option<&str>) -> bool {
+    section::parse_rfc3339(observed) > than.and_then(section::parse_rfc3339)
+}
+
+/// Whether `incoming` differs from `existing` in nothing but `observedAt`. `incoming` is read
+/// back as the store would hold it: a number need not survive that trip bit for bit.
+fn same_but_observed(existing: &Section, incoming: &Section) -> bool {
+    let Ok(mut incoming) = serde_json::to_vec(&stored(incoming).data).and_then(|b| serde_json::from_slice::<Section>(&b)) else {
+        return false;
+    };
+    incoming.metadata.observed_at = existing.metadata.observed_at.clone();
+    incoming.metadata.resource_version = existing.metadata.resource_version.clone();
+    incoming == *existing
+}
+
+/// Whether the stored copy is rewritten although only `observedAt` moved: past half its
+/// `max_age`, so that a restart that forgets what was heard still reads it fresh, and its row
+/// is renewed long before the TTL.
+fn due_rewrite(existing: &Section, incoming: &Section, now_ms: u64) -> bool {
+    let meta = &existing.metadata;
+    let observed = meta.observed_at.as_deref().and_then(section::parse_rfc3339);
+    let (Some(observed), Some(max_age)) = (observed, meta.max_age.as_deref().and_then(section::parse_duration)) else {
+        return true;
+    };
+    let half = max_age.min(SECTION_TTL_SECS) / 2;
+    (now_ms / 1000).saturating_sub(observed) > half
+        && incoming.metadata.observed_at.as_deref().is_some_and(|o| newer(o, meta.observed_at.as_deref()))
+}
+
 /// What one call carries besides its argv: the wall clock it is judged at, the request id its
-/// writes commit under, and where its write and refusal counts go.
+/// writes commit under, where its write and refusal counts go, and what the serving process
+/// has heard without committing.
 pub struct Call<'a> {
+    pub heard: &'a Heard,
     pub now_ms: u64,
     pub request: &'a str,
     pub metrics: &'a MetricsSink,
@@ -215,7 +273,10 @@ fn section_get<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) ->
         return Answer::Missing(json!({ "not_found": r }));
     }
     match read_section(store, &section_key(kind, name)) {
-        Ok(Some((s, _))) => Answer::Ok(shown(&s, call.now_ms)),
+        Ok(Some((mut s, item))) => {
+            call.heard.overlay(&item, &mut s);
+            Answer::Ok(shown(&s, call.now_ms))
+        }
         Ok(None) => Answer::Missing(json!({ "not_found": r })),
         Err(a) => a,
     }
@@ -223,12 +284,15 @@ fn section_get<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) ->
 
 /// Every listed section of a registered kind, and the keys of any that no longer decode: a
 /// kind not registered reads as absent, and one bad record does not blind the rest.
-fn sections_of(items: &[Item], now_ms: u64) -> (Vec<Value>, Vec<String>) {
+fn sections_of(items: &[Item], call: &Call) -> (Vec<Value>, Vec<String>) {
     let mut out = Vec::new();
     let mut undecodable = Vec::new();
     for i in items.iter().filter(|i| i.key.starts_with(SECTIONS_PREFIX)) {
         match decode_section(i) {
-            Ok(s) if registered(&s.kind).is_ok() => out.push(shown(&s, now_ms)),
+            Ok(mut s) if registered(&s.kind).is_ok() => {
+                call.heard.overlay(i, &mut s);
+                out.push(shown(&s, call.now_ms))
+            }
             Ok(_) => {}
             Err(_) => undecodable.push(i.key.clone()),
         }
@@ -246,7 +310,7 @@ fn section_list<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -
         Ok(x) => x,
         Err(e) => return cannot(e),
     };
-    let (sections, undecodable) = sections_of(&items, call.now_ms);
+    let (sections, undecodable) = sections_of(&items, call);
     Answer::Ok(json!({ "sections": sections, "undecodable": undecodable, "list_rev": list_rev }))
 }
 
@@ -263,7 +327,7 @@ fn section_snapshot<B: Backend>(store: &Contract<B>, call: &Call) -> Answer {
         Ok(p) => p.map_or(Value::Null, |i| i.value.data),
         Err(e) => return cannot(e),
     };
-    let (sections, undecodable) = sections_of(&items, call.now_ms);
+    let (sections, undecodable) = sections_of(&items, call);
     let intents: Vec<Value> = items
         .iter()
         .filter(|i| i.key.starts_with(INTENTS_PREFIX))
@@ -386,7 +450,9 @@ fn apply_spec_doc<B: Backend>(store: &Contract<B>, args: &[String], call: &Call,
 }
 
 /// `section publish-status --actor A --expect-rev R` (body on stdin): the owner's status, flow,
-/// distance and actions, compared on the revision it read (0: the section does not exist).
+/// distance and actions, compared on the revision it read (0: the section does not exist). One
+/// that moves only `observedAt` commits nothing and answers that revision, until
+/// [`due_rewrite`].
 fn publish_status<B: Backend>(store: &Contract<B>, args: &[String], call: &Call) -> (Answer, String) {
     let s = match body(args).and_then(|v| parse_section(&v).map_err(Answer::from)) {
         Ok(s) => s,
@@ -452,6 +518,14 @@ pub fn publish<B: Backend>(store: &Contract<B>, args: &[String], call: &Call, mu
     let observed = s.metadata.observed_at.as_deref().and_then(section::parse_rfc3339);
     if observed.is_some_and(|o| o > call.now_ms / 1000 + CLOCK_SKEW_SECS) {
         return refuse("metadata.observedAt", "time", format!("is more than {CLOCK_SKEW_SECS}s past this store's clock"));
+    }
+    if let Some((e, item)) = &existing {
+        if same_but_observed(e, &s) && !due_rewrite(e, &s, call.now_ms) {
+            if let Some(observed) = &s.metadata.observed_at {
+                call.heard.hear(&key, item.mod_rev, observed);
+            }
+            return Answer::Ok(json!({ "published": true, "generation": generation, "resourceVersion": at.to_string() }));
+        }
     }
     let prev = existing.map(|(_, i)| i.mod_rev);
     let t = Txn::new().when(Compare::ModRev(key.clone(), prev)).put(&key, stored(&s));

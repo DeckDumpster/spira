@@ -8,7 +8,7 @@ use state_store::{Backend, Config, Contract, MemBackend, Ports, Request};
 
 use super::{round_events, run, LoopEvent, Outside, RunDir, StopKind};
 
-use crate::control::sections::Call;
+use crate::control::sections::{Call, Heard};
 use crate::counting::Counting;
 use crate::control::store::Store;
 
@@ -59,6 +59,7 @@ struct Rig<B: Backend> {
     clock: VirtualClock,
     n: Cell<u32>,
     sink: MetricsSink,
+    heard: Heard,
     outside: Loop,
     cold: Cell<bool>,
 }
@@ -74,6 +75,7 @@ fn rig_on<B: Backend>(backend: B) -> Rig<B> {
         store: Store::new(c, FLOOR_MS),
         clock,
         n: Cell::new(0),
+        heard: Default::default(),
         sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)),
         outside: Loop::default(),
         cold: Cell::new(false),
@@ -98,7 +100,7 @@ impl<B: Backend> Rig<B> {
             args.push("--json".into());
             args.push(b.to_string());
         }
-        let call = Call { now_ms: self.clock.now_ms(), request: &request, metrics: sink };
+        let call = Call { heard: &self.heard, now_ms: self.clock.now_ms(), request: &request, metrics: sink };
         let (code, out) = if argv[0] == super::VERB {
             run(&self.store, &args, &call, &self.outside)
         } else {
@@ -130,7 +132,7 @@ impl<B: Backend> Rig<B> {
         self.n.set(self.n.get() + 1);
         let request = format!("t/{}", self.n.get());
         let args: Vec<String> = ["publish-section", "lifecycle"].map(String::from).to_vec();
-        let call = Call { now_ms: self.clock.now_ms(), request: &request, metrics: &self.sink };
+        let call = Call { heard: &self.heard, now_ms: self.clock.now_ms(), request: &request, metrics: &self.sink };
         let (code, out) = run(&self.store, &args, &call, outside);
         assert_eq!(code, 0, "{out}");
         serde_json::from_str(&out).unwrap()

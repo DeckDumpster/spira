@@ -223,10 +223,13 @@ fn hold_metrics(held: &mut Vec<Series>, repo: &str, hour: &goodput::Goodput, day
 fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Outside) -> Answer {
     let now = call.now_ms / 1000;
     let key = section_key(NAME, SECTION);
-    let existing = match read_section(store.contract(), &key) {
+    let mut existing = match read_section(store.contract(), &key) {
         Ok(e) => e,
         Err(a) => return a,
     };
+    if let Some((s, item)) = &mut existing {
+        call.heard.overlay(item, s);
+    }
     let last = existing.as_ref().and_then(|(s, _)| s.metadata.observed_at.as_deref()).and_then(spira_desired_state::section::parse_rfc3339);
     if let Some(at) = last.filter(|at| now < at + MIN_GAP_SECS) {
         return Answer::Ok(json!({ "published": false, "reason": format!("published {}s ago", now.saturating_sub(at)) }));
