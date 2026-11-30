@@ -6369,7 +6369,7 @@ mod land_exit_tests {
     #[test]
     fn a_member_that_edits_inside_a_disabled_tests_body_claims_its_row_and_one_that_edits_another_test_does_not() {
         let rows = vec!["test:t0aaaaa".to_string()];
-        let repo = repo_at(Path::new("/fx"));
+        let repo = repo_at(Path::new("fx"));
         let git = claims_member(vec![("a.rs", CLAIM_BASE.replace("one()", "three()"))]);
         assert_eq!(member_claims(&repo, "base", "tip", &rows), ["test:t0aaaaa"]);
         drop(git);
@@ -6381,7 +6381,7 @@ mod land_exit_tests {
     #[test]
     fn a_member_that_renames_and_moves_the_test_with_an_identical_body_claims_nothing() {
         let _git = claims_member(vec![("sub/b.rs", CLAIM_BASE.replace("fn t()", "fn renamed()"))]);
-        assert_eq!(member_claims(&repo_at(Path::new("/fx")), "base", "tip", &["test:t0aaaaa".to_string()]), Vec::<String>::new());
+        assert_eq!(member_claims(&repo_at(Path::new("fx")), "base", "tip", &["test:t0aaaaa".to_string()]), Vec::<String>::new());
     }
 
     #[test_id(tcl5e6f)]
@@ -7066,7 +7066,7 @@ mod leftover_path_tests {
     use crate::gitport::FakeGit;
 
     fn repo() -> Repo {
-        Repo { name: "alpha".into(), path: "/fx/repo".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+        Repo { name: "alpha".into(), path: "fx/repo".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
     }
 
     /// A repository whose worktree list names `registered`; `worktree add` makes the worktree.
@@ -7075,7 +7075,7 @@ mod leftover_path_tests {
             ["worktree", "prune"] | ["reset", "-q", "--hard", "sha"] | ["clean", "-qfd"] => Some(Ok(String::new())),
             ["worktree", "list", "--porcelain"] => {
                 let mine = registered.as_ref().map(|p| format!("worktree {}\n", p.display())).unwrap_or_default();
-                Some(Ok(format!("worktree /fx/repo\n{mine}")))
+                Some(Ok(format!("worktree fx/repo\n{mine}")))
             }
             ["worktree", "add", "-q", "--detach", wt, "sha"] => {
                 std::fs::create_dir_all(Path::new(wt).join(".git")).unwrap();
@@ -7119,7 +7119,7 @@ mod config_key_tests {
     use crate::gitport::FakeGit;
 
     fn repo() -> Repo {
-        Repo { name: "alpha".into(), path: "/fx/config-keys".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+        Repo { name: "alpha".into(), path: "fx/config-keys".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
     }
 
     /// Branches forked from `base`: each tip's registry `--name-status` and its fixture config.
@@ -7270,7 +7270,7 @@ mod reap_attribution_tests {
             "branch -D spira/batcher-attr/r-1" => Some(Err("error: cannot delete branch used by worktree\n".into())),
             _ => None,
         });
-        let repo = Repo { name: "r".into(), path: "/fx".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let repo = Repo { name: "r".into(), path: "fx".into(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
         let (deleted, failed) = reap_branches(&repo, "spira/batcher-attr/r-*");
         assert!(deleted.is_empty());
         assert_eq!(failed, [("spira/batcher-attr/r-1".to_string(), "error: cannot delete branch used by worktree".to_string())]);
@@ -7289,9 +7289,9 @@ mod suites_in_tests {
             "ls-tree -r --name-only main -- spira/" => Some(Ok("spira/lib.sh\nspira/test-a.sh\n".into())),
             _ => None,
         });
-        let err = suites_in(Path::new("/fx"), "no-such-branch").unwrap_err();
+        let err = suites_in(Path::new("fx"), "no-such-branch").unwrap_err();
         assert!(err.contains("git ls-tree"), "{err}");
-        assert_eq!(suites_in(Path::new("/fx"), "main").unwrap(), ["test-a.sh"]);
+        assert_eq!(suites_in(Path::new("fx"), "main").unwrap(), ["test-a.sh"]);
     }
 }
 

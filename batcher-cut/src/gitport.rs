@@ -137,10 +137,10 @@ mod tests {
     #[test]
     fn a_fake_is_handed_the_directory_and_the_words_past_the_global_flags() {
         let git = FakeGit::install(|c| (c.line() == "rev-parse HEAD").then(|| Ok("abc\n".into())));
-        let o = output(Command::new("git").args(["-C", "/w", "-c", "user.name=t", "rev-parse", "HEAD"])).unwrap();
+        let o = output(Command::new("git").args(["-C", "w", "-c", "user.name=t", "rev-parse", "HEAD"])).unwrap();
         assert!(o.status.success());
         assert_eq!(o.stdout, b"abc\n");
-        assert_eq!(git.calls(), [Call { dir: "/w".into(), args: vec!["rev-parse".into(), "HEAD".into()] }]);
+        assert_eq!(git.calls(), [Call { dir: "w".into(), args: vec!["rev-parse".into(), "HEAD".into()] }]);
     }
 
     #[test_id(t1ibozr)]
