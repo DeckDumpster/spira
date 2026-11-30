@@ -110,12 +110,18 @@ impl Registry {
 
     fn load(&mut self, stored: Vec<TopicRecord>) {
         for old in stored {
-            self.written.insert(old.family.clone(), old.clone());
             let row = match self.rows.remove(&old.family) {
-                Some(seen) => seen.after(old),
-                None => old,
+                Some(seen) => {
+                    let row = seen.after(old.clone());
+                    if !row.outdates(&old) {
+                        self.changed.remove(&row.family);
+                    }
+                    row
+                }
+                None => old.clone(),
             };
             self.rows.insert(row.family.clone(), row);
+            self.written.insert(old.family.clone(), old);
         }
         self.loaded = true;
     }
@@ -427,7 +433,7 @@ mod tests {
         let unreadable = Txn::new().put(&keys::topic("bad"), Object::new(serde_json::json!({})));
         contract.txn(&unreadable, &Request::new("bad", "t", "t")).unwrap();
         let again = Mutex::new(Registry::default());
-        lock(&again).saw("a/sp-2", true, None, false, 500);
+        lock(&again).saw("a/sp-2", true, Some("new"), false, 500);
         let head = contract.head().unwrap();
         let why = flush(&again, &contract, "second").unwrap_err();
         assert!(why.contains("unread"), "{why}");
@@ -499,6 +505,35 @@ mod tests {
         assert_eq!((writes, got.last_seen), (1, 1_000));
         let (writes, got) = two_publishes((true, "p", 1_000), (true, "p", 1_001 + resolution));
         assert_eq!((writes, got.last_seen), (2, 1_001 + resolution));
+    }
+
+    /// How far the head moves when a second process, having loaded what a first wrote, hears
+    /// the same publish again, before or after that load.
+    fn writes_after_a_restart(heard_before_the_load: bool) -> u64 {
+        let contract = contract();
+        let before = Mutex::new(Registry::default());
+        lock(&before).saw("a/sp-1", true, Some("p"), false, 1_000);
+        flush(&before, &contract, "first").unwrap();
+        let again = Mutex::new(Registry::default());
+        let head = contract.head().unwrap();
+        if !heard_before_the_load {
+            flush(&again, &contract, "second").unwrap();
+        }
+        lock(&again).saw("a/sp-1", true, Some("p"), false, 6_000);
+        flush(&again, &contract, "second").unwrap();
+        contract.head().unwrap() - head
+    }
+
+    #[test_id(txq33sy)]
+    #[test]
+    fn a_stored_family_that_publishes_as_before_after_a_restart_is_not_written() {
+        assert_eq!(writes_after_a_restart(false), 0);
+    }
+
+    #[test_id(thc15bv)]
+    #[test]
+    fn a_publish_heard_before_the_store_was_read_that_adds_nothing_is_not_written() {
+        assert_eq!(writes_after_a_restart(true), 0);
     }
 
     #[test_id(t2nybxa)]
