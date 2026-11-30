@@ -480,14 +480,13 @@ fn handed_deny_list(deps: &Deps) -> Result<Option<(PathBuf, spira_config::unit_t
 fn run_foreign(
     args: &RunArgs,
     deps: &Deps,
-    repo: &str,
     text: &str,
     tree: &str,
     wt: &Path,
     subject: &Subject,
     started: &std::cell::RefCell<Option<PathBuf>>,
 ) -> Finish {
-    let s = &deps.settings;
+    let (s, repo) = (&deps.settings, subject.repo.as_str());
     let decl = match foreign::Decl::parse(text) {
         Ok(d) => d,
         Err(e) => {
@@ -1355,7 +1354,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             if lease.waited > 0 {
                 deps.log(&format!("queue-wait={}s pool=test", lease.waited));
             }
-            return run_foreign(args, deps, &repo.name, &text, &tree, &wt.path, subject, started);
+            return run_foreign(args, deps, &text, &tree, &wt.path, subject, started);
         }
         None if !has_suite_dir => {
             stderr(&format!(
