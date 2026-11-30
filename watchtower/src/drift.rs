@@ -180,7 +180,7 @@ mod tests {
         incident::recorder::start();
         spira_config::process::with_fresh(|| {
             let cfg = BdiCfg::read(spira_config::process::cfg).unwrap();
-            super::pass(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg, &|| Probe::Clean);
+            run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg);
         })
         .unwrap();
         let raised: Vec<Finding> = incident::recorder::calls()

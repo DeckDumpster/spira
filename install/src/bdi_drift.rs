@@ -39,10 +39,14 @@ fn bdi_drift_with(capped: &str, max_ratio: &str, sysfs: &Path, sys: &Path) -> Pr
 
 /// A disk known to be uncapped is reported even when no rule can be written for it.
 fn rule(id: &str, max_ratio: &str, sys: &Path) -> String {
-    let uevent = std::fs::read_to_string(sys.join("dev/block").join(id).join("uevent")).unwrap_or_default();
+    let path = sys.join("dev/block").join(id).join("uevent");
+    let uevent = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => return format!("(no udev rule line: cannot read {}: {e})\n", path.display()),
+    };
     match uevent.lines().find_map(|l| l.strip_prefix("DEVNAME=")) {
         Some(name) => format!("ACTION==\"add|change\", SUBSYSTEM==\"block\", KERNEL==\"{name}\", ATTR{{bdi/strict_limit}}=\"1\", ATTR{{bdi/max_ratio}}=\"{max_ratio}\"\n"),
-        None => format!("(no udev rule line: no DEVNAME for {id})\n"),
+        None => format!("(no udev rule line: no DEVNAME in {})\n", path.display()),
     }
 }
 
@@ -112,13 +116,22 @@ mod tests {
         assert_eq!(bdi_drift_with("8:32", "7", d.path(), dev.path()), Probe::Drift(want.to_string()));
     }
 
-    #[test_id(t73jep5)]
+    #[test_id(tkvwnyo)]
     #[test]
-    fn a_disk_with_no_device_name_is_still_drift_and_says_why_no_rule_is_given() {
+    fn a_drift_with_no_rule_says_whether_the_name_was_unread_or_absent() {
         let d = bdi("0", "100");
         let dev = testkit::TempDir::new("bdi-no-name");
-        let Probe::Drift(t) = bdi_drift_with("8:32", "5", d.path(), dev.path()) else { panic!("expected drift") };
-        assert!(t.contains("no DEVNAME for 8:32") && !t.contains("ACTION=="), "{t}");
+        let uevent = dev.path().join("dev/block/8:32/uevent");
+        let told = || match bdi_drift_with("8:32", "5", d.path(), dev.path()) {
+            Probe::Drift(t) => t,
+            other => panic!("expected drift, got {other:?}"),
+        };
+        let unread = told();
+        assert!(unread.contains(&format!("cannot read {}: ", uevent.display())) && !unread.contains("ACTION=="), "{unread}");
+        std::fs::create_dir_all(uevent.parent().unwrap()).unwrap();
+        std::fs::write(&uevent, "MAJOR=8\n").unwrap();
+        let absent = told();
+        assert!(absent.contains(&format!("no DEVNAME in {}", uevent.display())) && !absent.contains("ACTION=="), "{absent}");
     }
 
     #[test_id(tjuacat)]
