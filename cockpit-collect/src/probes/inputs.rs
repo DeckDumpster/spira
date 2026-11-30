@@ -1,5 +1,5 @@
 //! What each probe reads, as a key cheap to take: stats, directory listings, ref metadata and
-//! two counters (the store's changes, the units ended), never a file's content. While a probe's key is unmoved its last answer stands
+//! two counters (the store's changes, the units moved), never a file's content. While a probe's key is unmoved its last answer stands
 //! ([`crate::tiers::observe_gated`]) and its thread is not woken.
 
 use super::Kv;
@@ -7,7 +7,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// The longest an answer stands with no input moving: what a missed input costs at most.
@@ -21,30 +21,60 @@ pub struct Key {
     pub max_age: i64,
 }
 
-static UNITS_ENDED: AtomicU64 = AtomicU64::new(0);
+static UNITS_MOVED: AtomicU64 = AtomicU64::new(0);
+/// Until when the readers of unit states are not held, for a dwarf that has only just started.
+static UNITS_SETTLE_UNTIL: AtomicI64 = AtomicI64::new(0);
 
-/// A unit started or ended.
+/// How long a started dwarf has to write the lease it is matched by, which no key watches.
+const SETTLE_SECS: i64 = 120;
+
+/// A unit started, stopped or ended.
 pub fn units_moved() {
-    UNITS_ENDED.fetch_add(1, Ordering::SeqCst);
+    UNITS_MOVED.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The unit moves counted so far.
+pub fn units_count() -> u64 {
+    UNITS_MOVED.load(Ordering::SeqCst)
+}
+
+/// A dwarf's unit was started at `now`.
+pub fn dwarf_started(now: i64) {
+    UNITS_SETTLE_UNTIL.store(now + SETTLE_SECS, Ordering::SeqCst);
+    units_moved();
 }
 
 /// The inputs of one probe, folded into its [`Key`].
 pub struct Inputs(DefaultHasher);
 
 impl Inputs {
-    /// Starts from the store's change count; `None` while no watch keeps the store views
-    /// current, when nothing says the store is unmoved and nothing is held.
+    /// Empty inputs; `None` while no watch keeps the store views current, when nothing says
+    /// the store is unmoved and nothing is held.
     pub fn watched() -> Option<Inputs> {
-        let views = store_view::shared().filter(|v| v.watching())?;
-        let mut h = DefaultHasher::new();
-        views.changes().hash(&mut h);
-        Some(Inputs(h))
+        store_view::shared().filter(|v| v.watching())?;
+        Some(Inputs(DefaultHasher::new()))
     }
 
-    /// For a probe that reads unit states: every unit end so far. Others leave it out, or the
+    /// For a probe that reads the store: its change count.
+    pub fn store(&mut self) {
+        store_view::shared().map(|v| v.changes()).hash(&mut self.0);
+    }
+
+    /// For a probe that reads unit states: every unit start and end so far; `false` while a
+    /// started dwarf settles, when nothing is to be held. Others leave it out, or the
     /// scheduler's own periodic units would have every probe read again.
-    pub fn units(&mut self) {
-        UNITS_ENDED.load(Ordering::SeqCst).hash(&mut self.0);
+    #[must_use]
+    pub fn units(&mut self) -> bool {
+        UNITS_MOVED.load(Ordering::SeqCst).hash(&mut self.0);
+        crate::io::now() >= UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
+    }
+
+    /// For a probe that shows a configured value or the scheduler's reading of one: the config
+    /// file's layers.
+    pub fn config(&mut self) {
+        for layer in spira_config::process::spec().unwrap_or_default().split(':') {
+            self.file(Path::new(layer));
+        }
     }
 
     pub fn value(&mut self, v: impl Hash) {
@@ -125,8 +155,16 @@ pub fn key_of(name: &str) -> Option<Key> {
         }
     };
     i.value(name);
-    if matches!(name, "now" | "inflight" | "slots" | "admission") {
-        i.units();
+    if !matches!(name, "admission" | "ratelim" | "strands" | "mail" | "hel" | "drift" | "tsd") {
+        i.store();
+    }
+    if matches!(name, "now" | "inflight" | "slots" | "admission" | "tsd") && !i.units() {
+        return None;
+    }
+    if matches!(name, "now" | "slots") {
+        i.config();
+        i.file(&run.join("world.halted"));
+        i.file(&run.join("world.draining"));
     }
     match name {
         "now" => {
@@ -157,6 +195,8 @@ pub fn key_of(name: &str) -> Option<Key> {
             i.file(Path::new(&cfg.ctrl));
             i.tree(&crate::io::try_home_dir().ok()?.join("runes"), 1);
         }
+        // The tests headline's results come from gates, which end as units; one recorded by
+        // anything else waits for the shorter hold below.
         "tsd" => i.file(&tsd::query::stage_checkpoint(&run)),
         "ratelim" => {
             for log in super::ratelim::followed_logs(&run) {
@@ -195,6 +235,8 @@ pub fn key_of(name: &str) -> Option<Key> {
         "statute" => i.refs(Path::new(&cfg.wiki)),
         "unsent" => {
             all_refs(&mut i, false);
+            // ACCEPTANCE reads the tags and notes of the checkout `prod` is in.
+            i.refs(Path::new(cfg.prod.trim_end_matches("/spira")));
             let from = strand::yield_report::Sources::resolve(&run, |k| std::env::var(k).ok());
             i.tree(&from.dir, 1);
             i.file(&from.gate_log);
@@ -208,7 +250,7 @@ pub fn key_of(name: &str) -> Option<Key> {
         }
         _ => return None,
     }
-    Some(i.key(MAX_HOLD_SECS))
+    Some(i.key(if name == "tsd" { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS }))
 }
 
 fn value<'a>(kv: &'a Kv, key: &str) -> &'a str {
@@ -232,10 +274,22 @@ pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
     if live {
         return at;
     }
-    let hold = if kv.iter().any(|(_, v)| v == "?") { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS };
-    // A rate-limit window empties at its reset, which nothing else announces.
-    let resets = ["SP_RATELIM_5H_MIN", "SP_RATELIM_7D_MIN"].iter().filter_map(|k| value(kv, k).parse::<i64>().ok()).filter(|r| name == "ratelim" && *r > at).min();
-    resets.map_or(at + hold, |r| r.min(at + hold))
+    // What can turn overdue or stranded by waiting is looked at again as an unsure answer is.
+    let waiting = match name {
+        "core_detail" => above_zero(value(kv, "SP_AWAITING_N")),
+        "unsent" => ["SP_CERT_N", "SP_AWAITING_ROUND"].iter().any(|k| above_zero(value(kv, k))),
+        _ => false,
+    };
+    let hold = if waiting || kv.iter().any(|(_, v)| v == "?") { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS };
+    // A rate-limit window empties at its reset and a disabled test returns at its time, which
+    // nothing else announces.
+    let clocked = |k: &str| match name {
+        "ratelim" => k == "SP_RATELIM_5H_MIN" || k == "SP_RATELIM_7D_MIN",
+        "queue" => k.starts_with("SP_TESTREG") && k.ends_with("_UNTIL"),
+        _ => false,
+    };
+    let next = kv.iter().filter(|(k, _)| clocked(k)).filter_map(|(_, v)| v.parse::<i64>().ok()).filter(|t| *t > at).min();
+    next.map_or(at + hold, |t| t.min(at + hold))
 }
 
 #[cfg(test)]
@@ -260,6 +314,8 @@ mod tests {
     fn an_unsure_answer_stands_less_long_and_a_rate_limit_window_only_to_its_reset() {
         assert_eq!(stands_until("core", &kv(&[("SP_WAITING", "?")]), 100), 100 + UNSURE_HOLD_SECS);
         assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100), 150);
+        assert_eq!(stands_until("queue", &kv(&[("SP_TESTREG0_UNTIL", "170")]), 100), 170);
+        assert_eq!(stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100), 100 + UNSURE_HOLD_SECS);
     }
 
     #[test_id(tw5j4r6)]

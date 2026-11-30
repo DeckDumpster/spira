@@ -453,11 +453,22 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
 
     let was = all();
     cockpit_collect::probes::inputs::units_moved();
-    assert_eq!(moved(&was), ["admission", "inflight", "now", "slots", "view"], "a unit's end moves only the readers of unit states");
+    assert_eq!(moved(&was), ["admission", "inflight", "now", "slots", "tsd", "view"], "a unit's end moves only the readers of unit states");
 
     let was = all();
     r.changed("planning/watermark");
-    assert_eq!(moved(&was).len(), every_probe().len(), "a store change moves every probe's key");
+    let mut unmoved: Vec<&str> = every_probe();
+    let stored = moved(&was);
+    unmoved.retain(|n| !stored.contains(n));
+    unmoved.sort();
+    assert_eq!(unmoved, ["admission", "drift", "hel", "mail", "ratelim", "strands", "tsd"], "a store change moves only the keys of the store's readers");
+
+    // The checkouts `queue`, `unsent` and the rest read refs of.
+    let prod = PathBuf::from(cfg.prod.trim_end_matches("/spira"));
+    std::fs::create_dir_all(&prod).unwrap();
+    let was = all();
+    testkit::git(&prod, &["init", "-q", "-b", "main"]);
+    assert!(moved(&was).contains(&"unsent"), "the refs ACCEPTANCE reads");
 
     let mut carried: [Carry; 3] = Default::default();
     pass(r, &mut carried);

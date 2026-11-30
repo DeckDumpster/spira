@@ -699,6 +699,30 @@ mod tests {
         lock().running.remove("slow");
     }
 
+    #[test_id(t15p57m)]
+    #[test]
+    fn a_probe_is_run_again_only_when_its_key_moves_or_its_answer_no_longer_stands() {
+        static RUNS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+        fn counted(name: &str) -> Option<Kv> {
+            let mut runs = RUNS.lock().unwrap();
+            let n = runs.entry(name.to_string()).or_default();
+            *n += 1;
+            Some(vec![("SP_RUN".into(), n.to_string())])
+        }
+        let observe = |name: &str, digest: u64, max_age: i64| {
+            let f = observe_gated(&[(name.to_string(), Duration::from_secs(30))], counted, &|_| Some(Key { digest, max_age })).remove(0);
+            (f.status, f.kv[0].1.clone())
+        };
+        let ran = |n: &str| ("ok", n.to_string());
+        assert_eq!(observe("gated", 1, 600), ran("1"));
+        assert_eq!(observe("gated", 1, 600), ran("1"), "an unmoved key answers from memory");
+        assert_eq!(observe("gated", 2, 600), ran("2"), "a moved key reads again in the same pass");
+        assert_eq!(observe("expired", 1, 0), ran("1"));
+        assert_eq!(observe("expired", 1, 0), ran("2"), "an answer past its hold is read again");
+        let ungated = || observe_with(&[("ungated".to_string(), Duration::from_secs(30))], counted)[0].kv[0].1.clone();
+        assert_eq!((ungated(), ungated()), ("1".to_string(), "2".to_string()));
+    }
+
     const THREADS: usize = 8;
     const APPENDS: usize = 200;
 

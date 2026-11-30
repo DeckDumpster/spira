@@ -12,6 +12,7 @@ use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
 use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
+use crate::tasks::g::cockpit_ensure;
 use crate::tasks::g::unit_ran::NAME;
 
 /// How often the source drains a backend that has no wake to wait on, and retries a failed drain.
@@ -41,6 +42,7 @@ impl UnitCompletions for Counted {
         if !ended.is_empty() {
             cockpit_collect::probes::inputs::units_moved();
         }
+        ended.iter().for_each(|(ran, _)| cockpit_ensure::unit_ended(&ran.handle.name));
         Ok(ended)
     }
 }
@@ -63,6 +65,23 @@ mod tests {
     use runtime::sources::Source;
     use tokio::sync::mpsc;
     use runtime::units::{Exit, ScriptedUnits, UnitHandle, Units, UnitSpec, UNIT_RAN};
+
+    #[test_id(thywrc2)]
+    #[test]
+    fn an_end_drained_through_the_source_reaches_the_cockpits_unit_readers_and_its_ensure() {
+        let clock = Arc::new(VirtualClock::new(0));
+        let units = Arc::new(ScriptedUnits::new(clock.clone()));
+        units.script("planted.ends", 1_000, Exit::Code(0));
+        units.start(&UnitSpec { task: "planted.ends".into(), key: "r1".into(), argv: vec!["true".into()], env: vec![], cwd: None }).unwrap();
+        clock.advance(2_000);
+        let before = cockpit_collect::probes::inputs::units_count();
+        assert_eq!(Counted(units).ended().unwrap().len(), 1);
+        assert!(cockpit_collect::probes::inputs::units_count() > before);
+        cockpit_ensure::unit_ended("planted.other.service");
+        assert!(!cockpit_ensure::take_unit_ended());
+        cockpit_ensure::unit_ended(cockpit_ensure::UNIT);
+        assert!(cockpit_ensure::take_unit_ended() && !cockpit_ensure::take_unit_ended());
+    }
 
     #[test_id(tnnols7)]
     #[tokio::test]

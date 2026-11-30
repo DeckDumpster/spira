@@ -11,6 +11,7 @@
 //! not retried until an input moves; the red stays on the unit and in `run/cockpit-heal.log`.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use runtime::event::*;
@@ -72,6 +73,22 @@ pub struct Carry {
     /// The unit started or ended since the processes were last scanned.
     #[serde(default)]
     pub unit_moved: bool,
+}
+
+/// Set by the `unit.ran` source when [`UNIT`] ends. An installed unit names no task, so its
+/// `unit.ran` reaches no task's stream.
+static UNIT_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// `name` ended.
+pub fn unit_ended(name: &str) {
+    if name == UNIT {
+        UNIT_ENDED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether [`UNIT`] has ended since the last call.
+pub fn take_unit_ended() -> bool {
+    UNIT_ENDED.swap(false, Ordering::SeqCst)
 }
 
 /// What a tick hands the observe: whether `/proc` is due, and what was last seen.
@@ -172,7 +189,8 @@ pub fn observe_at(proc_root: &Path, conf: &cockpit_ops::layout::Conf, asked: &As
 
 /// The observe runner: `proc_root` (the settings' `/proc`) and the cockpit's own conf, as `layout` resolves it.
 pub fn observe(proc_root: &Path, input: &str) -> Result<String, String> {
-    let asked: Ask = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: input: {e}"))?;
+    let mut asked: Ask = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: input: {e}"))?;
+    asked.scan |= take_unit_ended();
     let obs = observe_at(proc_root, &cockpit_ops::layout::Conf::from_env()?, &asked)?;
     serde_json::to_string(&obs).map_err(|e| e.to_string())
 }
@@ -191,7 +209,7 @@ impl CockpitEnsure {
 
 impl Handler for CockpitEnsure {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED, runtime::units::UNIT_RAN]
+        &[TICK, EFFECT_SUCCEEDED]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -206,8 +224,7 @@ impl Handler for CockpitEnsure {
             let input = serde_json::to_string(&ask(&carry, ev.at)).unwrap_or_default();
             return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        let ran = ev.kind.tag == runtime::units::UNIT_RAN && runtime::units::UnitRan::from_event_kind(&ev.kind).is_some_and(|r| r.handle.name == UNIT);
-        if ran || (ev.kind.tag == EFFECT_SUCCEEDED && answered_effect(view, ev).as_deref() == Some(UNIT_START_INSTALLED)) {
+        if ev.kind.tag == EFFECT_SUCCEEDED && answered_effect(view, ev).as_deref() == Some(UNIT_START_INSTALLED) {
             return pattern::commands(STATE, &carry, &Carry { unit_moved: true, ..carry.clone() }, vec![]);
         }
         let Some(obs) = pattern::answer::<Observation>(view, ev, OBSERVE) else { return vec![] };

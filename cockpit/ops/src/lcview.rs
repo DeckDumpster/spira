@@ -2692,6 +2692,13 @@ mod tests {
         assert!(read_fresh_claim(d.path(), 1_000 + CLAIM_STALE_S, |_| None).is_some(), "the document's own clock does not age it; its last touch does");
         assert!(read_fresh_claim(d.path(), 1_000 + CLAIM_STALE_S + 1, |_| None).is_none());
         assert!(read_fresh_claim(d.path(), 1_000 + 5_000, |_| Some(3)).is_some(), "an untouched document whose writer just fired is current");
+        for (good_at, then) in [(1_000, 5_997), (400, 400)] {
+            let written = Snapshot { now: 1_000, good_at, ..Default::default() };
+            std::fs::write(document_path(d.path()), serde_json::to_string(&written).unwrap()).unwrap();
+            std::fs::File::open(document_path(d.path())).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000)).unwrap();
+            let (doc, age) = read_document_of(d.path(), 6_000, |_| Some(3)).unwrap();
+            assert_eq!((age, doc.good_at), (3, then), "a read that was good when written stays good to the writer's last fire; a failed one does not");
+        }
         assert!(read_fresh_claim(d.path(), 1_000 + 5_000, |_| Some(CLAIM_STALE_S + 1)).is_none(), "and one whose writer stopped is not");
         assert!(read_fresh_claim(&d.path().join("absent"), 1_000, |_| Some(0)).is_none());
     }

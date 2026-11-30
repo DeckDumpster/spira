@@ -509,16 +509,21 @@ pub mod cockpit {
                 (c.supervised, c.run_dir.clone(), c.pool.as_ref().map(|p| p.state_dir.clone()))
             };
             i.value((name, supervised, &run));
+            i.store();
             let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
             let unsure = group.as_ref().is_some_and(Held::unsure);
-            let max_age = if unsure { inputs::UNSURE_HOLD_SECS } else { inputs::MAX_HOLD_SECS };
+            // The slow group counts over trailing windows of its sources' own.
+            let max_age = if unsure || !fast { inputs::UNSURE_HOLD_SECS } else { inputs::MAX_HOLD_SECS };
             if fast {
                 // A live dwarf's trace and a leased VM move with nothing here to say so.
                 let doc = group.as_ref().and_then(Held::fast);
                 if doc.is_some_and(|d| d.live.as_ref().is_some_and(|l| !l.is_empty()) || d.vm_runs.iter().any(|r| !r.idle)) {
                     return None;
                 }
-                i.units();
+                if !i.units() {
+                    return None;
+                }
+                i.config();
                 for file in ["cockpit.env", "concierge-session"] {
                     i.file(&run.join(file));
                 }
@@ -531,6 +536,19 @@ pub mod cockpit {
                 i.home_refs();
             }
             Some(i.key(max_age))
+        }
+
+        /// Tells the probes that read unit states that the effect `name` moved a unit.
+        pub fn unit_effect(name: &str, input: &str) {
+            use runtime::units::{UNIT_RESTART, UNIT_RUN_SCOPE, UNIT_START, UNIT_START_INSTALLED, UNIT_STOP};
+            if ![UNIT_START, UNIT_START_INSTALLED, UNIT_STOP, UNIT_RESTART, UNIT_RUN_SCOPE].contains(&name) {
+                return;
+            }
+            if input.contains(runtime::units::DWARF_TASK) || input.contains(runtime::units::DWARF_PREFIX) {
+                inputs::dwarf_started(now());
+            } else {
+                inputs::units_moved();
+            }
         }
 
         /// The claim view as the document in memory holds it; none until both groups have read.

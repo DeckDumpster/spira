@@ -470,7 +470,9 @@ impl Effects {
     /// `runtime::units::effect`, so the host and the simulator answer it the same way.
     fn unit(&self, spec: &EffectSpec) -> Result<String, String> {
         let units = self.units.as_deref().ok_or("no unit manager configured")?;
-        runtime::units::effect(units, &spec.name, &spec.input)
+        let done = runtime::units::effect(units, &spec.name, &spec.input)?;
+        tasks::g::cockpit::view::unit_effect(&spec.name, &spec.input);
+        Ok(done)
     }
 
     fn ping(&self, spec: &EffectSpec) -> Result<String, String> {
