@@ -3125,6 +3125,14 @@ mod tests {
         assert!(titles.is_empty() && edges.is_empty(), "{titles:?} {edges:?}");
     }
 
+    #[test_id(tlksdsa)]
+    #[test]
+    fn a_filing_that_did_not_succeed_is_answered_unchanged_and_files_no_review() {
+        let failed = (super::CANNOT_TELL, "sp-f1 was filed but has NO lifecycle row".to_string());
+        let out = super::review_filed(&super::Filing { verb: "split", ..filing() }, failed.clone(), || true, |_, _| panic!("no review"), |_, _| panic!("no edge"));
+        assert_eq!(out, failed);
+    }
+
     #[test_id(tuc3jn0)]
     #[test]
     fn a_failed_review_filing_names_the_followup_and_says_not_to_file_it_again() {
