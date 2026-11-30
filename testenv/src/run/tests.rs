@@ -729,6 +729,88 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         assert_eq!(kept.suites().get("gate").map(String::as_str), Some("ok"), "{seen}");
     }
 
+    /// A foreign run of one declared tier handed `deny` as its deny-list file: the output, the
+    /// containers it started and the file's path.
+    fn foreign_run_handed(name: &str, deny: Option<&str>) -> (String, Vec<crate::runtime::RunRequest>, PathBuf) {
+        let root = testkit::TempDir::new(name);
+        let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
+        for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(repo.join(".spira/testenv.toml"), "image = \"i\"\n[tier.gate]\nargv = [\"x\"]\nenv = { SPIRA_TEST_DENY_LIST = \"declared\" }\n").unwrap();
+        fs::write(repo.join("f"), "1").unwrap();
+        git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
+        let deny_file = root.join("deny-list");
+        let mut env: HashMap<String, String> = [
+            ("SPIRA_RUN", root.join("run").display().to_string()),
+            ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
+            ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
+            ("SPIRA_TESTENV_SCRATCH_MIN_MEM_MIB", "0".into()),
+            ("SPIRA_TESTENV_MAX_RUNS", "99".into()),
+            ("HOME", root.display().to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        if let Some(text) = deny {
+            fs::write(&deny_file, text).unwrap();
+            env.insert("SPIRA_TEST_DENY_LIST".into(), deny_file.display().to_string());
+        }
+        let lines = std::sync::Mutex::new(vec![]);
+        let envf = |k: &str| env.get(k).cloned();
+        let out = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let sleep = |_: Duration| {};
+        let rt = FakeRuntime::new();
+        let exe = root.join("runner-exe");
+        fs::write(&exe, b"runner").unwrap();
+        let deps = Deps {
+            rt: &rt,
+            builder: &NoBuild,
+            harness: Harness { root: harness.clone() },
+            env: &envf,
+            config: None,
+            repo_root: &|_| None,
+            settings: test_settings(&env),
+            stdin: &String::new,
+            out: &out,
+            owner_dir: owner.clone(),
+            cwd: root.to_path_buf(),
+            runner_identity: b"runner-v1".to_vec(),
+            warm_refill: &|_, _, _| {},
+            spawn_sweep: &|_| {},
+            runner_exe: exe,
+            load1: &|| Some(0.0),
+            sleep: &sleep,
+        };
+        let argv: Vec<String> = ["--suites", "gate", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
+        execute(parse(&argv).unwrap(), &deps);
+        let seen = lines.lock().unwrap().join("\n");
+        let calls = rt.once_calls.lock().unwrap().clone();
+        (seen, calls, deny_file)
+    }
+
+    #[test_id(tpwja6m)]
+    #[test]
+    fn a_foreign_tier_gets_the_handed_deny_list_as_a_file_and_only_when_one_is_handed() {
+        use system_paths::guest::FOREIGN_DENY_LIST;
+        let handed = |c: &crate::runtime::RunRequest| c.env.iter().filter(|(k, _)| k == "SPIRA_TEST_DENY_LIST").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        let (seen, calls, file) = foreign_run_handed("testenv-tier-deny", Some("disabled\ttest:t0aaaaa\tsp-1\t-\n"));
+        assert!(calls[0].mounts.contains(&(file, FOREIGN_DENY_LIST.to_string())), "{:?}\n{seen}", calls[0].mounts);
+        assert_eq!(handed(&calls[0]), [FOREIGN_DENY_LIST], "{seen}");
+        let (seen, calls, _) = foreign_run_handed("testenv-tier-no-deny", None);
+        assert!(calls[0].mounts.iter().all(|(_, at)| at != FOREIGN_DENY_LIST), "{:?}\n{seen}", calls[0].mounts);
+        assert_eq!(handed(&calls[0]), ["declared"], "{seen}");
+    }
+
+    #[test_id(t9lo8sh)]
+    #[test]
+    fn a_foreign_run_handed_a_malformed_deny_list_faults_before_any_container() {
+        let (seen, calls, _) = foreign_run_handed("testenv-tier-bad-deny", Some("disabled\tsuite:x\n"));
+        let last = seen.lines().last().unwrap_or_default();
+        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"), "{seen}");
+        assert!(calls.is_empty(), "{} containers started", calls.len());
+    }
+
     #[test_id(txd1ajj)]
     #[test]
     fn a_foreign_run_that_never_gets_the_warm_cache_faults_cache_wait_and_names_the_holder() {

@@ -3740,6 +3740,20 @@ fn infra_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
     FAULT
 }
 
+/// No pass may take a VM without the round's deny list.
+fn deny_list_unresolved(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, e: &str) -> i32 {
+    let why = format!("the deny list could not be resolved: {e}");
+    warn_unrecorded(
+        w,
+        label,
+        batch,
+        "the incomplete pass",
+        pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
+    );
+    w.err(format!("queue.sh {label}: {why}; the round is not judged"));
+    faulted_pass(w, by, label, c, batch, &why)
+}
+
 /// round-vm judged the pass but the queue cannot read it: the reader is at fault, so no member is
 /// counted, ejected or ledgered, and the operator is told.
 fn unread_verdict_pass(
@@ -4223,6 +4237,10 @@ fn certify_pass(
             say_fault(w, &why);
             return faulted_pass(w, by, label, c, batch, &why);
         };
+        let deny_path = results.join(DENY_LIST);
+        if let Err(e) = w.scripts.deny_list(w.clock.now()).and_then(|text| write_atomic(&deny_path, &text)) {
+            return deny_list_unresolved(w, by, label, c, batch, &e);
+        }
         let began = w.clock.now();
         let out = w.scripts.repo_round_vm(
             &wt,
@@ -4231,6 +4249,7 @@ fn certify_pass(
             (batch, &c.r.name),
             c.s.round_wall_secs,
             &handle_of(c, batch),
+            &deny_path,
         );
         let _ = fs::remove_file(handle_of(c, batch));
         let wall = w.clock.now().saturating_sub(began);
@@ -4330,16 +4349,7 @@ fn certify_pass(
             write_atomic(&deny_path, &text)
         });
         if let Err(e) = snapshot {
-            let why = format!("the deny list could not be resolved: {e}");
-            warn_unrecorded(
-                w,
-                label,
-                batch,
-                "the incomplete pass",
-                pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
-            );
-            w.err(format!("queue.sh {label}: {why}; the round is not judged"));
-            return faulted_pass(w, by, label, c, batch, &why);
+            return deny_list_unresolved(w, by, label, c, batch, &e);
         }
         let mut image = begin_candidate_image(w, label, c, path, &wt, &head, batch);
         let run_vm = |ami: Option<&str>, recipe: Option<&str>| {

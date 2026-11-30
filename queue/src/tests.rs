@@ -845,15 +845,17 @@ impl Scripts for FScripts {
         round: (&str, &str),
         wall_secs: u64,
         handle: &Path,
+        deny_list: &Path,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "repo-round-vm {} entry={} image={} workdir={} round={}/{} wall={wall_secs}",
+            "repo-round-vm {} entry={} image={} workdir={} round={}/{} wall={wall_secs} deny={}",
             tree.display(),
             entry.command,
             entry.image.as_deref().unwrap_or_default(),
             entry.workdir,
             round.0,
-            round.1
+            round.1,
+            deny_list.display()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {

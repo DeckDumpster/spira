@@ -621,6 +621,8 @@ pub struct TierRun<'a> {
     pub cores: usize,
     pub concurrent: usize,
     pub pids_limit: u64,
+    /// The host file of the deny list the run was handed.
+    pub deny_list: Option<&'a Path>,
 }
 
 impl TierRun<'_> {
@@ -697,13 +699,20 @@ impl TierRun<'_> {
                 env.push((k.into(), share.to_string()));
             }
         }
+        let mut mounts = self.cache.mounts();
+        if let Some(list) = self.deny_list {
+            use spira_config::unit_tier::DENY_LIST_ENV;
+            env.retain(|(k, _)| k != DENY_LIST_ENV);
+            env.push((DENY_LIST_ENV.into(), system_paths::guest::FOREIGN_DENY_LIST.into()));
+            mounts.push((list.to_path_buf(), system_paths::guest::FOREIGN_DENY_LIST.into()));
+        }
         let req = RunRequest {
             name: cname.clone(),
             image: self.decl.image_for(name).to_string(),
             mount: self.tree.to_path_buf(),
             workdir: self.decl.workdir.clone(),
             env,
-            mounts: self.cache.mounts(),
+            mounts,
             overlays: vec![attached.overlay.clone()],
             argv: tier.argv.clone(),
             timeout: tier.timeout.or(self.decl.timeout).map(Duration::from_secs),
@@ -977,6 +986,7 @@ mod tests {
             cores: 4,
             concurrent: 1,
             pids_limit: 12345,
+            deny_list: None,
         };
         run.run("a");
         let calls = rt.once_calls.lock().unwrap();
@@ -987,7 +997,7 @@ mod tests {
     }
 
     fn shared_run<'a>(cache: &'a Cache, rt: &'a crate::fixture::fake::FakeRuntime, decl: &'a Decl, tree: &'a Path, results: &'a Path, log: &'a (dyn Fn(&str) + Sync)) -> TierRun<'a> {
-        TierRun { cache, rt, decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1 }
+        TierRun { cache, rt, decl, tree, results, key: "k", deadline: None, log, cores: 4, concurrent: 1, pids_limit: 1, deny_list: None }
     }
 
     fn share(key: &str, keep: bool) -> Option<Share> {

@@ -7774,7 +7774,7 @@ fn a_repo_that_declares_its_own_testenv_certifies_and_lands_from_its_verdict() {
         calls.iter().any(|c| {
             c.starts_with("repo-round-vm ")
                 && c.contains(&format!("entry=deploy/ci.sh all image={OWN_IMAGE} workdir=/work round="))
-                && c.ends_with("/spira wall=900")
+                && c.contains("/spira wall=900 deny=")
         }),
         "{calls:?}"
     );
@@ -7787,6 +7787,33 @@ fn a_repo_that_declares_its_own_testenv_certifies_and_lands_from_its_verdict() {
 
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some("merged-tb"));
+}
+
+#[test_id(tdhoee8)]
+#[test]
+fn a_ci_entry_round_snapshots_the_deny_list_and_hands_it_to_its_round_vm() {
+    let t = cut_ci_entry_round(124, &[]);
+    let batch = batch_of(&t);
+    let deny = t.s().run.join("rounds").join(format!("{batch}.results")).join("deny-list");
+    let calls = t.scripts.calls.borrow();
+    let vm = calls.iter().find(|c| c.starts_with("repo-round-vm ")).expect("repo-round-vm call");
+    assert!(vm.ends_with(&format!(" deny={}", deny.display())), "{vm}");
+    let listed = fs::read_to_string(&deny).unwrap();
+    assert!(listed.starts_with("# test-registry deny-list at="), "{listed}");
+}
+
+#[test_id(t47lu8b)]
+#[test]
+fn a_ci_entry_round_takes_no_vm_when_the_deny_list_cannot_be_resolved() {
+    let t = round_world();
+    *t.scripts.deny_list.borrow_mut() = Some(Err("registry busy".into()));
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    let batch = batch_of(&t);
+    declare_own_testenv(&t);
+    assert_ne!(t.run(&["round", "certify", &batch]), 0);
+    assert!(t.err().contains("the deny list could not be resolved: registry busy"), "{}", t.err());
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("repo-round-vm ")));
+    assert!(events_of(&t, &batch).iter().any(|e| e.contains("PassIncomplete")), "{:?}", events_of(&t, &batch));
 }
 
 fn prune_world(own_testenv: bool) -> (T, PathBuf) {
