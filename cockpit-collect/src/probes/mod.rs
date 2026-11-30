@@ -2795,6 +2795,15 @@ mod drift_tests {
         assert_eq!(observe(), ("stale", Some("DIRTY:1".to_string())));
     }
 
+    #[test_id(tn34rp1)]
+    #[test]
+    fn a_one_shot_read_git_never_answered_says_question_mark_and_keeps_the_unit_word() {
+        use install::checkout_drift::Probe;
+        let kv = crate::probes::drift_kv(Probe::NoAnswer, install::unit_drift::UnitDrift::Clean);
+        let want = [("SP_CHECKOUT_DRIFT", "?"), ("SP_UNIT_DRIFT", "OK")];
+        assert_eq!(kv, want.map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+
     fn strand_val(kv: &[(String, String)], k: &str) -> String {
         kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default()
     }

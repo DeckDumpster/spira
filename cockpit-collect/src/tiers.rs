@@ -2,7 +2,7 @@
 //! tier's probes as library calls, each on its probe's own long-lived thread (one per probe name, started on first use, so the
 //! thread count is bounded by the tier registries' union) under its own timeout, and answers
 //! each probe's fragment by the supervisor's lifecycle (`ok`, `stale` with the last good
-//! values, `error`/`timeout` with none); [`publish`] writes one tier's merged `Kv` and merges
+//! values, `error`/`timeout` with none beyond [`probes::unread_keys`]); [`publish`] writes one tier's merged `Kv` and merges
 //! every tier into `run/cockpit.env`, the pane's read contract, then appends the history row.
 //!
 //! Replaces the supervisor's child chain for these probes: no self re-exec, no `timeout`, no
