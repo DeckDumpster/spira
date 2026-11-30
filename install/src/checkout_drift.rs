@@ -19,31 +19,36 @@ pub fn classify(code: Option<i32>, out: &str, repo: &str) -> Probe {
 }
 
 /// `bounded` reports its deadline as 124, a git it could not start as 125..=127 and a signal as
-/// 128+N; 128 alone is git's own fatal exit.
+/// 128+N. git itself exits 128 (fatal) and 129 (usage), so 129 is not read as a SIGHUP.
 fn failed(code: Option<i32>) -> Probe {
     match code {
-        None | Some(124..=127 | 129..=192) => Probe::NoAnswer,
+        None | Some(124..=127 | 130..=192) => Probe::NoAnswer,
         Some(_) => Probe::Unreadable,
     }
 }
 
 pub fn checkout(repo: &str) -> Probe {
+    checkout_with(repo, || {
+        let o = spira_config::bounded::bounded("git")
+            .args(["--no-optional-locks", "-C", repo, "status", "--porcelain"])
+            .output()?;
+        Ok((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()))
+    })
+}
+
+fn checkout_with(repo: &str, status: impl FnOnce() -> std::io::Result<(Option<i32>, String)>) -> Probe {
     let path = std::path::Path::new(repo);
     if !path.join(".git").exists() {
         return Probe::Unreadable;
     }
     let mut failure = Probe::NoAnswer;
-    let mut read = || -> Result<String, String> {
-        let o = spira_config::bounded::bounded("git")
-            .args(["--no-optional-locks", "-C", repo, "status", "--porcelain"])
-            .output()
-            .map_err(|e| format!("git status: {e}"))?;
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        match classify(o.status.code(), &out, repo) {
+    let read = || -> Result<String, String> {
+        let (code, out) = status().map_err(|e| format!("git status: {e}"))?;
+        match classify(code, &out, repo) {
             Probe::Clean | Probe::Drift(_) => Ok(out),
             failed => {
                 failure = failed;
-                Err(format!("git status exited {:?}", o.status.code()))
+                Err(format!("git status exited {code:?}"))
             }
         }
     };
@@ -76,9 +81,21 @@ mod tests {
         for code in [None, Some(124), Some(126), Some(127), Some(137), Some(143)] {
             assert_eq!(classify(code, "", "repo"), Probe::NoAnswer, "{code:?}");
         }
-        for code in [1, 128, 255] {
+        for code in [1, 128, 129, 255] {
             assert_eq!(classify(Some(code), "", "repo"), Probe::Unreadable, "{code}");
         }
+    }
+
+    #[test_id(t49uw21)]
+    #[test]
+    fn a_failed_status_reaches_the_caller_as_its_own_case_and_is_never_held() {
+        let d = testkit::TempDir::new("drift-held");
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        let repo = d.path().display().to_string();
+        assert_eq!(checkout_with(&repo, || Ok((Some(124), String::new()))), Probe::NoAnswer);
+        assert_eq!(checkout_with(&repo, || Err(std::io::ErrorKind::OutOfMemory.into())), Probe::NoAnswer);
+        assert_eq!(checkout_with(&repo, || Ok((Some(128), String::new()))), Probe::Unreadable);
+        assert_eq!(checkout_with(&repo, || Ok((Some(0), String::new()))), Probe::Clean);
     }
 
     #[test_id(tbl7ijn)]

@@ -245,4 +245,28 @@ mod tests {
         assert_eq!(said(&|| Probe::Clean), Vec::<String>::new(), "a clean pass over an unchanged release says nothing");
         assert_eq!(said(&|| Probe::Drift("UNSHIPPED x\n".into())), ["watchtower: drift-check filed unit-drift escalation", "watchtower: drift-check complete"]);
     }
+
+    #[test_id(t9z6wri)]
+    #[test]
+    fn a_probe_git_never_answered_counts_as_blind_until_the_escalation_is_filed() {
+        let d = testkit::TempDir::new("wt-drift-no-answer");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        incident::recorder::start();
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
+        let repo = d.join("a-release");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::log::capture::start();
+        let mut said = Vec::new();
+        for _ in 0..UNREADABLE_LIMIT {
+            super::pass(0, repo.to_str().unwrap(), "db", "spira", inc.to_str().unwrap(), &d, &|| Probe::NoAnswer);
+            said.extend(crate::log::capture::take());
+        }
+        let want = format!("watchtower: drift-check: units check could not run ({UNREADABLE_LIMIT} consecutive)");
+        assert!(said.contains(&want), "{said:?}");
+        assert!(said.contains(&"watchtower: drift-check filed units unreadable escalation".to_string()), "{said:?}");
+    }
 }

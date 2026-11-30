@@ -178,7 +178,7 @@ pub fn full_pass(cfg: &Cfg) -> Kv {
     out.extend(sop_keys());
     out.extend(ratelim::ratelim_keys());
     out.extend(statute_keys(cfg));
-    out.extend(drift_read().unwrap_or_else(|unanswered| unanswered));
+    out.extend(drift_keys_one_shot());
     out.extend(czar_triggers_keys(cfg));
     out.push(("SP_PASS_SECS".to_string(), (io::now() - start).to_string()));
     out
@@ -2214,11 +2214,9 @@ fn drift_repo(repo: Option<String>, home: &Path) -> std::path::PathBuf {
     spira_config::resolve::derive_home_repo(home, &env)
 }
 
-/// `Err` is a pass git gave no answer to, its keys for a caller that has no fault path.
-fn drift_answer(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Result<Kv, Kv> {
+fn drift_kv(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Kv {
     use install::checkout_drift::Probe;
     use install::unit_drift::UnitDrift;
-    let no_answer = checkout == Probe::NoAnswer;
     let mut out = Kv::new();
     let (rc, text) = match checkout {
         Probe::Clean => (Some(0), String::new()),
@@ -2232,19 +2230,15 @@ fn drift_answer(checkout: install::checkout_drift::Probe, units: install::unit_d
         UnitDrift::Unreadable => (None, String::new()),
     };
     push(&mut out, "SP_UNIT_DRIFT", drift_value(rc, &text, "UNSHIPPED", "UNSHIPPED "));
-    if no_answer {
-        Err(out)
-    } else {
-        Ok(out)
-    }
+    out
 }
 
-/// `None` is [`drift_answer`]'s unanswered pass: the tier then keeps the last good words.
-pub fn drift_keys() -> Option<Kv> {
-    drift_read().ok()
+/// `None` when git gave no answer: the tier then keeps the last good words.
+fn drift_answer(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Option<Kv> {
+    (checkout != install::checkout_drift::Probe::NoAnswer).then(|| drift_kv(checkout, units))
 }
 
-fn drift_read() -> Result<Kv, Kv> {
+fn drift_read() -> (install::checkout_drift::Probe, install::unit_drift::UnitDrift) {
     use install::checkout_drift::Probe;
     let repo = io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home));
     let checkout = repo.map_or(Probe::Unreadable, |r| install::checkout_drift::checkout(&r.to_string_lossy()));
@@ -2252,7 +2246,18 @@ fn drift_read() -> Result<Kv, Kv> {
     if let Ok(run) = io::try_run_dir() {
         sweep_dwarf_static(&run, io::now());
     }
+    (checkout, units)
+}
+
+pub fn drift_keys() -> Option<Kv> {
+    let (checkout, units) = drift_read();
     drift_answer(checkout, units)
+}
+
+/// For a one-shot reader, which has no last good words: no answer reads `?`.
+pub fn drift_keys_one_shot() -> Kv {
+    let (checkout, units) = drift_read();
+    drift_kv(checkout, units)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2777,7 +2782,7 @@ mod drift_tests {
                 1 => Probe::Drift("DIRTY ?? x (repo)\n".into()),
                 _ => Probe::NoAnswer,
             };
-            crate::probes::drift_answer(checkout, UnitDrift::Clean).ok()
+            crate::probes::drift_answer(checkout, UnitDrift::Clean)
         }
         let probes = [("drift".to_string(), std::time::Duration::from_secs(30))];
         let observe = || {
