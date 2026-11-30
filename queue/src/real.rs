@@ -1569,6 +1569,7 @@ impl Scripts for RealScripts {
             Err(e) => ImageCheck::Unreadable(format!("cannot run round-vm: {e}")),
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn repo_round_vm(
         &self,
         tree: &Path,

@@ -837,6 +837,7 @@ impl Scripts for FScripts {
             .clone()
             .unwrap_or_else(|| Ok(format!("# test-registry deny-list at={at} rows=0\n")))
     }
+    #[allow(clippy::too_many_arguments)]
     fn repo_round_vm(
         &self,
         tree: &Path,

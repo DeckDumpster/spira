@@ -433,6 +433,7 @@ pub trait Scripts {
     /// that is not the harness judged by its own full CI entry point on a round VM. Exit 0 GREEN, 1 RED
     /// (`ci.result` in `results`), anything else a fault. `handle` receives the pid and `deny_list` the
     /// round's snapshot exactly as `round_vm`'s do.
+    #[allow(clippy::too_many_arguments)]
     fn repo_round_vm(
         &self,
         tree: &Path,
