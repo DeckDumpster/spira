@@ -76,8 +76,9 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 
 | Path or record | Format |
 |---|---|
-| `<run>/dwarf-ledger.log` | One line per event: `<UTC time> born <rune> <pid>`, `awake <rune> <what>`, `done <rune> <bead> rc=<n> status=<word> <session fields>`. |
+| `<run>/dwarf-ledger.log` | Append-only, one line per event: `<UTC time> born <rune> <pid>`, `awake <rune> <what>`, `done <rune> <bead> rc=<n> status=<word> <session fields>`. A session field the trace does not give is `?`, never 0. |
 | `<run>/dwarf-<rune>-<bead>.pid`, `.name`, and its lease file | Identity of a live dwarf: pid, dwarf name, lease expiry. Sweeps use `dwarf-<rune>-sweep-<pid>.pid`. |
+| `<run>/dwarf/<bead>.lease` | The heartbeat's current lease deadline as an epoch; removed at teardown. |
 | `<run>/<bead>.log` | The session trace: the agent's stream-JSON output, each attempt headed by a mark line. |
 | `<run>/<bead>.system.md`, `<run>/<bead>.task.md` | The rendered brief: system prompt and first message. |
 | `<run>/worktree/<bead>/` | The bead's git worktree on branch `spira/<bead>`. |
@@ -94,8 +95,16 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 **Start.** `main` locates the home directory and the rune file, and refuses a rune that declares a `RUNE_*`
 key no source file consumes or that omits `RUNE_WORKING_EXITS` (`rune_keys.rs`). It sources `lib.sh` and
 the rune once through the bash seam (`seam.rs`: a fixed `bash -c` script that takes every datum on stdin and
-calls only allow-listed functions), then merges the fully resolved config in-process. The run refuses to
-start if the rune's label predicate is empty or does not include the scope label.
+calls only allow-listed functions), then merges the fully resolved config in-process. The seam's input is
+NUL-framed on stdin (the library path, the rune file, the rune name, the function, its arguments), so no
+bead text ever travels in an argv; a function off the allow-list exits 97. The run refuses to start if the
+rune's label predicate is empty or does not include the scope label, and this applies to a sweep too.
+
+**Ledger.** The ledger is trimmed to its last 5,000 lines once it passes 20,000, and then `born` is written,
+before any check that takes time. `awake` is written once the decline or the claim is decided, and `done`
+is the disposition. A `born` with no `awake` after it is therefore a dwarf that died at start. A dry run
+writes no ledger line. The session fields of `done` (wall and API seconds, turns, token counts, cost) are
+read from the last attempt's segment of the trace.
 
 **Decline.** Before any claim the run checks, in order: the rune's own count of live dwarves against its cap
 (one for a single-flight rune, `SPIRA_MAX_DWARVES` for an elastic one); `<run>/world.halted`; a scoped stop
@@ -121,7 +130,8 @@ Checks that follow the claim, each of which releases the bead without charging a
 - a rune that requires a build spec on a bead without one, and the rejection-escalation gate;
 - another live process with its working directory inside the bead's worktree;
 - the world-stop label: with other dwarves live the claim is released; otherwise `world.sh stop` runs and
-  the world is started again at teardown;
+  the world is started again on every exit path, including one before the teardown is armed. Counting the
+  live peers removes any identity file whose process is gone;
 - a `repo:` label the repository map does not resolve to a checkout (the bead is parked);
 - a stacked base whose prerequisites do not merge cleanly (built with `merge-tree`, no working tree touched).
 
@@ -130,16 +140,20 @@ The branch is the bead's recorded `branch:` label or a new `spira/<bead>`.
 **Workspace.** In the armed region (every exit from here runs the teardown) the dwarf opens the mailbox,
 starts the heartbeat thread, and moves the lifecycle phase to `building`. It resolves the repository's
 landing ref and refuses to guess one. `worktree::ensure` guarantees one worktree per bead at
-`<run>/worktree/<bead>`: a tree there that belongs to another repository is moved aside, never deleted, and
-a branch checked out in another bead's worktree is never adopted. A branch with prior commits is rebased
+`<run>/worktree/<bead>`: a tree there that belongs to another repository is moved aside to
+`<path>.<its repository directory>`, never deleted. A branch checked out in another bead's worktree is
+never adopted: the bead's recorded `branch:` is reset to `spira/<bead>` and a fresh branch is cut. The
+bead's own branch checked out at some other path has that tree moved aside to `<path>.prior` with its HEAD
+detached, and the branch is attached at the canonical path. A branch with prior commits is rebased
 onto the base; conflicts become a section of the brief rather than a failure. The worktree's git hooks are
 armed from `<home>/hooks`. If the repository declares a test-database library, one shared fixture is built
 for the whole session and its coordinates exported as `TESTDB_*`.
 
 **Brief.** Two forms exist. The template form (`write_prompt`) reads `<home>/runes/<rune>.md`, applies
 operator overlays from `SPIRA_RUNES_OVERLAY` (`<rune>.md` replaces the whole file, `<rune>.<section>.md`
-replaces one `##` section, `blocks/<NAME>.md` replaces a built-in block), substitutes `{{TOKEN}}`
-placeholders literally, and splits the result at `<!-- task -->` into a system prompt and a task. The system
+replaces one `##` section, `<rune>.append.md` is appended, `blocks/<NAME>.md` replaces a built-in block),
+substitutes `{{TOKEN}}` placeholders literally (a single-line token everywhere it appears, a multi-line
+block such as `{{BEAD}}` only at its first occurrence), and splits the result at `<!-- task -->` into a system prompt and a task. The system
 prompt is prefixed with the statutes in force for the rune; a declared core statute that cannot be found
 refuses the start. The static form (`RUNE_STATIC_PROMPT=1`) substitutes only `{{ID}}`, `{{WORKTREE}}` and
 `{{REPO_DIR}}` in the rune and writes a task made of named facts: title, repository, branch, landing ref,
@@ -167,7 +181,18 @@ still session past its lease deadline lapses; a session whose deliverable has no
 `SPIRA_THRASH_MINUTES` while turns advanced is a thrash. A lapse, a thrash, a stop request, or a renewal
 that shows the bead was sent back signals the session's process group and records the disposition on the
 lifecycle row. The dwarf's own TERM or INT is passed to the session; while the world is halted the signal
-waits for a turn boundary so the session can be resumed.
+waits for a turn boundary so the session can be resumed. The signal goes to the session's process group,
+never the dwarf's own, so the dwarf always reaches its teardown; a cut session skips the verdict.
+
+The WORKING row carries two things the heartbeat and the run write. The phase (`spira-lc phase`) moves
+forward through `building`, `session` and `teardown`. The disposition is `lapsed`, `thrash` or `slain` with
+the cutter's words. Both are cleared when the row leaves WORKING.
+
+The retained topics follow the session. `session/<bead>/state` is published as `started` at launch and
+`ended` after it, and each age mark once when the session reaches it. `lingering` is published once the
+session has run `SPIRA_SESSION_LINGER_SECS` past the first renewal refused because the row is no longer
+this holder's. After `ended` the state and every age topic are cleared, so a later subscriber is handed
+nothing; a run that dies before `ended` leaves them retained. A failed publish changes nothing else.
 
 **Checkpoint.** At launch the dwarf records a `session` fact. If a world stop slays the session, the teardown
 places a `wait` hold and a `checkpointed` fact; the next claim resumes that session id with a message that
@@ -209,7 +234,18 @@ For a submitted bead with its own commit, the fast tier (`fast_tier.rs`) rebases
 the lint and build fence on the branch's diff. A red reopens the bead with a digest of the failure; a
 resubmission of an unchanged red tip is refused without re-running; a fast tier that was killed or could
 not run hands the bead on to certification unjudged. The teardown always ends with a `done` ledger line and
-the release of the build directory.
+the release of the build directory. The identity files are removed after every bead operation of the
+teardown, because other readers take them as the witness that the dwarf is still at work.
+
+An outcome that is not charged returns the bead with a requeue cause of the form `unjudged-<status>`
+(a stack conflict is `stack-conflict`), which is how `spira-claim` knows to leave the attempt uncounted.
+
+**Exit codes.** A decline, a dry run, a lost or refused claim and every post-claim release exit 0. A usage
+error, an unknown rune, an unfenced predicate, a claim error and a death during setup exit 1. A dwarf that
+was signalled, or whose heartbeat cut the session, exits 128 plus the signal (143 for TERM). When the
+session ran to its own end and left the bead open (unlanded, no progress, not judged), the exit code is the
+session's own, for example 124 at the wall cap. A sweep exits 0 when its session's outcome is unlanded or
+killed, otherwise with the session's code.
 
 **Sweep.** `--sweep` runs the persona with no bead: the same capacity checks, an identity file whose lease a
 side thread renews, the statutes plus the given prompt (or the rune's prompt) as the brief, and a `done`

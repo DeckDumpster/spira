@@ -52,7 +52,19 @@ accepts or refuses it. Two senders racing on one row cannot both win.
 | `REWORK` | A verdict sent it back; it will be claimed again. |
 | `LANDED`, `SUPERSEDED`, `DROPPED`, `DONE` | Terminal: landed, replaced by another bead, abandoned, or finished without a landing. |
 
-Every answer from the service is one of four: applied, no such row, refused, or cannot tell. A caller must
+The machine holds a few rules itself, whoever sends the event:
+
+- **Terminal is final.** No ordinary event moves a row out of `LANDED`, `SUPERSEDED`, `DROPPED` or `DONE`.
+- **A verdict names one commit.** A submission must name a full 40-character commit id, and a gate or screen
+  verdict must name the row's current tip or it is refused.
+- **A red tip cannot come back.** After a gate or round ejects a tip as red, submitting or delivering that
+  same tip is refused; the tree has to change. Two reasons are exempt because they say nothing about the
+  tree: the branch could not be rebased, and the run timed out.
+- **Only the holder renews.** A lease renewal or phase report from anyone but the current holder is
+  refused, so a dead session's late renewal cannot extend its successor's lease.
+
+Every answer from the service is one of four: applied, no such row, refused, or cannot tell. A refusal is a
+normal answer, and it is recorded. A caller must
 never read "cannot tell" as "no". The same service keeps four smaller machines beside the bead's: a
 delivery (one attempt to land one bead), a batch (the record of a round), an ask and a mending (the repair
 of one failed suite of a round).
@@ -75,7 +87,8 @@ An ask is a question or decision the harness is waiting on the operator for. It 
 tracks the question, mailed to the operator with a stated default, and it places an ask hold on the work
 bead it concerns. Asks exist because the operator is the only source of some decisions, and a question
 shown once on a screen is lost; an ask stands until it is answered, dismissed (which takes its default),
-withdrawn, or found to be settled by a fact.
+withdrawn, or found to be settled by a fact. The ask has a state machine of its own with one open state and
+three ends: `ANSWERED`, `DEFAULT_TAKEN` and `WITHDRAWN`.
 
 Read more: [messaging and law](components/messaging-and-law.md), [cockpit](components/cockpit.md).
 
@@ -104,6 +117,11 @@ dwarves want one bead, one wins. A claim comes with a lease, an expiry the dwarf
 while the session lives. The lease exists so that a dead session cannot keep a bead: when the lease lapses
 and the holder is gone, the scheduler returns the bead to the state it was claimed from. Each session end
 is recorded as charged to the bead or not; enough charged attempts poison the bead.
+
+Rejections escalate. Each time a gate or round sends a bead back as red, the rejection is recorded. After
+the second, the bead's next claim runs on the persona's `escalation_model`, when one is configured, with
+the rejection history in its brief; a third rejection on that model holds the bead for the Concierge
+instead of another claim.
 
 Read more: [dwarves and work](components/dwarves-and-work.md), [lifecycle](components/lifecycle.md).
 
@@ -225,8 +243,8 @@ session's transcript shows it.
 ### Mail
 
 Mail is a set of maildir mailboxes on disk. It carries prose written for a reader, and it is the only way
-a question reaches the operator. Outgoing mail is checked (a question needs a class, a default and its
-required sections) and guarded against repeats. A reply is applied to the beads it answers: the answer is
+a question reaches the operator. Outgoing mail is checked (a question needs a class, one of `permissions`,
+`policy`, `destructive` or `design`, a default and its required sections) and guarded against repeats. A reply is applied to the beads it answers: the answer is
 noted, the ask is closed and the hold is lifted.
 
 Read more for both: [messaging and law](components/messaging-and-law.md).

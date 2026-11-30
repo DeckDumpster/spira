@@ -31,6 +31,13 @@ The program is `round-vm`.
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
 | `section` | publish the pool's status section to the control store |
 
+`acquire` prints `<handle> <addr> <warm|cold>`: `warm` means a ready machine was handed out without
+waiting, `cold` that the caller waited for a provision. It exits 1 when it gives up. `release` exits 0 only
+once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
+`ready: <handle> <addr>|none`, `provisioning: pid <pid>|none` and `outage: <reason>|none`. `warm` prints
+`spare: provisioning` or `spare: not needed`, and `drain` prints `warm: <n> released`. An unknown verb, or
+none, exits 1. Every option of `run` also accepts the `--opt=value` spelling.
+
 Flags of `run`:
 
 | Flag | Meaning |
@@ -53,6 +60,7 @@ Exit codes of `run`:
 | 0 | green |
 | 1 | red |
 | 2 | usage, a refusal before the pass, or a fault of the runner with no verdict |
+| 3 | the round script refused or faulted before any verdict: the machine lacks the test image, or a foreign repository's image could not be pulled |
 | 4 | the workspace build failed |
 | 124 | the pass went over its wall cap |
 | 75 | the machine died under the pass; nothing to pull; run again |
@@ -90,15 +98,19 @@ Under the state directory (`SPIRA_ROUND_VM_STATE_DIR`):
 | `template.json` | the template in use: its id, the image tag it holds, the recipe it was built from |
 | `mirror.git`, `git-daemon.pid`, `git-daemon.addr` | the git mirror machines clone the tree from |
 | `provisioning.out` | output of the background provision |
-| `manifests/` | one manifest per pass of what was installed |
+| `manifests/<tree-sha>.json` | one manifest per pass: the tree sent and the tree the machine reported, the machine, warm or cold, slots, and wall times |
+
+`pool.json` is rewritten whole, by a temporary file and a rename, with `lock` held.
 
 Under `<run>`:
 
 | Path | What it is |
 |---|---|
 | `host-round/`, `host-round-foreign/` | the home a host round runs under, kept so the build target stays warm |
+| `host-round*/round-pass.group`, `round-entry.cid` | the process group of the pass running in that home and who started it; the container id of a foreign entry |
 | `round-progress.json` | the running pass's live progress, rewritten at each finished suite and phase change |
-| `tsd/` | time-series rows merged from the machine |
+| `tsd/` | time-series rows merged from the machine, each tagged with the machine, its vcpus and its slots |
+| `tsd/cert-pass.jsonl` | one row per pass that names a round, however the pass ends: where it ran, its waits and phase seconds, its verdict |
 | the results directory | `<suite>.result` files, `runner.meta`, `runner.place`, phase records, timings, fault evidence |
 
 The program also writes pass boundaries onto the round's record through `spira-lc`.
@@ -110,9 +122,39 @@ The program also writes pass boundaries onto the round's record through `spira-l
 A pass runs in one of two places. `place_on_host` offers it to the host first. The host takes it when
 `SPIRA_ROUND_VM_HOST` is `on`, the host's container store already holds the image the tree needs, the host
 slot is free, and the host's five-minute io and cpu pressure are under their thresholds. A round never
-builds an image on the host. Otherwise the pass takes a machine from the pool on the local hypervisor.
-`--place host` removes the alternative: the pass waits for the host slot within its wall and then refuses,
-naming the holder. Where the pass ran, and why, is written to `runner.place` beside the results.
+builds an image on the host. A pressure that cannot be read never refuses the host; a slot that cannot be
+read does. Otherwise the pass takes a machine from the pool on the local hypervisor, at once: a pass that is
+not pinned does not wait for a busy host slot.
+
+`--place host` removes the alternative. The pass polls for the host slot until it is free or the run's wall
+(`SPIRA_ROUND_CERTIFY_WALL_SECS`) has passed, and then refuses, naming the holder. Host pressure does not
+move a pinned pass. A pinned pass is refused at once when the host is `off`, when the host's store lacks the
+image, or when a foreign pass names no `--round-repo`. Where the pass ran, and why, is written to
+`runner.place` beside the results.
+
+### A pass on the host
+
+A host pass runs the same round script under a home of its own, `<run>/host-round`, in the same test
+container, with a local stand-in for `ssh` and `rsync`. The script starts with a cleared environment: the
+home, a login `PATH`, the user's identity, session bus and runtime directory, and the operator's container
+store. Nothing the scheduler exports for itself reaches the round.
+
+The script runs as its own process group, recorded in `round-pass.group`. A pass that ends, is cancelled or
+is signalled kills that group, the group of every descendant, and a foreign entry's container. The next
+pass first kills any group an earlier `round-vm` left behind, so two passes never share the home's
+checkout, build target and results. A round that ends stops only the pass it started.
+
+The home is kept bounded while the slot is held. Before and after the pass, `host::reclaim` removes
+`round-scratch`, `attr`, `attr-results` and `attr-target`; the warm `round-work/target`, `round-resume` and
+`round-releases` stay. After the unit-test build the script deletes from `target/unittest/deps` every
+artifact the build no longer names, because cargo never removes a superseded artifact itself; a listing
+that fails or is empty deletes nothing and never changes the verdict.
+
+A foreign repository's pass uses `<run>/host-round-foreign`, because its script removes `~/round-work`.
+Its entry builds in the repository's warm cache, the one `testenv` uses for that repository's gates, and
+holds that cache's exclusive lock for the whole entry. It waits for running gates within the run's wall,
+holding the cache's intent lock while it waits so that it goes ahead of gates that arrive later; if the
+gates never let go the entry is not run and the pass is recorded incomplete.
 
 ### The pool
 
@@ -135,6 +177,23 @@ any provider: no machine is leaked, a destroy is verified, and a machine is addr
 pool gave it. `pve.rs` speaks the hypervisor's API over TLS verified against `PVE_CACERT`, with no insecure
 fallback.
 
+The invariants, each held by the code named:
+
+| Invariant | How it is held |
+|---|---|
+| at most one ready machine and one provision in flight | the pool state holds each as a single optional value, not a list |
+| every cloned machine is recorded | it is always in exactly one of: the provision in flight, ready, a lease, or doomed; every failure after the clone destroys it |
+| a destroy is verified | `destroy_verified` stops the machine, deletes it, then polls until its id is absent from the hypervisor's list; one still listed stays doomed and is retried on every acquire |
+| a destroy is fenced | `destroy_fenced` refuses any machine that lacks the pool's owner tag or is not named `round-<vmid>`, so the template and other clients' machines cannot be touched |
+| nothing is cached | config and the hypervisor environment file are read again on every attempt, so a repaired file is picked up by the next retry |
+| one alarm per outage | the first failed attempt records the outage and mails `SPIRA_ROUND_VM_MAIL_MAILBOX`; later failures are silent until an acquire succeeds, which clears it |
+| a move the state table does not allow is refused | the refusal names the machine's state and writes nothing |
+
+The host's public key reaches a new machine through the hypervisor's guest agent, written to the absolute
+path of the ssh user's `authorized_keys` (the agent's working directory is not the user's home), with the
+directory made mode 700 and the file mode 600 first. A panic anywhere in `round-vm` exits 2, never the
+runtime's own panic code, and a panic during `run` first releases the run's machine.
+
 ### One pass
 
 `run` proceeds in order: check the tree is a git checkout and the host key is readable; order the corpus
@@ -150,18 +209,73 @@ deployed. Each phase appends a line to `round-phases` with its start time and re
 script's exit code is written to a file on the machine whichever way it ends, so a dropped `ssh` session
 loses nothing: `run` reconnects and waits for the recorded code.
 
-Results stream to the host while the corpus runs. When the suites phase begins, `run` records the suites
-boundary on the round's record; a refusal of that record faults the pass, because the record could no
-longer follow it. With `--attr-spool`, the caller writes rerun requests as `req/<job>.req`; `run` answers
-each on the same machine with `res/<job>/` and `res/<job>.done`, writes `corpus.done` when the corpus's own
-results are in place, and releases the machine once a `close` file appears.
+The machine gets the tree from a bare git mirror in the state directory. `run` points a ref of its own,
+`refs/rounds/<pid>-<commit>`, at the tree's head and deletes it when the run ends; the mirror's own `HEAD`
+is never moved. An anonymous read-only `git daemon` serves the mirror on `SPIRA_ROUND_VM_MIRROR_PORT`. The
+script checks out exactly the round's commit and fails, naming both, if it finds another.
+
+With `--base`, the landing ref is mirrored as `base` and two checks run before any test. The lint is the
+tree's own `spira-lint --base origin/base`; a hit leaves `spira-lint.result`, `spira-lint.out` and
+`spira-lint.findings.jsonl` (one typed finding per line, which the caller attributes to members). The
+fences are the list `gate fences` printed on the host before a machine was taken; a tree whose fences
+cannot be listed is refused with exit 2. Each fence runs in the tree root against `origin/base`, appends
+`<name> <secs> <rc>` to `fence-times`, and when red leaves `fence-<name>.result` and `fence-<name>.out`. A
+red lint or fence ends the pass there with exit 1: no unit test or suite runs on a tree they refuse.
+Without `--base` neither runs.
+
+The script refuses with `IMAGE-ABSENT`, exit 3, when the machine's container store lacks the image the
+tree needs: a round never builds its image. It prints `SETUP-SLOW` when the time from its start to the
+suites exceeds `SPIRA_ROUND_VM_SETUP_ALARM_SECS`, which means something was built or fetched that the
+template should hold. When the suites run past the cap it writes `over-cap guard=suites-cap ...` to
+`round-fault-kind` and exits 124; `testenv`'s own suite cap is reported the same way, with the suites it
+never reached.
+
+Results stream to the host while the corpus runs: every `SPIRA_ROUND_VM_STREAM_SECS` the results are pulled
+and each suite's output is copied before its `.result`, so a `.result` in the results directory always
+means a complete suite, and a run killed part-way keeps every verdict already produced. When the suites
+phase begins, `run` records the suites boundary on the round's record; a refusal of that record faults the
+pass, because the record could no longer follow it.
+
+With `--attr-spool`, the machine stays leased after the corpus so the caller can ask for reruns on it:
+
+| File in the spool | Writer | Content |
+|---|---|---|
+| `req/<job>.req` | caller | `branch=<ref>`, `suites=<csv>`, `build=<word>` |
+| `res/<job>/` | `round-vm` | the job's result and output files |
+| `res/<job>.done` | `round-vm` | `rc=<the job's exit code>`; 2 for a failure of `round-vm`'s own |
+| `corpus.done` | `round-vm` | `rc=<what run would exit with>`, written once results, time series, manifest and binaries are in place |
+| `close` | caller | finish the jobs in flight, release the machine, exit |
+
+The `build` word says what the job needs: `artifacts` (reuse the round's release binaries), `dev` (a debug
+build of the job's tree), `round` (an incremental release build in the round's own work tree after the
+corpus, whose binaries land), `workspace` (does it build), `unit` and `integration` (does that tier pass),
+or `lint`. A request is served as soon as it appears, alongside the corpus and other jobs. After
+`corpus.done`, `run` keeps serving until `close` exists and no job is in flight, or
+`SPIRA_ROUND_VM_ATTR_LINGER` seconds pass. `--no-corpus` places the pass and sends the tree, skips the
+corpus, writes `corpus.done` with `rc=0` and only serves the spool.
+
+A `run` stopped by `SIGTERM`, `SIGINT` or `SIGHUP` pulls the results, the phase records and the launcher's
+output before it destroys its machine or stops its host pass.
+
+At the end of a pass that names a round, `run` appends the pass row to `tsd/cert-pass.jsonl`; a row that
+cannot be written ends a judged pass as exit 2 and records it incomplete. It also sends one `test.result`
+record per test to `SPIRA_OTEL_COLLECTOR_ENDPOINT`, from the per-tier timing files the script leaves, and
+one per suite case. That send is bounded and changes neither the pass's record nor its exit code; an empty
+endpoint sends nothing.
 
 Binaries are installed into the round worktree's `target/release` only when the tree the machine reports
 having built is exactly the tree the host sent; any other tree is refused and nothing is installed.
 
 A repository that is not the harness runs `FOREIGN_SCRIPT` instead: it clones the tree and runs the
 repository's own CI entry point in its declared image. Its exit status is the one verdict, written as
-`ci.result`.
+`ci.result` (`ok` or `red`) beside `ci.out`, the entry's output. The entry runs in a `podman run --rm` of
+`--ci-image` with the tree mounted at `--ci-workdir`, under `SPIRA_TESTENV_PIDS_LIMIT`. Its own shell writes
+`ci.started` before the command, which is how a caller tells a pass whose entry never started from one that
+lost its connection later. A failed image pull, or a container that could not start, is a fault with exit 3
+and no `ci.result`, never a red. The cap covers the entry alone: an entry still running at the cap is cut,
+exits 124, records `over-cap guard=ci-entry-cap` in `round-fault-kind` and writes no `ci.result`. A deny
+list, when given, is mounted into the container and named by `SPIRA_TEST_DENY_LIST`. No suite ordering,
+lint, fences or binaries apply to such a pass.
 
 ### Templates
 
@@ -171,6 +285,15 @@ hypervisor environment file at it. `refresh` does this only when the recorded te
 tree's image, claims the pool so no round starts on a machine about to be recycled, and recycles the warm
 machine afterwards.
 
+The new template is a linked clone of the current one, so the old template's base disk stays referenced
+while the new one exists. The hypervisor assigns its id; the caller never chooses one. It is named
+`round-template-<first 12 of the commit>` and never `round-<vmid>`, so no pool operation can destroy it.
+The image is built on it with the container layer cache kept, which is why a later change to the image's
+inputs rebuilds only the layers it touches. The set-up then removes every other test image tag, the work
+tree and the delivered key. The machine is shut down gracefully so the guest flushes its image store,
+converted, and checked to be a template. Any failure after the clone destroys the half-built machine,
+fenced on the exact name this run gave it; one that cannot be destroyed is named for the operator.
+
 ## How it fails
 
 | What you see | Cause | What clears it |
@@ -179,6 +302,12 @@ machine afterwards.
 | exit 2, pinned run refused naming the slot holder | `--place host` and the slot stayed taken for the wall | wait for the holder |
 | exit 2, pinned run refused naming an image tag | the host's store lacks the tree's image | build the image, or drop the pin |
 | exit 2, "outside testenv's contract" | the round script ended on a code that is no verdict | read the output; `round-fault.out` names the phase |
+| exit 2, "cannot list the tree's fences" | `gate fences` failed on the tree, so the round would judge nothing they guard | fix the tree's `gate.steps` |
+| exit 3, `IMAGE-ABSENT` | the machine's container store lacks the tree's test image | refresh the template, or put the image in the host's store |
+| exit 3, "podman pull ... failed" | a foreign repository's declared image could not be pulled | fix the image reference or the registry; nobody is blamed |
+| exit 1, `LINT/FENCE RED before the suites` | the lint or a fence refused the merged tree | read `spira-lint.out` or `fence-<name>.out` in the results |
+| `SETUP-SLOW` on stderr | set-up ran past `SPIRA_ROUND_VM_SETUP_ALARM_SECS` | refresh the template so it holds what was built or fetched |
+| "refusing to destroy VM ..." | the machine lacks the pool's tag or is not named as the pool named it | nothing is touched; inspect the machine by hand |
 | exit 75 | the hypervisor says the machine is gone | run the pass again |
 | exit 77 | no round script output within `SPIRA_ROUND_VM_NO_OUTPUT_SECS` | the boot log tail is kept as `vm-boot.tail`; run again |
 | exit 124 | the wall cap fired | `round-fault-kind` reads `over-cap`; the caller decides |

@@ -59,8 +59,15 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    `refuse` match stops the write, and an unreadable registry refuses everything.
 4. A persona whose rune sets `RUNE_REQUIRES_BUILD_SPEC` needs a `## Build` heading with content.
 5. A persona whose rune sets `RUNE_REQUIRES_SKULD` needs `--drafted-by <request>`, and the body must match
-   the text under `### Draft: <title>` in that request's notes exactly.
+   the text under `### Draft: <title>` in that request's notes exactly. The fence binds a filing made by
+   the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
+
+The repository map is read through `spira-config`'s parser, so the lane vocabulary has one spelling. A map
+that parser cannot read in full (for example one row naming an unknown lane) is treated as an empty map,
+and every `--repo` is then refused as not in the map. A bead filed with `--parent` does not inherit the
+parent's labels: the label set `file` computed is already complete, and a parent's `branch:` label must not
+reach the child.
 
 Filing writes the content row in the planning store, then the lifecycle row in the control store with
 `spira-lc create-bead`. The row is born `OPEN`, which no dwarf can claim. `bead file` then writes the
@@ -76,10 +83,41 @@ writes an amendment file into the dwarf's mailbox, and the session's `dwarf-amen
 every tool call until it answers with `work ack`. `--enforce` handles an amendment whose acknowledgement
 window passed.
 
-**Write guards.** `guard` is what the content door runs before any content write, whoever the caller is:
-the creation fences above, a refusal to change the description of a claimed bead without
-`--force-claimed`, a refusal to add the ask label except through the mail tool, and a refusal of
-state-changing verbs, which belong to the lifecycle machine.
+**Write guards.** `guard` is what the content door runs before any content write, whoever the caller is.
+`guard::write` applies them in a fixed order and stops at the first refusal, each with exit 1:
+
+1. The create-time fences, on a creating verb only: a `repo:` label the repository map does not hold (the
+   refusal names every valid key); an ask without a question, a `Default:` line and a `Class:` line; and a
+   title or description containing `DELETE FROM schema_migrations`, which nothing overrides.
+2. The ask-label fence: adding the ask label with `label add` or `update` is refused, because an ask is
+   created whole through the shape check above.
+3. The state-verb fence: `close`, `reopen`, `defer`, `undefer` and a status-moving `update` are refused,
+   because a bead's state is its lifecycle row's. `SPIRA_BDQ_STATE_WRITE=<reason>` admits the write and the
+   override is logged.
+4. The czar fence: a czar session with an escalation class set may reopen a bead, or update or close any
+   bead but its own trigger, only while that class's stage (`SPIRA_CZAR_STAGE_<CLASS>`) reads `act`. An
+   unset stage is `shadow`.
+5. The claimed-description check: an `update` that edits the title or description of a bead a dwarf holds
+   is refused without `--force-claimed "<reason>"`, because the holder read the bead once, at claim.
+
+**Dependency edges.** `dep add` with a `blocks` type reads the target first. An epic closes only when its
+children close and an incident re-arms on every recurrence, so a `blocks` edge onto either could never be
+satisfied and is refused. When the dependent is itself an incident, a successful `blocks` edge also moves
+the incident registry rows naming it to the bead it now waits on.
+
+**Lint.** `lint` reads the named beads (or all of them) through the content door and prints one line per
+defect: a bead it could not read; a work bead with no `repo:` label; a bead awaiting dispatch (its
+lifecycle row is claimable) that carries no rune's lane label and not the no-loop label; a `branch:` label
+that names another bead; a `blocks` edge from an ask onto an ask, or from anything onto an incident; a
+builder bead awaiting dispatch with no build spec; and an open incident whose open remedy is linked only
+as related. It prints `bead: <n> bead(s) checked, ok` when there is none.
+
+**Events.** `event` appends one tab-separated line (UTC time, `kind:`, `target:`, title, optional detail)
+to `<run>/events.log`. It writes at most one line per kind and target per `SPIRA_EVENT_COOLDOWN` seconds
+(default 3600). A repeat inside the window only increments a count in the key file, and the next line the
+window allows carries `(+N more since HH:MMZ)`. The window is measured from the last line written, not from
+the last suppressed repeat. The cooldown decision takes its time from `SPIRA_NOW` when set; the logged
+timestamp is always the wall clock. Key files older than twice the window are pruned on each call.
 
 ## How it fails
 
@@ -104,6 +142,11 @@ state-changing verbs, which belong to the lifecycle machine.
 | Hand-set lane label | `bead: label <verb>: refusing — <label> is a partition label; …` | 1 | Let `--for` choose labels. |
 | `amend --body-file` without `--replace` | `bead: amend: --body-file REPLACES the description of <id>; pass --replace to do that, or --append-body F …` | 2 | Choose one. |
 | `amend --ack` of an unknown amendment | `bead: amend: no amendment <id>` | 1 | Use the id from the mailbox file. |
+| `dep add` of a `blocks` edge onto an epic or an incident | `bead: dep add: refusing — <dep> is an epic, …` or `… carries the <incident> label and can never finish …` | 1 | Use a parent-child edge for an epic, a related edge for an incident. |
+| `dep add --file` | `bead: dep add: --file bulk wiring is not wrapped; …` | 2 | Add each edge separately. |
+| `lint` finds defects | One line per defect on stderr | 1 | Fix each bead named. |
+| `event` with an empty kind or title, an uncreatable `<run>/events`, or an unwritable log | Nothing, or `spira_event: cannot write <path>: <error>` | 1 | Supply both; fix the directory. |
+| `event` with `SPIRA_RUN` unset or empty | `spira_event: SPIRA_RUN resolved empty — refusing rather than drop the event` | 2 | Run under the loaded config. |
 | `dep convert` on a non-epic | `bead: dep convert: refusing — <id> is not an epic` | 1 | Name an epic. |
 | Store client cannot be built | `bead: <error>` | 90 | Fix the socket configuration. |
 | `czar-fence` in shadow | `czar-fence: <class> is shadow — mutation refused (SPIRA_CZAR_STAGE_<CLASS>=act to enable)` | 1 | Set the stage to `act`. |

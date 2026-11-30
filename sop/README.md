@@ -66,14 +66,19 @@ Exit codes: 0 success; 1 refusal or failure; 2 when the content door is not conf
 the three mandatory fields, a `MATCH` that compiles, a `METRIC` of the stated shape, a text within the word
 cap, and a well-formed `RUN`. `RUN` is not shell: the program must be a bare name (it is resolved only
 inside the release's program directory), arguments may not contain shell metacharacters, the only
-placeholders are `{bead}`, `{batch}` and `{repo}`, a `MATCH` line must be present, and `DEADLINE` must be 1
-to 900 seconds. `write` additionally passes the text through `spira-lint`'s inventory rule, which refuses
+placeholders are `{bead}`, `{batch}` and `{repo}`, a `MATCH` line must be present (a match on the slug's
+words alone is too weak to run a tool on), and `DEADLINE` must be 1 to 900 seconds. `write` additionally passes the text through `spira-lint`'s inventory rule, which refuses
 real hosts and absolute paths.
 
 **Writing and retiring.** `write` stores the text, then regenerates the wiki page and commits exactly that
 page (pulling and pushing when the checkout has an upstream). `retire` first stores a retirement record
 holding the full text, then removes the runbook; if the removal fails the record is removed again. Writing
 to a retired slug is refused without `--revive`, which also deletes the record.
+
+The page's path is `SOP_PAGE` when set, otherwise `wiki/notes/standard-operating-procedures.md` under
+`SPIRA_WIKI`. When the current directory is itself a worktree of that wiki, the page is written in the
+worktree instead. The two are compared by git's common directory, not by path, because a worktree and its
+origin checkout are one repository under two paths.
 
 **Matching.** `match` scores each runbook against a payload. With a `MATCH` line the score is the number of
 distinct payload lines the expression hits, case-insensitively. Without one the score is the number of the

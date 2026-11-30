@@ -154,6 +154,15 @@ nothing closes the issue, the operator is asked once per issue what to say; the 
 to the bead. A row with an ask is done when the issue is found closed (the ask is then closed too) or the ask
 is answered. Until then, a blocking dependency from the bead to its ask is converted to a `relates` link.
 
+An issue found already closed on GitHub is not closed or commented again: the row is done. Items that
+settle in the same drain each see themselves as the last, and the first one to close the shared issue is
+the only one that does. The ask is one per issue, not per bead: a row whose reference another pending row
+already has an ask out for is finished without a second ask.
+
+Reads of GitHub carry one credential and the caller cannot choose it. The `Http` port's `get` takes a URL
+and a timeout and nothing through which a token could travel; the production adapter attaches the forge
+App installation token from `broker token` and reads no personal token from the environment.
+
 Every string sent to GitHub is a commit sha, a commit subject, a bead id in a duplicate notice, a close
 reason's named evidence, or a fixed sentence. Bead bodies and notes are never sent.
 

@@ -77,20 +77,32 @@ has stated are kept as [statutes](docs/glossary.md) and shown to every session w
 
 ## Getting started
 
-On a machine that builds its own releases from a checkout, with `<file>` the configuration document and
-`<releases>` the directory that holds releases:
+The tree ships no prebuilt programs and nothing that downloads them. A first install starts from a checkout
+with the Rust toolchain, or from a release tarball built from one. `make dist` compiles the workspace and
+packages it as `./spira-<UTC timestamp>.tar.gz`; the `release` program it has just built is
+`target/release/release`. With `<releases>` the directory that will hold releases:
 
 ```
-spira-config init --out <file>            # asks seven questions and writes spira.toml
-release build <commit>                    # prints the sha of the release it built
-release verify <sha>
-SPIRA_TOML=<file> SPIRA_RELEASE=<releases>/<sha> spira-install
-release activate <sha>
-ready.sh                                  # every row should pass
+make dist
+target/release/release install-tarball spira-<timestamp>.tar.gz --answers <answers file>
+export SPIRA_TOML=<the path that command printed>
+export SPIRA_RELEASE=<releases>/current
+<releases>/current/bin/spira-install --dry-run   # prints what it would do
+<releases>/current/bin/spira-install
+ready.sh                                         # every row should pass
 ```
 
-On a machine with no checkout, `release install-tarball <tarball> --answers <file>` unpacks a published
-release and produces the configuration, and `spira-install` then installs the units.
+`install-tarball` needs neither an installed harness nor a configuration: it reads the key registry out of
+the tarball, writes `spira.toml` from the answers file (the installation's name, the bead id prefix, the
+home repository and four directories) and makes the unpacked release `current`. On a machine with no
+checkout the same program is inside the tarball, at `spira-<timestamp>/bin/release`; unpack a copy into
+scratch space and run it from there.
+
+A machine that keeps building its own releases from a checkout uses the commit-named path afterwards:
+`release build <commit>`, `release verify <sha>`, `release activate <sha>`. Once a release is installed,
+`release` and `spira-config` are in `<releases>/current/bin`. Before one exists they are
+`target/release/release` and `target/release/spira-config` from `make build`, run with `SPIRA_HOME` set to
+the checkout's `spira` directory so that they find the key registry.
 
 After that, register a repository (`spira-config repo add`), open the cockpit (`cockpit.sh`) and file a
 first bead (`bead.sh file "<title>" --for builder --repo <name>`). The [install guide](docs/install.md)
@@ -138,3 +150,11 @@ At the root, `Cargo.toml` defines the workspace, `flake.nix` pins the external t
 pins the compiler, `gate.steps` defines this repository's gate, `Makefile` holds the `build`, `test` and
 `dist` targets, `spira.toml.example` shows the configuration document, and `cockpit.sh`, `concierge.sh` and
 `rule.sh` are the three launchers. `docs` holds the documentation.
+
+## Changing the harness
+
+A change to the harness is work like any other: file a bead against this repository and let a builder
+dwarf take it, or work by hand on a branch. The repository carries mechanism (rules, guards, the reason a
+check refuses) and no inventory: no repository name, host, person or path of the installation that runs it,
+which the `inventory` lint rule enforces. Tests run inside the test sandbox or a container, never directly
+against the host's installation. [Development](docs/development.md) has the rules and the recipes.

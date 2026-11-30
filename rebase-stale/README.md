@@ -55,15 +55,37 @@ the bead's lifecycle state and the working directory of running processes.
 | Holder | Meaning | Action |
 |---|---|---|
 | none | no worktree | proceed |
-| leftover | a worktree nobody is in | proceed; the worktree is salvaged and pruned through `hel` |
+| leftover | a clean worktree under `<run>/worktree/` that nobody is in | proceed; after the branch moves the worktree is brought along with `git reset --hard`, never removed |
 | live | a dwarf or process is working there | not attempted |
-| dirty | uncommitted work nobody is watching | not attempted |
-| foreign | held by something this program does not recognise | not attempted |
+| dirty | a leftover with uncommitted or untracked changes, an unreadable status, or a rebase or merge in progress | not attempted |
+| foreign | checked out outside `<run>/worktree/`, such as an operator's checkout | not attempted |
 
-An unreachable lifecycle store counts as somebody being home.
+A worktree that a finished dwarf left checked out on the branch is a leftover, not a holder: "checked out
+somewhere" is not read as "live". Any one of these witnesses makes the holder live:
 
-The rebase runs in the scratch worktree. On a conflict, `Rules::standard` tries a mechanical resolution per
-file:
+| Witness | What says somebody is home |
+|---|---|
+| `<run>/hold-<id>.pid` | names a live process |
+| `<run>/dwarf-*-<id>.pid` | names a dwarf whose identity lease is still running |
+| the bead's lifecycle state | is a working state: the lease has not been released |
+| the lifecycle store | did not answer, so absence of a claim proves nothing |
+| `/proc/<pid>/cwd` | some process's working directory is inside the worktree |
+
+The witnesses are also asked about the worktree directory's own name when it differs from the bead id,
+because a child bead's directory can hold its parent's branch. A registration that points at a directory
+that no longer exists counts as no holder.
+
+The main form never creates a worktree named after a bead, never removes a worktree and never checks out
+`spira/<id>`. All of its work happens on a detached head in the scratch worktree, and the branch then moves
+by a compare-and-swap `git update-ref` from the old tip to the new one. So no second worktree ever holds a
+bead's branch, and a branch that moved during the rebase is left alone. The holder is classified a second
+time immediately before the ref moves. `rebase-branch` and `recut-onto` are different: a leftover worktree
+on the branch is salvaged through `hel` and then hard-reset.
+
+The rebase runs in the scratch worktree with `merge.conflictStyle=merge`. At each stop every unmerged path
+is classified; if any one path is not mechanical the rebase is aborted and the whole stop is a real
+conflict, so nothing is half-resolved. In a union, the lines of the side being rebased onto come first and
+the replayed commit's new lines follow. `Rules::standard` tries a mechanical resolution per file:
 
 | File | Rule |
 |---|---|
@@ -73,12 +95,32 @@ file:
 | `Cargo.lock` | taken from one side, then repaired by `cargo metadata`, offline first |
 | any other file | resolved only when every conflicting line is a comment or a pure insertion on both sides |
 
-A file no rule resolves makes the conflict real. After the rebase the program checks that the branch did not
-move meanwhile, then gates the new tip with `queue submit`. A green gate moves the branch. A red gate
-restores it. A gate with no verdict, or a base that is itself red, leaves everything as it was.
+The last rule has two forms. A file whose two sides are both pure insertions against the common base is
+resolved by keeping both; in a `.rs` file each inserted block must be brace-balanced, counting braces
+outside strings, characters and comments, or the file stays a real conflict. Otherwise every line of every
+conflict region on both sides must be a comment or blank in that file's comment syntax (`//` for Rust, C,
+Go, Java and JavaScript sources, `#` for shell, Python, TOML and YAML, `--` for SQL and Lua). Markdown and
+unknown file types have no comment syntax: prose is content. Derived files are regenerated after every
+other path is resolved, and never merged. `Cargo.lock` is repaired with `cargo metadata`, which adds only
+missing entries, and not with a regeneration that would re-resolve every dependency.
 
-Each run logs one outcome word: `current`, `busy`, `error`, `conflict`, `gate-red`, `clean` (rebased with no
-conflict) or `mechanical` (rebased with rule-resolved conflicts).
+A file no rule resolves makes the conflict real: the requeue count is bumped and the bead is reopened with
+cause `rebase-conflict`, its note quoting the conflict regions of each such file (at most 60 lines a file)
+with the reason it was not mechanical. A rebase that ends without the landing ref as an ancestor of the
+result is treated the same way.
+
+Otherwise the branch ref is moved to the rebased tip and the tip is gated with `queue submit`, which on a
+green gate records the certification itself. A green gate leaves the branch at the new tip and notes on the
+bead that no dwarf session was used. A red gate moves the ref back and reopens the bead with cause
+`rebase-gate-red`. A gate with no verdict, or a base that is itself red, moves the ref back and neither
+reopens the bead nor charges an attempt. Whenever the ref moves, a leftover worktree follows it.
+
+Each run appends exactly one line to the log,
+`REBASE_STALE <UTC timestamp> id=<id> repo=<name> outcome=<word> reason=<text>`, where the outcome is
+`current`, `busy`, `error`, `conflict`, `gate-red`, `clean` (rebased with no conflict) or `mechanical`
+(rebased with rule-resolved conflicts). A call that fails before the repository resolves writes no line.
+On exit 0 stdout carries one line, either `... already contains <landing ref> — nothing to do` or
+`... rebased (<clean|mechanical>) and certified at <sha>`; on exits 1 to 3 stderr carries a one-line reason.
 
 ## How it fails
 
@@ -88,6 +130,10 @@ conflict) or `mechanical` (rebased with rule-resolved conflicts).
 | 2 | the bead is reopened with the gate's output; the branch is at its old tip | the dwarf fixes the red |
 | 3 | `busy`: the lock stayed held, or a holder was live, dirty or foreign | the holder ends; a later call retries |
 | 3 | the gate gave no verdict or the base is red | a later call retries once the base is green |
+| 3 | no such repository, branch or landing ref, or the scratch worktree could not be prepared | fix what the message names; no log line is written for the first three |
+| 3 | "moved while it was being rebased" | somebody pushed the branch meanwhile; a later call starts from the new tip |
+
+A caller reads exit 3, and any exit outside 0 to 3, as "not attempted" and applies its own fallback.
 | 1 from `rebase-branch` | three lines naming the failure, the files and the refusal | the caller decides |
 
 A regenerated file that fails to generate, or a `conf.sh` that fails `bash -n`, falls back to a real

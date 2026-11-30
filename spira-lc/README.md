@@ -35,6 +35,25 @@ Every verb uses the same four codes, and callers branch on them.
 | 2 | Cannot tell: the store did not answer, the deadline passed, or the command was malformed. Nothing is known about the state. |
 | 3 | Refused: the state machine or a guard said no. Standard error names the refusal. |
 
+A few verbs give code 1 a narrower meaning, or never use some codes:
+
+| Verb | Codes |
+|---|---|
+| `held <id> <kind>` | 0 held, 1 not held (also for no row or an unknown kind), 2 cannot tell |
+| `holds <id>` | Prints one kind per line; a bead with no row prints nothing and exits 0 |
+| `renew <id> <holder> <lease-until>` | 0 renewed; 1 the row is not `WORKING` under that holder, or there is no row; 3 lost a race, or the deadline does not advance |
+| `unclaim <id> <actor>` | 0 released, or the row is not `WORKING` so there is no claim to release; 1 another holder has it, or no such row. The planning store is not written. |
+| `deliver ...` | 0 applied; 1 skipped because the bead has no delivery row or the delivery is in the wrong state, with a log line on standard output saying which |
+| `certify`, `resubmit` | 0 applied, or the verdict is already recorded; 2 cannot tell; 3 refused, or skipped because the row is in a state the verdict does not apply to |
+| `close-epic <id> <reason>` | 0 closed; 3 the bead is not an epic, or a child is not terminal. An epic has no lifecycle row, so only the planning store is written. |
+| `list-all` | Always 3: it would read every row ever filed |
+| `content-landed`, `close-on-land` | 0 or 1 as an answer for the first; always 0 for the second |
+| `bd-supersede <id> <successor>`, `bd-note <id> <text>` | Write the planning store only; 3 for a self-supersede, a malformed id or an empty note, refused before any write |
+
+There is no off mode: every verb reaches the state machine. `spira-config` reads the `lifecycle_enforce` key
+and `SPIRA_LIFECYCLE_ENFORCE` only to refuse a value that says off, naming where it was read; a value that says
+on is a warning to remove it.
+
 ### Verb families
 
 Primitive verbs read or write one row. Everything else is built from them.
@@ -99,6 +118,16 @@ Keys are read through `spira-config`. The ones that shape behaviour:
 The service publishes four families of retained MQTT topics from the control store and republishes them on
 every connect: `bead/<id>/state`, `bead/<id>/sessions`, `incident/<ref>` and `ask/<id>`. It also subscribes to
 every topic and records the last message per family under `topics/<family>`, which the `topics` verb reads.
+
+`topics [--limit N] [--after <family>]` prints `{"topics": [...], "next": <family or null>}` in family order.
+The default page is 2000 records and the largest 10000; `next` is the `--after` of the following page. A record
+holds `family`, `retained` (the last publish's retain flag), `mixed` (both flag values have been seen),
+`first_seen` and `last_seen` in milliseconds, and `publishers` and `resident`: the names senders stamp as the
+MQTT 5 user properties `spira-publisher` and `spira-resident`, at most 16 of each. Only the tap writes these
+records, and no verb creates, changes or deletes one. The tap writes at most once every 5 seconds, and rewrites
+a record only when something other than `last_seen` changed or `last_seen` is an hour newer than the stored
+one, so a listed `last_seen` can trail the last publish by up to an hour. A publish made while the tap is not
+subscribed is not recorded.
 
 ## State it owns
 
@@ -197,6 +226,19 @@ sends the bead to `REWORK` with a reason from the closed gate-red vocabulary; `i
 the gate could not judge. `resubmit`, `retip` and `absolve` are the ways a tip is replaced or a red verdict
 overridden.
 
+A verdict is recorded only on a row that is `SUBMITTED` at the judged tip, so `certify` first moves the row
+towards that where an event can. A `CERTIFIED` row at another tip is sent `Submit` for the judged tip, which
+voids the old certification. A `WORKING` or `REWORK` row is left alone and the verdict is skipped (exit 3): the
+bead has moved on from the tip that was judged. The one exception is a `pass` whose detail is `queue-submit`,
+which may also claim an unheld `READY` row, submit a `WORKING` row and move a `SUBMITTED` row to the judged tip.
+A `red` on an `IN_DELIVERY` row is applied and marks the member for ejection. `infra` and `nothing` for a tip
+the row does not hold are skipped as stale.
+
+`unpublished <repo>` answers from the record the scheduler last stored with `git-fact put unpublished`; the
+service runs no git for it. It prints `forge_tip`, `landing_tip`, `count` and `oldest_arrival`, adds `stale` and
+`forge_tip_age_secs` when the record is a minute old or more, and prints `{"declared_unpublished":true}` for a
+repository declared to publish nowhere. A repository with no record is exit 2, never a count of zero.
+
 `deliver` has one form per delivery mode (`pr-merged`, `pr-closed`, `push-delivered`, `push-requeued`,
 `push-returned`). The round verbs do the same for queue and local mode in bulk, each as one store transaction
 that compares every key it read.
@@ -281,6 +323,15 @@ refuses a gap, a damaged run or an existing output. `admin-drill` restores the u
 directory and compares the result with a fold of the same log. `admin-dolt-ship` and `admin-dolt-assemble` do
 the equivalent for the planning store's backup directory, and `admin-archive-put` uploads one file once.
 
+`admin-create-beads --prefix P --host H --port N --database D` creates the planning store on a SQL server from
+the checked-in schema: the database, its tables and views, the `issue_prefix` setting and one commit, and then
+`<SPIRA_DB>/.beads/metadata.json`, written last so that its presence means the store is whole. A database that
+already holds the whole store under that prefix is success and is not touched, except that a missing
+`metadata.json` is written. A database that holds only part of a store, holds another prefix, or a
+`metadata.json` that names another database is refused (exit 3) and nothing is overwritten. Before it creates
+anything the verb prints a line on standard error naming the database, so a caller knows that a failure after
+that line may have left a partial database of this run's own making.
+
 ### The planning store
 
 `db.rs` and `wire.rs` are a small client for the SQL server's wire protocol with a 12-second socket limit and a
@@ -320,6 +371,11 @@ runs against the in-memory backend of `state-store` and a counting backend that 
 verb makes. The serve path has tests for the wire format, deadlines, the request ledger and peer binding, and
 the loop server has tests on a simulated network. A golden replay keeps the store-backed rows equal to a fold
 of the machine. Log shipping and metrics use the fakes in `spira-otel`.
+
+The larger modules keep their tests in a `tests/` directory beside the module (`sections/tests/`,
+`serve/tests/`, `control/store/rounds/tests/`), with a shared rig at the root of that directory and one file
+per feature. A new feature adds a file and its `mod` line, so two features landing together do not edit the
+same test file.
 
 Integration tests (feature `integration`) spawn the real binary: every store verb against a real control store
 file, the loop socket against the main socket, resident memory after a burst of connections, compaction after

@@ -33,7 +33,7 @@ or label, and `work search <text>` finds a bead whose id you do not have. Each i
 control store's service, checked against the caller's persona. For the lifecycle row alone,
 `spira-lc show <bead-id>` prints it, `spira-lc state <bead-id>` prints the state in one word, and
 `spira-lc history <bead-id>` prints its transitions. A bare `spira-lc list` is refused; ask for `--live`,
-`--state S[,S...]` or `--ids a,b`.
+`--state S[,S...]` or `--ids a,b`, and narrow with `--repo NAME` or `--hold poison|ask|wait|manual`.
 
 **To see whether the loop is running:** `world status` says in words whether the world is running, halted
 or draining. `world scheduler-status [--json]` exits 0 when the scheduler is running, 1 when it does not
@@ -62,6 +62,23 @@ changes nothing. Kinds that need someone are `starved`, `stuck`, `stack-deadlock
 | `/units` | Every user unit with a verdict, recent runs and success rates. |
 | `/goodput` | The ops summary line and its sections. |
 | `/factory` | Every state of every machine as a belt, with queues and their limits. |
+| `/states`, `/lifecycle` | Counts per state, and the lifecycle machines as drawn states. |
+| `/api/stuck`, `/api/states`, `/api/lifecycle`, `/api/dwarves`, `/api/units`, `/api/ops`, `/api/goodput`, `/api/factory` | The same data as JSON. |
+
+**To see one gate:** `gate status <bead>` prints the state of the bead's gate, and
+`gate cancel <bead> [--why <text>]` stops it.
+
+**To see which failures keep recurring:** `census [--with-suppressed]` ranks failure classes by frequency;
+classes that already have an open remedy are left out unless the flag is given.
+
+**To see branches waiting on a person** in `hold` repositories: `held.sh [<repo>]` prints the table and
+`held.sh --summary` one line per repository. `held.sh --merge <bead-id>` fast-forwards the base to that
+branch after asking for confirmation.
+
+**To check the Concierge:** `concierge.sh status`.
+
+Each kind of state has one owning command, and the commands in this guide are those. Do not read state
+from the files, logs or process lists another component owns: their formats are private to it.
 
 ## Filing work
 
@@ -82,12 +99,19 @@ the text names another repository, and, for a builder bead filed by the Concierg
 `--drafted-by`. If the content was written and the row was not, the message ends with the repair,
 `spira-lc create-bead <id> --ready`.
 
+Three more flags shape a work bead. `--parent <id>` files it under a parent bead. `--stack-after <id>` says it
+builds on another bead's unlanded work. `--target "<metric> <op> <value>"` writes a `Target:` line into the
+body; such a bead can only be submitted with a verdict on the target (`work submit --met`,
+`--contradicted` or `--short`). `--json` prints the result as JSON.
+
 **To file a non-work bead** (a question, incident or proposal): `bead.sh file "<title>" --kind <kind>`.
 
 **To change or retire a bead:** `bead.sh amend <id> [--note ...] [--priority N] [--append-body F]` changes
-one nobody is working; `bead.sh amend <id> --live --note ...` sends the change to the dwarf working it,
-which must answer before it can continue. `bead.sh drop <id> --reason <text>` retires one.
-`bead.sh lint --all` checks beads against the contract and `bead.sh contract` prints it.
+one nobody is working, and `--body-file F --replace` replaces its body; `bead.sh amend <id> --live --note
+...` sends the change to the dwarf working it, which must answer before it can continue.
+`bead.sh label add|remove <id> <label>` edits labels and `bead.sh dep add|remove <id> <depends-on-id>`
+edits dependency edges. `bead.sh drop <id> --reason <text>` retires one. `bead.sh lint --all` checks beads
+against the contract and `bead.sh contract` prints it, with the personas, repositories and kinds it admits.
 
 ## Answering asks
 
@@ -96,7 +120,8 @@ mailbox, it appears in the ops pane's `decide` section, and it places an ask hol
 concerns. Every ask states a default.
 
 **To see open asks:** `mail list operator --unread`, or `spira-lc list-asks`. `mail read operator` prints
-the oldest unread message and marks it seen.
+the oldest unread message and marks it seen, `mail count operator` prints how many are unread, and
+`spira-lc show-ask <id>` prints one ask's record.
 
 **To answer by mail:** reply from the mail client. The reply is submitted over SMTP to the scheduler,
 delivered to the asker's mailbox, and the scheduler's mail task then notes the answer on the ask and the
@@ -134,6 +159,18 @@ verification command passes.
 `world stop` exits 1 with `stop INCOMPLETE` when the scheduler did not acknowledge the halt, or names a unit
 that would not stop; repeat the verb once the cause is gone.
 
+`world stop` and `world start` act on planes, the groups each unit declares itself in: `--work` (the
+default for a stop), `--observability`, `--maintenance` or `--all`. `world stop --grace <seconds>` bounds
+the wait for units to stop and `--round-drain-timeout <seconds>` the wait for a round in flight.
+`world drain --deadline <seconds>` slays the dwarves still live at the end, where `--timeout` leaves them
+and reports. `world keep-units` lists the units a stop never stops. Every stop, drain, start, resume and
+pause is recorded as a typed row with a cause from a closed set (`operator`, `incident`, `deploy`,
+`reboot`, `drain`, `landing`); `--cause <word>` on `world stop` and `world pause` chooses it, and the
+goodput loop charges halted time from those rows.
+
+**To stop a landing pass that is running:** `landing-pass halt [--reason <text> | --reason-file <file>]
+[--dry-run]`.
+
 **To stop one dwarf:** `dwarf stop <bead> [--why <text>]` asks the live dwarf to stop at its next heartbeat.
 `slay --bead <id> [--why T] [--keep-work] [--close REASON | --reopen]` stops it now: it kills the session,
 saves the worktree and leaves the bead consistent. Exit 0 means the dwarf is stopped and the bead is
@@ -141,6 +178,33 @@ consistent, 1 that a step could not be done (the output names it), 2 a usage err
 
 **To put a dwarf on one bead regardless of the pool:**
 `dwarf direct <rune> <bead> --by <who> --reason <why>`.
+
+## Changing configuration while the harness runs
+
+`spira-config set` and `unset` tell the running scheduler which key changed and print what it did with it.
+
+| Printed | Meaning |
+|---|---|
+| `scheduler re-pinned <key>` | The scheduler holds the new value. |
+| `in force: the scheduler holds <value> for <key>` | The value did not change. |
+| `written; the scheduler still holds <old> for <key> and takes <new> at its next safe point (<what it waits for>)` | The file is changed. The scheduler takes a key between turns, and not while a round is being driven on it or a task that reads it has an effect in flight; each waiting key is taken at its own safe point. |
+| `written; the scheduler reads <key> only when it starts and holds <old>; restart it to take <new>` | A key the service itself reads at start, such as the task modes. |
+| `written; the scheduler ... did not answer within <n>s ... and still holds its old <key>` | The new value is not in force; `set` exits non-zero. Run the same `set` again. |
+| `written; the scheduler is not running ...; it reads <key> when it starts` | Nothing more to do. |
+
+`spira-config get --running <key>` prints the value the scheduler holds.
+
+**To pause one task:** every task has a mode in `spira.task_modes`, `act` or `observe`. Set the task's
+entry to `observe` and restart the scheduler:
+
+```
+spira-config set spira.task_modes "<the current list with that entry changed to name=observe>" <file>
+systemctl --user restart spira-runtime-<instance>.service
+```
+
+The task keeps observing, and each effect it would have run is recorded as shadowed and does not run.
+Setting it back to `act` and restarting resumes it. `world scheduler-status` shows each task's mode. To
+pause all of them, use `world stop`.
 
 ## Holds
 
@@ -151,7 +215,7 @@ A hold keeps a bead from being claimed or moved without changing its state. Ther
 | `ask` | A question about the bead: `work blocked`, or mail of kind `question` naming the bead. | An answer (`reply`, or a mail reply) or the ask's withdrawal (`resolve`). `unhold` never lifts it. |
 | `poison` | The dwarf's teardown, when charged attempts on the bead reach the threshold (three unless set otherwise). | `spira-claim unpoison --bead <id> --cause <text>`, which lifts it and verifies the result. Diagnose first; `--dry-run` shows what it would do. |
 | `wait` | A timed snooze: `spira-lc hold <id> wait "snooze-until:<epoch seconds>"`; the harness's own waits on other work. | The reconciler's hold sweep, once the recorded time has passed; `spira-lc unhold <id> wait`. |
-| `manual` | A person: `hold.sh <bead-id>`, or `spira-lc hold <id> manual --purpose <sequence\|verify> --reason <text> [--review-by <date>]`. A manual hold must state its purpose: `sequence` waits for other work, `verify` vouches for the tip. | `unhold.sh <bead-id>`, or `spira-lc unhold <id> manual`. |
+| `manual` | A person: `hold.sh <bead-id>` (for work done by hand: the hold lasts while the calling shell, or the process named with `--pid`, lives, and is refused on a bead a live dwarf holds), or `spira-lc hold <id> manual --purpose <sequence\|verify> --reason <text> [--review-by <date>]`. A manual hold must state its purpose: `sequence` waits for other work, `verify` vouches for the tip. | `unhold.sh <bead-id>`, or `spira-lc unhold <id> manual`. |
 
 `spira-lc holds <bead-id>` prints the holds on one bead and `spira-lc list-held <kind>` every bead held by
 one kind. The reconciler's hold sweep reports a hold nobody is acting on.
@@ -207,7 +271,23 @@ the head's tree and refuses without one; certify the head first.
 member goes back to the state its tip earns: certified, submitted, or rework for an ejected red tip.
 
 **To hold and resume a repository's rounds:** `queue round stop --by <owner> --reason <text> --until
-<condition>` and `queue round start --by <owner> --reason <text>`.
+<condition>` and `queue round start --by <owner> --reason <text>`. While a stop stands no round is cut; an
+open round is not touched, and a landing does not lift the stop. Only `round start` ends it, and
+`round status` shows it.
+
+**To work a forge-queued repository:** `queue step <repo>` (or `--all`) settles its open batch, which the
+scheduler also does on its own; `queue verdict <repo>` judges it once; `queue batch show --repo <repo>`
+prints the batch record; `queue eject <id>` and `queue abandon [<repo>] --reason <text>` remove a member or
+give the batch up, each with `--dry-run`.
+
+**To move a repository between the two queued modes:** `queue mode-switch <repo> <queue.forge|queue.local>`.
+It settles whatever forge batch the repository has and then flips the mode, and it stops when that batch
+cannot be settled yet or anything is still in delivery.
+
+**To undo a local landing:** `queue rollback-local [<repo>]` takes the previous archived round head
+(`refs/archive/rounds/<n>`) of a `queue.local` repository, verifies and activates the release that already
+exists for that commit, and then resets the landing ref to it. It refuses when no release is in force or
+none exists for that commit, and changes nothing if the activation fails.
 
 ### Break-glass paths
 
@@ -246,6 +326,11 @@ restore is listed under `UNDO INCOMPLETE`.
 | `skew refresh [repo]` | Brings a checkout, or the running release, up to its landing ref. | 0 done, 1 declined or failed |
 
 Exit 3 is never "no finding". See [install](install.md) for upgrades and hotfixes.
+
+Landing a change does not deploy it; only an activation changes what runs. `release build` accepts
+`--repo R` and `--target-dir T` or `--bin-dir D` (use programs already built), `release verify` accepts
+`--no-pre-activate`, and `release activate` and `rollback` accept `--settle SECS` and `--drain-wait SECS`,
+the bounds on waiting for restarted units to settle and for running passes to finish.
 
 ## Alarms and incidents
 
@@ -286,6 +371,27 @@ classes whose `spira.czar_stage_<class>` is `shadow` are logged and not acted on
 in `spira.task_modes` records what it would have done. The owner of each condition is tabulated in
 [detection and repair](components/detection-and-repair.md).
 
+### The goodput loop's sections
+
+The reconciler's goodput pass and its lifecycle sections are scheduler tasks (`reconcile.goodput`,
+`reconcile.section`). A halt holds their effects while they keep observing.
+
+| To | Command |
+|---|---|
+| Read one section, or all with their ages | `spira-lc section get <Kind>/<name>`, `spira-lc section list [--kind K]` |
+| Read the latest pass record, or a day of them | `spira-lc section snapshot`, `spira-lc pass history` |
+| See who holds the reconciler's lock | `spira-lc lock show reconciler` |
+| Check whether a shadowed kind can be armed | `reconciler arm-check <Kind>` |
+| Get the reverse change | `reconciler arm-check <Kind> --disarm` |
+
+`arm-check` writes nothing. It prints each precondition's verdict, the steps the kind would have taken in
+the recorded shadow passes, and the one `spira-config set spira.reconciler_shadow_kinds ...` that arms it;
+it exits non-zero naming each precondition that is not met. To arm with no moment at which the old remedy
+and the new kind both act, set `reconcile.goodput` to `observe` first (see pausing one task), run the
+printed command, then set the task back to `act`. When the reconciler's dead-man fires, read the
+`reconcile.goodput` row of
+`world scheduler-status` (last firing, lag, last outcome) and the tail of `<run>/spira-runtime.log`.
+
 ## Subscriptions
 
 `spira-sub` delivers changes on bus topics into the Concierge's session as lines of the form
@@ -325,6 +431,10 @@ Both live in the planning store.
 
 `enact` refuses a statute that names nothing able to comply with it, has no `--part`, runs over 130 words
 or duplicates one in force (`already in force as <slug>`). `--dry-run` validates without writing.
+`rule.sh retire` takes `--merged-into <slug>` in place of `--replaced-by`, not both. `rule.sh audit` checks
+that the tools and paths every statute and persona prompt names exist in the release. The generated book
+is the directory `spira.law_book` in the checkout `spira.wiki` names. `sop list --retired` lists retired
+runbooks and `sop write <slug> --revive <file>` brings one back.
 
 ## Backups and restore
 
@@ -349,19 +459,38 @@ starts it again.
 `lc-backup.timer` runs it twice a day). `lc-backup.sh age` exits 0 while every database's newest good
 backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` restores the newest uploaded manifest into
 scratch space and compares row counts with the live store (weekly, by `lc-backup-drill.timer`). The upload
-credential can only add objects, so fetching them back is done under your own identity. Then lay the files
-out as a backup directory and restore it with the database's own tool:
+credential can only add objects, so fetching them back is done under your own identity.
+
+The destination holds, per database, `<db>/files/<name>` (table files named by their content, each uploaded
+once and never rewritten) and `<db>/manifests/<UTC stamp>-<head commit>` (one per run). To restore:
+
+1. Take the newest key under `<db>/manifests/`; keys sort by stamp, and the part after the `-` is the
+   commit the restore reaches.
+2. Fetch that manifest and the table files into two empty directories. Fetching all of `files/` is
+   simplest; the files the manifest names are enough.
+3. Lay them out as a backup directory and restore it with the database's own tool:
 
 ```
-spira-lc admin-dolt-assemble (--state <dir> | --manifest <file>) --files <dir> --out <dir>
+spira-lc admin-dolt-assemble (--state <dir> | --manifest <manifest file>) --files <files dir> --out <src dir>
+(cd <new data dir> && dolt backup restore "file://<absolute src dir>" <db>)
 ```
+
+`admin-dolt-assemble` refuses when the manifest names a file the files directory lacks. The restored
+planning store is as old as the manifest's stamp, while the control store may be newer.
+
+Retention at the destination must never expire `<db>/files/` or `archive/`: a table file is uploaded once
+and every later manifest may still name it, and the newest `archive/test-registry-*` object is the only
+off-box copy of the test registry. Revision-log runs must not expire sooner than snapshots.
 
 When the data directory is RAM-backed (`spira.dolt_durable` is set), `store-persist` also keeps a copy on
 local disk: `store-persist age` prints how old the newest finished pass is and exits 1 past its bound, and
 the database unit runs `store-persist restore` before each start.
 
 **Test registry.** `test-registry backup --out <file>` writes a consistent copy of the registry file; a
-restore is that file copied back.
+restore is that file copied back. `lc-backup.sh run` also uploads such a copy to
+`archive/test-registry-<UTC stamp>.sqlite`, and `lc-backup.sh age` reports its age beside the databases'.
+To restore from there, stop every writer of the registry, copy the newest object over the file
+`spira.test_registry_path` names, remove any `-wal` and `-shm` files beside it, and start the writers.
 
 No destination, an unreadable stamp and an age past the limit are all reported as failures, never skipped.
 

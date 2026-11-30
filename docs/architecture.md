@@ -138,7 +138,13 @@ Notes on the path:
   opens a pull request per branch and records its merge. For `queue.forge`, step 12 is one batch pull
   request judged by the forge, opened by `batcher.forge` and settled by `queue.step`.
 - Activation (step 15) publishes `release/active` and restarts only the services whose inputs changed, the
-  store server first.
+  store server first. It follows the fast-forward and never undoes it: when the build, verification or
+  activation fails, `current` stays where it was, the failure is reported as `LAND DEPLOY FAILED`, and the
+  landing stays recorded.
+- Landing a round archives its head under `refs/archive/rounds/<n>` in the repository, which is what
+  `queue rollback-local` returns to.
+- Every request to the store server carries a deadline, `spira.lc_request_deadline_ms`. A request that
+  cannot finish inside it answers "cannot tell", which is safe to retry.
 
 Read more: [dwarves and work](components/dwarves-and-work.md), [gates and tests](components/gates-and-tests.md),
 [rounds and landing](components/rounds-and-landing.md),

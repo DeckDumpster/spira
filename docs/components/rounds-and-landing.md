@@ -42,7 +42,8 @@ the queued modes.
    different pass, `landing-pass --pass`, which handles `pr` repositories only.) The pass
    screens it (is the bead really handed on, is the content already on the base, does a live dwarf still
    hold it) and puts a gate request in its gate queue. A green gate records the tip as certified. The same
-   can be done directly with `queue submit`. The set of certified tips for a repository is its pool.
+   can be done directly with `queue submit`. A repository's pool is its beads that are submitted or
+   certified and not held; a tip that is still only submitted joins a round as a provisional member.
 
 3. **Screen.** [`sift`](../../sift/README.md) judges each pooled tip once per tip and base: does it still
    merge, is it a duplicate of another tip, is it stacked on something in rework, does it break a
@@ -67,12 +68,16 @@ the queued modes.
    to its dwarf; the survivors are judged again on only the suites that were red.
 
 7. **Land.** `queue round land` requires a certificate for exactly the head's tree, then fast-forwards the
-   local landing ref. For the harness repository it builds a release from the binaries the round itself
-   built and activates it. For `queue.forge`, the merge of the batch pull request is the landing, and
-   `queue verdict` records it.
+   local landing ref. Only a certificate written by a green round, or a lint-only one, counts; a gate's
+   pass on a single branch does not certify a landing. For the harness repository it builds a release from
+   the binaries the round itself built and activates it. For `queue.forge`, `queue verdict` reads the batch
+   pull request's CI; on green with the base unmoved it fast-forwards the base by a push and records the
+   landing.
 
 8. **Publish.** For `queue.local`, `queue publish` opens a pull request that carries the local landings to
-   the forge, and `queue publish-settle` follows it to merged.
+   the forge. The verdict pass inside `queue step` settles it: green pushes the head to the forge branch and
+   closes the pull request, red files one bead to fix forward. `queue publish-settle` deals with a publish
+   pull request that has stalled (superseded, or its CI not started or needing a rerun) and then publishes.
 
 9. **Catch up.** After a landing the queue starts `rebase-waiting`, which runs `rebase-stale` on each
    certified bead the landing left behind.

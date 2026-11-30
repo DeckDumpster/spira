@@ -41,8 +41,22 @@ files named `tmp-<pid>`. It writes its log to `<run>/sccache-dav.log`.
 ## How it works
 
 The server accepts connections on each listener and handles one request at a time per connection. A path is
-resolved under the root; any path that would leave the root is answered 400. A `PUT` never exposes a
-partial file, because the body is written beside the target and renamed into place.
+percent-decoded and resolved under the root; a path with a `..` segment is answered 400 and never resolved. A
+`PUT` creates every missing parent directory and never exposes a partial file, because the body is written
+beside the target and renamed into place. With no token configured there is no authentication, and the bind
+address is the only guard.
+
+The server implements what the client sends and no more. `sccache` reads an entry with one `GET` and treats 404
+as a cache miss. Before a write it walks the key's parent directories with depth-0 `PROPFIND` and sends `MKCOL`
+for each missing one, then `PUT`s the body; its keys are sharded into three levels of directory, so every write
+into an empty store exercises both. At start it reads and then writes the key `.sccache_check` to prove access.
+It never lists a directory, copies or moves, so depth-0 `PROPFIND` is the whole of what it asks. A `PROPFIND`
+answer gives the modification time as an HTTP date, the form the client parses.
+
+A cache hit across machines needs more than a shared store. `sccache` hashes the compiler arguments and the
+`CARGO_*` environment into each key, including the absolute path under `CARGO_HOME` that a dependency's source
+is compiled from. Two machines share a dependency's entry only when that path and the compiler version are
+identical on both.
 
 Eviction runs every 600 seconds. It sums the files under the root and, when the total exceeds the cap,
 removes the least recently used until it fits. Because a `GET` refreshes the modification time, recency is

@@ -50,8 +50,10 @@ and going does not mark the resident publisher gone.
 ## State it owns
 
 - Control-plane conditions `conditions/heimdall/<key>` of type `Alert` in the lifecycle store, written through
-  `spira-lc condition set|clear`. The store counts flaps and forgets an acknowledgement when a condition
-  returns.
+  `spira-lc condition set|clear`. There is one condition per cause: a cause that returns re-raises the same
+  key. The message's first line is the alert's title (`alerts::message_of`), which the cockpit's attention
+  panel shows. The store counts flaps and forgets an acknowledgement when a condition returns; the
+  acknowledgement and silence fields of a condition belong to the panel, and this crate never writes them.
 - `<run>/heimdall.alerts.json`, the fallback file: a JSON object with `at`, `db_reachable`, `db_write_ok`,
   `why` and the list of firing alerts. It exists only while the store could not be written.
 - The debounce counters, the alarm set and the broker outage record are not files here; the task journals
@@ -97,7 +99,14 @@ The broker check is separate because its alert cannot travel through the broker.
 first failed connect, and on the second raises `broker-down` as a condition and sends one urgent mail to the
 operator mailbox. The mail is sent on its own thread under a five-second deadline with a claim flag, so a
 send reported as failed can never deliver later and produce a second mail for the same outage. The first
-pass that connects clears the condition.
+pass that connects clears the condition. The mail is of kind `alert`, not `note`, because a note to the
+operator is passed on to the Concierge, which reads its mail through the broker and so could not see it.
+`broker-down` does not go through the confirm and clear counters and has no `alarm/` topic.
+
+The crate is built so that it cannot hang or contend with the loop it watches: it runs no git command,
+opens no checkout, runs no gate or test, and every store call, publish and send is bounded by a deadline.
+It does not judge the scheduler that runs it; a check cannot observe the failure of the thing running it,
+so that is the job of [watchdog](../watchdog/README.md).
 
 ## How it fails
 

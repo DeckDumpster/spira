@@ -16,7 +16,7 @@ Program `cockpit-collect`:
 |---|---|
 | (none), `once` | Run every probe serially and print the result. Never writes `cockpit.env` |
 | `probe <name>` | Run one probe and print its keys |
-| `history` | Append one row to the history file and print its path and row count |
+| `history` | Append one row to the history file from the snapshot already on disk, running no probe, and print the file's path and row count |
 | `sweep-temps` | Remove `.cockpit.*` temporary files left in the run directory by a crashed publish |
 | `metrics <reap.log> <dwarf-ledger.log> [hours]` | Print counts derived from two log files over a window (default 24 hours) |
 | `sparklines` | Read history rows on standard input and print sparkline keys |
@@ -99,6 +99,25 @@ touched, which is what tells the status line its writer is alive. If any history
 one history row under an exclusive file lock. The history file is trimmed back to the configured maximum
 once it exceeds it by ten percent, and is rotated aside rather than overwritten if its header no longer
 matches.
+
+A key that carries an age holds the epoch second the age counts from, and the reader turns it into an age
+at its own clock (`cockpit_ops::health::ages`). That is what lets an idle snapshot go unwritten, and it
+means the file's modification time and `SP_AT` say nothing about whether the collector is alive. A reader
+judges that from when the `cockpit-tier-5s` task last fired, as `scheduler status` reports it; `world
+cockpit-age` prints that figure, and no reply reads as stale. The header's loop-task ages (`SP_SENTINEL_AGE`,
+`SP_OPS_AGE`, `SP_HEIMDALL_AGE`) come from the same reply and are never stored.
+
+The `round` probe reads the store's batch list and the bead rows of the pool, and no log. It always emits
+`SP_ROUND_POOL` (unheld beads waiting for a round) and `SP_ROUND_CAP` (`SPIRA_ROUND_CERTIFY_WALL_SECS`), and
+`SP_ROUND_STATE` as `open`, `idle` or `?` when the batch list could not be read. While any batch is live it
+emits `SP_ROUNDS_N` and, for at most four of them, `SP_ROUNDS<i>_NAME`, `_PHASE`, `_OPENED`, `_N`,
+`_MEMBER<j>` (up to twelve, each `id|state`), `_EJECT_N`, `_EJECT<j>` and `_PROGRESS`, the time of the last
+progress the store or the forge showed. For a round with a pull request it adds `_PR`, `_PRSTATE`, `_CI`,
+`_CI_STEP`, `_CI_START` and `_WALL` from the `forge.<field>` lines of the queue's record for the open batch,
+so the probe itself never asks the forge. `_STALL` is set when the round has no members, or when its pull
+request is closed or merged while the batch is still live. With no live batch it emits the last round's
+name, verdict and time. The first stop in force on the `rounds` lane is carried as `SP_ROUND_STOP` with its
+owner, reason and release condition.
 
 The serial pass (`probes::full_pass`) runs the probes in a fixed order, emitting `SP_AT` (the pass's start
 time) first and `SP_PASS_SECS` last, so the snapshot's age bounds its oldest reading.

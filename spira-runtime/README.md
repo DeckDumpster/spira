@@ -116,7 +116,8 @@ and `spira_gh_api_limit`.
 | `<run>/margin/done/<seq>` | margin source | marks for changes already delivered |
 | `<run>/reconciler.log` | reconciler runners | one line per recorded verdict or remedy |
 | `<run>/landing.log` | reconciler remedy | a line for a stranded-run remedy |
-| cockpit state `dismissed`, `dismissed.absent` | `view.forget` | which reviews have been dismissed |
+| cockpit state `dismissed.absent` | `view.forget` (`World::view_forget`) | one `<session id> <since>` line per dismissed review session that is no longer live; removed when there is none |
+| cockpit state `dismissed` | `cockpit-remote` adds ids; `view.forget` only prunes | the dismissed review session ids, one per line. `view.forget` rewrites it by rename, and only to drop an id absent for longer than `COCKPIT_FORGET_SECS` (default one day) |
 | status-line files under the runtime directory | context source | one per live status-line session |
 
 At start it removes `<run>/task-ticked` if it exists.
@@ -177,9 +178,15 @@ so it can publish it again.
 its runner, taking shared effects (`watch.publish` and the `unit.*` effects) from `SHARED`.
 `classes::CLASSES` gives every effect its class. `watch.publish` is a signal effect for every task.
 
-A row's reads decide when it runs. `Reads::Only` runs on a change to a listed prefix and has no timer.
-`Reads::Polled` runs on a change and on its cadence. `Reads::None` and `Reads::Undeclarable` run on the
-cadence alone.
+A row's reads decide when it runs. `registrations()` turns `Reads::Only` and `Reads::Polled` into a
+`runtime::Wake` whose minimum gap is the row's cadence. `Reads::Only` does not poll: it runs on a change to
+a listed prefix, at a due time it reports itself, or when the sweep finds the store moved under a prefix
+with no wake having named it. `Reads::Polled` is woken early by a change, at most once per cadence, and
+keeps its own timer. `Reads::None` and `Reads::Undeclarable` register no wake, so neither a store change nor
+the sweep reaches them: such a row runs on its boot tick, on the timer its handler arms each cadence, and on
+events addressed to its stream (an effect's outcome, a source event, another task's `EmitTo`).
+`Undeclarable` differs from `None` only in carrying the reason the row's store reads cannot be stated as
+prefixes; a test refuses an empty reason.
 
 ### Sources
 
@@ -261,26 +268,32 @@ tasks that pin it.
 `reconcile_host.rs` gives the reconciler its reads in-process: unit states from one bus snapshot per pass,
 disk use, the store, the forge. `Effects::once` asks the store `journal has-done <id>` before a remedy or a
 mail and records `journal done <id>` after. `broker_host.rs` runs brokered work as `timeout -k 5 <bound>
-spira-lc work-exec <id>`. `forge.rs` makes one REST call per question with ETag validation; `api_budget.rs`
-counts calls and refuses them while the hourly budget is spent. `hunk.rs` asks the review tool's local
-daemon which sessions are live.
+spira-lc work-exec <id>`. `forge.rs` makes one REST call per question with ETag validation. Every read goes
+through `conditional_get`, which first asks `api_budget::exhausted_until`: when the last answer's rate
+headers said no calls remain and the reset time they named has not passed, it sends nothing and fails the
+read, counted as `refused`. The budget is whatever the forge last reported, so before any answer has been
+seen nothing is refused. `hunk.rs` asks the review tool's local daemon which sessions are live.
 
 ### Wide events
 
-The engine writes one record per unit of work, and `OtlpSink` writes it as a log record whose body is the
-unit name. Every record carries `runtime.version` and `config.hash`.
+One record is written per unit of work, and `OtlpSink` writes it as a log record whose body is the unit
+name. Records come from two writers. The engine writes `dispatch`, `effect`, `effect.refused` and the fault
+units; each of its records carries `runtime.version`, `config.hash`, `process.rss_kb`, `process.uptime_ms`,
+`dispatch.queued`, the journal shipper's `ship.dropped` and `ship.failed`, and, when an event caused it,
+`event.id`, `event.stream`, `event.kind`, `event.at`, `event.cause`, `correlation.id` and `wake`. The host
+loop writes `loop.turn`, `journal.retry` and `effect.deferred`; those carry only the fields listed for them.
 
-| Unit | Fields |
-|---|---|
-| `dispatch` | `event.id`, `event.stream`, `event.kind`, `event.at`, `event.cause`, `correlation.id`, `handler`, `task.mode`, `duration_us`, `commands.emit`, `commands.emit_to`, `commands.effect`, `commands.schedule`, `outcome` (`ok`, `error`, `refused`, `panic`, `quarantined`), `panic.message`, `stall.count`, `wake` |
-| `effect` | `task`, `effect.kind`, `effect.key`, `effect.outcome`, `effect.journaled`, `effect.requested_at`, `effect.deadline_at`, `effect.input_bytes`, `effect.detail`, `effect.cpu_us`, `effect.read_calls`, `effect.children.<program>`, `class`, `duration_ms` |
-| `effect.refused` | `effect.refusal`, `effect.in_flight`, `effect.input_max` |
-| `effect.deferred` | `class`, `class.cap`, `class.in_use`, `class.deferred_total` |
-| `quarantine` | `handler`, `quarantine.reason`, `outcome` |
-| `poison.set_aside` | `stream`, `poison.event`, `poison.message` |
-| `watchdog.restart` | `event.id`, `event.stream`, `handler`, `stall.count` |
-| `loop.turn` | `turn.elapsed_ms`, `turn.longest_step`, `turn.longest_step_ms`, `handler.in_flight`, `process.rss_kb`, `process.uptime_ms` |
-| `journal.retry` | `journal.retry_in_ms`, `journal.retries_total`, `error` |
+| Unit | Written when | Fields beyond the common ones |
+|---|---|---|
+| `dispatch` | a handler call ended; none for a call that returned no commands | `handler`, `task.mode`, `duration_us`, `commands.emit`, `commands.emit_to`, `commands.effect`, `commands.schedule`, `outcome` (`ok`, `error`, `refused`, `panic`, `quarantined`), `panic.message`, `stall.count` |
+| `effect` | an effect completed, by any outcome | `task`, `effect.kind`, `effect.key`, `effect.idempotency_key`, `effect.outcome`, `effect.journaled`, `effect.requested_at`, `effect.deadline_at`, `effect.attempt`, `effect.detail` (failed or lost only), `effect.cpu_us`, `effect.read_calls`, `effect.children.<program>`, `duration_ms` (request to outcome) |
+| `effect.refused` | a request was not made | `handler`, `effect.kind`, `effect.key`, `outcome` (`refused`); for an input over the bound also `effect.refusal` (`input_over_bound`), `effect.input_bytes` and `effect.input_max`; for a second request under a key already in flight, `effect.in_flight` (the first request's id) |
+| `effect.deferred` | the effect's class was at its cap when the host offered it | `task`, `effect`, `class`, `class.in_use`, `class.cap`, `class.deferred_total`, `waits_for` (`<class>.slot`) |
+| `quarantine` | a stream was set aside | `handler`, `quarantine.reason`, `outcome` |
+| `poison.set_aside` | a poison recheck found a row written under the handler name `scheduler` (a commit the store refused), once per event | `stream`, `poison.event`, `poison.message` |
+| `watchdog.restart` | a marker from the previous process was found | `event.id`, `event.stream`, `handler`, `stall.count` |
+| `loop.turn` | a turn passed its time budget, and again when that turn ended | at the overrun: `outcome` (`overrun`), `turn.elapsed_ms`, `handler.in_flight`, `turn.step`, `turn.step_of`, `turn.step_ms`; at the end: `outcome` (`ok` or `error`), `turn.elapsed_ms`, `turn.longest_step`, `turn.longest_step_ms` |
+| `journal.retry` | a commit was answered "cannot tell" | `journal.retry_in_ms`, `journal.retries_total`, `error` |
 | `offload.spill` | `what`, `offload.depth`, `offload.cap`, `offload.spilled_total` |
 | `wake.sweep_found` | `task`, `wake.reads`, `wake.lost`, `wake.sweep_found_total` |
 
@@ -302,9 +315,12 @@ process finds the marker, writes `watchdog.restart`, and counts one stall for th
 the count reaches `SPIRA_RUNTIME_STALL_LIMIT` the stream is quarantined as above with the reason `stalled N
 times in <handler>`.
 
-**An effect passes its deadline.** On the next tick the engine completes it as timed out: the requesting
-task receives `effect.timed_out` with an empty body, and the class permit is released. The runner's thread
-is not interrupted.
+**An effect passes its deadline.** The host times the runner from the moment a worker starts it, so time
+spent queued for a worker is not charged. At the deadline the effect is completed as timed out: the
+requesting task receives `effect.timed_out` with an empty body, and the class permit is given back at once.
+The runner is not interrupted: its worker thread runs the call to its end and the result is discarded. The
+engine also completes as timed out any running effect whose journaled deadline has passed, on its next
+tick.
 
 **A restart with effects open.** The engine relaunches none of them. Each is completed at boot and its task
 receives `effect.timed_out` with the body `lost at restart`; whether it ran is unknown. A watcher asks again
@@ -330,7 +346,7 @@ An effect whose input is over 1 MiB is refused, not held.
 | No broker configured | `nothing will be published` once per publisher; effects still succeed | configuring a broker |
 | A mailbox directory cannot be watched | one line on stderr; that mailbox is left out | restart with the directory present |
 | The SMTP listener cannot bind | said once; the source stays dormant | restart |
-| The forge budget is spent | calls are refused until the reset time and counted as `refused` | the reset |
+| The forge budget is spent | no request is sent; each read fails with `the GitHub API budget is spent until <time> (epoch <reset>); <caller> made no request`, printed once per reset window and counted as `refused` | the reset time passing |
 | A control request before the first turn | `cannot tell: no turn has run yet` | waiting |
 | `repin` or `running` for a key no task pins | `restart` state, or refused: `<key> is not a key the scheduler pins per task` | restarting to take the value |
 | New settings fail to build at re-pin | status `waits` reads `re-pin refused: …`; the old value stays | correcting the value |

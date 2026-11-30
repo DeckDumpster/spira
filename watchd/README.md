@@ -37,10 +37,17 @@ Without `--all`, read verbs print only lines matching the `SPIRA_ACTIONABLE` exp
 | `condition` | 0 the escalation stands; 10 it has ended; 2 an unknown name |
 | `health-ids` | 0 found; 1 the file is missing or names no such id; 2 the prefix cannot be determined |
 
-The manifest is the file named by `SPIRA_WATCHERS` plus the overlay named by `SPIRA_WATCHERS_OVERLAY`. Each
+The manifest is the file named by `SPIRA_WATCHERS` plus every `*.watchers` file, in name order, in the
+directory named by `SPIRA_WATCHERS_OVERLAY`, when that directory exists. Both are parsed by one rule. Each
 row is `name|kind|target[|health]`; blank lines and lines starting `#` are skipped. A name is letters,
 digits, `_` and `-`. A name prefixed `?` is optional: if a placeholder in its target is empty the watcher
-is off instead of an error.
+is off instead of an error. An off watcher stays in the manifest, so `status` lists it under
+`NOT INSTALLED` with the key that is not set, where a dropped row would say nothing.
+
+When `SPIRA_WATCHERS` names the active release's own copy (`<releases>/current/spira/watchers`), the
+manifest is read from the release this `watchd` runs from. The two are the same file once a release is
+active; while a candidate release is being verified they differ, and the candidate must be judged against
+its own rows. Any other path is read as configured.
 
 | Kind | Meaning |
 |---|---|
@@ -64,6 +71,7 @@ Under `<run>/watchd/`:
 | `<name>.tail.lock` | Held with a kernel `flock` by the one reader; its content is the holder's pid. |
 | `<name>.pending` | The line number of the first unread actionable line and when it was first seen. |
 | `<name>.unhealthy` | When the watcher's unit was first seen degraded. |
+| `<name>.sop-runs` | One line per procedure tool run for this watcher: time, procedure slug, incident fingerprint. Entries older than the notify window are dropped on the next read. |
 | `notify.escalated`, `notify-health.escalated` | A fingerprint of the evidence last asked about, one per kind of ask. |
 | `<name>.log` | For `extern` watchers, the captured events. |
 
@@ -101,6 +109,21 @@ matches the evidence and names a tool. It runs the tool at most twice per incide
 within the notify window, records the result and tells the Concierge. A tool that passed, with the
 Concierge told, means the watcher is handled and left out of the ask; anything else adds a line saying what
 was tried.
+
+The tool runs only when exactly one matching procedure declares a `RUN` line; several such matches run
+none of them. The `bead=`, `batch=` and `repo=` tokens in the evidence fill the tool's argument fields,
+and a field the evidence lacks means the tool is not run. The tool is taken from the active release's
+program directory and runs in its own transient unit under the procedure's deadline. The result is
+recorded as an application of the procedure (`pass` or `fail`) against the evidence's bead, or against a
+pass id built from the watcher's name when it names none. The Concierge gets a `note` for a pass and an
+`alert` for a failure, each with the last twelve lines of the tool's output. A passing tool does not mark
+the lines read, so a condition that persists comes back; the cap of two runs is what ends that loop, and
+the third pass escalates. Matching procedures that declare no tool are named in the ask as runbooks.
+
+`status` shows, per watcher, the unit state, a health word, the unread count, the age of the log's last
+write and the log path. For a row with a unit that is not active the health word is `HALTED` while the
+world is halted and `DEGRADED` otherwise; for the rest it is the result of the health assertion. Degraded
+watchers are listed again with their reasons under `DEGRADED`.
 
 An ask is a mail to the operator. Its evidence is fingerprinted (FNV-1a), and the stamp is written only
 after the mail was accepted, so unchanged evidence is asked once and a failed send is asked again. When

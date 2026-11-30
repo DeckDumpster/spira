@@ -79,8 +79,13 @@ before all pass.
    refused.
 3. The operator's door. Kinds `question` and `decision` need `--class`, `--default` and filled sections
    `## Question`, `## Default` and `## Class basis`. Kind `report` needs `--requested-by`. Kind `alert` needs
-   the operator override. Anything else addressed to the operator is not refused but rerouted to the
-   `concierge` mailbox with a line saying why.
+   the operator override. The door judges the kind before anything else, and no flag admits another kind:
+   `--digest` does not, and neither does the override. The override (`SPIRA_MAIL_OPERATOR_CONSIDERED`)
+   waives the ask rules for a `question` or `decision` and admits an `alert`; a `report` needs
+   `--requested-by` with or without it. A `question` or `decision` that fails the door is refused. Every
+   other message that fails it, including an `alert` without the override, a `report` nobody requested
+   and every other kind, is rerouted to the `concierge` mailbox, with the reason on stderr and as the
+   first line of the body, and carries no ask.
 4. Statute check. Text bound for the operator or the Concierge is matched against the statute registry; a
    statute marked to refuse stops the send, one marked to show is prepended to the body. An unreadable
    registry refuses.
@@ -102,6 +107,11 @@ written. When `SPIRA_MAIL_MUTE` is set, mail that is not about a work bead is de
 It finds the message named by `In-Reply-To`, delivers the reply to the mailbox of that message's sender (a
 persona name or a missing mailbox falls back to `concierge`), and marks the original replied. It changes no
 bead. `--check` only proves that parsing works and the `concierge` mailbox is writable.
+
+Headers are read in two ways on purpose (`message.rs`). `list` and `tidy` scan the whole file for the
+first line starting with the header's name, case-sensitively. `sendmail` reads only the header block, up
+to the first empty line, and ignores case, so a body line that happens to start with `Subject:` or
+`In-Reply-To:` is never taken for a header of the reply.
 
 **Reconciling.** `reconcile::pass` connects replies to beads. For every reply younger than three days it
 runs these steps, recording each in the reply's ledger so a rerun resumes rather than repeats:
@@ -135,7 +145,7 @@ while the ask is open and unanswered, closes the ask as "default taken" and lift
 | statute refuses the text | the statute's slug and text | change the plan, or set the statute override with a reason |
 | statute registry unreadable | refusal; an unchecked send is not a pass | restore `SPIRA_STATUTE_GUARDS` |
 | `dwarf-<bead>` mailbox absent | refusal | the dwarf is not running; address the Concierge |
-| repeat lock not obtained within `SPIRA_MAIL_LOCK_TIMEOUT_MS` | refusal | retry |
+| repeat lock not obtained within `SPIRA_MAIL_LOCK_TIMEOUT_MS` (default 30 s) | refusal; the lock is held from the check to the stamp, and a holder that never releases it makes later sends refuse, not hang | retry |
 | ask could not be filed | the send fails before delivery | the store answering |
 | delivery failed after the ask was filed | the ask is abandoned; the send fails | fix the mailbox |
 | `sendmail` cannot deliver | the message stays in `<run>/spira-sendmail/` | redeliver from the spool |

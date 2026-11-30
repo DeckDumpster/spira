@@ -120,6 +120,14 @@ placeholder nothing fills is refused, and so is a template that uses `@DOLT@` wh
 not on `PATH`. Output ends in exactly one newline, so rendering twice gives identical bytes and a diff means
 a real change.
 
+A key the host does supply is substituted even when its value is empty; only a placeholder with no key at all
+is refused. This is more permissive than the renderer `release activate` uses, which refuses an empty value
+for all but a few keys, because an install on a fresh or test machine legitimately has some values unset.
+`spira-install` runs the unit phase in process; the separate `units-install` program exists for callers that
+must render under another release's environment. Both resolve host values, the manifest and the unit
+directory in `bootstrap`, and both run the same preflight in `checks` (path collisions between instances, the
+checkout's landing ref, live dwarves), so they cannot reach different answers on one machine.
+
 ### Deciding per unit
 
 After writing changed files and reloading systemd, `install_units::run` decides one action per unit from
@@ -139,7 +147,24 @@ A running one-shot unit is allowed to finish (up to 300 seconds) before its repl
 service refuses a manual stop, so it is killed and left to restart. Timers are held until the beads store
 answers. A unit whose `ExecStart=` program is missing is recorded in the deferred ledger and enabled by a
 later run. Units in the installed ledger that the manifest no longer contains are stopped, disabled and
-deleted.
+deleted. While a unit is in the deferred ledger, its `disabled` state is not read as the operator's choice; the
+first `unit-ensure` or `units-install` run that finds its program enables it.
+
+The last act of `units-install` is an end-state check: every unit it enabled must be `active`. It waits up to
+`SPIRA_INSTALL_ACTIVE_WAIT` seconds, because a unit of type `notify` can report not-active for a moment after
+it is enabled and started, and then names the units still not active and fails. Metrics units that are still
+pulling their container image are reported as starting, not failed. Inside a test fixture (`SPIRA_IN_TESTENV`
+set) the store server and the scheduler are named in a warning and do not fail the run, since a fixture
+install never builds the store they need; outside a fixture every unit that is not active is fatal.
+
+### The beads store
+
+Phase 3 needs `SPIRA_DOLT_DATA` and refuses by name when it is unset. On a machine with no store it runs
+`spira-lc admin-create-beads` against the temporary server. A refusal from that verb is final. Any other
+failure is retried, up to three runs in all, and the database is dropped between runs only when the failed
+run printed the line saying it had begun creating it, so a database found holding anything is never dropped.
+Both waits for a store, in phase 4 and before `units-install` arms the timers, are `spira-lc admin-store
+ping`. The installer never starts the `bd` program.
 
 `unit-ensure` is the gentle variant that `release activate` runs: it writes files and reloads, never restarts
 a running service, and enables only units that are new or were deferred.

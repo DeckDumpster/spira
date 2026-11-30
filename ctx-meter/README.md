@@ -69,7 +69,10 @@ The scheduler keeps each status file current. Its `ctx.status` source watches th
 archivist's state files, and calls `status::refresh_session` when one changes; that function scans the
 transcript, reads the archivist's state, and replaces the status file only if the result differs. The
 collector calls `status::set_inflight` on every publish, rewriting the in-flight segment where it changed
-and touching the file where it did not. The touch is what keeps a status file fresh. `status::prune` removes
+and touching the file where it did not. The touch is what keeps a status file fresh. A touch sets the
+modification time through a read-only open, which raises no event for a file watcher, so keeping a file
+fresh never wakes the source that watches it. A status made for the first time takes its in-flight segment
+from `SP_INFLIGHT_SEG` in `<run>/cockpit.env`, read once. `status::prune` removes
 records idle longer than the limit and any status without a record.
 
 The transcript scan (`transcript::scan`) reads forward from a cursor. It counts a turn for each line whose
@@ -83,6 +86,26 @@ endpoints. The burn rate of a window is its movement divided by the span since t
 a slope between two adjacent samples, because the percentage is rounded to a whole point. A rate is reported
 only over at least ten minutes and two points of movement. The status line shows a projection only when the
 window would fill before it resets.
+
+The headline figure is the client's `context_window.total_input_tokens` when the hook's `current_usage` is
+not null, and otherwise the status file's last turn. A session with no turn yet reads `ctx fresh`, and a
+transcript that could not be read reads `ctx ?`; neither is shown as zero. Growth is the rise across the
+last 20 turns divided by 20, so it is zero until 21 turns have been counted.
+
+The archivist segment is rendered from the archivist's state for the session:
+
+| State | Segment |
+|---|---|
+| `sweeping`, `archiving` | in progress |
+| `safe`, at most two turns behind | `safe to clear`, with the number of items filed |
+| `safe`, further behind | `safe as of <n>t ago` |
+| `failed` or `retry` with a retry time | failed or deferred, with the local time of the retry |
+| `failed` with no retry time | failed for good, naming `archivist now <session>` |
+| `timeout`, `capacity` | timed out and retrying; deferred for capacity |
+| none, and the last sweep was skipped for capacity | `skipped (capacity)` |
+| none, context at or above the warn threshold | `not archived` |
+| none, below the warn threshold | nothing |
+| unreadable | `archivist ?` |
 
 `env` with no transcript picks the operator's session: among session records touched within the idle limit
 whose transcript exists, the one whose transcript was modified most recently.

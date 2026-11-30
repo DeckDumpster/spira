@@ -24,6 +24,16 @@ Six programs are built from one library (`cockpit_ops`).
 
 `reply` and `resolve` read their text from standard input when it is given as `-`.
 
+`layout up`, `down` and `status` act on one window. Without `--window` it is the window of the pane the
+command runs in (`TMUX_PANE`), else the window of the first pane whose current command is `claude`, else
+`cockpit:2`. `ensure` takes no window: it visits every window that carries a cockpit.
+
+`health` modes: `loop` (the default) repaints every `SPIRA_HEALTH_TICK` seconds (default 2), sooner on a
+resize, and replaces its own process when the configuration file changes or stops resolving. `once` prints
+one frame for a pane of `rows` by `cols`; 0 or an omitted value means the real size, read from the terminal
+of standard output, input or error, then from `LINES` and `COLUMNS`, then 24 by 80. `render-many` prints one
+frame per `*.env` file in the directory, in file-name order, each under a line `=== <name> ===`.
+
 `lc-view` modes: `tui` is the interactive pane (default repaint every 15 seconds); `once` prints one frame;
 `fit` prints one frame cut to `LINES` by `COLUMNS`; `loop` clears and reprints every `secs` (default 10).
 
@@ -119,7 +129,9 @@ A dashboard pane is identified by its `@cockpit` tag, never by its index, becaus
 one dies. The tag is derived from what the pane is running: `pane_role` reads the pane's process and its
 direct children from `/proc` and matches the executable name by position in argv (`lc-view` or `health` for
 the ops pane, the basename of the `COCKPIT_MAIL` program for the mail pane). A substring of the whole
-command line is never used. The session pane is the first untagged pane.
+command line is never used, so a session whose prompt merely mentions a dashboard program is not taken for
+one. The command tmux recorded when the pane was created is not used either: it survives a respawn, so a
+pane whose program was swapped would keep its old role. The session pane is the first untagged pane.
 
 `layout up` requires the target session to exist. It re-derives every tag, reopens the session pane with
 `concierge.sh here` if none is left, kills every tagged pane, then splits the ops pane off the whole window

@@ -152,6 +152,14 @@ When `SPIRA_TOML` names several files, they are merged left to right: tables mer
 leaf value replaces an earlier one. Every layer must exist. A successful load is cached on the bytes of the
 layers; a refusal is never cached.
 
+`SPIRA_TOML` is the only place the document is looked for: there is no search of the home directory, the
+system configuration directory or the checkout. `locate::locate` returns `Found` or `NotFound`, and
+`discover` is the same answer as an `Option`. A path the caller passes explicitly is returned without an
+existence check, so that the later read error names exactly the path that was asked for. The `locate` verb
+prints the spec and exits 0, or prints the reason on standard error and exits 1. `validate`, `get` and `export`
+given no file argument read the document `SPIRA_TOML` names, never a file in the current directory and never
+standard input unless `-` is given.
+
 ### Resolution and precedence
 
 Resolution turns the document into the full set of `SPIRA_*` values. There is no precedence chain. The value
@@ -267,6 +275,53 @@ comments and layout, and deletes the fragments.
 prints `changed:` lines for what it did and `left to you:` lines for what remains (deleting the reading
 code). `retire --task` drops a task from the default of `SPIRA_TASK_MODES` and lists it under
 `removed_tasks`.
+
+### The build cache
+
+`build` is the one module that says how a harness build compiles. The gate, `testenv`, `release` and `dwarf`
+ask it for the compiler wrapper and the cargo switches; none of them spells either itself.
+
+| Entry point | What it returns |
+|---|---|
+| `wrapper(path, setting)` | `Wrapper::Sccache(<absolute path>)`, `Wrapper::Off`, or a refusal. `path` is the `PATH` the build will run under and `setting` is `SPIRA_BUILD_CACHE`. |
+| `Wrapper::env(store)` | The environment for a cargo call: `RUSTC_WRAPPER` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, plus `SCCACHE_WEBDAV_ENDPOINT` and `SCCACHE_WEBDAV_KEY_PREFIX` when a shared store is configured. |
+| `one_shot(profile)` | `--config profile.<profile>.incremental=false`, for a build that is not repeated in place. |
+| `session_env()` | `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` for a building dwarf's session, from the sizes in `admission`. |
+| `cargo_home_env(get)` | `CARGO_HOME` from `SPIRA_CARGO_HOME`, or nothing when the key is empty. |
+| `host_drift(text)` | The keys of a host cargo config that the harness states itself on every cargo call: `build.jobs`, `env.RUST_TEST_THREADS`, and a `build.rustc-wrapper` that names `spira-admit`. |
+| `Store::from_values`, `Store::from_env` | The shared store named by `SPIRA_SCCACHE_DAV_ADDR`, or none. |
+
+`SPIRA_BUILD_CACHE` unset, empty or `sccache` means the wrapper is required: `sccache` is looked up on the
+build's own `PATH` and used by absolute path, and its absence is a refusal that names the opt-out. `off` is the
+explicit opt-out; it sets `RUSTC_WRAPPER` to the empty string, which also overrides a wrapper named in a host
+cargo config. Any other value is refused by name.
+
+Three rules follow from how `sccache` builds a cache key for Rust. It hashes every `CARGO_*` environment
+variable and the literal compiler arguments, so:
+
+- The module never sets a `CARGO_*` variable to change how a build compiles. Incremental compilation is turned
+  off with a `--config` switch, not `CARGO_INCREMENTAL`, so that a dependency built by a one-shot build and the
+  same dependency built interactively share one cache entry. For the same reason a cached build is given its
+  target directory with `--target-dir` or a link, not the `CARGO_TARGET_DIR` variable.
+- Dependency crates are shared across trees and across machines only when the path under `CARGO_HOME` and the
+  compiler version are identical on both sides, which is why every site that starts cargo appends
+  `cargo_home_env`.
+- A workspace crate is compiled once per tree, because its key includes the tree's absolute path, and a
+  binary's link step is never cached at all. The module carries no path-remapping switch: remapping would be
+  hashed literally and would lose the dependency hits.
+
+`SCCACHE_IGNORE_SERVER_IO_ERROR=1` makes a compile whose cache server vanished run the compiler locally instead
+of failing the build.
+
+When a shared store is configured, `Wrapper::env` also makes sure the host's one `sccache` server is on it,
+because a server fixes its backend when it starts and ignores the environment of later calls. The server runs
+as the transient user unit `spira-sccache-server`, started with `systemd-run`, restarted always, with no idle
+timeout and with its temporary directory at `<run>/sccache-server/tmp`, so that no session's removed temporary
+directory can break a compile. If the unit is not active after the start, a server started by some other
+command holds the port: it is stopped and the unit started again, with one line on standard error. A running
+server that reports a backend other than the store is stopped so that the next start is on the store. Neither
+case refuses the build, and a host that names no store builds through whatever backend its own `sccache`
+configuration names.
 
 ### Shared rule modules
 

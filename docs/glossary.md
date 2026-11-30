@@ -7,6 +7,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 
 - **Absent / wedged**: the watchdog's two unhealthy verdicts: the scheduler's unit is not running; it runs
   but turns have stopped. [watchdog](../watchdog/README.md)
+- **Absolve**: the break-glass clearing of a red recorded against a tip that was wrongly blamed; it demands
+  the checks run and the tip they ran on. [queue](../queue/README.md)
 - **Acceptance**: installing a release on a clean machine and carrying one bead from call to landing with a
   stand-in agent; the verdict is `PASS`, `PARTIAL` or `FAIL`. [release](../release/README.md)
 - **Acking reader**: the single attached reader of a subscriber whose acknowledgement marks a delivery as
@@ -51,6 +53,9 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Batch**: the stored record of a round, at `batches/<repo>/<id>`, with its own state machine.
   [lifecycle](components/lifecycle.md)
 - **Batch pull request**: the one pull request that is a `queue.forge` round. [queue](../queue/README.md)
+- **Batcher**: (1) the library and scheduler tasks that cut, drive, attribute and land rounds; (2) the rune
+  of the same name, which judges a red a round could not attribute.
+  [rounds and landing](components/rounds-and-landing.md)
 - **Bead**: a work item: title, body, labels, priority and dependencies, with one lifecycle row.
   [dwarves and work](components/dwarves-and-work.md)
 - **`bead-stage`**: the observation family with one row per lifecycle transition, written only by the
@@ -208,6 +213,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   keys every observation row carries: `ts`, `host`, `family`.
   [lifecycle](../lifecycle/README.md), [tsd](../tsd/README.md)
 - **Episode**: one classified stranded partition standing continuously. [strand](../strand/README.md)
+- **Escalation model**: the stronger model a persona declares (`persona.<name>.escalation_model`); a bead's
+  claim runs on it after the bead has been rejected twice. [dwarves and work](components/dwarves-and-work.md)
 - **Event**: (1) in the scheduler, a record with id, stream, kind, time and cause, the only input a handler
   receives; (2) in lifecycle, a request to move a row, naming the state and version the sender read.
   [runtime](components/runtime.md), [lifecycle](components/lifecycle.md)
@@ -348,6 +355,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Live amendment**: a change sent to a working dwarf, which must acknowledge it before any other tool
   call. [work](../work/README.md)
 - **Lock**: a key under `locks/` in the control store with a time to live. [state-store](../state-store/README.md)
+- **Loom**: the read-only web view over the stores and the cockpit's snapshot files, served by `loom`.
+  [loom](../loom/README.md)
 - **Loop world**: a `driver = "loop"` scenario: the scheduler's real task registrations in one process, with
   every effect a double. [simulator](components/simulator.md)
 - **Lost effect**: an effect open at a scheduler restart, reported to its task as timed out with the body
@@ -495,6 +504,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Round**: a batch of certified branches merged into one tree and tested together before landing; a
   staged round is prepared behind a running one, a stacked round is built on one still being certified.
   [rounds and landing](components/rounds-and-landing.md)
+- **Round machine**: the place a round's pass runs when it does not run on the host: a virtual machine
+  cloned from a template on the local hypervisor and destroyed afterwards. [round-vm](../round-vm/README.md)
 - **Run (revision-log run)**: one uploaded object holding a contiguous range of store commits.
   [state-store-sqlite](../state-store-sqlite/README.md)
 - **Run metrics**: the count and duration a program pushes once per invocation; a process that left without
@@ -520,6 +531,9 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   into a scenario; (3) building a durable copy for the first time.
   [simulator](components/simulator.md), [store-persist](../store-persist/README.md)
 - **Send-back**: returning a screened bead to its dwarf with evidence. [sift](../sift/README.md)
+- **Sentinel**: the library of the scheduler's periodic judgements about the bead graph and the dwarf
+  fleet (which runes to start dwarves for, which leases are stale), behind the tasks `sentinel-call` and
+  `sentinel-pass`. [sentinel](../sentinel/README.md)
 - **Shadow**: a detector or task runs and records what it would do while a key holds the action back; a
   shadowed effect is the record of an effect an observe-mode task would have run.
   [detection and repair](components/detection-and-repair.md)
@@ -607,6 +621,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   world scenario records. [dwarf](../dwarf/README.md), [simulator](components/simulator.md)
 - **Transaction**: compares plus a then-branch and an else-branch, evaluated and applied at one head.
   [stores](components/stores.md)
+- **Trigger bead**: a bead a scheduler task files on a schedule so that a tending rune has something to
+  claim (`trigger.groom`, `trigger.warden`, `trigger.mimir`). [runtime tasks](components/runtime-tasks.md)
 - **Turn**: one event's dispatch plus the single journal commit of everything it caused.
   [runtime](components/runtime.md)
 - **Unit plane**: see plane.
@@ -642,6 +658,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [spira-otel](../spira-otel/README.md)
 - **Witness**: evidence a worktree is held: a live pidfile, an unexpired lease, a working lifecycle state.
   [hel](../hel/README.md)
+- **`work`**: the one program a dwarf's session uses to reach the stores, bound to the session's own bead.
+  [work](../work/README.md)
 - **Work request**: a `work` verb the store server recorded for the scheduler to run with `work-exec`.
   [spira-lc](../spira-lc/README.md)
 - **World**: (1) everything the harness runs on one machine, as `world stop` and `world start` see it; (2) a

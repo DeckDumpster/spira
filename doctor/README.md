@@ -21,7 +21,13 @@ One program, `doctor`, with no verbs or flags.
 The report is plain text on stdout. It opens with `spira doctor`, then prints a title per section and under
 it lines tagged `ok`, `warn` or `FAIL`, each with optional indented detail lines that carry the advice. The
 last line is a tally: `<n> fatal, <m> warnings — the harness is not healthy.` or
-`0 fatal, <m> warnings — the harness is healthy.`
+`0 fatal, <m> warnings — the harness is healthy.` A finding line is two spaces, a tag padded to five
+characters (`FAIL `, `warn `, `ok   `), a space and the message. Section order and titles are fixed, and
+callers pick the `FAIL` lines out of the report by that shape.
+
+The install softening rests on timing: the installer runs `doctor` before it has changed anything, so a
+missing store or a failed unit found then cannot be something this install broke, and a failed unit is
+reported as pre-existing.
 
 Values that change a check's behaviour:
 

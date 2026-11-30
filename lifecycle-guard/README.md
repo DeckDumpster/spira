@@ -113,6 +113,17 @@ function is not a finding; the same read anywhere else in the same file still is
 |---|---|---|
 | `watchtower/src/probes.rs` | `rowless_beads` | The probe that reports beads the planning store holds open with no lifecycle row |
 
+The exemption is by exact file and exact function name. A function of the same name in another file, or a
+function whose name only begins the same way, is still held to the rule. The control is exempt because its
+answer cannot come from the lifecycle rows: a bead with no row has no state except the planning store's, so the
+only way to find one is to ask the planning store which beads it considers live and look each up. That read
+audits coverage and decides nothing about a bead that has a row.
+
+There is no allow-list file, suppression comment or pattern that exempts a read by its shape. A
+`bd-status-read` finding is cleared by moving the read to `spira-lc`, by deleting it, by naming the non-work
+kind through `spira_config::nonwork` when the bead has no row, or by adding a named entry to `ROWLESS_CONTROLS`,
+which is a change to the rule itself.
+
 ### Finding classes and the gate verdict
 
 A finding has a class, file, line, and where known the enclosing function, the callee and a detail. It prints as

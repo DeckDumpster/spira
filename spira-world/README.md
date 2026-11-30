@@ -13,11 +13,11 @@ activation, the readiness check and the watchtower call them; so does an operato
 
 | Verb | Purpose |
 |---|---|
-| `stop [--why T] [--cause C] [--work\|--observability\|--maintenance\|--all\|--hard] [--round-drain] [--grace SECS]` | halt the loop, stop units of the chosen planes, slay live dwarves |
+| `stop [--why T] [--cause C] [--work\|--observability\|--maintenance\|--all\|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS]` | halt the loop, stop units of the chosen planes, slay live dwarves |
 | `start [planes]` | undo a stop |
-| `drain [--until T] [--owner O] [--reboot] [--timeout\|--deadline SECS]` | stop new work and wait for live dwarves to finish |
+| `drain [--until T] [--owner O] [--owner-pid PID\|--owner-unit UNIT] [--reboot] [--timeout\|--for\|--deadline SECS]` | stop new work and wait for live dwarves to finish |
 | `drain-check` | page if a drain has outlived its limit or its owner |
-| `resume` | end a drain |
+| `resume` | end a drain; never lifts a stop |
 | `pause --repo R [--lanes L] --reason T --until T` | stop some lanes of one repository |
 | `pause --reserve BEADS` | keep named beads from being claimed |
 | `unpause` | undo a pause |
@@ -74,14 +74,24 @@ It also writes a drop-in for the store's service when freezing, one stop record 
 ## How it works
 
 **Planes.** Each unit template declares `Plane=work`, `observability` or `maintenance` in an `[X-Spira]`
-section; an undeclared unit is on the work plane. Stop and start act on whole planes. A keep list, the
-scheduler, the stores and the watchdog, is never stopped.
+section; an undeclared unit is on the work plane. Stop and start act on whole planes, and a plane flag
+selects exactly the planes named. With no flag `stop` halts the work plane only, so detectors keep running
+through a halt and read the halt stamp as idle; `start` with no flag starts work and observability.
+`--hard` is work plus observability, and maintenance moves only when named. A keep list
+(`scheduler::KEEP`: the scheduler's service, the two stores' services and the watchdog's timer) is never
+stopped whatever plane a unit declares, and `keep-units` prints it.
 
-**Stop.** `stop` first names any round in flight, and with `--round-drain` waits for it. It writes the stamp
-before anything else, so a crash mid-stop leaves the world marked stopped. It then asks the scheduler to
-halt, which holds every work-plane effect; warns live dwarves by mail if a grace period was given; stops the
-units of the chosen planes; and runs `slay --keep-work` for each live dwarf. If a unit would not stop or the
-scheduler did not take the halt it prints `stop INCOMPLETE` and exits 1.
+**Stop.** `stop` first reads `round-vm status` and names a round that is using the VM pool. The one signal
+it has is that command's `provisioning: pid <n>` line, which is present while a VM is being acquired or
+driven by that process; a round that the line does not show is not named. Without `--round-drain` the stop
+says the halt may interrupt the round and proceeds. With it, `stop` polls every 10 seconds until the line
+clears or `--round-drain-timeout` (default 1800 seconds) passes, and then halts either way: the round is
+waited for, never a reason to refuse. It then writes the stamp before stopping anything, so a crash
+mid-stop leaves the world marked stopped. It asks the scheduler to halt, which holds every work-plane
+effect; warns live dwarves by mail if a grace period was given; stops the units of the chosen planes; and
+runs `slay --keep-work` for each live dwarf. A dwarf is never killed directly, because a bare kill leaves
+its bead held until the lease expires and charges the attempt. If a unit would not stop or the scheduler did
+not take the halt it prints `stop INCOMPLETE` and exits 1.
 
 **Start.** `start` removes the stamps, asks the scheduler to resume, which releases held effects in order,
 and starts the units. If the scheduler does not take the resume it reports the world as running degraded
@@ -91,6 +101,14 @@ and exits 1. It refuses while cutover mode is on.
 scheduler, and polls every 10 seconds until no dwarf is live. At `--deadline` it slays what remains and
 reopens the beads; at a plain timeout it reports `NOT DRAINED`, pages, and exits 1. Nothing but `resume`
 removes the stamp. `drain-check` pages once when the drain is past its limit or its owner is gone.
+`resume` removes the drain stamp and asks the scheduler to resume, except when the halt stamp is present:
+a stopped world stays halted until `start`, and `resume` says so and exits 0.
+
+**Status.** `status` prints the stamps, the scheduler's own account (halted or running, held effects, and
+per task its mode, last fire, next due time, lag and last outcome), the keep list's units, a round the VM
+pool shows in flight, and the live dwarves. It compares the halt stamp with the scheduler and reports
+`DEGRADED` when they disagree: a stamp with a running scheduler (cleared by `world stop` again) or a halted
+scheduler with no stamp (cleared by `world start`).
 
 **Pause.** A pause stops named lanes (`claims`, `rounds`, `publish`) on one repository and leaves the rest
 of the world running. A reservation keeps specific beads unclaimed.
@@ -108,7 +126,17 @@ or sends TERM when there is none, and sends KILL after 60 seconds. It then relea
 the work. Uncommitted changes are saved as a patch and committed to the bead's branch. With `--reopen`, a
 branch holding commits the base lacks is kept for the next dwarf; with `--close` it is parked at
 `refs/slain/<id>` before deletion. `--keep-work` leaves branch and worktree untouched. It ends by writing a
-note on the bead and checking that no process or pid file remains.
+note on the bead and checking that no process or pid file remains. A slaying charges the bead no attempt,
+and the note says so. The decisions run behind four ports (git, the bead store, the lifecycle store and the
+dwarf's process); the real adapters remove a worktree or delete a branch only through the `hel` crate's
+destruction functions, never with a git command of their own.
+
+**Dwarf limits.** Two numbers bound the fleet and `dwarves status` prints both with the total they imply.
+The task pool (`SPIRA_MAX_DWARVES`) bounds dwarves called for queued work. Reactive runes are planned ahead
+of the pool, one each, so the pool alone is not the total; only the fleet ceiling
+(`SPIRA_MAX_LIVE_DWARVES`) caps everything, and without it the limit is the pool plus one per reactive
+rune. The list of reactive runes is read by running one fixed `lib.sh` function through `bash -c`
+(`seam.rs`), because a rune file is shell that may compute its fields.
 
 ## How it fails
 

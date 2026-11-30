@@ -90,16 +90,52 @@ are tried in this order:
 | bead still open | keep: unlanded |
 | no bead at all | orphan: the tip is parked at `refs/archive/<branch>`, read back, then the branch is reaped |
 
-A second pass removes worktrees whose branch is gone. Each line of output starts with what happened:
-`SKIP`, `HELD`, `KEEP`, `WOULD` (dry run), `SENT`, `FAILED` or `UNJUDGED`.
+Only content decides. A branch is deleted when the base already holds every change it makes, never on a
+tip comparison and never on the bead's status alone. The sweep fetches the base's remote first and ignores
+a failed fetch, so an unreachable remote leaves a stale base; the branch then reads as unlanded and is
+kept, which is the recoverable direction to fail in.
+
+The sweep covers every registered repository. `--skip-queue` and `--queue-only` partition repositories,
+never one repository's branches. A repository with no configured path, no git checkout there, an
+unresolvable landing ref or an unreadable store gets a `SKIP` line and is not swept. A `spira/round-*`
+branch names no bead and is skipped. A branch whose holder witnesses say it is occupied is `HELD` before
+anything else is computed, and the forge is asked only after every local check has said no.
+
+Before a content-landed branch that carried commits is deleted, the proof is recorded on the bead's
+lifecycle row (`merge-tree:<base sha>`). After a successful delete of landed work the bead is closed on
+land at the landing ref's commit. The chokepoint re-checks at the moment of deletion: a branch that became
+held or queued since it was judged is reported (`HELD … (mid-send)`, or `SKIP … waiting for verdict`) and
+is neither a failure nor counted as sent.
+
+A second pass removes worktrees whose branch is gone; a run for one bead skips it. Each line of output
+starts with what happened: `SKIP`, `HELD`, `KEEP`, `WOULD` (dry run), `SENT`, `REAPED`, `FAILED` or
+`UNJUDGED`. A real sweep ends with `hel: <n> sent, <m> failed`; a dry run ends with the count of each kind.
+`hel` with no arguments prints usage and exits 2.
 
 ### The reapers
 
-`reap-terminal` removes the worktree of a bead that has ended, and scratch directories older than
-`SPIRA_SCRATCH_MAX_AGE_HOURS`. Directories whose names begin with a dot are kept, and commits no ref holds
-are archived first. `reap-stale` removes the worktree of a finished bead whose branch merged longer ago
-than a grace period and that has been idle for the idle window; it never removes a tree some process has as
-its working directory.
+`reap-terminal` judges every entry under `<run>/worktree/` from one listing of lifecycle rows, never from
+branch dispositions. A listing that fails ends the pass with nothing removed.
+
+| Entry | Decision |
+|---|---|
+| its name begins with a dot | keep: a harness tree |
+| a person or process is using it (a keep marker, a live working directory) | keep |
+| its row is in a terminal state | remove the worktree through the chokepoint |
+| its row is in any other state | keep: a live bead |
+| no row, younger than `SPIRA_SCRATCH_MAX_AGE_HOURS` | keep |
+| no row, older | remove: scratch |
+
+A git checkout due for removal is still kept when its HEAD holds commits that neither a landing ref nor
+any branch or archive ref reaches, or when git cannot say. A worktree attached to its own branch holds
+nothing unsaved, because the branch keeps the commits.
+
+`reap-stale` applies three rules in order to each worktree: its bead is finished; or its branch is
+already in the landing ref and the tree has been idle for an hour (the grace exists because a branch with
+no commits is an ancestor of the landing ref the moment it is cut); or it has been idle for the idle
+window (48 hours by default, at most 4 hours for a tree no bead names). Idleness is measured from the newest
+modification of the tree's directory and of its git `HEAD` and index. It never removes a tree some process
+has as its working directory, and removal is always the chokepoint's.
 
 ## How it fails
 

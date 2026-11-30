@@ -33,6 +33,93 @@ in [scripts, units and workflows](components/scripts-units-and-workflows.md). At
 defines the gate, `flake.nix` pins the external tools, `rust-toolchain.toml` pins the compiler, and
 `.spira/checks.toml` lists the checks run before a branch is submitted.
 
+## What this repository owns
+
+The boundary between this repository and everything outside it is generated from `spira/boundary`
+and kept in the region below. Amend that file and run `bash spira/boundary.sh write`; never edit the
+region. The gate runs `boundary.sh check` and fails when the region is stale.
+
+<!-- BOUNDARY:BEGIN -->
+
+### Ships in `spira` — the harness
+
+Generic mechanism. A colleague clones this and it carries none of the operator's data.
+
+| path | what it is |
+|---|---|
+| `spira/` | the harness proper — dwarf runner, sentinel and its checks, gate, hel, strand, the runes and its rune format, and lib.sh |
+| `spira/boundary` | this manifest — it describes the harness, so it travels with it |
+| `spira/boundary.sh` | renders this manifest into every document that publishes it; the wiki-side target is configured and skipped when unset, per rule 2 |
+| `spira/conf.sh` | the one configuration surface: the loader, the key allowlist, the derived defaults, and `spira_require`, which names a missing program instead of dying as a shell error |
+| `spira/exclude.sh` | keeps the beads database and its exports out of this repository — the check the gate runs, the pre-commit hook, and the installer that arms both. A beads database is never public |
+| `spira/hooks/` | the pre-commit hook itself, TRACKED and armed by core.hooksPath. .git/hooks is not cloned, so a hook that lived there would reach a colleague missing and unannounced |
+| `spira/hooks/commit-msg` | refuses a commit message citing a bead id the store does not hold, by the same rule `work submit` and the gate apply; TRACKED beside pre-commit |
+| `spira-lint/src/rules/inventory.rs` | the fence that keeps one operator's infrastructure out of a repository meant to be cloned — repository names, hosts, paths, people, dates. It scans comments, which is where all of it was. |
+| `spira/inventory-deny` | the tokens that fence refuses beyond the structural ones. Ships EMPTY: a list of somebody else's names is itself the inventory |
+| `spira/actors.example` | commit author to harness, for authors the commit graph cannot vote on. Its rows are one installation's roster |
+| `heimdall/` | the watchdog over the loop (Rust) — reads timestamps and counters, raises or clears an alert bead. Its only power is speech: it repairs nothing, restarts nothing and calls nothing |
+| `repo-contract/` | what a repository declares about the environment its check rows run in (Rust library and the `repo-contract check` binary) — the flake dev shell `work checks` enters, read by `nix print-dev-env` and cached by the flake's content |
+| `skew/` | is the activated release the latest published (Rust) — the hourly check that the installed release matches the most recent release tag; also the landing gate's fence against work landing in a copy nothing executes |
+| `doctor/` | read-only preflight (Rust) — every missing program, unreadable database, unmapped repository and unbuilt panel, named in one pass |
+| `census/` | the Mimir census (Rust) — failure classes ranked by frequency from the events table, with open-remedy suppression |
+| `spira/incident.sh` | turns a production event into a bead Ops can claim — systemd OnFailure or an arbitrary payload, through one control-store row per unfiled reference; deduplicates by external_ref |
+| `spira/statutes/` | the SEED statute book, one file per statute. Statutes live in the beads KV store, which is per-installation, so a clone gets the mechanism and none of the law unless it ships as text |
+| `spira/seed.sh` | writes those statutes into a fresh database, and never over one already in force |
+| `spira/bare-main.sh` | operator tool: `check` or `apply [repo]` makes a repository's main worktree bare while its linked worktrees stay working |
+| `spira/round-spill-profile.sh` | operator tool: `ensure` or `status` prepares the AWS profile and tailscale key location the EC2 spill provider reads, never a credential |
+| `cockpit/` | the decisions panel (Rust) and the ops pane — how a human sees what the harness is doing and answers what it asks. Generic; it reads whatever database it is pointed at |
+| `loom/` | Loom — a Rust read endpoint over the live beads graph with a per-request budget; refuses to start without a database so it cannot silently serve another harness's graph |
+| `systemd/` | unit TEMPLATES. The units in force on a machine are generated from these, never edited in place |
+| `install/` | the installer crate (spira-install, units-install, unit-ensure, render-unit): nine sequential phases — preflight, conflict checks, config, build, database, units, hooks, cockpit, verify — ending with ready.sh |
+| `spira/uninstall.sh` | inverse of install.sh; walks owned.sh so the two cannot drift; instance-aware and refuses to guess when multiple instances are installed |
+| `spira/owned.sh` | single declaration of what one installation owns outside the checkout — the load-bearing contract walked by both installer and uninstaller |
+| `spira/ready.sh` | postflight: seven readiness checks after install; exit 3 when installed-but-not-ready |
+| `spira/build.sh` | builds Loom and the cockpit panel; a clone that skips this gets a service that exits 2 and an empty panel |
+| `spira/configure.sh` | bootstraps ~/.config/spira/spira.toml on first install; never overwrites an existing file |
+| `testenv/src/container.rs` | rootless podman container with user systemd for the install-rehearsal suite tier |
+| `docs/` | spike investigations and evidence files from the harness's own development |
+| `concierge.sh` | one named Remote Control session, so a phone can reach the harness |
+| `rule.sh` | enacting a statute writes the beads KV store, which is the harness's substrate |
+| `spira/archive.sh` | keeps every session transcript and indexes it by time range and by the lineage id that survives a clear. The mechanism ships; the transcripts and the store they land in are the operator's own and stay out of every repository |
+| `spira.toml.example` | the annotated template an operator copies to spira.toml, the one configuration source ($SPIRA_TOML) |
+| `README.md` | the harness's own entry point, carrying this table |
+| `AGENTS.md`, `CLAUDE.md` | how an agent works ON the harness. Distinct from the wiki repository's own agent instructions, which are how an overseer works WITH it |
+
+### Stays in `brain` — the wiki
+
+Everything whose write target is a page. It may read the harness freely; the harness may not require it.
+
+| path | what it is |
+|---|---|
+| `wiki/` | the operator's knowledge base: pages, journal, projects, notes |
+| `raw/` | source documents, and any JSONL mirror of the database kept in a PRIVATE repository |
+| the wiki's own agent instructions | its catalog, its chronological log, and how an overseer works with the harness |
+| a tasks generator | regenerates a page listing the beads that need the operator |
+| a statute-book generator | regenerates the readable copy of the statutes in force |
+| its cron wrapper | runs that generator on a timer and commits only on substantive change |
+| a beads exporter | writes the JSONL mirror into a private repository |
+| a bead-table generator | regenerates a plan table on a wiki page from the bead graph |
+| that repository's own gate | one repository's landing gate, named by its row in repo-map. Every repository declares its own |
+| a checkbox ticker | ticks a checkbox on the wiki page that holds it — the one cockpit tool that writes a page |
+| its session guards | PreToolUse fences for the overseer's own session. A guard binds the actor who broke the rule, so they live with that actor |
+| its session settings | that session's own hooks and environment |
+| its skills | whatever lands its output in the wiki |
+
+### In neither repository — data
+
+It belongs to whoever runs the harness. No shared repository holds it, and no beads database is ever public.
+
+| path | what it is |
+|---|---|
+| the beads database | served by Dolt, addressed as a path. It accumulates internal working notes and agent memories, so it is never public and never in a shared repo |
+| the statutes in force | rows in that database's KV store, per-installation. A wiki may render a read-only copy; the harness ships SEED statute text an installer writes into a fresh database |
+| `spira.conf`, `repo-map` | the operator's real paths, repositories and personas. The examples ship; these do not. Both are gitignored, and spira.conf is looked for outside the checkout first for that reason |
+| the systemd units in force | rendered from systemd/ templates by install.sh, filled from spira.conf. Never edited in place — `systemd/install.sh --diff` is how you find out somebody did |
+| the transcript archive | compressed session logs plus their index, written by archive.sh. They carry paths, credentials read aloud and everything anyone ever said, so they live outside every checkout and no shared repository holds them. Nothing deletes them: retention is the operator's decision |
+| `.runtime/` | logs, worktrees, leases, cockpit state. Regenerated, machine-local, gitignored |
+
+<!-- BOUNDARY:END -->
+
 ## Building
 
 `make build` runs `cargo build --release --workspace`. `make dist` adds a release tarball. The workspace
@@ -73,6 +160,12 @@ the gate and the round issue the same cargo invocation.
 | Unit | Tests in a crate's library and binary targets. | `cargo nextest run ... --features integration <selection> --lib --bins` |
 | Integration | A crate's `tests/` targets, including the simulator's scenarios. Every such target is gated behind the `integration` feature. | `cargo nextest run ... --features integration <selection> --test '*'` |
 
+Integration tests are opt-in at the manifest. A package with a `tests/` directory sets `autotests = false`
+and declares each target as `[[test]]` with `required-features = ["integration"]`, so a plain `cargo test
+-p <crate>` runs unit tests only and the same command with `--features integration` runs both. The
+`integration-opt-in` lint rule refuses a `tests/` file with no `[[test]]`, a target declared without the
+feature, and a declared path that is not on disk.
+
 `nextest` runs one process per test under a deadline; `.config/nextest.toml` terminates a test after two
 slow periods, with a longer period for integration tests. A gate selects the crates a change touches and
 the crates that depend on them; a round runs both tiers over the whole workspace.
@@ -96,7 +189,9 @@ run at all without `bwrap`.
 `testenv` merges the branch onto its landing ref before testing, unless `--bare-tip` is given. Its last
 line is the verdict: `VERDICT GREEN` (exit 0), `VERDICT RED` (1), `VERDICT FAULT` (2 or 3: the runner
 failed and nothing is known about the tree) or `VERDICT EMPTY` (5: nothing was selected). Exit 66 means the
-container image for the tree has not been built; `testenv container image` manages it.
+container image for the tree has not been built; `testenv container image` manages it. `testenv --profile
+<p>` chooses the cargo profile (`--with-bins` means `release`), and `testenv status [--json]
+<results-dir>` is the one reader of a finished run's results.
 
 **Test scaffolding.** Use `testkit::TempDir` for scratch space, `ChildGuard` for any process a test starts,
 `testkit::env` for environment edits, `write_exe` for executable fixtures and `bin_exe("name")` for a built
@@ -133,17 +228,22 @@ examined nothing fails instead of passing.
 | `lifecycle-guard` | Code that reads or writes lifecycle state by any path other than `spira-lc`. | `lifecycle-guard --gate .` |
 | `spira/build-fence.sh` | A change to a manifest or crate source that does not compile. | Run by the gate; `make build` is the same compile. |
 | `gate fixture-config` | A fixture config that does not resolve against the tree's registry. | `gate fixture-config --tree . --base <rev>` |
-| `spira/boundary.sh check` | A stale ownership table in the repository README. | `bash spira/boundary.sh check` |
+| `spira/boundary.sh check` | A path that `spira/boundary` lists as shipped and the tree lacks, and a stale rendered copy of that ownership table. The table is rendered by `bash spira/boundary.sh write` into the region between the `BOUNDARY:BEGIN` and `BOUNDARY:END` markers of `docs/development.md`; amend `spira/boundary`, never the region. | `bash spira/boundary.sh check` |
 
 `gate.steps` is the definition of the gate, read from the tree under judgement. It has three directives:
 `step <command>` is one element of an `&&` chain; `bin <VAR> <package>` builds a package from the tree and
 passes its path as `$VAR`, so a branch that changes a tool is judged by its own build; `own <path>` marks a
 path whose change must be certified by its own gate before a round takes it. `gate fences --tree .` prints
 each fence step as `name<TAB>command`, and `gate --definition` prints the whole command the landing ref
-defines. A step that meets a tool failure must exit 75, not 1, so the gate does not blame the branch.
+defines. A step that meets a tool failure must exit 75, not 1, so the gate does not blame the branch. Every
+fence prints a line `fence: <name> checked <n> <unit>` on success. A trial that exits 0 while a fence it ran
+is missing its line, or reports `checked 0`, is `NO_VERDICT` with `reason=fence-silent`, never a pass.
 
-`spira-lint` exits 0 clean, 1 on a finding, 3 when a rule refused to report clean (it had nothing in scope
-or lacked an input) and 4 when the tree could not be walked. Where violations predate a rule they sit in an
+`lifecycle-guard [--json] [--gate] [--rules <file>] <path>...` has no allow list: a finding is cleared by
+moving the access behind `spira-lc` or deleting it.
+
+`spira-lint` exits 0 clean, 1 on a finding, 2 on a usage error, 3 when a rule refused to report clean (it
+had nothing in scope or lacked an input) and 4 when the tree could not be walked. Where violations predate a rule they sit in an
 allow list under `spira-lint/`; the lists only shrink, and a file with fewer violations than its recorded
 count fails until the count is lowered.
 
@@ -164,6 +264,25 @@ count fails until the count is lowered.
    activates it. The published path then cuts a tag, runs acceptance on a clean machine and publishes.
 
 See [rounds and landing](components/rounds-and-landing.md) and [install](install.md) for the last three.
+
+### Working by hand
+
+Arm the tracked git hooks once per checkout with `bash spira/exclude.sh install [<root>]`. It writes the
+`.gitignore` stanza that keeps bead data out of the repository and points `core.hooksPath` at
+`spira/hooks`, a tracked directory, because `.git/hooks` is not cloned.
+
+| Hook | Refuses |
+|---|---|
+| `pre-commit` | Bead data among the staged files (`exclude.sh staged`), a finding of the cheap lint rules on the tree being committed, and a commit under a dwarf's identity on the base branch (`branch-guard.sh staged`). |
+| `commit-msg` | A message citing a bead id the store does not hold. |
+| `reference-transaction` | Deleting a bead branch by any path other than `hel`. |
+
+A build run by hand (a hotfix, a merge, a `testenv` run of your own) sets `CARGO_TARGET_DIR` to
+`<root>/<purpose>/target`, where `<root>` is one of the directories in `spira.hand_target_roots`
+(`<run>/hand-build` unless set otherwise; list one per disk you build on). The scheduler task `sweep.target`
+removes such a `target`, and only that, once nothing under it has been written for
+`spira.hand_target_idle_secs` and no process holds it, and the host sweep watches each root's filesystem for
+free space. A target directory anywhere else is nobody's to reap.
 
 ## Recipes
 
@@ -270,7 +389,14 @@ Each convention below is checked by a lint rule, a clippy setting or a test, and
 | Deterministic output | A hash map is sorted before it is printed, written or joined. | `hash-iter-output` |
 | No new shell | New fences are lint rules and new tests are Rust tests. | `fence-scripts`, `no-new-shell-suite`, `lib-sh-shims` |
 | Every program reports | A crate that builds a binary depends on `spira-otel` and reports its run. | `otel-binaries` |
-| External programs are declared | Anything the harness invokes is listed in `spira/deps.toml`. | `deps-lint` |
+| External programs are declared | Anything the harness invokes is listed in `spira/deps.toml`. Nothing is installed by downloading and running a script. | `deps-lint`, `no-download-install` |
+| Mechanism, not inventory | The repository is cloned by people whose machines are not the author's, so tracked files, comments included, name no repository, host, person, account or date of one installation. `spira/inventory-deny` adds tokens to refuse and ships empty. | `inventory` |
+| One language runtime | A repository that declares `runtime` in `.spira/testenv.toml` holds source and test files for that runtime only. | `one-runtime` |
+| No scratch files | Notes and scratch files do not sit at the repository root. | `scratch-fence` |
+| The Concierge is not typed at | The Concierge's session is told things by topics and mail, never by keystrokes sent to its pane. | `concierge-send-keys-fence` |
+| Nothing reads the system journal | No shipped code reads journald; a program's state comes from its owning command. | `journal-reads` |
+| Tests leave nothing behind | A test does not leak temporary files, environment edits or executable bits, and never asserts a measured duration against a constant. | `tmp-leak`, `env-set-var-leak`, `chmod-exec-leak`, `wall-clock-budget` |
+| A check proves it can fail | A check that finds nothing must first be shown to find a planted offender; a fixture pins a configured value to something other than its default, so a literal in the code cannot pass. | Review; each rule's own tests |
 
 A considered exception is marked on the line with the rule's marker and a reason (`batch-job: <why>`,
 `loop-safe: <why>`, `clock-safe: <why>`); the full list of rules, allow lists and markers is in the

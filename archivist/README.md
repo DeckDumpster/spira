@@ -79,7 +79,9 @@ snapshots the wiki checkout's dirty paths. The session then runs with the tools 
 under a timeout that grows with each consecutive timeout.
 
 **What the session calls back.** The model reads the transcript through `archivist digest`, which drops
-tool results, keeps tool calls, and numbers turns the way the context meter does. Before filing an item it
+tool results (or with `--full` keeps them cut to 300 characters), keeps tool calls with their arguments cut
+to 160 characters, and numbers turns the way the context meter does: one per distinct assistant message
+id, so a turn number here and in the status line name the same turn. Before filing an item it
 runs `archivist claim <session> <key>`; a key seen before is refused, so a rerun never files twice. With
 `--ask`, the claim is also refused when an open question in the store or the live session's own transcript
 already holds it (`covered.rs`). `mark` records progress, `progress` advances the cursor, and `record`
@@ -99,7 +101,19 @@ then records the outcome:
 | Any other exit | failure recorded | the session's code |
 
 A failure is retried after a wait that doubles each time; the `SPIRA_ARCHIVIST_FAIL_RETRIES`-th consecutive
-failure is terminal. After each pass the sweep forgets the bookkeeping of sessions whose transcript no
+failure is terminal. A `retry` for another writer's wiki changes is not a failure and is not counted
+toward that limit.
+
+The state files are read by the status line's writer and the dashboard, and three properties of them
+matter to those readers. `at_turn` is written as the work happens, not only at the end, so a reader can
+show a verdict as "safe as of N turns ago" when the session has moved on. The covered mark only moves
+forward, and never past the turn the run read. `sweep.state` is always overwritten (`sweep_state=ran`, or
+`skipped` with the reason) and never removed, because the status line's writer learns of a change from a
+write event and a removal raises none.
+
+The two locks are file locks on open descriptors, so they are released the moment the holding process
+exits, however it exits; no cleanup step has to run. They cover both entry points, so a `sweep` and a `now`
+never archive concurrently. After each pass the sweep forgets the bookkeeping of sessions whose transcript no
 longer exists.
 
 ## How it fails

@@ -53,15 +53,42 @@ When the landing queue is throttled the pool is zero, or exactly one start restr
 an express bead is ready. A priority-0 express bead that finds the fleet full preempts the youngest
 reactive dwarf that is not a sweep.
 
-**Pass checks.** Each check reads rows and returns findings; the task applies them. Stale leases are
-identity files whose process is gone. Starvation is reported when at least 25 percent of a lane, and at
-least three beads, are held. A stale ask hold is one whose question is closed. The epic check closes an
-epic only when it has children, all are closed, and its subscribers were told.
+**Pass checks.** Each check reads the pass's one snapshot of bead rows and lifecycle rows and returns
+findings; the task applies them. A bead's state is always its lifecycle row's; the content store's status
+is read only for beads that have no row (epics, asks). Every decision fails closed: a ready count that
+could not be read is unknown, never zero, and no check fires on it.
 
-**Reflection.** `reflect` builds a prompt from up to 25 recent failed beads and runs the judgement model
-with a deny-list of tools and a 600-second cap. A line beginning `ESCALATE:` becomes a question to the
-operator. A line beginning `CHECK:` is counted; one that recurs the configured number of times within the
-configured days files a single bead, under a weekly cap.
+| Check | Finding |
+|---|---|
+| Stale leases (`checks::stale_leases`) | A WORKING row without a `wait` hold whose lease expired more than the grace ago, or expired at all while its holder is not alive, or whose holder's session is provably gone. The task sends a holder-dead event. |
+| Consistency (`checks::inconsistent`) | A WORKING row with no holder, or a row in OPEN, READY, REWORK or a terminal state with a holder still set. SUBMITTED, CERTIFIED and IN_DELIVERY keep the holder on purpose. Reported only. |
+| Queue waiters (`checks::decide`) | A ready bead with a `blocks` edge onto a CERTIFIED or IN_DELIVERY bead is marked as waiting; the mark is removed when that no longer holds, and from any marked bead absent from the ready set. |
+| Stale ask holds (`pass_checks::stale_ask_holds`) | An ask hold to withdraw: one placed for a repository missing from the map, once the repository resolves; a `rapid-recur:` hold older than the grace; any other ask hold older than the grace with no open ask left (no ask label, no open ask tagged `work-bead:<id>`, no open ask among its dependencies). |
+| Starvation (`pass_checks::starvation`) | Held READY rows number at least three and more than 25 percent of all READY rows. |
+| Doomed stacks (`pass_checks::doomed`) | A WORKING row stacked on a prerequisite's current tip while that prerequisite is known red. |
+| Stale stack conflicts (`pass_checks::stale_conflicts`) | A READY or REWORK bead depending on a CERTIFIED or IN_DELIVERY prerequisite whose conflict marker is old enough and still names that prerequisite's tip. |
+| Blocked recomputation (`pass_checks::should_recompute`) | The plan is starved: zero ready, nothing in progress, work still open. |
+| Open children (`pass_checks::open_children`) | A label change: added to a claimable bead that has an open child and no work of its own, removed once every child is closed. A child labelled as split from its parent does not count, or the parent would never be claimed. An empty label disables the check. |
+| Landed red trackers (`pass_checks::landed_red_trackers`) | A tracker bead whose every `blocks` dependency is LANDED, to be closed with no code change. |
+
+**Epics.** `pilgrimage` lists each open epic carrying the configured labels with its children (by the
+`parent` field or a parent-child edge). A child with a row is closed when the row is terminal; a child
+without a row counts as closed only when it is not a work bead. A complete epic (it has children and all
+are closed) that has not been announced is deferred while a child's branch is still unlanded; otherwise
+its subscribers are notified and it is marked and closed. If a subscriber cannot be reached the epic is
+left open with a note and the next pass retries. An announced epic that gains an open child has its marker
+cleared.
+
+**Reflection.** Reflection is the fallback for a stall no deterministic check explains.
+`pass_checks::should_judge` says yes only when the plan has zero ready beads, none in progress, some open,
+and nothing moved in the graph this pass, and at most once per cooldown period; an unknown ready count is
+never judged. It keys on movement in the graph, not on whether the pass wrote anything, so a futile write
+cannot mute it. `reflect::run` then builds a prompt from the content of up to 25 open plan beads and the
+live held rows (at most 40) and runs the judgement model with a deny-list of tools and a 600-second cap.
+A line beginning `ESCALATE:` becomes a question to the operator, with the proposed check as its default.
+A line beginning `CHECK:` is appended to the ledger `SPIRA_REFLECT_LEDGER`; one that recurs
+`SPIRA_REFLECT_RECUR_HITS` times within `SPIRA_REFLECT_RECUR_DAYS` files a single bead, at most
+`SPIRA_REFLECT_RECUR_WEEKLY_CAP` per week.
 
 **Fleet section.** `section` publishes how many dwarves are live against the ceiling and applies
 reconciler intents that step `max_live_dwarves` up or down, one step at a time, with a keep-alive of 300

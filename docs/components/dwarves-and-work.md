@@ -26,7 +26,9 @@ session feedback, and supply the specialised personas that tend the graph itself
    to the planner in [`sentinel`](../../sentinel/README.md). The planner refuses the whole pass when the
    world is halted or draining, on release skew, or when the account capacity pause is set. Otherwise it
    lists the runes to start, using ready counts from [`spira-claim`](../../spira-claim/README.md). The task
-   starts each as a transient unit running `dwarf <rune>`.
+   starts each as a transient unit named `spira-dwarf-<rune>-<time>` running `dwarf <rune>`; the name
+   prefix is how live dwarves are counted per rune. A ready count that could not be read is unknown,
+   never zero, and no dwarf is called on it.
 
 3. **Claiming.** [`dwarf`](../../dwarf/README.md) checks its own reasons to decline, then asks
    `spira-claim` for the rune's ready set in claim order and, for each candidate, a stack proposal. It

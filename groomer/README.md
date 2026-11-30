@@ -57,8 +57,12 @@ hold so that the named fix is the next claim, without crediting the attempts.
 
 **Deadlocked.** `deadlocked.rs` does the git half that `spira-claim` will not: for each poisoned candidate
 it resolves the repository and landing ref and asks whether `spira/<id>` names the bead and merges cleanly.
-It filters to poisoned beads first so git runs over a handful, then hands the results to
-`spira-claim deadlocked`, which re-checks and writes.
+It filters to poisoned beads first (the lifecycle row's poison hold, never a label) so git runs over a
+handful, then hands the results to `spira-claim deadlocked`, which re-checks and writes. A candidate is
+not landable, and is reported with its reason, when its repository is not in the repository map, the
+branch does not exist, the repository cannot say what it lands on, no commit on the branch names the bead,
+or the branch does not merge cleanly into the landing ref (judged with `merge-tree`, touching no working
+tree).
 
 **Unwanted.** Closing a bead as unwanted changes what the backlog says is desired. That is a policy
 decision reserved to the operator, so `unwanted` exits 2 unconditionally.

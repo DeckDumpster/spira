@@ -30,11 +30,18 @@ No program. The library's entry points:
 | `OtlpSink::start()` | A fixture OTLP/HTTP endpoint that answers 204 until pushes stop, then returns all request bytes as text. |
 | `otlp::Sink::start()` | A second fixture endpoint that keeps request bodies and offers `expect(needles, within)`. |
 | `broker::Broker::up()` | A throwaway MQTT broker: the `mosquitto` on `PATH` running the shipped configuration on a Unix socket. |
-| `broker::Process`, `Subscriber`, `retain`, `retained` | Lower-level broker pieces: one process, an independent subscriber (MQTT 3.1.1 or 5), and retained-value helpers. |
+| `broker::Process::start(dir, conf)`, `stop_clean()` | One `mosquitto` process running a configuration the test placed itself. `stop_clean` ends it with SIGTERM and requires a clean exit, which is when a persisting broker writes its database. |
+| `broker::Subscriber::to(socket, filters)`, `to_v5`, `recv()` | An independent subscriber over MQTT 3.1.1 or 5, returned once the broker has acknowledged every filter. `recv` returns the next message. |
+| `broker::retain(socket, values)` | Publishes each `(topic, payload)` retained at QoS 1 and returns once every publish is acknowledged. |
+| `broker::retained(socket, filter)` | Each retained `(topic, payload)` a subscriber arriving now would be handed for the filter. |
 | `LOADED_HOST_MAX_READ_MS` | The read-time allowance (120 000 ms) for tests that open a real store and are not testing the read limit. |
 
 A crate declares the foreign binaries its tests run in its manifest, under `[package.metadata.spira]` as
 `test-bins = ["name", ...]`. `bin_exe` reads that list.
+
+Three [`spira-lint`](../spira-lint/README.md) rules hold test code to these helpers: `tmp-leak` refuses a bare
+`temp_dir()` call outside this crate, `env-set-var-leak` refuses a direct edit of the environment, and
+`chmod-exec-leak` refuses an executable fixture written and made executable by hand.
 
 ## State it owns
 
@@ -46,7 +53,8 @@ guarded child processes, and one process-wide environment lock.
 **Scratch space.** `TempDir::new` claims its directory with a non-recursive `mkdir` and tries another name when
 the name is taken. Two test processes that share a temp directory but have separate pid namespaces therefore
 never share a directory or delete each other's. `Drop` removes the tree, which also runs when a failing test
-unwinds.
+unwinds. The directory lives exactly as long as the `TempDir` value: a path copied out of it does not keep it
+alive, and there is no way to disarm the removal.
 
 **Child processes.** `ChildGuard` makes the child a process-group leader so that `kill` can signal the negative
 pid and take any grandchild with it. `kill` first checks `try_wait`; a child that already exited is not
@@ -54,7 +62,9 @@ signalled, so a reused pid is never hit. `Drop` calls `kill` again as a backstop
 
 **Executables.** The kernel refuses to execute a file that any process has open for writing, and a forked child
 inherits open descriptors until it execs. `write_exe` therefore has a child shell write the file (`/bin/sh -c
-'/bin/cat > "$1"'`, both by absolute path so a test that changed `PATH` cannot break it), then sets the mode.
+'/bin/cat > "$1"'`, both by absolute path so a test that changed `PATH` cannot break it), then sets the mode,
+which opens nothing. It returns after the writer has exited, so the file is complete and can be executed at
+once. `retry_busy` is for the other case, a file that the code under test wrote itself.
 
 **Environment.** `env` takes a static mutex, records each key's old value, applies the edits and returns a
 guard that restores them in reverse and releases the lock. `env_read` takes the same mutex unless the thread
@@ -76,12 +86,34 @@ returned:
    file has no dep-info at all, the binary cannot be judged and is refused. The verdict is cached per binary
    per process.
 
+   Two limits follow from what cargo records. A `<bin>.d` that names no file of these crates describes
+   another tree, so the `deps/` files are read in that case too. And which library build a binary linked is
+   not recorded anywhere readable, so every linkable build of a library counts and so does every `path`
+   dependency, enabled or not: a target directory that holds builds with other feature sets can refuse a
+   binary for a file it did not take.
+
+`bin_exe` builds and runs nothing. It refuses a stale binary because `cargo test -p <crate>` does not rebuild
+another crate's binary, and a stale one fails a test later with a misleading cause.
+
 **Broker.** `Broker::up` renders the shipped `systemd/mosquitto.conf` template with its socket placeholder
 pointing into a `TempDir`, starts `mosquitto` under a `ChildGuard` with `NOTIFY_SOCKET` set, and returns when
 the broker sends `READY=1`. `stop` kills it (it persists nothing), `restart` starts a new process on the same
 socket. `retained(filter)` subscribes, then publishes and subscribes to a marker topic; because the broker
-serves one connection in order, everything retained under the filter arrives before the marker. `Subscriber`
-uses its own client so that a test of the harness's publisher does not verify the publisher with itself.
+serves one connection in order, everything retained under the filter arrives before the marker. A broker
+whose queue for the client is full drops the marker like any other message, so `retained` asks for the marker
+again whenever the stream goes quiet. `Subscriber` uses its own client so that a test of the harness's
+publisher does not verify the publisher with itself; a retained message that the broker delivers before it
+has acknowledged every filter is kept and handed out by the first `recv`.
+
+**Git index.** `index_touch_by` moves a tracked file's modification time back an hour, so the index's cached
+stat data for it is stale, and then runs the read under test. Whether `index.lock` was taken is read from
+inotify events on `.git` after the read returns, so a lock created and removed during the read is still seen
+and nothing has to poll. Whether the index was rewritten is a comparison of its inode and content before and
+after.
+
+**Processes.** `alive` is false for a pid with no `/proc` entry and for a zombie, which has died and only
+awaits its parent. `gone` polls `alive` under a bound, for a killed process that is not the test's child and
+so offers nothing to wait on.
 
 **OTLP sinks.** Both listen on a loopback port, read one HTTP request per connection by its `Content-Length`,
 and answer `204`. Metric names and label values are plain text inside the protobuf body, so tests assert on
@@ -101,6 +133,7 @@ it.
 | `bin_exe` | No workspace member builds the name | "no member of ROOT builds it, so its age cannot be judged" | Fix the name. |
 | `manifest_dir` | `CARGO_MANIFEST_DIR` unset | "... is not set: this test reads its crate's tree at run time — run it under cargo test or cargo nextest" | Run under cargo. |
 | `broker::Process::start` | `mosquitto` missing or exits early | Spawn panic, or "mosquitto exited before it reported ready: STATUS" | Install `mosquitto`; read its stderr in the test output. A test that needs a broker never skips. |
+| `broker::Process::stop_clean` | `mosquitto` ignores SIGTERM for 30 s, or exits with a failure | "mosquitto ignored SIGTERM for ...", "mosquitto did not exit cleanly: STATUS" | Read its stderr in the test output. |
 | `broker::*` | No acknowledgement or message within 30 s | "the broker never acknowledged the subscription", "no message arrived", "the end marker never arrived" | Investigate the broker. |
 | `otlp::Sink::expect` | Needles not seen in time | "the sink never received [...]; got ..." | The code under test did not push. |
 | `git` | Non-zero exit | "git ARGS: STDERR" | Fix the fixture. |

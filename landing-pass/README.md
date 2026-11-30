@@ -24,11 +24,26 @@ The program is `landing-pass`.
 A usage error exits 2. The gated pass runs under a transient unit with `RuntimeMaxSec` set from
 `SPIRA_LAND_MAXSEC`.
 
+| Verb | 0 | 1 | 143 |
+|---|---|---|---|
+| `--pass` | the pass ran, or was skipped (world halted, lock held, no `pr` repository) | its lock could not be opened, or the repository map is unreadable | |
+| `land` | the pass completed, whatever it moved, or another pass holds the lock | settings or the repository map could not be resolved; nothing was touched | stopped by `SIGTERM` or `SIGINT` |
+| `halt` | halted; with `--dry-run`, a pass is running | no pass is running | |
+
+`halt` takes its reason on stdin with `--reason-file -`, the form to use for text of any length.
+
+The pass prints lines of the form `<UTC timestamp> spira: <message>`; per-branch lines begin
+`CHECK6 <bead-id>:`. The gated pass's unit appends them to `<run>/landing.log`.
+
 The land mode of a repository decides which pass walks it and how. `LandMode` here has one variant more than
 the queue's: `Other(word)`, for a word it does not know, which is walked like `push` and never refreshed.
 
 Configuration comes from `spira-config`: the repository map, `SPIRA_RUN`, `SPIRA_CERTIFY_PAR` (gates at
-once), `SPIRA_HALT_GRACE`, `SPIRA_BATCHER_ENABLE`, `SPIRA_LAND_MAXSEC` and the gate's own keys.
+once), `SPIRA_HALT_GRACE`, `SPIRA_BATCHER_ENABLE`, `SPIRA_LAND_MAXSEC`, `SPIRA_LAND_GATE_RESERVE`,
+`SPIRA_GATE_WORKER` (1: gates go through the gate queue; 0: the pass runs them itself),
+`SPIRA_GATE_BACKOFF`, `SPIRA_NOVERDICT_MAX`, `SPIRA_NOVERDICT_CLASS_WINDOW`,
+`SPIRA_DEFERRAL_ESCALATE_AT`, `SPIRA_REBASE_ESCALATE_AT`, `SPIRA_PR_REFRESH_MAX`, `SPIRA_VERDICT_TTL` and
+the gate's own keys.
 
 The pull-request step for one branch reports with an exit code:
 
@@ -51,14 +66,19 @@ All of it is under `<run>`.
 
 | Path | What it is |
 |---|---|
-| `landing-pass.lock` | one pass at a time |
-| `landing.run` | the running pass: pid and start, read by `halt` |
-| the status file | the last pass's exit code, branches walked and whether anything moved |
+| `landing-pass.lock`, `landing.lock` | one pull-request pass and one gated pass at a time; a second pass started by hand declines and exits 0 |
+| `landing.run` | the running pass: pid, start, and the repository, branch and phase it is at, read by `halt` |
+| `landing.containers` | names of the test containers the pass's gates started, read by `halt`; removed on exit |
+| `landing.interrupted` | written by `halt`: when, why, and where the pass was |
+| `landing.status` | written on every exit of the gated pass, a signal included: `SP_LAND_AT`, `SP_LAND_RC`, `SP_LAND_BRANCHES`, `SP_LAND_MOVED` |
 | `landing.progress` | one line per movement, read by the sentinel |
-| the cursor | which repository the next pass starts with |
-| deferred records | `key=value` files for branches put off, with the reason |
-| graph files, one per repository | remembered answers to "is this content on the base", keyed by base commit |
-| per-branch files | no-verdict counters, back-off (tip, until, release), marks for gated, refused and settled tips |
+| `landing.cursor` | which repository the next pass starts with |
+| `landing.deferred/<branch>` | how many passes in a row put the branch off; removed when the branch is visited |
+| `landing-graph/<repo>` | remembered answers to "is this content on the base": the base commit, then one line per tip; read as empty when the base commit differs |
+| `gate-backoff/`, `gate-exhaust/`, `gate-dead/`, `gate-judged/`, `certifies-nothing/`, `pass-refused/`, `content-settled/`, `unrounded-since/` | per-branch files: back-off (tip, until, release), no-verdict reasons, dead-gate counts, marks for gated, refused and settled tips |
+| `worktree/.landing.<repo>` | the private worktree `push` mode merges in |
+
+The status, run, cursor and deferral files are each written to a temporary file and renamed into place.
 | `gate-worker/`, `gate-worker/claimed/<slot>/` | the gate queue: an inbox of requests, claimed requests, finished ones |
 
 ## How it works
@@ -98,11 +118,59 @@ What happens next depends on the land mode.
 
 Gates run through the gate queue, a directory of request files that worker slots claim. The order is: base
 fixes first, then beads marked express, then by priority, then the repository with the fewest gates
-running, then oldest. At most `SPIRA_CERTIFY_PAR` run at once. A run that ends with no verdict is queued
-once more; a second no-verdict holds the bead, backs the tip off and files an incident.
+running, then oldest. At most `SPIRA_CERTIFY_PAR` run at once.
+
+What the pass does with a gate's answer follows four rules.
+
+- Only `FAIL` charges the branch. `BASE_FAIL` and `NO_VERDICT` never send a bead back, and a rebase that
+  could not be attempted for a reason other than a conflict never does either.
+- The bead is read again before acting. A bead that is no longer handed on when its gate returns is
+  neither certified nor sent back.
+- A verdict is recorded only for the tip that was gated. A branch that moved during its gate is logged and
+  left for the next pass.
+- A tip is judged once. A tip already certified, already refused, or backing off is skipped.
+
+A run that ends with no verdict backs the tip off for `SPIRA_GATE_BACKOFF` seconds and is then gated again.
+After `SPIRA_NOVERDICT_MAX` such runs in a row at one tip the pass files one `gate-unjudged` incident and
+stops gating that tip until `SPIRA_NOVERDICT_CLASS_WINDOW` ends, the repository's gate reaches a verdict on
+any branch, or the branch gets a new tip. The bead is not sent back and no attempt is charged, because a
+gate that cannot judge is a fault of the harness. The exception is a gate that died or timed out running
+the branch: two of those in a row at one tip are recorded as a red with cause `timeout`. A back-off names
+the release that wrote it; one from another release is removed and the tip is gated again.
+
+A `NO_VERDICT` with reason `certifies-nothing` means the repository declares tests its gate does not run. In
+`queue.forge` mode the tip is admitted to its batch provisionally, with the batch's CI as its check; in
+`queue.local` mode the bead stays submitted. Either way the tip backs off for the class window and no
+incident is filed.
+
+With `SPIRA_GATE_WORKER=0` the pass runs gates itself, up to `SPIRA_CERTIFY_PAR` at once, and three more
+rules apply. Screening and every decision stay on one thread, applied one gate at a time in completion
+order. A base fix runs alone: it starts only when no other gate of the pass is running, and nothing starts
+beside it, because it is the change every other gate is judged against. A further gate starts only when
+the host's admission pool has a free slot, so that no gate is started only to time out waiting. After each
+completion the pass looks again for new branches, so a bead handed on mid-pass takes the next free slot.
+
+A pass with a time limit never starts a gate it cannot finish: when it runs gates itself, and always in
+`push` and `hold` mode, a gate starts only while `SPIRA_LAND_MAXSEC` minus the time spent is at least
+`SPIRA_LAND_GATE_RESERVE`. Base fixes are exempt. The first branch refused a gate is the budget cut: the
+pass stops that repository, writes its name to `landing.cursor`, and adds one to the deferral count of
+every branch from the cut onward. A branch deferred `SPIRA_DEFERRAL_ESCALATE_AT` passes in a row is
+escalated by mail.
 
 In `push` mode a rebase conflict is first re-cut, replaying the branch's commits onto the new base; only a
-real conflict reopens the bead. A push that loses a race fetches and replays. When the base itself is red, a
+real conflict reopens the bead. A re-cut that applies only some of the commits, or a bead that has
+conflicted `SPIRA_REBASE_ESCALATE_AT` times, is escalated by mail as a rebase loop. A rebase that was
+refused, rather than conflicted, is asked about and the bead is left alone.
+
+The merge and push are tried up to three times. A rejected push counts as a lost race only if a fetch shows
+the base moved; then the branch is rebased and the merge replayed. A rejection with the base unmoved, or
+any other push failure, leaves the branch for the next pass. A merge that does not move the worktree's
+head, or a branch that adds nothing once rebased, is logged as already landed and nothing is pushed. The
+landing is a delivery the lifecycle store must record, so the pass asks the store first and, when it
+cannot be reached, lands nothing and says so. After a push the delivery is recorded before anything else,
+so the one fact that must survive a later failure is that the commit is on the base.
+
+When the base itself is red, a
 green base fix is certified ahead of everything else, and otherwise one base incident is filed per
 repository per pass. After the base moves, the surviving branches are rebased once. `SPIRA_BATCHER_ENABLE=0`
 holds `push` branches.
@@ -124,7 +192,12 @@ it if it remains. It then stops the test containers the pass started, by name, r
 | exit 1, repository map unreadable | the registry cannot be read | repair the registry |
 | a branch deferred every pass | a live dwarf holds it, or confinement is inconclusive | the dwarf ends; the next pass proceeds |
 | bead reopened with a conflict note | a real rebase conflict | the dwarf resolves it and hands on again |
-| bead held after two no-verdict gates | the gate produced no verdict twice at one tip | read the incident; a new tip clears the back-off |
+| a `gate-unjudged` incident, and a tip no longer gated | the gate ended without a verdict `SPIRA_NOVERDICT_MAX` times running at one tip | read the incident; a new tip, a verdict on any branch of the repository, or the end of the window resumes gating |
+| a bead sent back with cause `timeout` | its gate died or timed out twice running at one tip | read the phase the gate died in; the branch is treated as the cause |
+| "landing: budget cut at ..." | the pass could not finish another gate inside `SPIRA_LAND_MAXSEC` | the next pass starts at that repository; a branch deferred repeatedly is escalated |
+| "push failed ... rejected but ... did not move" | the remote refused the push for a reason other than a race | fix the remote's refusal; the branch is tried again next pass |
+| "spira-lc is unreachable ... not landing" | the lifecycle store could not be asked before a `push` landing | restore the store; nothing was landed unrecorded |
+| "landing: already running — skip" | another gated pass holds `landing.lock` | none needed |
 | base incident filed | the landing ref is red | land a base fix; it is gated first |
 | status code 143 | the pass was stopped by signal or `halt` | the next pass resumes from the cursor |
 | the unit ends at `RuntimeMaxSec` | the pass outran `SPIRA_LAND_MAXSEC` | the interrupted record names where; the next pass continues |

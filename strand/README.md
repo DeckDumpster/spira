@@ -59,7 +59,25 @@ and `spira.toml` cannot set them.
 Topics: `alarm/strand/<segment>`, one retained value per standing `unrostered` episode.
 
 Output lines of `check`: `RECOMPUTED is_blocked — <id> ...` for a fix and `STRANDED <kind> <id> — <detail>`
-for an escalation; log lines are `<UTC time> spira: <message>`.
+for an escalation; log lines are `<UTC time> spira: <message>`. A pass that handled anything logs
+`check: <n> stranded item(s) handled`.
+
+A first argument that is not a verb means `report` and is read as a flag, so `strand --json` is
+`strand report --json`.
+
+`report` prints a header (`scheduler last pass: <n>s ago` or `never`, `live dwarves: <n>`, one line per live
+unit), then either `no stranded work in [<partitions>]` or a table with the columns `PARTITION`, `KIND`,
+`ID`, `DISPOSITION`, `AGE`, `DETAIL`, each row followed by its suggested action. `report --json` prints
+one object: `live_dwarves`, `last_pass_seconds` and `strands`, each strand with `partition`, `kind`, `id`,
+`disposition`, `age_seconds`, `acted_at`, `escalated_at`, `detail` and `action`.
+
+`check --from` reads saved rows, one per line, as five tab-separated fields: kind, id, disposition (`act`,
+`escalate` or `info`), detail, action. A line with fewer fields or an unknown disposition is ignored.
+
+`throttle-state` prints `open`, `shut` or `unreadable`, a tab, and a detail. The throttle is open when no
+stamp file is configured or the file does not exist, shut when its first line is not empty (the detail
+carries the `depth=<n>` read from it and the release threshold), and unreadable when the file exists but
+is empty or cannot be read.
 
 ## State it owns
 
@@ -82,6 +100,67 @@ refusals, and hands them to the pure classifier. The result is one row per findi
 claim them are judged separately (`unrostered`), and only when the lifecycle rows were read and the run was
 not narrowed to one partition.
 
+The store is read in bounded steps: the open beads; then every bead an open one names as a blocker or
+parent and that the first read did not return, 500 ids to a request; then the children of each open epic
+that so far has none. Closed beads are therefore read only by name, never as a whole history. A bead in
+none of the answers is unknown, which is not the same as closed.
+
+### The classification rules
+
+The classifier works on one partition at a time over the whole store. A bead is a member of the partition
+when it carries all of the partition's labels. The rules use these terms:
+
+| Term | Meaning |
+|---|---|
+| moving | Its lifecycle row is WORKING, or it carries the submitted or queue-wait label, or it is in the partition's claimable set. The pipeline is carrying it. |
+| parked | Its lifecycle row holds an ask, or its status is deferred. |
+| poisoned | Its lifecycle row holds a poison. |
+| delegated | It carries the open-children label: its deliverable is its own children. |
+| progressing | Closed, moving, an epic, parked or poisoned; or open with at least one blocker that is not closed and is itself progressing. A bead absent from the store is not progressing, and neither is a ring of blockers. |
+| unstarted | An open child in the partition that is not moving, parked, poisoned or delegated. |
+
+Only an edge of type `blocks` blocks. Each open epic in the partition is judged from its children, which
+are every bead whose parent is the epic, in any partition:
+
+1. An epic with no children at all is `empty`. An epic whose children are all closed is complete and is not
+   reported.
+2. An epic with any open child that is moving is not reported.
+3. Open children outside the partition are another partition's to watch. If none of the open children is a
+   member, nothing is reported.
+4. If no child is unstarted, the epic is `waiting` when some are parked, `poisoned` when some are poisoned,
+   and not reported when all are delegated.
+5. Otherwise each blocker of each unstarted child is sorted. A closed blocker does not block, wherever it
+   lives. A blocker that is an epic is deliberate ordering ("start after that whole epic"). A blocker in
+   the partition is internal. A blocker outside it is foreign when it is not progressing. A blocker absent
+   from the store is unknown.
+6. No blocker of any sort left, and yet nothing claimable: `stale-blocked`. The store's blocked flag is a
+   cached value that can go stale, so the fix is to recompute it.
+7. Any foreign or unknown blocker: `blocked-external`, naming the edges and which targets are not in the
+   store.
+8. Internal blockers only, none of them progressing: `stuck`.
+9. Otherwise, edges onto epics: `sequenced`, which is informational. The stalls of the epic it waits behind
+   are reported on that epic, in whichever partition watches it.
+
+The remaining rules are per partition, not per epic:
+
+- A deferred member with no ask held is `deferred-unescalated`, unless one of its blockers anywhere in the
+  store is not closed. One whose `defer_until` is in the future is `held`, a timed hold that the store
+  wakes by itself.
+- A partition with claimable beads and no live dwarf gets exactly one row, the first that applies: the
+  world is drained or halted (`world-drained`); the account is out of capacity (`capacity-paused`); the
+  pool is set to zero (`pool-paused`); the throttle is shut (`throttled`); the throttle cannot be read
+  (`throttle-unreadable`); every dwarf slot is held by other partitions (`fleet-saturated`); otherwise
+  `starved`, with the scheduler's last-pass reason for the partition's runes appended.
+- A ring of `blocks` edges among the partition's open members is one `cycle` row, named for its
+  lowest id.
+- A delegated parent with an open child whose lifecycle row is stacked on that parent is a
+  `stack-deadlock`: each waits on the other.
+- A member whose lifecycle row is SUBMITTED with no gate queued, claimed or filed for it is
+  `submitted-ungated`.
+
+A dwarf that died holding a bead is not a strand kind. The sentinel's stale-lease check
+(`sentinel::checks::stale_leases`) finds a WORKING row whose lease has lapsed and records the holder as dead.
+
 `check` applies the episode state under its lock. An episode is one row standing continuously; `state::apply`
 ages each row from its first sighting and drops episodes no longer classified. `decide` then returns, in
 this order:
@@ -103,8 +182,18 @@ Escalation takes one of two forms. An `unrostered` episode is listed in `strand-
 as a retained value on its alarm topic; a later pass clears the topic once the episode has ended and
 unlists it only when the broker took the clear. Every other kind is one mail of kind `alert` to the
 `operator` mailbox, carrying the condition key `strand:<partition>:<kind>:<id>`, which the
-`strand condition` verb answers for whoever tidies the mailbox. Marks are written to `strands.json` as they
+`strand condition` verb answers for whoever tidies the mailbox. The subject is
+`Spira: <id> is stranded (<kind>)` for a row about a bead and `Spira: the [<partition>] queue is stranded
+(<kind>)` for a row about a partition; the body is the bead's content followed by a section headed
+`WHY THIS IS ESCALATED`. Marks are written to `strands.json` as they
 happen, so a pass that dies half-way does not repeat what it already did.
+
+`strands.json` is rewritten whole by each `check` with exactly the rows seen in that pass, so a strand
+that cleared and came back starts a new episode. `--dry-run` writes nothing. A pass that did not judge
+`unrostered` keeps those episodes and publishes each listed alarm again. `check::observed` tells the
+sentinel whether a pass has anything to do: every row it would act on or escalate, and every ended
+episode whose alarm is still to be cleared. The sentinel runs no pass when that list is empty, so an owed
+clear is counted as work.
 
 Dwarf liveness has one signal: `write_lease` stores a deadline in the dwarf's pidfile and `dwarf_alive` is
 true while that deadline is ahead of the clock; the pid is not consulted. Counting is separate:

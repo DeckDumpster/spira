@@ -53,12 +53,13 @@ Suite coverage arrives as JSON: for each suite its path, tier and the tokens on 
 crate does not parse suite headers; [`suite-select`](../suite-select/README.md) owns that parser. The `UC-`
 tokens on a covers line are the use cases the suite claims.
 
-Three checks are built on the join:
+Four checks are built on the join:
 
 | Check | Refuses |
 |---|---|
 | Unknown use case | A suite names an id no catalogue declares. |
-| Orphan | A use case that some suite covered in the previous snapshot and no suite covers now. |
+| Orphan | A use case that some suite covered in the previous snapshot and no suite covers now, unless it carries an `uncovered` record. |
+| Gap | A use case of tier T0 to T3 that nothing covers and that carries no `uncovered` record. |
 | Tier budget | A suite whose measured time exceeds its tier's provisional budget. This only flags a matrix row. |
 
 The matrix is a deterministic document: the same inputs give the same bytes, with files and rows sorted, so

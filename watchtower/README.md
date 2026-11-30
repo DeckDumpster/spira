@@ -27,7 +27,7 @@ The detectors, by flag name:
 | Detector | Finds | Does |
 |---|---|---|
 | `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is raised as a stall. |
-| `czar-outcome` | A Czar trigger bead that closed while its condition still stands | Raises it. |
+| `czar-outcome` | A Czar trigger bead nobody claimed within `SPIRA_CZAR_UNCLAIMED_MINS`, or one that was handed on while its condition still stands after `SPIRA_CZAR_OUTCOME_MINS` | Raises it, as `incident:czar-unclaimed-<id>` or `incident:czar-not-cleared-<id>`. The Czar closing a trigger shows the Czar ran, not that the condition cleared. |
 | `pr-stall` | A pull request that is not progressing | Red checks: raise. Auto-merge off: raise once per repository. Conflicting: requeue. Otherwise arm auto-merge. |
 | `lock-holders` | A process holding a queue lock file open | Raises it, naming the process. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
@@ -46,6 +46,17 @@ Library modules beyond the detectors: `sweep` (`collect`, `render`, `escalate`, 
 (the seam to the incident library: `Finding`, `alarm`, `alarm_if_due`, `clear`, `clear_ended`),
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `io_writers`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
+
+Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
+`SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS` (`czar-outcome`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
+`SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
+`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_LOAD_FENCE_COMMS` and `SPIRA_LOAD_FENCE_OWNER_MARK`
+(`load-fence`); `SPIRA_DOLT_DROP_PER_MIN` and `SPIRA_DOLT_DROP_WINDOW_MINS` (`dolt-drop`);
+`SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
+of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
+`SPIRA_UNSENT_WARN_H`, `SPIRA_CLOSED_STRANDED_WARN_H`, `SPIRA_FAILED_UNITS_WARN_MINS`,
+`SPIRA_IDLE_WHILE_READY_N`, `SPIRA_DISK_WARN_PCT`, `SPIRA_MEM_WARN_MB` and `SPIRA_WATCH_PROMPT_FILE`, the
+path of the sweep file.
 
 Topics: `host/pressure`, published when a pressure reading crosses its line. Alarm topics go through the
 incident library.
@@ -92,6 +103,20 @@ through `incident::Finding`, which carries the reference, title, body, priority 
 deduplication is the incident library's. A detector whose condition has positively ended calls
 `clear_ended`, which clears each alarm the incident library lists for it.
 
+The `throttle` detector is the admission gate for builders. Its depth is the number of CERTIFIED beads
+whose branch still exists and whose tip is not yet on the landing ref; rows whose branch is gone or
+already merged do not count. Its drain is the time since the last landing. The decision keeps two cases
+apart, because throttling a queue that has stopped draining delays the repair instead of reducing load:
+
+| Reading | Result |
+|---|---|
+| Depth at or over `SPIRA_QUEUE_THROTTLE_DEPTH_AT`, and a landing within `SPIRA_QUEUE_THROTTLE_STALL_MINS` | Write the stamp and raise `incident:queue-throttle-engaged`. Builders are held; other runes continue. |
+| Depth at or over the limit, and no landing within that time, or the time unknown | Write no stamp; raise `incident:queue-throttle-stall`. An unknown drain is read as no drain. |
+| Stamp present and depth under `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | Remove the stamp and raise `incident:queue-throttle-lifted`, which the next quiet pass ends. |
+| `SPIRA_QUEUE_THROTTLE_OVERRIDE` is `off` | Remove the stamp and end all three alarms. |
+
+The gap between the two depth limits is the hysteresis. A depth that could not be read skips the pass.
+
 The `conditions` detector is shaped differently because its nine probes describe states, not events. Each
 probe returns `Standing`, `Holding` or `Unknown`. Once a condition has stood for its sustain period,
 `conditions::reconcile`
@@ -99,6 +124,43 @@ asks the store whether an open bead holds its reference and raises the alarm onl
 a configured number per pass. When a raised condition is no longer in the reading it clears the alarm and
 closes any open bead on the reference. For `Unknown` it does neither: a probe that could not be taken
 never clears anything.
+
+What each probe reads:
+
+| Condition | Stands when | Keys |
+|---|---|---|
+| `release-currency` | A unit in `SPIRA_RELEASE_CURRENCY_UNITS` renders a release other than the active one, or renders the active one while its main process runs from another, for the stale period. A process whose executable is byte-identical to the active release's is current. | `SPIRA_RELEASE_STALE_SECS` |
+| `failing-units` | A harness unit has failed a number of consecutive invocations. Its reference, `incident:failed-unit-<unit>`, is the one the sweep uses, so the two raise one alarm. | `SPIRA_FAILED_UNIT_RUNS` |
+| `oom-restarts` | A restarting unit in `SPIRA_OOM_UNITS` was stopped by the out-of-memory killer within the hold period. | `SPIRA_OOM_HOLD_SECS` |
+| `pressure` | The temp filesystem has less free than the floor, or holds more than a share of memory; or the `full avg60` pressure reading for io or memory has been at the line for the sustain period. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT`, `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
+| `disk-room` | A watched filesystem is under the free floor, or its free space is trending to empty within the fill bound. Watched are the filesystems holding root, the run directory, the dwarf build base, the hand-build target roots, the store's data directory and the paths in `SPIRA_DISK_WATCH_PATHS`, one reading per device. | `SPIRA_DISK_FLOOR_PCT`, `SPIRA_DISK_FILL_HOURS` |
+| `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
+| `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
+| `rowless-beads` | Open beads have no lifecycle row. Between full sweeps only beads created since the last check, and those already flagged, are looked up. | `SPIRA_ROWLESS_SUSTAIN_SECS`, `SPIRA_ROWLESS_FULL_SWEEP_SECS`, `SPIRA_ROWLESS_CAP` |
+| `content-drift` | More beads than a slack are open in content while their lifecycle says they should be closed. Only beads with a lifecycle event since the last pass, and those still drifted, are read. | `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS`, `SPIRA_CONTENT_DRIFT_SLACK` |
+
+The fill rate of `disk-room` is the least-squares trend of free space over the samples of the fill window
+plus the current reading, so a fall that the rest of the window makes good is not a fill.
+
+Io pressure does not stand while build work explains it (`io_writers`). Between two passes the probe
+compares the bytes written by build writers with the bytes the host wrote. Build writers are the gate
+worker, round, image-build, landing and build-cache server units, round and gate scopes, and any unit
+hosting `cargo`, `rustc` or `rust-lld`. The stall is explained when those wrote at least 1 MiB and more
+than half of the host's total. A stuck build writes nothing and another writer carrying the host leaves
+them the minority, so neither is excused; no earlier sample within the sustain period, or unreadable
+counters, explain nothing either. An explained pass raises nothing and restarts the sustain period, and a
+condition already raised stays (`Holding`) until pressure falls or the stall goes unexplained. Memory
+pressure is never explained.
+
+`host/pressure` is a separate reading (`pressure_topic`): the cpu `some avg300` and io `full avg300`
+pressure values against `SPIRA_PRESSURE_CPU_AVG300` and `SPIRA_PRESSURE_IO_AVG300`. A value is published
+only when either reading changes side of its line; the band the broker took is kept in
+`conditions/pressure-band.json` and published again after a reconnect. A failure here is logged and never
+fails the pass.
+
+A probe's state file is written only when its bytes would change. What moves on every pass is carried in
+memory by the process that runs the passes, and the files only seed it after a start; the disk samples
+are saved at most hourly.
 
 While the world is halted, the sentinel runs only `load-fence`. A subject suspended in the control file is
 declined by `ctrl_gate` before its detector acts.

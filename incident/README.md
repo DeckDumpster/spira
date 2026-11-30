@@ -44,6 +44,9 @@ fields on `intake::Env`:
 | `SPIRA_INCIDENT_REPO`, `SPIRA_INCIDENT_ACTOR` | The repository the finding is about, and who raised it. |
 | `SPIRA_INCIDENT_EXPRESS` | Ask for the express lane. |
 | `SPIRA_FENRIR_EXEMPT` | Exempt this reference from recurrence escalation. |
+| `SPIRA_INCIDENT_DEDUP_LOOKBACK` | Days after a bead was handed on within which a repeat still counts as the same incident (default 7). |
+| `SPIRA_INCIDENT_UNIT`, `SPIRA_INCIDENT_PATH` | Where the finding came from, recorded as the bead's provenance. The unit defaults to the caller's own unit, read from its control group. |
+| `SPIRA_INCIDENT_DELIVERS` | Which `delivers:` label an incident-lane bead gets: `note` asks for `delivers:note:<ledger>`, where the ledger is `SPIRA_SOP_LEDGER` (default `<run>/sop/applied.jsonl`); unset or `action` gives `delivers:action`. |
 
 Config keys: `SPIRA_DB`, `SPIRA_RUN`, `SPIRA_INCIDENT_LABEL`, `SPIRA_INCIDENT_DRAIN_BATCH`,
 `SPIRA_WATCHER_INTERVAL_S`, `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_PLAN_LABEL`,
@@ -64,7 +67,7 @@ Topics: `alarm/<reference>`, retained, value `{text, since, at}`.
 | `<run>/alarms-floor.tsv` | The standing floor ask. |
 | Alarm-attempt rows in the time series | Every attempt to reach someone, with its outcome; a failed one keeps the message. |
 | The `Alarms` section in the store | Published by `alarms-pass`: delivery health, dead-man and heartbeat readings. |
-| Bead labels | `ref:<hash of the reference>`, `duplicate-of:<id>`, `settle-fired:<fix set>`. |
+| Bead labels | `ref:<hash of the reference>`, `duplicate-of:<id>`, `settle-fired:<fix set>`, `delivers:action` or `delivers:note:<ledger>`. |
 
 ## How it works
 
@@ -78,6 +81,18 @@ repository's lanes have since changed, and unread rows whose retry time has come
 hour. A row raised several times before it is filed produces one bead whose body says how many events
 there were and over what period.
 
+A raise keeps the newest payload and adds to the event count; it does not change the row's state, so a
+repeat of a refused finding adds no filing attempt. The body is capped at 16 KiB, with a line saying how
+many bytes were raised. The payload carries the labels its raiser set, and every later filing of the row
+uses those, never the labels of the process that retries it, so a finding raised for the plan lane still
+goes there when another process files it. A filed row is deleted, unless a newer event arrived while the
+row was claimed: then it is pending again and files as a recurrence. No file is written at any step, so a
+system with no findings does no work.
+
+An incident-lane bead is given a `delivers:` label when it is created. `delivers:note:<ledger>` is written
+only when the ledger lies under the run directory and its directory can be created; otherwise the label
+falls back to `delivers:action`. A plan-lane bead takes no such label, because its commit delivers it.
+
 `file_one` decides what a raise becomes. If the finding's text names a configuration key the active
 release has retired, it is a symptom of an activation in progress and nothing is filed (`Skew`). Otherwise
 it scans for a bead with this reference in four passes: unfinished beads by `ref:` label, unfinished beads
@@ -87,7 +102,7 @@ by their recorded reference, then beads handed on within the lookback window the
 |---|---|
 | An unfinished bead, or a closed one with no close time | Bump its recurrence count and add a note. The payload is appended only when it differs from the last one. |
 | A bead closed within the lookback | Reopen it with a cause (derived from how soon after closing it recurred) and a note. |
-| A bead whose lifecycle row is terminal | File a new bead citing the predecessor, unless a live successor already exists, which is bumped instead. |
+| A bead whose lifecycle row is terminal | File a new bead whose body opens by citing the predecessor, and link the two with a non-blocking relation, unless a live successor already exists, which is bumped instead. The closed bead is left untouched: a terminal row cannot move, so reopening it would pile notes under a bead nobody can work. A failed link is logged and the filing stands. |
 | Nothing | File a new bead. |
 
 The outcome is `Filed`, `Skew`, `Unread` (a scan pass could not read; the row is retried), `Refused`, or
@@ -124,6 +139,12 @@ detector for a reading:
 | A fix not landed, or landed but not in the active release | `Waiting`. |
 | Anything unreadable | `Skipped`, with the reason. |
 
+The detector is the unit manager's state for the unit a reference names: a reference `incident:<unit>`
+whose unit name ends in `.service`, `.timer`, `.socket` or `.scope` is firing while that unit is failed and
+quiet otherwise. Every other reference has no probe. A fix counts as landed in state `LANDED` or `DONE`; a
+fix that was ejected or reopened is not landed, and the incident waits. While a fix is unlanded, its
+blocking edge also keeps the incident from being claimed.
+
 `supersede-red` handles round-red incidents another way: after a green landing on a repository, each of
 its open round-red incidents whose last recurrence is not later than the landing is closed.
 
@@ -153,6 +174,8 @@ use the primary path alone, so `incident.probe` proves it works.
 | Row raised but the claim fails | `<reference> was raised and not filed by this call: <error>`; the row stays pending for `file_pending`. |
 | A dedup scan pass, or the bead store, cannot be read | `Unread`: `<reference> was not filed; its row is unread: dedup could not read (...)`. The row is retried on the doubling schedule. An unreadable scan is never taken as nothing found. |
 | The target repository does not admit the lane | The row is `refused` with the reason and is retried only when that repository's lanes change. |
+| The title contains a delete from the store's schema-migrations table | `create FAILED for <reference> — contains a schema_migrations DELETE — stays unfiled`; the row is `refused`. |
+| The plan lane is wanted and `SPIRA_PLAN_LABEL` is not set | `SPIRA_PLAN_LABEL is not set — <reference> stays unfiled`; the row is `refused`. |
 | The filing's end cannot be recorded on its row | Logged; the row is filed again after the claim lapses, which deduplicates onto the bead just filed. |
 | Broker does not take an alarm that is due | `incident: alarm/<reference> not published: <error>`, exit 1. The state file is not updated, so the next raise is due again, and a failed attempt is recorded with the message. |
 | Broker does not take a re-publish that is not due | A line on stderr; exit 0. |

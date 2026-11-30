@@ -81,7 +81,9 @@ of release tags comes from the checkout's own git tags; when there are none, fro
 | `CANNOT-VERIFY` | No tag found for the activated release. | Exit 3 if it is the only finding. |
 
 A release-only install with no sidecar and no checkout cannot be asked the question; `check` says "not
-applicable" and exits 0.
+applicable" and exits 0. This is not `CANNOT-VERIFY`: comparing a tag with its commit needs a checkout of the
+harness, which such an install never has, so no later run could answer either, and exit 3 would fail the
+unit on every run.
 
 **Local-release mode.** When the home repository lands through `queue.local`, releases are built on the
 machine and there are no tags. `check` runs `release verify <name> --no-pre-activate` and compares the

@@ -46,6 +46,12 @@ Two checks run before any machine looks at the event kind: a `version` that is n
 and an `expect` that is not the row's state is `ExpectMismatch`. A sender therefore reads the row, builds the
 event from what it read, and loses cleanly if another writer moved the row first.
 
+The bead machine governs work beads only: the tasks, bugs and features a dwarf claims and a round lands. A bead
+that is not work (an insight, an intake mirror of an external issue, an epic, a hold bead) has no lifecycle row,
+and its state is the planning store's `status`, read through `spira_config::nonwork` with the kind named at the
+call site. An ask is not a bead either: it has its own machine here, so no list or claim over the bead machine
+can return one, and the decision bead that carries its text takes its planning status from the ask record.
+
 The full transition tables, with who sends each event, are in the group document,
 [Lifecycle](../docs/components/lifecycle.md). The rest of this section is what the tables do not show.
 

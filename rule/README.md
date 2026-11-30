@@ -61,6 +61,20 @@ position M in that Part's list in `toc.toml`. When a statute moves, merges or is
 written, so an old number or slug always leads somewhere. `code::resolve` follows the chain and reports a
 cycle as an error.
 
+`resolve` takes `law-x`, `x`, `N.M` or `§N.M`. A number that names a current section wins over a `moved`
+row for the same number. From the slug it follows merged and retired-with-successor rows for as many hops
+as there are, printing one line per hop, and ends at a statute in force or at a retirement with no
+successor. It misses only for a name no record ever held. `rule show` and `work law` both call it.
+
+`pointers.toml` is an input, like `toc.toml`: generation never deletes it. It carries `version = 1`; another
+version or an unknown field is refused. A `moved` row is appended by `code` for every committed slug whose
+section changed. A `merged` row is written by `retire --merged-into`. A `retired` row is written by `retire`
+and `rename-vocabulary`, and is also rebuilt from the store's `retired-law-*` records, so a retirement
+survives the loss of the checkout that carried it. A successor that the store holds and the table of
+contents does not yet list takes the old slug's section; otherwise the section is gone and later ones
+renumber. A pointer's target must be in `toc.toml` or be carried on by another pointer. A `toc.toml` that
+drops a slug the store still holds is refused by name: the book is exactly the statutes in force.
+
 **Enact.** Before anything is written, `enact` refuses when:
 
 - no declaration says what complies with the statute: a tool that performs it, a bead building the
@@ -84,7 +98,22 @@ If step 1 or 2 fails, the store is put back as it was, the mirror is restored an
 statute is therefore never in force without being readable. Last, the book is brought up to date:
 `code::catch_up` appends the slug to its Part, drops slugs the store no longer holds, records moves, and the
 changed files are committed and pushed. If only this last step fails, the statute is in force, the failure
-is logged to `<run>/law-book.log`, and `code --land` finishes the job later.
+is logged to `<run>/law-book.log`, and `code --land` finishes the job later. That log is a row of the
+shipped watcher manifest, so an unread line reaches the operator through `watchd`'s notify pass.
+
+The book commit takes only the paths git reports changed under the book and commits them as
+`law: <verb> <key>`. It makes no branch, worktree or bead, and the harness's landing ref does not move.
+Every write regenerates the whole book from the store, so concurrent writers converge. Store slugs that
+the book does not yet name are appended under Part 1 in key order, and the enacted slug under its own
+Part. `code --land` prints `law: book is up to date with the store.` when nothing is behind or drifted;
+`code --check` reports a gap as `behind the store by N: <slugs>`; `code` with neither flag writes the
+book without committing it. The book holds `law-` keys only, and a store key of another family is not
+counted as behind. A dated `(per <name>, <date>)` mark is dropped from a text wherever it sits when the
+page is generated. The memories cache file is removed after every write.
+
+A statute that has to quote a retired term carries the marker `ffx-ok` in its first sentence, which is the
+sentence that reaches each Part's index; the vocabulary check then lets it through. `retire` writes no text
+and is not checked.
 
 **Retire.** `retire` requires a reason and, when a successor is named, that the successor is in force. It
 writes the retirement record, then forgets the statute; a refused forget takes the record back out. A merge
@@ -113,7 +142,16 @@ up to `--max`.
 **Vocabulary rename.** `rename-vocabulary` plans, for every statute and runbook that holds a retired term,
 an amendment (text changes) or a rename (slug changes). A term with no replacement and a rename onto an
 existing slug are reported and skipped. Each write is proved by a read-back; a renamed statute leaves a
-retirement record and a pointer to its successor.
+retirement record and a pointer to its successor, and its section number passes to the new slug. What
+could not be resolved is listed and left, with exit 1; the rest is applied and the book is committed once,
+and only when a statute was written (`law: no statute rewritten; nothing to commit.` otherwise).
+`--dry-run` writes nothing: it prints each statute and, under it, each changed sentence as a `-` old and a
+`+` new line, a rename as `old → new`, and a final line counting statutes and runbooks apart.
+
+A runbook whose name holds a retired term is written under the new name, then a `retired-<old>` record
+naming the new key is stored, then the old key is forgotten; if the forget fails the record is removed
+again. `sop show <old>` follows that record to the new text. A runbook rename is neither numbered nor
+pointed at in the book.
 
 ## How it fails
 

@@ -33,8 +33,12 @@ None. Every function takes its facts as arguments and returns a decision.
 
 ### Choosing members
 
-The pool is the set of certified tips for one repository. `select_round` takes the pool and returns the
-members of the next round. A base fix, a bead that repairs a red landing ref, travels in its own lane ahead
+The pool is the set of candidate tips for one repository. `select_round` takes the pool and returns the
+members of the next round. It is feature-first: the epic root of a bead is its id before the first `.`,
+and the round is the feature whose root the most members share, at least two, with ties going to the lower
+root. The round then holds those members, every pool member they stack on or that stacks on them,
+transitively, and every express member; the rest wait for the next round. With no such feature the round is
+the whole pool. A base fix, a bead that repairs a red landing ref, travels in its own lane ahead
 of everything else. `refuse_blocked` drops a bead whose blocker is neither landed nor in the same round.
 `topo_order` orders members so a bead stacked on another comes after it. `cap_round` bounds the size.
 `combine` states the closure rule for merging: a member whose merge is empty because a dependent already
@@ -55,6 +59,15 @@ A red round is narrowed to the member that owns each red, so only that member is
 4. `attrib` settles what remains by rerunning. The suite is run again on the whole round: green means the
    test is flaky. Otherwise it is run on the base alone and once without each suspect. Green without member
    X means X owns the red; red on the base means the base is red; no green run means unattributed.
+   Suspects whose diff touches the paths the suite covers are tried first, then the rest, each group in
+   round order. Removing X also removes every member stacked on X. Once an owner is found, the runs still
+   queued for that suite are cancelled. A run already in flight that also comes back green names a second
+   owner, unless its removal set strictly contains an owner's: a prerequisite whose dependent is the owner
+   is not blamed. A flaky red and a base red are charged to nobody and do not block the landing.
+
+A rerun that the harness failed to run is a `Fault`, which is never read as green or red. If the base moved
+since the cut, a red is unattributed and no owner was found, `RoundOps::base_moved` rebuilds the round on
+the new base once; an unmoved base changes no input, so there is no retry.
 
 The reruns are requested concurrently while the round's corpus is still running, so attribution adds little
 wall time. `attribute_round` ends with a `RoundEnd`:

@@ -39,6 +39,12 @@ There is no logic. The rule it supports is enforced elsewhere: the workspace's l
 path literal in any other crate, which is why code that needs a URL path or a cgroup path in a string marks it
 with a `// not a path:` comment.
 
+What belongs here is a path the code must name absolutely at run time: a host path, or in `guest` a path that
+is absolute inside a container or VM the harness builds. A constant is named for what the path is, not for the
+crate that reads it. A test fixture or an invented root does not belong here; a fixture path is relative, or
+joined to a `testkit::TempDir`. The lint's marker comment needs a reason after the colon and cannot excuse a
+filesystem root.
+
 Two conventions follow from that rule. First, a path under one of these roots is built by joining, for example
 `Path::new(system_paths::PROC).join("locks")`, not by writing the longer literal. Second, a path that depends on
 the installation (the run directory, a release, a user's home) is never a constant here; it comes from

@@ -20,7 +20,8 @@ A dwarf (worker session) has a branch for a bead (work item) and wants it certif
    up, using the [`gate-worker`](../../gate-worker/README.md) library. Both end in the same program,
    [`gate`](../../gate/README.md).
 2. The gate merges the branch onto its landing ref and reads the gate definition, the file `gate.steps`,
-   from the landing ref. The definition lists the steps to run, the programs those steps need, and the paths
+   from the merged tree, so a branch that changes the gate is judged by the gate it would land with; the
+   base trial reads the landing ref's copy. The definition lists the steps to run, the programs those steps need, and the paths
    that count as the gate's own.
 3. The gate asks [`test-registry`](../../test-registry/README.md) for the deny list as of now: the tests that
    are disabled or quarantined at this instant. That text is fixed for the rest of the run.
@@ -41,8 +42,9 @@ A dwarf (worker session) has a branch for a bead (work item) and wants it certif
    selects nothing there. `testenv` is also how a dwarf runs the Rust tests of its diff before submitting
    (`testenv --suites unit-tests`).
 8. On a red result the gate re-runs red unit tests once. A test that then passes is a flip; the gate records
-   it in the registry as disabled and files a bead to fix it. For what remains red, the gate runs the landing
-   ref alone to see whether the red was already there.
+   it in the registry as disabled and files a bead to fix it. For what remains red, the gate runs a base
+   trial: the landing ref's own fences, on the landing ref alone. A fence or suite that is red there too is
+   inherited and does not fail the branch; a unit-test red is charged to the branch.
 9. The gate prints `PASS`, `FAIL`, `NO_VERDICT` or `BASE_FAIL`, records the verdict on the bead, and on a
    pass writes a tree certificate that the landing queue requires.
 
@@ -101,7 +103,8 @@ The programs agree on a small set of codes so that a caller can tell a bad tree 
 | 0 | Good, or done. | all |
 | 1 | The thing judged is bad: a failing branch, a red run, a finding, an unclaimed file. | `gate`, `testenv`, `spira-lint`, `suite-select` |
 | 2, 3 | Usage error or the tool itself failed. | `testenv`, `spira-lint`, `test-registry` |
-| 5 | Nothing was selected to run. | `testenv` |
+| 4 | For `spira-lint`, the tree could not be walked and nothing was linted. For `testenv`, the workspace under test does not build, which is the tree's fault. | `spira-lint`, `testenv` |
+| 5 | Suites were selected and every one was skipped; nothing was tested. An empty selection is green. | `testenv` |
 | 75 | Could not judge. | `gate`, `suite-select`, steps in `gate.steps` |
 | 76 | The landing ref is red. | `gate` |
 

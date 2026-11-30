@@ -51,8 +51,13 @@ submits each task's first tick, starts its sources, binds the control socket, an
 5. The outcome is submitted as an event and the cycle repeats.
 
 Between events the loop sleeps until the next due time, never longer than a third of the unit manager's
-watchdog period, and kicks that watchdog from the loop thread. A task runs when a store key it reads
-changes, when its timer is due, or when the sweep finds a change it was not woken for.
+watchdog period, and kicks that watchdog from the loop thread. A task that declares the store prefixes it
+reads runs when a key under one changes, when its timer is due, or when the sweep finds a change it was not
+woken for. A task that declares none, or whose store reads cannot be stated as prefixes, is reached by
+neither the change feed nor the sweep and runs on its own timer and on events sent to its stream.
+
+An effect that passes its deadline is reported to its task as timed out and its class permit is given back;
+the runner's thread is left to finish and its result is discarded.
 
 **Being watched.** Two things watch the loop. The unit manager kills and restarts the service if kicks stop.
 Separately, a timer runs `spira-watchdog pass`, which reads the unit state and the time of the last

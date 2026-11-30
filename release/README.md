@@ -92,6 +92,20 @@ refused. It then links compatibility names from `spira/deps.toml`, links `model-
 index, refuses any program name that would shadow one in the system directories, writes `MANIFEST`, marks
 the tree read-only and renames the stage directory into place. The rename is the moment the release exists.
 
+The stage directory is inside the releases directory so that the final step is a rename on one filesystem; a
+failure at any earlier step removes the stage, so nothing partial is ever named by a sha. With `--bin-dir` there
+is no compile: the programs are taken from a build of the same commit that the caller has already tested, so
+the release ships the programs that passed rather than a rebuild of them. Without it the build compiles through
+the shared compiler cache (see [spira-config](../spira-config/README.md)): a missing `sccache` is an error
+unless `SPIRA_BUILD_CACHE=off`, the target directory is passed as `--target-dir` and never as a `CARGO_*`
+variable, and a caller's `CARGO_INCREMENTAL` is removed. The shadowing rule covers an executable directly in
+`bin/` or `spira/` whose name is also a command in `/usr/local/bin`, `/usr/bin` or `/bin`: the release comes
+first on every launcher's `PATH` and those directories end it, so such a file would silently replace a system
+command.
+
+`MANIFEST` is plain text. After the header lines it has one record per path, sorted: `<path> <sha256>` for
+every regular file, `bin/` included, and `<path> -> <target>` for every symlink. It does not list itself.
+
 ### Verify
 
 `verify` reports all failures, not the first. It checks that `MANIFEST` names the sha and matches the tree
@@ -99,6 +113,16 @@ byte for byte, that nothing is writable, that every program a unit template star
 that the programs keep their function names (needed for crash reports), and that `model-bin/` is complete.
 Unless `--no-pre-activate` is given it also checks that every runtime-tier external program resolves on the
 release's own `PATH`, and runs the release's `spira/pre-activate.sh` under the release's own environment.
+
+The manifest check fails on a listed file that is missing or hashes differently, a symlink that points
+elsewhere, and any file or symlink the manifest does not list. The function-name check reads the symbol table
+of `bin/spira-lc` without running it and requires a symbol under `spira_lc::` and the symbol `sqlite3_step`.
+The dependency check reads files only and starts nothing; a row with a minimum version is judged from the
+program's store directory name. For a release that carries a flake, the rows provided by the pinned tool
+environment are resolved in the environment that flake builds, linked in a scratch directory, so the installed
+environment is not touched by a `verify`. Both the dependency check and `pre-activate.sh` run with
+`SPIRA_RELEASE` and `PATH` set from the release under verification, never inherited from the caller, so the
+programs judged are the release's own.
 
 ### Judging a release by its own code
 
@@ -161,8 +185,42 @@ back, the history and hotfix records are restored, and the release is recorded `
 Past the last point of undo: superseded tool environments are collected, failed units are revived, running
 one-shot units get up to `--drain-wait` seconds to finish and are then restarted, units listing changed
 `X-Spira-StartWhenChanged` paths are started, the channel plugin is given to the agent client, and keys the
-release removes are deleted from `spira.toml` (one activation late, so a rollback still finds them).
+release removes are deleted from `spira.toml` (see "Removed keys" below for which are held back).
 `release/active` is published, and `prune` runs; a `prune` failure never fails the activation.
+
+Details of those steps that an operator meets:
+
+- **Which units.** Activation re-renders every regular file in the user unit directory that maps back to a
+  template in the new release: a shared unit by its own name, and a per-instance unit
+  `spira-<x>-<instance>.<service|timer>` to the template `spira-<x>.<service|timer>`. A symlink there is a mask
+  the operator placed and is not touched, and a file with no template is left alone. Units are rendered
+  against `<releases>/<sha>` and never against `current`, so a unit file states exactly what it runs.
+- **Rendering.** Every `@KEY@` in a template is replaced. A key a template uses that has no value is a refusal
+  naming the key and the template, except the few listed in `OPTIONAL_EMPTY` in `units.rs`
+  (`SPIRA_PATH_TAIL`, `SPIRA_REPO_MAP`, `SPIRA_LC_PASSWORD_FILE`, `SPIRA_LC_STORE_PATH`), for which empty is an
+  ordinary value.
+- **A script's inputs.** For a service that runs a shell script, the inputs compared between the two releases
+  are the script, every file it sources, and every path it names relative to its own directory or
+  `$SPIRA_HOME`, followed through sourced files and named scripts. A sourced name that is computed resolves
+  only through a `# shellcheck source=<path>` line directly above it. When a script cannot be resolved this
+  way, all of `spira/` is compared and the reason names the line. The registry index and the two generated
+  registry scripts are left out of every comparison, since they are derived from the registry.
+- **Dwarves.** Activation never restarts a dwarf. Dwarves run in transient units with no file in the unit
+  directory, and the release a dwarf started from stays on disk, so its tools keep working. An active one-shot
+  unit likewise finishes its run from the old release.
+- **Removed keys.** A key the release removes is deleted from the document at this activation unless the
+  release being replaced still declares it, in which case it is held, because that release's running
+  processes would refuse a document without it. A release that stops registering a scheduler task lists it
+  under `removed_tasks`, and activation drops that entry from `spira.task_modes`; an entry there that names a
+  task the release neither registers nor lists is a refusal that names the entry. A `renamed` entry carries
+  the operator's value to the new key.
+- **The channel plugin** is installed by running the new release's `spira-install --channel-plugin`, and only
+  when `spira/claude-plugins` differs in bytes from the release that was current before, or cannot be
+  compared. A failure is a `release: WARN:` line and does not undo the activation. A rollback does not run the
+  step, so after rolling back across a plugin change it is run by hand.
+- **Window indexes.** On an activation, not a rollback, the new release's `spira-lc admin-ensure-indexes` runs
+  under a time bound and its answer is printed. It is skipped, with a line saying why, when `spira-lc` runs as
+  a system service or `SPIRA_INSTALL_LC_STORE_CONSIDERED` is set. A failure is a warning.
 
 ### Rollback, status and prune
 
@@ -179,7 +237,13 @@ the tool environment, the broker configuration and the configuration keys the un
 changed. What it does not do: remove unit files that only the newer release installed.
 
 `status` prints `current`, `previous`, a `RUNNING UNLANDED <sha>: <reason>` line while a hotfix stands, and
-an `ALERT` line once the hotfix is older than the threshold.
+an `ALERT` line once the hotfix is older than the threshold. Other programs read those two lines from `status`
+and do not work out the age or the threshold themselves. `status --json` prints `current` and every recorded
+release, newest first, with its state, reason, age and events. A release that was built before it had a state
+record is given one on its next move, with the earlier states filled in and each such event saying so.
+
+A `--hotfix` given while another hotfix stands replaces it; the reason must not be empty. The standing hotfix
+is superseded only when its commit is an ancestor of both the new release's commit and the landed ref.
 
 `prune` keeps the newest `keep` releases by build time, plus `current`, the rollback target, a standing
 hotfix, and any release a git hook or a live process still refers to.
@@ -189,6 +253,36 @@ hotfix, and any release a git hook or a live process still refers to.
 `install-tarball` is the path for a machine with no checkout. It unpacks a tarball named `spira-<timestamp>`
 beside the other releases, swaps `current`, restarts active harness services and prunes. On a fresh machine
 it first produces `spira.toml` from `--answers` or by asking.
+
+The tarball must be named `spira-<timestamp>.tar.gz` or `.tgz`, and the release directory takes that name
+without the extension; any other name is refused (exit 1) before anything is touched. A release of that name
+that already exists is not unpacked again, so running the verb on an installed tarball is a cheap
+re-activation. A new one is extracted into a staging directory, checked to have produced the promised
+directory, moved into place and only then marked read-only, because moving a directory to another parent
+needs write permission on the directory itself. This path is looser than `activate` on purpose: it renders no
+units, so it restarts every active `spira-*.service` that is not transient instead of only those that changed;
+a failed reload or restart is a `release: WARN:` line and not a rollback, since the caller wraps the whole
+deploy in its own; and it makes no manifest check, because a tarball's manifest hashes only the shipped
+programs. Pruning here orders releases by name, which is the timestamp.
+
+`session-hook` registers exactly one hook and one status line however many times it runs. The registered
+command is addressed through `<releases>/current`, never a sha directory, and carries its own environment
+(`env SPIRA_RELEASE=... PATH=... <command>`), because the agent client runs it under the client's environment
+and not a launcher's. An entry is recognised as the harness's by the suffix of its command, not by an exact
+match, so `install` converges any number of earlier forms to one entry and `status` reports an old form as
+`STALE`. `install` refuses, changing nothing, when the hook script or the meter program is not an executable
+file. `install` and `status` need the releases directory to build the command; where there is no `current`
+link they address `SPIRA_RELEASE` directly. `uninstall` and `prune` touch only the settings file and need no
+configuration, so they work on a machine whose releases directory cannot be found. The settings file is
+rewritten atomically with its other keys in their original order, and the prior content is kept as
+`<path>.spira.bak` when it differs.
+
+`intake` has no default: with `SPIRA_ALERT_GLOB` unset every subcommand prints why it does nothing and exits
+0. For each alert template the glob matches it writes the drop-in `50-spira-intake.conf`, a second
+`ExecStart=-<incident script> systemd %i`; the leading `-` keeps a failure of the incident script from failing
+the alert, and a drop-in survives the template being re-rendered. Only drop-ins that would change are written,
+systemd is reloaded only when one was, and the result is verified by reading the merged unit of the
+template's `@probe` instance.
 
 `session-hook` edits the agent client's settings file so each session starts with the harness's hook and
 status line, addressed through `current` so they follow activations. `intake` writes `OnFailure=` drop-ins
@@ -215,6 +309,17 @@ declared for its own commit or a standing waiver is in force. With `--record`, t
 git note on the tag in the notes repository. Logs and state are kept in a forensics directory that the last
 line names.
 
+Each check also appends one JSON line to `<forensics>/checks.jsonl` with its phase, name, verdict, reason and
+timing. The first failure in a phase takes a snapshot into `<forensics>/NN-first-fail-<phase>/` (timers, unit
+status, journals, store reads, the run directory, process and disk state), and the end of the run takes
+another; a failure to take a snapshot never changes the verdict. A check that cannot look at what it checks
+reports `FAIL`: a count that cannot be read is a failure, not zero. Every store read goes through the
+installed release's own `spira-lc` under that release's launcher environment. The exit code is 0 when every
+check passed, 1 when one failed, and 2 for a usage error or a failed prerequisite; `--record` without
+`--notes-repo` or `SPIRA_NOTES_REPO` is a usage error. `SPIRA_ACCEPT_CALL_SECS` (default 180) bounds each
+call, `SPIRA_ACCEPT_ASSET_WAIT_SECS` (default 600) bounds the wait for the forge asset, and
+`SPIRA_ACCEPTANCE_FORENSICS` names the forensics directory.
+
 ### `round-recert` and `vm-repro`
 
 `round-recert --batch <id> --repo <repo>` drives one open round to its end outside the scheduler. It first
@@ -231,8 +336,14 @@ round, left open. Any other non-zero result prints what certify named as red and
 Every `queue` call is retried up to 20 times, 15 seconds apart, while its output shows contention (a held
 queue lock, or the lifecycle store unreachable).
 
-`vm-repro <bead-id>` reruns one round member's build-then-test sequence on the host from a detached
-worktree and keeps its verdict and logs.
+`vm-repro <bead-id>` reruns one round member's build-then-test sequence on the host, for a member that is red
+only in the round's VM. It adds a detached worktree of the bead's branch tip at `<run>/worktree/vm-repro-<bead>`,
+builds the workspace in release profile there, and runs the tree's own `testenv` over the chosen suites. With
+no `--suites` it takes the suites the bead's newest round recorded red. It prints the verdict line, the lanes
+and suites that ran, and one outcome: `REPRODUCED`, `NOT REPRODUCED` (the selection passed, or failed
+differently from `--was`) or `NOTHING TESTED` (every suite was skipped). `build.log` and `testenv.log` are kept
+in `<run>/vm-repro/<bead>/`, and the worktree is removed on every exit. The exit code is 0 for green, 1 for
+red, 3 for a fault (a failed build is one) and 2 for usage.
 
 ## How it fails
 

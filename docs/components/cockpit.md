@@ -83,6 +83,12 @@ interleaves with the operator's typing. `status`, `attach`, `here`, `brief` and 
 scheduler's `concierge.ensure` task starts `concierge.service` (`concierge.sh start`) when the session is
 gone or one of its inputs changed.
 
+Signals reach the Concierge as broker topics, each published by the component that owns the fact, and
+arrive in the session as channel events from the [`spira-sub`](../../spira-sub/README.md) plugin; no file
+or pane carries them. The session-start hook (`spira/hooks/session.sh`) tells a Concierge session which
+filters to hold: `watch/#`, `ask/#`, `mail/concierge/#`, `alarm/#`, `round/#`, `session/+/age/#` and
+`test/+/red` delivered at once, and `pr/#` and `issue/#` in ten-minute batches.
+
 ## What feeds the panes
 
 Nothing a pane runs gathers data. All reading happens inside the scheduler, on three cadences:
