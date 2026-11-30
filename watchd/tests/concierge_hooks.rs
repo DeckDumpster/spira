@@ -93,6 +93,9 @@ fn a_hello_that_fails_says_why_on_one_line_and_the_session_still_starts() {
 /// What the Concierge must hold on its stream.
 const STANDING: [&str; 7] = ["watch/#", "ask/#", "mail/concierge/#", "alarm/#", "round/#", "session/+/age/#", "test/+/red"];
 
+/// What it must also hold, batched, listed after `STANDING`.
+const BATCHED: [&str; 2] = ["pr/#", "issue/#"];
+
 #[test_id(tlyqnrs)]
 #[test]
 fn the_concierges_session_start_names_its_subscriptions_and_asks_for_no_reader() {
@@ -105,6 +108,9 @@ fn the_concierges_session_start_names_its_subscriptions_and_asks_for_no_reader()
     }
     let demanded = format!("for each of {} it does not show", STANDING.join(", "));
     assert!(out.contains(&demanded), "{demanded}: {out}");
+    let batched = format!("for each of {} it does not show, `spira-sub add <filter> --batch 10m`", BATCHED.join(", "));
+    assert!(out.contains(&batched), "{batched}: {out}");
+    assert!(out.contains("`spira-sub set <id> --batch 10m`"), "one held at once is re-batched: {out}");
     assert!(!session_start(&[]).contains("spira-sub"), "another session is told nothing of it");
 }
 
@@ -115,7 +121,11 @@ fn the_concierge_rune_lists_the_standing_subscriptions_the_hook_demands() {
     let section = rune.split("### Watching: one event stream").nth(1).unwrap().split("\n### ").next().unwrap();
     let block = section.split("Your standing subscriptions").nth(1).unwrap().split("```").nth(1).unwrap();
     let listed: Vec<&str> = block.lines().filter_map(|l| l.split_whitespace().next()).collect();
-    assert_eq!(listed, STANDING, "{section}");
+    assert_eq!(listed, [&STANDING[..], &BATCHED[..]].concat(), "{section}");
+    for filter in BATCHED {
+        let line = block.lines().find(|l| l.split_whitespace().next() == Some(filter)).unwrap();
+        assert!(line.contains("--batch 10m"), "{filter}: {line}");
+    }
     assert!(section.contains("stay retained until their owner clears them"), "{section}");
 }
 

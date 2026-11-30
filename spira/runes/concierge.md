@@ -113,6 +113,8 @@ alarm/#             a firing alert
 round/#             an open landing round's latest event
 session/+/age/#     a builder's session reached 15, 30 or 60 minutes
 test/+/red          a test went red in a gate run (not retained)
+pr/#                --batch 10m: a PR opened, red, green, merged, closed or deployed in any registered repo (state, sha, at, fail)
+issue/#             --batch 10m: an issue opened, closed (reason, closing commit and PR) or reopened in any registered repo
 ```
 
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
