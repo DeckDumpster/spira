@@ -500,6 +500,26 @@ fn an_installation_naming_no_prefix_is_refused_by_the_key_and_no_prefix_is_assum
     assert!(out.contains("was not mirrored") && out.contains("exit 2: cannot tell: dep-add: SPIRA_ID_PREFIX"), "({rc}) {out}");
 }
 
+#[test_id(t58x6n3)]
+#[test]
+fn the_work_door_reads_the_installations_prefix_and_refuses_by_the_key_when_it_names_none() {
+    let Some(store) = Store::up() else { return };
+    let verbs: [(&[&str], &str); 2] = [
+        (&["work", "zz-q1", "superseded-by", "sp-b2", "--actor", "builder"], "not another bead's id"),
+        (&["work", "-", "label-add", "sp-a1", "x", "--actor", "groomer"], "must be a bead id"),
+    ];
+    let zz = writer_lc_with(&store, "wz", &[("SPIRA_ID_PREFIX", "zz")]);
+    let unnamed = writer_lc_with(&store, "wn", &[("SPIRA_ID_PREFIX", "")]);
+    for (args, refusal) in verbs {
+        let (rc, out) = zz.settled(args, None);
+        let (rc, out) = zz.finished(rc, out);
+        assert!(rc != 0 && out.contains(refusal), "({rc}) {out}");
+        let (rc, out) = unnamed.settled(args, None);
+        let (rc, out) = unnamed.finished(rc, out);
+        assert!(rc == 2 && out.contains("spira.id_prefix"), "({rc}) {out}");
+    }
+}
+
 #[test_id(t2itwbv)]
 #[test]
 fn two_creates_sent_at_once_get_two_ids_and_both_are_read() {
