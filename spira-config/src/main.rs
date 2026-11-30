@@ -71,7 +71,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::Read;
@@ -108,12 +108,67 @@ fn describe_locate_failure(outcome: &LocateOutcome) -> String {
     }
 }
 
-const RETIRE_USAGE: &str = "usage: spira-config retire <spira.key> | --task <name>  --bead <id>  [--tree <repo>]\n\nMakes every change the rules require when a config key or scheduler task goes away; run it in the worktree, then delete the code that reads it. The protocol: release/DESIGN.md, \"Retiring a key or a task\".";
+const RETIRE_USAGE: &str = "usage: spira-config retire <spira.key> | --task <name>  --bead <id>  [--tree <repo>]\n       spira-config retire --sweep  [--tree <repo>]\n\n--sweep only deletes the fixture lines of retired keys that neither the tree, the landing ref nor the active release registers; every retirement does the same.\n\nMakes every change the rules require when a config key or scheduler task goes away; run it in the worktree, then delete the code that reads it. The protocol: release/DESIGN.md, \"Retiring a key or a task\".";
+
+/// The fields the home repo's landing ref registers, read from the checkout `tree` belongs to.
+fn landing_fields(tree: &Path) -> Result<BTreeSet<String>, String> {
+    let git = |args: &[&str]| {
+        let out = spira_config::bounded::bounded("git").arg("-C").arg(tree).args(args).output().map_err(|e| format!("git: {e}"))?;
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            false => Err(format!("git {} ({}): {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim())),
+        }
+    };
+    let common = PathBuf::from(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim());
+    let checkout = common.parent().ok_or("cannot find the checkout")?;
+    let reg = spira_config::repos::Registry::from_env_checkout(env::vars().collect(), checkout);
+    let checkout = checkout.to_string_lossy();
+    if reg.name_at(&checkout).as_deref() != Some(reg.home_repo()) {
+        return Err(format!("{checkout} is not the configured home repository"));
+    }
+    let land = spira_config::repos::landref_explained(&reg, &checkout)?;
+    let dirs = spira_config::retire::REGISTRY_DIRS.map(|d| format!("{d}/"));
+    let listed = git(&["ls-tree", "--name-only", &land, "--", &dirs[0], &dirs[1]])?;
+    let fields: BTreeSet<String> = listed.lines().filter_map(|p| spira_config::retire::key_field(p.rsplit('/').next()?)).collect();
+    if fields.is_empty() {
+        return Err(format!("{land} lists no registry file"));
+    }
+    Ok(fields)
+}
+
+fn release_fields() -> Result<BTreeSet<String>, String> {
+    let release = spira_config::release_env::release_root_for_process()?;
+    let mut fields = BTreeSet::new();
+    for (i, dir) in spira_config::retire::REGISTRY_DIRS.iter().enumerate() {
+        let dir = release.join(dir);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // A release may ship no toml-only keys; it always ships the first directory.
+            Err(e) if i > 0 && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let name = entry.map_err(|e| format!("{}: {e}", dir.display()))?.file_name();
+            fields.extend(spira_config::retire::key_field(&name.to_string_lossy()));
+        }
+    }
+    if fields.is_empty() {
+        return Err(format!("{} holds no registry file", release.display()));
+    }
+    Ok(fields)
+}
+
+/// Every field the landing ref or the active release registers; either one unreadable is an error.
+fn registered_outside(tree: &Path) -> Result<BTreeSet<String>, String> {
+    let mut fields = landing_fields(tree).map_err(|e| format!("cannot read the landing ref: {e}"))?;
+    fields.extend(release_fields().map_err(|e| format!("cannot read the active release: {e}"))?);
+    Ok(fields)
+}
 
 fn cmd_retire(args: &[String]) -> ExitCode {
     let mut tree = None;
     let mut bead = None;
-    let (mut task, mut key) = (false, None);
+    let (mut task, mut key, mut sweep) = (false, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -132,6 +187,7 @@ fn cmd_retire(args: &[String]) -> ExitCode {
                 }
             },
             "--task" => task = true,
+            "--sweep" => sweep = true,
             "--help" | "-h" => {
                 println!("{RETIRE_USAGE}");
                 return ExitCode::SUCCESS;
@@ -143,9 +199,13 @@ fn cmd_retire(args: &[String]) -> ExitCode {
             }
         }
     }
-    let (Some(name), Some(bead)) = (key, bead) else {
-        eprintln!("{RETIRE_USAGE}");
-        return ExitCode::FAILURE;
+    let request = match (sweep, task, key, bead) {
+        (true, false, None, None) => None,
+        (false, _, Some(name), Some(bead)) => Some((name, bead)),
+        _ => {
+            eprintln!("{RETIRE_USAGE}");
+            return ExitCode::FAILURE;
+        }
     };
     let root = match tree.map(PathBuf::from).map_or_else(env::current_dir, Ok) {
         Ok(r) => r,
@@ -154,7 +214,13 @@ fn cmd_retire(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let done = if task { spira_config::retire::retire_task(&root, &name, &bead) } else { spira_config::retire::retire_key(&root, &name, &bead) };
+    let outside = std::cell::OnceCell::new();
+    let gone = |field: &str| outside.get_or_init(|| registered_outside(&root)).as_ref().map(|f| !f.contains(field)).map_err(Clone::clone);
+    let done = match request {
+        None => spira_config::retire::sweep_fixture(&root, None, &gone),
+        Some((name, bead)) if task => spira_config::retire::retire_task(&root, &name, &bead, &gone),
+        Some((name, bead)) => spira_config::retire::retire_key(&root, &name, &bead, &gone),
+    };
     match done {
         Ok(rep) => {
             print!("{}", rep.render());

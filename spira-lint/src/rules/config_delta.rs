@@ -334,7 +334,7 @@ mod tests {
         t.remove("spira/conf.d/SPIRA_OLD_KNOB");
         assert!(rule.check(&tree()).unwrap().iter().any(|f| f.message.contains("registry key spira.old_knob is removed")), "control: an undeclared removal is found");
         t.write("spira/conf.d/SPIRA_OLD_KNOB", "TYPE=string\nDOC=d\n");
-        spira_config::retire::retire_key(t.path(), "spira.old_knob", "sp-x").unwrap();
+        spira_config::retire::retire_key(t.path(), "spira.old_knob", "sp-x", &|_| Ok(false)).unwrap();
         let found = rule.check(&tree()).unwrap();
         assert!(found.is_empty(), "{:?}", found.iter().map(|f| &f.message).collect::<Vec<_>>());
     }

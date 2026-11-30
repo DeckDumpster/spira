@@ -323,7 +323,7 @@ make every change below; its `--help` points here.
 | --- | --- | --- |
 | The registry no longer declares the key | `config-delta` lint | deletes `spira/conf.d/<KEY>` (or `conf.toml.d`) |
 | The delta names it | `config-delta` lint, activation | adds it to `removed` in `spira/config-delta.d/<bead>.toml` (`--bead <id>`) |
-| The active release still registers the key | `gate fixture-config --base`, `work submit` | leaves the line in `spira/testlib/complete.toml`; a later branch deletes it |
+| The active release still registers the key | `gate fixture-config --base`, `work submit` | leaves this key's line in `spira/testlib/complete.toml`, and deletes the lines of earlier-retired keys that have left both the landing ref and the active release |
 | A retired key is listed in `RETIRED_SPIRA_KEYS` | `no_key_leaves_the_registry_unretired` (spira-config/tests/validate.rs) | adds the `RetiredKey` entry to `spira-config/src/retired_keys.rs` (`merge=union`, so two retirements merge clean) |
 | A retired task is named | activation | drops it from the `SPIRA_TASK_MODES` default and adds it to `removed_tasks` in `spira/config-delta.d/<bead>.toml` |
 
@@ -331,9 +331,12 @@ What retire cannot do is delete the code that reads the key or registers the tas
 that as left to the builder. That code, the registry file, the delta entry and the task drop land
 in the one change. The fixture line is the only part that waits: while the active release
 registers the key, every key is required (`spira-config/src/resolve.rs`), and `work submit`'s
-reads gate refuses an early drop. No follow-up item is filed for it. The first later branch that
-edits `spira/testlib/complete.toml` after the key has left the active release deletes the line as
-a small fix-up.
+reads gate refuses an early drop. No follow-up item is filed for it. The next retirement of a key
+or task, or `spira-config retire --sweep`, after the key has left both the landing ref and the
+active release deletes the line and names it under `changed:`. A key is swept only when
+`RETIRED_SPIRA_KEYS` lists it and the tree, the landing ref and the active release all register
+nothing for it; if either of the last two cannot be read, no line is deleted and the report says
+which.
 
 ### Hotfix: activate an unlanded commit
 
