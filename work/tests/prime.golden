@@ -119,6 +119,7 @@ Checks:
   - without `--prerequisite` the parent is your bead; with it the new bead has no parent and yours waits on it
   - the new bead never carries your `branch:` label
   - `--prerequisite` is refused with `--after-landing`, and for a filer whose lane carries the incident label
+  - in a lane that requires Skuld, the new bead waits on its Skuld review
 
 ## 4. The law
 ### work statute-check

@@ -656,16 +656,19 @@ pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
     Some(parts.join("\n"))
 }
 
-/// The body of the Skuld request filed for a follow-up a dwarf filed: it asks for one draft headed
-/// with the follow-up's title verbatim, or one amendment of a waiting item with the same outcome,
-/// and carries the filer's text.
-pub fn review_request_body(followup: &str, title: &str, repo: &str, filer: &str, bound: &str, filer_text: &str, (priority, statement): (i64, Option<&str>)) -> String {
-    let standing = match statement {
-        Some(s) => format!("Priority: P{priority} — {}", s.split_whitespace().collect::<Vec<_>>().join(" ")),
-        None => format!("Priority: P{priority} (no blocking or defect statement)"),
+/// The body of the Skuld request filed for an item a dwarf filed with `verb`: it asks for one draft
+/// headed with the item's title verbatim, or one amendment of a waiting item with the same outcome,
+/// and carries the filer's text. `priority` is `None` when the filing named none.
+#[allow(clippy::too_many_arguments)]
+pub fn review_request_body(verb: &str, followup: &str, title: &str, repo: &str, filer: &str, bound: &str, filer_text: &str, (priority, statement): (Option<i64>, Option<&str>)) -> String {
+    let standing = match (priority, statement) {
+        (None, _) => "Priority: the store's default (the filing named none)".to_string(),
+        (Some(p), Some(s)) => format!("Priority: P{p} — {}", s.split_whitespace().collect::<Vec<_>>().join(" ")),
+        (Some(p), None) => format!("Priority: P{p} (no blocking or defect statement)"),
     };
+    let (of, waits) = if verb == "split" { SPLIT_WORDS } else { FOLLOWUP_WORDS };
     format!(
-        "Review {followup} (\"{title}\"){REVIEW_OF}{filer} filed from {bound}{REVIEW_WAITS}\n\n\
+        "Review {followup} (\"{title}\"){of}{filer} filed from {bound}{waits}\n\n\
          First read the items already waiting:\n\n    work open-items --repo {repo} --exclude {followup}\n\n\
          Write exactly one note with `work note -`. Its first line is one of the headings below, then a blank line, then the text.\n\n\
          If a listed item has the same outcome, amend it instead of drafting: name its id, and write the new evidence to add. On `work done` the evidence is noted on that item and {followup} is retired SUPERSEDED by it:\n\n\
@@ -678,13 +681,14 @@ pub fn review_request_body(followup: &str, title: &str, repo: &str, filer: &str,
     )
 }
 
-const REVIEW_OF: &str = ", a follow-up ";
-const REVIEW_WAITS: &str = ". The follow-up waits on this request.";
+/// How the request's first line names the item and says that it waits.
+const FOLLOWUP_WORDS: (&str, &str) = (", a follow-up ", ". The follow-up waits on this request.");
+const SPLIT_WORDS: (&str, &str) = (", a split piece ", ". The split piece waits on this request.");
 
 /// The (filer, bound bead) a `review_request_body` names; `None` for any other request.
 pub fn review_filed_from(description: &str) -> Option<(String, String)> {
-    let line = description.lines().find(|l| l.starts_with("Review ") && l.ends_with(REVIEW_WAITS))?;
-    let (filer, bound) = line.strip_suffix(REVIEW_WAITS)?.rsplit_once(REVIEW_OF)?.1.split_once(" filed from ")?;
+    let (of, line) = description.lines().filter(|l| l.starts_with("Review ")).find_map(|l| [FOLLOWUP_WORDS, SPLIT_WORDS].into_iter().find_map(|(of, waits)| Some((of, l.strip_suffix(waits)?))))?;
+    let (filer, bound) = line.rsplit_once(of)?.1.split_once(" filed from ")?;
     Some((filer.to_string(), bound.to_string()))
 }
 
@@ -1642,9 +1646,15 @@ mod tests {
     #[test_id(thkmwu6)]
     #[test]
     fn review_request_body_names_the_followup_and_the_verbatim_heading() {
-        let b = review_request_body("sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "## Build\nx\n", (3, None));
+        let b = review_request_body("file-followup", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "## Build\nx\n", (Some(3), None));
+        assert!(b.starts_with("Review sp-f1 (\"Fix the thing\"), a follow-up builder filed from sp-b0. The follow-up waits"), "{b}");
+        let piece = review_request_body("split", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (None, None));
+        assert!(piece.contains(", a split piece builder filed from sp-b0.") && !piece.contains("a follow-up"), "{piece}");
+        assert!(piece.contains("### Draft: Fix the thing\n\n"), "{piece}");
+        assert!(piece.contains("\nPriority: the store's default (the filing named none)\n\n"), "{piece}");
+        assert_eq!(review_filed_from(&piece), Some(("builder".to_string(), "sp-b0".to_string())));
         assert!(b.contains("\nPriority: P3 (no blocking or defect statement)\n\n## The filer's text\n"), "{b}");
-        let stated = review_request_body("sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (1, Some("blocks: sp-b9\nfrom landing")));
+        let stated = review_request_body("file-followup", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (Some(1), Some("blocks: sp-b9\nfrom landing")));
         assert!(stated.contains("\nPriority: P1 — blocks: sp-b9 from landing\n\n## The filer's text\n"), "{stated}");
         assert!(b.contains("sp-f1") && b.contains("sp-b0") && b.contains("builder"));
         assert!(b.contains("### Draft: Fix the thing\n\n"));
