@@ -1355,8 +1355,8 @@ fn record_forge_state(w: &World, c: &Ctx, b: &Batch, ci: &str, run: &str, meta: 
     }
 }
 
-/// One `cert-pass` row per judged CI run of the batch, so the throughput report counts forge
-/// batches as it counts rounds. The batch record keeps what was recorded, so a verdict pass that
+/// One `cert-pass` row per judged CI run of the batch, so readers of the family see forge
+/// batches as they see rounds. The batch record keeps what was recorded, so a verdict pass that
 /// re-reads the same settled run (a failed push, a held PR) writes no second row.
 fn record_pass(w: &World, c: &Ctx, b: &Batch, status: &str, out: &str) {
     use tsd::pass::{Cause, PassRecord, Place};
