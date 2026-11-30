@@ -6712,6 +6712,54 @@ mod round_status_tests {
 }
 
 #[cfg(test)]
+mod port_start_tests {
+    use super::*;
+    use crate::gitport::Fake;
+
+    #[test_id(t03z3l7)]
+    #[test]
+    fn a_background_round_verb_is_fed_its_members_and_its_wait_reads_the_answer_from_its_files() {
+        let d = testkit::TempDir::new("io-bg-verb");
+        let env = lifecycle_tests_env(d.path());
+        let repo = Repo { name: "alpha".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let port = Fake::install(|c| match c.args[1].as_str() {
+            "stage" => Some(Ok("batch=r2\n".into())),
+            "stage-test" => Some(Err("refused: red\n".into())),
+            _ => None,
+        });
+        let member = Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
+        let files = || fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("round-bg-")).count();
+        let staged = round_stage_spawn(&env, &repo, Path::new("wt"), &[member]).unwrap();
+        assert_eq!(files(), 2);
+        let run = staged.wait().unwrap();
+        assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (Some(0), "batch=r2\n", ""));
+        let run = round_stage_test_spawn(&env, &repo).unwrap().wait().unwrap();
+        assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (Some(1), "", "refused: red\n"));
+        assert_eq!(files(), 0, "wait removes what it read");
+        let calls = port.calls();
+        assert_eq!(calls[0].line(), "round stage alpha --members-file - --worktree wt");
+        assert_eq!(calls[0].stdin, b"sp-a:t1\n");
+        assert_eq!((calls[1].line().as_str(), calls[1].stdin.len()), ("round stage-test alpha", 0));
+    }
+
+    #[test_id(txdmlmq)]
+    #[test]
+    fn a_flip_bead_is_filed_through_the_port_and_its_id_is_read_from_the_json() {
+        let d = testkit::TempDir::new("io-file-flip-bead");
+        let env = lifecycle_tests_env(d.path());
+        let repo = Repo { name: "alpha".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        // Filing puts the release's own tools on the child's PATH, which takes a config to name.
+        let toml = spira_config::process::fixture_toml(d.path(), &[]).display().to_string();
+        let release = d.path().join("release").display().to_string();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml)), (spira_config::RELEASE_ENV, Some(&release))]);
+        let port = Fake::install(|c| (c.program == "bead.sh").then(|| Ok("{\"id\":\"sp-new\"}\n".into())));
+        assert_eq!(file_flip_bead(&env, &repo, "test:t0aaaaa", "spira/queue/1", None), Ok("sp-new".to_string()));
+        let line = port.lines().join("\n");
+        assert!(line.starts_with("file alpha: test:t0aaaaa flipped in a batcher round") && line.contains("--for batcher --repo alpha --harness-title --body-file") && line.ends_with("--json"), "{line}");
+    }
+}
+
+#[cfg(test)]
 mod forge_release_tests {
     use super::*;
 

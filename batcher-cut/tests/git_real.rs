@@ -247,3 +247,43 @@ fn a_rebuilt_round_tree_folds_the_members_fragments_once_into_a_clean_commit() {
     let text = fs::read_to_string(wt.join(io::CONFIG_DELTA)).unwrap();
     assert!(text.contains("spira.x") && text.contains("spira.y"), "{text}");
 }
+
+#[test_id(td85qow)]
+#[test]
+fn a_member_whose_branch_only_rebased_has_not_moved_and_one_with_a_new_patch_has() {
+    let root = testkit::TempDir::new("moved-members");
+    let d = root.path();
+    init(d);
+    commit(d, "base");
+    let rebased = branch(d, "spira/sp-a", &[("a.txt", "a\n")]);
+    let changed = branch(d, "spira/sp-b", &[("b.txt", "b\n")]);
+    fs::write(d.join("main.txt"), "moved\n").unwrap();
+    let base = commit(d, "main moves");
+    testkit::git(d, &["checkout", "-q", "spira/sp-a"]);
+    testkit::git(d, &["rebase", "-q", "main"]);
+    testkit::git(d, &["checkout", "-q", "spira/sp-b"]);
+    fs::write(d.join("b.txt"), "b, amended\n").unwrap();
+    commit(d, "amend");
+    testkit::git(d, &["checkout", "-q", "main"]);
+    let members = [member("sp-a", &rebased), member("sp-b", &changed)];
+    assert_eq!(io::moved_members(&repo(d), &base, &members), ["sp-b"]);
+}
+
+#[test_id(thujrtx)]
+#[test]
+fn the_integration_fix_commit_takes_its_message_from_stdin() {
+    let root = testkit::TempDir::new("integration-fix-message");
+    let d = root.path();
+    init(d);
+    testkit::git(d, &["config", "core.filemode", "true"]);
+    let base = commit(d, "base");
+    fs::create_dir_all(d.join("spira")).unwrap();
+    fs::write(d.join("spira/new.sh"), "true\n").unwrap();
+    commit(d, "add a script");
+    let env = lifecycle_tests_env(d);
+    let (fixes, sha) = io::integration_fix(&env, d, &base, &[member("sp-a", &base)]).unwrap();
+    assert_eq!(fixes, ["chmod +x new scripts"]);
+    assert_eq!(sha, Some(testkit::git(d, &["rev-parse", "HEAD"])));
+    let want = batcher::core::integration_fix_message(&fixes, &["sp-a".to_string()]);
+    assert_eq!(testkit::git(d, &["log", "-1", "--format=%B"]).trim(), want.trim());
+}
