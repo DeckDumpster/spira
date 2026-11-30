@@ -1412,9 +1412,6 @@ fn finish_local_round(
                 ));
                 return match e.kind {
                     pace::CutKind::Infra => Err(e),
-                    pace::CutKind::StaleImage => {
-                        refused.map_err(|r| pace::CutError::new(e.kind, r.msg))
-                    }
                     _ => refused,
                 };
             }
@@ -3683,7 +3680,7 @@ mod cut_tests {
 
     #[test_id(tsbbqc5)]
     #[test]
-    fn a_cut_on_an_ec2_only_repo_never_calls_round_vm_refresh() {
+    fn a_cut_never_calls_round_vm_refresh() {
         let d = testkit::TempDir::new("batcher-cut-no-refresh");
         let repo_dir = d.join("repo");
         std::fs::create_dir_all(&repo_dir).unwrap();

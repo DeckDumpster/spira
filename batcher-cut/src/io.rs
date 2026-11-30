@@ -4038,16 +4038,11 @@ pub fn round_certify(
         return Certified::Red { output };
     }
     let failed = verb_failed("queue round certify", &run);
-    Certified::Failed(certify_failure(run.code, &run.err, failed))
+    Certified::Failed(certify_failure(run.code, failed))
 }
 
-fn certify_failure(code: Option<i32>, stderr: &str, failed: String) -> CutError {
-    if stderr.contains(crate::pace::STALE_AMI_MARKER) {
-        CutError::new(
-            CutKind::StaleImage,
-            format!("{}: {failed}", crate::pace::STALE_AMI_MARKER),
-        )
-    } else if matches!(code, Some(CERTIFY_ENV_RC | CERTIFY_LOST_RC)) {
+fn certify_failure(code: Option<i32>, failed: String) -> CutError {
+    if matches!(code, Some(CERTIFY_ENV_RC | CERTIFY_LOST_RC)) {
         CutError::new(CutKind::Infra, failed)
     } else {
         failed.into()
@@ -4325,7 +4320,7 @@ pub fn read_local_verdict(env: &Env, repo: &str) -> Option<(String, u64)> {
 }
 
 /// `cause` is the one word the round's `.result` line carries as `abandoned:<cause>`.
-/// A host pass records its start on the batch before its first long step, as the EC2 place does,
+/// A host pass records its start on the batch before its first long step, as round-vm does,
 /// so the store sees a round that has begun, its suites phase included. Best effort: a refusal is logged and the pass runs.
 pub fn round_pass_start(env: &Env, repo: &Repo, batch: &str) {
     if let Err(e) = try_round_pass_start(env, repo, batch) {
@@ -6857,23 +6852,11 @@ mod forge_release_tests {
 
     #[test_id(ttdfsmt)]
     #[test]
-    fn a_certify_failure_is_typed_by_its_exit_code_and_stale_image_never_by_the_code() {
-        let kind = |code, err: &str| {
-            certify_failure(code, err, "queue round certify exited x".into()).kind
-        };
+    fn a_certify_failure_is_typed_by_its_exit_code_and_never_by_its_words() {
+        let kind = |code, said: &str| certify_failure(code, said.into()).kind;
         assert_eq!(kind(Some(CERTIFY_ENV_RC), "no VM"), CutKind::Infra);
-        assert_eq!(
-            kind(Some(CERTIFY_ENV_RC), "round AMI is stale: clone refused"),
-            CutKind::StaleImage
-        );
-        assert_eq!(
-            kind(Some(CERTIFY_LOST_RC), "INCOMPLETE reason=vm-lost"),
-            CutKind::Infra
-        );
-        assert_eq!(
-            kind(Some(3), "certify exited 4 in words only"),
-            CutKind::Other
-        );
+        assert_eq!(kind(Some(CERTIFY_LOST_RC), "INCOMPLETE reason=vm-lost"), CutKind::Infra);
+        assert_eq!(kind(Some(3), "certify exited 4 in words only"), CutKind::Other);
         assert_eq!(kind(None, ""), CutKind::Other);
     }
 }
