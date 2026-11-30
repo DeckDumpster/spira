@@ -482,6 +482,36 @@ mod tests {
         assert_eq!(eta_5h("ratelim-5h-over", over), "?");
     }
 
+    // covers: UC-cockpit-observability-16
+    #[test_id(tff491f)]
+    #[test]
+    fn weekly_eta_looks_back_exactly_one_day() {
+        let tmp = testkit::TempDir::new("ratelim-day");
+        let run = tmp.path();
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 365 * DAY));
+        let old = |value: &str| series(NOW - 30 * 3600, NOW - 25 * 3600, "?", value);
+
+        history(run, &(old("0.150") + &series(NOW - 25 * 3600, NOW, "?", "0.160")));
+        assert_eq!(eta_7d_at(run, NOW), "?", "the only step is over a day old");
+
+        let newer = testkit::TempDir::new("ratelim-day-newer");
+        let run = newer.path();
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 365 * DAY));
+        history(run, &(old("0.140") + &series(NOW - 25 * 3600, NOW - 7200, "?", "0.150") + &series(NOW - 7200, NOW, "?", "0.160")));
+        assert_eta(&eta_7d_at(run, NOW), 0.16, 0.01, DAY - 5);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tkdcpvp)]
+    #[test]
+    fn weekly_eta_is_unknown_for_a_step_seen_over_under_ten_minutes() {
+        let tmp = testkit::TempDir::new("ratelim-short");
+        let run = tmp.path();
+        history(run, &(series(NOW - 500, NOW - 250, "?", "0.150") + &series(NOW - 250, NOW, "?", "0.160")));
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 90 * DAY));
+        assert_eq!(eta_7d_at(run, NOW), "?");
+    }
+
     #[test_id(t4pqp0k)]
     #[test]
     fn win_vals_rejects_bool_and_out_of_range() {
