@@ -1362,31 +1362,8 @@ mod tests {
         assert_eq!(cut_line(None, None), ["journal:turn", "spira-runtime", "1000", "REQUEST-CUT"]);
     }
 
-    /// A loopback metrics endpoint: reads each request whole, runs `during`, answers 204, then reports the body.
-    fn answering_sink(during: impl Fn() + Send + 'static) -> (spira_otel::metrics::MetricsSink, std::sync::mpsc::Receiver<String>) {
-        use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else { return };
-                let mut reader = BufReader::new(conn);
-                let (mut line, mut length) = (String::new(), 0);
-                while reader.read_line(&mut line).unwrap() > 2 {
-                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = v.trim().parse().unwrap();
-                    }
-                    line.clear();
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                during();
-                let _ = tx.send(String::from_utf8_lossy(&body).into_owned());
-                reader.get_mut().write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n").unwrap();
-            }
-        });
-        (spira_otel::metrics::MetricsSink::new(Some(&addr), "test", Duration::from_secs(2)), rx)
+    fn sink_to(collector: &spira_otel::fixture::Collector) -> spira_otel::metrics::MetricsSink {
+        spira_otel::metrics::MetricsSink::new(Some(collector.addr()), "test", Duration::from_secs(2))
     }
 
     fn gauge(name: &str, value: f64) -> spira_otel::metrics::Series {
@@ -1402,9 +1379,9 @@ mod tests {
         for want in ["retry_a", "retry_b"] {
             assert!(names.iter().any(|n| n == want), "{want} is not held: {names:?}");
         }
-        let (sink, requests) = answering_sink(|| {});
-        push_held(&sink);
-        let body = requests.try_recv().expect("the held series are posted");
+        let collector = spira_otel::fixture::Collector::start();
+        push_held(&sink_to(&collector));
+        let body = String::from_utf8_lossy(&collector.posts().first().expect("the held series are posted").body).into_owned();
         assert!(body.contains("retry_a") && body.contains("retry_b"), "{body:?}");
     }
 
@@ -1413,8 +1390,8 @@ mod tests {
     fn a_value_held_while_its_predecessor_is_posted_stays_held() {
         hold_gauges(vec![gauge("replaced", 1.0), gauge("unchanged", 1.0)]);
         let map = held_map();
-        let (sink, _requests) = answering_sink(move || hold_in(map, vec![gauge("replaced", 2.0)]));
-        push_held(&sink);
+        let collector = spira_otel::fixture::Collector::start_then(move |_| hold_in(map, vec![gauge("replaced", 2.0)]));
+        push_held(&sink_to(&collector));
         let left: Vec<_> = held().into_iter().map(|s| (s.name, s.value)).collect();
         assert_eq!(left, [("replaced".to_string(), 2.0)]);
     }
