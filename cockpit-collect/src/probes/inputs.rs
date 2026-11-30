@@ -236,7 +236,7 @@ pub fn key_of(name: &str) -> Option<Key> {
         "unsent" => {
             all_refs(&mut i, false);
             // ACCEPTANCE reads the tags and notes of the checkout `prod` is in.
-            i.refs(Path::new(cfg.prod.trim_end_matches("/spira")));
+            i.refs(Path::new(cfg.prod.trim_end_matches("/spira"))); // not a path: suffix of a repo path
             let from = strand::yield_report::Sources::resolve(&run, |k| std::env::var(k).ok());
             i.tree(&from.dir, 1);
             i.file(&from.gate_log);

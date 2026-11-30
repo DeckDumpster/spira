@@ -464,7 +464,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     assert_eq!(unmoved, ["admission", "drift", "hel", "mail", "ratelim", "strands", "tsd"], "a store change moves only the keys of the store's readers");
 
     // The checkouts `queue`, `unsent` and the rest read refs of.
-    let prod = PathBuf::from(cfg.prod.trim_end_matches("/spira"));
+    let prod = PathBuf::from(cfg.prod.trim_end_matches("/spira")); // not a path: suffix of a repo path
     std::fs::create_dir_all(&prod).unwrap();
     let was = all();
     testkit::git(&prod, &["init", "-q", "-b", "main"]);
