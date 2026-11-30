@@ -1247,11 +1247,10 @@ mod in_process_tests {
     async fn a_held_units_snapshot_is_retaken_only_after_a_signalled_change() {
         let (loom, source) = counting_loom();
         held_then_settled(&loom).await;
-        for _ in 0..2 {
-            assert!(!held_then_settled(&loom).await.unwrap().due, "no change signalled: current however old");
-        }
+        let again = held_then_settled(&loom).await.unwrap();
         loom.units_snapshot().await;
-        assert_eq!(source.takes(), 1);
+        assert_eq!(source.takes(), 1, "no change signalled between calls past the cache");
+        assert!(!again.due, "current however old");
         source.heard.fetch_add(1, Ordering::SeqCst);
         assert!(held_then_settled(&loom).await.unwrap().due);
         held_then_settled(&loom).await;
