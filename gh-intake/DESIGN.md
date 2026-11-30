@@ -197,7 +197,8 @@ next drain retries it. The comment is posted once however often the close is ret
 One intake request may be drafted into several items, each carrying the request's `github:`
 reference. Before a landing closes an issue (`gh_issue_closeout`, so both the drain and the
 hand run), `Bd::by_ref` reads every bead on the reference; the siblings are all of them but
-the landing bead and the one labelled `SPIRA_SKULD_LABEL`. A lookup that fails, or does not
+the landing bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by
+another on the reference is not counted beside it. A lookup that fails, or does not
 list the landing bead, closes nothing and counts an attempt. While any sibling's trail is
 pending, the comment names this commit and how many items have landed, the issue stays open,
 and `$SPIRA_RUN/gh-left-open/<id>` finishes the row. Otherwise the issue closes with one

@@ -153,6 +153,15 @@ pub fn trail_of(d: &Deps, id: &str) -> Result<Trail, String> {
     }
 }
 
+/// The commit on a LANDED bead's row.
+fn landed_sha(d: &Deps, bead: &str) -> Result<String, String> {
+    match d.lc.bead(bead) {
+        Ok(Some(b)) if !b.sha.is_empty() => Ok(b.sha),
+        Ok(_) => Err(format!("{bead} is LANDED with no commit on its row")),
+        Err(e) => Err(format!("lifecycle machine unreachable ({e})")),
+    }
+}
+
 /// The public comment for a settled outcome other than a landing, built from the outcome's own
 /// evidence only (law-beads-is-never-public).
 pub fn outcome_comment(outcome: &ExternalOutcome, via: &[String], gh_repo: &str) -> String {
@@ -224,10 +233,9 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending) -> (Verdict, Vec<String>) {
         Ok(Trail::Pending(_)) => (Verdict::Wait, Vec::new()),
         Ok(Trail::Settled { outcome: ExternalOutcome::Landed, via }) => {
             let last = via.last().map(String::as_str).unwrap_or(id);
-            match d.lc.bead(last) {
-                Ok(Some(b)) if !b.sha.is_empty() => close_landed(d, ctx, id, &b.sha),
-                Ok(_) => (Verdict::Failed, vec![format!("gh-closeout {id}: {last} is LANDED with no commit on its row")]),
-                Err(e) => (Verdict::Failed, vec![format!("gh-closeout {id}: lifecycle machine unreachable ({e})")]),
+            match landed_sha(d, last) {
+                Ok(sha) => close_landed(d, ctx, id, &sha),
+                Err(e) => (Verdict::Failed, vec![format!("gh-closeout {id}: {e}")]),
             }
         }
         Ok(Trail::Settled { outcome, via }) => {
@@ -285,35 +293,36 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, sha: &str, repo_pat
     if !known.iter().any(|k| k.id == id) {
         return Err(format!("the lookup does not list {id} itself"));
     }
-    let (mut landed, mut items, mut pending) = (0, 0, false);
+    let items: Vec<&str> = known.iter().filter(|k| k.id == id || !k.labels.contains(&ctx.skuld_label)).map(|k| k.id.as_str()).collect();
+    let (mut unlanded, mut pending) = (0, false);
     let mut commits: Vec<(String, PathBuf)> = Vec::new();
-    for k in known.iter().filter(|k| k.id == id || !k.labels.contains(&ctx.skuld_label)) {
-        items += 1;
-        let commit = if k.id == id {
+    for &item in &items {
+        let commit = if item == id {
             (sha.to_string(), repo_path.to_path_buf())
         } else {
-            match trail_of(d, &k.id)? {
-                Trail::Pending(_) => {
-                    pending = true;
+            // An item superseded by another on this issue is that other item, not one more.
+            if d.lc.bead(item)?.is_some_and(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
+                continue;
+            }
+            match trail_of(d, item)? {
+                Trail::Settled { outcome: ExternalOutcome::Landed, via } => {
+                    let last = via.last().map(String::as_str).unwrap_or(item);
+                    let path = d.bd.show_json(last).map(|v| repo_path_of(d, &v)).unwrap_or_default();
+                    (landed_sha(d, last)?, path)
+                }
+                other => {
+                    pending |= matches!(other, Trail::Pending(_));
+                    unlanded += 1;
                     continue;
                 }
-                Trail::Settled { outcome: ExternalOutcome::Landed, via } => {
-                    let last = via.last().unwrap_or(&k.id);
-                    let row = d.lc.bead(last)?.filter(|b| !b.sha.is_empty());
-                    let row = row.ok_or_else(|| format!("{last} is LANDED with no commit on its row"))?;
-                    let path = d.bd.show_json(last).map(|v| repo_path_of(d, &v)).unwrap_or_default();
-                    (row.sha, path)
-                }
-                Trail::Settled { .. } | Trail::Broken(_) => continue,
             }
         };
-        landed += 1;
-        // A superseded item and its successor name one commit.
+        // The bead being closed out may itself be superseded by an item here: one commit.
         if !commits.iter().any(|(s, _)| *s == commit.0) {
             commits.push(commit);
         }
     }
-    Ok(if pending { Siblings::InFlight { landed, items } } else { Siblings::Settled(commits) })
+    Ok(if pending { Siblings::InFlight { landed: commits.len(), items: commits.len() + unlanded } } else { Siblings::Settled(commits) })
 }
 
 /// One landed commit as the issue is told of it, and its short sha.
@@ -786,6 +795,19 @@ mod tests {
         assert_eq!(bodies.len(), 2, "{bodies:?}");
         assert_eq!(bodies[1], format!("{}\n\n{}", block("aaaaaaa", "aaaaaaa1111"), block("bbbbbbb", "bbbbbbb2222")));
         assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(taqpqy2)]
+    #[test]
+    fn a_superseded_item_whose_successor_shares_the_issue_is_counted_once() {
+        let tmp = testkit::TempDir::new("gh-intake-siblings-count");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-c", SHARED, "SUPERSEDED", "sp-succ", "", "");
+        w.bead("sp-succ", SHARED, "LANDED", "", "ccccccc3333", "");
+        w.rows.borrow_mut().retain(|id, _| id == "sp-a");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let bodies = bodies(&gh);
+        assert!(bodies[0].contains("\n\n2 of 3 items landed;"), "{bodies:?}");
     }
 
     #[test_id(tyg7ho0)]
