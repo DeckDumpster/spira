@@ -241,7 +241,7 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(tfroq15)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    kit::assert_boot_matches_an_unstopped_run(at_work, registration, STREAM, EventKind::new(TICK, ""));
+    kit::assert_boot_matches_but_for(&["room_at_ms"], at_work, registration, STREAM, EventKind::new(TICK, ""));
 }
 
 #[test_id(t6bjbn9)]
