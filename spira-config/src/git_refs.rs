@@ -757,6 +757,25 @@ mod tests {
         }
     }
 
+    #[test_id(t51jebj)]
+    #[test]
+    fn a_symlink_under_refs_is_followed_since_its_target_moves_without_its_directory() {
+        let (d, git) = aged_refs("refs-digest-symlink");
+        let (file, dir) = (d.join("outside-ref"), d.join("outside-dir"));
+        fs::write(&file, format!("{}\n", sha('1'))).unwrap();
+        fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&file, git.join("refs/heads/linked")).unwrap();
+        std::os::unix::fs::symlink(&dir, git.join("refs/linked-dir")).unwrap();
+        age(&git.join("refs/heads"), std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        let at = || refs_digest(d.path()).unwrap();
+        let base = at();
+        fs::write(&file, format!("{}\n", sha('2'))).unwrap();
+        let moved = at();
+        assert_ne!(moved, base, "a linked ref file");
+        fs::write(dir.join("new"), format!("{}\n", sha('3'))).unwrap();
+        assert_ne!(at(), moved, "a linked directory");
+    }
+
     #[test_id(t76b1f4)]
     #[test]
     fn two_refs_have_a_same_tip_only_when_both_are_read_and_equal() {
