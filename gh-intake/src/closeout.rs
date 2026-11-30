@@ -1152,6 +1152,18 @@ mod tests {
         assert!(w.rows.borrow().is_empty());
     }
 
+    #[test_id(trnu059)]
+    #[test]
+    fn a_successor_off_the_issue_that_has_posted_does_not_silence_the_issues_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-successor-elsewhere");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-succ", "", "");
+        w.bead("sp-succ", "", "DROPPED", "unwanted", "", "moot: the importer was removed");
+        run_state::reported_write(tmp.path(), "sp-succ");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(bodies(&gh).len(), 1, "{:?}", bodies(&gh));
+    }
+
     #[test_id(thbti1p)]
     #[test]
     fn a_failed_close_of_a_last_unnamed_drop_is_retried_without_a_second_comment() {
