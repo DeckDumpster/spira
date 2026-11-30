@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 pub const COMPONENT: &str = "install";
-pub const OPERATIONS: &[&str] = &["install", "units-install", "unit-ensure", "render-unit"];
+pub const OPERATIONS: &[&str] = &["install", "units-install", "unit-ensure"];
 
 pub fn endpoint() -> Option<String> {
     spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()

@@ -3,15 +3,10 @@ name = "state-store-sqlite"
 version = "0.1.0"
 edition = "2021"
 autotests = false
-description = "state-store-sqlite — the state-store contract's Backend on SQLite (WAL, synchronous=NORMAL with a durable revision jump on open, one exclusive opener), with bulk load, a stepped online backup, an in-memory history ring with an on-disk outbox for the shipper, and state-store-bench: CAS-write latency under load and the conformance suite against a live file."
+description = "state-store-sqlite — the state-store contract's Backend on SQLite (WAL, synchronous=NORMAL with a durable revision jump on open, one exclusive opener), with bulk load, a stepped online backup and an in-memory history ring with an on-disk outbox for the shipper."
 
 [lib]
 name = "state_store_sqlite"
-
-[[bin]]
-name = "state-store-bench"
-path = "src/bin/state-store-bench.rs"
-test = false
 
 [[test]]
 name = "conformance_sqlite"

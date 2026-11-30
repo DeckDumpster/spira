@@ -391,13 +391,6 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v gh-intake)\""
 
 [[dep]]
-name = "intent-report"
-tier = "release"
-purpose = "Spira's intent-report binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v intent-report)\""
-
-[[dep]]
 name = "gate-worker"
 tier = "release"
 purpose = "Spira's gate-worker binary, from the release's bin/ — drains the gate queue the landing pass fills"
@@ -480,13 +473,6 @@ tier = "release"
 purpose = "Spira's release binary, from the release's bin/"
 version_min = ""
 version_probe = "readlink -f \"$(command -v release)\""
-
-[[dep]]
-name = "render-unit"
-tier = "release"
-purpose = "Spira's render-unit binary (sp-31dm0), from the release's bin/ — render.py's drop-in replacement"
-version_min = ""
-version_probe = "readlink -f \"$(command -v render-unit)\""
 
 [[dep]]
 name = "round-vm"
@@ -692,13 +678,6 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v tsd-read)\""
 
 [[dep]]
-name = "tsd-fake-store"
-tier = "dev"
-purpose = "the metrics-store stand-in the tsd, reconciler and lifecycle-export suites point SPIRA_METRICS_ENDPOINT at; built from the tsd crate"
-version_min = ""
-version_probe = "echo built-from-tsd"
-
-[[dep]]
 name = "unit-ensure"
 tier = "release"
 purpose = "Spira's unit-ensure binary (sp-31dm0), from the release's bin/ — the non-disruptive unit installer, replacing systemd/unit-ensure.sh"
@@ -858,13 +837,6 @@ tier = "release"
 purpose = "Spira's spira-submission binary, from the release's bin/ — authenticated SMTPS submission on the tailnet, handing replies from a mail client to mail sendmail."
 version_min = ""
 version_probe = "readlink -f \"$(command -v spira-submission)\""
-
-[[dep]]
-name = "cert-report"
-tier = "release"
-purpose = "Spira's cert-report binary, from the release's bin/ — certification throughput per repo and instance type from the cert-pass records"
-version_min = ""
-version_probe = "readlink -f \"$(command -v cert-report)\""
 
 [[dep]]
 name = "bdsim"

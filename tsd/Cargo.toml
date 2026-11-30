@@ -14,16 +14,8 @@ name = "tsd-write"
 path = "src/main.rs"
 
 [[bin]]
-name = "cert-report"
-path = "src/report_main.rs"
-
-[[bin]]
 name = "tsd-read"
 path = "src/read_main.rs"
-
-[[bin]]
-name = "tsd-fake-store"
-path = "src/fake_store_main.rs"
 
 [[test]]
 name = "victoria"

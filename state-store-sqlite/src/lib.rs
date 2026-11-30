@@ -227,7 +227,7 @@ fn truncate(w: &Writer) -> std::result::Result<(Checkpoint, u64), String> {
     Ok((pass, page_size.max(0) as u64))
 }
 
-/// One pass of the checkpointer's work, shared by its thread and the bench: PASSIVE when
+/// One pass of the checkpointer's work, shared by its thread and [`bench::checkpoint_pass`]: PASSIVE when
 /// `passive` (its result reaches `on_passive` before the restart runs, so a failed restart
 /// does not lose it), then the TRUNCATE restart.
 fn checkpoint_step(

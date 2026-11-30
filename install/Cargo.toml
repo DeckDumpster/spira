@@ -25,11 +25,6 @@ name = "unit-ensure"
 path = "src/bin/unit_ensure.rs"
 test = false
 
-[[bin]]
-name = "render-unit"
-path = "src/bin/render_unit.rs"
-test = false
-
 [[test]]
 name = "units_lint"
 path = "tests/units_lint.rs"

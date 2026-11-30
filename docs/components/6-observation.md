@@ -13,4 +13,3 @@
 | **census** | `census [--with-suppressed]` | Ranks failure classes by distinct beads since the last watermark, suppressing classes with an open remedy. |
 | **strand** | `strand report\|check\|throttle-state` | Reports work that exists and is not moving, with the reason and the one action that clears it; `check` acts where the fix is mechanical. |
 | **doctor** | `doctor` | Read-only runtime health ([install](../install.md)). |
-| **intent-report** | `intent-report` | Prints certification latency, no-verdict rate, round time per member and certified-to-landed latency for a window from `$SPIRA_RUN/tsd`. Operator tool. |

@@ -278,20 +278,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "channel-spike"
-version = "0.1.0"
-dependencies = [
- "ports",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-sub",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "cockpit-collect"
 version = "1.0.0"
 dependencies = [
@@ -1078,17 +1064,6 @@ dependencies = [
  "system-paths",
  "testkit",
  "watchdog",
-]
-
-[[package]]
-name = "intent-report"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-test-id",
- "tsd",
 ]
 
 [[package]]

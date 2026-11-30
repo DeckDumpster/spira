@@ -157,10 +157,6 @@ same row with `tsd-write pass --repo R --batch B --pass N --where W --cause C [.
 judged CI run (`queue verdict`: green, red or harness fault) writes the same row itself, once per run,
 where `local`, cause `infra` for a fault or an unverifiable green.
 
-`cert-report [--day D] [--line] [--record]` reads those rows alone and reports, per repo and instance type,
-beads landed per hour, first-pass-to-landed p50/p95, passes per landed bead, capacity-wait share, lost
-passes by cause and EC2 cost per landed bead (priced by `--prices`), each with its sample size.
-
 ### 2.2a `run --attr-spool <dir>` — streaming and attribution reruns (sp-hvtgs)
 
 The batcher attributes a red round **while its corpus runs** (batcher-cut DESIGN.md §4). Two

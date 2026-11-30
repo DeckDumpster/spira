@@ -148,7 +148,6 @@ pub mod pass;
 pub mod prune;
 pub mod query;
 pub mod store;
-pub mod report;
 pub mod stop;
 
 pub fn default_host() -> String {
