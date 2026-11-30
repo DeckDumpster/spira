@@ -298,10 +298,8 @@ pub fn observe_at(look: &Look) -> Observation {
 /// earliest-started `claude` process in the proc tree that does. The CLI keeps no file of its
 /// session open, so its directory is what identifies it.
 fn holder_of(look: &Look, cwd: &Path) -> Option<Holder> {
-    if cwd.as_os_str().is_empty() {
-        return None;
-    }
-    let resolved = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    // An empty or vanished directory does not resolve, so it has no holder.
+    let resolved = cwd.canonicalize().ok()?;
     let in_cwd = |pid: u32| is_claude(&look.proc, pid) && std::fs::read_link(look.proc.join(pid.to_string()).join("cwd")).is_ok_and(|l| l == resolved);
     if let Some(h) = look.held.as_ref().filter(|h| start_time(&look.proc, h.pid) == Some(h.start) && in_cwd(h.pid)) {
         return Some(h.clone());
