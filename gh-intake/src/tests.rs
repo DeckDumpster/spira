@@ -1286,3 +1286,29 @@ fn a_long_timeline_is_paged_to_its_last_reopen() {
 
     assert_eq!(got.actor, "late");
 }
+
+#[test_id(taqmk8r)]
+#[test]
+fn a_hidden_reopen_actor_is_told_on_the_pass_that_records_the_reopen_and_not_after() {
+    let w = Reopening::new("private_member");
+    w.http.set(&format!("{}/orgs/acme/members/private_member", w.cfg.api), 404, "");
+
+    w.run();
+    w.run();
+
+    assert_eq!(w.mail.sent.borrow().iter().filter(|(s, _)| s.contains("unverifiable")).count(), 1, "{:?}", w.mail.sent.borrow());
+}
+
+#[test_id(ticpu6x)]
+#[test]
+fn a_trusted_reopen_closes_an_untrusted_record_naming_the_actor() {
+    let w = Reopening::new("maintainer");
+    w.bd.seed("github-untrusted:acme/widgets#672", "sp-untr", &["gh-untrusted"]);
+
+    w.run();
+
+    assert_eq!(w.created(), [REF_672]);
+    let closes = w.bd.closes.borrow();
+    assert_eq!(closes.len(), 1);
+    assert!(closes[0].0 == "sp-untr" && closes[0].1.contains("reopened") && closes[0].1.contains("maintainer"), "{closes:?}");
+}

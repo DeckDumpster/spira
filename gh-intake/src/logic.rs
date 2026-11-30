@@ -273,14 +273,7 @@ fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, 
         let author = refile.as_ref().map_or(&issue.login, |(_, e)| &e.actor);
         let mut accept_actor = String::new();
         let becomes_work = match &refile {
-            Some((_, e)) => {
-                let trusted = !e.actor.is_empty() && actor_has_access(http, &cfg.api, &cfg.repo, &e.actor);
-                if !trusted && !e.actor.is_empty() && membership_hidden(http, &cfg.api, &cfg.repo, &e.actor) {
-                    r.log(format!("WARNING: {ext_ref}: reopened by {}, who cannot be verified anonymously (private org member, unverifiable) — not filed", e.actor));
-                    note_unverifiable(&mut r, mail, cfg, &mut unverifiable, &e.actor);
-                }
-                trusted
-            }
+            Some((_, e)) => !e.actor.is_empty() && actor_has_access(http, &cfg.api, &cfg.repo, &e.actor),
             None => {
                 let mut becomes_work = author_has_access(http, &cfg.api, &cfg.repo, issue);
                 if !becomes_work && has_accept_label(&issue.labels) {
@@ -320,8 +313,9 @@ fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, 
                 Ok(rows) => rows.first().cloned(),
                 Err(e) => return r.die(format!("could not look up {uref}: {e}")),
             };
-            if let Some(u) = record.filter(|_| refile.is_none()) {
-                let _ = bd.close(&u.id, &promoted_reason(&accept_actor));
+            if let Some(u) = record {
+                let reason = refile.as_ref().map_or_else(|| promoted_reason(&accept_actor), |(_, e)| reopened_reason(&e.actor));
+                let _ = bd.close(&u.id, &reason);
             }
             let labels = work_labels(&cfg.scope, &cfg.skuld_label, &cfg.bead_repo);
             match bd.create(&issue.title, &ext_ref, &labels, &cfg.priority, body_text.as_bytes()) {
@@ -350,13 +344,12 @@ fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, 
                 untrusted_created += 1;
                 continue;
             }
-            let hidden = refile.is_none() && issue.association == "CONTRIBUTOR" && membership_hidden(http, &cfg.api, &cfg.repo, &issue.login);
-            if hidden {
-                r.log(format!(
-                    "WARNING: {uref}: author {} shows CONTRIBUTOR anonymously and org membership is hidden (private member, unverifiable) — recorded untrusted",
-                    issue.login
-                ));
-                note_unverifiable(&mut r, mail, cfg, &mut unverifiable, &issue.login);
+            // Past the standing-record check, so a reopen that stays settled is told once.
+            let may_hide = refile.is_some() || issue.association == "CONTRIBUTOR";
+            if may_hide && !author.is_empty() && membership_hidden(http, &cfg.api, &cfg.repo, author) {
+                let who = if refile.is_some() { "reopen actor" } else { "author" };
+                r.log(format!("WARNING: {uref}: {who} {author} is not visible anonymously and org membership is hidden (private member, unverifiable) — recorded untrusted"));
+                note_unverifiable(&mut r, mail, cfg, &mut unverifiable, author);
             }
             let body_text = untrusted_body(&uref, author, &issue.body);
             match bd.create(&issue.title, &uref, &cfg.untrusted_label, "4", body_text.as_bytes()) {
@@ -661,6 +654,11 @@ pub fn promoted_reason(accept_actor: &str) -> String {
     } else {
         format!("Promoted: spira:accept applied by trusted login ({accept_actor})")
     }
+}
+
+/// The close reason of an untrusted record whose issue a trusted login reopened.
+pub fn reopened_reason(actor: &str) -> String {
+    format!("Promoted: the issue was reopened by a trusted login ({actor})")
 }
 
 /// A work filing's body: what Skuld is asked, the ref, the author, the body's digest, the body fenced as data.

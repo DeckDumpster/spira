@@ -358,6 +358,17 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             let tracked = if issue.reopened && !beads.is_empty() {
                 let reopen = snap.reopens.iter().find(|r| r.slug == t.slug && r.number == issue.number);
                 let facts: Vec<gh::BeadFact> = beads.iter().map(|k| (k.id.clone(), k.state.clone(), k.updated_at)).collect();
+                if reopen.is_none() && gh::in_flight(&facts).is_none() {
+                    // GitHub did not answer for this reopen: its carry stands until it does.
+                    if retry {
+                        filing.push(issue.number);
+                    }
+                    if told.contains(&issue.number) {
+                        digested.push(issue.number);
+                    }
+                    unfiled.push(ext_ref);
+                    continue;
+                }
                 match gh::reopen_verdict(&facts, reopen.map(|r| r.at)) {
                     gh::Reopen::Tracked { id } => Some(id),
                     gh::Reopen::Refile { earlier } => {
@@ -384,15 +395,16 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 None => (accept.is_some_and(|a| a.has_access), accept.and_then(|a| a.actor.clone()).unwrap_or_default(), accept.is_some_and(|a| a.hidden), issue.author.clone()),
             };
             if becomes_work {
+                if let Some(u) = find(&untrusted, &uref) {
+                    let reason = if refile.is_some() { gh::reopened_reason(&actor) } else { gh::promoted_reason(&actor) };
+                    acts.push(act(CLOSE_PROMOTED, u.id.clone(), &Close { id: u.id.clone(), reason }, NOTE_DEADLINE_MS));
+                }
                 let (key, body, reopen_of) = match refile {
                     Some((r, earlier)) => {
                         let key = format!("{ext_ref}@{}", earlier.last().map_or("", String::as_str));
                         (key, gh::reopen_body(&ext_ref, &earlier, &r.actor, &r.at_text, &r.comments), earlier)
                     }
                     None => {
-                        if let Some(u) = find(&untrusted, &uref) {
-                            acts.push(act(CLOSE_PROMOTED, u.id.clone(), &Close { id: u.id.clone(), reason: gh::promoted_reason(&actor) }, NOTE_DEADLINE_MS));
-                        }
                         let own_bot = actor.is_empty() && issue.author == "github-actions[bot]";
                         (ext_ref.clone(), gh::work_body(&ext_ref, &issue.author, own_bot, &issue.body), vec![])
                     }
@@ -404,7 +416,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 }
                 continue;
             }
-            if hidden && !actor.is_empty() {
+            // A settled reopen is decided again every tick, so it is told only when first recorded.
+            let tell = refile.is_none() || (find(&untrusted, &uref).is_none() && !told.contains(&issue.number));
+            if tell && hidden && !actor.is_empty() {
                 note_unverifiable(&actor, &mut acts);
             }
             if find(&untrusted, &uref).is_some() {
@@ -670,18 +684,34 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
                 pages.insert(t.slug.clone(), Pages::Error(err));
             }
             Ok(issues) => {
-                let mut known = known_for(&t.slug, &issues, input.seen.get(&t.slug), &|r| gh_intake::real::by_ref_on(&lc, r))?;
-                reopens.extend(reopen_answers(&http, &api, &t.slug, &issues, &mut known, &gh_intake::real::RealLifecycle::over(lc.clone()))?);
-                store.extend(known);
-                let (a, h) = trust_answers(&http, &api, &t.slug, &issues, input.seen.get(&t.slug));
-                accept.extend(a);
-                hidden.extend(h);
-                let list = issues.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: i.reopened }).collect();
-                pages.insert(t.slug.clone(), Pages::Issues(list));
+                let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
+                let read = read_slug(&http, &api, &t.slug, issues, input.seen.get(&t.slug), &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
+                store.extend(read.store);
+                accept.extend(read.accept);
+                hidden.extend(read.contributor_hidden);
+                reopens.extend(read.reopens);
+                pages.insert(t.slug.clone(), Pages::Issues(read.issues));
             }
         }
     }
     serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens }).map_err(|e| e.to_string())
+}
+
+/// What the probe adds to the snapshot for one slug's open issues.
+struct SlugRead {
+    issues: Vec<GhIssue>,
+    store: Vec<KnownRef>,
+    accept: Vec<Accept>,
+    contributor_hidden: Vec<(String, String, bool)>,
+    reopens: Vec<Reopened>,
+}
+
+fn read_slug(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: Vec<gh_intake::model::GhIssue>, seen: Option<&Vec<u64>>, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<SlugRead, String> {
+    let mut store = known_for(slug, &issues, seen, by_ref)?;
+    let reopens = reopen_answers(http, api, slug, &issues, &mut store, lc)?;
+    let (accept, contributor_hidden) = trust_answers(http, api, slug, &issues, seen);
+    let issues = issues.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: i.reopened }).collect();
+    Ok(SlugRead { issues, store, accept, contributor_hidden, reopens })
 }
 
 /// The store's beads for the refs `decide` will ask about: one point lookup per work and
@@ -703,9 +733,9 @@ pub fn known_for(slug: &str, issues: &[gh_intake::model::GhIssue], seen: Option<
 }
 
 /// For each reopened issue with work beads in `store`: puts each bead's lifecycle row on it and,
-/// when the reopen makes the issue new work, answers who reopened it and what was said since the
-/// close. A lifecycle read that fails fails the probe; an issue GitHub would not answer for is
-/// left out, so it stays tracked until a later tick reads it.
+/// once all are terminal, answers its last reopen; access and the comments since the close are
+/// read only when that reopen makes the issue new work. A lifecycle read that fails fails the
+/// probe; an issue GitHub would not answer for is left out, and `decide` leaves it as it was.
 pub fn reopen_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: &[gh_intake::model::GhIssue], store: &mut [KnownRef], lc: &dyn gh_intake::ports::Lifecycle) -> Result<Vec<Reopened>, String> {
     let mut out = vec![];
     for i in issues.iter().filter(|i| i.reopened) {
@@ -720,15 +750,16 @@ pub fn reopen_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, 
             continue;
         }
         let answer = gh::reopen_event_of(http, api, slug, i.number).and_then(|event| {
-            let Some(event) = event.filter(|e| matches!(gh::reopen_verdict(&facts, Some(e.at)), gh::Reopen::Refile { .. })) else { return Ok(None) };
-            let has_access = !event.actor.is_empty() && gh::actor_has_access(http, api, slug, &event.actor);
-            let hidden = !has_access && !event.actor.is_empty() && gh::membership_hidden(http, api, slug, &event.actor);
+            let Some(event) = event else { return Ok(None) };
+            let refile = matches!(gh::reopen_verdict(&facts, Some(event.at)), gh::Reopen::Refile { .. });
+            let has_access = refile && !event.actor.is_empty() && gh::actor_has_access(http, api, slug, &event.actor);
+            let hidden = refile && !has_access && !event.actor.is_empty() && gh::membership_hidden(http, api, slug, &event.actor);
             let comments = if has_access { gh::comments_since(http, api, slug, i.number, event.closed_at.unwrap_or(0))? } else { vec![] };
             Ok(Some(Reopened { slug: slug.to_string(), number: i.number, at: event.at, at_text: event.at_text, actor: event.actor, has_access, hidden, comments }))
         });
         match answer {
             Ok(reopen) => out.extend(reopen),
-            Err(e) => eprintln!("{NAME}: {ext_ref} stays tracked this tick: {e}"),
+            Err(e) => eprintln!("{NAME}: {ext_ref} is left for a later tick: {e}"),
         }
     }
     Ok(out)
@@ -1119,6 +1150,70 @@ mod tests {
         let [change] = &changes[..] else { panic!("one publish: {changes:?}") };
         let text = &change.set["r"].text;
         assert!(text.contains("cannot file github:acme/widgets#7: ") && !text.contains("@sp-a"), "{text}");
+    }
+
+    #[test_id(tli1zoo)]
+    #[test]
+    fn a_hidden_reopen_actor_is_told_once_and_not_again_while_the_reopen_stays_settled() {
+        let (carry, mut snap) = reopened_world(vec![bead("sp-a", "LANDED", 400)], false);
+        snap.reopens[0].hidden = true;
+        let (next, first, _) = decide(&carry, &snap);
+        assert_eq!(kinds(&first), [UNVERIFIABLE, FILE_UNTRUSTED, DIGEST]);
+        assert_eq!(kinds(&decide(&next, &snap).1), [FILE_UNTRUSTED], "not while the record is awaited");
+        snap.store.push(KnownRef { ext_ref: "github-untrusted:acme/widgets#7".into(), ..bead("u-7", "", 0) });
+        let (settled, recorded, _) = decide(&next, &snap);
+        assert!(recorded.is_empty(), "{:?}", kinds(&recorded));
+        assert!(decide(&settled, &snap).1.is_empty());
+    }
+
+    #[test_id(tp9hx8p)]
+    #[test]
+    fn a_trusted_reopen_closes_an_untrusted_record_naming_the_actor() {
+        let (carry, mut snap) = reopened_world(vec![bead("sp-a", "LANDED", 400)], true);
+        snap.store.push(KnownRef { ext_ref: "github-untrusted:acme/widgets#7".into(), ..bead("u-7", "", 0) });
+
+        let (_, acts, _) = decide(&carry, &snap);
+
+        assert_eq!(kinds(&acts), [CLOSE_PROMOTED, FILE_WORK]);
+        let close: Close = act_of(&acts[0]);
+        assert_eq!((close.id.as_str(), close.reason.contains("reopened") && close.reason.contains("maintainer")), ("u-7", true), "{}", close.reason);
+    }
+
+    #[test_id(t25sgeh)]
+    #[test]
+    fn a_reopen_github_would_not_answer_for_changes_nothing_until_it_does() {
+        for seen in [vec![7], vec![]] {
+            let (_, mut snap) = reopened_world(vec![bead("sp-a", "LANDED", 400)], true);
+            snap.reopens.clear();
+            let pending = BTreeMap::from([("acme/widgets".to_string(), vec![7])]);
+            let refusal = Refusal { bead_repo: "r".into(), why: "refusing".into(), at: 1 };
+            let carry = Carry { seen: BTreeMap::from([("acme/widgets".to_string(), seen)]), filing: pending.clone(), digested: pending.clone(), refused: BTreeMap::from([("github:acme/widgets#7".to_string(), refusal)]), ..Carry::default() };
+
+            let (next, acts, _) = decide(&carry, &snap);
+
+            assert!(acts.is_empty(), "{:?}", kinds(&acts));
+            assert_eq!((next.seen, next.filing, next.digested, next.refused), (carry.seen, carry.filing, carry.digested, carry.refused));
+        }
+    }
+
+    #[test_id(txl6tsf)]
+    #[test]
+    fn a_reopened_issues_page_is_read_by_the_probe_into_a_filing() {
+        let page = br#"[{"number":7,"title":"t","body":"b","state_reason":"reopened","user":{"login":"a"},"labels":[],"author_association":"NONE"}]"#;
+        let mut http = reopen_pages();
+        http.0.insert("https://api.example/repos/acme/widgets/issues?state=open&per_page=100&page=1".into(), (200, page.to_vec()));
+        let issues = gh::fetch_open_issues(&http, "https://api.example", "acme/widgets").unwrap();
+        let by_ref = |r: &str| Ok(if r == "github:acme/widgets#7" { vec![gh_intake::store::KnownRef { labels: vec!["spira".into()], ..row("sp-a", r) }] } else { vec![] });
+        let lc = States(&[("sp-a", "LANDED", 400)], Default::default());
+        let seen = vec![7];
+
+        let read = read_slug(&http, "https://api.example", "acme/widgets", issues, Some(&seen), &by_ref, &lc).unwrap();
+
+        let (carry, base) = reopened_world(vec![], true);
+        let snap = Snapshot { store: read.store, accept: read.accept, contributor_hidden: read.contributor_hidden, reopens: read.reopens, pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(read.issues))]), ..base };
+        let (_, acts, _) = decide(&carry, &snap);
+        assert_eq!(kinds(&acts), [FILE_WORK]);
+        assert_eq!(act_of::<Filing>(&acts[0]).reopen_of, ["sp-a"]);
     }
 
     /// The store holds the settled `sp-a` and, filed since, `sp-new`.
