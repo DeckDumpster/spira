@@ -63,7 +63,12 @@ impl Snapshot {
         self.get(key).unwrap_or("?")
     }
 
-    /// Every key whose value is exactly `"timeout"` or `"error"` and whose name starts with
+    /// Whether a `_PROBE_STATUS_` word is one the pane draws as stalled.
+    pub fn is_stalled(word: &str) -> bool {
+        matches!(word, "timeout" | "error")
+    }
+
+    /// Every key whose value [`Snapshot::is_stalled`] and whose name starts with
     /// `_PROBE_STATUS_`, with that prefix stripped — `header_line`'s stale-probe roll call.
     /// Order matches the snapshot file's own line order (insertion order isn't preserved by
     /// `HashMap`, so this re-derives it from the source text rather than the parsed map).
@@ -74,7 +79,7 @@ impl Snapshot {
             let Some(idx) = rest.find('=') else { continue };
             let name = &rest[..idx];
             let val = unquote_single(&rest[idx + 1..]);
-            if val == "timeout" || val == "error" {
+            if Snapshot::is_stalled(&val) {
                 out.push(name.to_string());
             }
         }

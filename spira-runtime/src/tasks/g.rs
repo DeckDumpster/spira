@@ -92,6 +92,7 @@ pub mod cockpit {
     use serde::{Deserialize, Serialize};
 
     use super::Transition;
+    use cockpit_ops::health::model::Snapshot as Pane;
     use crate::tasks::f::commands;
     use crate::watchers::{answered_effect, carried};
 
@@ -227,9 +228,24 @@ pub mod cockpit {
     /// The pass's own time: it is published with a change and never makes one.
     const PASS_TIME: &str = "SP_AT";
 
-    /// The digest of every key but [`PASS_TIME`]: what makes a snapshot new.
+    /// Whether `key` can make a snapshot new. The pane draws a probe only while it is stalled
+    /// (`timeout`, `error`), so its status and kill flag count only then. `_PROBE_AT_` moves
+    /// only with the status, and every move the pane draws shows in the status line.
+    fn in_digest(kv: &[(String, String)], key: &str, value: &str) -> bool {
+        if let Some(probe) = key.strip_prefix("SP_PROBE_KILLED_") {
+            let status = format!("_PROBE_STATUS_{probe}");
+            return kv.iter().any(|(k, v)| *k == status && Pane::is_stalled(v));
+        }
+        if key.starts_with("_PROBE_STATUS_") {
+            return Pane::is_stalled(value);
+        }
+        key != PASS_TIME && !key.starts_with("_PROBE_AT_")
+    }
+
+    /// The digest of the keys [`in_digest`] keeps: what makes a snapshot new. A probe moving
+    /// among `ok`, `stale` and `never` leaves it where it was.
     pub fn digest(kv: &[(String, String)]) -> String {
-        let stable: String = kv.iter().filter(|(k, _)| k != PASS_TIME).map(|(k, v)| format!("{k}={v}\n")).collect();
+        let stable: String = kv.iter().filter(|(k, v)| in_digest(kv, k, v)).map(|(k, v)| format!("{k}={v}\n")).collect();
         let d = ring::digest::digest(&ring::digest::SHA256, stable.as_bytes());
         d.as_ref().iter().take(16).map(|b| format!("{b:02x}")).collect()
     }
@@ -553,6 +569,52 @@ pub mod cockpit {
             let base = kv(&[("SP_AT", "10"), ("SP_SWEEP_AGE", "1800000000")]);
             assert_eq!(digest(&base), digest(&kv(&[("SP_AT", "70"), ("SP_SWEEP_AGE", "1800000000")])));
             assert_ne!(digest(&base), digest(&kv(&[("SP_AT", "10"), ("SP_SWEEP_AGE", "1800000060")])));
+        }
+
+        fn drift(status: FragmentState, at: u64, killed: bool, kv: &[(&str, &str)]) -> Snapshot {
+            Snapshot { supervised: true, unpublished: false, fragments: [("cockpit.drift".to_string(), Fragment { killed, ..frag(status, at, kv) })].into() }
+        }
+
+        const DIRTY: &[(&str, &str)] = &[("SP_CHECKOUT_DRIFT", "DIRTY:1")];
+
+        // covers: UC-cockpit-observability-01
+        #[test_id(tknr8sn)]
+        #[test]
+        fn a_probe_going_stale_and_back_with_unchanged_values_publishes_nothing() {
+            let (ok, acts) = decide_tier(&Carry::default(), &drift(FragmentState::Ok, 10, false, DIRTY), "t.publish").unwrap();
+            assert_eq!(acts.len(), 1);
+            let (stale, acts) = decide_tier(&ok, &drift(FragmentState::Stale, 10, true, DIRTY), "t.publish").unwrap();
+            assert!(acts.is_empty(), "{acts:?}");
+            assert_eq!(stale.fragments["cockpit.drift"].status, FragmentState::Stale, "the carry records the move");
+            let (_, acts) = decide_tier(&stale, &drift(FragmentState::Ok, 20, false, DIRTY), "t.publish").unwrap();
+            assert!(acts.is_empty(), "{acts:?}");
+        }
+
+        // covers: UC-cockpit-observability-01
+        #[test_id(tjiozhd)]
+        #[test]
+        fn a_probe_entering_or_leaving_a_stalled_status_publishes_with_its_status_keys() {
+            for stalled in [FragmentState::Timeout, FragmentState::Error] {
+                let (ok, _) = decide_tier(&Carry::default(), &drift(FragmentState::Ok, 10, false, DIRTY), "t.publish").unwrap();
+                let (out, acts) = decide_tier(&ok, &drift(stalled, 15, true, &[]), "t.publish").unwrap();
+                assert_eq!(acts.len(), 1, "{stalled:?}");
+                assert!(acts[0].input.contains(&format!("_PROBE_STATUS_drift={}\nSP_PROBE_KILLED_drift=1\n", stalled.word())), "{}", acts[0].input);
+                let (_, acts) = decide_tier(&out, &drift(FragmentState::Ok, 20, false, DIRTY), "t.publish").unwrap();
+                assert_eq!(acts.len(), 1, "leaving {stalled:?}");
+            }
+        }
+
+        // covers: UC-cockpit-observability-01
+        #[test_id(tcnj3h9)]
+        #[test]
+        fn the_digest_sees_a_probes_status_and_kill_flag_only_while_it_is_stalled() {
+            let of = |status: &str, killed: &str| digest(&[("_PROBE_STATUS_p".to_string(), status.to_string()), ("SP_PROBE_KILLED_p".to_string(), killed.to_string())]);
+            assert_ne!(of("timeout", "0"), of("timeout", "1"));
+            assert_ne!(of("error", "0"), of("error", "1"));
+            assert_ne!(of("timeout", "1"), of("error", "1"));
+            assert_ne!(of("timeout", "1"), of("ok", "1"));
+            assert_eq!(of("ok", "0"), of("stale", "1"));
+            assert_eq!(of("ok", "0"), of("never", "1"));
         }
 
         // covers: UC-cockpit-observability-01
