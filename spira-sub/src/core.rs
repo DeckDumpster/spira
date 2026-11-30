@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use ports::Clock;
 use serde::{Deserialize, Serialize};
@@ -222,7 +223,17 @@ pub struct Core {
     pub(crate) topics: Vec<TopicRow>,
     /// Whether the latest read of the record succeeded.
     record_read: bool,
+    /// Per `publisher/<name>` that is gone, when that was first heard.
+    goings: BTreeMap<String, Going>,
+    gone_grace_ms: u64,
     ledger: Ledger,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Going {
+    heard_ms: u64,
+    /// The due step has told it; later readers and subscriptions hear it from [`tell_all_gone`].
+    told: bool,
 }
 
 fn is_gone(value: &Value) -> bool {
@@ -483,19 +494,23 @@ fn tell_back(subs: &mut [Sub], topic: &str, value: &Value, now: u64, mode: Mode,
     say_presence(ledger, mode, now, seq, blinds, topic, value, out);
 }
 
-/// [`tell_gone`] for each publisher known to be gone.
-fn tell_all_gone(subs: &mut [Sub], publishers: &BTreeMap<String, Value>, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
-    for (topic, value) in publishers.iter().filter(|(_, v)| is_gone(v)) {
-        tell_gone(subs, topic, value, record, now, mode, ledger, out);
+/// [`tell_gone`] for each publisher gone for at least the grace.
+#[allow(clippy::too_many_arguments)]
+fn tell_all_gone(subs: &mut [Sub], publishers: &BTreeMap<String, Value>, goings: &BTreeMap<String, Going>, grace_ms: u64, record: &[TopicRow], now: u64, mode: Mode, ledger: &mut Ledger, out: &mut Out) {
+    for (topic, _) in goings.iter().filter(|(_, going)| going.heard_ms.saturating_add(grace_ms) <= now) {
+        if let Some(value) = publishers.get(topic) {
+            tell_gone(subs, topic, value, record, now, mode, ledger, out);
+        }
     }
 }
 
 impl Core {
-    pub fn new(clock: Arc<dyn Clock>, saved: Saved) -> Core {
+    /// `gone_grace` is how long a publisher must stay gone before any subscription is told.
+    pub fn new(clock: Arc<dyn Clock>, saved: Saved, gone_grace: Duration) -> Core {
         let subs = saved.subs.into_iter().map(Sub::new).collect();
         // Seqs start at the clock, so a transcript row from an earlier `run` names none of ours.
         let ledger = Ledger { last: clock.now_ms(), ..Ledger::default() };
-        Core { clock, next: saved.next.max(1), session: saved.session, subs, unrepeated: saved.unrepeated, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, ledger }
+        Core { clock, next: saved.next.max(1), session: saved.session, subs, unrepeated: saved.unrepeated, current: BTreeMap::new(), heard: BTreeSet::new(), publishers: BTreeMap::new(), echoes: Default::default(), topics: Vec::new(), record_read: false, goings: BTreeMap::new(), gone_grace_ms: u64::try_from(gone_grace.as_millis()).unwrap_or(u64::MAX), ledger }
     }
 
     /// A copy for a reader that spends nothing, to be driven in [`Mode::Spending`]: what it
@@ -537,7 +552,7 @@ impl Core {
     pub fn gone_notices(&mut self, mode: Mode) -> Out {
         let mut out = Out::default();
         let now = self.now_ms();
-        tell_all_gone(&mut self.subs, &self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
+        tell_all_gone(&mut self.subs, &self.publishers, &self.goings, self.gone_grace_ms, &self.topics, now, mode, &mut self.ledger, &mut out);
         out
     }
 
@@ -545,6 +560,7 @@ impl Core {
     /// holds nothing about a publisher that does not come back.
     pub fn reconnected(&mut self) {
         self.publishers.clear();
+        self.goings.clear();
         self.heard.clear();
     }
 
@@ -611,7 +627,7 @@ impl Core {
         let mut out = Out { changed: true, warning, ..Out::default() };
         let now = self.now_ms();
         let just_pushed = self.subs.len() - 1;
-        tell_all_gone(&mut self.subs[just_pushed..], &self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
+        tell_all_gone(&mut self.subs[just_pushed..], &self.publishers, &self.goings, self.gone_grace_ms, &self.topics, now, mode, &mut self.ledger, &mut out);
         self.subs.last_mut().expect("just pushed").entry.batch_s = batch_s;
         Ok((id, out))
     }
@@ -713,6 +729,7 @@ impl Core {
             self.heard.remove(topic);
             self.current.remove(topic);
             self.publishers.remove(topic);
+            self.goings.remove(topic);
             self.subs.iter_mut().for_each(|s| s.cleared(topic, &mut out));
             return out;
         }
@@ -733,8 +750,10 @@ impl Core {
         let now = self.now_ms();
         if liveness {
             if is_gone(&value) {
-                tell_gone(&mut self.subs, topic, &value, &self.topics, now, mode, &mut self.ledger, &mut out);
+                // Told by the due step, if still gone then. A repeat keeps the first instant.
+                self.goings.entry(topic.to_string()).or_insert(Going { heard_ms: now, told: false });
             } else {
+                self.goings.remove(topic);
                 tell_back(&mut self.subs, topic, &value, now, mode, &mut self.ledger, &mut out);
             }
         }
@@ -781,7 +800,7 @@ impl Core {
     pub fn attach(&mut self, mode: Mode) -> Out {
         let mut out = Out::default();
         let now = self.now_ms();
-        tell_all_gone(&mut self.subs, &self.publishers, &self.topics, now, mode, &mut self.ledger, &mut out);
+        tell_all_gone(&mut self.subs, &self.publishers, &self.goings, self.gone_grace_ms, &self.topics, now, mode, &mut self.ledger, &mut out);
         for (topic, value) in self.publishers.iter().filter(|(_, v)| !is_gone(v)) {
             tell_back(&mut self.subs, topic, value, now, mode, &mut self.ledger, &mut out);
         }
@@ -818,14 +837,26 @@ impl Core {
         out
     }
 
-    /// When the earliest timer or batch is due.
+    /// When the earliest timer, batch or untold going is due.
     pub fn next_due_ms(&self) -> Option<u64> {
         // A fired timer awaiting its ack stays in the set, and must not be woken for again.
-        self.subs.iter().flat_map(|s| [s.entry.at_ms.filter(|_| s.spent_by.is_none()), s.due_ms]).flatten().min()
+        let subs = self.subs.iter().flat_map(|s| [s.entry.at_ms.filter(|_| s.spent_by.is_none()), s.due_ms]).flatten();
+        let goings = self.goings.values().filter(|g| !g.told).map(|g| g.heard_ms.saturating_add(self.gone_grace_ms));
+        subs.chain(goings).min()
     }
 
-    /// Delivers every due batch as one delivery, unless there is [`Mode::Nobody`], whose batch
-    /// goes on gathering. A value back to what was last delivered is left out. What a
+    /// Tells each going whose grace has just run out.
+    fn tell_due_goings(&mut self, now: u64, mode: Mode, out: &mut Out) {
+        for (topic, going) in self.goings.iter_mut().filter(|(_, g)| !g.told && g.heard_ms.saturating_add(self.gone_grace_ms) <= now) {
+            going.told = true;
+            if let Some(value) = self.publishers.get(topic) {
+                tell_gone(&mut self.subs, topic, value, &self.topics, now, mode, &mut self.ledger, out);
+            }
+        }
+    }
+
+    /// Delivers every due going, then every due batch as one delivery, unless there is
+    /// [`Mode::Nobody`], for which a going stays owed and a batch goes on gathering. A value back to what was last delivered is left out. What a
     /// subscription since set to at once still holds goes as ordinary lines.
     pub fn flush_due(&mut self, mode: Mode) -> Out {
         let mut out = Out::default();
@@ -833,7 +864,8 @@ impl Core {
             return out;
         }
         let now = self.now_ms();
-        // First what no longer batches: its lines go ahead of the batch, so are numbered first.
+        self.tell_due_goings(now, mode, &mut out);
+        // Then what no longer batches: its lines go ahead of the batch, so are numbered first.
         for sub in self.subs.iter_mut().filter(|s| s.entry.batch_s.is_none() && s.due_ms.is_some_and(|due| due <= now)) {
             for (topic, (value, state)) in sub.take_pending() {
                 let seq = self.ledger.next();
@@ -983,8 +1015,10 @@ mod tests {
         ]
     }
 
+    const GRACE: Duration = Duration::from_secs(60);
+
     fn recorded(clock: &VirtualClock, saved: Saved) -> Core {
-        let mut c = Core::new(Arc::new(clock.clone()), saved);
+        let mut c = Core::new(Arc::new(clock.clone()), saved, GRACE);
         c.set_topics(record());
         c
     }
@@ -1036,11 +1070,12 @@ mod tests {
     #[test]
     fn a_resident_named_by_the_record_going_follows_its_familys_last_value() {
         let clock = VirtualClock::new(1_000_000);
-        let mut c = Core::new(Arc::new(clock), Saved::default());
+        let mut c = Core::new(Arc::new(clock.clone()), Saved::default(), GRACE);
         c.add("bead/+/state", "", false, Mode::Spending).unwrap();
         assert_eq!(say(&mut c, "bead/sp-a/state", json!({"state": "WORKING"})).lines, ["[sub:s1] bead/sp-a/state state=WORKING"]);
         assert!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines.is_empty(), "no record, no resident");
         c.set_topics(vec![row("bead/+/state", &["lc-serve"])]);
+        clock.advance(60_000);
         assert_eq!(c.gone_notices(Mode::Spending).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
         assert!(c.gone_notices(Mode::Spending).lines.is_empty(), "told once");
     }
@@ -1050,11 +1085,11 @@ mod tests {
     fn a_publisher_back_up_before_the_record_is_read_makes_its_next_going_news() {
         let (mut before, clock) = core();
         before.add("bead/+/state", "", false, Mode::Spending).unwrap();
-        assert_eq!(say(&mut before, "publisher/lc-serve", json!({"state": "gone"})).lines.len(), 1, "positive control");
-        let mut c = Core::new(Arc::new(clock), before.saved());
+        assert_eq!(outlasted(&mut before, &clock, "publisher/lc-serve", Mode::Spending).lines.len(), 1, "positive control");
+        let mut c = Core::new(Arc::new(clock.clone()), before.saved(), GRACE);
         say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 2}));
         c.set_topics(record());
-        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
+        assert_eq!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
     }
 
     #[test_id(ts3ekw7)]
@@ -1190,33 +1225,33 @@ mod tests {
     #[test_id(t9eqtde)]
     #[test]
     fn a_resident_publisher_going_is_told_to_its_familys_subscriptions_once_per_going() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("bead/+/state", "n", true, Mode::Spending).unwrap();
         c.add("release/active", "", false, Mode::Spending).unwrap();
-        let gone = json!({"state": "gone"});
-        let first = say(&mut c, "publisher/lc-serve", gone.clone());
+        let first = outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending);
         assert_eq!(first.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
         assert_eq!(c.len(), 2, "a notice does not spend --once");
-        assert!(say(&mut c, "publisher/lc-serve", gone.clone()).lines.is_empty());
+        assert!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines.is_empty());
         assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "up", "since_ms": 1})).lines, ["[publisher] publisher/lc-serve state=up since_ms=1 — blinds s1"]);
-        assert_eq!(say(&mut c, "publisher/lc-serve", gone.clone()).lines.len(), 1);
-        assert!(say(&mut c, "publisher/queue", gone).lines.is_empty(), "a publisher that exits after each message is not news");
+        assert_eq!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines.len(), 1);
+        assert!(outlasted(&mut c, &clock, "publisher/queue", Mode::Spending).lines.is_empty(), "a publisher that exits after each message is not news");
     }
 
     #[test_id(telhlp2)]
     #[test]
     fn host_pressure_subscribers_are_told_that_watchtower_went() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("host/pressure", "n", false, Mode::Spending).unwrap();
-        let out = say(&mut c, "publisher/watchtower", json!({"state": "gone"}));
+        let out = outlasted(&mut c, &clock, "publisher/watchtower", Mode::Spending);
         assert_eq!(out.lines, ["[publisher] publisher/watchtower state=gone — blinds s1"]);
     }
 
     #[test_id(twwgm2e)]
     #[test]
     fn a_subscription_added_after_the_publisher_went_is_told_at_once() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         say(&mut c, "publisher/lc-serve", json!({"state": "gone"}));
+        clock.advance(60_000);
         let (_, out) = c.add("bead/sp-a/state", "", false, Mode::Spending).unwrap();
         assert_eq!(out.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
     }
@@ -1409,9 +1444,9 @@ mod tests {
     #[test_id(tdnhxi4)]
     #[test]
     fn a_publisher_going_is_told_to_a_batched_subscription_at_once() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         batched(&mut c, "bead/+/state");
-        assert_eq!(say(&mut c, "publisher/lc-serve", json!({"state": "gone"})).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
+        assert_eq!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines, ["[publisher] publisher/lc-serve state=gone — blinds s1"]);
     }
 
     #[test_id(trisuar)]
@@ -1441,7 +1476,7 @@ mod tests {
         assert!(say(&mut c, "release/active", json!({"release": "SECRET"})).changed, "what was given must be written");
         let text = serde_json::to_string(&c.saved()).unwrap();
         assert!(!text.contains("SECRET"), "{text}");
-        let mut again = Core::new(Arc::new(clock), serde_json::from_str(&text).unwrap());
+        let mut again = Core::new(Arc::new(clock), serde_json::from_str(&text).unwrap(), GRACE);
         assert!(again.message("release/active", br#"{"release":"SECRET"}"#, true, Mode::Nobody).lines.is_empty());
         assert!(again.attach(Mode::Spending).lines.is_empty());
         assert_eq!(say(&mut again, "release/active", json!({"release": "r2"})).lines.len(), 1);
@@ -1451,7 +1486,7 @@ mod tests {
     #[test]
     fn an_old_set_file_loads_as_delivered_at_once() {
         let saved: Saved = serde_json::from_str(r#"{"next":2,"subs":[{"id":"s1","filter":"release/active","note":"","once":false}]}"#).unwrap();
-        let mut c = Core::new(Arc::new(VirtualClock::new(0)), saved);
+        let mut c = Core::new(Arc::new(VirtualClock::new(0)), saved, GRACE);
         assert_eq!(say(&mut c, "release/active", json!({"release": "r1"})).lines.len(), 1);
     }
 
@@ -1484,6 +1519,10 @@ mod tests {
         for want in ["s1 bead/+/state", "once", "fired 2m ago", "fired never", "lc-serve up", "on demand", "s3 at 1970-01-01T00:16:41Z"] {
             assert!(screen.contains(want), "{want}: {screen}");
         }
+        say(&mut c, "publisher/lc-serve", gone());
+        clock.advance(1_000);
+        let screen = c.list("concierge", true, 1, ReadingState::Gone);
+        assert!(screen.contains("lc-serve gone"), "listed as gone at once: {screen}");
     }
 
     #[test_id(tzpz0yg)]
@@ -1906,18 +1945,18 @@ mod tests {
     #[test_id(t4lsbmk)]
     #[test]
     fn a_going_is_one_presence_line_naming_every_subscription_it_blinds_and_no_note() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("bead/sp-amrtoc/state", "n", false, Mode::Spending).unwrap();
-        let lines = say(&mut c, "publisher/lc-serve", gone()).lines;
+        let lines = outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines;
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("[publisher] publisher/lc-serve state=gone") && lines[0].contains("s1"), "{lines:?}");
         assert!(!lines[0].contains("[sub:s1]") && !lines[0].contains("— n"), "{lines:?}");
 
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("bead/sp-amrtoc/state", "n", false, Mode::Spending).unwrap();
         c.add("release/active", "", false, Mode::Spending).unwrap();
         batched(&mut c, "bead/+/state");
-        let out = say(&mut c, "publisher/lc-serve", gone());
+        let out = outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending);
         assert_eq!(out.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1 s3"]);
         assert_eq!(out.receipts[0].subs, ["s1", "s3"]);
     }
@@ -1925,10 +1964,11 @@ mod tests {
     #[test_id(t6bpwj5)]
     #[test]
     fn an_attach_tells_one_line_per_going_to_all_it_blinds() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("bead/+/state", "", false, Mode::Nobody).unwrap();
         c.add("bead/sp-a/state", "", false, Mode::Nobody).unwrap();
         c.message("publisher/lc-serve", br#"{"state":"gone"}"#, true, Mode::Nobody);
+        clock.advance(60_000);
         let out = c.attach(Mode::Spending);
         assert_eq!(out.lines, ["[publisher] publisher/lc-serve state=gone — blinds s1 s2"]);
         assert_eq!(out.owed.total(), 1, "one line is one value replayed");
@@ -1938,10 +1978,10 @@ mod tests {
     #[test_id(t1i6uoi)]
     #[test]
     fn the_return_of_a_publisher_whose_going_was_told_is_said_once() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("bead/+/state", "n", false, Mode::Spending).unwrap();
         assert!(say(&mut c, "publisher/lc-serve", up()).lines.is_empty(), "no going was told");
-        say(&mut c, "publisher/lc-serve", gone());
+        assert_eq!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Spending).lines.len(), 1);
         let back = say(&mut c, "publisher/lc-serve", up());
         assert_eq!(back.lines.len(), 1, "{back:?}");
         assert!(back.lines[0].starts_with("[publisher] publisher/lc-serve state=up") && back.changed, "{back:?}");
@@ -1954,7 +1994,7 @@ mod tests {
     fn a_return_heard_with_no_reader_is_told_to_the_next_one_even_after_a_restart() {
         let (mut before, clock) = core();
         before.add("bead/+/state", "", false, Mode::Spending).unwrap();
-        say(&mut before, "publisher/lc-serve", gone());
+        assert_eq!(outlasted(&mut before, &clock, "publisher/lc-serve", Mode::Spending).lines.len(), 1);
         let mut c = recorded(&clock, before.saved());
         assert!(c.message("publisher/lc-serve", br#"{"state":"up","since_ms":1}"#, true, Mode::Nobody).lines.is_empty());
         assert_eq!(c.attach(Mode::Spending).lines, ["[publisher] publisher/lc-serve state=up since_ms=1 — blinds s1"]);
@@ -1964,10 +2004,10 @@ mod tests {
     #[test_id(tc0yi1v)]
     #[test]
     fn a_shared_presence_line_is_given_to_all_it_names_by_its_one_ack() {
-        let (mut c, _) = core();
+        let (mut c, clock) = core();
         c.add("bead/+/state", "", true, Mode::Acking).unwrap();
         c.add("bead/sp-a/state", "", false, Mode::Acking).unwrap();
-        let sent = say_acking(&mut c, "publisher/lc-serve", gone());
+        let sent = outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Acking);
         assert!(c.saved().subs.iter().all(|s| s.delivered.is_empty()));
         c.ack(only_seq(&sent));
         assert_eq!(c.len(), 2, "a notice does not spend --once");
@@ -2006,9 +2046,9 @@ mod tests {
     #[test]
     fn an_unacked_return_is_said_again_and_a_going_while_it_is_unacked_is_news() {
         for gone_acked in [true, false] {
-            let (mut c, _) = core();
+            let (mut c, clock) = core();
             c.add("bead/+/state", "", false, Mode::Acking).unwrap();
-            let went = say_acking(&mut c, "publisher/lc-serve", gone());
+            let went = outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Acking);
             if gone_acked {
                 c.ack(only_seq(&went));
             }
@@ -2020,7 +2060,7 @@ mod tests {
             let again = c.attach(Mode::Acking);
             assert_eq!(again.lines, back.lines, "gone acked: {gone_acked}");
 
-            assert_eq!(say_acking(&mut c, "publisher/lc-serve", gone()).lines, went.lines, "a new going");
+            assert_eq!(outlasted(&mut c, &clock, "publisher/lc-serve", Mode::Acking).lines, went.lines, "a new going");
             c.ack(only_seq(&again));
             c.released();
             assert!(c.attach(Mode::Acking).lines == went.lines, "the older return's ack takes nothing from the new going");
@@ -2030,5 +2070,91 @@ mod tests {
             c.released();
             assert!(c.attach(Mode::Acking).lines.is_empty() && c.saved().subs[0].delivered.is_empty());
         }
+    }
+
+    fn lc_gone_line() -> &'static str {
+        "[publisher] publisher/lc-serve state=gone — blinds s1"
+    }
+
+    /// Past the grace the tests' core is built with, then the due step.
+    fn after_grace(c: &mut Core, clock: &VirtualClock, mode: Mode) -> Out {
+        clock.advance(60_000);
+        c.flush_due(mode)
+    }
+
+    /// A going said and then outlasted; what the due step says of it.
+    fn outlasted(c: &mut Core, clock: &VirtualClock, topic: &str, mode: Mode) -> Out {
+        assert!(c.message(topic, gone().to_string().as_bytes(), true, mode).lines.is_empty(), "not before the grace");
+        after_grace(c, clock, mode)
+    }
+
+    #[test_id(t5iql5n)]
+    #[test]
+    fn a_restart_inside_the_grace_tells_nothing() {
+        let (mut c, clock) = core();
+        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        assert!(say(&mut c, "publisher/lc-serve", gone()).lines.is_empty());
+        clock.advance(5_000);
+        assert!(c.gone_notices(Mode::Spending).lines.is_empty());
+        assert!(c.flush_due(Mode::Spending).lines.is_empty());
+        assert!(say(&mut c, "publisher/lc-serve", up()).lines.is_empty(), "no going was told");
+        assert_eq!(c.next_due_ms(), None);
+        assert!(after_grace(&mut c, &clock, Mode::Spending).lines.is_empty());
+    }
+
+    #[test_id(tq09665)]
+    #[test]
+    fn an_outage_past_the_grace_is_told_once_and_its_return_once() {
+        let (mut c, clock) = core();
+        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        let went_ms = clock.now_ms();
+        assert!(say(&mut c, "publisher/lc-serve", gone()).lines.is_empty());
+        clock.advance(59_000);
+        assert!(c.flush_due(Mode::Spending).lines.is_empty());
+        assert!(c.gone_notices(Mode::Spending).lines.is_empty());
+        assert!(c.next_due_ms().is_some_and(|due| due <= went_ms + 60_000), "{:?}", c.next_due_ms());
+        clock.advance(1_000);
+        assert_eq!(c.flush_due(Mode::Spending).lines, [lc_gone_line()]);
+        assert_eq!(c.next_due_ms(), None, "the timer thread would spin on it");
+        assert!(c.flush_due(Mode::Spending).lines.is_empty());
+        clock.advance(30_000);
+        assert_eq!(say(&mut c, "publisher/lc-serve", up()).lines, ["[publisher] publisher/lc-serve state=up since_ms=1 — blinds s1"]);
+        assert!(say(&mut c, "publisher/lc-serve", up()).lines.is_empty());
+    }
+
+    #[test_id(t4yhird)]
+    #[test]
+    fn a_going_said_again_does_not_restart_its_grace() {
+        let (mut c, clock) = core();
+        c.add("bead/+/state", "", false, Mode::Spending).unwrap();
+        say(&mut c, "publisher/lc-serve", gone());
+        clock.advance(59_000);
+        say(&mut c, "publisher/lc-serve", gone());
+        clock.advance(1_000);
+        assert_eq!(c.flush_due(Mode::Spending).lines, [lc_gone_line()]);
+    }
+
+    #[test_id(tkrgr5v)]
+    #[test]
+    fn a_going_that_outlasts_the_grace_with_no_reader_is_owed_to_the_next_one() {
+        let (mut c, clock) = core();
+        c.add("bead/+/state", "", false, Mode::Nobody).unwrap();
+        c.message("publisher/lc-serve", br#"{"state":"gone"}"#, true, Mode::Nobody);
+        assert!(after_grace(&mut c, &clock, Mode::Nobody).lines.is_empty());
+        assert_eq!(c.attach(Mode::Spending).lines, [lc_gone_line()]);
+    }
+
+    #[test_id(tr9x5kj)]
+    #[test]
+    fn a_reattach_mid_restart_replays_nothing() {
+        let (mut c, clock) = core();
+        c.add("bead/+/state", "", false, Mode::Acking).unwrap();
+        assert!(say_acking(&mut c, "publisher/lc-serve", gone()).lines.is_empty());
+        c.released();
+        clock.advance(5_000);
+        assert!(c.attach(Mode::Acking).lines.is_empty());
+        clock.advance(3_000);
+        assert!(say_acking(&mut c, "publisher/lc-serve", up()).lines.is_empty());
+        assert!(after_grace(&mut c, &clock, Mode::Acking).lines.is_empty());
     }
 }
