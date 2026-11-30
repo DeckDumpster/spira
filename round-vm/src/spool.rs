@@ -109,7 +109,7 @@ rm -rf "$SPIRA_BATCH_RESULTS"; mkdir -p "$SPIRA_BATCH_RESULTS"
 # path-ok: the round's own testenv, built on this VM from the round tree by the corpus run
 tenv="$HOME/round-work/target/release/testenv"
 set +e
-"#, crate::run::unit_env_fn!(), r#"# suites= names packages, or package=test for a failing test: the run is then those tests alone,
+"#, crate::run::round_copy_fn!(), crate::run::unit_env_fn!(), r#"# suites= names packages, or package=test for a failing test: the run is then those tests alone,
 # unless a package is named bare, which keeps every test of the packages named.
 scope_of() {
     scope="--workspace"; filters=""
@@ -150,7 +150,8 @@ unit)
     scope_of unit
     [ -f "$HOME/round-nextest.toml" ] || { echo "round-vm: no round-nextest.toml on this VM: the round's unit tier has not run here" >&2; exit 2; }
     mkdir -p "$HOME/attr-target"
-    CARGO_TARGET_DIR="$HOME/attr-target" test_env "#, spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"), r#" $filters 2>&1 | tee "$SPIRA_BATCH_RESULTS/unit-tests.out" >&2
+    : > "$SPIRA_BATCH_RESULTS/unit-tests.out"
+    CARGO_TARGET_DIR="$HOME/attr-target" test_env "#, spira_config::unit_tier_unit!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"), r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/unit-tests.out" >&2
     rc=${PIPESTATUS[0]}
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/unit-tests.result"; exit 5; fi
@@ -172,7 +173,8 @@ integration)
         fi
     fi
     mkdir -p "$HOME/attr-target"
-    CARGO_TARGET_DIR="$HOME/attr-target" test_env "#, spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"), r#" $filters 2>&1 | tee "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
+    : > "$SPIRA_BATCH_RESULTS/integration-tests.out"
+    CARGO_TARGET_DIR="$HOME/attr-target" test_env "#, spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "$scope"), r#" $filters 2>&1 | round_copy "$SPIRA_BATCH_RESULTS/integration-tests.out" >&2
     rc=${PIPESTATUS[0]}
     cd "$HOME" && rm -rf "$d"
     if [ "$rc" -eq 100 ] || [ "$rc" -eq 101 ]; then echo "red 0 0 - - - $rc" > "$SPIRA_BATCH_RESULTS/integration-tests.result"; exit 5; fi

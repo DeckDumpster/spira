@@ -59,6 +59,7 @@ struct Knobs {
     restored: u64,
     assemble: u64,
     real_assemble_sleep: u64,
+    mktemp_fails: bool,
 }
 
 const DRILL_OUT: &str = "sqlite-checkpoint: /x/control.db: 482 passes\ndrill ok: snapshot at 0, restored through 6, 6 keys compared";
@@ -76,6 +77,9 @@ fn drill_with(args: &str, restored: &str, contains: &str, contains_err: &str, he
     }
     for n in ["dolt", "spira-lc"] {
         testkit::write_exe(d.join("bin").join(n), STUBS);
+    }
+    if knobs.mktemp_fails {
+        testkit::write_exe(d.join("bin/mktemp"), "#!/bin/sh\nexit 1\n");
     }
     std::fs::write(d.join("run/lc-backup.alpha.ok"), "1 hhhh -\n").unwrap();
     let manifest = d.join("20261120T164737186Z-hhhh");
@@ -233,7 +237,7 @@ fn the_control_verdict_keeps_the_drill_ok_line_and_its_seconds() {
 #[test_id(tjruezk)]
 #[test]
 fn a_phase_clock_counts_the_seconds_the_phase_took() {
-    let knobs = Knobs { restore: 3, live: 2, restored: 1, assemble: 0, real_assemble_sleep: 1 };
+    let knobs = Knobs { restore: 3, live: 2, restored: 1, assemble: 0, real_assemble_sleep: 1, mktemp_fails: false };
     let r = drill_with("--db alpha", "hhhh", "1", "", "", "", DRILL_OUT, &knobs);
     assert_eq!(r.code, Some(0), "{}", r.out);
     let want = "quiet wait 0s, lock wait 0s, assemble 0s, restore 3s, head check 0s, live counts 2s, restored counts 1s";
@@ -247,6 +251,17 @@ fn a_control_drill_without_a_drill_ok_line_fails_rather_than_passing_on_another_
     assert_eq!(r.code, Some(1), "{}", r.out);
     assert!(r.control.starts_with("lc-backup: drill: control: admin-drill printed no drill ok: line"), "{}", r.control);
     assert!(seconds_of(&r.control, "admin-drill"), "{}", r.control);
+}
+
+#[test_id(tqb0pe5)]
+#[test]
+fn a_control_drill_with_no_scratch_dir_says_so_in_its_verdict_and_on_stderr() {
+    let knobs = Knobs { mktemp_fails: true, ..Default::default() };
+    let r = drill_with("--db control", "hhhh", "1", "", "", "", DRILL_OUT, &knobs);
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    let want = "lc-backup: drill: control: cannot make a scratch dir under ";
+    assert!(r.control.starts_with(want) && r.control.ends_with("scratch\n"), "{}", r.control);
+    assert!(r.out.contains(&r.control), "{}", r.out);
 }
 
 const REGISTRY_STUBS: &str = r#"#!/bin/bash

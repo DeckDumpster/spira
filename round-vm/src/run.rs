@@ -310,6 +310,33 @@ macro_rules! phase_stamp_fn {
     };
 }
 
+/// What every VM script copies and logs with. A copier that exits or fails would hand its producer a
+/// broken pipe and change the producer's status, so `round_copy` reads to EOF and exits 0 whatever
+/// its outputs do. `log_line` ignores SIGPIPE: a gone stderr copier must not end the script.
+macro_rules! round_copy_fn {
+    () => {
+        r#"round_copy() (
+    trap '' PIPE
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" 2>/dev/null || true
+        for file; do { printf '%s\n' "$line" >> "$file"; } 2>/dev/null || true; done
+    done
+    return 0
+)
+log_line() {
+    printf '%s\n' "$2" >> "$1"
+    trap '' PIPE
+    printf '%s\n' "$2" >&2 || true
+    trap - PIPE
+}
+"#
+    };
+}
+pub(crate) use round_copy_fn;
+
+#[cfg(test)]
+pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
+
 /// The VM side of a round for a registered repository that is not the harness: clone the round's
 /// tree and run the repository's own CI entry point (`${14}`) in its declared image (`${21}`). Its exit status is the one verdict,
 /// written as `ci.result`, so the round covers what CI covers by construction. An entry that runs past the
@@ -321,7 +348,7 @@ host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" ent
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/"#, crate::entry_cid_file!(), r#"
-exec 2> >(tee ~/round-setup.log >&2)
+"#, round_copy_fn!(), r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
 res="$HOME/round-work/.runtime/spira/batch-results"
 mkdir -p "$res"
@@ -355,7 +382,8 @@ fi
 phase entry
 t0=$(date +%s)
 rc=0
-timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | tee "$res/ci.out" || rc=${PIPESTATUS[0]}
+: > "$res/ci.out"
+timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
@@ -370,7 +398,7 @@ if [ "$rc" -eq 125 ]; then
     exit 3
 fi
 if [ "$rc" -eq 0 ]; then status=ok; else status=red; fi
-printf 'round-vm: ci_entry exited %s\n' "$rc" | tee -a "$res/ci.out"
+log_line "$res/ci.out" "round-vm: ci_entry exited $rc"
 printf '%s %s %s - - - %s\n' "$status" 1 "$(( $(date +%s) - t0 ))" "$rc" > "$res/ci.result"
 [ "$rc" -eq 0 ]
 "#);
@@ -417,17 +445,17 @@ deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
-exec > >(tee -a ~/round-script.log)
-script_out_tee=${!:-}
-exec 2> >(tee -a ~/round-script.log ~/round-setup.log >&2)
-script_err_tee=${!:-}
+"#, round_copy_fn!(), r#"exec > >(round_copy ~/round-script.log)
+script_out_copy=${!:-}
+exec 2> >(round_copy ~/round-script.log ~/round-setup.log >&2)
+script_err_copy=${!:-}
 # Every exit leaves its phase and the script's log in the results, where the host names a pass
 # that ended with no verdict from them (round-phase: the first phase that failed, else the last).
-round_phase=start fault_phase="" fault_rc="" err_rc="" err_line="" err_cmd=""
+round_phase=start fault_phase="" fault_rc="" err_rc="" err_line="" err_cmd="" dead_copiers=""
 round_marker() {
     local rc="$1" at="" out="$HOME/round-work/.runtime/spira/batch-results"
     [ -z "$err_line" ] || [ "$err_rc" != "$rc" ] || [ -n "$fault_phase" ] || at=" line=$err_line cmd=$err_cmd"
-    { mkdir -p "$out" && printf 'phase=%s rc=%s%s\n' "${fault_phase:-$round_phase}" "${fault_rc:-$rc}" "$at" > "$out/round-phase"; } 2>/dev/null || true
+    { mkdir -p "$out" && printf 'phase=%s rc=%s%s%s\n' "${fault_phase:-$round_phase}" "${fault_rc:-$rc}" "${dead_copiers:+ copier=dead:$dead_copiers}" "$at" > "$out/round-phase"; } 2>/dev/null || true
 }
 round_err() {
     err_rc=$1 err_line=$2 err_cmd=${3//$'\n'/ }
@@ -445,13 +473,16 @@ round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
     trap - EXIT
     phase_stamp end
+    # A copier lives until its input closes, so one already gone died before the script ended.
+    [ -z "$script_out_copy" ] || kill -0 "$script_out_copy" 2>/dev/null || dead_copiers=stdout
+    [ -z "$script_err_copy" ] || kill -0 "$script_err_copy" 2>/dev/null || dead_copiers="${dead_copiers:+$dead_copiers,}stderr"
     exec >&- 2>&-
     for i in {1..20}; do
-        { [ -n "$script_out_tee" ] && kill -0 "$script_out_tee" 2>/dev/null; } || { [ -n "$script_err_tee" ] && kill -0 "$script_err_tee" 2>/dev/null; } || break
+        { [ -n "$script_out_copy" ] && kill -0 "$script_out_copy" 2>/dev/null; } || { [ -n "$script_err_copy" ] && kill -0 "$script_err_copy" 2>/dev/null; } || break
         sleep 0.1
     done
-    { mkdir -p "$dir" && cp -f ~/round-script.log "$dir/round-script.log" \
-        && round_marker "$rc"; } 2>/dev/null || true
+    { mkdir -p "$dir" && cp -f ~/round-script.log "$dir/round-script.log"; } 2>/dev/null || true
+    round_marker "$rc"
     # The round's own cache server ends with the round: nothing of a pass outlives it.
     if [ -n "${SCCACHE_SERVER_PORT:-}" ] && [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true; fi
     exit "$rc"
@@ -505,7 +536,7 @@ fs_line() {
         path="(no path named)"
     elif used="$(df -B1 --output=used "$path" 2>/dev/null | tail -n1 | tr -d ' ')"; then :; fi
     case "$used" in ''|*[!0-9]*) used=unread ;; esac
-    echo "round-vm: DISK $phase $label $used $path" | tee -a "$disk_out" >&2
+    log_line "$disk_out" "round-vm: DISK $phase $label $used $path"
 }
 own_dirs() {
     local phase="$1" label path bytes
@@ -523,7 +554,7 @@ own_dirs() {
             path="$path (du could not read all of it: a lower bound)"
         fi
         case "$bytes" in ''|*[!0-9]*) bytes=unread ;; esac
-        echo "round-vm: DISK $phase $label $bytes $path" | tee -a "$disk_out" >&2
+        log_line "$disk_out" "round-vm: DISK $phase $label $bytes $path"
     done
 }
 disk_walks=()
@@ -537,7 +568,7 @@ disk_report() {
     fs_line "$phase" fs-nix /nix
     total="$(fs_used)"
     case "$total" in ''|*[!0-9]*) total=unread ;; esac
-    echo "round-vm: DISK $phase total $total -" | tee -a "$disk_out" >&2
+    log_line "$disk_out" "round-vm: DISK $phase total $total -"
     own_dirs "$phase" & disk_walks+=($!)
 }
 # The phase reports see only their instants; per-suite scratch rises and is cleaned between them.
@@ -826,7 +857,7 @@ test_phase_bound() {
     while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done
     kill -0 "$pid" 2>/dev/null || return 0
     running="$(last_binary "$log")"
-    echo "round-vm: $label: HUNG guard=$guard elapsed=${secs}s; binary=${running:-none-started}; killed" | tee -a "$hung" >&2
+    log_line "$hung" "round-vm: $label: HUNG guard=$guard elapsed=${secs}s; binary=${running:-none-started}; killed"
     pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null
     return 0
 }
@@ -1158,7 +1189,7 @@ if [ -n "$only" ]; then
         ;;
     *)
         : > ~/round-runner.out
-        SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --artifacts "$HOME/round-work/target/release" --mode parallel --suites "$only" round 2>&1 | tee -a ~/round-runner.out >&2
+        SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --artifacts "$HOME/round-work/target/release" --mode parallel --suites "$only" round 2>&1 | round_copy ~/round-runner.out >&2
         rc=${PIPESTATUS[0]}
         [ "$rc" -eq 0 ] || phase_failed "$only" "$rc"
         ;;
@@ -1280,9 +1311,9 @@ if [ "$suites" = "-" ]; then
     printf 'ok 1 0 - - - 0\n' > "$rdir/unit-tests.result"
     true &
 elif [ -n "$suites" ]; then
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | tee -a "$runner_out") 2> >(suites_mark_stream | tee -a "$runner_out" >&2) &
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 else
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" round > >(suites_mark_stream | tee -a "$runner_out") 2> >(suites_mark_stream | tee -a "$runner_out" >&2) &
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 fi
 testenv_pid=$!
 suites_cap_guard "$suites_mark" "$cap" "$cap_fired" "$testenv_pid" &
@@ -4206,7 +4237,7 @@ mod tests {
         for (label, path) in [("fs-home", "\"$HOME\""), ("fs-tmpdir", "\"${TMPDIR:-/tmp}\""), ("fs-podman-graphroot", "\"$graph\""), ("fs-nix", nix.as_str())] {
             assert!(func.contains(&format!("fs_line \"$phase\" {label} {path}")), "{label} is read from its filesystem at {path}: {func}");
         }
-        assert!(func.contains("| tee -a \"$disk_out\" >&2"), "the stderr log and the results file carry the same lines");
+        assert!(func.contains("log_line \"$disk_out\" \"round-vm: DISK "), "the stderr log and the results file carry the same lines");
         assert!(REMOTE_SCRIPT.contains("disk_out=\"$HOME/round-work/.runtime/spira/batch-results/disk-usage\""), "the lines land in the pass's results");
     }
 
@@ -6616,15 +6647,114 @@ mod tests {
         assert!(!verdict_missing(&empty, 1), "a unit red is its own record");
     }
 
+    /// A `tee` that dies the way the host's did: it panics and exits without reading its input.
+    fn dying_tee(home: &TempDir) -> String {
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(bin.join("tee"), "#!/bin/sh\necho \"thread 'main' panicked at src/uu/tee/src/tee.rs:188:21:\" >&2\nexit 101\n");
+        format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN)
+    }
+
+    fn bash(home: &TempDir, path: &str, script: &str) -> std::process::Output {
+        std::process::Command::new("bash").args(["-c", script]).env_clear().env("HOME", home.path()).env("PATH", path).output().unwrap()
+    }
+
+    #[test_id(tzejfzu)]
+    #[test]
+    fn no_round_script_runs_tee() {
+        let tee_words = |s: &str| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| *w == "tee").count();
+        assert_eq!(tee_words("echo x | tee -a f; exec 2> >(tee f)"), 2, "the matcher finds a planted tee");
+        for (name, script) in [("round", REMOTE_SCRIPT), ("foreign", FOREIGN_SCRIPT), ("attr", crate::spool::REMOTE_ATTR_SCRIPT)] {
+            let found: Vec<&str> = script.lines().filter(|l| tee_words(l) > 0).collect();
+            assert!(found.is_empty(), "{name}: {found:?}");
+        }
+    }
+
+    #[test_id(t7hlvaj)]
+    #[test]
+    fn the_disk_lines_reach_the_results_and_stderr_when_tee_dies() {
+        let home = TempDir::new();
+        let path = dying_tee(&home);
+        let funcs = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("fs_line() {").unwrap()..REMOTE_SCRIPT.find("# The phase reports see only their instants").unwrap()];
+        let script = format!("set -Eeuo pipefail\ndisk_out=\"$HOME/disk-usage\"\n{ROUND_COPY_FN}\n{funcs}own_dirs() {{ :; }}\nfs_used() {{ echo 42; }}\npodman() {{ :; }}\ndisk_report build\nwait\n");
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, &path, &script);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        let kept = fs::read_to_string(home.path().join("disk-usage")).unwrap_or_default();
+        for text in [kept.as_str(), &err] {
+            assert_eq!(text.lines().filter(|l| l.starts_with("round-vm: DISK build ")).count(), 6, "{text}");
+        }
+    }
+
+    #[test_id(ttopkib)]
+    #[test]
+    fn a_copier_whose_outputs_are_all_dead_reads_to_the_end_and_leaves_the_producers_status_alone() {
+        let home = TempDir::new();
+        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" >/dev/full\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "0 0 0 0\n0 0\nalive\n", "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read_to_string(home.path().join("copy")).unwrap(), "a\nb\nc\n");
+    }
+
+    #[test_id(tx02qdi)]
+    #[test]
+    fn a_script_wide_copier_gone_before_the_script_ends_is_named_in_the_phase_marker() {
+        let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
+        for (out_copy, dead) in [("", "stderr"), ("$!", "stdout,stderr")] {
+            let home = TempDir::new();
+            fs::write(home.path().join("round-script.log"), "").unwrap();
+            let script = format!("set -Eeuo pipefail\ntrue &\nscript_err_copy=$! script_out_copy={out_copy}\nwait\n{head}trap round_exit EXIT\nexit 0\n");
+            // law-a-unit-test-calls-no-binary: the script is the unit under test.
+            let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+            assert_eq!(out.status.code(), Some(0));
+            let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
+            assert_eq!(marker, format!("phase=start rc=0 copier=dead:{dead}\n"));
+        }
+    }
+
+    #[test_id(tid8ar8)]
+    #[test]
+    fn a_suite_runs_streams_reach_the_runner_log_and_their_own_outputs_and_keep_testenvs_status() {
+        let testenv = "testenv() { echo 'batch: running 1 suite(s)'; echo to-stderr >&2; return 3; }";
+        let from = REMOTE_SCRIPT.find("\nsuites_mark_stream() {").unwrap();
+        let to = from + REMOTE_SCRIPT[from..].find("\ntestenv_pid=$!\n").unwrap();
+        let home = TempDir::new();
+        let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase() {{ :; }}\n{testenv}\ncap=60 suites=s.sh rdir=\"$HOME\"{}\nwait $!\nexit $?\n", &REMOTE_SCRIPT[from..to]);
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{stderr}");
+        assert_eq!(stdout, "batch: running 1 suite(s)\n");
+        assert!(stderr.contains("to-stderr\n") && !stderr.contains("batch: running"), "{stderr}");
+        let mut kept: Vec<String> = fs::read_to_string(home.path().join("round-runner.out")).unwrap().lines().map(str::to_string).collect();
+        kept.sort();
+        assert_eq!(kept, ["batch: running 1 suite(s)", "to-stderr"]);
+        assert!(home.path().join("round-suites-mark").exists());
+
+        let from = REMOTE_SCRIPT.find("        : > ~/round-runner.out\n").unwrap();
+        let end = "|| phase_failed \"$only\" \"$rc\"\n";
+        let to = from + REMOTE_SCRIPT[from..].find(end).unwrap() + end.len();
+        let home = TempDir::new();
+        let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase_failed() {{ echo \"FAILED $1 $2\"; }}\n{testenv}\nonly=s.sh\n{}", &REMOTE_SCRIPT[from..to]);
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "FAILED s.sh 3\n");
+        let kept = fs::read_to_string(home.path().join("round-runner.out")).unwrap();
+        assert_eq!(kept, "batch: running 1 suite(s)\nto-stderr\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), kept);
+    }
+
     #[test_id(tyilxpn)]
     #[test]
     fn every_exit_of_the_remote_script_leaves_its_phase_and_its_log_in_the_results() {
         let s = REMOTE_SCRIPT;
-        let tee = s.find("exec 2> >(tee -a ~/round-script.log ~/round-setup.log >&2)").expect("stderr is kept in the script log");
-        let out = s.find("exec > >(tee -a ~/round-script.log)").expect("stdout too: testenv's VERDICT line is on it");
+        let err = s.find("exec 2> >(round_copy ~/round-script.log ~/round-setup.log >&2)").expect("stderr is kept in the script log");
+        let out = s.find("exec > >(round_copy ~/round-script.log)").expect("stdout too: testenv's VERDICT line is on it");
         let trap = s.find("trap round_exit EXIT").expect("an EXIT trap");
         let first_exit = s.find("exit 2;").unwrap();
-        assert!(out < trap && tee < trap && trap < first_exit, "the log and the trap are in place before the first exit");
+        assert!(out < trap && err < trap && trap < first_exit, "the log and the trap are in place before the first exit");
         let exit_fn = &s[s.find("round_exit() {").unwrap()..trap];
         assert!(exit_fn.contains("cp -f ~/round-script.log \"$dir/round-script.log\""), "{exit_fn}");
         assert!(exit_fn.contains("round_marker \"$rc\""), "{exit_fn}");
@@ -6642,7 +6772,7 @@ mod tests {
     fn a_command_killed_by_set_e_is_named_in_the_phase_marker_without_the_tee() {
         let home = TempDir::new();
         let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
-        let script = format!("set -Eeuo pipefail\nscript_out_tee= script_err_tee=\n{head}trap round_exit EXIT\nfalse\n");
+        let script = format!("set -Eeuo pipefail\nscript_out_copy= script_err_copy=\n{head}trap round_exit EXIT\nfalse\n");
         let st = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).status().unwrap();
         assert_eq!(st.code(), Some(1));
         let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
@@ -6655,7 +6785,7 @@ mod tests {
         let home = TempDir::new();
         fs::write(home.path().join("round-script.log"), "").unwrap();
         let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
-        let script = format!("set -Eeuo pipefail\nscript_out_tee= script_err_tee=\n{head}trap round_exit EXIT\nphase suites\n(exit 3) || true\nfalse || phase_failed suites 2\nexit 2\n");
+        let script = format!("set -Eeuo pipefail\nscript_out_copy= script_err_copy=\n{head}trap round_exit EXIT\nphase suites\n(exit 3) || true\nfalse || phase_failed suites 2\nexit 2\n");
         let st = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).status().unwrap();
         assert_eq!(st.code(), Some(2));
         let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
@@ -7614,7 +7744,7 @@ mod tests {
         let probe = round_started_command();
         let path = probe.trim_start_matches("test -s \"").trim_end_matches('"').replace("$HOME", "~");
         assert_eq!(path, "~/round-script.log");
-        assert!(REMOTE_SCRIPT.contains(&format!("tee -a {path}")), "the script must write {path}");
+        assert!(REMOTE_SCRIPT.contains(&format!("round_copy {path}")), "the script must write {path}");
     }
 
     #[test_id(tt8s3hm)]
