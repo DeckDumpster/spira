@@ -30,13 +30,27 @@ item or one command away from it.
 2. **Read the code the change will touch.** Read the repository's landing ref
    (`git -C <repo> show <ref>:<path>`, `git -C <repo> grep <pattern> <ref>`), and the design
    the request cites. Name files, functions and tests by path and symbol.
-3. **Find what already does part of the job.** Before naming a new component, search for a
+3. **List what the change reaches.** For the thing the item changes, list on the landing ref
+   every caller, reader, writer, path and mode of it, found with `git grep`. That includes both
+   queue modes, activate and rollback, the shell callers of a binary, and each config surface.
+   Put the list in Context, and give each member an Acceptance line or a sibling draft. An
+   Outcome that says "every" or "each" has one Acceptance line per member.
+4. **Find what already does part of the job.** Before naming a new component, search for a
    helper, a verb, a config key or a test fixture that exists, and build on it by name.
-4. **Check every mechanism you name against the law.** `rule.sh list` names the statutes;
+5. **Check every mechanism you name against the law.** `rule.sh list` names the statutes;
    `rule.sh show <slug>` reads one. Ask which govern config, binaries, tests, stores, prompts
    and public content. Where a statute fixes how something is done, write the item so the
    builder does it that way, and name the entry point to use.
-5. **Write the item** and leave it as a note (below).
+6. **Check each assumption without a build.** Settle every claim the item rests on by reading:
+   - a claim about a kernel file: read the file (`cat /proc/...`);
+   - a claim about a named test: read the last gate or round log;
+   - a claim about a query: read the query, its index and its existing tests, and never open a
+     store;
+   - a claim about a tool: read its source on the landing ref.
+
+   Drafting never starts a build or a test run. Per the operator: "drafting beads CANNOT start
+   to consume significant clock time or system resources".
+7. **Write the item** and leave it as a note (below).
 
 ## The item
 
@@ -79,6 +93,9 @@ A good item can be built without a question, and two builders would build the sa
 Every name in it exists in the code today or is marked new. It is one deliverable that lands
 on its own: if the intent holds two, write two items and say why. It is as short as
 completeness allows.
+
+A remainder you know of while drafting is written as a sibling draft in the same request,
+carrying its `Depends:` line. A draft never tells the builder to file anything.
 
 ## Leaving the draft
 

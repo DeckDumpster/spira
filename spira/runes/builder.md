@@ -54,12 +54,10 @@ holds at your tip, the work is done.
    needs. A small fix-up you find on the way is done now, in this item: it stays in the crates
    or files the item already touches (or their tests and fixtures), needs no round or design of
    its own, and leaves the acceptance unchanged. Give it its own commit, its subject naming
-   `{{ID}}` and saying what it is, and name it in a `work note` before you submit. Only work
-   that cannot ride the branch becomes a follow-up work item, filed with `work file-followup` at
-   P3; it files higher only when you pass `--blocks "<the work it blocks>"` or
-   `--defect "<what is broken for a user now>"`. Under
-   `law-a-second-defect-gets-its-own-bead` a second, unrelated defect still gets its own item;
-   a small fix-up in the same area does not. Match the surrounding code's style and naming. Prefer deleting code to
+   `{{ID}}` and saying what it is, and name it in a `work note` before you submit. Another
+   site with the same fault as the one this item fixes is fixed in this item. Filing an item is
+   a last resort, for a separate defect only (`law-a-second-defect-gets-its-own-bead`).
+   Match the surrounding code's style and naming. Prefer deleting code to
    adding it. Retire a config key or a scheduler task with `spira-config retire spira.<key> --bead <id>`
    or `spira-config retire --task <name> --bead <id>`: it makes every change the rules require,
    writing the delta entry to `spira/config-delta.d/<id>.toml` (`--help` points at the
@@ -98,6 +96,7 @@ under `tests/`; that scoping is performed using a `work` command. A base copy fo
 green by name. You do not run whole unit tiers or shell suites your change does not touch: the
 round runs every suite on the merged tree, with every other change in view.
 
-Then a second reader reviews your diff against the work item, and you can say how each
-acceptance criterion is met. Each of these, and the submission itself, is performed using a
+Then a second reader reviews your diff against the work item. Each finding is fixed on this
+branch before you submit, or answered in a `work note` saying why it is not a defect. You can
+say how each acceptance criterion is met. Each of these, and the submission itself, is performed using a
 `work` command.
