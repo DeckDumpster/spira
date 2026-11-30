@@ -1023,7 +1023,8 @@ pub mod edge {
             Some(held) => held.rows(&store_view::RowQuery { states: &["IN_DELIVERY"], ..Default::default() }).is_some_and(|r| r.is_ok()),
             None => lc.call(&["list", "--state", "IN_DELIVERY"]).is_ok_and(|r| r.code == 0),
         };
-        let mut snap = Snapshot { world_running: !e.world.run_dir.join("world.halted").exists(), batches_on_store: e.world.batches_on_store, ..Snapshot::default() };
+        // Every field is named: a defaulted `batches_on_store` would silently stop the opening sweep.
+        let mut snap = Snapshot { repos: Default::default(), world_running: !e.world.run_dir.join("world.halted").exists(), batches_on_store: e.world.batches_on_store };
         for name in reg.names().into_iter().filter(|n| reg.land_queued(n)) {
             let dir = root(&reg, &name)?;
             let mode = reg.land(&name);
