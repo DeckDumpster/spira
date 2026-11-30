@@ -5,11 +5,13 @@
 //! so every call here mirrors the bash's own repo/ref resolution through the `lib.sh` bridge
 //! rather than re-deriving it.
 
+use super::windowed::{self, Windowed};
 use super::{push, Cfg, Kv};
 use crate::io;
 use crate::quoting::{parse_iso8601, sanitize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Mutex;
 use std::path::Path;
 use strand::yield_report;
 
@@ -415,10 +417,14 @@ fn yield_section(out: &mut Kv, from: &yield_report::Sources) {
         ("YIELD_CONC_MED", "SP_YIELD_CONC_MED"),
         ("YIELD_TOP_FAULT", "SP_YIELD_TOP_FAULT"),
     ];
-    let found: HashMap<String, String> = yield_report::report(&from.dir, &from.gate_log, from.window_s, io::now().max(0) as u64).into_iter().collect();
-    for (src, dst) in MAP {
-        push(out, dst, found.get(*src).cloned().unwrap_or_else(|| "?".to_string()));
-    }
+    type Input = (std::path::PathBuf, std::path::PathBuf, u64, super::StateSig, windowed::FileStamp);
+    static HELD: Mutex<Windowed<Input>> = Mutex::new(Windowed::new());
+    let input = (from.dir.clone(), from.gate_log.clone(), from.window_s, super::state_sig(&from.dir), windowed::file_stamp(&from.gate_log));
+    let now = io::now();
+    out.extend(windowed::lock(&HELD).answer(input, |was, is| was != is, "SP_YIELD_AT", now, || {
+        let found: HashMap<String, String> = yield_report::report(&from.dir, &from.gate_log, from.window_s, now.max(0) as u64).into_iter().collect();
+        MAP.iter().map(|(src, dst)| (dst.to_string(), found.get(*src).cloned().unwrap_or_else(|| "?".to_string()))).collect()
+    }));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -465,6 +471,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         id: String,
         repo: String,
         closed_at: String,
+        finished: i64,
     }
     let mut closed_pairs: Vec<Row> = Vec::new();
     for i in &rows {
@@ -483,15 +490,10 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
             .and_then(|a| a.iter().filter_map(Value::as_str).find_map(|l| l.strip_prefix("repo:")))
             .unwrap_or(&home_repo)
             .to_string();
-        closed_pairs.push(Row { id: id.to_string(), repo, closed_at: closed_at.to_string() });
+        closed_pairs.push(Row { id: id.to_string(), repo, closed_at: closed_at.to_string(), finished: ts });
     }
     if closed_pairs.is_empty() {
-        push(out, "SP_CLOSED", "0");
-        push(out, "SP_LANDED", "0");
-        push(out, "SP_UNLANDED_N", "0");
-        push(out, "SP_STRANDED_N", "0");
-        push(out, "SP_CERT_N", "0");
-        push(out, "SP_FUNNEL_DONE_AGE", "");
+        out.extend(held_funnel(run, Vec::new(), cut, now, &Landing::default()));
         return;
     }
 
@@ -547,13 +549,39 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         &|repo, br| cherry_refs.get(repo).is_some_and(|(rp, land_ref)| branch_has_no_own_commit(rp, land_ref, br)),
         &|id| gate_queued(run, id),
     );
-    let (landed_set, anomaly, stranded, awaiting, done_oldest) = (f.landed, f.anomaly, f.stranded, f.awaiting, f.done_oldest);
-    push(out, "SP_CLOSED", closed_pairs.len().to_string());
-    push(out, "SP_LANDED", landed_set.to_string());
-    push(out, "SP_UNLANDED_N", anomaly.to_string());
-    push(out, "SP_STRANDED_N", stranded.to_string());
-    push(out, "SP_CERT_N", awaiting.to_string());
-    push(out, "SP_FUNNEL_DONE_AGE", done_oldest.map(|d| d.to_string()).unwrap_or_default());
+    let members = closed_pairs.iter().zip(&f.classes).map(|(r, class)| (r.id.clone(), Member { finished: r.finished, repo: r.repo.clone(), class: *class })).collect();
+    out.extend(held_funnel(run, members, cut, now, &f));
+}
+
+/// One finished bead in the funnel's window, as the pass classified it.
+#[derive(Debug, PartialEq, Eq)]
+struct Member {
+    finished: i64,
+    repo: String,
+    class: Class,
+}
+
+/// A bead that is new or classified anew, or one gone while still inside the window. One that
+/// is gone from before `cut` only aged out.
+fn funnel_moved(was: &BTreeMap<String, Member>, is: &BTreeMap<String, Member>, cut: i64) -> bool {
+    is.iter().any(|(id, m)| was.get(id) != Some(m)) || was.iter().any(|(id, m)| m.finished >= cut && !is.contains_key(id))
+}
+
+fn held_funnel(run: &Path, members: Vec<(String, Member)>, cut: i64, now: i64, f: &Landing) -> Kv {
+    type Input = (std::path::PathBuf, BTreeMap<String, Member>);
+    static HELD: Mutex<Windowed<Input>> = Mutex::new(Windowed::new());
+    let n = members.len();
+    let input = (run.to_path_buf(), members.into_iter().collect());
+    windowed::lock(&HELD).answer(input, |was: &Input, is| was.0 != is.0 || funnel_moved(&was.1, &is.1, cut), "SP_FUNNEL_AT", now, || {
+        let mut kv = Kv::new();
+        push(&mut kv, "SP_CLOSED", n.to_string());
+        push(&mut kv, "SP_LANDED", f.landed.to_string());
+        push(&mut kv, "SP_UNLANDED_N", f.anomaly.to_string());
+        push(&mut kv, "SP_STRANDED_N", f.stranded.to_string());
+        push(&mut kv, "SP_CERT_N", f.awaiting.to_string());
+        push(&mut kv, "SP_FUNNEL_DONE_AGE", f.done_oldest.map(|d| d.to_string()).unwrap_or_default());
+        kv
+    })
 }
 
 /// The funnel's counts over the closed beads `(id, repo, closed_at)` of the last 24 h.
@@ -564,6 +592,16 @@ struct Landing {
     stranded: usize,
     awaiting: usize,
     done_oldest: Option<i64>,
+    /// Each bead's class, in the order given.
+    classes: Vec<Class>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Landed,
+    NotWaiting,
+    Stranded,
+    Awaiting,
 }
 
 /// A commit subject names a bead only in the forms the landing pass writes; a body or a
@@ -591,10 +629,15 @@ fn classify_landing<'a>(
     for (id, repo, closed_at) in closed {
         if subjects.iter().any(|s| subject_names(s, id)) {
             f.landed += 1;
+            f.classes.push(Class::Landed);
             continue;
         }
-        let Some(br) = branches.iter().find(|b| b.trim_end().ends_with(&format!("/{id}"))) else { continue };
-        if !awaits_certification(row_of(id)) || no_own_commit(repo, br.trim()) {
+        let waiting = branches
+            .iter()
+            .find(|b| b.trim_end().ends_with(&format!("/{id}")))
+            .filter(|br| awaits_certification(row_of(id)) && !no_own_commit(repo, br.trim()));
+        if waiting.is_none() {
+            f.classes.push(Class::NotWaiting);
             continue;
         }
         f.anomaly += 1;
@@ -607,8 +650,10 @@ fn classify_landing<'a>(
         let age_mins = ts.map(|t| (now - t) / 60).unwrap_or(9_999_999);
         if !queued(id) && age_mins > cert_win_mins {
             f.stranded += 1;
+            f.classes.push(Class::Stranded);
         } else {
             f.awaiting += 1;
+            f.classes.push(Class::Awaiting);
         }
     }
     f
@@ -779,6 +824,21 @@ fn finished_at(bead: &Value, row: Option<&super::lc::Row>) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tyn94cq)]
+    #[test]
+    fn the_funnel_moves_on_a_new_or_reclassified_bead_and_not_on_one_ageing_out() {
+        let bead = |id: &str, finished: i64, class: Class| (id.to_string(), Member { finished, repo: "r".into(), class });
+        let of = |m: Vec<(String, Member)>| m.into_iter().collect::<BTreeMap<_, _>>();
+        let was = of(vec![bead("a", 100, Class::Landed), bead("b", 900, Class::Awaiting)]);
+        let cut = 500;
+        assert!(!funnel_moved(&was, &of(vec![bead("b", 900, Class::Awaiting)]), cut), "a left the window");
+        assert!(funnel_moved(&was, &of(vec![bead("a", 100, Class::Landed)]), cut), "b was taken back while inside it");
+        assert!(funnel_moved(&was, &of(vec![bead("a", 100, Class::Landed), bead("b", 900, Class::Stranded)]), cut), "b became overdue");
+        let mut grown = of(vec![bead("a", 100, Class::Landed), bead("b", 900, Class::Awaiting)]);
+        grown.extend([bead("c", 950, Class::Landed)]);
+        assert!(funnel_moved(&was, &grown, cut), "a new one");
+    }
 
     #[test_id(thkftnm)]
     #[test]
@@ -1069,11 +1129,11 @@ mod tests {
     #[test_id(tyv41s0)]
     #[test]
     fn every_yield_key_is_written_from_the_records_and_the_meter_and_an_absent_record_is_a_question_mark() {
-        let keys = ["SP_YIELD_REDS", "SP_YIELD_DEFECT", "SP_YIELD_FAULT", "SP_YIELD_UNKNOWN", "SP_YIELD_SOLO_MED", "SP_YIELD_CONC_MED", "SP_YIELD_TOP_FAULT"];
+        let keys = ["SP_YIELD_REDS", "SP_YIELD_DEFECT", "SP_YIELD_FAULT", "SP_YIELD_UNKNOWN", "SP_YIELD_SOLO_MED", "SP_YIELD_CONC_MED", "SP_YIELD_TOP_FAULT", "SP_YIELD_AT"];
         let run = testkit::TempDir::new("yield-section");
         let got = yield_keys(run.path());
         assert_eq!(got.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), keys, "every key is still written");
-        assert!(got.iter().all(|(_, v)| v == "?"), "nothing readable is ? everywhere, never 0: {got:?}");
+        assert!(got.iter().all(|(k, v)| k == "SP_YIELD_AT" || v == "?"), "nothing readable is ? everywhere, never 0: {got:?}");
 
         std::fs::create_dir(run.join("records")).unwrap();
         for (i, verdict) in ["DEFECT", "GATE_FAULT", "GATE_FAULT", "UNKNOWN"].iter().enumerate() {
@@ -1082,7 +1142,7 @@ mod tests {
         let stamp = strand::timefmt::utc_stamp(io::now() - 1000);
         std::fs::write(run.join("meter"), format!("{stamp} repo b waited=0s ran=60s rc=0 pass\n")).unwrap();
         let got = yield_keys(run.path());
-        let values: Vec<&str> = got.iter().map(|(_, v)| v.as_str()).collect();
+        let values: Vec<&str> = got.iter().filter(|(k, _)| k != "SP_YIELD_AT").map(|(_, v)| v.as_str()).collect();
         assert_eq!(values, ["4", "1", "2", "1", "60", "?", "test-b.sh x2"]);
     }
 }

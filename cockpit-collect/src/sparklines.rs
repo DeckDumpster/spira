@@ -108,7 +108,7 @@ mod tests {
             None => format!(r#"{{"status":"open","created_at":"{}"}}"#, at(c)),
         };
         let json = format!("[{},{},{},{}]", row(3600, Some(14400)), row(25200, Some(48600)), row(56700, Some(68400)), row(57000, None));
-        let out = render(&json, now, &Ok(DayCounts { closed: 3, claims: 0, submits: 0, cuts: 0 })).unwrap();
+        let out = render(&json, now, &Ok(DayCounts { closed: 3, claims: 0, submits: 0, cuts: 0, newest: None })).unwrap();
         let line = |k: &str| out.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().chars().collect::<Vec<_>>();
         let opened = line("SP_BEADS_SPARK_OPENED=");
         assert_eq!(opened.len(), 8, "{out}");
@@ -147,7 +147,7 @@ mod tests {
             at(14400),
             at(57000)
         );
-        let counts = Ok(DayCounts { closed: 41, claims: 50, submits: 44, cuts: 40 });
+        let counts = Ok(DayCounts { closed: 41, claims: 50, submits: 44, cuts: 40, newest: None });
         let out = render(&json, now, &counts).unwrap();
         assert!(out.contains("SP_CLOSED_24H=41\nSP_OPENED_24H=2\nSP_CLAIMS_24H=50\nSP_SUBMITS_24H=44\nSP_CUTS_24H=40\nSP_CLOSED_KINDS=bug 1\n"), "{out}");
         assert!(!out.contains("LANDED"), "the landed count is the Lifecycle section's, not this probe's: {out}");

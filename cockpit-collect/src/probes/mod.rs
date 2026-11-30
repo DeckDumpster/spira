@@ -19,6 +19,9 @@ pub mod round;
 mod tokens;
 mod tsd;
 mod unsent;
+mod windowed;
+
+pub use windowed::COMPUTED_AT_KEYS;
 
 use crate::io;
 use ports::state::{replace_if_changed, Unchanged};
@@ -2239,9 +2242,18 @@ const SOP_LEDGER_REL: &str = "sop/applied.jsonl";
 pub fn sop_keys() -> Kv {
     let ledger = std::env::var("SPIRA_SOP_LEDGER").unwrap_or_else(|_| io::run_dir().join(SOP_LEDGER_REL).to_string_lossy().into_owned());
     let window_h: f64 = std::env::var("SPIRA_SOP_WINDOW_HOURS").ok().and_then(|v| v.parse().ok()).unwrap_or(24.0);
-    let now = std::env::var("SPIRA_NOW").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or_else(io::now);
-    sop_keys_from(io::contentjson(&["memories"]), &ledger, window_h, now)
+    let now = io::now();
+    static HELD: Mutex<windowed::Windowed<SopInput>> = Mutex::new(windowed::Windowed::new());
+    let shelf = io::contentjson(&["memories"]);
+    let input = (ledger.clone(), window_h.to_bits(), shelf.clone(), windowed::file_stamp(Path::new(&ledger)));
+    windowed::lock(&HELD).answer(input, |was, is| was != is, "SP_SOP_AT", now, || sop_keys_from(shelf, &ledger, window_h, now))
 }
+
+/// The ledger's path, the window, the shelf and the ledger's stamp.
+type SopInput = (String, u64, Option<String>, windowed::FileStamp);
+
+/// `reap.log` and the dwarf ledger, each beside its stamp.
+type HelInput = [(PathBuf, windowed::FileStamp); 2];
 
 /// The SOP shelf (`bd memories` JSON) read against the applied ledger: an unreadable shelf or
 /// ledger is `?` for every key, a missing ledger is a valid empty one.
@@ -2504,10 +2516,15 @@ pub fn hel_keys() -> Kv {
     let run = io::run_dir();
     let reap = run.join("reap.log");
     let ledger = run.join("dwarf-ledger.log");
-    let keys = crate::metrics::collect(reap.to_str().unwrap_or(""), ledger.to_str().unwrap_or(""), 24.0, crate::timeutil::now_secs());
-    let mut out: Kv = keys.into_iter().collect();
-    out.retain(|(k, _)| HEL_KEYS.contains(&k.as_str()));
-    out
+    static HELD: Mutex<windowed::Windowed<HelInput>> = Mutex::new(windowed::Windowed::new());
+    let input = [&reap, &ledger].map(|p| (p.clone(), windowed::file_stamp(p)));
+    let now = io::now();
+    windowed::lock(&HELD).answer(input, |was, is| was != is, "SP_HEL_AT", now, || {
+        let keys = crate::metrics::collect(reap.to_str().unwrap_or(""), ledger.to_str().unwrap_or(""), 24.0, now);
+        let mut out: Kv = keys.into_iter().collect();
+        out.retain(|(k, _)| HEL_KEYS.contains(&k.as_str()));
+        out
+    })
 }
 
 /// SP_DUP_*: incident bead ids grouped by `external_ref`, over the incidents still live —

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use ports::state::{replace_if_changed, Unchanged};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// The keys `resolve()` computes (or this process itself derives) that [`bootstrap_config`]
 /// deliberately never sets into THIS process's own environment, even though the `compgen
@@ -46,11 +46,9 @@ struct Boot {
 
 static BOOT: OnceLock<Boot> = OnceLock::new();
 
+/// The probes' clock: `SPIRA_NOW` when set, the wall clock otherwise.
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    spira_config::vtime::now_epoch() as i64
 }
 
 /// The declared harness home: `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`; neither set is a

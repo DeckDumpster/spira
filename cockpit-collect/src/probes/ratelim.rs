@@ -8,6 +8,7 @@
 //! `serde_json` in place of the embedded interpreter).
 
 use super::follow::FileState;
+use super::windowed::Windowed;
 use super::{push, Kv};
 use crate::io;
 use ports::state::{replace_if_changed, Unchanged};
@@ -24,7 +25,7 @@ const STATE: &str = "cockpit.ratelim.json";
 const KEYS: &[&str] = &[
     "SP_RATELIM_5H", "SP_RATELIM_7D", "SP_RATELIM_5H_PCT", "SP_RATELIM_7D_PCT",
     "SP_RATELIM_5H_MIN", "SP_RATELIM_7D_MIN", "SP_RATELIM_5H_ETA", "SP_RATELIM_7D_ETA",
-    "SP_RATELIM_AGE",
+    "SP_RATELIM_AGE", "SP_RATELIM_ETA_AT",
 ];
 
 fn all_question_marks() -> Kv {
@@ -97,6 +98,8 @@ struct Follower {
     seven: Option<Held>,
     files: HashMap<PathBuf, FileState>,
     last_pass: Option<i64>,
+    /// The two ETAs over the readings and history they were extrapolated from.
+    eta: Windowed<EtaInput>,
     /// The state file's content, less its write time, as last read or written.
     saved: Option<Value>,
     /// Bytes read from traces over this follower's life; what a test counts.
@@ -287,8 +290,17 @@ impl History {
     }
 }
 
-/// Runs `read` over the last day of `path`'s readings; none if it cannot be read.
-fn with_history<T>(path: &Path, now: i64, read: impl FnOnce(&VecDeque<Reading>) -> T) -> T {
+/// What an ETA is extrapolated from: each window's `(utilization, reset)`, and the history
+/// file with how far into it has been read.
+#[derive(PartialEq)]
+struct EtaInput {
+    windows: [Option<(f64, i64)>; 2],
+    history: ((u64, u64), u64),
+}
+
+/// Runs `read` over the last day of `path`'s readings, and the file and offset they were read
+/// to; none if it cannot be read.
+fn with_history<T>(path: &Path, now: i64, read: impl FnOnce(&VecDeque<Reading>, ((u64, u64), u64)) -> T) -> T {
     static HELD: OnceLock<Mutex<HashMap<PathBuf, History>>> = OnceLock::new();
     let mut held = HELD.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
     let history = held.entry(path.to_path_buf()).or_default();
@@ -299,7 +311,7 @@ fn with_history<T>(path: &Path, now: i64, read: impl FnOnce(&VecDeque<Reading>) 
     if let Some(newest) = history.rows.back().map(|r| r.0) {
         history.drop_before(newest.min(now) - DAY);
     }
-    read(&history.rows)
+    read(&history.rows, (history.file, history.offset))
 }
 
 /// One window's `(ts, value)` readings, oldest first: the `length` seconds ending at the newest
@@ -358,15 +370,13 @@ pub fn ratelim_keys() -> Kv {
 }
 
 fn ratelim_in(held: &Mutex<Option<Follower>>, run: &Path, now: i64) -> Kv {
-    let (five, seven) = {
-        let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
-        if held.as_ref().is_some_and(|f| f.run != run) {
-            *held = None;
-        }
-        let follower = held.get_or_insert_with(|| Follower::load(run));
-        follower.pass(now);
-        (follower.five, follower.seven)
-    };
+    let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
+    if held.as_ref().is_some_and(|f| f.run != run) {
+        *held = None;
+    }
+    let follower = held.get_or_insert_with(|| Follower::load(run));
+    follower.pass(now);
+    let (five, seven) = (follower.five, follower.seven);
     let Some(read_at) = seven.or(five).map(|h| h.observed_at) else {
         return all_question_marks();
     };
@@ -375,8 +385,14 @@ fn ratelim_in(held: &Mutex<Option<Follower>>, run: &Path, now: i64) -> Kv {
     let (util5, reset5) = (five.map(|h| h.util), five.map(|h| h.reset));
     let (util7, reset7) = (seven.map(|h| h.util), seven.map(|h| h.reset));
 
-    let (eta_5h, eta_7d) = with_history(&run.join("cockpit-history.csv"), now, |rows| {
-        (eta_5h(rows, util5, reset5, now), eta_7d(rows, util7, reset7, now))
+    let etas = with_history(&run.join("cockpit-history.csv"), now, |rows, history| {
+        let input = EtaInput { windows: [five, seven].map(|h| h.map(|h| (h.util, h.reset))), history };
+        follower.eta.answer(input, |was, is| was != is, "SP_RATELIM_ETA_AT", now, || {
+            let mut kv = Kv::new();
+            push(&mut kv, "SP_RATELIM_5H_ETA", eta_5h(rows, util5, reset5, now));
+            push(&mut kv, "SP_RATELIM_7D_ETA", eta_7d(rows, util7, reset7, now));
+            kv
+        })
     });
 
     let fmt_util = |u: Option<f64>| u.map(|v| format!("{v:.3}")).unwrap_or_else(|| "?".to_string());
@@ -389,8 +405,7 @@ fn ratelim_in(held: &Mutex<Option<Follower>>, run: &Path, now: i64) -> Kv {
     push(&mut out, "SP_RATELIM_7D_PCT", fmt_pct(util7));
     push(&mut out, "SP_RATELIM_5H_MIN", time(reset5));
     push(&mut out, "SP_RATELIM_7D_MIN", time(reset7));
-    push(&mut out, "SP_RATELIM_5H_ETA", eta_5h);
-    push(&mut out, "SP_RATELIM_7D_ETA", eta_7d);
+    out.extend(etas);
     push(&mut out, "SP_RATELIM_AGE", read_at.to_string());
     out
 }
@@ -437,10 +452,10 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
-    const HEADER: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d\n";
+    const HEADER: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ratelim_5h,ratelim_7d\n";
 
     fn row(ts: i64, five: &str, seven: &str) -> String {
-        format!("{ts},1,1,1,1,1,?,{five},{seven}\n")
+        format!("{ts},1,1,1,1,1,{five},{seven}\n")
     }
 
     /// Rows at 5 s spacing over `from..to`.
@@ -494,6 +509,27 @@ mod tests {
         assert_eq!(eta(NOW + 1601), "?", "the newest row is over an hour old");
     }
 
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(t6jnvib)]
+    #[test]
+    fn a_running_follower_keeps_its_etas_until_a_reading_or_the_history_moves() {
+        let run = testkit::TempDir::new("ratelim-held-eta");
+        let run = run.path();
+        trace(run, (0.5, NOW + 30 * DAY), (0.16, NOW + 30 * DAY));
+        history(run, &(row(NOW - 3000, "0.4", "?") + &row(NOW - 2000, "0.5", "?")));
+        let held = Mutex::new(None);
+        let eta = |now: i64| {
+            let k = ratelim_in(&held, run, now);
+            (get(&k, "SP_RATELIM_5H_ETA").to_string(), get(&k, "SP_RATELIM_ETA_AT").to_string())
+        };
+        let first = ("5000".to_string(), NOW.to_string());
+        assert_eq!(eta(NOW), first);
+        assert_eq!(eta(NOW + DAY), first, "the newest row ageing out is not an input moving");
+
+        append(run, &row(NOW + DAY, "0.5", "?"));
+        assert_eq!(eta(NOW + DAY + 5), ("?".to_string(), (NOW + DAY + 5).to_string()));
+    }
 
     // covers: UC-cockpit-observability-16
     #[test_id(t7gpwth)]

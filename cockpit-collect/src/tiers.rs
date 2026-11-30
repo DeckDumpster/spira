@@ -263,12 +263,12 @@ pub fn sweep_stale_snapshot_tmps(run_dir: &std::path::Path) {
 /// The history row's values, every column but `ts`, as the snapshot at `snap_path` holds them.
 fn history_values(snap_path: &Path) -> String {
     let snap: HashMap<String, String> = std::fs::read_to_string(snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
-    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS", "SP_CTX_NOW", "SP_RATELIM_5H", "SP_RATELIM_7D"]
+    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS", "SP_RATELIM_5H", "SP_RATELIM_7D"]
         .map(|k| snap.get(k).map_or("?", String::as_str))
         .join(",")
 }
 
-const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d";
+const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ratelim_5h,ratelim_7d";
 /// Named outside the `.cockpit.*` temps [`sweep_stale_snapshot_tmps`] removes.
 const HIST_LOCK: &str = ".cockpit-history.lock";
 
@@ -625,7 +625,7 @@ mod tests {
         let rows: Vec<String> = lines.map(String::from).collect();
         for row in &rows {
             assert_ne!(row, HIST_COLS, "the header is written once");
-            assert_eq!(row.split(',').count(), 9, "torn row: {row:?}");
+            assert_eq!(row.split(',').count(), HIST_COLS.split(',').count(), "torn row: {row:?}");
         }
         rows
     }
@@ -648,7 +648,7 @@ mod tests {
     fn overlapping_appends_leave_one_header_and_every_row_whole() {
         let _env = testkit::env_read();
         let run = testkit::TempDir::new("hist-overlap");
-        std::fs::write(run.path().join("cockpit.env"), "SP_CTX_NOW='7'\n").unwrap();
+        std::fs::write(run.path().join("cockpit.env"), "SP_TOK_WIN='7'\n").unwrap();
         at_once(|_, _| {
             for _ in 0..APPENDS {
                 append_history(run.path());
@@ -667,7 +667,7 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
         let run = testkit::TempDir::new("hist-trim-overlap");
         at_once(|t, barrier| {
-            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1,?,?,?"));
+            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1,?,?"));
             for i in 0..APPENDS - 1 {
                 append(i);
             }
@@ -689,7 +689,7 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
         let run = testkit::TempDir::new("hist-trim-rename");
         let p = run.path().join("cockpit-history.csv");
-        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1,?,?,?\n".repeat(200))).unwrap();
+        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1,?,?\n".repeat(200))).unwrap();
         // Held open, as a reader would: its inode cannot be reused by the replacement.
         let reader = std::fs::File::open(&p).unwrap();
         append_history(run.path());
@@ -729,7 +729,7 @@ mod tests {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
         publish(dir.path(), Path::new(""), "cockpit-tier-60s", "SP_SLOTS_LIVE=2\nSP_AT=9\n").unwrap();
-        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\nSP_CTX_NOW=7\n").unwrap();
+        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\nSP_TOK_WIN=7\n").unwrap();
         let text = std::fs::read_to_string(&snap).unwrap();
         assert!(text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"), "the first tier by name wins a shared key: {text}");
         assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_ROUND='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
