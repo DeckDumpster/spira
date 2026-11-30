@@ -114,6 +114,33 @@ impl Clock for WallClock {
     }
 }
 
+/// A seed from the kernel's random source; there is no clock to fall back on.
+pub fn os_seed() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    loop {
+        // SAFETY: the pointer and length are those of `bytes`.
+        let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        if got == bytes.len() as isize {
+            return Ok(u64::from_ne_bytes(bytes));
+        }
+        if got >= 0 {
+            return Err(format!("getrandom: only {got} of {} bytes", bytes.len()));
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != ErrorKind::Interrupted {
+            return Err(format!("getrandom: {e}"));
+        }
+    }
+}
+
+/// `SPIRA_SEED`'s declared value: a number is the seed, empty asks `os`.
+pub fn declared_seed(declared: &str, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, String> {
+    match declared.trim() {
+        "" => os(),
+        n => n.parse().map_err(|e| format!("SPIRA_SEED {n:?} is not a number: {e}")),
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct VirtualClock(Arc<AtomicU64>);
 
@@ -357,6 +384,30 @@ mod tests {
         assert_eq!(c.now_ms(), 10);
         c.advance(7);
         assert_eq!(c.now_ms(), 17);
+    }
+
+    #[test_id(t1ykcwv)]
+    #[test]
+    fn a_declared_empty_seed_asks_the_os_a_number_does_not_and_anything_else_is_refused() {
+        let asked = std::cell::Cell::new(0);
+        let os = || {
+            asked.set(asked.get() + 1);
+            Ok(99)
+        };
+        assert_eq!(declared_seed("", &os), Ok(99));
+        assert_eq!(asked.get(), 1);
+        assert_eq!(declared_seed(" 7 ", &os), Ok(7));
+        assert_eq!(asked.get(), 1, "a number never asks the os");
+        let bad = declared_seed("seven", &os).unwrap_err();
+        assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
+        assert_eq!(asked.get(), 1);
+        assert_eq!(declared_seed("", &|| Err("no entropy".into())), Err("no entropy".into()));
+    }
+
+    #[test_id(tke5ika)]
+    #[test]
+    fn two_os_seeds_differ() {
+        assert_ne!(os_seed().unwrap(), os_seed().unwrap());
     }
 
     #[test_id(tm0w4vq)]
