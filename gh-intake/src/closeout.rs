@@ -391,7 +391,7 @@ mod tests {
                 id.into(),
                 serde_json::json!({"external_ref": ext, "close_reason": close_reason, "labels": ["repo:fixture"]}),
             );
-            self.beads.borrow_mut().insert(id.into(), LcBead { state: state.into(), sha: sha.into(), reason: reason.into() });
+            self.beads.borrow_mut().insert(id.into(), LcBead { state: state.into(), sha: sha.into(), reason: reason.into(), updated_at: 0 });
             if matches!(state, "LANDED" | "SUPERSEDED" | "DROPPED") && ext.starts_with("github:") && !id.starts_with("sp-succ") {
                 self.rows.borrow_mut().insert(
                     id.into(),

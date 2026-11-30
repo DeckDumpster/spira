@@ -196,7 +196,14 @@ fn dispatch() -> ExitCode {
     let stamp = FileStamp(run_dir.join("gh-intake.last-ok"));
 
     let seen = FileSeen(run_dir.join("gh-intake.seen"));
-    let report = logic::run(&http, &bd, &repo_port, &mail, &stamp, &seen, &cfg);
+    let lc = match RealLifecycle::new() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("gh-intake: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let report = logic::run(&http, &bd, &lc, &repo_port, &mail, &stamp, &seen, &cfg);
     for line in &report.out {
         println!("{line}");
     }

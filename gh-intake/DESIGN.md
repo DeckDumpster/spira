@@ -79,6 +79,13 @@ refusal, exit 2 — unchanged from the bash.
    message; a page that is not JSON at all is a refusal with a fixed message. Pull requests
    (any object carrying a `pull_request` key) are dropped.
 5. Each issue, in ascending number order:
+   - Reopened (`state_reason`) with any bead carrying its ref, baseline numbers included →
+     `reopen_verdict` over each bead's lifecycle row. While one is not terminal, or no reopen is
+     newer than every one's last write, it is tracked (the note below). Otherwise it is new work:
+     the reopen's actor stands in for the author (`actor_has_access` only), a trusted one files a
+     request naming the earlier beads with the comments since the close fenced as data, and
+     anyone else gets the untrusted record and the digest. A lifecycle or GitHub read that fails
+     is a refusal, never an answer. A baseline number with no bead stays unfiled.
    - Already a known work bead (by ref) → note the re-ingest on the existing bead (or, under
      `--dry-run`, print what would be noted) and move on. No second bead, ever.
    - `author_association` in `OWNER`/`MEMBER`/`COLLABORATOR` → trusted outright.
@@ -105,8 +112,8 @@ refusal, exit 2 — unchanged from the bash.
 
 ### 3.4 Ports (`ports.rs`)
 
-`Http`, `Bd`, `Repo`, `Mail` — four traits, no credential anywhere in any of their
-signatures. `logic::run()` takes `&dyn` references to all four plus a `Config`, and is
+`Http`, `Bd`, `Lifecycle`, `Repo`, `Mail` — five traits, no credential anywhere in any of their
+signatures. `logic::run()` takes `&dyn` references to all five plus a `Config`, and is
 otherwise pure: every test in `tests.rs` drives it through fakes, replacing the bash's
 `GH_INTAKE_LIB=1` source-and-call-directly seam (dispatch.md, "GitHub triage/dedup") with
 ordinary dependency injection — the actual boundary law-prefer-the-real-dependency asks for,

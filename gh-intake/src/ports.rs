@@ -74,6 +74,8 @@ pub struct LcBead {
     pub sha: String,
     /// The row's `reason`: a SUPERSEDED row's successor id, a DROPPED row's drop reason.
     pub reason: String,
+    /// Epoch seconds of the row's last write; a terminal row's is its terminal transition.
+    pub updated_at: u64,
 }
 
 /// The lifecycle machine (`spira-lc show`), the one source of bead state.

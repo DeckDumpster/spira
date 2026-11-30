@@ -215,7 +215,9 @@ pub fn parse_show(code: Option<i32>, stdout: &[u8]) -> Result<Option<LcBead>, St
     let text = |x: Option<&serde_json::Value>| x.and_then(|t| t.as_str()).unwrap_or("").to_string();
     let merge = text(v.get("delivery").and_then(|d| d.get("merge_sha")));
     let sha = if merge.is_empty() { text(bead.get("tip")) } else { merge };
-    Ok(Some(LcBead { state: text(bead.get("state")), sha, reason: text(bead.get("reason")) }))
+    // An unreadable stamp reads as the latest possible, so no reopen is ever newer than it.
+    let updated_at = text(bead.get("updated_at")).parse().unwrap_or(u64::MAX);
+    Ok(Some(LcBead { state: text(bead.get("state")), sha, reason: text(bead.get("reason")), updated_at }))
 }
 
 #[derive(Default)]
@@ -537,6 +539,15 @@ mod lifecycle_tests {
         assert_eq!((b.state.as_str(), b.sha.as_str()), ("LANDED", "mm"));
         let certified = br#"{"bead":{"state":"CERTIFIED","tip":"tt"},"delivery":null}"#;
         assert_eq!(parse_show(Some(0), certified).unwrap().unwrap().sha, "tt");
+    }
+
+    #[test_id(t9h7l8a)]
+    #[test]
+    fn show_reads_the_rows_last_write_and_an_unreadable_one_is_never_older_than_a_reopen() {
+        let stamped = |u: &str| parse_show(Some(0), format!(r#"{{"bead":{{"state":"LANDED"{u}}}}}"#).as_bytes()).unwrap().unwrap().updated_at;
+        assert_eq!(stamped(r#","updated_at":"1796003240""#), 1_796_003_240);
+        assert_eq!(stamped(""), u64::MAX);
+        assert_eq!(stamped(r#","updated_at":"soon""#), u64::MAX);
     }
 
     #[test_id(tnfcfdj)]
