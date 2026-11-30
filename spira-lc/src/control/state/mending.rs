@@ -226,11 +226,7 @@ impl<B: Backend> Mender<'_, B> {
             }
         }
         let now = self.now;
-        let overdue = self.rows(|r| {
-            r.row.state == MendingState::Mending
-                && r.row.awaiting_ask.is_none()
-                && r.row.deadline.is_some_and(|d| d <= now)
-        })?;
+        let overdue = self.rows(|r| r.row.overdue(now))?;
         let expired = overdue
             .iter()
             .filter(|row| {

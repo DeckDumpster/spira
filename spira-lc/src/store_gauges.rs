@@ -17,9 +17,30 @@ pub const KEYSPACE_PASS_GAUGE: &str = "spira_state_store_keyspace_pass_seconds";
 
 pub const PASS_GAUGES: &[&str] = &[KEYSPACE_BYTES_GAUGE, KEYSPACE_KEYS_GAUGE, KEYSPACE_PASS_GAUGE];
 
+/// The main file's size and free bytes, as last read.
+#[derive(Default)]
+pub struct MainBytes {
+    /// The head and the checkpoint count read at, and the bytes found.
+    held: Option<((u64, u64), (u64, u64))>,
+}
+
+impl MainBytes {
+    /// Reads the file only when a commit or a checkpoint came since the last read: nothing else
+    /// changes its pages.
+    pub fn get<B: Backend>(&mut self, backend: &B, checkpoints: u64) -> state_store::Result<(u64, u64)> {
+        let now = (backend.head()?, checkpoints);
+        if let Some((_, bytes)) = self.held.filter(|(at, _)| *at == now) {
+            return Ok(bytes);
+        }
+        let bytes = backend.file_bytes()?;
+        self.held = Some((now, bytes));
+        Ok(bytes)
+    }
+}
+
 /// The main file's size and free bytes, and the bytes of each family's files.
-pub fn file_series<B: Backend>(backend: &B, at: SystemTime) -> state_store::Result<Vec<Series>> {
-    let (bytes, free) = backend.file_bytes()?;
+pub fn file_series<B: Backend>(backend: &B, main: &mut MainBytes, checkpoints: u64, at: SystemTime) -> state_store::Result<Vec<Series>> {
+    let (bytes, free) = main.get(backend, checkpoints)?;
     let gauge = |name: &str, value: u64, labels: Vec<(String, String)>| Series { name: name.into(), value: value as f64, labels, at };
     let mut out = vec![gauge(FILE_BYTES_GAUGE, bytes, vec![]), gauge(FREE_BYTES_GAUGE, free, vec![])];
     for family in backend.family_files()? {
@@ -54,13 +75,24 @@ pub struct Walk {
     cursor: Option<String>,
     totals: BTreeMap<String, Usage>,
     started: Option<Instant>,
+    /// The head the last pass to start began at.
+    began: Option<u64>,
 }
 
 impl Walk {
-    /// Reads one page of at most `limit` rows. `Some` only on the page that ends the pass; the
-    /// next call then starts a new one. A failed read leaves the walk where it was.
+    /// Reads one page of at most `limit` rows. `Some` only on the page that ends the pass. A new
+    /// pass starts only once the head has moved since the last one began; until then nothing is
+    /// read. A failed read leaves the walk where it was.
     pub fn step<B: Backend>(&mut self, backend: &B, limit: usize, now: Instant) -> state_store::Result<Option<Pass>> {
+        let starts_at = match self.started {
+            Some(_) => None,
+            None => Some(backend.head()?),
+        };
+        if starts_at.is_some() && starts_at == self.began {
+            return Ok(None);
+        }
         let UsagePage { prefixes, next, .. } = backend.usage_page(self.cursor.as_deref(), limit)?;
+        self.began = starts_at.or(self.began);
         let started = *self.started.get_or_insert(now);
         for (prefix, u) in prefixes {
             let t = self.totals.entry(prefix).or_default();
@@ -120,7 +152,54 @@ mod tests {
         assert_eq!(pass.prefixes, want);
         assert_eq!(pass.took, Duration::from_secs(2));
 
-        assert_eq!(walk.step(&b, 3, t0 + Duration::from_secs(3)).unwrap(), None, "the next call starts a new pass");
+    }
+
+    #[test_id(t2n9v4o)]
+    #[test]
+    fn after_a_finished_pass_an_unchanged_store_is_asked_nothing_until_a_commit_restarts_the_walk() {
+        let b = crate::control::store::counting::Counting { inner: seeded(&[("a/1", 3)]), ..Default::default() };
+        let (mut walk, t0) = (Walk::default(), Instant::now());
+        assert!(walk.step(&b, 10, t0).unwrap().is_some(), "one page is the whole pass");
+        assert!(!b.take().is_empty(), "the pass read: the matcher can see a call");
+        for _ in 0..3 {
+            assert_eq!(walk.step(&b, 10, t0).unwrap(), None);
+        }
+        assert_eq!(b.take(), vec![]);
+        let put = Write::Put { key: "a/2".into(), value: vec![b'x'; 4], create_rev: Rev::new(2, 0), prev: None };
+        b.commit(1, &[put]).unwrap();
+        let pass = walk.step(&b, 10, t0).unwrap().expect("the commit restarts the walk");
+        assert_eq!(pass.prefixes["a/"], Usage { keys: 2, bytes: 7 });
+    }
+
+    #[test_id(tky582r)]
+    #[test]
+    fn a_commit_during_a_pass_is_walked_by_the_next_one() {
+        let b = seeded(&[("a/1", 3), ("a/2", 4)]);
+        let (mut walk, t0) = (Walk::default(), Instant::now());
+        assert_eq!(walk.step(&b, 1, t0).unwrap(), None);
+        let put = Write::Put { key: "0/before-the-cursor".into(), value: vec![b'x'], create_rev: Rev::new(3, 0), prev: None };
+        b.commit(2, &[put]).unwrap();
+        while walk.step(&b, 1, t0).unwrap().is_none() {}
+        let pass = walk.step(&b, 100, t0).unwrap().expect("the head moved since that pass began");
+        assert!(pass.prefixes.contains_key("0/"), "{pass:?}");
+    }
+
+    #[test_id(t5v7g7c)]
+    #[test]
+    fn the_main_file_is_read_only_when_the_head_moved_or_a_checkpoint_ran() {
+        let b = crate::control::store::counting::Counting { inner: seeded(&[("a/1", 3)]), ..Default::default() };
+        let reads = || b.take().iter().filter(|c| c.0 == "file_bytes").count();
+        let mut held = MainBytes::default();
+        let first = held.get(&b, 0).unwrap();
+        assert_eq!(reads(), 1);
+        assert_eq!(held.get(&b, 0).unwrap(), first, "the last values are answered again");
+        assert_eq!(reads(), 0);
+        held.get(&b, 1).unwrap();
+        assert_eq!(reads(), 1, "a checkpoint moved the file");
+        let put = Write::Put { key: "a/2".into(), value: vec![b'x'], create_rev: Rev::new(2, 0), prev: None };
+        b.commit(1, &[put]).unwrap();
+        held.get(&b, 1).unwrap();
+        assert_eq!(reads(), 1);
     }
 
     #[test_id(t5ttt4n)]
@@ -148,7 +227,7 @@ mod tests {
         let dels: Vec<_> = (0..200).map(|i| Write::Delete { key: format!("k/{i}"), prev: Rev::new(i + 1, 0) }).collect();
         head = b.commit(head, &dels).unwrap();
         b.compact(head).unwrap();
-        let series = file_series(&b, SystemTime::now()).unwrap();
+        let series = file_series(&b, &mut MainBytes::default(), 0, SystemTime::now()).unwrap();
         let by = |name: &str| series.iter().filter(|s| s.name == name).collect::<Vec<_>>();
         assert!(by(FILE_BYTES_GAUGE)[0].value > 0.0);
         assert!(by(FREE_BYTES_GAUGE)[0].value > 0.0, "deleted rows leave free pages");

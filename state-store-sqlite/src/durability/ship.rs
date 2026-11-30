@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use runtime::ports::{Clock, Fs, RealFs};
+use runtime::ports::{Clock, Fs, Meta, RealFs};
 use sha2::{Digest, Sha256};
 use state_store::Backend;
 
@@ -58,6 +58,9 @@ pub struct Tick {
 
 pub struct Shipper {
     fs: Arc<dyn Fs>,
+    start: Watched,
+    shipped: Watched,
+    staged: Held,
     backend: SqliteBackend,
     cfg: ShipConfig,
     put: Option<Arc<dyn Put>>,
@@ -79,6 +82,69 @@ pub struct Shipper {
     pruned_to: Option<u64>,
 }
 
+/// A mark this process alone writes: read once, then held and written through.
+struct Held {
+    path: PathBuf,
+    value: Mutex<Option<Option<u64>>>,
+}
+
+impl Held {
+    fn new(path: PathBuf) -> Held {
+        Held { path, value: Mutex::new(None) }
+    }
+
+    fn get(&self, fs: &dyn Fs) -> Result<Option<u64>, String> {
+        let mut value = held(&self.value);
+        if value.is_none() {
+            *value = Some(read_u64(fs, &self.path)?);
+        }
+        Ok(value.flatten())
+    }
+
+    fn set(&self, fs: &dyn Fs, to: u64) -> Result<(), String> {
+        let mut value = held(&self.value);
+        // A failed write may or may not have replaced the file, so it is read again.
+        *value = None;
+        write_durably(fs, &self.path, to.to_string().as_bytes())?;
+        *value = Some(Some(to));
+        Ok(())
+    }
+}
+
+/// A mark another process writes too: read again only when its file's metadata has moved.
+struct Watched {
+    path: PathBuf,
+    seen: Mutex<Option<(Meta, Option<u64>)>>,
+}
+
+impl Watched {
+    fn new(path: PathBuf) -> Watched {
+        Watched { path, seen: Mutex::new(None) }
+    }
+
+    fn get(&self, fs: &dyn Fs) -> Result<Option<u64>, String> {
+        let mut seen = held(&self.seen);
+        let meta = match fs.metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *seen = None;
+                return Ok(None);
+            }
+            Err(e) => return Err(io(&self.path)(e)),
+        };
+        if let Some((_, value)) = seen.as_ref().filter(|(was, _)| *was == meta) {
+            return Ok(*value);
+        }
+        let value = read_u64(fs, &self.path)?;
+        *seen = Some((meta, value));
+        Ok(value)
+    }
+
+    fn forget(&self) {
+        *held(&self.seen) = None;
+    }
+}
+
 type CopyHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The snapshot machinery both the shipper's forced snapshot and the [`Snapshotter`] use; `lock`
@@ -87,6 +153,9 @@ struct SnapCore {
     fs: Arc<dyn Fs>,
     backend: SqliteBackend,
     dir: PathBuf,
+    /// `last-snapshot` and `last-snapshot-rev`.
+    last: Held,
+    last_rev: Held,
     clock: Arc<dyn Clock>,
     lock: Mutex<()>,
     hook: Mutex<Option<CopyHook>>,
@@ -107,9 +176,16 @@ impl SnapCore {
         self.take(now)
     }
 
-    /// The caller holds `lock`. Returns the revision taken; one already taken at that revision
-    /// is dropped, because its name is taken and the writer never overwrites.
+    /// The caller holds `lock`. Returns the revision and whether it was copied: a revision
+    /// already taken is not copied again, because its name is taken and the writer never
+    /// overwrites. `last-snapshot` is written either way, for the age check that reads it.
     fn take(&self, now: u64) -> Result<(u64, bool), String> {
+        let fs = self.fs.as_ref();
+        let head = self.backend.head().map_err(|e| format!("snapshot: {e}"))?;
+        if self.last_rev.get(fs)? == Some(head) {
+            self.last.set(fs, now)?;
+            return Ok((head, false));
+        }
         let partial = self.dir.join("snapshot.partial");
         let hook = held(&self.hook).clone();
         if let Some(hook) = hook {
@@ -119,14 +195,6 @@ impl SnapCore {
             .backend
             .snapshot_to(&partial)
             .map_err(|e| format!("snapshot: {e}"))?;
-        let last = self.dir.join("last-snapshot");
-        let last_rev = self.dir.join("last-snapshot-rev");
-        let fs = self.fs.as_ref();
-        if read_u64(fs, &last_rev)? == Some(rev) {
-            fs.remove(&partial).map_err(io(&partial))?;
-            write_durably(fs, &last, now.to_string().as_bytes())?;
-            return Ok((rev, false));
-        }
         let name = revlog::snapshot_name(rev);
         let to = self.queue(SNAPSHOT).join(&name);
         fs.create_dir(&self.queue(SNAPSHOT)).map_err(io(&to))?;
@@ -134,8 +202,8 @@ impl SnapCore {
         write_durably(fs, &sum_path(&self.dir, &name), sha256_file(fs, &partial)?.as_bytes())?;
         fs.rename(&partial, &to).map_err(io(&to))?;
         fs.sync_dir(&self.queue(SNAPSHOT)).map_err(io(&self.queue(SNAPSHOT)))?;
-        write_durably(fs, &last_rev, rev.to_string().as_bytes())?;
-        write_durably(fs, &last, now.to_string().as_bytes())?;
+        self.last_rev.set(fs, rev)?;
+        self.last.set(fs, now)?;
         Ok((rev, true))
     }
 }
@@ -155,7 +223,7 @@ impl Snapshotter {
             return Ok(None);
         };
         let now = self.core.clock.now_ms();
-        let last = read_u64(self.core.fs.as_ref(), &self.core.dir.join("last-snapshot"))?;
+        let last = self.core.last.get(self.core.fs.as_ref())?;
         if !last.is_none_or(|l| now.saturating_sub(l) >= self.every_ms) {
             return Ok(None);
         }
@@ -164,7 +232,7 @@ impl Snapshotter {
     }
 
     /// Runs `f` at the start of every snapshot copy, forced or scheduled, while the copy's lock
-    /// is held.
+    /// is held; a snapshot at a revision already taken copies nothing.
     pub fn on_copy(&self, f: impl Fn() + Send + Sync + 'static) {
         *held(&self.core.hook) = Some(Arc::new(f));
     }
@@ -318,11 +386,16 @@ impl Shipper {
             fs: fs.clone(),
             backend: backend.clone(),
             dir: cfg.dir.clone(),
+            last: Held::new(cfg.dir.join("last-snapshot")),
+            last_rev: Held::new(cfg.dir.join("last-snapshot-rev")),
             clock: clock.clone(),
             lock: Mutex::new(()),
             hook: Mutex::new(None),
         });
         let mut s = Shipper {
+            start: Watched::new(start),
+            shipped: Watched::new(cfg.dir.join("shipped")),
+            staged: Held::new(cfg.dir.join("staged")),
             fs,
             core,
             backend,
@@ -371,10 +444,6 @@ impl Shipper {
         }
     }
 
-    fn mark(&self, name: &str) -> Result<u64, String> {
-        Ok(read_u64(self.fs.as_ref(), &self.cfg.dir.join(name))?.unwrap_or(0))
-    }
-
     fn queue(&self, kind: &str) -> PathBuf {
         self.cfg.dir.join("queue").join(kind)
     }
@@ -387,18 +456,20 @@ impl Shipper {
     /// directories cover a crash between writing a run and its mark.
     fn staged_through(&self) -> Result<u64, String> {
         Ok(self
-            .mark("start")?
-            .max(self.mark("staged")?)
-            .max(self.mark("shipped")?)
+            .shipped_through()?
+            .max(self.staged.get(self.fs.as_ref())?.unwrap_or(0))
             .max(self.staged_floor))
     }
 
     /// The newest uploaded revision. Uploads go oldest first and stop at a refusal, so every
     /// run at or below it is off-box.
     pub fn shipped_through(&self) -> Result<u64, String> {
+        let fs = self.fs.as_ref();
         Ok(self
-            .mark("start")?
-            .max(self.mark("shipped")?)
+            .start
+            .get(fs)?
+            .max(self.shipped.get(fs)?)
+            .unwrap_or(0)
             .max(self.shipped_floor))
     }
 
@@ -469,7 +540,7 @@ impl Shipper {
             Err(state_store::Error::TooOld { .. }) => {
                 let (rev, taken) = self.core.take_forced(self.clock.now_ms())?;
                 self.forced = taken.then_some(rev);
-                write_durably(self.fs.as_ref(), &self.cfg.dir.join("staged"), rev.to_string().as_bytes())?;
+                self.staged.set(self.fs.as_ref(), rev)?;
                 return Ok(None);
             }
             Err(e) => return Err(e.to_string()),
@@ -504,7 +575,9 @@ impl Shipper {
 
     fn upload(&self, t: &mut Tick) -> Result<(), String> {
         let Some(put) = &self.put else { return Ok(()) };
-        let sent = drain(self.fs.as_ref(), &self.cfg.dir, put.as_ref())?;
+        let sent = drain(self.fs.as_ref(), &self.cfg.dir, put.as_ref());
+        self.shipped.forget();
+        let sent = sent?;
         t.uploaded = sent.uploaded;
         t.failed = sent.failed;
         Ok(())

@@ -7,6 +7,7 @@ use state_store::{Backend, Compare, Object, Request, Result, Txn};
 
 use super::audits::move_of;
 use super::dwell::branch;
+use super::idle::Mark;
 use super::keys;
 use super::stays::{Cursor, DAY_S};
 use super::store::Store;
@@ -29,9 +30,14 @@ pub enum Landed {
 
 const PAGE: usize = 500;
 
+/// When an entry written for a landing at `at` has aged out of the day.
+fn expires_at(at: i64) -> i64 {
+    at + DAY_S + 1
+}
+
 impl<B: Backend> Store<B> {
-    fn landed_cursor(&self) -> Result<Option<(Cursor, state_store::Rev)>> {
-        Ok(self.contract().get(keys::LANDED_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.mod_rev))))
+    fn landed_cursor(&self) -> Result<Option<(Cursor, Object)>> {
+        Ok(self.contract().get(keys::LANDED_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
     }
 
     /// Folds the landings of at most `max_revs` revisions past the cursor into the list and
@@ -39,42 +45,55 @@ impl<B: Backend> Store<B> {
     pub fn fold_landed(&self, now: i64, max_revs: usize) -> Result<Folded> {
         let head = self.contract().head()?;
         let floor = now - DAY_S;
-        let held = self.landed_cursor()?;
-        let (mut cursor, guard) = match &held {
-            Some((c, rev)) => (c.clone(), Some(*rev)),
+        let Some(held) = self.fold_turn(&self.idle.landed, head, now, Self::landed_cursor)? else {
+            return Ok(Folded::default());
+        };
+        let (mut cursor, guard, stored, held_due) = match held {
+            Some(m) => (m.cursor, Some(m.guard), m.stored, m.due),
             None => {
                 let start = self.first_rev_within(floor, head)?;
                 let oldest = self.events_from(0, 1, head)?.first().map(|i| i.mod_rev.main);
                 let filled_from = if oldest.is_none_or(|o| o >= start) { 0 } else { floor };
-                (Cursor { rev: start.saturating_sub(1), filled_from, fill_to: head, uncovered: None }, None)
+                (Cursor { rev: start.saturating_sub(1), filled_from, fill_to: head, uncovered: None }, None, 0, Some(i64::MIN))
             }
         };
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
         let mut done = Folded { revs: page.len(), ..Folded::default() };
-        let mut t = Txn::new().when(Compare::ModRev(keys::LANDED_CURSOR.into(), guard));
+        let mut t = Txn::new().when(Compare::Value(keys::LANDED_CURSOR.into(), guard.clone()));
+        let mut first_new = None::<i64>;
         for item in &page {
             for a in branch(item) {
                 let Some(m) = move_of(item.mod_rev.main, a).filter(|m| m.machine == "bead" && m.applied && m.to_state == "LANDED" && m.from_state != m.to_state && m.at >= floor) else { continue };
                 t = t.put(&keys::landed_entry(m.at, m.lc_key), Object::new(json!({ "at": m.at })));
                 done.landed += 1;
+                first_new = Some(first_new.map_or(m.at, |at| at.min(m.at)));
             }
         }
-        let stale_below = keys::landed_entry(floor, "");
-        for stale in self.contract().range_at(keys::LANDED_AT, None, PAGE, head)? {
-            if stale.key >= stale_below {
-                break;
+        let mut due = held_due;
+        if due.is_some_and(|d| d <= now) {
+            let stale_below = keys::landed_entry(floor, "");
+            let held = self.contract().range_at(keys::LANDED_AT, None, PAGE, head)?;
+            for stale in held.iter().take_while(|i| i.key < stale_below) {
+                t = t.delete(&stale.key);
+                done.expired += 1;
             }
-            t = t.delete(&stale.key);
-            done.expired += 1;
+            due = if done.expired == PAGE { Some(now) } else { held.get(done.expired).and_then(|i| i.value.data["at"].as_i64()).map(expires_at) };
         }
+        let due = due.into_iter().chain(first_new.map(expires_at)).min();
         cursor.rev = if page.len() < max_revs { head } else { page.last().map_or(head, |i| i.mod_rev.main) };
         let filling = cursor.rev < cursor.fill_to;
-        if guard.is_some() && done.landed == 0 && done.expired == 0 && page.len() < max_revs && !filling {
+        let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
+        if let Some(guard) = guard.clone().filter(|_| done.landed == 0 && done.expired == 0 && page.len() < max_revs && !filling && !lags) {
+            self.idle.landed.keep(Mark { cursor, guard, stored, due });
             return Ok(done);
         }
-        t = t.put(keys::LANDED_CURSOR, Object::new(json!({ "rev": cursor.rev, "filled_from": cursor.filled_from, "fill_to": cursor.fill_to })));
-        let req = Request::new(&format!("landed-{}-{}", guard.map_or(0, |g| g.main), cursor.rev), "spira-lc.landed", "fold-landed");
-        done.committed = self.contract().txn(&t, &req)?.succeeded;
+        t = t.put(keys::LANDED_CURSOR, Object::new(cursor.stored()));
+        let req = Request::new(&format!("landed-{}-{}", stored, cursor.rev), "spira-lc.landed", "fold-landed");
+        let result = self.contract().txn(&t, &req)?;
+        done.committed = result.succeeded;
+        if done.committed {
+            self.fold_committed(&self.idle.landed, result.rev, cursor, due);
+        }
         Ok(done)
     }
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use runtime::ports::Clock;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use state_store::backend::state_of;
-use state_store::{Error, Result, Rev, Version, EVENTS_PREFIX, REQUESTS_PREFIX};
+use state_store::{events_key, Error, Result, Rev, Version, EVENTS_PREFIX, REQUESTS_PREFIX};
 
 use super::{db, exec, PROGRESS_STEPS, key_of, lock, main_i64, rev, successor};
 
@@ -166,6 +166,7 @@ pub struct ReadSlots {
     deadlines: Vec<Arc<AtomicU64>>,
     clock: Arc<dyn Clock>,
     probe: Option<Arc<dyn Fn() + Send + Sync>>,
+    statement_probe: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Who a day-file read is for: the store reader whose connection it takes, and that read's
@@ -184,12 +185,18 @@ impl ReadAs<'_> {
 pub const AUX: usize = usize::MAX;
 
 impl ReadSlots {
-    pub fn new(deadlines: Vec<Arc<AtomicU64>>, clock: Arc<dyn Clock>, probe: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<Self> {
-        Arc::new(ReadSlots { deadlines, clock, probe })
+    pub fn new(deadlines: Vec<Arc<AtomicU64>>, clock: Arc<dyn Clock>, probe: Option<Arc<dyn Fn() + Send + Sync>>, statement_probe: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<Self> {
+        Arc::new(ReadSlots { deadlines, clock, probe, statement_probe })
     }
 
     fn unbounded() -> Arc<Self> {
-        Self::new(Vec::new(), Arc::new(runtime::ports::WallClock), None)
+        Self::new(Vec::new(), Arc::new(runtime::ports::WallClock), None, None)
+    }
+
+    fn statement(&self) {
+        if let Some(p) = &self.statement_probe {
+            p();
+        }
     }
 
     fn row(&self, deadline: &dyn Fn() -> Result<()>) -> Result<()> {
@@ -206,6 +213,9 @@ pub struct DatedFile {
     pub day: i64,
     path: PathBuf,
     writer: Mutex<Option<Connection>>,
+    family: Family,
+    /// The lowest and highest `main` filed, `None` while empty. Never narrower than the file.
+    span: Mutex<Option<(u64, u64)>>,
     readers: Vec<Mutex<Option<Connection>>>,
     retired: AtomicBool,
 }
@@ -273,6 +283,14 @@ pub struct SideRow<'a> {
     pub create_rev: Rev,
 }
 
+fn span_of(conn: &Connection) -> Result<Option<(u64, u64)>> {
+    let (first, last): (Option<i64>, Option<i64>) = conn
+        .prepare_cached("SELECT (SELECT min(main) FROM rows), (SELECT max(main) FROM rows)")
+        .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
+        .map_err(db)?;
+    Ok(first.zip(last).map(|(a, b)| (u64::try_from(a).unwrap_or(0), u64::try_from(b).unwrap_or(0))))
+}
+
 fn version_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Version)> {
     Ok((
         r.get(0)?,
@@ -281,11 +299,12 @@ fn version_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Vec<u8>, Version)> {
 }
 
 impl DatedFile {
-    pub fn open(path: PathBuf, day: i64, reads: Arc<ReadSlots>) -> Result<Arc<Self>> {
+    pub fn open(family: Family, path: PathBuf, day: i64, reads: Arc<ReadSlots>) -> Result<Arc<Self>> {
         let writer = open_conn(&path, false)?;
         for sql in SCHEMA {
             exec(&writer, sql, [])?;
         }
+        let span = span_of(&writer)?;
         let readers = (0..=reads.deadlines.len())
             .map(|i| open_reader(&path, &reads, i).map(|c| Mutex::new(Some(c))))
             .collect::<Result<Vec<_>>>()?;
@@ -294,9 +313,36 @@ impl DatedFile {
             day,
             path,
             writer: Mutex::new(Some(writer)),
+            family,
+            span: Mutex::new(span),
             readers,
             retired: AtomicBool::new(false),
         }))
+    }
+
+    /// Whether a row with `lo <= key < hi`, filed at or below `at`, can be here. An `events/`
+    /// key names the `main` that filed it, so the span of `main` bounds the file's keys; other
+    /// families' keys say nothing of it.
+    fn may_hold(&self, lo: &[u8], hi: Option<&[u8]>, at: u64) -> bool {
+        if self.family.prefix != EVENTS.prefix {
+            return true;
+        }
+        let Some((first, last)) = *lock(&self.span) else { return false };
+        first <= at && events_key(last).as_bytes() >= lo && hi.is_none_or(|hi| events_key(first).as_bytes() < hi)
+    }
+
+    /// Widened before the rows are committed, so no reader finds the span short of them.
+    fn widen(&self, main: u64) {
+        let mut span = lock(&self.span);
+        *span = Some(span.map_or((main, main), |(a, b)| (a.min(main), b.max(main))));
+    }
+
+    /// Rereads the span after a delete. A failed read leaves the wider one, which only costs a
+    /// statement.
+    fn narrow(&self, conn: &Connection) {
+        if let Ok(span) = span_of(conn) {
+            *lock(&self.span) = span;
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -324,6 +370,7 @@ impl DatedFile {
     pub fn put(&self, main: u64, rows: &[SideRow<'_>]) -> Result<()> {
         let m = main_i64(main)?;
         self.with_writer(|conn| {
+            self.widen(main);
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
             {
                 let mut ins = tx
@@ -356,6 +403,7 @@ impl DatedFile {
                     let (Some(cm), Some(cs)) = (r.create_main, r.create_sub) else {
                         return Err(Error::Backend(format!("{} has no create revision", String::from_utf8_lossy(&r.key))));
                     };
+                    self.widen(u64::try_from(r.main).unwrap_or(0));
                     ins.execute(params![r.key, r.main, r.sub, r.value, cm, cs]).map_err(db)?;
                 }
             }
@@ -369,23 +417,38 @@ impl DatedFile {
             for k in keys {
                 exec(&tx, "DELETE FROM rows WHERE key = ?1", [k.as_bytes()])?;
             }
-            tx.commit().map_err(db)
+            tx.commit().map_err(db)?;
+            self.narrow(conn);
+            Ok(())
         })
     }
 
     /// Removes every row filed as `main`.
     pub fn delete_main(&self, main: u64) -> Result<()> {
-        self.with_writer(|conn| exec(conn, "DELETE FROM rows WHERE main = ?1", [main_i64(main)?]).map(drop))
+        self.with_writer(|conn| {
+            exec(conn, "DELETE FROM rows WHERE main = ?1", [main_i64(main)?])?;
+            self.narrow(conn);
+            Ok(())
+        })
     }
 
     /// Removes every row above `head`: a commit whose main file never took it.
     pub fn trim_above(&self, head: u64) -> Result<()> {
-        self.with_writer(|conn| exec(conn, "DELETE FROM rows WHERE main > ?1", [main_i64(head)?]).map(drop))
+        self.with_writer(|conn| {
+            exec(conn, "DELETE FROM rows WHERE main > ?1", [main_i64(head)?])?;
+            self.narrow(conn);
+            Ok(())
+        })
     }
 
     pub fn get(&self, by: &ReadAs<'_>, key: &str, at: u64) -> Result<Option<Version>> {
+        let above = [key.as_bytes(), &[0]].concat();
+        if !self.may_hold(key.as_bytes(), Some(&above), at) {
+            return Ok(None);
+        }
         let at = main_i64(at)?;
         self.with_reader(by.slot, |conn| {
+            self.reads.statement();
             self.reads.row(by.deadline)?;
             use rusqlite::OptionalExtension;
             conn.prepare_cached(
@@ -408,12 +471,16 @@ impl DatedFile {
         at: u64,
         state: Option<&str>,
     ) -> Result<Vec<(String, Version)>> {
+        if !self.may_hold(lo, hi, at) {
+            return Ok(Vec::new());
+        }
         let at = main_i64(at)?;
         let mut out = Vec::new();
         let mut cursor = lo.to_vec();
         let page = i64::try_from(if state.is_some() { STATE_PAGE } else { limit }).unwrap_or(i64::MAX);
         while out.len() < limit {
             let rows = self.with_reader(by.slot, |conn| {
+                self.reads.statement();
                 let mut stmt = conn
                     .prepare_cached(
                         "SELECT key, main, sub, value, create_main, create_sub FROM rows
@@ -474,7 +541,7 @@ impl Files {
             let Some(day) = name.to_str().and_then(|n| self.family.day_of_file(&self.stem, n)) else {
                 continue;
             };
-            let file = DatedFile::open(self.dir.join(&name), day, self.reads.clone())?;
+            let file = DatedFile::open(self.family, self.dir.join(&name), day, self.reads.clone())?;
             lock(&self.open).insert(day, file);
         }
         Ok(())
@@ -486,7 +553,7 @@ impl Files {
         if let Some(f) = open.get(&day) {
             return Ok((f.clone(), false));
         }
-        let f = DatedFile::open(self.dir.join(self.family.file_name(&self.stem, day)), day, self.reads.clone())?;
+        let f = DatedFile::open(self.family, self.dir.join(self.family.file_name(&self.stem, day)), day, self.reads.clone())?;
         open.insert(day, f.clone());
         Ok((f, true))
     }
@@ -528,8 +595,8 @@ mod tests {
     fn a_day_file_has_every_reader_connection_open_before_any_read_runs() {
         let dir = testkit::TempDir::new("dated-eager-readers");
         let deadlines = (0..3).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
-        let reads = ReadSlots::new(deadlines, Arc::new(runtime::ports::WallClock), None);
-        let file = DatedFile::open(dir.path().join("s.receipts-1970-01-01.db"), 0, reads).unwrap();
+        let reads = ReadSlots::new(deadlines, Arc::new(runtime::ports::WallClock), None, None);
+        let file = DatedFile::open(RECEIPTS, dir.path().join("s.receipts-1970-01-01.db"), 0, reads).unwrap();
         assert_eq!(file.readers_open(), 4, "one per store reader and the shared one");
     }
 

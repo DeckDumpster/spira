@@ -431,6 +431,8 @@ pub struct Options {
     pub read_probe: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs once per row inside a day-file read: the seam a test holds or slows one with.
     pub dated_read_probe: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called before each statement run on a day file.
+    pub dated_statement_probe: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Jump an existing store's head by [`JUMP`] on open. Off only for a store being restored
     /// or verified, whose revisions must stay exactly as the log has them.
     pub jump_on_open: bool,
@@ -485,6 +487,7 @@ impl Default for Options {
             clock: Arc::new(state_store::MonotonicClock::new()),
             read_probe: None,
             dated_read_probe: None,
+            dated_statement_probe: None,
             jump_on_open: true,
             history_bytes: 64 * 1024 * 1024,
             outbox: true,
@@ -1337,7 +1340,7 @@ impl SqliteBackend {
         let floor = head;
         let now = opts.wall.now_ms();
         let deadlines: Vec<Arc<AtomicU64>> = (0..opts.readers.max(1)).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
-        let slots = dated::ReadSlots::new(deadlines.clone(), opts.clock.clone(), opts.dated_read_probe.clone());
+        let slots = dated::ReadSlots::new(deadlines.clone(), opts.clock.clone(), opts.dated_read_probe.clone(), opts.dated_statement_probe.clone());
         let dated: Vec<Files> = FAMILIES.iter().map(|f| Files::with_reads(*f, path, slots.clone())).collect();
         for files in &dated {
             files.open_existing()?;
@@ -2929,6 +2932,49 @@ mod tests {
             .collect();
         b.commit(0, &writes).unwrap();
         (dir, b)
+    }
+
+    #[test_id(tcfz3jv)]
+    #[test]
+    fn an_events_range_past_the_newest_revision_runs_a_statement_on_no_day_file() {
+        const DAY_MS: u64 = 86_400_000;
+        let wall = runtime::ports::VirtualClock::new(20_000 * DAY_MS + 12 * 3_600_000);
+        let (rows, statements) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let counter = |n: &Arc<AtomicUsize>| -> Arc<dyn Fn() + Send + Sync> {
+            let n = n.clone();
+            Arc::new(move || {
+                n.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let dir = testkit::TempDir::new("sqlite-dated-pruned");
+        let path = dir.path().join("s.db");
+        let opts = || Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, jump_on_open: false, wall: Arc::new(wall.clone()), dated_read_probe: Some(counter(&rows)), dated_statement_probe: Some(counter(&statements)), ..Options::default() };
+        let mut b = SqliteBackend::open(&path, opts()).unwrap();
+        for main in 1..=5 {
+            let put = Write::Put { key: state_store::events_key(main), value: b"{}".to_vec(), create_rev: Rev::new(main, 0), prev: None };
+            assert_eq!(b.commit(main - 1, &[put]).unwrap(), main);
+            wall.advance(DAY_MS);
+        }
+        for reopened in [false, true] {
+            if reopened {
+                drop(b);
+                b = SqliteBackend::open(&path, opts()).unwrap();
+            }
+            assert_eq!(b.family_files().unwrap().iter().find(|f| f.family == "events").unwrap().files.iter().filter(|f| f.file.ends_with(".db")).count(), 5);
+            let asked = |f: &dyn Fn() -> usize| {
+                rows.store(0, Ordering::SeqCst);
+                statements.store(0, Ordering::SeqCst);
+                let found = f();
+                (found, rows.load(Ordering::SeqCst), statements.load(Ordering::SeqCst))
+            };
+            let after = |r: u64| b.range("events/", Some(&state_store::events_key(r)), 100, 5).unwrap().len();
+            assert_eq!(asked(&|| after(5)), (0, 0, 0), "past the newest revision (reopened: {reopened})");
+            assert_eq!(asked(&|| after(4)), (1, 1, 1), "only the newest file holds revision 5");
+            assert_eq!(asked(&|| after(0)), (5, 5, 5));
+            let get = |r: u64| usize::from(b.get(&state_store::events_key(r), 5).unwrap().is_some());
+            assert_eq!(asked(&|| get(2)), (1, 1, 1));
+            assert_eq!(asked(&|| get(99)), (0, 0, 0));
+        }
     }
 
     #[test_id(tyah3z1)]

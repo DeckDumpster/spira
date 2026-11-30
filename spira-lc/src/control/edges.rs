@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use state_store::{Backend, Compare, Object, Request, Result, Txn};
 
 use super::audits::move_of;
+use super::idle::Mark;
 use super::keys;
 use super::stays::{Cursor, DAY_S};
 use super::store::Store;
@@ -72,12 +73,38 @@ fn minute_of(key: &str) -> Option<i64> {
     key.strip_prefix(keys::EDGES)?.parse().ok()
 }
 
+/// When `minute`'s counts have aged out of the day.
+pub(super) fn expires_at(minute: i64) -> i64 {
+    (minute + 1) * 60 + DAY_S
+}
+
 impl<B: Backend> Store<B> {
-    fn edges_cursor(&self) -> Result<Option<(Cursor, state_store::Rev)>> {
+    /// The oldest minute keys under `prefix` that have aged out at `now`, and when the next
+    /// will. Nothing is read before `due`.
+    pub(super) fn stale_minutes(
+        &self,
+        prefix: &str,
+        minute_of: fn(&str) -> Option<i64>,
+        now: i64,
+        floor: i64,
+        due: Option<i64>,
+        head: u64,
+    ) -> Result<(Vec<String>, Option<i64>)> {
+        if due.is_none_or(|d| d > now) {
+            return Ok((Vec::new(), due));
+        }
+        let page = self.contract().range_at(prefix, None, STALE_PAGE, head)?;
+        let floor_minute = floor.div_euclid(60);
+        let stale: Vec<String> = page.iter().map_while(|i| minute_of(&i.key).filter(|m| *m < floor_minute).map(|_| i.key.clone())).collect();
+        let next = if stale.len() == STALE_PAGE { Some(now) } else { page.get(stale.len()).and_then(|i| minute_of(&i.key)).map(expires_at) };
+        Ok((stale, next))
+    }
+
+    fn edges_cursor(&self) -> Result<Option<(Cursor, Object)>> {
         Ok(self
             .contract()
             .get(keys::EDGES_CURSOR)?
-            .and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.mod_rev))))
+            .and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
     }
 
     /// Folds the edges of at most `max_revs` revisions past the cursor into the tally, in one txn
@@ -101,12 +128,12 @@ impl<B: Backend> Store<B> {
     fn fold_edges_chunk(&self, now: i64, max_revs: usize) -> Result<(Folded, bool)> {
         let head = self.contract().head()?;
         let floor = now - DAY_S;
-        let held = self.edges_cursor()?;
-        let (mut cursor, guard) = match &held {
-            Some((c, rev)) => (c.clone(), Some(*rev)),
-            None => {
-                (self.first_fill(floor, head)?, None)
-            }
+        let Some(held) = self.fold_turn(&self.idle.edges, head, now, Self::edges_cursor)? else {
+            return Ok((Folded::default(), false));
+        };
+        let (mut cursor, guard, stored, held_due) = match held {
+            Some(m) => (m.cursor, Some(m.guard), m.stored, m.due),
+            None => (self.first_fill(floor, head)?, None, 0, Some(i64::MIN)),
         };
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
         let mut minutes: BTreeMap<i64, Minute> = BTreeMap::new();
@@ -168,27 +195,14 @@ impl<B: Backend> Store<B> {
             head
         };
         let filling = cursor.rev < cursor.fill_to;
-        let floor_minute = floor.div_euclid(60);
-        let stale: Vec<String> = self
-            .contract()
-            .range_at(keys::EDGES, None, STALE_PAGE, head)?
-            .into_iter()
-            .map_while(|i| {
-                minute_of(&i.key)
-                    .filter(|m| *m < floor_minute)
-                    .map(|_| i.key)
-            })
-            .collect();
-        if guard.is_some()
-            && done.edges == 0
-            && !capped
-            && page.len() < max_revs
-            && !filling
-            && stale.is_empty()
-        {
+        let (stale, due) = self.stale_minutes(keys::EDGES, minute_of, now, floor, held_due, head)?;
+        let due = due.into_iter().chain(minutes.keys().map(|m| expires_at(*m))).min();
+        let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
+        if let Some(guard) = guard.clone().filter(|_| done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() && !lags) {
+            self.idle.edges.keep(Mark { cursor, guard, stored, due });
             return Ok((done, false));
         }
-        let mut t = Txn::new().when(Compare::ModRev(keys::EDGES_CURSOR.into(), guard));
+        let mut t = Txn::new().when(Compare::Value(keys::EDGES_CURSOR.into(), guard));
         for (minute, m) in &minutes {
             t = t.put(&keys::edge_minute(*minute), Object::new(stored_minute(m)));
         }
@@ -197,11 +211,15 @@ impl<B: Backend> Store<B> {
         }
         t = t.put(keys::EDGES_CURSOR, Object::new(cursor.stored()));
         let req = Request::new(
-            &format!("edges-{}-{}", guard.map_or(0, |g| g.main), cursor.rev),
+            &format!("edges-{}-{}", stored, cursor.rev),
             "spira-lc.edges",
             "fold-edges",
         );
-        done.committed = self.contract().txn(&t, &req)?.succeeded;
+        let result = self.contract().txn(&t, &req)?;
+        done.committed = result.succeeded;
+        if done.committed {
+            self.fold_committed(&self.idle.edges, result.rev, cursor, due);
+        }
         Ok((done, capped))
     }
 

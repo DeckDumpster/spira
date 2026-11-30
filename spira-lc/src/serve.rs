@@ -66,6 +66,7 @@ struct MetricsPushed {
     counts: std::collections::BTreeMap<crate::slow::Key, crate::slow::Counts>,
     reads: std::collections::BTreeMap<String, crate::slow::ReadCounts>,
     followups: crate::followups::Pushed,
+    main_file: crate::store_gauges::MainBytes,
     children: u64,
     overflow: u64,
 }
@@ -80,7 +81,8 @@ fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut Metrics
     crate::disk::push_overflow(metrics, &mut pushed.overflow);
     crate::followups::push(metrics, &mut pushed.followups);
     if let Some(Ok(store)) = crate::control::served::configured() {
-        match crate::store_gauges::file_series(store.contract().backend(), SystemTime::now()) {
+        let backend = store.contract().backend();
+        match crate::store_gauges::file_series(backend, &mut pushed.main_file, backend.checkpoints_completed(), SystemTime::now()) {
             Ok(series) => crate::slow::hold_gauges(series),
             Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
         }
@@ -513,38 +515,7 @@ pub fn run(args: &[String]) -> i32 {
             std::thread::sleep(SWEEP_EVERY);
             alarm_tick();
             match crate::control::served::configured() {
-                Some(Ok(store)) => {
-                    {
-                        let _holder = state_store::phases::holder_scoped("mending-sweep", "");
-                        match store_sweep(&store, crate::db::now_epoch()) {
-                            Ok(n) if n > 0 => eprintln!("spira-lc serve: {n} overdue mending rows expired"),
-                            Ok(_) => {}
-                            Err(e) => eprintln!("spira-lc serve: mending sweep: {e}"),
-                        }
-                    }
-                    {
-                        let _holder = state_store::phases::holder_scoped("dwell-warm", "");
-                        if let Err(e) = warm_tick(&store, crate::db::now_epoch()) {
-                            eprintln!("spira-lc serve: dwell warm: {e}");
-                        }
-                    }
-                    let _holder = state_store::phases::holder_scoped("stay-tally", "");
-                    if let Err(e) = store.fold_stays(crate::db::now_epoch(), STAYS_REVS_PER_TICK) {
-                        eprintln!("spira-lc serve: stay tally: {e}");
-                    }
-                    let _holder = state_store::phases::holder_scoped("edge-tally", "");
-                    if let Err(e) = store.fold_edges(crate::db::now_epoch(), EDGES_REVS_PER_TICK) {
-                        eprintln!("spira-lc serve: edge tally: {e}");
-                    }
-                    let _holder = state_store::phases::holder_scoped("refusal-tally", "");
-                    if let Err(e) = store.fold_refusals(crate::db::now_epoch(), REFUSALS_REVS_PER_TICK) {
-                        eprintln!("spira-lc serve: refusal tally: {e}");
-                    }
-                    let _holder = state_store::phases::holder_scoped("landed-list", "");
-                    if let Err(e) = store.fold_landed(crate::db::now_epoch(), LANDED_REVS_PER_TICK) {
-                        eprintln!("spira-lc serve: landed list: {e}");
-                    }
-                }
+                Some(Ok(store)) => sweep_tick(&store, crate::db::now_epoch(), dwell_window_s()),
                 Some(Err(e)) => eprintln!("spira-lc serve: mending sweep: the control store: {e}"),
                 None => {}
             }
@@ -1093,9 +1064,46 @@ fn gc_lines(tick: &state_store::gc::Tick, wall_ms: u64) -> Vec<String> {
     lines
 }
 
+/// One turn of the SWEEP thread over an open store.
+fn sweep_tick<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64, dwell_window: Result<u64, String>) {
+    {
+        let _holder = state_store::phases::holder_scoped("mending-sweep", "");
+        match store_sweep(store, now) {
+            Ok(n) if n > 0 => eprintln!("spira-lc serve: {n} overdue mending rows expired"),
+            Ok(_) => {}
+            Err(e) => eprintln!("spira-lc serve: mending sweep: {e}"),
+        }
+    }
+    {
+        let _holder = state_store::phases::holder_scoped("dwell-warm", "");
+        if let Err(e) = dwell_window.and_then(|w| warm_tick(store, now, w)) {
+            eprintln!("spira-lc serve: dwell warm: {e}");
+        }
+    }
+    let _holder = state_store::phases::holder_scoped("stay-tally", "");
+    if let Err(e) = store.fold_stays(now, STAYS_REVS_PER_TICK) {
+        eprintln!("spira-lc serve: stay tally: {e}");
+    }
+    let _holder = state_store::phases::holder_scoped("edge-tally", "");
+    if let Err(e) = store.fold_edges(now, EDGES_REVS_PER_TICK) {
+        eprintln!("spira-lc serve: edge tally: {e}");
+    }
+    let _holder = state_store::phases::holder_scoped("refusal-tally", "");
+    if let Err(e) = store.fold_refusals(now, REFUSALS_REVS_PER_TICK) {
+        eprintln!("spira-lc serve: refusal tally: {e}");
+    }
+    let _holder = state_store::phases::holder_scoped("landed-list", "");
+    if let Err(e) = store.fold_landed(now, LANDED_REVS_PER_TICK) {
+        eprintln!("spira-lc serve: landed list: {e}");
+    }
+}
+
 /// On the store the sweep is `Expire` on overdue MENDING rows; the dolt ticks read tables
 /// the store does not have, and epics are reconciled by the `reconcile-content` verb.
 fn store_sweep<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64) -> Result<usize, String> {
+    if !store.mending_overdue(now).map_err(|e| e.to_string())? {
+        return Ok(0);
+    }
     let request = crate::control::served::request_id();
     let call = crate::control::state::Call { now, request: &request, inputs: &*crate::control::claimable::LIVE };
     let argv: Vec<String> = ["mending", "sweep", "--actor", "spira-lc.sweep"].iter().map(|s| s.to_string()).collect();
@@ -1115,8 +1123,7 @@ fn dwell_window_s() -> Result<u64, String> {
 }
 
 /// One bounded step of the backward read of the audit index; each sweep takes the next.
-fn warm_tick<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64) -> Result<(), String> {
-    let window = dwell_window_s()?;
+fn warm_tick<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64, window: u64) -> Result<(), String> {
     store.warm_dwell(now, window, crate::control::dwell::WARM_SCANNED).map(|_| ()).map_err(|e| e.to_string())
 }
 

@@ -10,6 +10,7 @@ use state_store::{events_key, Backend, Compare, Error, Item, Object, Request, Re
 
 use super::audits::move_of;
 use super::dwell::branch;
+use super::idle::{Mark, Slot};
 use super::keys;
 use super::records::{decode, LifecycleRecord};
 use super::store::Store;
@@ -123,8 +124,35 @@ fn newest_at(item: &Item) -> Option<i64> {
 }
 
 impl<B: Backend> Store<B> {
-    fn stays_cursor(&self) -> Result<Option<(Cursor, state_store::Rev)>> {
-        Ok(self.contract().get(keys::STAYS_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.mod_rev))))
+    fn stays_cursor(&self) -> Result<Option<(Cursor, Object)>> {
+        Ok(self.contract().get(keys::STAYS_CURSOR)?.and_then(|i| Cursor::read(&i.value.data).map(|c| (c, i.value))))
+    }
+
+    /// The fold's place for a turn: `None` when there is nothing to do, which is decided
+    /// without a read; else its mark, from the store only when memory holds none.
+    pub(super) fn fold_turn(
+        &self,
+        slot: &Slot,
+        head: u64,
+        now: i64,
+        stored: impl FnOnce(&Self) -> Result<Option<(Cursor, Object)>>,
+    ) -> Result<Option<Option<Mark>>> {
+        Ok(match slot.take() {
+            Some(mut m) if self.idle.nothing_new(m.cursor.rev, head) && !m.due_by(now) => {
+                m.cursor.rev = m.cursor.rev.max(head);
+                slot.keep(m);
+                None
+            }
+            Some(m) => Some(Some(m)),
+            // Only the store's rows say what has aged, so a first turn looks.
+            None => Some(stored(self)?.map(|(cursor, guard)| Mark { stored: cursor.rev, cursor, guard, due: Some(i64::MIN) })),
+        })
+    }
+
+    /// Keeps the cursor a fold's txn committed at `rev`.
+    pub(super) fn fold_committed(&self, slot: &Slot, rev: u64, cursor: Cursor, due: Option<i64>) {
+        self.idle.committed(rev);
+        slot.keep(Mark { guard: Object::new(cursor.stored()), stored: cursor.rev, cursor, due });
     }
 
     pub(super) fn events_from(&self, rev: u64, limit: usize, head: u64) -> Result<Vec<Item>> {
@@ -170,12 +198,12 @@ impl<B: Backend> Store<B> {
     pub fn fold_stays(&self, now: i64, max_revs: usize) -> Result<Folded> {
         let head = self.contract().head()?;
         let floor = now - WINDOW_S;
-        let held = self.stays_cursor()?;
-        let (mut cursor, guard) = match &held {
-            Some((c, rev)) => (c.clone(), Some(*rev)),
-            None => {
-                (self.first_fill(floor, head)?, None)
-            }
+        let Some(held) = self.fold_turn(&self.idle.stays, head, now, Self::stays_cursor)? else {
+            return Ok(Folded::default());
+        };
+        let (mut cursor, guard, stored) = match held {
+            Some(m) => (m.cursor, Some(m.guard), m.stored),
+            None => (self.first_fill(floor, head)?, None, 0),
         };
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
         let mut days: BTreeMap<(String, i64), Day> = BTreeMap::new();
@@ -220,10 +248,13 @@ impl<B: Backend> Store<B> {
         }
         cursor.rev = next;
         let filling = cursor.rev < cursor.fill_to;
-        if guard.is_some() && done.skipped_to.is_none() && done.stays == 0 && page.len() < max_revs && !filling {
+        // A cursor a page ahead of the stored one is written, so a restart reads little again.
+        let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
+        if let Some(guard) = guard.clone().filter(|_| done.skipped_to.is_none() && done.stays == 0 && page.len() < max_revs && !filling && !lags) {
+            self.idle.stays.keep(Mark { cursor, guard, stored, due: None });
             return Ok(done);
         }
-        let mut t = Txn::new().when(Compare::ModRev(keys::STAYS_CURSOR.into(), guard));
+        let mut t = Txn::new().when(Compare::Value(keys::STAYS_CURSOR.into(), guard));
         for ((state, day), d) in &days {
             t = t.put(&keys::stay_day(state, *day), Object::new(d.stored()));
         }
@@ -234,8 +265,12 @@ impl<B: Backend> Store<B> {
             }
         }
         t = t.put(keys::STAYS_CURSOR, Object::new(cursor.stored()));
-        let req = Request::new(&format!("stays-{}-{}", guard.map_or(0, |g| g.main), cursor.rev), "spira-lc.stays", "fold-stays");
-        done.committed = self.contract().txn(&t, &req)?.succeeded;
+        let req = Request::new(&format!("stays-{}-{}", stored, cursor.rev), "spira-lc.stays", "fold-stays");
+        let result = self.contract().txn(&t, &req)?;
+        done.committed = result.succeeded;
+        if done.committed {
+            self.fold_committed(&self.idle.stays, result.rev, cursor, None);
+        }
         if let Some(rev) = done.skipped_to.filter(|_| done.committed) {
             eprintln!("spira-lc serve: stay tally: history compacted past the cursor; skipped stays through rev {rev}");
         }

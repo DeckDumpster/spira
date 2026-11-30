@@ -3,7 +3,9 @@
 //! reads the key space. Locks and receipts expire on the monotonic clock; a key with a stored
 //! lifetime expires when its `expiresAt` passes on the wall clock.
 
-use crate::backend::Backend;
+use std::sync::{Mutex, PoisonError};
+
+use crate::backend::{expires_at_of, Backend};
 use crate::contract::{Contract, EXPIRE_PER_PASS, PAGE};
 use crate::{Error, Item, Result, ORPHANS_PREFIX};
 
@@ -34,6 +36,16 @@ pub const ORPHANS_PER_PASS: usize = 1_024;
 
 pub struct Controller<'a, B: Backend> {
     contract: &'a Contract<B>,
+    settled: Mutex<Option<Settled>>,
+}
+
+/// What a pass that found nothing to do left behind: until the head moves or an expiry comes,
+/// another would find nothing too.
+#[derive(Clone, Copy)]
+struct Settled {
+    head: u64,
+    /// The earliest stored expiry, on the wall clock.
+    next_expiry: Option<u64>,
 }
 
 fn orphan(i: &Item, alive: &dyn Fn(&str) -> Result<bool>) -> Result<bool> {
@@ -51,7 +63,28 @@ fn orphan(i: &Item, alive: &dyn Fn(&str) -> Result<bool>) -> Result<bool> {
 
 impl<'a, B: Backend> Controller<'a, B> {
     pub fn new(contract: &'a Contract<B>) -> Self {
-        Controller { contract }
+        Controller { contract, settled: Mutex::new(None) }
+    }
+
+    fn settled(&self) -> std::sync::MutexGuard<'_, Option<Settled>> {
+        self.settled.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the last pass settled and nothing has come since: decided in memory alone.
+    fn still_settled(&self, now_ms: u64) -> bool {
+        let c = self.contract;
+        self.settled().is_some_and(|s| {
+            c.head().is_ok_and(|h| h == s.head) && c.due(now_ms).is_empty() && s.next_expiry.is_none_or(|at| c.wall_ms() < at)
+        })
+    }
+
+    /// The earliest stored expiry at `head`. A listed key that names none is due at once.
+    fn next_expiry(&self, head: u64) -> Result<Option<u64>> {
+        let backend = self.contract.backend();
+        let Some(key) = backend.due(u64::MAX, 1, head)?.pop() else {
+            return Ok(None);
+        };
+        Ok(Some(backend.get(&key, head)?.and_then(|v| expires_at_of(&v.value)).unwrap_or(0)))
     }
 
     /// `now_ms` is on the contract's monotonic clock.
@@ -111,9 +144,15 @@ impl<'a, B: Backend> Controller<'a, B> {
         c.expire_stored(&due, now)
     }
 
-    /// Runs every step; a failed step is recorded and the others go ahead.
+    /// Runs every step; a failed step is recorded and the others go ahead. On a store with no
+    /// commit and nothing fallen due since a pass that found nothing, it asks the backend nothing.
     pub fn pass(&self, now_ms: u64) -> Tick {
+        if self.still_settled(now_ms) {
+            return Tick::default();
+        }
+        *self.settled() = None;
         let c = self.contract;
+        let began = c.head();
         let mut tick = Tick::default();
         let fail = |tick: &mut Tick, step: &'static str, error: Error| {
             tick.failed.push(StepFailure { step, error })
@@ -134,6 +173,15 @@ impl<'a, B: Backend> Controller<'a, B> {
         match self.expire_stored() {
             Ok(mut expired) => tick.expired.append(&mut expired),
             Err(e) => fail(&mut tick, "due", e),
+        }
+        // A pass that failed, or that something committed during, is made again.
+        if let Some(head) = began.ok().filter(|h| tick.failed.is_empty() && c.head().is_ok_and(|now| now == *h)) {
+            match self.next_expiry(head) {
+                Ok(next_expiry) => *self.settled() = Some(Settled { head, next_expiry }),
+                // A commit landed since the check above: the next pass looks at it.
+                Err(Error::Stale { .. }) => {}
+                Err(e) => fail(&mut tick, "due", e),
+            }
         }
         tick
     }
@@ -206,6 +254,8 @@ mod tests {
         whole_space_calls: AtomicUsize,
         range_prefixes: std::sync::Mutex<Vec<String>>,
         refuse_due: AtomicBool,
+        /// Every read call but `head`, which the backend answers from memory.
+        calls: AtomicUsize,
     }
 
     impl Flaky {
@@ -218,6 +268,7 @@ mod tests {
                 whole_space_calls: AtomicUsize::new(0),
                 range_prefixes: Default::default(),
                 refuse_due: Default::default(),
+                calls: AtomicUsize::new(0),
             }
         }
     }
@@ -227,6 +278,7 @@ mod tests {
             self.inner.head()
         }
         fn get(&self, key: &str, at: u64) -> crate::Result<Option<Version>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             self.inner.get(key, at)
         }
         fn range(
@@ -236,6 +288,7 @@ mod tests {
             limit: usize,
             at: u64,
         ) -> crate::Result<Vec<(String, Version)>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             if prefix == ORPHANS_PREFIX && self.refuse_markers.load(Ordering::SeqCst) {
                 return Err(Error::Backend("refused".into()));
             }
@@ -246,6 +299,7 @@ mod tests {
             self.inner.range(prefix, after, limit, at)
         }
         fn due(&self, now: u64, limit: usize, at: u64) -> crate::Result<Vec<String>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             if self.refuse_due.load(Ordering::SeqCst) {
                 return Err(Error::Backend("refused".into()));
             }
@@ -259,6 +313,7 @@ mod tests {
             limit: usize,
             at: u64,
         ) -> crate::Result<Vec<String>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let moved = self
                 .stale_owned_by
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -320,6 +375,49 @@ mod tests {
         let pass = Controller::new(&c).pass(c.now_ms());
         assert!(pass.failed.is_empty() && pass.orphans.is_empty(), "{pass:?}");
         assert_eq!(c.backend().key_space_reads.load(Ordering::SeqCst), before);
+    }
+
+    #[test_id(trfc4c9)]
+    #[test]
+    fn a_pass_before_the_earliest_deadline_on_an_unchanged_store_asks_the_backend_nothing() {
+        let clock = VirtualClock::new(1_000);
+        let c = open(Flaky::new(), &clock);
+        write_ttl(&c, "telemetry/late", 600);
+        write_ttl(&c, "telemetry/soon", 60);
+        let gc = Controller::new(&c);
+        let calls = || c.backend().calls.load(Ordering::SeqCst);
+        let before = calls();
+        assert!(gc.tick(c.now_ms()).unwrap().expired.is_empty());
+        assert!(calls() > before, "the first pass reads: the matcher can see a call");
+        let idle = calls();
+        clock.advance(5_000);
+        assert!(gc.tick(c.now_ms()).unwrap().expired.is_empty());
+        assert_eq!(calls(), idle);
+        clock.advance(60_000);
+        assert_eq!(gc.tick(c.now_ms()).unwrap().expired, ["telemetry/soon"]);
+        assert!(gc.tick(c.now_ms()).unwrap().expired.is_empty(), "the commit it made is looked at once");
+        let idle = calls();
+        gc.tick(c.now_ms()).unwrap();
+        assert_eq!(calls(), idle);
+        clock.advance(600_000);
+        assert_eq!(gc.tick(c.now_ms()).unwrap().expired, ["telemetry/late"]);
+    }
+
+    #[test_id(tt5pxdd)]
+    #[test]
+    fn a_pass_is_made_again_after_a_commit_and_when_a_lock_falls_due() {
+        let clock = VirtualClock::new(1_000);
+        let c = open(Flaky::new(), &clock);
+        let gc = Controller::new(&c);
+        gc.tick(c.now_ms()).unwrap();
+        write_ttl(&c, "telemetry/new", 1);
+        gc.tick(c.now_ms()).unwrap();
+        clock.advance(2_000);
+        assert_eq!(gc.tick(c.now_ms()).unwrap().expired, ["telemetry/new"]);
+        c.lock("r", 5_000, &Request::new("l", "t", "test.lock")).unwrap();
+        gc.tick(c.now_ms()).unwrap();
+        clock.advance(6_000);
+        assert_eq!(gc.tick(c.now_ms()).unwrap().expired.len(), 1, "the lock expired with no commit since the last pass");
     }
 
     #[test_id(trzr19a)]
