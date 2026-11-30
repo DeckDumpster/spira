@@ -91,8 +91,8 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 /// The document this process last wrote at each path, and the file as the write left it.
-fn written() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (Snapshot, Option<FileStamp>)>> {
-    static WRITTEN: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, (Snapshot, Option<FileStamp>)>>> = std::sync::OnceLock::new();
+fn written() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (Snapshot, Option<(u64, u64)>)>> {
+    static WRITTEN: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, (Snapshot, Option<(u64, u64)>)>>> = std::sync::OnceLock::new();
     WRITTEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -105,12 +105,14 @@ pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), S
     let Some(doc) = Held::document(fast, slow) else { return Ok(()) };
     let path = crate::lcview::document_path(view_dir);
     let mut written = written();
-    let now = file_stamp(&path);
+    // The file by identity and length: a replaced or truncated one is written again.
+    let file = |p: &Path| file_stamp(p).map(|(ino, len, _)| (ino, len));
+    let now = file(&path);
     if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same_but_clock(old, &doc)) {
         return Ok(());
     }
     ctx_meter::files::write_by_rename(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
-    let left = file_stamp(&path);
+    let left = file(&path);
     written.insert(path, (doc, left));
     Ok(())
 }

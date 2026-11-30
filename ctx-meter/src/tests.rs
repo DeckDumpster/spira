@@ -353,9 +353,14 @@ fn a_missing_stale_or_nameless_status_prints_the_clients_figures_and_a_red_infli
     assert_eq!(line(&run, NOW, &hook, &rig.dir), plain, "no status yet");
     rig.sync();
     assert!(line(&run, NOW, &hook, &rig.dir).contains("/25t"), "a fresh status is used");
-    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - 61) as u64);
-    fs::File::open(rig.dir.join("run/status/s1.json")).unwrap().set_modified(old).unwrap();
-    assert_eq!(line(&run, NOW, &hook, &rig.dir), plain, "a status older than a minute");
+    let aged = |secs: i64| {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - secs) as u64);
+        fs::File::open(rig.dir.join("run/status/s1.json")).unwrap().set_modified(at).unwrap();
+    };
+    aged(121);
+    assert!(line(&run, NOW, &hook, &rig.dir).contains("/25t"), "a status is touched once a minute, so two minutes untouched is still fresh");
+    aged(crate::status::FILE_STALE_SECS + 1);
+    assert_eq!(line(&run, NOW, &hook, &rig.dir), plain, "a status past its touches");
     rig.sync();
     let nameless = r#"{"context_window":{"current_usage":{},"total_input_tokens":12345}}"#;
     assert_eq!(line(&run, NOW, nameless, &rig.dir), plain);

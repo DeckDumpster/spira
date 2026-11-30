@@ -278,9 +278,9 @@ mod document {
         old
     }
 
-    #[test_id(tvccpgh)]
+    #[test_id(tewxk2e)]
     #[test]
-    fn the_document_is_replaced_only_by_a_change_and_touched_by_a_quiet_pass() {
+    fn the_document_is_replaced_by_a_change_and_left_alone_by_a_quiet_pass() {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         let r = rig("cockpit-document");
         assert!(!document_path(&r.view).exists());
@@ -299,9 +299,7 @@ mod document {
         let old = age_the_file(&r.view);
         let (inode, _) = stat(&r.view);
         at(5);
-        let (inode_after, mtime_after) = stat(&r.view);
-        assert_eq!(inode_after, inode, "a later clock and a VM that has aged since do not replace the document");
-        assert!(mtime_after > old, "the pass touches it, so the file's age is the pass's");
+        assert_eq!(stat(&r.view), (inode, old), "a later clock and a VM that has aged since neither replace nor touch the document");
         assert_eq!(read(&r.view).now, T as i64, "the clock fields alone are not written");
 
         r.answers.lock().unwrap().insert("list --live".into(), live(&[("sp-a", "first"), ("sp-b", "second")]));
