@@ -416,10 +416,12 @@ impl Drains {
         let mut deleted = 0;
         let cutoff = now.saturating_sub(state_store::gc::EVENT_WINDOW_MS);
         let lo = EVENTS.prefix.as_bytes();
-        let hi = successor(lo);
+        let Some(hi) = successor(lo) else {
+            return Took::default();
+        };
         let outcome = (|| {
             let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let page = event_page(&tx, lo, hi.as_deref(), batch)?;
+            let page = event_page(&tx, lo, &hi, batch)?;
             self.rows.fetch_add(page.len() as u64, Ordering::Relaxed);
             if page.is_empty() {
                 return Ok::<Events, Error>(Events::Empty);
@@ -436,7 +438,7 @@ impl Drains {
                         c.push(0);
                         c
                     });
-                    match first_stamped_from(&tx, resume, hi.as_deref(), batch, &self.rows)? {
+                    match first_stamped_from(&tx, resume, &hi, batch, &self.rows)? {
                         Scan::Found(k, at) => {
                             set_stamped_found(&tx, &k, at)?;
                             *lock(&self.events_stamped) = Some((k, at));
@@ -738,6 +740,49 @@ mod tests {
         assert!(u128::from(first.held_ms) >= STEP_BUDGET.as_millis(), "{}", first.held_ms);
         let lines: Vec<String> = passes.iter().filter_map(|p| p.slow_line(&path, 0)).collect();
         assert!(lines.iter().any(|l| l.contains("could yield: no") && l.contains("receipts") && l.contains(" 1 rows")), "{lines:?}");
+    }
+
+    /// An empty events range with many rows keyed after it. Raw SQL: as above.
+    #[allow(clippy::disallowed_methods)]
+    fn store_with_rows_after_the_events_range(path: &Path) {
+        drop(SqliteBackend::open(path, Options::default()).unwrap());
+        let conn = Connection::open(path).unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+             INSERT INTO latest (key, main, sub, value, create_main, create_sub, version)
+             SELECT CAST(printf('later/%04d', i) AS BLOB), 1, 0, CAST('{}' AS BLOB), 1, 0, 1 FROM n",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test_id(tg9xo8i)]
+    #[test]
+    fn an_events_step_reads_nothing_past_its_range_so_a_slow_disk_never_makes_it_hold_the_writer() {
+        let dir = testkit::TempDir::new("sqlite-drain-events-bounded");
+        let path = dir.path().join("s.db");
+        store_with_rows_after_the_events_range(&path);
+        let clock = runtime::ports::VirtualClock::new(0);
+        let disk = clock.clone();
+        let opts = Options {
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            drain_probe: Some(Arc::new(move || {
+                disk.advance(INDEXED_LOOK_MS);
+            })),
+            clock: Arc::new(clock),
+            checkpoint_every: u64::MAX,
+            wal_line_bytes: u64::MAX,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        let mut pace = Pace::default();
+        // Enough passes for a step that keeps running long to shrink to one row, which no time cut ends.
+        let wall = runtime::ports::WallClock;
+        let passes: Vec<Passed> = (0..4).map(|_| b.0.drains.pass(&b.0.writer, &wall, false, &mut pace)).collect();
+        let events: Vec<(u64, Option<Cut>)> =
+            passes.iter().flat_map(|p| &p.steps).filter(|s| s.drain as usize == Drain::Events as usize).map(|s| (s.held_ms, s.cut)).collect();
+        assert!(events.iter().all(|(ms, cut)| u128::from(*ms) < STEP_BUDGET.as_millis() && cut.is_none()), "{events:?}");
+        assert!(b.0.drains.events_drained.load(Ordering::SeqCst), "the empty range was not found empty");
     }
 
     #[test_id(tdnwagm)]

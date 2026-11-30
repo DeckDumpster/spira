@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use lifecycle::bead::{certifies_nothing, BeadState};
+use spira_config::results_retention::RoundsScope;
 use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
@@ -2850,7 +2851,7 @@ pub fn suite_first_fail(results_dir: &Path, pass: Option<&Path>, suite: &str) ->
 /// attribution step read them. Returns that directory.
 pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&RoundsPrune>) -> PathBuf {
     if let Some(p) = prune {
-        p.retention.prune_rounds("batcher", &run.join("rounds"), &p.repo, &p.open, spira_config::vtime::now_epoch());
+        p.retention.prune_rounds("batcher", &run.join("rounds"), &p.scope, spira_config::vtime::now_epoch());
     }
     let _ = fs::remove_dir_all(round_results_dir(run, batch));
     overlay_round_results(run, batch, from)
@@ -2866,25 +2867,23 @@ pub fn keep_attributed_pass(run: &Path, batch: &str, pass: &Path, prune: Option<
     }
 }
 
-/// What a write of a round's kept results may prune from `<run>/rounds`: `repo`'s own
-/// rounds outside `open`, the open rounds' ids.
+/// What a write of a round's kept results may prune from `<run>/rounds`.
 pub struct RoundsPrune {
-    pub repo: String,
-    pub open: Vec<String>,
+    pub scope: RoundsScope,
     pub retention: spira_config::results_retention::Retention,
 }
 
-/// The prune for a write of `batch`'s results; None, with the reason on stderr, when the
-/// open rounds cannot be listed: a control that cannot check removes nothing.
-pub fn rounds_prune(env: &Env, repo: &Repo, batch: &str) -> Option<RoundsPrune> {
-    let mut open: Vec<String> = open_rounds(env, repo)
-        .map_err(|e| eprintln!("batcher: round results not pruned: the open rounds of {} cannot be listed: {e}", repo.name))
-        .ok()?
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    open.push(batch.to_string());
-    Some(RoundsPrune { repo: repo.name.clone(), open, retention: env.results_retention })
+/// The prune for a write of `batch`'s results, over every registered repository.
+pub fn rounds_prune(env: &Env, batch: &str) -> RoundsPrune {
+    rounds_prune_over(env, &registry(env), batch)
+}
+
+fn rounds_prune_over(env: &Env, registry: &spira_config::repos::Registry, batch: &str) -> RoundsPrune {
+    let mut scope = RoundsScope::read(registry, &mut |repo| {
+        Ok(open_rounds_named(env, repo)?.into_iter().map(|r| r.id).collect())
+    });
+    scope.writing.push(batch.to_string());
+    RoundsPrune { scope, retention: env.results_retention }
 }
 
 /// Copies `from` into the round's kept results without removing what is already there; a file
@@ -4180,14 +4179,18 @@ fn split_members(members: &str) -> (Vec<String>, Vec<String>) {
 /// Every open round of the repo, as `queue round status` lists them: the first is unprefixed,
 /// the rest are `round<n>_`.
 pub fn open_rounds(env: &Env, repo: &Repo) -> Result<Vec<OpenRound>, String> {
+    open_rounds_named(env, &repo.name)
+}
+
+fn open_rounds_named(env: &Env, repo: &str) -> Result<Vec<OpenRound>, String> {
     if let Some(views) = store_view::shared() {
         let now = spira_config::vtime::now_epoch();
         return views
-            .round_view(&repo.name)
+            .round_view(repo)
             .map_err(|e| format!("could not say: {e}"))
             .map(|v| v.value.rounds.iter().map(|r| open_round_of(r, now)).collect());
     }
-    let run = round_verb(env, &["status", &repo.name], "")?;
+    let run = round_verb(env, &["status", repo], "")?;
     if run.code != Some(0) {
         return Err(verb_failed("queue round status", &run));
     }
@@ -6034,7 +6037,7 @@ mod fail_line_tests {
 
     #[test_id(tbucgnt)]
     #[test]
-    fn keeping_a_rounds_results_prunes_only_its_repos_old_closed_rounds() {
+    fn keeping_a_rounds_results_prunes_every_registered_repos_old_closed_rounds() {
         let run = testkit::TempDir::new("batcher-cut-prune-results");
         let rounds = run.path().join("rounds");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
@@ -6048,15 +6051,18 @@ mod fail_line_tests {
         fs::create_dir_all(&corpus).unwrap();
         fs::write(corpus.join("test-red.sh.out"), "FAIL\n").unwrap();
         let prune = RoundsPrune {
-            repo: "spira".into(),
-            open: vec!["spira-open".into(), "spira-b9".into()],
+            scope: RoundsScope {
+                home: "spira".into(),
+                repos: [("spira".to_string(), Ok(vec!["spira-open".to_string()])), ("cubby".to_string(), Ok(Vec::new()))].into(),
+                writing: vec!["spira-b9".into()],
+            },
             retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         };
         let kept = keep_round_results(run.path(), "spira-b9", &corpus, Some(&prune));
         assert!(!rounds.join("spira-old.results").exists());
         assert!(!rounds.join("spira-old.result").exists());
         assert!(rounds.join("spira-open.results").exists());
-        assert!(rounds.join("cubby-old.results").exists());
+        assert!(!rounds.join("cubby-old.results").exists());
         assert!(kept.join("test-red.sh.out").exists());
     }
 
@@ -6994,6 +7000,30 @@ mod abandon_hold_tests {
             forge: PathBuf::new(),
             land: Land::Local,
         }
+    }
+
+    #[test_id(tzj7ykz)]
+    #[test]
+    fn a_batcher_prune_keeps_each_registered_repos_open_round_and_the_one_being_written() {
+        let d = testkit::TempDir::new("batcher-prune-scope");
+        testkit::write_exe(
+            d.path().join("queue"),
+            "#!/bin/sh\ncase \"$3\" in beta) printf 'round=open\\nbatch_id=hand-beta\\n';; *) echo 'round=none';; esac\n",
+        );
+        let rounds = d.path().join("rounds");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+        for n in ["hand-beta.results", "hand-writing.results", "beta-old.results", "alpha-old.results"] {
+            fs::create_dir_all(rounds.join(n)).unwrap();
+            fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        let home = [("SPIRA_HOME_REPO".to_string(), "alpha".to_string())].into();
+        let registry = spira_config::repos::Registry::new(Some("alpha | a | queue.local\nbeta | b | queue.local\n"), &home, Path::new("harness"));
+        let prune = rounds_prune_over(&lifecycle_tests_env(d.path()), &registry, "hand-writing");
+        prune.retention.prune_rounds("batcher", &rounds, &prune.scope, spira_config::vtime::now_epoch());
+        assert!(rounds.join("hand-beta.results").exists());
+        assert!(rounds.join("hand-writing.results").exists());
+        assert!(!rounds.join("beta-old.results").exists());
+        assert!(!rounds.join("alpha-old.results").exists());
     }
 
     #[test_id(t50nz1o)]

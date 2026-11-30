@@ -479,6 +479,18 @@ mod published {
         assert!(at(&["plan", "watermark"]) < at(&["list", "--state", LIVE]));
     }
 
+    #[test_id(t8ylsox)]
+    #[test]
+    fn a_publishing_pass_asks_for_content_with_its_ids_in_one_order_so_a_held_view_can_answer_again() {
+        // Map order differs from pass to pass, so one sorted pass could be luck.
+        for _ in 0..16 {
+            let (seen, _) = judged(true, true);
+            for ids in seen.iter().filter(|c| c.len() > 3 && c[..3] == ["plan", "items", "--ids"]).map(|c| c[3].split(',').collect::<Vec<_>>()) {
+                assert!(ids.is_sorted(), "{ids:?}");
+            }
+        }
+    }
+
     #[test_id(ta1ahxx)]
     #[test]
     fn a_reading_pass_publishes_nothing_and_reads_no_live_set() {

@@ -394,11 +394,12 @@ fn a_new_process_says_each_observes_carried_condition_again() {
     use spira_runtime::tasks::b::asks_verify;
     use spira_runtime::tasks::e::{watch_ci_spill as ci_spill, watch_off_box as off_box, watch_store_unit as store_unit};
     use spira_runtime::tasks::f::{intake_filings, intake_gh, persona_ops};
-    use spira_runtime::watchers::{brain_dirty, cr_cadence, design_asks, publish_backlog};
+    use spira_runtime::watchers::{asks, brain_dirty, cr_cadence, design_asks, publish_backlog};
     let _env = testkit::env_read();
     let rows = [
         ("brain-dirty", brain_dirty::OBSERVE),
         ("writer-grants", grants::OBSERVE),
+        ("asks", asks::OBSERVE),
         ("design-asks", design_asks::OBSERVE),
         ("publish-backlog", publish_backlog::OBSERVE),
         ("cr-cadence", cr_cadence::OBSERVE),

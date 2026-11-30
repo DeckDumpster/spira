@@ -1530,6 +1530,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "spira-test-id",
+ "system-paths",
  "testkit",
 ]
 
@@ -2657,6 +2658,7 @@ dependencies = [
  "test-registry",
  "testkit",
  "toml",
+ "work",
 ]
 
 [[package]]

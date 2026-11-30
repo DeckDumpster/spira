@@ -65,6 +65,7 @@ fn span_of(snapshot: &state_store::phases::Snapshot) -> opentelemetry_proto::ton
         before_work: std::time::Duration::ZERO,
         answer_wait: std::time::Duration::ZERO,
         after_answer: std::time::Duration::ZERO,
+        after_steps: &[],
         cut: false,
         answered: None,
         cut_at: None,
@@ -309,6 +310,67 @@ fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span) {
     assert!(stages <= (span.end_time_unix_nano - span.start_time_unix_nano) / 1000, "the stages sit inside the span");
 }
 
+const AFTER_STEPS: [&str; 7] = ["cut_bookkeeping", "rss_log", "read_ended", "reply_write", "count_answer", "settle", "record_prep"];
+
+pub(super) fn serve_us(span: &opentelemetry_proto::tonic::trace::v1::Span, key: &str) -> u64 {
+    match serve_value(span, key) {
+        opentelemetry_proto::tonic::common::v1::any_value::Value::IntValue(n) => n as u64,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+fn after_step_us(span: &opentelemetry_proto::tonic::trace::v1::Span, step: &str) -> u64 {
+    serve_us(span, &format!("spira.serve.after.{step}_us"))
+}
+
+#[test_id(t1vnej4)]
+#[test]
+fn a_cut_spans_after_answer_steps_add_up_to_the_whole() {
+    let _env = testkit::env_read();
+    let sink = Spans::new();
+    let parked = rig(true, fifty_ms());
+    let cut = send_spanned(&parked.door, Some(&sink.sink), &["content", "note", "sp-a", "x"], None, None);
+    assert_eq!(cut, (2, "cannot tell: deadline".to_string()));
+    parked.notes.release();
+    let spans = sink.received();
+    assert_eq!(spans.len(), 1);
+    let parts: u64 = AFTER_STEPS.iter().map(|step| after_step_us(&spans[0], step)).sum();
+    let whole = serve_us(&spans[0], "spira.serve.after_answer_us");
+    assert!(parts.abs_diff(whole) <= 1_000, "the steps add up to {parts} of {whole}");
+}
+
+#[test_id(t9y16yv)]
+#[test]
+fn a_step_held_after_the_answer_is_timed_on_its_own_attribute_alone() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let _env = testkit::env_read();
+    let sink = Spans::new();
+    let door = door_answering(0, None);
+    let argv = vec!["list".to_string()];
+    let head = spira_store::lc_call::request_head(&argv, None, &Default::default(), None, None).unwrap();
+    let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+    (&client).write_all(format!("{head}\n").as_bytes()).unwrap();
+    let held = crate::slow::hold_counters();
+    std::thread::scope(|scope| {
+        scope.spawn(|| super::serve_one(server, Some(&sink.sink), std::time::Instant::now(), &door));
+        let mut reply = BufReader::new(&client);
+        reply.read_line(&mut String::new()).unwrap();
+        std::thread::sleep(Duration::from_millis(200)); // clock-safe: the hold is the duration under test, begun once the reply is out
+        drop(held);
+        reply.read_to_end(&mut Vec::new()).unwrap();
+    });
+    let spans = sink.received();
+    assert_eq!(spans.len(), 1);
+    for step in AFTER_STEPS {
+        let us = after_step_us(&spans[0], step);
+        if step == "count_answer" {
+            assert!(us >= 150_000, "{step} was held: {us}");
+        } else {
+            assert!(us < 100_000, "{step} was not held: {us}");
+        }
+    }
+}
+
 #[test_id(t0v9mng)]
 #[test]
 fn a_call_answered_in_time_writes_cut_false() {
@@ -443,4 +505,57 @@ fn a_served_journal_turns_span_names_the_tasks_of_its_rows() {
     use opentelemetry_proto::tonic::common::v1::any_value::Value;
     assert_eq!(serve_value(&span, "spira.turn.tasks"), Value::StringValue("claim-count".into()));
     assert_eq!(serve_value(&span, "spira.subverb"), Value::StringValue("turn".into()));
+}
+
+#[test_id(t6w3iz7)]
+#[test]
+fn a_cut_requests_span_times_every_phase_open_at_the_cut_not_where_the_abandoned_work_got_to() {
+    let _env = testkit::env_read();
+    use opentelemetry_proto::tonic::common::v1::any_value::Value;
+    use state_store::phases::{begin, Phase};
+    use std::sync::{mpsc, Arc, Mutex};
+    let (go_on, go_on_rx) = mpsc::channel::<()>();
+    let (moved, moved_rx) = mpsc::channel::<()>();
+    let (done, done_rx) = mpsc::channel::<()>();
+    let held = Mutex::new((go_on_rx, moved, done_rx));
+    let work: super::super::Work = Arc::new(move |_| {
+        let held = held.lock().unwrap_or_else(|e| e.into_inner());
+        let step = begin(Phase::LoopTransitions);
+        let read = begin(Phase::Read);
+        let _ = held.0.recv();
+        drop(read);
+        drop(step);
+        let _later = begin(Phase::RecordsPage);
+        let _ = held.1.send(());
+        let _ = held.2.recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let deadlines = super::super::Deadlines { default: std::time::Duration::from_millis(500) };
+    let door = super::super::Door { ledger: super::super::Ledger::new(std::time::Duration::from_secs(60)), work, personas: Default::default(), deadlines };
+    let req = super::super::Request { argv: vec!["publish-section".into(), "lifecycle".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let now = std::time::Instant::now();
+    let called = super::super::call_request(req, super::super::Peer { pid: None, uid: None }, &door, now, now, super::super::Cut::Within);
+    assert!(called.cut_at.is_some());
+    go_on.send(()).unwrap();
+    moved_rx.recv().unwrap();
+
+    let spans = Spans::new();
+    super::super::record_served(Some(&spans.sink), &called, 0, std::time::SystemTime::now(), now, std::time::Duration::ZERO);
+    let got = spans.received();
+    let attr = |k: &str| got[0].attributes.iter().find(|a| a.key == k).and_then(|a| a.value.clone()).and_then(|v| v.value);
+    assert!(matches!(attr("spira.phase.open"), Some(Value::StringValue(s)) if s == "read"), "{:?}", attr("spira.phase.open"));
+    for outer_and_inner in ["spira.phase.loop_transitions_at_cut_us", "spira.phase.read_at_cut_us"] {
+        assert!(matches!(attr(outer_and_inner), Some(Value::IntValue(us)) if us > 0), "{outer_and_inner}: {:?}", attr(outer_and_inner));
+    }
+    assert!(attr("spira.phase.records_page_at_cut_us").is_none(), "opened after the cut");
+    drop(done);
+}
+
+#[test_id(t93m7eh)]
+#[test]
+fn work_that_outlived_its_deadline_is_reported_with_every_phase_it_finished() {
+    let _env = testkit::env_read();
+    let store = state_store::phases::Snapshot { phases: vec![("run_rows", 40), ("loop_transitions", 5_100_000)], ..Default::default() };
+    let line = super::super::finished_late_line("publish-section", std::time::Duration::from_millis(5270), &store);
+    assert_eq!(line, "spira-lc serve: publish-section finished 5270 ms after receipt, past its deadline: run_rows_us=40 loop_transitions_us=5100000");
 }

@@ -860,6 +860,9 @@ impl Lib for RealLib {
         // first.
         Ok(self.repo_registry().all())
     }
+    fn registry(&self) -> spira_config::repos::Registry {
+        self.repo_registry()
+    }
     fn toml_path(&self) -> Option<PathBuf> {
         toml_path_of(spira_config::process::spec().ok().as_deref())
     }

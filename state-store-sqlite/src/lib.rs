@@ -913,10 +913,11 @@ fn recorded_at(value: &[u8]) -> Option<u64> {
     serde_json::from_slice::<serde_json::Value>(value).ok()?.get("data")?.get("at")?.as_u64()
 }
 
-/// The first `limit` rows of `[lo, hi)` in key order.
-fn event_page(tx: &rusqlite::Transaction<'_>, lo: &[u8], hi: Option<&[u8]>, limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+/// The first `limit` rows of `[lo, hi)` in key order. `hi` must stay a bare `key < ?`: behind an
+/// `?2 IS NULL OR` SQLite cannot seek to it, and an empty range then reads the rest of the table.
+fn event_page(tx: &rusqlite::Transaction<'_>, lo: &[u8], hi: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut stmt = tx
-        .prepare_cached("SELECT key, value FROM latest WHERE key >= ?1 AND (?2 IS NULL OR key < ?2) ORDER BY key LIMIT ?3")
+        .prepare_cached("SELECT key, value FROM latest WHERE key >= ?1 AND key < ?2 ORDER BY key LIMIT ?3")
         .map_err(db)?;
     let rows = stmt
         .query_map(params![lo, hi, i64::try_from(limit).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -936,7 +937,7 @@ enum Scan {
 fn first_stamped_from(
     tx: &rusqlite::Transaction<'_>,
     mut cursor: Vec<u8>,
-    hi: Option<&[u8]>,
+    hi: &[u8],
     budget: usize,
     rows: &AtomicU64,
 ) -> Result<Scan> {

@@ -2,6 +2,7 @@
 //! here is pure: what the world looks like arrives as the outcome of an observe effect, and
 //! what it has to say, and the conditions it holds, leave as `watch.publish`.
 
+pub mod asks;
 pub mod cr_cadence;
 pub mod design_asks;
 pub mod halt;

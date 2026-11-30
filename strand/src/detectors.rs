@@ -386,11 +386,16 @@ fn py_repr(s: &str) -> String {
     out
 }
 
+fn bead_id_shape() -> &'static regex::Regex {
+    static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)+$").unwrap())
+}
+
 fn read_allowlist(cfg: &Config) -> std::collections::HashMap<String, String> {
     let mut allow = std::collections::HashMap::new();
     let Some(run) = cfg.run.as_ref().filter(|r| !r.as_os_str().is_empty()) else { return allow };
     let Ok(text) = std::fs::read_to_string(run.join("invalid-closed.allow")) else { return allow };
-    let id_re = regex::Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)+$").unwrap();
+    let id_re = bead_id_shape();
     for line in text.lines() {
         let line = line.trim();
         let (id, reason) = line.split_once(char::is_whitespace).unwrap_or((line, ""));

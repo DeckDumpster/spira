@@ -725,6 +725,7 @@ impl Startup {
             before_work: Duration::ZERO,
             answer_wait: Duration::ZERO,
             after_answer: Duration::ZERO,
+            after_steps: &[],
             cut: false,
             answered: None,
             cut_at: None,
@@ -1153,21 +1154,31 @@ fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Ins
             return;
         }
     };
-    let called = call_request(req, peer_of(&stream), door, received, accepted, Cut::Within);
+    let mut called = call_request(req, peer_of(&stream), door, received, accepted, Cut::Within);
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
+    let logged = Instant::now();
+    // Timed apart from the write: it takes the recorder's lock, which the worker also takes.
+    let read_ended = called.read_ended();
+    let checked = Instant::now();
+    let (mut replied, mut counted) = (checked, checked);
     let mut answered = Duration::ZERO;
     reply_then_settle(
         &stream,
         &called.ans,
-        called.read_ended(),
+        read_ended,
         || {
+            replied = Instant::now();
             answered = read_at.elapsed();
             count_answer(&called, answered);
+            counted = Instant::now();
         },
         &mut |id, reason| crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason),
     );
+    for (step, end) in [("rss_log", logged), ("read_ended", checked), ("reply_write", replied), ("count_answer", counted), ("settle", Instant::now())] {
+        called.step_ended(step, end);
+    }
     record_served(spans, &called, size, started, received, answered);
 }
 
@@ -1185,6 +1196,7 @@ pub(crate) fn record_unread(spans: Option<&spira_otel::Sink>, size: usize, msg: 
         before_work: Duration::ZERO,
         answer_wait: Duration::ZERO,
         after_answer: Duration::ZERO,
+        after_steps: &[],
         cut: false,
         answered: None,
         cut_at: None,
@@ -1240,10 +1252,16 @@ pub(crate) struct Called {
     pub(crate) cut_at: Option<Duration>,
     /// The store phase open when the deadline passed; the worker runs on, so a later look differs.
     cut_open: Option<&'static str>,
+    /// Every phase open then, with how long each had run: the span is written without waiting
+    /// for the worker, so a step it has not ended has no other time on it.
+    cut_steps: Vec<(&'static str, u64)>,
     /// Who held the store's writer at a cut that was waiting for it.
     pub(crate) cut_holder: Option<state_store::phases::WriterHold>,
     accepted: Instant,
     worked: (Instant, Instant),
+    /// Each step since the answer was in hand, with the instant it ended; a step begins where
+    /// the one before it ended, the first at `worked.1`.
+    after: Vec<(&'static str, Instant)>,
     began: Arc<std::sync::Mutex<Option<Instant>>>,
     recorder: Arc<state_store::phases::Recorder>,
 }
@@ -1261,12 +1279,24 @@ impl Called {
             task: req.task.clone(),
             cut_at,
             cut_open: None,
+            cut_steps: Vec::new(),
             cut_holder: None,
             accepted,
             worked: (now, now),
+            after: vec![("cut_bookkeeping", now)],
             began: Default::default(),
             recorder: Default::default(),
         }
+    }
+
+    pub(crate) fn step_ended(&mut self, step: &'static str, at: Instant) {
+        self.after.push((step, at));
+    }
+
+    /// A step this server does not run: it ends where it began.
+    pub(crate) fn step_skipped(&mut self, step: &'static str) {
+        let began = self.after.last().map_or(self.worked.1, |(_, end)| *end);
+        self.step_ended(step, began);
     }
 
     pub(crate) fn read_ended(&self) -> bool {
@@ -1291,6 +1321,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let started_work = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut cut_at = None;
     let mut cut_open = None;
+    let mut cut_steps = Vec::new();
     let mut cut_holder = None;
     let worked;
     let ans = match crate::work::bind_peer(&req.argv, peer.uid, &map) {
@@ -1303,6 +1334,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             let request_id = req.request_id;
             let req = Request { argv, stdin: req.stdin, caller: req.caller, task: None, request_id: request_id.clone() };
             let worker_rec = Arc::clone(&recorder);
+            let finished = Arc::clone(&recorder);
             let work = Arc::clone(&door.work);
             let run = move || {
                 let _tracking = state_store::phases::track_scoped(worker_rec);
@@ -1312,7 +1344,12 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
                 crate::slow::set_caller(&who);
                 let _deadline = bind_deadline(received, limit);
                 let _request = crate::control::served::client_request_scoped(request_id);
-                work(req)
+                let verb = holder_verb.clone();
+                let ans = work(req);
+                if state_store::phases::deadline_passed() {
+                    eprintln!("{}", finished_late_line(&verb, received.elapsed(), &finished.snapshot()));
+                }
+                ans
             };
             let wait = limit.saturating_sub(received.elapsed());
             let handed = Instant::now();
@@ -1324,7 +1361,10 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             worked = (handed, Instant::now());
             in_time.unwrap_or_else(|lost| {
                 cut_at = (lost == NoAnswer::Timeout).then_some(limit);
-                cut_open = cut_at.and(recorder.snapshot().open);
+                if cut_at.is_some() {
+                    let at_cut = recorder.snapshot();
+                    (cut_open, cut_steps) = (at_cut.open, at_cut.open_for);
+                }
                 if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
                     cut_holder = state_store::phases::writer_holder();
                 }
@@ -1337,7 +1377,15 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             Answer::out(code, out)
         }
     };
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, began: started_work, recorder }
+    let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
+    let after = vec![("cut_bookkeeping", bookkept)];
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, after, began: started_work, recorder, cut_steps }
+}
+
+/// The whole of a request that outlived its deadline: its span was written before it ended.
+fn finished_late_line(verb: &str, took: Duration, store: &state_store::phases::Snapshot) -> String {
+    let phases: Vec<String> = store.phases.iter().map(|(name, us)| format!(" {name}_us={us}")).collect();
+    format!("spira-lc serve: {verb} finished {} ms after receipt, past its deadline:{}", took.as_millis(), phases.concat())
 }
 
 /// The slow-call counters for an answer that went out `answered` after its request was read.
@@ -1348,6 +1396,19 @@ pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone() };
     crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
+}
+
+/// Each step's microseconds, as differences of offsets from `from`, so truncation never
+/// makes them add up to other than the last end's offset.
+fn tiled(from: Instant, ends: impl Iterator<Item = (&'static str, Instant)>) -> Vec<(&'static str, u64)> {
+    let mut covered = 0;
+    ends.map(|(step, end)| {
+        let upto = (end.saturating_duration_since(from).as_micros() as u64).max(covered);
+        let took = upto - covered;
+        covered = upto;
+        (step, took)
+    })
+    .collect()
 }
 
 /// The reads and followups the answer's request made, and its span.
@@ -1367,7 +1428,10 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
     crate::followups::request_done(caller, measured, store.reads_ended > 0 || store.reads_overran > 0 || store.reads_ended_by_reset > 0 || gate_wait.is_some(), ans.code);
     let (handed, returned) = called.worked;
     let turn_tasks = crate::journal::turn_tasks(&called.argv);
+    let at_cut: Vec<(String, u64)> = called.cut_steps.iter().map(|(name, us)| (format!("{name}_at_cut"), *us)).collect();
+    let phases: Vec<(&str, u64)> = store.phases.iter().copied().chain(at_cut.iter().map(|(name, us)| (name.as_str(), *us))).collect();
     let before_span = Instant::now();
+    let after_steps = tiled(returned, called.after.iter().copied().chain([("record_prep", before_span)]));
     let call = spira_otel::Call {
         method: measured,
         caller,
@@ -1380,16 +1444,17 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
         before_work: handed.saturating_duration_since(received),
         answer_wait: returned.saturating_duration_since(handed),
         after_answer: before_span.saturating_duration_since(returned),
+        after_steps: &after_steps,
         cut: called.cut_at.is_some(),
         answered: Some(answered),
         cut_at: called.cut_at,
-        phases: &store.phases,
+        phases: &phases,
         commits_us: &store.commits_us,
         reads: store.reads,
         read_max_us: store.read_max_us,
         reads_ended: store.reads_ended,
         reads_overran: store.reads_overran,
-        open_phase: store.open,
+        open_phase: if called.cut_at.is_some() { called.cut_open } else { store.open },
         content_queries: store.content_queries,
         content_query_max_us: store.content_query_max_us,
         content_query_max_shape: &store.content_query_max_shape,

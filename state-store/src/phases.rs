@@ -21,9 +21,14 @@ pub enum Phase {
     ContentWait,
     ContentQuery,
     Child,
+    SectionRead,
+    RunRows,
+    LoopTransitions,
+    RecordsPage,
+    SectionPublish,
 }
 
-const PHASES: usize = 10;
+const PHASES: usize = 15;
 
 impl Phase {
     pub fn name(self) -> &'static str {
@@ -38,6 +43,11 @@ impl Phase {
             Phase::ContentWait => "content_wait",
             Phase::ContentQuery => "content_query",
             Phase::Child => "child",
+            Phase::SectionRead => "section_read",
+            Phase::RunRows => "run_rows",
+            Phase::LoopTransitions => "loop_transitions",
+            Phase::RecordsPage => "records_page",
+            Phase::SectionPublish => "section_publish",
         }
     }
 
@@ -52,6 +62,11 @@ impl Phase {
         Phase::ContentWait,
         Phase::ContentQuery,
         Phase::Child,
+        Phase::SectionRead,
+        Phase::RunRows,
+        Phase::LoopTransitions,
+        Phase::RecordsPage,
+        Phase::SectionPublish,
     ];
 }
 
@@ -61,7 +76,7 @@ struct Inner {
     count: [u64; PHASES],
     commits: Vec<Duration>,
     programs: Vec<String>,
-    open: Vec<Phase>,
+    open: Vec<(Phase, Instant)>,
     read_max: Duration,
     reads_ended: u64,
     reads_overran: u64,
@@ -96,6 +111,8 @@ pub struct Snapshot {
     pub reads_reset_ended: u64,
     /// The innermost phase still running.
     pub open: Option<&'static str>,
+    /// Every phase still running, outermost first, with the microseconds it has run so far.
+    pub open_for: Vec<(&'static str, u64)>,
     /// Dolt SQL statements run.
     pub content_queries: u64,
     /// The longest single Dolt statement, in microseconds, and its shape.
@@ -136,7 +153,8 @@ impl Recorder {
             reads_overran: g.reads_overran,
             reads_ended_by_reset: g.reads_ended_by_reset,
             reads_reset_ended: g.reads_reset_ended,
-            open: g.open.last().map(|p| p.name()),
+            open: g.open.last().map(|(p, _)| p.name()),
+            open_for: g.open.iter().map(|(p, at)| (p.name(), at.elapsed().as_micros() as u64)).collect(),
             content_queries: g.count[Phase::ContentQuery as usize],
             content_query_max_us: g.content_max.as_micros() as u64,
             content_query_max_shape: g.content_max_shape.clone(),
@@ -236,7 +254,7 @@ impl Drop for Open {
         let (record, took) = (self.1, self.2);
         if let Some((rec, phase, at)) = self.0.take() {
             let mut g = rec.inner();
-            if let Some(i) = g.open.iter().rposition(|p| *p == phase) {
+            if let Some(i) = g.open.iter().rposition(|(p, _)| *p == phase) {
                 g.open.remove(i);
             }
             drop(g);
@@ -272,8 +290,9 @@ pub fn begin_unconfirmed(phase: Phase) -> Open {
 fn open(phase: Phase, record: bool) -> Open {
     Open(
         current().map(|rec| {
-            rec.inner().open.push(phase);
-            (rec, phase, Instant::now())
+            let at = Instant::now();
+            rec.inner().open.push((phase, at));
+            (rec, phase, at)
         }),
         record,
         None,

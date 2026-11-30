@@ -2,8 +2,8 @@
 //! when the Concierge session is gone or changed. Replaces `concierge.timer`, whose every run
 //! started 27 processes to find nothing to do.
 //!
-//! Observe, with no program started: the session record, the `claude` process holding the
-//! session's transcript, the settings file `release session-hook install` writes, and the target
+//! Observe, with no program started: the session record, the `claude` process running in the
+//! record's directory, the settings file `release session-hook install` writes, and the target
 //! of the release `current` link. Decide: any difference from the last look, or no holder, asks
 //! for a start; whether to start, resume or refuse stays `concierge.sh start`'s. A start that
 //! went red is not repeated under an unchanged observation (`law-a-retry-must-change-an-input`).
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::cfg;
 use spira_sub::protocol::{Reading, ReadingState, Reply, Request};
 pub use spira_sub::transcript::Record;
-use spira_sub::transcript::{find_file, read_record};
+use spira_sub::transcript::read_record;
 
 use crate::tasks::d::pattern;
 use crate::tasks::e::alert::Alert;
@@ -37,7 +37,7 @@ pub const OBSERVE: &str = "concierge.ensure.observe";
 pub const START: &str = runtime::units::UNIT_START_INSTALLED;
 pub const ALERT: &str = "concierge.ensure.alert";
 pub const EFFECTS: &[&str] = &[OBSERVE, START, ALERT];
-pub const KEYS: &[&str] = &["SPIRA_RUN", "SPIRA_TOKEN_PROJECTS", "SPIRA_CLIENT_SETTINGS", "SPIRA_RELEASES", spira_config::sub::CONTROL_DIR_KEY];
+pub const KEYS: &[&str] = &["SPIRA_RUN", "SPIRA_CLIENT_SETTINGS", "SPIRA_RELEASES", spira_config::sub::CONTROL_DIR_KEY];
 pub const SERVICE: &str = "concierge.service";
 pub const CADENCE_MS: u64 = 600_000;
 pub const FIRST_TICK_MS: u64 = 60_000;
@@ -63,7 +63,6 @@ pub const ROW: Task = Task {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub run: PathBuf,
-    pub projects: PathBuf,
     pub settings: PathBuf,
     pub releases: PathBuf,
     pub proc: PathBuf,
@@ -76,7 +75,7 @@ impl Config {
         let path = |k: &str| cfg(k).map(PathBuf::from);
         let control = spira_config::sub::control_dir(&cfg("SPIRA_RUN")?, &cfg)?;
         let sub_socket = spira_sub::run::socket_path(Path::new(&control), spira_sub::cli::DEFAULT_NAME);
-        Ok(Config { run: path("SPIRA_RUN")?, projects: path("SPIRA_TOKEN_PROJECTS")?, settings: path("SPIRA_CLIENT_SETTINGS")?, releases: path("SPIRA_RELEASES")?, proc: PathBuf::from(system_paths::PROC), sub_socket })
+        Ok(Config { run: path("SPIRA_RUN")?, settings: path("SPIRA_CLIENT_SETTINGS")?, releases: path("SPIRA_RELEASES")?, proc: PathBuf::from(system_paths::PROC), sub_socket })
     }
 }
 
@@ -85,7 +84,6 @@ impl Config {
 pub struct Holder {
     pub pid: u32,
     pub start: u64,
-    pub transcript: PathBuf,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,7 +108,6 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Look {
     pub run: PathBuf,
-    pub projects: PathBuf,
     pub settings: PathBuf,
     pub releases: PathBuf,
     pub proc: PathBuf,
@@ -235,7 +232,7 @@ impl Handler for ConciergeEnsure {
         match ev.kind.tag.as_str() {
             BOOT => vec![Command::Timer { at: ev.at + FIRST_TICK_MS, kind: EventKind::new(TICK, "") }],
             TICK => {
-                let look = Look { run: config.run.clone(), projects: config.projects.clone(), settings: config.settings.clone(), releases: config.releases.clone(), proc: config.proc.clone(), held: carry.held.and_then(|o| o.holder), sub_socket: config.sub_socket.clone() };
+                let look = Look { run: config.run.clone(), settings: config.settings.clone(), releases: config.releases.clone(), proc: config.proc.clone(), held: carry.held.and_then(|o| o.holder), sub_socket: config.sub_socket.clone() };
                 pattern::tick(ev, OBSERVE, serde_json::to_string(&look).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS)
             }
             _ => match answered_effect(view, ev).as_deref() {
@@ -291,25 +288,24 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
 
 pub fn observe_at(look: &Look) -> Observation {
     let record = read_record(&look.run);
-    let holder = record.as_ref().and_then(|r| holder_of(look, &r.id));
+    let holder = record.as_ref().and_then(|r| holder_of(look, Path::new(&r.cwd)));
     let settings_mtime_ms = std::fs::metadata(&look.settings).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
     let release_target = std::fs::read_link(look.releases.join(release::activate::CURRENT)).ok().map(|t| t.display().to_string());
     Observation { record, holder, settings_mtime_ms, release_target }
 }
 
-/// The held holder when it is still that process and still has its transcript open; otherwise
-/// the first `claude` process in the proc tree with the session's transcript open.
-fn holder_of(look: &Look, id: &str) -> Option<Holder> {
-    let name = format!("{id}.jsonl");
-    if let Some(h) = look.held.as_ref().filter(|h| h.transcript.file_name().is_some_and(|n| *n == *name)) {
-        if start_time(&look.proc, h.pid) == Some(h.start) && is_claude(&look.proc, h.pid) && holds(&look.proc, h.pid, &h.transcript) {
-            return Some(h.clone());
-        }
+/// The held holder when it is still that process and still runs in `cwd`; otherwise the
+/// earliest-started `claude` process in the proc tree that does. The CLI keeps no file of its
+/// session open, so its directory is what identifies it.
+fn holder_of(look: &Look, cwd: &Path) -> Option<Holder> {
+    // An empty or vanished directory does not resolve, so it has no holder.
+    let resolved = cwd.canonicalize().ok()?;
+    let in_cwd = |pid: u32| is_claude(&look.proc, pid) && std::fs::read_link(look.proc.join(pid.to_string()).join("cwd")).is_ok_and(|l| l == resolved);
+    if let Some(h) = look.held.as_ref().filter(|h| start_time(&look.proc, h.pid) == Some(h.start) && in_cwd(h.pid)) {
+        return Some(h.clone());
     }
-    let transcript = find_file(&look.projects, &name)?;
-    std::fs::read_dir(&look.proc).ok()?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).find_map(|pid| {
-        (is_claude(&look.proc, pid) && holds(&look.proc, pid, &transcript)).then(|| start_time(&look.proc, pid)).flatten().map(|start| Holder { pid, start, transcript: transcript.clone() })
-    })
+    let pids = std::fs::read_dir(&look.proc).ok()?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
+    pids.filter(|pid| in_cwd(*pid)).filter_map(|pid| Some(Holder { pid, start: start_time(&look.proc, pid)? })).min_by_key(|h| (h.start, h.pid))
 }
 
 /// Field 22 of `stat`, read after the `)` that ends the command name, which may itself hold spaces.
@@ -323,10 +319,6 @@ fn is_claude(proc: &Path, pid: u32) -> bool {
     cmdline.split(|b| *b == 0).next().is_some_and(|argv0| argv0.rsplit(|b| *b == b'/').next() == Some(b"claude".as_slice()))
 }
 
-fn holds(proc: &Path, pid: u32, transcript: &Path) -> bool {
-    std::fs::read_dir(proc.join(pid.to_string()).join("fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l == transcript || l.canonicalize().is_ok_and(|l| transcript.canonicalize().is_ok_and(|t| l == t)))))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,7 +327,7 @@ mod tests {
     type Change = fn(&mut Observation);
 
     fn holder(pid: u32, start: u64) -> Holder {
-        Holder { pid, start, transcript: PathBuf::from("p/a.jsonl") }
+        Holder { pid, start }
     }
 
     fn observed() -> Observation {
@@ -392,7 +384,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let seen = Arc::new(Mutex::new(Snapshot { obs: Observation { holder: None, ..observed() }, unit_result: Some("success".into()), reading: None, run_down: false }));
         let (looked, refusing) = (seen.clone(), true);
-        let config = Config { run: "run".into(), projects: "projects".into(), settings: "settings".into(), releases: "releases".into(), proc: "proc".into(), sub_socket: "sub.sock".into() };
+        let config = Config { run: "run".into(), settings: "settings".into(), releases: "releases".into(), proc: "proc".into(), sub_socket: "sub.sock".into() };
         let mut rig = TaskRig::new(1, ConciergeEnsure::new(config).registration())
             .unwrap()
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&*looked.lock().unwrap()).unwrap()))
@@ -459,57 +451,114 @@ mod tests {
     struct Tree {
         dir: testkit::TempDir,
         look: Look,
-        transcript: PathBuf,
+        brain: PathBuf,
     }
 
     fn tree() -> Tree {
         let dir = testkit::TempDir::new("concierge-ensure");
-        let (run, projects, proc) = (dir.join("run"), dir.join("projects"), dir.join("proc"));
-        for d in [&run, &proc, &projects.join("slug")] {
+        let (run, proc, brain) = (dir.join("run"), dir.join("proc"), dir.join("brain"));
+        for d in [&run, &proc, &brain] {
             std::fs::create_dir_all(d).unwrap();
         }
-        std::fs::write(run.join("concierge-session"), "sess-1\n/brain\n").unwrap();
-        let transcript = projects.join("slug/sess-1.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        let look = Look { run, projects, settings: dir.join("settings.json"), releases: dir.join("releases"), proc, held: None, sub_socket: dir.join("sub.sock") };
-        Tree { dir, look, transcript }
+        std::fs::write(run.join("concierge-session"), format!("sess-1\n{}\n", brain.display())).unwrap();
+        let look = Look { run, settings: dir.join("settings.json"), releases: dir.join("releases"), proc, held: None, sub_socket: dir.join("sub.sock") };
+        Tree { dir, look, brain }
     }
 
-    fn process(t: &Tree, pid: u32, argv0: &str, start: u64, open: Option<&Path>) {
+    fn process(t: &Tree, pid: u32, argv0: &str, start: u64, cwd: &Path) {
         let p = t.look.proc.join(pid.to_string());
-        std::fs::create_dir_all(p.join("fd")).unwrap();
+        std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("cmdline"), format!("{argv0}\0--resume\0")).unwrap();
         std::fs::write(p.join("stat"), format!("{pid} (a b) S {} {start} 0\n", ["0"; 18].join(" "))).unwrap();
-        if let Some(f) = open {
-            symlink(f, p.join("fd/3")).unwrap();
+        let _ = std::fs::remove_file(p.join("cwd"));
+        symlink(cwd, p.join("cwd")).unwrap();
+    }
+
+    fn found(t: &Tree) -> Option<(u32, u64)> {
+        observe_at(&t.look).holder.map(|h| (h.pid, h.start))
+    }
+
+    #[test_id(tcruuqn)]
+    #[test]
+    fn a_claude_in_the_records_cwd_with_no_file_open_is_the_holder() {
+        let t = tree();
+        process(&t, 13, "opt/bin/claude", 300, &t.brain);
+        assert_eq!(found(&t), Some((13, 300)));
+    }
+
+    #[test_id(t31g1yw)]
+    #[test]
+    fn a_claude_in_another_cwd_or_another_program_in_the_records_cwd_is_not_the_holder() {
+        let t = tree();
+        process(&t, 11, "usr/bin/tail", 100, &t.brain);
+        process(&t, 12, "opt/claude", 200, &t.dir.join("worktree"));
+        assert_eq!(found(&t), None);
+        process(&t, 13, "claude", 300, &t.brain);
+        assert_eq!(found(&t), Some((13, 300)), "positive control: the tree is scanned");
+    }
+
+    #[test_id(t8sz2js)]
+    #[test]
+    fn a_record_cwd_that_is_a_symlink_matches_the_directory_it_resolves_to() {
+        let t = tree();
+        let link = t.dir.join("brain-link");
+        symlink(&t.brain, &link).unwrap();
+        std::fs::write(t.look.run.join("concierge-session"), format!("sess-1\n{}\n", link.display())).unwrap();
+        process(&t, 13, "claude", 300, &t.brain);
+        assert_eq!(found(&t), Some((13, 300)));
+    }
+
+    #[test_id(thdet9v)]
+    #[test]
+    fn a_record_with_no_cwd_has_no_holder() {
+        let t = tree();
+        std::fs::write(t.look.run.join("concierge-session"), "sess-1\n").unwrap();
+        process(&t, 13, "claude", 300, &t.brain);
+        assert_eq!(found(&t), None);
+    }
+
+    #[test_id(tvrxrl9)]
+    #[test]
+    fn of_two_claudes_in_the_records_cwd_the_earliest_started_is_the_holder() {
+        for (older, younger) in [(13, 14), (14, 13)] {
+            let t = tree();
+            process(&t, older, "claude", 300, &t.brain);
+            process(&t, younger, "claude", 400, &t.brain);
+            assert_eq!(found(&t), Some((older, 300)));
         }
     }
 
-    #[test_id(tqvkvyj)]
+    #[test_id(togb89f)]
     #[test]
-    fn a_claude_with_the_transcript_open_is_the_holder_and_a_tail_or_a_claude_without_it_is_not() {
-        let t = tree();
-        process(&t, 11, "usr/bin/tail", 100, Some(&t.transcript));
-        process(&t, 12, "opt/claude", 200, None);
-        assert_eq!(observe_at(&t.look).holder, None, "neither a tail holding the fd nor a claude without it is the holder");
-        process(&t, 13, "opt/bin/claude", 300, Some(&t.transcript));
-        let h = observe_at(&t.look).holder.expect("a claude with the transcript open");
-        assert_eq!((h.pid, h.start), (13, 300));
+    fn a_held_holder_is_rechecked_and_a_reused_pid_or_a_moved_cwd_is_not_it() {
+        let mut t = tree();
+        process(&t, 13, "claude", 300, &t.brain);
+        t.look.held = observe_at(&t.look).holder;
+        assert_eq!(found(&t), Some((13, 300)), "positive control: the held holder still stands");
+        process(&t, 13, "claude", 301, &t.dir.join("worktree"));
+        assert_eq!(found(&t), None, "the pid came back with another start time elsewhere");
+        process(&t, 13, "claude", 301, &t.brain);
+        assert_eq!(found(&t), Some((13, 301)), "a new holder, not the held one");
+        process(&t, 13, "claude", 300, &t.dir.join("worktree"));
+        assert_eq!(found(&t), None, "the held process left the record's cwd");
     }
 
-    #[test_id(tzmyjmf)]
+    #[test_id(tlhw2t5)]
     #[test]
-    fn a_held_holder_is_rechecked_by_pid_and_a_reused_pid_is_not_it() {
+    fn two_ticks_with_the_concierge_running_ask_for_one_start() {
         let t = tree();
-        process(&t, 13, "claude", 300, Some(&t.transcript));
-        let held = observe_at(&t.look).holder.unwrap();
-        std::fs::remove_dir_all(t.look.proc.join("13")).unwrap();
-        process(&t, 14, "claude", 400, Some(&t.transcript));
-        let look = Look { held: Some(held.clone()), ..t.look.clone() };
-        assert_eq!(observe_at(&look).holder.map(|h| h.pid), Some(14), "the pid is gone, so the tree is scanned");
-        process(&t, 13, "claude", 301, Some(&t.transcript));
-        std::fs::remove_dir_all(t.look.proc.join("14")).unwrap();
-        assert_eq!(observe_at(&look).holder.map(|h| (h.pid, h.start)), Some((13, 301)), "pid 13 came back with another start time: a new holder, not the held one");
+        process(&t, 13, "claude", 300, &t.brain);
+        let l = t.look.clone();
+        let config = Config { run: l.run, settings: l.settings, releases: l.releases, proc: l.proc, sub_socket: l.sub_socket };
+        let mut rig = runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration())
+            .unwrap()
+            .double(OBSERVE, |input| Ok(serde_json::to_string(&snap(observe_at(&serde_json::from_str(input).unwrap()))).unwrap()))
+            .double(START, |_| Ok(String::new()));
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(FIRST_TICK_MS + CADENCE_MS).unwrap();
+        let asked = |name: &str| rig.requested().iter().filter(|r| r.name == name).count();
+        assert_eq!((asked(OBSERVE), asked(START)), (2, 1), "{:?}", rig.requested());
     }
 
     #[test_id(tg78z6y)]
@@ -523,14 +572,13 @@ mod tests {
         let o = observe_at(&t.look);
         assert!(o.settings_mtime_ms.is_some_and(|m| m > 0));
         assert_eq!(o.release_target.as_deref(), Some("spira-releases/abc"));
-        let _ = &t.dir;
     }
 
     #[test_id(t4aak8k)]
     #[test]
     fn a_start_lost_at_a_restart_is_not_alerted_as_refused() {
         use runtime::taskrig::TaskRig;
-        let config = Config { run: PathBuf::new(), projects: PathBuf::new(), settings: PathBuf::new(), releases: PathBuf::new(), proc: PathBuf::new(), sub_socket: PathBuf::new() };
+        let config = Config { run: PathBuf::new(), settings: PathBuf::new(), releases: PathBuf::new(), proc: PathBuf::new(), sub_socket: PathBuf::new() };
         let registration = || ConciergeEnsure::new(config.clone()).registration();
         let down = serde_json::to_string(&snap(Observation { holder: None, ..observed() })).unwrap();
         let mut r = TaskRig::new(1, registration()).unwrap().hanging(START).double(OBSERVE, move |_| Ok(down.clone()));
@@ -553,7 +601,7 @@ mod tests {
 
     /// [`watching`], where `down` says that `run` does not answer.
     fn watching_run(now: std::sync::Arc<std::sync::Mutex<Reading>>, down: std::sync::Arc<std::sync::atomic::AtomicBool>) -> runtime::taskrig::TaskRig {
-        let config = Config { run: "run".into(), projects: "projects".into(), settings: "settings".into(), releases: "releases".into(), proc: "proc".into(), sub_socket: "sub.sock".into() };
+        let config = Config { run: "run".into(), settings: "settings".into(), releases: "releases".into(), proc: "proc".into(), sub_socket: "sub.sock".into() };
         let mut rig = runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration())
             .unwrap()
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { reading: Some(now.lock().unwrap().clone()), run_down: down.load(std::sync::atomic::Ordering::SeqCst), ..snap(observed()) }).unwrap()))

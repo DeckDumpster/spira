@@ -65,15 +65,18 @@ fn keep(run: &Path, k: &Kept) {
 }
 
 /// Forgets the kept rounds that ended with no event of their own: those their repo's listing
-/// no longer holds. A listing that cannot be read forgets nothing.
-fn forget_ended(run: &Path, open: &dyn Fn(&str) -> Result<Vec<String>, String>) {
+/// no longer holds, and returns them. A listing that cannot be read forgets nothing.
+fn forget_ended(run: &Path, open: &dyn Fn(&str) -> Result<Vec<String>, String>) -> Vec<Kept> {
     let mut listed: std::collections::BTreeMap<String, Option<Vec<String>>> = Default::default();
-    for k in kept(run) {
+    let mut forgotten = kept(run);
+    forgotten.retain(|k| {
         let ids = listed.entry(k.repo.clone()).or_insert_with(|| open(&k.repo).ok());
-        if ids.as_ref().is_some_and(|ids| !ids.contains(&k.batch)) {
-            let _ = fs::remove_file(kept_path(run, &k.batch));
-        }
+        ids.as_ref().is_some_and(|ids| !ids.contains(&k.batch))
+    });
+    for k in &forgotten {
+        let _ = fs::remove_file(kept_path(run, &k.batch));
     }
+    forgotten
 }
 
 /// The process's one publisher, named `queue`, made at its first round event.
@@ -135,10 +138,13 @@ impl RoundBus {
     pub fn announce(&self, run: &Path, repo: &str, batch: &str, kind: &str, event: Value, open: &dyn Fn(&str) -> Result<Vec<String>, String>) {
         // Gone before the connect, so the republish never repeats this round's previous event.
         let _ = fs::remove_file(kept_path(run, batch));
-        forget_ended(run, open);
+        let forgotten = forget_ended(run, open);
         let now = Kept { repo: repo.into(), batch: batch.into(), event };
         let ended = ENDING.contains(&kind);
         if let Some(p) = self.publisher(run) {
+            for gone in &forgotten {
+                let _ = p.clear(&gone.topic());
+            }
             let _ = p.publish(Class::State, &now.topic(), &now.event);
             if ended {
                 let _ = p.clear(&now.topic());
@@ -171,10 +177,11 @@ mod tests {
         for (repo, batch) in [("r", "open-1"), ("r", "gone-2"), ("unread", "u-3")] {
             keep(&dir, &Kept { repo: repo.into(), batch: batch.into(), event: json!({}) });
         }
-        forget_ended(&dir, &|repo| match repo {
+        let forgotten = forget_ended(&dir, &|repo| match repo {
             "r" => Ok(vec!["open-1".into()]),
             _ => Err("no store".into()),
         });
+        assert_eq!(forgotten.into_iter().map(|k| k.batch).collect::<Vec<_>>(), ["gone-2"]);
         let left: Vec<String> = kept(&dir).into_iter().map(|k| k.batch).collect();
         assert_eq!(left, ["open-1", "u-3"]);
     }

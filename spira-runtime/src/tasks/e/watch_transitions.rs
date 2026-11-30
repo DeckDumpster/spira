@@ -1,12 +1,15 @@
 //! # watch.transitions — the wait at every lifecycle state
 //!
 //! Every `SPIRA_TRANSITIONS_PERIOD` seconds: read the lifecycle control store (the authority on
-//! bead state, through `spira-lc dwell`) and the release machine records, and write one line to
+//! bead state, through `spira-lc dwell`) and the release machine records, and, when what it
+//! tables has changed since the last line written, write one line to
 //! the `transitions` log (`run/transitions.log`, the `transitions` row of `spira/watchers`, read on demand with
 //! `watchd tail transitions`) that tables, for READY, WORKING, SUBMITTED, CERTIFIED, IN_DELIVERY,
 //! REWORK and ask-held work, the count, the oldest age and the p50/p90 age; and per repo the
 //! time since its last Claim, Submit, Cut (a round taking a member: the bead's `Deliver`),
-//! Delivered, and, for the release repo, release activation.
+//! Delivered, and, for the release repo, release activation. A change is a row's beads, a
+//! newer last event or activation, a clause of the line, or the set of OVER rows or stalls; ages
+//! growing and an event leaving the dwell window are not.
 //!
 //! A state that holds work and has seen no exit transition inside its bound is a STALL: a
 //! `P0 STALL` condition carrying its evidence, held once per episode per edge and scope
@@ -36,7 +39,8 @@
 //! out is BLIND the same way. Inside an activation's store-restart window
 //! (`SPIRA_ACTIVATION_STORE_BOUND`), judged at the observe's request or its outcome, an unreadable
 //! store, a failed observe and a timed-out one are a `WAIT BLIND` line in the log only, as is an
-//! unreadable store under a live maintenance.
+//! unreadable store under a live maintenance. A BLIND or maintenance line is written when its
+//! text differs from the last line written.
 //!
 //! What stands is held on `watch/transitions/<repo>`, scope `*` and the
 //! store's own blindness as `all`: undated asks, rows over their bound, then stalls, each in the
@@ -55,7 +59,7 @@ use crate::watchers::dependency;
 use crate::watchers::halt::Halt;
 use crate::watchers::reconciler;
 use crate::watch_topics::{self, Published, Standing};
-use crate::watchers::{answers_observe, carried, iso8601, WATCH_PUBLISH};
+use crate::watchers::{answered_effect, answers_observe, carried, iso8601, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.transitions";
 pub const STREAM: &str = "watch.transitions";
@@ -428,6 +432,10 @@ pub struct Carry {
     /// The conditions standing, in line order, and what is held on the broker for them.
     pub conditions: Vec<Standing>,
     pub published: Published,
+    /// The digest of what the last log line written tabled; empty when the next one is due anyway.
+    pub logged: String,
+    /// Per repo, the newest time seen of each last event.
+    pub events: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// One state's waiting work: count and ages, seconds.
@@ -453,14 +461,20 @@ fn row_of(mut ages: Vec<u64>) -> Row {
     Row { count: ages.len(), oldest: ages.last().copied().unwrap_or(0), p50: rank(&ages, 50), p90: rank(&ages, 90) }
 }
 
+/// The beads in `scope` under table row `name`, each with the time its age counts from.
+fn members<'a>(snap: &'a Snapshot, scope: &'a str, name: &'a str) -> impl Iterator<Item = (&'a Bead, u64)> {
+    snap.beads.iter().filter(move |b| scope == ALL || b.repo == scope).filter_map(move |b| {
+        if name == "ASK" {
+            return b.ask_since.filter(|_| b.ask_held).map(|t| (b, t));
+        }
+        let waiting = b.state == name && (!matches!(name, "SUBMITTED" | "CERTIFIED") || b.awaits_cut());
+        waiting.then_some((b, b.since))
+    })
+}
+
 /// The ages of the beads in `scope` under table row `name`, as of `now`.
 fn ages(snap: &Snapshot, scope: &str, name: &str, now: u64) -> Vec<u64> {
-    let in_scope = |b: &&Bead| scope == ALL || b.repo == scope;
-    if name == "ASK" {
-        return snap.beads.iter().filter(in_scope).filter(|b| b.ask_held).filter_map(|b| b.ask_since).map(|t| now.saturating_sub(t)).collect();
-    }
-    let waiting = |b: &&Bead| b.state == name && (!matches!(name, "SUBMITTED" | "CERTIFIED") || b.awaits_cut());
-    snap.beads.iter().filter(in_scope).filter(waiting).map(|b| now.saturating_sub(b.since)).collect()
+    members(snap, scope, name).map(|(_, t)| now.saturating_sub(t)).collect()
 }
 
 pub fn table(snap: &Snapshot, scope: &str, now: u64) -> BTreeMap<&'static str, Row> {
@@ -539,6 +553,25 @@ fn pr_wait_clause(snap: &Snapshot) -> Option<String> {
         }
     }
     (!by_pr.is_empty()).then(|| by_pr.iter().map(|(n, ids)| format!("waits behind PR #{n}: {}", ids.join(" "))).collect::<Vec<_>>().join("; "))
+}
+
+/// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
+/// has only left the dwell window.
+fn newest_events(before: &BTreeMap<String, BTreeMap<String, u64>>, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, u64>> {
+    let mut out = before.clone();
+    for (repo, kinds) in &snap.last {
+        for (kind, at) in kinds {
+            let slot = out.entry(repo.clone()).or_default().entry(kind.clone()).or_insert(*at);
+            *slot = (*slot).max(*at);
+        }
+    }
+    out
+}
+
+/// What a table line tables, with no age in it: a line is due when this differs.
+fn table_facts(snap: &Snapshot, events: &BTreeMap<String, BTreeMap<String, u64>>, over: &[&str], stalls: &BTreeSet<String>) -> String {
+    let rows: Vec<BTreeSet<&str>> = ROWS.iter().map(|n| members(snap, ALL, n).map(|(b, _)| b.id.as_str()).collect()).collect();
+    serde_json::json!([rows, events, snap.activated_at, dependency_clause(snap, ALL), pr_wait_clause(snap), undated(snap), over, stalls]).to_string()
 }
 
 /// One stalled edge in one scope, with its evidence.
@@ -985,6 +1018,15 @@ fn log_line(now_ms: u64, line: &str) -> EffectSpec {
     EffectSpec::keyed(LOG_APPEND, format!("{NAME}:log:{now_ms}:{:016x}", fnv1a(line)), pattern::stamped(now_ms, TAG, line), DEADLINE_MS)
 }
 
+/// `line`, unless the last line written had the same `facts`.
+fn log_on_change(carry: &mut Carry, acts: &mut Vec<EffectSpec>, now_ms: u64, facts: &str, line: &str) {
+    let key = runtime::rows::digest(facts);
+    if carry.logged != key {
+        carry.logged = key;
+        acts.push(log_line(now_ms, line));
+    }
+}
+
 const LOG_TRIM_OVER: usize = 4_000;
 const LOG_TRIM_KEEP: usize = 2_000;
 
@@ -1090,19 +1132,22 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         watch_topics::drop_orphans(&mut next.conditions, orphaned.map(|m| m.since));
         if let Some(m) = &snap.maintenance {
             if spira_world::freeze::owner_alive(m) {
-                acts.push(log_line(now_ms, &crate::watchers::maintenance_wait(m)));
+                let line = crate::watchers::maintenance_wait(m);
+                log_on_change(&mut next, &mut acts, now_ms, &line, &line);
             } else {
                 watch_topics::lead(&mut next.conditions, watch_topics::orphan(m.since, crate::watchers::maintenance_orphaned(m)));
             }
             return (next, acts);
         }
         if let Some(a) = &snap.activation {
-            acts.push(log_line(now_ms, &crate::watchers::restart_wait(a, cfg.activation_bound_s, &snap.why)));
+            let line = crate::watchers::restart_wait(a, cfg.activation_bound_s, &snap.why);
+            log_on_change(&mut next, &mut acts, now_ms, &line, &line);
             return (next, acts);
         }
         let page = format!("P0 BLIND: the lifecycle control store cannot be read ({}), so no state's wait is being watched — this is not an all-clear", snap.why);
         watch_topics::lead(&mut next.conditions, blind_condition(page));
-        acts.push(log_line(now_ms, &format!("WAIT BLIND: {}", snap.why)));
+        let line = format!("WAIT BLIND: {}", snap.why);
+        log_on_change(&mut next, &mut acts, now_ms, &line, &line);
         return (next, acts);
     }
     next.delivered = carry.delivered.iter().filter(|(_, at)| **at >= snap.horizon).map(|(r, at)| (r.clone(), *at)).collect();
@@ -1129,12 +1174,14 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
     }
     let snap = &amended;
     let blind_asks = undated(snap);
-    let table = table_line(snap, now, cfg);
-    acts.push(log_line(now_ms, &table));
     let rows = over_rows(snap, now, cfg);
     let over_line = |(row, age, bound): &(&str, u64, u64)| format!("OVER {row} {} (bound {}){}", dur(*age), dur(*bound), if *row == "SUBMITTED" { oldest_uncovered(snap, ALL, now, cfg) } else { String::new() });
     let found: Vec<Stall> = stalls(snap, now, cfg).into_iter().filter(|s| carry.stalled.contains(&s.key()) || cfg.bound(s.edge).is_none_or(|b| now.saturating_sub(carry.resumed_at) >= b)).collect();
     let keys: BTreeSet<String> = found.iter().map(Stall::key).collect();
+    next.events = newest_events(&carry.events, snap);
+    let over_names: Vec<&str> = rows.iter().map(|r| r.0).collect();
+    let facts = table_facts(snap, &next.events, &over_names, &keys);
+    log_on_change(&mut next, &mut acts, now_ms, &facts, &table_line(snap, now, cfg));
     let stall_line = |s: &Stall| {
         let scope = if s.scope == ALL { "all repos" } else { &s.scope };
         format!("P0 STALL {} ({scope}): {}", s.edge, s.evidence)
@@ -1170,7 +1217,7 @@ impl WatchTransitions {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("stalled"), runtime::rows::Part::Map { name: "in_delivery", drop: &[] }, runtime::rows::Part::Map { name: "delivered", drop: &[] }, runtime::rows::Part::Map { name: "unexplained", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("stalled"), runtime::rows::Part::Map { name: "in_delivery", drop: &[] }, runtime::rows::Part::Map { name: "delivered", drop: &[] }, runtime::rows::Part::Map { name: "unexplained", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }, runtime::rows::Part::Field("logged"), runtime::rows::Part::Map { name: "events", drop: &[] }];
 
 impl Handler for WatchTransitions {
     fn interests(&self) -> &[EventKindTag] {
@@ -1198,6 +1245,12 @@ impl Handler for WatchTransitions {
         }
         if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).published) {
             return vec![Command::Effect(again)];
+        }
+        let unwritten = matches!(ev.kind.tag.as_str(), EFFECT_FAILED | EFFECT_TIMED_OUT) && answered_effect(view, ev).as_deref() == Some(LOG_APPEND);
+        if unwritten {
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let next = Carry { logged: String::new(), ..carry.clone() };
+            return pattern::commands(STATE, &carry, &next, vec![]);
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];

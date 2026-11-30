@@ -1408,11 +1408,22 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     let file = |f: &Filing, parent: Option<&str>, considered: Option<&str>| crate::bd::file_child(f.title, f.persona, f.repo, parent, f.body, considered, f.priority.map(|p| p.to_string()).as_deref());
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
     let filed = file_and_bind(&filing, file, note, register, crate::bd::label_add, crate::bd::add_blocker);
-    if verb != "file-followup" || filed.0 != 0 || !lane_requires_skuld(&persona) {
+    let priority = filing.priority.map(|p| p.to_string());
+    review_filed(&filing, filed, || lane_requires_skuld(&persona), |t, b| crate::bd::file_child(t, SKULD_PERSONA, &repo, None, Some(b), None, priority.as_deref()), crate::bd::add_blocker)
+}
+
+/// Sends a successful filing to Skuld review when its lane requires one.
+fn review_filed(
+    f: &Filing,
+    filed: (i32, String),
+    requires_skuld: impl FnOnce() -> bool,
+    file: impl FnOnce(&str, &str) -> Result<String, String>,
+    wait: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> (i32, String) {
+    if filed.0 != 0 || !requires_skuld() {
         return filed;
     }
-    let priority = filing.priority.map(|p| p.to_string());
-    review_followup(&filing, &filed.1, |t, b| crate::bd::file_child(t, SKULD_PERSONA, &repo, None, Some(b), None, priority.as_deref()), crate::bd::add_blocker)
+    review_followup(f, &filed.1, file, wait)
 }
 
 /// What a `file-followup` files at, and the filer's reason when it names one.
@@ -1487,8 +1498,8 @@ fn lane_requires_skuld_in(home: &std::path::Path, persona: &str) -> bool {
     spira_config::runes::rune_get(home, persona, "RUNE_REQUIRES_SKULD", "") == "1"
 }
 
-/// Files the Skuld request that reviews `followup` and makes `followup` wait on it. The first
-/// line of the answer stays the follow-up's id.
+/// Files the Skuld request that reviews `followup` (a follow-up or a split piece) and makes it
+/// wait on it. The first line of the answer stays its id.
 fn review_followup(
     f: &Filing,
     followup: &str,
@@ -1496,7 +1507,7 @@ fn review_followup(
     wait: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> (i32, String) {
     let request_title = format!("Draft {followup}: {}", f.title);
-    let request_body = ::bead::review_request_body(followup, f.title, f.repo, f.actor, f.bound, f.body.unwrap_or(""), (f.priority.unwrap_or(FOLLOWUP_PRIORITY), f.statement));
+    let request_body = ::bead::review_request_body(f.verb, followup, f.title, f.repo, f.actor, f.bound, f.body.unwrap_or(""), (f.priority, f.statement));
     let request = match file(&request_title, &request_body) {
         Ok(r) => r,
         Err(e) => return (CANNOT_TELL, format!("{followup} was filed but its Skuld review could not be filed (do not file it again; file the review and make {followup} wait on it): {e}")),
@@ -1504,7 +1515,7 @@ fn review_followup(
     if let Err(e) = wait(followup, &request) {
         return (CANNOT_TELL, format!("{followup} was filed and so was its Skuld review {request}, but {followup} could not be made to wait on it (do not file it again; add the dependency): {e}"));
     }
-    crate::bd::record_event("spira_skuld_reviews_filed", "file-followup");
+    crate::bd::record_event("spira_skuld_reviews_filed", f.verb);
     (0, format!("{followup}\n{request} is the Skuld review of {followup}; {followup} waits on it and cannot be claimed until it is done"))
 }
 
@@ -1643,6 +1654,14 @@ fn cmd_superseded_by(bead_id: &str, args: &[String]) -> (i32, String) {
         Ok(None) => return (REFUSED, format!("refused: work superseded-by: no bead {successor} exists; nothing was held or asked")),
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
+    // No fallback to asking: a LANDED successor's ask is one nobody may close but the operator.
+    let successor_row = match crate::plane::bead(&successor) {
+        Ok(r) => r,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: work superseded-by: the successor's lifecycle row is unreadable; nothing was held or asked: {e:?}")),
+    };
+    if !supersede_needs_ask(successor_row.as_ref()) {
+        return hold_for_the_supersede_duty(bead_id, &actor, &successor);
+    }
     let own_title = crate::bd::title(bead_id).ok().flatten().unwrap_or_default();
     let landing = landing_commit(&successor);
     let subject = format!("Retire as superseded by {successor}?");
@@ -1651,8 +1670,8 @@ fn cmd_superseded_by(bead_id: &str, args: &[String]) -> (i32, String) {
     if let Err(e) = crate::bd::ask_operator_classed(&format!("{actor} <{actor}@spira>"), &subject, &default, Some(SUPERSEDE_CLASS), bead_id, &body) {
         return (REFUSED, format!("refused: work superseded-by: the confirmation ask could not be delivered, so no hold was applied: {e}"));
     }
-    // Not BeadEventKind::Supersede: that terminal transition is the groomer's or operator's
-    // confirmation; the dwarf's request is a hold plus the ask.
+    // Not BeadEventKind::Supersede: that terminal transition is the confirmation, never the
+    // dwarf's request.
     let hold = BeadEventKind::Hold { kind: HoldKind::Manual, cause: HoldCause::SupersedeRequest, detail: Some(successor.clone()) };
     let (code, out) = crate::plane::apply(bead_id, &actor, hold);
     let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor.as_str()));
@@ -1664,6 +1683,22 @@ fn cmd_superseded_by(bead_id: &str, args: &[String]) -> (i32, String) {
 }
 
 const SUPERSEDE_CLASS: &str = "policy";
+
+/// The supersede duty confirms a LANDED successor itself and refuses any other.
+fn supersede_needs_ask(successor: Option<&bead::LifecycleRow>) -> bool {
+    !successor.is_some_and(|r| r.state == bead::BeadState::Landed)
+}
+
+fn hold_for_the_supersede_duty(bead_id: &str, actor: &str, successor: &str) -> (i32, String) {
+    let hold = BeadEventKind::Hold { kind: HoldKind::Manual, cause: HoldCause::SupersedeRequest, detail: Some(successor.to_string()) };
+    let (code, out) = crate::plane::apply(bead_id, actor, hold);
+    let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor));
+    match (code, recorded) {
+        (0, true) => (0, format!("successor {successor} is LANDED: hold applied for {bead_id}; the supersede duty confirms it, no ask raised")),
+        (0, false) => (CANNOT_TELL, format!("no ask was raised, and no hold was applied to {bead_id}: the store does not list it")),
+        (code, _) => (code, format!("no ask was raised, and the hold on {bead_id} was not applied: {out}")),
+    }
+}
 
 /// Mail lint refuses a body line that names a bead without saying what the work is, so every
 /// id rides beside its title and, for the successor, where it landed.
@@ -3044,6 +3079,60 @@ mod tests {
         assert_eq!(*edges.borrow(), vec![("sp-f1".to_string(), "sp-r1".to_string())]);
     }
 
+    struct Reviewed {
+        out: (i32, String),
+        titles: Vec<String>,
+        edges: Vec<(String, String)>,
+    }
+
+    /// Runs the review decision for a successful filing of `sp-f1`.
+    fn reviewed(f: &super::Filing, requires_skuld: bool) -> Reviewed {
+        let (mut titles, mut edges) = (Vec::new(), Vec::new());
+        let out = super::review_filed(
+            f,
+            (0, "sp-f1".to_string()),
+            || requires_skuld,
+            |t, _| {
+                titles.push(t.to_string());
+                Ok("sp-r1".to_string())
+            },
+            |blocked, blocker| {
+                edges.push((blocked.to_string(), blocker.to_string()));
+                Ok(())
+            },
+        );
+        Reviewed { out, titles, edges }
+    }
+
+    #[test_id(tqzpdl0)]
+    #[test]
+    fn a_split_in_a_skuld_lane_files_one_skuld_request_and_the_piece_waits_on_it() {
+        for prerequisite in [false, true] {
+            let f = super::Filing { verb: "split", prerequisite, priority: None, ..filing() };
+            let Reviewed { out: (code, out), titles, edges } = reviewed(&f, true);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out.lines().next(), Some("sp-f1"));
+            assert_eq!(titles, ["Draft sp-f1: Fix x"], "{out}");
+            assert_eq!(edges, [("sp-f1".to_string(), "sp-r1".to_string())], "{out}");
+        }
+    }
+
+    #[test_id(t3lhkbc)]
+    #[test]
+    fn a_split_in_a_lane_without_the_skuld_requirement_files_no_review() {
+        let Reviewed { out, titles, edges } = reviewed(&super::Filing { verb: "split", priority: None, ..filing() }, false);
+        assert_eq!(out, (0, "sp-f1".to_string()));
+        assert!(titles.is_empty() && edges.is_empty(), "{titles:?} {edges:?}");
+    }
+
+    #[test_id(tlksdsa)]
+    #[test]
+    fn a_filing_that_did_not_succeed_is_answered_unchanged_and_files_no_review() {
+        let failed = (super::CANNOT_TELL, "sp-f1 was filed but has NO lifecycle row".to_string());
+        let out = super::review_filed(&super::Filing { verb: "split", ..filing() }, failed.clone(), || true, |_, _| panic!("no review"), |_, _| panic!("no edge"));
+        assert_eq!(out, failed);
+    }
+
     #[test_id(tuc3jn0)]
     #[test]
     fn a_failed_review_filing_names_the_followup_and_says_not_to_file_it_again() {
@@ -3750,6 +3839,22 @@ mod tests {
         assert_eq!(bare_id_lines(&unlanded), Vec::<String>::new(), "{unlanded}");
         assert!(unlanded.contains("No landing commit"));
         assert!(!bare_id_lines("## Question\nsp-old1 sp-new2?\n").is_empty(), "POSITIVE CONTROL: the lint shape catches a bare-id line");
+    }
+
+    #[test_id(tf7n4ar)]
+    #[test]
+    fn a_supersede_request_asks_the_operator_only_when_the_successor_is_not_landed() {
+        use lifecycle::bead::BeadState::{Dropped, Landed, Ready, Submitted, Superseded, Working};
+        let row = |state| {
+            let mut r = bead::LifecycleRow::filed("sp-new2");
+            r.state = state;
+            r
+        };
+        assert!(!supersede_needs_ask(Some(&row(Landed))), "LANDED: the supersede duty confirms it");
+        for state in [Ready, Working, Submitted, Superseded, Dropped] {
+            assert!(supersede_needs_ask(Some(&row(state))), "{state:?}");
+        }
+        assert!(supersede_needs_ask(None), "no row");
     }
 
     #[test_id(t17aspn)]

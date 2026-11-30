@@ -12,7 +12,7 @@ pub mod state;
 
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
-pub use tally::{count_start, counting, in_tally, started, take_untallied, thread_cpu_us, Counted, Tally, Untallied};
+pub use tally::{count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us, thread_read_calls, Counted, Tally, Untallied};
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;

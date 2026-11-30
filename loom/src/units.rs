@@ -125,6 +125,8 @@ pub struct Row {
     pub last_success: Option<i64>,
     pub interval_s: Option<i64>,
     pub stale: bool,
+    /// The time past which the row reads stale; `None` for a row that cannot.
+    pub overdue_after: Option<i64>,
     pub verdict: Verdict,
     pub failing_since: Option<i64>,
     pub failure: Option<Failure>,
@@ -134,12 +136,31 @@ pub struct Row {
     pub last: Option<Exec>,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub taken: Instant,
     pub now: i64,
     pub rows: Vec<Row>,
     pub foreign: usize,
     pub errors: Vec<String>,
+}
+
+/// How the error naming why unit changes are not followed begins.
+pub const NOT_FOLLOWING: &str = "not following unit changes";
+
+impl Snapshot {
+    /// This reading judged at `now`: the same facts, with what depends only on time moved on.
+    pub fn at(&self, now: i64) -> Snapshot {
+        let mut rows = self.rows.clone();
+        for r in &mut rows {
+            r.stale = overdue(r.overdue_after, now);
+            if r.verdict == Verdict::Healthy && r.stale {
+                r.verdict = Verdict::Late;
+            }
+        }
+        sort(&mut rows);
+        Snapshot { taken: self.taken, now, rows, foreign: self.foreign, errors: self.errors.clone() }
+    }
 }
 
 fn is_ok(e: &Exec) -> bool {
@@ -354,7 +375,6 @@ pub fn build(now: i64, rules: &[Rule], declared: Option<&BTreeSet<String>>, name
             let timer = if grouped { None } else if is_timer { live.get(&unit).cloned() } else { timer_of.get(&unit).cloned() };
             let interval_s = median_gap(&times);
             let timer_active = timer.as_ref().is_some_and(|t| t.active == "active");
-            let stale = timer_active && matches!((interval_s, last_success), (Some(i), Some(s)) if now - s > STALE_INTERVALS * i);
             let failure = ex7.iter().rev().find(|e| !is_ok(e)).map(|e| Failure { unit: e.unit.clone(), t: e.t, result: e.result.clone() });
             let own = if grouped {
                 let lives: Vec<&Live> = members.iter().filter_map(|m| live.get(m)).collect();
@@ -371,7 +391,8 @@ pub fn build(now: i64, rules: &[Rule], declared: Option<&BTreeSet<String>>, name
             let service = !grouped && !is_timer && timer.is_none();
             let long_running = service && own.is_some_and(|l| l.active == "active" && l.sub == "running");
             let activating = own.is_some_and(|l| l.active == "activating");
-            let stale = stale && !activating;
+            let overdue_after = interval_s.zip(last_success).filter(|_| timer_active && !activating).map(|(i, s)| s + STALE_INTERVALS * i);
+            let stale = overdue(overdue_after, now);
             let restarts = own.map_or(0, |l| l.restarts);
             let failed_at = ex7.last().filter(|e| !is_ok(e)).map(|e| e.t);
             let fixed = !grouped && matches!((own.and_then(|l| l.fixed_at), failed_at), (Some(f), Some(t)) if f > t);
@@ -419,6 +440,7 @@ pub fn build(now: i64, rules: &[Rule], declared: Option<&BTreeSet<String>>, name
                 last_success,
                 interval_s,
                 stale,
+                overdue_after,
                 verdict,
                 failing_since,
                 failure,
@@ -431,8 +453,17 @@ pub fn build(now: i64, rules: &[Rule], declared: Option<&BTreeSet<String>>, name
         })
         .collect();
     rows.retain(|r| r.listed || r.kind == "session" || r.last_run.is_some_and(|t| t >= now - TRANSIENT_WINDOW));
-    rows.sort_by(|a, b| (a.kind == "system", a.verdict.rank(), &a.unit).cmp(&(b.kind == "system", b.verdict.rank(), &b.unit)));
+    sort(&mut rows);
     (rows, foreign)
+}
+
+fn overdue(after: Option<i64>, now: i64) -> bool {
+    after.is_some_and(|t| now > t)
+}
+
+/// Attention order: OS-owned last, then by verdict and name.
+fn sort(rows: &mut [Row]) {
+    rows.sort_by(|a, b| (a.kind == "system", a.verdict.rank(), &a.unit).cmp(&(b.kind == "system", b.verdict.rank(), &b.unit)));
 }
 
 pub fn row_json(r: &Row) -> Value {
@@ -714,6 +745,7 @@ pub fn parse_timer_nexts(text: &str) -> Result<BTreeMap<String, i64>, String> {
 pub struct History {
     rows: BTreeMap<(i64, String, String), Value>,
     cursor: i64,
+    revision: u64,
     pub synced: bool,
     pub error: Option<String>,
 }
@@ -721,6 +753,31 @@ pub struct History {
 impl History {
     pub fn rows(&self) -> Vec<Value> {
         self.rows.values().cloned().collect()
+    }
+
+    /// Moves whenever the set of executions held does.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Holds the store's row `r`; one that names no unit or time is dropped.
+    pub(crate) fn insert(&mut self, r: &Value) {
+        let (Some(unit), Some(t)) = (r["unit"].as_str(), tsd::query::ts_of(r)) else { return };
+        let t = t as i64;
+        let inv = r["invocation_id"].as_str().unwrap_or("").to_string();
+        let row = json!({"unit": unit, "t": t, "result": r["result"], "duration_ms": r["duration_ms"], "invocation_id": inv});
+        if self.rows.insert((t, unit.to_string(), inv), row).is_none() {
+            self.revision += 1;
+        }
+    }
+
+    /// Drops the executions before `cutoff`.
+    fn cut(&mut self, cutoff: i64) {
+        let held = self.rows.len();
+        self.rows.retain(|k, _| k.0 >= cutoff);
+        if self.rows.len() != held {
+            self.revision += 1;
+        }
     }
 
     /// What the page says about the history itself, if it is not whole.
@@ -755,16 +812,11 @@ pub async fn sync_history(endpoint: Option<String>, hist: &tokio::sync::Mutex<Hi
                 return;
             }
             Ok(rows) => {
-                for r in rows {
-                    let (Some(unit), Some(t)) = (r["unit"].as_str(), tsd::query::ts_of(&r)) else { continue };
-                    let t = t as i64;
-                    let inv = r["invocation_id"].as_str().unwrap_or("").to_string();
-                    h.rows.insert((t, unit.to_string(), inv.clone()), json!({"unit": unit, "t": t, "result": r["result"], "duration_ms": r["duration_ms"], "invocation_id": inv}));
-                }
+                rows.iter().for_each(|r| h.insert(r));
                 h.cursor = to;
                 if to >= now {
                     let cutoff = now - WEEK;
-                    h.rows.retain(|k, _| k.0 >= cutoff);
+                    h.cut(cutoff);
                     h.synced = true;
                     h.error = h.rows.is_empty().then(|| format!("unit-run: metrics-store-no-series: no unit-run-dbus row since {}; refusing to report an empty window as all-clear", tsd::iso_utc(cutoff.max(0) as u64)));
                     return;
@@ -804,7 +856,16 @@ async fn declared_units(src: &Sources, path: &str) -> Result<BTreeSet<String>, S
     Ok(names)
 }
 
-pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
+/// What the unit manager and the desired state said: everything in a take but the history.
+pub struct Listing {
+    pub names: Vec<String>,
+    pub live: BTreeMap<String, Live>,
+    pub declared: Option<BTreeSet<String>>,
+    /// The parts of the listing that could not be read.
+    pub errors: Vec<String>,
+}
+
+pub async fn list(src: &Sources) -> Listing {
     let path = src.path.clone();
     let (list, nexts, declared) = tokio::join!(unit_list(src, &path), timer_nexts(src, &path), declared_units(src, &path));
     let mut errors = Vec::new();
@@ -821,10 +882,25 @@ pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
         }),
         Err(e) => errors.push(format!("timers: {e}")),
     }
+    Listing { names, live, declared, errors }
+}
+
+pub fn snapshot(listing: &Listing, now: i64, history: &History) -> Snapshot {
+    let mut errors = listing.errors.clone();
     errors.extend(history.problem());
     let execs = parse_execs(&history.rows());
-    let (rows, foreign) = build(now, &parse_families(DEFAULT_FAMILIES), declared.as_ref(), &names, &live, &execs);
+    let (rows, foreign) = build(now, &parse_families(DEFAULT_FAMILIES), listing.declared.as_ref(), &listing.names, &listing.live, &execs);
     Snapshot { taken: Instant::now(), now, rows, foreign, errors }
+}
+
+pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
+    snapshot(&list(src).await, now, history)
+}
+
+/// A `unit-run-dbus` row as the store answers it: `unit` succeeding at `t`.
+#[cfg(test)]
+pub(crate) fn store_row(unit: &str, t: i64) -> Value {
+    json!({"ts": tsd::iso_utc(t.max(0) as u64), "unit": unit, "result": "success"})
 }
 
 #[cfg(test)]
@@ -982,6 +1058,50 @@ mod tests {
         assert_eq!(timing(NOW, by(&rs, "never.service")), "no runs in 7 d · next in 30 sec");
         assert!(page.contains("<summary class=dim>"), "healthy rows are collapsed behind a count: {page}");
         assert!(page.contains("2 healthy"), "{page}");
+    }
+
+    #[test_id(tneztp1)]
+    #[tokio::test]
+    async fn a_held_snapshot_turns_stale_when_read_past_the_bound_with_no_retake() {
+        let runs = every_5_min("job.service", 600, 20);
+        let (rs, foreign) = scoped(None, &names(&["job.service", "job.timer"]), &lives(&[("job.service", live("inactive", "dead")), ("job.timer", timer(Some(60)))]), runs);
+        let held = Snapshot { taken: Instant::now(), now: NOW, rows: rs, foreign, errors: vec![] };
+        let early = held.at(NOW + 300);
+        assert_eq!((by(&early.rows, "job.service").stale, by(&early.rows, "job.service").verdict), (false, Verdict::Healthy), "900 s since success is the bound itself");
+        assert!(timing(early.now, by(&early.rows, "job.service")).ends_with("next was due 4 min ago"), "{}", timing(early.now, by(&early.rows, "job.service")));
+        let late = held.at(NOW + 301);
+        assert_eq!((by(&late.rows, "job.service").stale, by(&late.rows, "job.service").verdict), (true, Verdict::Late));
+        assert!(timing(late.now, by(&late.rows, "job.service")).contains("overdue"));
+        assert_eq!(snapshot_json(&late)["now"], NOW + 301);
+        assert!(render_page(&late).contains("1 late"));
+    }
+
+    #[test_id(t9cfbd5)]
+    #[test]
+    fn a_later_history_gives_the_same_listing_a_later_last_success() {
+        let listing = Listing { names: names(&["job.service"]), live: Default::default(), declared: None, errors: vec![] };
+        let mut history = History::default();
+        history.insert(&store_row("job.service", NOW - 600));
+        let before = snapshot(&listing, NOW, &history);
+        assert_eq!(by(&before.rows, "job.service").last_success, Some(NOW - 600));
+        history.insert(&store_row("job.service", NOW - 60));
+        let after = snapshot(&listing, NOW, &history);
+        assert_eq!(by(&after.rows, "job.service").last_success, Some(NOW - 60));
+    }
+
+    #[test_id(t7t5xm3)]
+    #[test]
+    fn the_history_revision_moves_for_a_new_or_dropped_row_and_not_for_one_already_held() {
+        let mut history = History::default();
+        history.insert(&store_row("job.service", NOW - 600));
+        let one = history.revision();
+        assert!(one > History::default().revision());
+        history.insert(&store_row("job.service", NOW - 600));
+        history.cut(NOW - 600);
+        assert_eq!(history.revision(), one);
+        history.cut(NOW - 599);
+        assert!(history.revision() > one);
+        assert!(history.rows().is_empty());
     }
 
     fn names(n: &[&str]) -> Vec<String> {

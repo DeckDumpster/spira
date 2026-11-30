@@ -20,7 +20,7 @@
 //! ## Decide
 //!
 //! - `decide(carry, snap, now, cfg) -> (Carry, Out)`: today's `run_pass` (`lib.rs:262-301`) with the probing lifted out. That is `pass` (`lib.rs:145-161`), `alarms` (`lib.rs:111-121`), `top_callers` (`lib.rs:67`), remind dedup by `alarm_key` (`lib.rs:222,288-296`) and `slow_samples` (`lib.rs:130-142`).
-//! - Carry is today's `--health` file, `Health { last_pass, alarms: key→printed_at, sample_at, sample }` (`lib.rs:170-219`), emitted as `watch.perf.state`. `--record` (`perf-watch.last`, `main.rs:153-156`) has no reader in the release outside its unit test (`the perf-watch-units suite`). It becomes a field of the carry, not a file.
+//! - Carry is today's `--health` file, `Health { last_pass, alarms: key→printed_at, sample_at, sample }` (`lib.rs:170-219`), held as `watch.perf.state` (see Silence). `--record` (`perf-watch.last`, `main.rs:153-156`) has no reader in the release outside its unit test (`the perf-watch-units suite`). It becomes a field of the carry, not a file.
 //! - Config: `budget_ms` = `SPIRA_READ_WATCH_BUDGET_MS`, `interval_secs` = `SPIRA_READ_WATCH_INTERVAL`, `remind_secs` = `SPIRA_READ_WATCH_REMIND` (`main.rs:130-134`).
 //! - Fixtures: the unit tests in `perf-watch/src/lib.rs:341-541` port as-is: standing alarm reminds, a cleared alarm forgets, exactly-the-limit is not slow, an unrunnable probe is an alarm, a restarted counter, health round-trips.
 //!
@@ -42,9 +42,9 @@
 //!
 //! ## Silence
 //!
-//! An idle tick, where every probe is inside budget and no alarm is new or due for a reminder, emits the probe, one `watch.perf.metrics` push, and a `watch.perf.state` Emit. The Emit is needed because `last_pass` and the stats sample change every pass.
+//! An idle tick, where every probe is inside budget and no alarm is new or due for a reminder, emits the probe and one `watch.perf.metrics` push, and journals nothing.
 //!
-//! S11's budget must allow that one Emit per tick, 12/h. The alternative is to carry the stats sample in memory (`Note`) and accept a lost baseline on restart. The caller list then reads `unknown` for one pass, which the code already handles (`lib.rs:480`).
+//! The carry is a `Note` (memory only) unless `alarms`, `timed_out` or `published` moved; then the whole carry is emitted. A restart resumes from the last one emitted: the first pass is due at once, alarms and reminders stand so no page repeats, and until a sample has been emitted the caller list reads `unknown` for one pass.
 //!
 //! ## Replaces
 //!
@@ -143,6 +143,14 @@ pub struct Carry {
     pub timed_out: BTreeSet<String>,
     pub record: Vec<Timing>,
     pub published: Published,
+}
+
+impl Carry {
+    /// Whether this differs from `prior` in what a restart must not lose; the rest only says
+    /// when the watcher last ran and what it read then.
+    fn must_outlive_a_restart(&self, prior: &Carry) -> bool {
+        (&self.alarms, &self.timed_out, &self.published) != (&prior.alarms, &prior.timed_out, &prior.published)
+    }
 }
 
 /// The carry as the library's health: no pass yet is a default carry, and no stats sample yet
@@ -331,11 +339,18 @@ impl Handler for WatchPerf {
         if ev.kind.tag == EFFECT_TIMED_OUT {
             return watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).published).map(Command::Effect).into_iter().collect();
         }
+        let mut journal = false;
+        let commands = pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |prior: &Carry, snap, now, cfg| {
+            let (next, acts) = decide(prior, snap, now, cfg);
+            journal = next.must_outlive_a_restart(prior);
+            (next, acts)
+        });
         // The push rides as a memory-only probe: a lost one is a gap in the series, and journaling
-        // it would cost two events a pass on top of the state the pass must carry.
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        // it would cost two events a pass.
+        commands
             .into_iter()
             .map(|c| match c {
+                Command::Emit(k) if !journal => Command::Note(k),
                 Command::Effect(s) if s.name == METRICS => Command::Probe(s),
                 c => c,
             })

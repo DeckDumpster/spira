@@ -982,7 +982,14 @@ fn build(dir: &Path, repo: &Path, tree: &str, source: &ReleaseSource, steps: &dy
             steps.release(repo, tree, &cache)?
         }
     };
-    world_release(&release, &dir.join("release"), &std::env::current_exe().map_err(|e| e.to_string())?)?;
+    // Held until the copy below is done, so no other world's prune removes it mid-copy.
+    let held = ensure_seed(repo, tree)?;
+    let seed = held.path.clone();
+    // Named for a commit of the world's repository: `work submit` refuses any other release name.
+    let sha = git(&seed.join("work"), &["rev-parse", "main"])?;
+    let named = dir.join("releases").join(sha.trim());
+    world_release(&release, &named, &std::env::current_exe().map_err(|e| e.to_string())?)?;
+    link(&named, &dir.join("release"))?;
 
     let origin = dir.join("origin.git");
     let work = dir.join("work");
@@ -992,9 +999,6 @@ fn build(dir: &Path, repo: &Path, tree: &str, source: &ReleaseSource, steps: &dy
     std::fs::create_dir_all(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
     create_runtime_dir(dir)?;
     std::fs::create_dir_all(&config).map_err(|e| format!("{}: {e}", config.display()))?;
-    // Held until the copy below is done, so no other world's prune removes it mid-copy.
-    let held = ensure_seed(repo, tree)?;
-    let seed = held.path.clone();
     let write_files = |fixture: &str| -> Result<(), String> {
         let runner = config.join("suite-runner");
         std::fs::write(&runner, SUITE_RUNNER).map_err(at(&runner))?;

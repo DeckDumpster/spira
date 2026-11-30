@@ -134,6 +134,7 @@ mod view_parity;
 mod world_claim_count;
 mod world_supersede;
 mod watcher_bead_sweep;
+mod watcher_asks;
 mod watcher_brain_dirty;
 mod watcher_design_asks;
 mod watcher_overrides;

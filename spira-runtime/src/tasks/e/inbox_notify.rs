@@ -19,14 +19,15 @@
 //!
 //! ## Observe
 //!
-//! `inbox.notify.observe` returns `Snapshot { now, halted, rows: [RowView], units: {unit→(ActiveState, NRestarts)}, health: {row→Ok|Degraded(why)}, mail_health }`. It reads:
+//! `inbox.notify.observe` returns `Snapshot { now, halted, rows: [RowView], units: {unit→(ActiveState, NRestarts)}, health: {row→Ok|Degraded(why)}, mail: {fingerprint, due, reply_fault} }`. It reads:
 //!
 //! - **Manifest rows.** These come from `SPIRA_WATCHERS` plus the overlay (`watchd/src/manifest.rs`). Kind `off` is skipped (`watchd/src/notify.rs:92-95`).
 //! - **Per row (`RowView`).** The row's log line count, its cursor, the unread chunk, and its `.pending` (`pos`, `epoch`) and `.unhealthy` stamps (`notify.rs:96-122`, `:242-262`). These are files under `run/watchd/`, which is the log+cursor contract, and they stay.
 //! - **Units.** Today: `systemctl --user show -p ActiveState -p NRestarts` for each daemon/extern row (`ops.rs:156-162`, `notify.rs:216-233`). Target: `unit.facts` over D-Bus (S6). Hosted tasks get their health from `scheduler status` (S13), not from units. After W2 no `daemon` rows remain, only `extern` rows (mail-deliver, spira-submission).
 //! - **Health.** Each row's health command, run under `SPIRA_HEALTH_TIMEOUT` (`health.rs:25`). It is probed only for rows whose unit is active (`notify.rs:244-255`).
 //! - **`halted`.** Whether `run/world.halted` exists (`notify.rs:74-76`).
-//! - **`mail_health`.** The exit code of `watchd::mail_health`: 0, 1 or 3. That check is its own check over `SPIRA_MAIL_READERS` and mails the operator itself. It should become its own task `mail.health` (unverified that anyone else wants it); until then it is folded in here as an effect.
+//! - **`mail`.** `watchd::mail_health::inputs`, stats and directory listings only. The fingerprint covers `accounts.conf`'s mtime and length, the outgoing binary's stamp and each reader mailbox's unread count and oldest mtime; `due` is when each unread mailbox's oldest message reaches `SPIRA_MAIL_UNREAD_AGE`; `reply_fault` is the check's raised reply-path alarm. The next due time is reported as `Due`, which the engine ignores while this row declares no wake: the 300 s tick then meets a due time within one cadence.
+//! - **`mail_health`.** `watchd::mail_health` exits 0, 1 or 3. It is asked only when the fingerprint differs from the last successful check's, a due time passed after that check was asked, or `reply_fault` stands (`--check` can recover with no stamp moving). That check is its own check over `SPIRA_MAIL_READERS` and mails the operator itself. It should become its own task `mail.health` (unverified that anyone else wants it); until then it is folded in here as a probe.
 //!
 //! ## Decide
 //!
@@ -44,7 +45,7 @@
 //!   - At most `NOTIFY_MAX = 12` lines are shown per row (`notify.rs:21`).
 //!   - The ask is suppressed while its FNV fingerprint equals the stamp (`notify.rs:27-58`).
 //!
-//! The carry is `inbox.notify.state = { pending: {row→(pos, at)}, unhealthy: {row→at}, stamp_backlog, stamp_health, sop_runs: {key→[at]} }`. Today these live in the files `<name>.pending`, `<name>.unhealthy`, `notify.escalated`, `notify-health.escalated` and `<name>.sop-runs`.
+//! The carry is `inbox.notify.state = { pending: {row→(pos, at)}, unhealthy: {row→at}, stamp_backlog, stamp_health, sop_runs: {key→[at]}, mail_checked: {fingerprint, at} }`. Today these live in the files `<name>.pending`, `<name>.unhealthy`, `notify.escalated`, `notify-health.escalated` and `<name>.sop-runs`.
 //!
 //! The fixtures are the `notify.rs` tests at `:347-520`: age threshold, own-clock stamp, no re-escalation, refused ask not stamped, dead daemon, halted world, two asks from two stamps, and the three SOP cases. The `sop_run.rs` tests are fixtures too.
 //!
@@ -58,7 +59,7 @@
 //! | `unit.start` (shared) | unit: the SOP's `RUN:` tool, today `systemd-run … timeout --kill-after=5 <DEADLINE>` (`ops.rs:329-337`) | SOP `DEADLINE:` | `inbox.notify:sop:<slug>:<row key>:<n>` | a third run of the same SOP for one key within `SPIRA_NOTIFY_AGE`, which escalates instead |
 //! | `inbox.notify.sop_applied` | store (`sop` applied, 60 s; `ops.rs:345-356`) | 60 s | `inbox.notify:applied:<slug>:<target>` | — |
 //! | `inbox.notify.concierge_note` | store (mail; `ops.rs:358`) | 30 s | `inbox.notify:note:<slug>:<row key>` | — |
-//! | `inbox.notify.mail_health` | store (until split into `mail.health`) | 60 s | `inbox.notify:mailhealth:<tick at>` | exit 3 means the task could not check: `notify` fails today, which becomes `effect.failed` |
+//! | `inbox.notify.mail_health` (probe) | store (until split into `mail.health`) | 60 s | `inbox.notify:mailhealth:<fingerprint>:<latest passed due>` | exit 3 means the task could not check: the probe fails, on its `effect` wide event and the task's `last_outcome` |
 //!
 //! The ask is mailed as `mail send operator --from "Watchd <watchd@spira>" --subject <s> --kind alert` with the operator bypass (an alert about a silent reader must not be rerouted to it), body `"## Alert\n{subject}\n\nAction: {default}\n\n{why}\n\n{evidence}\n"`. There are two subjects:
 //!
@@ -71,7 +72,7 @@
 //!
 //! ## Silence
 //!
-//! Every row is caught up or younger than `SPIRA_NOTIFY_AGE`, and no unit is degraded. The tick then emits the probe and nothing else. Carry is emitted only when a pending or unhealthy clock starts or clears.
+//! Every row is caught up or younger than `SPIRA_NOTIFY_AGE`, no unit is degraded, the reply path alarm is down, and the mail inputs are unmoved with no due time newly passed. The tick then emits the probe and nothing else. Carry is emitted only when a pending or unhealthy clock starts or clears, a stamp moves, or a mail check succeeds.
 //!
 //! ## Replaces
 //!
@@ -86,7 +87,7 @@
 //! ## Reverse
 //!
 //! - Rollback restores the unit. The stamp files are absent after the move, so the first restored pass may re-ask a standing condition once.
-//! - Observe mode shadows `ask`, `unit.start`, `sop_applied` and `concierge_note`.
+//! - Observe mode shadows `ask`, `unit.start`, `sop_applied` and `concierge_note`. The `mail_health` probe is not shadowed, nor held by a halt: it runs and mails.
 
 use std::collections::BTreeMap;
 
@@ -177,11 +178,48 @@ pub struct Snapshot {
     /// unit → (ActiveState, NRestarts).
     pub units: BTreeMap<String, (String, u64)>,
     pub health: BTreeMap<String, Health>,
-    /// `watchd::mail_health`'s exit: 0, 1 or 3.
-    pub mail_health: Option<i32>,
+    /// `None` when the check's configuration did not resolve: the check is asked, and says why.
+    pub mail: Option<MailInputs>,
 }
 
-/// `{ pending: {row→(pos, at)}, unhealthy: {row→at}, stamp_backlog, stamp_health, sop_runs }`.
+/// [`watchd::mail_health::inputs`] as the snapshot carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailInputs {
+    pub fingerprint: String,
+    /// Epoch seconds, one per unread mailbox, ascending.
+    pub due: Vec<u64>,
+    pub reply_fault: bool,
+}
+
+pub fn mail_inputs(cfg: &watchd::mail_health::Config) -> MailInputs {
+    let watchd::mail_health::Inputs { fingerprint, due, reply_fault } = watchd::mail_health::inputs(cfg);
+    MailInputs { fingerprint, due, reply_fault }
+}
+
+/// `mail_health`'s input, and the carry once that check succeeded: what it saw, and when it was
+/// asked (epoch seconds), so a due time at or before `at` is not asked about again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailCheck {
+    pub fingerprint: String,
+    pub at: u64,
+}
+
+/// The check, when the inputs moved since the last successful one, a due time passed after it,
+/// or the reply path alarm is raised. The last alone carries nothing, so it journals nothing.
+fn mail_check(checked: Option<&MailCheck>, mail: Option<&MailInputs>, now: u64) -> Option<EffectSpec> {
+    let Some(mail) = mail else {
+        return Some(EffectSpec::probe(MAIL_HEALTH, "", LONG_DEADLINE_MS));
+    };
+    let unasked = |c: &MailCheck| c.fingerprint != mail.fingerprint || mail.due.iter().any(|&d| c.at < d && d <= now);
+    if !checked.is_none_or(unasked) {
+        return mail.reply_fault.then(|| EffectSpec::probe(MAIL_HEALTH, "", LONG_DEADLINE_MS));
+    }
+    let passed = mail.due.iter().rev().find(|&&d| d <= now).copied().unwrap_or(0);
+    let input = serde_json::to_string(&MailCheck { fingerprint: mail.fingerprint.clone(), at: now }).unwrap_or_default();
+    Some(EffectSpec::keyed(MAIL_HEALTH, format!("inbox.notify:mailhealth:{}:{passed}", mail.fingerprint), input, LONG_DEADLINE_MS))
+}
+
+/// `{ pending: {row→(pos, at)}, unhealthy: {row→at}, stamp_backlog, stamp_health, sop_runs, mail_checked }`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
@@ -190,6 +228,7 @@ pub struct Carry {
     pub stamp_backlog: Option<String>,
     pub stamp_health: Option<String>,
     pub sop_runs: BTreeMap<String, Vec<u64>>,
+    pub mail_checked: Option<MailCheck>,
 }
 
 const ACT_DEADLINE_MS: u64 = 30_000;
@@ -339,9 +378,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     if moved {
         acts.push(EffectSpec::keyed(SOP_MATCH, format!("inbox.notify:match:{now}"), serde_json::to_string(&Offer { candidates }).unwrap_or_default(), ACT_DEADLINE_MS));
     }
-    if snap.mail_health.is_none() {
-        acts.push(EffectSpec::keyed(MAIL_HEALTH, format!("inbox.notify:mailhealth:{now}"), format!("inbox.notify:mailhealth:{now}"), LONG_DEADLINE_MS));
-    }
+    acts.extend(mail_check(carry.mail_checked.as_ref(), snap.mail.as_ref(), now_ms / 1000));
     (next, acts)
 }
 
@@ -400,7 +437,7 @@ fn context() -> Result<watchd::context::Context, String> {
 
 /// The manifest's rows read through watchd's log+cursor contract, the unit facts of every
 /// daemon and extern row from the unit manager, each active row's health assertion, and the
-/// halt marker. `mail_health` is left to its own effect.
+/// halt marker. Of `mail_health` it reads only the inputs: no process, no mail.
 pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, String> {
     use watchd::manifest::Kind;
     let ctx = context()?;
@@ -445,6 +482,7 @@ pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, Stri
         snap.units.insert(unit, (state, 0));
         snap.health.insert(r.name.clone(), health);
     }
+    snap.mail = watchd::mail_health::Config::load().ok().map(|c| mail_inputs(&c));
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -538,7 +576,7 @@ impl InboxNotify {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "pending", drop: &[] }, runtime::rows::Part::Map { name: "unhealthy", drop: &[] }, runtime::rows::Part::Field("stamp_backlog"), runtime::rows::Part::Field("stamp_health")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "pending", drop: &[] }, runtime::rows::Part::Map { name: "unhealthy", drop: &[] }, runtime::rows::Part::Field("stamp_backlog"), runtime::rows::Part::Field("stamp_health"), runtime::rows::Part::Field("mail_checked")];
 
 impl Handler for InboxNotify {
     fn interests(&self) -> &[EventKindTag] {
@@ -563,9 +601,24 @@ impl Handler for InboxNotify {
                     let carry = carried::<Carry>(view, &ev.stream, STATE);
                     return pattern::commands(STATE, &carry, &stamped(&carry, &a), vec![]);
                 }
+                // A failed check never reaches here, so the next tick asks again.
+                Some(s) if s.name == MAIL_HEALTH => {
+                    let Ok(checked) = serde_json::from_str::<MailCheck>(&s.input) else { return vec![] };
+                    let carry = carried::<Carry>(view, &ev.stream, STATE);
+                    return pattern::commands(STATE, &carry, &Carry { mail_checked: Some(checked), ..carry.clone() }, vec![]);
+                }
                 _ => {}
             }
         }
+        // watchd's own state deduplicates the check's mail, so journaling the request buys nothing.
+        let next_due = pattern::answer::<Snapshot>(view, ev, OBSERVE).and_then(|s| s.mail?.due.into_iter().map(|d| d.saturating_mul(1000)).find(|&at| at > ev.at));
         pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+            .into_iter()
+            .map(|c| match c {
+                Command::Effect(s) if s.name == MAIL_HEALTH => Command::Probe(s),
+                c => c,
+            })
+            .chain(next_due.map(|at| Command::Due { at }))
+            .collect()
     }
 }

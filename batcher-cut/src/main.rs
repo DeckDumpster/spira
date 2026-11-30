@@ -1138,7 +1138,7 @@ fn stabilize_round(
     let harness_fault = runner.harness_fault();
     runner.close();
     if let (Some(b), false) = (batch, matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
-        io::keep_round_results(&env_.run, b, &runner.results, io::rounds_prune(env_, repo, b).as_ref());
+        io::keep_round_results(&env_.run, b, &runner.results, Some(&io::rounds_prune(env_, b)));
     }
     let staged = stage_bg.and_then(|bg| io::round_stage_done(repo, bg));
     let end = end.map_err(|e| {
@@ -2328,7 +2328,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         if let (Some(b), Some(pass)) = (o.batch.as_deref(), o.after_pass.as_deref()) {
             io::round_corpus_ended_red(env_, repo, b);
             if pass.is_dir() {
-                io::keep_attributed_pass(&env_.run, b, pass, io::rounds_prune(env_, repo, b).as_ref());
+                io::keep_attributed_pass(&env_.run, b, pass, Some(&io::rounds_prune(env_, b)));
             }
         }
         let ops = LiveOps {
@@ -2376,7 +2376,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             _ => end,
         };
         if let (Some(b), false) = (o.batch.as_deref(), matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
-            io::keep_attribution_results(&env_.run, b, &runner.results, o.after_pass.is_some(), io::rounds_prune(env_, repo, b).as_ref());
+            io::keep_attribution_results(&env_.run, b, &runner.results, o.after_pass.is_some(), Some(&io::rounds_prune(env_, b)));
         }
         end
     }

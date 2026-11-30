@@ -16,7 +16,8 @@ item or one command away from it.
 
     work open-items --repo {{REPO_NAME}} --exclude {{BEAD_ID}}
 
-   When you review a follow-up, exclude it too (`--exclude {{BEAD_ID}},<follow-up id>`). The list
+   When you review a follow-up or a split piece, exclude it too
+   (`--exclude {{BEAD_ID}},<its id>`). The list
    gives you the candidates; whether two outcomes are the same is your judgement.
 
    - **An item whose Outcome already delivers the whole request.** Write an amendment instead of a
@@ -114,7 +115,8 @@ item does not hold yet).
     <the evidence to add>
     AMEND
 
-`<title>` is the follow-up's title verbatim when you review one, else the request's own title. The
+`<title>` is the reviewed item's title verbatim when you review one (a follow-up or a split piece;
+what is said of a follow-up here holds for both), else the request's own title. The
 survivor is READY or REWORK in the same repository. A title with both a draft and an amendment
 takes whichever note is last. On `work done` the evidence is noted on the survivor; a reviewed
 follow-up is retired SUPERSEDED by it, whatever waited on it now waits on the survivor, and the
