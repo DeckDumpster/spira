@@ -4,7 +4,6 @@
 use super::lc::LcRow;
 use super::{push, Cfg, Kv};
 use crate::io;
-use crate::quoting::epoch_to_age;
 use queue::ports::{Git, Lc};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -14,7 +13,7 @@ use std::collections::HashSet;
 
 /// The DONE → LANDED funnel keys over the CERTIFIED, SUBMITTED and REWORK rows; `None` (a
 /// store that could not answer) renders `?` everywhere, never a zero.
-fn funnel_keys(funnel: Option<(Vec<LcRow>, Vec<LcRow>, Vec<LcRow>)>, now: i64) -> Kv {
+fn funnel_keys(funnel: Option<(Vec<LcRow>, Vec<LcRow>, Vec<LcRow>)>) -> Kv {
     let mut out = Kv::new();
     if funnel.is_none() {
         for k in [
@@ -72,16 +71,20 @@ fn funnel_keys(funnel: Option<(Vec<LcRow>, Vec<LcRow>, Vec<LcRow>)>, now: i64) -
         push(&mut out, "SP_QUEUE_EJECTED", ejected.to_string());
         push(&mut out, "SP_QUEUE_RED", red.to_string());
         push(&mut out, "SP_FUNNEL_CERTIFY_N", certify_n.to_string());
-        push(&mut out, "SP_FUNNEL_CERTIFY_AGE", epoch_to_age(certify_ep, now));
+        push(&mut out, "SP_FUNNEL_CERTIFY_AGE", time_or_unknown(certify_ep));
         push(&mut out, "SP_FUNNEL_RED_N", red.to_string());
-        push(&mut out, "SP_FUNNEL_RED_AGE", epoch_to_age(red_ep, now));
+        push(&mut out, "SP_FUNNEL_RED_AGE", time_or_unknown(red_ep));
         push(&mut out, "SP_FUNNEL_RED_TIMEOUT", red_to.to_string());
         push(&mut out, "SP_FUNNEL_RED_REBASE", red_rb.to_string());
         push(&mut out, "SP_FUNNEL_RED_GATE", red_gt.to_string());
         push(&mut out, "SP_FUNNEL_RED_CONFLICT", red_cf.to_string());
-        push(&mut out, "SP_FUNNEL_CERT_AGE", epoch_to_age(cert_ep, now));
+        push(&mut out, "SP_FUNNEL_CERT_AGE", time_or_unknown(cert_ep));
     }
     out
+}
+
+fn time_or_unknown(epoch: Option<i64>) -> String {
+    epoch.map_or("?".to_string(), |t| t.to_string())
 }
 
 fn express_count(code: i32, out: &str) -> usize {
@@ -96,7 +99,7 @@ pub fn queue_keys(cfg: &Cfg) -> Kv {
         (Some(c), Some(s), Some(r)) => Some((c, s, r)),
         _ => None,
     };
-    out.extend(funnel_keys(funnel, now));
+    out.extend(funnel_keys(funnel));
 
     // spira-claim's count, the one ready set (sp-7g5q6) — not a bd ready query of our own.
     let argv: Vec<String> = ["ready-count", "", "--express"].iter().map(|s| s.to_string()).collect();
@@ -107,9 +110,9 @@ pub fn queue_keys(cfg: &Cfg) -> Kv {
     // --- Active batch ---
     let reg = io::repo_registry();
     let forge: Vec<String> = reg.all().into_iter().filter(|r| reg.land(r) == "queue").collect();
-    let active = active_batch(&forge, &super::round::batch_show, now);
+    let active = active_batch(&forge, &super::round::batch_show);
     let (batch_pr, batch_age, batch_member_ids) = match &active {
-        Some(Some(b)) => (b.pr, b.age.clone(), b.members.clone()),
+        Some(Some(b)) => (b.pr, b.opened.clone(), b.members.clone()),
         _ => (0, "0".to_string(), Vec::new()),
     };
     push(&mut out, "SP_QUEUE_BATCH_PR", batch_pr.to_string());
@@ -230,13 +233,14 @@ pub fn testreg_keys(call: &dyn Fn(&[&str]) -> Option<String>, now: i64) -> Kv {
 /// `queue batch show` (`show`) gives with a PR.
 pub struct ActiveBatch {
     pub pr: i64,
-    pub age: String,
+    /// When it opened, in epoch seconds; `?` when the record does not say in numbers.
+    pub opened: String,
     pub members: Vec<String>,
 }
 
 /// `Some(None)`: no forge repo has a batch with a PR open. `None`: one the queue could not answer
 /// for, and no other's batch to show — cannot tell, never "no batch".
-pub fn active_batch(repos: &[String], show: &dyn Fn(&str) -> Option<String>, now: i64) -> Option<Option<ActiveBatch>> {
+pub fn active_batch(repos: &[String], show: &dyn Fn(&str) -> Option<String>) -> Option<Option<ActiveBatch>> {
     let mut repos = repos.to_vec();
     repos.sort();
     let mut unanswered = false;
@@ -252,18 +256,9 @@ pub fn active_batch(repos: &[String], show: &dyn Fn(&str) -> Option<String>, now
         if pr.is_empty() {
             continue;
         }
-        let age_secs = now - opened.parse().unwrap_or(now);
-        let age = if age_secs < 90 {
-            format!("{age_secs}s")
-        } else if age_secs < 5400 {
-            format!("{}m", age_secs / 60)
-        } else if age_secs < 172800 {
-            format!("{}h", age_secs / 3600)
-        } else {
-            format!("{}d", age_secs / 86400)
-        };
+        let opened = time_or_unknown(opened.parse().ok());
         let members = mems.split_whitespace().map(|m| m.split(':').next().unwrap_or(m).to_string()).collect();
-        return Some(Some(ActiveBatch { pr: pr.parse().unwrap_or(0), age, members }));
+        return Some(Some(ActiveBatch { pr: pr.parse().unwrap_or(0), opened, members }));
     }
     (!unanswered).then_some(None)
 }
@@ -299,9 +294,9 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-11
-    #[test_id(txt7dna)]
+    #[test_id(tkfi0of)]
     #[test]
-    fn funnel_counts_stages_red_breakdown_and_oldest_ages() {
+    fn funnel_counts_stages_red_breakdown_and_the_time_of_the_oldest_in_each() {
         let now = 100_000;
         let old = now - 7200;
         let kv = funnel_keys(
@@ -317,13 +312,12 @@ mod tests {
                     row("REWORK", "batch-ejected", now),
                 ],
             )),
-            now,
         );
         for (k, v) in [
             ("SP_QUEUE_DEPTH", "1"), ("SP_FUNNEL_CERTIFY_N", "3"), ("SP_FUNNEL_RED_N", "5"),
             ("SP_QUEUE_RED", "5"), ("SP_QUEUE_EJECTED", "1"), ("SP_FUNNEL_RED_TIMEOUT", "1"),
             ("SP_FUNNEL_RED_REBASE", "1"), ("SP_FUNNEL_RED_GATE", "2"), ("SP_FUNNEL_RED_CONFLICT", "1"),
-            ("SP_FUNNEL_CERTIFY_AGE", "2h"), ("SP_FUNNEL_RED_AGE", "2h"), ("SP_FUNNEL_CERT_AGE", "2h"),
+            ("SP_FUNNEL_CERTIFY_AGE", "92800"), ("SP_FUNNEL_RED_AGE", "92800"), ("SP_FUNNEL_CERT_AGE", "92800"),
         ] {
             assert_eq!(funnel_get(&kv, k), v, "{k}");
         }
@@ -332,7 +326,7 @@ mod tests {
     #[test_id(t4pp5kj)]
     #[test]
     fn funnel_from_an_unanswering_store_is_question_marks_not_zero() {
-        let kv = funnel_keys(None, 100_000);
+        let kv = funnel_keys(None);
         assert_eq!(kv.len(), 12);
         assert!(kv.iter().all(|(_, v)| v == "?"));
     }
@@ -460,11 +454,11 @@ mod tests {
             "alpha" => Some("batch_id=alpha-1\nforge.phase=opening\nmembers=sp-x:tx\nopened=1\n".to_string()),
             _ => Some(String::new()),
         };
-        let b = active_batch(&["deck".into(), "alpha".into(), "zed".into()], &show, now).unwrap().expect("deck's batch is seen");
-        assert_eq!((b.pr, b.age.as_str()), (42, "3m"));
+        let b = active_batch(&["deck".into(), "alpha".into(), "zed".into()], &show).unwrap().expect("deck's batch is seen");
+        assert_eq!((b.pr, b.opened.as_str()), (42, "9820"));
         assert_eq!(b.members, ["sp-a", "sp-b"]);
-        assert!(active_batch(&["zed".into()], &show, now).unwrap().is_none(), "no record: no batch");
-        assert!(active_batch(&["zed".into(), "lost".into()], &|r| (r == "zed").then(String::new), now).is_none(), "cannot tell is not no batch");
+        assert!(active_batch(&["zed".into()], &show).unwrap().is_none(), "no record: no batch");
+        assert!(active_batch(&["zed".into(), "lost".into()], &|r| (r == "zed").then(String::new)).is_none(), "cannot tell is not no batch");
     }
 
 }

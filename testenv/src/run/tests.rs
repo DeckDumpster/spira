@@ -242,7 +242,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         unit_runner: crate::sandbox::Runner::Container,
         sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
         sandbox_target_keep: 24,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100) },
         pids_limit: 32768,
         foreign_target_max_gib: 40,
         foreign_target_idle_hours: 48,
@@ -527,6 +527,33 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             .map(|r| (r["case"].as_str().unwrap(), r["status"].as_str().unwrap()))
             .collect();
         assert_eq!(b, [("(suite)", "skip")], "{jsonl}");
+    }
+
+    #[test_id(te8ok4z)]
+    #[test]
+    fn a_run_cuts_its_directory_resume_store_to_rounds_keep_trees_and_its_own() {
+        let store = testkit::TempDir::new("testenv-resume-bound");
+        let repo = store.path().join("repo");
+        for n in 0..5 {
+            let d = repo.join(format!("stale{n}"));
+            fs::create_dir_all(&d).unwrap();
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(1000 + n);
+            fs::File::open(&d).unwrap().set_modified(at).unwrap();
+        }
+        let spec = format!("dir:{}", store.path().display());
+        let setup = |rt: &FakeRuntime, _: &Path| rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        let keys = [("SPIRA_TESTENV_RESUME", spec.as_str()), ("SPIRA_ROUNDS_KEEP", "2")];
+        let (last, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &keys, &setup, &|| {});
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        let (mut stale, own): (Vec<String>, Vec<String>) = fs::read_dir(&repo)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "inputs")
+            .partition(|n| n.starts_with("stale"));
+        stale.sort();
+        assert_eq!(stale, ["stale3", "stale4"], "{lines:#?}");
+        assert_eq!(own.len(), 1, "the run's own tree: {own:?} {lines:#?}");
     }
 
     #[test_id(timr1qi)]

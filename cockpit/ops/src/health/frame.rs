@@ -17,7 +17,9 @@ pub struct FrameInputs<'a> {
     pub snapshot_exists: bool,
     pub cols: i64,
     pub hhmm: String,
-    pub age_secs: Option<i64>,
+    /// Seconds since the cockpit's writer task last fired, from the scheduler; `None` with no
+    /// answer from it, which reads as stale.
+    pub writer_age: Option<i64>,
     pub snap_stale_s: i64,
     /// The WORKING rows `(bead, phase)`; None when the lifecycle store cannot answer.
     pub working: Option<Vec<(String, String)>>,
@@ -35,14 +37,14 @@ pub struct FrameInputs<'a> {
 
 pub fn frame(rows: i64, cols_in: i64, inputs: &FrameInputs) -> Vec<String> {
     let cols = if cols_in > 0 { cols_in } else { 80 };
-    let snap = Snapshot::parse(inputs.snapshot_content);
+    let snap = Snapshot::parse_at(inputs.snapshot_content, inputs.now);
     let stalled = Snapshot::stalled_probes(inputs.snapshot_content);
 
     let head = header_line(
         &snap,
         cols,
         &inputs.hhmm,
-        inputs.age_secs,
+        inputs.writer_age,
         inputs.snap_stale_s,
         &stalled,
         inputs.snapshot_exists,
@@ -143,7 +145,7 @@ mod tests {
             snapshot_exists: false,
             cols: 80,
             hhmm: "12:00".to_string(),
-            age_secs: None,
+            writer_age: Some(0),
             snap_stale_s: 60,
             working: Some(Vec::new()),
             trace_lines: 2,
@@ -274,17 +276,83 @@ mod tests {
     #[test]
     fn the_header_faults_above_a_non_default_threshold_and_not_at_it() {
         let mut stale = base_inputs();
+        stale.snapshot_exists = true;
         stale.snap_stale_s = 7;
-        stale.age_secs = Some(20);
+        stale.writer_age = Some(20);
         assert!(frame(0, 80, &stale)[0].contains("FAULT (20s)"));
         let mut edge = base_inputs();
+        edge.snapshot_exists = true;
         edge.snap_stale_s = 7;
-        edge.age_secs = Some(7);
+        edge.writer_age = Some(7);
         assert!(!frame(0, 80, &edge)[0].contains("FAULT"));
         let mut fresh = base_inputs();
+        fresh.snapshot_exists = true;
         fresh.snap_stale_s = 7;
-        fresh.age_secs = Some(0);
+        fresh.writer_age = Some(0);
         assert!(!frame(0, 80, &fresh)[0].contains("FAULT"));
+    }
+
+    /// Every key that carries a time, once as the age text it used to hold and once as the time.
+    #[test_id(t2fcgtk)]
+    #[test]
+    fn a_snapshot_holding_times_renders_the_frame_the_same_ages_rendered() {
+        const NOW: i64 = 1_800_000_000;
+        let ago = |s: i64| NOW - s;
+        let rows = |age: &dyn Fn(i64, &str) -> String, until: &dyn Fn(i64, &str) -> String| {
+            format!(
+                "SP_SENTINEL_TIMER='1'\nSP_SENTINEL_AGE='{}'\nSP_OPS_AGE='{}'\nSP_HEIMDALL_AGE='{}'\nSP_LC_STALE_S='{}'\n\
+                 SP_DWARF_N='1'\nSP_DWARF0_NAME='ada'\nSP_DWARF0_BEAD='sp-w1'\nSP_DWARF0_MIN='{}'\nSP_DWARF0_LEASE='{}'\nSP_DWARF0_QUIET='{}'\n\
+                 SP_MAIL_UNREAD='1'\nSP_MAIL_OLDEST_AGE='{}'\nSP_MAIL_N='1'\nSP_MAIL0='{}|NEW|a message'\n\
+                 SP_EVENT0='{} builder  landed sp-b a recent landing'\nSP_INFLOW_N='1'\nSP_INFLOW0='{} task     P1 sp-c an inflow bead'\n\
+                 SP_AWAITING_N='1'\nSP_AWAITING_STUCK='0'\nSP_AWAITING_OLDEST='sp-g'\nSP_AWAITING_AGE='{}'\nSP_AWAITING0='sp-g       {} parked'\n\
+                 SP_FUNNEL_CERTIFY_N='2'\nSP_FUNNEL_CERTIFY_AGE='{}'\nSP_FUNNEL_RED_N='1'\nSP_FUNNEL_RED_AGE='{}'\nSP_STRANDED_N='1'\nSP_FUNNEL_DONE_AGE='{}'\n\
+                 SP_UNSENT='1'\nSP_UNSENT_OLDEST_H='{}'\nSP_SENT_FAILED='1'\nSP_SENT_FAILED_AGE_M='{}'\n\
+                 SP_GATE_LIVE='1'\nSP_GATE_N='1'\nSP_GATE0_SLUG='g'\nSP_GATE0_AGE='{}'\nSP_ADM_GATE_WAITING='1'\nSP_ADM_GATE_OLDEST='{}'\n\
+                 SP_SWEEP_AGE='{}'\nSP_RATELIM_AGE='{}'\nSP_RATELIM_5H_PCT='23'\nSP_RATELIM_5H_MIN='{}'\n",
+                age(5, "5"), age(61, "61"), age(200, "200"), age(14, "14"),
+                age(1_100, "18"), until(430, "7"), age(8, "8"),
+                age(7_300, "7300"), age(60, "60"),
+                age(25, "25s "), age(2_220, "37m "),
+                age(7_200, "2h"), age(7_200, "2h  "),
+                age(180, "3m"), age(30, "now"), age(400, "6m"),
+                age(7_300, "2"), age(600, "10"),
+                age(45, "45"), age(12, "12"),
+                age(1_900, "1900"), age(30, "30"), until(3_600, "60"),
+            )
+        };
+        let frame_of = |snapshot: String| {
+            let mut i = base_inputs();
+            i.snapshot_content = Box::leak(snapshot.into_boxed_str());
+            i.snapshot_exists = true;
+            i.now = NOW;
+            frame(0, 120, &i)
+        };
+        let old = frame_of(rows(&|_, text| text.to_string(), &|_, text| text.to_string()));
+        let new = frame_of(rows(&|secs, _| ago(secs).to_string(), &|secs, _| (NOW + secs).to_string()));
+        assert_eq!(new, old);
+        let shown = old.iter().map(|l| strip(l)).collect::<Vec<_>>().join("\n");
+        for want in ["sentinel \u{25cf} 5s", "STALE 14s", "18m", "oldest 2h", "25s", "37m", "10m ago", "reset 1h"] {
+            assert!(shown.contains(want), "the age form must reach the frame for the comparison to mean anything: {want} missing from {shown}");
+        }
+    }
+
+    #[test_id(tvvid19)]
+    #[test]
+    fn the_header_is_stale_by_the_writers_last_fire_and_not_by_the_snapshots_own_time() {
+        const NOW: i64 = 1_800_000_000;
+        let head = |reply: Option<String>| {
+            let mut i = base_inputs();
+            i.snapshot_content = "SP_AT='1000000000'\n";
+            i.snapshot_exists = true;
+            i.now = NOW;
+            i.snap_stale_s = 60;
+            i.writer_age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), NOW);
+            strip(&frame(0, 120, &i)[0])
+        };
+        let fired = |secs_ago: i64| Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (NOW - secs_ago) * 1000));
+        assert!(head(fired(61)).contains("FAULT (61s)"), "{}", head(fired(61)));
+        assert!(!head(fired(4)).contains("FAULT") && !head(fired(4)).contains("STALE"), "{}", head(fired(4)));
+        assert!(head(None).contains("FAULT (scheduler unanswered)"), "{}", head(None));
     }
 
     #[test_id(ttewqyw)]

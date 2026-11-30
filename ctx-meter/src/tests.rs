@@ -19,7 +19,7 @@ impl Rig {
         Rig { dir: TempDir::new("ctx-meter") }
     }
     fn cfg(&self) -> Config {
-        Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.join("projects"), run: self.dir.join("run"), status: self.dir.join("run"), idle: 1800, hhmm: |t| format!("{:02}:{:02}", t % 86400 / 3600, t % 3600 / 60) }
+        Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.join("projects"), run: self.dir.join("run"), status: self.dir.join("run"), scheduler_socket: self.dir.join("c.sock"), idle: 1800, hhmm: |t| format!("{:02}:{:02}", t % 86400 / 3600, t % 3600 / 60) }
     }
     fn put(&self, rel: &str, text: &str) -> &Rig {
         let p = self.dir.join(rel);
@@ -35,6 +35,19 @@ impl Rig {
     fn append(&self, rel: &str, text: &str) {
         use std::io::Write;
         fs::File::options().append(true).open(self.dir.join(rel)).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+    /// A control socket whose every reply says the cockpit's writer last fired at `at`.
+    fn writer_fired(&self, at: i64) {
+        use std::io::{BufRead, Write};
+        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, at * 1000);
+        let listener = std::os::unix::net::UnixListener::bind(self.dir.join("c.sock")).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::io::BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+                write!(stream, "{{\"exit_code\":0,\"len\":{}}}\n{reply}", reply.len()).unwrap();
+            }
+        });
     }
     fn tp(&self) -> String {
         self.dir.join(TP).display().to_string()
@@ -298,18 +311,20 @@ fn a_sweep_skipped_for_capacity_shows_at_any_context() {
 
 // ---- work in flight ----------------------------------------------------------------------
 
+/// `snapshot` is the text of `cockpit.env`, last written long ago, and when its writer last fired.
 fn inflight(snapshot: Option<(&str, i64)>) -> String {
     let rig = Rig::new();
     rig.put(TP, &transcript(&[100, 200]));
-    if let Some((text, mtime)) = snapshot {
-        rig.put("run/cockpit.env", text).touch("run/cockpit.env", mtime);
+    if let Some((text, fired)) = snapshot {
+        rig.put("run/cockpit.env", text).touch("run/cockpit.env", NOW - 86_400);
+        rig.writer_fired(fired);
     }
     lined(&rig, Some(5000)).strip_prefix("\x1b[32m▁ ctx 5k\x1b[0m \x1b[2m/2t\x1b[0m").unwrap().to_string()
 }
 
-#[test_id(tbchxzx)]
+#[test_id(t71chs5)]
 #[test]
-fn the_in_flight_segment_is_the_collectors_snapshot_while_it_is_fresh() {
+fn the_in_flight_segment_is_the_collectors_snapshot_while_its_writer_runs() {
     assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='3 in flight'\n", NOW - 5))), " \x1b[2m3 in flight\x1b[0m");
     assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='x'\n", NOW - 60))), " \x1b[2mx\x1b[0m");
     assert_eq!(inflight(Some(("SP_INFLIGHT_SEG=abc\n", NOW))), " \x1b[2mabc\x1b[0m");

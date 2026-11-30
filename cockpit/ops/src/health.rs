@@ -10,6 +10,7 @@
 //! Reads the snapshot `spira/cockpit.sh` writes under `$SPIRA_RUN`, never calls `bd` or
 //! `git` itself, and never clears the screen (see `frame::paint`'s module doc for why).
 
+pub mod ages;
 pub mod colors;
 pub mod fmt;
 pub mod inflight;

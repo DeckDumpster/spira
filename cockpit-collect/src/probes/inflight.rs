@@ -80,7 +80,7 @@ fn gate_rows(run: &Path) -> Option<Vec<Row>> {
     let (rows, _, _) = super::gate_run_scan(run);
     Some(
         rows.into_iter()
-            .map(|(slug, age, phase, _)| Row { subject: slug, detail: phase, started: age.parse::<i64>().ok().map(|a| io::now() - a), progress: None })
+            .map(|(slug, started, phase, _)| Row { subject: slug, detail: phase, started: started.parse::<i64>().ok(), progress: None })
             .collect(),
     )
 }
