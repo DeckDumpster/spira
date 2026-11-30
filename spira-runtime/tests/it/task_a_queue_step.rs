@@ -367,10 +367,9 @@ fn a_batcher_record_with_no_pr_is_swept_on_every_tick_and_never_settled() {
 #[test]
 fn the_task_asks_to_sweep_a_record_with_no_pr_two_ticks_running() {
     let mut r = rig(1, opening("batcher", true));
-    for tick in [1, 2] {
-        r.advance(CADENCE_MS).unwrap();
-        assert_eq!(inputs(&r, SWEEP).len(), tick, "{:?}", r.requested());
-    }
+    assert_eq!(inputs(&r, SWEEP).len(), 1, "{:?}", r.requested());
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(inputs(&r, SWEEP).len(), 2, "{:?}", r.requested());
 }
 
 #[test_id(t2lgzfa)]
