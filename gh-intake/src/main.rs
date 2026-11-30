@@ -30,7 +30,7 @@ fn closeout_env() -> Result<(String, PathBuf), String> {
 }
 
 fn closeout_ctx(run: PathBuf) -> Result<Ctx, String> {
-    Ok(Ctx { run })
+    Ok(Ctx { run, skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")? })
 }
 
 fn closeout_cmd(args: &[String]) -> ExitCode {
