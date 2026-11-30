@@ -1,7 +1,7 @@
 TYPE=string
 GROUP=round
-DOC=SPIRA_ROUND_VM_HOST — `on` runs a certification round in the testenv container on this host, from a warm target, one round at a time; `off` never does. A busy host slot or host pressure over the thresholds sends the round to the spill provider either way.
-SCHEMA=Where a round runs by default: on (the host's testenv container; the round VM is spill only) or off (the round VM as before). Default on.
+DOC=SPIRA_ROUND_VM_HOST — `on` runs a certification round in the testenv container on this host, from a warm target, one round at a time; `off` never does. A round that finds the host slot busy waits for it, up to the round cap, and then is refused; host pressure is recorded and never moves a round.
+SCHEMA=Where a round runs by default: on (the host's testenv container; a round that finds the host slot busy waits for it, and host io or cpu pressure is recorded but never moves a round) or off (the round VM as before). Default on.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_ROUND_VM_HOST:=on}"
 SPIRA_CONF_DEFAULT_EOF

@@ -1,6 +1,6 @@
 //! A round on this host (DESIGN.md §2.6a): the VM round script run in the testenv container here,
 //! under a home of its own so the build target stays warm between rounds. One host round at a
-//! time, held by a kernel lock that dies with its holder; anything else goes to the spill provider.
+//! time, held by a kernel lock that dies with its holder; a second round waits for it.
 
 use spira_config::bounded::Counted as _;
 use std::fs;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::procs::{command, command_within, feed_script, FileLock};
 use crate::run::{remote_command, BatchJob, Remote, FOREIGN_SCRIPT, REMOTE_EXIT_FILE, REMOTE_SCRIPT};
-use crate::spill::{HostLoad, HostRule};
+use crate::spill::HostLoad;
 
 /// The `podman` arguments that ask whether a store holds the testenv image `tag`.
 pub fn image_exists_args(tag: &str) -> [String; 3] {
@@ -42,7 +42,6 @@ pub fn foreign_home(run_dir: &Path) -> PathBuf {
 }
 
 pub struct HostPlan {
-    pub rule: HostRule,
     pub home: PathBuf,
     pub load: Box<dyn Fn() -> HostLoad + Sync>,
     pub remote: Box<dyn Remote>,
@@ -58,14 +57,7 @@ impl HostPlan {
             "on" => {}
             other => return Err(format!("round-vm: SPIRA_ROUND_VM_HOST = {other:?} is not on or off")),
         }
-        let num = |key: &str, default: f64| -> Result<f64, String> {
-            match get(key) {
-                None => Ok(default),
-                Some(v) => v.parse().map_err(|_| format!("round-vm: {key} = {v:?} is not a number")),
-            }
-        };
         Ok(Some(HostPlan {
-            rule: HostRule { io_full_5m_tm90: num("SPIRA_ROUND_VM_HOST_IO_FULL_5M_TM90", 50.0)?, cpu_some_5m_tm90: num("SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90", 60.0)? },
             home: round_home(run_dir),
             remote: Box::new(LocalRemote { home: round_home(run_dir) }),
             foreign_remote: Box::new(LocalRemote { home: foreign_home(run_dir) }),
@@ -499,19 +491,17 @@ mod tests {
         assert!(HostPlan::from_config(run, &get(Some("yes"))).err().is_some_and(|e| e.contains("SPIRA_ROUND_VM_HOST")));
     }
 
-    #[test_id(trspk5q)]
+    #[test_id(tezk9xm)]
     #[test]
-    fn the_thresholds_and_the_round_home_come_from_config_not_from_the_defaults() {
-        let get = |k: &str| match k {
-            "SPIRA_ROUND_VM_HOST_IO_FULL_5M_TM90" => Some("7.5".to_string()),
-            "SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90" => Some("11".to_string()),
-            _ => None,
+    fn the_plan_takes_its_home_from_the_run_dir_and_reads_no_pressure_threshold() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let get = |k: &str| {
+            asked.borrow_mut().push(k.to_string());
+            None
         };
         let p = HostPlan::from_config(Path::new("some/run"), &get).unwrap().unwrap();
-        assert_eq!((p.rule.io_full_5m_tm90, p.rule.cpu_some_5m_tm90), (7.5, 11.0));
         assert_eq!(p.home, Path::new("some/run/host-round"));
-        let bad = |k: &str| (k == "SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90").then(|| "lots".to_string());
-        assert!(HostPlan::from_config(Path::new("r"), &bad).err().is_some());
+        assert_eq!(*asked.borrow(), vec!["SPIRA_ROUND_VM_HOST"]);
     }
 
     #[test_id(tkp2k71)]
@@ -713,13 +703,9 @@ mod tests {
         let body: String = (0..30u64).map(|i| format!("{} 95 1\n", now - 10 * i)).collect();
         std::fs::write(tmp.path().join("psi-samples"), body).unwrap();
         let plan = HostPlan::from_config(tmp.path(), &|_| None).unwrap().unwrap();
-        let permissive = HostRule { io_full_5m_tm90: f64::MAX, cpu_some_5m_tm90: f64::MAX };
-        let line = match crate::spill::decide_host(&permissive, true, (plan.load)()) {
-            crate::spill::HostPlace::Host(l) | crate::spill::HostPlace::Ec2(l) => l,
-        };
-        assert!(!line.contains("tm90") && !line.contains("95.0"), "{line}");
+        let load = (plan.load)();
+        assert!(load.io_full.is_none_or(|p| p.value != 95.0), "{load:?}");
         let readable = crate::spill::read_psi(crate::spill::PSI_IO, "full", "avg300").is_some();
-        assert_eq!(line.contains("avg300"), readable, "{line}");
-        assert_eq!(plan.rule.io_full_5m_tm90, 50.0);
+        assert_eq!(load.io_full.is_some(), readable, "{load:?}");
     }
 }
