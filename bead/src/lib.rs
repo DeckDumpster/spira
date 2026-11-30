@@ -446,17 +446,21 @@ pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, 
     if held {
         return Ok(());
     }
-    let continued = after.iter().find_map(|rest| rest.starts_with('\n').then(|| rest.lines().map(str::trim).find(|l| !l.is_empty())).flatten());
-    if let Some(line) = continued {
-        return Err(format!("a `### Draft: {title}` note on {request} holds this body, but the note continues with `{line}`; ask Skuld to resend the whole draft; {how}"));
+    let parts = |at: usize| {
+        let rest = &notes[at..];
+        let shared = rest.bytes().zip(body.bytes()).take_while(|(a, b)| a == b).count();
+        parting(rest[..note_end(rest, true, shared).0].trim(), body)
+    };
+    let continued = drafts.iter().flatten().find_map(|&at| {
+        let rest = notes[at..].strip_prefix(body)?.strip_prefix('\n')?;
+        Some((at, rest.lines().map(str::trim).find(|l| !l.is_empty())?))
+    });
+    if let Some((at, line)) = continued {
+        return Err(format!("a `### Draft: {title}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(at)));
     }
     Err(match drafts.iter().rev().find_map(|start| *start) {
-        Some(at) => {
-            let rest = &notes[at..];
-            let parts = parting(rest[..note_end(rest, true).0].trim(), body);
-            format!("no `### Draft: {title}` note on {request} holds this body verbatim: {parts}; {how}")
-        }
-        None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {how}"),
+        Some(at) => format!("no `### Draft: {title}` note on {request} holds this body verbatim: {}; {how}", parts(at)),
+        None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", titles_held(&notes)),
         None => format!("no `### Draft: {title}` note on {request}; {}; {how}", titles_held(&notes)),
     })
 }
@@ -510,16 +514,20 @@ fn last_note(notes: &str, title: &str) -> Option<(Option<String>, Draft)> {
     let notes = notes.replace("\r\n", "\n");
     let (survivor, start) = headed(&notes, title).last()?;
     let rest = &notes[start?..];
-    let (end, open) = note_end(rest, survivor.is_none());
+    let (end, open) = note_end(rest, survivor.is_none(), 0);
     let body = rest[..end].trim().to_string();
     (!body.is_empty()).then_some((survivor, Draft { body, open }))
 }
 
 /// Where the note starting at `rest` ends, and the `Open:` line that ended it when it is a draft.
-fn note_end(rest: &str, draft: bool) -> (usize, Option<String>) {
+/// A line wholly inside the first `shared` bytes, those a body compared with it also has, is text.
+fn note_end(rest: &str, draft: bool, shared: usize) -> (usize, Option<String>) {
     for (after, line, found) in heading_lines(rest) {
         let bare = line.trim_end();
         let at = after - line.len();
+        if at + bare.len() <= shared {
+            continue;
+        }
         if bare.starts_with(DRAFT_HEADING) || found.is_some() || is_harness_note(bare) {
             return (at, None);
         }
@@ -1402,6 +1410,27 @@ mod tests {
         assert!(err.contains(r#"first differ at line 40: held "line 00040 of a long draft", filed "line 00040 edited""#), "{err}");
     }
 
+    #[test_id(t0qy69y)]
+    #[test]
+    fn a_terminator_line_inside_both_bodies_does_not_end_the_held_one() {
+        for inner in ["Open: inside the context", "### Draft: quoted", "Submitted: work committed on branch, quoted"] {
+            let held = format!("a\n{inner}\nb\nlast");
+            let filed = format!("a\n{inner}\nB\nlast");
+            let err = drafted_t(&filed, &format!("### Draft: T\n\n{held}\n\nOpen: q\n")).unwrap_err();
+            assert!(err.contains(&format!("the held body is {} bytes", held.len())) && err.contains(r#"line 3: held "b", filed "B""#), "{err}");
+        }
+        let err = drafted_t("a\n\nOther", "### Draft: T\n\na\n\nOpen: q\n").unwrap_err();
+        assert!(err.contains("the held body is 1 bytes"), "a line the two only start alike still ends the draft: {err}");
+    }
+
+    #[test_id(tt9s3wy)]
+    #[test]
+    fn a_body_cut_at_a_line_end_is_refused_naming_both_lengths_too() {
+        let err = drafted_t("a\nb", "### Draft: T\n\na\nb\nc\n\nOpen: q\n").unwrap_err();
+        assert!(err.contains("continues with `c`") && err.contains("the held body is 5 bytes, the filed body 3 bytes"), "{err}");
+        assert!(err.contains("the held body ends at line 3, the filed body at line 2"), "{err}");
+    }
+
     #[test_id(tc60o2p)]
     #[test]
     fn a_mismatch_is_judged_against_the_last_draft_of_the_title() {
@@ -1425,6 +1454,7 @@ mod tests {
     fn a_heading_with_no_blank_line_after_it_is_refused_saying_so() {
         let err = drafted_t("body", "### Draft: T\nbody\n").unwrap_err();
         assert!(err.contains("has no blank line after it") && err.contains("--for skuld"), "{err}");
+        assert!(err.contains(r#"the notes carry drafts titled "T""#), "{err}");
     }
 
     #[test_id(t8n13bm)]
