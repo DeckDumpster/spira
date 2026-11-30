@@ -1576,8 +1576,8 @@ pub fn get_and_list_return_a_locks_expiry_and_renew_moves_it_forward<R: Rig>(rig
     let c = Contract::open(
         rig.fresh(),
         Ports {
-            mono: Arc::new(clock.clone()),
             wall: Arc::new(wall.clone()),
+            ..Ports::virtual_clock(&clock)
         },
         Config {
             min_lock_ttl_ms: MIN_LOCK_TTL_MS,
@@ -1616,8 +1616,8 @@ pub fn a_lock_renew_op_keeps_the_token_restarts_the_ttl_and_runs_only_while_held
     let c = Contract::open(
         rig.fresh(),
         Ports {
-            mono: Arc::new(clock.clone()),
             wall: Arc::new(wall.clone()),
+            ..Ports::virtual_clock(&clock)
         },
         Config {
             min_lock_ttl_ms: MIN_LOCK_TTL_MS,
@@ -1663,8 +1663,8 @@ pub fn a_renew_under_a_new_ttl_keeps_the_token_and_moves_the_expiry<R: Rig>(rig:
     let c = Contract::open(
         rig.fresh(),
         Ports {
-            mono: Arc::new(clock.clone()),
             wall: Arc::new(wall.clone()),
+            ..Ports::virtual_clock(&clock)
         },
         Config {
             min_lock_ttl_ms: MIN_LOCK_TTL_MS,
