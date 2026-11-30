@@ -6701,15 +6701,49 @@ mod tests {
     #[test_id(tx02qdi)]
     #[test]
     fn a_script_wide_copier_gone_before_the_script_ends_is_named_in_the_phase_marker() {
-        let home = TempDir::new();
-        fs::write(home.path().join("round-script.log"), "").unwrap();
         let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
-        let script = format!("set -Eeuo pipefail\nscript_out_copy=\ntrue &\nscript_err_copy=$!\nwait\n{head}trap round_exit EXIT\nexit 0\n");
+        for (out_copy, dead) in [("", "stderr"), ("$!", "stdout,stderr")] {
+            let home = TempDir::new();
+            fs::write(home.path().join("round-script.log"), "").unwrap();
+            let script = format!("set -Eeuo pipefail\ntrue &\nscript_err_copy=$! script_out_copy={out_copy}\nwait\n{head}trap round_exit EXIT\nexit 0\n");
+            // law-a-unit-test-calls-no-binary: the script is the unit under test.
+            let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+            assert_eq!(out.status.code(), Some(0));
+            let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
+            assert_eq!(marker, format!("phase=start rc=0 copier=dead:{dead}\n"));
+        }
+    }
+
+    #[test_id(tid8ar8)]
+    #[test]
+    fn a_suite_runs_streams_reach_the_runner_log_and_their_own_outputs_and_keep_testenvs_status() {
+        let testenv = "testenv() { echo 'batch: running 1 suite(s)'; echo to-stderr >&2; return 3; }";
+        let from = REMOTE_SCRIPT.find("\nsuites_mark_stream() {").unwrap();
+        let to = from + REMOTE_SCRIPT[from..].find("\ntestenv_pid=$!\n").unwrap();
+        let home = TempDir::new();
+        let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase() {{ :; }}\n{testenv}\ncap=60 suites=s.sh rdir=\"$HOME\"{}\nwait $!\nexit $?\n", &REMOTE_SCRIPT[from..to]);
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
         let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
-        assert_eq!(out.status.code(), Some(0));
-        let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
-        assert_eq!(marker, "phase=start rc=0 copier=dead:stderr\n");
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{stderr}");
+        assert_eq!(stdout, "batch: running 1 suite(s)\n");
+        assert!(stderr.contains("to-stderr\n") && !stderr.contains("batch: running"), "{stderr}");
+        let mut kept: Vec<String> = fs::read_to_string(home.path().join("round-runner.out")).unwrap().lines().map(str::to_string).collect();
+        kept.sort();
+        assert_eq!(kept, ["batch: running 1 suite(s)", "to-stderr"]);
+        assert!(home.path().join("round-suites-mark").exists());
+
+        let from = REMOTE_SCRIPT.find("        : > ~/round-runner.out\n").unwrap();
+        let end = "|| phase_failed \"$only\" \"$rc\"\n";
+        let to = from + REMOTE_SCRIPT[from..].find(end).unwrap() + end.len();
+        let home = TempDir::new();
+        let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase_failed() {{ echo \"FAILED $1 $2\"; }}\n{testenv}\nonly=s.sh\n{}", &REMOTE_SCRIPT[from..to]);
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "FAILED s.sh 3\n");
+        let kept = fs::read_to_string(home.path().join("round-runner.out")).unwrap();
+        assert_eq!(kept, "batch: running 1 suite(s)\nto-stderr\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), kept);
     }
 
     #[test_id(tyilxpn)]
