@@ -29,7 +29,7 @@ impl World {
     fn new(broker: &Path) -> World {
         let dir = TempDir::new("chan");
         let control = dir.join("c").display().to_string();
-        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str())];
+        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str()), ("SPIRA_SUB_GONE_GRACE_SECS", "0")];
         let mut env = spira_config::process::fixture_metrics_env(&dir, "", &declare);
         env.push(("SPIRA_LC_BIN", stand_in_store(&dir)));
         World { dir, env }

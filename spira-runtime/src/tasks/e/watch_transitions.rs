@@ -49,9 +49,11 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
 use crate::tasks::a::landing::{PrRead, PrStatus, Waits};
+use crate::tasks::a::{batcher_local, sentinel_pass};
 use crate::tasks::d::pattern;
 use crate::watchers::dependency;
 use crate::watchers::halt::Halt;
+use crate::watchers::reconciler;
 use crate::watch_topics::{self, Published, Standing};
 use crate::watchers::{answers_observe, carried, iso8601, WATCH_PUBLISH};
 
@@ -365,9 +367,9 @@ pub fn round_owner(progress: &str) -> Option<Owner> {
 pub const MAX_BOUND_S: u64 = 7_200;
 
 /// The runtime task whose pulse (`spira_config::ticked`) is the heartbeat of an edge's owner, and
-/// the action it takes when the bound expires: the asks watcher keeps the ask in front of the
-/// operator, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
-pub const TASK_OWNERS: [(&str, &str); 3] = [("ASK→ANSWERED", "asks"), ("WORKING→SUBMITTED", "sentinel-pass"), ("LANDED→ACTIVATED", "batcher.local")];
+/// the action it takes when the bound expires: the reconciler's hold sweep raises or resurfaces the
+/// ask, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
+pub const TASK_OWNERS: [(&str, &str); 3] = [("ASK→ANSWERED", reconciler::NAME), ("WORKING→SUBMITTED", sentinel_pass::NAME), ("LANDED→ACTIVATED", batcher_local::NAME)];
 
 pub fn task_owner_of(edge: &str) -> Option<&'static str> {
     TASK_OWNERS.iter().find(|(e, _)| *e == edge).map(|(_, t)| *t)

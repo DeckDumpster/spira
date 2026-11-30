@@ -139,7 +139,7 @@ impl Watched {
 /// What a row's conditions may weigh. The carry holds each line twice, in `held` and joined in
 /// `published`, and is one row of the store's 65,535-byte column.
 const HELD_BYTES: usize = 16 * 1024;
-const LINE_BYTES: usize = 1024;
+pub(crate) const LINE_BYTES: usize = 1024;
 
 fn cut(line: &mut String, most: usize) {
     if line.len() > most {

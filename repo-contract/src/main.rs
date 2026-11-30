@@ -144,18 +144,16 @@ fn scaffold_in(args: &[String]) -> Result<(), String> {
     for n in &plan.notes {
         println!("{n}");
     }
-    if !into.join("flake.lock").exists() && into.join("flake.nix").exists() {
+    let git = |args: &[&str]| git_out(&into, args);
+    let nix_lock = |flake: &str| {
         let nix = repo_contract::shell::nix_bin()?;
-        let out = spira_config::bounded::bounded_for(&nix, "600").args(["flake", "lock"]).arg(format!("path:{}", into.display())).output().map_err(|e| format!("cannot run {}: {e}", nix.display()))?;
+        let out = spira_config::bounded::bounded_for(&nix, "600").args(["flake", "lock", flake]).output().map_err(|e| format!("cannot run {}: {e}", nix.display()))?;
         if !out.status.success() {
             return Err(format!("nix flake lock: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
-        written.push(into.join("flake.lock"));
-    }
-    let rels: Vec<String> = written.iter().filter_map(|w| w.strip_prefix(&into).ok().map(|r| r.display().to_string())).collect();
-    if !rels.is_empty() && git_out(&into, &["add", "-N", "--"].iter().copied().chain(rels.iter().map(String::as_str)).collect::<Vec<_>>()).is_none() {
-        println!("git add -N failed; nix reads only tracked files, so run `git add -N {}` before `check`", rels.join(" "));
-    }
+        Ok(())
+    };
+    sc::lock(&into, &mut written, &git, &nix_lock, &mut |l| println!("{l}"))?;
     for w in &written {
         println!("wrote {}", w.display());
     }
