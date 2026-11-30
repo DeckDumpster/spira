@@ -37,10 +37,10 @@ pub fn strand_act() -> Result<String, String> {
     }
 }
 
-/// lib.sh `spira_event <kind> <target> <title> <detail>`: one cooled-down `events.log` line.
+/// lib.sh `spira_event <kind> <target> <title> <detail>`: one `events.log` line, or `Err` if unwritten.
 pub fn incident_event(kind: &str, target: &str, title: &str, detail: &str) -> Result<String, String> {
     let cfg = strand_cfg()?;
-    strand::check::spira_event(&cfg, kind, target, title, detail);
+    strand::check::spira_event(&cfg, kind, target, title, detail)?;
     Ok(format!("{kind} {target}"))
 }
 
@@ -105,5 +105,48 @@ mod tests {
             })
         });
         assert_eq!(silent_kinds(), Vec::<String>::new());
+    }
+
+    fn raise_into(t: &testkit::TempDir, titles: &[&str]) -> Vec<Result<String, String>> {
+        let run = t.display().to_string();
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run)]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&run))]);
+        spira_config::process::with_fresh(|| titles.iter().map(|title| incident_event("queue.starved", "-", title, "the detail")).collect()).unwrap()
+    }
+
+    fn logged_titles(t: &testkit::TempDir) -> Vec<String> {
+        let log = std::fs::read_to_string(t.join("events.log")).unwrap();
+        log.lines().map(|l| l.split('\t').nth(3).unwrap().to_string()).collect()
+    }
+
+    #[test_id(toyim86)]
+    #[test]
+    fn a_changed_starved_finding_writes_its_new_title_to_the_events_log() {
+        let t = testkit::TempDir::new("edge-event-changed");
+        let titles = ["4 of 5 READY beads are held", "3 of 5 READY beads are held"];
+        for said in raise_into(&t, &titles) {
+            said.unwrap();
+        }
+        assert_eq!(logged_titles(&t), titles);
+    }
+
+    #[test_id(talftoi)]
+    #[test]
+    fn a_returned_starved_finding_writes_a_second_line_to_the_events_log() {
+        let t = testkit::TempDir::new("edge-event-returned");
+        let titles = ["4 of 5 READY beads are held"; 2];
+        for said in raise_into(&t, &titles) {
+            said.unwrap();
+        }
+        assert_eq!(logged_titles(&t), titles);
+    }
+
+    #[test_id(t6d9d5g)]
+    #[test]
+    fn an_events_log_that_cannot_be_written_fails_the_incident_event() {
+        let t = testkit::TempDir::new("edge-event-unwritable");
+        std::fs::create_dir(t.join("events.log")).unwrap();
+        let said = raise_into(&t, &["4 of 5 READY beads are held"]).remove(0);
+        assert!(said.as_ref().is_err_and(|e| e.contains("events.log")), "{said:?}");
     }
 }

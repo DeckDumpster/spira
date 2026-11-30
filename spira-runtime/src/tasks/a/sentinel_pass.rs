@@ -568,7 +568,7 @@ fn check2_doomed(lc: &[sentinel::model::LcRow], acts: &mut Vec<Act>) {
     }
 }
 
-/// `lib.sh spira_event`'s act: one cooled-down incident event line. `cause` carries the
+/// `lib.sh spira_event`'s act: one incident event line. `cause` carries the
 /// finding's remembered subject, so a failed effect can be forgotten.
 fn event(f: &Finding, title: &str, detail: &str) -> Act {
     act(INCIDENT_EVENT, format!("{}:{}:{title}", f.kind, f.target), Write { kind: f.kind.clone(), id: f.target.clone(), cause: f.subject.clone(), subject: title.into(), text: detail.into(), ..Write::default() })
@@ -1194,7 +1194,7 @@ fn concierge_question(w: &Write) -> sentinel::ask::Mail<'_> {
     sentinel::ask::Mail { mailbox: "concierge", from: "Sentinel <sentinel@spira>", subject: &w.subject, kind: "question", default: &w.cause, body: &w.text, bead: &w.id, own_dedup: true }
 }
 
-/// `sentinel-pass.incident_event`: lib.sh `spira_event`, in-process.
+/// `sentinel-pass.incident_event`: one `events.log` line, in-process; fails if it is not written.
 pub fn incident_event(spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, INCIDENT_EVENT)?;
     sentinel::edge::incident_event(&w.kind, &w.id, &w.subject, &w.text)
