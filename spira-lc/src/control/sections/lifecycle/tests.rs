@@ -621,3 +621,17 @@ fn a_family_file_replaced_by_a_shorter_one_is_read_again_from_the_start() {
     r.publish_from(&RunDir::new(tmp.path().to_path_buf()));
     assert_eq!(r.status(), cached);
 }
+
+#[test_id(tlvz91h)]
+#[test]
+fn a_keepalive_that_committed_nothing_still_holds_the_next_one_off_for_five_minutes() {
+    let r = rig();
+    r.publish();
+    let head = r.store.contract().head().unwrap();
+    r.advance(5 * MIN);
+    assert_eq!(r.publish()["published"], true, "the keepalive");
+    assert_eq!(r.store.contract().head().unwrap(), head, "which moved only observedAt");
+    r.advance(MIN);
+    let out = r.publish();
+    assert_eq!(out["published"], false, "{out}");
+}

@@ -406,7 +406,10 @@ fn apply_spec_doc<B: Backend>(store: &Contract<B>, args: &[String], call: &Call,
             Err(a) => return a,
         };
         let (mut s, prev) = match existing {
-            Some((s, item)) => (s, Some(item.mod_rev)),
+            Some((mut s, item)) => {
+                call.heard.overlay(&item, &mut s);
+                (s, Some(item.mod_rev))
+            }
             None => (
                 Section {
                     api_version: section::API_VERSION.into(),

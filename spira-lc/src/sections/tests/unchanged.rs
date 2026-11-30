@@ -106,3 +106,15 @@ fn a_number_the_store_reads_back_inexactly_is_still_unchanged() {
     publish(&r.rev_of("Probe/a"), &at(&r));
     assert_eq!(r.head(), head);
 }
+
+#[test_id(t1dr3oy)]
+#[test]
+fn a_spec_change_keeps_the_newest_observation_heard() {
+    let r = rig();
+    r.publish(&status("a", 0, NOW));
+    r.clock.advance(MIN);
+    let second = at(&r);
+    r.publish(&status("a", 0, &second));
+    r.apply_spec(&spec("a", 4.0));
+    assert_eq!(observed(&r), second);
+}
