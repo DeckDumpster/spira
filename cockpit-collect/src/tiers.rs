@@ -11,6 +11,7 @@
 //! stacked: it answers as a fault, exactly as a killed probe did.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -259,13 +260,42 @@ fn history_values(snap_path: &Path) -> String {
         .join(",")
 }
 
+const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d";
+/// Named outside the `.cockpit.*` temps [`sweep_stale_snapshot_tmps`] removes.
+const HIST_LOCK: &str = ".cockpit-history.lock";
+
 /// `append_history`: read the snapshot back (never the probe's own in-memory output — the
 /// snapshot is what every other reader sees) and append one row, rotating the file on a
 /// column-set change rather than overwriting it.
 pub fn append_history(run_dir: &Path) {
     // The row's time is the publish's: `SP_AT` is the 5 s tier's, whichever tier changed.
-    let row = format!("{},{}", io::now(), history_values(&run_dir.join("cockpit.env")));
-    const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d";
+    append_row(run_dir, || format!("{},{}", io::now(), history_values(&run_dir.join("cockpit.env"))));
+}
+
+/// The exclusive flock every history writer holds, across threads and processes; closing the
+/// file releases it.
+fn lock_history(run_dir: &Path) -> std::io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(run_dir.join(HIST_LOCK))?;
+    // SAFETY: flock on an fd we own for the life of `f`.
+    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(f)
+}
+
+fn append_row(run_dir: &Path, row: impl FnOnce() -> String) {
+    // Header, rotate, append and trim are each read-then-write: never without the lock.
+    let _lock = match lock_history(run_dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("cockpit-collect: history row skipped, cannot lock {}: {e}", run_dir.join(HIST_LOCK).display());
+            return;
+        }
+    };
+    let row = row();
     let hist_path = run_dir.join("cockpit-history.csv");
     let existing = std::fs::read_to_string(&hist_path).ok();
     let needs_header = match &existing {
@@ -282,7 +312,8 @@ pub fn append_history(run_dir: &Path) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&hist_path) {
         use std::io::Write;
-        let _ = writeln!(f, "{row}");
+        // One buffer: `writeln!` sends the newline as a write of its own.
+        let _ = f.write_all(format!("{row}\n").as_bytes());
     }
 
     let max: usize = std::env::var("SPIRA_COCKPIT_HISTORY_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(20160);
@@ -296,7 +327,7 @@ pub fn append_history(run_dir: &Path) {
                 kept.push_str(l);
                 kept.push('\n');
             }
-            let _ = std::fs::write(&hist_path, kept);
+            let _ = write_atomic(&hist_path, &kept);
         }
     }
 }
@@ -486,6 +517,84 @@ mod tests {
         let fourth = observe_with(&probes(5_000), quick);
         assert_eq!((fourth[1].status, fourth[1].kv.len()), ("stale", 1), "a fault after a good read keeps the last values");
         lock().running.remove("slow");
+    }
+
+    const THREADS: usize = 8;
+    const APPENDS: usize = 200;
+
+    /// The history's rows, having checked the header is there once and no line is torn.
+    fn whole_rows(run: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(run.join("cockpit-history.csv")).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some(HIST_COLS));
+        let rows: Vec<String> = lines.map(String::from).collect();
+        for row in &rows {
+            assert_ne!(row, HIST_COLS, "the header is written once");
+            assert_eq!(row.split(',').count(), 9, "torn row: {row:?}");
+        }
+        rows
+    }
+
+    fn at_once(writer: impl Fn(usize, &std::sync::Barrier) + Sync) {
+        let barrier = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                let (barrier, writer) = (&barrier, &writer);
+                s.spawn(move || {
+                    barrier.wait();
+                    writer(t, barrier);
+                });
+            }
+        });
+    }
+
+    #[test_id(t15rznu)]
+    #[test]
+    fn overlapping_appends_leave_one_header_and_every_row_whole() {
+        let _env = testkit::env_read();
+        let run = testkit::TempDir::new("hist-overlap");
+        std::fs::write(run.path().join("cockpit.env"), "SP_CTX_NOW='7'\n").unwrap();
+        at_once(|_, _| {
+            for _ in 0..APPENDS {
+                append_history(run.path());
+            }
+        });
+        assert_eq!(whole_rows(run.path()).len(), THREADS * APPENDS);
+        sweep_stale_snapshot_tmps(run.path());
+        assert!(run.path().join(HIST_LOCK).exists(), "the startup sweep leaves the lock alone");
+    }
+
+    #[test_id(t84lcew)]
+    #[test]
+    fn a_trim_keeps_the_rows_appended_while_it_runs() {
+        // Above the rows any other test appends: they share this process's environment.
+        const MAX: usize = 100;
+        let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
+        let run = testkit::TempDir::new("hist-trim-overlap");
+        at_once(|t, barrier| {
+            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1,?,?,?"));
+            for i in 0..APPENDS - 1 {
+                append(i);
+            }
+            // Every thread's last row is then among the newest THREADS, which no trim may cut.
+            barrier.wait();
+            append(APPENDS - 1);
+        });
+        let rows = whole_rows(run.path());
+        assert!(rows.len() >= MAX && rows.len() <= MAX + 1 + MAX / 10, "{}", rows.len());
+        for t in 0..THREADS {
+            let last = format!("{t}-{},", APPENDS - 1);
+            assert!(rows.iter().any(|r| r.starts_with(&last)), "thread {t} lost its last row");
+        }
+    }
+
+    #[test_id(t17jtld)]
+    #[test]
+    fn nothing_is_written_when_the_history_lock_cannot_be_taken() {
+        let run = testkit::TempDir::new("hist-nolock");
+        std::fs::create_dir(run.path().join(HIST_LOCK)).unwrap();
+        append_history(run.path());
+        assert!(!run.path().join("cockpit-history.csv").exists());
     }
 
     // covers: UC-cockpit-observability-06
