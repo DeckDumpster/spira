@@ -196,7 +196,6 @@ SPIRA_EPIC_LABELS spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_EPIC_LABELS spira/pilgrimage.sh
 SPIRA_EVENT_COOLDOWN bead/src/main.rs
 SPIRA_EVENT_COOLDOWN spira/lib.sh
-SPIRA_EVENT_COOLDOWN strand/src/config.rs
 SPIRA_EXCLUDE_LABELS strand/src/config.rs
 SPIRA_FAILED_UNITS_STATE watchtower/src/process.rs
 SPIRA_FAILED_UNITS_WARN_MINS watchtower/src/process.rs

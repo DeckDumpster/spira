@@ -147,7 +147,7 @@ the `conf.sh` default. strand never parses `spira.toml` itself.
 | fleet cap | `SPIRA_MAX_LIVE_DWARVES` | `max_live_dwarves` | 0 (unconfigured) |
 | throttle release | `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | `queue_throttle_release_at` | 8 |
 | instance | `SPIRA_INSTANCE` | `instance` | `prod` |
-| grace windows | `SPIRA_STRAND_GRACE` (900), `SPIRA_EVENT_COOLDOWN` (3600), `BD_TIMEOUT` (180) | — | as shown |
+| grace windows | `SPIRA_STRAND_GRACE` (900), `BD_TIMEOUT` (180) | — | as shown |
 | test seams | `SPIRA_SYSTEMCTL`, `SPIRA_CALL`, `SPIRA_CAPACITY_PAUSE`, `SPIRA_THROTTLE_STAMP`, `SPIRA_NOW` | — | |
 
 ## 3. Schema
