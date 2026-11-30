@@ -23,6 +23,8 @@ use crate::control::keys;
 /// The least time between two writes of the record, and between two tries of a broker or a store
 /// that failed.
 const FLUSH: Duration = Duration::from_secs(5);
+/// How far a family's stored `last_seen` may trail while nothing else about it changes.
+const LAST_SEEN_RESOLUTION: Duration = Duration::from_secs(60 * 60);
 /// Publisher names kept per family, of each kind.
 const NAMES: usize = 16;
 /// Rows one txn writes, leaving room for the request and events keys.
@@ -65,12 +67,20 @@ impl TopicRecord {
         keep(&mut all.resident, self.resident.iter().map(String::as_str));
         all
     }
+
+    /// Whether a store holding `written` has to be told of `self`.
+    fn outdates(&self, written: &TopicRecord) -> bool {
+        u128::from(self.last_seen.saturating_sub(written.last_seen)) >= LAST_SEEN_RESOLUTION.as_millis()
+            || TopicRecord { last_seen: written.last_seen, ..self.clone() } != *written
+    }
 }
 
 #[derive(Default)]
 struct Registry {
     rows: BTreeMap<String, TopicRecord>,
-    /// The families whose row the store does not hold as it is here.
+    /// Each family's record as it was read from the store, or last taken to be written.
+    written: BTreeMap<String, TopicRecord>,
+    /// The families whose row is still to be written.
     changed: BTreeSet<String>,
     /// The stored rows are in `rows`. Nothing is written before, or a row would lose its past.
     loaded: bool,
@@ -93,22 +103,34 @@ impl Registry {
         row.last_seen = row.last_seen.max(now_ms);
         keep(&mut row.publishers, publisher);
         keep(&mut row.resident, publisher.filter(|_| resident));
-        self.changed.insert(family);
+        if self.written.get(&family).is_none_or(|written| row.outdates(written)) {
+            self.changed.insert(family);
+        }
     }
 
     fn load(&mut self, stored: Vec<TopicRecord>) {
         for old in stored {
             let row = match self.rows.remove(&old.family) {
-                Some(seen) => seen.after(old),
-                None => old,
+                Some(seen) => {
+                    let row = seen.after(old.clone());
+                    if !row.outdates(&old) {
+                        self.changed.remove(&row.family);
+                    }
+                    row
+                }
+                None => old.clone(),
             };
             self.rows.insert(row.family.clone(), row);
+            self.written.insert(old.family.clone(), old);
         }
         self.loaded = true;
     }
 
     fn take_changed(&mut self) -> Vec<TopicRecord> {
-        std::mem::take(&mut self.changed).iter().filter_map(|f| self.rows.get(f).cloned()).collect()
+        let taken: Vec<TopicRecord> = std::mem::take(&mut self.changed).iter().filter_map(|f| self.rows.get(f).cloned()).collect();
+        // A failed write leaves its families in `changed`, so recording them here loses nothing.
+        self.written.extend(taken.iter().map(|r| (r.family.clone(), r.clone())));
+        taken
     }
 }
 
@@ -362,7 +384,7 @@ mod tests {
             assert!(contract.head().unwrap() <= head + pauses, "more than one write before pause {pauses}");
             pauses += 1;
             for n in 0..100 {
-                lock(&registry).saw(&format!("a/sp-{n}"), true, None, false, pauses * 1_000 + n);
+                lock(&registry).saw(&format!("a/sp-{n}"), true, None, false, pauses * LAST_SEEN_RESOLUTION.as_millis() as u64 + n);
             }
             pauses < 4
         });
@@ -411,7 +433,7 @@ mod tests {
         let unreadable = Txn::new().put(&keys::topic("bad"), Object::new(serde_json::json!({})));
         contract.txn(&unreadable, &Request::new("bad", "t", "t")).unwrap();
         let again = Mutex::new(Registry::default());
-        lock(&again).saw("a/sp-2", true, None, false, 500);
+        lock(&again).saw("a/sp-2", true, Some("new"), false, 500);
         let head = contract.head().unwrap();
         let why = flush(&again, &contract, "second").unwrap_err();
         assert!(why.contains("unread"), "{why}");
@@ -444,6 +466,74 @@ mod tests {
             assert_eq!(code, spira_lc::CANNOT_TELL, "{bad}: {out}");
             assert!(out.contains("--limit"), "{out}");
         }
+    }
+
+    /// How far the store's head moves over a flush after each of two publishes of one family,
+    /// each `(retained, publisher, at)`, and the record it then holds.
+    fn two_publishes(first: (bool, &str, u64), second: (bool, &str, u64)) -> (u64, TopicRecord) {
+        let contract = contract();
+        let registry = Mutex::new(Registry::default());
+        let head = contract.head().unwrap();
+        for (retained, publisher, at) in [first, second] {
+            lock(&registry).saw("a/sp-1", retained, Some(publisher), false, at);
+            flush(&registry, &contract, "w").unwrap();
+        }
+        (contract.head().unwrap() - head, stored(&contract, "a/+"))
+    }
+
+    #[test_id(tbl0wdv)]
+    #[test]
+    fn a_family_that_publishes_again_as_before_is_not_written_again() {
+        let (writes, got) = two_publishes((true, "p", 1_000), (true, "p", 6_000));
+        assert_eq!((writes, got.last_seen), (1, 1_000));
+    }
+
+    #[test_id(t44mwha)]
+    #[test]
+    fn a_new_publisher_name_or_a_flipped_retain_flag_is_written_at_the_next_flush() {
+        let (writes, got) = two_publishes((true, "p", 1_000), (true, "q", 6_000));
+        assert_eq!((writes, got.publishers, got.last_seen), (2, BTreeSet::from(["p".to_string(), "q".to_string()]), 6_000));
+        let (writes, got) = two_publishes((true, "p", 1_000), (false, "p", 6_000));
+        assert_eq!((writes, got.retained, got.mixed, got.last_seen), (2, false, true, 6_000));
+    }
+
+    #[test_id(tep596t)]
+    #[test]
+    fn a_last_seen_a_whole_resolution_newer_than_the_stored_one_is_written() {
+        let resolution = LAST_SEEN_RESOLUTION.as_millis() as u64;
+        let (writes, got) = two_publishes((true, "p", 1_000), (true, "p", 999 + resolution));
+        assert_eq!((writes, got.last_seen), (1, 1_000));
+        let (writes, got) = two_publishes((true, "p", 1_000), (true, "p", 1_001 + resolution));
+        assert_eq!((writes, got.last_seen), (2, 1_001 + resolution));
+    }
+
+    /// How far the head moves when a second process, having loaded what a first wrote, hears
+    /// the same publish again, before or after that load.
+    fn writes_after_a_restart(heard_before_the_load: bool) -> u64 {
+        let contract = contract();
+        let before = Mutex::new(Registry::default());
+        lock(&before).saw("a/sp-1", true, Some("p"), false, 1_000);
+        flush(&before, &contract, "first").unwrap();
+        let again = Mutex::new(Registry::default());
+        let head = contract.head().unwrap();
+        if !heard_before_the_load {
+            flush(&again, &contract, "second").unwrap();
+        }
+        lock(&again).saw("a/sp-1", true, Some("p"), false, 6_000);
+        flush(&again, &contract, "second").unwrap();
+        contract.head().unwrap() - head
+    }
+
+    #[test_id(txq33sy)]
+    #[test]
+    fn a_stored_family_that_publishes_as_before_after_a_restart_is_not_written() {
+        assert_eq!(writes_after_a_restart(false), 0);
+    }
+
+    #[test_id(thc15bv)]
+    #[test]
+    fn a_publish_heard_before_the_store_was_read_that_adds_nothing_is_not_written() {
+        assert_eq!(writes_after_a_restart(true), 0);
     }
 
     #[test_id(t2nybxa)]
