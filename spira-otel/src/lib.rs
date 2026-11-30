@@ -508,6 +508,8 @@ mod tests {
         assert_eq!(list("service.pipelines.traces.exporters"), ["spanmetrics"]);
         assert!(list("service.pipelines.logs.receivers").contains(&"otlp".to_string()));
         assert_eq!(list("service.pipelines.logs.exporters"), ["otlphttp/victorialogs"]);
+        assert_eq!(list("service.pipelines.logs.processors"), ["batch/logs"]);
+        assert_eq!(at("processors.batch/logs.timeout"), "10s");
         assert_eq!(list("service.pipelines.metrics.receivers"), ["spanmetrics"]);
         assert_eq!(list("service.pipelines.metrics.exporters"), ["prometheusremotewrite"]);
         let tailing: Vec<&str> = paths.iter().filter_map(|(k, _)| k.strip_prefix("receivers.")?.strip_suffix(".include")).collect();
@@ -520,15 +522,6 @@ mod tests {
         let paths = test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
         let expiry = paths.iter().find(|(k, _)| k == "connectors.spanmetrics.metrics_expiration").map(|(_, v)| v.as_str());
         assert_eq!(expiry, Some("5m"));
-    }
-
-    #[test_id(tq24z7x)]
-    #[test]
-    fn the_collector_batches_logs_for_ten_seconds_before_victorialogs() {
-        let paths = test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
-        let at = |p: &str| paths.iter().find(|(k, _)| k == p).map(|(_, v)| v.as_str()).unwrap_or_else(|| panic!("{p} is not in the collector config"));
-        assert_eq!(at("service.pipelines.logs.processors"), "[batch/logs]");
-        assert_eq!(at("processors.batch/logs.timeout"), "10s");
     }
 
     #[test_id(tftbb0d)]
