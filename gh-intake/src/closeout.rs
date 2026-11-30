@@ -260,8 +260,8 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
 }
 
 /// Comments the outcome of a settled, non-landing trail on the issue, once per bead and its
-/// supersede partners. The last item on the issue to settle closes it if any item's outcome means the reporter's problem is
-/// gone. True when nothing is left.
+/// supersede partners. The last item on the issue to settle closes it if any item's outcome
+/// means the reporter's problem is gone. True when nothing is left.
 fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOutcome, via: &[String]) -> (bool, Vec<String>) {
     let mut log = Vec::new();
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else { return (true, log) };

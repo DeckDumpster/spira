@@ -209,8 +209,8 @@ bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by another on 
 reference is not counted beside it, and a superseded pair posts once: a settled non-landing
 outcome is not commented when a supersede partner on the reference (an item in the bead's
 trail, or one it superseded) has already posted. The silent row is marked as having posted and
-still does its own close-or-leave-open step. A lookup that fails, or does not list the settling bead,
-says nothing, closes nothing, asks nothing and counts an attempt.
+still does its own close-or-leave-open step. A lookup that fails, or does not list the
+settling bead, says nothing, closes nothing, asks nothing and counts an attempt.
 
 While any sibling's trail is pending, the issue stays open, nobody is asked, and
 `$SPIRA_RUN/gh-left-open/<id>` finishes the row. A landing comments its commit and how many
@@ -249,8 +249,8 @@ leaves the issue open and the second closes it naming both commits; an unreadabl
 lookup closes nothing. A moot item beside one in flight leaves the issue open; a last
 won't-fix or unnamed drop closes it naming the earlier landing, with no ask; an unnamed drop
 that settles first is silent and the later landing closes; a last unnamed drop beside only a
-moot item closes with no empty comment; a superseded pair posts one comment in flight, when
-last, and when the supersede follows its successor's settlement, which still closes the issue; an unreadable lookup on a moot or unnamed-drop row
+moot item closes with no empty comment; an unreadable lookup on a moot or unnamed-drop row
 says and asks nothing; items settling in one drain close once; a superseded pair is counted
-once; a failed close of a last unnamed drop is retried without a second comment; unnamed
+once and posts one comment, in flight, when last, and when the supersede follows its
+successor's settlement, which still closes the issue; a failed close of a last unnamed drop is retried without a second comment; unnamed
 drops that nothing closes ask once. All against fakes.
