@@ -145,6 +145,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("intake.gh.file_work", Store),
     ("intake.gh.note_seen", Store),
     ("intake.gh.observe", Forge),
+    ("intake.gh.publish", Host),
     ("intake.gh.unverifiable", Store),
     ("intake.gh_closeout.drain", Forge),
     ("intake.gh_closeout.observe", Store),

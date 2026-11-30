@@ -47,7 +47,7 @@ fn snap(issues: Vec<GhIssue>, accept: Vec<Accept>) -> Snapshot {
         pages: [("o/r".to_string(), Pages::Issues(issues))].into(),
         accept,
         contributor_hidden: vec![],
-        reopens: vec![],
+        reopens: vec![], closed: vec![],
     }
 }
 
@@ -130,7 +130,7 @@ fn t5_parity_the_first_read_files_nothing_and_a_trusted_issue_becomes_work() {
     assert!(acts.is_empty(), "the first read of a slug files nothing: {acts:?}");
     let accepted = vec![Accept { slug: "o/r".into(), number: 2, actor: Some("ryan".into()), has_access: true, hidden: false }];
     let (_, acts, _) = decide(&seeded, &snap(vec![issue(1, "ryan"), issue(2, "stranger")], accepted));
-    assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [FILE_WORK]);
+    assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [FILE_WORK, PUBLISH]);
     assert!(acts[0].input.contains("github:o/r#2"), "{}", acts[0].input);
 }
 
@@ -364,4 +364,32 @@ fn a_reopen_filing_goes_to_the_store_past_the_settled_beads_it_names() {
 
     assert_eq!(got, Err("could not create a bead for github:o/r#2: no".to_string()));
     assert!(asked.lock().unwrap().iter().any(|a| a.get(1).map(String::as_str) == Some("create")));
+}
+
+#[test_id(tj7bgsd)]
+#[test]
+fn a_published_issue_state_is_retained_as_resident_intake_ghs() {
+    use runtime::ports::{SeededRng, VirtualClock};
+    use spira_pub::{Options, Publisher};
+    use spira_runtime::resident_topics::ResidentTopics;
+    use testkit::broker::{Broker, Subscriber};
+    let broker = Broker::up();
+    let fx = spira_runtime::Effects::default();
+    let options = Options::new(broker.socket(), Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
+    assert!(fx.issue_topics.set(Some(ResidentTopics::new(Publisher::with("intake.gh", options).unwrap()))).is_ok());
+    let closed = serde_json::json!({ "state": "CLOSED", "reason": "completed", "commit": "32167012", "pr": 681, "at": 900 });
+    let input = serde_json::json!({ "issue/r/7": closed }).to_string();
+
+    run_publish(&fx, "k", &runtime::event::EffectSpec::keyed(PUBLISH, "k", input, 1_000)).unwrap();
+    fx.issue_topics.get().unwrap().as_ref().unwrap().flush(std::time::Duration::from_secs(30)).unwrap();
+    let held = broker.retained("issue/r/7");
+    assert_eq!(held.len(), 1, "nothing retained on issue/r/7");
+
+    let mut later = Subscriber::to_v5(broker.socket(), &["issue/r/7"]);
+    let got = later.recv();
+
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&held[0].1).unwrap(), closed);
+    let mut stamp = got.user_properties;
+    stamp.sort_unstable();
+    assert_eq!(stamp, [("spira-publisher".to_string(), "intake.gh".to_string()), ("spira-resident".to_string(), "true".to_string())]);
 }

@@ -44,6 +44,7 @@ pub static TASKS: &[Task] = &[
             (intake_gh::CLOSE_PROMOTED, intake_gh::run_close_promoted),
             (intake_gh::DIGEST, intake_gh::run_digest),
             (intake_gh::UNVERIFIABLE, intake_gh::run_unverifiable),
+            (intake_gh::PUBLISH, intake_gh::run_publish),
         ],
         keys: &[intake_gh::KEYS],
         build: |s| refuse(intake_gh::NAME, intake_gh::IntakeGh::from_settings(s)).registration(),

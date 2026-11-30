@@ -1,7 +1,7 @@
 //! The triage engine, over the ports in `ports.rs`. One function, `run()`, walks exactly
 //! the sequence gh-intake.sh's bottom half did: resolve the repo, page GitHub's issues, triage each one, and check the post-condition.
 
-use crate::model::{association_trusted, comments_after, own_bot_acceptance, has_accept_label, last_accept_actor, last_reopen, page_len, parse_issues_page, permission_grants_access, Comment, GhIssue, ReopenEvent};
+use crate::model::{association_trusted, comments_after, own_bot_acceptance, has_accept_label, last_accept_actor, last_close_commit, last_reopen, page_len, parse_issues_page, permission_grants_access, Comment, GhIssue, ReopenEvent};
 use crate::ports::{Bd, Http, Lifecycle, Mail, Repo, Seen, Stamp};
 use crate::store::{shown_labels, KnownRef};
 use lifecycle::bead::BeadState;
@@ -590,11 +590,11 @@ pub fn accept_actor_of(http: &dyn Http, api: &str, slug: &str, n: u64) -> String
 }
 
 /// Every page of `/repos/{slug}/issues/{n}/{what}`, 100 rows each, as one list body.
-fn issue_pages(http: &dyn Http, api: &str, slug: &str, n: u64, what: &str) -> Result<Vec<u8>, String> {
+fn issue_pages(http: &dyn Http, api: &str, slug: &str, n: u64, what: &str, timeout_secs: u64) -> Result<Vec<u8>, String> {
     let mut all: Vec<serde_json::Value> = Vec::new();
     for page in 1..=20 {
         let url = format!("{api}/repos/{slug}/issues/{n}/{what}?per_page=100&page={page}");
-        let (status, body) = http.get(&url, 30).map_err(|e| format!("{what}: {e}"))?;
+        let (status, body) = http.get(&url, timeout_secs).map_err(|e| format!("{what}: {e}"))?;
         if status >= 400 {
             return Err(format!("{what}: HTTP {status}"));
         }
@@ -610,12 +610,17 @@ fn issue_pages(http: &dyn Http, api: &str, slug: &str, n: u64, what: &str) -> Re
 
 /// Issue `n`'s last reopen. `Err` is no answer, which is not "never reopened".
 pub fn reopen_event_of(http: &dyn Http, api: &str, slug: &str, n: u64) -> Result<Option<ReopenEvent>, String> {
-    last_reopen(&issue_pages(http, api, slug, n, "events")?)
+    last_reopen(&issue_pages(http, api, slug, n, "events", 30)?)
+}
+
+/// The commit that last closed issue `n`, empty when none did.
+pub fn closer_of(http: &dyn Http, api: &str, slug: &str, n: u64) -> Result<String, String> {
+    last_close_commit(&issue_pages(http, api, slug, n, "events", 5)?)
 }
 
 /// The comments on issue `n` created after `since`.
 pub fn comments_since(http: &dyn Http, api: &str, slug: &str, n: u64, since: u64) -> Result<Vec<Comment>, String> {
-    comments_after(&issue_pages(http, api, slug, n, "comments")?, since)
+    comments_after(&issue_pages(http, api, slug, n, "comments", 30)?, since)
 }
 
 enum Judged {

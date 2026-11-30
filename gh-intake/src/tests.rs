@@ -1273,6 +1273,27 @@ fn model_last_reopen_takes_the_latest_one_and_the_close_it_undid() {
     assert!(last_reopen(br#"{"message":"Not Found"}"#).is_err());
 }
 
+#[test_id(t88lc5r)]
+#[test]
+fn closer_of_names_the_commit_of_the_last_close() {
+    let http = FakeHttp::default();
+    http.set("https://api.example/repos/acme/widgets/issues/1/events?per_page=100&page=1", 200, r#"[{"event":"closed","commit_id":"aaa"},{"event":"reopened"},{"event":"closed","commit_id":"bbb"},{"event":"subscribed","commit_id":"ccc"}]"#);
+
+    assert_eq!(crate::logic::closer_of(&http, "https://api.example", "acme/widgets", 1), Ok("bbb".to_string()));
+}
+
+#[test_id(tej4atu)]
+#[test]
+fn closer_of_is_empty_when_the_last_close_names_no_commit() {
+    let http = FakeHttp::default();
+    let url = "https://api.example/repos/acme/widgets/issues/1/events?per_page=100&page=1";
+    http.set(url, 200, r#"[{"event":"closed","commit_id":"aaa"},{"event":"reopened"},{"event":"closed","commit_id":null}]"#);
+
+    assert_eq!(crate::logic::closer_of(&http, "https://api.example", "acme/widgets", 1), Ok(String::new()));
+    http.set(url, 502, "");
+    assert!(crate::logic::closer_of(&http, "https://api.example", "acme/widgets", 1).is_err(), "no answer is not no commit");
+}
+
 #[test_id(tjgwxjx)]
 #[test]
 fn a_long_timeline_is_paged_to_its_last_reopen() {
