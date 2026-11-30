@@ -345,9 +345,10 @@ pub fn already_done_brief(base: &str, bead_id: &str, work: &str) -> String {
 
        work superseded-by <successor-id>
 
-That holds the bead and asks for confirmation; once confirmed, the sentinel, landing pass and
-cleanup checks all recognise this bead as retired and skip it correctly. A close reason alone
-is not read by any of them.";
+That holds the bead; the supersede duty confirms it once the successor is LANDED (if it is not,
+the operator is asked). Once confirmed, the sentinel, landing pass and cleanup checks all
+recognise this bead as retired and skip it correctly. A close reason alone is not read by any
+of them.";
     format!(
         "## If you find the work is already done
 
