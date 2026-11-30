@@ -1,5 +1,6 @@
-//! Lossless reclamation of idle tmp directories and the shared compilation cache, and the read of what git
-//! maintenance would find to do. Everything removed here is rebuildable.
+//! Lossless reclamation of idle tmp directories and the shared compilation cache, the read of what git
+//! maintenance would find to do, and the size cap on appended logs. Only the log cap loses anything: lines
+//! older than the copies it keeps.
 
 #[cfg(test)]
 #[macro_use]
@@ -167,6 +168,82 @@ pub fn trim_selection<P: Clone>(files: &[(u64, u64, P)], cap_bytes: u64) -> Vec<
         out.push(p.clone());
     }
     out
+}
+
+/// The files the `*.service` units in `unit_dir` append to that sit directly in `run_dir`.
+pub fn unit_log_targets(unit_dir: &Path, run_dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(unit_dir) else { return vec![] };
+    let mut out = std::collections::BTreeSet::new();
+    for unit in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "service")) {
+        let Ok(text) = fs::read_to_string(&unit) else { continue };
+        for line in text.lines() {
+            let line = line.trim();
+            let target = ["StandardOutput=append:", "StandardError=append:"].iter().find_map(|k| line.strip_prefix(k));
+            let Some(target) = target.map(Path::new) else { continue };
+            if target.parent() == Some(run_dir) && target.file_name().is_some() {
+                out.insert(target.to_path_buf());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapOutcome {
+    Within { bytes: u64 },
+    /// `kept` bytes are in `<path>.1`; `dropped` left the live file without being copied.
+    Capped { kept: u64, dropped: u64 },
+}
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// The whole lines that start after the first newline of the last `cap_bytes` before `len`.
+fn newest_lines(path: &Path, len: u64, cap_bytes: u64) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = at(path, fs::File::open(path))?;
+    at(path, f.seek(SeekFrom::Start(len - cap_bytes)))?;
+    let mut window = Vec::new();
+    at(path, f.take(cap_bytes).read_to_end(&mut window))?;
+    let start = window.iter().position(|b| *b == b'\n').map_or(window.len(), |i| i + 1);
+    window.drain(..start);
+    Ok(window)
+}
+
+/// Rotates a log over `cap_bytes` by copy and truncate, keeping `keep` copies. The live path is never
+/// renamed or unlinked: its writers hold it open with `O_APPEND`.
+pub fn cap_log(path: &Path, cap_bytes: u64, keep: u64) -> Result<CapOutcome, String> {
+    let meta = at(path, fs::symlink_metadata(path))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let len = meta.len();
+    if len <= cap_bytes {
+        return Ok(CapOutcome::Within { bytes: len });
+    }
+    let mut kept = 0;
+    if keep > 0 {
+        let lines = newest_lines(path, len, cap_bytes)?;
+        kept = lines.len() as u64;
+        // The new copy is written before any older one moves, so a full disk costs no history.
+        let tmp = suffixed(path, ".1.tmp");
+        if let Err(e) = fs::write(&tmp, &lines) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{}: {e}", tmp.display()));
+        }
+        for n in (1..keep).rev() {
+            let from = suffixed(path, &format!(".{n}"));
+            if_present(&from, fs::rename(&from, suffixed(path, &format!(".{}", n + 1))))?;
+        }
+        at(&tmp, fs::rename(&tmp, suffixed(path, ".1")))?;
+    }
+    let live = at(path, fs::OpenOptions::new().write(true).open(path))?;
+    let dropped = at(path, live.metadata())?.len().saturating_sub(kept);
+    at(path, live.set_len(0))?;
+    Ok(CapOutcome::Capped { kept, dropped })
 }
 
 /// What `git maintenance` has to work on in one repo.

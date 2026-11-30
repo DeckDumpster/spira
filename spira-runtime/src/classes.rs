@@ -314,6 +314,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("sweep.reclaim.observe", Store),
     ("sweep.reclaim.remove_tmp", Host),
     ("sweep.reclaim.trim_cache", Host),
+    ("sweep.reclaim.cap_log", Host),
     ("sweep.target.observe", Store),
     ("sweep.target.remove_foreign_run", Host),
     ("sweep.target.remove_hand_target", Host),
