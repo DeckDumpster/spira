@@ -6,7 +6,7 @@
 # is available without forcing the operator to read the full key list.
 #
 # WHAT "TRAP KEY" MEANS. A key whose derived default is plausibly wrong for a
-# fresh clone. On this harness the four traps are:
+# fresh clone. On this harness the traps are:
 #
 #   SPIRA_PROD         derives to a path that typically does not exist on a new
 #                      machine; install.sh refuses to write units whose ExecStart
@@ -25,10 +25,15 @@
 #                      dolt-server.yaml, and starts dolt-beads.service. install
 #                      refuses it empty, so configure does too.
 #
+#   SPIRA_GATE_TARGET_CAP_MIB / SPIRA_METRICS_FLUSH_MINUTES
+#                      No registered default, and their readers need a value, so
+#                      only the operator can answer. Neither accepts an empty answer.
+#
 # USAGE
 #   configure.sh [--out PATH] [--prod PATH] [--max-dwarves N]
 #                [--max-live-dwarves N|""] [--loom-addr ADDR]
-#                [--dolt-data PATH]
+#                [--dolt-data PATH] [--gate-target-cap-mib N]
+#                [--metrics-flush-minutes N]
 #
 # NON-INTERACTIVE — every prompt has an env-var path:
 #   CONFIGURE_OUT             output file (default: ${XDG_CONFIG_HOME:-$HOME/.config}/spira/spira.toml)
@@ -37,18 +42,19 @@
 #   CONFIGURE_MAX_LIVE_DWARVES  SPIRA_MAX_LIVE_DWARVES (empty string = the registered default)
 #   CONFIGURE_LOOM_ADDR       SPIRA_LOOM_ADDR
 #   CONFIGURE_DOLT_DATA       SPIRA_DOLT_DATA (empty is refused)
+#   CONFIGURE_GATE_TARGET_CAP_MIB    SPIRA_GATE_TARGET_CAP_MIB (empty is refused)
+#   CONFIGURE_METRICS_FLUSH_MINUTES  SPIRA_METRICS_FLUSH_MINUTES (empty is refused)
 #
 # An unset env var triggers an interactive prompt if stdin is a TTY, or falls
-# through to the derived default with a notice if not.
+# through to the derived default with a notice if not. The last two keys have no
+# derived default: without a TTY, configure refuses instead and writes nothing.
 #
 # WHAT IS WRITTEN
 #   `spira-config init` writes the answers and every other key at its registered
 #   default, because the resolver refuses a key the file does not declare. Further
 #   inputs: CONFIGURE_INSTANCE, CONFIGURE_ID_PREFIX, CONFIGURE_HOME_REPO,
 #   CONFIGURE_HOME_REPO_PATH, CONFIGURE_DB, CONFIGURE_RUN, CONFIGURE_RELEASES,
-#   CONFIGURE_OPERATED (0 = nobody reads escalations: doctor warns rather than fails),
-#   CONFIGURE_GATE_TARGET_CAP_MIB and CONFIGURE_METRICS_FLUSH_MINUTES (no registered
-#   default: init refuses to write the file without them).
+#   CONFIGURE_OPERATED (0 = nobody reads escalations: doctor warns rather than fails).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # spira-config reads the key registry of the release this script ships in.
@@ -71,12 +77,16 @@ _maxdwarves_given=;  [ -n "${CONFIGURE_MAX_DWARVES+x}"       ] && _maxdwarves_gi
 _maxlive_given=;   [ -n "${CONFIGURE_MAX_LIVE_DWARVES+x}"  ] && _maxlive_given=1
 _loom_given=;      [ -n "${CONFIGURE_LOOM_ADDR+x}"       ] && _loom_given=1
 _dolt_given=;      [ -n "${CONFIGURE_DOLT_DATA+x}"       ] && _dolt_given=1
+_gatecap_given=;   [ -n "${CONFIGURE_GATE_TARGET_CAP_MIB+x}"   ] && _gatecap_given=1
+_flush_given=;     [ -n "${CONFIGURE_METRICS_FLUSH_MINUTES+x}" ] && _flush_given=1
 
 _prod="${CONFIGURE_PROD:-}"
 _maxdwarves="${CONFIGURE_MAX_DWARVES:-}"
 _maxlive="${CONFIGURE_MAX_LIVE_DWARVES:-}"
 _loom="${CONFIGURE_LOOM_ADDR:-}"
 _dolt="${CONFIGURE_DOLT_DATA:-}"
+_gatecap="${CONFIGURE_GATE_TARGET_CAP_MIB:-}"
+_flush="${CONFIGURE_METRICS_FLUSH_MINUTES:-}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -86,6 +96,8 @@ while [ $# -gt 0 ]; do
         --max-live-dwarves)   _maxlive="$2"; _maxlive_given=1;  shift 2 ;;
         --loom-addr)        _loom="$2";    _loom_given=1;     shift 2 ;;
         --dolt-data)        _dolt="$2";    _dolt_given=1;     shift 2 ;;
+        --gate-target-cap-mib)   _gatecap="$2"; _gatecap_given=1; shift 2 ;;
+        --metrics-flush-minutes) _flush="$2";   _flush_given=1;   shift 2 ;;
         *) printf 'configure: unknown argument: %s\n' "$1" >&2; exit 1 ;;
     esac
 done
@@ -143,6 +155,15 @@ _ask() {
     fi
 }
 
+# For a key with no default: prints the typed answer, and fails when there is none.
+_ask_required() {
+    local label="$1" key="$2" var="$3" flag="$4" ans=
+    [ -t 0 ] && [ -t 2 ] || return 1
+    printf '\n%s\n  no default (also %s or %s)\n  %s: ' "$label" "$var" "$flag" "$key" >&2
+    read -r ans
+    [ -n "$ans" ] && printf '%s' "$ans"
+}
+
 if [ -z "$_prod_given" ]; then
     _prod="$(_ask \
         "SPIRA_PROD — the activated release directory systemd executes from.
@@ -184,6 +205,31 @@ if [ -z "$_dolt_given" ]; then
         SPIRA_DOLT_DATA "$(_def SPIRA_DOLT_DATA)")"
 fi
 
+if [ -z "$_gatecap_given" ]; then
+    _gatecap="$(_ask_required \
+        "SPIRA_GATE_TARGET_CAP_MIB — the MiB all gate build directories and the warm pool
+  may hold together before idle trees and pooled entries are evicted. Size it as
+  (gates at once + the warm pool's KEEP) times one gate build directory." \
+        SPIRA_GATE_TARGET_CAP_MIB CONFIGURE_GATE_TARGET_CAP_MIB --gate-target-cap-mib)"
+fi
+
+if [ -z "$_flush_given" ]; then
+    _flush="$(_ask_required \
+        "SPIRA_METRICS_FLUSH_MINUTES — minutes the metrics and logs stores hold recent
+  samples in memory before writing a small part to disk." \
+        SPIRA_METRICS_FLUSH_MINUTES CONFIGURE_METRICS_FLUSH_MINUTES --metrics-flush-minutes)"
+fi
+
+_unanswered=0
+_require() {
+    [ -n "$1" ] && return
+    printf 'configure: ERROR: %s has no value and no default — set %s or pass %s N\n' "$2" "$3" "$4" >&2
+    _unanswered=1
+}
+_require "$_gatecap" SPIRA_GATE_TARGET_CAP_MIB CONFIGURE_GATE_TARGET_CAP_MIB --gate-target-cap-mib
+_require "$_flush" SPIRA_METRICS_FLUSH_MINUTES CONFIGURE_METRICS_FLUSH_MINUTES --metrics-flush-minutes
+[ "$_unanswered" -eq 0 ] || exit 1
+
 # ---------------------------------------------------------------------------
 # Write the config file through `spira-config init`: the answers below, and every other
 # key at its registered default, so the resolver finds every key declared.
@@ -202,11 +248,11 @@ _init_args=(
     --prod "$_prod"
     --max_dwarves "${_maxdwarves:-4}"
     --loom_addr "${_loom:-127.0.0.1:8788}"
+    --gate_target_cap_mib "$_gatecap"
+    --metrics_flush_minutes "$_flush"
 )
 [ -n "$_maxlive" ] && _init_args+=(--max_live_dwarves "$_maxlive")
 [ -n "${CONFIGURE_OPERATED:-}" ] && _init_args+=(--operated "$CONFIGURE_OPERATED")
-[ -n "${CONFIGURE_GATE_TARGET_CAP_MIB:-}" ] && _init_args+=(--gate_target_cap_mib "$CONFIGURE_GATE_TARGET_CAP_MIB")
-[ -n "${CONFIGURE_METRICS_FLUSH_MINUTES:-}" ] && _init_args+=(--metrics_flush_minutes "$CONFIGURE_METRICS_FLUSH_MINUTES")
 mkdir -p "$(dirname "$_out")"
 spira-config init "${_init_args[@]}" >/dev/null </dev/null \
     || { rm -f "$_out"; printf 'configure: ERROR: could not write %s\n' "$_out" >&2; exit 1; }
