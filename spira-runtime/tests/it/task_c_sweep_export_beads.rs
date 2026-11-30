@@ -99,6 +99,8 @@ struct Store {
     gone: Vec<String>,
     stateless: Vec<String>,
     head: u64,
+    /// A window of more seconds, or a slice of more revisions, is cut at the request deadline.
+    cut_over: Option<(i64, u64)>,
 }
 
 impl Store {
@@ -122,9 +124,25 @@ impl Store {
     }
 }
 
+impl Store {
+    fn cuts(&self, argv: &[&str]) -> bool {
+        use spira_runtime::tasks::c::sweep_archive::archive::parse_ts;
+        let Some((secs, revs)) = self.cut_over else { return false };
+        match argv {
+            ["content", "list", "--changed-after", a, "--changed-before", b, ..] => parse_ts(b).unwrap() - parse_ts(a).unwrap() > secs,
+            ["content", "list", "--changed-after", a, ..] => spira_runtime::tasks::c::mail_tidy::wall_secs() as i64 - parse_ts(a).unwrap() > secs,
+            ["event-seq", "--since", a, "--through", b] => b.parse::<u64>().unwrap() - a.parse::<u64>().unwrap() > revs,
+            _ => false,
+        }
+    }
+}
+
 impl spira_store::lc_call::Transport for Store {
     fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
         self.calls.lock().unwrap().push(argv.to_vec());
+        if self.cuts(&argv.iter().map(String::as_str).collect::<Vec<_>>()) {
+            return Ok(spira_store::lc_call::Reply { code: 2, out: String::new(), err: "cannot tell: deadline".into(), read_ended: false });
+        }
         let out = match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
             ["list", "--bare", "--ids", ids] => format!("[{}]", ids.split(',').filter(|i| !self.stateless.iter().any(|s| s == i)).map(|i| self.state(i)).collect::<Vec<_>>().join(",")),
             ["list", "--bare", rest @ ..] => {
@@ -616,6 +634,51 @@ fn a_cursor_years_old_still_asks_a_bounded_number_of_windows() {
     probe_of(&store, &wiki, &ExportRender::default(), CURSOR);
     let windows = asked(&store.calls(), &["content", "list", "--changed-after"]).len();
     assert!(windows > 1 && windows <= task::MAX_CHANGE_WINDOWS as usize, "{windows}");
+}
+
+#[test_id(tz4fqil)]
+#[test]
+fn a_slice_the_door_cuts_is_halved_until_it_is_answered() {
+    use spira_runtime::tasks::c::sweep_archive::archive::{fmt_ts, parse_ts};
+    let now = spira_runtime::tasks::c::mail_tidy::wall_secs() as i64;
+    let since = fmt_ts(now - 2 * 3600 - 600);
+    let wiki = fully_mirrored("export-beads-cut", Store::new(3));
+    let head = 5 + task::EVENT_SEQ_SPAN;
+    let (secs, revs) = (1000, task::EVENT_SEQ_SPAN / 3);
+    let store = std::sync::Arc::new(Store { head, cut_over: Some((secs, revs)), moved: vec![("sp-00001".into(), "CLOSED".into())], ..Store::new(3) });
+    let input = serde_json::json!({"seq": 5, "changed_after": since}).to_string();
+    let snap = probe_of(&store, &wiki, &ExportRender::default(), &input);
+    assert_eq!((snap.seq, snap.full_read), (Some(head), None));
+    let calls = store.calls();
+    let answered: Vec<Vec<&str>> = calls.iter().map(|a| a.iter().map(String::as_str).collect()).filter(|a: &Vec<&str>| !store.cuts(a)).collect();
+    let (mut from, mut open) = (since, 0);
+    for call in answered.iter().filter(|a| a.get(2) == Some(&"--changed-after")) {
+        assert_eq!((call[3], open), (from.as_str(), 0), "the answered windows cover the span in order");
+        match call[4] {
+            "--changed-before" => from = call[5].to_string(),
+            _ => open += 1,
+        }
+    }
+    assert!(open == 1 && now - parse_ts(&from).unwrap() <= secs, "{from}");
+    let mut at = 5;
+    for call in answered.iter().filter(|a| a.starts_with(&["event-seq", "--since"])) {
+        assert_eq!(call[2], at.to_string(), "{answered:?}");
+        at = call[4].parse().unwrap();
+    }
+    assert_eq!(at, head);
+}
+
+#[test_id(twtbkqx)]
+#[test]
+fn a_door_that_answers_no_slice_however_narrow_fails_the_pass() {
+    let wiki = fully_mirrored("export-beads-dead", Store::new(3));
+    let store = std::sync::Arc::new(Store { cut_over: Some((-1, 0)), ..Store::new(3) });
+    let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
+    let since = spira_runtime::tasks::c::sweep_archive::archive::fmt_ts(spira_runtime::tasks::c::mail_tidy::wall_secs() as i64 - 600);
+    let input = serde_json::json!({"seq": 5, "changed_after": since}).to_string();
+    let refused = task::observe(&lc, wiki.path().to_str().unwrap(), &ExportRender::default(), &input).unwrap_err();
+    assert!(refused.contains("deadline"), "{refused}");
+    assert!(store.calls().len() <= 20, "{}", store.calls().len());
 }
 
 #[test_id(tdeo6ui)]

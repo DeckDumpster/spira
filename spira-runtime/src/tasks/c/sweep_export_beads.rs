@@ -29,8 +29,8 @@
 //!
 //! - **Incremental** (cursors carried): the mirror's `sp-` lines are the rows. `content list
 //!   --changed-after <changed_after> --brief` and `event-seq --since <seq>` name what moved, each
-//!   in slices that one request can answer however stale the cursor is ([`CHANGED_WINDOW_SECS`],
-//!   [`EVENT_SEQ_SPAN`]); only
+//!   in slices ([`CHANGED_WINDOW_SECS`], [`EVENT_SEQ_SPAN`]), each halved when the door does not
+//!   answer it; only
 //!   those beads, and any new to the mirror, are read again: content by `--id` chunks, states by
 //!   `list --bare --ids` pages, as is a changed bead with no state. The render is byte-equal to a full read's. A bead removed by
 //!   `content delete` files no event and stays mirrored until a full pass.
@@ -444,17 +444,54 @@ fn change_windows(since: &str, now: i64) -> Vec<(String, Option<String>)> {
     windows
 }
 
-fn changed_rows(lc: &LcClient, since: &str) -> Result<Vec<serde_json::Value>, String> {
-    let mut rows = Vec::new();
-    for (after, before) in change_windows(since, crate::tasks::c::mail_tidy::wall_secs() as i64) {
-        let mut argv = vec!["content", "list", "--changed-after", &after];
-        if let Some(before) = &before {
-            argv.extend(["--changed-before", before.as_str()]);
+/// The rows changed in one window. A window the door does not answer is read as its two halves:
+/// the cursor moves only when the whole pass does, so a window that stays too wide wedges it.
+fn changed_in(lc: &LcClient, after: &str, before: Option<&str>, now: i64, rows: &mut Vec<serde_json::Value>) -> Result<(), String> {
+    use crate::tasks::c::sweep_archive::archive::{fmt_ts, parse_ts};
+    let mut argv = vec!["content", "list", "--changed-after", after];
+    if let Some(before) = before {
+        argv.extend(["--changed-before", before]);
+    }
+    argv.extend(["--brief", "--all", "--limit", "0", "--json"]);
+    let refused = match json_rows(lc, &argv, "content list --changed-after") {
+        Ok(read) => {
+            rows.extend(read);
+            return Ok(());
         }
-        argv.extend(["--brief", "--all", "--limit", "0", "--json"]);
-        rows.extend(json_rows(lc, &argv, "content list --changed-after")?);
+        Err(e) => e,
+    };
+    match parse_ts(after).zip(before.map_or(Some(now), parse_ts)) {
+        Some((from, to)) if to - from > 1 => {
+            let mid = fmt_ts(from + (to - from) / 2);
+            changed_in(lc, after, Some(&mid), now, rows)?;
+            changed_in(lc, &mid, before, now, rows)
+        }
+        _ => Err(refused),
+    }
+}
+
+fn changed_rows(lc: &LcClient, since: &str) -> Result<Vec<serde_json::Value>, String> {
+    let (mut rows, now) = (Vec::new(), crate::tasks::c::mail_tidy::wall_secs() as i64);
+    for (after, before) in change_windows(since, now) {
+        changed_in(lc, &after, before.as_deref(), now, &mut rows)?;
     }
     Ok(rows)
+}
+
+/// The beads with an event in `(since, through]`, halved like [`changed_in`].
+fn moved_in(lc: &LcClient, since: u64, through: u64, moved: &mut Vec<String>) -> Result<(), String> {
+    match event_seq(lc, &["--since", &since.to_string(), "--through", &through.to_string()]) {
+        Ok((_, keys)) => {
+            moved.extend(keys);
+            Ok(())
+        }
+        Err(_) if through - since > 1 => {
+            let mid = since + (through - since) / 2;
+            moved_in(lc, since, mid, moved)?;
+            moved_in(lc, mid, through, moved)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The beads with an event after `since` up to `head`.
@@ -462,7 +499,7 @@ fn moved_between(lc: &LcClient, since: u64, head: u64) -> Result<Vec<String>, St
     let (mut from, mut moved) = (since, Vec::new());
     while from < head {
         let through = head.min(from.saturating_add(EVENT_SEQ_SPAN));
-        moved.extend(event_seq(lc, &["--since", &from.to_string(), "--through", &through.to_string()])?.1);
+        moved_in(lc, from, through, &mut moved)?;
         from = through;
     }
     Ok(moved)

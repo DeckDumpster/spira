@@ -1186,7 +1186,7 @@ fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_an
     let mut lc = Lc::with_keys(&store, "cx", "", &[("SPIRA_SLOW_QUERY_MS", "0")]);
     provision(&lc);
     // As an install leaves a populated store: the window index made after its rows, no ANALYZE.
-    store.sql("CREATE INDEX idx_issues_updated_at ON issues (updated_at)");
+    lc.admin("admin-ensure-indexes");
     lc.serve();
     let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-05-01T16:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
     assert_eq!(rc, 0, "{out}");
@@ -1203,12 +1203,18 @@ fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_an
         std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on
     }
     let mut tables = std::collections::BTreeSet::new();
+    let through_window_index = |plan: &str, table: &str| {
+        let column = if table == "issues" { "updated_at" } else { "created_at" };
+        plan.contains(&format!("IndexedTableAccess({table})")) && plan.contains(&format!("index: [{table}.{column}]"))
+    };
+    let other_index = store.dolt_sql("EXPLAIN PLAN SELECT issue_id FROM events WHERE issue_id > 'sp-w'", &["-r", "csv"]);
+    assert!(other_index.contains("IndexedTableAccess(events)") && !through_window_index(&other_index, "events"), "{other_index}");
     for shape in window_reads() {
         let statement = shape.replace('?', "'2026-05-01 16:00:00'");
         let plan = store.dolt_sql(&format!("EXPLAIN PLAN {statement}"), &["-r", "csv"]);
         for table in ["issues", "events", "comments"] {
             if shape.contains(&format!(".{table} WHERE")) {
-                assert!(plan.contains(&format!("IndexedTableAccess({table})")), "{statement}\n{plan}");
+                assert!(through_window_index(&plan, table), "{statement}\n{plan}");
                 tables.insert(table);
             }
         }
