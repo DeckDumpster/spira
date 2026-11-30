@@ -9,6 +9,7 @@ use regex::Regex;
 
 use crate::maildir;
 use crate::message;
+use crate::reconcile::{self, Orig};
 
 /// The first paragraph of the body: mail.sh's own awk skips the header/body blank line,
 /// then any further leading blank lines, then collects lines up to the next blank line.
@@ -105,20 +106,13 @@ pub struct SendmailOutcome {
     pub dest_mailbox: String,
     pub delivered_path: PathBuf,
     pub answered: Option<Answered>,
-    /// A revision copy carries `In-Reply-To` but `reconcile` never applies it.
     pub revision: bool,
 }
 
 /// What a message's `In-Reply-To` named; `original` is `None` when no mail carries that id.
 pub struct Answered {
     pub in_reply_to: String,
-    pub original: Option<Original>,
-}
-
-pub struct Original {
-    pub work_bead: String,
-    pub bead: String,
-    pub kind: String,
+    pub original: Option<Orig>,
 }
 
 impl SendmailOutcome {
@@ -127,26 +121,29 @@ impl SendmailOutcome {
     pub fn summary(&self) -> String {
         let to = format!("delivered to {}", self.dest_mailbox);
         let Some(Answered { in_reply_to, original }) = &self.answered else { return to };
-        if self.revision {
-            return format!("{to}; a revision copy: no bead changes");
-        }
-        let Some(Original { work_bead, bead, kind }) = original else {
+        let Some(Orig { work_bead, bead, kind, .. }) = original else {
             return format!("{to}; In-Reply-To <{in_reply_to}> matches no mail: no bead changes");
         };
-        let effect = match (work_bead.as_str(), bead.as_str()) {
-            ("", "") => " (names no bead): no bead changes".to_string(),
-            (w, "") => format!(" (work bead {w}): the next mail reconcile pass notes the answer and lifts its ask hold"),
-            ("", b) => {
-                let does = match kind.as_str() {
-                    "question" | "decision" => "closes it with the answer and lifts its ask hold",
-                    "suit" => "closes it with the verdict",
-                    _ => "notes the answer on it and lifts no ask hold",
-                };
-                format!(" (bead {b}): the next mail reconcile pass {does}")
-            }
-            (w, b) => format!(" (work bead {w}, bead {b}): the next mail reconcile pass notes the answer and lifts the ask hold on {w}"),
+        let named = match (work_bead.as_str(), bead.as_str()) {
+            ("", "") => "names no bead".to_string(),
+            (w, "") => format!("work bead {w}"),
+            ("", b) => format!("bead {b}"),
+            (w, b) => format!("work bead {w}, bead {b}"),
         };
-        format!("{to}; answers <{in_reply_to}>{effect}")
+        let next = "the next mail reconcile pass";
+        let effect = match (work_bead.as_str(), bead.as_str()) {
+            _ if self.revision => "a revision copy, no bead changes".to_string(),
+            ("", "") => "no bead changes".to_string(),
+            (_, "") => format!("{next} notes the answer and lifts its ask hold"),
+            // No work-bead header, so there is no ask hold the pass knows to lift.
+            ("", _) => match kind.as_str() {
+                "suit" => format!("{next} closes it with the verdict"),
+                k if reconcile::tracked(k) => format!("{next} closes it with the answer"),
+                _ => format!("{next} notes the answer on it and lifts no ask hold"),
+            },
+            (w, _) => format!("{next} notes the answer and lifts the ask hold on {w}"),
+        };
+        format!("{to}; answers <{in_reply_to}> ({named}): {effect}")
     }
 }
 
@@ -166,18 +163,14 @@ pub fn sendmail_to(home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Opt
     let in_reply_to = strip_angle_brackets(&message::header_ci_before_blank(raw, "in-reply-to"));
     let mut dest_mailbox = "concierge".to_string();
     let mut orig_file: Option<PathBuf> = None;
-    let mut original: Option<Original> = None;
+    let mut original: Option<Orig> = None;
 
     if !in_reply_to.is_empty() {
         if let Some(path) = find_message_by_id(mail_root, &in_reply_to) {
             let text = fs::read_to_string(&path).unwrap_or_default();
             let orig_from = message::header_ci_before_blank(&text, "from");
             dest_mailbox = reply_mailbox(&orig_from, home, mail_root);
-            original = Some(Original {
-                work_bead: message::header_ci_before_blank(&text, "x-spira-work-bead"),
-                bead: message::header_ci_before_blank(&text, "x-spira-bead"),
-                kind: message::header_ci_before_blank(&text, "x-spira-kind"),
-            });
+            original = Some(Orig::read(&text));
             if to.is_none() {
                 orig_file = Some(path);
             }
@@ -198,7 +191,7 @@ pub fn sendmail_to(home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Opt
     let own_mailbox = to.is_none() && from_localpart(&message::header_ci_before_blank(raw, "from")) == dest_mailbox;
     let delivered_path = maildir::mail_deliver(&dir, &msgid, mute || own_mailbox).map_err(|e| format!("cannot deliver message: {e}"))?;
 
-    let revision = message::header_ci_before_blank(raw, "x-spira-kind") == "revision";
+    let revision = reconcile::is_revision(raw);
     let answered = (!in_reply_to.is_empty()).then_some(Answered { in_reply_to, original });
 
     Ok(SendmailOutcome { dest_mailbox, delivered_path, answered, revision })
@@ -319,7 +312,7 @@ mod tests {
         fs::create_dir_all(home.join("runes")).unwrap();
         for (headers, tail) in [
             ("X-Spira-Kind: question\nX-Spira-Bead: sp-ask1\nX-Spira-Work-Bead: sp-work1\n", " (work bead sp-work1, bead sp-ask1): the next mail reconcile pass notes the answer and lifts the ask hold on sp-work1"),
-            ("X-Spira-Kind: decision\nX-Spira-Bead: sp-dec1\n", " (bead sp-dec1): the next mail reconcile pass closes it with the answer and lifts its ask hold"),
+            ("X-Spira-Kind: decision\nX-Spira-Bead: sp-dec1\n", " (bead sp-dec1): the next mail reconcile pass closes it with the answer"),
             ("X-Spira-Kind: suit\nX-Spira-Bead: sp-suit1\n", " (bead sp-suit1): the next mail reconcile pass closes it with the verdict"),
             ("X-Spira-Kind: alert\nX-Spira-Bead: sp-note1\n", " (bead sp-note1): the next mail reconcile pass notes the answer on it and lifts no ask hold"),
             ("", " (names no bead): no bead changes"),
@@ -339,8 +332,7 @@ mod tests {
         let msgid = send_question(d.path(), "X-Spira-Work-Bead: sp-work1\n");
         let raw = format!("X-Spira-Kind: revision\n{}", concierge_reply(&msgid));
         let line = sendmail(&home, d.path(), false, &raw).unwrap().summary();
-        assert!(line.ends_with("a revision copy: no bead changes"), "{line}");
-        assert!(!line.contains("sp-work1"), "{line}");
+        assert_eq!(line, format!("delivered to concierge; answers <{msgid}@spira> (work bead sp-work1): a revision copy, no bead changes"));
     }
 
     #[test_id(tc00w0d)]
