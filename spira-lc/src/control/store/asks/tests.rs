@@ -201,3 +201,14 @@ fn an_ask_stored_before_asks_had_subjects_reads_with_a_null_one() {
         .unwrap();
     assert_eq!(r.shown_subject("sp-q"), Value::Null);
 }
+
+#[test_id(tkbfvlf)]
+#[test]
+fn close_ask_on_an_id_with_no_ask_row_names_resolve() {
+    let r = Rig::new();
+    let args = ["close-ask", "sp-mail", "--exit", "withdrawn", "--quote", "q", "--actor", "concierge"].map(String::from);
+    let (code, out) = r.lc_args(&args);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("close-ask: sp-mail is no ask"), "{out}");
+    assert!(out.contains("resolve sp-mail \""), "{out}");
+}

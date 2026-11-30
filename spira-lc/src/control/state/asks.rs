@@ -158,7 +158,10 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     let req = Request::new(call.request, &actor, "lc.close-ask");
     match store.close_ask(id, kind, &actor, &message_id, call.now, &req) {
         Ok(AskClose::Closed) => (0, String::new()),
-        Ok(AskClose::NoAsk) => (1, format!("close-ask: {id} is no ask")),
+        Ok(AskClose::NoAsk) => (
+            1,
+            format!("close-ask: {id} is no ask; a mail-only ask is closed with resolve {id} \"<reason>\""),
+        ),
         Ok(AskClose::Refused(r)) => (REFUSED, format!("refused: {:?}", Some(r))),
         Ok(AskClose::LostRace) => (REFUSED, "refused: lost the race to another writer".into()),
         Err(e) => cannot_tell(e),

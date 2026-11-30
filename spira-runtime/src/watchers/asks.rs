@@ -1,6 +1,6 @@
 //! MOOT ASK: an open ask the store already settles, because an item on its `work-bead:` label
-//! is over or a design page it names is approved. Closes nothing: whoever reads the line
-//! writes the close and quotes what decided it.
+//! is over or a design page it names is approved. Closes nothing: whoever reads the line runs
+//! its `resolve`, which closes an ask with or without an ask row, quoting what decided it.
 //! Topic: a condition per (ask, fact), retained on `watch/asks/<ask id>-<hash of the fact>`
 //! from the pass that first reads the fact until the ask is no longer open. A row holds what
 //! fits one store column (`watch_topics::bounded`): pairs past that are counted as "and N more"
@@ -46,7 +46,8 @@ pub struct Carry {
 }
 
 fn moot_line(id: &str, fact: &str) -> String {
-    format!("MOOT ASK {id}: {fact}; close it with spira-lc close-ask --exit withdrawn, quoting what decided it").chars().take(LINE_CHARS).collect()
+    // The command precedes the fact so that the cut can only shorten the fact.
+    format!("MOOT ASK {id}: resolve {id} \"<what decided it>\" — {fact}").chars().take(LINE_CHARS).collect()
 }
 
 /// What the topics hold after this pass, each condition's id being "<ask id> <fact>". One is
@@ -128,7 +129,7 @@ mod tests {
     }
 
     fn line(id: &str, fact: &str) -> String {
-        format!("MOOT ASK {id}: {fact}; close it with spira-lc close-ask --exit withdrawn, quoting what decided it").chars().take(170).collect()
+        format!("MOOT ASK {id}: resolve {id} \"<what decided it>\" — {fact}").chars().take(170).collect()
     }
 
     fn said_once_cleared_and_said_again(fact: &str) {
@@ -183,6 +184,24 @@ mod tests {
     fn a_long_line_is_cut_to_170_characters() {
         let fact = "é".repeat(300);
         let said = pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", &fact)]));
+        assert_eq!(said[0].chars().count(), 170);
+    }
+
+    #[test_id(tvgrvdt)]
+    #[test]
+    fn a_moot_mail_only_ask_names_resolve_not_close_ask() {
+        let said = pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", ITEM)]));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("resolve sp-a \""), "{said:?}");
+        assert!(!said[0].contains("close-ask"), "{said:?}");
+    }
+
+    #[test_id(td2y2xu)]
+    #[test]
+    fn the_cut_shortens_the_fact_and_never_the_command() {
+        let fact = "é".repeat(300);
+        let said = pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", &fact)]));
+        assert!(said[0].contains("resolve sp-a \"<what decided it>\""), "{said:?}");
         assert_eq!(said[0].chars().count(), 170);
     }
 
