@@ -154,12 +154,12 @@ impl Drop for Holder {
     }
 }
 
-fn spawn_holder(transcript: &Path) -> Holder {
+fn spawn_holder(cwd: &Path) -> Holder {
     use std::io::BufRead;
-    let mut child = Command::new("sh").arg0("claude").args(["-c", "exec 3<\"$1\"; echo open; read held", "sh"]).arg(transcript).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new("sh").arg0("claude").args(["-c", "echo up; read held"]).current_dir(cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
     let mut said = String::new();
     std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut said).unwrap();
-    assert_eq!(said.trim(), "open", "the holder has the transcript open before the sim looks");
+    assert_eq!(said.trim(), "up", "the holder runs as `claude` in its directory before the sim looks");
     Holder(child)
 }
 
@@ -172,13 +172,11 @@ fn concierge_starts(f: &Fixture) -> usize {
 fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_holder_starts_it_once() {
     let f = fixture(testkit::env);
     spira_config::process::with_fresh(|| {
-    let (run, projects) = (std::path::PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap()), std::path::PathBuf::from(spira_config::process::cfg("SPIRA_TOKEN_PROJECTS").unwrap()));
-    let slug = projects.join("slug");
-    std::fs::create_dir_all(&slug).unwrap();
-    let transcript = slug.join("sess-1.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    std::fs::write(run.join("concierge-session"), "sess-1\n/brain\n").unwrap();
-    let mut holder = Some(spawn_holder(&transcript));
+    let run = std::path::PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap());
+    let brain = f.dir_path().join("brain");
+    std::fs::create_dir_all(&brain).unwrap();
+    std::fs::write(run.join("concierge-session"), format!("sess-1\n{}\n", brain.display())).unwrap();
+    let mut holder = Some(spawn_holder(&brain));
     for stub in ["concierge.sh", "release"] {
         Command::new(stub).output().unwrap();
         assert_eq!(started(&f, stub), 1, "the {stub} stub is what PATH resolves, so a started program is seen");
@@ -194,7 +192,7 @@ fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_ho
         }
         t if t == killed => {
             at_killed = concierge_starts(&f);
-            holder = Some(spawn_holder(&transcript));
+            holder = Some(spawn_holder(&brain));
         }
         _ => {}
     });
