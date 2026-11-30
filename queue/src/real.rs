@@ -2947,6 +2947,21 @@ mod tests {
         testkit::env(&edits)
     }
 
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(t8iwb8z)]
+    #[test]
+    fn each_rebase_stale_run_on_the_parallel_workers_is_charged_to_the_caller() {
+        let d = testkit::TempDir::new("rebase-tally");
+        fs::create_dir_all(d.path().join("bin")).unwrap();
+        testkit::write_exe(d.path().join("bin/rebase-stale"), "#!/bin/sh\n");
+        let root = d.path().display().to_string();
+        let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(root.as_str()))]);
+        let ids = ["sp-a".to_string(), "sp-b".to_string()];
+        let (ran, got) = spira_config::bounded::counting(|| RealScripts { home: d.path().to_path_buf() }.rebase_stale(&ids, "spira"));
+        assert!(ran.iter().all(|(_, o)| o.rc == 0), "positive control: the stand-in ran");
+        assert_eq!(got.get("rebase-stale"), Some(&2), "{got:?}");
+    }
+
     #[test_id(t03vgla)]
     #[test]
     fn the_release_build_cleans_what_differs_from_the_directorys_record_before_building_and_still_reports_a_failed_build() {

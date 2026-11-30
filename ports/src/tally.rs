@@ -15,21 +15,33 @@ pub fn started() -> u64 {
 }
 
 /// Programs started per file name, shared by the thread that opened it and any thread it was carried to.
-#[derive(Clone)]
-pub struct Tally(Arc<Mutex<Option<BTreeMap<String, u64>>>>);
+#[derive(Clone, Default)]
+pub struct Tally {
+    held: Arc<Mutex<Held>>,
+    /// The task and effect a start stays with once the tally is closed.
+    owner: Option<Arc<(String, String)>>,
+}
 
-impl Default for Tally {
-    fn default() -> Tally {
-        Tally(Arc::new(Mutex::new(Some(BTreeMap::new()))))
+/// `None` once closed.
+struct Held(Option<BTreeMap<String, u64>>);
+
+impl Default for Held {
+    fn default() -> Held {
+        Held(Some(BTreeMap::new()))
     }
 }
 
 impl Tally {
-    fn with<T>(&self, f: impl FnOnce(&mut Option<BTreeMap<String, u64>>) -> T) -> T {
-        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    /// The tally of one effect run.
+    pub fn for_effect(task: &str, effect: &str) -> Tally {
+        Tally { owner: Some(Arc::new((task.to_string(), effect.to_string()))), ..Tally::default() }
     }
 
-    /// The counts, once: a start a straggling thread makes afterwards is untallied, not lost.
+    fn with<T>(&self, f: impl FnOnce(&mut Option<BTreeMap<String, u64>>) -> T) -> T {
+        f(&mut self.held.lock().unwrap_or_else(|e| e.into_inner()).0)
+    }
+
+    /// The counts, once: what a straggling thread starts afterwards is held as untallied.
     pub fn close(&self) -> BTreeMap<String, u64> {
         self.with(|c| c.take()).unwrap_or_default()
     }
@@ -39,27 +51,27 @@ impl Tally {
         self.with(|c| c.as_mut().map(std::mem::take)).unwrap_or_default()
     }
 
-    /// Adds `counts`; a closed tally takes nothing.
-    pub fn add(&self, counts: BTreeMap<String, u64>) {
-        self.with(|c| {
-            if let Some(held) = c {
-                counts.into_iter().for_each(|(program, n)| *held.entry(program).or_insert(0) += n);
-            }
-        })
-    }
-
-    /// False when the tally is closed.
-    fn count(&self, program: &str) -> bool {
-        self.with(|c| c.as_mut().map(|held| *held.entry(program.to_string()).or_insert(0) += 1).is_some())
+    /// Counts `n` starts of `program`, as untallied when the tally is closed.
+    pub fn add(&self, program: &str, n: u64) {
+        let taken = self.with(|c| c.as_mut().map(|held| *held.entry(program.to_string()).or_insert(0) += n).is_some());
+        if !taken {
+            hold_untallied(self.owner.as_deref(), program, n);
+        }
     }
 }
 
-/// Starts per (thread name, program).
-pub type Untallied = BTreeMap<(String, String), u64>;
+/// Starts no tally took, per (task, effect, program). With no effect to name, the task is the
+/// starting thread's name and the effect is empty.
+pub type Untallied = BTreeMap<(String, String, String), u64>;
 
 static UNTALLIED: Mutex<Untallied> = Mutex::new(BTreeMap::new());
 
-/// Takes the starts made so far on threads that held no tally.
+fn hold_untallied(owner: Option<&(String, String)>, program: &str, n: u64) {
+    let (task, effect) = owner.cloned().unwrap_or_else(|| (std::thread::current().name().unwrap_or("unnamed").to_string(), String::new()));
+    *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()).entry((task, effect, program.to_string())).or_insert(0) += n;
+}
+
+/// Takes the starts no tally has taken since the last call.
 pub fn take_untallied() -> Untallied {
     std::mem::take(&mut *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()))
 }
@@ -110,9 +122,9 @@ pub fn in_tally<T>(t: Option<Tally>, f: impl FnOnce() -> T) -> T {
 pub fn count_start(program: &OsStr) {
     STARTED.fetch_add(1, Ordering::Relaxed);
     let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
-    if !tally().is_some_and(|t| t.count(&name)) {
-        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
-        *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()).entry((thread, name)).or_insert(0) += 1;
+    match tally() {
+        Some(t) => t.add(&name, 1),
+        None => hold_untallied(None, &name, 1),
     }
 }
 

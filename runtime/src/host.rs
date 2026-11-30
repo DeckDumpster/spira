@@ -437,7 +437,7 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
     let (workers, runner, tx) = (workers.clone(), runner.clone(), tx.clone());
     let deadline = Duration::from_millis(p.spec.deadline_ms);
     let permit = Arc::new(Mutex::new(Some(permit)));
-    let started = spira_config::bounded::Tally::default();
+    let started = spira_config::bounded::Tally::for_effect(p.task.as_str(), &p.spec.name);
     let cpu = Arc::new(OnceLock::new());
     tokio::spawn(async move {
         let outcome = async {

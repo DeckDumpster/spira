@@ -155,7 +155,7 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
         charge.add(cpu.take());
     }
     if let Some(caller) = caller {
-        caller.add(children.drain());
+        children.drain().into_iter().for_each(|(program, n)| caller.add(&program, n));
     }
     fragments
 }
@@ -478,6 +478,31 @@ mod tests {
         let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
         assert!(charged >= BURN_US, "{charged}");
+    }
+
+    #[test_id(too6wbx)]
+    #[test]
+    fn what_a_probe_starts_after_its_observe_gave_up_goes_to_the_tasks_next_observe() {
+        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        fn late(_: &str) -> Option<Kv> {
+            drop(HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap());
+            spira_config::bounded::count_start("late-probe-program".as_ref());
+            Some(Kv::new())
+        }
+        fn nothing(_: &str) -> Option<Kv> {
+            Some(Kv::new())
+        }
+        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| spira_config::bounded::counting(|| spira_store::lc_call::as_task("late-start-task", || observe_with(&[(name.to_string(), wait)], run)));
+        let (first, got) = observe("late-start-probe", Duration::from_millis(1), late);
+        assert_eq!((first[0].status, got.len()), ("timeout", 0));
+        *HELD.0.lock().unwrap() = true;
+        HELD.1.notify_all();
+        // The same worker takes its jobs in order, so this answer follows the late probe's end.
+        let (tx, rx) = mpsc::channel();
+        assert!(dispatch("late-start-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx }));
+        rx.recv().unwrap();
+        let (_, got) = observe("late-start-other", Duration::from_secs(30), nothing);
+        assert_eq!(got.get("late-probe-program"), Some(&1));
     }
 
     #[test_id(tb23owa)]

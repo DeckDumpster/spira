@@ -2305,6 +2305,13 @@ mod bounded_store_tests {
         release.1.notify_all();
     }
 
+    #[test_id(tohb7us)]
+    #[test]
+    fn a_program_a_bounded_worker_starts_is_charged_to_the_caller() {
+        let (_, got) = spira_config::bounded::counting(|| super::super::run_within(Duration::from_secs(30), || spira_config::bounded::count_start("worker-program".as_ref())));
+        assert_eq!(got.get("worker-program"), Some(&1));
+    }
+
     #[test_id(tjv9adv)]
     #[test]
     fn a_worker_run_within_a_task_carries_that_task() {

@@ -8,7 +8,8 @@ use spira_otel::metrics::{MetricsSink, Point};
 pub const SPILLED_TOTAL: &str = "spira_runtime_offload_spilled_total";
 /// A gauge of the runs of a task that found work on the sweep alone: each is a missed wake-up.
 pub const SWEEP_FOUND_TOTAL: &str = "spira_runtime_sweep_found_total";
-/// A count of the programs started, by task, effect and program; outside any effect, by thread name.
+/// A count of the programs started, by task, effect and program; outside any effect run the task is
+/// the starting thread's name and the effect is empty.
 pub const CHILDREN_STARTED: &str = "spira_runtime_children_started";
 /// The thread CPU an effect used on its offload thread, in seconds, by task and effect.
 pub const EFFECT_CPU_SECONDS: &str = "spira_runtime_effect_cpu_seconds";
@@ -17,7 +18,7 @@ const CHILDREN_PREFIX: &str = "effect.children.";
 const EFFECT_UNIT: &str = "effect";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
-/// Metrics only, never logged: what threads outside any effect started.
+/// Metrics only, never logged: starts no effect record carries.
 const UNTALLIED_UNIT: &str = "children.untallied";
 
 pub struct OtlpSink {
@@ -62,8 +63,8 @@ impl OtlpSink {
 
     fn drain_untallied(&self) {
         let (Some(source), Some(meter)) = (self.untallied, &self.meter) else { return };
-        for ((thread, program), n) in source() {
-            let attrs = [("task".to_string(), Attr::Str(thread)), (format!("{CHILDREN_PREFIX}{program}"), Attr::Int(n as i64))];
+        for ((task, effect, program), n) in source() {
+            let attrs = [("task".to_string(), Attr::Str(task)), ("effect.kind".to_string(), Attr::Str(effect)), (format!("{CHILDREN_PREFIX}{program}"), Attr::Int(n as i64))];
             meter.pass_on(UNTALLIED_UNIT, &attrs);
         }
     }
@@ -88,8 +89,8 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
         }
     };
     if body == UNTALLIED_UNIT {
-        if let Some(Attr::Str(thread)) = find("task") {
-            push_children(thread, "");
+        if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
+            push_children(task, effect);
         }
         return;
     }
