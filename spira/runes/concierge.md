@@ -81,7 +81,9 @@ Deliveries arrive on their own, as `<channel source="plugin:spira-sub:spira-sub"
 is no reader for you to start. A value already delivered is not sent again, so read current state
 with your tools. Each line is `[sub:<id>] <topic> <fields> — <note>`, except
 `[publisher] <topic> <fields> — blinds <id> …`: a publisher those subscriptions depend on went
-(`state=gone`) or came back (`state=up`). Change what is delivered with these commands:
+(`state=gone`, said once it has stayed gone for `SPIRA_SUB_GONE_GRACE_SECS`, so a restart says
+nothing) or came back (`state=up`, said only after a `gone`). `spira-sub list` shows each
+publisher's state at once. Change what is delivered with these commands:
 
 ```
 spira-sub add <filter> [--note <text>] [--once]   watch; the current value arrives at once

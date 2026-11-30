@@ -6,6 +6,7 @@ use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ports::{Clock, VirtualClock, WallClock};
 use spira_config::process::cfg;
@@ -124,6 +125,13 @@ fn seen() -> Result<run::Seen, String> {
     Ok(run::Seen { mail_root: named("SPIRA_MAIL")?.into(), mailboxes: mail::maildir::reader_mailboxes(&named("SPIRA_MAIL_READERS")?) })
 }
 
+fn gone_grace() -> Result<Duration, String> {
+    const KEY: &str = "SPIRA_SUB_GONE_GRACE_SECS";
+    let refused = |why: String| format!("cannot resolve {KEY}: {why}");
+    let said = cfg(KEY).map_err(refused)?;
+    said.parse().map(Duration::from_secs).map_err(|e| refused(format!("{said:?} is not a number of seconds: {e}")))
+}
+
 fn serve(name: String, control_dir: PathBuf) -> u8 {
     let broker = cfg("SPIRA_RUN").and_then(|run| spira_config::broker::socket_path(&run, &cfg));
     let broker = match broker {
@@ -134,12 +142,16 @@ fn serve(name: String, control_dir: PathBuf) -> u8 {
         Ok(seen) => seen,
         Err(why) => return fail(REFUSED, &why),
     };
+    let gone_grace = match gone_grace() {
+        Ok(grace) => grace,
+        Err(why) => return fail(REFUSED, &why),
+    };
     let clock: Arc<dyn Clock> = match spira_config::vtime::override_epoch() {
         Some(secs) => Arc::new(VirtualClock::new(secs.saturating_mul(1000))),
         None => Arc::new(WallClock),
     };
     let metrics = cfg("SPIRA_METRICS_ENDPOINT").ok().map(|e| MetricsSink::for_component(Some(&e), "spira-sub"));
-    match run::run(Options { name, broker, control_dir, clock, metrics, seen }) {
+    match run::run(Options { name, broker, control_dir, clock, metrics, seen, gone_grace }) {
         Ok(()) => 0,
         Err(why) => fail(FAILED, &why),
     }

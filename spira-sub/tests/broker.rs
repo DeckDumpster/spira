@@ -38,7 +38,7 @@ impl World {
         let dir = TempDir::new("sub");
         let control = dir.join("c").display().to_string();
         let (state, projects) = (dir.join("run").display().to_string(), dir.join("projects").display().to_string());
-        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str()), ("SPIRA_RUN", state.as_str()), ("SPIRA_TOKEN_PROJECTS", projects.as_str())];
+        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str()), ("SPIRA_RUN", state.as_str()), ("SPIRA_TOKEN_PROJECTS", projects.as_str()), ("SPIRA_SUB_GONE_GRACE_SECS", "0")];
         let mut env = spira_config::process::fixture_metrics_env(&dir, metrics, &declare);
         env.push(("SPIRA_LC_BIN", stand_in_store(&dir)));
         World { dir, env }
@@ -1757,6 +1757,22 @@ fn run_is_refused_by_name_when_a_key_that_files_acked_mail_is_not_configured() {
     }
 }
 
+#[test_id(t54oq5u)]
+#[test]
+fn run_is_refused_by_name_when_the_gone_grace_is_not_configured() {
+    let broker = Broker::up();
+    let world = World::new(broker.socket());
+    let (_, toml) = world.env.iter().find(|(name, _)| *name == "SPIRA_TOML").unwrap();
+    spira_config::unset_paths_in_file(Path::new(toml), &["spira.sub_gone_grace_secs"]).unwrap();
+    // Held here, so a `run` that did not refuse exits on it instead of serving for ever.
+    std::fs::create_dir_all(world.dir.join("c")).unwrap();
+    let _held = strand::state::try_lock(&world.dir.join("c/concierge.lock")).unwrap().expect("the lock is free");
+
+    let (code, _, err) = world.call(&["run", "--as", "concierge"]);
+
+    assert!(code == Some(2) && err.contains("cannot resolve SPIRA_SUB_GONE_GRACE_SECS:"), "{code:?} {err}");
+}
+
 const READING_TOPIC: &str = "subscriber/concierge/reading";
 const FIFTEEN_MINUTES_MS: u64 = 15 * 60 * 1000;
 
@@ -1769,7 +1785,7 @@ impl World {
     /// with the test process.
     fn run_in_process(&self, broker: &Path, clock: &VirtualClock) {
         let mut watching = Subscriber::to(broker, &["subscriber/concierge"]);
-        let options = spira_sub::run::Options { name: "concierge".into(), broker: broker.to_path_buf(), control_dir: self.dir.join("c"), clock: Arc::new(clock.clone()), metrics: None, seen: spira_sub::run::Seen { mail_root: self.dir.join("mail"), mailboxes: Vec::new() } };
+        let options = spira_sub::run::Options { name: "concierge".into(), broker: broker.to_path_buf(), control_dir: self.dir.join("c"), clock: Arc::new(clock.clone()), metrics: None, seen: spira_sub::run::Seen { mail_root: self.dir.join("mail"), mailboxes: Vec::new() }, gone_grace: Duration::ZERO };
         std::thread::spawn(move || spira_sub::run::run(options));
         until(&mut watching, "up");
     }

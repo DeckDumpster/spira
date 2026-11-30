@@ -851,3 +851,4 @@ runtime_incident_drain_secs
 incident_drain_batch
 otel_collector_endpoint
 testenv_build_hang_secs
+sub_gone_grace_secs
