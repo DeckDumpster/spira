@@ -2380,3 +2380,11 @@ fn a_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     assert_eq!(again.len(), 1, "{again:?}");
     assert_eq!(subjects(&again[0]), (vec![], vec!["spira"]), "the lost set is past; the lost clear is not");
 }
+
+#[test_id(tcq3d0l)]
+#[test]
+fn every_task_owner_is_a_registered_runtime_task() {
+    for (edge, task) in TASK_OWNERS {
+        assert!(spira_runtime::tasks::all().any(|t| t.name == task), "{edge}: owner `{task}` is not a registered runtime task, so its pulse is never stamped");
+    }
+}
