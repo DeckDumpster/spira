@@ -23,7 +23,7 @@ pub use backend::{Backend, CommitNote, FamilyFile, FamilyFiles, LogEntry, Usage,
 pub use clock::MonotonicClock;
 pub use contract::{
     carries_ttl, Compare, Config, Contract, Created, Deleted, Event, Fence, ListPage, Op, Ports,
-    Request, Selector, Txn, TxnResult, Watched,
+    Request, Selector, Txn, TxnResult, Watched, WATCH_PAGE,
 };
 pub use history::History;
 pub use mem::MemBackend;

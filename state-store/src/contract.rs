@@ -26,6 +26,8 @@ pub struct Ports {
     /// How often a held watch wakes to re-read `mono`, for a clock that cannot wake it; `None`
     /// for one that moves on its own, and the watch sleeps to its deadline.
     pub watch_slice: Option<Duration>,
+    /// The most revisions one watch reads from the log before it answers.
+    pub watch_page: usize,
 }
 
 impl Ports {
@@ -34,6 +36,7 @@ impl Ports {
             mono: Arc::new(c.clone()),
             wall: Arc::new(c.clone()),
             watch_slice: Some(VIRTUAL_WATCH_SLICE),
+            watch_page: WATCH_PAGE,
         }
     }
 }
@@ -399,7 +402,7 @@ fn recorded_at(v: &Version) -> Result<Option<u64>> {
         .map_err(|e| Error::Backend(format!("undecodable value: {e}")))?;
     Ok(r.data.and_then(|d| d.at))
 }
-const WATCH_MAINS: usize = 1_000;
+pub const WATCH_PAGE: usize = 1_000;
 
 fn lock_err<T>(p: std::sync::PoisonError<T>) -> T {
     p.into_inner()
@@ -939,7 +942,7 @@ impl<B: Backend> Contract<B> {
         loop {
             let seen = *self.commits.lock().unwrap_or_else(lock_err);
             let head = self.backend.head()?;
-            let log = self.backend.log(cursor, WATCH_MAINS)?;
+            let log = self.backend.log(cursor, self.ports.watch_page)?;
             if let Some(last) = log.last() {
                 let through = last.rev.main;
                 let events: Vec<Event> = log
@@ -1975,7 +1978,7 @@ mod watch_tests {
     }
 
     fn open_on(mono: Arc<dyn Clock>) -> Contract<Counting> {
-        let ports = Ports { mono, wall: Arc::new(MonotonicClock::new()), watch_slice: None };
+        let ports = Ports { mono, wall: Arc::new(MonotonicClock::new()), watch_slice: None, watch_page: WATCH_PAGE };
         Contract::open(Counting::new(), ports, Config { min_lock_ttl_ms: 1 }).unwrap()
     }
 
