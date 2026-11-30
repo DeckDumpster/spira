@@ -20,7 +20,7 @@ pub fn tsd_keys() -> Kv {
         Ok(root) => tsd_keys_in(&root, spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), logs.as_deref(), io::now()),
         Err(_) => {
             let now = io::now().max(0) as u64;
-            tsd_keys_with(|_| None, test_summary(logs.as_deref(), now), now)
+            flow_keys(None, now, test_summary(logs.as_deref(), now))
         }
     }
 }
@@ -38,8 +38,8 @@ fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, logs: Option<&str
     })
 }
 
-fn flow_keys(stage: Option<&Aggregates>, now: u64, tests: Option<Summary>) -> Kv {
-    tsd_keys_with(
+fn flow_keys(stage: Option<&Aggregates>, now: u64, tests: Option<Tests>) -> Kv {
+    let mut out = tsd_keys_with(
         |q| {
             stage.map(|a| match q {
                 "where" => tsd::query::wip_at(&a.live, now),
@@ -48,7 +48,9 @@ fn flow_keys(stage: Option<&Aggregates>, now: u64, tests: Option<Summary>) -> Kv
         },
         tests,
         now,
-    )
+    );
+    push(&mut out, "SP_TSD_FLOW_AT", stage.map(|a| a.computed_at.to_string()).unwrap_or_else(unread));
+    out
 }
 
 thread_local! {
@@ -84,6 +86,7 @@ struct StageRows {
 struct Aggregates {
     live: Vec<LiveStage>,
     rework: Value,
+    computed_at: u64,
 }
 
 impl StageRows {
@@ -101,9 +104,9 @@ impl StageRows {
             return None;
         };
         let mut changed = full;
+        // A row that only aged out leaves the aggregates standing: the clock alone moves nothing.
         while self.rows.front().is_some_and(|r| r.ts < floor) {
             self.rows.pop_front();
-            changed = true;
         }
         let horizon = now.saturating_sub(LOOKBACK_SECS);
         for row in &fresh {
@@ -111,7 +114,7 @@ impl StageRows {
         }
         self.recent.retain(|_, ts| *ts >= horizon);
         if changed {
-            self.aggregates = Aggregates { live: tsd::query::live_stages(&self.rows), rework: tsd::query::rework_of_typed(&self.rows) };
+            self.aggregates = Aggregates { live: tsd::query::live_stages(&self.rows), rework: tsd::query::rework_of_typed(&self.rows), computed_at: now };
             self.recomputes += 1;
         }
         self.last_now = now;
@@ -177,43 +180,59 @@ thread_local! {
     static TESTS_CACHE: RefCell<HashMap<String, HeldTests>> = RefCell::default();
 }
 
-/// Bounds how long a test that has left the window stays counted.
+/// How long a held summary stands unconfirmed: the longest a record that became searchable
+/// late, stamped before the last check, stays uncounted.
 const TESTS_REREAD_SECS: u64 = 3600;
 
 struct HeldTests {
     summary: Summary,
-    read_at: u64,
+    /// Where the window of the last 72 hour read started.
+    floor: u64,
+    checked_at: u64,
 }
 
-/// The held summary while it is fresh and no result has arrived since its read, else a new one.
-/// "Arrived" goes by event time: a record searchable only after a read that is later than its
-/// stamp waits for a newer one, or for the hourly read.
-/// The entry leaves the cache first, so a failed read of either kind holds nothing.
-fn test_summary(logs: Option<&str>, now: u64) -> Option<Summary> {
+/// A summary and the time of the 72 hour read it came from.
+type Tests = (Summary, u64);
+
+const TESTS_WINDOW_SECS: u64 = TESTS_WINDOW_HOURS * 3600;
+
+/// The held summary while no result has arrived since it was last confirmed, else a new 72 hour
+/// read. "Arrived" goes by event time, so every [`TESTS_REREAD_SECS`] the held window, stretched
+/// to now, is counted too: it loses nothing to age, so a difference is a record that came late.
+/// The entry leaves the cache first, so a failed read of any kind holds nothing.
+fn test_summary(logs: Option<&str>, now: u64) -> Option<Tests> {
     let url = logs?;
     let store = Logs::new(url).ok()?;
     TESTS_CACHE.with_borrow_mut(|cache| {
-        let fresh = cache.remove(url).and_then(|held| {
-            let age = now.checked_sub(held.read_at).filter(|age| *age < TESTS_REREAD_SECS)?;
-            Some((held, age))
-        });
-        if let Some((held, age)) = fresh {
-            if !store.has_test_result(age.max(1)).ok()? {
-                return Some(cache.entry(url.to_string()).or_insert(held).summary.clone());
+        if let Some(mut held) = cache.remove(url) {
+            if let Some(age) = now.checked_sub(held.checked_at) {
+                if !store.has_test_result(age.max(1)).ok()? {
+                    let due = age >= TESTS_REREAD_SECS;
+                    if !due || store.test_summary(now.saturating_sub(held.floor)).ok()? == held.summary {
+                        if due {
+                            held.checked_at = now;
+                        }
+                        let answer = (held.summary.clone(), held.floor + TESTS_WINDOW_SECS);
+                        cache.insert(url.to_string(), held);
+                        return Some(answer);
+                    }
+                }
             }
         }
-        let summary = store.test_summary(TESTS_WINDOW_HOURS * 3600).ok()?;
-        cache.insert(url.to_string(), HeldTests { summary: summary.clone(), read_at: now });
-        Some(summary)
+        let summary = store.test_summary(TESTS_WINDOW_SECS).ok()?;
+        let floor = now.saturating_sub(TESTS_WINDOW_SECS);
+        cache.insert(url.to_string(), HeldTests { summary: summary.clone(), floor, checked_at: now });
+        Some((summary, now))
     })
 }
 
 /// `now` is the time `run`'s dwells were measured at.
-fn tsd_keys_with(run: impl Fn(&str) -> Option<Value>, tests: Option<Summary>, now: u64) -> Kv {
+fn tsd_keys_with(run: impl Fn(&str) -> Option<Value>, tests: Option<Tests>, now: u64) -> Kv {
     let mut out = Kv::new();
     push(&mut out, "SP_TSD_WHERE", rows(run("where")).and_then(|r| where_line(&r, now)).unwrap_or_else(unread));
     push(&mut out, "SP_TSD_REWORK", rows(run("rework")).and_then(|r| rework_line(&r)).unwrap_or_else(unread));
-    push(&mut out, "SP_TSD_TESTS", tests.and_then(|s| tests_line(&s)).unwrap_or_else(unread));
+    push(&mut out, "SP_TSD_TESTS", tests.as_ref().and_then(|(s, _)| tests_line(s)).unwrap_or_else(unread));
+    push(&mut out, "SP_TSD_TESTS_AT", tests.map(|(_, at)| at.to_string()).unwrap_or_else(unread));
     out
 }
 
@@ -374,16 +393,18 @@ mod tests {
 
     #[test_id(tzu180p)]
     #[test]
-    fn a_summary_an_hour_old_is_read_again_without_asking_for_new_results() {
+    fn a_summary_an_hour_unconfirmed_is_checked_over_the_held_window_extended_to_now() {
         let fake = scripted(COUNTS, SLOWEST);
         let second = second_pass(&fake, 3601);
         assert_eq!(full_queries(&second), (1, 1), "{second:?}");
-        assert_eq!(second.len(), 2, "{second:?}");
+        assert_eq!(second.len(), 3, "{second:?}");
+        assert_eq!(second[0], "_time:3601s _msg:\"test.result\" | limit 1");
+        assert!(second[1..].iter().all(|q| q.starts_with("_time:262801s ")), "{second:?}");
     }
 
     #[test_id(trdc047)]
     #[test]
-    fn reused_passes_do_not_postpone_the_hourly_read() {
+    fn reused_passes_do_not_postpone_the_hourly_check() {
         let fake = scripted(COUNTS, SLOWEST);
         let url = fake.url();
         for now in [NOW, NOW + 1800, NOW + 3599] {
@@ -393,6 +414,68 @@ mod tests {
         assert!(fake.queries().last().unwrap().starts_with("_time:3599s "), "since the full read, not the last pass");
         tests_row_at(Some(&url), NOW + 3600);
         assert_eq!(full_queries(&fake.queries()), (2, 2));
+        let sent = fake.queries().len();
+        tests_row_at(Some(&url), NOW + 3660);
+        assert_eq!(fake.queries().split_off(sent), ["_time:60s _msg:\"test.result\" | limit 1"], "since the check");
+        tests_row_at(Some(&url), NOW + 7200);
+        assert_eq!(full_queries(&fake.queries()), (3, 3));
+        assert!(fake.queries().last().unwrap().starts_with("_time:266400s "), "from the floor of the full read");
+    }
+
+    fn tests_keys_at(url: &str, now: i64) -> (String, String) {
+        let root = testkit::TempDir::new("cockpit-collect-tsd-tests-at");
+        let kv = tsd_keys_in(root.path(), None, Some(url), now);
+        (get(&kv, "SP_TSD_TESTS").to_string(), kv.iter().find(|(k, _)| k == "SP_TSD_TESTS_AT").map_or_else(String::new, |(_, v)| v.clone()))
+    }
+
+    const FEWER: &str = "{\"tests\":\"10000\",\"red\":\"3\"}\n";
+    /// The counts query of the held window extended an hour and a second.
+    const WIDENED: &str = "_time:262801s _msg:\"test.result\" test_id:* | stats count_uniq";
+
+    #[test_id(tzavtsk)]
+    #[test]
+    fn a_test_that_only_left_the_72_hour_window_does_not_move_the_headline() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let url = fake.url();
+        let first = tests_keys_at(&url, NOW);
+        fake.reanswer("count_uniq", Script { status: 200, body: FEWER.into(), hang: false });
+        fake.reanswer(WIDENED, Script { status: 200, body: COUNTS.into(), hang: false });
+        let sent = fake.queries().len();
+        assert_eq!(tests_keys_at(&url, NOW + 3601), first);
+        assert_eq!(first.1, NOW.to_string(), "stamped when the 72 h read was made");
+        let queries = fake.queries().split_off(sent);
+        assert!(queries.last().unwrap().starts_with("_time:262801s "), "{queries:?}");
+        assert!(!queries.iter().any(|q| q.starts_with("_time:259200s ")), "{queries:?}");
+    }
+
+    #[test_id(tkfsb05)]
+    #[test]
+    fn a_late_record_found_by_the_hourly_check_moves_the_headline_through_a_72_hour_read() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let url = fake.url();
+        tests_keys_at(&url, NOW);
+        fake.reanswer("count_uniq", Script { status: 200, body: FEWER.into(), hang: false });
+        let sent = fake.queries().len();
+        let (line, at) = tests_keys_at(&url, NOW + 3601);
+        assert_eq!(line, "10,000 tests  3 red  slowest a.sh::x 4.2s");
+        assert_eq!(at, (NOW + 3601).to_string());
+        let queries = fake.queries().split_off(sent);
+        let windows: Vec<&str> = queries.iter().filter(|q| q.contains("count_uniq")).map(|q| q.split_once(' ').unwrap().0).collect();
+        assert_eq!(windows, ["_time:262801s", "_time:259200s"], "{queries:?}");
+    }
+
+    #[test_id(tzvjxzi)]
+    #[test]
+    fn a_refused_hourly_check_is_a_question_mark_and_drops_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let url = fake.url();
+        tests_keys_at(&url, NOW);
+        fake.reanswer(WIDENED, Script { status: 500, body: "down".into(), hang: false });
+        assert_eq!(tests_keys_at(&url, NOW + 3601), ("?".to_string(), "?".to_string()));
+        let sent = fake.queries().len();
+        assert_ne!(tests_row_at(Some(&url), NOW + 3660), "?");
+        let third = fake.queries().split_off(sent);
+        assert_eq!((full_queries(&third), third.len()), ((1, 1), 2), "{third:?}");
     }
 
     #[test_id(twv1x1o)]
@@ -566,14 +649,28 @@ mod tests {
 
     #[test_id(tphtbcj)]
     #[test]
-    fn a_cached_row_leaves_the_window_when_it_ages_out() {
+    fn a_row_that_ages_out_moves_the_headlines_only_when_a_new_row_recomputes_them() {
         let store = spira_otel::fixture::FakeStore::start();
         push_move(&store, NOW - 719 * HOUR, "sp-a", 1, "REWORK");
         push_move(&store, NOW - HOUR, "sp-b", 1, "LANDED");
-        assert_eq!(flow(Some(store.addr()), NOW).1, "1 reopened / 1 landed  gate 1");
-        let later = flow(Some(store.addr()), NOW + 2 * HOUR);
-        assert_eq!(later.1, "0 reopened / 1 landed");
-        assert_eq!(later, full_read(store.addr(), NOW + 2 * HOUR));
+        let root = testkit::TempDir::new("cockpit-collect-tsd-aged");
+        let pass = |now: i64| tsd_keys_in(root.path(), Some(store.addr()), None, now);
+        let first = pass(NOW);
+        assert_eq!(get(&first, "SP_TSD_REWORK"), "1 reopened / 1 landed  gate 1");
+        let later = pass(NOW + 2 * HOUR);
+        assert_eq!(get(&later, "SP_TSD_REWORK"), get(&first, "SP_TSD_REWORK"));
+        assert_eq!(later, first);
+        assert_eq!(get(&first, "SP_TSD_FLOW_AT"), NOW.to_string());
+        for stamp in ["SP_TSD_FLOW_AT", "SP_TSD_TESTS_AT"] {
+            assert!(crate::probes::COMPUTED_AT_KEYS.contains(&stamp), "else {stamp} alone republishes the tier");
+        }
+
+        push_move(&store, NOW + 2 * HOUR + 30, "sp-c", 1, "LANDED");
+        let moved = pass(NOW + 2 * HOUR + 60);
+        assert_eq!(get(&moved, "SP_TSD_REWORK"), "0 reopened / 2 landed");
+        assert_eq!(get(&moved, "SP_TSD_FLOW_AT"), (NOW + 2 * HOUR + 60).to_string());
+        let rows = (get(&moved, "SP_TSD_WHERE").to_string(), get(&moved, "SP_TSD_REWORK").to_string());
+        assert_eq!((shown(&rows.0, NOW + 2 * HOUR + 60), rows.1), full_read(store.addr(), NOW + 2 * HOUR + 60));
     }
 
     fn stage_value(at: i64, key: &str, seq: i64, to: &str) -> Value {
@@ -625,9 +722,9 @@ mod tests {
         assert_eq!((cache.converted, cache.recomputes), first, "dwell advances without either");
     }
 
-    #[test_id(tg6yzrk)]
+    #[test_id(thvgm9b)]
     #[test]
-    fn a_new_row_and_an_aged_out_row_each_recompute_once_and_match_a_full_read() {
+    fn a_new_row_recomputes_once_and_an_aged_out_row_alone_recomputes_nothing() {
         let mut stored = vec![stage_value(NOW - 719 * HOUR, "sp-a", 1, "REWORK"), stage_value(NOW - 600, "sp-b", 1, "WORKING")];
         let mut cache = StageRows::default();
         headlines(&mut cache, NOW, from_on(&stored));
@@ -639,13 +736,19 @@ mod tests {
         assert_eq!(grown, headlines(&mut StageRows::default(), NOW + 60, from_on(&stored)));
 
         let aged = headlines(&mut cache, NOW + 2 * HOUR, from_on(&stored));
-        assert_eq!((cache.converted, cache.recomputes), (3, 3));
-        assert_eq!(aged, headlines(&mut StageRows::default(), NOW + 2 * HOUR, from_on(&stored)));
-        assert_eq!(aged, ("WORKING 1 (2h)".to_string(), "0 reopened / 1 landed".to_string()));
+        assert_eq!((cache.converted, cache.recomputes, cache.rows.len()), (3, 2, 2));
+        assert_eq!(aged.1, grown.1);
 
         // sp-c arrived late and is older than sp-b: it must still be the first of the two to age out.
         let late = NOW - 1200 + WINDOW + 1;
-        assert_eq!(headlines(&mut cache, late, from_on(&stored)).1, "0 reopened / 0 landed");
+        headlines(&mut cache, late, from_on(&stored));
+        assert_eq!(cache.rows.iter().map(|r| r.ts).collect::<Vec<_>>(), [(NOW - 600) as u64]);
+
+        stored.push(stage_value(late, "sp-d", 1, "READY"));
+        let recomputed = headlines(&mut cache, late + 1, from_on(&stored));
+        assert_eq!(cache.recomputes, 3);
+        assert_eq!(recomputed, headlines(&mut StageRows::default(), late + 1, from_on(&stored)));
+        assert_eq!(recomputed.1, "0 reopened / 0 landed");
     }
 
     #[test_id(tn37w6q)]
