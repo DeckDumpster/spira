@@ -95,6 +95,9 @@ struct Store {
     beads: usize,
     retitled: Vec<(String, String)>,
     moved: Vec<(String, String)>,
+    /// Ids with no content row, and ids with no lifecycle row: a read by id leaves them out.
+    gone: Vec<String>,
+    stateless: Vec<String>,
     head: u64,
 }
 
@@ -123,20 +126,20 @@ impl spira_store::lc_call::Transport for Store {
     fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
         self.calls.lock().unwrap().push(argv.to_vec());
         let out = match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            ["list", "--bare", "--ids", ids] => format!("[{}]", ids.split(',').map(|i| self.state(i)).collect::<Vec<_>>().join(",")),
+            ["list", "--bare", "--ids", ids] => format!("[{}]", ids.split(',').filter(|i| !self.stateless.iter().any(|s| s == i)).map(|i| self.state(i)).collect::<Vec<_>>().join(",")),
             ["list", "--bare", rest @ ..] => {
                 let (after, limit) = match rest {
                     ["--after", a, "--limit", l] => (Some(*a), l.parse::<usize>().unwrap()),
                     ["--limit", l] => (None, l.parse::<usize>().unwrap()),
                     other => panic!("unexpected list args {other:?}"),
                 };
-                let rows: Vec<String> = (0..self.beads).map(|n| format!("sp-{n:05}")).filter(|id| after.is_none_or(|a| id.as_str() > a)).take(limit).map(|id| self.state(&id)).collect();
+                let rows: Vec<String> = (0..self.beads).map(|n| format!("sp-{n:05}")).filter(|id| after.is_none_or(|a| id.as_str() > a) && !self.stateless.contains(id)).take(limit).map(|id| self.state(&id)).collect();
                 format!("[{}]", rows.join(","))
             }
             ["event-seq", "--head"] => format!("{{\"seq\":{},\"keys\":[]}}", self.head),
             ["event-seq", "--since", _] => serde_json::json!({"seq": self.head, "keys": self.moved.iter().map(|(i, _)| i).collect::<Vec<_>>()}).to_string(),
             ["content", "list", "--changed-after", _, "--brief", "--all", "--limit", "0", "--json"] => format!("[{}]", self.retitled.iter().map(|(i, _)| self.row(i)).collect::<Vec<_>>().join(",")),
-            ["content", "list", "--id", ids, "--all", "--limit", "0", "--json"] => format!("[{}]", ids.split(',').map(|i| self.row(i)).collect::<Vec<_>>().join(",")),
+            ["content", "list", "--id", ids, "--all", "--limit", "0", "--json"] => format!("[{}]", ids.split(',').filter(|i| !self.gone.iter().any(|g| g == i)).map(|i| self.row(i)).collect::<Vec<_>>().join(",")),
             ["content", "memories", ..] => "{}".into(),
             _ => String::new(),
         };
@@ -263,7 +266,7 @@ fn written_but_uncommitted() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&written_but_uncommitted(), task::NAME);
-    for key in ["phase", "sha", "refused", "seq", "changed_after", "next_seq", "next_changed_after"] {
+    for key in ["phase", "sha", "refused", "seq", "changed_after", "mirror_sha", "next_seq", "next_changed_after"] {
         assert!(rows.iter().any(|k| k == key), "{key} in {rows:?}");
     }
 }
@@ -456,10 +459,14 @@ fn a_refused_render_and_an_unchanged_passs_touch_each_drop_the_held_render() {
 /// A wiki whose mirror the full read of `store` wrote.
 fn fully_mirrored(tag: &str, store: Store) -> testkit::TempDir {
     let wiki = testkit::TempDir::new(tag);
-    let (store, held) = (std::sync::Arc::new(store), ExportRender::default());
-    let snap = probe_of(&store, &wiki, &held, "");
-    task::write(&lc_double(), wiki.path().to_str().unwrap(), &held, &snap.render_sha, 0).unwrap();
+    remirror(&wiki, store);
     wiki
+}
+
+fn remirror(wiki: &testkit::TempDir, store: Store) {
+    let held = ExportRender::default();
+    let snap = probe_of(&std::sync::Arc::new(store), wiki, &held, "");
+    task::write(&lc_double(), wiki.path().to_str().unwrap(), &held, &snap.render_sha, 0).unwrap();
 }
 
 const CURSOR: &str = r#"{"seq":5,"changed_after":"2026-01-02T03:04:05Z"}"#;
@@ -565,6 +572,7 @@ fn a_cursor_over_a_mirror_that_cannot_carry_it_reads_everything() {
         let store = std::sync::Arc::new(Store { head, ..Store::new(3) });
         let snap = probe_of(&store, &wiki, &held, CURSOR);
         assert_eq!((snap.render_beads, snap.seq), (3, Some(head)), "{:?}", store.calls());
+        assert!(snap.full_read.is_some(), "the answer says why it read everything");
         assert!(!asked(&store.calls(), &["list", "--bare", "--limit"]).is_empty(), "{:?}", store.calls());
     }
 }
@@ -628,8 +636,49 @@ fn the_next_probe_is_sent_the_committed_cursors_and_a_failed_probe_keeps_them() 
     assert_eq!(sent.len(), 3, "{sent:?}");
     assert_eq!(sent[0], "");
     let parsed: serde_json::Value = serde_json::from_str(&sent[1]).unwrap();
-    assert_eq!(parsed, serde_json::json!({"seq": 9, "changed_after": "2026-01-02T00:00:00Z"}));
+    assert_eq!(parsed, serde_json::json!({"seq": 9, "changed_after": "2026-01-02T00:00:00Z", "mirrors": [first.render_sha]}));
     assert_eq!(sent[2], sent[1]);
     let carry = t::recorded::<H>(&r).unwrap();
     assert_eq!((carry.seq, carry.changed_after), (first.seq, first.changed_after));
+}
+
+#[test_id(t2brh8l)]
+#[test]
+fn a_cursor_is_used_only_over_the_mirror_it_was_committed_with() {
+    let wiki = fully_mirrored("export-beads-restored", Store::new(3));
+    let on_disk = task::sha_hex(mirror_of(&wiki).as_bytes());
+    for (mirrors, why) in [(vec![on_disk.clone()], None), (vec!["another".to_string(), on_disk], None), (vec!["a newer render".to_string()], Some("mirror-moved"))] {
+        let store = std::sync::Arc::new(Store::new(3));
+        let input = serde_json::json!({"seq": 5, "changed_after": "2026-01-02T03:04:05Z", "mirrors": mirrors}).to_string();
+        let snap = probe_of(&store, &wiki, &ExportRender::default(), &input);
+        assert_eq!(snap.full_read.as_deref(), why, "{:?}", store.calls());
+    }
+}
+
+#[test_id(tmmrmfq)]
+#[test]
+fn a_bead_or_a_row_asked_for_and_not_answered_leaves_the_mirror_as_a_full_read_would() {
+    let id = || vec!["sp-00001".to_string()];
+    let moved = || vec![("sp-00001".to_string(), "OPEN".to_string())];
+    for (gone, stateless) in [(id(), vec![]), (vec![], id())] {
+        let wiki = fully_mirrored("export-beads-unanswered", Store::new(3));
+        let store = |moved| std::sync::Arc::new(Store { moved, gone: gone.clone(), stateless: stateless.clone(), retitled: vec![("sp-00001".into(), "bead sp-00001".into())], ..Store::new(3) });
+        let incremental = probe_of(&store(moved()), &wiki, &ExportRender::default(), CURSOR);
+        // The full read still finds a row-less bead through its mirrored id.
+        let full = probe_of(&store(vec![]), &wiki, &ExportRender::default(), "");
+        assert_eq!(incremental.render_sha, full.render_sha);
+        assert_ne!(incremental.render_sha, incremental.mirror_bytes_sha);
+    }
+}
+
+#[test_id(t46667v)]
+#[test]
+fn a_changed_bead_mirrored_before_its_row_was_born_gets_its_state_though_no_event_names_it() {
+    let wiki = fully_mirrored("export-beads-born-late", Store::new(3));
+    remirror(&wiki, Store { stateless: vec!["sp-00001".into()], ..Store::new(3) });
+    assert!(mirror_of(&wiki).lines().any(|l| l.contains("sp-00001") && l.contains("\"lifecycle_state\":\"\"")));
+    let store = std::sync::Arc::new(Store { retitled: vec![("sp-00001".into(), "bead sp-00001".into())], ..Store::new(3) });
+    let snap = probe_of(&store, &wiki, &ExportRender::default(), CURSOR);
+    let full = probe_of(&std::sync::Arc::new(Store::new(3)), &wiki, &ExportRender::default(), "");
+    assert_eq!((snap.render_sha, snap.lifecycle_read), (full.render_sha, 1), "{:?}", store.calls());
 }
