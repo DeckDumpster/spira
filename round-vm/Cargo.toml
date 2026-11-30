@@ -12,11 +12,6 @@ name = "round-vm"
 path = "src/main.rs"
 test = false
 
-[[bin]]
-name = "round-vm-stub-pve"
-path = "src/bin/round-vm-stub-pve.rs"
-test = false
-
 [[test]]
 name = "image_preflight"
 path = "tests/image_preflight.rs"

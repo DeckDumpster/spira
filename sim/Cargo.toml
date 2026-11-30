@@ -10,11 +10,6 @@ name = "sim"
 path = "src/lib.rs"
 
 [[bin]]
-name = "sim-fit"
-path = "src/bin/sim-fit.rs"
-test = false
-
-[[bin]]
 name = "sim-replay"
 path = "src/bin/sim-replay.rs"
 test = false

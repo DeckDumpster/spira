@@ -348,7 +348,7 @@ line. They are inside `ran`, so a gate phase that outran its runner's wall shows
 it was waiting. Under a budget the container-slot wait is bounded to half of what is left of
 the setup share (`testenv container up --queue-timeout`); past it the runner ends
 `VERDICT FAULT reason=queue` and the gate answers `NO_VERDICT reason=queue` — no base trial,
-never the branch's red. intent-report prints the median/p90 wait.
+never the branch's red.
 
 ## Composition (sp-2ghui)
 
@@ -569,7 +569,6 @@ stays the first run's wall; the Grafana panel "Gate test reruns by result (1d)" 
   composition, or the touched set or workspace graph could not be read). Under
   `gate_mode = suites` that costs one `git diff --raw` and one `cargo metadata --no-deps`; under
   unit mode it reuses the composition. Best-effort: a failed append never changes a verdict.
-  `intent-report` (its own crate) reads it.
 
 ## Re-entry check (sp-p3srm)
 
