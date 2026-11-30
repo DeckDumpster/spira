@@ -1251,7 +1251,7 @@ impl World {
             stamp_waiting(landings, waiting);
             let stalled = landings.iter().filter(|l| waited_s(l, now * 1000).is_some_and(|w| w >= stall_s));
             let Some(bead) = stalled.filter_map(|l| l.oldest.as_ref()).map(|o| o.bead.clone()).find(|b| !dated.contains(b)) else { return Ok(()) };
-            let history = self.lc_named(&["history", &bead, "--machine", "bead"])?;
+            let history = self.lc_named(&["history", &bead, "--machine", "bead"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
             let released = hold_released_at(&history).map_err(|e| format!("history {bead}: {e}"))?;
             if let Some(row) = waiting.iter_mut().find(|r| r["bead_id"] == bead.as_str()) {
                 row["since"] = as_u64(&row["since"]).max(released).into();
