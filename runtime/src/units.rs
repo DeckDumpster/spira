@@ -509,6 +509,17 @@ pub trait UnitCompletions: Send + Sync {
     }
 }
 
+/// Whether the manager has said that a unit changed. Draining consumes the connection's signals,
+/// so a backend drained through this face has no ends left for [`UnitCompletions`].
+pub trait UnitChanges: Send + Sync {
+    /// Also subscribes to unit-file changes and manager reloads; how to wait for the next signal.
+    fn follow_changes(&self) -> Result<Wake>;
+
+    /// Drains the signals held now, reading no unit: true when one reports a change. A service or
+    /// timer saying what it last said is none: loading any unit makes the manager say it again.
+    fn drain_changes(&self) -> Result<bool>;
+}
+
 /// fnmatch over a unit name: `*`, `?` and `[...]` classes (with `!` or `^` and ranges), as
 /// systemd's unit patterns read them.
 pub fn glob_match(pat: &str, name: &str) -> bool {
@@ -1746,6 +1757,36 @@ mod systemd {
     /// How many just-closed units are remembered against a late `JobRemoved`.
     const CLOSED_CAP: usize = 256;
 
+    /// The manager's signals that unit files changed or were reread.
+    const FILE_RULES: [&str; 2] = [
+        "type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.systemd1.Manager',member='UnitFilesChanged',path='/org/freedesktop/systemd1'",
+        "type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.systemd1.Manager',member='Reloading',path='/org/freedesktop/systemd1'",
+    ];
+    /// How many (unit, interface) reports are remembered; forgetting one costs one repeat read as a change.
+    const SAID_CAP: usize = 4096;
+
+    /// What each (unit object path, interface) last reported.
+    type Said = BTreeMap<(String, String), Vec<Val>>;
+
+    fn service_or_timer(name: &str) -> bool {
+        name.ends_with(".service") || name.ends_with(".timer")
+    }
+
+    /// Whether a PropertiesChanged signal says something its unit had not already said.
+    fn news(said: &mut Said, m: &Msg) -> bool {
+        let Some(path) = m.path.as_deref().filter(|p| unit_run::watch::unit_name(p).is_some_and(|n| service_or_timer(&n))) else { return false };
+        let Some(iface) = m.body.first().and_then(Val::as_str) else { return false };
+        let key = (path.to_string(), iface.to_string());
+        if said.get(&key).is_some_and(|last| last[..] == m.body[1..]) {
+            return false;
+        }
+        if said.len() >= SAID_CAP {
+            said.clear();
+        }
+        said.insert(key, m.body[1..].to_vec());
+        true
+    }
+
     pub struct SystemdUnits<B: Bus> {
         bus: Mutex<B>,
         clock: Arc<dyn Clock>,
@@ -1756,6 +1797,7 @@ mod systemd {
         /// A scope run's capture files, by unit name.
         scopes: Mutex<BTreeMap<String, (PathBuf, PathBuf)>>,
         pending: Arc<tokio::sync::Notify>,
+        said: Mutex<Said>,
     }
 
     fn fault(e: String) -> RuntimeError {
@@ -1806,7 +1848,7 @@ mod systemd {
             bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[]).map_err(fault)?;
             let since_us = clock.now_ms().saturating_mul(1000);
             let capture_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("spira-units"));
-            Ok(SystemdUnits { bus: Mutex::new(bus), clock, tracker: Mutex::new(Tracker::new(since_us)), capture_dir, seen: Mutex::default(), scopes: Mutex::default(), pending: Arc::default() })
+            Ok(SystemdUnits { bus: Mutex::new(bus), clock, tracker: Mutex::new(Tracker::new(since_us)), capture_dir, seen: Mutex::default(), scopes: Mutex::default(), pending: Arc::default(), said: Mutex::default() })
         }
 
         /// Where a scope run's stdout and stderr files go; `$XDG_RUNTIME_DIR/spira-units` unless
@@ -2118,6 +2160,37 @@ mod systemd {
         Some((m.path.clone()?, m.body.first()?.as_str()?.to_string(), m.body.get(1)?.dict()))
     }
 
+    impl<B: Bus> UnitChanges for SystemdUnits<B> {
+        fn follow_changes(&self) -> Result<Wake> {
+            for rule in FILE_RULES {
+                lock(&self.bus).call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", &[s(rule)]).map_err(fault)?;
+            }
+            self.wake()?.ok_or_else(|| fault("no wake for the bus connection".into()))
+        }
+
+        fn drain_changes(&self) -> Result<bool> {
+            let mut bus = lock(&self.bus);
+            let mut said = lock(&self.said);
+            let mut changed = false;
+            while let Some(m) = bus.next_signal(Duration::ZERO).map_err(fault)? {
+                changed |= match m.member.as_deref() {
+                    Some("NameOwnerChanged") => {
+                        if m.body.get(2).and_then(Val::as_str).is_some_and(|new| !new.is_empty()) {
+                            bus.call(MANAGER, ROOT, MANAGER_IFACE, "Subscribe", &[]).map_err(fault)?;
+                        }
+                        said.clear();
+                        true
+                    }
+                    Some("UnitFilesChanged" | "Reloading") => true,
+                    Some("JobRemoved") => m.body.get(2).and_then(Val::as_str).is_some_and(service_or_timer),
+                    Some("PropertiesChanged") => news(&mut said, &m),
+                    _ => false,
+                };
+            }
+            Ok(changed)
+        }
+    }
+
     impl<B: Bus> UnitCompletions for SystemdUnits<B> {
         fn wake(&self) -> Result<Option<Wake>> {
             let mut bus = lock(&self.bus);
@@ -2184,6 +2257,10 @@ mod systemd {
         }
     }
 }
+
+/// The user manager over the session bus.
+#[cfg(target_os = "linux")]
+pub type SessionUnits = SystemdUnits<unit_run::dbus::Conn>;
 
 // ---------------------------------------------------------------------------------------------
 // Selection by config: the double other crates' tests run against.
@@ -3331,6 +3408,46 @@ mod tests {
         fn job_removed(unit: &str, result: &str) -> Msg {
             let body = vec![Val::U(5), Val::S("/org/freedesktop/systemd1/job/5".into()), Val::S(unit.into()), Val::S(result.into())];
             Msg { kind: unit_run::dbus::SIGNAL, serial: 2, reply_serial: None, path: Some("/org/freedesktop/systemd1".into()), interface: Some("org.freedesktop.systemd1.Manager".into()), member: Some("JobRemoved".into()), error: None, body }
+        }
+
+        fn manager_signal(member: &str) -> Msg {
+            Msg { kind: unit_run::dbus::SIGNAL, serial: 3, reply_serial: None, path: Some("/org/freedesktop/systemd1".into()), interface: Some("org.freedesktop.systemd1.Manager".into()), member: Some(member.into()), error: None, body: vec![] }
+        }
+
+        #[test_id(tmdw3wm)]
+        #[test]
+        fn a_change_is_a_service_or_timer_saying_something_new_and_no_unit_is_read() {
+            let f = Fake::default();
+            let u = f.units();
+            u.follow_changes().unwrap();
+            assert!(f.calls().iter().filter(|c| c.starts_with("AddMatch")).any(|c| c.contains("member='UnitFilesChanged'")));
+            assert!(f.calls().iter().any(|c| c.starts_with("AddMatch") && c.contains("member='Reloading'")));
+            let calls = f.calls().len();
+            let said = |name: &str, state: &str| changed(&unit_run::dbus::unit_object_path(name), d(&[("ActiveState", Val::S(state.into()))]));
+            let drain = |m: Msg| {
+                f.signal(m);
+                u.drain_changes().unwrap()
+            };
+            assert!(!u.drain_changes().unwrap(), "no signal, no change");
+            assert!(drain(said("a.service", "active")));
+            assert!(!drain(said("a.service", "active")), "the same state said again");
+            assert!(drain(said("a.service", "inactive")));
+            assert!(drain(said("a.timer", "active")));
+            for other in ["basic.target", "app.slice", "-.mount"] {
+                assert!(!drain(said(other, "active")), "{other} is on no units page");
+            }
+            assert!(drain(job_removed("a.service", "done")));
+            assert!(!drain(job_removed("home.mount", "done")));
+            assert!(drain(manager_signal("UnitFilesChanged")));
+            assert!(drain(manager_signal("Reloading")));
+            assert_eq!(f.calls().len(), calls, "draining reads no unit");
+
+            let owner = |new: &str| Msg { body: vec![Val::S("org.freedesktop.systemd1".into()), Val::S(":1.1".into()), Val::S(new.into())], ..manager_signal("NameOwnerChanged") };
+            assert!(drain(owner("")), "a manager going away is a change");
+            assert_eq!(f.calls().len(), calls, "nobody to subscribe to");
+            assert!(drain(owner(":1.2")));
+            assert!(f.calls()[calls..].iter().any(|c| c.starts_with("Subscribe ")), "a new manager is subscribed to");
+            assert!(drain(said("a.timer", "active")), "what the old manager said is forgotten");
         }
 
         #[test_id(t1bykwr)]

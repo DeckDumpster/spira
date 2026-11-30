@@ -415,6 +415,9 @@ fn below(p: &Page) -> String {
         b.push_str(&fold("p95", false, &format!("<span class=\"n red\">{}</span><span class=k>past p95</span><a class=\"small dim\" href=\"/stuck\">stuck ›</a>", past.len()), &rows));
     }
     if let UnitsState::Held { snap: u, age_s, stale } = p.units {
+        if let Some(why) = u.errors.iter().find(|e| e.starts_with(units::NOT_FOLLOWING)) {
+            b.push_str(&plain(&format!("<span class=\"n dim\">?</span><span class=k>units</span><span class=\"small red\">{}</span>", esc(why))));
+        }
         let mut bad: Vec<&units::Row> = u.rows.iter().filter(|r| r.kind != "system" && matches!(r.verdict, units::Verdict::Failing | units::Verdict::Late)).collect();
         bad.sort_by(|a, b| (a.verdict as u8, &a.unit).cmp(&(b.verdict as u8, &b.unit)));
         if !bad.is_empty() {
