@@ -2506,3 +2506,61 @@ fn a_line_the_append_failed_to_write_is_asked_for_again() {
     r.advance(300_000).unwrap();
     assert_eq!(table_lines(&r).len(), 2, "{:?}", log_lines(&r));
 }
+
+#[test_id(tbbufc2)]
+#[test]
+fn a_row_the_clock_alone_takes_over_its_bound_logs_one_line() {
+    let mut s = healthy(T0);
+    s.beads.retain(|b| b.id == "sp-w3");
+    let mut r = standing_rig(Arc::new(Mutex::new(s)));
+    r.advance(15 * MIN * 1000).unwrap();
+    assert_eq!(table_lines(&r).len(), 1, "{:?}", log_lines(&r));
+    r.advance(30 * MIN * 1000).unwrap();
+    assert_eq!(table_lines(&r).len(), 2, "{:?}", log_lines(&r));
+    assert!(lines(&r).iter().any(|l| l.starts_with("OVER WORKING")), "{:?}", lines(&r));
+}
+
+#[test_id(tahw3mm)]
+#[test]
+fn a_new_activation_wait_or_undated_ask_text_each_logs_a_line() {
+    let mut s = healthy(T0);
+    let mut waiting = behind_bead("sp-p1", "SUBMITTED", T0 + HOUR);
+    waiting.pr.as_mut().unwrap().behind.as_mut().unwrap().number = 7;
+    let mut undatable = bead("sp-old", "spira", "REWORK", T0);
+    undatable.ask_held = true;
+    undatable.cannot_tell = Some("cannot tell: first".into());
+    s.beads = vec![waiting, undatable];
+    let logs = |acts: &[runtime::event::EffectSpec]| acts.iter().filter(|a| a.name == LOG_APPEND).count();
+    let (mut carry, first) = decide(&Carry::default(), &s, T0 * 1000, &config());
+    assert_eq!(logs(&first), 1, "{first:?}");
+    let changes: [fn(&mut Snapshot); 3] = [
+        |s| *s.activated_at.as_mut().unwrap() += 1,
+        |s| s.beads[0].pr.as_mut().unwrap().behind.as_mut().unwrap().number = 8,
+        |s| s.beads[1].cannot_tell = Some("cannot tell: second".into()),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        change(&mut s);
+        let at = T0 + 60 * (i as u64 + 1);
+        let (next, acts) = decide(&carry, &s, at * 1000, &config());
+        assert_eq!(logs(&acts), 1, "change {i}: {acts:?}");
+        let (settled, again) = decide(&next, &s, (at + 1) * 1000, &config());
+        assert_eq!(logs(&again), 0, "change {i} settled: {again:?}");
+        carry = settled;
+    }
+}
+
+#[test_id(tjs1s6d)]
+#[test]
+fn a_restart_after_events_left_the_dwell_window_logs_nothing() {
+    let mut quiet = healthy(T0);
+    quiet.beads.clear();
+    let w = Arc::new(Mutex::new(quiet));
+    let mut r = standing_rig(w.clone());
+    w.lock().unwrap().last.clear();
+    r.reopen(registration()).unwrap();
+    let seen = log_lines(&r).len();
+    let (_, stream, kind) = WatchTransitions::boot();
+    r.tick(stream, kind).unwrap();
+    r.advance(300_000).unwrap();
+    assert_eq!(log_lines(&r).len(), seen, "{:?}", log_lines(&r));
+}
