@@ -1529,6 +1529,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "spira-test-id",
+ "system-paths",
  "testkit",
 ]
 

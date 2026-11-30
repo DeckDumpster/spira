@@ -73,7 +73,8 @@ pub fn thread_cpu_us() -> Option<u64> {
 pub fn thread_read_calls() -> Option<u64> {
     // One read takes the whole file, so a sample adds exactly one call to the next.
     let mut buf = [0u8; 512];
-    let n = std::fs::File::open("/proc/thread-self/io").ok()?.read(&mut buf).ok()?;
+    let io = Path::new(system_paths::PROC).join("thread-self/io");
+    let n = std::fs::File::open(io).ok()?.read(&mut buf).ok()?;
     std::str::from_utf8(&buf[..n]).ok()?.lines().find_map(|l| l.strip_prefix("syscr: "))?.parse().ok()
 }
 

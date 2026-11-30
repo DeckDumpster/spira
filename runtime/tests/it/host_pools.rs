@@ -297,7 +297,7 @@ impl EffectRunner for ReadsOnBothThreads {
     fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
         fn reads() -> Result<(), String> {
             for _ in 0..READS {
-                std::fs::read("/proc/version").map_err(|e| e.to_string())?;
+                std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).map_err(|e| e.to_string())?;
             }
             Ok(())
         }
