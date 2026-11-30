@@ -34,6 +34,8 @@ const UTF8MB4_GENERAL_CI: u8 = 45;
 
 pub struct Wire {
     stream: TcpStream,
+    /// The socket limit the connection was made with.
+    io: Duration,
     last_used: Instant,
 }
 
@@ -61,9 +63,15 @@ impl Wire {
         stream.set_read_timeout(Some(io)).map_err(cannot)?;
         stream.set_write_timeout(Some(io)).map_err(cannot)?;
         let _ = stream.set_nodelay(true);
-        let mut wire = Wire { stream, last_used: Instant::now() };
+        let mut wire = Wire { stream, io, last_used: Instant::now() };
         wire.handshake(user, password, database)?;
         Ok(wire)
+    }
+
+    /// Reads fail once the server is silent for `left`, never for longer than the connection's own limit.
+    pub fn limit(&mut self, left: Option<Duration>) -> bool {
+        let within = left.map_or(self.io, |left| left.min(self.io)).max(Duration::from_millis(1));
+        self.stream.set_read_timeout(Some(within)).is_ok()
     }
 
     pub fn idle_too_long(&self) -> bool {

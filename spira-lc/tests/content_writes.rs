@@ -1222,6 +1222,40 @@ fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_an
     assert_eq!(tables.into_iter().collect::<Vec<_>>(), ["comments", "events", "issues"]);
 }
 
+#[test_id(tenai7j)]
+#[test]
+fn a_read_after_cut_reads_is_answered_because_their_statements_ended_with_them() {
+    // Some hold a session at the cut and the rest are waiting for one.
+    const TWICE_THE_READER_SESSIONS: usize = 8;
+    let Some(store) = Store::up() else { return };
+    let digits = "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+    store.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) SELECT CONCAT('sp-s', x), 't', REPEAT('a', 60000), '', '', 'zz' FROM (SELECT a.n + 10 * b.n + 100 * c.n AS x FROM {digits} a, {digits} b, {digits} c) q"));
+    let bead = store.create_bead();
+    let mut lc = Lc::new(&store, "cut", "");
+    provision(&lc);
+    lc.serve();
+    let (rc, out) = lc.settled(&["content", "label", "list", &bead, "--json"], None);
+    assert_eq!(rc, 0, "the quick read is answered on an idle store: {out}");
+    // Every word is found only in the last column searched, so each is looked for in every long text before it.
+    let slow = vec!["zz"; 600].join(" ");
+    std::thread::scope(|s| {
+        let reads: Vec<_> = (0..TWICE_THE_READER_SESSIONS).map(|_| s.spawn(|| lc.run(&["content", "search", &slow, "--all", "--json"], None))).collect();
+        for read in reads {
+            let (rc, out) = read.join().unwrap();
+            assert!(rc == 2 && out.contains("deadline"), "a slow read is cut: {rc} {out}");
+        }
+    });
+    let (rc, out) = lc.run(&["content", "label", "list", &bead, "--json"], None);
+    assert_eq!(rc, 0, "the next read waited behind the cut ones: {out}");
+    let running = || store.dolt_sql("SHOW PROCESSLIST", &["-r", "csv"]).matches("LOCATE(").count();
+    let mut polls = 0;
+    while running() > 0 {
+        polls += 1;
+        assert!(polls < 100, "a cut read's statement is still running on the server");
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the process list, the signal waited on
+    }
+}
+
 #[test_id(tu3jyzu)]
 #[test]
 fn a_planning_write_moves_the_kv_watermark_in_sql_and_starts_no_bd_kv() {

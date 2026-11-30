@@ -1330,7 +1330,8 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             let holder_verb = verb.clone();
             let began = Arc::clone(&started_work);
             let limit = request_deadline(&argv, &door.deadlines);
-            let ledgered = req.request_id.clone().filter(|_| !spira_store::lc_call::is_read(&argv));
+            let read = spira_store::lc_call::is_read(&argv);
+            let ledgered = req.request_id.clone().filter(|_| !read);
             let request_id = req.request_id;
             let req = Request { argv, stdin: req.stdin, caller: req.caller, task: None, request_id: request_id.clone() };
             let worker_rec = Arc::clone(&recorder);
@@ -1343,6 +1344,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
                 crate::slow::set_verb(&holder_verb);
                 crate::slow::set_caller(&who);
                 let _deadline = bind_deadline(received, limit);
+                let _abandon = read.then(|| crate::db::abandon_reads_scoped(received + limit));
                 let _request = crate::control::served::client_request_scoped(request_id);
                 let verb = holder_verb.clone();
                 let ans = work(req);

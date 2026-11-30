@@ -4,6 +4,7 @@
 //! lifecycle machine itself never touches this: it lives in the control store.
 
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -28,6 +29,37 @@ pub const READER_SESSIONS: usize = 4;
 /// A connect that fails is retried this many times in all: nothing has been sent, so a
 /// retry cannot double a write.
 const CONNECT_ATTEMPTS: u32 = 3;
+
+thread_local! {
+    static ABANDON_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Puts back the thread's earlier bound when dropped.
+pub struct AbandonScope(Option<Instant>);
+
+impl Drop for AbandonScope {
+    fn drop(&mut self) {
+        ABANDON_AT.with(|a| a.set(self.0));
+    }
+}
+
+/// For a read request, whose answer nobody takes after `at`: from then a statement this thread
+/// has not started never starts, and a running one loses its session, which ends it on the
+/// server. Never for a write: a script cut mid-commit may or may not have applied.
+pub fn abandon_reads_scoped(at: Instant) -> AbandonScope {
+    AbandonScope(ABANDON_AT.with(|a| a.replace(Some(at))))
+}
+
+fn abandoned() -> ScriptFailure {
+    ScriptFailure::CannotTell(DEADLINE_MESSAGE.to_string())
+}
+
+/// What is left before `until`; `Err` once nothing is.
+fn left_before(until: Option<Instant>) -> Result<Option<Duration>, ScriptFailure> {
+    let Some(until) = until else { return Ok(None) };
+    let left = until.saturating_duration_since(Instant::now()); // clock-safe: the request deadline is a monotonic instant the server sets
+    if left.is_zero() { Err(abandoned()) } else { Ok(Some(left)) }
+}
 
 /// The server answered and said no (no such database, bad credentials): asking again, after a
 /// backoff, gets the same answer.
@@ -211,6 +243,8 @@ impl Conn {
 /// What a pooled session does: `Wire` over the socket, a double in tests.
 pub(crate) trait Session {
     fn exec(&mut self, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure>;
+    /// The next `exec` fails once the server is silent for `left`, or for the connection's own limit if that is sooner.
+    fn limit(&mut self, left: Option<Duration>) -> bool;
     fn idle_too_long(&self) -> bool;
     fn ping(&mut self) -> bool;
 }
@@ -218,6 +252,9 @@ pub(crate) trait Session {
 impl Session for Wire {
     fn exec(&mut self, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
         Wire::exec(self, script)
+    }
+    fn limit(&mut self, left: Option<Duration>) -> bool {
+        Wire::limit(self, left)
     }
     fn idle_too_long(&self) -> bool {
         Wire::idle_too_long(self)
@@ -244,15 +281,25 @@ impl<S: Session> Sessions<S> {
         Sessions { cap, pool: Mutex::new(Pool { idle: Vec::new(), open: 0 }), released: Condvar::new() }
     }
 
-    /// Runs `script` on an idle session, a fresh one while under the cap, or the next one released.
+    /// Runs `script` on an idle session, a fresh one while under the cap, or the next one released,
+    /// within the thread's [`abandon_reads_scoped`] bound.
     pub(crate) fn run(&self, open: impl Fn() -> Result<S, ScriptFailure>, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
-        self.with_session(open, |session| {
+        let until = ABANDON_AT.with(|a| a.get());
+        self.with_session_until(until, open, |session| {
+            // Asked again here: connecting may have used what was left.
+            let left = match left_before(until) {
+                Ok(left) => left,
+                Err(e) => return (Err(e), true),
+            };
+            if !session.limit(left) {
+                return (Err(ScriptFailure::CannotTell("the session's socket limit could not be set".into())), false);
+            }
             let started = std::time::Instant::now();
             let out = state_store::phases::time(state_store::phases::Phase::ContentQuery, || session.exec(script));
             let took = started.elapsed();
             crate::slow::record(took, script);
             state_store::phases::record_content_statement(took, || crate::slow::shape(script));
-            let healthy = out.is_ok();
+            let healthy = out.is_ok() && session.limit(None);
             (out, healthy)
         })?
     }
@@ -260,6 +307,11 @@ impl<S: Session> Sessions<S> {
     /// Hands `f` an idle session, a fresh one while under the cap, or the next one released; `f`
     /// says whether the session may be reused. The pool lock is never held across `f` or a connect.
     pub(crate) fn with_session<T>(&self, open: impl Fn() -> Result<S, ScriptFailure>, f: impl FnOnce(&mut S) -> (T, bool)) -> Result<T, ScriptFailure> {
+        self.with_session_until(None, open, f)
+    }
+
+    /// [`Self::with_session`], giving up the wait for a place at `until`.
+    fn with_session_until<T>(&self, until: Option<Instant>, open: impl Fn() -> Result<S, ScriptFailure>, f: impl FnOnce(&mut S) -> (T, bool)) -> Result<T, ScriptFailure> {
         let waiting = state_store::phases::begin(state_store::phases::Phase::ContentWait);
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
         let idle = loop {
@@ -270,7 +322,11 @@ impl<S: Session> Sessions<S> {
                 pool.open += 1;
                 break None;
             }
-            pool = self.released.wait(pool).unwrap_or_else(|e| e.into_inner());
+            // Only with no place free, so a waiter that was woken for one never leaves it unclaimed.
+            pool = match left_before(until)? {
+                Some(left) => self.released.wait_timeout(pool, left).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.released.wait(pool).unwrap_or_else(|e| e.into_inner()),
+            };
         };
         drop(pool);
         let mut slot = Slot { pool: self, session: idle };
@@ -420,8 +476,9 @@ mod session_pool_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A session whose `block` query waits for a release; any other query answers; `boom` fails.
+    /// A session whose `block` query waits for a release, or fails at its limit; any other query answers; `boom` fails.
     struct Double {
+        limit: Option<Duration>,
         entered: Sender<()>,
         release: Arc<(Mutex<usize>, Condvar)>,
     }
@@ -434,7 +491,16 @@ mod session_pool_tests {
                     let (m, c) = &*self.release;
                     let mut n = m.lock().unwrap();
                     while *n == 0 {
-                        n = c.wait(n).unwrap();
+                        n = match self.limit {
+                            Some(limit) => {
+                                let (n, waited) = c.wait_timeout(n, limit).unwrap();
+                                if waited.timed_out() {
+                                    return Err(abandoned());
+                                }
+                                n
+                            }
+                            None => c.wait(n).unwrap(),
+                        };
                     }
                     *n -= 1;
                     Ok(vec![])
@@ -443,6 +509,10 @@ mod session_pool_tests {
                 "boom" => Err(ScriptFailure::CannotTell("boom".into())),
                 _ => Ok(vec![vec![Value::from(1)]]),
             }
+        }
+        fn limit(&mut self, left: Option<Duration>) -> bool {
+            self.limit = left;
+            true
         }
         fn idle_too_long(&self) -> bool {
             false
@@ -471,6 +541,23 @@ mod session_pool_tests {
                 release: Arc::new((Mutex::new(0), Condvar::new())),
             }
         }
+        /// A read abandoned `after` from now; sends whether it was answered.
+        fn read_abandoned(&self, script: &'static str, after: Duration) -> Receiver<bool> {
+            let (done_tx, done) = channel();
+            let (pool, opens, tx, release) = (self.pool.clone(), self.opens.clone(), self.entered_tx.clone(), self.release.clone());
+            std::thread::spawn(move || {
+                let _abandon = abandon_reads_scoped(Instant::now() + after); // clock-safe: the bound under test is a monotonic instant
+                let out = pool.run(
+                    || {
+                        opens.fetch_add(1, Ordering::SeqCst);
+                        Ok(Double { limit: None, entered: tx.clone(), release: release.clone() })
+                    },
+                    script,
+                );
+                let _ = done_tx.send(out.is_ok());
+            });
+            done
+        }
         fn read(&self, script: &'static str) -> Receiver<()> {
             let (done_tx, done) = channel();
             let (pool, opens, tx, release) = (self.pool.clone(), self.opens.clone(), self.entered_tx.clone(), self.release.clone());
@@ -478,7 +565,7 @@ mod session_pool_tests {
                 let _ = pool.run(
                     || {
                         opens.fetch_add(1, Ordering::SeqCst);
-                        Ok(Double { entered: tx.clone(), release: release.clone() })
+                        Ok(Double { limit: None, entered: tx.clone(), release: release.clone() })
                     },
                     script,
                 );
@@ -531,7 +618,7 @@ mod session_pool_tests {
         let rec = Arc::new(state_store::phases::Recorder::default());
         state_store::phases::track(rec.clone());
         let (tx, release) = (rig.entered_tx.clone(), rig.release.clone());
-        let _ = rig.pool.run(|| Ok(Double { entered: tx.clone(), release: release.clone() }), script);
+        let _ = rig.pool.run(|| Ok(Double { limit: None, entered: tx.clone(), release: release.clone() }), script);
         state_store::phases::untrack();
         rec.snapshot()
     }
@@ -580,7 +667,7 @@ mod session_pool_tests {
         assert_eq!(rig.pool.pool.lock().unwrap().open, 0, "the panicked read still holds its place");
         let tx = rig.entered_tx.clone();
         let release = rig.release.clone();
-        assert!(rig.pool.run(|| Ok(Double { entered: tx.clone(), release: release.clone() }), "fast").is_ok());
+        assert!(rig.pool.run(|| Ok(Double { limit: None, entered: tx.clone(), release: release.clone() }), "fast").is_ok());
     }
 
     #[test_id(t3znxfn)]
@@ -593,6 +680,31 @@ mod session_pool_tests {
         std::fs::write(&file, "pw").unwrap();
         let r = Conn::reader("h", 1, "u", file.to_str().unwrap(), "d").unwrap();
         assert_eq!(r.sessions.cap, READER_SESSIONS);
+    }
+
+    #[test_id(t0qt9y0)]
+    #[test]
+    fn a_running_read_gives_its_place_back_when_it_is_abandoned() {
+        let rig = Rig::new(1);
+        let cut = rig.read_abandoned("block", Duration::from_millis(20));
+        rig.entered.recv_timeout(BOUND).unwrap();
+        rig.read("fast").recv_timeout(BOUND).expect("the next read waited behind the abandoned statement");
+        assert_eq!(cut.recv_timeout(BOUND), Ok(false));
+    }
+
+    #[test_id(tj485ky)]
+    #[test]
+    fn a_read_abandoned_while_it_waits_for_a_place_never_runs() {
+        let rig = Rig::new(1);
+        let held = rig.read("block");
+        rig.entered.recv_timeout(BOUND).unwrap();
+        let waiter = rig.read_abandoned("block", Duration::from_millis(20));
+        assert_eq!(waiter.recv_timeout(BOUND), Ok(false), "it gives up without a release");
+        assert!(rig.entered.try_recv().is_err(), "its statement started");
+        rig.release_one();
+        held.recv_timeout(BOUND).unwrap();
+        rig.read("fast").recv_timeout(BOUND).expect("the place is free again");
+        assert_eq!(rig.opens.load(Ordering::SeqCst), 1);
     }
 
     #[test_id(tge9nqc)]
