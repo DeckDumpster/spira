@@ -49,7 +49,7 @@ enum Shape {
     ShortOrNow,
     /// A row whose n-th word is the time, shown short in a column of four.
     Word(usize),
-    /// A mail row, `time|state|subject`, with or without a leading quote.
+    /// A mail row, `time|state|subject`.
     Mail,
     /// `id=time` pairs.
     Pairs,
@@ -130,9 +130,8 @@ pub fn age_form(key: &str, value: &str, now: i64) -> String {
     let rendered = shape(key).and_then(|shape| match shape {
         Shape::Word(n) => row_word(value, n, now),
         Shape::Mail => {
-            let quote = if value.starts_with('\'') { "'" } else { "" };
-            let (at, rest) = value[quote.len()..].split_once('|')?;
-            Some(format!("{quote}{}|{rest}", now - epoch(at)?))
+            let (at, rest) = value.split_once('|')?;
+            Some(format!("{}|{rest}", now - epoch(at)?))
         }
         Shape::Pairs => Some(
             value
@@ -200,7 +199,7 @@ mod tests {
         assert_eq!(age_form("SP_INFLOW12", &format!("{} task     P2 sp-b title", ago(2_220)), NOW), "37m  task     P2 sp-b title");
         assert_eq!(age_form("SP_AWAITING0", &format!("sp-gate    {} gate overdue", ago(7_200)), NOW), "sp-gate    2h   gate overdue");
         assert_eq!(age_form("SP_MAIL0", &format!("{}|NEW|hi|there", ago(60)), NOW), "60|NEW|hi|there");
-        assert_eq!(age_form("SP_MAIL4", &format!("'{}|READ|hi'", ago(60)), NOW), "'60|READ|hi'");
+        assert_eq!(age_form("SP_MAIL4", &format!("{}|READ|hi", ago(60)), NOW), "60|READ|hi");
         assert_eq!(age_form("SP_BATCHED_STRANDED_AGES", &format!("sp-a={} sp-b={}", ago(360), ago(5)), NOW), "sp-a=360 sp-b=5");
     }
 

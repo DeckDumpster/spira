@@ -202,7 +202,7 @@ fn aged(rows: &[(&str, &str)], at: u64) -> Snapshot {
 }
 
 fn age_rows(minutes: &str, mail_age: &str) -> Vec<(&'static str, String)> {
-    vec![("SP_INFLOW0", format!("{minutes}   task a")), ("SP_EVENT0", format!("{minutes}   ev a")), ("SP_MAIL0", format!("'{mail_age}|READ|hi")), ("SP_INFLOW0_REPO", "r".into())]
+    vec![("SP_INFLOW0", format!("{minutes}   task a")), ("SP_EVENT0", format!("{minutes}   ev a")), ("SP_MAIL0", format!("{mail_age}|READ|hi")), ("SP_INFLOW0_REPO", "r".into())]
 }
 
 fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, String)>) -> (TaskRig, usize, usize) {
@@ -230,7 +230,7 @@ fn a_changed_title_a_new_row_a_read_flip_or_a_repo_change_publishes_journalled()
     let edit = |k: &str, v: &str| -> Vec<(&'static str, String)> { base().into_iter().map(|(rk, rv)| if rk == k { (rk, v.to_string()) } else { (rk, rv) }).collect() };
     let mut added = base();
     added.push(("SP_INFLOW1", "4m   task b".into()));
-    let cases = [edit("SP_INFLOW0", "4m   task Z"), edit("SP_EVENT0", "4m   ev Z"), edit("SP_MAIL0", "'20218|UNREAD|hi"), edit("SP_INFLOW0_REPO", "other"), added];
+    let cases = [edit("SP_INFLOW0", "4m   task Z"), edit("SP_EVENT0", "4m   ev Z"), edit("SP_MAIL0", "20218|UNREAD|hi"), edit("SP_INFLOW0_REPO", "other"), added];
     for second in cases {
         let (r, turns, asked) = second_pass(base(), second.clone());
         assert!(r.trace().len() > turns, "{second:?} committed no turn");
