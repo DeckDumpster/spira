@@ -64,7 +64,7 @@ statement = "a gate is live only when its pid is alive and its cmdline is the ga
 [[use_case]]
 id = "UC-cockpit-observability-16"
 tier = "T1"
-statement = "`SP_RATELIM_*`: each window is the highest reading of its latest window across the traces, and is `?` with no trace; SELF metrics (repeated ACT across passes, stillborn dwarves) are computed over their window"
+statement = "`SP_RATELIM_*`: each window is the last reading seen (the highest of its latest window), held with its age until a newer one or its reset, across restarts, and is `?` when none was ever seen or its window has reset; SELF metrics (repeated ACT across passes, stillborn dwarves) are computed over their window"
 
 [[use_case]]
 id = "UC-cockpit-observability-17"
