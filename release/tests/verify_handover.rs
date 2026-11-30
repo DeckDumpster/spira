@@ -21,7 +21,7 @@ fn verify_by_another_releases_binary_runs_the_targets_own_with_the_same_argument
     let spec = dir.join("layer.toml");
     std::fs::write(&spec, "[spira]\n").unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_release"))
+    let out = Command::new(testkit::bin_exe("release"))
         .env_clear()
         .env("SPIRA_TOML", &spec)
         .args(["verify", SHA, "--no-pre-activate", "--releases"])
