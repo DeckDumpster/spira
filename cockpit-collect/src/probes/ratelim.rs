@@ -1,9 +1,10 @@
 //! `ratelim_keys` — the account's two rate-limit windows, each the highest reading of its
-//! latest window across the last `rate_limit_event` of the newest dwarf traces, plus an ETA extrapolated from the collector's
-//! own history CSV: the 5-hour one over the last hour, the 7-day one over the last 24 h or
-//! since that window last reset, if later. The history is held in memory and each pass reads
-//! only the bytes appended since the one before. Ported from the `python3 /dev/fd/3` heredoc in `spira/cockpit.sh`
-//! (DESIGN.md "Design" — native `serde_json` in place of the embedded interpreter).
+//! latest window across the last `rate_limit_event` of the newest dwarf traces, plus an ETA
+//! extrapolated from the collector's own history CSV: the 5-hour one over the last hour, the
+//! 7-day one over the last 24 h or since that window last reset, if later. The history is held
+//! in memory and each pass reads only the bytes appended since the one before. Ported from the
+//! `python3 /dev/fd/3` heredoc in `spira/cockpit.sh` (DESIGN.md "Design" — native
+//! `serde_json` in place of the embedded interpreter).
 
 use super::{push, Kv};
 use crate::io;
