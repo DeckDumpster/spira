@@ -588,6 +588,20 @@ mod tests {
         }
     }
 
+    #[test_id(ta5qpzi)]
+    #[test]
+    fn a_trim_replaces_the_history_so_a_reader_never_sees_it_half_written() {
+        let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
+        let run = testkit::TempDir::new("hist-trim-rename");
+        let p = run.path().join("cockpit-history.csv");
+        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1,?,?,?\n".repeat(200))).unwrap();
+        // Held open, as a reader would: its inode cannot be reused by the replacement.
+        let reader = std::fs::File::open(&p).unwrap();
+        append_history(run.path());
+        assert_eq!(whole_rows(run.path()).len(), 100);
+        assert_ne!(ino(&p), reader.metadata().unwrap().ino(), "the trim rewrote the file in place");
+    }
+
     #[test_id(t17jtld)]
     #[test]
     fn nothing_is_written_when_the_history_lock_cannot_be_taken() {
