@@ -2030,14 +2030,40 @@ pub fn livelock_keys() -> Kv {
     let ic = strand::detectors::invalid_closed_since(&cfg, &door, &week_ago);
     let store_silent = ll_out.is_empty() && io::contentjson(&["list", "--limit", "1"]).is_none();
     let reread = |floor: &str| strand::detectors::invalid_closed_since(&cfg, &door, floor);
-    static HELD: Mutex<windowed::Windowed<LivelockInput>> = Mutex::new(windowed::Windowed::new());
-    livelock_held(&mut windowed::lock(&HELD), LivelockInput { week_ago, ll_out, ic, store_silent }, reread, now)
+    static HELD: Mutex<LivelockHold> = Mutex::new(LivelockHold::new());
+    livelock_held(&mut HELD.lock().unwrap_or_else(|p| p.into_inner()), LivelockInput { week_ago, ll_out, ic, store_silent }, reread, now)
 }
 
-fn livelock_held(held: &mut windowed::Windowed<LivelockInput>, input: LivelockInput, reread: impl FnOnce(&str) -> Option<String>, now: i64) -> Kv {
-    let (ll_out, ic, store_silent) = (input.ll_out.clone(), input.ic.clone(), input.store_silent);
-    let moved = |was: &LivelockInput, is: &LivelockInput| invalid_closed_moved(was, is, reread);
-    held.answer(input, moved, "SP_LIVELOCK_AT", now, || livelock_report(&ll_out, ic.as_deref(), || !store_silent))
+struct LivelockHold {
+    rows: windowed::Windowed<LivelockInput>,
+    shown: Shown,
+}
+
+impl LivelockHold {
+    const fn new() -> Self {
+        LivelockHold { rows: windowed::Windowed::new(), shown: Shown { floor: String::new(), ic: String::new() } }
+    }
+}
+
+/// The window floor and `ic` the held rows were computed from.
+struct Shown {
+    floor: String,
+    ic: String,
+}
+
+fn livelock_held(held: &mut LivelockHold, input: LivelockInput, reread: impl FnOnce(&str) -> Option<String>, now: i64) -> Kv {
+    let (week_ago, ll_out, ic, store_silent) = (input.week_ago.clone(), input.ll_out.clone(), input.ic.clone(), input.store_silent);
+    let shown = &held.shown;
+    let moved = |was: &LivelockInput, is: &LivelockInput| invalid_closed_moved(shown, was, is, reread);
+    let mut computed = false;
+    let kv = held.rows.answer(input, moved, "SP_LIVELOCK_AT", now, || {
+        computed = true;
+        livelock_report(&ll_out, ic.as_deref(), || !store_silent)
+    });
+    if computed {
+        held.shown = Shown { floor: week_ago, ic: ic.unwrap_or_default() };
+    }
+    kv
 }
 
 struct LivelockInput {
@@ -2049,18 +2075,27 @@ struct LivelockInput {
     ic: Option<String>,
 }
 
-/// A line that left `ic` moved only if it was resolved: one that merely aged out is still in
-/// `reread(floor)`, the read from the floor it was last seen under.
-fn invalid_closed_moved(was: &LivelockInput, is: &LivelockInput, reread: impl FnOnce(&str) -> Option<String>) -> bool {
+/// How far the window may move past the shown rows' floor while a re-read still reaches back
+/// to it: each further day is another request, so past this the rows are computed again.
+const REREAD_DRIFT_MAX_S: i64 = 7 * 86_400;
+
+/// A line gone from `ic` moved only if it was resolved: one that merely aged out is still in
+/// `reread(shown.floor)`. A line leaving is checked at once; one already aged out can be
+/// resolved without `ic` changing, so every window step checks all shown lines gone from `ic`.
+fn invalid_closed_moved(shown: &Shown, was: &LivelockInput, is: &LivelockInput, reread: impl FnOnce(&str) -> Option<String>) -> bool {
     let (Some(before), Some(after)) = (&was.ic, &is.ic) else { return true };
     if was.ll_out != is.ll_out || was.store_silent || is.store_silent || after.lines().any(|l| !before.lines().any(|b| b == l)) {
         return true;
     }
-    let left: Vec<&str> = before.lines().filter(|l| !after.lines().any(|a| a == *l)).collect();
-    if left.is_empty() {
+    let stepped = was.week_ago != is.week_ago;
+    let known = if stepped { &shown.ic } else { before };
+    let gone: Vec<&str> = known.lines().filter(|l| !after.lines().any(|a| a == *l)).collect();
+    if gone.is_empty() {
         return false;
     }
-    reread(&was.week_ago).is_none_or(|held| left.iter().any(|l| !held.lines().any(|h| h == *l)))
+    let epoch = strand::timefmt::parse_rfc3339;
+    let drifted = epoch(&is.week_ago).zip(epoch(&shown.floor)).is_some_and(|(to, from)| to - from > REREAD_DRIFT_MAX_S);
+    drifted || reread(&shown.floor).is_none_or(|held| gone.iter().any(|l| !held.lines().any(|h| h == *l)))
 }
 
 /// An empty LIVELOCK answer is "none" only when the store answers at all; otherwise `?`.
@@ -3168,7 +3203,7 @@ mod czar_held_tests {
 
 #[cfg(test)]
 mod livelock_tests {
-    use super::{invalid_closed_moved, livelock_held, livelock_report, windowed, LivelockInput, COMPUTED_AT_KEYS};
+    use super::{invalid_closed_moved, livelock_held, livelock_report, LivelockHold, LivelockInput, Shown, COMPUTED_AT_KEYS};
 
     fn closes(week_ago: &str, ic: Option<&str>) -> LivelockInput {
         LivelockInput { week_ago: week_ago.into(), ll_out: String::new(), store_silent: false, ic: ic.map(str::to_string) }
@@ -3178,37 +3213,43 @@ mod livelock_tests {
     const ONE: &str = "UNFILED-FOLLOW sp-d — r";
 
     fn unread(_: &str) -> Option<String> {
-        panic!("no line left")
+        panic!("no re-read is due")
+    }
+
+    /// [`invalid_closed_moved`] for rows computed on the pass before.
+    fn moved(was: &LivelockInput, is: &LivelockInput, reread: impl FnOnce(&str) -> Option<String>) -> bool {
+        let shown = Shown { floor: was.week_ago.clone(), ic: was.ic.clone().unwrap_or_default() };
+        invalid_closed_moved(&shown, was, is, reread)
     }
 
     #[test_id(tv56jka)]
     #[test]
     fn a_line_that_only_aged_out_of_the_week_is_no_move() {
         let (was, is) = (closes("floor-1", Some(BOTH)), closes("floor-2", Some(ONE)));
-        let aged = invalid_closed_moved(&was, &is, |floor| {
+        let aged = moved(&was, &is, |floor| {
             assert_eq!(floor, "floor-1", "the held floor, which still reaches the aged line");
             Some(BOTH.to_string())
         });
         assert!(!aged);
-        assert!(!invalid_closed_moved(&was, &closes("floor-2", Some(BOTH)), unread));
+        assert!(!moved(&was, &closes("floor-2", Some(BOTH)), unread));
     }
 
     #[test_id(tif4zgz)]
     #[test]
     fn a_resolved_new_or_unreadable_invalid_close_is_a_move() {
         let (was, is) = (closes("floor-1", Some(BOTH)), closes("floor-2", Some(ONE)));
-        assert!(invalid_closed_moved(&was, &is, |_| Some(ONE.to_string())), "gone from the held floor too: resolved");
-        assert!(invalid_closed_moved(&was, &is, |_| None), "cannot tell");
-        assert!(invalid_closed_moved(&is, &was, unread), "a new line");
+        assert!(moved(&was, &is, |_| Some(ONE.to_string())), "gone from the held floor too: resolved");
+        assert!(moved(&was, &is, |_| None), "cannot tell");
+        assert!(moved(&is, &was, unread), "a new line");
         let refused = closes("floor-2", None);
-        assert!(invalid_closed_moved(&was, &refused, unread));
-        assert!(invalid_closed_moved(&refused, &was, unread));
-        assert!(invalid_closed_moved(&refused, &refused, unread));
+        assert!(moved(&was, &refused, unread));
+        assert!(moved(&refused, &was, unread));
+        assert!(moved(&refused, &refused, unread));
         let livelocked = LivelockInput { ll_out: "LIVELOCK sp-a x".into(), ..closes("floor-1", Some(BOTH)) };
-        assert!(invalid_closed_moved(&was, &livelocked, unread));
+        assert!(moved(&was, &livelocked, unread));
         let silent = LivelockInput { store_silent: true, ..closes("floor-1", Some(BOTH)) };
-        assert!(invalid_closed_moved(&was, &silent, unread));
-        assert!(invalid_closed_moved(&silent, &was, unread));
+        assert!(moved(&was, &silent, unread));
+        assert!(moved(&silent, &was, unread));
     }
 
     fn val(kv: &[(String, String)], k: &str) -> String {
@@ -3218,7 +3259,7 @@ mod livelock_tests {
     #[test_id(t60kug0)]
     #[test]
     fn the_held_livelock_rows_and_stamp_stand_while_a_line_only_ages_out() {
-        let mut held = windowed::Windowed::new();
+        let mut held = LivelockHold::new();
         let first = livelock_held(&mut held, closes("floor-1", Some(BOTH)), unread, 10);
         assert_eq!((val(&first, "SP_INVALID_CLOSED"), val(&first, "SP_LIVELOCK_AT")), ("1".to_string(), "10".to_string()));
         assert!(COMPUTED_AT_KEYS.contains(&"SP_LIVELOCK_AT"), "else the stamp alone republishes the tier");
@@ -3227,12 +3268,53 @@ mod livelock_tests {
             &mut held,
             closes("floor-3", Some("")),
             |floor| {
-                assert_eq!(floor, "floor-2", "the last pass's floor");
+                assert_eq!(floor, "floor-1", "the floor the shown rows were computed from");
                 Some(String::new())
             },
             30,
         );
         assert_eq!((val(&resolved, "SP_UNFILED_FOLLOW"), val(&resolved, "SP_LIVELOCK_AT")), ("0".to_string(), "30".to_string()));
+    }
+
+    fn floored<'a>(want: &'a str, answer: &'a str) -> impl FnOnce(&str) -> Option<String> + 'a {
+        move |floor| {
+            assert_eq!(floor, want, "the floor the shown rows were computed from");
+            Some(answer.to_string())
+        }
+    }
+
+    #[test_id(trnlaqt)]
+    #[test]
+    fn a_shown_row_that_aged_out_clears_at_the_window_step_after_it_is_resolved() {
+        let mut held = LivelockHold::new();
+        let first = livelock_held(&mut held, closes("floor-1", Some(BOTH)), unread, 10);
+        assert_eq!(livelock_held(&mut held, closes("floor-2", Some(ONE)), floored("floor-1", BOTH), 20), first);
+        assert_eq!(livelock_held(&mut held, closes("floor-2", Some(ONE)), unread, 25), first);
+        assert_eq!(livelock_held(&mut held, closes("floor-3", Some(ONE)), floored("floor-1", BOTH), 30), first);
+        let cleared = livelock_held(&mut held, closes("floor-4", Some(ONE)), floored("floor-1", ONE), 40);
+        assert_eq!((val(&cleared, "SP_INVALID_CLOSED"), val(&cleared, "SP_LIVELOCK_AT")), ("0".to_string(), "40".to_string()));
+    }
+
+    #[test_id(t99dnt7)]
+    #[test]
+    fn a_window_step_whose_re_read_is_refused_computes_the_rows_again() {
+        let mut held = LivelockHold::new();
+        livelock_held(&mut held, closes("floor-1", Some(BOTH)), unread, 10);
+        livelock_held(&mut held, closes("floor-2", Some(ONE)), floored("floor-1", BOTH), 20);
+        let refused = livelock_held(&mut held, closes("floor-3", Some(ONE)), |_| None, 30);
+        assert_eq!((val(&refused, "SP_INVALID_CLOSED"), val(&refused, "SP_LIVELOCK_AT")), ("0".to_string(), "30".to_string()));
+        assert_eq!(livelock_held(&mut held, closes("floor-4", Some(ONE)), unread, 40), refused, "the new rows show nothing aged");
+    }
+
+    #[test_id(t4ksmxy)]
+    #[test]
+    fn aged_rows_are_computed_again_once_their_floor_is_two_weeks_old_instead_of_re_read() {
+        let (computed, reach, past) = ("2026-11-01T00:00:00Z", "2026-11-08T00:00:00Z", "2026-11-08T01:00:00Z");
+        let mut held = LivelockHold::new();
+        let first = livelock_held(&mut held, closes(computed, Some(BOTH)), unread, 10);
+        assert_eq!(livelock_held(&mut held, closes(reach, Some(ONE)), floored(computed, BOTH), 20), first);
+        let renewed = livelock_held(&mut held, closes(past, Some(ONE)), unread, 30);
+        assert_eq!((val(&renewed, "SP_INVALID_CLOSED"), val(&renewed, "SP_LIVELOCK_AT")), ("0".to_string(), "30".to_string()));
     }
 
     // covers: UC-ops-detection-remediation-29
