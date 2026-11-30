@@ -33,10 +33,11 @@ whatever the diff touches and whatever it ought to have touched.
 
 A short list, one finding per line, most serious first, exactly in this form:
 
-    - <file>:<line> — <what is wrong, and what the builder should do about it>
+    - <file>:<line> — <what is wrong, and the change to make on this branch>
 
 The file is a path in the worktree and the line is the first line of the offending change or
-of the missing test. Nothing before the list and nothing after it but the optional
+of the missing test. A finding names what to fix in this item and never suggests filing it.
+Nothing before the list and nothing after it but the optional
 unchecked line.
 
 Then, for each finding, cite the section it rests on whenever one does, as `(§N.M)`.
