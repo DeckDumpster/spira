@@ -103,13 +103,14 @@ pub fn put_status(path: &Path, s: &Status) -> Wrote {
     put(path, &serde_json::to_string(s).unwrap_or_default())
 }
 
-/// The collector's in-flight segment while its snapshot is fresh, else empty (rendered `?inflight`).
-pub fn inflight_now(run: &Path, now: i64) -> String {
-    let snap = run.join("cockpit.env");
-    if age(&snap, now).is_none_or(|a| a > STALE_SECS as f64) {
+/// The collector's in-flight segment while its writer is running, else empty (rendered
+/// `?inflight`). The snapshot is written only on a change, so its own age says nothing.
+pub fn inflight_now(cfg: &Config, now: i64) -> String {
+    let reply = (!cfg.scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(&cfg.scheduler_socket, &["scheduler", "status"]).ok()).flatten();
+    if spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now).is_none_or(|a| a > STALE_SECS) {
         return String::new();
     }
-    let Ok(bytes) = std::fs::read(&snap) else { return String::new() };
+    let Ok(bytes) = std::fs::read(cfg.run.join("cockpit.env")) else { return String::new() };
     for line in String::from_utf8_lossy(&bytes).lines() {
         if let Some(v) = line.strip_prefix("SP_INFLIGHT_SEG=") {
             return if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') { &v[1..v.len() - 1] } else { v }.to_string();
@@ -146,7 +147,7 @@ pub fn refresh_session(cfg: &Config, now: i64, sid: &str) -> Option<Wrote> {
     }
     let rec = read_record(&sessions_dir(&cfg.status).join(format!("{sid}.json")))?;
     let path = status_dir(&cfg.status).join(format!("{sid}.json"));
-    let inflight = read_status(&path).map(|s| s.inflight).unwrap_or_else(|| inflight_now(&cfg.run, now));
+    let inflight = read_status(&path).map(|s| s.inflight).unwrap_or_else(|| inflight_now(cfg, now));
     Some(put_status(&path, &compute(cfg, &rec, inflight)))
 }
 

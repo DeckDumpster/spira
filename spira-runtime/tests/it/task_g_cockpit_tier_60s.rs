@@ -3,10 +3,8 @@
 //! the port lands: `decide` and `step` are `unimplemented!`, and the row waits in
 //! `tasks::g::PENDING`. T6 runs two virtual days (the contract asks one).
 //!
-//! T2 note: the contract has `slots_sample` fire on every tick and counts it as zero journal
-//! rows, but a `Command::Effect` is journaled, so `assert_silent_tick` would refuse it. T2 here
-//! holds the contract's silence for `publish` and requires the sample to stay off the journal
-//! (pushed by the observe runner, or a probe), which is the contract's own intent.
+//! The contract's `slots` sample fires on every tick with no journal row: the observe runner takes
+//! it (`tasks::g::cockpit`, tested there and by the idle rig), so no effect here names it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,6 +39,7 @@ fn snap(live: u32) -> Snapshot {
     let frag = |kv: Vec<(String, String)>| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.into_iter().collect() };
     Snapshot {
         supervised: true,
+        unpublished: false,
         fragments: [
             ("cockpit.slots".to_string(), frag(vec![("SP_SLOTS_LIVE".into(), live.to_string()), ("SP_SLOTS_CEILING".into(), "4".into())])),
             ("cockpit.reachable".to_string(), frag(vec![("SP_REACHABLE".into(), "0".into())])),
@@ -52,7 +51,7 @@ fn snap(live: u32) -> Snapshot {
 
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
-    let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into())).double(SLOTS_SAMPLE, |i| Ok(i.into()));
+    let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into()));
     let (_, stream, kind) = CockpitTier60s::boot();
     r.tick(stream, kind).unwrap();
     r
@@ -162,15 +161,6 @@ fn t5_parity_the_slots_reachable_and_tsd_keys_reach_the_merged_kv() {
     }
 }
 
-#[test_id(txq02y8)]
-#[test]
-fn t5_parity_an_ok_slots_fragment_samples_live_and_ceiling() {
-    let (_, acts) = decide(&Carry::default(), &snap(3)).unwrap();
-    let sample = acts.iter().find(|a| a.name == SLOTS_SAMPLE).expect("an ok slots fragment is sampled");
-    assert!(sample.input.contains("live=3") && sample.input.contains("ceiling=4"), "{}", sample.input);
-    assert!(!sample.input.contains("ready="), "ready is the claim view's, read when the sample runs: {}", sample.input);
-}
-
 fn with_clock(mut s: Snapshot) -> Snapshot {
     let f = s.fragments.values_mut().next().unwrap();
     f.at = 10;
@@ -225,15 +215,12 @@ fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, St
     (r, turns, asked)
 }
 
-#[test_id(tmzn1ls)]
+#[test_id(t415u5u)]
 #[test]
-fn a_pass_differing_only_in_row_ages_commits_no_turn_and_publishes_the_new_ages_off_the_journal() {
-    let (r, turns, asked) = second_pass(age_rows("4m", "20218"), age_rows("5m", "20278"));
-    assert_eq!(r.trace().len(), turns, "an age ticking over journaled a turn");
-    let new = &r.requested()[asked..];
-    let publish = new.iter().find(|q| q.name == PUBLISH).expect("the ages are published as a probe");
-    assert!(!publish.journaled, "{publish:?}");
-    assert!(publish.input.contains("SP_INFLOW0=5m") && publish.input.contains("SP_EVENT0=5m") && publish.input.contains("SP_MAIL0='20278|READ"), "{}", publish.input);
+fn a_pass_over_the_same_rows_read_later_commits_no_turn_and_asks_for_no_publish() {
+    let (r, turns, asked) = second_pass(age_rows("1800000000", "1800000000"), age_rows("1800000000", "1800000000"));
+    assert_eq!(r.trace().len(), turns, "a read time moving journaled a turn");
+    assert!(!r.requested()[asked..].iter().any(|q| q.name == PUBLISH));
 }
 
 #[test_id(t9k2q4w)]

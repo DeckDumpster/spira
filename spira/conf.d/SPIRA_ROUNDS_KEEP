@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=lifecycle
+DOC=A repository's closed rounds kept in <run>/rounds, each with its results directory and loose files; older ones are removed on write.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_ROUNDS_KEEP:=100}"
+SPIRA_CONF_DEFAULT_EOF

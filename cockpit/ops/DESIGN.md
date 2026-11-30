@@ -147,6 +147,12 @@ parsed directly (`health::model::Snapshot`), never by shelling out to `bash -c '
 since a repaint every 2s cannot afford a fork. First occurrence of a key wins, matching the
 writer's own dedupe.
 
+A key that carries an age holds the epoch second the age counts from (`health::ages` renders it
+at the reader's clock), so the file is written only when a value changes. Its mtime and `SP_AT`
+therefore say nothing about liveness: a reader judges that by when the `cockpit-tier-5s` task
+last fired, from `scheduler status`, and no reply reads as stale. The header's loop-task ages
+come from the same reply and are not stored.
+
 ## 4. Decisions
 
 - **One crate, five binaries**, matching the `testenv` crate's own precedent

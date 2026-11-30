@@ -42,6 +42,15 @@ impl Snapshot {
         Snapshot { kv }
     }
 
+    /// [`Snapshot::parse`] with every stored time read as its age at `now`: what is rendered.
+    pub fn parse_at(content: &str, now: i64) -> Snapshot {
+        let mut snap = Snapshot::parse(content);
+        for (key, value) in snap.kv.iter_mut() {
+            *value = super::ages::age_form(key, value, now);
+        }
+        snap
+    }
+
     /// The raw value, or `None` if the key was never written. Callers apply whatever default
     /// bash's `${VAR:-x}` used at that call site — they differ line to line, so this stays
     /// undefaulted rather than guessing one.

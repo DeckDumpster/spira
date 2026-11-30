@@ -375,8 +375,13 @@ else
         FAIL "no cockpit snapshot at $_rdy_snap after ${_rdy_waited}s — collector $_ckp_unit has not written" \
              "Check: systemctl --user status $_ckp_unit"
     else
-        _rdy_snap_age=$(( $(date +%s) - $(stat --format='%Y' "$_rdy_snap" 2>/dev/null || echo 0) ))
-        if [ "$_rdy_snap_age" -gt "$_rdy_stale_s" ]; then
+        # The snapshot is written only when a value changes, so its mtime says nothing: the
+        # writer is alive by its task's last fire. No answer is stale.
+        _rdy_snap_age="$(timeout 5 world cockpit-age 2>/dev/null)"
+        if [ -z "$_rdy_snap_age" ]; then
+            FAIL "cockpit snapshot stale — the scheduler gave no last fire of cockpit-tier-5s" \
+                 "Check: world cockpit-age"
+        elif [ "$_rdy_snap_age" -gt "$_rdy_stale_s" ]; then
             FAIL "cockpit snapshot stale — last written ${_rdy_snap_age}s ago (limit ${_rdy_stale_s}s)" \
                  "The collector is not writing. Check: systemctl --user status $_ckp_unit"
         else

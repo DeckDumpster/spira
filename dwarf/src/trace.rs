@@ -527,17 +527,18 @@ fn dwarf_fuse_minutes_with(
     now: i64,
     is_gate: &dyn Fn(&str) -> bool,
 ) -> String {
-    dwarf_fuse_minutes_walking(bead, wt, run, commit_ahead_ts, now, is_gate, newest_mtime)
+    let since = dwarf_fuse_since_walking(bead, wt, run, commit_ahead_ts, is_gate, newest_mtime);
+    since.parse::<i64>().map_or(since, |t| ((now - t) / 60).to_string())
 }
 
-/// [`dwarf_fuse_minutes`] with the worktree reading supplied by `newest`, so a caller may hold
-/// a [`newest_mtime`] result; the gate directory is read on every call.
-pub fn dwarf_fuse_minutes_walking(
+/// The time [`dwarf_fuse_minutes`] counts from, in epoch seconds, or its `"gate"`/`"?"`. The
+/// worktree reading is supplied by `newest`, so a caller may hold a [`newest_mtime`] result;
+/// the gate directory is read on every call.
+pub fn dwarf_fuse_since_walking(
     bead: &str,
     wt: &Path,
     run: &Path,
     commit_ahead_ts: Option<i64>,
-    now: i64,
     is_gate: &dyn Fn(&str) -> bool,
     newest: impl FnOnce(&Path) -> Option<i64>,
 ) -> String {
@@ -566,7 +567,7 @@ pub fn dwarf_fuse_minutes_walking(
         }
     }
     if last_t > 0 {
-        ((now - last_t) / 60).to_string()
+        last_t.to_string()
     } else {
         "?".to_string()
     }
@@ -575,17 +576,15 @@ pub fn dwarf_fuse_minutes_walking(
 /// `dwarf_lease_minutes <bead>` -> minutes left in the liveness lease file, or `"?"` if it
 /// cannot be read — never 0 for "unreadable", which would read as an all-clear.
 pub fn dwarf_lease_minutes(bead: &str, run: &Path, now: i64) -> String {
+    dwarf_lease_deadline(bead, run).map_or("?".to_string(), |deadline| ((deadline - now) / 60).to_string())
+}
+
+/// The deadline, in epoch seconds, in `bead`'s liveness lease file.
+pub fn dwarf_lease_deadline(bead: &str, run: &Path) -> Option<i64> {
     if bead.is_empty() {
-        return "?".to_string();
+        return None;
     }
-    let lease_file = run.join("dwarf").join(format!("{bead}.lease"));
-    let Ok(raw) = std::fs::read_to_string(&lease_file) else { return "?".to_string() };
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return "?".to_string();
-    }
-    let Ok(deadline) = raw.parse::<i64>() else { return "?".to_string() };
-    ((deadline - now) / 60).to_string()
+    std::fs::read_to_string(run.join("dwarf").join(format!("{bead}.lease"))).ok()?.trim().parse().ok()
 }
 
 // ---- the dwarf-session tsd row (family AC's dwarf half) -------------------------------------

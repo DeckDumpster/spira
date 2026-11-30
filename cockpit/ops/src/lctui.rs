@@ -1345,17 +1345,18 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-52
-    #[test_id(tal947m)]
+    #[test_id(tqra3ov)]
     #[test]
     fn the_collectors_unknown_and_not_before_reset_answers_reach_the_week_line() {
-        let read = |env: &str| week_frame(&week_view(Week::from_cockpit_env(&crate::health::model::Snapshot::parse(env), NOW), Some(concierge("none"))))[1].clone();
+        let read = |env: &str| week_frame(&week_view(Week::from_cockpit_env(&crate::health::model::Snapshot::parse(env)), Some(concierge("none"))))[1].clone();
+        let observed = format!("SP_RATELIM_AGE='{NOW}'\n");
         let unread = read("SP_RATELIM_7D_PCT='?'\nSP_RATELIM_7D_ETA='?'\nSP_RATELIM_7D_MIN='?'\nSP_RATELIM_AGE='?'\n");
         assert!(unread.starts_with("week ? · concierge"), "{unread}");
-        let holds = read("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='-'\nSP_RATELIM_7D_MIN='8970'\nSP_RATELIM_AGE='0'\n");
+        let holds = read(&format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='-'\nSP_RATELIM_7D_MIN='{}'\n{observed}", NOW + 8_970 * 60));
         assert!(holds.contains("· not full before reset · resets 6d5h"), "{holds}");
-        let full = read("SP_RATELIM_7D_PCT='100'\nSP_RATELIM_7D_ETA='0'\nSP_RATELIM_AGE='0'\n");
+        let full = read(&format!("SP_RATELIM_7D_PCT='100'\nSP_RATELIM_7D_ETA='0'\n{observed}"));
         assert!(full.contains("week 100% · FULL · resets ?"), "{full}");
-        let slope = read("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='?'\nSP_RATELIM_AGE='0'\n");
+        let slope = read(&format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='?'\n{observed}"));
         assert!(slope.contains("· full in ? ·"), "{slope}");
     }
 

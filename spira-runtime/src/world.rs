@@ -827,7 +827,9 @@ impl World {
             rework: flow::rework_metrics(&rows, p.now, p.rework_window_hours),
             regression: flow::dwell_regression_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
         });
-        let slots = flow::slots_samples_in_process(&self.run_dir).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
+        let cadence = spira_config::process::cfg(crate::tasks::g::cockpit_tier_60s::CADENCE_KEY)
+            .and_then(|v| v.parse::<u64>().map_err(|e| format!("the slots sampling cadence: {e}")));
+        let slots = cadence.and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c)).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
         let sentinel = flow::sentinel_pass_wall_seconds(endpoint, p.now, (p.sentinel_timer_secs * 3).max(3600));
         serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, stage, slots, sentinel }).map_err(|e| e.to_string())
     }

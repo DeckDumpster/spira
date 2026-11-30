@@ -45,6 +45,7 @@ pub struct Fake {
     pub enabled_units: RefCell<Result<Vec<String>, String>>,
     pub spira_unit: RefCell<String>,
     pub spira_unit_asked: RefCell<Vec<(String, String)>>,
+    pub scheduler_status: RefCell<Option<String>>,
     pub file_ages: RefCell<BTreeMap<PathBuf, u64>>,
     pub stray: RefCell<Vec<String>>,
     pub stdout: RefCell<Vec<String>>,
@@ -106,6 +107,7 @@ impl Default for Fake {
             spira_unit: RefCell::new(String::new()),
             spira_unit_asked: RefCell::new(Vec::new()),
             file_ages: RefCell::new(BTreeMap::new()),
+            scheduler_status: RefCell::new(None),
             stray: RefCell::new(Vec::new()),
             stdout: RefCell::new(Vec::new()),
             sccache_help: RefCell::new(None),
@@ -133,6 +135,11 @@ impl Default for Fake {
 }
 
 impl Fake {
+    fn cockpit_tier_fired(&self, secs_ago: u64) {
+        let ms = (spira_config::vtime::now_epoch() as u64 - secs_ago) * 1000;
+        *self.scheduler_status.borrow_mut() = Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{ms}}}]}}"#));
+    }
+
     fn set(&self, k: &str, v: &str) {
         self.env.borrow_mut().insert(k.to_string(), v.to_string());
     }
@@ -235,6 +242,9 @@ impl World for Fake {
     fn spira_unit(&self, kind: &str, subkind: &str) -> String {
         self.spira_unit_asked.borrow_mut().push((kind.into(), subkind.into()));
         self.spira_unit.borrow().clone()
+    }
+    fn scheduler_status(&self) -> Option<String> {
+        self.scheduler_status.borrow().clone()
     }
     fn file_age_secs(&self, p: &Path) -> Option<u64> {
         self.file_ages.borrow().get(p).copied()
@@ -1268,7 +1278,8 @@ fn snapshot_missing_warns() {
 fn snapshot_fresh_ok() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 5);
+    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 600);
+    f.cockpit_tier_fired(5);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
 }
 
@@ -1279,6 +1290,7 @@ fn snapshot_stale_fails() {
     f.set("SPIRA_RUN", "run");
     f.set("SPIRA_SNAP_STALE_S", "60");
     f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 120);
+    f.cockpit_tier_fired(120);
     let out = check_snapshot_fresh(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -1300,9 +1312,19 @@ fn snapshot_threshold_key_decides_between_fresh_and_stale() {
     f.set("SPIRA_RUN", "run");
     f.set("SPIRA_SNAP_STALE_S", "7");
     f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 20);
+    f.cockpit_tier_fired(20);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 0);
+    f.cockpit_tier_fired(0);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
+}
+
+#[test_id(trtqzca)]
+#[test]
+fn a_scheduler_that_does_not_answer_leaves_a_just_written_snapshot_stale() {
+    let f = Fake::default();
+    f.set("SPIRA_RUN", "run");
+    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 0);
+    assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
 }
 
 // ============================================================================ operator channel
