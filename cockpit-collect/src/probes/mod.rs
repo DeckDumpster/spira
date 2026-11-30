@@ -351,9 +351,6 @@ fn read_leases(run: &Path) -> Leases {
 
 fn write_leases(run: &Path, leases: &Leases) {
     let saved: Vec<_> = leases.iter().filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?))).collect();
-    // `now` and `inflight` run on their own threads and the temp file is named by process alone.
-    static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     // A lost write costs only the rows of dwarves that submitted before a restart.
     let _ = replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string(), Unchanged::Touch);
 }
@@ -405,6 +402,8 @@ impl DwarfProc {
 struct Live {
     dwarves: Vec<DwarfProc>,
     complete: bool,
+    /// The held matches differ from the last pass's.
+    changed: bool,
 }
 
 /// The dwarves the unit manager says are live, each found by its lease file's own name. A unit
@@ -435,7 +434,7 @@ fn unit_dwarves(
         if held.contains_key(key) {
             continue;
         }
-        // Another probe's pass may have matched it while its row still named it.
+        // The saving probe may have matched it while its row still named it.
         if let Some(lease) = saved.get_or_insert_with(|| read_leases(run)).get(key).filter(|l| l.is_file()) {
             held.insert(key.clone(), lease.clone());
             continue;
@@ -457,12 +456,10 @@ fn unit_dwarves(
             held.insert(key.clone(), lease);
         }
     }
-    if *held != before {
-        write_leases(run, held);
-    }
+    let changed = *held != before;
     let mut dwarves: Vec<DwarfProc> = held.iter().map(|((_, pid), lease)| DwarfProc { record: lease.clone(), pid: Some(i64::from(*pid)) }).collect();
     dwarves.sort_by(|a, b| a.record.cmp(&b.record));
-    Ok(Live { dwarves, complete })
+    Ok(Live { dwarves, complete, changed })
 }
 
 /// `(holder pid, bead)` of each held row in a `list` reply; `None` for a reply that is not one.
@@ -506,8 +503,12 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     let run = run.to_path_buf();
     let found = match src.units {
         Some(units) => unit_dwarves(&run, units, &mut held.leases, src.working, src.roster),
-        None => Ok(Live { dwarves: (src.list)(&run).into_iter().map(DwarfProc::of_pidfile).collect(), complete: true }),
+        None => Ok(Live { dwarves: (src.list)(&run).into_iter().map(DwarfProc::of_pidfile).collect(), complete: true, changed: false }),
     };
+    // `now` alone saves its matches: a second writer would drop one it never made.
+    if let (Ok(Live { changed: true, .. }), Some(leases)) = (&found, &held.leases) {
+        write_leases(&run, leases);
+    }
     // SP_DWARF_N counts the rows that follow, so it is `?` only with no list at all; the total is
     // `?` whenever a live dwarf may be missing from it.
     let (rows, live_dwarves) = match &found {
