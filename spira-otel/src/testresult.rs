@@ -291,6 +291,11 @@ impl Logs {
         Ok(out)
     }
 
+    /// Whether any record arrived in the last `window_secs`; the store stops at the first.
+    pub fn has_test_result(&self, window_secs: u64) -> std::result::Result<bool, LogsError> {
+        Ok(!self.rows(&format!("{} | limit 1", window(window_secs)))?.is_empty())
+    }
+
     /// The headline counts of the last `window_secs`, computed by the store.
     pub fn test_summary(&self, window_secs: u64) -> std::result::Result<Summary, LogsError> {
         let counts = self.rows(&counts_query(window_secs))?;
