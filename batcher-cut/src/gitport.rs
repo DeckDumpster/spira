@@ -115,6 +115,12 @@ fn faked(cmd: &impl Argv) -> Option<Output> {
     Some(Output { status: ExitStatus::from_raw(code << 8), stdout: stdout.into_bytes(), stderr: stderr.into_bytes() })
 }
 
+/// Before a git command fed on stdin, which the port cannot answer: under a fake it must not
+/// reach real git.
+pub fn refuse_under_fake(what: &str) {
+    assert!(FAKE.with(|f| f.borrow().is_none()), "FakeGit: git {what} is fed on stdin and cannot be faked");
+}
+
 pub fn output(cmd: &mut impl Argv) -> io::Result<Output> {
     match faked(cmd) {
         Some(o) => Ok(o),

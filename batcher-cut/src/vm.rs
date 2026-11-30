@@ -1303,12 +1303,11 @@ impl<'a> VmRunner<'a> {
         }
         let head = io::head_of(&wt);
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = Command::new("git")
+        let _ = crate::gitport::status(Command::new("git")
             .arg("-C")
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
-            .arg(&wt)
-            .status();
+            .arg(&wt));
         result?;
         io::set_branch(self.repo, &branch, &head?)?;
         Ok(branch)
@@ -1322,11 +1321,10 @@ impl<'a> VmRunner<'a> {
             return Ok(());
         };
         let want = String::from_utf8_lossy(
-            &spira_config::bounded::bounded("git")
+            &crate::gitport::output(spira_config::bounded::bounded("git")
                 .arg("-C")
                 .arg(&self.wt)
-                .args(["rev-parse", "HEAD^{tree}"])
-                .output()
+                .args(["rev-parse", "HEAD^{tree}"]))
                 .map_err(|e| e.to_string())?
                 .stdout,
         )
@@ -1424,12 +1422,11 @@ impl<'a> VmRunner<'a> {
             }
         };
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = Command::new("git")
+        let _ = crate::gitport::status(Command::new("git")
             .arg("-C")
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
-            .arg(&wt)
-            .status();
+            .arg(&wt));
         result
     }
 

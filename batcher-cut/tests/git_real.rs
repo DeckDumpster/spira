@@ -171,6 +171,22 @@ fn a_tip_adds_only_the_file_it_creates_not_one_it_edits() {
     assert!(!io::adds_path(d, &base, "no-such-ref", "spira/test-new.sh"));
 }
 
+#[test_id(tnjh7bv)]
+#[test]
+fn a_moved_file_lists_its_old_path_among_the_checked_changes() {
+    let root = testkit::TempDir::new("batcher-cut-moved-path");
+    let d = root.path();
+    init(d);
+    fs::create_dir_all(d.join("spira")).unwrap();
+    fs::write(d.join("spira/fence.sh"), "echo fence\n".repeat(20)).unwrap();
+    let base = commit(d, "base");
+    testkit::git(d, &["mv", "spira/fence.sh", "elsewhere.sh"]);
+    let tip = commit(d, "move");
+    let repo = repo(d);
+    assert_eq!(io::changed_paths_checked(&repo, &base, &tip).unwrap(), ["elsewhere.sh", "spira/fence.sh"]);
+    assert_eq!(io::changed_paths(&repo, &base, &tip), ["elsewhere.sh"], "positive control: git does see a rename here");
+}
+
 #[test_id(t8fjfud)]
 #[test]
 fn reaping_takes_only_this_repositorys_attribution_branches() {

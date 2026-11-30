@@ -38,7 +38,7 @@ use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
 use batcher_cut::judge::{blocks_attribution, named_suites};
 use batcher_cut::opts::{parse, Opts};
-use batcher_cut::{endpass, io, order, pace, redtip, screen, vm};
+use batcher_cut::{endpass, gitport, io, order, pace, redtip, screen, vm};
 mod telemetry;
 
 use spira_otel::exit::ExitCode;
@@ -862,11 +862,10 @@ impl drive::RoundOps for LiveOps<'_> {
 
 /// The commit `rev` names in `repo`, if any.
 fn git_rev(repo: &Repo, rev: &str) -> Option<String> {
-    let o = spira_config::bounded::bounded("git")
+    let o = gitport::output(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
-        .args(["rev-parse", "--verify", "-q", rev])
-        .output()
+        .args(["rev-parse", "--verify", "-q", rev]))
         .ok()?;
     o.status
         .success()
@@ -2392,11 +2391,10 @@ impl<'a> judge::Edge for LiveEdge<'a> {
 
 fn changed_paths(repo: &Repo, tip: &str) -> Result<Vec<String>, String> {
     let git = |args: &[&str]| {
-        let o = spira_config::bounded::bounded("git")
+        let o = gitport::output(spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(&repo.path)
-            .args(args)
-            .output()
+            .args(args))
             .map_err(|e| format!("git: {e}"))?;
         if o.status.success() {
             Ok(String::from_utf8_lossy(&o.stdout).into_owned())
@@ -2415,11 +2413,10 @@ fn changed_paths(repo: &Repo, tip: &str) -> Result<Vec<String>, String> {
 
 fn suite_own(repo: &Repo, suite: &str) -> Vec<String> {
     let path = format!("spira/{suite}");
-    let text = spira_config::bounded::bounded("git")
+    let text = gitport::output(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
-        .args(["show", &format!("{}:{path}", repo.base)])
-        .output()
+        .args(["show", &format!("{}:{path}", repo.base)]))
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())

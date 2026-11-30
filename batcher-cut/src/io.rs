@@ -1148,11 +1148,10 @@ fn not_in_force_setup(env: &Env, repo: &Repo) -> Result<NotInForceSetup, String>
 }
 
 fn is_ancestor(repo: &Repo, a: &str, b: &str) -> Result<bool, String> {
-    let out = spira_config::bounded::bounded("git")
+    let out = crate::gitport::output(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
-        .args(["merge-base", "--is-ancestor", a, b])
-        .output()
+        .args(["merge-base", "--is-ancestor", a, b]))
         .map_err(|e| format!("git merge-base: {e}"))?;
     match out.status.code() {
         Some(0) => Ok(true),
@@ -1718,11 +1717,10 @@ pub fn sibling_conflict(
     winners: &[(String, String)],
 ) -> Option<(String, Vec<String>)> {
     for (id, tip) in winners {
-        let o = spira_config::bounded::bounded("git")
+        let o = crate::gitport::output(spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(&repo.path)
-            .args(["diff", "--name-only", &format!("{base_sha}...{tip}")])
-            .output()
+            .args(["diff", "--name-only", &format!("{base_sha}...{tip}")]))
             .ok()?;
         let touched = String::from_utf8_lossy(&o.stdout).to_string();
         let shared: Vec<String> = files
@@ -1748,7 +1746,7 @@ pub fn base_conflict(repo: &Repo, base_sha: &str, tip: &str) -> Option<Vec<Strin
 
 /// The paths `tip` conflicts on with `side`, per `merge-tree --write-tree`; None when clean.
 pub fn conflict_files(dir: &Path, side: &str, tip: &str) -> Option<Vec<String>> {
-    let o = spira_config::bounded::bounded("git")
+    let o = crate::gitport::output(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(dir)
         .args([
@@ -1760,8 +1758,7 @@ pub fn conflict_files(dir: &Path, side: &str, tip: &str) -> Option<Vec<String>> 
             "--no-messages",
             side,
             tip,
-        ])
-        .output()
+        ]))
         .ok()?;
     let out = String::from_utf8_lossy(&o.stdout).to_string();
     let mut lines = out.lines();
@@ -2259,15 +2256,15 @@ pub fn changed_paths(repo: &Repo, base_sha: &str, tip: &str) -> Vec<String> {
 }
 
 fn patch_id(repo: &Repo, base_sha: &str, tip: &str) -> Option<String> {
-    let diff = spira_config::bounded::bounded("git")
+    let diff = crate::gitport::output(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
-        .args(["diff", &format!("{base_sha}...{tip}")])
-        .output()
+        .args(["diff", &format!("{base_sha}...{tip}")]))
         .ok()?;
     if !diff.status.success() {
         return None;
     }
+    crate::gitport::refuse_under_fake("patch-id");
     let mut child = spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
@@ -2395,11 +2392,10 @@ pub fn base_move(repo: &Repo, wt: &Path) -> Option<(String, String, String)> {
     };
     let new = resolve_base_sha(repo).ok()?;
     let head = head_of(wt).ok()?;
-    let sits_on_it = spira_config::bounded::bounded("git")
+    let sits_on_it = crate::gitport::status(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
-        .args(["merge-base", "--is-ancestor", &new, &head])
-        .status()
+        .args(["merge-base", "--is-ancestor", &new, &head]))
         .map(|s| s.success())
         .unwrap_or(true);
     if sits_on_it {
@@ -3370,6 +3366,7 @@ pub fn integration_fix(
     ]);
     c.args(["commit", "-q", "-F", "-"])
         .stdin(std::process::Stdio::piped());
+    crate::gitport::refuse_under_fake("commit -F -");
     let mut child = c.spawn().map_err(|e| format!("git commit: {e}"))?;
     std::io::Write::write_all(
         &mut child.stdin.take().ok_or("git commit: no stdin")?,
@@ -4265,11 +4262,10 @@ pub fn round_certifiable(env: &Env, repo: &Repo, batch: &str) -> Result<(), Stri
 }
 
 fn git_head(dir: &Path) -> Option<String> {
-    let o = spira_config::bounded::bounded("git")
+    let o = crate::gitport::output(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", "HEAD"])
-        .output()
+        .args(["rev-parse", "HEAD"]))
         .ok()?;
     o.status
         .success()

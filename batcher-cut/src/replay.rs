@@ -254,11 +254,10 @@ pub struct RepoGit<'a>(pub &'a crate::io::Repo);
 
 impl Git for RepoGit<'_> {
     fn has_commit(&self, sha: &str) -> bool {
-        spira_config::bounded::bounded("git")
+        crate::gitport::output(spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(&self.0.path)
-            .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
-            .output()
+            .args(["cat-file", "-e", &format!("{sha}^{{commit}}")]))
             .is_ok_and(|o| o.status.success())
     }
     fn changed_paths(&self, base: &str, tip: &str) -> Result<Vec<String>, String> {
