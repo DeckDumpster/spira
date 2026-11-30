@@ -8,9 +8,16 @@ StartLimitBurst=5
 Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
 Environment=SPIRA_TOML=@SPIRA_TOML@
 Environment=PATH=@SPIRA_RELEASE@/bin:@SPIRA_RELEASE@/spira:@SPIRA_ENV_PATH@:/usr/local/bin:/usr/bin:/bin@SPIRA_PATH_TAIL@
-Type=simple
+Type=notify
+NotifyAccess=all
+# Without delegation systemd cannot spawn ExecStop beside the --cgroups=split sub-cgroups.
+Delegate=yes
+# The first start pulls the image before the unit reads ready.
+TimeoutStartSec=900
 # An unclean stop loses up to twice SPIRA_METRICS_FLUSH_MINUTES of metrics.
 ExecStart=@SPIRA_PROD@/metrics-stack.sh vm
+# Instances share container names, so only a unit whose main process is conmon stops one.
+ExecStop=/bin/sh -c '[ "$$(cat /proc/$${MAINPID:-0}/comm 2>/dev/null)" != conmon ] || exec podman stop --ignore -t 75 victoria-metrics'
 CPUQuota=100%
 KillMode=mixed
 TimeoutStopSec=90
