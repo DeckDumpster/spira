@@ -248,6 +248,28 @@ mod tests {
         assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
     }
 
+    #[test_id(tz2oygb)]
+    #[test]
+    fn a_routine_effects_read_calls_are_pushed_alone_or_beside_its_cpu_and_its_record_is_not_written() {
+        for (attrs, want) in [(vec![READ_CALLS], vec![(EFFECT_READ_CALLS, 7.0)]), (vec![CPU_US, READ_CALLS], vec![(EFFECT_CPU_SECONDS, 0.000007), (EFFECT_READ_CALLS, 7.0)])] {
+            let d = testkit::TempDir::new("sink-routine-reads");
+            let mut spent = effect_succeeded(false);
+            for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+                spent.insert(k.into(), Value::Str(v.into()));
+            }
+            for k in attrs {
+                spent.insert(k.into(), Value::Int(7));
+            }
+            let cap = spira_otel::metrics::fixture::Capture::start();
+            let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
+            let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 8, metrics, false);
+            s.emit(&spent);
+            s.close();
+            assert_eq!(cap.settled().iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), want);
+            assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+        }
+    }
+
     #[test_id(tl9y8i6)]
     #[test]
     fn routine_records_reach_the_file_only_in_debug() {

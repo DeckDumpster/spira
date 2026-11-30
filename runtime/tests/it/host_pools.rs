@@ -291,24 +291,30 @@ async fn an_effect_is_charged_the_cpu_a_thread_carrying_its_charge_spent() {
     assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.cpu_us"), Some(Value::Int(us)) if *us >= BURN_US as i64)), "{effects:?}");
 }
 
+/// Each thread's share is more than the other's share plus either's incidental reads, so the
+/// total is reached only when both are counted.
+const OWN_READS: usize = 1_000;
+const CARRIED_READS: usize = 2_000;
+
+/// One read call each.
+fn read_times(n: usize) -> std::io::Result<()> {
+    let file = std::fs::File::open(std::path::Path::new(system_paths::PROC).join("version"))?;
+    for _ in 0..n {
+        std::os::unix::fs::FileExt::read_at(&file, &mut [0], 0)?;
+    }
+    Ok(())
+}
+
 /// Reads on its own thread and on one carrying its charge.
 struct ReadsOnBothThreads;
 impl EffectRunner for ReadsOnBothThreads {
     fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        fn reads() -> Result<(), String> {
-            for _ in 0..READS {
-                std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        }
         let charge = runtime::ports::cpu_charge::current().ok_or("the runner was given no charge")?;
-        reads()?;
-        std::thread::spawn(move || charge.measure(reads)).join().map_err(|_| "the worker panicked")??;
+        read_times(OWN_READS).map_err(|e| e.to_string())?;
+        std::thread::spawn(move || charge.measure(|| read_times(CARRIED_READS))).join().map_err(|_| "the worker panicked")?.map_err(|e| e.to_string())?;
         Ok(spec.input.clone())
     }
 }
-
-const READS: i64 = 50;
 
 #[test_id(t67evg3)]
 #[tokio::test]
@@ -322,7 +328,7 @@ async fn an_effect_records_the_read_calls_of_its_thread_and_of_a_thread_carrying
     let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(ReadsOnBothThreads), PoolCaps::default(), rx, opts(&sink)));
     tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
     let effects: Vec<_> = sink.records().into_iter().filter(|f| f.get("unit") == Some(&Value::from("effect"))).collect();
-    assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.read_calls"), Some(Value::Int(n)) if *n >= 2 * READS)), "{effects:?}");
+    assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.read_calls"), Some(Value::Int(n)) if *n >= (OWN_READS + CARRIED_READS) as i64)), "{effects:?}");
 }
 
 /// Burns on whichever effect runs first and does next to nothing on the other.
