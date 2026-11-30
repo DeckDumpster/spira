@@ -93,22 +93,25 @@ pub fn holder(dir: &Path) -> String {
 
 /// The exclusive lock, naming its holder to whoever waits on it.
 pub struct Exclusive {
-    _lock: File,
+    lock: File,
     holder: PathBuf,
 }
 
 impl Exclusive {
     pub fn try_take(dir: &Path, who: &str) -> Option<Exclusive> {
-        let _lock = try_flock(dir, libc::LOCK_EX)?;
+        let lock = try_flock(dir, libc::LOCK_EX)?;
         let holder = dir.join("holder");
         let _ = std::fs::write(&holder, who);
-        Some(Exclusive { _lock, holder })
+        Some(Exclusive { lock, holder })
     }
 }
 
 impl Drop for Exclusive {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.holder);
+        // SAFETY: flock on a descriptor we own. Explicit, because a child forked meanwhile
+        // holds the descriptor, and so the lock, until its exec.
+        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
@@ -128,5 +131,39 @@ mod tests {
         assert_eq!(waiting_writer(dir.path()).as_deref(), Some("round-vm x"), "a refused take leaves the name");
         drop(held);
         assert_eq!(waiting_writer(dir.path()), None);
+    }
+
+    /// Runs `f` while a forked, not-yet-exec'd child shares every descriptor this process holds.
+    fn beside_a_forked_child<T>(f: impl FnOnce() -> T) -> T {
+        // SAFETY: the child calls only the async-signal-safe sleep and _exit.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            // SAFETY: as above.
+            unsafe {
+                // clock-safe: nothing waits on it; the parent kills the child, and this only caps an orphan's life
+                libc::sleep(5);
+                libc::_exit(0);
+            }
+        }
+        assert!(child > 0, "fork failed");
+        let got = f();
+        // SAFETY: `child` is our own unreaped child.
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+        }
+        got
+    }
+
+    #[test_id(tb3rgpl)]
+    #[test]
+    fn a_dropped_exclusive_lock_is_free_while_a_forked_child_still_shares_it() {
+        let dir = testkit::TempDir::new("foreign-cache-fork-drop");
+        let held = Exclusive::try_take(dir.path(), "round-vm x").expect("free");
+        beside_a_forked_child(|| {
+            drop(held);
+            assert!(try_flock(dir.path(), libc::LOCK_EX).is_some(), "a dropped Exclusive is still held by the forked child");
+            assert_eq!(holder(dir.path()), "");
+        });
     }
 }
