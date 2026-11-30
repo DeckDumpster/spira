@@ -23,6 +23,7 @@ fn the_probe_runner_leaves_the_render_where_the_write_runner_reads_it() {
             Ok(match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 ["list", ..] => r#"[{"bead_id":"sp-a","state":"OPEN"}]"#.into(),
                 ["content", "list", ..] => r#"[{"id":"sp-a"}]"#.into(),
+                ["event-seq", ..] => r#"{"seq":7,"keys":[]}"#.into(),
                 _ => "{}".into(),
             })
         })
