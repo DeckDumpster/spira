@@ -233,7 +233,7 @@ pub static ENTRIES: &[Entry] = &[
         does: "Files a bead for a piece of your own bead's scope: a child of it, or with `--prerequisite` a bead beside it that yours waits on.",
         when: "Part of this bead's scope is better landed on its own. Use `--prerequisite` when the piece must land before your bead can.",
         args: &["\"<title>\"", "--repo <name>   (required)", "--body-file -", "--prerequisite   (this piece lands first; your bead waits on it)"],
-        checks: &["without `--prerequisite` the parent is your bead; with it the new bead has no parent and yours waits on it", "the new bead never carries your `branch:` label", "`--prerequisite` is refused with `--after-landing`, and for a filer whose lane carries the incident label"],
+        checks: &["without `--prerequisite` the parent is your bead; with it the new bead has no parent and yours waits on it", "the new bead never carries your `branch:` label", "`--prerequisite` is refused with `--after-landing`, and for a filer whose lane carries the incident label", "in a lane that requires Skuld, the new bead waits on its Skuld review"],
         refusals: &[],
     },
     Entry {
