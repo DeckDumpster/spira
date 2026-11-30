@@ -1332,6 +1332,22 @@ mod tests {
         assert!(view_items(&Snapshot::default(), View::Alerts, false, NOW, &Cfg::default()).is_err());
     }
 
+    #[test_id(t49uw21)]
+    #[test]
+    fn a_fixture_with_no_condition_list_is_not_an_all_clear() {
+        let dir = testkit::TempDir::new("panel-fixture-conditions");
+        let load = |body: &str| {
+            let path = dir.join("fixture.json");
+            std::fs::write(&path, body).unwrap();
+            let shared = Shared::default();
+            load_fixture(&shared, path.to_str().unwrap());
+            let s = shared.lock().unwrap();
+            view_items(&s, View::Alerts, false, NOW, &Cfg::default()).map(|v| v.len())
+        };
+        assert!(load(r#"{"beads":[]}"#).is_err());
+        assert_eq!(load(r#"{"beads":[],"conditions":[]}"#), Ok(0));
+    }
+
     /// Oldest first by first sighting: the condition true longest is not fixing itself.
     #[test_id(ter04ru)]
     #[test]
