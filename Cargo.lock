@@ -2657,6 +2657,7 @@ dependencies = [
  "test-registry",
  "testkit",
  "toml",
+ "work",
 ]
 
 [[package]]

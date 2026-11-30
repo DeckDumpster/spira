@@ -295,3 +295,28 @@ fn a_pilgrim_world_is_marked_beside_its_own_socket_and_a_plain_world_is_not() {
     assert!(std::path::Path::new(&marker).is_file());
     assert!(marker.starts_with(&dir.display().to_string()), "the marker is inside the world, never beside production's socket");
 }
+
+#[test_id(tchrci5)]
+#[test]
+fn a_worlds_release_is_named_for_a_commit_the_submit_fence_finds_in_its_repository() {
+    let t = testkit::TempDir::new("simsha");
+    let repo = t.join("repo");
+    // The least a world is built from: the complete config base.
+    let base = "spira/testlib/complete.toml";
+    std::fs::create_dir_all(repo.join(base).parent().unwrap()).unwrap();
+    std::fs::copy(testkit::manifest_dir().join("../..").join(base), repo.join(base)).unwrap();
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "tree"]] {
+        spira_sim::world::git(&repo, args).unwrap();
+    }
+    let dir = t.join("w");
+    let env = env_of(vec![(RELEASE_ENV, fake_release(&t).display().to_string())]);
+    let steps = Fake::default();
+    spira_sim::world::up_repos(&repo, &dir, "HEAD", &env, &steps, &[], &|_| Ok(())).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let link = dir.join("release");
+
+    let sha = work::reads::release_commit(&dir.join("work"), link.to_str()).unwrap();
+
+    spira_sim::world::git(&dir.join("work"), &["merge-base", "--is-ancestor", &sha, spira_sim::world::LANDING_BASE]).unwrap();
+    down(&dir, &steps).unwrap();
+}
