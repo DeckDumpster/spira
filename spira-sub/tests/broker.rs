@@ -210,7 +210,17 @@ fn publisher(name: &str, socket: &Path) -> Publisher {
     Publisher::with(name, options).unwrap()
 }
 
+/// Connects `p`, retrying past [`spira_pub::CONNECT_DEADLINE`]: a loaded host can take longer
+/// than that to reach a broker, and a test of what arrives must not turn on how fast.
+fn up(p: &Publisher) {
+    let started = std::time::Instant::now();
+    while let Err(e) = p.connect() {
+        assert!(started.elapsed() < FAILSAFE, "the broker never took a connection: {e}");
+    }
+}
+
 fn publish(p: &Publisher, topic: &str, value: Value) {
+    up(p);
     p.publish(spira_pub::Class::State, topic, &value).unwrap();
     p.flush(FAILSAFE).unwrap();
 }
@@ -420,7 +430,7 @@ fn after_a_broker_restart_the_client_reconnects_and_holds_the_same_state_values(
     bridge.on_connect(|again| again.publish(spira_pub::Class::State, "release/active", &json!({"release": "r1"})).unwrap());
     world.ok(&["add", "release/active"]);
     world.ok(&["add", "gate/#"]);
-    bridge.connect().unwrap();
+    up(&bridge);
     let receiving = acked(receiving, "[sub:s1] release/active release=r1");
 
     broker.restart();
@@ -584,9 +594,11 @@ fn a_resident_publisher_going_reaches_its_familys_subscriptions() {
     let broker = Broker::up();
     let world = World::new(broker.socket());
     let _run = world.run(broker.socket());
+    let bridge = publisher("lc-serve", broker.socket());
+    // Before the subscription: a connect that outlived its deadline ends in its own will.
+    up(&bridge);
     let follow = world.follow();
     world.ok(&["add", "bead/+/state"]);
-    let bridge = publisher("lc-serve", broker.socket());
     publish(&bridge, "bead/sp-a/state", json!({"state": "WORKING"}));
     assert_eq!(follow.next(), "[sub:s1] bead/sp-a/state state=WORKING");
 
@@ -1987,7 +1999,7 @@ fn republishing(broker: &Path, values: [(&'static str, Value); 2]) -> Publisher 
             again.publish(spira_pub::Class::State, topic, value).unwrap();
         }
     });
-    p.connect().unwrap();
+    up(&p);
     p
 }
 
