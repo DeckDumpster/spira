@@ -119,10 +119,13 @@ impl CockpitTier600s {
 
 impl Handler for CockpitTier600s {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if let Some(retry) = super::cockpit::forget_failed_publish(view, ev, STATE, PUBLISH) {
+            return retry;
+        }
         CYCLE.handle(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide))
     }
 }

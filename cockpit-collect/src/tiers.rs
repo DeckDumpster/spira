@@ -3,7 +3,8 @@
 //! thread count is bounded by the tier registries' union) under its own timeout, and answers
 //! each probe's fragment by the supervisor's lifecycle (`ok`, `stale` with the last good
 //! values, `error`/`timeout` with none beyond [`probes::unread_keys`]); [`publish`] writes one tier's merged `Kv` and merges
-//! every tier into `run/cockpit.env`, the pane's read contract, then appends the history row.
+//! every tier into `run/cockpit.env`, the pane's read contract, then, when one of the history
+//! row's values changed, appends it.
 //!
 //! Replaces the supervisor's child chain for these probes: no self re-exec, no `timeout`, no
 //! `cockpit-collect probe <name>`. A probe still running when asked again is skipped, not
@@ -155,10 +156,11 @@ fn parse_lines(text: &str) -> Vec<(String, String)> {
     text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
+/// Replaces `path` when `content` differs from what it holds.
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    replace_if_changed(path, content, Unchanged::Touch).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
+    replace_if_changed(path, content, Unchanged::Leave).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Every tier's merged `Kv`, tiers in name order, the first value of a key winning.
@@ -171,8 +173,8 @@ fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
 
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines) and merges every tier's into
 /// `run/cockpit.env`, quoted as the supervisor's merge quoted it, plus `SP_WRITER` and
-/// `SP_COLLECTOR_REV`; then appends the history row, and sets the in-flight segment of every
-/// status line file under `status_root` (none when empty). Answers the snapshot's path.
+/// `SP_COLLECTOR_REV`; then appends the history row if one of its values changed, and
+/// [`keep_status_alive`]. Answers the snapshot's path.
 pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
@@ -187,21 +189,47 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
     let rev = io::try_home_dir().ok().and_then(|h| spira_config::git_refs::head_sha(&h)).map(|s| s[..10].to_string()).unwrap_or_else(|| "unknown".into());
     out.push_str(&format!("SP_COLLECTOR_REV={}\n", quoting::self_quote(&rev)));
     let snap = run_dir.join("cockpit.env");
+    let before = snap.is_file().then(|| history_values(&snap));
     write_atomic(&snap, &out)?;
-    if !status_root.as_os_str().is_empty() {
-        let seg = merged_tiers(&dir).into_iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v).unwrap_or_default();
-        ctx_meter::status::set_inflight(status_root, &seg);
+    keep_status_alive(run_dir, status_root);
+    if before != Some(history_values(&snap)) {
+        append_history(run_dir);
     }
-    append_history(run_dir);
     Ok(snap.display().to_string())
 }
 
+/// Whether tier `tier`'s file and the merged snapshot are both there to be read.
+pub fn published(run_dir: &Path, tier: &str) -> bool {
+    run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file() && run_dir.join("cockpit.env").is_file()
+}
+
+/// Sets the published in-flight segment on every status line file under `status_root` (none
+/// when empty). A file already showing it is touched, which is what the status line reads as
+/// its writer being alive, so this runs on every pass whether or not anything was published.
+pub fn keep_status_alive(run_dir: &Path, status_root: &Path) {
+    if status_root.as_os_str().is_empty() {
+        return;
+    }
+    let published = merged_tiers(&run_dir.join(TIER_DIR));
+    if published.is_empty() {
+        return;
+    }
+    let seg = published.into_iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v).unwrap_or_default();
+    ctx_meter::status::set_inflight(status_root, &seg);
+}
+
 /// The `slots` tsd row, from `field=value` lines (`live`, `ceiling`, `ready`,
-/// `capacity_paused`); a missing field is `?`.
+/// `capacity_paused`); a missing field is `?`. Appended only when a field differs from the
+/// last row this process appended under `run_dir`.
 pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String> {
+    static LAST: Mutex<BTreeMap<PathBuf, Vec<(&str, String)>>> = Mutex::new(BTreeMap::new());
     let given: BTreeMap<String, String> = parse_lines(fields_text).into_iter().collect();
     let fields: Vec<(&str, String)> = ["live", "ceiling", "ready", "capacity_paused"].iter().map(|k| (*k, given.get(*k).cloned().unwrap_or_else(|| "?".into()))).collect();
-    io::slots_row(run_dir, &fields, &tsd::iso_utc(io::now() as u64), &tsd::default_host())?;
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if last.get(run_dir) != Some(&fields) {
+        io::slots_row(run_dir, &fields, &tsd::iso_utc(io::now() as u64), &tsd::default_host())?;
+        last.insert(run_dir.to_path_buf(), fields);
+    }
     Ok(String::new())
 }
 
@@ -223,25 +251,20 @@ pub fn sweep_stale_snapshot_tmps(run_dir: &std::path::Path) {
     }
 }
 
+/// The history row's values, every column but `ts`, as the snapshot at `snap_path` holds them.
+fn history_values(snap_path: &Path) -> String {
+    let snap: HashMap<String, String> = std::fs::read_to_string(snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
+    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS", "SP_CTX_NOW", "SP_RATELIM_5H", "SP_RATELIM_7D"]
+        .map(|k| snap.get(k).map_or("?", String::as_str))
+        .join(",")
+}
+
 /// `append_history`: read the snapshot back (never the probe's own in-memory output — the
 /// snapshot is what every other reader sees) and append one row, rotating the file on a
 /// column-set change rather than overwriting it.
 pub fn append_history(run_dir: &Path) {
-    let snap_path = run_dir.join("cockpit.env");
-    let snap: HashMap<String, String> = std::fs::read_to_string(&snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
-    let get = |k: &str| snap.get(k).cloned().unwrap_or_else(|| "?".to_string());
-    let at = snap.get("SP_AT").cloned().unwrap_or_else(|| io::now().to_string());
-    let row = format!(
-        "{at},{},{},{},{},{},{},{},{}",
-        get("SP_TOK_WIN"),
-        get("SP_TOK_DWARF_WIN"),
-        get("SP_TOK_SESS_WIN"),
-        get("SP_TOK_DWARF_TURNS"),
-        get("SP_TOK_SESS_TURNS"),
-        get("SP_CTX_NOW"),
-        get("SP_RATELIM_5H"),
-        get("SP_RATELIM_7D"),
-    );
+    // The row's time is the publish's: `SP_AT` is the 5 s tier's, whichever tier changed.
+    let row = format!("{},{}", io::now(), history_values(&run_dir.join("cockpit.env")));
     const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d";
     let hist_path = run_dir.join("cockpit-history.csv");
     let existing = std::fs::read_to_string(&hist_path).ok();
@@ -413,6 +436,8 @@ mod tests {
         let before = ports::state::data_writes();
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
         assert_eq!(ports::state::data_writes(), before);
+        let history = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count();
+        assert_eq!(history(), 2, "a publish that left the snapshot alone appends no row");
         publish(run.path(), Path::new(""), "5s", "SP_A=2\n").unwrap();
         assert_eq!(ports::state::data_writes(), before + 2, "tier file and merged snapshot both changed");
     }
@@ -486,7 +511,7 @@ mod tests {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
         publish(dir.path(), Path::new(""), "cockpit-tier-60s", "SP_SLOTS_LIVE=2\nSP_AT=9\n").unwrap();
-        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\n").unwrap();
+        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\nSP_CTX_NOW=7\n").unwrap();
         let text = std::fs::read_to_string(&snap).unwrap();
         assert!(text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"), "the first tier by name wins a shared key: {text}");
         assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_ROUND='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
@@ -494,6 +519,39 @@ mod tests {
         let hist = std::fs::read_to_string(dir.path().join("cockpit-history.csv")).unwrap();
         assert_eq!(hist.lines().count(), 3, "{hist}");
         assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());
+    }
+
+    /// The weekly ETA is computed from the history: a row appended because it moved would
+    /// move it again, and an idle box would write for as long as the estimate had a value.
+    #[test_id(tc9tk80)]
+    #[test]
+    fn a_publish_appends_a_history_row_only_when_one_of_the_rows_own_values_changed() {
+        let _env = testkit::env_read();
+        let run = testkit::TempDir::new("hist-own-values");
+        let rows = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count() - 1;
+        let publish = |kv: &str| publish(run.path(), Path::new(""), "60s", kv).unwrap();
+        publish("SP_RATELIM_7D=0.150\nSP_RATELIM_7D_ETA=?\n");
+        publish("SP_RATELIM_7D=0.150\nSP_RATELIM_7D_ETA=1800\n");
+        assert_eq!(rows(), 1, "an estimate moved and no column of the row did");
+        publish("SP_RATELIM_7D=0.160\nSP_RATELIM_7D_ETA=1800\n");
+        assert_eq!(rows(), 2);
+    }
+
+    #[test_id(tnok430)]
+    #[test]
+    fn a_slots_row_is_appended_only_when_a_field_differs_from_the_last_one_appended() {
+        let run = testkit::TempDir::new("slots-dedupe");
+        let rows = || std::fs::read_to_string(tsd::family_path(run.path(), "slots")).unwrap().lines().count();
+        let fields = "live=1\nceiling=4\nready=2\ncapacity_paused=0\n";
+        slots_sample(run.path(), fields).unwrap();
+        slots_sample(run.path(), fields).unwrap();
+        assert_eq!(rows(), 1);
+        for (n, changed) in ["live=2\nceiling=4\nready=2\ncapacity_paused=0\n", "live=2\nceiling=5\nready=2\ncapacity_paused=0\n", "live=2\nceiling=5\nready=3\ncapacity_paused=0\n", "live=2\nceiling=5\nready=3\ncapacity_paused=1\n"].iter().enumerate() {
+            slots_sample(run.path(), changed).unwrap();
+            assert_eq!(rows(), n + 2, "{changed}");
+        }
+        slots_sample(run.path(), fields).unwrap();
+        assert_eq!(rows(), 6, "only the last row is remembered");
     }
 
     fn ino(p: &Path) -> u64 {

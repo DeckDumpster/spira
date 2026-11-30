@@ -866,7 +866,7 @@ mod tests {
         assert!(matches!(destroy_branch(&run, &log, "sp-gone", "spira/sp-gone", &repo, "test", "hel", None, &open()), Err(DestroyBranchErr::Failed(_))));
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.lines().any(|l| l.split_whitespace().nth(1) == Some("FAILED")));
-        let counted = cockpit_collect::metrics::reap_metrics(&text.lines().collect::<Vec<_>>(), 0, 4_000_000_000);
+        let counted = cockpit_collect::metrics::reap_metrics(&text.lines().collect::<Vec<_>>(), 0);
         assert_eq!(counted["SP_SENT_FAILED"], "1", "the cockpit's parser must read the line the chokepoint writes: {text}");
     }
 

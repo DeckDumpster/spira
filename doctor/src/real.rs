@@ -409,6 +409,10 @@ impl World for Real {
         self.seam("spira_unit \"$1\" \"$2\"", &[kind, subkind])
     }
 
+    fn scheduler_status(&self) -> Option<String> {
+        spira_config::ticked::status().ok()
+    }
+
     fn file_age_secs(&self, p: &Path) -> Option<u64> {
         let meta = std::fs::metadata(p).ok()?;
         let modified = meta.modified().ok()?;

@@ -431,12 +431,7 @@ pub fn claim_view_offer(view_json: &str, id: &str) -> Option<Offer> {
     Some(if to_builder { Offer::ToBuilder } else { Offer::Withheld })
 }
 
-/// `last_fired_at` of `task` in a `scheduler status` document (`world scheduler-status --json`):
-/// `None` when the task has not fired, is not registered, or the document does not parse.
-pub fn fired_at(status_json: &str, task: &str) -> Option<u64> {
-    let v: serde_json::Value = serde_json::from_str(status_json).ok()?;
-    v.get("tasks")?.as_array()?.iter().find(|t| t.get("name").and_then(serde_json::Value::as_str) == Some(task))?.get("last_fired_at")?.as_u64()
-}
+pub use spira_config::scheduler_link::last_fired_ms as fired_at;
 
 /// The states a bead passed through per `spira-lc history <id>`: the first applied event's
 /// `from_state`, then every applied event's `to_state`, consecutive repeats collapsed.

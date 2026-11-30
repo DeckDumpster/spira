@@ -95,6 +95,7 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         home_repo: reg("SPIRA_HOME_REPO")?,
         ask_label: reg("SPIRA_ASK_LABEL")?,
         snap_stale_s: reg_i64("SPIRA_SNAP_STALE_S")?,
+        scheduler_socket: PathBuf::from(reg("SPIRA_RUNTIME_SOCKET")?.trim()),
         gate_window_s: getenv_i64("SPIRA_WATCH_GATE_WINDOW", 21600),
         gate_silence_window_s: getenv_i64("SPIRA_WATCH_GATE_SILENCE_WINDOW", 3600),
         gate_deadline_s: reg_i64("SPIRA_GATE_DEADLINE")?,

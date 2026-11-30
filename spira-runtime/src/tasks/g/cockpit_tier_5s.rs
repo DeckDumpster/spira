@@ -31,7 +31,10 @@
 //! | `cockpit-tier-5s.publish` | host | 1 s | digest of the merged `Kv` | not the supervised instance (`may_write`) |
 //!
 //! One effect: the merged snapshot written atomically to `run/cockpit.env` (and its history row),
-//! the pane's read contract, unchanged. The three tiers publish into one `Kv` and one writer merges. `publish` is skipped when the digest is unchanged.
+//! the pane's read contract. The three tiers publish into one `Kv` and one writer merges.
+//! `publish` is skipped when the digest is unchanged, and asked again after it fails or its
+//! files are gone. The snapshot stores the times ages count from; readers compute the ages.
+//! The ops document and the status line files are kept up by the observe, on every pass.
 //!
 //! # Silence
 //!
@@ -109,10 +112,13 @@ impl CockpitTier5s {
 
 impl Handler for CockpitTier5s {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if let Some(retry) = super::cockpit::forget_failed_publish(view, ev, STATE, PUBLISH) {
+            return retry;
+        }
         CYCLE.handle(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide))
     }
 }

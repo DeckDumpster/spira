@@ -17,6 +17,9 @@ pub struct Cfg {
     pub ask_label: String,
 
     pub snap_stale_s: i64,
+    /// The scheduler's control socket, whose status says whether the cockpit is being written;
+    /// empty reads as no answer.
+    pub scheduler_socket: PathBuf,
     pub gate_window_s: i64,
     pub gate_silence_window_s: i64,
     pub gate_deadline_s: i64,
@@ -111,6 +114,7 @@ impl Cfg {
             home_repo: "spira".into(),
             ask_label: "needs-operator".into(), // literal-ok: test fixture
             snap_stale_s: 60,
+            scheduler_socket: PathBuf::new(),
             gate_window_s: 21600,
             gate_silence_window_s: 3600,
             gate_deadline_s: 300,

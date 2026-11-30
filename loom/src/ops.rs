@@ -60,20 +60,14 @@ pub fn parse_shell_value(s: &str) -> Option<String> {
     Some(result)
 }
 
-/// Parse a KEY='VALUE' shell env file. Returns (data, age_s, error).
+/// Parse a KEY='VALUE' shell env file. Returns (data, error).
 ///
 /// Only SP_* keys are captured. `cockpit-collect` (sp-kt4l3; formerly `spira/cockpit.sh`)
 /// uses this format.
-pub fn parse_env_file(path: &str) -> (HashMap<String, String>, Option<u64>, Option<String>) {
-    let age_s = std::fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-        .map(|d| d.as_secs());
-
+pub fn parse_env_file(path: &str) -> (HashMap<String, String>, Option<String>) {
     let content = match std::fs::read_to_string(path) {
         Ok(s) => s,
-        Err(e) => return (HashMap::new(), age_s, Some(e.to_string())),
+        Err(e) => return (HashMap::new(), Some(e.to_string())),
     };
 
     let mut data = HashMap::new();
@@ -87,7 +81,7 @@ pub fn parse_env_file(path: &str) -> (HashMap<String, String>, Option<u64>, Opti
             data.insert(key.to_string(), value);
         }
     }
-    (data, age_s, None)
+    (data, None)
 }
 
 /// The HALT and DRAIN world state, read directly from stamps — not from the snapshot.
@@ -170,9 +164,19 @@ pub struct OpsSnapshot {
 pub use cockpit_ops::lcview::{claim_keys, is_claim_key};
 
 impl OpsSnapshot {
-    pub async fn take(run: &str, instance: &str, units: Option<&dyn runtime::units::Units>) -> OpsSnapshot {
-        let (data, cockpit_age_s, cockpit_error) =
-            parse_env_file(&format!("{run}/cockpit.env"));
+    /// `scheduler` is the `scheduler status` reply, `None` when there is none: it carries the
+    /// loop times and says how long ago the cockpit's writer ran, which is the snapshot's age.
+    pub async fn take(run: &str, instance: &str, units: Option<&dyn runtime::units::Units>, scheduler: Option<&str>) -> OpsSnapshot {
+        let (mut data, cockpit_error) = parse_env_file(&format!("{run}/cockpit.env"));
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        for (key, task) in cockpit_ops::health::ages::LOOP_PULSE {
+            let at = scheduler.and_then(|r| spira_config::scheduler_link::last_fired_secs(r, task));
+            data.insert(key.to_string(), at.map_or("?".to_string(), |t| t.to_string()));
+        }
+        for (key, value) in data.iter_mut() {
+            *value = cockpit_ops::health::ages::age_form(key, value, now);
+        }
+        let cockpit_age_s = spira_config::scheduler_link::cockpit_writer_age(scheduler, now);
         let world = read_world_state(run, instance, units).await;
 
         let mut obj = Map::new();
@@ -283,7 +287,7 @@ mod tests {
         let d = testkit::TempDir::new("loom-ops");
         let tmp = d.join("ops.env");
         std::fs::write(&tmp, "SP_OPEN='5'\nOTHER='x'\nSP_READY='3'\n").unwrap();
-        let (data, _, err) = parse_env_file(tmp.to_str().unwrap());
+        let (data, err) = parse_env_file(tmp.to_str().unwrap());
         std::fs::remove_file(&tmp).ok();
         assert!(err.is_none());
         assert_eq!(data.get("SP_OPEN"), Some(&"5".to_string()));
@@ -303,7 +307,7 @@ mod tests {
         let d = testkit::TempDir::new("loom-ops2");
         let tmp = d.join("ops.env");
         std::fs::write(&tmp, "SP_OPEN='5'\n").unwrap();
-        let (data, _, _) = parse_env_file(tmp.to_str().unwrap());
+        let (data, _) = parse_env_file(tmp.to_str().unwrap());
         std::fs::remove_file(&tmp).ok();
         // POSITIVE CONTROL: SP_OPEN is present, confirming the parser ran.
         assert!(data.contains_key("SP_OPEN"), "positive control: parser ran");
@@ -316,7 +320,7 @@ mod tests {
     #[test_id(tpw3w3h)]
     #[test]
     fn unreadable_file_returns_error() {
-        let (_, _, err) = parse_env_file("nonexistent/path/cockpit.env");
+        let (_, err) = parse_env_file("nonexistent/path/cockpit.env");
         assert!(err.is_some(), "unreadable file must produce an error string");
     }
 
@@ -347,7 +351,7 @@ mod tests {
         let d = testkit::TempDir::new("loom-ops-claim");
         let stale = "SP_NEXT_N='1'\nSP_READY='1'\nSP_SLOTS_READY='1'\nSP_NEXT0='P0 old sp-o x'\nSP_NEXT1='P0 old sp-p x'\nSP_NEXT2='P0 old sp-q x'\nSP_NEXT2_REPO='r'\nSP_OPEN='5'\n";
         std::fs::write(d.join("cockpit.env"), stale).unwrap();
-        let snap = OpsSnapshot::take(d.path().to_str().unwrap(), "t", None).await;
+        let snap = OpsSnapshot::take(d.path().to_str().unwrap(), "t", None, None).await;
 
         let four = json_of(&snap.body(Some(&claim_snapshot(&["sp-a", "sp-b", "sp-c", "sp-d"]))));
         assert_eq!((four["SP_NEXT_N"].as_str(), four["SP_READY"].as_str(), four["SP_SLOTS_READY"].as_str()), (Some("4"), Some("4"), Some("4")));
@@ -362,5 +366,20 @@ mod tests {
 
         let blind = json_of(&snap.body(None));
         assert!(!blind.contains_key("SP_NEXT_N") && !blind.contains_key("SP_READY") && rows_in(&blind) == 0, "{blind:?}");
+    }
+
+    #[test_id(tfjjum9)]
+    #[tokio::test]
+    async fn ops_answers_ages_and_takes_the_snapshots_age_from_the_writers_last_fire() {
+        let d = testkit::TempDir::new("loom-ops-ages");
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        std::fs::write(d.join("cockpit.env"), format!("SP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
+        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (now - 30) * 1000, (now - 90) * 1000);
+        let run = d.path().to_str().unwrap();
+        let live = json_of(&OpsSnapshot::take(run, "t", None, Some(&reply)).await.body(None));
+        let near = |v: &Value, want: u64| v.as_u64().or_else(|| v.as_str()?.parse().ok()).is_some_and(|got| (want..want + 5).contains(&got));
+        assert!(live["SP_DWARF0_MIN"] == "10" && near(&live["cockpit_env_age_s"], 30) && near(&live["SP_SENTINEL_AGE"], 90), "{live:?}");
+        let dark = json_of(&OpsSnapshot::take(run, "t", None, None).await.body(None));
+        assert!(dark["cockpit_env_age_s"].is_null() && dark["SP_SENTINEL_AGE"] == "?", "{dark:?}");
     }
 }

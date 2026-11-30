@@ -392,14 +392,12 @@ fn mtime_secs(path: &Path) -> Option<i64> {
     Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
-fn gather_cockpit_env(run: &Path, now: i64, s: &mut Snapshot) {
+fn gather_cockpit_env(run: &Path, s: &mut Snapshot) {
     let path = run.join("cockpit.env");
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let kv = crate::health::model::Snapshot::parse(&text);
     s.inflight = crate::lcview::Inflight::from_cockpit_env(&kv);
-    // Every tier's publish rewrites the file, so only the probe's own read time anchors its ages.
-    let read_at = kv.get("_PROBE_AT_ratelim").and_then(|v| v.parse().ok()).filter(|at| *at > 0).unwrap_or(now);
-    s.week = Week::from_cockpit_env(&kv, read_at);
+    s.week = Week::from_cockpit_env(&kv);
 }
 
 fn concierge_archive(run: &Path) -> Option<ConciergeArchive> {
@@ -462,7 +460,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             s.tails.insert(r.id.clone(), t);
         }
     }
-    gather_cockpit_env(env.run_dir, now, &mut s);
+    gather_cockpit_env(env.run_dir, &mut s);
     s.concierge = concierge_archive(env.run_dir);
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
@@ -685,7 +683,7 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-52
-    #[test_id(ti3ths7)]
+    #[test_id(tg318ce)]
     #[test]
     fn one_gather_fills_the_week_and_the_concierge_archive_from_the_files_the_runtime_keeps() {
         let dir = testkit::TempDir::new("lcgather-week");
@@ -705,7 +703,7 @@ mod tests {
             std::fs::write(&path, body).unwrap();
             std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_999_999_000)).unwrap();
         };
-        write("cockpit.env", "SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='8970'\nSP_RATELIM_AGE='0'\n");
+        write("cockpit.env", &format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='2000000000'\n", 2_000_000_000 + 8_970 * 60));
         write("concierge-session", &format!("{sid}\n/brain\n"));
         write(&format!("archivist/{sid}.state"), "state=safe\nitems_filed=3\nat_turn=4\n");
         let both = read(dir.path());
@@ -720,20 +718,20 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-52
-    #[test_id(tmx37e4)]
+    #[test_id(teevrvf)]
     #[test]
     fn another_tiers_publish_neither_moves_the_week_nor_keeps_a_stopped_probe_fresh() {
         let dir = testkit::TempDir::new("lcgather-week-republish");
         let lc = answered;
         let (e, mut held) = (env(dir.path(), &lc), Held::default());
         let mut at = |now: i64| {
-            let body = format!("SP_AT='{now}'\n_PROBE_AT_ratelim='1000'\nSP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='8970'\nSP_RATELIM_AGE='7'\n");
+            let body = format!("SP_AT='{now}'\nSP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='993'\n", 1_000 + 8_970 * 60);
             std::fs::write(dir.path().join("cockpit.env"), body).unwrap();
             gather_fast(&e, now, &mut held);
             held.fast.clone().unwrap().week
         };
         let first = at(1_005);
-        assert_eq!(first, Week { pct: Some(13), full: crate::lcview::FullAt::At(101_630), resets_at: Some(1_000 + 8_970 * 60), observed_at: Some(993) });
+        assert_eq!(first, Week { pct: Some(13), full: crate::lcview::FullAt::At(101_623), resets_at: Some(1_000 + 8_970 * 60), observed_at: Some(993) });
         assert_eq!(at(5_000), first, "the file was rewritten and the probe did not run");
     }
 

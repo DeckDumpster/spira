@@ -56,7 +56,7 @@ pub struct FlightRow {
 }
 
 /// The same facts as the pane section, for a page and its JSON. `readable` is false when the
-/// snapshot has no segment or is older than `stale_s`: the view then says `?`, never idle.
+/// snapshot has no segment or its writer has not fired within `stale_s`: the view then says `?`, never idle.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Flight {
     pub readable: bool,
@@ -66,8 +66,8 @@ pub struct Flight {
 }
 
 impl Flight {
-    pub fn from_snapshot(snap: &Snapshot, now: i64, stale_s: i64) -> Flight {
-        let fresh = snap.get("SP_AT").and_then(|v| v.parse::<i64>().ok()).is_some_and(|at| now - at <= stale_s);
+    pub fn from_snapshot(snap: &Snapshot, writer_age: Option<i64>, stale_s: i64) -> Flight {
+        let fresh = writer_age.is_some_and(|age| age <= stale_s);
         let seg = snap.get("SP_INFLIGHT_SEG").filter(|s| !s.is_empty());
         let (readable, segment) = match seg {
             Some(s) if fresh => (true, s.to_string()),
@@ -164,16 +164,17 @@ mod tests {
         let snap = Snapshot::parse(
             "SP_AT='690'\nSP_INFLIGHT_WORLD='draining'\nSP_INFLIGHT_SEG='\u{2699} 1 round (5/10) \u{b7} draining'\nSP_INFLIGHT_ROW0='round|spira/b1|certifying|100|5|10'\n",
         );
-        let f = Flight::from_snapshot(&snap, 700, 60);
+        let f = Flight::from_snapshot(&snap, Some(10), 60);
         assert!(f.readable && f.rows.len() == 1 && f.rows[0].total == Some(10));
         let h = f.html(700);
         assert!(h.contains("spira/b1") && h.contains("5/10") && h.contains("draining") && !h.contains("line bad"));
-        let stale = Flight::from_snapshot(&snap, 7000, 60);
+        let stale = Flight::from_snapshot(&snap, Some(6_310), 60);
+        assert!(!Flight::from_snapshot(&snap, None, 60).readable, "no scheduler answer is stale");
         assert!(!stale.readable && stale.rows.is_empty() && stale.html(7000).contains("line bad"));
-        let none = Flight::from_snapshot(&Snapshot::parse("SP_AT='690'\n"), 700, 60);
+        let none = Flight::from_snapshot(&Snapshot::parse("SP_AT='690'\n"), Some(10), 60);
         assert!(none.segment.contains("?inflight") && !none.segment.contains("idle"));
         let dark = Snapshot::parse("SP_AT='690'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='\u{2699} ?rounds'\n");
-        assert!(Flight::from_snapshot(&dark, 700, 60).unread());
+        assert!(Flight::from_snapshot(&dark, Some(10), 60).unread());
     }
 
     #[test_id(t508z6q)]

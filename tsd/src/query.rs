@@ -259,6 +259,25 @@ pub fn bead(src: &Source, id: &str) -> Result<Value, Failure> {
     Ok(Value::Array(out.into_iter().map(|(ts, kind, what, secs)| json!({"ts": ts, "kind": kind, "what": what, "secs": secs})).collect()))
 }
 
+/// Empty slot-seconds between `from` and `now`. A `slots` row is written only when a field
+/// changes, so each holds until the next one, and the newest until `now`.
+fn idle_slot_seconds(slots: &[Value], from: u64, now: u64) -> f64 {
+    let mut samples: Vec<(u64, &Value)> = slots.iter().filter_map(|r| Some((ts_of(r)?, r))).collect();
+    samples.sort_by_key(|s| s.0);
+    let ends = samples.iter().skip(1).map(|s| s.0).chain([now]);
+    samples
+        .iter()
+        .zip(ends)
+        .map(|((at, row), end)| {
+            let empty = match (num(row, "ceiling"), num(row, "live")) {
+                (Some(c), Some(l)) => (c.round() - l.round()).max(0.0),
+                _ => 0.0,
+            };
+            empty * end.min(now).saturating_sub((*at).max(from)) as f64
+        })
+        .sum()
+}
+
 /// Seconds spent in dwarf sessions, gate runs and batch rounds, and in empty slots.
 pub fn time(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
     let from = since(now, hours);
@@ -267,20 +286,7 @@ pub fn time(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
     let slots = src.rows("slots", 0)?;
     let rounds = optional(src.rows("batch-round", from))?.unwrap_or_default();
     let sum = |rows: &[Value], key: &str| rows.iter().filter_map(|r| num(r, key)).sum::<f64>();
-    let mut samples: Vec<(u64, &Value)> = slots.iter().filter_map(|r| Some((ts_of(r)?, r))).collect();
-    samples.sort_by_key(|s| s.0);
-    let idle: f64 = samples
-        .windows(2)
-        .filter(|w| w[0].0 >= from)
-        .map(|w| {
-            let dt = (w[1].0 - w[0].0).min(300) as f64;
-            let empty = match (num(w[0].1, "ceiling"), num(w[0].1, "live")) {
-                (Some(c), Some(l)) => (c.round() - l.round()).max(0.0),
-                _ => 0.0,
-            };
-            empty * dt
-        })
-        .sum();
+    let idle = idle_slot_seconds(&slots, from, now);
     Ok(json!([{"dwarf_s": int(sum(&dwarf, "wall_s")), "gate_s": int(sum(&gate, "ran_secs")), "round_s": int(sum(&rounds, "duration_ms") / 1000.0), "idle_slot_s": int(idle)}]))
 }
 
@@ -349,6 +355,15 @@ mod tests {
             json!({"ts": at(200), "machine": "bead", "applied": true, "key": "sp-c", "seq": 1, "to_state": "WORKING"}),
             json!({"ts": at(100), "machine": "bead", "applied": true, "key": "sp-d", "seq": 1, "to_state": "WORKING"}),
         ]
+    }
+
+    #[test_id(tzkxbiw)]
+    #[test]
+    fn a_slots_row_holds_until_the_next_one_so_a_quiet_stretch_counts_in_full() {
+        const NOW: u64 = 1_700_000_000;
+        let row = |ago: u64, live: u64| json!({"ts": crate::iso_utc(NOW - ago), "live": live, "ceiling": 4});
+        let series = [row(10_000, 1), row(2_000, 4), row(500, 2)];
+        assert_eq!(idle_slot_seconds(&series, NOW - 3_600, NOW), (3 * 1_600 + 2 * 500) as f64, "the row from before the window holds into it, and the newest holds to now");
     }
 
     #[test_id(tif3q11)]

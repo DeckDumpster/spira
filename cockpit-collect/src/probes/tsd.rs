@@ -18,7 +18,10 @@ pub fn tsd_keys() -> Kv {
     let logs = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL").ok();
     match io::try_run_dir() {
         Ok(root) => tsd_keys_in(&root, spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), logs.as_deref(), io::now()),
-        Err(_) => tsd_keys_with(|_| None, test_summary(logs.as_deref(), io::now().max(0) as u64)),
+        Err(_) => {
+            let now = io::now().max(0) as u64;
+            tsd_keys_with(|_| None, test_summary(logs.as_deref(), now), now)
+        }
     }
 }
 
@@ -44,6 +47,7 @@ fn flow_keys(stage: Option<&Aggregates>, now: u64, tests: Option<Summary>) -> Kv
             })
         },
         tests,
+        now,
     )
 }
 
@@ -204,9 +208,10 @@ fn test_summary(logs: Option<&str>, now: u64) -> Option<Summary> {
     })
 }
 
-fn tsd_keys_with(run: impl Fn(&str) -> Option<Value>, tests: Option<Summary>) -> Kv {
+/// `now` is the time `run`'s dwells were measured at.
+fn tsd_keys_with(run: impl Fn(&str) -> Option<Value>, tests: Option<Summary>, now: u64) -> Kv {
     let mut out = Kv::new();
-    push(&mut out, "SP_TSD_WHERE", rows(run("where")).and_then(|r| where_line(&r)).unwrap_or_else(unread));
+    push(&mut out, "SP_TSD_WHERE", rows(run("where")).and_then(|r| where_line(&r, now)).unwrap_or_else(unread));
     push(&mut out, "SP_TSD_REWORK", rows(run("rework")).and_then(|r| rework_line(&r)).unwrap_or_else(unread));
     push(&mut out, "SP_TSD_TESTS", tests.and_then(|s| tests_line(&s)).unwrap_or_else(unread));
     out
@@ -250,17 +255,14 @@ fn rows(rendered: Option<Value>) -> Option<Vec<Value>> {
     }
 }
 
-fn mins(secs: i64) -> String {
-    if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) }
-}
-
-fn where_line(rows: &[Value]) -> Option<String> {
+/// `STATE n (@t)` per live stage, `t` the time the median dwell counts from.
+fn where_line(rows: &[Value], now: u64) -> Option<String> {
     let mut parts = Vec::new();
     for r in rows {
         let state = r.get("state")?.as_str()?;
         let wip = r.get("wip")?.as_i64()?;
         let dwell = r.get("dwell_p50_s")?.as_i64()?;
-        parts.push(format!("{state} {wip} ({})", mins(dwell)));
+        parts.push(format!("{state} {wip} (@{})", now as i64 - dwell));
     }
     Some(if parts.is_empty() { "nothing in flight".to_string() } else { parts.join(" \u{b7} ") })
 }
@@ -292,6 +294,19 @@ mod tests {
         &kv.iter().find(|(key, _)| key == k).unwrap().1
     }
 
+    /// `where` as the pane shows it at `now` (`cockpit_ops::health::ages`).
+    fn shown(where_: &str, now: i64) -> String {
+        let mut parts = where_.split("(@");
+        let mut out = parts.next().unwrap().to_string();
+        for part in parts {
+            let (at, rest) = part.split_once(')').unwrap();
+            let secs = now - at.parse::<i64>().unwrap();
+            let dwell = if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) };
+            out.push_str(&format!("({dwell}){rest}"));
+        }
+        out
+    }
+
     #[test_id(tr0wdw8)]
     #[test]
     fn known_rows_render_the_headlines() {
@@ -300,8 +315,8 @@ mod tests {
                 "where" => json!([{"state":"WORKING","wip":3,"dwell_p50_s":720,"dwell_max_s":900},{"state":"REWORK","wip":1,"dwell_p50_s":7300,"dwell_max_s":7300}]),
                 _ => json!([{"reason":"*","reopens":3,"landed":9},{"reason":"gate-red","reopens":2,"landed":9},{"reason":"ejected","reopens":1,"landed":9}]),
             })
-        }, None);
-        assert_eq!(get(&kv, "SP_TSD_WHERE"), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
+        }, None, 1_800_000_000);
+        assert_eq!(shown(get(&kv, "SP_TSD_WHERE"), 1_800_000_000), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "3 reopened / 9 landed  gate-red 2, ejected 1");
     }
 
@@ -433,7 +448,7 @@ mod tests {
     #[test_id(tcbhzrw)]
     #[test]
     fn a_failed_query_is_a_question_mark_never_zero() {
-        let kv = tsd_keys_with(|_| None, None);
+        let kv = tsd_keys_with(|_| None, None, 0);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "?");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -441,7 +456,7 @@ mod tests {
     #[test_id(t7vdn3h)]
     #[test]
     fn unparseable_or_foreign_output_is_a_question_mark() {
-        let kv = tsd_keys_with(|q| Some(if q == "where" { json!("Conversion Error: nope") } else { json!([{"x":1}]) }), None);
+        let kv = tsd_keys_with(|q| Some(if q == "where" { json!("Conversion Error: nope") } else { json!([{"x":1}]) }), None, 0);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "?");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -449,7 +464,7 @@ mod tests {
     #[test_id(t3ttwpy)]
     #[test]
     fn an_empty_pipeline_says_so() {
-        let kv = tsd_keys_with(|_| Some(json!([])), None);
+        let kv = tsd_keys_with(|_| Some(json!([])), None, 0);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "nothing in flight");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -490,7 +505,7 @@ mod tests {
             .unwrap();
         let logs = scripted("{\"tests\":\"1\",\"red\":\"0\"}\n", "{\"test_id\":\"a.sh::x\",\"ms\":\"1500\"}\n");
         let kv = tsd_keys_in(root.path(), Some(store.addr()), Some(&logs.url()), now);
-        assert_eq!(get(&kv, "SP_TSD_WHERE"), "REWORK 1 (10m)");
+        assert_eq!(shown(get(&kv, "SP_TSD_WHERE"), now), "REWORK 1 (10m)");
         assert!(get(&kv, "SP_TSD_REWORK").contains("landed"), "{}", get(&kv, "SP_TSD_REWORK"));
         assert!(get(&kv, "SP_TSD_TESTS").starts_with("1 tests"), "{}", get(&kv, "SP_TSD_TESTS"));
         let unread = tsd_keys_in(root.path(), None, Some(&logs.url()), now);
@@ -509,7 +524,7 @@ mod tests {
     fn flow(endpoint: Option<&str>, now: i64) -> (String, String) {
         let root = testkit::TempDir::new("cockpit-collect-tsd-flow");
         let kv = tsd_keys_in(root.path(), endpoint, None, now);
-        (get(&kv, "SP_TSD_WHERE").to_string(), get(&kv, "SP_TSD_REWORK").to_string())
+        (shown(get(&kv, "SP_TSD_WHERE"), now), get(&kv, "SP_TSD_REWORK").to_string())
     }
 
     /// A new thread holds no cached rows, so its refresh is a full read.
@@ -572,7 +587,18 @@ mod tests {
 
     fn headlines(cache: &mut StageRows, now: i64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> (String, String) {
         let kv = flow_keys(cache.refresh(now as u64, fetch), now as u64, None);
-        (get(&kv, "SP_TSD_WHERE").to_string(), get(&kv, "SP_TSD_REWORK").to_string())
+        (shown(get(&kv, "SP_TSD_WHERE"), now), get(&kv, "SP_TSD_REWORK").to_string())
+    }
+
+    #[test_id(tf7f8op)]
+    #[test]
+    fn two_passes_a_minute_apart_over_the_same_live_beads_give_identical_bytes() {
+        let stored = [stage_value(NOW - 300, "sp-a", 1, "WORKING"), stage_value(NOW - 7300, "sp-b", 1, "READY"), stage_value(NOW - 400, "sp-c", 1, "READY")];
+        let mut cache = StageRows::default();
+        let first = flow_keys(cache.refresh(NOW as u64, from_on(&stored)), NOW as u64, None);
+        let later = flow_keys(cache.refresh(NOW as u64 + 61, |_| Ok(vec![])), NOW as u64 + 61, None);
+        assert!(get(&first, "SP_TSD_WHERE").contains("WORKING 1"), "{first:?}");
+        assert_eq!(first, later);
     }
 
     #[test_id(t8r0ipu)]

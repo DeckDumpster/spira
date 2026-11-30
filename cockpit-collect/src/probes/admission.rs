@@ -10,7 +10,6 @@ pub fn admission_keys() -> Kv {
 }
 
 fn admission_keys_in(run: &std::path::Path, size_of: fn(Pool) -> u64) -> Kv {
-    let now = admission::now_epoch();
     let mut out = Kv::new();
     for pool in Pool::ALL {
         let p = pool.name().to_uppercase();
@@ -23,7 +22,7 @@ fn admission_keys_in(run: &std::path::Path, size_of: fn(Pool) -> u64) -> Kv {
             Some(o) => (
                 o.used().to_string(),
                 o.waiting.to_string(),
-                o.waiters.first().map_or("0".to_string(), |w| now.saturating_sub(w.since).to_string()),
+                o.waiters.first().map_or("0".to_string(), |w| w.since.to_string()),
                 if o.head_blocked().is_some() { "1" } else { "0" }.to_string(),
             ),
             None => ("?".into(), "?".into(), "?".into(), "?".into()),

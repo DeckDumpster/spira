@@ -258,20 +258,13 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let envf_a = run.join("cockpit/cockpit.env");
     let envf_b = run.join("cockpit.env");
     let envf = if envf_a.is_file() { Some(envf_a) } else if envf_b.is_file() { Some(envf_b) } else { None };
-    let mut snap_age: Option<i64> = None;
-    if let Some(p) = &envf {
-        if let Ok(text) = std::fs::read_to_string(p) {
-            env.merge_lines(&text, "SP_");
-            if let Some(at) = env.raw("SP_AT").and_then(|v| v.parse::<i64>().ok()) {
-                snap_age = Some(now - at);
-            }
-        }
-    }
+    let (snap_age, no_reply) = read_snapshot(&mut env, envf.as_deref(), &cfg.scheduler_socket, now);
     env.set("SP_READY", claim_ready(cfg.cockpit_view_dir.as_deref(), now));
     let snap_age_disp_raw = snap_age.map(|s| s.to_string()).unwrap_or_else(|| "?".into());
     let snap_age_disp = match snap_age {
         Some(s) if s >= cfg.snap_stale_s => format!("FAULT ({s}s, stale above {}s)", cfg.snap_stale_s),
         Some(s) => format!("{s}s"),
+        None if no_reply => "FAULT (no last fire from the scheduler)".to_string(),
         None => "?s".to_string(),
     };
 
@@ -542,9 +535,46 @@ fn idle_while_ready_hits(
     out
 }
 
+/// Reads the snapshot at `file` into `env`, every stored time as its age at `now`. Answers the
+/// snapshot's age, which is the cockpit writer's (`None` with no snapshot or no answer), and
+/// whether a snapshot was there that the scheduler gave no answer for.
+fn read_snapshot(env: &mut Env, file: Option<&std::path::Path>, scheduler_socket: &std::path::Path, now: i64) -> (Option<i64>, bool) {
+    let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else { return (None, false) };
+    let reply = (!scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(scheduler_socket, &["scheduler", "status"]).ok()).flatten();
+    let (content, age) = cockpit_ops::health::ages::with_scheduler(&text, reply.as_deref(), now);
+    env.merge_lines(&content, "SP_");
+    env.age_forms(now);
+    (age, age.is_none())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tdy6gxw)]
+    #[test]
+    fn the_snapshots_times_are_read_as_ages_and_its_staleness_is_the_cockpit_writers_last_fire() {
+        const NOW: i64 = 1_900_000_000;
+        let d = testkit::TempDir::new("wt-snap");
+        let file = d.path().join("cockpit.env");
+        std::fs::write(&file, format!("SP_AT='1000000000'
+SP_AWAITING_AGE='{}'
+SP_UNSENT_OLDEST_H='{}'
+", NOW - 7_200, NOW - 90_000)).unwrap();
+        let socket = d.path().join("c.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let fired = |task: &str, ago: i64| format!(r#"{{"name":"{task}","last_fired_at":{}}}"#, (NOW - ago) * 1000);
+        let reply = format!(r#"{{"tasks":[{},{}]}}"#, fired("cockpit-tier-5s", 4), fired("sentinel-pass", 33));
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(reply.clone())));
+
+        let mut env = Env::new();
+        assert_eq!(read_snapshot(&mut env, Some(&file), &socket, NOW), (Some(4), false), "fresh by the writer, however old SP_AT is");
+        assert_eq!((env.g("SP_AWAITING_AGE"), env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE"), env.g("SP_OPS_AGE")), ("2h", "25", "33", "?"));
+
+        let mut env = Env::new();
+        assert_eq!(read_snapshot(&mut env, Some(&file), &d.path().join("no.sock"), NOW), (None, true), "no reply is stale");
+        assert_eq!((env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE")), ("25", "?"));
+    }
 
     /// A counter whose branch never passed is never cleared, so the directory keeps it forever.
     /// Inside the window it is reported; a day older it is not — and the positive control is the

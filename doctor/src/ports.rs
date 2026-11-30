@@ -105,6 +105,9 @@ pub trait World {
     /// Seconds since `p`'s mtime, or None if it does not exist / cannot be read.
     fn file_age_secs(&self, p: &Path) -> Option<u64>;
 
+    /// The scheduler's `scheduler status` reply, or None when it gives none.
+    fn scheduler_status(&self) -> Option<String>;
+
     // ---- operator channel ----
 
     // ---- concierge singleton ----
