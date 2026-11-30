@@ -85,7 +85,8 @@ impl Op {
 
     /// Whether bd rewrites the issue row (`updated_at`, `row_lock`) for it.
     fn touches_row(&self) -> bool {
-        matches!(self, Op::Note(_) | Op::DraftNote { .. } | Op::Metadata(..) | Op::Priority(_))
+        // The marks' close writes nothing on a closed bead, and their edge files no event.
+        matches!(self, Op::Note(_) | Op::DraftNote { .. } | Op::Metadata(..) | Op::Priority(_) | Op::Supersede { .. } | Op::Duplicate { .. })
     }
 }
 

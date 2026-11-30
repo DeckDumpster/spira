@@ -1138,6 +1138,23 @@ fn changed_after_lists_a_bead_whose_only_change_is_a_comment_and_a_changed_bead_
     assert!(out.contains(&commented) && out.contains(&gate) && !out.contains(&untouched), "{out}");
 }
 
+#[test_id(tmm0xec)]
+#[test]
+fn changed_after_lists_a_closed_bead_marked_a_duplicate_or_superseded_after_the_instant() {
+    let Some(store) = Store::up() else { return };
+    let (duplicate, superseded, of) = (store.create_bead(), store.create_bead(), store.create_bead());
+    store.sql(&format!("UPDATE issues SET status = 'closed', closed_at = '2026-01-01 00:00:00' WHERE id IN ('{duplicate}', '{superseded}')"));
+    store.sql("UPDATE issues SET created_at = '2026-01-01 00:00:00', updated_at = '2026-01-01 00:00:00'");
+    let lc = writer_lc(&store, "cd");
+    for write in [&["content", "duplicate", &duplicate, "--of", &of][..], &["bd-supersede", &superseded, &of]] {
+        let (rc, out) = lc.settled(write, None);
+        assert_eq!(rc, 0, "{out}");
+    }
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-06-01T00:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains(&duplicate) && out.contains(&superseded), "{out}");
+}
+
 #[test_id(tu3jyzu)]
 #[test]
 fn a_planning_write_moves_the_kv_watermark_in_sql_and_starts_no_bd_kv() {
