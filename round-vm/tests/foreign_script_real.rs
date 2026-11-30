@@ -12,6 +12,7 @@ struct Pass {
     said: String,
     calls: String,
     cidfile: PathBuf,
+    deny_file: PathBuf,
 }
 
 impl Pass {
@@ -22,11 +23,11 @@ impl Pass {
 
 /// One round whose `podman run` does `entry`, under a cap of `cap` seconds and the task limit `pids`.
 fn pass(name: &str, entry: &str, cap: u64, pids: &str) -> Pass {
-    pass_with(name, 0, entry, "the-entry", cap, pids)
+    pass_with(name, 0, entry, "the-entry", cap, pids, "")
 }
 
 /// [`pass`] whose `podman pull` exits `pull_rc` and whose declared CI entry is `ci_entry`.
-fn pass_with(name: &str, pull_rc: i32, entry: &str, ci_entry: &str, cap: u64, pids: &str) -> Pass {
+fn pass_with(name: &str, pull_rc: i32, entry: &str, ci_entry: &str, cap: u64, pids: &str, deny_list: &str) -> Pass {
     let tmp = testkit::TempDir::new(name);
     let root = tmp.path().to_path_buf();
     let (src, home, stub, mirror) = (root.join("src"), root.join("home"), root.join("stub"), root.join("mirror.git"));
@@ -54,10 +55,11 @@ fn pass_with(name: &str, pull_rc: i32, entry: &str, ci_entry: &str, cap: u64, pi
         .replace(path_line, &format!("export PATH=\"{}:{}\"", stub.display(), system_paths::SYSTEM_PATH_MIN));
     std::fs::write(root.join("round.sh"), script).unwrap();
     let cap = cap.to_string();
-    let args = ["host", "1", "", "1", "", "", "", "1", &cap, "1", "", "refs/rounds/1", &sha, ci_entry, "", "", "", "", "", "", "image", "", "", pids];
+    let args = ["host", "1", "", "1", "", "", "", "1", &cap, "1", "", "refs/rounds/1", &sha, ci_entry, "", "", "", "", deny_list, "", "image", "", "", pids];
     let o = Command::new("bash").arg(root.join("round.sh")).args(args).env_clear().env("HOME", &home).env("PATH", system_paths::SYSTEM_PATH_MIN).stdin(Stdio::null()).output().unwrap();
     let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    Pass { calls, cidfile: home.join("round-entry.cid"), work: home.join("round-work"), code: o.status.code(), said: String::from_utf8_lossy(&o.stderr).into_owned(), _tmp: tmp }
+    let deny_file = home.join("round-deny-list");
+    Pass { calls, deny_file, cidfile: home.join("round-entry.cid"), work: home.join("round-work"), code: o.status.code(), said: String::from_utf8_lossy(&o.stderr).into_owned(), _tmp: tmp }
 }
 
 fn stamped(p: &Pass) -> Vec<String> {
@@ -116,7 +118,7 @@ fn a_round_sent_no_task_limit_is_refused_before_the_clone() {
 /// A `podman run` that does run the command it was given, from the mounted tree; `before` runs first.
 fn pass_running_the_command(name: &str, before: &str, ci_entry: &str) -> Pass {
     let run = format!("{before}\ncd \"$HOME/round-work\" || exit 99\nwhile [ \"$1\" != image ]; do shift; done; shift; exec \"$@\"");
-    pass_with(name, 0, &run, ci_entry, 600, "12345")
+    pass_with(name, 0, &run, ci_entry, 600, "12345", "")
 }
 
 #[test_id(tngguf1)]
@@ -138,10 +140,25 @@ fn a_marker_that_cannot_be_written_does_not_stop_the_entry() {
 #[test_id(tbl4fii)]
 #[test]
 fn a_pass_whose_entry_never_began_leaves_no_marker() {
-    let unpulled = pass_with("foreign-no-pull", 1, "exit 0", "exit 0", 600, "12345");
+    let unpulled = pass_with("foreign-no-pull", 1, "exit 0", "exit 0", 600, "12345", "");
     let unrun = pass("foreign-no-run", "exit 125", 600, "12345");
     for p in [unpulled, unrun] {
         assert_eq!(p.code, Some(3), "{}", p.said);
         assert_eq!(p.result("ci.started"), None, "{}", p.said);
     }
+}
+
+#[test_id(tq8yxjd)]
+#[test]
+fn the_entry_container_gets_a_sent_deny_list_as_a_file_and_nothing_when_none_is_sent() {
+    let at = system_paths::guest::FOREIGN_DENY_LIST;
+    let list = "# test-registry deny-list at=7 rows=1\ndisabled\ttest:t0aaaaa\tsp-1\t-\n";
+    let handed = pass_with("foreign-deny", 0, "exit 0", "the-entry", 600, "12345", list);
+    let run = handed.calls.lines().find(|l| l.starts_with("run ")).unwrap_or_else(|| panic!("{}", handed.said));
+    let words = format!(" -v {}:{at}:z -e SPIRA_TEST_DENY_LIST={at} ", handed.deny_file.display());
+    assert!(run.contains(&words), "{words:?} not on {run}");
+    assert_eq!(std::fs::read_to_string(&handed.deny_file).unwrap(), list);
+    let bare = pass("foreign-no-deny", "exit 0", 600, "12345");
+    let run = bare.calls.lines().find(|l| l.starts_with("run ")).unwrap_or_else(|| panic!("{}", bare.said));
+    assert!(!run.contains(at) && !run.contains("SPIRA_TEST_DENY_LIST") && !bare.deny_file.exists(), "{run}");
 }

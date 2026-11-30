@@ -377,6 +377,12 @@ Read from the **tree under test**. Headers before the first `set -` line:
 deny list the run is handed (`SPIRA_TEST_DENY_LIST`); a suite with no row is active and
 blocking.
 
+A repository's own declared tiers, and its CI entry on a round VM, are handed the same list: the
+file is mounted in the container at `system_paths::guest::FOREIGN_DENY_LIST` and
+`SPIRA_TEST_DENY_LIST` names that path, over any value the tier's `env` declares. A list that
+does not parse faults the run `reason=deny-list` before any tier starts, and the list's rows are
+part of a tier run's key. With no list, neither the mount nor the variable is added.
+
 ### 3.7 A skip is red
 
 A suite that exits 77 (`Status::Skip`) or is pre-empted because a `# requires:` token is not

@@ -113,6 +113,14 @@ macro_rules! foreign_cache_cargo {
     };
 }
 
+/// [`guest::FOREIGN_DENY_LIST`] as a literal, for `concat!` into a script.
+#[macro_export]
+macro_rules! foreign_deny_list {
+    () => {
+        "/run/spira-deny-list"
+    };
+}
+
 /// Paths absolute inside a container or VM this code builds.
 pub mod guest {
     /// The checkout mount in a container.
@@ -137,6 +145,8 @@ pub mod guest {
     pub const VAR_CACHE_SPIRA_FOREIGN_TARGET: &str = crate::foreign_cache_target!();
     /// The foreign-build cargo cache.
     pub const VAR_CACHE_SPIRA_FOREIGN_CARGO: &str = crate::foreign_cache_cargo!();
+    /// The deny list handed to a repository's own tiers and CI entry.
+    pub const FOREIGN_DENY_LIST: &str = crate::foreign_deny_list!();
     /// The sandbox's tree mount.
     pub const TMP_SANDBOX_TREE: &str = "/tmp/spira-sandbox-tree";
     /// The sandbox's target mount.
