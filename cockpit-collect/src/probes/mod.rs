@@ -178,10 +178,16 @@ pub fn full_pass(cfg: &Cfg) -> Kv {
     out.extend(sop_keys());
     out.extend(ratelim::ratelim_keys());
     out.extend(statute_keys(cfg));
-    out.extend(drift_keys());
+    out.extend(drift_keys_one_shot());
     out.extend(czar_triggers_keys(cfg));
     out.push(("SP_PASS_SECS".to_string(), (io::now() - start).to_string()));
     out
+}
+
+/// The keys a probe with no read to show still names, so the merge publishes each as `?`.
+pub fn unread_keys(probe: &str) -> Kv {
+    let keys: &[&str] = if probe == "drift" { &["SP_CHECKOUT_DRIFT", "SP_UNIT_DRIFT"] } else { &[] };
+    keys.iter().map(|k| (k.to_string(), "?".to_string())).collect()
 }
 
 /// Dispatch by the same subcommand names `spira/cockpit.sh`'s case statement used.
@@ -207,7 +213,7 @@ pub fn run(subcommand: &str, cfg: &Cfg) -> Option<Kv> {
         "ratelim" => Some(ratelim::ratelim_keys()),
         "sops" => Some(sop_keys()),
         "statute" => Some(statute_keys(cfg)),
-        "drift" => Some(drift_keys()),
+        "drift" => drift_keys(),
         "mail" => Some(mail_keys(cfg)),
         "czar_triggers" => Some(czar_triggers_keys(cfg)),
         "hel" => Some(hel_keys()),
@@ -2208,27 +2214,50 @@ fn drift_repo(repo: Option<String>, home: &Path) -> std::path::PathBuf {
     spira_config::resolve::derive_home_repo(home, &env)
 }
 
-pub fn drift_keys() -> Kv {
+fn drift_kv(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Kv {
     use install::checkout_drift::Probe;
     use install::unit_drift::UnitDrift;
-    let repo = io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home));
     let mut out = Kv::new();
-    let (rc, text) = match repo.map_or(Probe::Unreadable, |r| install::checkout_drift::checkout(&r.to_string_lossy())) {
+    let (rc, text) = match checkout {
         Probe::Clean => (Some(0), String::new()),
         Probe::Drift(t) => (Some(1), t),
-        Probe::Unreadable => (None, String::new()),
+        Probe::Unreadable | Probe::NoAnswer => (None, String::new()),
     };
     push(&mut out, "SP_CHECKOUT_DRIFT", drift_value(rc, &text, "DIRTY", "DIRTY "));
-    let (rc, text) = match install::unit_drift::units_drift(&install::unit_drift::default_unit_dir()) {
+    let (rc, text) = match units {
         UnitDrift::Clean => (Some(0), String::new()),
         UnitDrift::Drift(t) => (Some(1), t),
         UnitDrift::Unreadable => (None, String::new()),
     };
     push(&mut out, "SP_UNIT_DRIFT", drift_value(rc, &text, "UNSHIPPED", "UNSHIPPED "));
+    out
+}
+
+/// `None` when git gave no answer: the tier then keeps the last good words.
+fn drift_answer(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Option<Kv> {
+    (checkout != install::checkout_drift::Probe::NoAnswer).then(|| drift_kv(checkout, units))
+}
+
+fn drift_read() -> (install::checkout_drift::Probe, install::unit_drift::UnitDrift) {
+    use install::checkout_drift::Probe;
+    let repo = io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home));
+    let checkout = repo.map_or(Probe::Unreadable, |r| install::checkout_drift::checkout(&r.to_string_lossy()));
+    let units = install::unit_drift::units_drift(&install::unit_drift::default_unit_dir());
     if let Ok(run) = io::try_run_dir() {
         sweep_dwarf_static(&run, io::now());
     }
-    out
+    (checkout, units)
+}
+
+pub fn drift_keys() -> Option<Kv> {
+    let (checkout, units) = drift_read();
+    drift_answer(checkout, units)
+}
+
+/// For a one-shot reader, which has no last good words: no answer reads `?`.
+pub fn drift_keys_one_shot() -> Kv {
+    let (checkout, units) = drift_read();
+    drift_kv(checkout, units)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2739,6 +2768,40 @@ mod drift_tests {
         assert_eq!(drift_value(Some(1), "DIRTY a\nDIRTY b\nnote\n", "DIRTY", "DIRTY "), "DIRTY:2");
         assert_eq!(drift_value(Some(3), "", "DIRTY", "DIRTY "), "?");
         assert_eq!(drift_value(None, "", "DIRTY", "DIRTY "), "?");
+    }
+
+    /// A deadline that comes and goes must not read as a change of the checkout's word.
+    #[test_id(tyedpew)]
+    #[test]
+    fn a_drift_read_git_never_answered_keeps_the_last_good_word_as_stale() {
+        use install::checkout_drift::Probe;
+        use install::unit_drift::UnitDrift;
+        static PASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn stand_in(_: &str) -> Option<crate::probes::Kv> {
+            let checkout = match PASS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                1 => Probe::Drift("DIRTY ?? x (repo)\n".into()),
+                _ => Probe::NoAnswer,
+            };
+            crate::probes::drift_answer(checkout, UnitDrift::Clean)
+        }
+        let probes = [("drift".to_string(), std::time::Duration::from_secs(30))];
+        let observe = || {
+            let f = crate::tiers::observe_with(&probes, stand_in).remove(0);
+            let word = f.kv.iter().find(|(k, _)| k == "SP_CHECKOUT_DRIFT").map(|(_, v)| v.clone());
+            (f.status, word)
+        };
+        assert_eq!(observe(), ("error", Some("?".to_string())), "nothing held yet");
+        assert_eq!(observe(), ("ok", Some("DIRTY:1".to_string())));
+        assert_eq!(observe(), ("stale", Some("DIRTY:1".to_string())));
+    }
+
+    #[test_id(tn34rp1)]
+    #[test]
+    fn a_one_shot_read_git_never_answered_says_question_mark_and_keeps_the_unit_word() {
+        use install::checkout_drift::Probe;
+        let kv = crate::probes::drift_kv(Probe::NoAnswer, install::unit_drift::UnitDrift::Clean);
+        let want = [("SP_CHECKOUT_DRIFT", "?"), ("SP_UNIT_DRIFT", "OK")];
+        assert_eq!(kv, want.map(|(k, v)| (k.to_string(), v.to_string())));
     }
 
     fn strand_val(kv: &[(String, String)], k: &str) -> String {
