@@ -625,11 +625,11 @@ fn a_resident_publisher_going_reaches_its_familys_subscriptions() {
     assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
 }
 
-#[test_id(twykrrf)]
+#[test_id(tu4lmxd)]
 #[test]
-fn a_resident_publisher_going_is_told_only_after_the_configured_seconds() {
+fn a_configured_grace_keeps_a_going_from_the_subscriptions_it_blinds_but_not_from_list() {
     let broker = Broker::up();
-    let world = World::configured("", broker.socket(), "1");
+    let world = World::configured("", broker.socket(), "3600");
     let _run = world.run(broker.socket());
     let bridge = publisher("lc-serve", broker.socket());
     up(&bridge);
@@ -637,13 +637,19 @@ fn a_resident_publisher_going_is_told_only_after_the_configured_seconds() {
     world.ok(&["add", "bead/+/state"]);
     publish(&bridge, "bead/sp-a/state", json!({"state": "WORKING"}));
     assert_eq!(follow.next(), "[sub:s1] bead/sp-a/state state=WORKING");
+    // Selects the topic itself, so its raw line says `run` has taken the going.
+    // Not `ok`: with no record, these adds warn.
+    assert_eq!(world.call(&["add", "publisher/lc-serve"]).0, Some(0));
+    assert!(follow.next().starts_with("[sub:s2] publisher/lc-serve state=up"));
+    assert_eq!(world.call(&["add", "release/active"]).0, Some(0));
 
-    // A lower bound only: a loaded host makes the line later, never earlier.
-    let dropped = std::time::Instant::now();
     drop(bridge);
 
-    assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
-    assert!(dropped.elapsed() >= Duration::from_secs(1), "told after {:?}", dropped.elapsed());
+    assert!(follow.next().starts_with("[sub:s2] publisher/lc-serve state=gone"));
+    assert!(world.screen().contains("lc-serve gone"), "{}", world.screen());
+    publish(&publisher("t", broker.socket()), "release/active", json!({"release": "r1"}));
+    // With no grace, the presence line for s1 is due at once and goes out ahead of this.
+    assert_eq!(follow.next(), "[sub:s3] release/active release=r1");
 }
 
 #[test_id(ta6cqp8)]
