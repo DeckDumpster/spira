@@ -552,6 +552,14 @@ mod tests {
         assert!(refused.contains("SPIRA_SEED is not declared"), "{refused}");
     }
 
+    #[test_id(txvn0d0)]
+    #[test]
+    fn two_publishers_of_one_name_on_a_named_socket_never_share_a_client_id() {
+        let bus = crate::report::Bus::At("no-such-broker.sock".into());
+        let (a, b) = (bus.publisher("twin").unwrap(), bus.publisher("twin").unwrap());
+        assert_ne!(a.inner.client_id, b.inner.client_id);
+    }
+
     #[test_id(tqbh325)]
     #[test]
     fn the_class_sets_retain() {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::Connection;
-use runtime::ports::Rng;
+use runtime::ports::{Rng, SeededRng};
 use serde_json::{json, Value};
 use spira_lint::rules::test_id_unstamped::in_scope;
 use spira_lint::rust_test::literal_test_ids;
@@ -240,6 +240,14 @@ pub fn git_walk(first: &Path) -> Result<Tree, String> {
     Tree::from_git(Path::new(top.trim_end_matches('\n'))).map_err(|e| e.to_string())
 }
 
+/// [`run`] on the stream `SPIRA_SEED` declares; a seed that cannot be had runs no verb.
+pub fn run_seeded(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, os: &dyn Fn() -> Result<u64, String>) -> Outcome {
+    match seed(cfg, os) {
+        Ok(seed) => run(args, now, cfg, open, walk, &mut SeededRng::new(seed)),
+        Err(why) => Outcome { code: 1, stdout: String::new(), stderr: why },
+    }
+}
+
 fn mint_id(rng: &mut dyn Rng) -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut n = rng.next_u64();
@@ -251,14 +259,23 @@ fn mint_id(rng: &mut dyn Rng) -> String {
     id
 }
 
-/// Every test id the lint would count in `tree`.
-fn tree_ids(tree: &Tree) -> impl Iterator<Item = String> + '_ {
-    tree.entries
-        .iter()
-        .filter(|e| in_scope(&e.path))
-        .filter_map(|e| tree.content(e))
-        .flat_map(literal_test_ids)
-        .map(|(_, id)| id)
+/// Every test id the lint would count in `tree`. A tracked path with no regular file holds none;
+/// a file that is there and cannot be read is an `Err`.
+fn tree_ids(tree: &Tree) -> Result<BTreeSet<String>, String> {
+    let mut ids = BTreeSet::new();
+    for e in tree.entries.iter().filter(|e| in_scope(&e.path)) {
+        if let Some(src) = tree.content(e) {
+            ids.extend(literal_test_ids(src).into_iter().map(|(_, id)| id));
+            continue;
+        }
+        match std::fs::metadata(tree.root.join(&e.path)) {
+            Ok(m) if !m.is_file() => {}
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(format!("cannot read {}", e.path)),
+            Err(why) => return Err(format!("cannot read {}: {why}", e.path)),
+        }
+    }
+    Ok(ids)
 }
 
 fn stamp(paths: &str, walk: Walk, rng: &mut dyn Rng) -> Outcome {
@@ -292,9 +309,11 @@ fn stamp(paths: &str, walk: Walk, rng: &mut dyn Rng) -> Outcome {
             Err(e) => return usage(format!("stamp: cannot resolve {path}: {e}")),
         }
     }
-    let mut seen: BTreeSet<String> = tree_ids(&tree)
-        .chain(files.iter().flat_map(|(_, src)| literal_test_ids(src.as_bytes())).map(|(_, id)| id))
-        .collect();
+    let mut seen = match tree_ids(&tree) {
+        Ok(ids) => ids,
+        Err(e) => return refuse(e),
+    };
+    seen.extend(files.iter().flat_map(|(_, src)| literal_test_ids(src.as_bytes())).map(|(_, id)| id));
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     for (path, src) in &files {
         let mut text = src.clone();
@@ -541,7 +560,6 @@ pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, rng: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::ports::SeededRng;
     use spira_otel::vlogs::fake::{FakeLogs, Script};
 
     fn run(args: &[String], now: i64, cfg: Cfg, open: Opener) -> Outcome {
@@ -1125,6 +1143,26 @@ mod tests {
         for p in [&a, &b] {
             assert_eq!(std::fs::read_to_string(p).unwrap(), SRC);
         }
+    }
+
+    #[test_id(tdqx7y6)]
+    #[test]
+    fn a_refused_seed_exits_1_before_any_verb_runs() {
+        let o = super::run_seeded(&argv("list"), 1, &seed_cfg("seven"), &no_registry, &no_walk, &|| Ok(1));
+        assert_eq!((o.code, o.stdout.as_str()), (1, ""));
+        assert!(o.stderr.contains("SPIRA_SEED"), "{}", o.stderr);
+    }
+
+    #[test_id(td2yr0v)]
+    #[test]
+    fn stamp_refuses_when_a_file_of_the_tree_cannot_be_read() {
+        let (d, p) = fixture("test-registry-stamp-unreadable", SRC);
+        std::os::unix::fs::symlink("loop.rs", d.path().join("loop.rs")).unwrap();
+        let walk = |_: &std::path::Path| Ok(Tree::from_paths(d.path(), ["f.rs", "gone.rs", "loop.rs"], std::iter::empty::<&str>()));
+        let o = crate::cli::run(&argv(&format!("stamp --path {p}")), 1, &cfg_with(""), &no_registry, &walk, &mut SeededRng::new(7));
+        assert_eq!(o.code, 1, "{}", o.stdout);
+        assert!(o.stderr.contains("loop.rs") && !o.stderr.contains("gone.rs"), "{}", o.stderr);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), SRC);
     }
 
     #[test_id(thqw9fu)]
