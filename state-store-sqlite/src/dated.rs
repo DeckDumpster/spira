@@ -166,6 +166,7 @@ pub struct ReadSlots {
     deadlines: Vec<Arc<AtomicU64>>,
     clock: Arc<dyn Clock>,
     probe: Option<Arc<dyn Fn() + Send + Sync>>,
+    statement_probe: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Who a day-file read is for: the store reader whose connection it takes, and that read's
@@ -184,12 +185,18 @@ impl ReadAs<'_> {
 pub const AUX: usize = usize::MAX;
 
 impl ReadSlots {
-    pub fn new(deadlines: Vec<Arc<AtomicU64>>, clock: Arc<dyn Clock>, probe: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<Self> {
-        Arc::new(ReadSlots { deadlines, clock, probe })
+    pub fn new(deadlines: Vec<Arc<AtomicU64>>, clock: Arc<dyn Clock>, probe: Option<Arc<dyn Fn() + Send + Sync>>, statement_probe: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<Self> {
+        Arc::new(ReadSlots { deadlines, clock, probe, statement_probe })
     }
 
     fn unbounded() -> Arc<Self> {
-        Self::new(Vec::new(), Arc::new(runtime::ports::WallClock), None)
+        Self::new(Vec::new(), Arc::new(runtime::ports::WallClock), None, None)
+    }
+
+    fn statement(&self) {
+        if let Some(p) = &self.statement_probe {
+            p();
+        }
     }
 
     fn row(&self, deadline: &dyn Fn() -> Result<()>) -> Result<()> {
@@ -386,6 +393,7 @@ impl DatedFile {
     pub fn get(&self, by: &ReadAs<'_>, key: &str, at: u64) -> Result<Option<Version>> {
         let at = main_i64(at)?;
         self.with_reader(by.slot, |conn| {
+            self.reads.statement();
             self.reads.row(by.deadline)?;
             use rusqlite::OptionalExtension;
             conn.prepare_cached(
@@ -414,6 +422,7 @@ impl DatedFile {
         let page = i64::try_from(if state.is_some() { STATE_PAGE } else { limit }).unwrap_or(i64::MAX);
         while out.len() < limit {
             let rows = self.with_reader(by.slot, |conn| {
+                self.reads.statement();
                 let mut stmt = conn
                     .prepare_cached(
                         "SELECT key, main, sub, value, create_main, create_sub FROM rows
@@ -528,7 +537,7 @@ mod tests {
     fn a_day_file_has_every_reader_connection_open_before_any_read_runs() {
         let dir = testkit::TempDir::new("dated-eager-readers");
         let deadlines = (0..3).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
-        let reads = ReadSlots::new(deadlines, Arc::new(runtime::ports::WallClock), None);
+        let reads = ReadSlots::new(deadlines, Arc::new(runtime::ports::WallClock), None, None);
         let file = DatedFile::open(dir.path().join("s.receipts-1970-01-01.db"), 0, reads).unwrap();
         assert_eq!(file.readers_open(), 4, "one per store reader and the shared one");
     }

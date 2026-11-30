@@ -432,6 +432,8 @@ pub struct Options {
     pub read_probe: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs once per row inside a day-file read: the seam a test holds or slows one with.
     pub dated_read_probe: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called before each statement run on a day file.
+    pub dated_statement_probe: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Jump an existing store's head by [`JUMP`] on open. Off only for a store being restored
     /// or verified, whose revisions must stay exactly as the log has them.
     pub jump_on_open: bool,
@@ -486,6 +488,7 @@ impl Default for Options {
             clock: Arc::new(state_store::MonotonicClock::new()),
             read_probe: None,
             dated_read_probe: None,
+            dated_statement_probe: None,
             jump_on_open: true,
             history_bytes: 64 * 1024 * 1024,
             outbox: true,
@@ -1338,7 +1341,7 @@ impl SqliteBackend {
         let floor = head;
         let now = opts.wall.now_ms();
         let deadlines: Vec<Arc<AtomicU64>> = (0..opts.readers.max(1)).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
-        let slots = dated::ReadSlots::new(deadlines.clone(), opts.clock.clone(), opts.dated_read_probe.clone());
+        let slots = dated::ReadSlots::new(deadlines.clone(), opts.clock.clone(), opts.dated_read_probe.clone(), opts.dated_statement_probe.clone());
         let dated: Vec<Files> = FAMILIES.iter().map(|f| Files::with_reads(*f, path, slots.clone())).collect();
         for files in &dated {
             files.open_existing()?;
