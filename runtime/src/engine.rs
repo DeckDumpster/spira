@@ -76,6 +76,8 @@ pub struct Spent {
     pub children: BTreeMap<String, u64>,
     /// Thread CPU on the offload thread; `None` when the runner had not returned.
     pub cpu_us: Option<u64>,
+    /// Read calls made for the effect; `None` when the runner had not returned.
+    pub read_calls: Option<u64>,
 }
 
 /// An effect requested and not yet answered. `key` is the idempotency key: the id of the
@@ -1898,6 +1900,9 @@ impl Executor for Engine {
         }
         if let Some(us) = spent.cpu_us {
             w.set("effect.cpu_us", us);
+        }
+        if let Some(n) = spent.read_calls {
+            w.set("effect.read_calls", n);
         }
         w.set("duration_ms", ev.at.saturating_sub(p.requested_at));
         self.finish(&w);

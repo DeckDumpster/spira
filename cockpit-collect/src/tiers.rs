@@ -50,7 +50,7 @@ struct Memory {
     running: HashSet<String>,
     last_good: HashMap<String, (i64, Kv)>,
     workers: HashMap<String, mpsc::Sender<Job>>,
-    /// Per observing task, the probe CPU no observe has handed on yet.
+    /// Per observing task, the probe CPU and read calls no observe has handed on yet.
     unbilled: HashMap<Option<String>, Charge>,
 }
 
@@ -116,8 +116,8 @@ pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
 }
 
 /// [`observe`] over `run`, the probe library or a test's stand-in. The CPU the probes' threads
-/// spent is added to the caller's [`cpu_charge::current`]; a probe that outlives this call is
-/// added to the charge of the next observe by the same task.
+/// spent and the read calls they made are added to the caller's [`cpu_charge::current`]; a probe
+/// that outlives this call is added to the charge of the next observe by the same task.
 pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
     let start = Instant::now();
     let task = spira_store::lc_call::current_task();
@@ -149,6 +149,7 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
         .collect();
     if let Some(charge) = cpu_charge::current() {
         charge.add(cpu.take());
+        charge.add_read_calls(cpu.take_read_calls());
     }
     fragments
 }
@@ -422,6 +423,53 @@ mod tests {
         let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("cpu-charge-task", || observe_with(&[("cpu-charge-probe".to_string(), Duration::from_secs(30))], burn)));
         assert_eq!(got[0].status, "ok");
         assert!(charge.take() >= BURN_US);
+    }
+
+    #[test_id(t5nx9sp)]
+    #[test]
+    fn a_probes_read_calls_on_its_own_thread_are_in_the_charge_the_observe_hands_back() {
+        fn reads(_: &str) -> Option<Kv> {
+            for _ in 0..50 {
+                std::fs::read("/proc/version").ok()?;
+            }
+            Some(Kv::new())
+        }
+        let charge = Charge::default();
+        let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("read-charge-task", || observe_with(&[("read-charge-probe".to_string(), Duration::from_secs(30))], reads)));
+        assert_eq!(got[0].status, "ok");
+        let handed = charge.take_read_calls();
+        assert!(handed >= 50, "{handed}");
+    }
+
+    #[test_id(trmzch4)]
+    #[test]
+    fn a_late_probes_read_calls_are_charged_to_the_next_observe_of_its_task() {
+        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        fn late(_: &str) -> Option<Kv> {
+            let _open = HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap();
+            for _ in 0..50 {
+                std::fs::read("/proc/version").ok()?;
+            }
+            Some(Kv::new())
+        }
+        fn nothing(_: &str) -> Option<Kv> {
+            Some(Kv::new())
+        }
+        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
+            let charge = Charge::default();
+            let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("late-reads-task", || observe_with(&[(name.to_string(), wait)], run)));
+            (got[0].status, charge.take_read_calls())
+        };
+        assert_eq!(observe("late-reads-probe", Duration::from_millis(1), late).0, "timeout");
+        *HELD.0.lock().unwrap() = true;
+        HELD.1.notify_all();
+        // The same worker takes its jobs in order, so this answer follows the late one's billing.
+        let (tx, rx) = mpsc::channel();
+        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), reply: tx }));
+        rx.recv().unwrap();
+        let (status, charged) = observe("late-reads-other", Duration::from_secs(30), nothing);
+        assert_eq!(status, "ok");
+        assert!(charged >= 50, "{charged}");
     }
 
     /// A probe that outlives its observe is billed to the same task's next one, never dropped.

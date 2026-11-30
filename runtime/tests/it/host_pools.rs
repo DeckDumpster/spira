@@ -291,6 +291,40 @@ async fn an_effect_is_charged_the_cpu_a_thread_carrying_its_charge_spent() {
     assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.cpu_us"), Some(Value::Int(us)) if *us >= BURN_US as i64)), "{effects:?}");
 }
 
+/// Reads on its own thread and on one carrying its charge.
+struct ReadsOnBothThreads;
+impl EffectRunner for ReadsOnBothThreads {
+    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        fn reads() -> Result<(), String> {
+            for _ in 0..READS {
+                std::fs::read("/proc/version").map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        let charge = runtime::ports::cpu_charge::current().ok_or("the runner was given no charge")?;
+        reads()?;
+        std::thread::spawn(move || charge.measure(reads)).join().map_err(|_| "the worker panicked")??;
+        Ok(spec.input.clone())
+    }
+}
+
+const READS: i64 = 50;
+
+#[test_id(t67evg3)]
+#[tokio::test]
+async fn an_effect_records_the_read_calls_of_its_thread_and_of_a_thread_carrying_its_charge() {
+    let j: Arc<dyn Journal> = MemJournal::new();
+    let sink = MemSink::new();
+    let mut e = engine(j.clone()).with_sink(sink.clone());
+    e.submit("b0", "s0", EventKind::new("build", "b0")).unwrap();
+    let (tx, rx) = mpsc::channel::<Submit>(4);
+    drop(tx);
+    let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(ReadsOnBothThreads), PoolCaps::default(), rx, opts(&sink)));
+    tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
+    let effects: Vec<_> = sink.records().into_iter().filter(|f| f.get("unit") == Some(&Value::from("effect"))).collect();
+    assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.read_calls"), Some(Value::Int(n)) if *n >= 2 * READS)), "{effects:?}");
+}
+
 /// Burns on whichever effect runs first and does next to nothing on the other.
 #[derive(Default)]
 struct BurnsOnce(std::sync::atomic::AtomicBool);
