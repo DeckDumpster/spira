@@ -26,6 +26,7 @@ use crate::lock::Guard;
 use crate::model::{parse_members, render_members, EjectCause, LandMode, Member};
 use crate::ports::{ref_branch, AmiBuild, AmiLookup, ImageCheck, NotFiled, RunOut};
 use crate::records::{self, one_line, write_atomic, Kv};
+use spira_config::results_retention::RoundsScope;
 use spira_config::scoped_stop;
 use spira_config::sendback::failure_excerpt;
 
@@ -787,18 +788,13 @@ pub(super) fn retire_menders(w: &World, c: &Ctx, batch: &str, why: &str) {
     sweep_menders(w, c);
 }
 
-/// Before a round's results directory is recreated, drops this repo's surplus and old closed
-/// rounds from `rounds`. When the open rounds cannot be listed nothing is removed.
+/// Sweeps `rounds` for every repository, before the certified round's results are recreated.
 fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
-    let mut open = match w.lc.open_batches(&c.r.name) {
-        Ok(open) => open.into_iter().map(|b| b.id).collect::<Vec<_>>(),
-        Err(e) => {
-            w.err(format!("queue.sh: round results not pruned: the open rounds of {} cannot be listed: {e}", c.r.name));
-            return;
-        }
-    };
-    open.push(batch.to_string());
-    c.s.results_retention.prune_rounds("queue.sh", &rounds_dir(c), &c.r.name, &open, spira_config::vtime::now_epoch());
+    let mut scope = RoundsScope::read(&w.lib.registry(), &mut |repo| {
+        Ok(w.lc.open_batches(repo)?.into_iter().map(|b| b.id).collect())
+    });
+    scope.writing.push(batch.to_string());
+    c.s.results_retention.prune_rounds("queue.sh", &rounds_dir(c), &scope, spira_config::vtime::now_epoch());
 }
 
 pub(super) fn sweep_menders(w: &World, c: &Ctx) {
@@ -3915,6 +3911,7 @@ pub(super) fn certify(
             return FAIL;
         }
     };
+    prune_round_results(w, &c, batch);
     let mut over = None;
     let mut rc = certify_pass(
         w,
@@ -4206,7 +4203,6 @@ fn certify_pass(
         build_s: 0,
     };
     if attest.is_none() && gate::own::declares_own_testenv(&wt) {
-        prune_round_results(w, c, batch);
         let results = rounds_dir(c).join(format!("{batch}.results"));
         let _ = fs::remove_dir_all(&results);
         let _ = fs::create_dir_all(&results);
@@ -4307,7 +4303,6 @@ fn certify_pass(
             return faulted_pass(w, by, label, c, batch, &why_shown);
         }
     } else if attest.is_none() {
-        prune_round_results(w, c, batch);
         let results = rounds_dir(c).join(format!("{batch}.results"));
         let kept_deny = fs::read_to_string(results.join(DENY_LIST)).ok();
         let only_dir = rounds_dir(c).join(format!("{batch}.only"));

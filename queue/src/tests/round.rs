@@ -7790,6 +7790,10 @@ fn a_repo_that_declares_its_own_testenv_certifies_and_lands_from_its_verdict() {
 }
 
 fn prune_world(own_testenv: bool) -> (T, PathBuf) {
+    prune_world_certified(own_testenv, &[])
+}
+
+fn prune_world_certified(own_testenv: bool, certify_args: &[&str]) -> (T, PathBuf) {
     let t = round_world();
     let store = t.lc.store.get_or_init(crate::batches::mem::MemDoor::default);
     assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}", t.err());
@@ -7801,15 +7805,18 @@ fn prune_world(own_testenv: bool) -> (T, PathBuf) {
         fs::write(wt.join(".spira").join("testenv.toml"), format!("ci_entry = \"deploy/ci.sh all\"\nimage = \"{OWN_IMAGE}\"\n")).unwrap();
     }
     store.put_round("spira", "spira-open", "OPEN", &[("sp-c", "tc")], 10);
+    store.put_round("cubby", "hand-cubby", "OPEN", &[("sp-d", "td")], 10);
     let rounds = t.s().run.join("rounds");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
-    for n in ["spira-old.results", "spira-open.results", "cubby-old.results"] {
+    for n in ["spira-old.results", "spira-open.results", "cubby-old.results", "hand-cubby.results"] {
         fs::create_dir_all(rounds.join(n)).unwrap();
         fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
     }
     fs::write(rounds.join("spira-old.result"), "x").unwrap();
     fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
-    t.run(&["round", "certify", &batch]);
+    let mut certify = vec!["round", "certify", &batch];
+    certify.extend_from_slice(certify_args);
+    t.run(&certify);
     (t, rounds)
 }
 
@@ -7820,7 +7827,8 @@ fn a_round_pass_prunes_the_repos_old_closed_round_results_and_keeps_open_ones() 
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
     assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
-    assert!(rounds.join("cubby-old.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists());
+    assert!(rounds.join("hand-cubby.results").exists());
 }
 
 #[test_id(t11zjk0)]
@@ -7830,7 +7838,33 @@ fn an_own_testenv_round_pass_prunes_the_repos_old_closed_round_results_and_keeps
     assert!(t.scripts.calls.borrow().iter().any(|c| c.starts_with("repo-round-vm ")), "{}", t.err());
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
-    assert!(rounds.join("cubby-old.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists());
+    assert!(rounds.join("hand-cubby.results").exists());
+}
+
+#[test_id(tva7e0f)]
+#[test]
+fn an_attested_certify_prunes_old_closed_round_results_too() {
+    let (t, rounds) = prune_world_certified(false, &["--attest", "merged-tb", "--ran", "3"]);
+    assert!(certified_tree_exists(&t), "{}", t.err());
+    assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
+    assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
+    assert!(rounds.join("spira-open.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists(), "{}", t.err());
+    assert!(rounds.join("hand-cubby.results").exists(), "{}", t.err());
+}
+
+#[test_id(tsfzpxe)]
+#[test]
+fn a_recertify_of_a_green_round_still_prunes() {
+    let (t, rounds) = prune_world_certified(false, &["--attest", "merged-tb", "--ran", "3"]);
+    let batch = batch_of(&t);
+    assert_eq!(t.lc.batch_state(&batch).unwrap().0, "GREEN", "{}", t.err());
+    fs::create_dir_all(rounds.join("cubby-later.results")).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    fs::File::open(rounds.join("cubby-later.results")).unwrap().set_modified(old).unwrap();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert!(!rounds.join("cubby-later.results").exists(), "{}", t.err());
 }
 
 #[test_id(tnjdq6r)]
