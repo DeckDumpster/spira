@@ -116,7 +116,7 @@ pub struct Env {
     pub pause_lift_after: u64,
     /// The Concierge's cut-pause file; a landing clears it unless it starts with `hold:`. `None` is off.
     pub land_unpause: Option<PathBuf>,
-    /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX`: how a write of results prunes its folder.
+    /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX` / `SPIRA_ROUNDS_KEEP`: how a write of results prunes its folder.
     pub results_retention: spira_config::results_retention::Retention,
     /// The running release's `commit` and `repo` (its MANIFEST); an unreadable release is an `Err`, never a default.
     pub commit: Result<String, String>,
@@ -2849,7 +2849,7 @@ pub fn suite_first_fail(results_dir: &Path, pass: Option<&Path>, suite: &str) ->
 /// attribution step read them. Returns that directory.
 pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&RoundsPrune>) -> PathBuf {
     if let Some(p) = prune {
-        p.retention.prune("batcher", &run.join("rounds"), spira_config::vtime::now_epoch(), &spira_config::results_retention::rounds_keep(&p.repo, &p.open));
+        p.retention.prune_rounds("batcher", &run.join("rounds"), &p.repo, &p.open, spira_config::vtime::now_epoch());
     }
     let _ = fs::remove_dir_all(round_results_dir(run, batch));
     overlay_round_results(run, batch, from)
@@ -2866,7 +2866,7 @@ pub fn keep_attributed_pass(run: &Path, batch: &str, pass: &Path, prune: Option<
 }
 
 /// What a write of a round's kept results may prune from `<run>/rounds`: `repo`'s own
-/// `*.results` outside `open`, the open rounds' ids.
+/// rounds outside `open`, the open rounds' ids.
 pub struct RoundsPrune {
     pub repo: String,
     pub open: Vec<String>,
@@ -6041,16 +6041,19 @@ mod fail_line_tests {
             fs::create_dir_all(rounds.join(n)).unwrap();
             fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
         }
+        fs::write(rounds.join("spira-old.result"), "x").unwrap();
+        fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
         let corpus = run.path().join("corpus");
         fs::create_dir_all(&corpus).unwrap();
         fs::write(corpus.join("test-red.sh.out"), "FAIL\n").unwrap();
         let prune = RoundsPrune {
             repo: "spira".into(),
             open: vec!["spira-open".into(), "spira-b9".into()],
-            retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+            retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         };
         let kept = keep_round_results(run.path(), "spira-b9", &corpus, Some(&prune));
         assert!(!rounds.join("spira-old.results").exists());
+        assert!(!rounds.join("spira-old.result").exists());
         assert!(rounds.join("spira-open.results").exists());
         assert!(rounds.join("cubby-old.results").exists());
         assert!(kept.join("test-red.sh.out").exists());
@@ -6679,7 +6682,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         orphan_redrive_after: 600,
         pause_lift_after: 900,
         land_unpause: None,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
     }
