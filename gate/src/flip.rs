@@ -1,8 +1,14 @@
 //! The registry write and fix-bead filing for a flipped test, shared by the round and the gate.
 
 use std::fs;
+use std::io;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
+
+use spira_config::bounded::Bounded;
+
+/// How a built command is run, for a caller that starts its children through a port of its own.
+pub type Runner<'a> = &'a dyn Fn(&mut Bounded) -> io::Result<Output>;
 
 const FILE_DEADLINE: &str = "60";
 
@@ -33,19 +39,23 @@ pub fn bead_id(out: &str) -> Result<String, String> {
 /// Files a bead for `batcher`-persona work in `repo` and returns its id, parsed from the JSON
 /// (law-never-derive-an-id-from-output).
 pub fn file_bead(tmp_dir: &Path, repo: &str, persona: &str, tag: &str, title: &str, body: &str) -> Result<String, String> {
+    file_bead_via(&Bounded::output, tmp_dir, repo, persona, tag, title, body)
+}
+
+/// [`file_bead`], its child run by `run`.
+pub fn file_bead_via(run: Runner, tmp_dir: &Path, repo: &str, persona: &str, tag: &str, title: &str, body: &str) -> Result<String, String> {
     fs::create_dir_all(tmp_dir).map_err(|e| format!("{}: {e}", tmp_dir.display()))?;
     let now = spira_config::vtime::now_epoch();
     let tmp = tmp_dir.join(format!("{tag}-{repo}-{now}.txt"));
     fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
     // FORK-EDGE: bead.sh is the operator tool for filing; it stays
     let out = spira_config::release_env::child_path_env_for_process().and_then(|path| {
-        spira_config::bounded::bounded_for("bead.sh", FILE_DEADLINE)
+        run(spira_config::bounded::bounded_for("bead.sh", FILE_DEADLINE)
             .envs(path)
             .args(["file", title, "--for", persona, "--repo", repo, "--harness-title", "--body-file"])
             .arg(&tmp)
             .arg("--json")
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null()))
             .map_err(|e| format!("bead.sh file: {e}"))
     });
     let _ = fs::remove_file(&tmp);
@@ -63,13 +73,17 @@ pub fn file_bead(tmp_dir: &Path, repo: &str, persona: &str, tag: &str, title: &s
 
 /// `test-registry disable` of `test` for the registry's own hold, as `actor`.
 pub fn registry_disable(bin: &str, home: &Path, test: &str, bead: &str, reason: &str, actor: &str) -> Result<DisabledRow, String> {
+    registry_disable_via(&Bounded::output, bin, home, test, bead, reason, actor)
+}
+
+/// [`registry_disable`], its child run by `run`.
+pub fn registry_disable_via(run: Runner, bin: &str, home: &Path, test: &str, bead: &str, reason: &str, actor: &str) -> Result<DisabledRow, String> {
     // batch-job: a registry write, bounded by the registry's own busy timeout
     // FORK-EDGE: machine leg test-registry (disable a flipped test)
-    let out = spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
+    let out = run(spira_config::bounded::bounded_for(bin, FILE_DEADLINE)
         .args(["disable", "--json", "--test", test, "--bead", bead, "--reason", reason, "--actor", actor])
         .env(crate::real::HOME_ENV, home)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null()))
         .map_err(|e| format!("{bin} disable: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {

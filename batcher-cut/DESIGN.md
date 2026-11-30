@@ -13,10 +13,12 @@ Carrying it out means merges, the round's suites, the PR, the open-batch record 
 - **In:** `SPIRA_HOME` (lib.sh, forge.sh), `SPIRA_RUN` (landstate, queue dir), `SPIRA_DB`,
   and the repo map through lib.sh (`repo_land`, `repo_root`, `spira_landref`), never
   spira.toml.
-- **Git port:** every git command executes through `gitport` (`replay::RepoGit` included; one fed
-  on stdin panics under a fake). A unit test installs `gitport::FakeGit`
-  and spawns no git; what only git can answer (merges, pathspecs, diff filters, ref globs) is
-  asserted in `tests/git_real.rs`. The round's unit tier builds `--lib --bins` with
+- **Process port:** every child the crate starts goes through `gitport` (`replay::RepoGit` and
+  `gate::flip`'s registry write and bead filing included). A start fed on stdin hands the port the
+  payload; a child left running is a `gitport::Child`. A unit test installs `gitport::Fake` (or
+  `FakeGit`, for git alone) and spawns nothing; what only a real program can answer is asserted
+  under `tests/` (git's merges, pathspecs, diff filters and ref globs in `tests/git_real.rs`, the
+  port's real side in `tests/program_real.rs`). The round's unit tier builds `--lib --bins` with
   `integration` on, so a feature gate in `src/` does not take a test out of it.
 - **Out:** a pushed `spira/queue/<stamp>` branch and a PR (or a force-pushed stack onto the
   open one). Also the open-batch record `$SPIRA_QUEUE_DIR/<repo>/open` (key=value, read by

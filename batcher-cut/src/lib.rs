@@ -270,8 +270,8 @@ pub fn open_round_pr_on(
 
 #[cfg(test)]
 mod open_round_pr_tests {
-    //! Spawns a `queue` stub: the body under test is what `open_round_pr` pipes to
-    //! `queue batch open`, after reading the round from git.
+    //! The body under test is what `open_round_pr` pipes to `queue batch open`, after reading
+    //! the round from git.
     use super::*;
 
     #[test_id(tq1j0uu)]
@@ -279,15 +279,14 @@ mod open_round_pr_tests {
     fn the_batch_pr_body_carries_the_shots_it_is_handed_and_captures_none() {
         let d = testkit::TempDir::new("batcher-cut-open-shots");
         let tree = d.path().join("tree");
-        let _git = gitport::FakeGit::install(|c| match c.line().as_str() {
+        let port = gitport::Fake::install(|c| match c.line().as_str() {
+            line if c.program == "queue" && line.starts_with("batch open ") => Some(Ok("pr=378\n".into())),
             "rev-parse main" => Some(Ok("b0\n".into())),
             "merge-base --is-ancestor b0 head0" => Some(Ok(String::new())),
             "log --format=%s b0..head0" => Some(Ok("sp-aaa: work\n".into())),
             _ => None,
         });
         let head = "head0".to_string();
-        let body = d.path().join("body");
-        testkit::write_exe(d.path().join("queue"), &format!("#!/bin/sh\ncat > {}\necho pr=378\n", body.display()));
         let env = io::lifecycle_tests_env(d.path());
         let repo = Repo { name: "alpha".into(), path: tree, base: "main".into(), forge: PathBuf::new(), land: Land::Local };
         let members = [batcher::core::Member { id: "sp-aaa".into(), tip: head.clone(), title: "work".into(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false }];
@@ -297,7 +296,9 @@ mod open_round_pr_tests {
 
         assert_eq!(pr, "378");
         let expected = format!("Merge-queue batch: 1 beads for alpha, onto main.\n\n{}\n{shots}", batcher::core::pr_record(&members).body);
-        assert_eq!(std::fs::read_to_string(body).unwrap(), expected);
+        let opens = port.calls_to("queue");
+        assert_eq!(opens.len(), 1, "{opens:?}");
+        assert_eq!(String::from_utf8_lossy(&opens[0].stdin), expected);
     }
 }
 
