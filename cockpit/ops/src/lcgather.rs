@@ -86,13 +86,16 @@ struct CockpitEnv {
 
 type FileStamp = (u64, u64, Option<SystemTime>);
 
+/// By path, the document last written there and the file's inode and length as the write left it.
+type Written = HashMap<PathBuf, (Snapshot, Option<(u64, u64)>)>;
+
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.modified().ok()))
 }
 
 /// The document this process last wrote at each path, and the file as the write left it.
-fn written() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (Snapshot, Option<(u64, u64)>)>> {
-    static WRITTEN: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, (Snapshot, Option<(u64, u64)>)>>> = std::sync::OnceLock::new();
+fn written() -> std::sync::MutexGuard<'static, Written> {
+    static WRITTEN: std::sync::OnceLock<std::sync::Mutex<Written>> = std::sync::OnceLock::new();
     WRITTEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
 }
 

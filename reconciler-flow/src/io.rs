@@ -59,10 +59,12 @@ pub fn backlog_of(ids: &[String], lc: &std::collections::HashMap<String, spira_s
 /// the exporter's check fails at this lag (`tsd_lifecycle_export::LAG_LIMIT_SECS`).
 const LATE_ROW_SECS: u64 = 600;
 
-/// The rows of one family read from one store, oldest first, kept so a later read asks only for
-/// what is past the newest of them.
+/// By store endpoint and family, its rows, oldest first.
+type ByFamily = BTreeMap<(String, &'static str), Arc<Vec<Value>>>;
+
+/// The rows read so far, kept so a later read asks only for what is past the newest of them.
 #[derive(Default)]
-struct HeldRows(Mutex<BTreeMap<(String, &'static str), Arc<Vec<Value>>>>);
+struct HeldRows(Mutex<ByFamily>);
 
 impl HeldRows {
     /// `family`'s rows from `since` on: those held, and what the store has past the newest of
