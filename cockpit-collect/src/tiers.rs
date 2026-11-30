@@ -12,12 +12,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use runtime::ports::cpu_charge::{self, Charge};
 
+use crate::probes::inputs::{self, Key};
 use crate::probes::{self, Kv};
 use crate::{io, quoting};
 use ports::state::{replace_if_changed, Unchanged};
@@ -46,11 +48,21 @@ struct Job {
     cpu: Charge,
     children: Option<Tally>,
     reply: mpsc::Sender<Option<(i64, Kv)>>,
+    /// The key of the probe's inputs, taken before it runs, so a write during it is read next pass.
+    key: Option<Key>,
+}
+
+/// An answer that stands while its probe's key is `digest` and the clock is before `until`.
+#[derive(Clone, Copy)]
+struct Standing {
+    digest: u64,
+    until: i64,
 }
 
 struct Memory {
     running: HashSet<String>,
     last_good: HashMap<String, (i64, Kv)>,
+    standing: HashMap<String, Standing>,
     workers: HashMap<String, mpsc::Sender<Job>>,
     /// Per observing task, the probe CPU, read calls and program starts no observe has handed on yet.
     unbilled: HashMap<Option<String>, (Charge, Tally)>,
@@ -58,7 +70,7 @@ struct Memory {
 
 fn memory() -> &'static Mutex<Memory> {
     static M: OnceLock<Mutex<Memory>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), workers: HashMap::new(), unbilled: HashMap::new() }))
+    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), standing: HashMap::new(), workers: HashMap::new(), unbilled: HashMap::new() }))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Memory> {
@@ -95,14 +107,19 @@ fn dispatch(name: &str, job: Job) -> bool {
 }
 
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
-    while let Ok(Job { run, task, cpu, children, reply }) = jobs.recv() {
+    while let Ok(Job { run, task, cpu, children, reply, key }) = jobs.recv() {
         let at = io::now();
         // Added before the reply, so the observe that waited for it finds it.
         let got = cpu.measure(|| in_tally(children, || std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten()));
         let mut m = lock();
         m.running.remove(n);
+        m.standing.remove(n);
         if let Some(kv) = &got {
             m.last_good.insert(n.to_string(), (at, kv.clone()));
+            if let Some(key) = key {
+                let until = inputs::stands_until(n, kv, at).min(at + key.max_age);
+                m.standing.insert(n.to_string(), Standing { digest: key.digest, until });
+            }
         }
         drop(m);
         let _ = reply.send(got.map(|kv| (at, kv)));
@@ -117,23 +134,45 @@ pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
     })
 }
 
-/// [`observe`] over `run`, the probe library or a test's stand-in. The CPU the probes' threads
+/// [`observe_gated`] holding nothing.
+pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
+    observe_gated(probes, run, &|_| None)
+}
+
+/// `name`'s standing answer under `key`, when its inputs are unmoved and it still stands.
+fn standing(name: &str, key: Key, now: i64) -> Option<Fragment> {
+    let m = lock();
+    m.standing.get(name).filter(|s| s.digest == key.digest && now < s.until && !m.running.contains(name))?;
+    m.last_good.get(name).map(|(at, kv)| Fragment { name: name.into(), status: "ok", at: *at, killed: false, kv: kv.clone() })
+}
+
+/// [`observe`] over `run`, the probe library or a test's stand-in. A probe whose `key_of` is the
+/// one its last good answer was read under, while that answer stands, answers it from memory:
+/// its thread is not woken. The CPU the probes' threads
 /// spent and the read calls they made are added to the caller's [`cpu_charge::current`], and the
 /// programs they started to the caller's tally; what a probe that outlives this call spends or
 /// starts goes to the next observe by the same task.
-pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
+pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>, key_of: &dyn Fn(&str) -> Option<Key>) -> Vec<Fragment> {
     let start = Instant::now();
+    let now = io::now();
     let task = spira_store::lc_call::current_task();
     let (cpu, children) = lock().unbilled.entry(task.clone()).or_default().clone();
     let caller = tally();
     let mut waiting = vec![];
+    let mut held = HashMap::new();
     for (name, timeout) in probes {
+        let key = key_of(name);
+        if let Some(f) = key.and_then(|k| standing(name, k, now)) {
+            held.insert(name.clone(), f);
+            waiting.push((name.clone(), *timeout, None));
+            continue;
+        }
         if !lock().running.insert(name.clone()) {
             waiting.push((name.clone(), *timeout, None));
             continue;
         }
         let (tx, rx) = mpsc::channel();
-        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), children: caller.as_ref().map(|_| children.clone()), reply: tx }) {
+        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), children: caller.as_ref().map(|_| children.clone()), reply: tx, key }) {
             waiting.push((name.clone(), *timeout, Some(rx)));
         } else {
             lock().running.remove(name);
@@ -143,6 +182,9 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
     let fragments = waiting
         .into_iter()
         .map(|(name, timeout, rx)| {
+            if let Some(f) = held.remove(&name) {
+                return f;
+            }
             let Some(rx) = rx else { return fault(&name, "timeout") };
             match rx.recv_timeout(timeout.saturating_sub(start.elapsed())) {
                 Ok(Some((at, kv))) => Fragment { name, status: "ok", at, killed: false, kv },
@@ -190,8 +232,10 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
     }
     let dir = run_dir.join(TIER_DIR);
     write_atomic(&dir.join(format!("{tier}.env")), kv_text)?;
+    let merged = merged_tiers(&dir);
+    segments().insert(run_dir.to_path_buf(), inflight_segment(&merged));
     let mut out = String::new();
-    for (k, v) in merged_tiers(&dir) {
+    for (k, v) in merged {
         out.push_str(&format!("{k}={}\n", quoting::self_quote(&v)));
     }
     out.push_str(&format!("SP_WRITER={}\n", quoting::self_quote(&format!("{}:spira-runtime", std::process::id()))));
@@ -212,19 +256,61 @@ pub fn published(run_dir: &Path, tier: &str) -> bool {
     run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file() && run_dir.join("cockpit.env").is_file()
 }
 
+/// The in-flight segment of the last publish under each run dir.
+fn segments() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, String>> {
+    static SEGMENTS: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    SEGMENTS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn inflight_segment(merged: &[(String, String)]) -> String {
+    merged.iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
+/// Each status file's name, inode, length and mtime.
+type StatusFiles = Vec<(PathBuf, u64, u64, std::time::SystemTime)>;
+
+fn status_files(status_root: &Path) -> StatusFiles {
+    let entries = std::fs::read_dir(ctx_meter::status::status_dir(status_root)).into_iter().flatten().flatten();
+    let mut files: StatusFiles = entries.filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| e.metadata().ok().and_then(|m| Some((e.path(), m.ino(), m.len(), m.modified().ok()?)))).collect();
+    files.sort();
+    files
+}
+
+/// How often an unchanged status file is touched, which is what the status line reads as its
+/// writer being alive.
+fn touch_every() -> Duration {
+    Duration::from_secs(spira_config::process::cfg_parse("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS").unwrap_or(60))
+}
+
 /// Sets the published in-flight segment on every status line file under `status_root` (none
-/// when empty). A file already showing it is touched, which is what the status line reads as
-/// its writer being alive, so this runs on every pass whether or not anything was published.
+/// when empty). It runs on every pass and reads or writes a file only when the segment or a
+/// status file moved, or one has gone untouched for [`touch_every`]. The segment is the last
+/// publish's, held in memory; the tier files are read only before this process's first one.
 pub fn keep_status_alive(run_dir: &Path, status_root: &Path) {
+    static APPLIED: Mutex<BTreeMap<PathBuf, (String, StatusFiles)>> = Mutex::new(BTreeMap::new());
     if status_root.as_os_str().is_empty() {
         return;
     }
-    let published = merged_tiers(&run_dir.join(TIER_DIR));
-    if published.is_empty() {
+    let held = segments().get(run_dir).cloned();
+    let seg = match held {
+        Some(seg) => seg,
+        None => {
+            let merged = merged_tiers(&run_dir.join(TIER_DIR));
+            if merged.is_empty() {
+                return;
+            }
+            segments().entry(run_dir.to_path_buf()).or_insert(inflight_segment(&merged)).clone()
+        }
+    };
+    let mut applied = APPLIED.lock().unwrap_or_else(|p| p.into_inner());
+    let every = touch_every();
+    let files = status_files(status_root);
+    let fresh = |at: &std::time::SystemTime| at.elapsed().map_or(true, |age| age < every);
+    if applied.get(status_root).is_some_and(|(was, then)| *was == seg && *then == files) && files.iter().all(|f| fresh(&f.3)) {
         return;
     }
-    let seg = published.into_iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v).unwrap_or_default();
     ctx_meter::status::set_inflight(status_root, &seg);
+    applied.insert(status_root.to_path_buf(), (seg, status_files(status_root)));
 }
 
 /// The `slots` tsd row, from `field=value` lines (`live`, `ceiling`, `ready`,
@@ -344,7 +430,6 @@ fn append_row(run_dir: &Path, row: impl FnOnce() -> String) {
 mod tests {
     use super::*;
     use ctx_meter::status::{put_status, read_status, status_dir, Status};
-    use std::os::unix::fs::MetadataExt;
 
     /// Holds the `slow` probe until the test opens it, so an overrun is a fact of the test and
     /// not of the box's load.
@@ -487,7 +572,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx }));
+        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None }));
         rx.recv().unwrap();
         let (status, charged) = observe("late-reads-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
@@ -521,7 +606,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx }));
+        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None }));
         rx.recv().unwrap();
         let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
@@ -547,7 +632,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late probe's end.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-start-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx }));
+        assert!(dispatch("late-start-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None }));
         rx.recv().unwrap();
         let (_, got) = observe("late-start-other", Duration::from_secs(30), nothing);
         assert_eq!(got.get("late-probe-program"), Some(&1));

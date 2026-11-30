@@ -80,6 +80,18 @@ pub struct Spent {
     pub read_calls: Option<u64>,
 }
 
+/// What a runner written off at its deadline had spent when it returned.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateReturn {
+    pub key: String,
+    pub task: String,
+    /// The effect's name, and the key its request carried.
+    pub effect: String,
+    pub effect_key: String,
+    pub cpu_us: Option<u64>,
+    pub read_calls: Option<u64>,
+}
+
 /// An effect requested and not yet answered. `key` is the idempotency key: the id of the
 /// request event, derived from the causing event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -779,6 +791,24 @@ impl Engine {
         if self.pending.contains_key(key) {
             self.spent.insert(key.into(), spent);
         }
+    }
+
+    /// A second `effect` record for one that timed out: its `timed_out` record was written while
+    /// its runner still ran, so what it spent is only known now.
+    pub fn note_late_return(&mut self, late: &LateReturn) {
+        let w = self.unit("effect", None);
+        w.set("task", late.task.as_str());
+        w.set("effect.kind", late.effect.as_str());
+        w.set("effect.key", late.effect_key.as_str());
+        w.set("effect.idempotency_key", late.key.as_str());
+        w.set("effect.outcome", "returned_late");
+        if let Some(us) = late.cpu_us {
+            w.set("effect.cpu_us", us);
+        }
+        if let Some(n) = late.read_calls {
+            w.set("effect.read_calls", n);
+        }
+        self.finish(&w);
     }
 
     /// The executor started the runner for effect `key`; its deadline counts from now.

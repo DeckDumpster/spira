@@ -5,13 +5,14 @@
 //! but `now`, which the caller passes in.
 
 use crate::lcview::{
-    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, ConciergeArchive, DwellRow, EdgeRow, GraphEdge, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
+    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, ConciergeArchive, DwellRow, EdgeRow, GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
 };
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What one gather reads through: the store's served reads, the unit manager, the VM pool, and the
@@ -40,10 +41,21 @@ pub struct Held {
     fast: Option<Snapshot>,
     slow: Option<Snapshot>,
     gate: GateRead,
+    cockpit_env: Option<CockpitEnv>,
     ejects: Option<((String, usize), Vec<i64>)>,
 }
 
 impl Held {
+    /// The fast group's last answer.
+    pub fn fast(&self) -> Option<&Snapshot> {
+        self.fast.as_ref()
+    }
+
+    /// Whether either group's last answer names a source that failed.
+    pub fn unsure(&self) -> bool {
+        [&self.fast, &self.slow].into_iter().flatten().any(|s| !s.errors.is_empty() || !s.store_errors.is_empty())
+    }
+
     /// The document the fast group's `Held` and the slow group's make together; `None` until each
     /// has been read once.
     pub fn document(fast: &Held, slow: &Held) -> Option<Snapshot> {
@@ -64,18 +76,42 @@ impl Held {
     }
 }
 
-/// Writes the document the two groups make into `view_dir` when it shows something other than what
-/// the file does, else touches it so its age is the age of the last pass. Nothing is written until
-/// both groups have read.
+/// What `cockpit.env` said, beside the file's stamp.
+#[derive(Clone)]
+struct CockpitEnv {
+    stamp: FileStamp,
+    inflight: Inflight,
+    week: Week,
+}
+
+type FileStamp = (u64, u64, Option<SystemTime>);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.modified().ok()))
+}
+
+/// The document this process last wrote at each path, and the file as the write left it.
+fn written() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (Snapshot, Option<FileStamp>)>> {
+    static WRITTEN: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, (Snapshot, Option<FileStamp>)>>> = std::sync::OnceLock::new();
+    WRITTEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Writes the document the two groups make into `view_dir` when it shows something other than
+/// what this process last wrote there, or the file is no longer that write. A pass where only the
+/// clock moved leaves the file alone, so its age is the age of what it shows; whether its writer
+/// runs is the scheduler's to say ([`crate::lcview::read_document_of`]). The file is never read
+/// back. Nothing is written until both groups have read.
 pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), String> {
     let Some(doc) = Held::document(fast, slow) else { return Ok(()) };
     let path = crate::lcview::document_path(view_dir);
-    let old = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
-    if old.as_ref().is_some_and(|o| same_but_clock(o, &doc)) {
-        ctx_meter::status::touch(&path);
-    } else {
-        ctx_meter::status::put(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
+    let mut written = written();
+    let now = file_stamp(&path);
+    if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same_but_clock(old, &doc)) {
+        return Ok(());
     }
+    ctx_meter::files::write_by_rename(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
+    let left = file_stamp(&path);
+    written.insert(path, (doc, left));
     Ok(())
 }
 
@@ -392,12 +428,18 @@ fn mtime_secs(path: &Path) -> Option<i64> {
     Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
-fn gather_cockpit_env(run: &Path, s: &mut Snapshot) {
+/// `cockpit.env`'s work in flight and week, read only when the file's stamp moved.
+fn gather_cockpit_env(run: &Path, s: &mut Snapshot, held: &mut Option<CockpitEnv>) {
     let path = run.join("cockpit.env");
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let kv = crate::health::model::Snapshot::parse(&text);
-    s.inflight = crate::lcview::Inflight::from_cockpit_env(&kv);
-    s.week = Week::from_cockpit_env(&kv);
+    let Some(stamp) = file_stamp(&path) else { return };
+    if held.as_ref().is_none_or(|h| h.stamp != stamp) {
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let kv = crate::health::model::Snapshot::parse(&text);
+        *held = Some(CockpitEnv { stamp, inflight: Inflight::from_cockpit_env(&kv), week: Week::from_cockpit_env(&kv) });
+    }
+    if let Some(h) = held {
+        (s.inflight, s.week) = (h.inflight.clone(), h.week.clone());
+    }
 }
 
 fn concierge_archive(run: &Path) -> Option<ConciergeArchive> {
@@ -460,7 +502,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             s.tails.insert(r.id.clone(), t);
         }
     }
-    gather_cockpit_env(env.run_dir, &mut s);
+    gather_cockpit_env(env.run_dir, &mut s, &mut held.cockpit_env);
     s.concierge = concierge_archive(env.run_dir);
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
@@ -783,5 +825,25 @@ mod tests {
         let mut changed = first.clone();
         changed.vm_runs[0].since += 1;
         assert!(!same_but_clock(&first, &changed), "a VM's start is part of what the document shows");
+    }
+
+    #[test_id(te0956i)]
+    #[test]
+    fn a_pass_where_only_the_clock_moved_leaves_the_document_alone_and_a_moved_value_rewrites_it() {
+        let dir = testkit::TempDir::new("lcgather-untouched");
+        let view = dir.path().join("spira-cockpit");
+        let path = crate::lcview::document_path(&view);
+        let held = |now: i64, world: &str| Held { fast: Some(Snapshot { now, world: world.into(), ..Default::default() }), slow: Some(Snapshot { now, ..Default::default() }), ..Default::default() };
+        write_document(&view, &held(10, "running"), &held(10, "running")).unwrap();
+        let long_ago = UNIX_EPOCH + Duration::from_secs(1_000);
+        std::fs::File::open(&path).unwrap().set_modified(long_ago).unwrap();
+        let before = file_stamp(&path);
+        write_document(&view, &held(15, "running"), &held(15, "running")).unwrap();
+        assert_eq!(file_stamp(&path), before, "neither rewritten nor touched");
+        write_document(&view, &held(20, "halted"), &held(20, "halted")).unwrap();
+        assert_ne!(file_stamp(&path), before);
+        std::fs::remove_file(&path).unwrap();
+        write_document(&view, &held(25, "halted"), &held(25, "halted")).unwrap();
+        assert!(path.is_file(), "a document that is gone is written again");
     }
 }

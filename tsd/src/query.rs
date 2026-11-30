@@ -96,6 +96,12 @@ pub fn since(now: u64, hours: u64) -> u64 {
 }
 
 pub const STAGE: &str = "bead-stage";
+
+/// The `bead-stage` pusher's checkpoint under `run`, written only after it pushed past the last
+/// one: unmoved, the metrics store holds no stage row it did not hold before.
+pub fn stage_checkpoint(run: &Path) -> std::path::PathBuf {
+    run.join("tsd").join(".bead-stage-checkpoint-lifecycle.json")
+}
 const LIVE_STATES: [&str; 6] = ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "REWORK"];
 
 fn applied_bead(row: &Value) -> bool {

@@ -266,7 +266,7 @@ pub fn line(run: &Path, now: i64, stdin: &str, cwd: &Path) -> String {
         status::put_record(&status::sessions_dir(run).join(format!("{sid}.json")), &status::Record { session: sid.into(), transcript: hp.into(), cwd: cwd_s, len });
         status::status_dir(run).join(format!("{sid}.json"))
     });
-    let fresh = kept.and_then(|p| status::age(&p, now).filter(|a| *a <= status::STALE_SECS as f64).and_then(|_| status::read_status(&p)));
+    let fresh = kept.and_then(|p| status::age(&p, now).filter(|a| *a <= status::FILE_STALE_SECS as f64).and_then(|_| status::read_status(&p)));
     let Some(st) = fresh else {
         let head = supplied.map(|c| format!("ctx {:.0}k", c as f64 / 1000.0)).unwrap_or_else(|| "ctx ?".into());
         return format!("{head}{lim_seg}{INFLIGHT_BAD}");

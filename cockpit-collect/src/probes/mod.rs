@@ -11,6 +11,7 @@ mod dwarflog;
 mod follow;
 mod goodput;
 mod inflight;
+pub mod inputs;
 pub mod lc;
 pub mod queue;
 mod ratelim;
@@ -725,12 +726,20 @@ fn hotfix_of(cfg: &release::config::Config) -> Result<Hotfix, String> {
     Ok(Hotfix { line, alert, since })
 }
 
+static HOTFIX_STATE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The release state directory the last `now` pass resolved.
+fn hotfix_state_dir() -> Option<PathBuf> {
+    HOTFIX_STATE_DIR.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
 /// The release record, read again only when its files changed or a standing hotfix reached a new hour.
 fn held_hotfix(held: &mut Held, src: &Sources, now: i64) -> Hotfix {
     if held.release.is_none() {
         held.release = (src.release)();
     }
     let Some(cfg) = &held.release else { return Hotfix::default() };
+    *HOTFIX_STATE_DIR.lock().unwrap_or_else(|p| p.into_inner()) = cfg.state_dir().ok();
     if let Some((sig, read)) = &held.hotfix {
         if *sig == hotfix_sig(cfg, read.since, now) {
             return read.clone();
@@ -2337,8 +2346,13 @@ fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>
 
 const SOP_LEDGER_REL: &str = "sop/applied.jsonl";
 
+/// The SOP applied ledger, `run`'s unless the environment names another.
+fn sop_ledger(run: &Path) -> PathBuf {
+    std::env::var("SPIRA_SOP_LEDGER").map_or_else(|_| run.join(SOP_LEDGER_REL), PathBuf::from)
+}
+
 pub fn sop_keys() -> Kv {
-    let ledger = std::env::var("SPIRA_SOP_LEDGER").unwrap_or_else(|_| io::run_dir().join(SOP_LEDGER_REL).to_string_lossy().into_owned());
+    let ledger = sop_ledger(&io::run_dir()).to_string_lossy().into_owned();
     let window_h: f64 = std::env::var("SPIRA_SOP_WINDOW_HOURS").ok().and_then(|v| v.parse().ok()).unwrap_or(24.0);
     let now = io::now();
     static HELD: Mutex<windowed::Windowed<SopInput>> = Mutex::new(windowed::Windowed::new());

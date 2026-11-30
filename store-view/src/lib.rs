@@ -603,6 +603,12 @@ impl Projection {
         Watching(&self.watching)
     }
 
+    /// A count that rises with every change that ends a held answer, a reload or a lost watch
+    /// included: unmoved, no store read this projection answers has changed.
+    pub fn changes(&self) -> u64 {
+        self.memo.lock().unwrap_or_else(|e| e.into_inner()).seen(ALL)
+    }
+
     /// Whether a watch is keeping this projection current.
     pub fn watching(&self) -> bool {
         self.watching.load(Ordering::Relaxed)

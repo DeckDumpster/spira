@@ -331,6 +331,54 @@ async fn an_effect_records_the_read_calls_of_its_thread_and_of_a_thread_carrying
     assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.read_calls"), Some(Value::Int(n)) if *n >= (OWN_READS + CARRIED_READS) as i64)), "{effects:?}");
 }
 
+/// Waits to be released, then burns and reads: all it spends is after its deadline.
+struct SpendsLate(Mutex<std::sync::mpsc::Receiver<()>>);
+impl EffectRunner for SpendsLate {
+    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        use runtime::ports::thread_cpu_us;
+        self.0.lock().unwrap().recv().map_err(|e| e.to_string())?;
+        read_times(OWN_READS).map_err(|e| e.to_string())?;
+        let from = thread_cpu_us().ok_or("no thread clock")?;
+        while thread_cpu_us().ok_or("no thread clock")? - from < BURN_US {
+            std::hint::black_box(0);
+        }
+        Ok(spec.input.clone())
+    }
+}
+
+struct BuildsDueAtOnce;
+impl Handler for BuildsDueAtOnce {
+    fn interests(&self) -> &[EventKindTag] {
+        &["build"]
+    }
+    fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+        vec![Command::Effect(EffectSpec { name: "suite".into(), input: ev.kind.body.clone(), deadline_ms: 1, key: format!("suite/{}", ev.kind.body) })]
+    }
+}
+
+#[test_id(tlb9g8a)]
+#[tokio::test]
+async fn a_timed_out_effect_has_its_cpu_and_read_calls_on_its_record_once_its_runner_returns() {
+    let j: Arc<dyn Journal> = MemJournal::new();
+    let sink = MemSink::new();
+    let mut e = Engine::open(j.clone(), Arc::new(WallClock), vec![Registration::new("builds", BuildsDueAtOnce)], 1).unwrap().with_sink(sink.clone());
+    e.submit("b0", "s0", EventKind::new("build", "b0")).unwrap();
+    let (tx, rx) = mpsc::channel::<Submit>(4);
+    let (release, gate) = std::sync::mpsc::channel();
+    let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(SpendsLate(Mutex::new(gate))), PoolCaps::default(), rx, opts(&sink)));
+    let effects = |outcome: &str| sink.records().into_iter().filter(|f| f.get("unit") == Some(&Value::from("effect")) && f.get("effect.outcome") == Some(&Value::from(outcome))).collect::<Vec<_>>();
+    until(|| !effects("timed_out").is_empty()).await;
+    release.send(()).unwrap();
+    until(|| !effects("returned_late").is_empty()).await;
+    let late = &effects("returned_late")[0];
+    assert_eq!(late.get("effect.idempotency_key"), effects("timed_out")[0].get("effect.idempotency_key"), "joined to the record it completes");
+    assert_eq!((late.get("effect.kind"), late.get("task")), (Some(&Value::from("suite")), Some(&Value::from("builds"))));
+    assert!(matches!(late.get("effect.cpu_us"), Some(Value::Int(us)) if *us >= BURN_US as i64), "{late:?}");
+    assert!(matches!(late.get("effect.read_calls"), Some(Value::Int(n)) if *n >= OWN_READS as i64), "{late:?}");
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
+}
+
 /// Burns on whichever effect runs first and does next to nothing on the other.
 #[derive(Default)]
 struct BurnsOnce(std::sync::atomic::AtomicBool);

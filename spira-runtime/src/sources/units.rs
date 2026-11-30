@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
-use runtime::units::UnitCompletions;
+use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
 use crate::tasks::g::unit_ran::NAME;
 
@@ -21,7 +21,28 @@ pub const DRAIN_EVERY: Duration = Duration::from_millis(500);
 /// transient unit's captured output and every signal its connection subscribed to are drained
 /// by the one reader. This is the form `main.rs` registers.
 pub fn over(completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>) -> UnitRanSource {
-    UnitRanSource::polled(NAME, completions, clock, DRAIN_EVERY).routed(stream_of)
+    UnitRanSource::polled(NAME, Arc::new(Counted(completions)), clock, DRAIN_EVERY).routed(stream_of)
+}
+
+/// Tells the cockpit probes that read unit states that a unit ended.
+struct Counted(Arc<dyn UnitCompletions>);
+
+impl UnitCompletions for Counted {
+    fn wake(&self) -> runtime::Result<Option<Wake>> {
+        self.0.wake()
+    }
+
+    fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
+        self.0.ran()
+    }
+
+    fn ended(&self) -> runtime::Result<Vec<(UnitRan, RanOutput)>> {
+        let ended = self.0.ended()?;
+        if !ended.is_empty() {
+            cockpit_collect::probes::inputs::units_moved();
+        }
+        Ok(ended)
+    }
 }
 
 /// The same source over the simulator's units, for a virtual-time driver: routed alike.
@@ -41,7 +62,7 @@ mod tests {
     use runtime::ports::VirtualClock;
     use runtime::sources::Source;
     use tokio::sync::mpsc;
-    use runtime::units::{Exit, ScriptedUnits, UnitHandle, UnitRan, Units, UnitSpec, UNIT_RAN};
+    use runtime::units::{Exit, ScriptedUnits, UnitHandle, Units, UnitSpec, UNIT_RAN};
 
     #[test_id(tnnols7)]
     #[tokio::test]

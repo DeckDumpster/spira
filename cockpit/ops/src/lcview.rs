@@ -205,10 +205,31 @@ pub fn read_document(view_dir: &std::path::Path, now: i64) -> Result<(Snapshot, 
     Ok((snap, document_age(&path, now).unwrap_or(i64::MAX)))
 }
 
-/// The claim view the scheduler last published in `view_dir`, when the document is no older
-/// than `CLAIM_STALE_S` at `now`; anything else reads as unknown.
-pub fn read_fresh_claim(view_dir: &std::path::Path, now: i64) -> Option<Snapshot> {
-    let (snap, age) = read_document(view_dir, now).ok()?;
+/// [`read_document`] for a reader that judges whether the document is current. The scheduler
+/// rewrites it only when what it shows changes, so one older than [`CLAIM_STALE_S`] is as old as
+/// the last fire of its writer (`writer_age`, asked only then), when that is newer. A document
+/// whose last read was good when written was still good at that fire.
+pub fn read_document_of(view_dir: &std::path::Path, now: i64, writer_age: impl FnOnce(i64) -> Option<i64>) -> Result<(Snapshot, i64), String> {
+    let (mut snap, age) = read_document(view_dir, now)?;
+    if age <= CLAIM_STALE_S {
+        return Ok((snap, age));
+    }
+    let Some(writer) = writer_age(now).filter(|w| *w < age) else { return Ok((snap, age)) };
+    if snap.good_at > 0 && snap.good_at >= snap.now {
+        (snap.now, snap.good_at) = (now - writer, now - writer);
+    }
+    Ok((snap, writer))
+}
+
+/// Seconds at `now` since the document's writer last fired, by the configured scheduler.
+pub fn scheduler_writer_age(now: i64) -> Option<i64> {
+    spira_config::scheduler_link::cockpit_writer_age(spira_config::ticked::status().ok().as_deref(), now)
+}
+
+/// The claim view the scheduler last published in `view_dir`, when [`read_document_of`] says it
+/// is no older than `CLAIM_STALE_S` at `now`; anything else reads as unknown.
+pub fn read_fresh_claim(view_dir: &std::path::Path, now: i64, writer_age: impl FnOnce(i64) -> Option<i64>) -> Option<Snapshot> {
+    let (snap, age) = read_document_of(view_dir, now, writer_age).ok()?;
     (age <= CLAIM_STALE_S).then_some(snap)
 }
 
@@ -2668,9 +2689,11 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&claim_fixture(5)).unwrap()).unwrap();
         let touched = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
         std::fs::File::open(&path).unwrap().set_modified(touched).unwrap();
-        assert!(read_fresh_claim(d.path(), 1_000 + CLAIM_STALE_S).is_some(), "the document's own clock does not age it; its last touch does");
-        assert!(read_fresh_claim(d.path(), 1_000 + CLAIM_STALE_S + 1).is_none());
-        assert!(read_fresh_claim(&d.path().join("absent"), 1_000).is_none());
+        assert!(read_fresh_claim(d.path(), 1_000 + CLAIM_STALE_S, |_| None).is_some(), "the document's own clock does not age it; its last touch does");
+        assert!(read_fresh_claim(d.path(), 1_000 + CLAIM_STALE_S + 1, |_| None).is_none());
+        assert!(read_fresh_claim(d.path(), 1_000 + 5_000, |_| Some(3)).is_some(), "an untouched document whose writer just fired is current");
+        assert!(read_fresh_claim(d.path(), 1_000 + 5_000, |_| Some(CLAIM_STALE_S + 1)).is_none(), "and one whose writer stopped is not");
+        assert!(read_fresh_claim(&d.path().join("absent"), 1_000, |_| Some(0)).is_none());
     }
 
     #[test_id(tg0vjx9)]

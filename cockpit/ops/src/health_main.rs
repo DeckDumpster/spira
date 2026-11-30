@@ -110,7 +110,7 @@ fn mismatch_alt(run: &str) -> Option<String> {
 
 fn claim_overlaid(content: &str, now: i64) -> String {
     let view_dir = env_nonempty("XDG_RUNTIME_DIR").map(|d| spira_config::cockpit_view_dir(Path::new(&d)));
-    cockpit_ops::lcview::with_claim_keys(content, view_dir.and_then(|d| cockpit_ops::lcview::read_fresh_claim(&d, now)).as_ref())
+    cockpit_ops::lcview::with_claim_keys(content, view_dir.and_then(|d| cockpit_ops::lcview::read_fresh_claim(&d, now, cockpit_ops::lcview::scheduler_writer_age)).as_ref())
 }
 
 fn build_inputs(run: &str) -> (FrameInputs<'static>, String) {

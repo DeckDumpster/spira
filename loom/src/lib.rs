@@ -371,11 +371,16 @@ async fn ops_route(State(loom): State<Arc<Loom>>) -> Response {
 /// The lifecycle-lens ops view (sp-lpw5ol): the snapshot the cockpit's `lc-view` pane wrote on
 /// its last pass, rendered from the same `View` the pane drew — so the phone page and the pane
 /// cannot disagree. Read from the scheduler's document under the runtime directory, drawn at the
-/// time of the read; its age is that of its last write or touch. Never runs `bd`.
+/// time of the read; its age is that of its last write, or of its writer's last fire. Never runs `bd`.
 fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64), String> {
     let dir = spira_config::cockpit_view_dir(std::path::Path::new(&loom.config().runtime_dir));
     let now = now_s();
-    let (mut snap, age) = cockpit_ops::lcview::read_document(&dir, now).map_err(|e| format!("{e} — is the scheduler running?"))?;
+    let socket = loom.config().scheduler_socket.trim().to_string();
+    let writer_age = |now| {
+        let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).flatten();
+        spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now)
+    };
+    let (mut snap, age) = cockpit_ops::lcview::read_document_of(&dir, now, writer_age).map_err(|e| format!("{e} — is the scheduler running?"))?;
     snap.now = now;
     Ok((snap, age))
 }
