@@ -43,7 +43,7 @@ mod run_state {
         let _ = fs::write(dir.join(id), b"");
     }
 
-    /// `gh-left-open/<id>`: the bead's landing is on the issue; a later landing closes it.
+    /// `gh-left-open/<id>`: the bead has had its say; a later settlement closes the issue.
     pub fn left_open_exists(run: &Path, id: &str) -> bool {
         run.join("gh-left-open").join(id).exists()
     }
@@ -242,7 +242,7 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending) -> (Verdict, Vec<String>) {
             let (done, log) = report_outcome(d, ctx, id, &p.external_ref, &outcome, &via);
             (if done { Verdict::Done } else { Verdict::Failed }, log)
         }
-        Ok(Trail::Broken(_)) => ask_unlanded(d, ctx, id, &p.external_ref),
+        Ok(Trail::Broken(_)) => settle_broken(d, ctx, id, &p.external_ref),
     }
 }
 
@@ -253,24 +253,48 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
     (if done { Verdict::Done } else { Verdict::Failed }, log)
 }
 
-/// Comments the outcome of a settled, non-landing trail on the issue, once per bead, and closes
-/// the issue when the outcome means the reporter's problem is gone. True when nothing is left.
+/// Comments the outcome of a settled, non-landing trail on the issue, once per bead. The last
+/// item on the issue to settle closes it if any item's outcome means the reporter's problem is
+/// gone. True when nothing is left.
 fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOutcome, via: &[String]) -> (bool, Vec<String>) {
     let mut log = Vec::new();
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else { return (true, log) };
+    let siblings = match siblings_of(d, ctx, id, ext, None) {
+        Ok(s) => s,
+        Err(why) => {
+            log.push(unreadable(id, ext, &why));
+            return (false, log);
+        }
+    };
+    let (closes, shared) = match &siblings {
+        Siblings::InFlight { .. } => (false, true),
+        Siblings::Settled { sibling_closes, shared, .. } => (outcome.closes_issue() || *sibling_closes, *shared),
+    };
+    // Another item settled in the same drain may have closed it, naming every commit.
+    let already_closed = shared && closes && d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED";
     if !run_state::reported_exists(&ctx.run, id) {
-        let body = outcome_comment(outcome, via, &gh_repo);
+        let own = outcome_comment(outcome, via, &gh_repo);
+        let body = match &siblings {
+            Siblings::InFlight { settled, items, .. } => format!("{own}\n\n{settled} of {items} items settled; this issue closes when the rest settle."),
+            Siblings::Settled { commits, .. } if !already_closed && !commits.is_empty() => format!("{own}\n\n{}", landed_blocks(d, &gh_repo, commits)),
+            Siblings::Settled { .. } => own,
+        };
         if !d.gh.issue_comment(&gh_repo, &issue_n, &body) {
             log.push(format!("gh-closeout {id}: could not comment the outcome on {ext}"));
             return (false, log);
         }
         run_state::reported_write(&ctx.run, id);
     }
-    if !outcome.closes_issue() {
+    if let Siblings::InFlight { settled, items, .. } = siblings {
+        run_state::left_open_write(&ctx.run, id);
+        log.push(format!("gh-closeout {id}: reported {outcome:?} and left {ext} open ({settled} of {items} items settled)"));
+        return (true, log);
+    }
+    if !closes {
         log.push(format!("gh-closeout {id}: reported {outcome:?} on {ext}"));
         return (true, log);
     }
-    if run_state::mark_exists(&ctx.run, id) || d.gh.issue_close(&gh_repo, &issue_n) {
+    if already_closed || run_state::mark_exists(&ctx.run, id) || d.gh.issue_close(&gh_repo, &issue_n) {
         run_state::mark_write(&ctx.run, id);
         log.push(format!("gh-closeout {id}: reported {outcome:?} and closed {ext}"));
         return (true, log);
@@ -279,39 +303,92 @@ fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOu
     (false, log)
 }
 
-/// The other items on a bead's issue, as far as its landing is concerned.
-enum Siblings {
-    InFlight { landed: usize, items: usize },
-    /// Every landed commit on the issue, the bead's own among them, with the checkout holding it.
-    Settled(Vec<(String, PathBuf)>),
+/// A broken trail says nothing public of its own: it waits for its siblings, closes the issue
+/// if one of them does, and otherwise asks the operator.
+fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str) -> (Verdict, Vec<String>) {
+    let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else { return (Verdict::Done, Vec::new()) };
+    let (commits, sibling_closes) = match siblings_of(d, ctx, id, ext, None) {
+        Err(why) => return (Verdict::Failed, vec![unreadable(id, ext, &why)]),
+        Ok(Siblings::InFlight { settled, items, .. }) => {
+            run_state::left_open_write(&ctx.run, id);
+            return (Verdict::Done, vec![format!("gh-closeout {id}: left {ext} open ({settled} of {items} items settled)")]);
+        }
+        Ok(Siblings::Settled { commits, sibling_closes, .. }) => (commits, sibling_closes),
+    };
+    if !sibling_closes {
+        return ask_unlanded(d, ctx, id, ext);
+    }
+    if d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED" {
+        run_state::mark_write(&ctx.run, id);
+        return (Verdict::Done, vec![format!("gh-closeout {id}: {ext} already closed on forge — skipping")]);
+    }
+    if !commits.is_empty() && !run_state::reported_exists(&ctx.run, id) {
+        if !d.gh.issue_comment(&gh_repo, &issue_n, &landed_blocks(d, &gh_repo, &commits)) {
+            return (Verdict::Failed, vec![format!("gh-closeout {id}: could not comment on {ext}")]);
+        }
+        run_state::reported_write(&ctx.run, id);
+    }
+    if !d.gh.issue_close(&gh_repo, &issue_n) {
+        return (Verdict::Failed, vec![format!("gh-closeout {id}: could not close {ext}")]);
+    }
+    run_state::mark_write(&ctx.run, id);
+    (Verdict::Done, vec![format!("gh-closeout {id}: closed {ext}")])
 }
 
-/// Reads every bead on `ext_ref`; all but `id` and the intake request are its siblings. A
-/// lookup that does not list `id` itself could not have listed a sibling either, so it is `Err`.
-fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, sha: &str, repo_path: &Path) -> Result<Siblings, String> {
+/// The other items on a bead's issue, as far as its settlement is concerned.
+enum Siblings {
+    InFlight { landed: usize, settled: usize, items: usize },
+    Settled {
+        /// Every landed commit on the issue, with the checkout holding it.
+        commits: Vec<(String, PathBuf)>,
+        /// A sibling landed, or settled with an outcome that closes an issue.
+        sibling_closes: bool,
+        /// The issue has an item besides the bead.
+        shared: bool,
+    },
+}
+
+fn unreadable(id: &str, ext_ref: &str, why: &str) -> String {
+    format!("gh-closeout {id}: siblings of {ext_ref} unreadable ({why})")
+}
+
+/// Reads every bead on `ext_ref`; all but `id` and the intake request are its siblings. `own` is
+/// the commit `id` landed, `None` when it settled without one. A lookup that does not list `id`
+/// itself could not have listed a sibling either, so it is `Err`.
+fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, &Path)>) -> Result<Siblings, String> {
     let known = d.bd.by_ref(ext_ref)?;
     if !known.iter().any(|k| k.id == id) {
         return Err(format!("the lookup does not list {id} itself"));
     }
     let items: Vec<&str> = known.iter().filter(|k| k.id == id || !k.labels.contains(&ctx.skuld_label)).map(|k| k.id.as_str()).collect();
-    let (mut unlanded, mut pending) = (0, false);
+    let (mut unlanded, mut pending, mut sibling_closes) = (0, 0, false);
     let mut commits: Vec<(String, PathBuf)> = Vec::new();
     for &item in &items {
+        // An item superseded by another on this issue is that other item, not one more. A
+        // landing keeps its own commit, which the dedup below counts once.
+        if (item != id || own.is_none()) && d.lc.bead(item)?.is_some_and(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
+            continue;
+        }
         let commit = if item == id {
+            let Some((sha, repo_path)) = own else {
+                unlanded += 1;
+                continue;
+            };
             (sha.to_string(), repo_path.to_path_buf())
         } else {
-            // An item superseded by another on this issue is that other item, not one more.
-            if d.lc.bead(item)?.is_some_and(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
-                continue;
-            }
             match trail_of(d, item)? {
                 Trail::Settled { outcome: ExternalOutcome::Landed, via } => {
+                    sibling_closes = true;
                     let last = via.last().map(String::as_str).unwrap_or(item);
                     let path = d.bd.show_json(last).map(|v| repo_path_of(d, &v)).unwrap_or_default();
                     (landed_sha(d, last)?, path)
                 }
                 other => {
-                    pending |= matches!(other, Trail::Pending(_));
+                    match other {
+                        Trail::Pending(_) => pending += 1,
+                        Trail::Settled { outcome, .. } => sibling_closes |= outcome.closes_issue(),
+                        Trail::Broken(_) => {}
+                    }
                     unlanded += 1;
                     continue;
                 }
@@ -322,7 +399,16 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, sha: &str, repo_pat
             commits.push(commit);
         }
     }
-    Ok(if pending { Siblings::InFlight { landed: commits.len(), items: commits.len() + unlanded } } else { Siblings::Settled(commits) })
+    let total = commits.len() + unlanded;
+    Ok(if pending > 0 {
+        Siblings::InFlight { landed: commits.len(), settled: total - pending, items: total }
+    } else {
+        Siblings::Settled { commits, sibling_closes, shared: known.iter().any(|k| k.id != id && !k.labels.contains(&ctx.skuld_label)) }
+    })
+}
+
+fn landed_blocks(d: &Deps, gh_repo: &str, commits: &[(String, PathBuf)]) -> String {
+    commits.iter().map(|(sha, path)| landed_comment(d, path, gh_repo, sha).1).collect::<Vec<_>>().join("\n\n")
 }
 
 /// One landed commit as the issue is told of it, and its short sha.
@@ -359,18 +445,18 @@ pub fn gh_issue_closeout(d: &Deps, ctx: &Ctx, id: &str, sha: &str, repo_path: &P
         return log;
     }
 
-    let siblings = match siblings_of(d, ctx, id, &ext_ref, sha, repo_path) {
+    let siblings = match siblings_of(d, ctx, id, &ext_ref, Some((sha, repo_path))) {
         Ok(s) => s,
         Err(why) => {
-            log.push(format!("gh-closeout {id}: siblings of {ext_ref} unreadable ({why})"));
+            log.push(unreadable(id, &ext_ref, &why));
             return log;
         }
     };
     let (sha_short, own) = landed_comment(d, repo_path, &gh_repo, sha);
     if !run_state::reported_exists(&ctx.run, id) {
         let body = match &siblings {
-            Siblings::InFlight { landed, items } => format!("{own}\n\n{landed} of {items} items landed; this issue closes when the rest land."),
-            Siblings::Settled(commits) => commits.iter().map(|(sha, path)| landed_comment(d, path, &gh_repo, sha).1).collect::<Vec<_>>().join("\n\n"),
+            Siblings::InFlight { landed, items, .. } => format!("{own}\n\n{landed} of {items} items landed; this issue closes when the rest land."),
+            Siblings::Settled { commits, .. } => landed_blocks(d, &gh_repo, commits),
         };
         if !d.gh.issue_comment(&gh_repo, &issue_n, &body) {
             log.push(format!("gh-closeout {id}: could not comment on {ext_ref}"));
@@ -378,7 +464,7 @@ pub fn gh_issue_closeout(d: &Deps, ctx: &Ctx, id: &str, sha: &str, repo_path: &P
         }
         run_state::reported_write(&ctx.run, id);
     }
-    if let Siblings::InFlight { landed, items } = siblings {
+    if let Siblings::InFlight { landed, items, .. } = siblings {
         run_state::left_open_write(&ctx.run, id);
         log.push(format!("gh-closeout {id}: left {ext_ref} open at {sha_short} ({landed} of {items} items landed)"));
         return log;
@@ -585,6 +671,7 @@ mod tests {
                 return false;
             }
             self.closes.borrow_mut().push((repo.into(), n.into()));
+            self.state.borrow_mut().insert(format!("{repo}#{n}"), "CLOSED".into());
             true
         }
     }
@@ -863,5 +950,125 @@ mod tests {
             assert_eq!(w.rows.borrow()["sp-a"].attempts, 1, "{answer:?}");
             assert!(log.iter().any(|l| l.starts_with(&format!("gh-closeout sp-a: siblings of {SHARED} unreadable ("))), "{log:?}");
         }
+    }
+
+    /// `drafted_world` with `sp-a` dropped under `close_reason` instead of landed.
+    fn dropped_world(close_reason: &str) -> World {
+        let w = drafted_world();
+        w.bead("sp-a", SHARED, "DROPPED", "unwanted", "", close_reason);
+        w
+    }
+
+    #[test_id(tn3ckel)]
+    #[test]
+    fn a_moot_item_with_a_sibling_in_flight_comments_and_leaves_the_issue_open() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-moot-inflight");
+        let (w, gh, mail) = (dropped_world("moot: the importer was removed"), FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+        let part = "No longer applicable: the importer was removed\n\n1 of 2 items settled; this issue closes when the rest settle.";
+        assert_eq!(bodies(&gh), [part]);
+        assert!(w.rows.borrow().is_empty(), "the row is done, not retried");
+    }
+
+    #[test_id(tnm3vxv)]
+    #[test]
+    fn a_last_wont_fix_closes_the_issue_naming_the_earlier_landing() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-wontfix-last");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "won't-fix by operator");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(*gh.closes.borrow(), [("fixture/testrepo".to_string(), "9".to_string())]);
+        let last = format!("Will not be fixed — decided by operator.\n\n{}", block("aaaaaaa", "aaaaaaa1111"));
+        assert_eq!(bodies(&gh).last(), Some(&last));
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(ttfewdp)]
+    #[test]
+    fn a_last_unnamed_drop_closes_the_issue_naming_the_earlier_landing_without_asking() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-broken-last");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "residue");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(mail.sent.borrow().is_empty(), "{:?}", mail.sent.borrow());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert_eq!(bodies(&gh).last(), Some(&block("aaaaaaa", "aaaaaaa1111")));
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(t55ixhh)]
+    #[test]
+    fn an_unnamed_drop_with_a_sibling_in_flight_is_silent_and_the_later_landing_closes() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-broken-first");
+        let (w, gh, mail) = (dropped_world("residue"), FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(mail.sent.borrow().is_empty(), "{:?}", mail.sent.borrow());
+        assert!(gh.comments.borrow().is_empty() && gh.closes.borrow().is_empty());
+        assert!(w.rows.borrow().is_empty(), "the row is done, not retried");
+        w.bead("sp-b", SHARED, "LANDED", "", "bbbbbbb2222", "");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert_eq!(bodies(&gh), [block("bbbbbbb", "bbbbbbb2222")]);
+    }
+
+    #[test_id(t1q8fkw)]
+    #[test]
+    fn an_unreadable_sibling_lookup_on_a_non_landing_settlement_says_and_asks_nothing() {
+        for close_reason in ["moot: the importer was removed", "residue"] {
+            let tmp = testkit::TempDir::new("gh-intake-settle-unreadable");
+            let (w, gh, mail) = (dropped_world(close_reason), FakeGh::default(), FakeMail::default());
+            *w.by_ref_answer.borrow_mut() = Some(Err("store down".to_string()));
+            let log = drain_over(&w, &gh, &mail, tmp.path());
+            assert!(gh.closes.borrow().is_empty() && gh.comments.borrow().is_empty(), "{close_reason}");
+            assert!(mail.sent.borrow().is_empty(), "{close_reason}");
+            assert_eq!(w.rows.borrow()["sp-a"].attempts, 1, "{close_reason}");
+            assert!(log.iter().any(|l| l.starts_with(&format!("gh-closeout sp-a: siblings of {SHARED} unreadable ("))), "{log:?}");
+        }
+    }
+
+    #[test_id(t7cfj6q)]
+    #[test]
+    fn items_settling_in_one_drain_close_the_issue_once_and_name_each_commit_once() {
+        for first in [("LANDED", "aaaaaaa1111", ""), ("DROPPED", "", "moot: the importer was removed")] {
+            let tmp = testkit::TempDir::new("gh-intake-settle-same-drain");
+            let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+            w.bead("sp-a", SHARED, first.0, "", first.1, first.2);
+            w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "moot: the exporter was removed");
+            drain_over(&w, &gh, &mail, tmp.path());
+            assert_eq!(gh.closes.borrow().len(), 1, "{first:?}");
+            let named = bodies(&gh).iter().filter(|b| b.contains("Fixed in aaaaaaa")).count();
+            assert_eq!(named, usize::from(first.0 == "LANDED"), "{first:?}: {:?}", bodies(&gh));
+            assert!(w.rows.borrow().is_empty(), "{first:?}");
+        }
+    }
+
+    #[test_id(t2c2q88)]
+    #[test]
+    fn a_last_unnamed_drop_beside_a_moot_item_closes_without_an_empty_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-broken-moot");
+        let (w, gh, mail) = (dropped_world("moot: the importer was removed"), FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+        w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "residue");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert_eq!(gh.comments.borrow().len(), 1, "{:?}", bodies(&gh));
+        assert!(w.rows.borrow().is_empty() && mail.sent.borrow().is_empty());
+    }
+
+    #[test_id(t9s24s5)]
+    #[test]
+    fn a_superseded_item_dropped_by_its_successor_on_the_issue_is_counted_once() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-c", "", "");
+        w.bead("sp-c", SHARED, "DROPPED", "unwanted", "", "won't-fix by operator");
+        w.rows.borrow_mut().retain(|id, _| id == "sp-a");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let bodies = bodies(&gh);
+        assert!(bodies[0].ends_with("\n\n1 of 2 items settled; this issue closes when the rest settle."), "{bodies:?}");
     }
 }

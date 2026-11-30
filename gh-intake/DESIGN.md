@@ -192,8 +192,8 @@ Per row: LANDED comments on the issue with the delivery's sha, and closes it unl
 item on the same reference is in flight (§7.2.1). SUPERSEDED and
 DROPPED follow `provenance::trace` over point reads: a settled non-landing outcome is
 reported on the issue; a landed successor closes it with the successor's sha; a successor
-still in flight leaves the row untouched; anything else asks the operator once, and the ask's
-id is recorded on the row (`gh-closeout asked`), which is what stops a second ask. A row with
+still in flight leaves the row untouched; anything else asks the operator once (unless §7.2.1
+says the issue waits or closes), and the ask's id is recorded on the row (`gh-closeout asked`), which is what stops a second ask. A row with
 an ask is done once its issue is closed on GitHub (the ask is closed by id) or the ask is
 answered. A failed GitHub call leaves the row and bumps `attempts` (`gh-closeout failed`); the
 next drain retries it. The comment is posted once however often the close is retried
@@ -202,14 +202,31 @@ next drain retries it. The comment is posted once however often the close is ret
 #### 7.2.1 One issue, several items
 
 One intake request may be drafted into several items, each carrying the request's `github:`
-reference. Before a landing closes an issue (`gh_issue_closeout`, so both the drain and the
-hand run), `Bd::by_ref` reads every bead on the reference; the siblings are all of them but
-the landing bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by
-another on the reference is not counted beside it. A lookup that fails, or does not
-list the landing bead, closes nothing and counts an attempt. While any sibling's trail is
-pending, the comment names this commit and how many items have landed, the issue stays open,
-and `$SPIRA_RUN/gh-left-open/<id>` finishes the row. Otherwise the issue closes with one
-comment naming every landed commit; for a bead with no sibling that is its own commit alone.
+reference. Before any settlement is told to the issue (a landing through `gh_issue_closeout`,
+so both the drain and the hand run; a settled non-landing outcome; a broken trail),
+`Bd::by_ref` reads every bead on the reference; the siblings are all of them but the settling
+bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by another on the
+reference is not counted beside it. A lookup that fails, or does not list the settling bead,
+says nothing, closes nothing, asks nothing and counts an attempt.
+
+While any sibling's trail is pending, the issue stays open, nobody is asked, and
+`$SPIRA_RUN/gh-left-open/<id>` finishes the row. A landing comments its commit and how many
+items have landed; a settled outcome comments itself and how many items have settled; a
+broken trail posts nothing.
+
+The last settlement closes the issue if any item on it landed or has an outcome that closes
+an issue (`ExternalOutcome::closes_issue`):
+
+- A landing comments every landed commit and closes; for a bead with no sibling that is its
+  own commit alone.
+- A settled outcome comments itself followed by every landed commit. When no item closes the
+  issue, it comments itself and leaves the issue open.
+- A broken trail comments every landed commit (nothing, when no item landed) and closes,
+  with no ask. When no item closes the issue, it asks the operator.
+
+Items settling in one drain are each "last". One that finds a shared issue already CLOSED
+does not close it again; a settled outcome then comments only itself, and a landing or a
+broken trail comments nothing.
 
 ### 7.3 Ports
 
@@ -225,4 +242,9 @@ drain does nothing; a failed close keeps the row with `attempts` bumped and the 
 closes once; a successor in flight leaves the row; an unnamed drop asks once; an ask whose
 issue closed on GitHub is closed by id. With two drafted items the first landing comments and
 leaves the issue open and the second closes it naming both commits; an unreadable sibling
-lookup closes nothing. All against fakes.
+lookup closes nothing. A moot item beside one in flight leaves the issue open; a last
+won't-fix or unnamed drop closes it naming the earlier landing, with no ask; an unnamed drop
+that settles first is silent and the later landing closes; a last unnamed drop beside only a
+moot item closes with no empty comment; an unreadable lookup on a moot or unnamed-drop row
+says and asks nothing; items settling in one drain close once; a superseded pair is counted
+once. All against fakes.
