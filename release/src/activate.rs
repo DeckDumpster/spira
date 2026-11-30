@@ -2,7 +2,8 @@
 //! (DESIGN.md "activate", "Hotfix", "rollback").
 
 use spira_config::bounded::Counted as _;
-use crate::script_inputs::script_inputs;
+use crate::config_delta::registry_keys;
+use crate::script_inputs::{identifiers, script_inputs};
 use crate::broker;
 use crate::config::Config;
 use crate::config_delta::{self, Txn};
@@ -1115,11 +1116,14 @@ const BACKEND_CRATE_DIR: &str = "sccache-dav";
 /// What [`script_tree_changed`] compares whole: for a script whose inputs
 /// [`script_inputs`] cannot resolve, and for [`live_reason`]'s environment that pins a release.
 const SCRIPT_TREE: &str = "spira";
-/// Every service reads the config registry from its release.
+/// The config key registry. Between releases only the defaults its keys declare are compared
+/// ([`registry_changed`]): a running process resolved its config at start, so only a changed
+/// default changes a value it holds. A new key can only be read by new code, whose bytes are
+/// compared on their own.
 const REGISTRY: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
 /// Derived from [`REGISTRY`], which is judged on its own; the index also carries a
 /// stat-derived stamp that differs on every build.
-const REGISTRY_DERIVED: [&str; 3] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh", "spira/conf.d.defaults.generated.sh"];
+pub(crate) const REGISTRY_DERIVED: [&str; 3] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh", "spira/conf.d.defaults.generated.sh"];
 
 /// The two release roots a unit's paths resolve under (sp-m9rruh): the one `current` named
 /// before this switch, which the running process started from, and the one it switches to.
@@ -1149,8 +1153,8 @@ impl Roots<'_> {
 }
 
 /// Why a rendered service must be restarted whatever its run state (over-broad-scopes #4,
-/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed; the config
-/// registry changed; or [`program_changed`] finds that what it runs did. Every unit names the
+/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed; the default
+/// of a config key it reads changed; or [`program_changed`] finds that what it runs did. Every unit names the
 /// release root, so comparing exec lines verbatim restarted 80 of 82 services on every release
 /// — a single changed binary cycled loom, watchd and the scheduler and drained every running
 /// oneshot.
@@ -1168,7 +1172,67 @@ fn restart_reason(unit: &str, old: &str, new: &str, roots: &Roots) -> Option<Str
     if unit == COMPILER_CACHE_BACKEND {
         return backend_binary_changed(roots);
     }
-    inputs_changed(&REGISTRY, roots).or_else(|| program_changed(old, new, roots))
+    registry_changed(&keys_read(new, roots), roots).or_else(|| program_changed(old, new, roots))
+}
+
+/// The config keys a unit's program can read.
+enum KeysRead {
+    All,
+    Named(BTreeSet<String>),
+}
+
+/// What the script `ExecStart=` runs names, in either release; every key for a binary, a
+/// script whose inputs cannot be resolved, and one that execs a binary.
+fn keys_read(unit: &str, roots: &Roots) -> KeysRead {
+    let named = || {
+        let program = roots.resolve(&units::exec_start_program(unit)?, Some(roots.new))?;
+        let script = program.strip_prefix(roots.new).ok()?;
+        if !std::fs::read(&program).ok()?.starts_with(b"#!") {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        for root in [roots.old?, roots.new] {
+            let inputs = script_inputs(root, script).ok()?;
+            if inputs.execs_binary {
+                return None;
+            }
+            names.extend(inputs.names);
+        }
+        Some(names)
+    };
+    named().map_or(KeysRead::All, KeysRead::Named)
+}
+
+/// Why a key in `reads` has another default in the new release, or `None`: of the keys both
+/// releases declare, one whose default differs, or whose new default names such a key. Why they
+/// cannot be compared when they cannot.
+fn registry_changed(reads: &KeysRead, roots: &Roots) -> Option<String> {
+    let Some(old) = roots.old else { return Some("no previous release to compare against".into()) };
+    let (old, new) = match (registry_keys(old), registry_keys(roots.new)) {
+        (Ok(o), Ok(n)) => (o, n),
+        (Err(e), _) | (_, Err(e)) => return Some(format!("cannot load the config registry: {e}")),
+    };
+    let old: std::collections::BTreeMap<_, _> = old.iter().map(|k| (k.name.as_str(), k)).collect();
+    let kept: Vec<_> = new.iter().filter_map(|n| Some((*old.get(n.name.as_str())?, n))).collect();
+    let mut changed: BTreeSet<&str> = kept.iter().filter(|(o, n)| o.default_expr() != n.default_expr()).map(|(_, n)| n.name.as_str()).collect();
+    loop {
+        let follow: Vec<&str> = kept
+            .iter()
+            .filter(|(_, n)| !changed.contains(n.name.as_str()))
+            .filter(|(_, n)| n.default_expr().is_some_and(|e| identifiers(e).any(|i| changed.contains(i))))
+            .map(|(_, n)| n.name.as_str())
+            .collect();
+        if follow.is_empty() {
+            break;
+        }
+        changed.extend(follow);
+    }
+    let key = changed.into_iter().find(|k| match reads {
+        KeysRead::All => true,
+        KeysRead::Named(names) => names.contains(*k),
+    })?;
+    let dir = REGISTRY.iter().rev().find(|d| roots.new.join(d).join(key).is_file()).unwrap_or(&REGISTRY[0]);
+    Some(format!("{dir}/{key}'s default changed"))
 }
 
 fn backend_binary_changed(roots: &Roots) -> Option<String> {
@@ -1259,6 +1323,11 @@ fn first_change<'a>(paths: &[&'a str], roots: &Roots) -> Option<Result<(&'a str,
             o.remove(Path::new(derived));
             n.remove(Path::new(derived));
         }
+        if p == SCRIPT_TREE {
+            for side in [&mut o, &mut n] {
+                side.retain(|file, _| !REGISTRY.iter().any(|d| file.starts_with(d)));
+            }
+        }
         if let Some(file) = first_difference(&o, &n) {
             return Some(Ok((p, file.clone())));
         }
@@ -1295,8 +1364,8 @@ fn read_inputs_changed(script: &Path, roots: &Roots) -> Option<String> {
         .strip_prefix(roots.new)
         .map_err(|_| format!("cannot resolve the inputs of a script outside {}", roots.new.display()))
         .and_then(|rel| {
-            let mut inputs = script_inputs(old, rel)?;
-            inputs.extend(script_inputs(roots.new, rel)?);
+            let mut inputs = script_inputs(old, rel)?.paths;
+            inputs.extend(script_inputs(roots.new, rel)?.paths);
             Ok(inputs)
         });
     match inputs {

@@ -1,8 +1,8 @@
 //! What a shell script in a release reads: itself, every file it sources, and every path it
 //! names relative to its own directory or `$SPIRA_HOME`, followed through sourced files and
-//! named scripts.
+//! named scripts; and the config keys that code can read.
 
-use crate::activate::lexical_join;
+use crate::activate::{lexical_join, REGISTRY_DERIVED};
 use spira_lint::lex::shell::{parse_script, Command, Word};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,10 +11,26 @@ use std::path::{Path, PathBuf};
 const HARNESS_ANCHORS: [&str; 2] = ["$SPIRA_HOME", "${SPIRA_HOME}"];
 const HARNESS_DIR: &str = "spira";
 
-/// The input paths of `script` under `root`, both relative to it: files, or directories taken
-/// whole. A path `root` does not hold is kept. `Err` names what could not be resolved.
-pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, String> {
+/// Programs that run another named in their arguments, so their own name says nothing.
+const WRAPPERS: [&str; 9] = ["bash", "sh", "env", "timeout", "nice", "ionice", "nohup", "setsid", "stdbuf"];
+
+#[derive(Debug)]
+pub struct ScriptInputs {
+    /// Paths relative to the root: files, or directories taken whole.
+    pub paths: BTreeSet<PathBuf>,
+    /// Every upper-case identifier in the code read, whole: the registry keys it can name.
+    pub names: BTreeSet<String>,
+    /// It `exec`s a binary of the release, or a program that cannot be told from one: what
+    /// that reads cannot be known from here.
+    pub execs_binary: bool,
+}
+
+/// The inputs of `script` under `root`. A path `root` does not hold is kept. `Err` names what
+/// could not be resolved.
+pub fn script_inputs(root: &Path, script: &Path) -> Result<ScriptInputs, String> {
     let mut inputs = BTreeSet::from([script.to_path_buf()]);
+    let mut names = BTreeSet::new();
+    let mut execs_binary = false;
     let mut read = BTreeSet::new();
     let mut pending = vec![script.to_path_buf()];
     while let Some(file) = pending.pop() {
@@ -29,6 +45,11 @@ pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, St
             return Err(format!("cannot resolve what {} reads at line {line} ({what} is never closed)", file.display()));
         }
         let reader = Reader { dir: file.parent().unwrap_or(Path::new("")), vars: anchor_variables(&script.commands) };
+        // The generated fragments name every key there is.
+        if !REGISTRY_DERIVED.iter().any(|d| file == Path::new(d)) {
+            names.extend(identifiers(&script.code).map(str::to_string));
+        }
+        execs_binary |= script.commands.iter().any(|c| execs_a_binary(c, &script.commands, &reader, root));
         for (i, _) in script.code.match_indices('$') {
             if belongs_to_a_directory_substitution(&script.code, i) {
                 continue;
@@ -47,7 +68,64 @@ pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, St
             pending.push(target);
         }
     }
-    Ok(inputs)
+    Ok(ScriptInputs { paths: inputs, names, execs_binary })
+}
+
+/// The upper-case identifiers of `text`, each whole: `SPIRA_RUN_DIR` does not hold `SPIRA_RUN`.
+pub(crate) fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| w.starts_with(|c: char| c.is_ascii_uppercase()) && !w.bytes().any(|b| b.is_ascii_lowercase()))
+}
+
+/// Whether `command` is an `exec` of something that may be a binary of the release at `root`.
+/// A redirection-only `exec` runs nothing.
+fn execs_a_binary(command: &Command, all: &[Command], reader: &Reader, root: &Path) -> bool {
+    let mut words = command.split_env().1.iter().skip_while(|w| matches!(w.raw.as_str(), "command" | "builtin"));
+    if words.next().is_none_or(|w| w.raw != "exec") {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word.raw.as_str() {
+            "-a" => {
+                words.next();
+            }
+            flag if flag.starts_with('-') => {}
+            // `exec {fd}>file`
+            fd if fd.starts_with('{') && fd.ends_with('}') && !command.redirects.is_empty() => {}
+            program => return may_be_a_binary(program, all, reader, root),
+        }
+    }
+    false
+}
+
+fn may_be_a_binary(word: &str, all: &[Command], reader: &Reader, root: &Path) -> bool {
+    // A script named beside this one is followed as an input, so its own reads are counted.
+    if let Some(path) = reader.sourced(word) {
+        return !std::fs::read(root.join(path)).is_ok_and(|b| b.starts_with(b"#!"));
+    }
+    let bare = unquoted_whole(word);
+    match variable(bare) {
+        Some((name, "")) => {
+            let mut held = all.iter().flat_map(assignments).filter(|w| w.assignment_name() == Some(name)).peekable();
+            // Each value must begin with a literal program: `TM="tmux -L $SOCKET"`.
+            held.peek().is_none()
+                || held.any(|w| {
+                    let value = w.raw[name.len()..].strip_prefix('=').map(unquoted_whole);
+                    value.and_then(|v| v.split_whitespace().next()).is_none_or(|program| literal_may_be_a_binary(program, root))
+                })
+        }
+        _ => literal_may_be_a_binary(bare, root),
+    }
+}
+
+/// A word that is not wholly literal names an unknown program, which may be one.
+fn literal_may_be_a_binary(program: &str, root: &Path) -> bool {
+    let name = program.rsplit('/').next().unwrap_or(program);
+    name.is_empty() || !program.chars().all(is_literal) || WRAPPERS.contains(&name) || root.join("bin").join(name).is_file()
+}
+
+fn unquoted_whole(word: &str) -> &str {
+    word.strip_prefix('"').and_then(|w| w.strip_suffix('"')).unwrap_or(word)
 }
 
 /// How one file's paths resolve: its directory, and the variables it assigns an anchor to, each
@@ -213,7 +291,7 @@ fn anchor_variables(commands: &[Command]) -> BTreeMap<String, Assigned> {
     for word in commands.iter().flat_map(assignments) {
         let Some(name) = word.assignment_name() else { continue };
         let value = word.raw[name.len()..].strip_prefix('=');
-        let value = value.map(|v| v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v));
+        let value = value.map(unquoted_whole);
         let held = vars.entry(name.to_string()).or_default();
         match value.and_then(directory_substitution) {
             Some((offset, "")) => {
