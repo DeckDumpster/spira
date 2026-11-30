@@ -390,6 +390,23 @@ fn unreadable(id: &str, ext_ref: &str, why: &str) -> String {
     format!("gh-closeout {id}: siblings of {ext_ref} unreadable ({why})")
 }
 
+/// The next of `items` along `item`'s supersedes, through beads off the reference. `None` when
+/// the walk ends, or repeats a bead, first.
+fn next_on_reference(d: &Deps, item: &str, items: &[&str]) -> Result<Option<String>, String> {
+    let mut seen = BTreeSet::from([item.to_string()]);
+    let mut at = item.to_string();
+    while let Some(b) = d.lc.bead(&at)?.filter(|b| b.state == "SUPERSEDED") {
+        if !seen.insert(b.reason.clone()) {
+            break;
+        }
+        if items.contains(&b.reason.as_str()) {
+            return Ok(Some(b.reason));
+        }
+        at = b.reason;
+    }
+    Ok(None)
+}
+
 /// Reads every bead on `ext_ref`; all but `id` and the intake request are its siblings. `own` is
 /// the commit `id` landed, `None` when it settled without one. A lookup that does not list `id`
 /// itself could not have listed a sibling either, so it is `Err`.
@@ -406,8 +423,8 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
         // An item superseded by another on this issue is that other item, not one more. A
         // landing keeps its own commit, which the dedup below counts once.
         if item != id || own.is_none() {
-            if let Some(b) = d.lc.bead(item)?.filter(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
-                edges.push((item, b.reason));
+            if let Some(next) = next_on_reference(d, item, &items)? {
+                edges.push((item, next));
                 continue;
             }
         }
@@ -1192,6 +1209,22 @@ mod tests {
     #[test]
     fn a_supersede_fan_in_of_three_posts_one_comment_in_every_drain_order() {
         assert_one_comment_in_every_drain_order([('a', 'c'), ('b', 'c')]);
+    }
+
+    #[test_id(ttrx4y8)]
+    #[test]
+    fn a_supersede_through_an_item_off_the_issue_posts_one_comment_in_either_drain_order() {
+        for (a, c) in [("sp-a", "sp-b"), ("sp-b", "sp-a")] {
+            let tmp = testkit::TempDir::new("gh-intake-settle-supersede-off-issue");
+            let (w, gh, mail) = (World::default(), FakeGh::default(), FakeMail::default());
+            w.bead(a, SHARED, "SUPERSEDED", "sp-x", "", "");
+            w.bead("sp-x", "", "SUPERSEDED", c, "", "");
+            w.bead(c, SHARED, "DROPPED", "unwanted", "", "moot: the importer was removed");
+            drain_over(&w, &gh, &mail, tmp.path());
+            assert_eq!(bodies(&gh), ["No longer applicable: the importer was removed"], "A {a}, C {c}");
+            assert_eq!(gh.closes.borrow().len(), 1, "A {a}, C {c}");
+            assert!(w.rows.borrow().is_empty(), "A {a}, C {c}");
+        }
     }
 
     #[test_id(thwyhtf)]

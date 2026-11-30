@@ -208,9 +208,9 @@ so both the drain and the hand run; a settled non-landing outcome; a broken trai
 bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by another on the
 reference is not counted beside it, and a supersede group posts once: a settled non-landing
 outcome is not commented when a supersede partner (any item joined to it on the reference by
-supersedes, through any chain) has already posted. A chain that passes through an item off
-the reference joins nothing. The silent row is marked as having posted and
-still does its own close-or-leave-open step. A lookup that fails, or does not list the
+supersedes, through any chain) has already posted. A chain that passes through items off the
+reference joins its two ends on it; a bead off the reference is never a partner. The silent
+row is marked as having posted and still does its own close-or-leave-open step. A lookup that fails, or does not list the
 settling bead, says nothing, closes nothing, asks nothing and counts an attempt.
 
 While any sibling's trail is pending, the issue stays open, nobody is asked, and
@@ -254,5 +254,7 @@ moot item closes with no empty comment; an unreadable lookup on a moot or unname
 says and asks nothing; items settling in one drain close once; a superseded pair is counted
 once and posts one comment, in flight, when last, and when the supersede follows its
 successor's settlement, which still closes the issue; a supersede chain or fan-in of three
-posts one comment in every drain order; drops no supersede joins post one each; a failed close of a last unnamed drop is retried without a second comment; unnamed
+posts one comment in every drain order; a supersede through an item off the issue posts one
+comment in either drain order; drops no supersede joins post one each; a failed close of a
+last unnamed drop is retried without a second comment; unnamed
 drops that nothing closes ask once. All against fakes.
