@@ -87,9 +87,11 @@ except Exception: print("")' 2>/dev/null)"
 # concierge.sh's own launcher, so every other session on the box gets none of this.
 if [ -n "${SPIRA_CONCIERGE:-}" ]; then
     _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red'
+    _batched='pr/# issue/#'
+    _batch=10m
     _sub="$(command -v spira-sub || printf spira-sub)"
-    printf 'Deliveries reach you on their own, as channel events. Change what is delivered with spira-sub add|drop|list (with SPIRA_TOML=%s; `%s add -h`). Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
-        "${SPIRA_TOML:-}" "$_sub" "${_standing// /, }"
+    printf 'Deliveries reach you on their own, as channel events. Change what is delivered with spira-sub add|drop|list (with SPIRA_TOML=%s; `%s add -h`). Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`; for each of %s it does not show, `spira-sub add <filter> --batch %s`, and if it shows one of those delivered at once, `spira-sub set <id> --batch %s`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
+        "${SPIRA_TOML:-}" "$_sub" "${_standing// /, }" "${_batched// /, }" "$_batch" "$_batch"
 fi
 
 WATCHD=watchd
