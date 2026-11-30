@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
+use spira_pub::link::poll_readable;
+
 use crate::callers::Answer;
 
 /// Revisions of `events/` one sweep tick folds into the stay tally, so a tick stays well under a second.
@@ -864,6 +866,10 @@ enum Idle {
     Drain,
 }
 
+/// Where a test is sent each idle wait and the timeout it is given.
+#[cfg(test)]
+type Waits = std::sync::Mutex<Option<mpsc::Sender<(Idle, Option<Duration>)>>>;
+
 /// A stop a thread can block on: `flag` says whether to stop, and `wake` turns readable once a
 /// byte is written to `waker` and stays so for every waiter, because nothing reads it.
 struct Stop<'a> {
@@ -871,7 +877,7 @@ struct Stop<'a> {
     wake: UnixStream,
     waker: UnixStream,
     #[cfg(test)]
-    waits: std::sync::Mutex<Option<mpsc::Sender<(Idle, Option<Duration>)>>>,
+    waits: Waits,
 }
 
 impl<'a> Stop<'a> {
@@ -906,21 +912,11 @@ impl<'a> Stop<'a> {
         if let Some(seen) = &*self.waits.lock().unwrap() {
             let _ = seen.send((_idle, timeout));
         }
-        // poll(2) skips a negative descriptor.
-        let mut fds = [self.wake.as_raw_fd(), also.unwrap_or(-1)].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        let millis = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
-        // SAFETY: two valid pollfds, each for a descriptor that outlives the call.
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, millis) } < 0 {
-            let e = std::io::Error::last_os_error();
-            assert!(e.kind() == std::io::ErrorKind::Interrupted, "spira-lc serve: poll: {e}");
-            return Ready::default();
-        }
-        let [woken, also] = fds.map(|fd| fd.revents & libc::POLLIN != 0);
+        let [woken, also] = poll_readable([Some(self.wake.as_raw_fd()), also], timeout).expect("spira-lc serve: poll");
         Ready { woken, also }
     }
 }
 
-#[derive(Default)]
 struct Ready {
     woken: bool,
     also: bool,
