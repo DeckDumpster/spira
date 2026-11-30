@@ -48,6 +48,9 @@ fn main() {
     if argv.first().map(String::as_str) == Some("fixture-config") {
         std::process::exit(gate::fixture::main(&argv[1..]));
     }
+    if argv.first().map(String::as_str) == Some("spawn-tally") {
+        std::process::exit(gate::spawn_tally::main(&argv[1..]));
+    }
     if argv.first().map(String::as_str) == Some("fence-run") {
         std::process::exit(gate::fences::run_main(&argv[1..]));
     }

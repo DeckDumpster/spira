@@ -232,12 +232,12 @@ mod tests {
         let text = std::fs::read_to_string(root().join(crate::def::PATH)).unwrap();
         let d = crate::def::parse(&text).unwrap();
         let got = list(&d, None).unwrap();
-        let kept: Vec<String> = crate::compose::chain_steps(&crate::compose::without_suites(&d.command()))
-            .unwrap()
+        let elements = |cmd: &str| crate::compose::chain_steps(cmd).unwrap_or_else(|| vec![cmd.to_string()]);
+        let kept: Vec<String> = elements(&crate::compose::without_suites(&d.command()))
             .into_iter()
             .filter(|s| !s.contains("SPIRA_LINT_BIN") && s != crate::compose::BUILD_FENCE_STEP)
             .collect();
-        assert_eq!(got.iter().map(|f| f.command.clone()).collect::<Vec<_>>(), kept);
+        assert_eq!(got.iter().flat_map(|f| elements(&f.command)).collect::<Vec<_>>(), kept);
         let names: Vec<&str> = got.iter().map(|f| f.name.as_str()).collect();
         assert!(names.contains(&"lifecycle-guard") && names.contains(&"boundary"), "{names:?}");
         assert!(!names.contains(&LINT_PACKAGE) && !names.contains(&"build-fence"), "{names:?}");

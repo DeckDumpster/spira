@@ -57,6 +57,9 @@ const GUARD_WORDS: &[&str] = &["$SPIRA_GUARD_BIN", "${SPIRA_GUARD_BIN}"];
 /// lifecycle-guard's fence line: `fence: lifecycle-guard checked <n> files`.
 pub const GUARD: &str = "lifecycle-guard";
 
+/// The gate's own subcommands that are fences.
+pub const OWN_FENCES: [&str; 2] = [crate::fixture::FENCE, crate::spawn_tally::FENCE];
+
 /// The fences `cmd` runs, in the order they appear, each once.
 pub fn expected(cmd: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -126,8 +129,10 @@ pub fn expected(cmd: &str) -> Vec<String> {
             words.push((at, vec![GUARD.to_string()]));
         }
     }
-    if let Some(at) = cmd.find(&format!(" {} ", crate::fixture::FENCE)) {
-        words.push((at, vec![crate::fixture::FENCE.to_string()]));
+    for own in OWN_FENCES {
+        if let Some(at) = cmd.find(&format!(" {own} ")) {
+            words.push((at, vec![own.to_string()]));
+        }
     }
     words.sort_by_key(|(at, _)| *at);
     for (_, names) in words {
@@ -247,6 +252,18 @@ mod tests {
     #[test]
     fn the_fixture_config_word_is_a_fence() {
         assert_eq!(expected(r#""$SPIRA_FIXTURE_BIN" fixture-config --tree . && x"#), ["fixture-config"]);
+    }
+
+    #[test_id(tt8vl49)]
+    #[test]
+    fn the_spawn_tally_word_is_a_fence_beside_fixture_config() {
+        assert_eq!(
+            expected(r#""$SPIRA_FIXTURE_BIN" fixture-config --tree . && "$SPIRA_FIXTURE_BIN" spawn-tally --tree . && x"#),
+            ["fixture-config", "spawn-tally"]
+        );
+        let text = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join(crate::def::PATH)).unwrap();
+        let tree = expected(&crate::def::parse(&text).unwrap().command());
+        assert!(tree.iter().any(|f| f == "spawn-tally"), "gate.steps runs it: {tree:?}");
     }
 
     #[test_id(te4cmkm)]

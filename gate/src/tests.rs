@@ -6337,7 +6337,7 @@ fn fences_fake(paths: &[&str]) -> Fake {
     let f = tree_owned(Some(&steps), Some(&steps));
     f.prints("$SPIRA_GUARD_BIN", &["lifecycle-guard"]);
     f.prints("spira/build-fence.sh", &["build-fence"]);
-    f.prints("$SPIRA_FIXTURE_BIN", &["fixture-config"]);
+    f.prints("$SPIRA_FIXTURE_BIN", &["fixture-config", "spawn-tally"]);
     f.prints("spira/round-image-preflight.sh", &["round-image-preflight"]);
     f.prints("spira/ci-spill-guard.sh", &["ci-spill-guard"]);
     f.prints("spira/boundary.sh", &["boundary"]);

@@ -654,8 +654,8 @@ fn step_label(step: &str) -> String {
     if step.contains("SPIRA_GUARD_BIN") {
         return crate::fence::GUARD.into();
     }
-    if step.contains(&format!(" {} ", crate::fixture::FENCE)) {
-        return crate::fixture::FENCE.into();
+    if let Some(own) = crate::fence::OWN_FENCES.iter().find(|f| step.contains(&format!(" {f} "))) {
+        return (*own).into();
     }
     let stem = |w: &str| w.rsplit('/').next().unwrap_or(w).trim_end_matches(".sh").to_string();
     match crate::parse::bash_paths(step).first() {
@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(got, d.fences_only(&[]).command());
         assert!(got.contains(BUILD_FENCE_STEP), "{got}");
         assert!(!got.contains("SPIRA_SELECT_BIN") && !got.contains("SPIRA_TESTENV_BIN"), "{got}");
-        assert_eq!(chain_steps(&got).unwrap().len(), d.steps.len() - 1, "exactly one step dropped");
+        assert_eq!(chain_steps(&got).unwrap().len(), chain_steps(&d.command()).unwrap().len() - 1, "exactly one step dropped");
         // A string it cannot split is left alone; one that is only suites runs `true`.
         assert_eq!(without_suites("bash spira/fence.sh && run-suites"), "bash spira/fence.sh && run-suites");
         assert_eq!(without_suites("{ \"$SPIRA_SELECT_BIN\" gate; } && { \"$SPIRA_TESTENV_BIN\" x; }"), "true");

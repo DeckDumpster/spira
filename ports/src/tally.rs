@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -77,15 +78,40 @@ pub fn take_untallied() -> Untallied {
     std::mem::take(&mut *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// For a spawn path of its own: counts the command's program. Call it where the program starts.
+/// For a spawn path of its own: a start made through [`Counting`] counts the command's program.
 pub trait Counted {
-    fn counted(&mut self) -> &mut Self;
+    fn counted(&mut self) -> Counting<'_>;
 }
 
-impl Counted for std::process::Command {
-    fn counted(&mut self) -> &mut Self {
-        count_start(self.get_program());
-        self
+impl Counted for Command {
+    fn counted(&mut self) -> Counting<'_> {
+        Counting(self)
+    }
+}
+
+/// A command whose start is counted: each attempt once, before it is made.
+#[must_use = "nothing is started or counted until output, status or spawn is called"]
+pub struct Counting<'a>(&'a mut Command);
+
+impl Counting<'_> {
+    fn count(&mut self) -> &mut Command {
+        count_start(self.0.get_program());
+        self.0
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "this is the counted start")]
+    pub fn output(&mut self) -> io::Result<Output> {
+        self.count().output()
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "this is the counted start")]
+    pub fn status(&mut self) -> io::Result<ExitStatus> {
+        self.count().status()
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "this is the counted start")]
+    pub fn spawn(&mut self) -> io::Result<Child> {
+        self.count().spawn()
     }
 }
 
@@ -157,6 +183,14 @@ pub fn read_calls_since(before: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tlsqh4o)]
+    #[test]
+    fn a_counted_start_that_fails_is_counted_once_under_its_program_name() {
+        let (out, starts) = counting(|| Command::new("/nonexistent/prog").counted().status());
+        assert!(out.is_err(), "{out:?}");
+        assert_eq!(starts, BTreeMap::from([("prog".to_string(), 1)]));
+    }
 
     #[test_id(tfhbfyn)]
     #[test]
