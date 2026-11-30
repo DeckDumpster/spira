@@ -272,3 +272,33 @@ fn a_restart_with_a_standing_alarm_does_not_print_it_again_before_the_remind_win
     r.advance(11 * MIN).unwrap();
     assert_eq!(said(&r).len(), 2, "the restarted runtime still reminds once the window has passed");
 }
+
+/// A reminder in the same words moves only when the alarm was printed.
+#[test_id(t41dl20)]
+#[test]
+fn a_restart_after_a_reminder_does_not_remind_again_inside_the_new_window() {
+    let mut r = rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
+    r.advance(60 * MIN).unwrap();
+    assert_eq!((said(&r).len(), states(&r)), (2, 2), "opened and reminded, each journaled once");
+    r.reopen(WatchPerf::new(config()).registration()).unwrap();
+    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.advance(50 * MIN).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(said(&r).len(), 2);
+}
+
+#[test_id(trar5px)]
+#[test]
+fn a_probe_cut_before_and_after_a_restart_is_paged_on_the_first_pass_after_it() {
+    let world = Arc::new(Mutex::new(idle()));
+    let mut r = rig(1, world.clone());
+    world.lock().unwrap().timings[0] = Timing { error: Some("deadline".into()), timed_out_ms: Some(5000), ..timing("lc-list", 5000) };
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!((said(&r).len(), states(&r)), (0, 1), "the first cut pages nothing and is journaled");
+    r.reopen(WatchPerf::new(config()).registration()).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    let lines = said(&r);
+    assert!(matches!(lines.as_slice(), [l] if l.starts_with("PERF TIMEOUT lc-list")), "{lines:?}");
+}
