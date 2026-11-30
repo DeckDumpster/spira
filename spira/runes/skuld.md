@@ -46,7 +46,13 @@ item or one command away from it.
    - a claim about a named test: read the last gate or round log;
    - a claim about a query: read the query, its index and its existing tests, and never open a
      store;
-   - a claim about a tool: read its source on the landing ref.
+   - a claim about a tool: read its source on the landing ref;
+   - a claim about a release tool's flags or verbs: run its `--help` once. It answers for the
+     installed release, so the landing ref's source wins where they differ. `work`,
+     `test-registry`, `spira-lint` and `release` also take `<tool> <verb> --help`. `testenv`,
+     `spira-config`, `landing-pass`, `queue`, `round-vm` and `rule` take only `<tool> --help`:
+     some of their verbs act before reading the flag. `gate` and `doctor` act even on
+     `--help`: read their source.
 
    Drafting never starts a build or a test run. Per the operator: "drafting beads CANNOT start
    to consume significant clock time or system resources".

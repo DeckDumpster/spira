@@ -942,6 +942,30 @@ mod tests {
         assert!(tools.contains("Bash(work open-items*)"), "{tools}");
     }
 
+    // A `<tool> * --help` row is for a parser that stops at a trailing flag; the others act on it.
+    #[test_id(thojb5e)]
+    #[test]
+    fn skuld_runs_help_only_where_help_stops_before_acting() {
+        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
+        assert!(p.contains("run its `--help` once"), "{p}");
+        let rune = include_str!("../../spira/runes/skuld.rune");
+        let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
+        let rows: std::collections::BTreeSet<&str> = tools.split(',').filter(|r| r.ends_with("--help)")).collect();
+        let any_verb = ["work", "test-registry", "spira-lint", "release"];
+        let bare = ["testenv", "spira-config", "landing-pass", "queue", "round-vm", "rule"];
+        let want: Vec<String> = any_verb
+            .iter()
+            .chain(&bare)
+            .map(|t| format!("Bash({t} --help)"))
+            .chain(any_verb.iter().map(|t| format!("Bash({t} * --help)")))
+            .collect();
+        assert_eq!(rows, want.iter().map(String::as_str).collect());
+        for tool in any_verb.iter().chain(&bare) {
+            assert!(p.contains(&format!("`{tool}`")), "{tool} missing from {p}");
+        }
+    }
+
     #[test_id(thxeezy)]
     #[test]
     fn landing_and_park_by_mode() {
