@@ -208,7 +208,8 @@ so both the drain and the hand run; a settled non-landing outcome; a broken trai
 bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by another on the
 reference is not counted beside it, and a supersede group posts once: a settled non-landing
 outcome is not commented when a supersede partner (any item joined to it on the reference by
-supersedes, through any chain) has already posted. The silent row is marked as having posted and
+supersedes, through any chain) has already posted. A chain that passes through an item off
+the reference joins nothing. The silent row is marked as having posted and
 still does its own close-or-leave-open step. A lookup that fails, or does not list the
 settling bead, says nothing, closes nothing, asks nothing and counts an attempt.
 
