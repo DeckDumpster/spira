@@ -2,7 +2,8 @@
 //! store which records had an event since the carried revision, and has their dependents judged
 //! again; the revision moves only once that has been done, so a failed pass is asked for again.
 //! The cursor is journaled only after a pass that judged records; a look that names none moves it
-//! in memory, so a restart reads once more from the last journaled revision.
+//! in memory, so a restart reads once more from the last journaled revision. With none journaled,
+//! a restart takes a new baseline and does not judge what changed before it.
 
 use runtime::event::*;
 use runtime::rows::Part;

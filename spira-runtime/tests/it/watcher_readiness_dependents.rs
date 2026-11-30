@@ -94,3 +94,39 @@ fn a_run_that_judged_a_record_journals_the_cursor_once_carrying_its_revision() {
     }
     assert_eq!(states(&r), [r#"{"through":45}"#]);
 }
+
+fn last_asked(r: &TaskRig) -> Option<u64> {
+    let look = r.requested().iter().rfind(|q| q.name == LOOK).unwrap();
+    serde_json::from_str::<Pass>(&look.input).unwrap().through
+}
+
+fn restarted_after_idle_looks(mut r: TaskRig) -> Option<u64> {
+    r.advance(10 * 60_000).unwrap();
+    r.reopen(registration()).unwrap();
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    last_asked(&r)
+}
+
+#[test_id(tel3p8o)]
+#[test]
+fn a_restart_looks_from_the_journaled_cursor_not_the_one_idle_looks_advanced() {
+    let head = std::sync::atomic::AtomicU64::new(41);
+    let mut r = TaskRig::new(1, registration())
+        .unwrap()
+        .double(LOOK, move |_| {
+            let n = head.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let keys = if n == 41 { r#"["sp-a"]"# } else { "[]" };
+            Ok(format!(r#"{{"through":{n},"keys":{keys}}}"#))
+        })
+        .double(RUN, |_| Ok(r#"{"through":41,"changed":1}"#.into()));
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    assert_eq!(restarted_after_idle_looks(r), Some(41));
+}
+
+#[test_id(tkbur6u)]
+#[test]
+fn a_restart_before_any_judging_pass_takes_a_new_baseline() {
+    let mut r = TaskRig::new(1, registration()).unwrap().double(LOOK, |_| Ok(r#"{"through":41,"keys":[]}"#.into()));
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    assert_eq!(restarted_after_idle_looks(r), None);
+}
