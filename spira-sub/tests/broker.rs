@@ -213,10 +213,9 @@ fn publisher(name: &str, socket: &Path) -> Publisher {
 /// Connects `p`, retrying past [`spira_pub::CONNECT_DEADLINE`]: a loaded host can take longer
 /// than that to reach a broker, and a test of what arrives must not turn on how fast.
 fn up(p: &Publisher) {
-    let started = std::time::Instant::now();
-    while let Err(e) = p.connect() {
-        assert!(started.elapsed() < FAILSAFE, "the broker never took a connection: {e}");
-    }
+    let attempts = FAILSAFE.as_millis() / spira_pub::CONNECT_DEADLINE.as_millis();
+    let failed = (0..attempts).map_while(|_| p.connect().err()).last();
+    assert!(p.connect().is_ok(), "the broker never took a connection in {attempts} attempts: {failed:?}");
 }
 
 fn publish(p: &Publisher, topic: &str, value: Value) {
