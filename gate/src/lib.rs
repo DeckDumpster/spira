@@ -37,5 +37,22 @@ pub mod toolkey;
 pub mod wait;
 pub mod warm;
 
+pub const USAGE: &str = "usage:
+  gate [--home <spira-dir>] [--release-bins] <branch> [repo-name]   judge a branch merged onto its landing ref
+  gate [--home <spira-dir>] --definition [repo-name]               print the landing ref's gate command
+  gate wait <out>                                                  wait for a backgrounded run
+  gate fences --tree <dir> [--bin-dir <dir>]                       run a round's fences on a tree
+  gate fixture-config --tree <dir> [--base <rev>]
+  gate fence-run <name> --repo <root> --tip <sha> --base <ref>     run one fence
+  gate status <bead>                                               print a gate run's record
+  gate cancel <bead> [--why <text>]                                ask a gate run to stop
+  gate -h | --help                                                 print this and do nothing else
+";
+
+/// Leading position only: after another word, a help flag belongs to that form.
+pub fn asks_help(argv: &[String]) -> bool {
+    matches!(argv.first().map(String::as_str), Some("-h" | "--help"))
+}
+
 #[cfg(test)]
 mod tests;

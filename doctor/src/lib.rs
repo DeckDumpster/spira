@@ -50,6 +50,28 @@ fn fail_bare(msg: impl Into<String>) -> Line {
     Line { level: Level::Fail, msg: msg.into(), detail: None }
 }
 
+pub const USAGE: &str = "usage: doctor
+Runs every health check on the running harness and prints the report.
+Exits 1 if any check is FAIL, 3 if it cannot start, else 0. Takes no other arguments.
+  -h, --help   print this and run no check
+";
+
+/// The binary's entry point: a help flag anywhere in `args` must not open a world.
+pub fn cli<W: World>(args: &[String], out: &mut dyn std::io::Write, world: impl FnOnce() -> Result<W, String>) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        // A reader that closed the pipe early has had what it wanted.
+        let _ = out.write_all(USAGE.as_bytes());
+        return 0;
+    }
+    match world() {
+        Ok(w) => run(&w),
+        Err(e) => {
+            eprintln!("{e}");
+            3
+        }
+    }
+}
+
 /// One named section of the report, in the fixed order doctor.sh printed them.
 pub struct Section {
     pub title: &'static str,

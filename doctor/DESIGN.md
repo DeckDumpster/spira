@@ -47,7 +47,7 @@ substrate probe, whose ONE write is a reserved sentinel that matches no real bea
 ### 3.1 Invocation and exit code
 
 `doctor` (no subcommands — it always runs every check, exactly as doctor.sh's bottom half
-did). Exit 1 if any check is FAIL, else 0. Every line goes to **stdout** (doctor.sh never
+did). `-h` or `--help` prints usage, exits 0 and runs no check. Exit 1 if any check is FAIL, else 0. Every line goes to **stdout** (doctor.sh never
 wrote to stderr; both mandatory callers capture combined output with `2>&1` regardless, so
 this was never load-bearing, but it's kept for exact parity).
 

@@ -4,13 +4,7 @@ use doctor::real::Real;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let w = match Real::try_new() {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::from(3);
-        }
-    };
-    let rc = doctor::run(&w);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rc = doctor::cli(&args, &mut std::io::stdout(), Real::try_new);
     ExitCode::from(rc.clamp(0, 255) as u8)
 }

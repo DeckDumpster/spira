@@ -952,7 +952,7 @@ mod tests {
         let rune = include_str!("../../spira/runes/skuld.rune");
         let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
         let rows: std::collections::BTreeSet<&str> = tools.split(',').filter(|r| r.ends_with("--help)")).collect();
-        let bare = ["work", "testenv", "spira-config", "test-registry", "spira-lint", "release", "landing-pass", "queue", "round-vm", "rule"];
+        let bare = ["work", "testenv", "spira-config", "test-registry", "spira-lint", "release", "landing-pass", "queue", "round-vm", "rule", "gate", "doctor"];
         let mut want: Vec<String> = bare.iter().map(|t| format!("Bash({t} --help)")).collect();
         want.push("Bash(work * --help)".into());
         assert_eq!(rows, want.iter().map(String::as_str).collect());
