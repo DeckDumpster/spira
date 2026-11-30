@@ -1389,7 +1389,7 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
         read_max_us: store.read_max_us,
         reads_ended: store.reads_ended,
         reads_overran: store.reads_overran,
-        open_phase: store.open,
+        open_phase: if called.cut_at.is_some() { called.cut_open } else { store.open },
         content_queries: store.content_queries,
         content_query_max_us: store.content_query_max_us,
         content_query_max_shape: &store.content_query_max_shape,

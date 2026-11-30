@@ -444,3 +444,42 @@ fn a_served_journal_turns_span_names_the_tasks_of_its_rows() {
     assert_eq!(serve_value(&span, "spira.turn.tasks"), Value::StringValue("claim-count".into()));
     assert_eq!(serve_value(&span, "spira.subverb"), Value::StringValue("turn".into()));
 }
+
+#[test_id(t6w3iz7)]
+#[test]
+fn a_cut_requests_span_names_the_phase_open_at_the_cut_not_where_the_abandoned_work_got_to() {
+    let _env = testkit::env_read();
+    use opentelemetry_proto::tonic::common::v1::any_value::Value;
+    use state_store::phases::{begin, Phase};
+    use std::sync::{mpsc, Arc, Mutex};
+    let (go_on, go_on_rx) = mpsc::channel::<()>();
+    let (moved, moved_rx) = mpsc::channel::<()>();
+    let (done, done_rx) = mpsc::channel::<()>();
+    let held = Mutex::new((go_on_rx, moved, done_rx));
+    let work: super::super::Work = Arc::new(move |_| {
+        let held = held.lock().unwrap_or_else(|e| e.into_inner());
+        let first = begin(Phase::RunRows);
+        let _ = held.0.recv();
+        drop(first);
+        let _later = begin(Phase::RecordsPage);
+        let _ = held.1.send(());
+        let _ = held.2.recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let deadlines = super::super::Deadlines { default: std::time::Duration::from_millis(500) };
+    let door = super::super::Door { ledger: super::super::Ledger::new(std::time::Duration::from_secs(60)), work, personas: Default::default(), deadlines };
+    let req = super::super::Request { argv: vec!["publish-section".into(), "lifecycle".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
+    let now = std::time::Instant::now();
+    let called = super::super::call_request(req, super::super::Peer { pid: None, uid: None }, &door, now, now, super::super::Cut::Within);
+    assert!(called.cut_at.is_some());
+    go_on.send(()).unwrap();
+    moved_rx.recv().unwrap();
+
+    let spans = Spans::new();
+    super::super::record_served(Some(&spans.sink), &called, 0, std::time::SystemTime::now(), now, std::time::Duration::ZERO);
+    let got = spans.received();
+    let attr = |k: &str| got[0].attributes.iter().find(|a| a.key == k).and_then(|a| a.value.clone()).and_then(|v| v.value);
+    assert!(matches!(attr("spira.phase.open"), Some(Value::StringValue(s)) if s == "run_rows"), "{:?}", attr("spira.phase.open"));
+    assert!(attr("spira.phase.run_rows_us").is_some(), "a step that ended after the cut still carries its time");
+    drop(done);
+}

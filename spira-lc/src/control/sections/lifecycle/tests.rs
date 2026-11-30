@@ -637,3 +637,37 @@ fn a_keepalive_that_committed_nothing_still_holds_the_next_one_off_for_five_minu
     let out = r.publish();
     assert_eq!(out["published"], false, "{out}");
 }
+
+#[test_id(t3tf6fb)]
+#[test]
+fn a_publish_times_each_of_its_steps_on_the_request_recorder() {
+    let r = rig();
+    let now = r.now();
+    r.land("b-1", "harness", now - 2 * H, now - H);
+    let tmp = testkit::TempDir::new("lifecycle-phases");
+    seeded_run_dir(&tmp, now);
+    r.warm();
+    let recorder = std::sync::Arc::new(state_store::phases::Recorder::default());
+    {
+        let _tracking = state_store::phases::track_scoped(recorder.clone());
+        assert_eq!(r.publish_from(&RunDir::new(tmp.path().to_path_buf()))["published"], true);
+    }
+    let timed: Vec<&str> = recorder.snapshot().phases.iter().map(|p| p.0).collect();
+    for step in ["section_read", "run_rows", "loop_transitions", "records_page", "section_publish"] {
+        assert!(timed.contains(&step), "{step} is not timed: {timed:?}");
+    }
+}
+
+#[test_id(tmua1wc)]
+#[test]
+fn a_family_nothing_was_appended_to_is_handed_out_without_being_copied() {
+    let tmp = testkit::TempDir::new("lifecycle-shared-rows");
+    write_rows(tmp.path(), "cert-pass", &[pass("r-1", &["a"], "over-cap", "2026-10-31T13:00:00Z")]);
+    let dir = RunDir::new(tmp.path().to_path_buf());
+    let first = dir.rows("cert-pass").unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &dir.rows("cert-pass").unwrap()));
+
+    append_row(tmp.path(), "cert-pass", &pass("r-2", &["a"], "over-cap", "2026-10-31T14:00:00Z"));
+    assert_eq!(dir.rows("cert-pass").unwrap().len(), 2);
+    assert_eq!(first.len(), 1, "a reader still holding the earlier rows keeps them as they were");
+}

@@ -7,7 +7,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use lifecycle::bead::BeadState;
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ use spira_desired_state::section::{
 };
 use spira_desired_state::sections::lifecycle::{Evidence, Goodput, Harm, Signal, Status, BELOW_FLOOR, NAME, OWNER, SECTION};
 use spira_otel::metrics::Series;
+use state_store::phases::{self, Phase};
 use state_store::Backend;
 
 use super::{cannot, publish, read_section, record_series, render, rfc3339, Answer, Call};
@@ -223,7 +224,7 @@ fn hold_metrics(held: &mut Vec<Series>, repo: &str, hour: &goodput::Goodput, day
 fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Outside) -> Answer {
     let now = call.now_ms / 1000;
     let key = section_key(NAME, SECTION);
-    let mut existing = match read_section(store.contract(), &key) {
+    let mut existing = match phases::time(Phase::SectionRead, || read_section(store.contract(), &key)) {
         Ok(e) => e,
         Err(a) => return a,
     };
@@ -250,12 +251,12 @@ fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Ou
         Err(e) => return cannot(format!("the loop's landings: {e}")),
     };
     let lookback = now.saturating_sub(day.start.saturating_sub(DAY_SECS));
-    let seen = match store.loop_transitions(now as i64, lookback) {
+    let seen = match phases::time(Phase::LoopTransitions, || store.loop_transitions(now as i64, lookback)) {
         Ok(t) => t,
         Err(e) => return cannot(e),
     };
     let head = seen.rev;
-    let certified = match store.records_page(head, Some(&[BeadState::Certified]), None, None, None, |_| true) {
+    let certified = match phases::time(Phase::RecordsPage, || store.records_page(head, Some(&[BeadState::Certified]), None, None, None, |_| true)) {
         Ok(r) => r,
         Err(e) => return cannot(e),
     };
@@ -283,7 +284,7 @@ fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Ou
         .filter(|b| !repo_of.contains_key(b))
         .collect();
     if !unnamed.is_empty() {
-        match store.records_page(head, None, Some(&unnamed), None, None, |_| true) {
+        match phases::time(Phase::RecordsPage, || store.records_page(head, None, Some(&unnamed), None, None, |_| true)) {
             Ok(rs) => repo_of.extend(rs.into_iter().filter_map(|r| Some((r.value.row.bead_id, r.value.repo?)))),
             Err(e) => return cannot(e),
         }
@@ -359,7 +360,7 @@ fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Ou
     }
     let rev = existing.as_ref().map_or(0, |(_, i)| i.mod_rev.main).to_string();
     let args: Vec<String> = ["--actor", OWNER, "--expect-rev", &rev].map(String::from).to_vec();
-    publish(store.contract(), &args, call, section)
+    phases::time(Phase::SectionPublish, || publish(store.contract(), &args, call, section))
 }
 
 /// What one family file held when it was last read: which file, how far, and its rows.
@@ -367,7 +368,7 @@ struct Cached {
     dev: u64,
     ino: u64,
     len: u64,
-    rows: Vec<Value>,
+    rows: Arc<Vec<Value>>,
 }
 
 /// The production source: the run directory's own typed records. Each family file is parsed
@@ -388,26 +389,28 @@ impl RunDir {
         self.parsed.load(Ordering::Relaxed)
     }
 
-    fn rows(&self, family: &str) -> Result<Vec<Value>, String> {
+    /// Shared, not copied: a publish reads every row of four families under its deadline.
+    fn rows(&self, family: &str) -> Result<Arc<Vec<Value>>, String> {
+        let _timed = phases::begin(Phase::RunRows);
         if tsd::store::moved(family) {
             let src = tsd::query::Source { reader: None, root: &self.root };
             return match src.rows(family, 0) {
-                Ok(rows) => Ok(rows),
-                Err(f) if f.code == tsd::query::ERR_NO_FAMILY => Ok(Vec::new()),
+                Ok(rows) => Ok(Arc::new(rows)),
+                Err(f) if f.code == tsd::query::ERR_NO_FAMILY => Ok(Arc::default()),
                 Err(f) => Err(f.message),
             };
         }
         let path = tsd::family_path(&self.root, family);
         let mut file = match std::fs::File::open(&path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::default()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         let meta = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let hit = cache.get(family).is_some_and(|c| (c.dev, c.ino) == (meta.dev(), meta.ino()) && c.len <= meta.len());
         if !hit {
-            cache.insert(family.to_string(), Cached { dev: meta.dev(), ino: meta.ino(), len: 0, rows: Vec::new() });
+            cache.insert(family.to_string(), Cached { dev: meta.dev(), ino: meta.ino(), len: 0, rows: Arc::default() });
         }
         let cached = cache.get_mut(family).expect("inserted above");
         file.seek(SeekFrom::Start(cached.len)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -422,11 +425,11 @@ impl RunDir {
             consumed += line.len();
             if let Some(row) = row.ok().filter(|r| r.is_object() && tsd::query::ts_of(r).is_some()) {
                 self.parsed.fetch_add(1, Ordering::Relaxed);
-                cached.rows.push(row);
+                Arc::make_mut(&mut cached.rows).push(row);
             }
         }
         cached.len += consumed as u64;
-        Ok(cached.rows.clone())
+        Ok(Arc::clone(&cached.rows))
     }
 }
 

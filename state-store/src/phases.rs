@@ -21,9 +21,14 @@ pub enum Phase {
     ContentWait,
     ContentQuery,
     Child,
+    SectionRead,
+    RunRows,
+    LoopTransitions,
+    RecordsPage,
+    SectionPublish,
 }
 
-const PHASES: usize = 10;
+const PHASES: usize = 15;
 
 impl Phase {
     pub fn name(self) -> &'static str {
@@ -38,6 +43,11 @@ impl Phase {
             Phase::ContentWait => "content_wait",
             Phase::ContentQuery => "content_query",
             Phase::Child => "child",
+            Phase::SectionRead => "section_read",
+            Phase::RunRows => "run_rows",
+            Phase::LoopTransitions => "loop_transitions",
+            Phase::RecordsPage => "records_page",
+            Phase::SectionPublish => "section_publish",
         }
     }
 
@@ -52,6 +62,11 @@ impl Phase {
         Phase::ContentWait,
         Phase::ContentQuery,
         Phase::Child,
+        Phase::SectionRead,
+        Phase::RunRows,
+        Phase::LoopTransitions,
+        Phase::RecordsPage,
+        Phase::SectionPublish,
     ];
 }
 
