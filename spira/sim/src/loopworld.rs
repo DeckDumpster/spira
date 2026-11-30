@@ -929,7 +929,7 @@ fn batcher_withdraw(w: &World, input: &str) -> Result<String, String> {
 
 fn queue_step_observe(w: &World) -> Result<String, String> {
     let repo = qs::Repo { mode: "queue.local".into(), lc_ok: true, open_batch: None, base_sha: w.lc().main(), ..qs::Repo::default() };
-    json(&qs::Snapshot { repos: [(REPO.to_string(), repo)].into(), world_running: true })
+    json(&qs::Snapshot { repos: [(REPO.to_string(), repo)].into(), world_running: true, ..qs::Snapshot::default() })
 }
 
 // --- publish ------------------------------------------------------------------------------------

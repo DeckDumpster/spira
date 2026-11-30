@@ -433,7 +433,7 @@ fn batcher_abandon(w: &World) -> Result<String, String> {
 /// A `queue.local` repo has no forge batch: the batcher's own `land` lands its rounds.
 fn queue_step_observe(_: &World) -> Result<String, String> {
     let repo = qs::Repo { mode: "queue.local".into(), lc_ok: true, open_batch: None, base_sha: BASE.into(), ..qs::Repo::default() };
-    json(&qs::Snapshot { repos: [(REPO.to_string(), repo)].into(), world_running: true })
+    json(&qs::Snapshot { repos: [(REPO.to_string(), repo)].into(), world_running: true, ..qs::Snapshot::default() })
 }
 
 /// The effects that read or write the lifecycle store.
