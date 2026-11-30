@@ -17,10 +17,15 @@ impl FileState {
         FileState { dev: meta.dev(), ino: meta.ino(), offset }
     }
 
+    /// Whether `meta` is a file other than the one followed, or the same one cut short.
+    pub fn restarts(&self, meta: &Metadata) -> bool {
+        (self.dev, self.ino) != (meta.dev(), meta.ino()) || meta.len() < self.offset
+    }
+
     /// Hands `line` each whole line appended up to `meta`'s length; a replaced or shortened
     /// file is read again from its start. `bytes_read` counts what was read, torn tail included.
     pub fn read_appended(&mut self, path: &Path, meta: &Metadata, bytes_read: &mut u64, mut line: impl FnMut(&[u8])) {
-        if (self.dev, self.ino) != (meta.dev(), meta.ino()) || meta.len() < self.offset {
+        if self.restarts(meta) {
             *self = FileState::at(meta, 0);
         }
         if meta.len() == self.offset {
