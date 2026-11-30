@@ -259,8 +259,8 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
     (if done { Verdict::Done } else { Verdict::Failed }, log)
 }
 
-/// Comments the outcome of a settled, non-landing trail on the issue, once per bead. The last
-/// item on the issue to settle closes it if any item's outcome means the reporter's problem is
+/// Comments the outcome of a settled, non-landing trail on the issue, once per bead and its
+/// supersede partners. The last item on the issue to settle closes it if any item's outcome means the reporter's problem is
 /// gone. True when nothing is left.
 fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOutcome, via: &[String]) -> (bool, Vec<String>) {
     let mut log = Vec::new();
@@ -272,12 +272,17 @@ fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOu
             return (false, log);
         }
     };
-    let (closes, shared) = match &siblings {
-        Siblings::InFlight { .. } => (false, true),
-        Siblings::Settled { sibling_closes, shared, .. } => (outcome.closes_issue() || *sibling_closes, *shared),
+    let (closes, shared, pairing) = match &siblings {
+        Siblings::InFlight { pairing, .. } => (false, true, pairing),
+        Siblings::Settled { sibling_closes, shared, pairing, .. } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
+    let successors = via.iter().skip(1).filter(|v| pairing.items.contains(v));
+    let partner_posted = successors.chain(&pairing.superseded).any(|p| run_state::reported_exists(&ctx.run, p));
     // Another item settled in the same drain may have closed it, naming every commit.
     let already_closed = shared && closes && d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED";
+    if partner_posted {
+        run_state::reported_write(&ctx.run, id);
+    }
     if !run_state::reported_exists(&ctx.run, id) {
         let own = outcome_comment(outcome, via, &gh_repo);
         let body = match &siblings {
@@ -319,7 +324,7 @@ fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str, asked: &BTreeSet<Stri
             run_state::left_open_write(&ctx.run, id);
             return (Verdict::Done, vec![format!("gh-closeout {id}: left {ext} open ({settled} of {items} items settled)")]);
         }
-        Ok(Siblings::Settled { commits, sibling_closes, shared }) => (commits, sibling_closes, shared),
+        Ok(Siblings::Settled { commits, sibling_closes, shared, .. }) => (commits, sibling_closes, shared),
     };
     if !sibling_closes {
         if shared && asked.contains(ext) {
@@ -347,7 +352,7 @@ fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str, asked: &BTreeSet<Stri
 
 /// The other items on a bead's issue, as far as its settlement is concerned.
 enum Siblings {
-    InFlight { landed: usize, settled: usize, items: usize },
+    InFlight { landed: usize, settled: usize, items: usize, pairing: Pairing },
     Settled {
         /// Every landed commit on the issue, with the checkout holding it.
         commits: Vec<(String, PathBuf)>,
@@ -355,7 +360,16 @@ enum Siblings {
         sibling_closes: bool,
         /// The issue has an item besides the bead.
         shared: bool,
+        pairing: Pairing,
     },
+}
+
+/// What joins a bead to its supersede partners on the issue.
+struct Pairing {
+    /// Every item on the reference.
+    items: Vec<String>,
+    /// The items the bead superseded.
+    superseded: Vec<String>,
 }
 
 fn unreadable(id: &str, ext_ref: &str, why: &str) -> String {
@@ -373,11 +387,17 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
     let items: Vec<&str> = known.iter().filter(|k| k.id == id || !k.labels.contains(&ctx.skuld_label)).map(|k| k.id.as_str()).collect();
     let (mut unlanded, mut pending, mut sibling_closes) = (0, 0, false);
     let mut commits: Vec<(String, PathBuf)> = Vec::new();
+    let mut superseded: Vec<String> = Vec::new();
     for &item in &items {
         // An item superseded by another on this issue is that other item, not one more. A
         // landing keeps its own commit, which the dedup below counts once.
-        if (item != id || own.is_none()) && d.lc.bead(item)?.is_some_and(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
-            continue;
+        if item != id || own.is_none() {
+            if let Some(b) = d.lc.bead(item)?.filter(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
+                if b.reason == id && item != id {
+                    superseded.push(item.to_string());
+                }
+                continue;
+            }
         }
         let commit = if item == id {
             let Some((sha, repo_path)) = own else {
@@ -410,10 +430,11 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
         }
     }
     let total = commits.len() + unlanded;
+    let pairing = Pairing { items: items.iter().map(|i| i.to_string()).collect(), superseded };
     Ok(if pending > 0 {
-        Siblings::InFlight { landed: commits.len(), settled: total - pending, items: total }
+        Siblings::InFlight { landed: commits.len(), settled: total - pending, items: total, pairing }
     } else {
-        Siblings::Settled { commits, sibling_closes, shared: known.iter().any(|k| k.id != id && !k.labels.contains(&ctx.skuld_label)) }
+        Siblings::Settled { commits, sibling_closes, shared: known.iter().any(|k| k.id != id && !k.labels.contains(&ctx.skuld_label)), pairing }
     })
 }
 
