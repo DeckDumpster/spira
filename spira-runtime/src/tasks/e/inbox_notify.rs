@@ -58,7 +58,7 @@
 //! | `unit.start` (shared) | unit: the SOP's `RUN:` tool, today `systemd-run … timeout --kill-after=5 <DEADLINE>` (`ops.rs:329-337`) | SOP `DEADLINE:` | `inbox.notify:sop:<slug>:<row key>:<n>` | a third run of the same SOP for one key within `SPIRA_NOTIFY_AGE`, which escalates instead |
 //! | `inbox.notify.sop_applied` | store (`sop` applied, 60 s; `ops.rs:345-356`) | 60 s | `inbox.notify:applied:<slug>:<target>` | — |
 //! | `inbox.notify.concierge_note` | store (mail; `ops.rs:358`) | 30 s | `inbox.notify:note:<slug>:<row key>` | — |
-//! | `inbox.notify.mail_health` | store (until split into `mail.health`) | 60 s | `inbox.notify:mailhealth:<tick at>` | exit 3 means the task could not check: `notify` fails today, which becomes `effect.failed` |
+//! | `inbox.notify.mail_health` (probe) | store (until split into `mail.health`) | 60 s | none | exit 3 means the task could not check: the probe fails, on its `effect` wide event and the task's `last_outcome` |
 //!
 //! The ask is mailed as `mail send operator --from "Watchd <watchd@spira>" --subject <s> --kind alert` with the operator bypass (an alert about a silent reader must not be rerouted to it), body `"## Alert\n{subject}\n\nAction: {default}\n\n{why}\n\n{evidence}\n"`. There are two subjects:
 //!
@@ -86,7 +86,7 @@
 //! ## Reverse
 //!
 //! - Rollback restores the unit. The stamp files are absent after the move, so the first restored pass may re-ask a standing condition once.
-//! - Observe mode shadows `ask`, `unit.start`, `sop_applied` and `concierge_note`.
+//! - Observe mode shadows `ask`, `unit.start`, `sop_applied` and `concierge_note`. The `mail_health` probe is not shadowed, nor held by a halt: it runs and mails.
 
 use std::collections::BTreeMap;
 
@@ -340,7 +340,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         acts.push(EffectSpec::keyed(SOP_MATCH, format!("inbox.notify:match:{now}"), serde_json::to_string(&Offer { candidates }).unwrap_or_default(), ACT_DEADLINE_MS));
     }
     if snap.mail_health.is_none() {
-        acts.push(EffectSpec::keyed(MAIL_HEALTH, format!("inbox.notify:mailhealth:{now}"), format!("inbox.notify:mailhealth:{now}"), LONG_DEADLINE_MS));
+        acts.push(EffectSpec::probe(MAIL_HEALTH, "", LONG_DEADLINE_MS));
     }
     (next, acts)
 }
@@ -566,6 +566,13 @@ impl Handler for InboxNotify {
                 _ => {}
             }
         }
+        // watchd's own state deduplicates the check's mail, so journaling the request buys nothing.
         pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+            .into_iter()
+            .map(|c| match c {
+                Command::Effect(s) if s.name == MAIL_HEALTH => Command::Probe(s),
+                c => c,
+            })
+            .collect()
     }
 }

@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use runtime::event::EFFECT_REQUESTED;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::units::UNIT_START;
 use spira_runtime::tasks::d::acceptance as acc;
@@ -246,4 +247,25 @@ fn a_candidate_a_sop_handled_is_offered_again_next_pass() {
     let m = matches(&r);
     r.advance(CADENCE_MS).unwrap();
     assert_eq!(matches(&r), m + 1);
+}
+
+#[test_id(tqeugtr)]
+#[test]
+fn a_quiet_system_checks_mail_health_every_tick_and_journals_no_request_for_it() {
+    let calls = Arc::new(Mutex::new(0));
+    let counted = calls.clone();
+    let unchecked = Snapshot { mail_health: None, ..caught_up() };
+    let (_, stream, kind) = InboxNotify::boot();
+    let mut r = TaskRig::new(1, registration())
+        .unwrap()
+        .double(OBSERVE, move |_| Ok(serde_json::to_string(&unchecked).unwrap()))
+        .double(MAIL_HEALTH, move |_| {
+            *counted.lock().unwrap() += 1;
+            Ok("0".into())
+        });
+    r.tick(stream, kind).unwrap();
+    r.advance(12 * CADENCE_MS - 1).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    let journaled = r.journaled().iter().filter(|e| e.kind.tag == EFFECT_REQUESTED && serde_json::from_str::<serde_json::Value>(&e.kind.body).unwrap()["spec"]["name"] == MAIL_HEALTH).count();
+    assert_eq!((*calls.lock().unwrap(), journaled), (12, 0), "(checks run, requests journaled)");
 }
