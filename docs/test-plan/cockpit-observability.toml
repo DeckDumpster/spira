@@ -346,3 +346,8 @@ id = "UC-cockpit-observability-51"
 tier = "T2"
 statement = "The ops pane's start command, run on a terminal under the tmux server's environment, resolves its config from the release and draws the lifecycle view; without `SPIRA_TOML` it says so rather than drawing."
 launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
+
+[[use_case]]
+id = "UC-cockpit-observability-52"
+tier = "T1"
+statement = "The ops pane and lifecycle page show the 7-day window's use, time-to-full and reset, and the Concierge session's archive state, under the banner; an unread field is `?`."
