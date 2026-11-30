@@ -2470,7 +2470,8 @@ fn reason_in(template: &str, world: impl Fn(&str) -> World) -> String {
 fn world_sharing(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)]) -> World {
     let w = world_activating_over_unchanged(template, "current", &[]);
     for name in ["p".repeat(40).as_str(), A] {
-        // Activation validates the config against a release that carries a registry.
+        // Activation refuses a release with a registry unless it can run that release's own
+        // `bin/spira-config`, and has no port to fake the run through.
         exe(&w.cfg.releases.join(name).join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
         for (path, body) in shared {
             file(&w.cfg.releases.join(name).join(path), body);
@@ -2819,6 +2820,54 @@ fn a_changed_default_of_a_key_a_script_unit_names_restarts_it_and_names_the_key(
     assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/SPIRA_BASE", &base)], &["spira/conf.d/SPIRA_DERIVED's default changed"]);
 }
 
+#[test_id(tdxusnm)]
+#[test]
+fn a_key_that_gains_or_loses_its_default_restarts_the_unit() {
+    let (defaulted, bare) = (key("SPIRA_READ", "one"), "TYPE=string\n".to_string());
+    for (before, after) in [(&bare, &defaulted), (&defaulted, &bare)] {
+        assert_restarts_naming(LC_UNIT, &[("spira/conf.d/SPIRA_READ", before)], &[("spira/conf.d/SPIRA_READ", after)], &["spira/conf.d/SPIRA_READ's default changed"]);
+    }
+}
+
+#[test_id(tgrlp8b)]
+#[test]
+fn a_changed_default_is_followed_through_the_defaults_that_name_it_as_a_whole_key() {
+    let mut registry = base_registry();
+    registry.push(("spira/conf.d/SPIRA_TWICE", key("SPIRA_TWICE", "${SPIRA_DERIVED}/leaf")));
+    registry.push(("spira/conf.d/SPIRA_LONGER", key("SPIRA_LONGER", "$SPIRA_BASE_DIR/sub")));
+    let base = key("SPIRA_BASE", "two");
+    let changed = [("spira/conf.d/SPIRA_BASE", base.as_str())];
+    let twice = format!("{SOURCES_CONF}echo $SPIRA_TWICE\n");
+    assert_script_unit_restarts_naming(&reading_script(&registry, &twice), &changed, &["spira/conf.d/SPIRA_TWICE's default changed"]);
+    let longer = format!("{SOURCES_CONF}echo $SPIRA_LONGER\n");
+    assert_script_unit_left_running(&reading_script(&registry, &longer), &changed);
+}
+
+#[test_id(tiz427c)]
+#[test]
+fn a_registry_directory_in_only_one_release_restarts_the_unit_and_says_why() {
+    let world = |template: &str| {
+        let w = world_sharing(template, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[]);
+        fs::remove_dir_all(w.cfg.releases.join(A).join("spira/conf.d")).unwrap();
+        release_gains(&w, A, &[]);
+        w
+    };
+    assert_eq!(activate_unchanged(&world(LC_UNIT)).1, ["lc-serve.service"]);
+    let why = reason_in(LC_UNIT, world);
+    assert!(why.contains("spira/conf.d is in only one of the releases"), "{why}");
+}
+
+#[test_id(tga88av)]
+#[test]
+fn an_environment_naming_a_release_by_sha_is_left_running_when_only_a_registry_key_was_added() {
+    let w = world_sharing(PINNED_UNIT, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[("spira/conf.d/SPIRA_NEW_KEY", &key("SPIRA_NEW_KEY", "one"))]);
+    let prev = w.cfg.releases.join("p".repeat(40));
+    file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(PINNED_UNIT, &prev));
+    let (out, restarts) = activate_unchanged(&w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
+}
+
 #[test_id(ty9mng5)]
 #[test]
 fn a_key_named_by_a_sourced_file_is_read_whatever_its_prefix() {
@@ -2844,7 +2893,7 @@ fn a_key_a_script_names_only_in_a_comment_or_as_part_of_a_longer_name_is_not_rea
 fn a_script_unit_that_execs_a_release_binary_restarts_on_any_changed_default() {
     let registry = base_registry();
     let unread = key("SPIRA_UNREAD", "two");
-    for line in ["exec loom \"$@\"", "exec -a name loom", "exec env A=1 loom", "exec \"$SPIRA_HOME/../bin/loom\"", "exec \"$(command -v loom)\"", "exec \"$@\"", "L=loom; L=\"$1\"; exec $L"] {
+    for line in ["exec loom \"$@\"", "exec -a name loom", "exec env A=1 loom", "exec \"$SPIRA_HOME/../bin/loom\"", "exec flock \"$lock\" loom", "exec ./next.sh", "exec /opt/tool/run", "T=./next.sh\nexec $T", "exec \"$(command -v loom)\"", "exec \"$@\"", "L=loom; L=\"$1\"; exec $L"] {
         let x = format!("{SOURCES_CONF}{line}\n");
         let mut shared = reading_script(&registry, &x);
         shared.push(("bin/loom", "loom v1"));

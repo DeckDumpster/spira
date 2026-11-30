@@ -12,7 +12,7 @@ const HARNESS_ANCHORS: [&str; 2] = ["$SPIRA_HOME", "${SPIRA_HOME}"];
 const HARNESS_DIR: &str = "spira";
 
 /// Programs that run another named in their arguments, so their own name says nothing.
-const WRAPPERS: [&str; 9] = ["bash", "sh", "env", "timeout", "nice", "ionice", "nohup", "setsid", "stdbuf"];
+const WRAPPERS: [&str; 14] = ["bash", "sh", "env", "timeout", "nice", "ionice", "chrt", "flock", "nohup", "setsid", "stdbuf", "sudo", "xargs", "systemd-run"];
 
 #[derive(Debug)]
 pub struct ScriptInputs {
@@ -118,10 +118,14 @@ fn may_be_a_binary(word: &str, all: &[Command], reader: &Reader, root: &Path) ->
     }
 }
 
-/// A word that is not wholly literal names an unknown program, which may be one.
+/// Whether `program` is anything but a bare name `PATH` finds outside the release. A path that
+/// was not followed, and a word that is not wholly literal, name a program nothing here reads.
 fn literal_may_be_a_binary(program: &str, root: &Path) -> bool {
-    let name = program.rsplit('/').next().unwrap_or(program);
-    name.is_empty() || !program.chars().all(is_literal) || WRAPPERS.contains(&name) || root.join("bin").join(name).is_file()
+    program.is_empty()
+        || program.contains('/')
+        || !program.chars().all(is_literal)
+        || WRAPPERS.contains(&program)
+        || root.join("bin").join(program).is_file()
 }
 
 fn unquoted_whole(word: &str) -> &str {

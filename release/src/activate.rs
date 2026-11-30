@@ -1208,6 +1208,10 @@ fn keys_read(unit: &str, roots: &Roots) -> KeysRead {
 /// cannot be compared when they cannot.
 fn registry_changed(reads: &KeysRead, roots: &Roots) -> Option<String> {
     let Some(old) = roots.old else { return Some("no previous release to compare against".into()) };
+    // `registry_keys` reads a missing directory as no keys, which would hide every change in it.
+    if let Some(dir) = REGISTRY.iter().find(|d| old.join(d).is_dir() != roots.new.join(d).is_dir()) {
+        return Some(format!("cannot load the config registry: {dir} is in only one of the releases"));
+    }
     let (old, new) = match (registry_keys(old), registry_keys(roots.new)) {
         (Ok(o), Ok(n)) => (o, n),
         (Err(e), _) | (_, Err(e)) => return Some(format!("cannot load the config registry: {e}")),
