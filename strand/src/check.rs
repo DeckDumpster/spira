@@ -1093,4 +1093,11 @@ mod ungated_submitted_tests {
         assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 300 * SCHEDULER_MISSED_TICKS - 60))).is_none(), "two periods late is not yet three missed ticks");
         assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 300 * SCHEDULER_MISSED_TICKS + 60))).is_some(), "three periods without a tick");
     }
+
+    #[test_id(t9q8yye)]
+    #[test]
+    fn an_incident_line_with_no_run_directory_is_an_error() {
+        let said = spira_event(&Config::test_fixture(), "queue.starved", "-", "held", "");
+        assert!(said.as_ref().is_err_and(|e| e.contains("events.log")), "{said:?}");
+    }
 }
