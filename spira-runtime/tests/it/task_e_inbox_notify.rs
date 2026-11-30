@@ -260,7 +260,7 @@ impl MailWorld {
         for sub in ["mail/concierge/new", "mail/concierge/cur", "mail/ops/new", "mail/ops/cur"] {
             std::fs::create_dir_all(w.dir.path().join(sub)).unwrap();
         }
-        w.accounts("/bin/true");
+        w.accounts("reply-tool");
         Arc::new(w)
     }
 
@@ -350,7 +350,7 @@ fn a_rewritten_accounts_conf_is_checked_on_the_next_tick() {
     let w = MailWorld::new("inbox-accounts");
     let mut r = mail_rig(&w, passing());
     r.advance(CADENCE_MS).unwrap();
-    w.accounts("/bin/true --changed");
+    w.accounts("reply-tool --changed");
     r.advance(CADENCE_MS).unwrap();
     r.advance(CADENCE_MS).unwrap();
     assert_eq!(checks(&r), [0, 2 * CADENCE_MS]);
