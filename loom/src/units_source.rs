@@ -59,11 +59,14 @@ impl Follower {
                 let heard = heard.clone();
                 Some(tokio::spawn(async move {
                     let why = loop {
-                        match manager.drain_changes() {
-                            Ok(true) => {
+                        // A drain waits for the bus connection, which other callers hold through a round trip.
+                        let draining = manager.clone();
+                        match tokio::task::spawn_blocking(move || draining.drain_changes()).await {
+                            Ok(Ok(true)) => {
                                 heard.count.fetch_add(1, Ordering::AcqRel);
                             }
-                            Ok(false) => {}
+                            Ok(Ok(false)) => {}
+                            Ok(Err(e)) => break e.to_string(),
                             Err(e) => break e.to_string(),
                         }
                         tokio::select! {
@@ -101,6 +104,8 @@ impl Drop for Follower {
 
 const HISTORY_WAIT: Duration = Duration::from_millis(300);
 
+type Manager = Result<Arc<dyn UnitChanges>, String>;
+
 /// This host's units: `systemctl`, the desired state and the metrics store, followed over the
 /// user manager's bus.
 pub struct HostUnitsSource {
@@ -108,12 +113,18 @@ pub struct HostUnitsSource {
     installed: Arc<Mutex<Option<std::collections::BTreeSet<String>>>>,
     history: Arc<tokio::sync::Mutex<units::History>>,
     syncing: Arc<AtomicBool>,
+    manager: Box<dyn Fn() -> Manager + Send + Sync>,
     follower: OnceLock<Follower>,
 }
 
 impl HostUnitsSource {
     pub fn new(cfg: Config) -> HostUnitsSource {
-        HostUnitsSource { cfg, installed: Default::default(), history: Default::default(), syncing: Default::default(), follower: OnceLock::new() }
+        HostUnitsSource::following(cfg, Box::new(crate::host_changes))
+    }
+
+    /// `new`, hearing changes from the manager `manager` opens.
+    pub fn following(cfg: Config, manager: Box<dyn Fn() -> Manager + Send + Sync>) -> HostUnitsSource {
+        HostUnitsSource { cfg, installed: Default::default(), history: Default::default(), syncing: Default::default(), manager, follower: OnceLock::new() }
     }
 
     /// Tops the execution history up from the store in the background, waiting a bounded moment for it: a store slower than that is served as the history held. True when the top-up finished in time.
@@ -132,7 +143,7 @@ impl HostUnitsSource {
 
 impl UnitsSource for HostUnitsSource {
     fn changes(&self) -> Result<u64, String> {
-        self.follower.get_or_init(|| Follower::start(crate::host_changes())).changes()
+        self.follower.get_or_init(|| Follower::start((self.manager)())).changes()
     }
 
     fn take(&self) -> Pin<Box<dyn Future<Output = Taken> + Send + '_>> {
@@ -194,11 +205,16 @@ mod tests {
         fake.answers.lock().unwrap().push_back(Ok(true));
         fake.pending.notify_one();
         drained.recv().await.unwrap();
+        while follower.changes() == Ok(0) {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(follower.changes(), Ok(1));
         fake.answers.lock().unwrap().push_back(Err("bus closed the connection".into()));
         fake.pending.notify_one();
         drained.recv().await.unwrap();
-        tokio::task::yield_now().await;
+        while follower.changes().is_ok() {
+            tokio::task::yield_now().await;
+        }
         assert!(follower.changes().unwrap_err().contains("bus closed the connection"));
     }
 

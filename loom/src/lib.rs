@@ -229,7 +229,7 @@ impl Loom {
     fn read_units(&self, held: &HeldUnits) -> Arc<units::Snapshot> {
         let mut snap = held.snap.at(now_s());
         if let Err(why) = self.units.changes() {
-            snap.errors.push(format!("not following unit changes ({why}); units are retaken every {} s while viewed", self.cfg.cache.as_secs()));
+            snap.errors.push(format!("{} ({why}); units are retaken every {} s while viewed", units::NOT_FOLLOWING, self.cfg.cache.as_secs()));
         }
         Arc::new(snap)
     }
@@ -1187,7 +1187,8 @@ mod in_process_tests {
         testkit::write_exe(d.join("units-install"), &format!("#!/bin/sh\necho start >> '{}'\necho a.service\n", starts.display()));
         std::fs::create_dir(d.join("desired")).unwrap();
         let cfg = Config { cache: Duration::ZERO, systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("units-install").display().to_string(), ..test_config() };
-        let loom = Arc::new(Loom::with_limits(cfg, Arc::new(|_| Ok(Default::default()))));
+        let source = HostUnitsSource::following(cfg.clone(), Box::new(|| Err("no manager in this test".into())));
+        let loom = Arc::new(Loom::with_units(cfg, Arc::new(|_| Ok(Default::default())), Arc::new(source)));
         for _ in 0..5 {
             loom.units_snapshot().await;
         }
@@ -1201,6 +1202,8 @@ mod in_process_tests {
         heard: std::sync::atomic::AtomicU64,
         lost: std::sync::Mutex<Option<String>>,
         unsettled: AtomicBool,
+        /// When set, every take is dated here and holds a timer's job last successful then.
+        taken_at: std::sync::atomic::AtomicI64,
     }
 
     impl CountingUnits {
@@ -1220,10 +1223,46 @@ mod in_process_tests {
         fn take(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = units_source::Taken> + Send + '_>> {
             self.takes.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                let snap = units::Snapshot { taken: std::time::Instant::now(), now: now_s(), rows: vec![], foreign: 0, errors: vec![] };
+                let at = Some(self.taken_at.load(Ordering::SeqCst)).filter(|t| *t > 0);
+                let rows = at.map_or_else(Vec::new, timer_job_rows);
+                let snap = units::Snapshot { taken: std::time::Instant::now(), now: at.unwrap_or_else(now_s), rows, foreign: 0, errors: vec![] };
                 units_source::Taken { snap, settled: !self.unsettled.load(Ordering::SeqCst) }
             })
         }
+    }
+
+    /// `job.service` as built at `at`: run every 300 s by an active timer, the last run then.
+    fn timer_job_rows(at: i64) -> Vec<units::Row> {
+        let names = vec!["job.service".to_string(), "job.timer".to_string()];
+        let live = [("job.timer".to_string(), units::Live { active: "active".into(), ..Default::default() })].into();
+        let runs: Vec<Value> = (0..5).map(|i| json!({"unit": "job.service", "t": at - i * 300, "result": "success"})).collect();
+        units::build(at, &[], None, &names, &live, &units::parse_execs(&runs)).0
+    }
+
+    #[test_id(tbq7iaw)]
+    #[tokio::test]
+    async fn both_reads_judge_a_held_take_at_the_present_without_retaking() {
+        let (loom, source) = counting_loom();
+        let then = now_s() - 3600;
+        source.taken_at.store(then, Ordering::SeqCst);
+        assert!(!timer_job_rows(then)[0].stale, "on time when it was taken");
+        held_then_settled(&loom).await;
+        for snap in [held_then_settled(&loom).await.unwrap().snap, loom.units_snapshot().await] {
+            assert!(snap.now >= then + 3600);
+            assert_eq!((snap.rows[0].stale, snap.rows[0].verdict), (true, units::Verdict::Late));
+        }
+        assert_eq!(source.takes(), 1);
+    }
+
+    #[test_id(t4lp72z)]
+    #[tokio::test]
+    async fn a_host_take_with_a_failed_read_is_unsettled() {
+        let d = testkit::TempDir::new("loom-units-unsettled");
+        std::fs::create_dir(d.join("desired")).unwrap();
+        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..test_config() };
+        let taken = HostUnitsSource::following(cfg, Box::new(|| Err("none".into()))).take().await;
+        assert!(!taken.settled);
+        assert!(taken.snap.errors.iter().any(|e| e.starts_with("unit list:")), "{:?}", taken.snap.errors);
     }
 
     /// A zero cache, so every call is past it.

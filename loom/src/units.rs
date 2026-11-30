@@ -144,6 +144,9 @@ pub struct Snapshot {
     pub errors: Vec<String>,
 }
 
+/// How the error naming why unit changes are not followed begins.
+pub const NOT_FOLLOWING: &str = "not following unit changes";
+
 impl Snapshot {
     /// This reading judged at `now`: the same facts, with what depends only on time moved on.
     pub fn at(&self, now: i64) -> Snapshot {

@@ -3441,6 +3441,13 @@ mod tests {
             assert!(drain(manager_signal("UnitFilesChanged")));
             assert!(drain(manager_signal("Reloading")));
             assert_eq!(f.calls().len(), calls, "draining reads no unit");
+
+            let owner = |new: &str| Msg { body: vec![Val::S("org.freedesktop.systemd1".into()), Val::S(":1.1".into()), Val::S(new.into())], ..manager_signal("NameOwnerChanged") };
+            assert!(drain(owner("")), "a manager going away is a change");
+            assert_eq!(f.calls().len(), calls, "nobody to subscribe to");
+            assert!(drain(owner(":1.2")));
+            assert!(f.calls()[calls..].iter().any(|c| c.starts_with("Subscribe ")), "a new manager is subscribed to");
+            assert!(drain(said("a.timer", "active")), "what the old manager said is forgotten");
         }
 
         #[test_id(t1bykwr)]
