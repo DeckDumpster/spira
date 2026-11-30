@@ -365,6 +365,14 @@
         assert!(err.starts_with("spira.max_dwarves"), "{err}");
     }
 
+    #[test_id(t5da9bw)]
+    #[test]
+    fn a_config_setting_a_backfilled_key_is_told_it_is_retired() {
+        let (_, warnings) = validate_with_warnings("[spira]\nid_prefix = \"sp\"\nconcierge_push_idle = 1\n").expect("a retired key must validate, not error");
+        assert!(warnings.iter().any(|w| w.contains("concierge_push_idle is retired (sp-al7va6)")), "got {warnings:?}");
+        assert!(crate::is_retired_path("spira.concierge_push_idle"));
+    }
+
     #[test_id(tsfnz5o)]
     #[test]
     fn missing_from_retirement_catches_a_dropped_key() {

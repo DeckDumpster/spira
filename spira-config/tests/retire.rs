@@ -7,6 +7,8 @@ use std::process::{Command, Output};
 
 const BASE_DELTA: &str = "removed_tasks = [\"gone\"]\nremoved = [\"spira.gone\"] # keep\n[spira]\nadded = 1\n";
 const KEY: &str = "TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_OLD_KNOB:=x}\"\nSPIRA_CONF_DEFAULT_EOF\n";
+const RETIRED: &str = "spira-config/src/retired_keys.rs";
+const LIST: &str = "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n    RetiredKey { key: \"gone\", bead: \"sp-g\" },\n];\n";
 const TASKS: &str = "TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODES:=alpha=act old.task=act omega=act}\"\nSPIRA_CONF_DEFAULT_EOF\n";
 
 fn tree() -> testkit::TempDir {
@@ -22,6 +24,7 @@ fn tree() -> testkit::TempDir {
     w("spira/conf.toml.d/SPIRA_ONLY_TOML", &KEY.replace("OLD_KNOB", "ONLY_TOML"));
     w("spira/testlib/complete.toml", "[spira]\nold_knob = \"x\"\nkept = \"x\"\ntask_modes = \"x\"\nonly_toml = \"x\"\n");
     w("spira/config-delta.toml", BASE_DELTA);
+    w(RETIRED, LIST);
     testkit::git(t.path(), &["init", "-q", "-b", "main"]);
     testkit::git(t.path(), &["add", "-A"]);
     testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
@@ -55,6 +58,36 @@ fn retiring_a_key_removes_its_registry_file_names_it_in_the_delta_and_keeps_the_
     assert!(!said.contains("follow-up"), "{said}");
     assert!(said.contains("complete.toml") && said.contains("later branch") && said.contains("deletes the line"), "{said}");
     assert!(said.contains("code that reads"), "{said}");
+    assert!(read(t.path(), RETIRED).contains("    RetiredKey { key: \"old_knob\", bead: \"sp-x\" },\n];"), "{}", read(t.path(), RETIRED));
+    assert!(said.contains(&format!("{RETIRED}: old_knob added to RETIRED_SPIRA_KEYS")), "{said}");
+}
+
+#[test_id(t4thx1a)]
+#[test]
+fn a_tree_without_the_retired_list_is_refused_and_changes_nothing() {
+    for body in ["// no const here\n", "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[];\n"] {
+        let t = tree();
+        std::fs::write(t.path().join(RETIRED), body).unwrap();
+        let out = retire(t.path(), &["spira.old_knob"]);
+        assert!(!out.status.success(), "{body:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("RETIRED_SPIRA_KEYS") && said.contains(RETIRED), "{said}");
+        assert!(t.path().join("spira/conf.d/SPIRA_OLD_KNOB").exists());
+        assert!(!t.path().join("spira/config-delta.d").exists());
+        assert_eq!(read(t.path(), RETIRED), body);
+    }
+}
+
+#[test_id(tulcyvu)]
+#[test]
+fn a_key_the_list_already_names_is_refused_as_already_retired() {
+    let t = tree();
+    std::fs::write(t.path().join(RETIRED), LIST.replace("gone", "old_knob")).unwrap();
+    let out = retire(t.path(), &["spira.old_knob"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already retired"));
+    assert!(t.path().join("spira/conf.d/SPIRA_OLD_KNOB").exists());
+    assert!(!t.path().join("spira/config-delta.d").exists());
 }
 
 #[test_id(tu97ajm)]

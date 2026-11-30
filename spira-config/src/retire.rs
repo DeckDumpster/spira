@@ -7,6 +7,8 @@ use std::path::Path;
 pub const DELTA: &str = "spira/config-delta.toml";
 pub const FIXTURE: &str = "spira/testlib/complete.toml";
 const REGISTRY_DIRS: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
+const RETIRED: &str = "spira-config/src/retired_keys.rs";
+const RETIRED_CONST: &str = "pub const RETIRED_SPIRA_KEYS";
 const TASK_MODES: &str = "spira/conf.d/SPIRA_TASK_MODES";
 
 /// What a retirement changed, and what it leaves to the builder.
@@ -64,9 +66,22 @@ fn write_fragment(root: &Path, frag: &str, text: &str) -> Result<(), String> {
     write(root, frag, text)
 }
 
-/// Retires `spira.<field>`: deletes its registry file and names it in the delta's `removed`.
+/// The retired-key list with `field` appended before the `];` that closes it.
+fn retired_list(root: &Path, field: &str, bead: &str) -> Result<String, String> {
+    let text = read(root, RETIRED)?;
+    let start = text.find(RETIRED_CONST).ok_or_else(|| format!("{RETIRED}: no `{RETIRED_CONST}` to add {field} to"))?;
+    let close = start + text[start..].find("\n];").ok_or_else(|| format!("{RETIRED}: no `];` line closes `{RETIRED_CONST}`"))? + 1;
+    if text[start..close].contains(&format!("key: \"{field}\",")) {
+        return Err(format!("spira.{field} is already retired: {RETIRED} lists it"));
+    }
+    Ok(format!("{}    RetiredKey {{ key: \"{field}\", bead: \"{bead}\" }},\n{}", &text[..close], &text[close..]))
+}
+
+/// Retires `spira.<field>`: deletes its registry file, names it in the delta's `removed` and lists it as retired.
 pub fn retire_key(root: &Path, dotted: &str, bead: &str) -> Result<Report, String> {
     let field = dotted.strip_prefix("spira.").filter(|f| !f.is_empty() && !f.contains('.')).ok_or_else(|| format!("{dotted:?} is not a spira.<key> path"))?;
+    // The list is judged first: a second retirement is "already retired", not an unknown key.
+    let list = retired_list(root, field, bead)?;
     let file = REGISTRY_DIRS
         .iter()
         .find_map(|d| {
@@ -79,10 +94,12 @@ pub fn retire_key(root: &Path, dotted: &str, bead: &str) -> Result<Report, Strin
     let (frag, text) = fragment_list(root, bead, "removed", dotted)?;
     fs::remove_file(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
     write_fragment(root, &frag, &text)?;
+    write(root, RETIRED, &list)?;
 
     let mut rep = Report::default();
     rep.changed.push(format!("removed {file}"));
     rep.changed.push(format!("{frag}: {dotted} added to removed"));
+    rep.changed.push(format!("{RETIRED}: {field} added to RETIRED_SPIRA_KEYS"));
     if read(root, FIXTURE).is_ok_and(|f| f.lines().any(|l| l.starts_with(&format!("{field} =")))) {
         rep.left.push(format!(
             "the `{field}` line stays in {FIXTURE} while the active release registers the key (every key is required, and `work submit`'s reads gate refuses an early drop): file nothing for it; the first later branch that edits {FIXTURE} after the key has left the active release deletes the line as a small fix-up"

@@ -384,6 +384,28 @@ mod retired_keys {
     }
 }
 
+#[test_id(tegb0az)]
+#[test]
+fn no_key_leaves_the_registry_unretired() {
+    let history: BTreeSet<String> = fs::read_to_string(manifest_path("../spira/conf.key-history"))
+        .expect("conf.key-history reads")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    let registry = spira_config::registry::Registry::from_dirs(&testkit::manifest_dir().join("../spira")).expect("the registry reads");
+    let active: BTreeSet<String> = registry.keys.values().map(|k| k.field.clone()).collect();
+    assert!(!history.is_empty() && !active.is_empty(), "nothing to compare");
+    let missing = missing_from_retirement(&history, &active);
+    assert!(
+        missing.is_empty(),
+        "{} key(s) left the registry without a RETIRED_SPIRA_KEYS entry: {}\nfix: retire a key with `spira-config retire spira.<key> --bead <id>`, or add a `RetiredKey` line in spira-config/src/retired_keys.rs",
+        missing.len(),
+        missing.join(" ")
+    );
+}
+
 mod repo_section {
     use super::validate;
 
