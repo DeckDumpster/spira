@@ -243,8 +243,10 @@ impl Conn {
     fn call(&mut self, mut held: Held, mut job: Offloaded<Called>, cx: &mut Context<'_>) -> Step {
         let size = held.size;
         match Pin::new(&mut job).poll(cx) {
-            Poll::Ready(Ok(called)) => {
+            Poll::Ready(Ok(mut called)) => {
+                called.step_ended("loop_wake", Instant::now());
                 let read_ended = called.read_ended();
+                called.step_ended("read_ended", Instant::now());
                 let ans = called.ans.clone();
                 Step::Next(answering(&ans, read_ended, Post::Served { called: Box::new(called), size }))
             }

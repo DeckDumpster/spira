@@ -310,9 +310,9 @@ fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span) {
     assert!(stages <= (span.end_time_unix_nano - span.start_time_unix_nano) / 1000, "the stages sit inside the span");
 }
 
-const AFTER_STEPS: [&str; 6] = ["cut_bookkeeping", "rss_log", "reply_write", "count_answer", "settle", "record_prep"];
+const AFTER_STEPS: [&str; 7] = ["cut_bookkeeping", "rss_log", "read_ended", "reply_write", "count_answer", "settle", "record_prep"];
 
-fn serve_us(span: &opentelemetry_proto::tonic::trace::v1::Span, key: &str) -> u64 {
+pub(super) fn serve_us(span: &opentelemetry_proto::tonic::trace::v1::Span, key: &str) -> u64 {
     match serve_value(span, key) {
         opentelemetry_proto::tonic::common::v1::any_value::Value::IntValue(n) => n as u64,
         other => panic!("{key}: {other:?}"),

@@ -125,11 +125,9 @@ fn a_loop_served_span_times_its_wait_for_the_pool_apart_from_the_counting() {
     sink.flush();
     let spans = collector.spans();
     let span = spans.iter().find(|s| s.name == "show").expect("the first request's span");
-    let us = |key: &str| match span.attributes.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is on the span")).value.clone().and_then(|v| v.value) {
-        Some(opentelemetry_proto::tonic::common::v1::any_value::Value::IntValue(n)) => n,
-        other => panic!("{key}: {other:?}"),
-    };
-    let parts: i64 = ["cut_bookkeeping", "rss_log", "reply_write", "pool_wait", "count_answer", "settle", "record_prep"].iter().map(|step| us(&format!("spira.serve.after.{step}_us"))).sum();
+    let us = |key: &str| super::spans::serve_us(span, key);
+    let steps = ["cut_bookkeeping", "loop_wake", "read_ended", "rss_log", "reply_write", "pool_wait", "count_answer", "settle", "record_prep"];
+    let parts: u64 = steps.iter().map(|step| us(&format!("spira.serve.after.{step}_us"))).sum();
     assert_eq!(parts, us("spira.serve.after_answer_us"));
     assert_eq!((us("spira.serve.after.rss_log_us"), us("spira.serve.after.settle_us")), (0, 0), "steps this server does not run");
 }

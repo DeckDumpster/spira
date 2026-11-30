@@ -1159,12 +1159,15 @@ fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Ins
         log_rss(&format!("after-first-{}", called.verb));
     }
     let logged = Instant::now();
-    let (mut replied, mut counted) = (logged, logged);
+    // Timed apart from the write: it takes the recorder's lock, which the worker also takes.
+    let read_ended = called.read_ended();
+    let checked = Instant::now();
+    let (mut replied, mut counted) = (checked, checked);
     let mut answered = Duration::ZERO;
     reply_then_settle(
         &stream,
         &called.ans,
-        called.read_ended(),
+        read_ended,
         || {
             replied = Instant::now();
             answered = read_at.elapsed();
@@ -1173,7 +1176,7 @@ fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Ins
         },
         &mut |id, reason| crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason),
     );
-    for (step, end) in [("rss_log", logged), ("reply_write", replied), ("count_answer", counted), ("settle", Instant::now())] {
+    for (step, end) in [("rss_log", logged), ("read_ended", checked), ("reply_write", replied), ("count_answer", counted), ("settle", Instant::now())] {
         called.step_ended(step, end);
     }
     record_served(spans, &called, size, started, received, answered);
