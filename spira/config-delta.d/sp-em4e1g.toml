@@ -1,0 +1,2 @@
+removed_tasks = ["roundvm.ami_prune", "watch.ami_stale"]
+removed = ["spira.runtime_roundvm_ami_prune_calendar", "spira.runtime_roundvm_ami_prune_jitter_secs"]

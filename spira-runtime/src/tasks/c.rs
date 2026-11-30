@@ -15,7 +15,6 @@ pub mod hel_reap_terminal;
 pub mod hel_sweep;
 pub mod lc_ship;
 pub mod mail_tidy;
-pub mod roundvm_ami_prune;
 pub mod roundvm_drain;
 pub mod roundvm_section;
 pub mod sweep_archive;
@@ -29,7 +28,6 @@ use hel_reap_stale::HelReapStale;
 use hel_reap_terminal::HelReapTerminal;
 use hel_sweep::HelSweep;
 use mail_tidy::MailTidy;
-use roundvm_ami_prune::RoundvmAmiPrune;
 use lc_ship::LcShip;
 use roundvm_drain::RoundvmDrain;
 use roundvm_section::RoundvmSection;
@@ -94,18 +92,6 @@ pub static TASKS: &[Task] = &[
         ],
         keys: &[hel_reap_stale::KEYS],
         build: build::<HelReapStale>,
-    },
-    Task {
-        name: roundvm_ami_prune::NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: RoundvmAmiPrune::boot,
-        cadence_ms: cadence_ms::<RoundvmAmiPrune>,
-        effects: roundvm_ami_prune::EFFECTS,
-        runners: &[(roundvm_ami_prune::OBSERVE, |e, _, _| roundvm_ami_prune::observe(&e.world.run_dir)), (roundvm_ami_prune::DEREGISTER, |_, _, s| roundvm_ami_prune::deregister(&s.input)), (roundvm_ami_prune::DELETE_SNAPSHOT, |_, _, s| roundvm_ami_prune::delete_snapshots(&s.input))],
-        keys: &[roundvm_ami_prune::KEYS],
-        build: build::<RoundvmAmiPrune>,
     },
     Task {
         name: roundvm_section::NAME,

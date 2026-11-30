@@ -208,4 +208,6 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "suites_priority", bead: "sp-v0i903.1" },
     RetiredKey { key: "suites_stale", bead: "sp-v0i903.1" },
     RetiredKey { key: "suites_state", bead: "sp-v0i903.1" },
+    RetiredKey { key: "runtime_roundvm_ami_prune_calendar", bead: "sp-em4e1g" },
+    RetiredKey { key: "runtime_roundvm_ami_prune_jitter_secs", bead: "sp-em4e1g" },
 ];
