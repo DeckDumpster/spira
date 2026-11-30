@@ -5,7 +5,7 @@
 //! but `now`, which the caller passes in.
 
 use crate::lcview::{
-    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, DwellRow, EdgeRow, GraphEdge, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, TAIL_BYTES,
+    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, ConciergeArchive, DwellRow, EdgeRow, GraphEdge, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
 };
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
@@ -387,6 +387,38 @@ fn gather_config(env: &Env, s: &mut Snapshot) {
     }
 }
 
+fn mtime_secs(path: &Path) -> Option<i64> {
+    let m = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+/// The probe's ages and countdowns count from when it wrote the file, not from this gather: a
+/// collector that stopped writing must age, and an unchanged file must not change the document.
+fn gather_cockpit_env(run: &Path, now: i64, s: &mut Snapshot) {
+    let path = run.join("cockpit.env");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let kv = crate::health::model::Snapshot::parse(&text);
+    s.inflight = crate::lcview::Inflight::from_cockpit_env(&kv);
+    s.week = Week::from_cockpit_env(&kv, mtime_secs(&path).map_or(now, |m| m.min(now)));
+}
+
+fn concierge_archive(run: &Path) -> Option<ConciergeArchive> {
+    let record = std::fs::read_to_string(run.join("concierge-session")).ok()?;
+    let session = record.lines().next()?.trim();
+    if !ctx_meter::status::valid_session(session) {
+        return None;
+    }
+    let a = ctx_meter::archivist(run, session, 0);
+    Some(ConciergeArchive {
+        session: session.into(),
+        state: a.name,
+        items_filed: a.filed,
+        retry_at: a.retry_at,
+        state_mtime: mtime_secs(&run.join("archivist").join(format!("{session}.state"))),
+        sweep_skipped: a.sweep_skipped,
+    })
+}
+
 fn finish(s: &mut Snapshot, started: std::time::Instant) {
     s.failed = s.errors.iter().chain(s.store_errors.iter()).cloned().collect();
     s.gather_ms = started.elapsed().as_millis() as u64;
@@ -430,7 +462,8 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             s.tails.insert(r.id.clone(), t);
         }
     }
-    s.inflight = std::fs::read_to_string(env.run_dir.join("cockpit.env")).map(|t| crate::lcview::Inflight::from_cockpit_env(&t)).unwrap_or_default();
+    gather_cockpit_env(env.run_dir, now, &mut s);
+    s.concierge = concierge_archive(env.run_dir);
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
     if let Some(l) = &last {
@@ -649,6 +682,41 @@ mod tests {
         let sent = store.0.lock().unwrap().clone();
         assert!(!sent[loaded..].iter().any(|a| a.starts_with("list --live") || a.starts_with("list --batches")), "{sent:?}");
         assert!(sent.iter().any(|a| a.starts_with("watch ") && a.contains("--wait-ms 30000")), "{sent:?}");
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(ti3ths7)]
+    #[test]
+    fn one_gather_fills_the_week_and_the_concierge_archive_from_the_files_the_runtime_keeps() {
+        let dir = testkit::TempDir::new("lcgather-week");
+        let sid = "9b7aad88-226b-438c-ad5f-30931fe977ca";
+        let lc = answered;
+        let read = |dir: &Path| {
+            let mut held = Held::default();
+            gather_fast(&env(dir, &lc), 2_000_000_000, &mut held);
+            held.fast.unwrap()
+        };
+        let none = read(dir.path());
+        assert_eq!((none.week, none.concierge), (Week::default(), None));
+
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_999_999_000)).unwrap();
+        };
+        write("cockpit.env", "SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='8970'\nSP_RATELIM_AGE='0'\n");
+        write("concierge-session", &format!("{sid}\n/brain\n"));
+        write(&format!("archivist/{sid}.state"), "state=safe\nitems_filed=3\nat_turn=4\n");
+        let both = read(dir.path());
+        let written = 1_999_999_000;
+        assert_eq!(both.week, Week { pct: Some(13), full: crate::lcview::FullAt::At(written + 100_630), resets_at: Some(written + 8_970 * 60), observed_at: Some(written) }, "counted from the probe's write, not from the gather");
+        let want = ConciergeArchive { session: sid.into(), state: "safe".into(), items_filed: "3".into(), retry_at: 0, state_mtime: Some(written), sweep_skipped: false };
+        assert_eq!(both.concierge, Some(want));
+
+        std::fs::remove_file(dir.path().join(format!("archivist/{sid}.state"))).unwrap();
+        let unarchived = read(dir.path()).concierge.unwrap();
+        assert_eq!((unarchived.state.as_str(), unarchived.state_mtime), ("none", None));
     }
 
     #[test_id(t3z239u)]

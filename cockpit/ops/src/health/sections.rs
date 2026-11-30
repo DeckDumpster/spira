@@ -300,7 +300,7 @@ pub struct TokensExtra<'a> {
     pub tok_win_spark: &'a str,
 }
 
-const RATELIM_STALE_SECS: i64 = 900;
+pub(crate) const RATELIM_STALE_SECS: i64 = 900;
 
 pub fn tokens_section(snap: &Snapshot, cols: i64, extra: &TokensExtra) -> Vec<String> {
     let mut out = Vec::new();

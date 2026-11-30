@@ -24,12 +24,61 @@ pub struct Inflight {
 }
 
 impl Inflight {
-    pub fn from_cockpit_env(content: &str) -> Inflight {
-        let snap = crate::health::model::Snapshot::parse(content);
+    pub fn from_cockpit_env(snap: &crate::health::model::Snapshot) -> Inflight {
         let seg = snap.get("SP_INFLIGHT_SEG").unwrap_or("").to_string();
         let rows = (0..).map_while(|i| snap.get(&format!("SP_INFLIGHT_ROW{i}")).filter(|s| !s.is_empty())).map(String::from).collect();
         Inflight { seg, rows }
     }
+}
+
+/// When the 7-day window fills at the current burn rate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FullAt {
+    At(i64),
+    Full,
+    NotBeforeReset,
+    #[default]
+    Unknown,
+}
+
+/// The account's 7-day window as the collector's rate-limit probe published it; every unread
+/// field is unknown, never zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Week {
+    pub pct: Option<i64>,
+    pub full: FullAt,
+    pub resets_at: Option<i64>,
+    pub observed_at: Option<i64>,
+}
+
+impl Week {
+    /// `content`'s `SP_RATELIM_*` ages and countdowns, made absolute against `written_at`.
+    pub fn from_cockpit_env(env: &crate::health::model::Snapshot, written_at: i64) -> Week {
+        let n = |key: &str| env.get(key).and_then(|v| v.parse::<i64>().ok());
+        Week {
+            pct: n("SP_RATELIM_7D_PCT"),
+            full: match (env.get("SP_RATELIM_7D_ETA"), n("SP_RATELIM_7D_ETA")) {
+                (Some("-"), _) => FullAt::NotBeforeReset,
+                (_, Some(0)) => FullAt::Full,
+                (_, Some(secs)) => FullAt::At(written_at + secs),
+                _ => FullAt::Unknown,
+            },
+            resets_at: n("SP_RATELIM_7D_MIN").map(|m| written_at + m * 60),
+            observed_at: n("SP_RATELIM_AGE").map(|a| written_at - a),
+        }
+    }
+}
+
+/// What the archivist's state file says about the Concierge's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConciergeArchive {
+    pub session: String,
+    pub state: String,
+    pub items_filed: String,
+    /// 0 when no retry is scheduled.
+    pub retry_at: i64,
+    pub state_mtime: Option<i64>,
+    pub sweep_skipped: bool,
 }
 
 /// One lifecycle row, as `spira-lc list` prints it.
@@ -568,6 +617,11 @@ pub struct Snapshot {
     pub epics: Vec<EpicRow>,
     #[serde(default)]
     pub inflight: Inflight,
+    #[serde(default)]
+    pub week: Week,
+    /// `None` when the Concierge's session record could not be read.
+    #[serde(default)]
+    pub concierge: Option<ConciergeArchive>,
 }
 
 /// A source that failed this pass keeps its last good read instead of drawing an empty
@@ -1071,6 +1125,8 @@ pub struct View {
     /// Open epics, as the server rolled them up, ordered by repo then name.
     pub epics: Vec<EpicRow>,
     pub inflight: Inflight,
+    pub week: Week,
+    pub concierge: Option<ConciergeArchive>,
 }
 
 const CHAIN: [&str; 7] = ["OPEN", "READY", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "LANDED"];
@@ -1582,6 +1638,8 @@ pub fn view(s: &Snapshot) -> View {
         base: s.base.clone(),
         epics: s.epics.clone(),
         inflight: s.inflight.clone(),
+        week: s.week.clone(),
+        concierge: s.concierge.clone(),
         ..Default::default()
     };
     v.flow = vec![
