@@ -182,6 +182,8 @@ struct HeldTests {
 }
 
 /// The held summary while it is fresh and no result has arrived since its read, else a new one.
+/// "Arrived" goes by event time: a record searchable only after a read that is later than its
+/// stamp waits for a newer one, or for the hourly read.
 /// The entry leaves the cache first, so a failed read of either kind holds nothing.
 fn test_summary(logs: Option<&str>, now: u64) -> Option<Summary> {
     let url = logs?;
@@ -386,6 +388,22 @@ mod tests {
         let url = fake.url();
         assert_ne!(tests_row_at(Some(&url), NOW), "?");
         assert_eq!(tests_row_at(Some(&url), NOW + 60), "?");
+        let sent = fake.queries().len();
+        assert_ne!(tests_row_at(Some(&url), NOW + 120), "?");
+        let third = fake.queries().split_off(sent);
+        assert_eq!((full_queries(&third), third.len()), ((1, 1), 2), "{third:?}");
+    }
+
+    #[test_id(t4ayxr7)]
+    #[test]
+    fn a_refused_full_read_is_a_question_mark_and_drops_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 200, body: "{\"_msg\":\"test.result\"}\n".into(), hang: false });
+        let url = fake.url();
+        assert_ne!(tests_row_at(Some(&url), NOW), "?");
+        fake.reanswer("count_uniq", Script { status: 500, body: "down".into(), hang: false });
+        assert_eq!(tests_row_at(Some(&url), NOW + 60), "?");
+        fake.reanswer("count_uniq", Script { status: 200, body: COUNTS.into(), hang: false });
         let sent = fake.queries().len();
         assert_ne!(tests_row_at(Some(&url), NOW + 120), "?");
         let third = fake.queries().split_off(sent);
