@@ -1,6 +1,7 @@
 //! The content door's reads: plain SQL against the beads database, never a `bd` process.
-//! Every read verb is one query (or the few that fill a row's labels and edges); filters are
-//! WHERE clauses and nothing is selected or filtered here.
+//! A read verb is one query, plus the few that fill a row's labels and edges or name the ids a
+//! list selects by. Filters are WHERE clauses and nothing is filtered here; only a list read in
+//! chunks is ordered and limited again, over its merged rows.
 //!
 //! The rows are this server's own shape, [`Bead`]: one typed row per bead, labels and
 //! dependency edges as arrays. It is not `bd`'s JSON and is not kept equal to it.
