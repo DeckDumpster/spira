@@ -695,8 +695,9 @@ pub fn split_not_active(not_active: &[String], in_testenv: bool, instance: &str)
 
 /// A metrics unit reads ready only after podman has pulled its image and started the container,
 /// bounded by its own `TimeoutStartSec`. A crash loop reads `auto-restart`, never `start`.
-pub fn still_starting(systemctl: &dyn Systemctl, units: &[String]) -> Vec<String> {
-    units.iter().filter(|u| u.starts_with("spira-metrics-") && systemctl.sub_state(u) == "start").cloned().collect()
+pub fn still_starting(systemctl: &dyn Systemctl, units: &[String], instance: &str) -> Vec<String> {
+    let pulls: Vec<String> = ["vm", "logs", "collector", "grafana"].iter().map(|part| inst_name(&format!("spira-metrics-{part}.service"), instance)).collect();
+    units.iter().filter(|u| pulls.contains(u) && systemctl.sub_state(u) == "start").cloned().collect()
 }
 
 #[allow(dead_code)]
@@ -1545,6 +1546,6 @@ mod still_starting_tests {
         for (u, sub) in units.iter().zip(["start", "auto-restart", "start"]) {
             sc.sub_states.borrow_mut().insert(u.clone(), sub.into());
         }
-        assert_eq!(still_starting(&sc, &units), vec![units[0].clone()]);
+        assert_eq!(still_starting(&sc, &units, "prod"), vec![units[0].clone()]);
     }
 }

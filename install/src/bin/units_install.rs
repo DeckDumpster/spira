@@ -432,7 +432,7 @@ fn run_main() -> ExitCode {
             std::thread::sleep(std::time::Duration::from_secs(1));
             not_active = inactive(&candidates);
         }
-        let starting = install_units::still_starting(&systemctl, &not_active);
+        let starting = install_units::still_starting(&systemctl, &not_active, &instance);
         for u in &starting {
             println!("install: {u} is still starting (an image pull runs before it reads ready)");
         }
