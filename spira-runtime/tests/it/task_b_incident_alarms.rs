@@ -30,7 +30,7 @@ fn pass(at_ms: u64, no_lever: &[&str], binding: Option<&str>) -> serde_json::Val
 /// back finds its status unchanged.
 fn alarms_section(now_ms: u64) -> serde_json::Value {
     let dm = DeadMan::Fresh { age_secs: 30 };
-    let (status, _) = ap::status_of(None, None, &dm, &AttemptReading::default(), None, now_ms / 1000);
+    let (status, _) = ap::status_of(None, &dm, &AttemptReading::default(), None, now_ms / 1000);
     let mut body = ap::section_body(&status, now_ms / 1000);
     body["metadata"]["resourceVersion"] = serde_json::json!("7");
     serde_json::json!({ "section": body, "freshness": { "state": "Fresh" } })

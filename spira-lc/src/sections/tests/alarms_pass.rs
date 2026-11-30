@@ -338,3 +338,20 @@ fn the_probe_proves_the_primary_path_alone_and_its_health_reads_the_latest_probe
     assert!(!w.mail_root().exists(), "a probe never falls back");
     assert!(ap::probe_health(&run_dir, now(), 7200).unwrap_err().contains("failed"));
 }
+
+#[test_id(tu7l96u)]
+#[test]
+fn two_idle_passes_a_target_latency_apart_commit_one_revision_though_the_reconciler_pass_has_aged() {
+    let r = rig();
+    let w = World::new("alarms-idle", Some("sp-ask"));
+    put_record(&r, &record(1, r.clock.now_ms()));
+    ap::knob_init(&Dispatch(&r)).unwrap();
+    r.clock.advance(MIN);
+    let head = r.head();
+    assert!(w.pass(&r).published);
+    r.clock.advance(5 * MIN);
+    w.pass(&r);
+    assert_eq!(r.head(), head + 1, "the store's head moved once");
+    let status = &alarms_section(&r)["section"]["status"];
+    assert!(status.get("pass_age_secs").is_none(), "{status}");
+}
