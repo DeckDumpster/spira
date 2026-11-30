@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn the_scope_names_every_registered_repo_and_asks_each_for_its_open_rounds() {
         let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
-        let reg = crate::repos::Registry::new(Some("spira | /a | push\ncubby | /b | push\ncubby | /b | push\n"), &env, Path::new("/h"));
+        let reg = crate::repos::Registry::new(Some("spira | a | push\ncubby | b | push\ncubby | b | push\n"), &env, Path::new("harness"));
         let mut asked = Vec::new();
         let s = RoundsScope::read(&reg, &mut |r| {
             asked.push(r.to_string());
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(asked, ["cubby", "spira"]);
         assert_eq!(s.home, "spira");
         assert_eq!(s.repos["cubby"], Ok(vec!["cubby-open".to_string()]));
-        let unmapped = RoundsScope::read(&crate::repos::Registry::new(None, &env, Path::new("/h")), &mut |_| Ok(Vec::new()));
+        let unmapped = RoundsScope::read(&crate::repos::Registry::new(None, &env, Path::new("harness")), &mut |_| Ok(Vec::new()));
         assert!(unmapped.repos.is_empty());
     }
 

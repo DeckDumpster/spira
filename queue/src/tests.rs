@@ -371,7 +371,7 @@ impl Lib for FLib {
     }
     fn registry(&self) -> spira_config::repos::Registry {
         let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
-        spira_config::repos::Registry::new(Some(self.registry_rows), &env, std::path::Path::new("/nonexistent"))
+        spira_config::repos::Registry::new(Some(self.registry_rows), &env, std::path::Path::new("harness"))
     }
     fn toml_path(&self) -> Option<PathBuf> {
         self.toml.clone()
@@ -2130,7 +2130,7 @@ impl T {
             note_not_filed: RefCell::default(),
             dead_beads: RefCell::new(Vec::new()),
             pf_rc: Cell::new(0),
-            registry_rows: "spira | /nonexistent/spira | queue.local\ncubby | /nonexistent/cubby | queue.local\n",
+            registry_rows: "spira | repos/spira | queue.local\ncubby | repos/cubby | queue.local\n",
             repos: RefCell::new(Ok(vec!["spira".into()])),
             by_name: RefCell::default(),
             close_fail: Cell::new(false),
