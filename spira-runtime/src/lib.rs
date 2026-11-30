@@ -15,6 +15,7 @@ pub mod margin_mail;
 pub mod modes;
 pub mod notify;
 pub mod pr_topics;
+pub mod resident_topics;
 pub mod repin;
 pub mod reconcile_host;
 pub mod settings;
@@ -253,6 +254,8 @@ pub struct Effects {
     /// pr-notify's publisher, built at its first use; `None` when the configuration names no
     /// broker.
     pub pr_topics: OnceLock<Option<pr_topics::PrTopics>>,
+    /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as `pr_topics` is.
+    pub issue_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<watch_topics::WatchTopics>>,
@@ -290,6 +293,11 @@ impl Effects {
     fn pr_topics(&self) -> Option<&pr_topics::PrTopics> {
         let build = || spira_pub::Publisher::new("pr-notify").inspect_err(|e| eprintln!("pr-notify: nothing will be published: {e}")).ok().map(pr_topics::PrTopics::new);
         self.pr_topics.get_or_init(build).as_ref()
+    }
+
+    pub(crate) fn issue_publish(&self, input: &str) -> Result<String, String> {
+        let build = || spira_pub::Publisher::new("intake.gh").inspect_err(|e| eprintln!("intake.gh: nothing will be published: {e}")).ok().map(resident_topics::ResidentTopics::new);
+        self.issue_topics.get_or_init(build).as_ref().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
     }
 
     /// Puts `alarm/<key>` on the broker, answering the keys whose clear it took.

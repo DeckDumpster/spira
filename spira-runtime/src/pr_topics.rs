@@ -3,34 +3,20 @@
 //! with every publish since on top.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 
-use spira_pub::{Class, Publisher};
+use spira_pub::Publisher;
 
-use crate::watchers::pr_notify::{carried_topics, Carry, Topics};
+use crate::resident_topics::ResidentTopics;
+use crate::watchers::pr_notify::{carried_topics, Carry};
 
 pub struct PrTopics {
-    publisher: Publisher,
-    held: Arc<Mutex<Topics>>,
+    topics: ResidentTopics,
     asked_to_connect: AtomicBool,
-}
-
-fn lock(m: &Mutex<Topics>) -> MutexGuard<'_, Topics> {
-    m.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: taken only by effects on the pool and the publisher thread
 }
 
 impl PrTopics {
     pub fn new(publisher: Publisher) -> PrTopics {
-        let held = Arc::new(Mutex::new(Topics::new()));
-        let republish = held.clone();
-        publisher.resident();
-        publisher.on_connect(move |again| {
-            for (topic, payload) in lock(&republish).iter() {
-                // A refusal is the publisher's to log; nothing here can mend it.
-                let _ = again.publish(Class::State, topic, payload);
-            }
-        });
-        PrTopics { publisher, held, asked_to_connect: AtomicBool::new(false) }
+        PrTopics { topics: ResidentTopics::new(publisher), asked_to_connect: AtomicBool::new(false) }
     }
 
     /// Takes the carried state an observe was asked with. The first call that has any connects,
@@ -39,26 +25,19 @@ impl PrTopics {
         let Ok(carry) = serde_json::from_str::<Carry>(carry) else { return };
         let tracked = carried_topics(&carry);
         let any = !tracked.is_empty();
-        *lock(&self.held) = tracked;
+        self.topics.hold(tracked);
         if any && !self.asked_to_connect.swap(true, Ordering::SeqCst) {
-            // A failure is logged by the publisher.
-            let _ = self.publisher.connect();
+            self.topics.connect();
         }
     }
 
-    /// Publishes the topics in `input`. A broker that cannot be reached is logged by the
-    /// publisher and is not the effect's failure: the state goes out on reconnect.
+    /// As [`ResidentTopics::publish`].
     pub fn publish(&self, input: &str) -> Result<String, String> {
-        let topics: Topics = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let sent = topics.iter().filter(|(topic, payload)| self.publisher.publish(Class::State, topic, payload).is_ok()).count();
-        let total = topics.len();
-        // Held only after the publishes: the connect hook takes this lock while they wait.
-        lock(&self.held).extend(topics);
-        Ok(format!("published {sent} of {total} topic(s)"))
+        self.topics.publish(input)
     }
 
     /// Waits for the broker to take what is queued.
     pub fn flush(&self, deadline: std::time::Duration) -> Result<(), String> {
-        self.publisher.flush(deadline).map_err(|e| e.to_string())
+        self.topics.flush(deadline)
     }
 }

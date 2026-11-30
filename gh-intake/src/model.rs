@@ -208,6 +208,14 @@ pub fn last_reopen(events_body: &[u8]) -> Result<Option<ReopenEvent>, String> {
     Ok(reopen)
 }
 
+/// From an issue's events, oldest first: the `commit_id` of the last `closed` one, empty when it
+/// names none or there is no such event.
+pub fn last_close_commit(events_body: &[u8]) -> Result<String, String> {
+    let events = list(events_body)?;
+    let last = events.iter().rev().find(|ev| text_at(ev, &["event"]) == "closed");
+    Ok(last.map_or("", |ev| text_at(ev, &["commit_id"])).to_string())
+}
+
 /// One issue comment: (login, time as GitHub wrote it, text).
 pub type Comment = (String, String, String);
 

@@ -1,7 +1,7 @@
 //! The triage engine, over the ports in `ports.rs`. One function, `run()`, walks exactly
 //! the sequence gh-intake.sh's bottom half did: resolve the repo, page GitHub's issues, triage each one, and check the post-condition.
 
-use crate::model::{association_trusted, comments_after, own_bot_acceptance, has_accept_label, last_accept_actor, last_reopen, page_len, parse_issues_page, permission_grants_access, Comment, GhIssue, ReopenEvent};
+use crate::model::{association_trusted, comments_after, own_bot_acceptance, has_accept_label, last_accept_actor, last_close_commit, last_reopen, page_len, parse_issues_page, permission_grants_access, Comment, GhIssue, ReopenEvent};
 use crate::ports::{Bd, Http, Lifecycle, Mail, Repo, Seen, Stamp};
 use crate::store::{shown_labels, KnownRef};
 use lifecycle::bead::BeadState;
@@ -611,6 +611,11 @@ fn issue_pages(http: &dyn Http, api: &str, slug: &str, n: u64, what: &str) -> Re
 /// Issue `n`'s last reopen. `Err` is no answer, which is not "never reopened".
 pub fn reopen_event_of(http: &dyn Http, api: &str, slug: &str, n: u64) -> Result<Option<ReopenEvent>, String> {
     last_reopen(&issue_pages(http, api, slug, n, "events")?)
+}
+
+/// The commit that last closed issue `n`, empty when none did.
+pub fn closer_of(http: &dyn Http, api: &str, slug: &str, n: u64) -> Result<String, String> {
+    last_close_commit(&issue_pages(http, api, slug, n, "events")?)
 }
 
 /// The comments on issue `n` created after `since`.

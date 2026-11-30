@@ -18,7 +18,9 @@
 //! and the trust answers GitHub gave inside the probe (`spira:accept` actor, org membership,
 //! collaborator permission, the hidden-membership 404), so `decide` makes no calls. For a reopened
 //! issue it also reads the lifecycle row (`show`) of each bead carrying the ref and, once all are
-//! terminal, the issue's events, the reopen actor's access and the comments since the close.
+//! terminal, the issue's events, the reopen actor's access and the comments since the close. For
+//! each carried-open number a good read lacks, at most 30 a probe, it reads the issue, its events
+//! and the closing commit's pull requests; none of these is made while the open set holds.
 //!
 //! # Decide
 //!
@@ -32,7 +34,11 @@
 //! each, the reopen actor's access decides between a `file_work` naming those beads and an
 //! untrusted record. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
 //! and is asked for again each tick it stays open, with no second digest.
-//! Carried state is `intake.gh.state { seen, filing, digested, refused, last_ok_hour }`. Fixtures port
+//! Beside that, each good read moves the slug's `open` set to its page: a number entering it is
+//! `OPEN` or `REOPENED`, one leaving it `CLOSED` once the probe answers for it (until then it
+//! stays), or silently dropped when GitHub no longer has it. A slug's first read publishes
+//! nothing.
+//! Carried state is `intake.gh.state { seen, filing, digested, refused, last_ok_hour, open }`. Fixtures port
 //! `gh-intake/src/tests.rs` (13 cases) and `spira/test-gh-intake.sh`.
 //!
 //! # Act
@@ -46,6 +52,7 @@
 //! | `intake.gh.close_promoted` | store | 30 s | `<untrusted-id>` | a non-open bead; closes through `lifecycle_row::close` |
 //! | `intake.gh.digest` | store (operator mail) | 30 s | `<slug>/<sorted new numbers>` | an empty list |
 //! | `intake.gh.unverifiable` | store (operator mail) | 30 s | `<slug>/<login>` | a repeat login in one pass |
+//! | `intake.gh.publish` | host (broker) | 30 s | `intake.gh:publish:<now>:<hash of input>` | an unreadable input |
 //!
 //! The post-check (`work bead(s) carry no <scope> label`) is the next tick's observe.
 //!
@@ -58,11 +65,14 @@
 //! held on `watch/intake.gh/<bead repo>`, naming each refused ref and the first refusal's text,
 //! from the next pass until the store shows the ref or the issue is no longer open.
 //!
+//! Each issue's transition is retained on `issue/<bead repo>/<number>` as `{state, reason,
+//! commit, pr, at}`, published as the resident `intake.gh`, whoever filed the issue.
+//!
 //! # Silence
 //!
-//! An idle tick (no new issues, every number seen) emits only the probe, and no
-//! `intake.gh.state` when the `seen`, `filing` and `digested` sets and `last_ok` (carried at hour
-//! granularity) are unchanged.
+//! An idle tick (no new issues, every number seen, the open set unchanged) emits only the probe,
+//! and no `intake.gh.state` when the `seen`, `filing`, `digested` and `open` sets and `last_ok`
+//! (carried at hour granularity) are unchanged.
 //!
 //! # Replaces
 //!
@@ -82,6 +92,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{commands, Cycle, Transition};
+use crate::resident_topics::Topics;
 use crate::watch_topics::{self, Standing, Watched};
 use crate::watchers::{answered_spec, carried, WATCH_PUBLISH};
 use crate::Effects;
@@ -98,11 +109,16 @@ pub const NOTE_SEEN: &str = "intake.gh.note_seen";
 pub const CLOSE_PROMOTED: &str = "intake.gh.close_promoted";
 pub const DIGEST: &str = "intake.gh.digest";
 pub const UNVERIFIABLE: &str = "intake.gh.unverifiable";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CLOSE_PROMOTED, DIGEST, UNVERIFIABLE, WATCH_PUBLISH];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CLOSE_PROMOTED, DIGEST, UNVERIFIABLE, PUBLISH, WATCH_PUBLISH];
+
+pub const PUBLISH: &str = "intake.gh.publish";
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INTAKE_GH_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN", "SPIRA_METRICS_ENDPOINT"];
 
+/// The departed issues one probe asks about: a mass close must not run the probe past its
+/// deadline, which would leave the carry, and so all of intake, where it was.
+const CLOSED_LOOKUPS: usize = 30;
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const STORE_DEADLINE_MS: u64 = 120_000;
 const NOTE_DEADLINE_MS: u64 = 30_000;
@@ -186,6 +202,23 @@ pub struct Snapshot {
     pub contributor_hidden: Vec<(String, String, bool)>,
     #[serde(default)]
     pub reopens: Vec<Reopened>,
+    /// Carried-open numbers this read's pages lack, as far as GitHub answered for them.
+    #[serde(default)]
+    pub closed: Vec<Closed>,
+}
+
+/// An issue that left the open list: how it closed, or `gone` when GitHub no longer has it
+/// under that number (deleted or transferred).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    pub slug: String,
+    pub number: u64,
+    pub reason: String,
+    pub commit: String,
+    pub pr: Option<u64>,
+    pub at: u64,
+    #[serde(default)]
+    pub gone: bool,
 }
 
 /// `intake.gh.state`: per slug, `seen` holds the numbers settled (the first read's baseline, a
@@ -201,6 +234,9 @@ pub struct Carry {
     pub refused: BTreeMap<String, Refusal>,
     pub last_ok_hour: Option<u64>,
     pub watch: Watched,
+    /// Per slug, the open issue numbers of the last good page read.
+    #[serde(default)]
+    pub open: BTreeMap<String, Vec<u64>>,
 }
 
 /// Why a ref's work filing failed, as first heard, `at` ms.
@@ -309,6 +345,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
     let work: Vec<KnownRef> = snap.store.iter().filter(|k| k.ext_ref.starts_with("github:")).cloned().collect();
     let untrusted: Vec<KnownRef> = snap.store.iter().filter(|k| k.ext_ref.starts_with("github-untrusted:")).cloned().collect();
     next.refused.retain(|r, _| snap.targets.iter().any(|t| r.starts_with(&format!("github:{}#", t.slug))));
+    let mut changed = Topics::new();
     for t in &snap.targets {
         let issues = match snap.pages.get(&t.slug) {
             Some(Pages::Issues(list)) => list,
@@ -329,6 +366,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         next.last_ok_hour = Some(snap.now / HOUR_S);
         let mut open: Vec<&GhIssue> = issues.iter().filter(|i| !i.is_pr).collect();
         open.sort_by_key(|i| i.number);
+        follow_open(t, &open, snap, &mut next.open, &mut changed);
         let Some(skip) = next.seen.get(&t.slug).cloned() else {
             next.seen.insert(t.slug.clone(), open.iter().map(|i| i.number).collect());
             continue;
@@ -451,7 +489,37 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             next.digested.insert(t.slug.clone(), digested);
         }
     }
+    acts.extend(publication(&changed, snap.now));
     (next, acts, refused)
+}
+
+/// Moves a slug's carried open set to this page's, adding to `changed` each issue that entered
+/// or left it. A number that left stays until `snap.closed` answers for it.
+fn follow_open(t: &Target, page: &[&GhIssue], snap: &Snapshot, carried: &mut BTreeMap<String, Vec<u64>>, changed: &mut Topics) {
+    let mut open: Vec<u64> = page.iter().map(|i| i.number).collect();
+    if let Some(before) = carried.get(&t.slug) {
+        let mut say = |number: u64, state: &str, reason: &str, commit: &str, pr: Option<u64>, at: u64| {
+            changed.insert(format!("issue/{}/{number}", t.bead_repo), serde_json::json!({ "state": state, "reason": reason, "commit": commit, "pr": pr, "at": at }));
+        };
+        for issue in page.iter().filter(|i| !before.contains(&i.number)) {
+            let (state, reason) = if issue.reopened { ("REOPENED", "reopened") } else { ("OPEN", "") };
+            say(issue.number, state, reason, "", None, snap.now);
+        }
+        for &number in before.iter().filter(|n| !page.iter().any(|i| i.number == **n)) {
+            match snap.closed.iter().find(|c| c.slug == t.slug && c.number == number) {
+                None => open.push(number),
+                Some(c) if c.gone => {}
+                Some(c) => say(number, "CLOSED", &c.reason, &c.commit, c.pr, c.at),
+            }
+        }
+        open.sort_unstable();
+    }
+    carried.insert(t.slug.clone(), open);
+}
+
+fn publication(changed: &Topics, now: u64) -> Option<EffectSpec> {
+    let input = serde_json::to_string(changed).unwrap_or_default();
+    (!changed.is_empty()).then(|| EffectSpec::keyed(PUBLISH, format!("{NAME}:publish:{now}:{:016x}", fnv1a(&input)), input, NOTE_DEADLINE_MS))
 }
 
 /// The post-check `logic::ingest_repo` ran after filing, run on the next tick's snapshot: every
@@ -532,7 +600,7 @@ impl IntakeGh {
 
     /// A write's input with the pinned config beside the act, so its runner reads no config.
     fn pinned(&self, a: EffectSpec) -> EffectSpec {
-        if a.name == WATCH_PUBLISH {
+        if a.name == WATCH_PUBLISH || a.name == PUBLISH {
             return a;
         }
         let act: serde_json::Value = serde_json::from_str(&a.input).unwrap_or(serde_json::Value::Null);
@@ -540,7 +608,7 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch"), runtime::rows::Part::Map { name: "open", drop: &[] }];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
@@ -564,7 +632,7 @@ impl Handler for IntakeGh {
                 None => vec![],
             };
         }
-        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen }), NAME, &carry.watch.published);
+        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen, "open": carry.open }), NAME, &carry.watch.published);
         CYCLE.handle(self.interval_ms, view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             let (mut next, mut acts, refused) = decide(&carry, &snap);
@@ -630,6 +698,8 @@ struct ObserveInput {
     cfg: BTreeMap<String, String>,
     #[serde(default)]
     seen: BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
+    open: BTreeMap<String, Vec<u64>>,
 }
 
 /// The target `SPIRA_GH_INTAKE_REPO` names, if it names one.
@@ -650,7 +720,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let cfg = &input.cfg;
     let now = now_secs();
     let halted = e.world.run_dir.join("world.halted").exists();
-    let empty = Snapshot { halted, targets: vec![], store: vec![], now, pages: BTreeMap::new(), accept: vec![], contributor_hidden: vec![], reopens: vec![] };
+    let empty = Snapshot { halted, targets: vec![], store: vec![], now, pages: BTreeMap::new(), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
     if halted {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
     }
@@ -673,6 +743,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let api = Some(get(cfg, "SPIRA_GH_INTAKE_API")).filter(|a| !a.is_empty()).unwrap_or(gh::GITHUB_API).to_string();
     let http = gh_intake::real::RealHttp::from_broker();
     let (mut pages, mut accept, mut hidden, mut reopens) = (BTreeMap::new(), Vec::<Accept>::new(), Vec::new(), Vec::new());
+    let (mut closed, mut lookups) = (vec![], CLOSED_LOOKUPS);
     for t in &targets {
         match gh::fetch_open_issues(&http, &api, &t.slug) {
             Err(gh::Fetch::RateLimited) => {
@@ -684,6 +755,9 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
                 pages.insert(t.slug.clone(), Pages::Error(err));
             }
             Ok(issues) => {
+                if let Some(carried) = input.open.get(&t.slug) {
+                    closed.extend(closed_answers(&http, &api, &t.slug, carried, &issues, now, &mut lookups));
+                }
                 let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
                 let read = read_slug(&http, &api, &t.slug, issues, input.seen.get(&t.slug), &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
                 store.extend(read.store);
@@ -694,7 +768,62 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
             }
         }
     }
-    serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens }).map_err(|e| e.to_string())
+    serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens, closed }).map_err(|e| e.to_string())
+}
+
+/// What GitHub says of each number in `carried` that `issues` lacks, at most `budget` of them.
+/// One still open, or one GitHub would not answer for, is left out.
+fn closed_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, carried: &[u64], issues: &[gh_intake::model::GhIssue], now: u64, budget: &mut usize) -> Vec<Closed> {
+    let mut out = vec![];
+    for &number in carried.iter().filter(|n| !issues.iter().any(|i| i.number == **n)) {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        match closed_answer(http, api, slug, number, now) {
+            Ok(answer) => out.extend(answer),
+            Err(e) => eprintln!("{NAME}: {slug}#{number} is left for a later tick: {e}"),
+        }
+    }
+    out
+}
+
+/// `Ok(None)` is an issue still open.
+fn closed_answer(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, number: u64, now: u64) -> Result<Option<Closed>, String> {
+    let answer = Closed { slug: slug.to_string(), number, ..Closed::default() };
+    let gone = || Ok(Some(Closed { gone: true, ..answer.clone() }));
+    let (status, body) = http.get(&format!("{api}/repos/{slug}/issues/{number}"), 30)?;
+    match status {
+        200 => {}
+        404 | 410 => return gone(),
+        _ => return Err(format!("issue: HTTP {status}")),
+    }
+    let issue: serde_json::Value = serde_json::from_slice(&body).map_err(|e| format!("issue: not JSON: {e}"))?;
+    // A transfer can answer as a redirect the client follows to the issue's new number.
+    if issue["number"].as_u64().is_some_and(|n| n != number) {
+        return gone();
+    }
+    if issue["state"] != "closed" {
+        return Ok(None);
+    }
+    let commit = gh::closer_of(http, api, slug, number)?;
+    let pr = if commit.is_empty() { None } else { merging_pr(http, api, slug, &commit)? };
+    let reason = issue["state_reason"].as_str().unwrap_or("").to_string();
+    let at = issue["closed_at"].as_str().and_then(gh_intake::model::epoch).unwrap_or(now);
+    Ok(Some(Closed { reason, commit, pr, at, ..answer }))
+}
+
+/// The pull request whose merge made `commit`. A 404 or 422 is a commit this repository does not
+/// hold (another repository's closed the issue), which no later tick would answer differently.
+fn merging_pr(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, commit: &str) -> Result<Option<u64>, String> {
+    let (status, body) = http.get(&format!("{api}/repos/{slug}/commits/{commit}/pulls"), 30)?;
+    match status {
+        200 => {}
+        404 | 422 => return Ok(None),
+        _ => return Err(format!("commit pulls: HTTP {status}")),
+    }
+    let pulls: Vec<serde_json::Value> = serde_json::from_slice(&body).map_err(|e| format!("commit pulls: no list: {e}"))?;
+    Ok(pulls.iter().find(|p| p["merge_commit_sha"] == commit).and_then(|p| p["number"].as_u64()))
 }
 
 /// What the probe adds to the snapshot for one slug's open issues.
@@ -850,6 +979,11 @@ pub fn run_unverifiable(_: &Effects, _key: &str, s: &EffectSpec) -> Result<Strin
     mail(&p.cfg).send_operator_note(&subject, body.as_bytes()).then(|| subject.clone()).ok_or_else(|| format!("could not send: {subject}"))
 }
 
+/// `intake.gh.publish`: the issues that changed, each retained on its own topic.
+pub fn run_publish(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+    e.issue_publish(&s.input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,7 +1036,7 @@ mod tests {
         let store = known_for("acme/widgets", &list, Some(&vec![1]), &by_ref).unwrap();
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: false }).collect()))]);
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true }];
-        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens: vec![] };
+        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
         let carry = Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![1])]), ..Carry::default() };
         let (_, acts, _) = decide(&carry, &snap);
         assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [NOTE_SEEN]);
@@ -945,7 +1079,7 @@ mod tests {
         let list = vec![GhIssue { number: 7, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: false }];
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list))]);
         let accept = vec![Accept { slug: "acme/widgets".into(), number: 7, actor: None, has_access: true, hidden: false }];
-        let snap = Snapshot { halted: false, targets: vec![target], store: vec![], now: 0, pages, accept, contributor_hidden: vec![], reopens: vec![] };
+        let snap = Snapshot { halted: false, targets: vec![target], store: vec![], now: 0, pages, accept, contributor_hidden: vec![], reopens: vec![], closed: vec![] };
         let carry = Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![1])]), ..Carry::default() };
 
         let (next, acts, refused) = decide(&carry, &snap);
@@ -991,7 +1125,7 @@ mod tests {
         let reopens = vec![Reopened { slug: "acme/widgets".into(), number: 7, at: 500, at_text: "2026-01-02T03:04:05Z".into(), actor: "maintainer".into(), has_access, hidden: false, comments: vec![("reporter".into(), "2026-01-02T03:00:00Z".into(), "still broken".into())] }];
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true }];
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list))]);
-        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens };
+        let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens, closed: vec![] };
         (Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![7])]), ..Carry::default() }, snap)
     }
 
@@ -1210,7 +1344,7 @@ mod tests {
         let read = read_slug(&http, "https://api.example", "acme/widgets", issues, Some(&seen), &by_ref, &lc).unwrap();
 
         let (carry, base) = reopened_world(vec![], true);
-        let snap = Snapshot { store: read.store, accept: read.accept, contributor_hidden: read.contributor_hidden, reopens: read.reopens, pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(read.issues))]), ..base };
+        let snap = Snapshot { store: read.store, accept: read.accept, contributor_hidden: read.contributor_hidden, reopens: read.reopens, closed: vec![], pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(read.issues))]), ..base };
         let (_, acts, _) = decide(&carry, &snap);
         assert_eq!(kinds(&acts), [FILE_WORK]);
         assert_eq!(act_of::<Filing>(&acts[0]).reopen_of, ["sp-a"]);
@@ -1235,6 +1369,221 @@ mod tests {
         let why = got.expect_err("a second bead for the same reopen");
         assert!(why.contains("sp-new") && why.contains("refusing"), "{why}");
     }
+
+    const SHA: &str = "32167012aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn page_of(numbers: &[(u64, bool)]) -> Pages {
+        Pages::Issues(numbers.iter().map(|(n, reopened)| GhIssue { number: *n, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: *reopened }).collect())
+    }
+
+    fn tick(pages: Pages, closed: Vec<Closed>) -> Snapshot {
+        let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true }];
+        Snapshot { halted: false, targets, store: vec![], now: 1_000, pages: BTreeMap::from([("acme/widgets".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed }
+    }
+
+    /// A carry that has seen every number used here, so only the topics have anything to say.
+    fn holding_open(open: &[u64]) -> Carry {
+        Carry { seen: BTreeMap::from([("acme/widgets".to_string(), vec![7, 9, 11, 12])]), open: BTreeMap::from([("acme/widgets".to_string(), open.to_vec())]), ..Carry::default() }
+    }
+
+    fn closed_seven() -> Closed {
+        Closed { slug: "acme/widgets".into(), number: 7, reason: "completed".into(), commit: SHA.into(), pr: Some(681), at: 900, gone: false }
+    }
+
+    fn published(acts: &[EffectSpec]) -> Vec<serde_json::Value> {
+        acts.iter().filter(|a| a.name == PUBLISH).map(act_of).collect()
+    }
+
+    #[test_id(tf1dd1g)]
+    #[test]
+    fn an_issue_that_closed_opened_or_reopened_is_published_once_on_its_own_topic() {
+        let (next, acts, _) = decide(&holding_open(&[7, 9]), &tick(page_of(&[(9, false), (11, false), (12, true)]), vec![closed_seven()]));
+
+        let value = |state: &str, reason: &str, commit: &str, pr: Option<u64>, at: u64| serde_json::json!({ "state": state, "reason": reason, "commit": commit, "pr": pr, "at": at });
+        let want = serde_json::json!({
+            "issue/r/7": value("CLOSED", "completed", SHA, Some(681), 900),
+            "issue/r/11": value("OPEN", "", "", None, 1_000),
+            "issue/r/12": value("REOPENED", "reopened", "", None, 1_000),
+        });
+        assert_eq!(published(&acts), [want]);
+        let spec = acts.iter().find(|a| a.name == PUBLISH).unwrap();
+        assert_eq!(spec.key, format!("intake.gh:publish:1000:{:016x}", fnv1a(&spec.input)));
+        assert_eq!(next.open["acme/widgets"], [9, 11, 12]);
+    }
+
+    #[test_id(tqh97x8)]
+    #[test]
+    fn an_unchanged_open_set_publishes_nothing_and_changes_no_state() {
+        let page = || tick(page_of(&[(9, false), (11, false)]), vec![]);
+        let (first, acts, _) = decide(&holding_open(&[9]), &page());
+        assert_eq!(published(&acts).len(), 1);
+
+        let (second, acts, _) = decide(&first, &page());
+
+        assert!(published(&acts).is_empty(), "{:?}", kinds(&acts));
+        assert_eq!(second, first);
+    }
+
+    #[test_id(t20kcbq)]
+    #[test]
+    fn the_first_read_of_a_slug_records_its_open_set_and_publishes_nothing() {
+        let (next, acts, _) = decide(&Carry::default(), &tick(page_of(&[(12, true), (9, false)]), vec![closed_seven()]));
+
+        assert_eq!(next.open.get("acme/widgets"), Some(&vec![9, 12]));
+        assert!(published(&acts).is_empty(), "{:?}", kinds(&acts));
+    }
+
+    #[test_id(tjvb3in)]
+    #[test]
+    fn a_read_that_got_no_pages_leaves_the_open_set_alone() {
+        for pages in [Pages::Error("502".into()), Pages::RateLimited { reset: 0 }] {
+            let (next, acts, _) = decide(&holding_open(&[7, 9]), &tick(pages.clone(), vec![closed_seven()]));
+
+            assert_eq!(next.open.get("acme/widgets"), Some(&vec![7, 9]), "{pages:?}");
+            assert!(published(&acts).is_empty(), "{pages:?}");
+        }
+    }
+
+    #[test_id(t57jkyh)]
+    #[test]
+    fn an_issue_github_has_not_answered_for_stays_open_until_it_does() {
+        let (waiting, acts, _) = decide(&holding_open(&[7, 9]), &tick(page_of(&[(9, false)]), vec![]));
+        assert_eq!(waiting.open.get("acme/widgets"), Some(&vec![7, 9]));
+        assert!(published(&acts).is_empty(), "{:?}", kinds(&acts));
+
+        let (answered, acts, _) = decide(&waiting, &tick(page_of(&[(9, false)]), vec![closed_seven()]));
+
+        assert_eq!(published(&acts)[0]["issue/r/7"]["state"], "CLOSED");
+        assert_eq!(answered.open["acme/widgets"], [9]);
+    }
+
+    #[test_id(tfzbdrj)]
+    #[test]
+    fn an_issue_github_no_longer_has_leaves_the_open_set_unpublished() {
+        let gone = Closed { slug: "acme/widgets".into(), number: 7, gone: true, ..Closed::default() };
+
+        let (next, acts, _) = decide(&holding_open(&[7, 9]), &tick(page_of(&[(9, false)]), vec![gone]));
+
+        assert_eq!(next.open.get("acme/widgets"), Some(&vec![9]));
+        assert!(published(&acts).is_empty(), "{:?}", kinds(&acts));
+    }
+
+    #[test_id(tykj6ks)]
+    #[test]
+    fn a_carry_written_before_the_open_set_loads_and_baselines() {
+        let old: Carry = serde_json::from_str(r#"{"seen":{"acme/widgets":[7]},"filing":{},"digested":{},"refused":{},"last_ok_hour":1}"#).unwrap();
+        assert!(old.open.is_empty());
+
+        let (next, acts, _) = decide(&old, &tick(page_of(&[(9, false)]), vec![]));
+
+        assert_eq!(next.open.get("acme/widgets"), Some(&vec![9]));
+        assert!(published(&acts).is_empty(), "{:?}", kinds(&acts));
+    }
+
+    /// Answers from its table and remembers every URL asked for.
+    struct Asked(Fake, std::cell::RefCell<Vec<String>>);
+    impl Http for Asked {
+        fn get(&self, url: &str, t: u64) -> Result<(u16, Vec<u8>), String> {
+            self.1.borrow_mut().push(url.to_string());
+            self.0.get(url, t)
+        }
+    }
+
+    const API: &str = "https://api.example";
+
+    fn issue_url(n: u64) -> String {
+        format!("{API}/repos/acme/widgets/issues/{n}")
+    }
+
+    fn events_url(n: u64) -> String {
+        format!("{}/events?per_page=100&page=1", issue_url(n))
+    }
+
+    fn pulls_url() -> String {
+        format!("{API}/repos/acme/widgets/commits/{SHA}/pulls")
+    }
+
+    fn github_closed_seven() -> Asked {
+        let page = |body: String| (200, body.into_bytes());
+        Asked(Fake(HashMap::from([
+            (issue_url(7), page(r#"{"number":7,"state":"closed","state_reason":"completed","closed_at":"1970-01-01T00:15:00Z"}"#.into())),
+            (events_url(7), page(format!(r#"[{{"event":"closed","commit_id":"{SHA}"}}]"#))),
+            (pulls_url(), page(format!(r#"[{{"number":600,"merge_commit_sha":"other"}},{{"number":681,"merge_commit_sha":"{SHA}"}}]"#))),
+        ])), Default::default())
+    }
+
+    fn answers(http: &Asked, carried: &[u64], page: &[u64]) -> Vec<Closed> {
+        let issues: Vec<_> = page.iter().map(|n| issue(*n)).collect();
+        closed_answers(http, API, "acme/widgets", carried, &issues, 2_000, &mut { CLOSED_LOOKUPS })
+    }
+
+    #[test_id(t96dpbq)]
+    #[test]
+    fn a_number_that_left_the_page_is_asked_about_with_exactly_three_reads() {
+        let http = github_closed_seven();
+
+        let got = answers(&http, &[7, 9], &[9]);
+
+        assert_eq!(got, [closed_seven()]);
+        assert_eq!(*http.1.borrow(), [issue_url(7), events_url(7), pulls_url()]);
+    }
+
+    #[test_id(tdgqxpt)]
+    #[test]
+    fn an_unchanged_page_asks_github_nothing_more() {
+        let http = github_closed_seven();
+
+        assert!(answers(&http, &[7, 9], &[7, 9, 11]).is_empty());
+        assert!(http.1.borrow().is_empty(), "{:?}", http.1.borrow());
+    }
+
+    #[test_id(tzyx3qi)]
+    #[test]
+    fn an_issue_still_open_or_unanswered_is_left_for_a_later_tick() {
+        let open = (200, br#"{"number":7,"state":"open"}"#.to_vec());
+        for (what, url, answer) in [("still open", issue_url(7), open), ("issue read fails", issue_url(7), (502, vec![])), ("events read fails", events_url(7), (502, vec![])), ("pulls read fails", pulls_url(), (403, vec![]))] {
+            let mut http = github_closed_seven();
+            http.0 .0.insert(url, answer);
+
+            assert_eq!(answers(&http, &[7], &[]), [], "{what}");
+        }
+    }
+
+    #[test_id(tj1mp9t)]
+    #[test]
+    fn a_deleted_or_transferred_issue_is_answered_gone() {
+        let moved = (200, br#"{"number":31,"state":"open"}"#.to_vec());
+        for answer in [(404, vec![]), (410, vec![]), moved] {
+            let mut http = github_closed_seven();
+            http.0 .0.insert(issue_url(7), answer.clone());
+
+            let got = answers(&http, &[7], &[]);
+
+            assert_eq!(got, [Closed { slug: "acme/widgets".into(), number: 7, gone: true, ..Closed::default() }], "{answer:?}");
+        }
+    }
+
+    #[test_id(tvqf3gs)]
+    #[test]
+    fn a_closing_commit_this_repository_lacks_is_published_with_no_pull_request() {
+        for status in [404, 422] {
+            let mut http = github_closed_seven();
+            http.0 .0.insert(pulls_url(), (status, vec![]));
+
+            assert_eq!(answers(&http, &[7], &[]), [Closed { pr: None, ..closed_seven() }], "{status}");
+        }
+    }
+
+    #[test_id(taahl0b)]
+    #[test]
+    fn a_mass_close_is_asked_about_a_bounded_number_per_probe() {
+        let many: Vec<u64> = (1..=CLOSED_LOOKUPS as u64 + 5).collect();
+        let http = Asked(Fake(HashMap::new()), Default::default());
+
+        answers(&http, &many, &[]);
+
+        assert_eq!(http.1.borrow().len(), CLOSED_LOOKUPS);
+    }
 }
 
 #[cfg(test)]
@@ -1244,7 +1593,7 @@ mod topic_tests {
 
     fn snap(root_ok: bool, pages: Pages) -> Snapshot {
         let target = Target { slug: "o/r".into(), bead_repo: "r".into(), root_ok };
-        Snapshot { halted: false, targets: vec![target], store: vec![], now: 100_000, pages: BTreeMap::from([("o/r".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![] }
+        Snapshot { halted: false, targets: vec![target], store: vec![], now: 100_000, pages: BTreeMap::from([("o/r".to_string(), pages)]), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] }
     }
 
     #[test_id(tk2uzrp)]

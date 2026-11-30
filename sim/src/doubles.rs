@@ -123,7 +123,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("watch.transitions", &["watch.transitions.observe", "watch.transitions.log_append", "watch.publish"]),
     ("watch.ami_stale", &["watch.ami_stale.observe", "watch.publish"]),
     ("watch.testenv_cap", &["watch.testenv_cap.observe", "watch.testenv_cap.kill", "watch.testenv_cap.metric", "watch.publish"]),
-    ("intake.gh", &["intake.gh.observe", "intake.gh.file_work", "intake.gh.file_untrusted", "intake.gh.note_seen", "intake.gh.close_promoted", "intake.gh.digest", "intake.gh.unverifiable", "watch.publish"]),
+    ("intake.gh", &["intake.gh.observe", "intake.gh.file_work", "intake.gh.file_untrusted", "intake.gh.note_seen", "intake.gh.close_promoted", "intake.gh.digest", "intake.gh.unverifiable", "intake.gh.publish", "watch.publish"]),
     ("trigger.groom", &["trigger.groom.observe", "trigger.groom.file"]),
     ("intake.gh_closeout", &["intake.gh_closeout.observe", "intake.gh_closeout.drain"]),
     ("trigger.warden", &["trigger.warden.observe", "trigger.warden.file"]),
