@@ -7,11 +7,12 @@
 //! `python3 /dev/fd/3` heredoc in `spira/cockpit.sh` (DESIGN.md "Design" — native
 //! `serde_json` in place of the embedded interpreter).
 
+use super::follow::FileState;
 use super::{push, Kv};
 use crate::io;
 use ports::state::{replace_if_changed, Unchanged};
 use serde_json::Value;
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::Metadata;
@@ -88,19 +89,6 @@ fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
     Some((uw.get("five_hour").cloned(), uw.get("seven_day").cloned()))
 }
 
-#[derive(Clone, Copy)]
-struct FileState {
-    dev: u64,
-    ino: u64,
-    offset: u64,
-}
-
-impl FileState {
-    fn at(meta: &Metadata, offset: u64) -> Self {
-        FileState { dev: meta.dev(), ino: meta.ino(), offset }
-    }
-}
-
 /// The traces as followed so far, and the reading held for each window.
 #[derive(Default)]
 struct Follower {
@@ -174,41 +162,18 @@ impl Follower {
         }
     }
 
-    /// Takes in the whole lines appended to one trace; a replaced or shortened file is read
-    /// again from its start. Answers whether they held a reading.
+    /// Takes in what was appended to one trace. Answers whether it held a reading.
     fn read_new(&mut self, path: &Path, meta: &Metadata, now: i64) -> bool {
         let state = self.files.entry(path.to_path_buf()).or_insert_with(|| FileState::at(meta, 0));
-        if (state.dev, state.ino) != (meta.dev(), meta.ino()) || meta.len() < state.offset {
-            *state = FileState::at(meta, 0);
-        }
-        if meta.len() == state.offset {
-            return false;
-        }
-        let Ok(mut f) = std::fs::File::open(path) else { return false };
-        if f.seek(SeekFrom::Start(state.offset)).is_err() {
-            return false;
-        }
-        let mut reader = std::io::BufReader::new(f.take(meta.len() - state.offset));
-        let mut line = Vec::new();
         let mut found = false;
-        loop {
-            line.clear();
-            let n = match reader.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            self.bytes_read += n as u64;
-            if line.last() != Some(&b'\n') {
-                break;
-            }
-            state.offset += n as u64;
-            let Some((five, seven)) = event_windows(&line) else { continue };
+        state.read_appended(path, meta, &mut self.bytes_read, |line| {
+            let Some((five, seven)) = event_windows(line) else { return };
             for (held, raw) in [(&mut self.five, five), (&mut self.seven, seven)] {
                 if let Some(raw) = raw {
                     found |= offer(held, &raw, meta.mtime(), now);
                 }
             }
-        }
+        });
         found
     }
 
@@ -852,12 +817,14 @@ mod tests {
         ratelim_in(&Mutex::new(None), run, NOW);
         let observed = (NOW - 10).to_string();
 
+        grow(run, "a.log", NOW + 500, "{}\n");
         let restarted = Mutex::new(None);
         assert_eq!(reading(&ratelim_in(&restarted, run, NOW + 600)), ("0.160", observed.as_str()));
-        assert_eq!(restarted.lock().unwrap().as_ref().unwrap().bytes_read, 0, "the restart resumes at the saved offsets");
+        assert_eq!(restarted.lock().unwrap().as_ref().unwrap().bytes_read, 3, "the restart resumes at the saved offsets");
 
         std::fs::remove_file(run.join(STATE)).unwrap();
-        assert_eq!(reading(&ratelim_in(&Mutex::new(None), run, NOW + 700)), ("0.160", observed.as_str()));
+        let dated_by_the_trace = (NOW + 500).to_string();
+        assert_eq!(reading(&ratelim_in(&Mutex::new(None), run, NOW + 700)), ("0.160", dated_by_the_trace.as_str()));
     }
 
     // covers: UC-cockpit-observability-16
@@ -883,6 +850,40 @@ mod tests {
         grow(run, "older.log", NOW + 100, "123456789\n");
         ratelim_in(&held, run, NOW + 180);
         assert_eq!(bytes(), newest.len() as u64 + 10);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(txc1vpz)]
+    #[test]
+    fn an_event_caught_half_written_is_read_once_its_line_is_whole() {
+        let tmp = testkit::TempDir::new("ratelim-half");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        let event = weekly(0.16, NOW + DAY);
+        let (head, tail) = event.split_at(event.len() / 2);
+        grow(run, "a.log", NOW - 10, head);
+        assert_eq!(get(&ratelim_in(&held, run, NOW), "SP_RATELIM_7D"), "?");
+        grow(run, "a.log", NOW + 50, tail);
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 90), "SP_RATELIM_7D"), "0.160");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(t2kxyox)]
+    #[test]
+    fn a_replaced_or_shortened_trace_is_read_again_from_its_start() {
+        let tmp = testkit::TempDir::new("ratelim-rewritten");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        grow(run, "a.log", NOW - 10, &(weekly(0.16, NOW + DAY) + "{}\n"));
+        ratelim_in(&held, run, NOW);
+
+        grow(run, "next", NOW + 50, &(weekly(0.17, NOW + DAY) + &chatter()));
+        std::fs::rename(run.join("next"), run.join("a.log")).unwrap();
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 90), "SP_RATELIM_7D"), "0.170", "replaced");
+
+        std::fs::write(run.join("a.log"), weekly(0.18, NOW + DAY)).unwrap();
+        set_mtime(&run.join("a.log"), NOW + 140);
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 180), "SP_RATELIM_7D"), "0.180", "shortened");
     }
 
     // covers: UC-cockpit-observability-16
