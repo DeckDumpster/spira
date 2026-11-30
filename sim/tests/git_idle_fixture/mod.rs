@@ -75,7 +75,7 @@ fn backdate_recent(path: &Path) {
         }
     }
     let (written, back) = (m.modified().unwrap(), std::time::Duration::from_secs(60));
-    if written > std::time::SystemTime::now() - back / 2 {
+    if written > std::time::SystemTime::now() - back / 2 { // clock-safe: file mtimes are real time, and nothing waits on this
         std::fs::File::open(path).unwrap().set_modified(written - back).unwrap();
     }
 }
