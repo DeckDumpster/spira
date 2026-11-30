@@ -809,7 +809,7 @@ mod tests {
         let run = tmp.path();
         let held = Mutex::new(None);
         grow(run, "a.log", NOW - 10, &(weekly(0.16, NOW + DAY) + &chatter()));
-        ratelim_in(&held, run, NOW);
+        assert_eq!(get(&ratelim_in(&held, run, NOW), "SP_RATELIM_7D"), "0.160");
 
         grow(run, "b.log", NOW + 50, &weekly(0.17, NOW + DAY));
         assert_eq!(reading(&ratelim_in(&held, run, NOW + 60)), ("0.170", (NOW + 50).to_string().as_str()));
@@ -833,6 +833,8 @@ mod tests {
         let held = Mutex::new(None);
         grow(run, "a.log", NOW - 10, &weekly(0.16, NOW + 600));
         assert_eq!(get(&ratelim_in(&held, run, NOW), "SP_RATELIM_7D"), "0.160");
+        grow(run, "a.log", NOW + 90, &chatter());
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 599), "SP_RATELIM_7D"), "0.160", "held until the reset");
         for holder in [&held, &Mutex::new(None)] {
             let k = ratelim_in(holder, run, NOW + 600);
             assert_eq!((get(&k, "SP_RATELIM_7D"), get(&k, "SP_RATELIM_7D_MIN")), ("?", "?"));
