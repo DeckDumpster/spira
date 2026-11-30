@@ -36,6 +36,8 @@ pub struct Wire {
     stream: TcpStream,
     /// The socket limit the connection was made with.
     io: Duration,
+    /// When the next answer is given up, however much of it has arrived.
+    until: Option<Instant>,
     last_used: Instant,
 }
 
@@ -63,15 +65,35 @@ impl Wire {
         stream.set_read_timeout(Some(io)).map_err(cannot)?;
         stream.set_write_timeout(Some(io)).map_err(cannot)?;
         let _ = stream.set_nodelay(true);
-        let mut wire = Wire { stream, io, last_used: Instant::now() };
+        let mut wire = Wire { stream, io, until: None, last_used: Instant::now() };
         wire.handshake(user, password, database)?;
         Ok(wire)
     }
 
-    /// Reads fail once the server is silent for `left`, never for longer than the connection's own limit.
-    pub fn limit(&mut self, left: Option<Duration>) -> bool {
-        let within = left.map_or(self.io, |left| left.min(self.io)).max(Duration::from_millis(1));
-        self.stream.set_read_timeout(Some(within)).is_ok()
+    /// Reads fail from `until` on, or once the server is silent for the connection's own limit if that is sooner.
+    pub fn limit(&mut self, until: Option<Instant>) -> bool {
+        self.until = until;
+        until.is_some() || self.stream.set_read_timeout(Some(self.io)).is_ok()
+    }
+
+    /// Fills `buf`. Under a limit the socket's timeout is cut to what is left before every read,
+    /// so an answer that keeps arriving cannot outlast it.
+    fn fill(&mut self, mut buf: &mut [u8]) -> std::io::Result<()> {
+        let Some(until) = self.until else { return self.stream.read_exact(buf) };
+        while !buf.is_empty() {
+            let left = until.saturating_duration_since(Instant::now()); // clock-safe: the request deadline is a monotonic instant the server sets
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left.min(self.io)))?;
+            match self.stream.read(buf) {
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => buf = &mut buf[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     pub fn idle_too_long(&self) -> bool {
@@ -240,11 +262,11 @@ impl Wire {
         let mut out = Vec::new();
         loop {
             let mut head = [0u8; 4];
-            self.stream.read_exact(&mut head).map_err(|e| io_failure("reading from server", e))?;
+            self.fill(&mut head).map_err(|e| io_failure("reading from server", e))?;
             let len = head[0] as usize | (head[1] as usize) << 8 | (head[2] as usize) << 16;
             let start = out.len();
             out.resize(start + len, 0);
-            self.stream.read_exact(&mut out[start..]).map_err(|e| io_failure("reading from server", e))?;
+            self.fill(&mut out[start..]).map_err(|e| io_failure("reading from server", e))?;
             if len < 0xff_ffff {
                 return Ok((head[3], out));
             }
@@ -430,5 +452,38 @@ mod tests {
         assert_eq!(lenenc_int(&[0xfd, 1, 0, 1]), Some((65537, 4)));
         assert_eq!(lenenc_int(&[0xfe, 1, 0, 0, 0, 0, 0, 0, 0]), Some((1, 9)));
         assert_eq!(lenenc_int(&[0xfb]), None);
+    }
+
+    fn packet(seq: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = (body.len() as u32).to_le_bytes()[..3].to_vec();
+        out.push(seq);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test_id(tajwhky)]
+    #[test]
+    fn an_answer_that_keeps_trickling_is_given_up_at_the_limit() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        // One column, then a row every 5 ms until the client hangs up: no single read ever waits long.
+        let trickle = std::thread::spawn(move || {
+            let column = [&[3u8][..], b"def", &[0, 0, 0, 1], b"c"].concat();
+            let head = [packet(1, &[1]), packet(2, &column), packet(3, &[0xfe, 0, 0, 0, 0])].concat();
+            let mut sent = server.write_all(&head);
+            while sent.is_ok() {
+                std::thread::sleep(Duration::from_millis(5)); // clock-safe: spaces the trickle the limit must outlast
+                sent = server.write_all(&packet(4, &[1, b'x']));
+            }
+        });
+        let (done_tx, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut wire = Wire { stream, io: Duration::from_secs(10), until: None, last_used: Instant::now() };
+            assert!(wire.limit(Some(Instant::now() + Duration::from_millis(100)))); // clock-safe: the limit under test is a monotonic instant
+            let _ = done_tx.send(wire.exec("SELECT c").is_err());
+        });
+        assert_eq!(done.recv_timeout(Duration::from_millis(900)), Ok(true), "the trickle held the session past the limit");
+        trickle.join().unwrap();
     }
 }

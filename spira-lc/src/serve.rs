@@ -1330,8 +1330,8 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             let holder_verb = verb.clone();
             let began = Arc::clone(&started_work);
             let limit = request_deadline(&argv, &door.deadlines);
-            let read = spira_store::lc_call::is_read(&argv);
-            let ledgered = req.request_id.clone().filter(|_| !read);
+            let abandonable = only_reads(&argv);
+            let ledgered = req.request_id.clone().filter(|_| !spira_store::lc_call::is_read(&argv));
             let request_id = req.request_id;
             let req = Request { argv, stdin: req.stdin, caller: req.caller, task: None, request_id: request_id.clone() };
             let worker_rec = Arc::clone(&recorder);
@@ -1344,7 +1344,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
                 crate::slow::set_verb(&holder_verb);
                 crate::slow::set_caller(&who);
                 let _deadline = bind_deadline(received, limit);
-                let _abandon = read.then(|| crate::db::abandon_reads_scoped(received + limit));
+                let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
                 let _request = crate::control::served::client_request_scoped(request_id);
                 let verb = holder_verb.clone();
                 let ans = work(req);
@@ -1382,6 +1382,12 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
     let after = vec![("cut_bookkeeping", bookkept)];
     Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, after, began: started_work, recorder, cut_steps }
+}
+
+/// Whether the request writes nothing, so its statements may end at its deadline. Wider than
+/// `is_read`, which also says what a client may re-send: the content door knows all its reads.
+fn only_reads(argv: &[String]) -> bool {
+    spira_store::lc_call::is_read(argv) || argv.split_first().is_some_and(|(verb, rest)| verb == "content" && crate::content::check(rest) == Ok(crate::content::Kind::Read))
 }
 
 /// The whole of a request that outlived its deadline: its span was written before it ended.

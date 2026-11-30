@@ -1246,8 +1246,14 @@ fn a_read_after_cut_reads_is_answered_because_their_statements_ended_with_them()
     assert_eq!(rc, 0, "the quick read is answered on an idle store: {out}");
     // Every word is found only in the last column searched, so each is looked for in every long text before it.
     let slow = vec!["zz"; 600].join(" ");
+    let running = || store.dolt_sql("SHOW PROCESSLIST", &["-r", "csv"]).matches("LOCATE(").count();
     std::thread::scope(|s| {
         let reads: Vec<_> = (0..TWICE_THE_READER_SESSIONS).map(|_| s.spawn(|| lc.run(&["content", "search", &slow, "--all", "--json"], None))).collect();
+        // The zero below is believed only from a match that has found a search in flight.
+        while running() == 0 {
+            assert!(!reads.iter().all(|r| r.is_finished()), "no slow search was ever seen on the server");
+            std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the process list, the signal waited on
+        }
         for read in reads {
             let (rc, out) = read.join().unwrap();
             assert!(rc == 2 && out.contains("deadline"), "a slow read is cut: {rc} {out}");
@@ -1255,7 +1261,6 @@ fn a_read_after_cut_reads_is_answered_because_their_statements_ended_with_them()
     });
     let (rc, out) = lc.run(&["content", "label", "list", &bead, "--json"], None);
     assert_eq!(rc, 0, "the next read waited behind the cut ones: {out}");
-    let running = || store.dolt_sql("SHOW PROCESSLIST", &["-r", "csv"]).matches("LOCATE(").count();
     let mut polls = 0;
     while running() > 0 {
         polls += 1;

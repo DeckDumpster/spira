@@ -31,23 +31,29 @@ pub const READER_SESSIONS: usize = 4;
 const CONNECT_ATTEMPTS: u32 = 3;
 
 thread_local! {
-    static ABANDON_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static ABANDONABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Puts back the thread's earlier bound when dropped.
-pub struct AbandonScope(Option<Instant>);
+/// Puts back the thread's earlier mark when dropped.
+pub struct AbandonScope(bool);
 
 impl Drop for AbandonScope {
     fn drop(&mut self) {
-        ABANDON_AT.with(|a| a.set(self.0));
+        ABANDONABLE.with(|a| a.set(self.0));
     }
 }
 
-/// For a read request, whose answer nobody takes after `at`: from then a statement this thread
-/// has not started never starts, and a running one loses its session, which ends it on the
-/// server. Never for a write: a script cut mid-commit may or may not have applied.
-pub fn abandon_reads_scoped(at: Instant) -> AbandonScope {
-    AbandonScope(ABANDON_AT.with(|a| a.replace(Some(at))))
+/// Marks this thread's request as a read, whose answer nobody takes after its
+/// [`state_store::phases::deadline`]: from then a statement not yet started never starts, and a
+/// running one loses its session, which ends it on the server. Never for a write: a script cut
+/// mid-commit may or may not have applied.
+pub fn abandon_reads_scoped() -> AbandonScope {
+    AbandonScope(ABANDONABLE.with(|a| a.replace(true)))
+}
+
+/// When this thread's statements are given up; `None` for anything but a read with a deadline.
+fn abandon_at() -> Option<Instant> {
+    ABANDONABLE.with(|a| a.get()).then(state_store::phases::deadline).flatten()
 }
 
 fn abandoned() -> ScriptFailure {
@@ -243,8 +249,8 @@ impl Conn {
 /// What a pooled session does: `Wire` over the socket, a double in tests.
 pub(crate) trait Session {
     fn exec(&mut self, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure>;
-    /// The next `exec` fails once the server is silent for `left`, or for the connection's own limit if that is sooner.
-    fn limit(&mut self, left: Option<Duration>) -> bool;
+    /// The next `exec` fails from `until` on; `None` leaves the connection's own limit.
+    fn limit(&mut self, until: Option<Instant>) -> bool;
     fn idle_too_long(&self) -> bool;
     fn ping(&mut self) -> bool;
 }
@@ -253,8 +259,8 @@ impl Session for Wire {
     fn exec(&mut self, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
         Wire::exec(self, script)
     }
-    fn limit(&mut self, left: Option<Duration>) -> bool {
-        Wire::limit(self, left)
+    fn limit(&mut self, until: Option<Instant>) -> bool {
+        Wire::limit(self, until)
     }
     fn idle_too_long(&self) -> bool {
         Wire::idle_too_long(self)
@@ -282,16 +288,15 @@ impl<S: Session> Sessions<S> {
     }
 
     /// Runs `script` on an idle session, a fresh one while under the cap, or the next one released,
-    /// within the thread's [`abandon_reads_scoped`] bound.
+    /// given up as [`abandon_reads_scoped`] says.
     pub(crate) fn run(&self, open: impl Fn() -> Result<S, ScriptFailure>, script: &str) -> Result<Vec<Vec<Value>>, ScriptFailure> {
-        let until = ABANDON_AT.with(|a| a.get());
+        let until = abandon_at();
         self.with_session_until(until, open, |session| {
             // Asked again here: connecting may have used what was left.
-            let left = match left_before(until) {
-                Ok(left) => left,
-                Err(e) => return (Err(e), true),
-            };
-            if !session.limit(left) {
+            if let Err(e) = left_before(until) {
+                return (Err(e), true);
+            }
+            if !session.limit(until) {
                 return (Err(ScriptFailure::CannotTell("the session's socket limit could not be set".into())), false);
             }
             let started = std::time::Instant::now();
@@ -478,7 +483,7 @@ mod session_pool_tests {
 
     /// A session whose `block` query waits for a release, or fails at its limit; any other query answers; `boom` fails.
     struct Double {
-        limit: Option<Duration>,
+        limit: Option<Instant>,
         entered: Sender<()>,
         release: Arc<(Mutex<usize>, Condvar)>,
     }
@@ -492,8 +497,8 @@ mod session_pool_tests {
                     let mut n = m.lock().unwrap();
                     while *n == 0 {
                         n = match self.limit {
-                            Some(limit) => {
-                                let (n, waited) = c.wait_timeout(n, limit).unwrap();
+                            Some(until) => {
+                                let (n, waited) = c.wait_timeout(n, until.saturating_duration_since(Instant::now())).unwrap(); // clock-safe: the limit under test is a monotonic instant
                                 if waited.timed_out() {
                                     return Err(abandoned());
                                 }
@@ -510,8 +515,8 @@ mod session_pool_tests {
                 _ => Ok(vec![vec![Value::from(1)]]),
             }
         }
-        fn limit(&mut self, left: Option<Duration>) -> bool {
-            self.limit = left;
+        fn limit(&mut self, until: Option<Instant>) -> bool {
+            self.limit = until;
             true
         }
         fn idle_too_long(&self) -> bool {
@@ -546,7 +551,8 @@ mod session_pool_tests {
             let (done_tx, done) = channel();
             let (pool, opens, tx, release) = (self.pool.clone(), self.opens.clone(), self.entered_tx.clone(), self.release.clone());
             std::thread::spawn(move || {
-                let _abandon = abandon_reads_scoped(Instant::now() + after); // clock-safe: the bound under test is a monotonic instant
+                let _deadline = state_store::phases::deadline_scoped(Instant::now() + after); // clock-safe: the bound under test is a monotonic instant
+                let _abandon = abandon_reads_scoped();
                 let out = pool.run(
                     || {
                         opens.fetch_add(1, Ordering::SeqCst);
