@@ -1520,6 +1520,38 @@ fn sp_4pne6q_only_a_wanted_tag_is_looked_up_in_the_store() {
     assert_eq!(images_held(&carry.repos["spira"], &|tag| tag == "tagz"), ["tagz"]);
 }
 
+#[test_id(tua3m4u)]
+#[test]
+fn sp_4pne6q_1_a_leftover_image_tree_with_no_build_in_flight_is_cleaned() {
+    let cleans = |carry: &Carry, trees: &[&str]| -> Vec<String> {
+        let mut snap = serde_json::to_value(observing(&[])).unwrap();
+        snap["repos"]["spira"]["image_trees"] = serde_json::json!(trees);
+        let (_, acts) = decide(carry, &serde_json::from_value(snap).unwrap());
+        acts.into_iter().filter(|a| a.effect == IMAGE_CLEAN).map(|a| a.key).collect()
+    };
+    let (building, _) = building();
+    for settled in [Carry::default(), awaiting_image(true), awaiting_image(false)] {
+        assert_eq!(cleans(&settled, &["tagz"]), ["spira:image:tagz:clean"]);
+        assert!(cleans(&settled, &[]).is_empty());
+    }
+    assert!(cleans(&carry_idle(&building), &["tagz"]).is_empty(), "a build in flight keeps its checkout");
+    assert!(cleans(&carry_idle(&building), &[]).is_empty());
+}
+
+#[test_id(t8hqs2s)]
+#[test]
+fn sp_4pne6q_1_only_a_checkout_named_for_this_repo_and_a_tag_is_listed() {
+    use spira_runtime::tasks::a::batcher_local::edge::image_trees;
+    let dir = testkit::TempDir::new("image-trees");
+    assert!(image_trees(dir.path(), "spira").is_empty(), "no worktree directory");
+    for name in [".image-spira-0123456789ab", ".image-spira-x-0123456789ab", ".image-spira-short", ".image-spira-0123456789ab.tmp", "sp-abc", ".image-spira-0123456789AB"] {
+        std::fs::create_dir_all(dir.path().join("worktree").join(name)).unwrap();
+    }
+    for repo in ["spira", "spira-x"] {
+        assert_eq!(image_trees(dir.path(), repo), ["0123456789ab"], "{repo}");
+    }
+}
+
 /// A refusal the pool read already shows (held, state) is not remembered: once the pool lists the
 /// member again at the same tip and base it is cut; one the pool cannot see stays out.
 #[test_id(trov4c8)]
