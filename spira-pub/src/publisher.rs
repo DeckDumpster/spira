@@ -159,13 +159,10 @@ pub fn configured_socket(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result
     socket_path(&run, cfg).map_err(refuse)
 }
 
-/// `SPIRA_SEED` as `cfg` declares it; declared empty draws from the clock.
-pub fn configured_seed(cfg: &dyn Fn(&str) -> Result<String, String>, now_ms: u64) -> Result<u64, PubError> {
+/// `SPIRA_SEED` as `cfg` declares it; declared empty asks `os`.
+pub fn configured_seed(cfg: &dyn Fn(&str) -> Result<String, String>, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, PubError> {
     let value = cfg("SPIRA_SEED").map_err(|why| PubError::Config(format!("cannot read SPIRA_SEED: {why}")))?;
-    match value.trim() {
-        "" => Ok(now_ms),
-        seed => seed.parse().map_err(|e| PubError::Config(format!("SPIRA_SEED {seed:?} is not a number: {e}"))),
-    }
+    ports::declared_seed(&value, os).map_err(PubError::Config)
 }
 
 impl Publisher {
@@ -182,7 +179,7 @@ impl Publisher {
             Some(secs) => Arc::new(VirtualClock::new(secs.saturating_mul(1000))),
             None => Arc::new(WallClock),
         };
-        let seed = configured_seed(cfg, clock.now_ms())?;
+        let seed = configured_seed(cfg, &ports::os_seed)?;
         let mut options = Options::new(socket, clock, Box::new(SeededRng::new(seed)));
         // Metrics are not worth refusing a publish over: an unreadable endpoint is logged.
         let endpoint = cfg("SPIRA_METRICS_ENDPOINT")
@@ -545,13 +542,13 @@ mod tests {
 
     #[test_id(tmq7ost)]
     #[test]
-    fn only_a_declared_empty_seed_is_the_clocks_and_a_bad_one_is_refused_by_name() {
-        let seed = |v: &'static str| configured_seed(&|_| Ok(v.to_string()), 99);
-        assert_eq!(seed("").unwrap(), 99);
+    fn only_a_declared_empty_seed_asks_the_os_and_a_bad_one_is_refused_by_name() {
+        let seed = |v: &'static str| configured_seed(&|_| Ok(v.to_string()), &|| Ok(4242));
+        assert_eq!(seed("").unwrap(), 4242);
         assert_eq!(seed("7").unwrap(), 7);
         let bad = seed("seven").unwrap_err().to_string();
         assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
-        let refused = configured_seed(&|k| Err(format!("{k} is not declared")), 99).unwrap_err().to_string();
+        let refused = configured_seed(&|k| Err(format!("{k} is not declared")), &|| Ok(4242)).unwrap_err().to_string();
         assert!(refused.contains("SPIRA_SEED is not declared"), "{refused}");
     }
 

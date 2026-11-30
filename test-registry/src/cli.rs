@@ -1,10 +1,14 @@
 //! The verbs: named arguments, exit 0 ok, 1 refused, 2 usage, 3 the registry cannot be opened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use rusqlite::Connection;
 use runtime::ports::Rng;
 use serde_json::{json, Value};
+use spira_lint::rules::test_id_unstamped::in_scope;
+use spira_lint::rust_test::literal_test_ids;
+use spira_lint::Tree;
 use spira_otel::vlogs::{Logs, LogsError};
 
 use crate::store::{self, Row, Set};
@@ -205,11 +209,36 @@ pub const HELP: &str = "usage: test-registry <verb> --name value … [--json]
   flips [--hours N]               tests with a pass and a fail/timeout on one input hash (default 168 hours)
   rates [--hours N] [--test ID]   each test's runs, reds and failure rate, worst first
   mint                            print a fresh test id
-  stamp --path FILE [--path FILE…]  write #[test_id(<id>)] above each unstamped test
+  stamp --path FILE [--path FILE…]  write #[test_id(<id>)] above each unstamped test; each new id is unique in the work tree
 exit codes: 0 ok, 1 refused (stamp: a #[test] inside macro_rules!), 2 usage, 3 the registry cannot be opened or the log store cannot be read
 mint, stamp, flips and rates never open the registry; flips and rates read test.result events and run nothing.
 
 ";
+
+/// The tree holding the file named, rooted at its work tree.
+pub type Walk<'a> = &'a dyn Fn(&Path) -> Result<Tree, String>;
+
+/// The id stream's seed, as `SPIRA_SEED` declares it.
+pub fn seed(cfg: Cfg, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, String> {
+    let declared = cfg("SPIRA_SEED").map_err(|e| format!("cannot read SPIRA_SEED: {e}"))?;
+    runtime::ports::declared_seed(&declared, os)
+}
+
+/// [`Walk`] over the git work tree that holds `first`.
+pub fn git_walk(first: &Path) -> Result<Tree, String> {
+    let dir = first.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let out = spira_config::bounded::bounded("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("git rev-parse --show-toplevel: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git rev-parse --show-toplevel: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let top = String::from_utf8(out.stdout).map_err(|e| format!("the work tree's path is not UTF-8: {e}"))?;
+    Tree::from_git(Path::new(top.trim_end_matches('\n'))).map_err(|e| e.to_string())
+}
 
 fn mint_id(rng: &mut dyn Rng) -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -222,7 +251,17 @@ fn mint_id(rng: &mut dyn Rng) -> String {
     id
 }
 
-fn stamp(paths: &str, rng: &mut dyn Rng) -> Outcome {
+/// Every test id the lint would count in `tree`.
+fn tree_ids(tree: &Tree) -> impl Iterator<Item = String> + '_ {
+    tree.entries
+        .iter()
+        .filter(|e| in_scope(&e.path))
+        .filter_map(|e| tree.content(e))
+        .flat_map(literal_test_ids)
+        .map(|(_, id)| id)
+}
+
+fn stamp(paths: &str, walk: Walk, rng: &mut dyn Rng) -> Outcome {
     let usage = |msg: String| Outcome { code: 2, stdout: String::new(), stderr: msg };
     let mut files: Vec<(String, String)> = Vec::new();
     for p in paths.split('\n') {
@@ -234,10 +273,27 @@ fn stamp(paths: &str, rng: &mut dyn Rng) -> Outcome {
             Err(e) => return usage(format!("stamp: cannot read {p}: {e}")),
         }
     }
-    let mut seen: std::collections::BTreeSet<String> = files
-        .iter()
-        .flat_map(|(_, src)| spira_lint::rust_test::test_sites(src.as_bytes()))
-        .filter_map(|s| s.id)
+    let Some((first, _)) = files.first() else {
+        return usage("stamp: --path is required".into());
+    };
+    let refuse = |why: String| Outcome { code: 1, stdout: String::new(), stderr: format!("stamp: cannot list the ids of the work tree of {first}: {why}; nothing written") };
+    let tree = match walk(Path::new(first)) {
+        Ok(tree) => tree,
+        Err(e) => return refuse(e),
+    };
+    let root = match tree.root.canonicalize() {
+        Ok(root) => root,
+        Err(e) => return refuse(format!("{}: {e}", tree.root.display())),
+    };
+    for (path, _) in &files {
+        match Path::new(path).canonicalize() {
+            Ok(p) if p.starts_with(&root) => {}
+            Ok(_) => return usage(format!("stamp: {path} is outside the work tree {} of {first}; stamp one work tree at a time", root.display())),
+            Err(e) => return usage(format!("stamp: cannot resolve {path}: {e}")),
+        }
+    }
+    let mut seen: BTreeSet<String> = tree_ids(&tree)
+        .chain(files.iter().flat_map(|(_, src)| literal_test_ids(src.as_bytes())).map(|(_, id)| id))
         .collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     for (path, src) in &files {
@@ -325,7 +381,7 @@ fn events(a: &Args, cfg: Cfg) -> Outcome {
     }
 }
 
-pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, rng: &mut dyn Rng) -> Outcome {
+pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, rng: &mut dyn Rng) -> Outcome {
     if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
         return Outcome { code: 0, stdout: format!("{HELP}{INTENT}"), stderr: String::new() };
     }
@@ -337,7 +393,7 @@ pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, rng: &mut dyn Rng)
     let j = a.json;
     match a.verb.as_str() {
         "mint" => return out(0, j, mint_id(rng), json!({"ok": true})),
-        "stamp" => return stamp(a.named.get("path").map(String::as_str).unwrap_or(""), rng),
+        "stamp" => return stamp(a.named.get("path").map(String::as_str).unwrap_or(""), walk, rng),
         "flips" | "rates" => return events(&a, cfg),
         _ => {}
     }
@@ -489,7 +545,22 @@ mod tests {
     use spira_otel::vlogs::fake::{FakeLogs, Script};
 
     fn run(args: &[String], now: i64, cfg: Cfg, open: Opener) -> Outcome {
-        super::run(args, now, cfg, open, &mut SeededRng::new(0))
+        super::run(args, now, cfg, open, &no_walk, &mut SeededRng::new(0))
+    }
+
+    fn no_walk(first: &std::path::Path) -> Result<Tree, String> {
+        panic!("only stamp walks the tree: {first:?}")
+    }
+
+    /// The work tree is the first file's directory, holding every file in it.
+    fn dir_walk(first: &std::path::Path) -> Result<Tree, String> {
+        let dir = first.parent().ok_or("no parent")?;
+        let names = std::fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(Tree::from_paths(dir, names, std::iter::empty::<String>()))
     }
 
     fn argv(s: &str) -> Vec<String> {
@@ -891,7 +962,7 @@ mod tests {
     }
 
     fn id_run(line: &str, seed: u64) -> Outcome {
-        super::run(&argv(line), 1, &cfg_with(""), &no_registry, &mut SeededRng::new(seed))
+        super::run(&argv(line), 1, &cfg_with(""), &no_registry, &dir_walk, &mut SeededRng::new(seed))
     }
 
     fn is_id(s: &str) -> bool {
@@ -989,11 +1060,80 @@ mod tests {
         assert_ne!(minted, first);
     }
 
+    fn seed_cfg(value: &'static str) -> impl Fn(&str) -> Result<String, String> {
+        move |k| if k == "SPIRA_SEED" { Ok(value.into()) } else { Err(format!("{k} unset")) }
+    }
+
+    const NOW: i64 = 1_796_003_064;
+
+    fn mint_seeded(value: &'static str) -> Result<Outcome, String> {
+        let cfg = seed_cfg(value);
+        let seed = seed(&cfg, &runtime::ports::os_seed)?;
+        Ok(super::run(&argv("mint"), NOW, &cfg, &no_registry, &no_walk, &mut SeededRng::new(seed)))
+    }
+
+    #[test_id(tpgltzs)]
+    #[test]
+    fn two_unseeded_runs_at_one_instant_mint_different_ids() {
+        let (a, b) = (mint_seeded("").unwrap(), mint_seeded("").unwrap());
+        assert_eq!((a.code, b.code), (0, 0));
+        assert_ne!(a.stdout, b.stdout);
+    }
+
+    #[test_id(t49v3ty)]
+    #[test]
+    fn a_declared_seed_gives_its_own_stream_and_a_non_number_is_refused_by_name() {
+        assert_eq!(mint_seeded("7").unwrap().stdout, id_run("mint", 7).stdout);
+        let bad = mint_seeded("seven").err().expect("a non-number seed must be refused");
+        assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
+        let unread = seed(&|k| Err(format!("{k} is not declared")), &|| Ok(1)).unwrap_err();
+        assert!(unread.contains("cannot read SPIRA_SEED: SPIRA_SEED is not declared"), "{unread}");
+    }
+
+    #[test_id(tjslemh)]
+    #[test]
+    fn stamp_never_mints_an_id_held_by_another_file_of_the_tree() {
+        let first = id_run("mint", 7).stdout;
+        let (d, target) = fixture("test-registry-stamp-tree", "#[test]\nfn bare() {}\n");
+        std::fs::write(d.path().join("other.rs"), format!("#[test_id({first})]\n#[test]\nfn held() {{}}\n")).unwrap();
+        let walk = |_: &std::path::Path| Ok(Tree::from_paths(d.path(), ["other.rs", "f.rs"], std::iter::empty::<&str>()));
+        let o = crate::cli::run(&argv(&format!("stamp --path {target}")), 1, &cfg_with(""), &no_registry, &walk, &mut SeededRng::new(7));
+        assert_eq!(o.code, 0, "{}", o.stderr);
+        let after = std::fs::read_to_string(&target).unwrap();
+        assert!(after.contains("#[test_id(t") && !after.contains(&first), "{after}");
+    }
+
+    #[test_id(t1yyl6q)]
+    #[test]
+    fn a_stamp_whose_walk_fails_names_the_path_and_writes_nothing() {
+        let (_d, p) = fixture("test-registry-stamp-walk-fails", SRC);
+        let walk = |_: &std::path::Path| Err("not a git work tree".to_string());
+        let o = crate::cli::run(&argv(&format!("stamp --path {p}")), 1, &cfg_with(""), &no_registry, &walk, &mut SeededRng::new(7));
+        assert_eq!(o.code, 1, "{}", o.stdout);
+        assert!(o.stderr.contains(&p) && o.stderr.contains("not a git work tree"), "{}", o.stderr);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), SRC);
+    }
+
+    #[test_id(tthnh05)]
+    #[test]
+    fn a_path_outside_the_work_tree_of_the_first_is_usage_naming_it_and_writes_nothing() {
+        let (_d, a) = fixture("test-registry-stamp-inside", SRC);
+        let (_e, b) = fixture("test-registry-stamp-outside", SRC);
+        let o = id_run(&format!("stamp --path {a} --path {b}"), 7);
+        assert_eq!(o.code, 2, "{}", o.stdout);
+        assert!(o.stderr.contains(&b), "{}", o.stderr);
+        for p in [&a, &b] {
+            assert_eq!(std::fs::read_to_string(p).unwrap(), SRC);
+        }
+    }
+
     #[test_id(thqw9fu)]
     #[test]
     fn stamp_across_two_files_and_a_repeated_path_mints_distinct_ids_once_per_test() {
-        let (_d, a) = fixture("test-registry-stamp-two-a", "#[test]\nfn a() {}\n");
-        let (_e, b) = fixture("test-registry-stamp-two-b", "#[test]\nfn b() {}\n");
+        let (d, a) = fixture("test-registry-stamp-two", "#[test]\nfn a() {}\n");
+        let b = d.path().join("g.rs");
+        std::fs::write(&b, "#[test]\nfn b() {}\n").unwrap();
+        let b = b.display().to_string();
         let o = id_run(&format!("stamp --path {a} --path {b} --path {a}"), 7);
         assert_eq!(o.code, 0, "{}", o.stderr);
         assert_eq!(o.stdout.lines().count(), 2, "{}", o.stdout);
