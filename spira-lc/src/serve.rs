@@ -1240,6 +1240,9 @@ pub(crate) struct Called {
     pub(crate) cut_at: Option<Duration>,
     /// The store phase open when the deadline passed; the worker runs on, so a later look differs.
     cut_open: Option<&'static str>,
+    /// Every phase open then, with how long each had run: the span is written without waiting
+    /// for the worker, so a step it has not ended has no other time on it.
+    cut_steps: Vec<(&'static str, u64)>,
     /// Who held the store's writer at a cut that was waiting for it.
     pub(crate) cut_holder: Option<state_store::phases::WriterHold>,
     accepted: Instant,
@@ -1261,6 +1264,7 @@ impl Called {
             task: req.task.clone(),
             cut_at,
             cut_open: None,
+            cut_steps: Vec::new(),
             cut_holder: None,
             accepted,
             worked: (now, now),
@@ -1291,6 +1295,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let started_work = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut cut_at = None;
     let mut cut_open = None;
+    let mut cut_steps = Vec::new();
     let mut cut_holder = None;
     let worked;
     let ans = match crate::work::bind_peer(&req.argv, peer.uid, &map) {
@@ -1303,6 +1308,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             let request_id = req.request_id;
             let req = Request { argv, stdin: req.stdin, caller: req.caller, task: None, request_id: request_id.clone() };
             let worker_rec = Arc::clone(&recorder);
+            let finished = Arc::clone(&recorder);
             let work = Arc::clone(&door.work);
             let run = move || {
                 let _tracking = state_store::phases::track_scoped(worker_rec);
@@ -1312,7 +1318,12 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
                 crate::slow::set_caller(&who);
                 let _deadline = bind_deadline(received, limit);
                 let _request = crate::control::served::client_request_scoped(request_id);
-                work(req)
+                let verb = holder_verb.clone();
+                let ans = work(req);
+                if state_store::phases::deadline_passed() {
+                    eprintln!("{}", finished_late_line(&verb, received.elapsed(), &finished.snapshot()));
+                }
+                ans
             };
             let wait = limit.saturating_sub(received.elapsed());
             let handed = Instant::now();
@@ -1324,7 +1335,10 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             worked = (handed, Instant::now());
             in_time.unwrap_or_else(|lost| {
                 cut_at = (lost == NoAnswer::Timeout).then_some(limit);
-                cut_open = cut_at.and(recorder.snapshot().open);
+                if cut_at.is_some() {
+                    let at_cut = recorder.snapshot();
+                    (cut_open, cut_steps) = (at_cut.open, at_cut.open_for);
+                }
                 if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
                     cut_holder = state_store::phases::writer_holder();
                 }
@@ -1337,7 +1351,13 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             Answer::out(code, out)
         }
     };
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, began: started_work, recorder }
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, began: started_work, recorder, cut_steps }
+}
+
+/// The whole of a request that outlived its deadline: its span was written before it ended.
+fn finished_late_line(verb: &str, took: Duration, store: &state_store::phases::Snapshot) -> String {
+    let phases: Vec<String> = store.phases.iter().map(|(name, us)| format!(" {name}_us={us}")).collect();
+    format!("spira-lc serve: {verb} finished {} ms after receipt, past its deadline:{}", took.as_millis(), phases.concat())
 }
 
 /// The slow-call counters for an answer that went out `answered` after its request was read.
@@ -1367,6 +1387,8 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
     crate::followups::request_done(caller, measured, store.reads_ended > 0 || store.reads_overran > 0 || store.reads_ended_by_reset > 0 || gate_wait.is_some(), ans.code);
     let (handed, returned) = called.worked;
     let turn_tasks = crate::journal::turn_tasks(&called.argv);
+    let at_cut: Vec<(String, u64)> = called.cut_steps.iter().map(|(name, us)| (format!("{name}_at_cut"), *us)).collect();
+    let phases: Vec<(&str, u64)> = store.phases.iter().copied().chain(at_cut.iter().map(|(name, us)| (name.as_str(), *us))).collect();
     let before_span = Instant::now();
     let call = spira_otel::Call {
         method: measured,
@@ -1383,13 +1405,13 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
         cut: called.cut_at.is_some(),
         answered: Some(answered),
         cut_at: called.cut_at,
-        phases: &store.phases,
+        phases: &phases,
         commits_us: &store.commits_us,
         reads: store.reads,
         read_max_us: store.read_max_us,
         reads_ended: store.reads_ended,
         reads_overran: store.reads_overran,
-        open_phase: store.open,
+        open_phase: if called.cut_at.is_some() { called.cut_open } else { store.open },
         content_queries: store.content_queries,
         content_query_max_us: store.content_query_max_us,
         content_query_max_shape: &store.content_query_max_shape,
