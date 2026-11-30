@@ -297,3 +297,34 @@ fn serve_with_an_empty_collector_endpoint_exits_2_naming_the_key() {
     assert_eq!(out.status.code(), Some(2), "{said}");
     assert!(said.contains("spira.otel_collector_endpoint"), "{said}");
 }
+
+#[test_id(tp0wvhm)]
+#[test]
+fn the_server_remembers_an_uncommitted_observation_from_one_request_to_the_next() {
+    let server = start_server(None);
+    let call = |words: &[&str]| {
+        let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        let stream = spira_store::lc_call::connect_within(&server.socket, CAP).expect("connect");
+        let reply = spira_store::lc_call::exchange_once(stream, &argv, None).expect("serve answers");
+        assert_eq!(reply.code, 0, "{words:?}: {}", reply.text());
+        serde_json::from_str::<serde_json::Value>(&reply.text()).expect("JSON")
+    };
+    let now = spira_config::vtime::now_epoch();
+    let publish = |rev: &str, at: &str| {
+        let body = json!({
+            "apiVersion": "spira/v1", "kind": "Probe",
+            "metadata": { "name": "a", "owner": "probe", "observedAt": at, "target_latency": "5m", "max_age": "15m" },
+            "status": { "observedGeneration": 0, "depth": { "value": 3.0, "window": "level" }, "wedged": { "value": 1.0, "window": "1h" }, "depth_24h": { "value": 40.0, "window": "24h" } },
+        })
+        .to_string();
+        call(&["section", "publish-status", "--actor", "probe", "--expect-rev", rev, "--json", &body])
+    };
+    let (first, second) = (spira_lc::sections::rfc3339((now - 60) * 1000), spira_lc::sections::rfc3339(now * 1000));
+    let wrote = publish("0", &first)["resourceVersion"].as_str().unwrap().to_string();
+    assert_eq!(publish(&wrote, &second)["resourceVersion"], wrote.as_str());
+    let got = call(&["section", "get", "Probe/a"]);
+    let mut child = server.child;
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(got["section"]["metadata"]["observedAt"], second.as_str(), "{got}");
+}

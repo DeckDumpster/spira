@@ -14,7 +14,7 @@ impl<B: Backend> Rig<B> {
     fn raw(&self, args: &[String]) -> (i32, Value) {
         self.n.set(self.n.get() + 1);
         let request = format!("t/{}", self.n.get());
-        let call = Call { now_ms: self.clock.now_ms(), request: &request, metrics: &self.sink };
+        let call = Call { heard: &self.heard, now_ms: self.clock.now_ms(), request: &request, metrics: &self.sink };
         let (code, out) = run(&self.store, args, &call);
         (code, serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?} answered non-JSON {out:?}: {e}")))
     }

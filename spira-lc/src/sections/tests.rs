@@ -11,7 +11,7 @@ use state_store::{
     Txn, Version, Write,
 };
 
-use super::{run, Call};
+use super::{run, Call, Heard};
 
 mod alarms_pass;
 mod assemble;
@@ -20,6 +20,7 @@ mod gate;
 mod goodput_pass;
 mod host;
 mod supply;
+mod unchanged;
 mod vm_pool;
 
 const FLOOR_MS: u64 = 1_000;
@@ -34,6 +35,7 @@ struct Rig<B: Backend> {
     clock: VirtualClock,
     n: Cell<u32>,
     sink: MetricsSink,
+    heard: Heard,
 }
 
 fn rig_on<B: Backend>(b: B) -> Rig<B> {
@@ -43,6 +45,7 @@ fn rig_on<B: Backend>(b: B) -> Rig<B> {
         store: c,
         clock,
         n: Cell::new(0),
+        heard: Default::default(),
         sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)),
     }
 }
@@ -61,6 +64,7 @@ impl<B: Backend> Rig<B> {
             args.push(b.to_string());
         }
         let call = Call {
+            heard: &self.heard,
             now_ms: self.clock.now_ms(),
             request: &request,
             metrics: sink,

@@ -37,7 +37,7 @@ const FIVE: u64 = 1_793_422_800;
 fn at_five() -> Rig<MemBackend> {
     let clock = VirtualClock::new(FIVE * 1000);
     let store = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
-    Rig { store, clock, n: Cell::new(0), sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)) }
+    Rig { store, clock, n: Cell::new(0), heard: Default::default(), sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)) }
 }
 
 fn publish(r: &Rig<MemBackend>, rows: &[Value]) -> Result<section::Reading, String> {
@@ -252,7 +252,7 @@ fn a_publish_that_lost_the_race_on_the_revision_is_an_error_and_the_winner_stand
         }
     }
     let r = at_five();
-    publish(&r, &[]).unwrap();
+    publish(&r, &fixture_rows()).unwrap();
     r.clock.advance(MIN);
     let e = section::run(&Raced(&r), r.clock.now_ms() / 1000, &fixture_rows()).unwrap_err();
     assert!(e.contains("publish Gate/gate"), "{e}");

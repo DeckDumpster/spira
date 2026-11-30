@@ -46,7 +46,7 @@ fn fixture_transitions() -> Vec<Transition> {
 fn at_midnight() -> Rig<MemBackend> {
     let clock = VirtualClock::new(MIDNIGHT * 1000);
     let store = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
-    Rig { store, clock, n: Cell::new(0), sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)) }
+    Rig { store, clock, n: Cell::new(0), heard: Default::default(), sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)) }
 }
 
 fn publish(r: &Rig<MemBackend>, rows: &[Transition]) -> Result<Reading, String> {

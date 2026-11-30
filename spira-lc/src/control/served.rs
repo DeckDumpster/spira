@@ -378,7 +378,9 @@ fn dispatch_sections(args: &[String]) -> (i32, String) {
                 "spira-lc",
                 std::time::Duration::from_millis(250),
             );
+            static HEARD: std::sync::LazyLock<sections::Heard> = std::sync::LazyLock::new(Default::default);
             let call = sections::Call {
+                heard: &HEARD,
                 now_ms: Wall.now_ms(),
                 request: &request,
                 metrics: &metrics,
