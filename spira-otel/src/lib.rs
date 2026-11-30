@@ -64,6 +64,8 @@ pub struct Call<'a> {
     pub answer_wait: Duration,
     /// The answer in hand to the end of the span: reply, settling, counters.
     pub after_answer: Duration,
+    /// `after_answer` split by step, in microseconds; empty where nothing was timed.
+    pub after_steps: &'a [(&'a str, u64)],
     /// The answer was the deadline answer.
     pub cut: bool,
     /// Request read to answer written; `None` where no request was read.
@@ -190,6 +192,7 @@ fn span_of(c: &Call) -> Span {
         kv_int("spira.serve.after_answer_us", c.after_answer.as_micros() as u64),
         KeyValue { key: "spira.serve.cut".into(), value: Some(AnyValue { value: Some(Value::BoolValue(c.cut)) }) },
     ];
+    attributes.extend(c.after_steps.iter().map(|(name, us)| kv_int(&format!("spira.serve.after.{name}_us"), *us)));
     if let Some(answered) = c.answered {
         attributes.push(kv_int("spira.answer_us", answered.as_micros() as u64));
     }
@@ -330,7 +333,7 @@ mod tests {
 
     fn call(code: i32) -> Call<'static> {
         let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        Call { method: "list", caller: "work/list", request_size: 40, response_size: 439_002, exit_code: code, start, end: start + Duration::from_millis(12), queue_wait: Duration::ZERO, before_work: Duration::ZERO, answer_wait: Duration::ZERO, after_answer: Duration::ZERO, cut: false, answered: None, cut_at: None, phases: &[], commits_us: &[], reads: 0, read_max_us: 0, reads_ended: 0, reads_overran: 0, open_phase: None, content_queries: 0, content_query_max_us: 0, content_query_max_shape: "", task: None, children: 0, programs: &[], subverb: None, turn_tasks: None }
+        Call { method: "list", caller: "work/list", request_size: 40, response_size: 439_002, exit_code: code, start, end: start + Duration::from_millis(12), queue_wait: Duration::ZERO, before_work: Duration::ZERO, answer_wait: Duration::ZERO, after_answer: Duration::ZERO, after_steps: &[], cut: false, answered: None, cut_at: None, phases: &[], commits_us: &[], reads: 0, read_max_us: 0, reads_ended: 0, reads_overran: 0, open_phase: None, content_queries: 0, content_query_max_us: 0, content_query_max_shape: "", task: None, children: 0, programs: &[], subverb: None, turn_tasks: None }
     }
 
     fn encoded(c: &Call) -> Span {
@@ -396,6 +399,14 @@ mod tests {
         assert_eq!(attr(&span, "spira.serve.answer_wait_us"), Some(&Value::IntValue(22)));
         assert_eq!(attr(&span, "spira.serve.after_answer_us"), Some(&Value::IntValue(33)));
         assert_eq!(attr(&span, "spira.serve.cut"), Some(&Value::BoolValue(true)));
+    }
+
+    #[test_id(tkjwsd7)]
+    #[test]
+    fn each_after_answer_step_is_written_as_an_int_under_its_own_name() {
+        let span = encoded(&Call { after_steps: &[("reply_write", 44), ("settle", 0)], ..call(0) });
+        assert_eq!(attr(&span, "spira.serve.after.reply_write_us"), Some(&Value::IntValue(44)));
+        assert_eq!(attr(&span, "spira.serve.after.settle_us"), Some(&Value::IntValue(0)));
     }
 
     #[test_id(tdemrvd)]

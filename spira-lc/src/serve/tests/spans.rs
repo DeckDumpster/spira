@@ -65,6 +65,7 @@ fn span_of(snapshot: &state_store::phases::Snapshot) -> opentelemetry_proto::ton
         before_work: std::time::Duration::ZERO,
         answer_wait: std::time::Duration::ZERO,
         after_answer: std::time::Duration::ZERO,
+        after_steps: &[],
         cut: false,
         answered: None,
         cut_at: None,
@@ -307,6 +308,67 @@ fn check_stages(span: &opentelemetry_proto::tonic::trace::v1::Span) {
     assert!(us("spira.serve.before_work_us") + us("spira.serve.answer_wait_us") >= 50_000, "the cutoff was waited out, counted from receipt");
     let stages = us("spira.serve.before_work_us") + us("spira.serve.answer_wait_us") + us("spira.serve.after_answer_us");
     assert!(stages <= (span.end_time_unix_nano - span.start_time_unix_nano) / 1000, "the stages sit inside the span");
+}
+
+const AFTER_STEPS: [&str; 7] = ["cut_bookkeeping", "rss_log", "read_ended", "reply_write", "count_answer", "settle", "record_prep"];
+
+pub(super) fn serve_us(span: &opentelemetry_proto::tonic::trace::v1::Span, key: &str) -> u64 {
+    match serve_value(span, key) {
+        opentelemetry_proto::tonic::common::v1::any_value::Value::IntValue(n) => n as u64,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+fn after_step_us(span: &opentelemetry_proto::tonic::trace::v1::Span, step: &str) -> u64 {
+    serve_us(span, &format!("spira.serve.after.{step}_us"))
+}
+
+#[test_id(t1vnej4)]
+#[test]
+fn a_cut_spans_after_answer_steps_add_up_to_the_whole() {
+    let _env = testkit::env_read();
+    let sink = Spans::new();
+    let parked = rig(true, fifty_ms());
+    let cut = send_spanned(&parked.door, Some(&sink.sink), &["content", "note", "sp-a", "x"], None, None);
+    assert_eq!(cut, (2, "cannot tell: deadline".to_string()));
+    parked.notes.release();
+    let spans = sink.received();
+    assert_eq!(spans.len(), 1);
+    let parts: u64 = AFTER_STEPS.iter().map(|step| after_step_us(&spans[0], step)).sum();
+    let whole = serve_us(&spans[0], "spira.serve.after_answer_us");
+    assert!(parts.abs_diff(whole) <= 1_000, "the steps add up to {parts} of {whole}");
+}
+
+#[test_id(t9y16yv)]
+#[test]
+fn a_step_held_after_the_answer_is_timed_on_its_own_attribute_alone() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let _env = testkit::env_read();
+    let sink = Spans::new();
+    let door = door_answering(0, None);
+    let argv = vec!["list".to_string()];
+    let head = spira_store::lc_call::request_head(&argv, None, &Default::default(), None, None).unwrap();
+    let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+    (&client).write_all(format!("{head}\n").as_bytes()).unwrap();
+    let held = crate::slow::hold_counters();
+    std::thread::scope(|scope| {
+        scope.spawn(|| super::serve_one(server, Some(&sink.sink), std::time::Instant::now(), &door));
+        let mut reply = BufReader::new(&client);
+        reply.read_line(&mut String::new()).unwrap();
+        std::thread::sleep(Duration::from_millis(200)); // clock-safe: the hold is the duration under test, begun once the reply is out
+        drop(held);
+        reply.read_to_end(&mut Vec::new()).unwrap();
+    });
+    let spans = sink.received();
+    assert_eq!(spans.len(), 1);
+    for step in AFTER_STEPS {
+        let us = after_step_us(&spans[0], step);
+        if step == "count_answer" {
+            assert!(us >= 150_000, "{step} was held: {us}");
+        } else {
+            assert!(us < 100_000, "{step} was not held: {us}");
+        }
+    }
 }
 
 #[test_id(t0v9mng)]
