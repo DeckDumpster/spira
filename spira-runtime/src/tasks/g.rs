@@ -225,7 +225,8 @@ pub mod cockpit {
         kv.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
     }
 
-    /// The pass's own time: it is published with a change and never makes one.
+    /// The pass's own time: it is published with a change and never makes one, as are the
+    /// probes' [`cockpit_collect::probes::COMPUTED_AT_KEYS`].
     const PASS_TIME: &str = "SP_AT";
 
     /// Whether `key` can make a snapshot new. The pane draws a probe only while it is stalled
@@ -239,7 +240,7 @@ pub mod cockpit {
         if key.starts_with("_PROBE_STATUS_") {
             return Pane::is_stalled(value);
         }
-        key != PASS_TIME && !key.starts_with("_PROBE_AT_")
+        key != PASS_TIME && !key.starts_with("_PROBE_AT_") && !cockpit_collect::probes::COMPUTED_AT_KEYS.contains(&key)
     }
 
     /// The digest of the keys [`in_digest`] keeps: what makes a snapshot new. A probe moving

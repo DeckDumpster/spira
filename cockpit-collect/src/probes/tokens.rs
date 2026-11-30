@@ -6,10 +6,11 @@
 //! archivist transcript, session transcript).
 
 use super::follow::FileState;
+use super::windowed::Windowed;
 use super::{push, Kv};
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +20,7 @@ pub const KEYS: &[&str] = &[
     "SP_TOK_WINDOW_H", "SP_TOK_DWARF_WIN", "SP_TOK_ARC_WIN", "SP_TOK_SESS_WIN", "SP_TOK_WIN",
     "SP_TOK_DWARF_TURNS", "SP_TOK_ARC_TURNS", "SP_TOK_SESS_TURNS", "SP_TOK_DWARF_CTX",
     "SP_TOK_ARC_CTX", "SP_TOK_SESS_CTX", "SP_TOK_DWARF_OUT", "SP_TOK_ARC_OUT", "SP_TOK_SESS_OUT",
+    "SP_TOK_AT",
 ];
 
 const USAGE_FIELDS: [&str; 4] = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
@@ -68,6 +70,8 @@ pub struct Reader {
     dirs: HashMap<PathBuf, Listing>,
     files: HashMap<PathBuf, FileState>,
     turns: HashMap<String, Turn>,
+    /// The `SP_TOK_*` values over the source files they were read from.
+    held: Windowed<BTreeSet<PathBuf>>,
     /// Bytes read from transcripts over this reader's life; what a test counts.
     pub bytes_read: u64,
 }
@@ -94,6 +98,27 @@ impl Sum {
     fn out(&self) -> i64 {
         self.usage[3]
     }
+}
+
+fn sums(src: &Source, turns: &HashMap<String, Turn>) -> Kv {
+    let (mut dwarf, mut arc, mut sess) = (Sum::default(), Sum::default(), Sum::default());
+    for t in turns.values() {
+        match t.rank {
+            Rank::DwarfLog | Rank::Worktree => dwarf.add(t),
+            Rank::Archivist => arc.add(t),
+            Rank::Session => sess.add(t),
+        }
+    }
+    let mut out = Kv::new();
+    push(&mut out, "SP_TOK_WINDOW_H", (src.window_h as i64).to_string());
+    for (name, s) in [("DWARF", dwarf), ("ARC", arc), ("SESS", sess)] {
+        push(&mut out, &format!("SP_TOK_{name}_WIN"), s.billed().to_string());
+        push(&mut out, &format!("SP_TOK_{name}_TURNS"), s.turns.to_string());
+        push(&mut out, &format!("SP_TOK_{name}_CTX"), s.ctx().to_string());
+        push(&mut out, &format!("SP_TOK_{name}_OUT"), s.out().to_string());
+    }
+    push(&mut out, "SP_TOK_WIN", (dwarf.billed() + arc.billed() + sess.billed()).to_string());
+    out
 }
 
 fn encoded(p: &Path) -> String {
@@ -137,38 +162,24 @@ impl Reader {
         Reader::default()
     }
 
-    /// One pass: read what grew, drop what left the window, return the `SP_TOK_*` values.
+    /// One pass: read what grew, drop what left the window, return the `SP_TOK_*` values. They
+    /// are summed again only when a turn was read or a source file came or went; otherwise the
+    /// last sums stand, whatever has since left the window.
     pub fn pass(&mut self, src: &Source, now: i64) -> Result<Kv, String> {
         if self.source.as_ref() != Some(src) {
             *self = Reader { source: Some(src.clone()), ..Reader::default() };
         }
         let cut = now - (src.window_h * 3600.0) as i64;
         let inputs = self.inputs(src)?;
-        let live: std::collections::HashSet<&PathBuf> = inputs.iter().map(|(p, _)| p).collect();
+        let live: BTreeSet<PathBuf> = inputs.iter().map(|(p, _)| p.clone()).collect();
         self.files.retain(|p, _| live.contains(p));
+        let mut new_turn = false;
         for (path, rank) in &inputs {
-            self.read_new(path, *rank, cut);
+            new_turn |= self.read_new(path, *rank, cut);
         }
         self.turns.retain(|_, t| t.at >= cut);
-
-        let (mut dwarf, mut arc, mut sess) = (Sum::default(), Sum::default(), Sum::default());
-        for t in self.turns.values() {
-            match t.rank {
-                Rank::DwarfLog | Rank::Worktree => dwarf.add(t),
-                Rank::Archivist => arc.add(t),
-                Rank::Session => sess.add(t),
-            }
-        }
-        let mut out = Kv::new();
-        push(&mut out, "SP_TOK_WINDOW_H", (src.window_h as i64).to_string());
-        for (name, s) in [("DWARF", dwarf), ("ARC", arc), ("SESS", sess)] {
-            push(&mut out, &format!("SP_TOK_{name}_WIN"), s.billed().to_string());
-            push(&mut out, &format!("SP_TOK_{name}_TURNS"), s.turns.to_string());
-            push(&mut out, &format!("SP_TOK_{name}_CTX"), s.ctx().to_string());
-            push(&mut out, &format!("SP_TOK_{name}_OUT"), s.out().to_string());
-        }
-        push(&mut out, "SP_TOK_WIN", (dwarf.billed() + arc.billed() + sess.billed()).to_string());
-        Ok(out)
+        let turns = &self.turns;
+        Ok(self.held.answer(live, |was, is| new_turn || was != is, "SP_TOK_AT", now, || sums(src, turns)))
     }
 
     fn inputs(&mut self, src: &Source) -> Result<Vec<(PathBuf, Rank)>, String> {
@@ -201,21 +212,25 @@ impl Reader {
         Ok(v)
     }
 
-    fn read_new(&mut self, path: &Path, rank: Rank, cut: i64) {
-        let Ok(meta) = std::fs::metadata(path) else { return };
+    /// Whether a turn not held before, or a better-ranked copy of one, was read.
+    fn read_new(&mut self, path: &Path, rank: Rank, cut: i64) -> bool {
+        let Ok(meta) = std::fs::metadata(path) else { return false };
         let mtime = meta.mtime();
         if mtime < cut {
-            return;
+            return false;
         }
+        let mut new_turn = false;
         let state = self.files.entry(path.to_path_buf()).or_insert_with(|| FileState::at(&meta, 0));
         let assistant_only = rank == Rank::DwarfLog;
         state.read_appended(path, &meta, &mut self.bytes_read, |line| {
             if let Some((id, turn)) = parse_turn(line, rank, assistant_only) {
                 if turn.at >= cut && self.turns.get(&id).is_none_or(|t| turn.rank < t.rank) {
                     self.turns.insert(id, turn);
+                    new_turn = true;
                 }
             }
         });
+        new_turn
     }
 }
 
@@ -467,15 +482,33 @@ mod tests {
 
     #[test_id(tlcbx91)]
     #[test]
-    fn turns_older_than_the_window_drop_and_an_empty_window_has_zero_context() {
+    fn turns_older_than_the_window_drop_at_the_next_sum_and_an_empty_window_has_zero_context() {
         let w = world();
         let mut r = Reader::new();
         r.pass(&w.src, NOW).unwrap();
+        r.pass(&w.src, NOW + 6 * 3600).unwrap();
+        write(&w.src.run.join("b.log"), "");
         let kv = r.pass(&w.src, NOW + 6 * 3600).unwrap();
         assert_eq!(get(&kv, "SP_TOK_WIN"), "0");
         assert_eq!(get(&kv, "SP_TOK_DWARF_CTX"), "0");
         assert_eq!(get(&kv, "SP_TOK_SESS_TURNS"), "0");
         let _ = (&w.log, &w.wt, &w.arc);
+    }
+
+    #[test_id(teu65pu)]
+    #[test]
+    fn the_clock_alone_leaves_the_sums_as_they_were_and_a_new_turn_sums_them_again() {
+        let w = world();
+        let mut r = Reader::new();
+        let first = r.pass(&w.src, NOW).unwrap();
+        assert_eq!(get(&first, "SP_TOK_AT"), NOW.to_string());
+        // IN_WINDOW is two hours before NOW: every turn is outside the window from here on.
+        assert_eq!(r.pass(&w.src, NOW + 4 * 3600).unwrap(), first);
+
+        append(&w.sess, &turn("assistant", "m-new", "2027-01-15T12:00:00Z", [0, 0, 0, 9]));
+        let kv = r.pass(&w.src, NOW + 4 * 3600 + 600).unwrap();
+        assert_eq!((get(&kv, "SP_TOK_WIN").as_str(), get(&kv, "SP_TOK_SESS_TURNS").as_str()), ("9", "1"));
+        assert_eq!(get(&kv, "SP_TOK_AT"), (NOW + 4 * 3600 + 600).to_string());
     }
 
     #[test_id(tfzm39b)]

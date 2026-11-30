@@ -3,12 +3,15 @@
 //! ported section by section (DESIGN.md "Design"), each section keeping the bash's own
 //! comment naming why it exists, condensed.
 
+use super::windowed::{self, Windowed};
 use super::{push, Cfg, Kv};
 use crate::io;
 use crate::quoting::{parse_iso8601, sanitize, sanitize_title};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub fn core_detail_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
@@ -139,6 +142,30 @@ struct Inflow {
     rows: Vec<Value>,
 }
 
+/// The newest filed items an inflow answer carries.
+const INFLOW_ROWS: usize = 40;
+
+/// What was filed, as the pass read it: where from, and each row's creation time and shown fields.
+struct Filed {
+    from: (PathBuf, i64),
+    rows: BTreeSet<(i64, String)>,
+}
+
+impl Filed {
+    fn of(run: &std::path::Path, window_min: i64, rows: &[Value]) -> Filed {
+        let shown = |i: &Value| ["id", "issue_type", "priority", "title", "labels"].map(|k| i.get(k).map(Value::to_string).unwrap_or_default()).join(" ");
+        let at = |i: &Value| i.get("created_at").and_then(Value::as_str).and_then(parse_iso8601).unwrap_or(0);
+        Filed { from: (run.to_path_buf(), window_min), rows: rows.iter().map(|i| (at(i), shown(i))).collect() }
+    }
+
+    /// A new or changed item. Not a row older than all of a full list: that one only moved up
+    /// into the place of a row that left.
+    fn moved(was: &Filed, is: &Filed) -> bool {
+        let oldest = was.rows.first().filter(|_| was.rows.len() >= INFLOW_ROWS).map(|r| r.0);
+        was.from != is.from || is.rows.difference(&was.rows).any(|r| oldest.is_none_or(|o| r.0 >= o))
+    }
+}
+
 /// From a full row set, the shape the server's `plan inflow` answers directly.
 fn inflow_from_rows(rows: &[Value], cut: i64) -> Inflow {
     let mut aged: Vec<(i64, &Value)> = rows
@@ -160,7 +187,7 @@ fn inflow_from_rows(rows: &[Value], cut: i64) -> Inflow {
     }
     let mut kinds: Vec<(String, usize)> = kinds.into_iter().collect();
     kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Inflow { n, defect, kinds, rows: aged.into_iter().take(40).map(|(_, i)| i.clone()).collect() }
+    Inflow { n, defect, kinds, rows: aged.into_iter().take(INFLOW_ROWS).map(|(_, i)| i.clone()).collect() }
 }
 
 fn inflow_from_server(raw: &str) -> Option<Inflow> {
@@ -177,7 +204,7 @@ fn inflow_argv(win_min: i64) -> Vec<String> {
     ["plan", "inflow", "--window-secs", &(win_min * 60).to_string()].map(String::from).to_vec()
 }
 
-fn inflow_section(out: &mut Kv, _run: &std::path::Path) {
+fn inflow_section(out: &mut Kv, run: &std::path::Path) {
     let win: i64 = std::env::var("SPIRA_INFLOW_WINDOW_MIN").ok().and_then(|v| v.parse().ok()).filter(|w| *w > 0).unwrap_or(60);
     let now = io::now();
     let found = if io::fixture_mode() {
@@ -191,8 +218,17 @@ fn inflow_section(out: &mut Kv, _run: &std::path::Path) {
         push(out, "SP_INFLOW_N", "?");
         push(out, "SP_INFLOW_DEFECT", "?");
         push(out, "SP_INFLOW_KINDS", "?");
+        push(out, "SP_INFLOW_AT", "?");
         return;
     };
+    static HELD: Mutex<Windowed<Filed>> = Mutex::new(Windowed::new());
+    let filed = Filed::of(run, win, &flow.rows);
+    out.extend(windowed::lock(&HELD).answer(filed, Filed::moved, "SP_INFLOW_AT", now, || inflow_kv(win, &flow)));
+}
+
+fn inflow_kv(win: i64, flow: &Inflow) -> Kv {
+    let mut kv = Kv::new();
+    let out = &mut kv;
     push(out, "SP_INFLOW_WIN", win.to_string());
     push(out, "SP_INFLOW_N", flow.n.to_string());
     push(out, "SP_INFLOW_DEFECT", flow.defect.to_string());
@@ -214,6 +250,7 @@ fn inflow_section(out: &mut Kv, _run: &std::path::Path) {
         push(out, &format!("SP_INFLOW{n}"), format!("{t} {k:<8} P{pri} {id} {title}"));
         push(out, &format!("SP_INFLOW{n}_REPO"), repo_tag(i.get("labels").and_then(Value::as_array)));
     }
+    kv
 }
 
 // ---------------------------------------------------------------------------------------
@@ -300,12 +337,39 @@ fn throughput_section(out: &mut Kv, cfg: &Cfg) {
     let scope = &cfg.scope_label;
     let label = if scope.is_empty() { "plan".to_string() } else { format!("{scope},plan") };
     let raw = io::history_beads(&label, io::DAY_WINDOW_SECS).unwrap_or_default();
-    if let Some(sparklines) = crate::sparklines::render(&raw, crate::timeutil::now_secs(), &crate::counts::from_config()) {
-        for line in sparklines.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                push(out, k, v.to_string());
-            }
-        }
+    let counts = crate::counts::from_config();
+    let now = crate::timeutil::now_secs();
+    let Some(rows) = io::json_rows(Some(raw.clone())) else { return };
+    static HELD: Mutex<Windowed<Throughput>> = Mutex::new(Windowed::new());
+    let input = Throughput::of(io::run_dir(), &rows, counts.as_ref().ok());
+    out.extend(windowed::lock(&HELD).answer(input, Throughput::moved, "SP_THROUGHPUT_AT", now, || {
+        let text = crate::sparklines::render(&raw, now, &counts).unwrap_or_default();
+        text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }));
+}
+
+/// What the throughput headlines are read from.
+struct Throughput {
+    run: PathBuf,
+    /// Each row's fields the headlines read.
+    rows: BTreeSet<String>,
+    counts: Option<crate::counts::DayCounts>,
+}
+
+impl Throughput {
+    fn of(run: PathBuf, rows: &[Value], counts: Option<&crate::counts::DayCounts>) -> Throughput {
+        let read = |r: &Value| ["id", "issue_type", "created_at", "closed_at"].map(|k| r.get(k).map(Value::to_string).unwrap_or_default()).join(" ");
+        Throughput { run, rows: rows.iter().map(read).collect(), counts: counts.cloned() }
+    }
+
+    /// A moved row, a newer counted transition, or counts that became readable or unreadable.
+    /// Rows leaving and counts falling are the window moving.
+    fn moved(was: &Throughput, is: &Throughput) -> bool {
+        let counts = match (&was.counts, &is.counts) {
+            (Some(a), Some(b)) => b.newest > a.newest,
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        counts || was.run != is.run || !is.rows.is_subset(&was.rows)
     }
 }
 
@@ -352,6 +416,39 @@ mod tests {
             }
         }
         assert_eq!(defect, 2);
+    }
+
+    #[test_id(t2jk6en)]
+    #[test]
+    fn inflow_moves_on_a_new_or_changed_item_and_not_on_one_leaving_or_backfilling() {
+        let filed = |rows: &[(i64, &str)]| {
+            let rows: Vec<Value> = rows.iter().map(|(at, title)| serde_json::json!({"id": title, "title": title, "created_at": iso(*at)})).collect();
+            Filed::of(std::path::Path::new("run"), 60, &rows)
+        };
+        let two = filed(&[(100, "a"), (200, "b")]);
+        assert!(!Filed::moved(&two, &filed(&[(200, "b")])), "one leaving");
+        assert!(Filed::moved(&two, &filed(&[(100, "a"), (200, "b"), (300, "c")])), "a new item");
+        assert!(Filed::moved(&two, &filed(&[(100, "a2"), (200, "b")])), "a changed item");
+        let titles: Vec<String> = (0..INFLOW_ROWS).map(|i| format!("r{i}")).collect();
+        let mut rows: Vec<(i64, &str)> = titles.iter().enumerate().map(|(i, t)| (1_000 + i as i64, t.as_str())).collect();
+        let full = filed(&rows);
+        rows.remove(5);
+        rows.push((10, "older"));
+        assert!(!Filed::moved(&full, &filed(&rows)), "a row older than the whole full list only moved up into it");
+    }
+
+    #[test_id(twal8qa)]
+    #[test]
+    fn throughput_moves_on_a_new_row_or_transition_and_not_on_old_ones_leaving() {
+        use crate::counts::DayCounts;
+        let rows = |ids: &[&str]| ids.iter().map(|i| serde_json::json!({"id": i})).collect::<Vec<_>>();
+        let of = |ids: &[&str], claims: u64, newest: Option<u64>| Throughput::of("run".into(), &rows(ids), Some(&DayCounts { closed: 1, claims, submits: 1, cuts: 1, newest }));
+        let was = of(&["a", "b"], 5, Some(100));
+        assert!(!Throughput::moved(&was, &of(&["b"], 4, Some(100))));
+        assert!(!Throughput::moved(&was, &of(&["b"], 0, None)), "every transition left the day");
+        assert!(Throughput::moved(&was, &of(&["a", "b"], 5, Some(160))), "one arrived as another left: no count rose");
+        assert!(Throughput::moved(&was, &of(&["b", "c"], 5, Some(100))));
+        assert!(Throughput::moved(&was, &Throughput::of("run".into(), &rows(&["a", "b"]), None)), "counts that stop being readable");
     }
 
     fn world_cfg(dir: &testkit::TempDir) -> (testkit::EnvGuard, Cfg) {
