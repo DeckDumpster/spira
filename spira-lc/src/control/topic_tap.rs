@@ -191,7 +191,7 @@ fn say(line: &str) {
 pub(crate) fn serve<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>) {
     let cfg = spira_config::process::cfg;
     let started = spira_pub::configured_socket(&cfg)
-        .and_then(|socket| Ok((socket, spira_pub::configured_seed(&cfg, store.contract().wall_ms())?)))
+        .and_then(|socket| Ok((socket, spira_pub::configured_seed(&cfg, &ports::os_seed)?)))
         .map_err(|e| e.to_string())
         .and_then(|(socket, seed)| start(store, socket.into(), SeededRng::new(seed)));
     if let Err(e) = started {
