@@ -247,7 +247,8 @@ mod tests {
         let d = testkit::TempDir::new("loom-units-recheck");
         std::fs::create_dir(d.join("desired")).unwrap();
         let starts = d.join("starts");
-        // Both record the run and fail, so neither answer is one a second listing could skip.
+        // Real scripts, because a nonexistent program cannot show it was never run. Each fails, so
+        // neither answer is held and any second listing would run it again.
         for name in ["systemctl", "units-install"] {
             testkit::write_exe(d.join(name), &format!("#!/bin/sh\necho {name} >> '{}'\nexit 3\n", starts.display()));
         }
@@ -258,8 +259,20 @@ mod tests {
         let by_the_take = started();
         assert!(by_the_take.contains("systemctl") && by_the_take.contains("units-install"), "{by_the_take}");
         assert!(source.recheck(taken.history_rev).await.is_none(), "the history has not moved");
-        source.history.lock().await.insert(&units::store_row("job.service", crate::now_s()));
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        {
+            let mut history = source.history.lock().await;
+            history.error = None;
+            history.insert(&units::store_row("job.service", crate::now_s()));
+        }
         let again = source.recheck(taken.history_rev).await.expect("the history moved");
+        while source.syncing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        let synced = source.history.lock().await.error.clone();
+        assert!(synced.is_some_and(|e| e.starts_with("unit-run:")), "the recheck syncs: with no store configured, a sync records its failure");
         assert_eq!(started(), by_the_take);
         assert!(again.history_rev > taken.history_rev);
         assert!(again.snap.errors.iter().any(|e| e.starts_with("unit list:")), "the held listing's errors: {:?}", again.snap.errors);

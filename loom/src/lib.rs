@@ -1239,6 +1239,8 @@ pub(crate) mod in_process_tests {
         rechecks: std::sync::atomic::AtomicUsize,
         /// When set, every take is dated `UNITS_RECHECK_AFTER` ago, so no test waits for it to age.
         backdate: AtomicBool,
+        recheck_unsettled: AtomicBool,
+        change_during_recheck: AtomicBool,
         history: std::sync::Mutex<units::History>,
     }
 
@@ -1285,8 +1287,12 @@ pub(crate) mod in_process_tests {
         fn recheck(&self, after_rev: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<units_source::Taken>> + Send + '_>> {
             self.rechecks.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
+                if self.change_during_recheck.load(Ordering::SeqCst) {
+                    self.heard.fetch_add(1, Ordering::SeqCst);
+                }
                 let history = self.history.lock().unwrap();
-                (history.revision() > after_rev).then(|| units_source::Taken { snap: units::snapshot(&job_listing(), now_s(), &history), settled: true, history_rev: history.revision() })
+                let settled = !self.recheck_unsettled.load(Ordering::SeqCst);
+                (history.revision() > after_rev).then(|| units_source::Taken { snap: units::snapshot(&job_listing(), now_s(), &history), settled, history_rev: history.revision() })
             })
         }
     }
@@ -1433,6 +1439,32 @@ pub(crate) mod in_process_tests {
         let page = loom.units_snapshot().await;
         assert_eq!(job_row(&page).last_success, Some(then));
         assert_eq!((source.takes(), source.rechecks()), (1, 1));
+    }
+
+    /// A settled take, then one run stored late and the recheck that finds it, with `set` applied to
+    /// the source first. Returns the takes made by the end of the read after the recheck.
+    async fn takes_after_a_recheck(set: fn(&CountingUnits) -> &AtomicBool) -> usize {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        source.store_run("job.service", now_s());
+        set(&source).store(true, Ordering::SeqCst);
+        held_then_settled(&loom).await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        held_then_settled(&loom).await;
+        source.takes()
+    }
+
+    #[test_id(t66xq9z)]
+    #[tokio::test]
+    async fn an_unsettled_recheck_leaves_the_take_to_be_retaken_past_the_cache() {
+        assert_eq!(takes_after_a_recheck(|s| &s.recheck_unsettled).await, 2);
+    }
+
+    #[test_id(tna71p7)]
+    #[tokio::test]
+    async fn a_change_signalled_during_a_recheck_still_causes_a_retake() {
+        assert_eq!(takes_after_a_recheck(|s| &s.change_during_recheck).await, 2);
     }
 
     fn serve_claim_snapshot(run: &std::path::Path, ids: &[&str], at: i64) {
