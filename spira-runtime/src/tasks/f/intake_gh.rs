@@ -275,6 +275,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
     }
     let work: Vec<KnownRef> = snap.store.iter().filter(|k| k.ext_ref.starts_with("github:")).cloned().collect();
     let untrusted: Vec<KnownRef> = snap.store.iter().filter(|k| k.ext_ref.starts_with("github-untrusted:")).cloned().collect();
+    next.refused.retain(|r, _| snap.targets.iter().any(|t| r.starts_with(&format!("github:{}#", t.slug))));
     for t in &snap.targets {
         let issues = match snap.pages.get(&t.slug) {
             Some(Pages::Issues(list)) => list,
@@ -481,7 +482,7 @@ impl Handler for IntakeGh {
             return match refused_filing(view, ev) {
                 Some((ext_ref, r)) => {
                     let mut next = carry.clone();
-                    next.refused.entry(ext_ref).or_insert(r);
+                    record(&mut next.refused, ext_ref, r);
                     commands(&carry, &next, STATE, vec![])
                 }
                 None => vec![],
@@ -505,7 +506,18 @@ impl Handler for IntakeGh {
 fn refused_filing(view: &Projection, ev: &Event) -> Option<(String, Refusal)> {
     let spec = answered_spec(view, ev).filter(|s| s.name == FILE_WORK)?;
     let filing = parse::<Filing>(&spec.input).ok()?.act;
-    Some((spec.key, Refusal { bead_repo: filing.bead_repo, why: ev.kind.body.clone(), at: ev.at }))
+    Some((spec.key, Refusal { bead_repo: filing.bead_repo, why: keeping_the_end(ev.kind.body.clone()), at: ev.at }))
+}
+
+/// The first text heard stands, so one that varies between ticks publishes nothing; only a
+/// refusal replaces an error that was none, since the refusal names the exit.
+fn record(refused: &mut BTreeMap<String, Refusal>, ext_ref: String, new: Refusal) {
+    let refusing = |why: &str| why.contains("refusing");
+    let held = refused.entry(ext_ref).or_insert_with(|| new.clone());
+    held.bead_repo = new.bead_repo;
+    if refusing(&new.why) && !refusing(&held.why) {
+        held.why = new.why;
+    }
 }
 
 // ── runners ─────────────────────────────────────────────────────────────────────────────────
@@ -999,6 +1011,36 @@ mod topic_tests {
         let [change] = &changes[..] else { panic!("one publish: {changes:?}") };
         let text = &change.set["r"].text;
         assert!(text.contains("github:o/r#11, github:o/r#9") && text.contains("could not create a bead for github:o/r#9: "), "{text}");
+    }
+
+    #[test_id(tt5ilck)]
+    #[test]
+    fn a_held_refusal_survives_a_restart_without_a_second_publish() {
+        let mut r = Refusing::held();
+        r.rig.reopen(IntakeGh { interval_ms: 1000, config: BTreeMap::new() }.registration()).unwrap();
+        r.rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        assert_eq!(r.read(trusted(&[9], &[]), 3), vec![]);
+        assert_eq!(r.read(trusted(&[9], &[9]), 1).len(), 1, "still held, so it can still clear");
+    }
+
+    #[test_id(tewvvia)]
+    #[test]
+    fn a_refusal_replaces_an_earlier_error_and_then_stands() {
+        let heard = |why: &str, at| Refusal { bead_repo: "r".into(), why: why.into(), at };
+        let mut refused = BTreeMap::new();
+        for r in [heard("store not running", 1), heard(WHY, 2), heard("store not running", 3), heard("bead: refusing: other", 4)] {
+            record(&mut refused, "github:o/r#9".into(), r);
+        }
+        assert_eq!(refused["github:o/r#9"], heard(WHY, 1));
+    }
+
+    #[test_id(to8bju9)]
+    #[test]
+    fn a_refused_filing_clears_once_its_repo_is_no_longer_a_target() {
+        let mut r = Refusing::held();
+        let other = Target { slug: "o/other".into(), bead_repo: "other".into(), root_ok: true };
+        let changes = r.read(Snapshot { targets: vec![other], pages: BTreeMap::new(), ..trusted(&[], &[]) }, 1);
+        assert_eq!(changes.iter().map(|c| c.clear.clone()).collect::<Vec<_>>(), [vec!["r".to_string()]]);
     }
 
     #[test_id(tmd2lc2)]
