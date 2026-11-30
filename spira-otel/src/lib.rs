@@ -514,6 +514,14 @@ mod tests {
         assert_eq!(tailing, ["otlpjsonfile/logs"], "no other receiver tails files");
     }
 
+    #[test_id(ty2pa8h)]
+    #[test]
+    fn spanmetrics_stops_exporting_a_series_after_five_minutes_without_a_span() {
+        let paths = test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
+        let expiry = paths.iter().find(|(k, _)| k == "connectors.spanmetrics.metrics_expiration").map(|(_, v)| v.as_str());
+        assert_eq!(expiry, Some("5m"));
+    }
+
     #[test_id(tftbb0d)]
     #[test]
     fn a_utc_date_is_the_calendar_day_of_the_instant() {
