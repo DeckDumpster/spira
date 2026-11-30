@@ -259,9 +259,9 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
     (if done { Verdict::Done } else { Verdict::Failed }, log)
 }
 
-/// Comments the outcome of a settled, non-landing trail on the issue, once per bead. The last
-/// item on the issue to settle closes it if any item's outcome means the reporter's problem is
-/// gone. True when nothing is left.
+/// Comments the outcome of a settled, non-landing trail on the issue, once per bead and its
+/// supersede partners. The last item on the issue to settle closes it if any item's outcome
+/// means the reporter's problem is gone. True when nothing is left.
 fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOutcome, via: &[String]) -> (bool, Vec<String>) {
     let mut log = Vec::new();
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else { return (true, log) };
@@ -272,12 +272,17 @@ fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOu
             return (false, log);
         }
     };
-    let (closes, shared) = match &siblings {
-        Siblings::InFlight { .. } => (false, true),
-        Siblings::Settled { sibling_closes, shared, .. } => (outcome.closes_issue() || *sibling_closes, *shared),
+    let (closes, shared, pairing) = match &siblings {
+        Siblings::InFlight { pairing, .. } => (false, true, pairing),
+        Siblings::Settled { sibling_closes, shared, pairing, .. } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
+    let successors = via.iter().skip(1).filter(|v| pairing.items.contains(v));
+    let partner_posted = successors.chain(&pairing.superseded).any(|p| run_state::reported_exists(&ctx.run, p));
     // Another item settled in the same drain may have closed it, naming every commit.
     let already_closed = shared && closes && d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED";
+    if partner_posted {
+        run_state::reported_write(&ctx.run, id);
+    }
     if !run_state::reported_exists(&ctx.run, id) {
         let own = outcome_comment(outcome, via, &gh_repo);
         let body = match &siblings {
@@ -319,7 +324,7 @@ fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str, asked: &BTreeSet<Stri
             run_state::left_open_write(&ctx.run, id);
             return (Verdict::Done, vec![format!("gh-closeout {id}: left {ext} open ({settled} of {items} items settled)")]);
         }
-        Ok(Siblings::Settled { commits, sibling_closes, shared }) => (commits, sibling_closes, shared),
+        Ok(Siblings::Settled { commits, sibling_closes, shared, .. }) => (commits, sibling_closes, shared),
     };
     if !sibling_closes {
         if shared && asked.contains(ext) {
@@ -347,7 +352,7 @@ fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str, asked: &BTreeSet<Stri
 
 /// The other items on a bead's issue, as far as its settlement is concerned.
 enum Siblings {
-    InFlight { landed: usize, settled: usize, items: usize },
+    InFlight { landed: usize, settled: usize, items: usize, pairing: Pairing },
     Settled {
         /// Every landed commit on the issue, with the checkout holding it.
         commits: Vec<(String, PathBuf)>,
@@ -355,7 +360,16 @@ enum Siblings {
         sibling_closes: bool,
         /// The issue has an item besides the bead.
         shared: bool,
+        pairing: Pairing,
     },
+}
+
+/// What joins a bead to its supersede partners on the issue.
+struct Pairing {
+    /// Every item on the reference.
+    items: Vec<String>,
+    /// The items the bead superseded.
+    superseded: Vec<String>,
 }
 
 fn unreadable(id: &str, ext_ref: &str, why: &str) -> String {
@@ -373,11 +387,17 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
     let items: Vec<&str> = known.iter().filter(|k| k.id == id || !k.labels.contains(&ctx.skuld_label)).map(|k| k.id.as_str()).collect();
     let (mut unlanded, mut pending, mut sibling_closes) = (0, 0, false);
     let mut commits: Vec<(String, PathBuf)> = Vec::new();
+    let mut superseded: Vec<String> = Vec::new();
     for &item in &items {
         // An item superseded by another on this issue is that other item, not one more. A
         // landing keeps its own commit, which the dedup below counts once.
-        if (item != id || own.is_none()) && d.lc.bead(item)?.is_some_and(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
-            continue;
+        if item != id || own.is_none() {
+            if let Some(b) = d.lc.bead(item)?.filter(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
+                if b.reason == id && item != id {
+                    superseded.push(item.to_string());
+                }
+                continue;
+            }
         }
         let commit = if item == id {
             let Some((sha, repo_path)) = own else {
@@ -410,10 +430,11 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
         }
     }
     let total = commits.len() + unlanded;
+    let pairing = Pairing { items: items.iter().map(|i| i.to_string()).collect(), superseded };
     Ok(if pending > 0 {
-        Siblings::InFlight { landed: commits.len(), settled: total - pending, items: total }
+        Siblings::InFlight { landed: commits.len(), settled: total - pending, items: total, pairing }
     } else {
-        Siblings::Settled { commits, sibling_closes, shared: known.iter().any(|k| k.id != id && !k.labels.contains(&ctx.skuld_label)) }
+        Siblings::Settled { commits, sibling_closes, shared: known.iter().any(|k| k.id != id && !k.labels.contains(&ctx.skuld_label)), pairing }
     })
 }
 
@@ -1077,17 +1098,70 @@ mod tests {
         assert!(w.rows.borrow().is_empty() && mail.sent.borrow().is_empty());
     }
 
-    #[test_id(t9s24s5)]
-    #[test]
-    fn a_superseded_item_dropped_by_its_successor_on_the_issue_is_counted_once() {
-        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair");
-        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+    /// `drafted_world` with `sp-a` superseded by `sp-c`, itself dropped under `close_reason`.
+    fn superseded_pair_world(close_reason: &str) -> World {
+        let w = drafted_world();
         w.bead("sp-a", SHARED, "SUPERSEDED", "sp-c", "", "");
-        w.bead("sp-c", SHARED, "DROPPED", "unwanted", "", "won't-fix by operator");
-        w.rows.borrow_mut().retain(|id, _| id == "sp-a");
+        w.bead("sp-c", SHARED, "DROPPED", "unwanted", "", close_reason);
+        w
+    }
+
+    #[test_id(trvjqlo)]
+    #[test]
+    fn a_superseded_pair_with_a_sibling_in_flight_is_counted_once_and_posts_one_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair");
+        let (w, gh, mail) = (superseded_pair_world("won't-fix by operator"), FakeGh::default(), FakeMail::default());
         drain_over(&w, &gh, &mail, tmp.path());
         let bodies = bodies(&gh);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
         assert!(bodies[0].ends_with("\n\n1 of 2 items settled; this issue closes when the rest settle."), "{bodies:?}");
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+        assert!(w.rows.borrow().is_empty(), "both rows are done");
+    }
+
+    #[test_id(tpaz83y)]
+    #[test]
+    fn a_superseded_pair_settling_last_posts_one_outcome_and_closes_once() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-superseded-pair-last");
+        let (w, gh, mail) = (superseded_pair_world("moot: the importer was removed"), FakeGh::default(), FakeMail::default());
+        w.bead("sp-b", SHARED, "LANDED", "", "bbbbbbb2222", "");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let outcome = format!("No longer applicable: the importer was removed\n\n{}", block("bbbbbbb", "bbbbbbb2222"));
+        assert_eq!(bodies(&gh), [outcome]);
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(tc7wfxs)]
+    #[test]
+    fn a_supersede_after_its_successor_settled_closes_the_issue_without_a_second_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-successor-first");
+        let (w, gh, mail) = (superseded_pair_world("moot: the importer was removed"), FakeGh::default(), FakeMail::default());
+        w.show.borrow_mut().remove("sp-b");
+        w.bead("sp-a", SHARED, "CERTIFIED", "", "", "");
+        w.rows.borrow_mut().remove("sp-a");
+        w.rows.borrow_mut().remove("sp-b");
+        drain_over(&w, &gh, &mail, tmp.path());
+        let part = "No longer applicable: the importer was removed\n\n1 of 2 items settled; this issue closes when the rest settle.";
+        assert_eq!(bodies(&gh), [part]);
+        assert!(gh.closes.borrow().is_empty(), "{:?}", gh.closes.borrow());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-c", "", "");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert_eq!(bodies(&gh), [part]);
+        assert!(w.rows.borrow().is_empty());
+    }
+
+    #[test_id(trnu059)]
+    #[test]
+    fn a_successor_off_the_issue_that_has_posted_does_not_silence_the_issues_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-successor-elsewhere");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-a", SHARED, "SUPERSEDED", "sp-succ", "", "");
+        w.bead("sp-succ", "", "DROPPED", "unwanted", "", "moot: the importer was removed");
+        run_state::reported_write(tmp.path(), "sp-succ");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(bodies(&gh).len(), 1, "{:?}", bodies(&gh));
     }
 
     #[test_id(thbti1p)]

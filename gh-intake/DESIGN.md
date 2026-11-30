@@ -206,8 +206,11 @@ reference. Before any settlement is told to the issue (a landing through `gh_iss
 so both the drain and the hand run; a settled non-landing outcome; a broken trail),
 `Bd::by_ref` reads every bead on the reference; the siblings are all of them but the settling
 bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by another on the
-reference is not counted beside it. A lookup that fails, or does not list the settling bead,
-says nothing, closes nothing, asks nothing and counts an attempt.
+reference is not counted beside it, and a superseded pair posts once: a settled non-landing
+outcome is not commented when a supersede partner on the reference (an item in the bead's
+trail, or one it superseded) has already posted. The silent row is marked as having posted and
+still does its own close-or-leave-open step. A lookup that fails, or does not list the
+settling bead, says nothing, closes nothing, asks nothing and counts an attempt.
 
 While any sibling's trail is pending, the issue stays open, nobody is asked, and
 `$SPIRA_RUN/gh-left-open/<id>` finishes the row. A landing comments its commit and how many
@@ -248,5 +251,6 @@ won't-fix or unnamed drop closes it naming the earlier landing, with no ask; an 
 that settles first is silent and the later landing closes; a last unnamed drop beside only a
 moot item closes with no empty comment; an unreadable lookup on a moot or unnamed-drop row
 says and asks nothing; items settling in one drain close once; a superseded pair is counted
-once; a failed close of a last unnamed drop is retried without a second comment; unnamed
+once and posts one comment, in flight, when last, and when the supersede follows its
+successor's settlement, which still closes the issue; a failed close of a last unnamed drop is retried without a second comment; unnamed
 drops that nothing closes ask once. All against fakes.
