@@ -51,7 +51,7 @@ impl EffectRunner for Doubles {
 pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("heartbeat", &["heartbeat.ping"]),
     ("margin-comments", &["margin.deliver", "margin.publish", "watch.publish"]),
-    ("pr-notify", &["pr-notify.observe", "operator.note", "pr-notify.publish"]),
+    ("pr-notify", &["pr-notify.observe", "operator.note", "pr-notify.publish", "watch.publish"]),
     ("cr-cadence", &["cr-cadence.observe", "cr-cadence.open", "watch.publish"]),
     ("design-asks", &["design-asks.observe", "watch.publish"]),
     ("brain-dirty", &["brain-dirty.observe", "watch.publish"]),

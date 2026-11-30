@@ -5,6 +5,8 @@
 //! A merged PR's DEPLOYED is a topic, never mail, and a DEPLOYED no PR brought is told nowhere;
 //! only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
 //! for one snapshot; the decision over snapshot and carried state is `decide`, which does no IO.
+//! Topic: a condition, retained on `watch/pr-notify/<repo>` from a failed deploy until a later
+//! one succeeds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{answers_observe, carried};
+use crate::watch_topics::{self, Watched};
 
 pub const STREAM: &str = "watch.pr-notify";
 pub const TICK: EventKindTag = "pr-notify.tick";
@@ -26,7 +29,7 @@ pub const OPERATOR_NOTE: &str = "operator.note";
 pub const PUBLISH: &str = "pr-notify.publish";
 pub const NAME: &str = "pr-notify";
 
-const ROW_PARTS: &[Part] = &[Part::Map { name: "repos", drop: &[] }];
+const ROW_PARTS: &[Part] = &[Part::Map { name: "repos", drop: &[] }, Part::Field("watch")];
 
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const DEADLINE_MS: u64 = 10_000;
@@ -96,6 +99,19 @@ pub struct RepoCarry {
     /// Commits already given a verdict, oldest first.
     #[serde(default)]
     pub judged: Vec<String>,
+    /// The failed deploy no later one has replaced.
+    #[serde(default)]
+    pub deploy_red: Option<Red>,
+}
+
+/// `at` is when its commit was queued, which orders it against other deploys. `lines` are the
+/// run's failure annotations, or the one saying why they could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Red {
+    pub sha: String,
+    pub url: String,
+    pub lines: Vec<String>,
+    pub at: u64,
 }
 
 impl RepoCarry {
@@ -110,6 +126,8 @@ impl RepoCarry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Carry {
     pub repos: BTreeMap<String, RepoCarry>,
+    #[serde(default)]
+    pub watch: Watched,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +152,14 @@ pub struct Run {
     pub conclusion: String,
     pub secs: u64,
     pub url: String,
+    #[serde(default)]
+    pub id: u64,
+    /// The run's failure annotations, for a run that did not succeed.
+    #[serde(default)]
+    pub failed: Vec<String>,
+    /// Why the failure annotations could not be read; an empty `failed` then says nothing.
+    #[serde(default)]
+    pub unread: Option<String>,
 }
 
 /// What the deploy workflow's listing said of one commit.
@@ -194,6 +220,8 @@ pub struct Change {
 pub struct Said {
     pub notes: Vec<Note>,
     pub changes: Vec<Change>,
+    /// The publish that takes `watch/pr-notify/<repo>` to what now holds.
+    pub watch: Option<EffectSpec>,
 }
 
 impl Said {
@@ -398,7 +426,7 @@ fn deploys(repo: &str, obs: &RepoObs, now: u64, giveup: u64, rc: &mut RepoCarry,
             continue;
         }
         match obs.runs.get(&d.sha) {
-            Some(DeployRun::Completed(run)) => completed(repo, &d, run, say),
+            Some(DeployRun::Completed(run)) => completed(repo, &d, run, rc, say),
             Some(DeployRun::NoWorkflow) => not_live(repo, &d, &format!("no deploy.yml on {}", obs.slug), obs, say),
             Some(DeployRun::NotYet) if waited > giveup => not_live(repo, &d, &format!("no completed deploy.yml run for {} after {waited}s", short(&d.sha)), obs, say),
             _ => {
@@ -411,8 +439,18 @@ fn deploys(repo: &str, obs: &RepoObs, now: u64, giveup: u64, rc: &mut RepoCarry,
     }
 }
 
-fn completed(repo: &str, d: &Deploy, run: &Run, say: &mut Said) {
+fn completed(repo: &str, d: &Deploy, run: &Run, rc: &mut RepoCarry, say: &mut Said) {
     let verdict = if run.conclusion == "success" { "DEPLOYED" } else { "DEPLOY FAILED" };
+    // Runs can finish out of order: an earlier commit's says nothing of a later one's failure.
+    if rc.deploy_red.as_ref().is_none_or(|red| d.at >= red.at) {
+        rc.deploy_red = (verdict == "DEPLOY FAILED").then(|| {
+            let lines = match &run.unread {
+                Some(why) => vec![format!("the run's failure lines could not be read: {why}")],
+                None => run.failed.clone(),
+            };
+            Red { sha: d.sha.clone(), url: run.url.clone(), lines, at: d.at }
+        });
+    }
     let (n, title, sha, concl) = (d.n, &d.title, &d.sha, &run.conclusion);
     let (subject, headline, commit) = if n == 0 {
         (format!("{verdict} [{repo}] {}", short(sha)), format!("{verdict}: [{repo}]"), "Commit")
@@ -428,6 +466,14 @@ fn completed(repo: &str, d: &Deploy, run: &Run, say: &mut Said) {
     if n != 0 {
         say.change(repo, n, verdict, sha, "");
     }
+}
+
+fn red_line(repo: &str, red: &Red) -> String {
+    let head = format!("DEPLOY FAILED [{repo}] {}:", short(&red.sha));
+    let mut why = if red.lines.is_empty() { "no failure annotation on the run".to_string() } else { red.lines.join("; ").replace(['\n', '\r'], " ") };
+    // The condition bound cuts a line from its end, which is where the URL is.
+    watch_topics::cut(&mut why, watch_topics::LINE_BYTES.saturating_sub(head.len() + red.url.len() + 2 + '…'.len_utf8()));
+    format!("{head} {why} {}", red.url)
 }
 
 /// Says what was observed instead of a run. It is no PR topic state.
@@ -459,6 +505,9 @@ pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carr
         c.repos.insert(repo.clone(), rc);
     }
     c.repos.retain(|repo, _| snap.repos.iter().any(|(observed, _)| observed == repo));
+    let red = c.repos.iter().filter_map(|(repo, rc)| rc.deploy_red.as_ref().map(|red| (repo, red)));
+    let held = red.map(|(repo, red)| c.watch.kept(&format!("deploy-failed/{}", red.sha), repo, || red_line(repo, red))).collect();
+    say.watch = c.watch.pass(NAME, held, now * 1000);
     (c, say)
 }
 
@@ -501,11 +550,17 @@ impl Handler for PrNotify {
             return cmds;
         }
         if ev.kind.tag == TICK {
-            let input = serde_json::to_string(&carried::<Carry>(view, &ev.stream, STATE)).unwrap_or_default();
-            return vec![
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let input = serde_json::to_string(&carry).unwrap_or_default();
+            let mut cmds = vec![
                 Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS)),
                 Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
             ];
+            cmds.extend(watch_topics::say_again(NAME, &carry.watch.published, ev.at).map(Command::Effect));
+            return cmds;
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
         }
         if !answers_observe(view, ev, OBSERVE) || ev.kind.tag != EFFECT_SUCCEEDED {
             return vec![];
@@ -520,6 +575,7 @@ impl Handler for PrNotify {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
         cmds.extend(publication(&say, now));
+        cmds.extend(say.watch.map(Command::Effect));
         for n in say.notes {
             let input = serde_json::to_string(&n).unwrap_or_default();
             cmds.push(Command::Effect(EffectSpec::keyed(OPERATOR_NOTE, format!("{NAME}:note:{now}:{:016x}", runtime::event::fnv1a(&input)), input, DEADLINE_MS)));
@@ -531,6 +587,7 @@ impl Handler for PrNotify {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::watchers::WATCH_PUBLISH;
 
     fn cfg() -> PrNotify {
         PrNotify { interval_ms: 90_000, deploy_giveup_secs: 100 }
@@ -634,7 +691,7 @@ mod tests {
     }
 
     fn completed(conclusion: &str, secs: u64) -> DeployRun {
-        DeployRun::Completed(Run { conclusion: conclusion.into(), secs, url: "http://u".into() })
+        DeployRun::Completed(Run { conclusion: conclusion.into(), secs, url: "http://u".into(), ..Run::default() })
     }
 
     #[test_id(tuep6ad)]
@@ -645,6 +702,96 @@ mod tests {
         assert_eq!(states(&say), [(7, "DEPLOY FAILED")]);
         assert_eq!(say.notes[0].body, "DEPLOY FAILED: PR #7 t7 [r]\nMerge: 0123456789abcdef\nRun: failure in 2m5s\nhttp://u\n\nBeads:\n- bead sp-aaa — one\n");
         assert!(after.repos["r"].deploys.is_empty());
+    }
+
+    const SHA: &str = "0123456789abcdef";
+
+    fn failed_run(lines: &[&str]) -> DeployRun {
+        DeployRun::Completed(Run { conclusion: "failure".into(), secs: 5, url: "http://u".into(), failed: lines.iter().map(|l| l.to_string()).collect(), ..Run::default() })
+    }
+
+    fn published(say: &Said) -> crate::watch_topics::Change {
+        let effect = say.watch.as_ref().expect("no watch.publish effect");
+        assert_eq!(effect.name, WATCH_PUBLISH);
+        serde_json::from_str(&effect.input).unwrap()
+    }
+
+    fn red_carry() -> (Carry, Said) {
+        let (c, _) = merged_carry();
+        decide(&cfg(), &c, &one(answered(SHA, failed_run(&["apply-mcp.sh failed (exit 1)"]))), 1100)
+    }
+
+    #[test_id(teypfah)]
+    #[test]
+    fn a_failed_deploy_holds_one_condition_with_its_failure_lines() {
+        let change = published(&red_carry().1);
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/pr-notify", vec!["r"], 0));
+        assert_eq!(change.set["r"].text, "DEPLOY FAILED [r] 012345678: apply-mcp.sh failed (exit 1) http://u");
+    }
+
+    #[test_id(te7yayh)]
+    #[test]
+    fn the_condition_is_not_said_again_while_it_holds() {
+        let (c, first) = red_carry();
+        assert!(first.watch.is_some());
+        let c: Carry = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        let (after, say) = decide(&cfg(), &c, &one(open(vec![])), 1190);
+        assert_eq!((say.watch, after), (None, c));
+    }
+
+    #[test_id(tvm69hi)]
+    #[test]
+    fn a_green_deploy_of_a_later_commit_clears_it() {
+        let (c, _) = decide(&cfg(), &red_carry().0, &at_tip(OLD, open(vec![])), 1150);
+        let (c, _) = decide(&cfg(), &c, &at_tip(NEW, open(vec![])), 1190);
+        let (c, say) = decide(&cfg(), &c, &at_tip(NEW, answered(NEW, completed("success", 1))), 1280);
+        assert_eq!(published(&say).clear, ["r"]);
+        assert_eq!(c.repos["r"].deploy_red, None);
+    }
+
+    #[test_id(tnhh7eq)]
+    #[test]
+    fn a_green_deploy_of_an_earlier_commit_leaves_a_later_failure_standing() {
+        let queued = |sha: &str, at| Deploy { sha: sha.into(), at, ..Deploy::default() };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD, 1000), queued(NEW, 1090)], ..RepoCarry::default() })]), ..Carry::default() };
+        let (c, _) = decide(&cfg(), &carry, &one(answered(NEW, failed_run(&["x"]))), 1100);
+        let (c, say) = decide(&cfg(), &c, &one(answered(OLD, completed("success", 1))), 1110);
+        assert_eq!((say.watch, c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str())), (None, Some(NEW)));
+    }
+
+    #[test_id(ta1tztv)]
+    #[test]
+    fn a_run_with_no_annotation_and_one_that_could_not_be_read_say_which() {
+        let said = |run: DeployRun| published(&decide(&cfg(), &merged_carry().0, &one(answered(SHA, run)), 1100).1).set["r"].text.clone();
+        assert_eq!(said(completed("cancelled", 1)), "DEPLOY FAILED [r] 012345678: no failure annotation on the run http://u");
+        let unread = DeployRun::Completed(Run { conclusion: "failure".into(), url: "http://u".into(), unread: Some("status code 500".into()), ..Run::default() });
+        assert_eq!(said(unread), "DEPLOY FAILED [r] 012345678: the run's failure lines could not be read: status code 500 http://u");
+    }
+
+    #[test_id(tzkdgpv)]
+    #[test]
+    fn long_failure_lines_are_cut_and_the_run_url_survives() {
+        let long = "é\n".repeat(4000);
+        let (_, say) = decide(&cfg(), &merged_carry().0, &one(answered(SHA, failed_run(&[&long, "second"]))), 1100);
+        let text = published(&say).set["r"].text.clone();
+        assert!(text.len() <= crate::watch_topics::LINE_BYTES && text.ends_with("… http://u") && !text.contains('\n'), "{text}");
+    }
+
+    #[test_id(tpzpx29)]
+    #[test]
+    fn a_tick_says_the_held_condition_again_for_a_publisher_that_lost_it() {
+        let world = std::sync::Arc::new(std::sync::Mutex::new(one(open(vec![pr(7, "green", "")]))));
+        let seen = world.clone();
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, |_| Ok(String::new())).double(WATCH_PUBLISH, |_| Ok(String::new()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        for next in [one(merged_at(SHA)), one(answered(SHA, failed_run(&["boom"]))), one(open(vec![])), one(open(vec![]))] {
+            *world.lock().unwrap() = next;
+            rig.advance(cfg().interval_ms).unwrap();
+        }
+        let asked: Vec<_> = rig.requested().into_iter().filter(|q| q.name == WATCH_PUBLISH).collect();
+        let (again, changes): (Vec<_>, Vec<_>) = asked.iter().partition(|q| crate::watch_topics::carries(&q.input));
+        assert_eq!(changes.len(), 1, "{asked:?}");
+        assert!(!again.is_empty() && again.iter().all(|q: &&runtime::taskrig::Requested| q.input.contains("boom")), "{asked:?}");
     }
 
     #[test_id(t6zkgsb)]
@@ -743,7 +890,7 @@ mod tests {
     #[test]
     fn the_carry_of_a_repo_no_longer_observed_is_dropped() {
         let held = RepoCarry { tip: OLD.into(), ..RepoCarry::default() };
-        let carry = Carry { repos: BTreeMap::from([("r".into(), held.clone()), ("gone".into(), held)]) };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), held.clone()), ("gone".into(), held)]), ..Carry::default() };
         let (c, _) = decide(&cfg(), &carry, &one(open(vec![])), 1000);
         assert_eq!(c.repos.keys().collect::<Vec<_>>(), ["r"]);
     }
@@ -768,7 +915,7 @@ mod tests {
         let merged = Topics::from([("pr/r/7".to_string(), json!({ "state": "MERGED", "sha": "0123456789abcdef", "at": 1090, "fail": "" }))]);
         assert_eq!((say.topics(1090), carried_topics(&c)), (merged.clone(), merged));
         let mut done = open(vec![]);
-        done.runs.insert("0123456789abcdef".into(), DeployRun::Completed(Run { conclusion: "success".into(), secs: 1, url: "u".into() }));
+        done.runs.insert("0123456789abcdef".into(), DeployRun::Completed(Run { conclusion: "success".into(), secs: 1, url: "u".into(), ..Run::default() }));
         let (c, say) = decide(&cfg(), &c, &one(done), 1100);
         assert_eq!(say.topics(1100)["pr/r/7"]["state"], "DEPLOYED");
         assert!(say.notes.is_empty(), "{:?}", say.notes);
@@ -781,7 +928,7 @@ mod tests {
     #[test]
     fn a_pr_carried_without_a_time_is_stamped_at_the_next_answered_poll() {
         let old: Tracked = serde_json::from_str(r#"{"status":"green","title":"t7"}"#).unwrap();
-        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { prs: BTreeMap::from([(7, old)]), ..RepoCarry::default() })]) };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { prs: BTreeMap::from([(7, old)]), ..RepoCarry::default() })]), ..Carry::default() };
         let (c, say) = decide(&cfg(), &carry, &one(open(vec![pr(7, "green", "")])), 1000);
         assert_eq!((carried_topics(&c)["pr/r/7"]["at"].as_u64(), say), (Some(1000), Said::default()));
     }
@@ -831,7 +978,7 @@ mod tests {
     #[test]
     fn a_pr_carried_without_failing_checks_loads_and_names_none() {
         let old: Tracked = serde_json::from_str(r#"{"status":"red","title":"t7"}"#).unwrap();
-        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { prs: BTreeMap::from([(7, old)]), ..RepoCarry::default() })]) };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { prs: BTreeMap::from([(7, old)]), ..RepoCarry::default() })]), ..Carry::default() };
         assert_eq!(carried_topics(&carry)["pr/r/7"]["fail"], "");
     }
 

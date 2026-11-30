@@ -162,7 +162,8 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
             if !t.home {
                 let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
                 for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
-                    let Ok(run) = forge.deploy_run(slug, sha) else { continue };
+                    let Ok(mut run) = forge.deploy_run(slug, sha) else { continue };
+                    read_failure(&mut run, |id| forge.failure_lines(slug, id));
                     let completed = matches!(run, DeployRun::Completed(_));
                     obs.runs.insert(sha.to_string(), run);
                     if !completed {
@@ -175,6 +176,30 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
     }
     forge.report_spend();
     serde_json::to_string(&pr_notify::Snapshot { repos }).map_err(|e| e.to_string())
+}
+
+fn read_failure(listed: &mut DeployRun, lines_of: impl FnOnce(u64) -> Result<Vec<String>, String>) {
+    let DeployRun::Completed(run) = listed else { return };
+    if run.conclusion == "success" {
+        return;
+    }
+    match lines_of(run.id) {
+        Ok(lines) => run.failed = fitted(lines),
+        Err(why) => run.unread = Some(why),
+    }
+}
+
+/// The snapshot is journaled in one bounded row, and no condition says more than one line's bytes.
+fn fitted(lines: Vec<String>) -> Vec<String> {
+    let mut room = crate::watch_topics::LINE_BYTES;
+    let cut = lines.into_iter().map_while(|mut line| {
+        (room > 0).then(|| {
+            crate::watch_topics::cut(&mut line, room);
+            room = room.saturating_sub(line.len());
+            line
+        })
+    });
+    cut.collect()
 }
 
 fn observe_prs(records: &RecordedPrs, t: &PrTarget, slug: &str, forge: &Forge, prev: &pr_notify::RepoCarry, obs: &mut RepoObs) {
@@ -1585,7 +1610,7 @@ fn sweep_bead(b: &Value) -> Option<Bead> {
 mod pr_snapshot_tests {
     use super::*;
     use crate::forge::tests::{answer, forge_at, stub};
-    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Said, Snapshot, Tracked};
+    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Run, Said, Snapshot, Tracked};
 
     fn target(name: &str, land: &str) -> PrTarget {
         PrTarget { name: name.into(), slug: Some("o/r".into()), land: land.into(), ..PrTarget::default() }
@@ -1611,7 +1636,7 @@ mod pr_snapshot_tests {
     }
 
     fn at_tip(name: &str, tip: &str) -> Carry {
-        Carry { repos: BTreeMap::from([(name.to_string(), RepoCarry { tip: tip.into(), ..Default::default() })]) }
+        Carry { repos: BTreeMap::from([(name.to_string(), RepoCarry { tip: tip.into(), ..Default::default() })]), ..Default::default() }
     }
 
     fn judge(carry: &Carry, out: &str, now: u64) -> (Carry, Said) {
@@ -1725,13 +1750,50 @@ mod pr_snapshot_tests {
         assert!(seen.join().unwrap()[0].starts_with("get /repos/o/r/actions/workflows/deploy.yml/runs?head_sha=a"));
     }
 
+    const JOBS: &str = r#"{"total_count":3,"jobs":[{"id":11,"conclusion":"success"},{"id":12,"conclusion":"failure"},{"id":13,"conclusion":null}]}"#;
+    const ANNOTATIONS: &str = r#"[{"annotation_level":"warning","message":"node is old"},{"annotation_level":"failure","message":"apply-mcp.sh failed (exit 1)"},{"annotation_level":"notice","message":"n"},{"annotation_level":"failure","message":"Process completed with exit code 1."}]"#;
+
+    #[test_id(tqb2txi)]
+    #[test]
+    fn the_failure_lines_come_from_the_failed_jobs_annotations() {
+        let (api, seen) = stub(vec![answer("200 OK", "", JOBS), answer("200 OK", "", ANNOTATIONS)]);
+        assert_eq!(forge_at(api).failure_lines("o/r", 9), Ok(vec!["apply-mcp.sh failed (exit 1)".to_string(), "Process completed with exit code 1.".to_string()]));
+        let seen = seen.join().unwrap();
+        assert!(seen[0].starts_with("get /repos/o/r/actions/runs/9/jobs?"), "{}", seen[0]);
+        assert!(seen[1].starts_with("get /repos/o/r/check-runs/12/annotations?"), "{}", seen[1]);
+        let (api, _seen) = stub(vec![answer("200 OK", "", JOBS), answer("500 Internal Server Error", "", "{}")]);
+        assert!(forge_at(api).failure_lines("o/r", 9).is_err());
+    }
+
+    #[test_id(tqumqkt)]
+    #[test]
+    fn only_a_run_that_did_not_succeed_is_read_for_failure_lines_and_they_stay_journal_sized() {
+        let read = |conclusion: &str, answer: Result<Vec<String>, String>| {
+            let mut listed = DeployRun::Completed(Run { conclusion: conclusion.into(), id: 9, ..Run::default() });
+            let mut asked = vec![];
+            read_failure(&mut listed, |id| {
+                asked.push(id);
+                answer
+            });
+            let DeployRun::Completed(run) = listed else { panic!("{listed:?}") };
+            (run.failed, run.unread, asked)
+        };
+        assert_eq!(read("failure", Ok(vec!["boom".into()])), (vec!["boom".to_string()], None, vec![9]));
+        assert_eq!(read("cancelled", Err("status code 500".into())), (vec![], Some("status code 500".to_string()), vec![9]));
+        assert_eq!(read("success", Ok(vec!["boom".into()])).2, Vec::<u64>::new());
+        let (failed, ..) = read("failure", Ok(vec!["x".repeat(100_000), "second".into()]));
+        assert!(failed.iter().map(String::len).sum::<usize>() < 2 * crate::watch_topics::LINE_BYTES, "{}", failed.len());
+        let mut waiting = DeployRun::NotYet;
+        read_failure(&mut waiting, |_| panic!("no run to read"));
+    }
+
     fn snapshot(out: &str) -> Snapshot {
         serde_json::from_str(out).unwrap()
     }
 
     fn tracking(n: u64) -> Carry {
         let rc = RepoCarry { prs: BTreeMap::from([(n, Tracked { status: "green".into(), title: "t".into(), ..Default::default() })]), ..Default::default() };
-        Carry { repos: BTreeMap::from([("r".to_string(), rc)]) }
+        Carry { repos: BTreeMap::from([("r".to_string(), rc)]), ..Default::default() }
     }
 
     #[test_id(th8nekc)]

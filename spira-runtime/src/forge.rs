@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api_budget;
@@ -164,6 +165,23 @@ pub fn current_checks(check_runs: &[Value], runs: &[Value], branch: &str) -> Vec
         .collect()
 }
 
+#[derive(Deserialize)]
+struct Jobs {
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize)]
+struct Job {
+    id: u64,
+    conclusion: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Annotation {
+    annotation_level: Option<String>,
+    message: Option<String>,
+}
+
 struct Reply {
     status: u16,
     etag: Option<String>,
@@ -312,7 +330,25 @@ impl Forge {
         let Some(r) = listed.iter().find(|r| r["status"] == "completed") else { return Ok(DeployRun::NotYet) };
         let at = |key: &str| r[key].as_str().and_then(epoch);
         let secs = at("updated_at").zip(at("created_at")).map_or(0, |(u, c)| u.saturating_sub(c));
-        Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url") }))
+        let id = r["id"].as_u64().unwrap_or_default();
+        Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, ..Run::default() }))
+    }
+
+    /// The messages of the `failure` annotations on a run's failed jobs, in order.
+    pub fn failure_lines(&self, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+        let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
+        let jobs: Jobs = self.read_as("failure_lines", &path)?;
+        let mut lines = vec![];
+        for job in jobs.jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
+            let path = format!("/repos/{slug}/check-runs/{}/annotations?{PAGE}", job.id); // not a path: GitHub API route or JSON pointer
+            let annotations: Vec<Annotation> = self.read_as("failure_lines", &path)?;
+            lines.extend(annotations.into_iter().filter(|a| a.annotation_level.as_deref() == Some("failure")).filter_map(|a| a.message));
+        }
+        Ok(lines)
+    }
+
+    fn read_as<T: serde::de::DeserializeOwned>(&self, caller: &str, path: &str) -> Result<T, String> {
+        serde_json::from_value(self.try_get(caller, path)?).map_err(|e| format!("{path}: {e}"))
     }
 
     /// One `STRANDED run=<id> job="<name>" label=<labels> queued=<n>s runner=<name> vmid=<id>` line per

@@ -141,7 +141,7 @@ impl Watched {
 const HELD_BYTES: usize = 16 * 1024;
 pub(crate) const LINE_BYTES: usize = 1024;
 
-fn cut(line: &mut String, most: usize) {
+pub(crate) fn cut(line: &mut String, most: usize) {
     if line.len() > most {
         let end = (0..=most).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
         line.truncate(end);
