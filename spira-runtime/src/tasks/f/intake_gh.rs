@@ -19,8 +19,9 @@
 //! collaborator permission, the hidden-membership 404), so `decide` makes no calls. For a reopened
 //! issue it also reads the lifecycle row (`show`) of each bead carrying the ref and, once all are
 //! terminal, the issue's events, the reopen actor's access and the comments since the close. For
-//! each carried-open number a good read lacks, at most 30 a probe, it reads the issue, its events
-//! and the closing commit's pull requests; none of these is made while the open set holds.
+//! each carried-open number a good read lacks (at most 30 a probe, none started 45 s after the
+//! first) it reads the issue, its events and the closing commit's pull requests; none of these is
+//! made while the open set holds.
 //!
 //! # Decide
 //!
@@ -66,7 +67,8 @@
 //! from the next pass until the store shows the ref or the issue is no longer open.
 //!
 //! Each issue's transition is retained on `issue/<bead repo>/<number>` as `{state, reason,
-//! commit, pr, at}`, published as the resident `intake.gh`, whoever filed the issue.
+//! commit, pr, at}`, published as the resident `intake.gh`, whoever filed the issue. A large set
+//! of transitions goes as several effects; one lost with a stopping process is asked for again.
 //!
 //! # Silence
 //!
@@ -94,7 +96,7 @@ use serde::{Deserialize, Serialize};
 use super::{commands, Cycle, Transition};
 use crate::resident_topics::Topics;
 use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{answered_spec, carried, WATCH_PUBLISH};
+use crate::watchers::{answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "intake.gh";
@@ -119,6 +121,9 @@ pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAK
 /// The departed issues one probe asks about: a mass close must not run the probe past its
 /// deadline, which would leave the carry, and so all of intake, where it was.
 const CLOSED_LOOKUPS: usize = 30;
+/// And the time after its first, past which one probe starts no further departed issue.
+const CLOSED_LOOKUP_SECS: u64 = 45;
+const CALL_TIMEOUT_S: u64 = 5;
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const STORE_DEADLINE_MS: u64 = 120_000;
 const NOTE_DEADLINE_MS: u64 = 30_000;
@@ -489,7 +494,8 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             next.digested.insert(t.slug.clone(), digested);
         }
     }
-    acts.extend(publication(&changed, snap.now));
+    let whole = watch_topics::Change { prefix: String::new(), set: changed, clear: vec![], seq: 0, event: None };
+    acts.extend(watch_topics::split(whole).iter().filter_map(|part| publication(&part.set, snap.now)));
     (next, acts, refused)
 }
 
@@ -617,6 +623,10 @@ impl Handler for IntakeGh {
 
     fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         let carry = carried::<Carry>(view, &ev.stream, STATE);
+        // The carry has moved past a publish lost with a stopping process, so nothing else resends it.
+        if let Some(lost) = answered_spec(view, ev).filter(|s| ev.stream.0 == STREAM && s.name == PUBLISH && lost_at_restart(ev)) {
+            return serde_json::from_str(&lost.input).ok().and_then(|topics| publication(&topics, ev.at)).map(Command::Effect).into_iter().collect();
+        }
         if ev.stream.0 == STREAM {
             if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
                 return vec![Command::Effect(again)];
@@ -743,7 +753,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let api = Some(get(cfg, "SPIRA_GH_INTAKE_API")).filter(|a| !a.is_empty()).unwrap_or(gh::GITHUB_API).to_string();
     let http = gh_intake::real::RealHttp::from_broker();
     let (mut pages, mut accept, mut hidden, mut reopens) = (BTreeMap::new(), Vec::<Accept>::new(), Vec::new(), Vec::new());
-    let (mut closed, mut lookups) = (vec![], CLOSED_LOOKUPS);
+    let (mut closed, mut lookups) = (vec![], Lookups::new(&now_secs));
     for t in &targets {
         match gh::fetch_open_issues(&http, &api, &t.slug) {
             Err(gh::Fetch::RateLimited) => {
@@ -771,16 +781,42 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens, closed }).map_err(|e| e.to_string())
 }
 
-/// What GitHub says of each number in `carried` that `issues` lacks, at most `budget` of them.
+/// How many departed issues one probe may still ask about: a count, and a time from the first.
+struct Lookups<'a> {
+    left: usize,
+    until: Option<u64>,
+    clock: &'a dyn Fn() -> u64,
+}
+
+impl<'a> Lookups<'a> {
+    fn new(clock: &'a dyn Fn() -> u64) -> Lookups<'a> {
+        Lookups { left: CLOSED_LOOKUPS, until: None, clock }
+    }
+
+    fn take(&mut self) -> bool {
+        let now = (self.clock)();
+        let until = *self.until.get_or_insert(now + CLOSED_LOOKUP_SECS);
+        if self.left == 0 || now >= until {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+}
+
+/// What GitHub says of each number in `carried` that `issues` lacks, as far as `lookups` goes.
 /// One still open, or one GitHub would not answer for, is left out.
-fn closed_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, carried: &[u64], issues: &[gh_intake::model::GhIssue], now: u64, budget: &mut usize) -> Vec<Closed> {
+fn closed_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, carried: &[u64], issues: &[gh_intake::model::GhIssue], now: u64, lookups: &mut Lookups) -> Vec<Closed> {
+    let mut left: Vec<u64> = carried.iter().copied().filter(|n| !issues.iter().any(|i| i.number == *n)).collect();
+    // The start moves with the clock, so numbers that never answer cannot hold every lookup.
+    let start = (now / 60) as usize % left.len().max(1);
+    left.rotate_left(start);
     let mut out = vec![];
-    for &number in carried.iter().filter(|n| !issues.iter().any(|i| i.number == **n)) {
-        if *budget == 0 {
+    for number in left {
+        if !lookups.take() {
             break;
         }
-        *budget -= 1;
-        match closed_answer(http, api, slug, number, now) {
+        match closed_answer(http, api, slug, number) {
             Ok(answer) => out.extend(answer),
             Err(e) => eprintln!("{NAME}: {slug}#{number} is left for a later tick: {e}"),
         }
@@ -789,10 +825,10 @@ fn closed_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, carr
 }
 
 /// `Ok(None)` is an issue still open.
-fn closed_answer(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, number: u64, now: u64) -> Result<Option<Closed>, String> {
+fn closed_answer(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, number: u64) -> Result<Option<Closed>, String> {
     let answer = Closed { slug: slug.to_string(), number, ..Closed::default() };
     let gone = || Ok(Some(Closed { gone: true, ..answer.clone() }));
-    let (status, body) = http.get(&format!("{api}/repos/{slug}/issues/{number}"), 30)?;
+    let (status, body) = http.get(&format!("{api}/repos/{slug}/issues/{number}"), CALL_TIMEOUT_S)?;
     match status {
         200 => {}
         404 | 410 => return gone(),
@@ -809,14 +845,14 @@ fn closed_answer(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, numbe
     let commit = gh::closer_of(http, api, slug, number)?;
     let pr = if commit.is_empty() { None } else { merging_pr(http, api, slug, &commit)? };
     let reason = issue["state_reason"].as_str().unwrap_or("").to_string();
-    let at = issue["closed_at"].as_str().and_then(gh_intake::model::epoch).unwrap_or(now);
+    let at = issue["closed_at"].as_str().and_then(gh_intake::model::epoch).ok_or("issue: no readable closed_at")?;
     Ok(Some(Closed { reason, commit, pr, at, ..answer }))
 }
 
 /// The pull request whose merge made `commit`. A 404 or 422 is a commit this repository does not
 /// hold (another repository's closed the issue), which no later tick would answer differently.
 fn merging_pr(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, commit: &str) -> Result<Option<u64>, String> {
-    let (status, body) = http.get(&format!("{api}/repos/{slug}/commits/{commit}/pulls"), 30)?;
+    let (status, body) = http.get(&format!("{api}/repos/{slug}/commits/{commit}/pulls"), CALL_TIMEOUT_S)?;
     match status {
         200 => {}
         404 | 422 => return Ok(None),
@@ -1514,7 +1550,7 @@ mod tests {
 
     fn answers(http: &Asked, carried: &[u64], page: &[u64]) -> Vec<Closed> {
         let issues: Vec<_> = page.iter().map(|n| issue(*n)).collect();
-        closed_answers(http, API, "acme/widgets", carried, &issues, 2_000, &mut { CLOSED_LOOKUPS })
+        closed_answers(http, API, "acme/widgets", carried, &issues, 2_000, &mut Lookups::new(&|| 0))
     }
 
     #[test_id(t96dpbq)]
@@ -1541,7 +1577,8 @@ mod tests {
     #[test]
     fn an_issue_still_open_or_unanswered_is_left_for_a_later_tick() {
         let open = (200, br#"{"number":7,"state":"open"}"#.to_vec());
-        for (what, url, answer) in [("still open", issue_url(7), open), ("issue read fails", issue_url(7), (502, vec![])), ("events read fails", events_url(7), (502, vec![])), ("pulls read fails", pulls_url(), (403, vec![]))] {
+        let undated = (200, br#"{"number":7,"state":"closed","state_reason":"completed"}"#.to_vec());
+        for (what, url, answer) in [("no close time", issue_url(7), undated), ("still open", issue_url(7), open), ("issue read fails", issue_url(7), (502, vec![])), ("events read fails", events_url(7), (502, vec![])), ("pulls read fails", pulls_url(), (403, vec![]))] {
             let mut http = github_closed_seven();
             http.0 .0.insert(url, answer);
 
@@ -1583,6 +1620,98 @@ mod tests {
         answers(&http, &many, &[]);
 
         assert_eq!(http.1.borrow().len(), CLOSED_LOOKUPS);
+    }
+
+    #[test_id(tfsawzw)]
+    #[test]
+    fn numbers_that_never_answer_do_not_keep_the_others_from_being_asked_about() {
+        let many: Vec<u64> = (1..=CLOSED_LOOKUPS as u64 + 15).collect();
+        let http = Asked(Fake(HashMap::new()), Default::default());
+
+        for now in [0, 900] {
+            closed_answers(&http, API, "acme/widgets", &many, &[], now, &mut Lookups::new(&|| 0));
+        }
+
+        let asked = http.1.borrow();
+        assert!(many.iter().all(|n| asked.contains(&issue_url(*n))), "{asked:?}");
+    }
+
+    #[test_id(tfln9w3)]
+    #[test]
+    fn slow_answers_stop_the_lookups_before_the_probes_deadline() {
+        let at = std::cell::Cell::new(0);
+        let clock = || at.replace(at.get() + 20);
+        let http = Asked(Fake(HashMap::new()), Default::default());
+
+        closed_answers(&http, API, "acme/widgets", &[1, 2, 3, 4, 5, 6], &[], 0, &mut Lookups::new(&clock));
+
+        assert_eq!(http.1.borrow().len(), 3, "asked at 0, 20 and 40 s");
+    }
+
+    /// The registered task past a baseline read of #9, whose next probes read `after`.
+    fn rig_past_a_baseline(after: Snapshot) -> runtime::taskrig::TaskRig {
+        let task = IntakeGh { interval_ms: 1_000, config: BTreeMap::from([("SPIRA_SCOPE_LABEL".to_string(), "spira".to_string())]) };
+        let baseline = serde_json::to_string(&tick(page_of(&[(9, false)]), vec![])).unwrap();
+        let world = std::sync::Mutex::new(std::collections::VecDeque::from([baseline]));
+        let after = serde_json::to_string(&after).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.lock().unwrap().pop_front().unwrap_or_else(|| after.clone())));
+        for e in EFFECTS.iter().filter(|e| **e != OBSERVE && **e != PUBLISH) {
+            rig = rig.double(e, |_| Ok(String::new()));
+        }
+        rig
+    }
+
+    fn start(rig: &mut runtime::taskrig::TaskRig) {
+        let (_, stream, kind) = IntakeGh::boot();
+        rig.tick(stream, kind).unwrap();
+    }
+
+    fn inputs<'a>(rig: &'a runtime::taskrig::TaskRig, name: &str) -> Vec<&'a str> {
+        rig.requested().iter().filter(|q| q.name == name).map(|q| q.input.as_str()).collect()
+    }
+
+    #[test_id(thz5mdc)]
+    #[test]
+    fn the_probe_is_handed_the_open_set_and_the_publish_is_handed_the_bare_topics() {
+        let mut rig = rig_past_a_baseline(tick(page_of(&[(9, false), (11, false)]), vec![])).double(PUBLISH, |_| Ok(String::new()));
+        start(&mut rig);
+
+        rig.advance(2_000).unwrap();
+
+        let asked: ObserveInput = serde_json::from_str(inputs(&rig, OBSERVE)[1]).unwrap();
+        assert_eq!(asked.open["acme/widgets"], [9]);
+        let [publish] = inputs(&rig, PUBLISH)[..] else { panic!("one publish: {:?}", inputs(&rig, PUBLISH)) };
+        let topics: Topics = serde_json::from_str(publish).unwrap();
+        assert_eq!(topics.keys().collect::<Vec<_>>(), ["issue/r/11"]);
+    }
+
+    #[test_id(t43s7lu)]
+    #[test]
+    fn a_publish_lost_with_a_stopping_process_is_asked_for_again() {
+        let mut rig = rig_past_a_baseline(tick(page_of(&[(9, false), (11, false)]), vec![])).hanging(PUBLISH);
+        start(&mut rig);
+        rig.advance(1_000).unwrap();
+        assert_eq!(inputs(&rig, PUBLISH).len(), 1);
+
+        rig.reopen(IntakeGh { interval_ms: 1_000, config: BTreeMap::new() }.registration()).unwrap();
+        rig.run_until_idle().unwrap();
+
+        let asked = inputs(&rig, PUBLISH);
+        assert_eq!(asked, [asked[0], asked[0]]);
+    }
+
+    #[test_id(tprhuj7)]
+    #[test]
+    fn a_mass_of_transitions_is_split_into_effects_the_journal_can_hold() {
+        let many: Vec<(u64, bool)> = (100..900).map(|n| (n, false)).collect();
+
+        let (_, acts, _) = decide(&holding_open(&[]), &tick(page_of(&many), vec![]));
+
+        let parts: Vec<&EffectSpec> = acts.iter().filter(|a| a.name == PUBLISH).collect();
+        assert!(parts.len() > 1 && parts.iter().all(|a| a.input.len() < 20_000), "{:?}", parts.iter().map(|a| a.input.len()).collect::<Vec<_>>());
+        let keys: std::collections::BTreeSet<&str> = parts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys.len(), parts.len());
+        assert_eq!(published(&acts).iter().map(|p| p.as_object().unwrap().len()).sum::<usize>(), many.len());
     }
 }
 
