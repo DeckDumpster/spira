@@ -1,4 +1,5 @@
-use runtime::event::EventKind;
+use runtime::event::{EffectSpec, EventKind, StreamKey};
+use runtime::journal::{EffectRow, Journal, Turn};
 use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::overrides::*;
@@ -32,9 +33,11 @@ fn a_boot_does_not_publish_the_same_failed_pass_again() {
 #[test_id(tuw9ksy)]
 #[test]
 fn an_apply_lost_at_a_restart_publishes_no_failure() {
-    let mut rig = TaskRig::new(1, registration()).unwrap().hanging(APPLY).double(WATCH_PUBLISH, |l| Ok(l.into()));
-    rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    assert!(rig.requested().iter().any(|q| q.name == APPLY));
+    let mut rig = TaskRig::new(1, registration()).unwrap().double(WATCH_PUBLISH, |l| Ok(l.into()));
+    // The tick's pass is a probe, so only an earlier release can have left its row open.
+    let spec = EffectSpec::keyed(APPLY, "overrides:apply:0", "0", 120_000);
+    let row = EffectRow { task: NAME.into(), ekey: spec.key.clone(), request_id: "earlier/apply".into(), stream: StreamKey(STREAM.into()), spec, requested_at: 0, deadline_at: 120_000 };
+    rig.journal.commit(&Turn { effects: vec![row], ..Default::default() }).unwrap();
     rig.reopen(registration()).unwrap();
     rig.run_until_idle().unwrap();
     let said: Vec<&str> = rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).map(|q| q.input.as_str()).collect();

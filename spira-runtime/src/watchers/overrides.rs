@@ -45,12 +45,14 @@ impl Overrides {
 }
 
 /// A probe is outside single flight, so the tick looks for itself, on both streams a pass is asked on.
-fn apply_unanswered(view: &Projection) -> bool {
+/// Bounded by the deadline: a request in a turn the store refused stays in the view, never answered.
+fn apply_in_flight(view: &Projection, now: u64) -> bool {
     [STREAM, runtime::sources::UNITS_STREAM].iter().any(|stream| {
         let events = view.events(&StreamKey((*stream).into()));
         events.iter().any(|req| {
             req.kind.tag == EFFECT_REQUESTED
                 && requested_name(req).as_deref() == Some(APPLY)
+                && now < req.at.saturating_add(DEADLINE_MS)
                 && !events.iter().any(|e| e.cause.as_ref() == Some(&req.id) && runtime::journal::is_outcome(&e.kind.tag))
         })
     })
@@ -76,7 +78,7 @@ impl Handler for Overrides {
         let published = || carried::<Carry>(view, &ev.stream, STATE).watch.published;
         if ev.kind.tag == TICK {
             let mut cmds = vec![Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") }];
-            if !apply_unanswered(view) {
+            if !apply_in_flight(view, ev.at) {
                 cmds.push(Command::Probe(EffectSpec::keyed(APPLY, format!("{NAME}:apply:{}", ev.at), ev.at.to_string(), DEADLINE_MS)));
             }
             cmds.extend(watch_topics::say_again(NAME, &published(), ev.at).map(Command::Effect));
@@ -85,7 +87,7 @@ impl Handler for Overrides {
         if let Some(again) = watch_topics::again(view, ev, &published()) {
             return vec![Command::Effect(again)];
         }
-        // The boot tick has already asked for a new pass; this one's result is unknown.
+        // A tick pass an earlier release journaled: its result is unknown, and the boot tick asks again.
         if lost_at_restart(ev) || answered_effect(view, ev).as_deref() != Some(APPLY) {
             return vec![];
         }
@@ -318,6 +320,26 @@ mod tests {
         let mut e = runtime::Engine::open(journal, std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms: 3_600_000 }.registration()], 0).unwrap();
         let (_, stream, kind) = Overrides::boot();
         e.start(stream, kind);
+        e.run_until_idle().unwrap();
+        assert_eq!(applies(&e), 1);
+    }
+
+    #[test_id(tnpyh9q)]
+    #[test]
+    fn a_land_leg_request_the_store_refused_does_not_stop_the_backstop_for_ever() {
+        use runtime::Executor;
+        let (inner, clock) = (runtime::MemJournal::new(), runtime::ports::VirtualClock::new(1_800_000_000_000));
+        let faulty = runtime::journal::FaultyJournal::new(inner);
+        let mut e = runtime::Engine::open(faulty.clone(), std::sync::Arc::new(clock.clone()), vec![Overrides { interval_ms: 200_000 }.registration()], 0).unwrap();
+        let (id, stream, kind) = Overrides::boot();
+        e.submit(id, stream, kind).unwrap();
+        e.run_until_idle().unwrap();
+        succeed_apply(&mut e);
+        faulty.refuse_next("commit");
+        e.submit("t/ran", runtime::sources::UNITS_STREAM, ran(LANDING_UNIT)).unwrap();
+        let _ = e.run_until_idle();
+        assert_eq!(applies(&e), 0, "the refused pass was never asked for");
+        clock.advance(200_000);
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
     }
