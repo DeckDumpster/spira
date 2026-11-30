@@ -8,7 +8,7 @@
 
 use crate::guards;
 use crate::install_units::{self, Ctx};
-use crate::manifest::{self, Manifest};
+use crate::manifest::Manifest;
 use crate::systemctl::Systemctl;
 use crate::values::HostValues;
 use std::path::{Path, PathBuf};
@@ -251,13 +251,6 @@ pub fn wait_for_tcp_closed(deps: &dyn Deps, port: u16, max_secs: u64) -> bool {
 pub fn phase_4_units(unit_dir: &Path, templates_dir: &Path, host: &HostValues, manifest: &Manifest, systemctl: &dyn Systemctl, suspended: &dyn Fn(&str) -> bool, world_halted: bool) -> install_units::Report {
     let ctx = Ctx { unit_dir, templates_dir, host, manifest, systemctl, suspended, world_halted };
     install_units::run(&ctx)
-}
-
-/// Build phase 4's manifest from the box's own signals — the one place `install`'s phase 4
-/// and the standalone `units-install`/`unit-ensure` binaries all call [`manifest::build`], so
-/// they cannot resolve a different manifest from the same box.
-pub fn build_manifest(instance: &str, dolt_data_set: bool, dolt_durable_set: bool, sccache_dav_addr_set: bool, repo_is_git_checkout: bool) -> Manifest {
-    manifest::build(&manifest::Inputs { instance: instance.to_string(), dolt_data_set, dolt_durable_set, sccache_dav_addr_set, repo_is_git_checkout, lc_system_mode: spira_config::resolve::lc_system_mode() })
 }
 
 fn configured_path() -> String {
