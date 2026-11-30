@@ -9,11 +9,12 @@ mkdir -p "$CARGO_HOME/bin"
 # toolchain-begin
 have=""
 [ -x "$CARGO_HOME/bin/rustc" ] && have="$("$CARGO_HOME/bin/rustc" --version 2>/dev/null | cut -d' ' -f2)"
-if [ -n "$toolchain" ] && [ "$have" != "$toolchain" ]; then
+# clippy: the round runs `gate spawn-tally`, and the minimal profile carries none.
+if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ ! -x "$CARGO_HOME/bin/cargo-clippy" ]; }; then
     echo "round toolchain $toolchain (installed at round time; the image has ${have:-none}); must match the host's rustc byte-for-byte, sp-xjnzl" >&2
     command -v rustup >/dev/null 2>&1 || apt-get install -y -qq rustup >&2
     export RUSTUP_HOME="$CARGO_HOME/rustup"
-    rustup toolchain install "$toolchain" --profile minimal --no-self-update >&2
+    rustup toolchain install "$toolchain" --profile minimal --component clippy --no-self-update >&2
     for b in "$RUSTUP_HOME"/toolchains/"$toolchain"-*/bin/*; do ln -sfn "$b" "$CARGO_HOME/bin/${b##*/}"; done
 fi
 # toolchain-end

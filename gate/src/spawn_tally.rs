@@ -3,6 +3,7 @@
 //! a config of its own (`gate/spawn-tally/clippy.toml`) so binaries, tests and unlinked crates
 //! are not judged.
 
+use crate::compose::{self, Member};
 use serde_json::Value;
 use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +20,7 @@ const EXITS: &str = "a program started here is not counted — start it with .co
 
 #[derive(Debug, Default)]
 pub struct Workspace {
-    /// Every member's directory, relative to the workspace root.
-    dirs: BTreeMap<String, String>,
+    members: Vec<Member>,
     closure: BTreeSet<String>,
 }
 
@@ -40,27 +40,12 @@ pub struct Verdict {
 
 /// Reads `cargo metadata --format-version 1`.
 pub fn workspace(metadata: &str) -> Result<Workspace, String> {
+    let members = compose::parse_metadata(metadata)?;
     let doc: Value = serde_json::from_str(metadata).map_err(|e| format!("cargo metadata is not JSON: {e}"))?;
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    let root = text(&doc["workspace_root"]);
-    let members: BTreeSet<String> = list(&doc["workspace_members"]).iter().map(text).collect();
-    let mut names = BTreeMap::new();
-    let mut dirs = BTreeMap::new();
-    for p in list(&doc["packages"]) {
-        let id = text(&p["id"]);
-        if !members.contains(&id) {
-            continue;
-        }
-        let name = text(&p["name"]);
-        let manifest = text(&p["manifest_path"]);
-        let dir = Path::new(&manifest)
-            .parent()
-            .and_then(|d| d.strip_prefix(&root).ok())
-            .ok_or_else(|| format!("cargo metadata: {name}'s manifest {manifest} is not under the workspace root {root}"))?;
-        dirs.insert(name.clone(), dir.to_string_lossy().into_owned());
-        names.insert(id, name);
-    }
+    let ids: BTreeSet<String> = list(&doc["workspace_members"]).iter().map(text).collect();
+    let names: BTreeMap<String, String> = list(&doc["packages"]).iter().map(|p| (text(&p["id"]), text(&p["name"]))).filter(|(id, _)| ids.contains(id)).collect();
     let start = names.iter().find(|(_, n)| *n == ROOT).map(|(id, _)| id.clone());
     let start = start.ok_or_else(|| format!("cargo metadata names no workspace member {ROOT}, so there is no closure to judge"))?;
     let links: BTreeMap<String, Vec<String>> = list(&doc["resolve"]["nodes"])
@@ -78,16 +63,7 @@ pub fn workspace(metadata: &str) -> Result<Workspace, String> {
         }
     }
     let closure = seen.iter().filter_map(|id| names.get(id).cloned()).collect();
-    Ok(Workspace { dirs, closure })
-}
-
-/// The member holding `path`: the deepest directory that contains it.
-fn owner<'a>(ws: &'a Workspace, path: &str) -> Option<&'a str> {
-    ws.dirs
-        .iter()
-        .filter(|(_, dir)| dir.is_empty() || path.strip_prefix(dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
-        .max_by_key(|(_, dir)| dir.len())
-        .map(|(name, _)| name.as_str())
+    Ok(Workspace { members, closure })
 }
 
 pub fn plan(ws: &Workspace, changed: &[String]) -> Plan {
@@ -95,7 +71,7 @@ pub fn plan(ws: &Workspace, changed: &[String]) -> Plan {
     let relinked = changed.iter().any(|p| matches!(p.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock")));
     let scope: BTreeSet<&str> = match relinked {
         true => ws.closure.iter().map(String::as_str).collect(),
-        false => changed.iter().filter_map(|p| owner(ws, p)).filter(|n| ws.closure.contains(*n)).collect(),
+        false => changed.iter().filter_map(|p| compose::owner(p, &ws.members)).map(|m| m.name.as_str()).filter(|n| ws.closure.contains(*n)).collect(),
     };
     match (scope.is_empty(), changed.len()) {
         (false, _) => Plan::Check(scope.into_iter().map(String::from).collect()),
@@ -181,6 +157,11 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
     if !conf.join("clippy.toml").is_file() {
         return Err(format!("{CONF_DIR}/clippy.toml is missing, so no start would be refused"));
     }
+    // batch-job: cargo answering for its own subcommand
+    let present = Command::new("cargo").args(["clippy", "--version"]).current_dir(tree).counted().output().map_err(|e| format!("cargo clippy --version: {e}"))?;
+    if !present.status.success() {
+        return Ok(no_clippy(&String::from_utf8_lossy(&present.stderr)));
+    }
     eprintln!("gate {FENCE}: cargo clippy --lib over {} crates", scope.len());
     // batch-job: a compile of the scoped crates
     let run = Command::new("cargo")
@@ -193,6 +174,12 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         .output()
         .map_err(|e| format!("cargo clippy: {e}"))?;
     Ok(judge(run.status.code(), &String::from_utf8_lossy(&run.stdout), &String::from_utf8_lossy(&run.stderr), scope.len()))
+}
+
+/// A toolchain with no clippy judged nothing, and the branch is not what is at fault.
+fn no_clippy(stderr: &str) -> Verdict {
+    let said = format!("gate {FENCE}: cargo clippy does not run here — `rustup component add clippy` for this toolchain: {}", stderr.trim());
+    Verdict { rc: crate::engine::NOVERDICT, lines: vec![said] }
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -289,6 +276,15 @@ mod tests {
             "spans": [{"file_name": "other.rs", "line_start": 1, "is_primary": false}, {"file_name": file, "line_start": line, "is_primary": true}],
         }})
         .to_string()
+    }
+
+    #[test_id(t8jur1s)]
+    #[test]
+    fn a_toolchain_without_clippy_is_no_verdict_naming_the_install() {
+        let v = no_clippy("error: no such command: `clippy`\n");
+        assert_eq!(v.rc, crate::engine::NOVERDICT);
+        let said = v.lines.join("\n");
+        assert!(said.contains("no such command") && said.contains("rustup component add clippy"), "{said}");
     }
 
     const ARTIFACT: &str = r#"{"reason":"compiler-artifact"}"#;

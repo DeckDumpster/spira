@@ -125,7 +125,7 @@ fn under(path: &str, dir: &str) -> bool {
 }
 
 /// The member whose directory holds `path` (the deepest, so a nested member wins).
-fn owner<'m>(path: &str, members: &'m [Member]) -> Option<&'m Member> {
+pub(crate) fn owner<'m>(path: &str, members: &'m [Member]) -> Option<&'m Member> {
     members
         .iter()
         .filter(|m| !m.dir.is_empty() && under(path, &m.dir))
@@ -1406,6 +1406,16 @@ mod tests {
         // A string it cannot split is left alone; one that is only suites runs `true`.
         assert_eq!(without_suites("bash spira/fence.sh && run-suites"), "bash spira/fence.sh && run-suites");
         assert_eq!(without_suites("{ \"$SPIRA_SELECT_BIN\" gate; } && { \"$SPIRA_TESTENV_BIN\" x; }"), "true");
+    }
+
+    #[test_id(tmmvuo2)]
+    #[test]
+    fn each_of_the_gates_own_subcommands_reports_under_its_own_name() {
+        let d = crate::def::parse(&std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap()).unwrap();
+        let ran = run_all(&without_suites(&d.command()));
+        for own in crate::fence::OWN_FENCES {
+            assert!(ran.contains(&format!("echo \"gate-step ok rc=0 :: {own}\"")), "{own}: {ran}");
+        }
     }
 
     #[test_id(ti6n86k)]
