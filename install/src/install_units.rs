@@ -693,6 +693,13 @@ pub fn split_not_active(not_active: &[String], in_testenv: bool, instance: &str)
     NotActiveSplit { warn_only: watchers, fatal: other }
 }
 
+/// A metrics unit reads ready only after podman has pulled its image and started the container,
+/// bounded by its own `TimeoutStartSec`. A crash loop reads `auto-restart`, never `start`.
+pub fn still_starting(systemctl: &dyn Systemctl, units: &[String], instance: &str) -> Vec<String> {
+    let pulls: Vec<String> = ["vm", "logs", "collector", "grafana"].iter().map(|part| inst_name(&format!("spira-metrics-{part}.service"), instance)).collect();
+    units.iter().filter(|u| pulls.contains(u) && systemctl.sub_state(u) == "start").cloned().collect()
+}
+
 #[allow(dead_code)]
 fn _unused(_: &BTreeMap<String, String>) {}
 
@@ -1524,5 +1531,21 @@ mod tests {
     fn with_nothing_not_active_both_lists_are_empty() {
         let split = split_not_active(&[], true, "t");
         assert!(split.warn_only.is_empty() && split.fatal.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod still_starting_tests {
+    use super::*;
+
+    #[test_id(t60sggq)]
+    #[test]
+    fn only_a_metrics_unit_whose_start_is_still_running_is_excused_from_reading_active() {
+        let sc = crate::systemctl::FakeSystemctl::default();
+        let units: Vec<String> = ["spira-metrics-vm-prod.service", "spira-metrics-logs-prod.service", "spira-loom-prod.service"].map(String::from).to_vec();
+        for (u, sub) in units.iter().zip(["start", "auto-restart", "start"]) {
+            sc.sub_states.borrow_mut().insert(u.clone(), sub.into());
+        }
+        assert_eq!(still_starting(&sc, &units, "prod"), vec![units[0].clone()]);
     }
 }

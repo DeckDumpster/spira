@@ -432,6 +432,11 @@ fn run_main() -> ExitCode {
             std::thread::sleep(std::time::Duration::from_secs(1));
             not_active = inactive(&candidates);
         }
+        let starting = install_units::still_starting(&systemctl, &not_active, &instance);
+        for u in &starting {
+            println!("install: {u} is still starting (an image pull runs before it reads ready)");
+        }
+        not_active.retain(|u| !starting.contains(u));
         if !not_active.is_empty() {
             // sp-e5v53-4: inside a test fixture, a watcher (every `spira-watch-*` instance
             // of the one template, DESIGN.md "the watcher template") reaches outside this
