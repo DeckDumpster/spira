@@ -1,7 +1,7 @@
 //! The shell script is the subject (the binary-spira-spawning exception): `metrics-stack.sh` runs
 //! under `bash` beside an empty `conf.sh` and the real `metrics/stack.env`, with a stub `podman`
 //! that records its arguments.
-// covers: systemd/spira-metrics-vm.service systemd/spira-metrics-logs.service
+// covers: systemd/spira-metrics-vm.service systemd/spira-metrics-logs.service systemd/spira-metrics-collector.service systemd/spira-metrics-grafana.service
 #[macro_use]
 extern crate spira_test_id;
 use std::fs;
@@ -47,6 +47,7 @@ fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> 
         .env("SPIRA_METRICS_DATA", d.join("data"))
         .env("SPIRA_OTEL_KEEP_DAYS", "9")
         .env("SPIRA_RUN", d.join("run"))
+        .env("SPIRA_METRICS_GRAFANA_ADDR", "127.0.0.1:3000")
         .output()
         .unwrap();
     if out.status.code() == Some(2) {
@@ -153,4 +154,26 @@ fn a_bad_flush_key_does_not_stop_an_idle_store_or_the_collector() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test_id(tvn24ds)]
+#[test]
+fn each_container_gets_a_gomaxprocs_of_its_units_cpu_quota_rounded_up_before_the_image() {
+    for (part, image) in [
+        ("vm", "docker.io/victoriametrics/victoria-metrics:"),
+        ("logs", "docker.io/victoriametrics/victoria-logs:"),
+        ("collector", "docker.io/otel/opentelemetry-collector-contrib:"),
+        ("grafana", "docker.io/grafana/grafana:"),
+    ] {
+        let name = format!("spira-metrics-{part}.service");
+        let text = unit(&name);
+        let quota = text.lines().find_map(|l| l.strip_prefix("CPUQuota=")).expect("CPUQuota");
+        let percent: u32 = quota.strip_suffix('%').unwrap().parse().unwrap();
+        let want = format!("GOMAXPROCS={}", percent.div_ceil(100));
+        let run = podman_run_with(&[part.to_string()], Some("60")).expect("podman run");
+        let img = run.iter().position(|a| a.starts_with(image)).unwrap_or_else(|| panic!("{image} missing: {run:?}"));
+        let set: Vec<&[String]> = run.windows(2).filter(|w| w[1].starts_with("GOMAXPROCS=")).collect();
+        assert_eq!(set, [["-e".to_string(), want].as_slice()], "{part}: {run:?}");
+        assert!(run[..img].windows(2).any(|w| w == set[0]), "{part}: after the image: {run:?}");
+    }
 }
