@@ -37,6 +37,11 @@ toml = "0.8"
 
 
 [[test]]
+name = "git_real"
+path = "tests/git_real.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "fence_green"
 path = "tests/fence_green.rs"
 required-features = ["integration"]

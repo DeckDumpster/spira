@@ -11,6 +11,7 @@ pub mod attribute;
 pub mod claim;
 #[allow(dead_code)]
 pub mod endpass;
+pub mod gitport;
 pub mod io;
 pub mod judge;
 pub mod opts;
@@ -269,8 +270,8 @@ pub fn open_round_pr_on(
 
 #[cfg(test)]
 mod open_round_pr_tests {
-    //! Spawns git and a `queue` stub: the body under test is what `open_round_pr` pipes to
-    //! `queue batch open`, after reading the round from a real checkout.
+    //! Spawns a `queue` stub: the body under test is what `open_round_pr` pipes to
+    //! `queue batch open`, after reading the round from git.
     use super::*;
 
     #[test_id(tq1j0uu)]
@@ -278,12 +279,13 @@ mod open_round_pr_tests {
     fn the_batch_pr_body_carries_the_shots_it_is_handed_and_captures_none() {
         let d = testkit::TempDir::new("batcher-cut-open-shots");
         let tree = d.path().join("tree");
-        std::fs::create_dir_all(&tree).unwrap();
-        testkit::git(&tree, &["init", "-q", "-b", "main"]);
-        testkit::git(&tree, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        testkit::git(&tree, &["checkout", "-q", "-b", "round"]);
-        testkit::git(&tree, &["commit", "-q", "--allow-empty", "-m", "sp-aaa: work"]);
-        let head = testkit::git(&tree, &["rev-parse", "HEAD"]).trim().to_string();
+        let _git = gitport::FakeGit::install(|c| match c.line().as_str() {
+            "rev-parse main" => Some(Ok("b0\n".into())),
+            "merge-base --is-ancestor b0 head0" => Some(Ok(String::new())),
+            "log --format=%s b0..head0" => Some(Ok("sp-aaa: work\n".into())),
+            _ => None,
+        });
+        let head = "head0".to_string();
         let body = d.path().join("body");
         testkit::write_exe(d.path().join("queue"), &format!("#!/bin/sh\ncat > {}\necho pr=378\n", body.display()));
         let env = io::lifecycle_tests_env(d.path());

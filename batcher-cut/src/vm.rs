@@ -607,11 +607,10 @@ fn holds_path(changed: &[String], path: &str) -> bool {
 pub fn own_commit_paths(repo: &Path, own_commits: &[String]) -> Vec<String> {
     let mut paths = vec![];
     for sha in own_commits {
-        let out = spira_config::bounded::bounded("git")
+        let out = crate::gitport::output(spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(repo)
-            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", sha])
-            .output();
+            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", sha]));
         if let Some(o) = out.ok().filter(|o| o.status.success()) {
             paths.extend(String::from_utf8_lossy(&o.stdout).lines().map(str::to_string));
         }
@@ -1304,12 +1303,11 @@ impl<'a> VmRunner<'a> {
         }
         let head = io::head_of(&wt);
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = Command::new("git")
+        let _ = crate::gitport::status(Command::new("git")
             .arg("-C")
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
-            .arg(&wt)
-            .status();
+            .arg(&wt));
         result?;
         io::set_branch(self.repo, &branch, &head?)?;
         Ok(branch)
@@ -1323,11 +1321,10 @@ impl<'a> VmRunner<'a> {
             return Ok(());
         };
         let want = String::from_utf8_lossy(
-            &spira_config::bounded::bounded("git")
+            &crate::gitport::output(spira_config::bounded::bounded("git")
                 .arg("-C")
                 .arg(&self.wt)
-                .args(["rev-parse", "HEAD^{tree}"])
-                .output()
+                .args(["rev-parse", "HEAD^{tree}"]))
                 .map_err(|e| e.to_string())?
                 .stdout,
         )
@@ -1425,12 +1422,11 @@ impl<'a> VmRunner<'a> {
             }
         };
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = Command::new("git")
+        let _ = crate::gitport::status(Command::new("git")
             .arg("-C")
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
-            .arg(&wt)
-            .status();
+            .arg(&wt));
         result
     }
 
@@ -2723,95 +2719,20 @@ mod abandon_tests {
         Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
     }
 
-    #[test_id(tp3axt3)]
-    #[test]
-    fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_together_and_pass_it_alone() {
-        let d = testkit::TempDir::new("vm-config-applies");
-        let env = lifecycle_tests_env(d.path());
-        let repo = repo(d.path());
-        let r = &repo.path;
-        fs::create_dir_all(r.join("spira")).unwrap();
-        testkit::git(r, &["init", "-q", "-b", "main"]);
-        let delta = r.join(io::CONFIG_DELTA);
-        let write = |head: &str, tail: &str| fs::write(&delta, format!("# head\n{head}\n\n\n\n\n\n# tail\n{tail}\n[spira]\nk = 1\n")).unwrap();
-        let commit = |msg: &str| {
-            testkit::git(r, &["add", "-A"]);
-            testkit::git(r, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg]);
-            testkit::git(r, &["rev-parse", "HEAD"]).trim().to_string()
-        };
-        write("", "");
-        let base = commit("base");
-        testkit::git(r, &["checkout", "-q", "-b", "a"]);
-        write("removed = [\"x\"]", "");
-        let a = commit("a");
-        testkit::git(r, &["checkout", "-q", "main"]);
-        testkit::git(r, &["checkout", "-q", "-b", "b"]);
-        write("", "removed = [\"y\"]");
-        let b = commit("b");
-        testkit::git(r, &["checkout", "-q", "main"]);
-        let member = |id: &str, tip: &str| Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
-        let (ma, mb) = (member("sp-a", &a), member("sp-b", &b));
-        let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
-        run.set_members(&[ma.clone(), mb.clone()]);
-        assert_eq!(run.config_applies(std::slice::from_ref(&ma)), Some(true));
-        assert_eq!(run.config_applies(std::slice::from_ref(&mb)), Some(true));
-        assert_eq!(run.config_applies(&[ma, mb]), Some(false));
-    }
-
-    #[test_id(tbxq0w1)]
-    #[test]
-    fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_together() {
-        let d = testkit::TempDir::new("vm-config-fragments");
-        let env = lifecycle_tests_env(d.path());
-        let repo = repo(d.path());
-        let r = &repo.path;
-        fs::create_dir_all(r.join("spira/config-delta.d")).unwrap();
-        testkit::git(r, &["init", "-q", "-b", "main"]);
-        fs::write(r.join(io::CONFIG_DELTA), "[spira]\nk = 1\n").unwrap();
-        let commit = |msg: &str| {
-            testkit::git(r, &["add", "-A"]);
-            testkit::git(r, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg]);
-            testkit::git(r, &["rev-parse", "HEAD"]).trim().to_string()
-        };
-        let base = commit("base");
-        let branch = |name: &str, key: &str| {
-            testkit::git(r, &["checkout", "-q", "-b", name, "main"]);
-            fs::create_dir_all(r.join("spira/config-delta.d")).unwrap();
-            fs::write(r.join(format!("spira/config-delta.d/{name}.toml")), format!("removed = [\"{key}\"]\n")).unwrap();
-            commit(name)
-        };
-        let (a, b) = (branch("sp-a", "spira.x"), branch("sp-b", "spira.y"));
-        testkit::git(r, &["checkout", "-q", "main"]);
-        let member = |id: &str, tip: &str| Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
-        let (ma, mb) = (member("sp-a", &a), member("sp-b", &b));
-        let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
-        run.set_members(&[ma.clone(), mb.clone()]);
-        assert_eq!(run.config_applies(&[ma, mb]), Some(true));
-        testkit::git(r, &["checkout", "-q", "-b", "merged", &a]);
-        testkit::git(r, &["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", &b]);
-        let merged = io::config_delta_at(&repo, "merged").unwrap().unwrap();
-        assert!(merged.contains("spira.x") && merged.contains("spira.y"), "{merged}");
-    }
-
     #[test_id(tpxfba7)]
     #[test]
     fn an_attribution_runner_given_the_pass_s_round_commits_sets_a_lint_red_on_them_aside() {
         let d = testkit::TempDir::new("vm-prior-red-round-commits");
         let repo_dir = d.path().join("repo");
         fs::create_dir_all(&repo_dir).unwrap();
-        testkit::git(&repo_dir, &["init", "-q", "-b", "main"]);
-        fs::write(repo_dir.join("seed"), "").unwrap();
-        testkit::git(&repo_dir, &["add", "-A"]);
-        testkit::git(&repo_dir, &["commit", "-q", "-m", "base"]);
-        fs::write(repo_dir.join("fold.toml"), "x\n").unwrap();
-        testkit::git(&repo_dir, &["add", "-A"]);
-        testkit::git(&repo_dir, &["commit", "-q", "-m", "round: fold"]);
-        let fold = testkit::git(&repo_dir, &["rev-parse", "HEAD"]);
+        let _git = crate::gitport::FakeGit::install(|c| {
+            (c.line() == "diff-tree --no-commit-id --name-only -r -m --root fold").then(|| Ok("fold.toml\n".into()))
+        });
         let pass = d.path().join("pass");
         fs::create_dir_all(&pass).unwrap();
         tests::write_lint_red(&pass, &[tests::lint_record("config-delta-folded", "fold.toml", "spira-lint/src/rules/c.rs")]);
         let cut: RoundCommits = Default::default();
-        cut.borrow_mut().push(fold);
+        cut.borrow_mut().push("fold".to_string());
         keep_round_commits(&pass, &cut).unwrap();
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
