@@ -380,3 +380,15 @@ fn every_plan_read_may_end_at_its_deadline_and_the_stamp_may_not() {
         assert!(!reads(said), "{said}");
     }
 }
+
+#[test_id(t6zi7b3)]
+#[test]
+fn a_content_read_a_client_does_not_call_a_read_runs_each_time_it_is_sent_under_one_id() {
+    let _env = testkit::env_read();
+    let runs = std::sync::atomic::AtomicUsize::new(0);
+    let work: super::Work = Arc::new(move |_| crate::callers::Answer::out(0, runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst).to_string()));
+    let door = door_of(work);
+    let argv = ["content", "comments", "sp-a"];
+    assert_eq!(send(&door, &argv, Some("req-1")), (0, "0".to_string()));
+    assert_eq!(send(&door, &argv, Some("req-1")), (0, "1".to_string()), "a read is never answered from the ledger");
+}
