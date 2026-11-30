@@ -265,7 +265,10 @@ Edits are made on the TOML value, not the typed schema this binary links, which 
 the other release's keys. No instant satisfies both schemas when a release both adds and drops
 a key; the exposure is the flip, not the deploy.
 
-`activate` runs the new release's binary, so it resolves its own config
+`activate` and `verify` hand over to the target release's own `bin/release` (same argv) when
+another binary runs them and the target's files pass the manifest check; a target that fails it
+is refused, and a release carrying no `bin/release` is handled by the caller's binary. A release
+is therefore judged by its own code against its own registry. So `activate` resolves its own config
 from the layers with the whole delta already applied (a scratch copy; the files in force are
 untouched until step 2) — otherwise its registry refuses the keys `activate` is about to write.
 It also reads its own registry, `<releases>/<sha>/spira`, with or without a delta: after a rollback
