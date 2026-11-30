@@ -136,6 +136,7 @@ pub struct Row {
     pub last: Option<Exec>,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub taken: Instant,
     pub now: i64,
@@ -744,6 +745,7 @@ pub fn parse_timer_nexts(text: &str) -> Result<BTreeMap<String, i64>, String> {
 pub struct History {
     rows: BTreeMap<(i64, String, String), Value>,
     cursor: i64,
+    revision: u64,
     pub synced: bool,
     pub error: Option<String>,
 }
@@ -751,6 +753,31 @@ pub struct History {
 impl History {
     pub fn rows(&self) -> Vec<Value> {
         self.rows.values().cloned().collect()
+    }
+
+    /// Moves whenever the set of executions held does.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Holds the store's row `r`; one that names no unit or time is dropped.
+    pub(crate) fn insert(&mut self, r: &Value) {
+        let (Some(unit), Some(t)) = (r["unit"].as_str(), tsd::query::ts_of(r)) else { return };
+        let t = t as i64;
+        let inv = r["invocation_id"].as_str().unwrap_or("").to_string();
+        let row = json!({"unit": unit, "t": t, "result": r["result"], "duration_ms": r["duration_ms"], "invocation_id": inv});
+        if self.rows.insert((t, unit.to_string(), inv), row).is_none() {
+            self.revision += 1;
+        }
+    }
+
+    /// Drops the executions before `cutoff`.
+    fn cut(&mut self, cutoff: i64) {
+        let held = self.rows.len();
+        self.rows.retain(|k, _| k.0 >= cutoff);
+        if self.rows.len() != held {
+            self.revision += 1;
+        }
     }
 
     /// What the page says about the history itself, if it is not whole.
@@ -785,16 +812,11 @@ pub async fn sync_history(endpoint: Option<String>, hist: &tokio::sync::Mutex<Hi
                 return;
             }
             Ok(rows) => {
-                for r in rows {
-                    let (Some(unit), Some(t)) = (r["unit"].as_str(), tsd::query::ts_of(&r)) else { continue };
-                    let t = t as i64;
-                    let inv = r["invocation_id"].as_str().unwrap_or("").to_string();
-                    h.rows.insert((t, unit.to_string(), inv.clone()), json!({"unit": unit, "t": t, "result": r["result"], "duration_ms": r["duration_ms"], "invocation_id": inv}));
-                }
+                rows.iter().for_each(|r| h.insert(r));
                 h.cursor = to;
                 if to >= now {
                     let cutoff = now - WEEK;
-                    h.rows.retain(|k, _| k.0 >= cutoff);
+                    h.cut(cutoff);
                     h.synced = true;
                     h.error = h.rows.is_empty().then(|| format!("unit-run: metrics-store-no-series: no unit-run-dbus row since {}; refusing to report an empty window as all-clear", tsd::iso_utc(cutoff.max(0) as u64)));
                     return;
@@ -834,7 +856,16 @@ async fn declared_units(src: &Sources, path: &str) -> Result<BTreeSet<String>, S
     Ok(names)
 }
 
-pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
+/// What the unit manager and the desired state said: everything in a take but the history.
+pub struct Listing {
+    pub names: Vec<String>,
+    pub live: BTreeMap<String, Live>,
+    pub declared: Option<BTreeSet<String>>,
+    /// The parts of the listing that could not be read.
+    pub errors: Vec<String>,
+}
+
+pub async fn list(src: &Sources) -> Listing {
     let path = src.path.clone();
     let (list, nexts, declared) = tokio::join!(unit_list(src, &path), timer_nexts(src, &path), declared_units(src, &path));
     let mut errors = Vec::new();
@@ -851,10 +882,25 @@ pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
         }),
         Err(e) => errors.push(format!("timers: {e}")),
     }
+    Listing { names, live, declared, errors }
+}
+
+pub fn snapshot(listing: &Listing, now: i64, history: &History) -> Snapshot {
+    let mut errors = listing.errors.clone();
     errors.extend(history.problem());
     let execs = parse_execs(&history.rows());
-    let (rows, foreign) = build(now, &parse_families(DEFAULT_FAMILIES), declared.as_ref(), &names, &live, &execs);
+    let (rows, foreign) = build(now, &parse_families(DEFAULT_FAMILIES), listing.declared.as_ref(), &listing.names, &listing.live, &execs);
     Snapshot { taken: Instant::now(), now, rows, foreign, errors }
+}
+
+pub async fn take(src: &Sources, now: i64, history: &History) -> Snapshot {
+    snapshot(&list(src).await, now, history)
+}
+
+/// A `unit-run-dbus` row as the store answers it: `unit` succeeding at `t`.
+#[cfg(test)]
+pub(crate) fn store_row(unit: &str, t: i64) -> Value {
+    json!({"ts": tsd::iso_utc(t.max(0) as u64), "unit": unit, "result": "success"})
 }
 
 #[cfg(test)]
@@ -1028,6 +1074,34 @@ mod tests {
         assert!(timing(late.now, by(&late.rows, "job.service")).contains("overdue"));
         assert_eq!(snapshot_json(&late)["now"], NOW + 301);
         assert!(render_page(&late).contains("1 late"));
+    }
+
+    #[test_id(t9cfbd5)]
+    #[test]
+    fn a_later_history_gives_the_same_listing_a_later_last_success() {
+        let listing = Listing { names: names(&["job.service"]), live: Default::default(), declared: None, errors: vec![] };
+        let mut history = History::default();
+        history.insert(&store_row("job.service", NOW - 600));
+        let before = snapshot(&listing, NOW, &history);
+        assert_eq!(by(&before.rows, "job.service").last_success, Some(NOW - 600));
+        history.insert(&store_row("job.service", NOW - 60));
+        let after = snapshot(&listing, NOW, &history);
+        assert_eq!(by(&after.rows, "job.service").last_success, Some(NOW - 60));
+    }
+
+    #[test_id(t7t5xm3)]
+    #[test]
+    fn the_history_revision_moves_for_a_new_or_dropped_row_and_not_for_one_already_held() {
+        let mut history = History::default();
+        history.insert(&store_row("job.service", NOW - 600));
+        let one = history.revision();
+        assert!(one > History::default().revision());
+        history.insert(&store_row("job.service", NOW - 600));
+        history.cut(NOW - 600);
+        assert_eq!(history.revision(), one);
+        history.cut(NOW - 599);
+        assert!(history.revision() > one);
+        assert!(history.rows().is_empty());
     }
 
     fn names(n: &[&str]) -> Vec<String> {
