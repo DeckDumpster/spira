@@ -440,6 +440,7 @@ mod tests {
         assert_eq!(r, Err(2));
     }
 
+    // covers: UC-operator-channel-35
     #[test_id(teiwejg)]
     #[test]
     fn prune_removes_the_mechanism_files_of_an_unnamed_watcher_and_never_a_log() {

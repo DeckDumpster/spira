@@ -35,7 +35,7 @@ install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
     The root installer. Exit: 0 ready, 1 preflight refused, 2 a phase failed,
     3 installed but not ready, 5 conflict (phase 0.5).
 
-units-install [<instance>] [--diff | --render | --laptop] [--no-migrate-watchers]
+units-install [<instance>] [--diff | --render | --laptop]
     Render every template this box installs, write what changed, migrate legacy unit
     names and cockpit state, enable/restart/prune per unit, and report the end state.
     `deploy.sh`'s re-render step and `install`'s own phase 4 both call this logic (the
@@ -59,7 +59,7 @@ waits for a store (phase 4, and `units-install` before it arms timers) are
 | module | replaces | owns |
 |---|---|---|
 | `values` | `systemd/render.py` | Host value map (systemd/render.py's `--home`/.../`--path-tail` flags) and the render call itself — delegates to `release::units::render_from_values`, the shared core [[render-refactor]] extracted from `release::units::render` so `release activate`/`install-tarball` and this crate's renderer are the same code, not two that can drift. |
-| `manifest` | `systemd/units.sh` | Which templates this box installs, which get enabled, `inst_name`/`inst_watch_name`, the watcher list. Pure data over an `Inputs` struct the caller resolves (dolt/testdb presence, the sccache address, the system-user mode, the watcher manifest) — no filesystem, no `watchd.sh`, inside the module itself. |
+| `manifest` | `systemd/units.sh` | Which templates this box installs, which get enabled, `inst_name`, the subscriber instances. Pure data over an `Inputs` struct the caller resolves (dolt/testdb presence, the sccache address, the system-user mode) — no filesystem inside the module itself. |
 | `decide` | `systemd/install.sh`'s `_unit_action` | The six-input per-unit apply decision, already extracted to a sourceable bash function before this rewrite (docs/test-plan/instance-lifecycle.md UC-22); ported as the pure function it already was. |
 | `guards` | `systemd/install.sh`'s `_check_path_collisions`, root `install.sh`'s five conflict predicates, `_prod_guard`, `_configure_prod_guard`, `_bootstrap_decision`, `_db_git_guard` | Every pre-flight refusal, as a pure function over already-resolved state (a `/proc` scan, a TCP probe, a parsed sibling `*.conf`) — never the real filesystem or network itself, so a test drives every branch without root, a container, or systemd. |
 | `systemctl` | (new: `systemd/install.sh`'s and `unit-ensure.sh`'s inline `systemctl --user ...` calls) | A `Systemctl` trait (enable/enable-now/disable-now/restart/kill/is-active/is-enabled/list-matching) with a real (subprocess) and fake (in-memory) implementation. Richer than `release::systemctl::Systemctl` (which only needs reload/state/restart/list-active for `activate`), so it is its own trait rather than widening that one under every implementor. |
@@ -129,38 +129,10 @@ template this box ever actually renders, not a synthetic fixture.
   passes), just more patient. Worth revisiting if it recurs even at 45s — the fix should then
   move from "wait longer" to "look at journalctl for what the unit is actually
   doing."
-- **The end-state check names a watcher that never reaches active inside a test fixture
-  but does not fault the run for it alone (`install::install_units::split_not_active`,
-  sp-e5v53-4).** Recurring in production (concierge/sp-kfimz, sp-0ffox twice, 2026-10-01):
-  the gate's base trial faulted at install, "these units are enabled but not active," naming
-  `spira-watch-pr-notify-*`, `spira-watch-inbox-keeper-*` and `spira-watch-publish-backlog-*`
-  — never `spira-watch-queue-watch-*`. Those three are daemons that reach outside the box
-  (GitHub for PRs, mail for the inbox, the forge for the publish backlog); `queue-watch`
-  watches only the local bead queue. A reproduction confirmed a plain `testenv --suites
-  the retired certify suite on an ordinary worktree (no `--deadline`, "in place," matching the gate's
-  own base re-run) does not reliably reproduce this on its own — the failure needs the same
-  host contention that makes the end-state wait above marginal in the first place, so a
-  watcher that cannot finish its own startup handshake before the 45s bound crash-loops
-  instead, never settling into `active`. A watcher failing in an isolated test container is
-  expected, not a defect: no suite tests a watcher, and the container is sandboxed
-  specifically so it cannot reach what these three need. `testenv::fixture::install_request`
-  now sets `SPIRA_IN_TESTENV=1` (previously only the suite-exec request did); when set,
-  `split_not_active` separates `spira-watch-*` units into a named, non-fatal warning from
-  everything else, which still faults exactly as before. Outside a test fixture
-  (`SPIRA_IN_TESTENV` unset — real production installs) every unit, watcher or not, is
-  still fatal if it never reaches active: a watcher that cannot start in production is still
-  worth knowing.
-- **The `$tmpl` "watcher template changed" check in `systemd/install.sh`'s enable loop is
-  dropped, not ported.** `tmpl="${u%%@*}@.service"` was meant to mark every watcher instance
-  changed when the shared `spira-watch@.service` template changed — but under per-instance
-  naming no installed unit name contains `@` any more, so `${u%%@*}` never matches and `tmpl`
-  is always a key `_CHANGED` never holds. It is dead code left over from the per-instance
-  naming migration, not a check this port owes fidelity to (see the comment in
-  `install_units::tests::a_changed_and_active_unit_restarts_rather_than_enables_fresh`, which
-  documents the analysis). A changed `spira-watch@.service` template still causes every
-  watcher instance to differ on its own: each instance's own rendered content includes the
-  template body, so `render_all`/`run`'s per-unit comparison catches it directly — the dead
-  check bought nothing even when it could have fired.
+- **Inside a test fixture the end-state check names, but does not fault on, `lc-serve` and
+  the scheduler** (`install::install_units::split_not_active`): a fixture builds no lifecycle
+  store, so neither can reach active there. Outside a fixture every unit is fatal if it never
+  reaches active.
 - **`loginctl enable-linger` and `release session-hook install` are still called from two
   places** (`units-install`'s own run, and `install`'s phase 4 stamp-file logic / phase 5).
   This is the original scripts' own accreted double-up (root `install.sh` called `systemd/

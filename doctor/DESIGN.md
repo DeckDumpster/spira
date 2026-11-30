@@ -100,7 +100,7 @@ the bead's brief requires.
 ## 4. The 14 checks, in order
 
 `release_tools`, `hotfix`, `config_files`, `runes_overlays`, `overrides`,
-`gate_compile_check`, `store`, `duckdb`, `events_probe`, `failed_units`, `orphan_units`
+`gate_compile_check`, `store`, `duckdb`, `events_probe`, `failed_units`
 (same section, "systemd units"), `snapshot_fresh` ("the cockpit"), `operator_channel`,
 `concierge_singleton`. Each is a free function `check_<name>(&dyn World) -> Vec<Line>`,
 callable on its own — `run()` is only the printer and tallier. The "concierge" section also
@@ -165,8 +165,7 @@ embedded message text (`"run doctor.sh"` → `"run doctor"`, `spira/conf.sh:2248
 
 Every check that cannot answer at all reports FAIL, not a silent OK: a systemd query that
 returns a non-zero exit WITH output (a real fault, distinguished from "no unit file matched
-the pattern," which is silent and exit 1 on this systemd — `doctor_check_orphan_units`'s own
-comment, carried forward), an unresolvable gate definition, an unreachable store. The
+the pattern," which is silent and exit 1 on this systemd), an unresolvable gate definition, an unreachable store. The
 events-substrate probe distinguishes "refused" (a write attempt that errored) from
 "discarded" (a write that reported success but never reads back) — two different faults,
 two different FAIL messages, exactly as doctor.sh's own comment requires

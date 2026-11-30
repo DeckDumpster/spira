@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn a_unit_whose_file_is_gone_is_absent_not_failed() {
         let u = units();
-        u.install_detail(UnitDetail::absent("spira-watch-refresh-prod.service"));
+        u.install_detail(UnitDetail::absent("spira-refresh-prod.service"));
         u.install_detail(UnitDetail::absent("lc-serve.service"));
         assert_eq!(gather(&u), Some(vec![]));
     }

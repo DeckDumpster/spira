@@ -450,10 +450,7 @@ uid 1001, `XDG_RUNTIME_DIR=/run/user/1001`, `CARGO_HOME=/var/spira/cargo`,
 * **Install** (unless `SPIRA_BATCH_SKIP_INSTALL`): `configure.sh` with
   `CONFIGURE_PROD=/workspace/spira CONFIGURE_MAX_DWARVES=1 CONFIGURE_MAX_LIVE_DWARVES=1
   CONFIGURE_LOOM_ADDR=127.0.0.1:7300 CONFIGURE_DOLT_DATA=`; `ctrl.sh suspend
-  spira-loom|spira-watch-queue-watch --reason ... --owner sp-fud1` (the
-  queue-watch watcher execs `/workspace/bin/queue-watch`, which the container never has; a
-  CPUQuota on its unit hid the crash loop from install's is-active check until quotas were
-  retired, sp-b4oct); `systemd/install.sh <instance>`
+  spira-loom --reason ... --owner sp-fud1`; `systemd/install.sh <instance>`
   with `SPIRA_PROD=/workspace/spira SPIRA_INSTALL_FORCE=1 SPIRA_RUN=/tmp/spira-batch-<i>`. Any failure → rc 3.
   Configure runs unless the batch is stage-only (`SPIRA_BATCH_SKIP_INSTALL`, or a filtered
   unit run with nothing prebuilt); the suspends and the install run only for a session that
@@ -1135,15 +1132,9 @@ that this cleanup ran.
   a real directory, gets nothing extra — the existing `up_boots_with_the_label_limit_and_
   volumes_and_records_its_caller` test is the fixture's own positive control that it stays
   that way.
-* **D24 — `install_request` now sets `SPIRA_IN_TESTENV=1` too (sp-e5v53-4).** Previously
-  only `suite_request` set it. A fourth production path left the gate's base trial
-  untestable: `units-install`'s end-state check faulted on `spira-watch-pr-notify`,
-  `spira-watch-inbox-keeper` and `spira-watch-publish-backlog` never reaching active inside
-  the container — daemons that reach outside the box (GitHub, mail, the forge), which a
-  sandboxed fixture cannot, unlike the purely-local `spira-watch-queue-watch`, which was
-  never in the failing set. `units-install` now reads this same flag to tell a watcher
-  that cannot reach active inside a test fixture (named, non-fatal) from everything else
-  (still fatal) — `install::install_units::split_not_active`, DESIGN.md "Decisions" there.
+* **D24 — `install_request` sets `SPIRA_IN_TESTENV=1` too (sp-e5v53-4).** `units-install`
+  reads it to tell a unit that cannot reach active inside a test fixture (named, non-fatal)
+  from everything else (still fatal) — `install::install_units::split_not_active`.
 
 ## 13. The run as a state machine — `run.events`, `testenv status`
 
