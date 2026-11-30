@@ -26,6 +26,7 @@ use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -350,6 +351,9 @@ fn read_leases(run: &Path) -> Leases {
 
 fn write_leases(run: &Path, leases: &Leases) {
     let saved: Vec<_> = leases.iter().filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?))).collect();
+    // `now` and `inflight` run on their own threads and the temp file is named by process alone.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     // A lost write costs only the rows of dwarves that submitted before a restart.
     let _ = replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string(), Unchanged::Touch);
 }
@@ -406,7 +410,13 @@ struct Live {
 /// The dwarves the unit manager says are live, each found by its lease file's own name. A unit
 /// does not name its bead, so one not seen before is matched to the WORKING row its main pid
 /// holds. The match is kept: a submit clears the holder while the dwarf still runs.
-fn unit_dwarves(run: &Path, units: &dyn Units, held: &mut Option<Leases>, src: &Sources) -> Result<Live, String> {
+fn unit_dwarves(
+    run: &Path,
+    units: &dyn Units,
+    held: &mut Option<Leases>,
+    working_rows: &dyn Fn() -> Option<Vec<(u32, String)>>,
+    roster: &dyn Fn() -> Vec<String>,
+) -> Result<Live, String> {
     let mut live = std::collections::BTreeSet::new();
     for glob in runtime::units::dwarf_globs() {
         for d in units.list(&glob).map_err(|e| e.to_string())? {
@@ -418,18 +428,24 @@ fn unit_dwarves(run: &Path, units: &dyn Units, held: &mut Option<Leases>, src: &
     let held = held.get_or_insert_with(|| read_leases(run));
     let before = held.clone();
     held.retain(|key, lease| live.contains(key) && lease.is_file());
+    let mut saved = None;
     let mut working = None;
     let mut complete = true;
     for key in &live {
         if held.contains_key(key) {
             continue;
         }
+        // Another probe's pass may have matched it while its row still named it.
+        if let Some(lease) = saved.get_or_insert_with(|| read_leases(run)).get(key).filter(|l| l.is_file()) {
+            held.insert(key.clone(), lease.clone());
+            continue;
+        }
         let (unit, pid) = (&key.0, key.1);
-        let runes = runtime::units::dwarf_rune(unit).map_or_else(|| (src.roster)(), |r| vec![r]);
+        let runes = runtime::units::dwarf_rune(unit).map_or_else(roster, |r| vec![r]);
         let lease_of = |rune: &str, bead: &str| run.join(format!("dwarf-{rune}-{bead}.lease"));
         let mut found = runes.iter().map(|r| lease_of(r, &format!("sweep-{pid}"))).find(|p| p.is_file());
         if found.is_none() {
-            match working.get_or_insert_with(|| (src.working)()) {
+            match working.get_or_insert_with(working_rows) {
                 Some(rows) => {
                     let mine = rows.iter().filter(|(holder, _)| *holder == pid);
                     found = mine.flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead))).find(|p| p.is_file());
@@ -489,7 +505,7 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
 
     let run = run.to_path_buf();
     let found = match src.units {
-        Some(units) => unit_dwarves(&run, units, &mut held.leases, src),
+        Some(units) => unit_dwarves(&run, units, &mut held.leases, src.working, src.roster),
         None => Ok(Live { dwarves: (src.list)(&run).into_iter().map(DwarfProc::of_pidfile).collect(), complete: true }),
     };
     // SP_DWARF_N counts the rows that follow, so it is `?` only with no list at all; the total is
@@ -793,10 +809,22 @@ fn live_argv(pid: i64) -> Option<String> {
     io::proc_exists(pid).then(|| io::proc_cmdline(pid).unwrap_or_default())
 }
 
-/// `argv_of` answers the process's command line, or `None` when no such process is alive.
+/// A pid file's `(inode, len, mtime)`: a re-run replaces or rewrites the file.
+type PidSig = (u64, u64, Option<std::time::SystemTime>);
+
+/// By `gate-run` directory, the gates last found not alive and the pid file each verdict was read from.
+type DeadGates = HashMap<PathBuf, HashMap<PathBuf, PidSig>>;
+
+/// `argv_of` answers the process's command line, or `None` when no such process is alive. A gate
+/// found not alive is not looked at again until its pid file changes.
 #[allow(clippy::type_complexity)]
 fn gate_scan_with(run: &Path, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(String, String, String, String)>, usize, usize) {
+    static DEAD: LazyLock<Mutex<DeadGates>> = LazyLock::new(Default::default);
     let dir = run.join("gate-run");
+    let mut held = DEAD.lock().unwrap_or_else(|p| p.into_inner());
+    // Rebuilt from the listing, so a directory that is gone is forgotten.
+    let before = held.remove(&dir).unwrap_or_default();
+    let mut dead = HashMap::new();
     let mut rows = Vec::new();
     let mut n = 0;
     let mut live = 0;
@@ -805,18 +833,21 @@ fn gate_scan_with(run: &Path, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(
         dirs.sort();
         for gd in dirs {
             let pid_file = gd.join("pid");
-            if !pid_file.is_file() {
+            // Taken before the read, so a write during it is read next pass.
+            let Some(meta) = std::fs::metadata(&pid_file).ok().filter(|m| m.is_file()) else { continue };
+            let sig: PidSig = (meta.ino(), meta.len(), meta.modified().ok());
+            if before.get(&gd) == Some(&sig) {
+                dead.insert(gd, sig);
+                continue;
+            }
+            // An unreadable pid file is not held: nothing says its next read fails too.
+            let Some(text) = io::read_trim(&pid_file) else { continue };
+            let pid: Option<i64> = text.parse().ok();
+            if !pid.and_then(argv_of).is_some_and(|cmd| cmd.contains("gate")) {
+                dead.insert(gd, sig);
                 continue;
             }
             let slug = gd.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            let pid: i64 = match io::read_trim(&pid_file).and_then(|s| s.parse().ok()) {
-                Some(p) => p,
-                None => continue,
-            };
-            let Some(cmd) = argv_of(pid) else { continue };
-            if !cmd.contains("gate") {
-                continue;
-            }
             live += 1;
             let started: Option<i64> = io::read_trim(&gd.join("started")).and_then(|s| s.parse().ok());
             let started = started.map_or("?".to_string(), |s| s.to_string());
@@ -836,6 +867,7 @@ fn gate_scan_with(run: &Path, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(
             rows.push((slug, started, phase.to_string(), why));
         }
     }
+    held.insert(dir, dead);
     (rows, n, live)
 }
 
@@ -1595,6 +1627,56 @@ mod gate_scan_tests {
         let (rows, n, live) = gate_scan_with(run.path(), &argv_of);
         assert_eq!((n, live), (1, 1));
         assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()), ("live", "900", "running"));
+    }
+
+    #[test_id(tsft8da)]
+    #[test]
+    fn a_dead_gate_is_looked_up_again_only_when_its_pid_file_changes() {
+        let run = testkit::TempDir::new("gate-scan-held");
+        for (slug, pid) in [("a", 11), ("b", 12), ("c", 13)] {
+            gate_dir(run.path(), slug, pid);
+        }
+        let lookups = std::cell::RefCell::new(Vec::new());
+        let argv_of = |pid: i64| {
+            lookups.borrow_mut().push(pid);
+            (pid == 99).then(|| "gate-run.sh".to_string())
+        };
+        gate_scan_with(run.path(), &argv_of);
+        gate_scan_with(run.path(), &argv_of);
+        assert_eq!(*lookups.borrow(), [11, 12, 13]);
+
+        let pid_file = run.path().join("gate-run/b/pid");
+        std::fs::write(&pid_file, "99").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&pid_file).unwrap().set_modified(later).unwrap();
+        let (rows, _, live) = gate_scan_with(run.path(), &argv_of);
+        assert_eq!((rows[0].0.as_str(), live), ("b", 1), "a re-run gate shows on the next pass");
+        assert_eq!(*lookups.borrow(), [11, 12, 13, 99]);
+
+        gate_dir(run.path(), "d", 14);
+        let (_, _, live) = gate_scan_with(run.path(), &|_| None);
+        assert_eq!(live, 0, "a live gate is looked up every pass, so one that ends drops out");
+    }
+
+    #[test_id(tp8t045)]
+    #[test]
+    fn a_gate_directory_that_went_away_is_forgotten() {
+        let run = testkit::TempDir::new("gate-scan-gone");
+        gate_dir(run.path(), "a", 11);
+        let pid_file = run.path().join("gate-run/a/pid");
+        let aside = run.path().join("aside");
+        let lookups = std::cell::Cell::new(0);
+        let argv_of = |_: i64| {
+            lookups.set(lookups.get() + 1);
+            None
+        };
+        gate_scan_with(run.path(), &argv_of);
+        // Moved out and back, the file keeps its inode, length and mtime.
+        std::fs::rename(&pid_file, &aside).unwrap();
+        gate_scan_with(run.path(), &argv_of);
+        std::fs::rename(&aside, &pid_file).unwrap();
+        gate_scan_with(run.path(), &argv_of);
+        assert_eq!(lookups.get(), 2);
     }
 
     // covers: UC-cockpit-observability-15

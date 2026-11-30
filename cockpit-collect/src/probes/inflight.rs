@@ -2,10 +2,11 @@
 //! section and the status line's segment. Each kind is read from the component that owns it;
 //! a kind that cannot be read is `?`, never zero, and the segment says so (`?rounds`).
 
-use super::{push, Cfg, Kv};
+use super::{push, Cfg, Kv, Leases};
 use crate::io;
 use crate::quoting::sanitize;
 use std::path::Path;
+use std::sync::Mutex;
 
 const MAX_ROWS: usize = 12;
 const KINDS: [(&str, &str); 3] = [("dwarf", "dwarves"), ("round", "rounds"), ("gate", "gates")];
@@ -26,9 +27,12 @@ pub enum World {
 }
 
 pub fn inflight_keys(_cfg: &Cfg) -> Kv {
-    let run = io::run_dir();
-    let sources = [dwarf_rows(&run), round_rows(), gate_rows(&run)];
-    compose(&sources, world(&run))
+    inflight_keys_in(&io::run_dir())
+}
+
+fn inflight_keys_in(run: &Path) -> Kv {
+    let sources = [dwarf_rows(run), round_rows(), gate_rows(run)];
+    compose(&sources, world(run))
 }
 
 fn world(run: &Path) -> Option<World> {
@@ -43,20 +47,41 @@ fn world(run: &Path) -> Option<World> {
     }
 }
 
+/// The live dwarves from the unit manager, read as `now` reads them; `None` when one may be
+/// missing. With no unit manager (the CLI, never the tier) they are listed from the pid files.
 fn dwarf_rows(run: &Path) -> Option<Vec<Row>> {
+    static LEASES: Mutex<Option<Leases>> = Mutex::new(None);
+    let mut rows = match super::units() {
+        Some(units) => {
+            let mut held = LEASES.lock().unwrap_or_else(|p| p.into_inner());
+            let live = super::unit_dwarves(run, units.as_ref(), &mut held, &super::working_holders, &super::roster).ok().filter(|l| l.complete)?;
+            live.dwarves.iter().filter(|d| super::dwarf_alive(&d.record)).map(|d| dwarf_row(&d.record, d.pid.and_then(io::proc_started))).collect()
+        }
+        None => listed_dwarf_rows(run)?,
+    };
+    rows.sort_by(|a, b| a.subject.cmp(&b.subject));
+    Some(rows)
+}
+
+/// `record` is a dwarf's own file, `dwarf-<rune>-<bead>.<ext>`.
+fn dwarf_row(record: &Path, started: Option<i64>) -> Row {
+    let stem = record.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let rest = stem.strip_prefix("dwarf-").unwrap_or(stem);
+    let (persona, bead) = rest.split_once('-').unwrap_or(("?", rest));
+    Row { subject: bead.to_string(), detail: persona.to_string(), started, progress: None }
+}
+
+fn listed_dwarf_rows(run: &Path) -> Option<Vec<Row>> {
     let mut rows = Vec::new();
     for e in std::fs::read_dir(run).ok()?.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(rest) = name.strip_prefix("dwarf-").and_then(|n| n.strip_suffix(".pid")) else { continue };
-        if !strand::probe::dwarf_alive(&path) {
+        if !(name.starts_with("dwarf-") && name.ends_with(".pid")) || !strand::probe::dwarf_alive(&path) {
             continue;
         }
-        let (persona, bead) = rest.split_once('-').unwrap_or(("?", rest));
         let started = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-        rows.push(Row { subject: bead.to_string(), detail: persona.to_string(), started, progress: None });
+        rows.push(dwarf_row(&path, started));
     }
-    rows.sort_by(|a, b| a.subject.cmp(&b.subject));
     Some(rows)
 }
 
@@ -208,6 +233,32 @@ mod tests {
         assert_eq!(get(&compose(&busy, Some(World::Draining)), "SP_INFLIGHT_SEG"), "\u{2699} 1 dwarf \u{b7} draining");
         let idle = [Some(vec![]), Some(vec![]), Some(vec![])];
         assert_eq!(get(&compose(&idle, Some(World::Draining)), "SP_INFLIGHT_SEG"), "\u{2699} drained");
+    }
+
+    #[test_id(tdat93j)]
+    #[test]
+    fn with_a_unit_manager_the_dwarves_are_the_live_units_not_the_pid_files() {
+        use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
+        let dir = testkit::TempDir::new("inflight-units");
+        let run = dir.path();
+        let deadline = (io::now() + 3600).to_string();
+        // This process is alive, so the pid file's dwarf is one too by every test but the units'.
+        let me = std::process::id();
+        std::fs::write(run.join(format!("dwarf-builder-sp-unnamed.{}", "pid")), me.to_string()).unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-unnamed.lease"), &deadline).unwrap();
+        std::fs::write(run.join(format!("dwarf-builder-sweep-{me}.lease")), &deadline).unwrap();
+        let units = ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        let name = format!("spira-run-sentinel_2dcall-builder_2d{me}_2d0.service");
+        units.install_detail(UnitDetail { name, state: UnitState::Active, main_pid: Some(me), ..Default::default() });
+
+        crate::probes::set_units(Some(std::sync::Arc::new(units)));
+        let kv = inflight_keys_in(run);
+        crate::probes::set_units(None);
+
+        assert_eq!(get(&kv, "SP_INFLIGHT_DWARF_N"), "1");
+        let started = io::proc_started(i64::from(me)).unwrap();
+        assert_eq!(get(&kv, "SP_INFLIGHT_ROW0"), format!("dwarf|sweep-{me}|builder|{started}||"));
+        assert!(!kv.iter().any(|(_, v)| v.contains("sp-unnamed")), "{kv:?}");
     }
 
     #[test_id(tf58mjn)]
