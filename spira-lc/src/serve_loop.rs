@@ -266,6 +266,7 @@ impl Conn {
                 Poll::Ready(Ok(n)) => sent += n,
             }
         }
+        let replied = Instant::now();
         let answered = self.read_at.elapsed();
         let (spans, started, accepted, signal) = (sh.spans, self.started, self.accepted, Signal(sh.finished.clone()));
         match post {
@@ -276,10 +277,15 @@ impl Conn {
                     crate::serve::record_unread(spans, size, &msg, started, Duration::ZERO);
                 });
             }
-            Post::Served { called, size } => {
+            Post::Served { mut called, size } => {
                 let _ = sh.pool.offload(WHAT, None, move || {
                     let _signal = signal;
+                    called.step_skipped("rss_log");
+                    called.step_ended("reply_write", replied);
+                    called.step_ended("pool_wait", Instant::now());
                     crate::serve::count_answer(&called, answered);
+                    called.step_ended("count_answer", Instant::now());
+                    called.step_skipped("settle");
                     crate::serve::record_served(spans, &called, size, started, accepted, answered);
                 });
             }

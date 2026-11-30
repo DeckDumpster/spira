@@ -64,12 +64,16 @@ impl Drop for Running {
 
 /// The loop server on a real socket, answering with `work` over a pool of `workers` and a queue of `queue`.
 fn running(work: Work, workers: usize, queue: usize, deadline: Duration, drain_bound: Duration) -> Running {
+    running_spanned(None, work, workers, queue, deadline, drain_bound)
+}
+
+fn running_spanned(spans: Option<&'static spira_otel::Sink>, work: Work, workers: usize, queue: usize, deadline: Duration, drain_bound: Duration) -> Running {
     let dir = testkit::TempDir::new("lc-loop-server");
     let path = dir.join("loop.sock");
     let listener = bind_socket(path.to_str().unwrap()).unwrap();
     listener.set_nonblocking(true).unwrap();
     let door = Door { ledger: Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: Deadlines { default: deadline } };
-    let shared = Arc::new(Shared::new(Arc::new(door), runtime::offload::Pool::new(workers, queue), None));
+    let shared = Arc::new(Shared::new(Arc::new(door), runtime::offload::Pool::new(workers, queue), spans));
     let (stopping, stopped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (flag, gone, socket) = (stopping.clone(), stopped.clone(), path.clone());
     let thread = std::thread::Builder::new()
@@ -105,6 +109,29 @@ fn one_answer(mut s: UnixStream) -> (i64, String) {
     let head: serde_json::Value = serde_json::from_str(head).unwrap();
     assert_eq!(body.len() as u64, head["len"].as_u64().unwrap() + head["err_len"].as_u64().unwrap_or(0), "one answer and nothing after it: {text:?}");
     (head["exit_code"].as_i64().unwrap(), body.to_string())
+}
+
+#[test_id(ty1wo0c)]
+#[test]
+fn a_loop_served_span_times_its_wait_for_the_pool_apart_from_the_counting() {
+    let _env = testkit::env_read();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let collector = spira_otel::fixture::Collector::start();
+    let sink: &'static spira_otel::Sink = Box::leak(Box::new(spira_otel::Sink::buffered(collector.addr(), "spira-lc")));
+    let server = running_spanned(Some(sink), work_that(|_| ()), 1, 4, Duration::from_secs(30), DRAIN_BOUND);
+    one_answer(send(&server.path, r#"["show","sp-aaa"]"#));
+    // One worker takes jobs in order: once this is answered, the first answer's span is queued.
+    one_answer(send(&server.path, r#"["list","--live"]"#));
+    sink.flush();
+    let spans = collector.spans();
+    let span = spans.iter().find(|s| s.name == "show").expect("the first request's span");
+    let us = |key: &str| match span.attributes.iter().find(|a| a.key == key).unwrap_or_else(|| panic!("{key} is on the span")).value.clone().and_then(|v| v.value) {
+        Some(opentelemetry_proto::tonic::common::v1::any_value::Value::IntValue(n)) => n,
+        other => panic!("{key}: {other:?}"),
+    };
+    let parts: i64 = ["cut_bookkeeping", "rss_log", "reply_write", "pool_wait", "count_answer", "settle", "record_prep"].iter().map(|step| us(&format!("spira.serve.after.{step}_us"))).sum();
+    assert_eq!(parts, us("spira.serve.after_answer_us"));
+    assert_eq!((us("spira.serve.after.rss_log_us"), us("spira.serve.after.settle_us")), (0, 0), "steps this server does not run");
 }
 
 #[test_id(t7a5hs0)]
