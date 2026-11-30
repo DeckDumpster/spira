@@ -23,10 +23,15 @@ pub struct Retention {
 
 impl Retention {
     pub fn from_config() -> Result<Retention, String> {
+        Retention::read(&crate::process::cfg)
+    }
+
+    fn read(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Retention, String> {
+        let number = |key: &str| crate::process::parse_declared::<u32>(key, &cfg(key)?);
         Ok(Retention {
-            keep_days: crate::process::cfg_parse::<u32>("SPIRA_RESULTS_KEEP_DAYS")?,
-            max: crate::process::cfg_parse::<u32>("SPIRA_RESULTS_PRUNE_MAX")? as usize,
-            rounds_keep: crate::process::cfg_parse::<u32>("SPIRA_ROUNDS_KEEP")? as usize,
+            keep_days: number("SPIRA_RESULTS_KEEP_DAYS")?,
+            max: number("SPIRA_RESULTS_PRUNE_MAX")? as usize,
+            rounds_keep: number("SPIRA_ROUNDS_KEEP")? as usize,
         })
     }
 
@@ -353,6 +358,37 @@ mod tests {
         assert_eq!(p, Pruned { removed: 2, left: 3 });
         assert_eq!(names(t.path()).len(), 6);
         assert!(!t.path().join("spira-e0.result").exists() && !t.path().join("spira-e4.result").exists());
+    }
+
+    #[test_id(ttm7s8o)]
+    #[test]
+    fn each_retention_field_is_read_from_its_own_key() {
+        let declared = [("SPIRA_RESULTS_KEEP_DAYS", "3"), ("SPIRA_RESULTS_PRUNE_MAX", "4"), ("SPIRA_ROUNDS_KEEP", "5")];
+        let cfg = |key: &str| declared.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()).ok_or_else(|| format!("{key} undeclared"));
+        assert_eq!(Retention::read(&cfg), Ok(rounds(3, 4, 5)));
+        let without = |key: &str| if key == "SPIRA_ROUNDS_KEEP" { Err(format!("{key} undeclared")) } else { cfg(key) };
+        assert_eq!(Retention::read(&without), Err("SPIRA_ROUNDS_KEEP undeclared".to_string()));
+    }
+
+    #[test_id(t3hv5p0)]
+    #[test]
+    fn a_round_that_cannot_be_fully_removed_keeps_its_retired_sibling_and_goes_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = testkit::TempDir::new("retention-partial");
+        let stuck = t.path().join("spira-a.results").join("sealed");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("out"), "x").unwrap();
+        file(t.path(), "spira-a.mender-x.retired", 30);
+        file(t.path(), "spira-a.mender-x", 30);
+        let mode = |m| fs::set_permissions(&stuck, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let first = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW);
+        let retired_kept = t.path().join("spira-a.mender-x.retired").exists();
+        mode(0o700);
+        assert_eq!(first, Pruned { removed: 0, left: 1 });
+        assert!(retired_kept);
+        assert_eq!(prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW), Pruned { removed: 1, left: 0 });
+        assert!(names(t.path()).is_empty());
     }
 
     #[test_id(ta6zo58)]
