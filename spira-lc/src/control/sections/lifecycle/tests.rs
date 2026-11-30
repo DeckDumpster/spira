@@ -550,6 +550,8 @@ fn a_publish_posts_no_metric_and_holds_its_gauges_for_one_push() {
 
     crate::slow::push_held(&sink);
     assert_eq!(accepted.load(Ordering::SeqCst), 1, "one request carries every held series");
+    crate::slow::push_held(&sink);
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "a series already posted is not sent again");
 }
 
 fn seeded_run_dir(tmp: &testkit::TempDir, now: u64) {
