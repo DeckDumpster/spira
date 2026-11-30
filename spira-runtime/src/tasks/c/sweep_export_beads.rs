@@ -438,7 +438,7 @@ fn hydrate(lc: &LcClient, ids: &[&str]) -> Result<Vec<serde_json::Value>, String
     let mut content = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(CONTENT_CHUNK) {
         let ids = chunk.join(",");
-        content.extend(json_rows(lc, &["content", "list", "--id", &ids, "--all", "--limit", "0", "--json"], "content list")?); // BDQ_READ_CONSIDERED="the spira-lc content door, not a bd read"
+        content.extend(json_rows(lc, &["content", "list", "--id", &ids, "--all", "--limit", "0", "--json"], "content list")?);
     }
     Ok(content)
 }
@@ -471,7 +471,7 @@ fn read_all(lc: &LcClient, mirrored: &[&str]) -> Result<Beads, String> {
     let mut after: Option<String> = None;
     let limit = LIFECYCLE_PAGE.to_string();
     loop {
-        let mut argv = vec!["list", "--bare"];
+        let mut argv = vec!["list", "--bare"]; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         argv.extend(after.iter().flat_map(|a| ["--after", a.as_str()]));
         argv.extend(["--limit", &limit]);
         let rows = json_rows(lc, &argv, "lifecycle list")?;
@@ -516,7 +516,7 @@ fn parse_mirror(text: &str) -> Option<Mirrored> {
 /// `held` with every bead the store says moved since `cursor` read again. `None` when the store's
 /// head is behind the cursor: it is not the store the mirror was read from.
 fn read_changed(lc: &LcClient, cursor: &Cursor, mut held: Mirrored) -> Result<Option<Beads>, String> {
-    let changed = json_rows(lc, &["content", "list", "--changed-after", &cursor.changed_after, "--brief", "--all", "--limit", "0", "--json"], "content list --changed-after")?; // BDQ_READ_CONSIDERED="the spira-lc content door, not a bd read"
+    let changed = json_rows(lc, &["content", "list", "--changed-after", &cursor.changed_after, "--brief", "--all", "--limit", "0", "--json"], "content list --changed-after")?;
     let (seq, moved) = event_seq(lc, &["--since", &cursor.seq.to_string()])?;
     if seq < cursor.seq {
         return Ok(None);
@@ -533,7 +533,7 @@ fn read_changed(lc: &LcClient, cursor: &Cursor, mut held: Mirrored) -> Result<Op
     let fresh = hydrate(lc, &content_ids)?;
     let mut states = BTreeMap::new();
     for chunk in state_ids.chunks(LIFECYCLE_PAGE) {
-        keep_states(&json_rows(lc, &["list", "--bare", "--ids", &chunk.join(",")], "lifecycle list")?, &mut states);
+        keep_states(&json_rows(lc, &["list", "--bare", "--ids", &chunk.join(",")], "lifecycle list")?, &mut states); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
     }
     // An id asked for and not answered is gone, as it would be from a full read.
     for id in &content_ids {
