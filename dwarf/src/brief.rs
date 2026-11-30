@@ -340,14 +340,15 @@ A merge conflict is not an escalation — do not close the bead and do not ask a
 
 pub fn already_done_brief(base: &str, bead_id: &str, work: &str) -> String {
     // The model has no `bd` (sp-st0mm): the record is the supersede *request* `work
-    // superseded-by` files, confirmed by the groomer or operator.
+    // superseded-by` files.
     let record = "2. Once confirmed on the base, **request the supersede**:
 
        work superseded-by <successor-id>
 
-That holds the bead and asks for confirmation; once confirmed, the sentinel, landing pass and
-cleanup checks all recognise this bead as retired and skip it correctly. A close reason alone
-is not read by any of them.";
+That holds the bead; the supersede duty confirms it once the successor is LANDED (if it is not,
+the operator is asked). Once confirmed, the sentinel, landing pass and cleanup checks all
+recognise this bead as retired and skip it correctly. A close reason alone is not read by any
+of them.";
     format!(
         "## If you find the work is already done
 
