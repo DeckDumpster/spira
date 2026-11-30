@@ -264,6 +264,29 @@ fn the_observe_reports_a_timed_out_list_as_unread_and_the_store_as_reachable() {
     assert_eq!((snap.db_reachable, snap.conditions_unread), (true, true));
 }
 
+/// Records the verb of every store call, answering each as `Conditions` does.
+#[derive(Default)]
+struct Verbs(std::sync::Mutex<Vec<String>>);
+
+impl spira_store::lc_call::Transport for Verbs {
+    fn exchange(&self, argv: &[String], stdin: Option<&str>, d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        self.0.lock().unwrap().push(argv.iter().take(2).cloned().collect::<Vec<_>>().join(" "));
+        Conditions.exchange(argv, stdin, d)
+    }
+}
+
+#[test_id(totoyyt)]
+#[test]
+fn an_observe_of_a_reachable_store_reads_the_conditions_and_writes_none() {
+    let run = testkit::TempDir::new("heimdall-idle-observe");
+    let asked = std::sync::Arc::new(Verbs::default());
+    observed_through(asked.clone(), run.path());
+    let asked = asked.0.lock().unwrap();
+    assert!(asked.iter().any(|c| c == "condition list"), "the recorder saw no list: {asked:?}");
+    let writes: Vec<&String> = asked.iter().filter(|c| *c == "condition set" || *c == "condition clear").collect();
+    assert!(writes.is_empty(), "an observe wrote to the store: {writes:?}");
+}
+
 /// The raises of the second pass that sees `snap`, which `SPIRA_HEIMDALL_CONFIRM` makes the first to confirm.
 fn raises(snap: Snapshot) -> Vec<String> {
     let h = t::handler::<H>(STILL_SET);
