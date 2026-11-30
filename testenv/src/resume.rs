@@ -28,6 +28,31 @@ const INPUTS_KEPT: usize = 8;
 pub trait Backend: Send + Sync {
     fn get_all(&self, prefix: &str) -> Option<HashMap<String, String>>;
     fn put(&self, key: &str, value: &str);
+    /// Cuts `repo`'s records to the newest `keep` trees and the newest `keep` environments of
+    /// its inputs records, sparing `tree` and `env_key`; answers how many it removed.
+    fn prune(&self, _repo: &str, _tree: &str, _env_key: &str, _keep: usize) -> usize {
+        0
+    }
+}
+
+/// Removes every child directory of `dir` but the `keep` newest by mtime and those `spared`.
+fn prune_dirs(dir: &Path, keep: usize, spared: &[&str]) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let mut others: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !spared.iter().any(|s| e.file_name() == *s))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    others.sort_by(|a, b| b.cmp(a));
+    let mut removed = 0;
+    for (_, path) in others.into_iter().skip(keep) {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(e) => report_once(&format!("resume: cannot remove {}: {e}", path.display())),
+        }
+    }
+    removed
 }
 
 fn read_records(dir: &Path) -> Option<HashMap<String, String>> {
@@ -60,6 +85,14 @@ impl Backend for DirBackend {
         if let Err(e) = written {
             report_once(&format!("resume: cannot write {}: {e}", path.display()));
         }
+    }
+
+    fn prune(&self, repo: &str, tree: &str, env_key: &str, keep: usize) -> usize {
+        if ![repo, tree, env_key].iter().all(|s| safe(s)) {
+            return 0;
+        }
+        let repo = self.root.join(repo);
+        prune_dirs(&repo, keep, &[tree, "inputs"]) + prune_dirs(&repo.join("inputs"), keep, &[env_key])
     }
 }
 
@@ -219,6 +252,11 @@ impl Store {
     pub fn with_inputs(mut self, inputs: HashMap<String, String>) -> Store {
         self.inputs = Arc::new(inputs.into_iter().filter(|(s, d)| safe(s) && safe(d)).collect::<HashMap<_, _>>());
         self
+    }
+
+    /// [`Backend::prune`], sparing this run's own tree and environment.
+    pub fn prune(&self, keep: usize) -> usize {
+        self.backend.prune(&self.repo, &self.tree, &self.env_key, keep)
     }
 
     fn inputs_prefix(&self) -> String {
@@ -444,6 +482,69 @@ mod tests {
         // Another environment never answers.
         let s = b.store(&inputs("t5", "img2", &["a"]), "14/1").with_inputs([("a".to_string(), "da".to_string())].into());
         assert_eq!(s.passed("a"), None, "another image is another environment");
+    }
+
+    fn dir_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// `names` under `dir`, each with one record, oldest first.
+    fn aged_dirs(dir: &Path, names: &[&str]) {
+        for (age, name) in names.iter().enumerate() {
+            let d = dir.join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("record"), "x").unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + age as u64);
+            fs::File::open(&d).unwrap().set_modified(at).unwrap();
+        }
+    }
+
+    #[test_id(t929jnz)]
+    #[test]
+    fn a_dir_store_keeps_the_newest_trees_and_the_runs_own_however_old() {
+        let d = testkit::TempDir::new("resume-prune-trees");
+        let repo = d.path().join("r");
+        aged_dirs(&repo, &["current", "old", "newer", "newest"]);
+        let backend = DirBackend { root: d.path().to_path_buf() };
+        assert_eq!(backend.prune("r", "current", "env", 2), 1);
+        assert_eq!(dir_names(&repo), ["current", "newer", "newest"]);
+    }
+
+    #[test_id(t9l14o3)]
+    #[test]
+    fn a_dir_store_keeps_the_newest_environments_and_the_runs_own_however_old() {
+        let d = testkit::TempDir::new("resume-prune-envs");
+        let envs = d.path().join("r").join("inputs");
+        aged_dirs(&envs, &["current", "old", "newer", "newest"]);
+        let backend = DirBackend { root: d.path().to_path_buf() };
+        assert_eq!(backend.prune("r", "tree", "current", 2), 1);
+        assert_eq!(dir_names(&envs), ["current", "newer", "newest"]);
+    }
+
+    #[test_id(tzky0ge)]
+    #[test]
+    fn pruning_never_takes_the_inputs_directory_for_a_tree() {
+        let d = testkit::TempDir::new("resume-prune-inputs");
+        let repo = d.path().join("r");
+        aged_dirs(&repo, &["inputs", "old", "new"]);
+        let backend = DirBackend { root: d.path().to_path_buf() };
+        assert_eq!(backend.prune("r", "tree", "env", 1), 1);
+        assert_eq!(dir_names(&repo), ["inputs", "new"]);
+    }
+
+    #[test_id(ta374g9)]
+    #[test]
+    fn an_s3_store_prune_makes_no_call() {
+        let d = testkit::TempDir::new("resume-prune-s3");
+        let (aws, called) = (d.path().join("aws"), d.path().join("called"));
+        testkit::write_exe(&aws, &format!("#!/bin/sh\n: > '{}'\n", called.display()));
+        let backend = backend_from_spec("s3://b/resume", &aws).unwrap().expect("a backend");
+        assert_eq!(backend.prune("r", "tree", "env", 0), 0);
+        assert!(!called.exists());
+        backend.get_all("r");
+        assert!(called.exists(), "positive control: a call leaves the marker");
     }
 
     #[test_id(t8c7bzz)]
