@@ -59,7 +59,7 @@ fn is_under(path: &str, root: &str) -> bool {
 /// Every `(fetch)` remote URL git reports for the checkout at `path`, or an empty vec if
 /// `path` is not a git checkout at all (`git -C path rev-parse --git-dir` failing is not an
 /// error here — most registered repos are plain directories at the fixture tier).
-fn fetch_remotes(path: &str) -> Vec<String> {
+pub(crate) fn fetch_remotes(path: &str) -> Vec<String> {
     let is_repo = crate::bounded::bounded("git")
         .args(["-C", path, "rev-parse", "--git-dir"])
         .output()

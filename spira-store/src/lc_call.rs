@@ -794,6 +794,13 @@ mod tests {
     }
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tim0f4x)]
+    #[test]
+    fn a_program_run_under_run_bounded_is_counted_in_the_callers_tally() {
+        let ((code, _), got) = spira_config::bounded::counting(|| super::run_bounded(std::process::Command::new("true"), std::time::Duration::from_secs(30)));
+        assert_eq!((code, got), (0, std::collections::BTreeMap::from([("true".to_string(), 1)])));
+    }
     #[test_id(t862q11)]
     #[test]
     fn a_watch_waits_its_hold_and_a_second_and_every_other_verb_keeps_the_deadline() {

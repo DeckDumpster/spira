@@ -14,7 +14,7 @@ fn a_program_started_on_a_named_thread_outside_any_effect_is_counted_under_that_
     let d = testkit::TempDir::new("untallied-starts");
     let cap = Capture::start();
     let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
-    let sink = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 64, metrics, false).pushing_untallied(spira_config::bounded::take_untallied);
+    let sink = OtlpSink::production(LogSink::new(d.path(), "svc"), 64, metrics, false);
     sink.emit(&Fields::from([("unit".to_string(), "dispatch".into()), ("outcome".to_string(), "ok".into())]));
     sink.close();
     let mine: Vec<_> = cap.settled().into_iter().filter(|g| g.name == CHILDREN_STARTED && g.label("task") == Some(THREAD)).collect();

@@ -204,6 +204,26 @@ fn counting_names_each_program_started_on_this_thread_and_on_carried_threads() {
     assert_eq!(got, BTreeMap::from([("true".to_string(), 3)]));
 }
 
+    #[test_id(tw9nm62)]
+    #[test]
+    fn the_containment_checks_remote_listing_counts_each_git_it_starts() {
+        let d = testkit::TempDir::new("bounded-containment");
+        testkit::git(d.path(), &["init", "-q"]);
+        let (_, got) = counting(|| crate::containment::fetch_remotes(&d.path().to_string_lossy()));
+        assert_eq!(got, BTreeMap::from([("git".to_string(), 2)]));
+    }
+
+    #[test_id(t3ze6n2)]
+    #[test]
+    fn a_start_after_its_tally_is_closed_is_held_under_the_starting_threads_name() {
+        const THREAD: &str = "outlived-its-effect";
+        let tally = Tally::default();
+        let late = tally.clone();
+        assert!(tally.close().is_empty());
+        std::thread::Builder::new().name(THREAD.into()).spawn(move || in_tally(Some(late), || count_start("late-program".as_ref()))).unwrap().join().unwrap();
+        assert_eq!(take_untallied().get(&(THREAD.to_string(), "late-program".to_string())), Some(&1));
+    }
+
     #[test_id(tmycjad)]
     #[test]
     fn the_git_remotes_fallback_is_counted_in_the_callers_tally() {

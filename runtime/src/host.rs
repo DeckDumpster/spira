@@ -478,7 +478,7 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
         }
         .await;
         if let Some(outcome) = outcome {
-            let children = std::mem::take(&mut *started.lock().unwrap_or_else(|e| e.into_inner())); // loop-safe: held only to take the counts
+            let children = started.close(); // loop-safe: its lock is held only to take or add a count
             let _ = tx.send(Done::Outcome(p.key, outcome, Spent { children, cpu_us: cpu.get().copied() }));
         }
     });

@@ -20,14 +20,11 @@ const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 /// Metrics only, never logged: what threads outside any effect started.
 const UNTALLIED_UNIT: &str = "children.untallied";
 
-/// Where the starts no effect is charged with are taken from.
-pub type UntalliedSource = fn() -> spira_config::bounded::Untallied;
-
 pub struct OtlpSink {
     queue: LogQueue,
     /// Pushes metrics on a thread of its own: a store that stalls costs samples, never log records.
     meter: Option<LogQueue>,
-    untallied: Option<UntalliedSource>,
+    untallied: Option<fn() -> spira_config::bounded::Untallied>,
     debug: bool,
 }
 
@@ -58,10 +55,9 @@ impl OtlpSink {
         OtlpSink { meter: Some(meter), ..OtlpSink::new(sink, cap, debug) }
     }
 
-    /// Every record taken, and the close, pushes what `source` has gathered since the last.
-    pub fn pushing_untallied(mut self, source: UntalliedSource) -> OtlpSink {
-        self.untallied = Some(source);
-        self
+    /// The served scheduler's sink: also pushes what the process starts outside any effect.
+    pub fn production(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
+        OtlpSink { untallied: Some(spira_config::bounded::take_untallied), ..OtlpSink::with_metrics(sink, cap, metrics, debug) }
     }
 
     fn drain_untallied(&self) {

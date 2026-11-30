@@ -1444,8 +1444,9 @@ const PHASE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 fn run_within<T: Send + 'static>(left: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     let task = spira_store::lc_call::current_task();
+    let tally = spira_config::bounded::tally();
     std::thread::spawn(move || {
-        let _ = tx.send(spira_store::lc_call::as_task_of(task.as_deref(), f));
+        let _ = tx.send(spira_config::bounded::in_tally(tally, || spira_store::lc_call::as_task_of(task.as_deref(), f)));
     });
     rx.recv_timeout(left).ok()
 }

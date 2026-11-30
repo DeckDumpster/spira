@@ -21,6 +21,7 @@ use runtime::ports::cpu_charge::{self, Charge};
 use crate::probes::{self, Kv};
 use crate::{io, quoting};
 use ports::state::{replace_if_changed, Unchanged};
+use ports::tally::{in_tally, tally, Tally};
 
 /// One probe's answer, in the supervisor's fragment terms.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +44,7 @@ struct Job {
     run: fn(&str) -> Option<Kv>,
     task: Option<String>,
     cpu: Charge,
+    children: Option<Tally>,
     reply: mpsc::Sender<Option<(i64, Kv)>>,
 }
 
@@ -50,8 +52,8 @@ struct Memory {
     running: HashSet<String>,
     last_good: HashMap<String, (i64, Kv)>,
     workers: HashMap<String, mpsc::Sender<Job>>,
-    /// Per observing task, the probe CPU no observe has handed on yet.
-    unbilled: HashMap<Option<String>, Charge>,
+    /// Per observing task, the probe CPU and program starts no observe has handed on yet.
+    unbilled: HashMap<Option<String>, (Charge, Tally)>,
 }
 
 fn memory() -> &'static Mutex<Memory> {
@@ -93,10 +95,10 @@ fn dispatch(name: &str, job: Job) -> bool {
 }
 
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
-    while let Ok(Job { run, task, cpu, reply }) = jobs.recv() {
+    while let Ok(Job { run, task, cpu, children, reply }) = jobs.recv() {
         let at = io::now();
         // Added before the reply, so the observe that waited for it finds it.
-        let got = cpu.measure(|| std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten());
+        let got = cpu.measure(|| in_tally(children, || std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten()));
         let mut m = lock();
         m.running.remove(n);
         if let Some(kv) = &got {
@@ -116,12 +118,14 @@ pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
 }
 
 /// [`observe`] over `run`, the probe library or a test's stand-in. The CPU the probes' threads
-/// spent is added to the caller's [`cpu_charge::current`]; a probe that outlives this call is
-/// added to the charge of the next observe by the same task.
+/// spent is added to the caller's [`cpu_charge::current`], and the programs they started to the
+/// caller's tally; what a probe that outlives this call spends or starts goes to the next observe
+/// by the same task.
 pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
     let start = Instant::now();
     let task = spira_store::lc_call::current_task();
-    let cpu = lock().unbilled.entry(task.clone()).or_default().clone();
+    let (cpu, children) = lock().unbilled.entry(task.clone()).or_default().clone();
+    let caller = tally();
     let mut waiting = vec![];
     for (name, timeout) in probes {
         if !lock().running.insert(name.clone()) {
@@ -129,7 +133,7 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
             continue;
         }
         let (tx, rx) = mpsc::channel();
-        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), reply: tx }) {
+        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), children: caller.as_ref().map(|_| children.clone()), reply: tx }) {
             waiting.push((name.clone(), *timeout, Some(rx)));
         } else {
             lock().running.remove(name);
@@ -149,6 +153,9 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
         .collect();
     if let Some(charge) = cpu_charge::current() {
         charge.add(cpu.take());
+    }
+    if let Some(caller) = caller {
+        caller.add(children.drain());
     }
     fragments
 }
@@ -384,6 +391,21 @@ mod tests {
         assert_eq!(observe_with(&probes, ok)[0].status, "ok");
     }
 
+    #[test_id(t60oadc)]
+    #[test]
+    fn a_program_a_probes_thread_starts_is_charged_to_the_observe_that_asked_for_it() {
+        fn starts(_: &str) -> Option<Kv> {
+            spira_config::bounded::count_start("probe-program".as_ref());
+            Some(vec![])
+        }
+        let probes = [("tallied-probe".to_string(), Duration::from_secs(5))];
+        for _ in 0..2 {
+            let (fragments, got) = spira_config::bounded::counting(|| observe_with(&probes, starts));
+            assert_eq!(fragments[0].status, "ok");
+            assert_eq!(got, std::collections::BTreeMap::from([("probe-program".to_string(), 1)]));
+        }
+    }
+
     fn quick(name: &str) -> Option<Kv> {
         match name {
             "fast" => Some(vec![("SP_FAST".into(), "1".into())]),
@@ -451,7 +473,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), reply: tx }));
+        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx }));
         rx.recv().unwrap();
         let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");

@@ -1624,9 +1624,10 @@ impl Scripts for RealScripts {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let slots: Vec<std::sync::Mutex<Option<RunOut>>> =
             ids.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        let tally = spira_config::bounded::tally();
         std::thread::scope(|sc| {
             for _ in 0..width {
-                sc.spawn(|| loop {
+                sc.spawn(|| spira_config::bounded::in_tally(tally.clone(), || loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(id) = ids.get(i) else { break };
                     // batch-job: rebase-stale bounds itself by its own lock wait and gate
@@ -1649,7 +1650,7 @@ impl Scripts for RealScripts {
                         },
                     };
                     *slots[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(out);
-                });
+                }));
             }
         });
         ids.iter()

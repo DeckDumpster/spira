@@ -15,7 +15,44 @@ pub fn started() -> u64 {
 }
 
 /// Programs started per file name, shared by the thread that opened it and any thread it was carried to.
-pub type Tally = Arc<Mutex<BTreeMap<String, u64>>>;
+#[derive(Clone)]
+pub struct Tally(Arc<Mutex<Option<BTreeMap<String, u64>>>>);
+
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally(Arc::new(Mutex::new(Some(BTreeMap::new()))))
+    }
+}
+
+impl Tally {
+    fn with<T>(&self, f: impl FnOnce(&mut Option<BTreeMap<String, u64>>) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The counts, once: a start a straggling thread makes afterwards is untallied, not lost.
+    pub fn close(&self) -> BTreeMap<String, u64> {
+        self.with(|c| c.take()).unwrap_or_default()
+    }
+
+    /// The counts so far; the tally stays open.
+    pub fn drain(&self) -> BTreeMap<String, u64> {
+        self.with(|c| c.as_mut().map(std::mem::take)).unwrap_or_default()
+    }
+
+    /// Adds `counts`; a closed tally takes nothing.
+    pub fn add(&self, counts: BTreeMap<String, u64>) {
+        self.with(|c| {
+            if let Some(held) = c {
+                counts.into_iter().for_each(|(program, n)| *held.entry(program).or_insert(0) += n);
+            }
+        })
+    }
+
+    /// False when the tally is closed.
+    fn count(&self, program: &str) -> bool {
+        self.with(|c| c.as_mut().map(|held| *held.entry(program.to_string()).or_insert(0) += 1).is_some())
+    }
+}
 
 /// Starts per (thread name, program).
 pub type Untallied = BTreeMap<(String, String), u64>;
@@ -48,8 +85,7 @@ thread_local! {
 pub fn counting<T>(f: impl FnOnce() -> T) -> (T, BTreeMap<String, u64>) {
     let mine = Tally::default();
     let out = in_tally(Some(mine.clone()), f);
-    let counted = std::mem::take(&mut *mine.lock().unwrap_or_else(|e| e.into_inner()));
-    (out, counted)
+    (out, mine.close())
 }
 
 /// The tally this thread adds to, to hand to a thread it spawns.
@@ -74,9 +110,7 @@ pub fn in_tally<T>(t: Option<Tally>, f: impl FnOnce() -> T) -> T {
 pub fn count_start(program: &OsStr) {
     STARTED.fetch_add(1, Ordering::Relaxed);
     let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
-    if let Some(t) = tally() {
-        *t.lock().unwrap_or_else(|e| e.into_inner()).entry(name).or_insert(0) += 1;
-    } else {
+    if !tally().is_some_and(|t| t.count(&name)) {
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()).entry((thread, name)).or_insert(0) += 1;
     }

@@ -2823,12 +2823,13 @@ pub fn observe_groups(cfg: &Config) -> Vec<Group> {
     ];
     debug_assert!(jobs.iter().map(|(n, _)| *n).eq(INVARIANTS));
     let task = spira_store::lc_call::current_task();
+    let tally = spira_config::bounded::tally();
     std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .into_iter()
             .map(|(name, job)| {
-                let task = task.clone();
-                (name, scope.spawn(move || spira_store::lc_call::as_task_of(task.as_deref(), || observed(cfg, name, job))))
+                let (task, tally) = (task.clone(), tally.clone());
+                (name, scope.spawn(move || spira_config::bounded::in_tally(tally, || spira_store::lc_call::as_task_of(task.as_deref(), || observed(cfg, name, job)))))
             })
             .collect();
         handles
@@ -3742,6 +3743,28 @@ mod tests {
         cfg.host = host;
         cfg.spira_run = dir.to_path_buf();
         (cfg, log)
+    }
+
+    #[test_id(t90axhu)]
+    #[test]
+    fn every_program_an_invariants_thread_starts_is_charged_to_the_caller_of_the_observe() {
+        let dir = scratch_dir("observe-tally");
+        let (cfg, log) = tripwired(&dir, None);
+        let (_, got) = spira_config::bounded::counting(|| observe_groups(&cfg));
+        let mut launched = BTreeMap::new();
+        // An argument holding a newline continues its line, which then names no fixture program.
+        for line in fs::read_to_string(&log).unwrap().lines() {
+            let program = line.split(' ').next().unwrap_or_default();
+            if !program.is_empty() && dir.join("bin").join(program).is_file() {
+                *launched.entry(program.to_string()).or_insert(0u64) += 1;
+            }
+        }
+        assert!(!launched.is_empty(), "positive control: the pass launched programs");
+        for (program, n) in &launched {
+            // spira-lc is started under timeout, which is then the caller's own child.
+            let child = if program == "spira-lc" { "timeout" } else { program };
+            assert!(got.get(child).is_some_and(|counted| counted >= n), "{program}: launched {n}, counted {got:?}");
+        }
     }
 
     /// What real tmux prints for the change hooks under `run`, all but `without` set.

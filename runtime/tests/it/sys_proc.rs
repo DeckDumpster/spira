@@ -78,3 +78,12 @@ fn a_setsid_holder_of_the_pipes_survives_and_does_not_turn_the_exit_into_an_erro
     assert_eq!((out.code, out.stdout.as_slice()), (Some(3), b"started\n".as_slice()));
     assert!(survived, "the setsid holder did not outlive the call");
 }
+
+#[test_id(tpw1mkk)]
+#[test]
+fn a_systemctl_call_counts_the_timeout_it_starts() {
+    use runtime::systemctl::SystemctlUnits;
+    use runtime::units::{UnitHandle, Units};
+    let (_, got) = spira_config::bounded::counting(|| SystemctlUnits::new("true").start_installed(&UnitHandle::named("x.service")));
+    assert_eq!(got.get("timeout"), Some(&1), "{got:?}");
+}

@@ -875,6 +875,7 @@ name = "heimdall"
 version = "1.0.0"
 dependencies = [
  "mail",
+ "ports",
  "serde",
  "serde_json",
  "spira-pub",
