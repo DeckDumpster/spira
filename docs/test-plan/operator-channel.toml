@@ -339,3 +339,9 @@ id = "UC-operator-channel-49"
 tier = "T1"
 statement = "The Concierge session is given no Stop hook: its settings carry the two Bash PreToolUse hooks, and its liveness is the subscriber/concierge last will."
 launcher = { site = "concierge.sh", needle = "session_settings" }
+
+[[use_case]]
+id = "UC-operator-channel-50"
+tier = "T1"
+statement = "The Concierge session's status line is off: its settings carry an empty status-line command with a daily refresh, overriding the user and project entries."
+launcher = { site = "concierge.sh", needle = "session_settings" }

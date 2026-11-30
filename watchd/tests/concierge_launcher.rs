@@ -228,7 +228,8 @@ fn session_hooks_are_registered_through_the_release_link() {
     for hook in ["concierge-raw-pr-fence.sh", "statute-check-hook.sh"] {
         assert!(o.out.contains(&format!("\"command\": \"{hooks}/{hook}\"")), "{hook}: {}", o.out);
     }
-    assert_eq!(o.out.matches("\"command\":").count(), 2, "{}", o.out);
+    let settings: serde_json::Value = serde_json::from_str(&o.out).unwrap();
+    assert_eq!(settings["hooks"].to_string().matches("\"command\":").count(), 2, "{}", o.out);
 }
 
 // covers: UC-operator-channel-41
