@@ -18,7 +18,10 @@ pub fn tsd_keys() -> Kv {
     let logs = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL").ok();
     match io::try_run_dir() {
         Ok(root) => tsd_keys_in(&root, spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), logs.as_deref(), io::now()),
-        Err(_) => tsd_keys_with(|_| None, test_summary(logs.as_deref()), io::now().max(0) as u64),
+        Err(_) => {
+            let now = io::now().max(0) as u64;
+            tsd_keys_with(|_| None, test_summary(logs.as_deref(), now), now)
+        }
     }
 }
 
@@ -28,7 +31,7 @@ fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, logs: Option<&str
     let reader = tsd::store::Reader::new(endpoint).ok();
     let src = Source { reader: reader.as_ref(), root };
     let now = now.max(0) as u64;
-    let tests = test_summary(logs);
+    let tests = test_summary(logs, now);
     STAGE_CACHE.with_borrow_mut(|caches| {
         let cache = caches.entry(endpoint.unwrap_or_default().to_string()).or_default();
         flow_keys(cache.refresh(now, |from| fetch_stage(&src, now, from)), now, tests)
@@ -170,8 +173,39 @@ fn fetch_stage(src: &Source, now: u64, from: u64) -> Result<Vec<Value>, Failure>
     reader.rows_or_empty(STAGE, from).map_err(|e| failed(e.to_string()))
 }
 
-fn test_summary(logs: Option<&str>) -> Option<Summary> {
-    Logs::new(logs?).ok()?.test_summary(TESTS_WINDOW_HOURS * 3600).ok()
+thread_local! {
+    static TESTS_CACHE: RefCell<HashMap<String, HeldTests>> = RefCell::default();
+}
+
+/// Bounds how long a test that has left the window stays counted.
+const TESTS_REREAD_SECS: u64 = 3600;
+
+struct HeldTests {
+    summary: Summary,
+    read_at: u64,
+}
+
+/// The held summary while it is fresh and no result has arrived since its read, else a new one.
+/// "Arrived" goes by event time: a record searchable only after a read that is later than its
+/// stamp waits for a newer one, or for the hourly read.
+/// The entry leaves the cache first, so a failed read of either kind holds nothing.
+fn test_summary(logs: Option<&str>, now: u64) -> Option<Summary> {
+    let url = logs?;
+    let store = Logs::new(url).ok()?;
+    TESTS_CACHE.with_borrow_mut(|cache| {
+        let fresh = cache.remove(url).and_then(|held| {
+            let age = now.checked_sub(held.read_at).filter(|age| *age < TESTS_REREAD_SECS)?;
+            Some((held, age))
+        });
+        if let Some((held, age)) = fresh {
+            if !store.has_test_result(age.max(1)).ok()? {
+                return Some(cache.entry(url.to_string()).or_insert(held).summary.clone());
+            }
+        }
+        let summary = store.test_summary(TESTS_WINDOW_HOURS * 3600).ok()?;
+        cache.insert(url.to_string(), HeldTests { summary: summary.clone(), read_at: now });
+        Some(summary)
+    })
 }
 
 /// `now` is the time `run`'s dwells were measured at.
@@ -294,8 +328,101 @@ mod tests {
     }
 
     fn tests_row(url: Option<&str>) -> String {
+        tests_row_at(url, NOW)
+    }
+
+    fn tests_row_at(url: Option<&str>, now: i64) -> String {
         let root = testkit::TempDir::new("cockpit-collect-tsd-tests");
-        get(&tsd_keys_in(root.path(), None, url, 1_700_000_000), "SP_TSD_TESTS").to_string()
+        get(&tsd_keys_in(root.path(), None, url, now), "SP_TSD_TESTS").to_string()
+    }
+
+    const COUNTS: &str = "{\"tests\":\"10914\",\"red\":\"4\"}\n";
+    const SLOWEST: &str = "{\"test_id\":\"a.sh::x\",\"ms\":\"4250\"}\n";
+
+    /// The queries of two passes `gap` seconds apart, split at the first pass's last one.
+    fn second_pass(fake: &FakeLogs, gap: i64) -> Vec<String> {
+        let url = fake.url();
+        let first = tests_row_at(Some(&url), NOW);
+        assert_eq!(first, "10,914 tests  4 red  slowest a.sh::x 4.2s");
+        let sent = fake.queries().len();
+        assert_eq!(tests_row_at(Some(&url), NOW + gap), first);
+        fake.queries().split_off(sent)
+    }
+
+    fn full_queries(queries: &[String]) -> (usize, usize) {
+        let with = |part: &str| queries.iter().filter(|q| q.contains(part)).count();
+        (with("count_uniq"), with("max(duration_ms)"))
+    }
+
+    #[test_id(tps79hq)]
+    #[test]
+    fn a_pass_with_no_new_test_result_reuses_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let second = second_pass(&fake, 60);
+        assert_eq!(full_queries(&second), (0, 0), "{second:?}");
+        assert_eq!(second, ["_time:60s _msg:\"test.result\" | limit 1"]);
+    }
+
+    #[test_id(tomm82u)]
+    #[test]
+    fn a_new_test_result_makes_the_next_pass_read_the_summary_again() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 200, body: "{\"_msg\":\"test.result\"}\n".into(), hang: false });
+        let second = second_pass(&fake, 60);
+        assert_eq!(full_queries(&second), (1, 1), "{second:?}");
+    }
+
+    #[test_id(tzu180p)]
+    #[test]
+    fn a_summary_an_hour_old_is_read_again_without_asking_for_new_results() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let second = second_pass(&fake, 3601);
+        assert_eq!(full_queries(&second), (1, 1), "{second:?}");
+        assert_eq!(second.len(), 2, "{second:?}");
+    }
+
+    #[test_id(trdc047)]
+    #[test]
+    fn reused_passes_do_not_postpone_the_hourly_read() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let url = fake.url();
+        for now in [NOW, NOW + 1800, NOW + 3599] {
+            tests_row_at(Some(&url), now);
+        }
+        assert_eq!(full_queries(&fake.queries()), (1, 1));
+        assert!(fake.queries().last().unwrap().starts_with("_time:3599s "), "since the full read, not the last pass");
+        tests_row_at(Some(&url), NOW + 3600);
+        assert_eq!(full_queries(&fake.queries()), (2, 2));
+    }
+
+    #[test_id(twv1x1o)]
+    #[test]
+    fn a_refused_existence_read_is_a_question_mark_and_drops_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 500, body: "down".into(), hang: false });
+        let url = fake.url();
+        assert_ne!(tests_row_at(Some(&url), NOW), "?");
+        assert_eq!(tests_row_at(Some(&url), NOW + 60), "?");
+        let sent = fake.queries().len();
+        assert_ne!(tests_row_at(Some(&url), NOW + 120), "?");
+        let third = fake.queries().split_off(sent);
+        assert_eq!((full_queries(&third), third.len()), ((1, 1), 2), "{third:?}");
+    }
+
+    #[test_id(t4ayxr7)]
+    #[test]
+    fn a_refused_full_read_is_a_question_mark_and_drops_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 200, body: "{\"_msg\":\"test.result\"}\n".into(), hang: false });
+        let url = fake.url();
+        assert_ne!(tests_row_at(Some(&url), NOW), "?");
+        fake.reanswer("count_uniq", Script { status: 500, body: "down".into(), hang: false });
+        assert_eq!(tests_row_at(Some(&url), NOW + 60), "?");
+        fake.reanswer("count_uniq", Script { status: 200, body: COUNTS.into(), hang: false });
+        let sent = fake.queries().len();
+        assert_ne!(tests_row_at(Some(&url), NOW + 120), "?");
+        let third = fake.queries().split_off(sent);
+        assert_eq!((full_queries(&third), third.len()), ((1, 1), 2), "{third:?}");
     }
 
     #[test_id(t22qdz0)]

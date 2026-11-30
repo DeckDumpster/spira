@@ -472,34 +472,59 @@ pub fn push_counts(sink: &spira_otel::metrics::MetricsSink, pushed: &mut BTreeMa
 }
 
 type HeldKey = (String, Vec<(String, String)>);
+type Held = Mutex<BTreeMap<HeldKey, spira_otel::metrics::Series>>;
 
-static HELD: Mutex<BTreeMap<HeldKey, spira_otel::metrics::Series>> = Mutex::new(BTreeMap::new());
+#[cfg(not(test))]
+fn held_map() -> &'static Held {
+    static HELD: Held = Mutex::new(BTreeMap::new());
+    &HELD
+}
 
-/// Holds gauges for the metrics thread: a new value for a (name, labels) replaces the old.
-pub fn hold_gauges(series: Vec<spira_otel::metrics::Series>) {
-    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+/// One per test thread: a push empties the map, so a shared one would let tests take each other's gauges.
+#[cfg(test)]
+fn held_map() -> &'static Held {
+    thread_local!(static HELD: &'static Held = Box::leak(Box::default()));
+    HELD.with(|h| *h)
+}
+
+fn hold_in(map: &Held, series: Vec<spira_otel::metrics::Series>) {
+    let mut held = map.lock().unwrap_or_else(|e| e.into_inner());
     for s in series {
         held.insert((s.name.clone(), s.labels.clone()), s);
     }
 }
 
-/// Replaces every held gauge named in `names` with `series`, so a label that has gone away stops
-/// being pushed.
+/// Holds gauges for the metrics thread: a new value for a (name, labels) replaces the old.
+pub fn hold_gauges(series: Vec<spira_otel::metrics::Series>) {
+    hold_in(held_map(), series);
+}
+
+/// Replaces every held gauge named in `names` with `series`, so a label that has gone away is
+/// not pushed.
 pub fn replace_gauges(names: &[&str], series: Vec<spira_otel::metrics::Series>) {
-    HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|(name, _), _| !names.contains(&name.as_str()));
+    held_map().lock().unwrap_or_else(|e| e.into_inner()).retain(|(name, _), _| !names.contains(&name.as_str()));
     hold_gauges(series);
 }
 
 #[cfg(test)]
 pub fn held() -> Vec<spira_otel::metrics::Series> {
-    HELD.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    held_map().lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
 }
 
-/// Pushes every held gauge in one request.
+/// Pushes every held gauge in one request, and forgets each one pushed: a sample re-sent with its
+/// old timestamp makes VictoriaMetrics reset its rollup result cache. The map is not locked during the post.
 pub fn push_held(sink: &spira_otel::metrics::MetricsSink) {
-    let series: Vec<_> = HELD.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
-    if !series.is_empty() {
-        let _ = sink.try_push_series(&series);
+    let map = held_map();
+    let series: Vec<_> = map.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    if series.is_empty() || sink.try_push_series(&series).is_err() {
+        return;
+    }
+    let mut held = map.lock().unwrap_or_else(|e| e.into_inner());
+    for sent in series {
+        let key = (sent.name, sent.labels);
+        if held.get(&key).is_some_and(|now| now.at == sent.at && now.value.to_bits() == sent.value.to_bits()) {
+            held.remove(&key);
+        }
     }
 }
 
@@ -1335,5 +1360,39 @@ mod tests {
     fn a_cut_in_another_phase_names_no_holder() {
         assert_eq!(cut_line(Some("commit"), Some(a_drain_hold())), ["journal:turn@commit", "spira-runtime", "1000", "REQUEST-CUT"]);
         assert_eq!(cut_line(None, None), ["journal:turn", "spira-runtime", "1000", "REQUEST-CUT"]);
+    }
+
+    fn sink_to(collector: &spira_otel::fixture::Collector) -> spira_otel::metrics::MetricsSink {
+        spira_otel::metrics::MetricsSink::new(Some(collector.addr()), "test", Duration::from_secs(2))
+    }
+
+    fn gauge(name: &str, value: f64) -> spira_otel::metrics::Series {
+        spira_otel::metrics::Series { name: name.into(), value, labels: vec![], at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1) }
+    }
+
+    #[test_id(t1sjve3)]
+    #[test]
+    fn a_refused_push_keeps_every_series_held_for_the_next() {
+        hold_gauges(vec![gauge("retry_a", 1.0), gauge("retry_b", 2.0)]);
+        push_held(&spira_otel::metrics::MetricsSink::new(None, "test", Duration::from_secs(2)));
+        let names: Vec<_> = held().into_iter().map(|s| s.name).collect();
+        for want in ["retry_a", "retry_b"] {
+            assert!(names.iter().any(|n| n == want), "{want} is not held: {names:?}");
+        }
+        let collector = spira_otel::fixture::Collector::start();
+        push_held(&sink_to(&collector));
+        let body = String::from_utf8_lossy(&collector.posts().first().expect("the held series are posted").body).into_owned();
+        assert!(body.contains("retry_a") && body.contains("retry_b"), "{body:?}");
+    }
+
+    #[test_id(tjx0tn5)]
+    #[test]
+    fn a_value_held_while_its_predecessor_is_posted_stays_held() {
+        hold_gauges(vec![gauge("replaced", 1.0), gauge("unchanged", 1.0)]);
+        let map = held_map();
+        let collector = spira_otel::fixture::Collector::start_then(move |_| hold_in(map, vec![gauge("replaced", 2.0)]));
+        push_held(&sink_to(&collector));
+        let left: Vec<_> = held().into_iter().map(|s| (s.name, s.value)).collect();
+        assert_eq!(left, [("replaced".to_string(), 2.0)]);
     }
 }

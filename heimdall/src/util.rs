@@ -1,8 +1,4 @@
-//! The clock and the trimming of a store answer.
-
-pub fn now_epoch() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
+//! The trimming of a store answer.
 
 /// `json_only`: drop anything before the first line starting with `[` or `{` — bd's own
 /// warnings can precede its JSON payload on stdout.

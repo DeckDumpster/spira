@@ -60,6 +60,10 @@ pub trait Systemctl {
     fn running_exe(&self, _unit: &str) -> Option<PathBuf> {
         None
     }
+    /// `SubState=` (empty when the unit cannot be shown).
+    fn sub_state(&self, _unit: &str) -> String {
+        String::new()
+    }
     /// `Type=` (empty when the unit cannot be shown).
     fn unit_type(&self, unit: &str) -> String;
     /// Names from `list-unit-files --no-legend <glob>` union `list-units --all --no-legend
@@ -209,6 +213,9 @@ impl Systemctl for RealSystemctl {
     fn running_exe(&self, unit: &str) -> Option<PathBuf> {
         running_exe_via(unit, |args| self.run(args))
     }
+    fn sub_state(&self, unit: &str) -> String {
+        self.run(&["show", "-p", "SubState", "--value", unit]).1.trim().to_string()
+    }
     fn unit_type(&self, unit: &str) -> String {
         self.run(&["show", "-p", "Type", "--value", unit]).1.trim().to_string()
     }
@@ -260,6 +267,7 @@ pub struct FakeSystemctl {
     /// `enable` and `enable_now` refuse these units.
     pub enable_fails: std::cell::RefCell<std::collections::BTreeSet<String>>,
     pub running_exes: std::cell::RefCell<BTreeMap<String, PathBuf>>,
+    pub sub_states: std::cell::RefCell<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -277,6 +285,9 @@ impl FakeSystemctl {
 }
 
 impl Systemctl for FakeSystemctl {
+    fn sub_state(&self, unit: &str) -> String {
+        self.sub_states.borrow().get(unit).cloned().unwrap_or_default()
+    }
     fn daemon_reload(&self) -> Result<(), String> {
         self.reloads.set(self.reloads.get() + 1);
         Ok(())

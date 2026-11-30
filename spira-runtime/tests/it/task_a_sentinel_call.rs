@@ -226,6 +226,36 @@ fn sp_ljgmia_a_directed_dwarf_takes_a_slot_in_the_fleet_ceiling() {
     assert_eq!(call(&u).0, 4, "the slot comes back when the directed dwarf exits");
 }
 
+/// A manager whose full listing is refused: only names and states can be read from it.
+struct StatesOnly(Vec<(String, UnitState)>);
+
+impl Units for StatesOnly {
+    fn start(&self, _: &UnitSpec) -> runtime::Result<units::UnitHandle> {
+        unimplemented!()
+    }
+    fn stop(&self, _: &units::UnitHandle) -> runtime::Result<()> {
+        unimplemented!()
+    }
+    fn restart(&self, _: &units::UnitHandle) -> runtime::Result<()> {
+        unimplemented!()
+    }
+    fn facts(&self, _: &units::UnitHandle) -> runtime::Result<UnitFacts> {
+        unimplemented!()
+    }
+    fn live_states(&self, glob: &str) -> runtime::Result<Vec<(String, UnitState)>> {
+        Ok(self.0.iter().filter(|(n, _)| units::glob_match(glob, n)).cloned().collect())
+    }
+}
+
+#[test_id(tclk1sw)]
+#[test]
+fn the_fleet_is_counted_from_unit_names_and_states_alone() {
+    let ours = units::unit_name(NAME, "builder-1000-0").unwrap();
+    let u = StatesOnly(vec![(ours.clone(), UnitState::Active), ("spira-dwarf-ops-1794006550.service".into(), UnitState::Activating), ("spira-dwarf-builder-1794000000.service".into(), UnitState::Failed)]);
+    let f = fleet(&u, &["builder".to_string()], &|r: &str| r.to_string()).unwrap();
+    assert_eq!(f, Fleet { live_by_rune: [("builder".to_string(), 1)].into(), other_live: 1, live_units: vec![ours] });
+}
+
 fn at_work() -> TaskRig {
     let mut r = rig(1, busy());
     r.advance(60_000).unwrap();

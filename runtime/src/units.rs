@@ -436,6 +436,12 @@ pub trait Units: Send + Sync {
         Err(unsupported("this backend", &format!("list units matching {glob}")))
     }
 
+    /// The names and states of the units matching `glob`, by name, for a caller that reads
+    /// nothing else. A backend may leave out units that are installed but not loaded.
+    fn live_states(&self, glob: &str) -> Result<Vec<(String, UnitState)>> {
+        Ok(self.list(glob)?.into_iter().map(|d| (d.name, d.state)).collect())
+    }
+
     /// Every loaded timer matching `glob`, by name, with its next elapse.
     fn timers(&self, glob: &str) -> Result<Vec<TimerFacts>> {
         Err(unsupported("this backend", &format!("list timers matching {glob}")))
@@ -2008,6 +2014,13 @@ mod systemd {
             Ok(out.into_values().collect())
         }
 
+        fn live_states(&self, glob: &str) -> Result<Vec<(String, UnitState)>> {
+            let rows = Self::loaded(&mut lock(&self.bus), glob)?;
+            let mut out: Vec<_> = rows.into_iter().map(|(name, active, _)| (name, super::state_of_word(&active))).collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(out)
+        }
+
         /// Loaded timers only, as `list-timers --all` shows them.
         fn timers(&self, glob: &str) -> Result<Vec<TimerFacts>> {
             let mut bus = lock(&self.bus);
@@ -3228,6 +3241,19 @@ mod tests {
             assert_eq!(args[1], Arg::Arr("s", vec![Arg::S("spira-*".into())]), "the glob goes to the manager as its pattern");
             let timers = u.timers("spira-*").unwrap();
             assert_eq!(timers, [TimerFacts { name: "spira-t.timer".into(), unit: Some("spira-t.service".into()), active_state: Some("active".into()), next_elapse_ms: Some(60_000), next_elapse_monotonic_ms: None, last_trigger_ms: Some(1_000) }]);
+        }
+
+        #[test_id(t4g0bsv)]
+        #[test]
+        fn live_states_asks_the_manager_once_and_reads_no_unit_back() {
+            let f = Fake::default();
+            let (a, b) = ("/org/freedesktop/systemd1/unit/a", "/org/freedesktop/systemd1/unit/b");
+            f.answer("ListUnitsByPatterns /org/freedesktop/systemd1 ", vec![Val::Arr(vec![listed("spira-b.service", "failed", b), listed("spira-a.service", "reloading", a)])]);
+            let u = f.units();
+            let before = f.sent.lock().unwrap().len();
+            let states = u.live_states("spira-*").unwrap();
+            assert_eq!(states, [("spira-a.service".to_string(), UnitState::Active), ("spira-b.service".to_string(), UnitState::Failed)]);
+            assert_eq!(f.sent.lock().unwrap()[before..], [("ListUnitsByPatterns".to_string(), vec![Arg::Arr("s", vec![]), Arg::Arr("s", vec![Arg::S("spira-*".into())])])]);
         }
 
         #[test_id(tol24a0)]

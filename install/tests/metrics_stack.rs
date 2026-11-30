@@ -112,16 +112,9 @@ fn the_collector_gets_no_flush_flag() {
 #[test]
 fn each_store_unit_stops_with_one_sigterm_and_hides_no_exit_status() {
     for n in ["spira-metrics-vm.service", "spira-metrics-logs.service"] {
-        let text = unit(n);
-        let service: Vec<&str> = text
-            .lines()
-            .skip_while(|l| *l != "[Service]")
-            .skip(1)
-            .take_while(|l| !l.starts_with('['))
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .collect();
-        assert!(service.contains(&"KillMode=mixed"), "{n}: KillMode=mixed missing");
-        assert!(service.contains(&"TimeoutStopSec=90"), "{n}: TimeoutStopSec=90 missing");
+        let service = service_lines(n);
+        assert!(service.iter().any(|l| l == "KillMode=mixed"), "{n}: KillMode=mixed missing");
+        assert!(service.iter().any(|l| l == "TimeoutStopSec=90"), "{n}: TimeoutStopSec=90 missing");
         assert!(!service.iter().any(|l| l.starts_with("SuccessExitStatus")), "{n}");
     }
 }
@@ -175,5 +168,141 @@ fn each_container_gets_a_gomaxprocs_of_its_units_cpu_quota_rounded_up_before_the
         let set: Vec<&[String]> = run.windows(2).filter(|w| w[1].starts_with("GOMAXPROCS=")).collect();
         assert_eq!(set, [["-e".to_string(), want].as_slice()], "{part}: {run:?}");
         assert!(run[..img].windows(2).any(|w| w == set[0]), "{part}: after the image: {run:?}");
+    }
+}
+
+#[test_id(ttsm7kj)]
+#[test]
+fn grafana_is_told_not_to_check_for_plugin_updates() {
+    let run = podman_run_with(&["grafana".to_string()], None).expect("podman run");
+    let img = run.iter().position(|a| a.starts_with("docker.io/grafana/grafana:")).unwrap_or_else(|| panic!("grafana image missing: {run:?}"));
+    let want = ["-e", "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false"];
+    assert!(run[..img].windows(2).any(|w| w == want), "{run:?}");
+}
+
+#[test_id(t0ng3tl)]
+#[test]
+fn every_shipped_gate_recompile_alert_group_is_evaluated_every_five_minutes() {
+    let path = root().join("spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml");
+    let text = fs::read_to_string(path).unwrap();
+    let groups: Vec<&str> = text.split("\n  - ").skip(1).collect();
+    assert!(!groups.is_empty(), "no alert group found: {text}");
+    for group in groups {
+        let intervals: Vec<&str> = group.lines().filter_map(|l| l.strip_prefix("    interval:")).map(str::trim).collect();
+        assert_eq!(intervals, ["5m"], "{group}");
+    }
+}
+
+const PARTS: [(&str, &str); 4] = [("vm", "victoria-metrics"), ("logs", "victoria-logs"), ("collector", "otel-collector"), ("grafana", "grafana")];
+
+fn service_lines(name: &str) -> Vec<String> {
+    unit(name)
+        .lines()
+        .skip_while(|l| *l != "[Service]")
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+fn setting(name: &str, key: &str) -> String {
+    let prefix = format!("{key}=");
+    service_lines(name).iter().find_map(|l| l.strip_prefix(&prefix).map(String::from)).unwrap_or_else(|| panic!("{name}: {key} missing"))
+}
+
+#[test_id(to2f8ca)]
+#[test]
+fn each_part_detaches_podman_and_hands_conmon_the_readiness_and_the_unit_output() {
+    for (part, container) in PARTS {
+        let run = podman_run_with(&[part.to_string()], Some("5")).expect("podman run");
+        let image = run.iter().position(|a| a.contains("docker.io/")).unwrap_or_else(|| panic!("{part}: no image: {run:?}"));
+        for flag in ["--sdnotify=conmon", "-d", "--log-driver=passthrough", "--rm", "--replace", "--cgroups=split"] {
+            assert!(run[..image].iter().any(|a| a == flag), "{part}: {flag} missing before the image: {run:?}");
+        }
+        assert!(run.windows(2).any(|w| w[0] == "--name" && w[1] == container), "{part}: {run:?}");
+    }
+}
+
+#[test_id(t73bivc)]
+#[test]
+fn each_shipped_unit_waits_for_conmon_and_stops_its_container_inside_its_stop_timeout() {
+    for (part, container) in PARTS {
+        let n = format!("spira-metrics-{part}.service");
+        assert_eq!(setting(&n, "Type"), "notify", "{n}");
+        assert_eq!(setting(&n, "NotifyAccess"), "all", "{n}");
+        // Without delegation systemd cannot spawn ExecStop beside the split sub-cgroups.
+        assert_eq!(setting(&n, "Delegate"), "yes", "{n}");
+        // An image pull now counts against the start timeout.
+        assert_eq!(setting(&n, "TimeoutStartSec"), "900", "{n}");
+        let stop = setting(&n, "ExecStop");
+        let (_, args) = stop.split_once("podman stop ").unwrap_or_else(|| panic!("{n}: {stop}"));
+        let args: Vec<&str> = args.trim_end_matches('\'').split_whitespace().collect();
+        assert_eq!(args.last(), Some(&container), "{n}: {stop}");
+        assert!(args.contains(&"--ignore"), "{n}: {stop}");
+        let grace: u32 = args[args.iter().position(|a| *a == "-t").unwrap() + 1].parse().unwrap();
+        let limit: u32 = setting(&n, "TimeoutStopSec").parse().unwrap();
+        assert!(grace < limit, "{n}: -t {grace} is not inside TimeoutStopSec={limit}");
+    }
+}
+
+fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
+    let t = testkit::TempDir::new("metrics-stack-stop");
+    let d = t.path();
+    fs::create_dir_all(d.join("bin")).unwrap();
+    testkit::write_exe(d.join("bin/podman"), "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG\"\n");
+    testkit::write_exe(d.join(main_process), "#!/bin/bash\nread -r _\n");
+    let mut main = Command::new(d.join(main_process)).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let stop = setting(unit_name, "ExecStop");
+    let script = stop.split_once(" -c '").unwrap().1.strip_suffix('\'').unwrap().replace("$$", "$");
+    let log = d.join("podman.log");
+    let status = Command::new("sh")
+        .args(["-c", &script])
+        .env_clear()
+        .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
+        .env("PODMAN_LOG", &log)
+        .env("MAINPID", main.id().to_string())
+        .status()
+        .unwrap();
+    drop(main.stdin.take());
+    main.wait().unwrap();
+    assert!(status.success(), "{unit_name}");
+    fs::read_to_string(log).unwrap_or_default()
+}
+
+#[test_id(t5ahsp4)]
+#[test]
+fn a_unit_stops_the_named_container_only_when_its_main_process_is_conmon() {
+    for (part, container) in PARTS {
+        let n = format!("spira-metrics-{part}.service");
+        assert!(podman_calls_from_exec_stop(&n, "conmon").ends_with(&format!(" {container} ")), "{n}");
+        // Container names are shared across instances: an idle unit must not stop another's.
+        assert_eq!(podman_calls_from_exec_stop(&n, "idle-script"), "", "{n}");
+    }
+}
+
+#[test_id(t837psw)]
+#[test]
+fn an_idle_part_reports_ready_to_systemd_itself() {
+    for (part, _) in PARTS {
+        let t = testkit::TempDir::new("metrics-stack-ready");
+        let d = t.path();
+        fs::create_dir_all(d.join("bin")).unwrap();
+        fs::write(d.join("conf.sh"), "").unwrap();
+        fs::write(d.join("metrics-stack.sh"), fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap()).unwrap();
+        testkit::write_exe(d.join("bin/systemd-notify"), "#!/bin/bash\nprintf '%s\\n' \"$@\" >> \"$NOTIFY_LOG\"\n");
+        let log = d.join("notify.log");
+        let out = Command::new("bash")
+            .arg(d.join("metrics-stack.sh"))
+            .arg(part)
+            .env_clear()
+            .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("SPIRA_METRICS_DATA", "")
+            .env("SPIRA_METRICS_IDLE_ONCE", "1")
+            .env("NOTIFY_LOG", &log)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read_to_string(log).unwrap_or_default(), "--ready\n", "{part}");
     }
 }
