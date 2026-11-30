@@ -25,7 +25,7 @@ themselves.
 
 The engine takes events one at a time. For each it runs the interested handlers and then commits everything
 the event caused to the journal in one write, called a turn. Effects run only after their turn has
-committed. The journal is the lifecycle store, reached over its socket.
+committed. The journal is kept in the control store, reached over the socket of `spira-lc serve`.
 
 Three properties follow, and the rest of the group relies on them.
 
@@ -76,7 +76,7 @@ tasks read the record and leave the subject alone.
 
 | State | Holder | Location |
 |---|---|---|
-| Task state, open effects, schedule rows, poison rows | `runtime` engine, via the journal | lifecycle store, writer `scheduler` |
+| Task state, open effects, schedule rows, poison rows | `runtime` engine, via the journal | control store, writer `scheduler` |
 | In-flight marker | `runtime` | runtime directory, memory filesystem |
 | Halt, drain and cutover stamps | `spira-world` | `<run>` |
 | Watchdog incident and restart count | `watchdog` | `<run>` |

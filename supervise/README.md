@@ -29,9 +29,10 @@ spira-supervise <cmd> [args...]
 | 1 | The child could not be spawned, exited on its own, or could not be waited on. |
 | 2 | No command given, or a configuration key could not be read. |
 
-No unit template under `systemd/` starts it. The release tooling knows the name, as the expansion of a
-`SUPERVISE` placeholder in unit templates, and the harness's dependency list expects the binary in a release's
-`bin/`.
+Nothing in the shipped units starts it: no unit template under `systemd/` names it, and no script or task
+runs it, so in an installation as shipped it supervises nothing. The release tooling still knows the name:
+`release` fills a `@SPIRA_SUPERVISE_BIN@` placeholder in a unit template with its path and lists it among the
+binaries a release must carry, and `spira/deps.toml` expects it in a release's `bin/`.
 
 ## State it owns
 

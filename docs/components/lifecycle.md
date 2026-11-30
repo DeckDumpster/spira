@@ -23,8 +23,9 @@ And there is one writer process, so nothing else needs to be trusted to follow t
 ## The main flow
 
 1. **Filing.** The `bead` program writes a bead's content to the planning store and calls
-   `spira-lc create-bead`. The row starts at `READY`, or at `OPEN` when filing has further steps, in which case
-   `spira-lc promote-filed` moves it to `READY`.
+   `spira-lc create-bead`. The row is born `OPEN`, which cannot be claimed; once the bead's edges are
+   written, `spira-lc promote-filed` moves it to `READY`. `create-bead --ready` creates the row in `READY`
+   directly, for a caller whose bead is already filed whole, and `--submitted-tip` creates it `SUBMITTED`.
 2. **Claim.** The `dwarf` program (which runs a dwarf, a worker session) asks `spira-claim stack` for the stack
    it may build on and sends a raw `Claim` event with `spira-lc event bead`. The service takes the claim lock
    and applies the event in one transaction; the row is `WORKING` with a holder, a persona and a lease. `dwarf`

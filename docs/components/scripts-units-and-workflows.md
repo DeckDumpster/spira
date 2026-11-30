@@ -31,8 +31,9 @@ verdict", never as a failure of the work.
 
 **4. The scheduler starts the on-demand units.** `spira-runtime serve` runs as an enabled service and hosts
 the loop's tasks. Two of those tasks start oneshot units when their target has drifted: `cockpit.ensure`
-starts `cockpit-ensure.service` and `concierge.ensure` starts `concierge.service`. Only two timers exist
-outside the scheduler: the backup pair, and the watchdog that restarts the scheduler itself.
+starts `cockpit-ensure.service` and `concierge.ensure` starts `concierge.service`. Only three timers exist
+outside the scheduler: `lc-backup.timer` and `lc-backup-drill.timer` for the store backup and its restore
+drill, and `spira-watchdog.timer` for the watchdog that restarts the scheduler itself.
 
 **5. A branch is judged by the tree's own gate.** The `gate` binary reads `gate.steps` from the merged tree
 and runs its steps as one `&&` chain. Several steps are shell fences from `spira/`. The same step list
@@ -41,7 +42,11 @@ produces the rows a dwarf runs before submitting, and the CI gate runs the same 
 **6. A green commit becomes a release.** The daily acceptance workflow tests the published main branch; on
 a pass it asks the gate workflow to cut a tag; the release workflow builds the tarball and creates a draft;
 the acceptance workflow installs that draft on a clean machine and publishes it on a pass or retracts it on
-a failure. On the operator's host, `deploy.sh` then downloads, verifies and activates it.
+a failure. On the operator's host, `deploy.sh` then puts it in force: it downloads the tarball,
+checks the store's layout, drains the world, runs `release install-tarball --skip-restart` (unpack and
+move the `current` link), re-renders and restarts the units with `units-install`, resumes the world, and rolls back to the
+previous release when `world status`, `skew check` or `doctor` fails. It does not call `release verify` or
+`release activate`.
 
 ## Members
 

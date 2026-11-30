@@ -134,8 +134,9 @@ different release still loads:
 rostered persona declares a model.
 
 A `[repo.<name>]` table carries `path`, `mode` (how work lands: `push`, `pr`, `hold`, `queue.forge`,
-`queue.local`; `queue` is another spelling of `queue.forge`), `base`, `format`, `lanes`, `forge` and
-`gate_mode` (`unit`, `suites` or `fences`). A `[persona.<name>]` table carries exactly these fields: `model`
+`queue.local`; `queue` is another spelling of `queue.forge`: the type `LandMode` has a variant for each
+spelling, they are one mode, and the reader `Registry::land` answers `queue` for both), `base`, `format`,
+`lanes`, `forge` and `gate_mode` (`unit`, `suites` or `fences`). A `[persona.<name>]` table carries exactly these fields: `model`
 (required), `tools`, `labels`, `reactive`, `uses`, `single_flight`, `lease` (`minutes`,
 `heartbeat_seconds`), `system_prompt` (`append` or `replace`) and `escalation_model`. A `[publish.<name>]`
 table names a remote, branch and mode; the remote `none` means the repository publishes nowhere.

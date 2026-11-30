@@ -11,7 +11,8 @@ carries machine-readable facts on named topics: short JSON values, either retain
 something) or transient (an event). *Mail* is a set of maildir mailboxes on disk. It carries prose written
 for a reader, and it is the only way a question reaches the operator.
 
-Law has two bodies of text, both kept in the lifecycle store. A *statute* is a standing rule, one paragraph
+Law has two bodies of text, both kept in the planning store and written only through `spira-lc`'s content
+door. A *statute* is a standing rule, one paragraph
 under a slug `law-<name>`. A *runbook* is a structured procedure for a known failure, under `sop-<name>`.
 
 ## Members

@@ -178,12 +178,13 @@ tool against the world's own store, and `sim world down <world>` removes it.
 
 The simulator has no gate step of its own in `gate.steps`. It runs as ordinary Rust tests of the two crates.
 
-The gate's last step asks the suite selector which suites a change needs and runs them in the test environment.
-When a change affects `sim` or `spira-sim` (or a crate they depend on), the unit-test suite builds and runs
-those crates' tests with `--features integration`: first the unit tier (tests in `src/`), then the integration
-tier (the `tests/` targets), one process per test under a deadline. A round runs the same two tiers over the
-whole workspace. The workspace profile compiles both simulator crates and the crates the replay drives at
-optimisation level 2 so these tests fit their deadlines.
+The gate composes its Rust test runs itself; they are not a step of `gate.steps`, whose last step covers
+shell suites only. When a change touches `sim` or `spira-sim` (or a crate they depend on), the gate's unit
+composition selects those crates, builds their test binaries and runs them with `cargo nextest` and
+`--features integration` inside the test sandbox: first the unit tier (library and binary targets), then the
+integration tier (the `tests/` targets), one process per test under a per-test deadline. See
+[gate](../../gate/README.md). A round runs the same two tiers over the whole workspace. The workspace
+profile compiles both simulator crates and the crates the replay drives at optimisation level 2 so these tests fit their deadlines.
 
 What that covers:
 

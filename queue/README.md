@@ -30,6 +30,8 @@ how work reaches the landing ref. `LandMode::parse` in `src/model.rs` reads it:
 | `queue.local` | `QueueLocal` | rounds are judged on this machine and fast-forward the local landing ref |
 
 Any other word parses to nothing and the verb refuses. `config_word` writes `Queue` back as `queue.forge`.
+`queue` and `queue.forge` are one mode under two spellings; the registry reader in `spira-config`
+(`Registry::land`) answers `queue` for both.
 
 Verbs for submitting and for single beads:
 
@@ -125,7 +127,7 @@ repository and tree that says this exact tree passed.
 runs the lint check first, so a tip that fails lint is refused with file and line before any gate time is
 spent. A `queue.local` tip that changes only text files named by `SPIRA_QUEUE_TEXT_ONLY`, and that
 fast-forwards the landing ref, lands on the lint alone. Every other tip runs the gate. A green gate in the
-`queue`, `queue.local`, `pr` and `hold` modes records the tip as certified on the lifecycle store and stops
+`queue`, `queue.local`, `pr` and `hold` modes records the tip as certified in the control store and stops
 there. In `push` mode the queue rebases the branch onto the landing ref, pushes it there, records the
 delivery and closes the bead.
 

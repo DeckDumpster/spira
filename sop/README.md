@@ -7,7 +7,7 @@ the fix held. It exists so that a failure diagnosed once is handled the same way
 a runbook whose fix does not hold is noticed. The program is used by sessions, chiefly the operations
 persona; the library is used by the runtime's shelf lint task, by `watchd` to run a runbook's tool before
 escalating, and by [`rule`](../rule/README.md) for the retirement record format. It stores runbooks in the
-lifecycle store through the content door and calls `spira-lint` and `cockpit-collect`.
+planning store through `spira-lc`'s content door and calls `spira-lint` and `cockpit-collect`.
 
 ## Interface
 

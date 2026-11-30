@@ -23,18 +23,23 @@ The word decides which crates touch the repository at all.
 | `hold` | gated alone and recorded as "gated and held"; the landing ref is not touched | `landing-pass land`; an operator lands |
 | `queue.local` | certified, batched into a round judged on this machine; a green round fast-forwards the local landing ref, and a publish pull request carries it to the forge later | `batcher-cut`, `queue`, `round-vm` |
 | `queue.forge` | certified, batched into a round opened as one batch pull request; the forge's CI judges it and the merge lands it | `batcher-cut`, `queue`, `forge` |
-| `queue` | the same as `queue.forge` | as above |
+| `queue` | another spelling of `queue.forge`, not a separate mode | as above |
 
-The queue's parser reads `queue` and `queue.forge` as one variant and writes it back as `queue.forge`. The
-configuration registry in `spira-config` keeps them as two named values. `landing-pass` treats a word it
+`queue` and `queue.forge` are two spellings of one mode. The queue's parser reads both as one variant and
+writes it back as `queue.forge`. In `spira-config` the document type `LandMode` has a variant for each
+spelling so that either may be written in a `[repo.<name>]` table, and the registry's reader
+(`Registry::land`) answers `queue` for both. `landing-pass` treats a word it
 does not know as `push` without the checkout refresh. `queue.local` and `queue.forge` are together called
 the queued modes.
 
 ## The main flow, for a queued repository
 
-1. **Hand-on.** A dwarf pushes `spira/<id>` and its bead is recorded as submitted on the lifecycle store.
+1. **Hand-on.** A dwarf pushes `spira/<id>` and its bead is recorded as submitted in the control store.
 
-2. **Gate.** [`landing-pass`](../../landing-pass/README.md), started by the scheduler, finds the branch,
+2. **Gate.** [`landing-pass`](../../landing-pass/README.md) finds the branch. The scheduler's
+   `sentinel-pass` task starts it: its effect `sentinel-pass.landing_start` runs `landing-pass land` as one
+   transient unit, and refuses while that unit is still active. (The scheduler's `landing` task is a
+   different pass, `landing-pass --pass`, which handles `pr` repositories only.) The pass
    screens it (is the bead really handed on, is the content already on the base, does a live dwarf still
    hold it) and puts a gate request in its gate queue. A green gate records the tip as certified. The same
    can be done directly with `queue submit`. The set of certified tips for a repository is its pool.

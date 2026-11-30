@@ -94,9 +94,12 @@ The outcome is `Filed`, `Skew`, `Unread` (a scan pass could not read; the row is
 `LaneRefused` (the target repository does not admit the lane). `route` picks where the bead goes: a mapped
 product repository's own round-red reference, or a caller asking for the plan lane on such a repository,
 goes to that repository's plan lane; everything else goes to the incident lane on the home repository.
-When a reference's recurrence count reaches the threshold, the bead is labelled for Fenrir, the persona
-that handles chronic recurrences, unless the raiser exempted it, the count could not be read, or the label
-is already there.
+When a reference's recurrence count reaches the threshold (`SPIRA_FENRIR_AT`, default 5), the bead is given
+the label `fenrir` and one question is mailed to the operator: it names the bead and its recurrence count,
+carries the latest payload, and asks whether to mute the alert or keep paging, with muting as the default.
+`fenrir` is a label only; no rune or persona has that name. Nothing is escalated when the raiser exempted
+the reference, when the count could not be read, or when the label is already there, so the question is
+asked once per bead.
 
 ### Alarms
 

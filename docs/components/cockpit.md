@@ -89,12 +89,16 @@ Nothing a pane runs gathers data. All reading happens inside the scheduler, on t
 
 1. Every 5 seconds, 60 seconds and 600 seconds a tier task calls `cockpit_collect::tiers::observe` with that
    tier's probes. A probe reads one aspect of the system and returns `KEY=value` pairs. Each runs under its
-   own timeout; one that fails or overruns is answered with its last good values, marked stale.
+   own timeout. A probe that fails or overruns has two possible answers. If it has answered before in this
+   process, its fragment is `stale` and carries its last good values with the time they were read. If it
+   has never answered, its fragment is `error` or `timeout` and carries no values, except the keys
+   `probes::unread_keys` names for it (the `drift` probe's two), which are published as `?`.
 2. The task's publish effect calls `tiers::publish`, which writes the tier's keys and merges all tiers into
-   `<run>/cockpit.env`, the snapshot other readers (the web dashboard, the watchdog) parse.
-3. In the same 5-second and 60-second tiers, `cockpit_ops::lcgather` reads the lifecycle store, the round in
-   flight, the asks and the live dwarves, and writes the ops document, `snapshot.json`, in the runtime
-   directory.
+   `<run>/cockpit.env`, the snapshot other readers parse: the web dashboard (`loom`), the `watchtower`
+   sweep, the status line and `lcgather`.
+3. In the same 5-second and 60-second tiers, `cockpit_ops::lcgather` reads the control store (lifecycle
+   rows, the round in flight, the asks) and the live dwarves, and writes the ops document, `snapshot.json`,
+   in the runtime directory.
 4. `lc-view` in the ops pane repaints when that file is replaced. It derives a `View` from the document and
    draws it as a foldable tree. `loom` draws the same `View` as a web page.
 

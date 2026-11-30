@@ -39,7 +39,7 @@ remedied. As shipped, the shadow list holds the goodput sections `Lifecycle` and
 |---|---|---|
 | Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `refusal-watch`, `czar-pass` when a class is in `act`, and the gate and landing crates |
 | Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
-| Condition | A record under `conditions/heimdall/<key>` in the lifecycle store | `heimdall` |
+| Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
 | Mail | One message per gap streak or episode | `reconciler` and `reconciler-flow` to the Concierge; `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
 
 An alarm raised through `incident` becomes a bead only when its reference already has a closed bead, so
@@ -133,7 +133,7 @@ the same purpose. The standalone programs of this group (`czar-pass`, `watchtowe
   directory stop remedies group-wide: the reconciler and `czar-pass` skip, the sentinel runs only
   `watchtower`'s load fence, and `heimdall` stops judging the sentinel.
 - **Stores.** Conditions, sections, intents, the reconciler lock, pass records and incident intake rows all
-  live in the lifecycle store, which enforces the schemas `desired-state` defines and refuses writes whose
+  live in the control store, whose server `spira-lc` enforces the schemas `desired-state` defines and refuses writes whose
   lock token has expired. See [stores](stores.md). Time-series rows (`reconciler-status`,
   `reconciler-remedy`, `bead-stage`, `backlog`) are read and written through the telemetry layer in
   [foundations](foundations.md).

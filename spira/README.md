@@ -25,8 +25,9 @@ Two files are sourced by almost every other script.
 | `conf.sh` | Resolves configuration into shell variables. It sources the generated key allowlist, refuses when `SPIRA_TOML` does not name an existing file or `spira-config` is not on `PATH`, then evaluates the output of `spira-config resolve --sh-all` and `spira-config env-bootstrap --sh` and exports a fixed list of keys. It also defines `spira_config_set` and `spira_config_unset`, which write the config file through `spira-config`. | `lib.sh`, every shim, `rule.sh`, `cockpit.sh` |
 | `lib.sh` | Sources `conf.sh`, creates `<run>`, and defines about 170 shell functions (repository map lookups, rune lookups, capacity pause, branch and worktree removal, counters). Most bodies are one-line calls to a Rust binary (`strand`, `spira-claim`, `spira-lc`, `hel`, `queue-helpers`); the functions that still have a real body are listed in `spira-lint/lib-sh-shims-allow`. | `concierge.sh` and about thirty scripts in this directory; a few Rust seams run one function through `bash -c` |
 
-The environment wins over the config file, and the config file wins over a derived default; that order is
-applied inside `spira-config`, not in shell.
+The config file is the only source of a registered key's value, and that rule is applied inside
+`spira-config`, not in shell: an environment variable of the same name does not override the file, and a
+key the file does not declare is refused, not defaulted. The environment only names the file (`SPIRA_TOML`).
 
 ## Configuration generation and the key registry
 
@@ -130,7 +131,7 @@ settings a launcher passes to the agent client.
 | `release-notes.sh` | Generates a release body from the landed beads between two commits, scrubbed of home paths, the host name and `inventory-deny` matches. | `release.yml` |
 | `release-retract.sh` | Deletes the draft release and tag of a cut that did not publish. Never touches a published release. | `acceptance.yml` |
 | `stale-drafts.sh` | Lists draft releases older than a day and exits 1 if any exist. | `acceptance-daily.yml` |
-| `deploy.sh` | Operator deploy of a named release or `latest`: downloads (or takes `--tarball`), verifies, activates, then runs the two scripts below. Refuses a draft unless `--allow-draft`. | operator; `release acceptance` |
+| `deploy.sh` | Operator deploy of a named release or `latest`: downloads the tarball (or takes `--tarball`), checks the store's layout, drains the world, runs `release install-tarball --skip-restart`, re-renders and restarts the units with `units-install`, resumes the world, and rolls back to the previous release when `world status`, `skew check` or `doctor` fails; it then runs `verify-landed.sh` and `first-run.sh`. It calls neither `release verify` nor `release activate`. Refuses a draft unless `--allow-draft`. | operator; `release acceptance` |
 | `pre-activate.sh` | The checks a release must pass before the `current` link moves to it: config validates against the release's schema, every key a binary reads is registered, the store is reachable and has the expected columns, the self-test passes. | `release verify` |
 | `self-test.sh` | Checks that every binary in a release's `MANIFEST` is present, executable and has the recorded hash. | `pre-activate.sh` |
 | `verify-landed.sh` | After activation, runs the `verify:` command each landed bead declared; a pass is a comment on the bead, a failure files a child bead. | `deploy.sh` |
@@ -138,7 +139,7 @@ settings a launcher passes to the agent client.
 | `schema.sh` | The one declaration of the bead model: kinds, statuses, labels (`contract`, `check`, `name`, `kinds`, `statuses`, `dims`). | `bead`, `schema-apply.sh`, `spira-lint` |
 | `schema-apply.sh` | Writes the declared model into a Dolt-served store, idempotently. | operator |
 | `seed.sh` | Writes the shipped statutes into the installation's store; never overwrites one in force unless `--force`. | `install`, `ready.sh` (`--list`) |
-| `ready.sh`, `ready-lib.sh` | The post-install check: can this installation receive work now (scheduler running, timers armed, store reachable, statutes seeded). `ready-lib.sh` holds its row printers. | `install`, `release acceptance`, operator |
+| `ready.sh`, `ready-lib.sh` | The post-install check: can this installation receive work now (scheduler running, timers armed, store reachable, statutes seeded). `ready-lib.sh` holds its row printers. Its cockpit row looks for tmux panes tagged `panel` and `health`; the layout tags panes only `health` (the ops pane) and `mail`, so the `panel` row always warns that the pane is absent. | `install`, `release acceptance`, operator |
 | `owned.sh` | Declares and verifies what one installation owns outside its checkout (`list`, `check`). | `uninstall.sh` |
 | `uninstall.sh` | Removes what `owned.sh` lists. Keeps data unless `--purge` or `--purge-database`. | operator; `release acceptance` |
 | `runner-deps.sh` | Makes a cold CI machine able to run the suite corpus; `--check` asserts only. | `gate.yml` |

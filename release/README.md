@@ -42,8 +42,14 @@ in `machine`, and `activate::status`.
 ### Keys and topics
 
 Through `spira-config`: `SPIRA_RELEASES`, `SPIRA_RUN`, `SPIRA_RELEASES_KEEP`, `SPIRA_CLIENT_SETTINGS`,
-`SPIRA_ALERT_GLOB`, `SPIRA_NIX_PROFILE_BIN`. From the environment directly: `SPIRA_UNIT_DIR`,
-`SPIRA_HOTFIX_ALERT_HOURS` (default 4) and `SPIRA_SYSTEMCTL_RELOAD`.
+`SPIRA_ALERT_GLOB`, `SPIRA_NIX_PROFILE_BIN`. From the environment directly, neither being
+a registered key: `SPIRA_UNIT_DIR` and `SPIRA_SYSTEMCTL_RELOAD` (the unit manager is reloaded unless it is
+`0`).
+
+`SPIRA_HOTFIX_ALERT_HOURS` is resolved by `Config::hotfix_alert_hours` in three steps, the first that
+applies winning: the environment variable `SPIRA_HOTFIX_ALERT_HOURS`; then `spira.hotfix_alert_hours` in
+the config document, a document-only key registered under `spira/conf.toml.d/`; then the default, 4. A
+value that is not a whole number of at least 1 is refused in either place.
 
 A successful activation publishes the message `release/active` with `{sha, at, restarted}`. A failure to
 publish is a warning.

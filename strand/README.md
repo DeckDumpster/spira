@@ -36,12 +36,25 @@ Strand kinds and their dispositions:
 Library modules: `classify` and `unrostered` (pure), `check`, `probe`, `detectors`, `closereason`,
 `yield_report`, `state`, `model`, `config`, `timefmt`.
 
-Config keys (`config`): `SPIRA_RUN`, `SPIRA_HOME`, `SPIRA_RELEASE`, `SPIRA_INSTANCE`, `SPIRA_RUNES`,
-`SPIRA_LABELS`, `SPIRA_EXCLUDE_LABELS`, `SPIRA_SCOPE_LABEL`, `SPIRA_ID_PREFIX`, `SPIRA_STRAND_GRACE`,
-`SPIRA_MAX_DWARVES`, `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_CAPACITY_PAUSE`, `SPIRA_CALL`, `SPIRA_SYSTEMCTL`,
-`SPIRA_THROTTLE_STAMP`, `SPIRA_QUEUE_THROTTLE_RELEASE_AT`, `SPIRA_WORK_CLOSE_TYPES`, and the label keys
+Registered config keys (`config`), read from `spira.toml` through `spira-config`: `SPIRA_RUN`,
+`SPIRA_INSTANCE`, `SPIRA_RUNES`, `SPIRA_SCOPE_LABEL`, `SPIRA_ID_PREFIX`, `SPIRA_MAX_DWARVES`,
+`SPIRA_MAX_LIVE_DWARVES`, `SPIRA_QUEUE_THROTTLE_RELEASE_AT`, `SPIRA_WORK_CLOSE_TYPES`, and the label keys
 `SPIRA_ASK_LABEL`, `SPIRA_GROOM_ASK_LABEL`, `SPIRA_CI_LABEL`, `SPIRA_INCIDENT_LABEL`,
 `SPIRA_NO_LOOP_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_SUBMITTED_LABEL`.
+
+The rest are environment variables, not registered keys: `config` reads them from the process environment
+and `spira.toml` cannot set them.
+
+| Variable | Default when unset or empty |
+|---|---|
+| `SPIRA_STRAND_GRACE` | 900 (seconds); a value that does not parse also gives 900 |
+| `SPIRA_CAPACITY_PAUSE` | none: no capacity pause file is consulted |
+| `SPIRA_THROTTLE_STAMP` | none: no throttle stamp is consulted |
+| `SPIRA_LABELS`, `SPIRA_EXCLUDE_LABELS` | none |
+| `SPIRA_SYSTEMCTL` | `systemctl` |
+| `SPIRA_CALL` | `systemd-run` |
+| `BEADS_ACTOR` | `harness` |
+| `SPIRA_HOME` | `$SPIRA_RELEASE/spira`, with `SPIRA_RELEASE` also taken from the environment |
 
 Topics: `alarm/strand/<segment>`, one retained value per standing `unrostered` episode.
 

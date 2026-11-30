@@ -13,8 +13,14 @@ session feedback, and supply the specialised personas that tend the graph itself
 1. **Filing.** Someone (the operator's session, a scheduler trigger, intake, or a dwarf through
    `work file-followup`) asks [`bead`](../../bead/README.md) to file a bead. `bead file --for <persona>`
    reads the persona's rune for its lane labels, applies the filing contract (repository, lane admission,
-   identity and statute guards, build spec, reviewed draft), and makes two writes: the content row and a
-   lifecycle row in READY.
+   identity and statute guards, build spec, reviewed draft), and then writes in this order: the content row
+   in the planning store; a lifecycle row in the control store (`spira-lc create-bead`), which is born
+   `OPEN` and cannot be claimed; the bead's `blocks` edges; and `spira-lc promote-filed`, which moves the
+   row to `READY`. A row left `OPEN` by a failed edge or promote is promoted later by the scheduler's
+   `bead-sweep` task. With `--submitted --tip <sha>` the row is born `SUBMITTED` and is never promoted.
+   The other path is `spira-lc create-bead --ready`, which creates the row in `READY` directly; it is used by callers
+   whose bead is already filed whole (`queue`, a directly started dwarf, the store's own settler) and as
+   the repair when `bead file` could not create the row.
 
 2. **Deciding to call.** On each pass the scheduler's call task takes a snapshot of the world and hands it
    to the planner in [`sentinel`](../../sentinel/README.md). The planner refuses the whole pass when the

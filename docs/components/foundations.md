@@ -33,7 +33,7 @@ watchdog supervisor.
 | `tsd-lifecycle-export` | Copies the lifecycle audit log into the `bead-stage` family and checks it has not fallen behind. | [tsd-lifecycle-export](../../tsd-lifecycle-export/README.md) |
 | `unit-run` | Records each systemd user-unit execution from D-Bus signals into the `unit-run-dbus` family; a dependency-free D-Bus client. | [unit-run](../../unit-run/README.md) |
 | `proc-starts` | Counts process starts in the kernel with eBPF and pushes them by unit, program and starter. | [proc-starts](../../proc-starts/README.md) |
-| `supervise` | `spira-supervise`: a main-process supervisor that sends systemd watchdog heartbeats only while a snapshot file stays fresh. | [supervise](../../supervise/README.md) |
+| `supervise` | `spira-supervise`: a main-process supervisor that sends systemd watchdog heartbeats only while a snapshot file stays fresh. Nothing in the shipped units starts it. | [supervise](../../supervise/README.md) |
 
 ## How the crates depend on each other
 

@@ -27,7 +27,7 @@ activation, the readiness check and the watchtower call them; so does an operato
 | `cockpit-age` | seconds since the cockpit's writer task last ran |
 | `guard` | exit nonzero while the world is halted |
 | `keep-units` | print the units a stop never stops |
-| `freeze-store`, `thaw-store` | keep the lifecycle store's service from starting; undo that |
+| `freeze-store`, `thaw-store` | keep the control store's service (`spira-lc serve`) from starting; undo that |
 | `store-maintenance --owner O --why T -- COMMAND` | stop the store, run a command, start it again |
 
 **Program `dwarves`.**
@@ -46,8 +46,12 @@ unknown bead.
 
 Releases also install each program under the alias `world.sh`, `dwarves.sh` and `slay.sh`.
 
-**Config keys:** `SPIRA_RUNTIME_SOCKET`, `SPIRA_RUN`, `SPIRA_MAIL`, `SPIRA_PROD`, `SPIRA_DRAIN_TTL`,
+**Config keys:** `SPIRA_RUNTIME_SOCKET`, `SPIRA_RUN`, `SPIRA_MAIL`, `SPIRA_PROD`,
 `SPIRA_SCOPED_STOP_REVIEW_SECS`, `SPIRA_SUBMITTED_LABEL`, `SPIRA_DB`, and the two dwarf limits.
+
+**Environment variable:** `SPIRA_DRAIN_TTL`, the default drain timeout in seconds for `world drain`. It is
+not a registered key, so `spira.toml` cannot set it; `world` reads it from the process environment and uses
+1800 when it is unset or does not parse.
 
 **Library `spira_world`:** `scheduler` (the control socket client and `mismatch`), `sysctl` (unit queries),
 `slay` (the decisions, behind ports), and `freeze`, `cutover`, `drain`, `checkpoint`, `fleet`, `stoprec`.

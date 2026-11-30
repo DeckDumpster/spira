@@ -62,9 +62,14 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    the text under `### Draft: <title>` in that request's notes exactly.
 6. A `Depends:` line in the body must agree with the `--depends-on` flags, and each named bead must exist.
 
-Filing is two writes: the content row, then the lifecycle row (`READY`, or `SUBMITTED` with a tip). Both
-are keyed by a request id so a retry after a lost reply does not file twice. Express is a lifecycle
-property, not a label.
+Filing writes the content row in the planning store, then the lifecycle row in the control store with
+`spira-lc create-bead`. The row is born `OPEN`, which no dwarf can claim. `bead file` then writes the
+bead's `blocks` edges and calls `spira-lc promote-filed`, which moves the row to `READY`; a failed edge
+leaves the row `OPEN`, and the scheduler's `bead-sweep` task promotes a row left that way. With
+`--submitted --tip <sha>` the row is born `SUBMITTED` instead and is not promoted. `spira-lc create-bead
+--ready` creates a row directly in `READY`; `bead file` does not use it, and names it as the repair when
+its own row write failed. The content write and the row write are keyed by a request id so a retry after a
+lost reply does not file twice. Express is a lifecycle property, not a label.
 
 **Amending.** A bead no dwarf holds is edited in place. A bead under a live session cannot be: `--live`
 writes an amendment file into the dwarf's mailbox, and the session's `dwarf-amend-block.sh` hook blocks

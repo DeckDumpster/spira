@@ -56,7 +56,7 @@ The crate reads one config key itself: `SPIRA_UNITS` picks the unit backend (`sy
 ## State it owns
 
 - The journal rows, through the `Journal` trait: handler state, open effects, unfired schedule rows and
-  poison rows. With `SocketJournal` these live in the lifecycle store under the writer name `scheduler`; the
+  poison rows. With `SocketJournal` these live in the control store under the writer name `scheduler`; the
   crate never opens the store file.
 - The in-flight marker, `<runtime dir>/spira-runtime-inflight.json`, a small JSON file on a memory filesystem
   that names the handler and event being run. It is written before each handler call and removed after.

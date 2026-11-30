@@ -2,12 +2,12 @@
 
 `rule` is the one command that changes the harness's law. A *statute* is a standing rule, a single paragraph
 stored under a slug `law-<name>`, that every agent session is given or can look up. Changing a statute
-touches several places that must agree: the lifecycle store, where the text lives; an on-disk mirror that
+touches several places that must agree: the planning store, where the text lives; an on-disk mirror that
 readers use; a generated page in the operator's wiki; and the *statute code*, a numbered book of Parts and
 sections in the same wiki. `rule` exists so that these change together or not at all. It is called by
 sessions through the `rule.sh` wrapper at the root of the harness and by `spira/lib.sh`; its `code` module
-is also used by `work` to resolve section numbers. It calls the store through the content door, `spira-lint`
-for vocabulary and inventory rules, [`sop`](../sop/README.md) for the retirement record format, and two
+is also used by `work` to resolve section numbers. It reaches that store only through
+`spira-lc`'s content door, and calls `spira-lint` for vocabulary and inventory rules, [`sop`](../sop/README.md) for the retirement record format, and two
 scripts, `spira/law-synth.sh` and `spira/wiki-commit.sh`.
 
 ## Interface
