@@ -19,6 +19,10 @@ struct Double {
 }
 
 fn double(keys: &'static [&'static str]) -> Double {
+    double_at(keys, 90)
+}
+
+fn double_at(keys: &'static [&'static str], head: u64) -> Double {
     let dir = testkit::TempDir::new("world-readiness-dependents");
     let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "fixture/control.db")]);
     let env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
@@ -30,7 +34,11 @@ fn double(keys: &'static [&'static str]) -> Double {
         runtime::socket::answer(&listener, &|argv| {
             log.lock().unwrap().push(argv.join(" "));
             match argv[0].as_str() {
-                "event-seq" => Ok(serde_json::json!({ "seq": 90, "keys": keys }).to_string()),
+                "event-seq" => {
+                    let through = argv.iter().position(|a| a == "--through").map(|i| argv[i + 1].parse::<u64>().unwrap());
+                    let seq = through.map_or(head, |t| t.min(head));
+                    Ok(serde_json::json!({ "seq": seq, "keys": keys }).to_string())
+                }
                 other => Err(RuntimeError::new(format!("the double has no {other}"))),
             }
         })
@@ -48,7 +56,7 @@ fn the_first_pass_takes_the_head_as_its_baseline_and_judges_nothing() {
     let d = double(&[]);
     let out: Pass = serde_json::from_str(&d.world.readiness_look(&input(None)).unwrap()).unwrap();
     assert_eq!(out, Pass { through: Some(90), changed: 0, keys: vec![] });
-    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 18446744073709551615"]);
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --head"]);
 }
 
 #[test_id(tjj56xr)]
@@ -56,7 +64,7 @@ fn the_first_pass_takes_the_head_as_its_baseline_and_judges_nothing() {
 fn a_later_pass_reads_since_the_carried_revision() {
     let d = double(&[]);
     d.world.readiness_look(&input(Some(41))).unwrap();
-    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 41"]);
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 41 --through 10041"]);
 }
 
 #[test_id(tszk3o8)]
@@ -65,7 +73,27 @@ fn a_look_names_the_changed_keys_and_judges_nothing() {
     let d = double(&["sp-a", "sp-b"]);
     let out: Pass = serde_json::from_str(&d.world.readiness_look(&input(Some(41))).unwrap()).unwrap();
     assert_eq!(out, Pass { through: Some(90), changed: 0, keys: vec!["sp-a".into(), "sp-b".into()] });
-    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 41"]);
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 41 --through 10041"]);
+}
+
+#[test_id(tgfgd8y)]
+#[test]
+fn a_look_behind_the_head_answers_one_slice_ending_at_the_head() {
+    let d = double(&[]);
+    let out: Pass = serde_json::from_str(&d.world.readiness_look(&input(Some(41))).unwrap()).unwrap();
+    assert_eq!(out.through, Some(90));
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 41 --through 10041"]);
+}
+
+#[test_id(tzy4q09)]
+#[test]
+fn a_cursor_far_behind_the_head_catches_up_one_slice_per_pass() {
+    let d = double_at(&[], 50_000);
+    let first: Pass = serde_json::from_str(&d.world.readiness_look(&input(Some(0))).unwrap()).unwrap();
+    assert_eq!(first.through, Some(10_000));
+    let second: Pass = serde_json::from_str(&d.world.readiness_look(&input(first.through)).unwrap()).unwrap();
+    assert_eq!(second.through, Some(20_000));
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --since 0 --through 10000", "event-seq --since 10000 --through 20000"]);
 }
 
 #[test_id(t6mlfzw)]

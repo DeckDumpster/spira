@@ -657,17 +657,19 @@ impl World {
         serde_json::to_string(&design_asks::Snapshot { failure: None, asks, pages }).map_err(|e| e.to_string())
     }
 
-    /// The readiness look: the head revision and the records with an event since `input`'s
-    /// revision. With no revision yet it only reads the head, and names no keys.
+    /// The readiness look: the records with an event in the one slice after `input`'s revision, and
+    /// the revision read to. With no revision yet it only reads the head, and names no keys.
     pub fn readiness_look(&self, input: &str) -> Result<String, String> {
+        use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
         use crate::watchers::readiness_dependents::Pass;
-        const BASELINE: &str = "18446744073709551615";
         let asked: Pass = serde_json::from_str(input).map_err(|e| format!("readiness-dependents input: {e}"))?;
         if spira_config::process::cfg("SPIRA_LC_STORE_PATH")?.is_empty() {
             return serde_json::to_string(&Pass { keys: vec![], ..asked }).map_err(|e| e.to_string());
         }
-        let since = asked.through.map_or(BASELINE.to_string(), |t| t.to_string());
-        let seen = self.lc_json(&["event-seq", "--since", &since])?;
+        let seen = match asked.through {
+            Some(since) => self.lc_json(&["event-seq", "--since", &since.to_string(), "--through", &since.saturating_add(EVENT_SEQ_SPAN).to_string()])?,
+            None => self.lc_json(&["event-seq", "--head"])?,
+        };
         let through = seen["seq"].as_u64().ok_or("event-seq: no seq")?;
         let keys = seen["keys"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         serde_json::to_string(&Pass { through: Some(through), changed: 0, keys }).map_err(|e| e.to_string())

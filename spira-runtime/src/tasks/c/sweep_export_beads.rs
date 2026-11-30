@@ -423,7 +423,7 @@ pub const CHANGED_OVERLAP_SECS: u64 = 60;
 /// The span one `content list --changed-after` names, widened only past [`MAX_CHANGE_WINDOWS`].
 pub const CHANGED_WINDOW_SECS: u64 = 3600;
 pub const MAX_CHANGE_WINDOWS: u64 = 168;
-/// The revisions one `event-seq --since` reads.
+/// The revisions one `event-seq --since` reads, here and in the readiness look.
 pub const EVENT_SEQ_SPAN: u64 = 10_000;
 
 /// Contiguous `(after, before]` windows from `since` to `now`, the last one open.

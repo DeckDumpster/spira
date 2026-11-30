@@ -10,6 +10,7 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answered_effect, answers_observe, carried};
+use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
 
 pub const STREAM: &str = "watch.readiness-dependents";
 pub const TICK: EventKindTag = "readiness-dependents.tick";
@@ -67,6 +68,13 @@ impl ReadinessDependents {
     fn retry(&self, ev: &Event) -> Command {
         Command::Due { at: ev.at + self.interval_ms }
     }
+
+    /// A pass that advanced a whole slice may still be behind the head, and a quiet store sends
+    /// no change to wake the row.
+    fn catch_up(&self, from: &Carry, to: &Carry, ev: &Event) -> Option<Command> {
+        let full = from.through.map(|t| t.saturating_add(EVENT_SEQ_SPAN));
+        (full.is_some() && to.through == full).then(|| Command::Due { at: ev.at + self.interval_ms })
+    }
 }
 
 impl Handler for ReadinessDependents {
@@ -103,7 +111,8 @@ impl Handler for ReadinessDependents {
             let state = EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default());
             // The baseline is journaled so a restart judges what changed since. Any later write here
             // would move the head the next look reads, and so never stop.
-            return vec![if carry.through.is_none() { Command::Emit(state) } else { Command::Note(state) }];
+            let kept = if carry.through.is_none() { Command::Emit(state) } else { Command::Note(state) };
+            return std::iter::once(kept).chain(self.catch_up(&carry, &next, ev)).collect();
         }
         if answered_effect(view, ev).as_deref() != Some(RUN) {
             return vec![];
@@ -117,7 +126,8 @@ impl Handler for ReadinessDependents {
         if next == carry {
             return vec![];
         }
-        vec![Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default()))]
+        let kept = Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default()));
+        std::iter::once(kept).chain(self.catch_up(&carry, &next, ev)).collect()
     }
 }
 
