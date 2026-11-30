@@ -169,10 +169,12 @@ pub fn key_of(name: &str) -> Option<Key> {
         "mail" => i.tree(&Path::new(&cfg.mail).join("concierge"), 2),
         "queue" => {
             all_refs(&mut i, true);
-            if let Ok(registry) = spira_config::process::cfg("SPIRA_TEST_REGISTRY_PATH") {
-                i.file(Path::new(&registry));
-                i.file(Path::new(&format!("{registry}-wal")));
-            }
+            let configured = spira_config::process::cfg("SPIRA_TEST_REGISTRY_PATH").ok().filter(|p| !p.trim().is_empty());
+            let registry = configured.map_or_else(|| run.join(spira_config::git_refs::REGISTRY_FILE), PathBuf::from);
+            let mut wal = registry.clone().into_os_string();
+            wal.push("-wal");
+            i.file(&registry);
+            i.file(Path::new(&wal));
         }
         "goodput" | "well" | "core" | "dup_refs" | "czar_triggers" => {}
         "livelock" => {
