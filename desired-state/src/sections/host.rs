@@ -46,6 +46,11 @@ pub const OPEN: f64 = 0.05;
 /// A shed is `Shed` (ready to be undone) once the distance is under this.
 pub const CLOSE: f64 = 0.02;
 
+/// A sample closer than this to the stored value reads as the stored one. Each is under the
+/// smallest `expected_effect` on its field, and the distance error it adds is under `CLOSE`.
+pub const SHARE_RESOLUTION: f64 = 0.002;
+pub const IO_RESOLUTION: f64 = 0.5;
+
 /// The config key the gate actions step, as `spira-config` names it.
 pub const CERTIFY_PAR_KEY: &str = "spira.certify_par";
 

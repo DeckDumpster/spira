@@ -654,7 +654,7 @@ pub fn previous(seen: &[Seen]) -> Option<&Section> {
 
 /// The Alarms section's status for this pass, and whether it is unchanged from `prev` and
 /// observed inside the target latency (so it is not published).
-pub fn status_of(prev: Option<&Section>, pass: Option<&PassRecord>, dm: &DeadMan, reading: &AttemptReading, heartbeat: Option<(&str, &alarms::HeartbeatState)>, now: u64) -> (Value, bool) {
+pub fn status_of(prev: Option<&Section>, dm: &DeadMan, reading: &AttemptReading, heartbeat: Option<(&str, &alarms::HeartbeatState)>, now: u64) -> (Value, bool) {
     let stale = matches!(dm, DeadMan::Stale { .. });
     let deadman = match dm {
         DeadMan::Waiting(why) => format!("WAITING: {why}"),
@@ -694,16 +694,10 @@ pub fn status_of(prev: Option<&Section>, pass: Option<&PassRecord>, dm: &DeadMan
         status[alarms::HEARTBEAT_STATE] = h.clone();
     }
     let unchanged = prev.is_some_and(|s| {
-        let mut was = serde_json::to_value(&s.status).unwrap_or(Value::Null);
-        if let Some(o) = was.as_object_mut() {
-            o.remove("pass_age_secs");
-        }
+        let was = serde_json::to_value(&s.status).unwrap_or(Value::Null);
         let kept = s.metadata.observed_at.as_deref().and_then(parse_rfc3339).is_some_and(|t| now.saturating_sub(t) < TARGET_LATENCY_S);
         kept && was == status
     });
-    if let Some(r) = pass.and_then(|r| parse_rfc3339(&r.at)) {
-        status["pass_age_secs"] = level(now.saturating_sub(r) as f64);
-    }
     (status, unchanged)
 }
 
@@ -731,7 +725,7 @@ pub fn publish_section(lc: &dyn Lc, body: &Value, rev: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn publish(p: &Ports, cfg: &Config, seen: &[Seen], pass: Option<&PassRecord>, dm: &DeadMan, report: &mut Report, now: u64) -> Result<(), String> {
+fn publish(p: &Ports, cfg: &Config, seen: &[Seen], dm: &DeadMan, report: &mut Report, now: u64) -> Result<(), String> {
     if let Err(e) = knob_init(p.lc) {
         eprintln!("incident: {e}");
     }
@@ -739,7 +733,7 @@ fn publish(p: &Ports, cfg: &Config, seen: &[Seen], pass: Option<&PassRecord>, dm
     report.undelivered_open = reading.undelivered.len();
     let prev = previous(seen);
     let heartbeat = report.heartbeat.as_deref().zip(report.heartbeat_state.as_ref());
-    let (status, unchanged) = status_of(prev, pass, dm, &reading, heartbeat, now);
+    let (status, unchanged) = status_of(prev, dm, &reading, heartbeat, now);
     if unchanged {
         return Ok(());
     }
@@ -777,7 +771,7 @@ pub fn run(p: &Ports, cfg: &Config) -> Result<Report, String> {
         report.heartbeat = Some(said);
         report.heartbeat_state = Some(state);
     }
-    publish(p, cfg, &seen, pass.as_ref(), &dm, &mut report, now)?;
+    publish(p, cfg, &seen, &dm, &mut report, now)?;
     report.deadman = Some(dm);
     Ok(report)
 }
