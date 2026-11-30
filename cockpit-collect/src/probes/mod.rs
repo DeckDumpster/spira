@@ -1171,6 +1171,7 @@ mod now_pass_tests {
         marker_reads: Cell<u32>,
         hotfix_fails: Cell<bool>,
         held: RefCell<Held>,
+        trace_lines: Cell<i64>,
         walks: Mutex<HeldWalks>,
     }
 
@@ -1203,6 +1204,7 @@ mod now_pass_tests {
                 marker_reads: Cell::default(),
                 hotfix_fails: Cell::default(),
                 held: RefCell::default(),
+                trace_lines: Cell::default(),
                 walks: Mutex::default(),
                 dir,
             }
@@ -1288,7 +1290,8 @@ mod now_pass_tests {
                 argv_of: &|_| Some("gate-run.sh".into()),
             };
             let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &self.walks };
-            now_keys_with(&Cfg::default(), &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
+            let cfg = Cfg { trace_lines: self.trace_lines.get(), ..Cfg::default() };
+            now_keys_with(&cfg, &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
         }
 
         fn expensive_reads(&self) -> [u32; 6] {
@@ -1502,6 +1505,33 @@ mod now_pass_tests {
 
         *w.held.borrow_mut() = Held::default();
         assert_eq!(read(&w.pass()), ("2".to_string(), "Bash dddd".to_string()), "a whole read would have shown the new content");
+    }
+
+    #[test_id(tgb8jzo)]
+    #[test]
+    fn the_tail_lines_follow_appends_and_a_dwarf_no_longer_live_is_forgotten() {
+        let w = World::new("cockpit-now-tail");
+        w.trace_lines.set(2);
+        w.dwarf(42, "sp-one");
+        let log = w.run.join("sp-one.log");
+        let unlogged = w.pass();
+        assert_eq!((unlogged["SP_DWARF0_TURNS"].as_str(), unlogged["SP_DWARF0_QUIET"].as_str()), ("?", "?"));
+        assert_eq!(unlogged["SP_DWARF0_ACT0"], "(no session log)");
+
+        std::fs::write(&log, tool_line("m1", "first")).unwrap();
+        assert_eq!(w.pass()["SP_DWARF0_ACT0"], "  $ Bash first");
+
+        let appended = tool_line("m2", "second") + &tool_line("m3", "third");
+        std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&log).unwrap(), appended.as_bytes()).unwrap();
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF0_ACT0"].as_str(), kv["SP_DWARF0_ACT1"].as_str()), ("  $ Bash second", "  $ Bash third"));
+        assert!(!kv.contains_key("SP_DWARF0_ACT2"));
+        assert_eq!(kv["SP_DWARF0_TURNS"], "3");
+        assert!(w.held.borrow().logs.holds(&log));
+
+        w.unit(42, UnitState::Failed);
+        assert_eq!(w.pass()["SP_DWARF_N"], "0");
+        assert!(!w.held.borrow().logs.holds(&log));
     }
 
     fn pid_file(run: &Path, rune: &str, bead: &str) -> PathBuf {

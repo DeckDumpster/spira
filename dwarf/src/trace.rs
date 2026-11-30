@@ -786,9 +786,9 @@ mod tests {
         let wide = got(&"w".repeat(150)).repeat(1500);
         let chunks = [
             format!("{MARK} 1\n{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-one\"}}\n{}", said("a1", "first attempt", 5)),
-            format!("{}{turn_end}", ran("a2", "Edit", "/old")),
+            format!("{}{turn_end}", ran("a2", "Edit", "old.rs")),
             format!("{MARK} 2\n"),
-            format!("{}{}{}{turn_end}", said("b1", "second attempt", 7), ran("b2", "Write", "/new"), got("ok")),
+            format!("{}{}{}{turn_end}", said("b1", "second attempt", 7), ran("b2", "Write", "new.rs"), got("ok")),
             format!("{wide}{turn_end}{}{turn_end}", said("b3", "after the wide part", 9)),
         ];
         let (n, now) = (6, 5_000);
@@ -809,6 +809,26 @@ mod tests {
             assert_eq!(fold.render_tail(), trace_tail(&p, MARK, n), "tail after chunk {i}");
         }
         assert!(fold.render_tail().ends_with("[turn 2: success]"), "{}", fold.render_tail());
+    }
+
+    #[test_id(t665mgw)]
+    #[test]
+    fn trace_tail_renders_tool_results_and_a_pattern_argument() {
+        let d = tmp("tail-results");
+        let p = d.join("sp-a.log");
+        let long = "r".repeat(200);
+        std::fs::write(
+            &p,
+            format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Grep\",\"input\":{{\"pattern\":\"needle\"}}}}]}}}}\n\
+                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\" two\\nlines \"}}]}}}}\n\
+                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":[{{\"text\":\"a\"}},{{\"text\":\"b\"}}]}}]}}}}\n\
+                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{long}\"}}]}}}}\n"
+            ),
+        )
+        .unwrap();
+        let want = format!("  $ Grep needle\n    -> two lines\n    -> a b\n    -> {}", "r".repeat(160));
+        assert_eq!(trace_tail(&p, MARK, 10), want);
     }
 
     // ---- wiki_write_paths / wiki_commit_paths ----

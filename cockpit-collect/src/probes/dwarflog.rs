@@ -33,12 +33,17 @@ impl DwarfLogs {
             Some(log) => {
                 if meta.len() != log.seen {
                     let fold = &mut log.fold;
-                    log.file.read_appended(path, &meta, &mut self.bytes_read, |line| {
+                    let read = log.file.read_appended(path, &meta, &mut self.bytes_read, |line| {
                         if line.starts_with(mark.as_bytes()) {
                             *fold = Scan::new(tail_len);
                         }
                         fold.feed_bytes(line);
                     });
+                    if !read {
+                        // The next pass builds it again.
+                        self.logs.remove(path);
+                        return None;
+                    }
                     log.seen = meta.len();
                 }
             }
@@ -57,6 +62,11 @@ impl DwarfLogs {
             }
         }
         self.logs.get(path).map(|l| (&l.fold, meta.mtime()))
+    }
+
+    #[cfg(test)]
+    pub fn holds(&self, path: &Path) -> bool {
+        self.logs.contains_key(path)
     }
 
     /// Forgets every log not among `live`.
@@ -135,6 +145,28 @@ mod tests {
             append(&log, rest);
             assert!(followed(&mut logs, &log).ends_with(text));
         }
+    }
+
+    #[test_id(tbyevg2)]
+    #[test]
+    fn an_append_that_cannot_be_read_is_unreadable_and_the_next_pass_builds_again() {
+        let dir = testkit::TempDir::new("dwarflog-failed");
+        let log = dir.join("sp-a.log");
+        append(&log, &said("m1", "one"));
+        let mut logs = DwarfLogs::default();
+        followed(&mut logs, &log);
+        // A directory in the log's place, under the held identity, opens and then fails to read.
+        let not_a_file = dir.join("dir");
+        std::fs::create_dir(&not_a_file).unwrap();
+        let meta = std::fs::metadata(&not_a_file).unwrap();
+        logs.logs.get_mut(&log).unwrap().file = FileState::at(&meta, 0);
+        std::fs::rename(&log, dir.join("aside")).unwrap();
+        std::fs::rename(&not_a_file, &log).unwrap();
+        assert!(logs.read(&log, MARK, 5).is_none());
+
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(dir.join("aside"), &log).unwrap();
+        assert_eq!(followed(&mut logs, &log), "  one");
     }
 
     #[test_id(tuydrkz)]
