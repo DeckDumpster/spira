@@ -3213,32 +3213,57 @@ fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str, progress: &Mutex<cr
     }
 }
 
-/// The seconds change the detail, so a long wait still beats and is not read as a stalled phase.
-fn slot_wait_detail(holder: &str, waited_secs: u64, wall_secs: u64) -> String {
-    format!("waiting for the host round slot held by {holder} ({waited_secs}s of {wall_secs}s)")
-}
+/// How often a wait repeats itself on stderr: the batcher's stall bound watches stderr, not the
+/// progress file, so this stays well under it.
+const SLOT_SAY_EVERY: Duration = Duration::from_secs(30);
 
 /// The host slot, waited for within the run's wall, and how long the wait was if there was one.
 fn wait_for_host_slot(env: &RunEnv, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> Result<(crate::host::HostSlot, Option<Duration>), String> {
-    let wall = Duration::from_secs(env.cfg.cap_secs);
     let started = Instant::now();
-    let mut waited = false;
+    await_slot(
+        Duration::from_secs(env.cfg.cap_secs),
+        SlotWait {
+            take: &mut || crate::host::HostSlot::try_take(&env.cfg.state_dir),
+            holder: &|| crate::host::HostSlot::holder(&env.cfg.state_dir),
+            elapsed: &mut || started.elapsed(),
+            pause: &mut || std::thread::sleep(env.pool.wait_poll.max(Duration::from_millis(5))),
+            beat: &mut |detail| progress.lock().unwrap_or_else(|e| e.into_inner()).detail(results_dir, detail.to_string()),
+            say: &mut |line| eprintln!("round-vm run: {line}"),
+        },
+    )
+}
+
+struct SlotWait<'a, S> {
+    take: &'a mut dyn FnMut() -> Result<Option<S>, String>,
+    holder: &'a dyn Fn() -> String,
+    elapsed: &'a mut dyn FnMut() -> Duration,
+    pause: &'a mut dyn FnMut(),
+    beat: &'a mut dyn FnMut(&str),
+    say: &'a mut dyn FnMut(&str),
+}
+
+/// Every poll beats with the holder; the seconds change the detail, so a long wait is not read
+/// as a stalled phase.
+fn await_slot<S>(wall: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>), String> {
+    let mut said: Option<Duration> = None;
     loop {
-        match crate::host::HostSlot::try_take(&env.cfg.state_dir) {
-            Ok(Some(slot)) => return Ok((slot, waited.then(|| started.elapsed()))),
+        match (w.take)() {
+            Ok(Some(slot)) => return Ok((slot, said.map(|_| (w.elapsed)()))),
             Ok(None) => {}
             Err(e) => return Err(format!("the host round slot is unreadable: {e}")),
         }
-        let holder = crate::host::HostSlot::holder(&env.cfg.state_dir);
-        if started.elapsed() >= wall {
-            return Err(format!("the host round slot stayed taken by {holder} for {}s, past the run's {}s wall", started.elapsed().as_secs(), wall.as_secs()));
+        let holder = (w.holder)();
+        let waited = (w.elapsed)();
+        if waited >= wall {
+            return Err(format!("the host round slot stayed taken by {holder} for {}s, past the run's {}s wall", waited.as_secs(), wall.as_secs()));
         }
-        let detail = slot_wait_detail(&holder, started.elapsed().as_secs(), wall.as_secs());
-        if !std::mem::replace(&mut waited, true) {
-            eprintln!("round-vm run: {detail}");
+        let detail = format!("waiting for the host round slot held by {holder} ({}s of {}s)", waited.as_secs(), wall.as_secs());
+        if said.is_none_or(|at| waited.saturating_sub(at) >= SLOT_SAY_EVERY) {
+            (w.say)(&detail);
+            said = Some(waited);
         }
-        progress.lock().unwrap_or_else(|e| e.into_inner()).detail(results_dir, detail);
-        std::thread::sleep(env.pool.wait_poll.max(Duration::from_millis(5)));
+        (w.beat)(&detail);
+        (w.pause)();
     }
 }
 
@@ -7344,22 +7369,43 @@ mod tests {
         assert!(why.contains("the host round slot is unreadable"), "{why}");
     }
 
-    #[test_id(ten36xa)]
+    #[test_id(tti7i1m)]
     #[test]
-    fn a_wait_for_the_slot_longer_than_the_vm_budget_never_reads_as_stalled() {
-        let d = fixture();
-        let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1000));
+    fn a_long_wait_for_the_slot_beats_every_poll_and_keeps_speaking_on_stderr() {
+        let fx = fixture();
+        let results = fx.cfg.run_dir.join("results");
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let clock = { let now = now.clone(); Box::new(move || now.load(Ordering::SeqCst)) };
-        let results = d.cfg.run_dir.join("results");
         let budgets = crate::progress::Budgets { vm: 300, build: 600 };
-        let mut p = crate::progress::Progress::start_with_clock(&d.cfg.run_dir, &results, "c", "t", 0, 7200, budgets, clock);
-        for waited in [1, 299, 301, 3000] {
-            now.store(1000 + waited, Ordering::SeqCst);
-            p.detail(&results, slot_wait_detail("pid 7", waited, 7200));
-            let v: Value = serde_json::from_str(&fs::read_to_string(d.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();
-            assert_eq!(v["updated_at"], 1000 + waited, "each wait beats");
-            assert!(v["detail"].as_str().unwrap().starts_with("waiting for the host round slot held by pid 7"), "{v}");
+        let mut p = crate::progress::Progress::start_with_clock(&fx.cfg.run_dir, &results, "c", "t", 0, 900, budgets, clock);
+        let file = fx.cfg.run_dir.join(crate::progress::FILE);
+        let (mut polls, mut beats, mut said) = (0u64, Vec::new(), Vec::new());
+        let refused = await_slot::<()>(
+            Duration::from_secs(900),
+            SlotWait {
+                take: &mut || Ok(None),
+                holder: &|| "pid 7".to_string(),
+                elapsed: &mut || Duration::from_secs(now.load(Ordering::SeqCst)),
+                pause: &mut || {
+                    now.fetch_add(1, Ordering::SeqCst);
+                    polls += 1;
+                },
+                beat: &mut |d| {
+                    p.detail(&results, d.to_string());
+                    let v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+                    beats.push((v["updated_at"].as_u64().unwrap(), v["detail"].as_str().unwrap().to_string()));
+                },
+                say: &mut |_| said.push(now.load(Ordering::SeqCst)),
+            },
+        );
+        assert!(refused.is_err_and(|e| e.contains("pid 7") && e.contains("for 900s")));
+        assert_eq!(beats.len() as u64, polls, "each poll beats");
+        for (at, (updated, detail)) in beats.iter().enumerate() {
+            assert_eq!(*updated, at as u64, "the file advances with the wait");
+            assert!(detail.starts_with("waiting for the host round slot held by pid 7"), "{detail}");
         }
+        assert_eq!(said.first(), Some(&0));
+        assert!(said.windows(2).all(|w| w[1] - w[0] <= 30) && said.last().is_some_and(|l| 900 - l <= 30), "{said:?}");
     }
 
     fn refusal(fx: &Fixture) -> String {
