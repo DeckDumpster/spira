@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use runtime::engine::LastOutcome;
 use runtime::event::EFFECT_REQUESTED;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::units::UNIT_START;
@@ -268,4 +269,20 @@ fn a_quiet_system_checks_mail_health_every_tick_and_journals_no_request_for_it()
     acc::assert_healthy(&r, STREAM);
     let journaled = r.journaled().iter().filter(|e| e.kind.tag == EFFECT_REQUESTED && serde_json::from_str::<serde_json::Value>(&e.kind.body).unwrap()["spec"]["name"] == MAIL_HEALTH).count();
     assert_eq!((*calls.lock().unwrap(), journaled), (12, 0), "(checks run, requests journaled)");
+}
+
+#[test_id(tcvfha6)]
+#[test]
+fn a_mail_health_probe_that_could_not_check_shows_as_the_tasks_failed_outcome() {
+    let unchecked = Snapshot { mail_health: None, ..caught_up() };
+    let (_, stream, kind) = InboxNotify::boot();
+    let mut r = TaskRig::new(1, registration())
+        .unwrap()
+        .double(OBSERVE, move |_| Ok(serde_json::to_string(&unchecked).unwrap()))
+        .double(MAIL_HEALTH, |_| Err("watchd: mail-health could not check".into()));
+    r.tick(stream, kind).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    let journaled: Vec<bool> = r.requested().iter().filter(|q| q.name == MAIL_HEALTH).map(|q| q.journaled).collect();
+    let outcome = r.engine().status().tasks.iter().find(|t| t.name == NAME).and_then(|t| t.last_outcome);
+    assert_eq!((journaled, outcome), (vec![false], Some(LastOutcome::Failed)));
 }

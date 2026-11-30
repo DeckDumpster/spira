@@ -26,7 +26,7 @@
 //! - **Units.** Today: `systemctl --user show -p ActiveState -p NRestarts` for each daemon/extern row (`ops.rs:156-162`, `notify.rs:216-233`). Target: `unit.facts` over D-Bus (S6). Hosted tasks get their health from `scheduler status` (S13), not from units. After W2 no `daemon` rows remain, only `extern` rows (mail-deliver, spira-submission).
 //! - **Health.** Each row's health command, run under `SPIRA_HEALTH_TIMEOUT` (`health.rs:25`). It is probed only for rows whose unit is active (`notify.rs:244-255`).
 //! - **`halted`.** Whether `run/world.halted` exists (`notify.rs:74-76`).
-//! - **`mail_health`.** The exit code of `watchd::mail_health`: 0, 1 or 3. That check is its own check over `SPIRA_MAIL_READERS` and mails the operator itself. It should become its own task `mail.health` (unverified that anyone else wants it); until then it is folded in here as an effect.
+//! - **`mail_health`.** The exit code of `watchd::mail_health`: 0, 1 or 3. That check is its own check over `SPIRA_MAIL_READERS` and mails the operator itself. It should become its own task `mail.health` (unverified that anyone else wants it); until then it is folded in here as a probe.
 //!
 //! ## Decide
 //!
