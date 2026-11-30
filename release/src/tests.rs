@@ -2455,10 +2455,45 @@ fn activate_unchanged(w: &World) -> (activate::Switched, Vec<String>) {
 /// Why activation would restart the unit, read from the STALE line of the same world with a
 /// template that forbids the restart.
 fn reason_for_restart(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> String {
+    reason_in(template, |exempt| world_activating_over_unchanged(exempt, installed_root, incoming))
+}
+
+fn reason_in(template: &str, world: impl Fn(&str) -> World) -> String {
     let exempt = format!("{template}X-Spira-NoRestart=to read the reason\n");
-    let (out, restarts) = activate_unchanged(&world_activating_over_unchanged(&exempt, installed_root, incoming));
+    let (out, restarts) = activate_unchanged(&world(&exempt));
     assert!(restarts.is_empty(), "{restarts:?}");
     out.stale.join("\n")
+}
+
+/// [`world_activating_over_unchanged`] where `P` and `A` both also ship `shared`, before
+/// `incoming` overwrites `A`'s.
+fn world_sharing(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)]) -> World {
+    let w = world_activating_over_unchanged(template, "current", &[]);
+    for name in ["p".repeat(40).as_str(), A] {
+        for (path, body) in shared {
+            file(&w.cfg.releases.join(name).join(path), body);
+        }
+    }
+    for (path, body) in incoming {
+        file(&w.cfg.releases.join(A).join(path), body);
+    }
+    release_gains(&w, A, &[]);
+    w
+}
+
+fn assert_script_unit_restarts_naming(shared: &[(&str, &str)], incoming: &[(&str, &str)], named: &[&str]) {
+    let (_, restarts) = activate_unchanged(&world_sharing(SCRIPT_UNIT, shared, incoming));
+    assert_eq!(restarts, ["lc-serve.service"], "{incoming:?}");
+    let why = reason_in(SCRIPT_UNIT, |t| world_sharing(t, shared, incoming));
+    for part in named {
+        assert!(why.contains(part), "{incoming:?}: no {part:?} in {why}");
+    }
+}
+
+fn assert_script_unit_left_running(shared: &[(&str, &str)], incoming: &[(&str, &str)]) {
+    let (out, restarts) = activate_unchanged(&world_sharing(SCRIPT_UNIT, shared, incoming));
+    assert!(restarts.is_empty(), "{incoming:?}: {restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"], "{incoming:?}: {out:?}");
 }
 
 fn assert_left_running_on_the_new_unit_file(w: &World, template: &str) {
@@ -2479,12 +2514,175 @@ fn a_script_unit_with_identical_inputs_is_left_running_on_its_new_unit_file() {
 #[test_id(ttoyv1k)]
 #[test]
 fn a_changed_sourced_file_or_script_restarts_the_script_unit_and_names_it() {
-    for (path, body) in [("spira/conf.sh", "A=2\n"), ("spira/x.sh", "#!/bin/sh\nexit 0\n"), ("spira/new/sourced.sh", "B=1\n")] {
+    for (path, body) in [("spira/conf.sh", "A=2\n"), ("spira/x.sh", "#!/bin/sh\nexit 0\n")] {
         let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[(path, body)]));
         assert_eq!(restarts, ["lc-serve.service"], "{path}");
         let why = reason_for_restart(SCRIPT_UNIT, "current", &[(path, body)]);
         assert!(why.contains(path), "{path}: {why}");
     }
+}
+
+#[test_id(ts9nvqw)]
+#[test]
+fn a_rebuilt_binary_behind_a_compat_alias_leaves_the_script_unit_running() {
+    let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[]);
+    for (name, body) in [("p".repeat(40).as_str(), "dwarves v1"), (A, "dwarves v2")] {
+        let rel = w.cfg.releases.join(name);
+        exe(&rel.join("bin/dwarves"), body);
+        std::os::unix::fs::symlink("../bin/dwarves", rel.join("spira/dwarves.sh")).unwrap();
+    }
+    release_gains(&w, A, &[]);
+    let (out, restarts) = activate_unchanged(&w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
+}
+
+#[test_id(t77n1w7)]
+#[test]
+fn a_change_outside_a_scripts_inputs_leaves_the_script_unit_running() {
+    for path in ["spira/sim/Cargo.toml", "spira/new/other.sh"] {
+        assert_script_unit_left_running(&[], &[(path, "#!/bin/sh\n")]);
+    }
+}
+
+#[test_id(tm9oyze)]
+#[test]
+fn a_file_or_directory_a_script_names_beside_itself_is_one_of_its_inputs() {
+    let script = "#!/bin/bash\nHERE=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\npodman run -v \"$HERE/metrics/collector.yaml:/x\" \\\n    -v \"$HERE/metrics/grafana/dashboards\":/d image\n";
+    let shared = [("spira/x.sh", script), ("spira/metrics/collector.yaml", "a: 1\n"), ("spira/metrics/grafana/dashboards/one.json", "{}\n")];
+    assert_script_unit_left_running(&shared, &[]);
+    for path in ["spira/metrics/collector.yaml", "spira/metrics/grafana/dashboards/one.json", "spira/metrics/grafana/dashboards/new/two.json"] {
+        assert_script_unit_restarts_naming(&shared, &[(path, "changed\n")], &[&format!("spira/x.sh is a script and {path} changed")]);
+    }
+}
+
+#[test_id(tsn4hxp)]
+#[test]
+fn inputs_are_followed_through_sourced_files_and_named_scripts() {
+    let shared = [
+        ("spira/x.sh", "#!/bin/sh\n. \"$(dirname \"$0\")/sub/lib.sh\"\n"),
+        ("spira/sub/lib.sh", "_d=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\"$_d/tool.sh\" --go\n"),
+        ("spira/sub/tool.sh", "#!/bin/sh\n. \"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd -P)/deep.sh\"\n"),
+        ("spira/deep.sh", "A=1\n"),
+    ];
+    assert_script_unit_restarts_naming(&shared, &[("spira/deep.sh", "A=2\n")], &["spira/deep.sh changed"]);
+}
+
+#[test_id(t3h8szg)]
+#[test]
+fn a_source_statement_in_a_comment_names_no_input() {
+    let other = ("spira/other.sh", "B=1\n");
+    let changed = [("spira/other.sh", "B=2\n")];
+    let commented = "#!/bin/sh\nHERE=\"$(dirname \"$0\")\"\necho \"don't\" $# ${#HERE} # . \"$HERE/other.sh\"\n# . \"$HERE/other.sh\"\ncat <<'EOF'\nit's text\nEOF\n";
+    assert_script_unit_left_running(&[("spira/x.sh", commented), other], &changed);
+    let live = commented.replace("\n# . ", "\n. ");
+    assert_script_unit_restarts_naming(&[("spira/x.sh", &live), other], &changed, &["spira/other.sh changed"]);
+}
+
+#[test_id(trsl674)]
+#[test]
+fn a_computed_source_compares_the_whole_tree_and_says_why() {
+    let script = "#!/bin/sh\nLIB=named.sh\n. \"$LIB\"\n";
+    let changed = [("spira/foo.sh", "B=2\n")];
+    assert_script_unit_restarts_naming(&[("spira/x.sh", script)], &changed, &["x.sh is a script and cannot resolve what spira/x.sh sources at line 3 (. \"$LIB\"); spira/foo.sh changed"]);
+}
+
+#[test_id(tl712tj)]
+#[test]
+fn a_shellcheck_source_directive_names_the_input_of_a_computed_source() {
+    let script = "#!/bin/sh\nLIB=named.sh\n  # shellcheck source=named.sh\n  . \"$LIB\"\n";
+    let shared = [("spira/x.sh", script), ("spira/named.sh", "B=1\n")];
+    assert_script_unit_left_running(&shared, &[("spira/foo.sh", "B=2\n")]);
+    assert_script_unit_restarts_naming(&shared, &[("spira/named.sh", "B=2\n")], &["spira/named.sh changed"]);
+    let detached = script.replace("  . \"$LIB\"", ":\n  . \"$LIB\"");
+    assert_script_unit_restarts_naming(&[("spira/x.sh", &detached)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 5"]);
+}
+
+#[test_id(t2j8z9j)]
+#[test]
+fn a_sourced_file_generated_from_the_registry_is_judged_by_the_registry_alone() {
+    let generated = ["spira/conf.d.keys.generated.sh", "spira/conf.d.defaults.generated.sh"];
+    let script = "#!/bin/sh\n. \"$(dirname \"$0\")/conf.d.keys.generated.sh\"\n. \"$(dirname \"$0\")/conf.d.defaults.generated.sh\"\n";
+    for path in generated {
+        assert_script_unit_left_running(&[("spira/x.sh", script), (path, "A=1\n")], &[(path, "A=2\n")]);
+    }
+}
+
+#[test_id(tyb8caf)]
+#[test]
+fn the_shipped_metrics_script_reads_its_config_and_mounts_and_nothing_under_sim_or_an_alias() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let inputs = crate::script_inputs::script_inputs(&root, Path::new("spira/metrics-stack.sh")).unwrap();
+    for want in ["metrics-stack.sh", "conf.sh", "conf.d.keys.generated.sh", "metrics/stack.env", "metrics/collector.yaml", "metrics/grafana/provisioning", "metrics/grafana/dashboards"] {
+        assert!(inputs.contains(&Path::new("spira").join(want)), "{want}: {inputs:?}");
+    }
+    assert_names_no_sim_path_or_alias(&root, &inputs);
+}
+
+#[test_id(tdyjan1)]
+#[test]
+fn every_script_a_shipped_service_runs_has_inputs_that_resolve() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    for script in ["spira/loom.sh", "spira/lc-backup.sh", "concierge.sh"] {
+        let inputs = crate::script_inputs::script_inputs(&root, Path::new(script)).unwrap_or_else(|e| panic!("{script}: {e}"));
+        assert!(inputs.contains(Path::new("spira/conf.sh")), "{script}: {inputs:?}");
+        assert_names_no_sim_path_or_alias(&root, &inputs);
+    }
+}
+
+fn assert_names_no_sim_path_or_alias(root: &Path, inputs: &BTreeSet<PathBuf>) {
+    let deps: toml::Table = fs::read_to_string(root.join("spira/deps.toml")).unwrap().parse().unwrap();
+    let aliases: Vec<&str> = deps["compat"].as_array().unwrap().iter().map(|c| c["alias"].as_str().unwrap()).collect();
+    assert!(aliases.contains(&"dwarves.sh"), "{aliases:?}");
+    for input in inputs {
+        let held = |p: &str| Path::new(p).starts_with(input) || input.starts_with(p);
+        assert!(!held("spira/sim"), "{input:?} takes in spira/sim");
+        for alias in &aliases {
+            assert!(!held(&format!("spira/{alias}")), "{input:?} takes in the alias {alias}");
+        }
+    }
+}
+
+#[test_id(t7fnp9h)]
+#[test]
+fn a_file_named_through_the_harness_directory_is_an_input_wherever_the_script_sits() {
+    let shared = [("spira/x.sh", "#!/bin/sh\n. \"$(dirname \"$0\")/sub/lib.sh\"\n"), ("spira/sub/lib.sh", "cat \"$SPIRA_HOME/a.map\" \"${SPIRA_HOME}/b.map\"\n")];
+    for path in ["spira/a.map", "spira/b.map"] {
+        assert_script_unit_restarts_naming(&shared, &[(path, "changed\n")], &[&format!("{path} changed")]);
+    }
+    assert_script_unit_left_running(&shared, &[("spira/sub/a.map", "changed\n")]);
+}
+
+#[test_id(tlozvro)]
+#[test]
+fn a_script_that_cannot_be_read_to_its_end_compares_the_whole_tree_and_says_where() {
+    for open in ["echo 'never closed\n", "echo \"never closed\n", "x=$(never closed\n", "x=${never closed\n", "cat <<EOF\nnever closed\n"] {
+        let script = format!("#!/bin/sh\n{open}");
+        assert_script_unit_restarts_naming(&[("spira/x.sh", &script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh reads at line", "spira/foo.sh changed"]);
+    }
+}
+
+#[test_id(t23zw79)]
+#[test]
+fn a_source_after_a_case_inside_a_substitution_is_still_an_input() {
+    let script = "#!/bin/sh\nx=$(if true; then case $1 in a) echo \"it\";; esac; . \"$LIB\"; fi)\n";
+    assert_script_unit_restarts_naming(&[("spira/x.sh", script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 2 (. \"$LIB\")", "spira/foo.sh changed"]);
+}
+
+#[test_id(t8br5jh)]
+#[test]
+fn a_source_through_a_variable_assigned_two_ways_is_unresolved() {
+    for again in ["D=\"$OTHER\"", "D=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"", "D+=/sub", "local D=elsewhere"] {
+        let script = format!("#!/bin/sh\nD=\"$(dirname \"$0\")\"\n{again}\n. \"$D/named.sh\"\n");
+        assert_script_unit_restarts_naming(&[("spira/x.sh", &script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 4"]);
+    }
+}
+
+#[test_id(t8mvrac)]
+#[test]
+fn a_path_computed_directly_under_the_anchor_names_no_input() {
+    let script = "#!/bin/sh\nHERE=\"$(dirname \"$0\")\"\n\"$HERE/$tool\"\nls \"$HERE\"/*.sh\ncd \"$HERE/..\"\n";
+    assert_script_unit_left_running(&[("spira/x.sh", script)], &[("spira/foo.sh", "B=2\n")]);
 }
 
 #[test_id(txl9dgb)]

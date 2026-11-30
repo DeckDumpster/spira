@@ -85,15 +85,36 @@ impl Command {
 
 /// Every simple command in `src`, nested ones included, in no particular order.
 pub fn parse(src: &[u8]) -> Vec<Command> {
-    let mut lx = Lexer {
-        s: src,
-        i: 0,
-        line: 1,
-        heredocs: Vec::new(),
-        out: Vec::new(),
-    };
+    parse_script(src).commands
+}
+
+/// [`parse`], with what a reader of the whole text needs besides.
+pub struct Script {
+    pub commands: Vec<Command>,
+    /// `src` with its comments removed and continued lines folded; heredoc bodies stay.
+    /// A comment inside backticks stays too.
+    pub code: String,
+    /// The line and kind of the first construct the source ends inside. What was read past
+    /// that line is not to be trusted.
+    pub unterminated: Option<(usize, &'static str)>,
+}
+
+pub fn parse_script(src: &[u8]) -> Script {
+    let mut lx = Lexer::new(src, 1);
     lx.list(false);
-    lx.out
+    lx.end_of_source();
+    let mut code = Vec::with_capacity(src.len());
+    let mut from = 0;
+    for (start, end) in &lx.comments {
+        code.extend_from_slice(&src[from..*start]);
+        from = *end;
+    }
+    code.extend_from_slice(&src[from..]);
+    Script {
+        commands: lx.out,
+        code: String::from_utf8_lossy(&code).replace("\\\n", ""),
+        unterminated: lx.unterminated,
+    }
 }
 
 struct Lexer<'a> {
@@ -102,6 +123,8 @@ struct Lexer<'a> {
     line: usize,
     heredocs: Vec<(Vec<u8>, bool)>,
     out: Vec<Command>,
+    comments: Vec<(usize, usize)>,
+    unterminated: Option<(usize, &'static str)>,
 }
 
 fn is_meta(c: u8) -> bool {
@@ -112,6 +135,36 @@ fn is_meta(c: u8) -> bool {
 }
 
 impl<'a> Lexer<'a> {
+    fn new(s: &'a [u8], line: usize) -> Self {
+        Lexer {
+            s,
+            i: 0,
+            line,
+            heredocs: Vec::new(),
+            out: Vec::new(),
+            comments: Vec::new(),
+            unterminated: None,
+        }
+    }
+
+    fn never_closed(&mut self, line: usize, what: &'static str) {
+        self.unterminated.get_or_insert((line, what));
+    }
+
+    fn end_of_source(&mut self) {
+        if !self.heredocs.is_empty() {
+            self.never_closed(self.line, "a here-document");
+        }
+    }
+
+    fn comment(&mut self) {
+        let start = self.i;
+        while self.i < self.s.len() && self.s[self.i] != b'\n' {
+            self.i += 1;
+        }
+        self.comments.push((start, self.i));
+    }
+
     fn peek(&self, k: usize) -> u8 {
         *self.s.get(self.i + k).unwrap_or(&0)
     }
@@ -127,6 +180,7 @@ impl<'a> Lexer<'a> {
         let mut cmd = Command::default();
         let mut depth = 0usize;
         let mut case_depth = 0usize;
+        let opened = self.line;
         while self.i < self.s.len() {
             let c = self.s[self.i];
             match c {
@@ -141,11 +195,7 @@ impl<'a> Lexer<'a> {
                     self.line += 1;
                     self.read_heredocs();
                 }
-                b'#' => {
-                    while self.i < self.s.len() && self.s[self.i] != b'\n' {
-                        self.i += 1;
-                    }
-                }
+                b'#' => self.comment(),
                 b'&' if self.peek(1) == b'>' => self.redirect(&mut cmd),
                 b';' | b'&' | b'|' => {
                     self.flush(&mut cmd);
@@ -154,6 +204,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'(' if self.i > 0 && self.s[self.i - 1] == b'=' => {
+                    let opened = self.line;
                     self.i += 1;
                     while self.i < self.s.len() && self.s[self.i] != b')' {
                         match self.s[self.i] {
@@ -162,6 +213,7 @@ impl<'a> Lexer<'a> {
                                 self.i += 1;
                             }
                             b' ' | b'\t' => self.i += 1,
+                            b'#' => self.comment(),
                             _ => {
                                 let from = self.i;
                                 self.word();
@@ -170,6 +222,9 @@ impl<'a> Lexer<'a> {
                                 }
                             }
                         }
+                    }
+                    if self.i >= self.s.len() {
+                        self.never_closed(opened, "an array");
                     }
                     self.i += 1;
                 }
@@ -214,10 +269,15 @@ impl<'a> Lexer<'a> {
             }
         }
         self.flush(&mut cmd);
+        if in_paren {
+            self.never_closed(opened, "a substitution");
+        }
     }
 
     fn read_heredocs(&mut self) {
         for (delim, strip) in std::mem::take(&mut self.heredocs) {
+            let opened = self.line;
+            let mut closed = false;
             while self.i < self.s.len() {
                 let start = self.i;
                 while self.i < self.s.len() && self.s[self.i] != b'\n' {
@@ -235,8 +295,12 @@ impl<'a> Lexer<'a> {
                 }
                 let l = l.strip_suffix(b"\r").unwrap_or(l);
                 if l == delim.as_slice() {
+                    closed = true;
                     break;
                 }
+            }
+            if !closed {
+                self.never_closed(opened, "a here-document");
             }
         }
     }
@@ -305,6 +369,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn squote(&mut self) {
+        let opened = self.line;
         self.i += 1;
         while self.i < self.s.len() && self.s[self.i] != b'\'' {
             if self.s[self.i] == b'\n' {
@@ -312,10 +377,14 @@ impl<'a> Lexer<'a> {
             }
             self.i += 1;
         }
+        if self.i >= self.s.len() {
+            self.never_closed(opened, "a single quote");
+        }
         self.i += 1;
     }
 
     fn dquote(&mut self, vars: &mut Vec<String>) {
+        let opened = self.line;
         self.i += 1;
         while self.i < self.s.len() {
             match self.s[self.i] {
@@ -338,12 +407,14 @@ impl<'a> Lexer<'a> {
                 _ => self.i += 1,
             }
         }
+        self.never_closed(opened, "a double quote");
     }
 
     fn dollar(&mut self, vars: &mut Vec<String>, in_dq: bool) {
         match self.peek(1) {
             b'\'' if !in_dq => {
                 // $'…' — backslash escapes, including \'
+                let opened = self.line;
                 self.i += 2;
                 while self.i < self.s.len() && self.s[self.i] != b'\'' {
                     if self.s[self.i] == b'\\' {
@@ -354,10 +425,14 @@ impl<'a> Lexer<'a> {
                     }
                     self.i += 1;
                 }
+                if self.i >= self.s.len() {
+                    self.never_closed(opened, "a single quote");
+                }
                 self.i += 1;
             }
             b'(' if self.peek(2) == b'(' => {
                 // $(( arithmetic ))
+                let opened = self.line;
                 self.i += 3;
                 let mut depth = 2usize;
                 while self.i < self.s.len() && depth > 0 {
@@ -368,6 +443,9 @@ impl<'a> Lexer<'a> {
                         _ => {}
                     }
                     self.i += 1;
+                }
+                if depth > 0 {
+                    self.never_closed(opened, "an arithmetic expression");
                 }
             }
             b'(' => {
@@ -394,6 +472,7 @@ impl<'a> Lexer<'a> {
     /// `${…}` after the `${`: the parameter's name, then its operator text, which may itself
     /// expand parameters and contain quotes and substitutions.
     fn param(&mut self, vars: &mut Vec<String>, in_dq: bool) {
+        let opened = self.line;
         if matches!(self.peek(0), b'#' | b'!') && self.peek(1) != b'}' {
             self.i += 1;
         }
@@ -422,6 +501,7 @@ impl<'a> Lexer<'a> {
                 _ => self.i += 1,
             }
         }
+        self.never_closed(opened, "a parameter expansion");
     }
 
     /// `` `…` ``: the content, unescaped, lexed on its own from the current line.
@@ -442,16 +522,17 @@ impl<'a> Lexer<'a> {
             inner.push(c);
             self.i += 1;
         }
+        if self.i >= self.s.len() {
+            self.never_closed(line, "a backtick");
+        }
         self.i += 1;
-        let mut sub = Lexer {
-            s: &inner,
-            i: 0,
-            line,
-            heredocs: Vec::new(),
-            out: Vec::new(),
-        };
+        let mut sub = Lexer::new(&inner, line);
         sub.list(false);
+        sub.end_of_source();
         self.out.extend(sub.out);
+        if let Some((line, what)) = sub.unterminated {
+            self.never_closed(line, what);
+        }
     }
 }
 
@@ -593,5 +674,36 @@ mod tests {
         find(&cs, "jq");
         let awk = find(&cs, "awk");
         assert_eq!(awk.words[0].line, 2);
+    }
+
+    #[test_id(tgkrjhd)]
+    #[test]
+    fn the_code_view_drops_comments_folds_lines_and_keeps_heredoc_bodies() {
+        let src = b"a x \\\ny # gone\nP=(one # also gone's\n two)\necho a#b ${#x}\ncat <<E\n# kept\nE\n";
+        let script = parse_script(src);
+        assert_eq!(script.code, "a x y \nP=(one \n two)\necho a#b ${#x}\ncat <<E\n# kept\nE\n");
+        assert_eq!(script.unterminated, None);
+    }
+
+    #[test_id(t2gev7q)]
+    #[test]
+    fn a_source_ending_inside_a_construct_names_its_opening_line() {
+        for (src, what) in [
+            ("'x\n\n", "a single quote"),
+            ("$'x\n\n", "a single quote"),
+            ("\"x\n\n", "a double quote"),
+            ("a $(x\n\n", "a substitution"),
+            ("a ${x\n\n", "a parameter expansion"),
+            ("a $((x\n\n", "an arithmetic expression"),
+            ("a `x\n\n", "a backtick"),
+            ("a=(x\n\n", "an array"),
+        ] {
+            let found = parse_script(format!(":\n{src}").as_bytes()).unterminated;
+            assert_eq!(found, Some((2, what)), "{src:?}");
+        }
+        for src in ["cat <<E\nx\n", "cat <<E"] {
+            let found = parse_script(src.as_bytes()).unterminated;
+            assert_eq!(found.map(|(_, what)| what), Some("a here-document"), "{src:?}");
+        }
     }
 }

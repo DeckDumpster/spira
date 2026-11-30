@@ -44,7 +44,7 @@ path = "tests/git_errors.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "bead/integration", "spira-pub/integration"]
+integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "bead/integration", "spira-pub/integration", "spira-lint/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 sha2 = "0.10"
@@ -58,6 +58,7 @@ spira-otel = { path = "../spira-otel" }
 state-store = { path = "../state-store" }
 runtime = { path = "../runtime" }
 spira-pub = { path = "../spira-pub" }
+spira-lint = { path = "../spira-lint" }
 
 [dev-dependencies]
 bead = { path = "../bead" }

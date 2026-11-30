@@ -84,7 +84,9 @@ non-blank character is `#`.
   `<(…)`, `${…}`, `$((…))`, redirections, and heredocs, whose bodies are data and are
   skipped. For each command it yields the words (the raw text, the start line, and the
   parameters the word itself expands, excluding nested substitutions) and the redirections.
-  Nested substitutions yield their own commands.
+  Nested substitutions yield their own commands. `parse_script` also gives the source with
+  comments removed and continued lines folded, and names the first construct the source ends
+  inside; `release::script_inputs` reads scripts through it.
 - `lex::rust`: classifies every byte of a Rust source as code, comment or literal. It
   handles `//`, nested `/* */`, strings, raw strings with any number of `#`, byte strings,
   and char literals as distinct from lifetimes.
