@@ -353,3 +353,40 @@ fn a_shed_the_host_has_recovered_from_is_planned_back_by_the_selector() {
     assert_eq!(restores, ["restore-gate-slot"], "{:?}", rec.steps);
     drop(p);
 }
+
+/// The knobs a first pass would initialise, so the head moves only for what a pass publishes.
+fn seed_knobs(w: &World) {
+    for (action, v) in [(host::SHED_SLOT, 2), (host::RESTORE_SLOT, 2), (host::REAP_SCRATCH, 0), (host::REAP_TARGETS, 0)] {
+        let knob = reconciler_engine::select::knob_key("Host/host", action);
+        w.r.ok(&["intent", "knob-init", &knob, "--actor", host::OWNER, "--json", &v.to_string()], None);
+    }
+}
+
+#[test_id(tyflc46)]
+#[test]
+fn a_sample_inside_each_resolution_reads_as_the_stored_one_and_commits_nothing_at_the_keepalive() {
+    let w = world(2, 0, 0);
+    seed_knobs(&w);
+    let head = w.r.head();
+    assert!(w.run(&calm()).unwrap().published);
+    w.r.clock.advance(hs::KEEPALIVE_SECS * 1000);
+    let noisy = Sample { io: Some(3.3), root: Some(0.901), ..calm() };
+    w.run(&noisy).unwrap();
+    assert_eq!(w.r.head(), head + 1, "the store's head moved once");
+    let st = w.section()["status"].clone();
+    assert_eq!((st[host::IO]["value"].as_f64(), st[host::ROOT]["value"].as_f64()), (Some(3.0), Some(0.9)), "{st}");
+}
+
+#[test_id(t3wknm7)]
+#[test]
+fn a_sample_that_moves_past_its_resolution_is_written_at_once_and_flips_the_condition_it_crosses() {
+    let w = world(2, 0, 0);
+    let under = Sample { io: Some(39.5), ..calm() };
+    w.run(&under).unwrap();
+    assert_eq!(condition(&w.section(), host::IO_PRESSURE), "False");
+    w.r.clock.advance(MIN);
+    assert!(w.run(&Sample { io: Some(40.5), ..calm() }).unwrap().published);
+    let s = w.section();
+    assert_eq!(s["status"][host::IO]["value"], 40.5);
+    assert_eq!(condition(&s, host::IO_PRESSURE), "True");
+}
