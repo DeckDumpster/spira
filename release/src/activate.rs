@@ -1609,13 +1609,13 @@ mod handover_tests {
         let rel = releases.join(SHA);
         fs::create_dir_all(rel.join("bin")).unwrap();
         if with_bin {
-            testkit::write_exe(rel.join("bin/release"), "#!/bin/sh\n");
+            fs::write(rel.join("bin/release"), "").unwrap();
         }
         let m = crate::manifest::Manifest { commit: SHA.into(), built: None, repo: None, entries: crate::manifest::Manifest::scan(&rel).unwrap() };
         fs::write(rel.join("MANIFEST"), m.render()).unwrap();
         assert_eq!(verify::check_files(&rel, SHA), Vec::<String>::new());
         let me = dir.join("caller");
-        testkit::write_exe(&me, "#!/bin/sh\n");
+        fs::write(&me, "").unwrap();
         (dir, releases, me)
     }
 

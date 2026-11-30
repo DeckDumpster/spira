@@ -412,15 +412,13 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         let tb = rest.first().ok_or_else(|| usage("install-tarball takes 1 argument(s)".into()))?;
         _home = ensure_install_env(&env, Path::new(tb), a.answers.as_deref()).map_err(fail)?;
     }
-    if matches!(cmd.as_str(), "verify" | "activate") {
-        let releases = env.get("SPIRA_TOML").filter(|s| !s.is_empty()).and_then(|spec| release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref()).ok().flatten());
-        if let (Some(releases), Ok(me)) = (releases, std::env::current_exe()) {
-            if let Some(target) = activate::handover_target(cmd, rest, &releases, &me).map_err(fail)? {
-                use std::os::unix::process::CommandExt;
-                // batch-job: exec replaces this process with the delegate release's own binary
-                let e = std::process::Command::new(&target).args(argv).exec();
-                return Err(fail(format!("cannot exec {}: {e}", target.display())));
-            }
+    let releases = env.get("SPIRA_TOML").filter(|s| !s.is_empty()).and_then(|spec| release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref()).ok().flatten());
+    if let (Some(releases), Ok(me)) = (releases, std::env::current_exe()) {
+        if let Some(target) = activate::handover_target(cmd, rest, &releases, &me).map_err(fail)? {
+            use std::os::unix::process::CommandExt;
+            // batch-job: exec replaces this process with the delegate release's own binary
+            let e = std::process::Command::new(&target).args(argv).exec();
+            return Err(fail(format!("cannot exec {}: {e}", target.display())));
         }
     }
     let cfg = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
