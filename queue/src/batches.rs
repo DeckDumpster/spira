@@ -332,6 +332,7 @@ pub mod mem {
                 mono: Arc::new(MonotonicClock::new()),
                 wall: Arc::new(MonotonicClock::new()),
                 watch_slice: None,
+                watch_page: state_store::WATCH_PAGE,
             };
             MemDoor {
                 store: Contract::open(MemBackend::new(), ports, Config { min_lock_ttl_ms: 1 })
