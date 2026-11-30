@@ -122,13 +122,15 @@ fn on_a_pty(b: &Fresh, replies: &[(&str, &str)]) -> String {
     let size = libc::winsize { ws_row: 50, ws_col: 160, ws_xpixel: 0, ws_ypixel: 0 };
     assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &size) }, 0);
     let dup = |fd| Stdio::from(unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) });
+    let dir = |name: &str| b.dir.path().join(name).display().to_string();
+    let (prod, dolt) = (dir("prod"), dir("dolt"));
     // Every other trap key is answered, so only the keys under test prompt.
     let others = [
-        ("CONFIGURE_PROD", "/srv/prod"),
+        ("CONFIGURE_PROD", prod.as_str()),
         ("CONFIGURE_MAX_DWARVES", "3"),
         ("CONFIGURE_MAX_LIVE_DWARVES", "5"),
         ("CONFIGURE_LOOM_ADDR", "127.0.0.1:7301"),
-        ("CONFIGURE_DOLT_DATA", "/srv/dolt"),
+        ("CONFIGURE_DOLT_DATA", dolt.as_str()),
     ];
     let mut c = in_box(b, "bash", &others);
     c.args(["-c", r#"bash "$0"; echo "exit=$?""#]).arg(script()).stdin(dup(slave)).stdout(dup(slave)).stderr(dup(slave));
