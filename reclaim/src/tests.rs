@@ -158,3 +158,100 @@ fn git_backlog_names_the_path_it_cannot_read() {
     let err = git_backlog(&t.path().join("broken")).unwrap_err();
     assert!(err.contains("objects/01"), "{err}");
 }
+
+/// 3 KiB of numbered 64-byte lines.
+fn log_of_3_kib(path: &Path) -> String {
+    let text: String = (0..48).map(|i| format!("line {i:02} {}\n", "x".repeat(55))).collect();
+    assert_eq!(text.len(), 3072);
+    fs::write(path, &text).unwrap();
+    text
+}
+
+fn copy_of(log: &Path, n: u64) -> PathBuf {
+    PathBuf::from(format!("{}.{n}", log.display()))
+}
+
+#[test_id(tll88b0)]
+#[test]
+fn a_log_over_its_cap_keeps_the_newest_whole_lines_and_empties_the_live_file() {
+    let t = testkit::TempDir::new("reclaim-cap");
+    let log = t.path().join("a.log");
+    let text = log_of_3_kib(&log);
+    // 1000 bytes is not a multiple of the line length, so the window opens mid-line.
+    let out = cap_log(&log, 1000, 2).unwrap();
+    assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+    let kept = fs::read_to_string(copy_of(&log, 1)).unwrap();
+    assert!(kept.len() <= 1000 && !kept.is_empty(), "{}", kept.len());
+    assert!(kept.starts_with("line ") && text.ends_with(&kept), "{kept:?}");
+    assert_eq!(out, CapOutcome::Capped { kept: kept.len() as u64, dropped: 3072 - kept.len() as u64 });
+}
+
+#[test_id(tqp4aut)]
+#[test]
+fn a_writer_that_held_the_log_open_keeps_appending_with_no_hole() {
+    use std::io::Write;
+    let t = testkit::TempDir::new("reclaim-cap-writer");
+    let log = t.path().join("a.log");
+    log_of_3_kib(&log);
+    let mut writer = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    cap_log(&log, 1024, 2).unwrap();
+    writer.write_all(b"after the cap\n").unwrap();
+    assert_eq!(fs::read(&log).unwrap(), b"after the cap\n");
+}
+
+#[test_id(tsv2f0v)]
+#[test]
+fn older_copies_shift_up_and_none_is_kept_past_the_keep_count() {
+    let t = testkit::TempDir::new("reclaim-cap-keep");
+    let log = t.path().join("a.log");
+    let round = |tag: &str| {
+        fs::write(&log, format!("{}\n{tag}\n", "x".repeat(2048))).unwrap();
+        cap_log(&log, 1024, 2).unwrap();
+    };
+    let copy = |n| fs::read_to_string(copy_of(&log, n)).ok();
+    round("first");
+    round("second");
+    assert_eq!((copy(1).as_deref(), copy(2).as_deref()), (Some("second\n"), Some("first\n")));
+    round("third");
+    assert_eq!((copy(1).as_deref(), copy(2).as_deref(), copy(3)), (Some("third\n"), Some("second\n"), None));
+}
+
+#[test_id(tdkrymc)]
+#[test]
+fn a_log_within_its_cap_is_left_alone() {
+    let t = testkit::TempDir::new("reclaim-cap-under");
+    let log = t.path().join("a.log");
+    let text = log_of_3_kib(&log);
+    assert_eq!(cap_log(&log, 3072, 2).unwrap(), CapOutcome::Within { bytes: 3072 });
+    assert_eq!(fs::read_to_string(&log).unwrap(), text);
+    assert!(!copy_of(&log, 1).exists());
+}
+
+#[test_id(t1wh3kc)]
+#[test]
+fn a_symlink_where_a_log_should_be_is_refused_and_its_target_left_whole() {
+    let t = testkit::TempDir::new("reclaim-cap-link");
+    let target = t.path().join("elsewhere");
+    log_of_3_kib(&target);
+    let log = t.path().join("a.log");
+    std::os::unix::fs::symlink(&target, &log).unwrap();
+    assert!(cap_log(&log, 1024, 2).is_err());
+    assert_eq!(fs::metadata(&target).unwrap().len(), 3072);
+}
+
+#[test_id(t9lrcqv)]
+#[test]
+fn the_log_targets_are_the_units_appends_directly_under_the_run_dir() {
+    let t = testkit::TempDir::new("reclaim-cap-units");
+    let (units, run) = (t.path().join("units"), t.path().join("run"));
+    fs::create_dir_all(&units).unwrap();
+    let run_s = run.display();
+    let unit = format!("[Service]\nStandardOutput=append:{run_s}/a.log\nStandardError=append:{run_s}/a.log\n");
+    fs::write(units.join("a.service"), unit).unwrap();
+    let others = format!("[Service]\nStandardOutput=append:{run_s}/watchd/x.log\nStandardError=append:{}/outside.log\n", t.path().display());
+    fs::write(units.join("b.service"), others).unwrap();
+    fs::write(units.join("c.service"), format!("[Service]\nStandardOutput=journal\nStandardError=file:{run_s}/f.log\n")).unwrap();
+    fs::write(units.join("d.timer"), format!("StandardOutput=append:{run_s}/timer.log\n")).unwrap();
+    fs::write(units.join("e.service"), format!("[Service]\nStandardError=append:{run_s}/e.err\n")).unwrap();
+    assert_eq!(unit_log_targets(&units, &run), [run.join("a.log"), run.join("e.err")]);
+}
