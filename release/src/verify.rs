@@ -1,5 +1,6 @@
 //! `release verify <sha>` (DESIGN.md "verify"). Reports every failure, not just the first.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use crate::config::Config;
 use crate::deps_check::{self, SpiraEnv};
@@ -89,7 +90,7 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
                             return Ok(problems);
                         }
                     };
-                    let res = cmd.output();
+                    let res = cmd.counted().output();
                     if let Some(d) = scratch {
                         let _ = std::fs::remove_dir_all(d);
                     }

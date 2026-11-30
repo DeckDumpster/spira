@@ -207,9 +207,10 @@ fn within(deadline: Duration, send: impl FnOnce(&Claim) -> Result<(), String> + 
     let claim = Claim::default();
     let senders = claim.clone();
     let (tx, rx) = mpsc::channel();
+    let tally = ports::tally::tally();
     std::thread::Builder::new()
         .name("heimdall-page".into())
-        .spawn(move || drop(tx.send(send(&senders))))
+        .spawn(move || drop(tx.send(ports::in_tally(tally, || send(&senders)))))
         .map_err(|e| format!("cannot start the send: {e}"))?;
     rx.recv_timeout(deadline).unwrap_or_else(|_| {
         // Taken here, the send can no longer deliver. Held by the send, its write is under way.
@@ -221,6 +222,19 @@ fn within(deadline: Duration, send: impl FnOnce(&Claim) -> Result<(), String> + 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tdo514h)]
+    #[test]
+    fn a_program_the_pages_thread_starts_is_charged_to_the_caller() {
+        let ((), got) = ports::counting(|| {
+            within(Duration::from_secs(30), |_| {
+                ports::count_start("page-program".as_ref());
+                Ok(())
+            })
+            .unwrap()
+        });
+        assert_eq!(got.get("page-program"), Some(&1));
+    }
 
         #[test_id(tocoage)]
         #[test]

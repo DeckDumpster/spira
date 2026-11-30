@@ -16,7 +16,78 @@ pub fn started() -> u64 {
 }
 
 /// Programs started per file name, shared by the thread that opened it and any thread it was carried to.
-pub type Tally = Arc<Mutex<BTreeMap<String, u64>>>;
+#[derive(Clone, Default)]
+pub struct Tally {
+    held: Arc<Mutex<Held>>,
+    /// The task and effect a start stays with once the tally is closed.
+    owner: Option<Arc<(String, String)>>,
+}
+
+/// `None` once closed.
+struct Held(Option<BTreeMap<String, u64>>);
+
+impl Default for Held {
+    fn default() -> Held {
+        Held(Some(BTreeMap::new()))
+    }
+}
+
+impl Tally {
+    /// The tally of one effect run.
+    pub fn for_effect(task: &str, effect: &str) -> Tally {
+        Tally { owner: Some(Arc::new((task.to_string(), effect.to_string()))), ..Tally::default() }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Option<BTreeMap<String, u64>>) -> T) -> T {
+        f(&mut self.held.lock().unwrap_or_else(|e| e.into_inner()).0)
+    }
+
+    /// The counts, once: what a straggling thread starts afterwards is held as untallied.
+    pub fn close(&self) -> BTreeMap<String, u64> {
+        self.with(|c| c.take()).unwrap_or_default()
+    }
+
+    /// The counts so far; the tally stays open.
+    pub fn drain(&self) -> BTreeMap<String, u64> {
+        self.with(|c| c.as_mut().map(std::mem::take)).unwrap_or_default()
+    }
+
+    /// Counts `n` starts of `program`, as untallied when the tally is closed.
+    pub fn add(&self, program: &str, n: u64) {
+        let taken = self.with(|c| c.as_mut().map(|held| *held.entry(program.to_string()).or_insert(0) += n).is_some());
+        if !taken {
+            hold_untallied(self.owner.as_deref(), program, n);
+        }
+    }
+}
+
+/// Starts no tally took, per (task, effect, program). With no effect to name, the task is the
+/// starting thread's name and the effect is empty.
+pub type Untallied = BTreeMap<(String, String, String), u64>;
+
+static UNTALLIED: Mutex<Untallied> = Mutex::new(BTreeMap::new());
+
+fn hold_untallied(owner: Option<&(String, String)>, program: &str, n: u64) {
+    let (task, effect) = owner.cloned().unwrap_or_else(|| (std::thread::current().name().unwrap_or("unnamed").to_string(), String::new()));
+    *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()).entry((task, effect, program.to_string())).or_insert(0) += n;
+}
+
+/// Takes the starts no tally has taken since the last call.
+pub fn take_untallied() -> Untallied {
+    std::mem::take(&mut *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// For a spawn path of its own: counts the command's program. Call it where the program starts.
+pub trait Counted {
+    fn counted(&mut self) -> &mut Self;
+}
+
+impl Counted for std::process::Command {
+    fn counted(&mut self) -> &mut Self {
+        count_start(self.get_program());
+        self
+    }
+}
 
 thread_local! {
     static TALLY: RefCell<Option<Tally>> = const { RefCell::new(None) };
@@ -27,8 +98,7 @@ thread_local! {
 pub fn counting<T>(f: impl FnOnce() -> T) -> (T, BTreeMap<String, u64>) {
     let mine = Tally::default();
     let out = in_tally(Some(mine.clone()), f);
-    let counted = std::mem::take(&mut *mine.lock().unwrap_or_else(|e| e.into_inner()));
-    (out, counted)
+    (out, mine.close())
 }
 
 /// The tally this thread adds to, to hand to a thread it spawns.
@@ -52,9 +122,10 @@ pub fn in_tally<T>(t: Option<Tally>, f: impl FnOnce() -> T) -> T {
 /// Every spawn path calls this once per program it starts.
 pub fn count_start(program: &OsStr) {
     STARTED.fetch_add(1, Ordering::Relaxed);
-    if let Some(t) = tally() {
-        let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
-        *t.lock().unwrap_or_else(|e| e.into_inner()).entry(name).or_insert(0) += 1;
+    let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
+    match tally() {
+        Some(t) => t.add(&name, 1),
+        None => hold_untallied(None, &name, 1),
     }
 }
 

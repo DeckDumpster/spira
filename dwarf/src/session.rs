@@ -7,6 +7,7 @@
 //! session runs in a group of its own; a trip signals THAT group and records the signal on
 //! `Stop`, and the main thread goes straight to teardown with rc 143 — the same outcome.
 
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -127,7 +128,7 @@ impl Launcher for RealLauncher {
         let Ok(err) = out.try_clone() else { return 1 };
         let mut cmd = std::process::Command::new(&spec.prog);
         cmd.args(&spec.args).env_clear().envs(spec.env.iter()).current_dir(&spec.cwd).stdin(stdin).stdout(out).stderr(err).process_group(0);
-        let mut child = match cmd.spawn() {
+        let mut child = match cmd.counted().spawn() {
             Ok(c) => c,
             Err(e) => {
                 if let Ok(mut f) = OpenOptions::new().append(true).open(&spec.log) {

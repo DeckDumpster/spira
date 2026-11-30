@@ -2,6 +2,7 @@
 //! one `?` field, never the pass itself: systemd kills a pass that outruns its start timeout
 //! and the detector is gone exactly when the box is loaded.
 
+use spira_config::bounded::Counted as _;
 use ports::Keep;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -82,7 +83,7 @@ pub fn output_within(label: &str, cmd: &mut Command, within: Duration) -> io::Re
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .spawn()?;
+        .counted().spawn()?;
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
     let drains = ports::drain("watchtower-stdout", out, Keep::All)

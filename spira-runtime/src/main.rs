@@ -104,7 +104,7 @@ async fn serve(settings: Settings, notifier: Arc<Notifier>, marker: Arc<FileMark
     let cap_mb: u64 = spira_config::process::cfg_parse("SPIRA_RUNTIME_LOG_CAP_MB")?;
     let keep: usize = spira_config::process::cfg_parse("SPIRA_RUNTIME_LOG_KEEP")?;
     let logs = spira_otel::logs::LogSink::new(settings.otel_dir(), "spira-runtime").capped(cap_mb.max(1).saturating_mul(1 << 20), keep);
-    let sink = Arc::new(OtlpSink::with_metrics(logs, LOG_QUEUE, metrics, debug));
+    let sink = Arc::new(OtlpSink::production(logs, LOG_QUEUE, metrics, debug));
     let journal = Arc::new(SocketJournal::new(settings.lc_socket.clone(), spira_otel::vlogs::Shipper::start(&settings.victorialogs_url)));
     let clock = Arc::new(WallClock);
     let board = Arc::new(runtime::engine::StatusBoard::default());

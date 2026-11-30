@@ -3,6 +3,7 @@
 //! `file#function` narrowing, which only ever removes suites and so falls back to keeping
 //! them.
 
+use spira_config::bounded::Counted as _;
 use crate::corpus::Corpus;
 use crate::select::{self, Buckets, Change, Fail, Options, Selection};
 use crate::{refuse, Refusal};
@@ -31,7 +32,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         .arg("-C")
         .arg(repo)
         .args(args)
-        .output()
+        .counted().output()
         .map_err(|e| format!("git: {e}"))?;
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr);

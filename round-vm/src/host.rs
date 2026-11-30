@@ -2,6 +2,7 @@
 //! under a home of its own so the build target stays warm between rounds. One host round at a
 //! time, held by a kernel lock that dies with its holder; anything else goes to the spill provider.
 
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
@@ -136,7 +137,7 @@ pub fn reclaim(home: &Path) {
         let Ok(meta) = path.symlink_metadata() else { continue };
         let bytes = crate::run::tree_bytes(&path, meta.dev());
         let removed = fs::remove_dir_all(&path).or_else(|first| {
-            let made_writable = command("chmod").arg("-R").arg("u+rwX").arg(&path).status().is_ok_and(|s| s.success());
+            let made_writable = command("chmod").arg("-R").arg("u+rwX").arg(&path).counted().status().is_ok_and(|s| s.success());
             if made_writable { fs::remove_dir_all(&path) } else { Err(first) }
         });
         match removed {
@@ -244,7 +245,7 @@ impl LocalRemote {
         let file = self.home.join(ENTRY_CID_FILE);
         let Ok(cid) = fs::read_to_string(&file) else { return };
         if !cid.trim().is_empty() {
-            match self.shell(&entry_removal(cid.trim())).stdin(Stdio::null()).output() {
+            match self.shell(&entry_removal(cid.trim())).stdin(Stdio::null()).counted().output() {
                 Ok(o) if o.status.success() => {}
                 Ok(o) => eprintln!("round-vm: could not remove the entry's container {}: {}", cid.trim(), String::from_utf8_lossy(&o.stderr).trim()),
                 Err(e) => eprintln!("round-vm: could not remove the entry's container {}: {e}", cid.trim()),
@@ -255,7 +256,7 @@ impl LocalRemote {
 
     fn start_pass(&self, mut cmd: std::process::Command) -> std::io::Result<std::process::Child> {
         self.stop_pass();
-        let child = cmd.process_group(0).spawn()?;
+        let child = cmd.process_group(0).counted().spawn()?;
         let id = child.id();
         let line = format!("{id} {} {}\n", proc_start(id as i32).unwrap_or_default(), std::process::id());
         let _ = fs::write(self.group_file(), line);
@@ -278,7 +279,7 @@ impl LocalRemote {
 
     fn copy_dir(from: &Path, to: &Path, within: Option<Duration>) -> Result<(), String> {
         fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        let st = command_within("cp", within).arg("-a").arg(format!("{}/.", from.display())).arg(to).stdin(Stdio::null()).output().map_err(|e| format!("cp: {e}"))?;
+        let st = command_within("cp", within).arg("-a").arg(format!("{}/.", from.display())).arg(to).stdin(Stdio::null()).counted().output().map_err(|e| format!("cp: {e}"))?;
         if st.status.success() {
             Ok(())
         } else {
@@ -358,7 +359,7 @@ impl Remote for LocalRemote {
     }
 
     fn run_attr(&self, _addr: &str, job: &crate::spool::AttrJob) -> Result<i32, String> {
-        let mut child = self.shell(&crate::spool::attr_command(job)).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(|e| format!("bash: {e}"))?;
+        let mut child = self.shell(&crate::spool::attr_command(job)).stdin(Stdio::piped()).stdout(Stdio::null()).counted().spawn().map_err(|e| format!("bash: {e}"))?;
         feed_script(&mut child, crate::spool::REMOTE_ATTR_SCRIPT.as_bytes()).map_err(|e| format!("stdin: {e}"))?;
         Ok(child.wait().map_err(|e| format!("bash: {e}"))?.code().unwrap_or(255))
     }

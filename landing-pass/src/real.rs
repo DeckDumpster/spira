@@ -1,6 +1,7 @@
 //! Production implementations of the ports: bd, git, the lib.sh seam, the harness
 //! programs, /proc and the clock.
 
+use spira_config::bounded::Counted as _;
 use crate::model::{BeadRow, IncidentFiling, LandMode, Rebase, Recut, RepoRow, Settings};
 use crate::ports::{Beads, Clock, Git, Lib, Procs, Tools};
 use crate::report::Reporter;
@@ -44,7 +45,7 @@ impl<'a> SeamRunner<'a> {
                 return (-1, String::new());
             }
         };
-        let mut child = match c.spawn() {
+        let mut child = match c.counted().spawn() {
             Ok(ch) => ch,
             Err(e) => {
                 self.out.log(&format!("landing: the lib.sh seam could not start ({e})"));
@@ -846,7 +847,7 @@ fn unanswered() {
 
 fn git_ok(mut c: std::process::Command) -> bool {
     c.stdout(Stdio::null()).stderr(Stdio::null());
-    let status = c.status().ok().and_then(|s| s.code());
+    let status = c.counted().status().ok().and_then(|s| s.code());
     if status.is_none() {
         unanswered();
     }
@@ -1089,7 +1090,7 @@ impl GatePool {
             return ticket;
         };
         c.stdout(Stdio::from(w)).stderr(Stdio::from(w2)).stdin(Stdio::null());
-        let mut child = match c.spawn() {
+        let mut child = match c.counted().spawn() {
             Ok(ch) => ch,
             Err(e) => {
                 fail(e.to_string());
@@ -1170,7 +1171,7 @@ fn combined(c: std::process::Command) -> (i32, String) {
         Err(_) => return (-1, String::new()),
     };
     c.stdout(Stdio::from(w)).stderr(Stdio::from(w2)).stdin(Stdio::null());
-    let mut child = match c.spawn() {
+    let mut child = match c.counted().spawn() {
         Ok(ch) => ch,
         Err(e) => return (-1, e.to_string()),
     };
@@ -1295,7 +1296,7 @@ impl Tools for RealTools {
         let mut c = command("forge");
         c.arg("pr-create").arg(repo).arg(head).arg(base).arg(title);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = c.spawn().ok()?;
+        let mut child = c.counted().spawn().ok()?;
         if let Some(mut si) = child.stdin.take() {
             use std::io::Write;
             let _ = si.write_all(body.as_bytes());

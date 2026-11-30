@@ -1,6 +1,7 @@
 //! The git operations the release producer needs, behind a trait so activation's hotfix
 //! rule is tested without a repository.
 
+use spira_config::bounded::Counted as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -72,11 +73,11 @@ impl Git for RealGit {
             .arg(repo)
             .args(["archive", "--format=tar", sha])
             .stdout(Stdio::piped())
-            .spawn()
+            .counted().spawn()
             .map_err(|e| format!("cannot run git archive: {e}"))?;
         let stdout = git.stdout.take().ok_or("git archive: no stdout")?;
         // batch-job: tar runs for as long as its work does
-        let tar = Command::new("tar").arg("-x").arg("-C").arg(into).stdin(stdout).status();
+        let tar = Command::new("tar").arg("-x").arg("-C").arg(into).stdin(stdout).counted().status();
         let g = git.wait().map_err(|e| format!("git archive: {e}"))?;
         let t = tar.map_err(|e| format!("cannot run tar: {e}"))?;
         if !g.success() {

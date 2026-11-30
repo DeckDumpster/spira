@@ -3,6 +3,7 @@
 //! A path is the run's own only if it was clean or differently-dirty before the agent started
 //! and dirty now: whatever was already dirty belongs to someone else and is never staged.
 
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -47,7 +48,7 @@ fn run_git(g: &Git, dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<St
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let mut child = c.counted().spawn().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
         let _ = si.write_all(text.as_bytes());
     }
@@ -148,7 +149,7 @@ fn passes_schema(dir: &Path, path: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .counted().status()
         .map(|s| s.success())
         .unwrap_or(false)
 }

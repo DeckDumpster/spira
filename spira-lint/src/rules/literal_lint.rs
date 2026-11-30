@@ -2,6 +2,7 @@
 //! Contract: DESIGN.md. Ported from `spira/literal-lint.sh` (deleted).
 
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use regex::bytes::Regex;
 
@@ -95,7 +96,7 @@ fn run_schema(schema: &std::path::Path, args: &[&str], extra_env: &[(&str, &str)
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-    let out = cmd.output().ok()?;
+    let out = cmd.counted().output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

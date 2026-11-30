@@ -1,6 +1,7 @@
 //! `round-vm run` (DESIGN.md §2.2): mirror → acquire → batch on the VM → pull results,
 //! telemetry and binaries → manifest → install by tree sha → release.
 
+use spira_config::bounded::Counted as _;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1574,7 +1575,7 @@ impl SshRemote {
 
     fn pull_with(&self, addr: &str, remote_path: &str, local: &Path, within: Option<Duration>) -> Result<(), PullError> {
         fs::create_dir_all(local).map_err(|e| format!("{}: {e}", local.display()))?;
-        let st = self.pull_command(addr, remote_path, local, within).output().map_err(|e| format!("rsync: {e}"))?;
+        let st = self.pull_command(addr, remote_path, local, within).counted().output().map_err(|e| format!("rsync: {e}"))?;
         if st.status.success() {
             Ok(())
         } else {
@@ -1601,7 +1602,7 @@ impl Remote for SshRemote {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false)
     }
@@ -1614,7 +1615,7 @@ impl Remote for SshRemote {
             .arg(format!("{}@{addr}", self.user))
             .arg(remote_command(job))
             .stdin(Stdio::piped())
-            .spawn()
+            .counted().spawn()
             .map_err(|e| format!("ssh: {e}"))?;
         crate::procs::feed_script(&mut child, if job.ci_entry.is_some() { FOREIGN_SCRIPT } else { REMOTE_SCRIPT }.as_bytes()).map_err(|e| format!("ssh stdin: {e}"))?;
         loop {
@@ -1638,7 +1639,7 @@ impl Remote for SshRemote {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false)
     }
@@ -1649,7 +1650,7 @@ impl Remote for SshRemote {
             .arg(format!("{}@{addr}", self.user))
             .arg(BOOT_LOG_COMMAND)
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .map_err(|e| format!("ssh: {e}"))?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -1663,7 +1664,7 @@ impl Remote for SshRemote {
                 .arg(format!("{}@{addr}", self.user))
                 .arg(format!("if [ -e \"$HOME/{REMOTE_EXIT_FILE}\" ]; then cat \"$HOME/{REMOTE_EXIT_FILE}\"; else exit 3; fi"))
                 .stdin(Stdio::null())
-                .output()
+                .counted().output()
                 .map_err(|e| format!("ssh: {e}"))?;
             match out.status.code() {
                 Some(0) => {
@@ -1695,7 +1696,7 @@ impl Remote for SshRemote {
             .arg(crate::spool::attr_command(job))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .spawn()
+            .counted().spawn()
             .map_err(|e| format!("ssh: {e}"))?;
         feed_and_wait(child, crate::spool::REMOTE_ATTR_SCRIPT.as_bytes())
     }
@@ -1708,7 +1709,7 @@ impl Remote for SshRemote {
             .arg(format!("{}/", local.display()))
             .arg(format!("{}@{addr}:{remote_path}", self.user))
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .map_err(|e| format!("rsync: {e}"))?;
         if st.status.success() {
             Ok(())
@@ -1760,7 +1761,7 @@ impl GitHost {
 }
 
 pub(crate) fn git(args: &[&str]) -> Result<String, String> {
-    let out = command("git").args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    let out = command("git").args(args).stdin(Stdio::null()).counted().output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -1818,7 +1819,7 @@ impl Host for GitHost {
 
     fn image_tag(&self, tree: &Path, commit: &str) -> Result<String, String> {
         let show = |p: &str| {
-            let o = command("git").args(["-C", &tree.to_string_lossy(), "show", &format!("{commit}:{p}")]).output().ok().filter(|o| o.status.success())?;
+            let o = command("git").args(["-C", &tree.to_string_lossy(), "show", &format!("{commit}:{p}")]).counted().output().ok().filter(|o| o.status.success())?;
             String::from_utf8(o.stdout).ok()
         };
         if let Some(path) = crate::recipe::changed_tag_function(&crate::recipe::TAG_FUNCTION, &show) {
@@ -1834,17 +1835,17 @@ impl Host for GitHost {
             let mut archive = command("git")
                 .args(["-C", &tree.to_string_lossy(), "archive", "--format=tar", commit, "spira/testenv/Containerfile", "spira/deps.toml", "rust-toolchain.toml"])
                 .stdout(Stdio::piped())
-                .spawn()
+                .counted().spawn()
                 .map_err(|e| format!("git archive: {e}"))?;
             let out = archive.stdout.take().ok_or("git archive: no stdout")?;
-            let st = command("tar").arg("-x").arg("-C").arg(&scratch).stdin(out).status().map_err(|e| format!("tar: {e}"))?;
+            let st = command("tar").arg("-x").arg("-C").arg(&scratch).stdin(out).counted().status().map_err(|e| format!("tar: {e}"))?;
             if !archive.wait().map_err(|e| e.to_string())?.success() || !st.success() {
                 return Err(format!("cannot read the image closure of {commit}"));
             }
             let o = command("testenv")
                 .args(["container", "tag"])
                 .env("SPIRA_TESTENV_HARNESS", &scratch)
-                .output()
+                .counted().output()
                 .map_err(|e| format!("testenv container tag: {e}"))?;
             let tag = String::from_utf8_lossy(&o.stdout).trim().to_string();
             if o.status.success() && !tag.is_empty() {
@@ -1863,7 +1864,7 @@ impl Host for GitHost {
     }
 
     fn image_present(&self, tag: &str) -> bool {
-        command("podman").args(crate::host::image_exists_args(tag)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        command("podman").args(crate::host::image_exists_args(tag)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).counted().status().is_ok_and(|s| s.success())
     }
 
     fn suites_in(&self, tree: &Path) -> Result<Vec<String>, String> {
@@ -1879,7 +1880,7 @@ impl Host for GitHost {
     }
 
     fn suite_medians(&self) -> Result<std::collections::HashMap<String, f64>, String> {
-        let o = command("testenv").arg("--report").stdin(Stdio::null()).output().map_err(|e| format!("testenv --report: {e}"))?;
+        let o = command("testenv").arg("--report").stdin(Stdio::null()).counted().output().map_err(|e| format!("testenv --report: {e}"))?;
         if !o.status.success() {
             return Err(format!("testenv --report exited {}: {}", o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).trim()));
         }
@@ -1894,7 +1895,7 @@ impl Host for GitHost {
             // path-ok: the VM's own workspace build, relative to the round tree the fences run in.
             .args(["--bin-dir", "target/release"])
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .map_err(|e| format!("gate fences: {e}"))?;
         if !o.status.success() {
             return Err(format!("gate fences exited {}: {}", o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).trim()));
@@ -1906,7 +1907,7 @@ impl Host for GitHost {
         if self.listen.is_empty() {
             return Err("no listen address for the mirror daemon (SPIRA_ROUND_VM_HOST_ADDR)".into());
         }
-        let out = command("ip").args(["-br", "addr"]).stdin(Stdio::null()).output().map_err(|e| format!("ip -br addr: {e}"))?;
+        let out = command("ip").args(["-br", "addr"]).stdin(Stdio::null()).counted().output().map_err(|e| format!("ip -br addr: {e}"))?;
         let addrs = host_addresses(&String::from_utf8_lossy(&out.stdout));
         let wanted = self.listen_set();
         if let Some(gone) = wanted.iter().find(|w| !out.status.success() || !addrs.iter().any(|a| a == *w)) {
@@ -1951,7 +1952,7 @@ impl Host for GitHost {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map_err(|e| format!("git daemon: {e}"))?;
         for _ in 0..20 {
             if running(&pidfile) {
@@ -2247,7 +2248,7 @@ pub trait Recorder: Sync {
     /// The batch's current pass number and members, for the pass's record; `None` when the
     /// lifecycle machine cannot say.
     fn pass_context(&self, batch: &str) -> Option<(u64, Vec<String>)> {
-        let out = command("timeout").args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin().ok()?.as_str(), "show-batch", batch]).stdin(Stdio::null()).output().ok()?;
+        let out = command("timeout").args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin().ok()?.as_str(), "show-batch", batch]).stdin(Stdio::null()).counted().output().ok()?;
         let v: Value = serde_json::from_slice(&out.stdout).ok()?;
         let members = v.get("members").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m.as_str().or_else(|| m.get("bead_id").and_then(Value::as_str)).map(str::to_string)).collect()).unwrap_or_default();
         Some((v.get("pass")?.as_u64()?, members))
@@ -2267,7 +2268,7 @@ impl Recorder for QueueRecorder {
         use std::io::Write;
         let mut cmd = command("timeout");
         cmd.args(["-k", "5", "30", spira_store::lifecycle_row::lc_bin()?.as_str(), "batch-progress", batch]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("cannot run spira-lc: {e}"))?;
+        let mut child = cmd.counted().spawn().map_err(|e| format!("cannot run spira-lc: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(body.as_bytes());
         }
@@ -2281,7 +2282,7 @@ impl Recorder for QueueRecorder {
     fn pass_started(&self, batch: &str, repo: Option<&str>) -> Result<(), String> {
         let mut cmd = command("timeout");
         cmd.args(["-k", "5", "60", spira_config::release_env::tool("queue")?.as_str(), "round", "pass-start", "--resume", batch]).args(repo).stdin(Stdio::null());
-        let out = cmd.output().map_err(|e| format!("cannot run queue: {e}"))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run queue: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -2291,7 +2292,7 @@ impl Recorder for QueueRecorder {
     fn pass_incomplete(&self, batch: &str, repo: Option<&str>, reason: &str) -> Result<(), String> {
         let mut cmd = command("timeout");
         cmd.args(["-k", "5", "60", spira_config::release_env::tool("queue")?.as_str(), "round", "pass-verdict", "--verdict", "incomplete", "--reason", reason, batch]).args(repo).stdin(Stdio::null());
-        let out = cmd.output().map_err(|e| format!("cannot run queue: {e}"))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run queue: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -2301,7 +2302,7 @@ impl Recorder for QueueRecorder {
     fn failed(&self, batch: &str, repo: Option<&str>, step: &str) -> Result<(), String> {
         let mut cmd = command("timeout");
         cmd.args(["-k", "5", "60", spira_config::release_env::tool("queue")?.as_str(), "round", "failed", "--suite", step, batch]).args(repo).stdin(Stdio::null());
-        let out = cmd.output().map_err(|e| format!("cannot run queue: {e}"))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run queue: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -2311,7 +2312,7 @@ impl Recorder for QueueRecorder {
     fn pass_red(&self, batch: &str, repo: Option<&str>, red: &[String]) -> Result<(), String> {
         let mut cmd = command("timeout");
         cmd.args(["-k", "5", "60", spira_config::release_env::tool("queue")?.as_str(), "round", "pass-verdict", "--verdict", "red", "--red-suites", &red.join(","), batch]).args(repo).stdin(Stdio::null());
-        let out = cmd.output().map_err(|e| format!("cannot run queue: {e}"))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run queue: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -2321,7 +2322,7 @@ impl Recorder for QueueRecorder {
     fn suites_started(&self, batch: &str, repo: Option<&str>) -> Result<(), String> {
         let mut cmd = command("timeout");
         cmd.args(["-k", "5", "60", spira_config::release_env::tool("queue")?.as_str(), "round", "suites-started", batch]).args(repo).stdin(Stdio::null());
-        let out = cmd.output().map_err(|e| format!("cannot run queue: {e}"))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run queue: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -3901,7 +3902,7 @@ fn record_coverage(args: &RunArgs, state_dir: &Path, results_dir: &Path, round: 
         .arg(round)
         .arg("1")
         .stdin(Stdio::null())
-        .output();
+        .counted().output();
     match out {
         Ok(o) => eprint!("{}", String::from_utf8_lossy(&o.stderr)),
         Err(e) => eprintln!("round-vm run: coverage: {e}"),

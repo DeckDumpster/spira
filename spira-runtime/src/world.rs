@@ -1500,8 +1500,9 @@ const PHASE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 fn run_within<T: Send + 'static>(left: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     let task = spira_store::lc_call::current_task();
+    let tally = spira_config::bounded::tally();
     std::thread::spawn(move || {
-        let _ = tx.send(spira_store::lc_call::as_task_of(task.as_deref(), f));
+        let _ = tx.send(spira_config::bounded::in_tally(tally, || spira_store::lc_call::as_task_of(task.as_deref(), f)));
     });
     rx.recv_timeout(left).ok()
 }
@@ -2358,6 +2359,13 @@ mod bounded_store_tests {
         assert!(got.is_none(), "the worker is still blocked, so the call returned on its bound");
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
+    }
+
+    #[test_id(tohb7us)]
+    #[test]
+    fn a_program_a_bounded_worker_starts_is_charged_to_the_caller() {
+        let (_, got) = spira_config::bounded::counting(|| super::super::run_within(Duration::from_secs(30), || spira_config::bounded::count_start("worker-program".as_ref())));
+        assert_eq!(got.get("worker-program"), Some(&1));
     }
 
     #[test_id(tjv9adv)]

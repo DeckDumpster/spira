@@ -3,6 +3,7 @@
 //! rather than a real systemd user manager or mailbox. `Real` is the production
 //! implementation; DESIGN.md "Test strategy".
 
+use spira_config::bounded::Counted as _;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -153,7 +154,7 @@ impl Ops for Real {
             .arg("restart")
             .args(units)
             .stdin(Stdio::null())
-            .status()
+            .counted().status()
             .map_err(|e| e.to_string())?;
         if st.success() {
             Ok(())
@@ -166,7 +167,7 @@ impl Ops for Real {
         let inst = if instance.is_empty() { format!("spira-{base}.{kind}") } else { format!("spira-{base}-{instance}.{kind}") };
         let plain = format!("spira-{base}.{kind}");
         let known = |unit: &str| -> bool {
-            let ok = |sub: &str| systemctl_cmd(&self.systemctl).arg(sub).arg(unit).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+            let ok = |sub: &str| systemctl_cmd(&self.systemctl).arg(sub).arg(unit).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).counted().status().map(|s| s.success()).unwrap_or(false);
             ok("is-enabled") || ok("is-active")
         };
         if known(&inst) {
@@ -219,7 +220,7 @@ impl Ops for Real {
     }
 
     fn disable_now(&self, unit: &str) {
-        let _ = systemctl_cmd(&self.systemctl).args(["disable", "--now", unit]).stdin(Stdio::null()).status();
+        let _ = systemctl_cmd(&self.systemctl).args(["disable", "--now", unit]).stdin(Stdio::null()).counted().status();
     }
 
     fn sop_match(&self, payload: &str) -> Result<Vec<SopMatch>, String> {

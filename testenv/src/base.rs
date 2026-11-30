@@ -4,6 +4,7 @@
 //! of whatever base each branch was cut from (dumpstar held 29 lock variants across 348
 //! branches, ~100 copies of each crate in one shared target, 2026-11-02).
 
+use spira_config::bounded::Counted as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -25,7 +26,7 @@ fn git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<std:
     for (k, v) in env {
         c.env(k, v);
     }
-    c.output()
+    c.counted().output()
 }
 
 fn out(o: &std::process::Output) -> String {

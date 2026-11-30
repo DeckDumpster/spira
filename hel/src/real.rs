@@ -4,6 +4,7 @@
 //! answer are the store's own verbs over [`LcClient`], in-process. `gh` is the one child, for
 //! the one forge question.
 
+use spira_config::bounded::Counted as _;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -343,7 +344,7 @@ impl World for Real {
                 .current_dir(dir)
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
-                .output()
+                .counted().output()
         })
     }
     fn emit(&self, line: &str) {

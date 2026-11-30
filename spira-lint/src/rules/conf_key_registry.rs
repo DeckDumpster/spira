@@ -2,6 +2,7 @@
 //! `convert` → `export --sh` unchanged. Moved from spira-config's
 //! `every_conf_sh_key_survives_convert_and_export` (sp-9nljd). Contract: DESIGN.md.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use std::collections::BTreeMap;
 
@@ -41,7 +42,7 @@ fn conf_keys_via_registry(root: &std::path::Path) -> Option<Vec<String>> {
         return None;
     }
     // batch-job: this runs whatever its caller names, as long as that takes
-    let status = Command::new("bash").arg(&conf_gen).current_dir(root).status().ok()?;
+    let status = Command::new("bash").arg(&conf_gen).current_dir(root).counted().status().ok()?;
     if !status.success() {
         return None;
     }

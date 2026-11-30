@@ -3,6 +3,7 @@
 //! merge=false -> escalate once per repo; CONFLICTING -> requeue the delivery so landing
 //! rebases next pass; otherwise -> arm auto-merge.
 
+use spira_config::bounded::Counted as _;
 use crate::incident::{self, Finding};
 use crate::lc;
 use crate::log::log;
@@ -86,7 +87,7 @@ struct PrFacts {
 
 fn gh_counted(cfg: &Cfg, verb: &str, repo_path: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
     forge::spend::counted_output(&forge::telemetry::sink(), &format!("watchtower:{verb}"), args, || {
-        Command::new("timeout").arg(format!("{}", cfg.gh_timeout.as_secs())).arg(&cfg.gh_bin).args(args).current_dir(repo_path).output()
+        Command::new("timeout").arg(format!("{}", cfg.gh_timeout.as_secs())).arg(&cfg.gh_bin).args(args).current_dir(repo_path).counted().output()
     })
 }
 
@@ -367,7 +368,7 @@ fn arm_auto_merge(cfg: &Cfg, repo_path: &str, bead_id: &str) -> bool {
         .arg(&cfg.gh_bin)
         .args(["pr", "merge", "--auto", "--squash", &format!("spira/{bead_id}")])
         .current_dir(repo_path)
-        .output()
+        .counted().output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use spira_config::bounded::{Bounded, BoundedChild, Runnable};
+use spira_config::bounded::{Bounded, BoundedChild, Counted, Runnable};
 
 /// A command whose words the port can read, and which it can start.
 pub trait Argv: Runnable {
@@ -40,7 +40,7 @@ impl Argv for Command {
         set(self.get_envs())
     }
     fn start_real(&mut self) -> io::Result<Child> {
-        Ok(Child(Kind::Real(self.spawn()?)))
+        Ok(Child(Kind::Real(self.counted().spawn()?)))
     }
 }
 

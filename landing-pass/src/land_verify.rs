@@ -10,6 +10,7 @@
 //! does not serve it) and the branch reap through `hel::verbs`, in-process; `pr_merged` asks
 //! GitHub through `gh`, the one child left here.
 
+use spira_config::bounded::Counted as _;
 use crate::model::BeadRow;
 use crate::ports::Git;
 use crate::report::Reporter;
@@ -66,7 +67,7 @@ pub fn pr_merged(repo: &Path, branch: &str) -> bool {
     let mut c = std::process::Command::new("timeout");
     c.current_dir(repo).arg(secs).arg(gh).args(["pr", "view", branch, "--json", "state", "-q", ".state"]);
     c.stdin(Stdio::null()).stderr(Stdio::null());
-    match c.output() {
+    match c.counted().output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim() == "MERGED",
         _ => false,
     }

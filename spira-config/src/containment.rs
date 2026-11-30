@@ -9,6 +9,7 @@
 //! call): "when the repo registry moves to spira-config, the check must move into resolve, so
 //! that it still fires for every process" (wave4-decomposition.md (c) #5).
 
+use crate::bounded::Counted as _;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -58,7 +59,7 @@ fn is_under(path: &str, root: &str) -> bool {
 /// Every `(fetch)` remote URL git reports for the checkout at `path`, or an empty vec if
 /// `path` is not a git checkout at all (`git -C path rev-parse --git-dir` failing is not an
 /// error here — most registered repos are plain directories at the fixture tier).
-fn fetch_remotes(path: &str) -> Vec<String> {
+pub(crate) fn fetch_remotes(path: &str) -> Vec<String> {
     let is_repo = crate::bounded::bounded("git")
         .args(["-C", path, "rev-parse", "--git-dir"])
         .output()
@@ -70,7 +71,7 @@ fn fetch_remotes(path: &str) -> Vec<String> {
     // batch-job: git history or network operation, as long as the repository is large
     let out = std::process::Command::new("git")
         .args(["-C", path, "remote", "-v"])
-        .output();
+        .counted().output();
     let Ok(out) = out else { return Vec::new() };
     out.stdout
         .split(|&b| b == b'\n')

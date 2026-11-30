@@ -37,6 +37,7 @@
 //! behind, and it is also what a crash leaves behind. `down` records the deliberate state in
 //! `DOWN_MARKER`; `ensure` rebuilds from nothing only when that marker is ABSENT.
 
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1001,7 +1002,7 @@ impl Layout {
                 // batch-job: this runs whatever its caller names, as long as that takes
                 // FORK-EDGE: sibling binary `rebuild` of this crate; in process its from_env exits
                 // on a config refusal and would take the heal down — needs a fallible from_env.
-                match std::process::Command::new(self.release_tool("rebuild")).output() {
+                match std::process::Command::new(self.release_tool("rebuild")).counted().output() {
                     Ok(out) if out.status.success() => {
                         let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
                         s.push_str(&String::from_utf8_lossy(&out.stderr));

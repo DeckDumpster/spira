@@ -2,6 +2,7 @@
 //! it may be submitted. A repository declares the tiers in `lint` of `.spira/testenv.toml`; a
 //! pass is recorded per exact tip, and a tip whose repository declares none records `none`.
 
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -86,7 +87,7 @@ pub fn ensure(
 }
 
 fn git_show(repo: &Path, tip: &str) -> Option<String> {
-    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(["show", &format!("{tip}:{}", foreign::DECL)]).output().ok()?;
+    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(["show", &format!("{tip}:{}", foreign::DECL)]).counted().output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -119,7 +120,7 @@ pub fn main(args: &[String], run: &Path, resolve: &dyn Fn(&str) -> Option<PathBu
     };
     let run_tiers = |tiers: &[String]| {
         // batch-job: runs the repository's own declared lint tiers, bounded by the tier timeouts
-        match Command::new(&exe).args(["--suites", &tiers.join(","), tip]).arg(&repo).output() {
+        match Command::new(&exe).args(["--suites", &tiers.join(","), tip]).arg(&repo).counted().output() {
             Ok(o) => (o.status.code().unwrap_or(RC_FAULT), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
             Err(e) => (RC_FAULT, format!("cannot run testenv: {e}")),
         }

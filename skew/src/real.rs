@@ -2,6 +2,7 @@
 //! `units-install`, `exclude.sh`), `gh`, and in-process the mail library, the clock and the
 //! config resolution.
 
+use spira_config::bounded::Counted as _;
 use crate::ports::{StatusRow, World};
 use std::cell::OnceCell;
 use std::io::Write as _;
@@ -305,7 +306,7 @@ impl World for Real {
         if let Some(r) = releases {
             c.arg("--releases").arg(r);
         }
-        let out = c.stdin(Stdio::null()).output();
+        let out = c.stdin(Stdio::null()).counted().output();
         match out {
             Ok(o) => (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))),
             Err(e) => (false, e.to_string()),
@@ -317,7 +318,7 @@ impl World for Real {
         Command::new(release)
             .arg("status")
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default()
@@ -325,7 +326,7 @@ impl World for Real {
     fn release_build_verify_activate(&self, sha: &str, repo: &Path, base: &str, releases: &Path) -> Result<(), String> {
         let run = |args: &[&str]| -> Result<(), String> {
             // batch-job: release runs for as long as its work does
-            let out = Command::new(spira_config::release_env::tool("release")?).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+            let out = Command::new(spira_config::release_env::tool("release")?).args(args).stdin(Stdio::null()).counted().output().map_err(|e| e.to_string())?;
             if out.status.success() {
                 Ok(())
             } else {
@@ -356,7 +357,7 @@ impl World for Real {
         // through bash -- the old install.sh needed `bash <installer>` because it was a
         // script with no guaranteed +x bit; a binary is run like any other.
         // batch-job: this runs whatever its caller names, as long as that takes
-        let out = Command::new(installer).arg("--diff").stdin(Stdio::null()).output();
+        let out = Command::new(installer).arg("--diff").stdin(Stdio::null()).counted().output();
         match out {
             Ok(o) => (
                 o.status.code().unwrap_or(-1),
@@ -390,7 +391,7 @@ impl World for Real {
         // `spira_config::process::cfg`, never the raw environment).
         let gh = self.env("SPIRA_GH")?.filter(|v| !v.is_empty()).unwrap_or_else(|| "gh".to_string());
         let sink = forge::telemetry::sink();
-        release_list_via(&sink, slug, &|argv| Command::new("timeout").arg(&gh_timeout).arg(&gh).args(argv).stdin(Stdio::null()).output())
+        release_list_via(&sink, slug, &|argv| Command::new("timeout").arg(&gh_timeout).arg(&gh).args(argv).stdin(Stdio::null()).counted().output())
     }
     fn mail_send_question(&self, subject: &str, body: &str, default_action: &str) -> Result<(), String> {
         send_question(subject, body, default_action)

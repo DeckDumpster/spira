@@ -1,5 +1,6 @@
 //! The processes using a directory tree as their working directory, read from `/proc`.
 
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ fn signal(sig: &str, pid: u32) {
     let _ = std::process::Command::new("timeout")
         .args(["5", "kill", sig, &pid.to_string()])
         .stderr(std::process::Stdio::null())
-        .status();
+        .counted().status();
 }
 
 /// Ends every holder of `tree`: TERM, then KILL for those still there after `grace`. `Err`

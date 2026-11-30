@@ -2,6 +2,7 @@
 //! systemctl, and the harness's own run files. Every payload a subprocess needs travels on
 //! its stdin (law-payloads-go-on-stdin); argv carries only verbs, flags, ids and labels.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use std::collections::HashSet;
 use std::fs;
@@ -31,7 +32,7 @@ pub fn run(program: &str, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &st
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let child = cmd.spawn();
+    let child = cmd.counted().spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return Out { ok: false, stdout: String::new(), stderr: format!("{program}: {e}") },

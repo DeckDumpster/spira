@@ -5,6 +5,7 @@
 //! onto the live user manager. The text `systemctl show` prints is read here, once, into the
 //! port's typed [`UnitDetail`]; no caller reads it.
 
+use spira_config::bounded::Counted as _;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -40,7 +41,7 @@ impl SystemctlUnits {
     fn run(&self, args: &[&str]) -> Result<String> {
         let what = format!("{} --user {}", self.program, args.join(" "));
         let secs = self.budget.as_secs_f64().max(0.001).to_string();
-        let out = Command::new("timeout").args(["--kill-after=2", &secs, &self.program, "--user"]).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| RuntimeError::new(format!("{what}: {e}")))?;
+        let out = Command::new("timeout").args(["--kill-after=2", &secs, &self.program, "--user"]).args(args).stdin(Stdio::null()).stderr(Stdio::null()).counted().output().map_err(|e| RuntimeError::new(format!("{what}: {e}")))?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
             Some(124 | 137) => Err(RuntimeError::new(format!("{what}: over its {} ms budget", self.budget.as_millis()))),

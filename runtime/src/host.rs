@@ -437,7 +437,7 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
     let (workers, runner, tx) = (workers.clone(), runner.clone(), tx.clone());
     let deadline = Duration::from_millis(p.spec.deadline_ms);
     let permit = Arc::new(Mutex::new(Some(permit)));
-    let started = spira_config::bounded::Tally::default();
+    let started = spira_config::bounded::Tally::for_effect(p.task.as_str(), &p.spec.name);
     let cpu = Arc::new(OnceLock::new());
     let read_calls = Arc::new(OnceLock::new());
     tokio::spawn(async move {
@@ -483,7 +483,7 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
         }
         .await;
         if let Some(outcome) = outcome {
-            let children = std::mem::take(&mut *started.lock().unwrap_or_else(|e| e.into_inner())); // loop-safe: held only to take the counts
+            let children = started.close(); // loop-safe: its lock is held only to take or add a count
             let _ = tx.send(Done::Outcome(p.key, outcome, Spent { children, cpu_us: cpu.get().copied(), read_calls: read_calls.get().copied() }));
         }
     });

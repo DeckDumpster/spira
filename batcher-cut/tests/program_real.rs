@@ -37,3 +37,15 @@ fn a_started_child_is_running_until_it_is_told_to_stop() {
     child.terminate();
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
 }
+
+#[test_id(td69vfz)]
+#[test]
+fn each_program_the_port_really_starts_is_counted_once_in_the_callers_tally() {
+    let ((), got) = spira_config::bounded::counting(|| {
+        gitport::output(&mut Command::new("true")).unwrap();
+        gitport::status(&mut Command::new("true")).unwrap();
+        gitport::start(&mut Command::new("true")).unwrap().wait().unwrap();
+        gitport::start_fed(Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()), b"x").unwrap().0.wait().unwrap();
+    });
+    assert_eq!(got, std::collections::BTreeMap::from([("cat".to_string(), 1), ("true".to_string(), 3)]));
+}

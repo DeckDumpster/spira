@@ -4,6 +4,7 @@
 //! way the gate string lives in `gate.steps`: the entry changes in the same commit as the
 //! code it tests.
 
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -271,7 +272,7 @@ pub fn remove_run_dir(run: &Path) -> bool {
         return true;
     }
     // batch-job: removing a multi-gigabyte run directory takes as long as its size
-    let _ = std::process::Command::new("podman").args(["unshare", "rm", "-rf"]).arg(run).status();
+    let _ = std::process::Command::new("podman").args(["unshare", "rm", "-rf"]).arg(run).counted().status();
     !run.exists()
 }
 

@@ -6,6 +6,7 @@
 //! schema that knows a new key is the new release's, and the one that knows a dropped key is
 //! the old release's, so neither can be trusted to round-trip the other's file.
 
+use spira_config::bounded::Counted as _;
 use crate::config::Config;
 use crate::fsutil;
 use std::collections::BTreeMap;
@@ -667,7 +668,7 @@ impl Txn {
         for (k, v) in crate::verify::pre_activate_env(cfg, rel)? {
             cmd.env(k, v);
         }
-        let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
         if !out.status.success() {
             return Err(self.refusal("cannot load the config with its declared changes applied", &out.stderr));
         }
@@ -684,7 +685,7 @@ impl Txn {
         for (k, v) in crate::verify::pre_activate_env(cfg, rel)? {
             cmd.env(k, v);
         }
-        let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
         if out.status.success() {
             return Ok(());
         }

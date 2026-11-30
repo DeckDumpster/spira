@@ -12,6 +12,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+use spira_config::bounded::Counted as _;
 use std::sync::OnceLock;
 
 const GIT_HANG_GUARD_SECS: &str = "120";
@@ -85,7 +86,7 @@ impl Tree {
                 .arg(root)
                 .args(["ls-files", "-z"])
                 .args(extra)
-                .output()
+                .counted().output()
                 .map_err(|e| LintError::NotARepo(format!("git ls-files: {e}")))?;
             if !out.status.success() {
                 return Err(LintError::NotARepo(format!(
@@ -173,7 +174,7 @@ impl Tree {
             .arg("-C")
             .arg(&self.root)
             .args(args)
-            .output()
+            .counted().output()
             .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
         if out.status.success() {
             Ok(out.stdout)

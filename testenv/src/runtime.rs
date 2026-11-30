@@ -2,6 +2,7 @@
 //! [`ContainerRuntime`]; [`Podman`] is the real one, and the orchestration is unit-tested
 //! against a fake (fixture.rs, run.rs tests). DESIGN.md §4.2, decision D2.
 
+use spira_config::bounded::Counted as _;
 use ports::Keep;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -262,7 +263,7 @@ fn run_bounded_live(
         return 127;
     };
     cmd.stdin(Stdio::null()).stdout(file).stderr(err);
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
         Err(_) => return 127,
     };
@@ -373,7 +374,7 @@ impl Podman {
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .counted().output()
             .ok()?;
         o.status
             .success()
@@ -386,7 +387,7 @@ impl Podman {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false)
     }
@@ -500,7 +501,7 @@ impl ContainerRuntime for Podman {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn();
+            .counted().spawn();
     }
 
     fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
@@ -539,7 +540,7 @@ impl ContainerRuntime for Podman {
 pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutcome {
     use std::os::unix::process::CommandExt;
     cmd.process_group(0);
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
         Err(e) => {
             return ExecOutcome {

@@ -203,3 +203,60 @@ fn counting_names_each_program_started_on_this_thread_and_on_carried_threads() {
     });
     assert_eq!(got, BTreeMap::from([("true".to_string(), 3)]));
 }
+
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tw9nm62)]
+    #[test]
+    fn the_containment_checks_remote_listing_counts_each_git_it_starts() {
+        let d = testkit::TempDir::new("bounded-containment");
+        testkit::git(d.path(), &["init", "-q"]);
+        let (_, got) = counting(|| crate::containment::fetch_remotes(&d.path().to_string_lossy()));
+        assert_eq!(got, BTreeMap::from([("git".to_string(), 2)]));
+    }
+
+    /// Held by each test that takes the process's untallied starts, so neither takes the other's.
+    static TAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test_id(t3ze6n2)]
+    #[test]
+    fn a_start_after_its_tally_is_closed_is_held_under_the_starting_threads_name() {
+        let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+        const THREAD: &str = "outlived-its-effect";
+        let tally = Tally::default();
+        let late = tally.clone();
+        assert!(tally.close().is_empty());
+        std::thread::Builder::new().name(THREAD.into()).spawn(move || in_tally(Some(late), || count_start("late-program".as_ref()))).unwrap().join().unwrap();
+        assert_eq!(take_untallied().get(&(THREAD.to_string(), String::new(), "late-program".to_string())), Some(&1));
+    }
+
+    #[test_id(taq9b50)]
+    #[test]
+    fn a_start_after_an_effects_tally_is_closed_stays_with_its_task_and_effect() {
+        let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let tally = Tally::for_effect("late-task", "late-effect");
+        assert!(tally.close().is_empty());
+        std::thread::Builder::new().name("offload-late".into()).spawn(move || in_tally(Some(tally), || count_start("late-program".as_ref()))).unwrap().join().unwrap();
+        assert_eq!(take_untallied().get(&("late-task".to_string(), "late-effect".to_string(), "late-program".to_string())), Some(&1));
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tey8pdn)]
+    #[test]
+    fn a_plain_command_run_through_runnable_is_counted_once_each_time() {
+        fn both(cmd: &mut impl Runnable) {
+            cmd.output().unwrap();
+            cmd.status().unwrap();
+        }
+        let ((), got) = counting(|| both(&mut std::process::Command::new("true")));
+        assert_eq!(got, BTreeMap::from([("true".to_string(), 2)]));
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tmycjad)]
+    #[test]
+    fn the_git_remotes_fallback_is_counted_in_the_callers_tally() {
+        let d = testkit::TempDir::new("bounded-remotes");
+        assert!(crate::git_refs::remotes(d.path()).is_none(), "the fallback is what runs");
+        let (_, got) = counting(|| crate::repos::git_remotes(&d.path().to_string_lossy()));
+        assert_eq!(got, BTreeMap::from([("git".to_string(), 1)]));
+    }

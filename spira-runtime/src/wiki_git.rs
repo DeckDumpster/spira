@@ -3,6 +3,7 @@
 //! overrides tick, and the bead-stage exporter on a reconciler-flow pass. Effects run on the offload
 //! pool, never on the event loop.
 
+use spira_config::bounded::Counted as _;
 use ports::Keep;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -147,7 +148,7 @@ pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
 type Ran = (Option<i32>, Vec<u8>, Vec<u8>);
 
 fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn: {e}"))?;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).counted().spawn().map_err(|e| format!("spawn: {e}"))?;
     let out = child.stdout.take().ok_or("no stdout pipe")?;
     let err = child.stderr.take().ok_or("no stderr pipe")?;
     let drains = ports::drain("spira-runtime-stdout", out, Keep::All)

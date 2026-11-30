@@ -7,6 +7,7 @@
 //! [`Backend`] chosen by configuration; testenv knows nothing of any CI system. Any doubt
 //! about a record runs the suite, and a pass is written the moment it happens.
 
+use spira_config::bounded::Counted as _;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -126,7 +127,7 @@ impl S3Backend {
     fn put_error(&self, key: &str, value: &str) -> Option<String> {
         let url = self.url(key);
         let fail = |why: String| Some(format!("resume: cannot write {url}: {why}"));
-        let Ok(mut child) = self.cmd(&["-", &url]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() else {
+        let Ok(mut child) = self.cmd(&["-", &url]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).counted().spawn() else {
             return fail(format!("{} did not start", self.aws.display()));
         };
         if let Some(mut stdin) = child.stdin.take() {
@@ -155,7 +156,7 @@ impl Backend for S3Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false);
         let all = ok.then(|| read_records(&tmp)).flatten();

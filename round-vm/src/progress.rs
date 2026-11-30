@@ -1,6 +1,7 @@
 //! The running pass's live progress, `<run>/round-progress.json`: rewritten atomically on every
 //! finished suite and at each phase change, whoever drives the pass.
 
+use spira_config::bounded::Counted as _;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -237,7 +238,7 @@ impl Progress {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .spawn()
+                .counted().spawn()
             {
                 Ok(child) => {
                     let suite = suite.to_string();

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One tally serves this spawn path and `ports::SysProc`.
-pub use ports::tally::{count_start, counting, in_tally, started, tally, Tally};
+pub use ports::tally::{count_start, counting, in_tally, started, take_untallied, tally, Counted, Tally, Untallied};
 
 pub const CALL_TIMEOUT_SECS: &str = "5";
 
@@ -70,10 +70,10 @@ pub trait Runnable {
 
 impl Runnable for Command {
     fn output(&mut self) -> io::Result<Output> {
-        Command::output(self)
+        Command::output(self.counted())
     }
     fn status(&mut self) -> io::Result<ExitStatus> {
-        Command::status(self)
+        Command::status(self.counted())
     }
 }
 

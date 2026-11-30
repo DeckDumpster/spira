@@ -4,6 +4,7 @@
 //! `conf.sh`/`units.sh`. Kept out of the library's own tested modules (which take everything
 //! as plain values) so the environment-reading glue is the only thing duplicated nowhere.
 
+use spira_config::bounded::Counted as _;
 use crate::manifest::{self, Manifest};
 use crate::values::HostValues;
 use spira_config::process::TOML_ENV;
@@ -91,7 +92,7 @@ fn reader_mailboxes_from(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result
 pub fn ensure_reader_mailboxes() -> Result<(), String> {
     for name in reader_mailboxes()? {
         // batch-job: first-run mail ensure on a cold host; bounded at 120 s by timeout(1).
-        let ok = Command::new("timeout").args(["120", spira_config::release_env::tool("mail")?.as_str(), "ensure", &name]).status().map(|s| s.success()).unwrap_or(false);
+        let ok = Command::new("timeout").args(["120", spira_config::release_env::tool("mail")?.as_str(), "ensure", &name]).counted().status().map(|s| s.success()).unwrap_or(false);
         if !ok {
             return Err(format!("could not create the {name} mailbox (mail ensure {name})"));
         }
@@ -351,7 +352,7 @@ fn read_watch_names() -> Result<Vec<String>, String> {
     if let Some(w) = watchers {
         cmd.env("SPIRA_WATCHERS", w);
     }
-    let out = cmd.output().map_err(|e| format!("cannot run watchd: {e}"))?;
+    let out = cmd.counted().output().map_err(|e| format!("cannot run watchd: {e}"))?;
     if out.status.code() == Some(124) {
         return Err("watchd units timed out — the host is too loaded to read the watcher manifest; not a manifest fault".to_string());
     }

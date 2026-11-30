@@ -3,6 +3,7 @@
 //! only obstacle; [`normalize_mtimes`] ages unchanged tracked files. Anything uncertain
 //! discards the directory: a cold build is slow, a wrongly warm one is a wrong verdict.
 
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -161,7 +162,7 @@ pub fn purge_path_bound_units(dir: &Path, built_in: &Path) -> usize {
 /// `rerun-if-changed` on a directory reads the directory's own mtime too.
 pub fn normalize_mtimes(tree: &Path, built_from: &str) -> Result<usize, String> {
     let git = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let o = Command::new("git").arg("-C").arg(tree).args(args).output() // batch-job: git over the gate tree, under the gate's own cap
+        let o = Command::new("git").arg("-C").arg(tree).args(args).counted().output() // batch-job: git over the gate tree, under the gate's own cap
             .map_err(|e| format!("git: {e}"))?;
         if o.status.success() { Ok(o.stdout) } else { Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim())) }
     };
@@ -268,7 +269,7 @@ pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
 pub fn donate_tree(tree: &Path, repo: &str, cap_mib: u64) -> Option<String> {
     let dest = fs::read_link(tree.join("target").join(BUILD_DIR)).ok()?;
     let root = dest.parent().and_then(Path::parent).filter(|_| !crate::target::is_warm(&dest) && !crate::target::is_pooled(&dest))?;
-    let out = Command::new("git").arg("-C").arg(tree).args(["rev-parse", "HEAD"]).output(); // batch-job: local rev-parse in the gate tree
+    let out = Command::new("git").arg("-C").arg(tree).args(["rev-parse", "HEAD"]).counted().output(); // batch-job: local rev-parse in the gate tree
     let commit = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     donate(root, repo, &dest, &commit, tree).then(|| bound(root, repo, cap_mib << 20))
 }

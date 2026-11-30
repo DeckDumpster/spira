@@ -3,6 +3,7 @@
 //! process. Running `spira-lc` bounded, without resolving anything through the caller's PATH,
 //! survives here only as the declared stand-in route.
 
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::io::ErrorKind;
@@ -498,7 +499,7 @@ impl Transport for Program {
         let mut cmd = Command::new("timeout");
         cmd.arg(secs.to_string()).arg(&self.bin).args(argv);
         cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", self.bin))?;
+        let mut child = cmd.counted().spawn().map_err(|e| format!("cannot run {}: {e}", self.bin))?;
         if let (Some(text), Some(mut si)) = (stdin, child.stdin.take()) {
             si.write_all(text.as_bytes()).map_err(|e| format!("{}: writing stdin: {e}", self.bin))?;
         }
@@ -740,7 +741,7 @@ pub fn run_bounded(mut cmd: Command, limit: Duration) -> (i32, String) {
         Err(err) => return (2, format!("running spira-lc: {err}")),
     };
     cmd.stdin(Stdio::null()).stdout(o).stderr(e);
-    let result = match cmd.spawn() {
+    let result = match cmd.counted().spawn() {
         Err(err) => (2, format!("running spira-lc: {err}")),
         Ok(mut child) => {
             let start = Instant::now();
@@ -793,6 +794,13 @@ mod tests {
     }
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tim0f4x)]
+    #[test]
+    fn a_program_run_under_run_bounded_is_counted_in_the_callers_tally() {
+        let ((code, _), got) = spira_config::bounded::counting(|| super::run_bounded(std::process::Command::new("true"), std::time::Duration::from_secs(30)));
+        assert_eq!((code, got), (0, std::collections::BTreeMap::from([("true".to_string(), 1)])));
+    }
     #[test_id(t862q11)]
     #[test]
     fn a_watch_waits_its_hold_and_a_second_and_every_other_verb_keeps_the_deadline() {

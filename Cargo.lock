@@ -875,6 +875,7 @@ name = "heimdall"
 version = "1.0.0"
 dependencies = [
  "mail",
+ "ports",
  "serde",
  "serde_json",
  "spira-pub",
@@ -3204,6 +3205,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 name = "tsd"
 version = "1.0.0"
 dependencies = [
+ "ports",
  "serde",
  "serde_json",
  "spira-otel",

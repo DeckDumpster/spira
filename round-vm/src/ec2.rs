@@ -4,6 +4,7 @@
 //! The instance joins the tailnet from user-data; SSM is the control path for key delivery and
 //! diagnosis. The cloud is reached only through [`Ec2Api`].
 
+use spira_config::bounded::Counted as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -646,7 +647,7 @@ impl AwsCli {
     fn aws_once(&self, args: Vec<String>) -> Result<String, String> {
         let mut argv = self.base();
         argv.extend(args);
-        let out = crate::procs::command("aws").args(&argv).output().map_err(|e| format!("aws: {e}"))?;
+        let out = crate::procs::command("aws").args(&argv).counted().output().map_err(|e| format!("aws: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -847,7 +848,7 @@ impl Ec2Api for AwsCli {
     }
 
     fn tailnet_addr(&self, hostname: &str) -> Result<Option<String>, String> {
-        let out = crate::procs::command("tailscale").args(["status", "--json"]).output().map_err(|e| format!("tailscale: {e}"))?;
+        let out = crate::procs::command("tailscale").args(["status", "--json"]).counted().output().map_err(|e| format!("tailscale: {e}"))?;
         if !out.status.success() {
             return Err(format!("tailscale status: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }

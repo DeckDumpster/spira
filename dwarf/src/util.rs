@@ -1,5 +1,6 @@
 //! Clock formatting, the log line, and one bounded process runner every port uses.
 
+use spira_config::bounded::Counted as _;
 use ports::Keep;
 use std::io::Write;
 use std::path::Path;
@@ -58,7 +59,7 @@ pub fn run(spec: Spec) -> Out {
     }
     cmd.stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
         Err(e) => return Out::fail(127, format!("{}: cannot start: {e}", spec.prog)),
     };

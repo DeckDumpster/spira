@@ -5,6 +5,7 @@
 //! activated from its own `bin/release` (sp-6ugk85: an accepted release sat unactivated while
 //! this check only rebuilt it); one not built yet is rebuilt.
 
+use spira_config::bounded::Counted as _;
 use crate::incident::{self, Finding};
 use crate::log::log;
 use std::path::{Path, PathBuf};
@@ -46,7 +47,7 @@ fn retry_build(cfg: &Cfg, head: &str) -> String {
         .arg(cfg.build_timeout_secs.to_string())
         .arg(&cfg.release_bin)
         .args(["build", head, "--repo", &cfg.repo])
-        .output();
+        .counted().output();
     match out {
         Ok(o) if o.status.success() => format!("retry `release build {head}` succeeded"),
         Ok(o) => format!(
@@ -68,7 +69,7 @@ enum Retry {
 
 /// `git merge-base --is-ancestor a b` in `repo`; `Err` when git cannot say.
 fn is_ancestor(repo: &str, a: &str, b: &str) -> Result<bool, String> {
-    let o = Command::new("timeout").args(["5", "git", "-C", repo, "merge-base", "--is-ancestor", a, b]).output().map_err(|e| format!("cannot run git: {e}"))?;
+    let o = Command::new("timeout").args(["5", "git", "-C", repo, "merge-base", "--is-ancestor", a, b]).counted().output().map_err(|e| format!("cannot run git: {e}"))?;
     match o.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -78,7 +79,7 @@ fn is_ancestor(repo: &str, a: &str, b: &str) -> Result<bool, String> {
 
 /// What `release status --json` says: the release in force, and the head's machine state.
 fn release_status(cfg: &Cfg, head: &str) -> Result<(String, String), String> {
-    let o = Command::new("timeout").arg("5").arg(&cfg.release_bin).args(["status", "--json"]).output().map_err(|e| format!("cannot run {}: {e}", cfg.release_bin))?;
+    let o = Command::new("timeout").arg("5").arg(&cfg.release_bin).args(["status", "--json"]).counted().output().map_err(|e| format!("cannot run {}: {e}", cfg.release_bin))?;
     if !o.status.success() {
         return Err(format!("release status --json exited {}: {}", o.status, String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("")));
     }
@@ -120,7 +121,7 @@ fn retry_activate(cfg: &Cfg, releases: &Path, repo_dir: &Path, head: &str) -> Re
     }
     let bin = releases.join(head).join("bin/release");
     // batch-job: release activation restarts units and drains oneshots, bounded by timeout(1)
-    let out = Command::new("timeout").arg(cfg.build_timeout_secs.to_string()).arg(&bin).args(["activate", head, "--repo", &cfg.repo]).output();
+    let out = Command::new("timeout").arg(cfg.build_timeout_secs.to_string()).arg(&bin).args(["activate", head, "--repo", &cfg.repo]).counted().output();
     match out {
         Ok(o) if o.status.success() => Retry::Activated(format!("retry `release activate {head}` succeeded")),
         Ok(o) => Retry::Not(format!("retry `release activate {head}` failed ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(""))),

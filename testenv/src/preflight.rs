@@ -2,6 +2,7 @@
 //! is built or run. A suite declares what the host must supply on `# host-requires:`, as
 //! commands or `py:<module>`; a gap is a real failure (exit 1), never the retry code.
 
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -40,7 +41,7 @@ pub fn host_has(token: &str) -> bool {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false)
     };

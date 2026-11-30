@@ -4,6 +4,7 @@
 //! so a key the landing ref still requires cannot leave it. A refusal names the key, instead
 //! of surfacing as a harness fault when a round computes its image.
 
+use spira_config::bounded::Counted as _;
 use spira_config::resolve::{default_conf_d, resolve, ResolveInput, Resolved};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,13 +42,13 @@ pub fn against_rev(tree: &Path, rev: &str, what: &str) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| format!("scratch for {what}'s keys: {e}"))?;
     // batch-job: a gate step that extracts the landing ref under full gate load
-    let archive = Command::new("timeout").args(["60", "git", "-C"]).arg(tree).args(["archive", rev, "spira/conf.d"]).output()
+    let archive = Command::new("timeout").args(["60", "git", "-C"]).arg(tree).args(["archive", rev, "spira/conf.d"]).counted().output()
         .map_err(|e| format!("git archive {rev}: {e}"))?;
     if !archive.status.success() {
         return Err(format!("git archive {rev} spira/conf.d: {}", String::from_utf8_lossy(&archive.stderr).trim()));
     }
     // batch-job: a gate step that extracts the landing ref under full gate load
-    let mut tar = Command::new("timeout").args(["60", "tar", "-x"]).arg("-C").arg(&scratch).stdin(std::process::Stdio::piped()).spawn()
+    let mut tar = Command::new("timeout").args(["60", "tar", "-x"]).arg("-C").arg(&scratch).stdin(std::process::Stdio::piped()).counted().spawn()
         .map_err(|e| format!("tar: {e}"))?;
     let written = std::io::Write::write_all(&mut tar.stdin.take().unwrap(), &archive.stdout);
     let unpacked = tar.wait().map_err(|e| format!("tar: {e}"))?.success();
@@ -67,7 +68,7 @@ pub fn against_rev(tree: &Path, rev: &str, what: &str) -> Result<(), String> {
 /// Whether the fixture at `tree` lacks a key it held where the branch left `land`.
 pub fn drops_keys(tree: &Path, land: &str) -> Result<bool, String> {
     let git = |args: &[&str]| {
-        let o = Command::new("timeout").args(["5", "git", "-C"]).arg(tree).args(args).output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+        let o = Command::new("timeout").args(["5", "git", "-C"]).arg(tree).args(args).counted().output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
         match o.status.success() {
             true => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
             false => Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim())),
@@ -118,7 +119,7 @@ pub const DELTA: &str = "spira/config-delta.toml";
 /// branches that each add a `removed` line merge without a conflict into a file with two, which
 /// no round can build; the branch that is behind is told here, before a round carries it.
 fn merged_delta(tree: &Path, base: &str) -> Result<(), String> {
-    let git = |args: &[&str]| Command::new("timeout").args(["5", "git", "-C"]).arg(tree).args(args).output().map_err(|e| format!("git {}: {e}", args.join(" ")));
+    let git = |args: &[&str]| Command::new("timeout").args(["5", "git", "-C"]).arg(tree).args(args).counted().output().map_err(|e| format!("git {}: {e}", args.join(" ")));
     // A tree that already contains the landing ref (a round's merged tree) is its own merge.
     let merged = if git(&["merge-base", "--is-ancestor", base, "HEAD"])?.status.success() {
         "HEAD".to_string()

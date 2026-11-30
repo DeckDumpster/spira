@@ -1,6 +1,7 @@
 //! Ports `cr` reads the world through. `Clock` and `Rng` are `runtime::ports`; `SourceTree`
 //! answers for one commit of the home repository.
 
+use spira_config::bounded::Counted as _;
 pub use margin_client::Margin;
 pub use runtime::ports::{Clock, Rng, SeededRng, VirtualClock, WallClock};
 use std::cell::RefCell;
@@ -181,7 +182,7 @@ pub struct GitCommitter;
 impl Committer for GitCommitter {
     fn has_history(&self, dir: &Path, path: &str) -> Result<bool, String> {
         // batch-job: local git log in the findings repository, no network
-        let out = Command::new("git").arg("-C").arg(dir).args(["log", "--format=%H", "--", path]).output().map_err(|e| format!("git log: {e}"))?;
+        let out = Command::new("git").arg("-C").arg(dir).args(["log", "--format=%H", "--", path]).counted().output().map_err(|e| format!("git log: {e}"))?;
         if !out.status.success() {
             let why = String::from_utf8_lossy(&out.stderr);
             if why.contains("does not have any commits yet") {
@@ -199,15 +200,15 @@ impl Committer for GitCommitter {
             c.arg("-C").arg(dir).args(args).arg("--").args(paths);
             c
         };
-        let out = git(&["add"]).output().map_err(|e| format!("git add: {e}"))?;
+        let out = git(&["add"]).counted().output().map_err(|e| format!("git add: {e}"))?;
         if !out.status.success() {
             return Err(format!("git add in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
         }
-        let staged = git(&["diff", "--cached", "--quiet"]).status().map_err(|e| format!("git diff: {e}"))?;
+        let staged = git(&["diff", "--cached", "--quiet"]).counted().status().map_err(|e| format!("git diff: {e}"))?;
         if staged.success() {
             return Ok(());
         }
-        let mut child = git(&["commit", "-F", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("git commit: {e}"))?;
+        let mut child = git(&["commit", "-F", "-"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).counted().spawn().map_err(|e| format!("git commit: {e}"))?;
         child.stdin.take().ok_or("git commit: no stdin")?.write_all(message.as_bytes()).map_err(|e| format!("git commit: {e}"))?;
         let out = child.wait_with_output().map_err(|e| format!("git commit: {e}"))?;
         if out.status.success() {
@@ -463,7 +464,7 @@ impl GitTree {
 
 fn git(root: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
     // batch-job: reads one commit of a local repository; git does not touch the network
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let out = Command::new("git").arg("-C").arg(root).args(args).counted().output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -482,7 +483,7 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Result<Vec<
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .counted().spawn()
         .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     let mut stdin = child.stdin.take().ok_or("git stdin unavailable")?;
     let payload = input.to_vec();
