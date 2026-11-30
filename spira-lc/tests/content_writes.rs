@@ -1175,6 +1175,53 @@ fn changed_after_lists_a_closed_bead_marked_a_duplicate_or_superseded_after_the_
     assert!(out.contains(&duplicate) && out.contains(&superseded), "{out}");
 }
 
+#[test_id(t6ht9t3)]
+#[test]
+fn changed_after_reads_every_source_through_its_window_index_on_a_store_never_analyzed() {
+    let Some(store) = Store::up() else { return };
+    let digits = "(SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+    store.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, created_at, updated_at) SELECT CONCAT('sp-w', x), 't', '', '', '', '', TIMESTAMPADD(MINUTE, x, '2026-05-01 00:00:00'), TIMESTAMPADD(MINUTE, x, '2026-05-01 00:00:00') FROM (SELECT a.n + 10 * b.n + 100 * c.n AS x FROM {digits} a, {digits} b, {digits} c) q"));
+    store.sql("INSERT INTO events (id, issue_id, event_type, actor, created_at) SELECT UUID(), id, 'claimed', 'a', created_at FROM issues");
+    store.sql("INSERT INTO comments (id, issue_id, author, text, created_at) SELECT UUID(), id, 'a', 'c', created_at FROM issues");
+    let mut lc = Lc::with_keys(&store, "cx", "", &[("SPIRA_SLOW_QUERY_MS", "0")]);
+    provision(&lc);
+    // As an install leaves a populated store: the window index made after its rows, no ANALYZE.
+    lc.admin("admin-ensure-indexes");
+    lc.serve();
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-05-01T16:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("\"sp-w999\"") && !out.contains("\"sp-w1\""), "{out}");
+    let log = lc.dir.join("run/slow-queries.log");
+    let window_reads = || -> Vec<String> {
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        said.lines().filter_map(|l| l.split('\t').nth(4)).filter(|q| q.contains("_at > ?")).map(str::to_string).collect()
+    };
+    let mut polls = 0;
+    while window_reads().is_empty() || !std::fs::read_to_string(&log).unwrap_or_default().contains("\tREQUEST") {
+        polls += 1;
+        assert!(polls < 3_000, "no windowed statement in {}", log.display());
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on
+    }
+    let mut tables = std::collections::BTreeSet::new();
+    let through_window_index = |plan: &str, table: &str| {
+        let column = if table == "issues" { "updated_at" } else { "created_at" };
+        plan.contains(&format!("IndexedTableAccess({table})")) && plan.contains(&format!("index: [{table}.{column}]"))
+    };
+    let other_index = store.dolt_sql("EXPLAIN PLAN SELECT issue_id FROM events WHERE issue_id > 'sp-w'", &["-r", "csv"]);
+    assert!(other_index.contains("IndexedTableAccess(events)") && !through_window_index(&other_index, "events"), "{other_index}");
+    for shape in window_reads() {
+        let statement = shape.replace('?', "'2026-05-01 16:00:00'");
+        let plan = store.dolt_sql(&format!("EXPLAIN PLAN {statement}"), &["-r", "csv"]);
+        for table in ["issues", "events", "comments"] {
+            if shape.contains(&format!(".{table} WHERE")) {
+                assert!(through_window_index(&plan, table), "{statement}\n{plan}");
+                tables.insert(table);
+            }
+        }
+    }
+    assert_eq!(tables.into_iter().collect::<Vec<_>>(), ["comments", "events", "issues"]);
+}
+
 #[test_id(tu3jyzu)]
 #[test]
 fn a_planning_write_moves_the_kv_watermark_in_sql_and_starts_no_bd_kv() {

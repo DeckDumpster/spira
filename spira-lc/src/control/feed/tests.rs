@@ -836,6 +836,37 @@ fn event_seq_since_a_recent_revision_reads_only_the_recent_events_of_a_loaded_st
     assert!(steps < 5_000, "event-seq --since a recent revision stepped {steps} over a loaded store");
 }
 
+#[test_id(tmygdpe)]
+#[test]
+fn event_seq_through_a_revision_answers_and_reads_that_slice_alone() {
+    let dir = TempDir::new("spira-lc-feed-slice");
+    let clock = VirtualClock::new(0);
+    let opts = Options {
+        clock: Arc::new(clock.clone()),
+        max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+        ..Options::default()
+    };
+    let b = SqliteBackend::open(&dir.path().join("control.db"), opts).unwrap();
+    let s = store(b.clone(), &clock);
+    for i in 0..300 {
+        create(&s, &format!("sp-{i}"));
+    }
+    let since = s.contract().head().unwrap();
+    toggle(&s, "sp-7", 1);
+    let through = toggle(&s, "sp-9", 1);
+    for i in 20..300 {
+        toggle(&s, &format!("sp-{i}"), 1);
+    }
+    let head = s.contract().head().unwrap();
+    b.take_read_steps();
+    let e = call(&s, &["event-seq", "--since", &since.to_string(), "--through", &through.to_string()]);
+    assert_eq!(e, serde_json::json!({ "seq": through, "keys": ["sp-7", "sp-9"] }));
+    let steps = b.take_read_steps();
+    assert!(steps < 5_000, "a two-revision slice stepped {steps}");
+    let past = call(&s, &["event-seq", "--since", &(head - 1).to_string(), "--through", &(head + 50).to_string()]);
+    assert_eq!(past, serde_json::json!({ "seq": head, "keys": ["sp-299"] }), "a slice past the head ends at the head");
+}
+
 /// Over-broad-scopes #10 (sp-ipwlic): one watch names several prefixes, so a watcher of three
 /// keyspaces need not watch `""`; events under none of them never reach it.
 fn a_watch_of_several_prefixes_delivers_each_and_nothing_else<B: Backend>(s: &Store<B>) {

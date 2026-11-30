@@ -235,9 +235,13 @@ impl<B: Backend> Store<B> {
         self.contract().head()
     }
 
-    /// The revision read at, and the ids with an applied bead event after `since` up to it.
-    pub fn event_seq(&self, since: u64) -> Result<(u64, Vec<String>)> {
+    /// The revision read to (the head, or `through` when that is earlier), and the ids with an
+    /// applied bead event after `since` up to it.
+    pub fn event_seq(&self, since: u64, through: Option<u64>) -> Result<(u64, Vec<String>)> {
         let head = self.contract().head()?;
+        let upto = through.map_or(head, |t| t.min(head));
+        let end = events_key(upto);
+        let page_size = usize::try_from(upto.saturating_sub(since)).map_or(PAGE, |n| n.clamp(1, PAGE));
         let mut keys = BTreeSet::new();
         let mut cursor = Some(Cursor {
             list_rev: head,
@@ -248,10 +252,10 @@ impl<B: Backend> Store<B> {
             let page = self.contract().list_page(
                 &[EVENTS_PREFIX],
                 &Selector::Everything,
-                PAGE,
+                page_size,
                 Some(&c),
             )?;
-            for events in &page.items {
+            for events in page.items.iter().take_while(|e| e.key <= end) {
                 keys.extend(
                     branch_audits(events)
                         .into_iter()
@@ -259,9 +263,9 @@ impl<B: Backend> Store<B> {
                         .map(|a| a.lc_key),
                 );
             }
-            cursor = page.next;
+            cursor = page.next.filter(|_| page.items.last().is_none_or(|e| e.key < end));
         }
-        Ok((head, keys.into_iter().collect()))
+        Ok((upto, keys.into_iter().collect()))
     }
 
     /// The contract's watch; `TooOld` is answered with the revision to resume from and no rows, for the watcher to reload by its own filtered read.
