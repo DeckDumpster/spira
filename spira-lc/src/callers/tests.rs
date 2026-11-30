@@ -2376,9 +2376,32 @@ fn drop_bead_ends_a_live_work_bead_as_dropped_with_the_reason_from_any_live_stat
         let a = drop_bead(&v(&["sp-x", "--reason", "failed five gates", "--actor", "concierge"]), &mut f, &mut bd);
         assert_eq!(a.code, APPLIED, "{st:?}: {}", a.stderr);
         assert_eq!(f.state("sp-x"), "DROPPED", "{st:?}");
-        assert_eq!(a.owed.to_vec(), vec![("sp-x".to_string(), "dropped: failed five gates".to_string())]);
+        assert_eq!(a.owed.to_vec(), vec![("sp-x".to_string(), "failed five gates".to_string())]);
         assert_eq!(f.events.last().unwrap().4, "concierge");
     }
+}
+
+#[test_id(tzuxw86)]
+#[test]
+fn drop_bead_drops_an_external_bead_on_each_named_outcome_storing_the_reason_as_given() {
+    for reason in ["duplicate-of sp-7", "already-fixed-by abc1234", "moot: the importer was removed", "won't-fix by Ryan (ruling 2026-11-28)"] {
+        let (mut f, mut bd) = external_world();
+        let a = drop_bead(&v(&["sp-x", "--reason", reason, "--actor", "concierge"]), &mut f, &mut bd);
+        assert_eq!(a.code, APPLIED, "{reason}: {}", a.stderr);
+        assert_eq!(f.state("sp-x"), "DROPPED", "{reason}");
+        assert_eq!(a.owed.to_vec(), vec![("sp-x".to_string(), reason.to_string())]);
+    }
+}
+
+#[test_id(t8mk9ct)]
+#[test]
+fn drop_bead_still_refuses_an_external_bead_whose_reason_names_no_outcome() {
+    let (mut f, mut bd) = external_world();
+    let a = drop_bead(&v(&["sp-x", "--reason", "no longer wanted"]), &mut f, &mut bd);
+    assert_eq!(a.code, REFUSED, "{}", a.stderr);
+    assert!(a.stderr.contains("named outcome"), "{}", a.stderr);
+    assert_eq!(f.state("sp-x"), "READY");
+    assert!(bd.closed.is_empty() && f.events.is_empty(), "nothing written");
 }
 
 #[test_id(tihjlk4)]
