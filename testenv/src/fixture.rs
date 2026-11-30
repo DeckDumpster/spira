@@ -1263,6 +1263,9 @@ pub mod fake {
         pub once_rc: Mutex<std::collections::HashMap<String, i32>>,
         /// Tiers that run until the run is cancelled, then answer the cancelled rc.
         pub once_hang: Mutex<std::collections::HashSet<String>>,
+        /// What a cap tripping inside each `run_once`, `purge` and exec with an output file
+        /// would have reported.
+        pub cut_here: Mutex<Vec<(String, Vec<String>)>>,
         /// `(from, to)` of every rename; a rename fails while `rename_fails` is set.
         pub renames: Mutex<Vec<(String, String)>>,
         pub rename_fails: Mutex<bool>,
@@ -1297,15 +1300,20 @@ pub mod fake {
         }
         /// Answer a suite script (`bash /workspace/spira/<suite>`) with rc and output.
         pub fn suite(&self, suite: &str, rc: i32, output: &str) {
-            let path = format!("{WORKSPACE}/spira/{suite}");
             let out = output.to_string();
-            self.on(
-                move |r| r.argv.get(1).map(String::as_str) == Some(path.as_str()),
-                move |_| ExecOutcome {
-                    rc,
-                    output: out.clone(),
-                },
-            );
+            self.on_suite(suite, move |_| ExecOutcome {
+                rc,
+                output: out.clone(),
+            });
+        }
+        /// Answer a suite script with whatever `ans` does.
+        pub fn on_suite(
+            &self,
+            suite: &str,
+            ans: impl Fn(&ExecRequest) -> ExecOutcome + Send + Sync + 'static,
+        ) {
+            let path = format!("{WORKSPACE}/spira/{suite}");
+            self.on(move |r| r.argv.get(1).map(String::as_str) == Some(path.as_str()), ans);
         }
         /// Successive answers to `{{.State.Running}}`; when exhausted, "true".
         pub fn running_answers(&self, answers: &[Option<&str>]) {
@@ -1346,6 +1354,7 @@ pub mod fake {
             let out = ans.map(|a| a(req)).unwrap_or_default();
             if let Some(p) = &req.output {
                 let _ = std::fs::write(p, &out.output);
+                self.note_cut();
             }
             out
         }
@@ -1386,9 +1395,18 @@ pub mod fake {
         }
     }
 
+    impl FakeRuntime {
+        fn note_cut(&self) {
+            let what = crate::cap::describe();
+            let report = crate::cap::trip_report(&what, 1, "test");
+            self.cut_here.lock().unwrap().push((what, report));
+        }
+    }
+
     impl ContainerRuntime for FakeRuntime {
         fn run_once(&self, req: &crate::runtime::RunRequest) -> ExecOutcome {
             self.once_calls.lock().unwrap().push(req.clone());
+            self.note_cut();
             let tier = req.name.rsplit('-').next().unwrap_or("").to_string();
             if self.once_hang.lock().unwrap().contains(&tier) {
                 let end = Instant::now() + Duration::from_secs(20);
@@ -1436,6 +1454,7 @@ pub mod fake {
                 .collect()
         }
         fn purge(&self, name: &str) {
+            self.note_cut();
             self.purged.lock().unwrap().push(name.into());
             self.containers.lock().unwrap().retain(|c| c != name);
         }

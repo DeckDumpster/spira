@@ -9,14 +9,20 @@
 //!
 //! usage: spira-install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
 //!                       [--no-session-hook] [--system-user] [--proc-starts]
+//!                       [--channel-plugin]
+//!   --ephemeral skips the session hook and the channel plugin, which both write the client's
+//!   own user settings.
 //!   --system-user is standalone: root, phase 6.5 only.
 //!   --proc-starts is standalone: root, installs and starts spira-proc-starts.service only.
+//!   --channel-plugin is standalone: unprivileged, installs the spira-sub channel plugin only;
+//!   exits 2 when the client refuses. `release activate` runs it. --dry-run (--dry) prints.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 use install::bootstrap::{self, nonempty_env, refuse_root_owner};
 use install::checks;
+use install::claude_channel;
 use install::install_units::{self, Ctx};
 use install::systemctl::RealSystemctl;
 use install::telemetry::Endpoint;
@@ -34,19 +40,21 @@ struct Opts {
     no_session_hook: bool,
     system_user: bool,
     proc_starts: bool,
+    channel_plugin: bool,
 }
 
-fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { instance: None, dry: false, ephemeral: false, laptop: false, skip_build: false, no_session_hook: false, system_user: false, proc_starts: false };
-    for a in std::env::args().skip(1) {
+fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<Opts, String> {
+    let mut o = Opts { instance: None, dry: false, ephemeral: false, laptop: false, skip_build: false, no_session_hook: false, system_user: false, proc_starts: false, channel_plugin: false };
+    for a in args {
         match a.as_str() {
-            "--dry-run" => o.dry = true,
+            "--dry-run" | "--dry" => o.dry = true,
             "--ephemeral" => o.ephemeral = true,
             "--laptop" => o.laptop = true,
             "--skip-build" => o.skip_build = true,
             "--no-session-hook" => o.no_session_hook = true,
             "--system-user" => o.system_user = true,
             "--proc-starts" => o.proc_starts = true,
+            "--channel-plugin" => o.channel_plugin = true,
             s if s.starts_with("--") => return Err(format!("unknown flag: {s}")),
             s if o.instance.is_none() => o.instance = Some(s.to_string()),
             s => return Err(format!("extra argument: {s}")),
@@ -172,6 +180,16 @@ fn aerc_install_can_be_skipped(current: Option<&str>) -> bool {
     current.is_some_and(|s| aerc_reports_version(s, AERC_VERSION))
 }
 
+/// Puts `<home>/.local/bin`, where the client and the fetched tools live, ahead on `PATH`.
+fn put_local_bin_on_path(home: &str) -> PathBuf {
+    let bin = Path::new(home).join(".local/bin");
+    let path = std::env::var("PATH").unwrap_or_default();
+    if !path.split(':').any(|p| Path::new(p) == bin) {
+        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+    }
+    bin
+}
+
 /// Phase -1: put ~/.local/bin on PATH (for the doctor this process runs next), set dolt's
 /// metrics.disabled, and fetch every dependency doctor would otherwise FAIL on
 /// (law-install-installs-every-dependency, operator ruling 2026-10-03: install provides every
@@ -180,11 +198,7 @@ fn aerc_install_can_be_skipped(current: Option<&str>) -> bool {
 /// AERC_VERSION's comment — never built here, never a network fetch).
 fn dependencies(dry: bool) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "HOME is unset".to_string())?;
-    let bin = Path::new(&home).join(".local/bin");
-    let path = std::env::var("PATH").unwrap_or_default();
-    if !path.split(':').any(|p| Path::new(p) == bin) {
-        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
-    }
+    let bin = put_local_bin_on_path(&home);
 
     let release_root = spira_config::release_env::release_root_for_process()?;
     build_spira_env(dry, &home, Some(&release_root))?;
@@ -600,6 +614,41 @@ fn tool_status(name: &str, args: &[&str]) -> i32 {
     Command::new(name).args(args).status().map(|s| s.code().unwrap_or(1)).unwrap_or(127)
 }
 
+struct ChannelPlugin<'a> {
+    ephemeral: bool,
+    dry: bool,
+    releases: &'a str,
+    /// The client's program, when it is on `PATH`.
+    claude: Option<&'a str>,
+    managed: &'a Path,
+}
+
+/// The channel plugin, then what root still has to write for the client to register it; the
+/// managed file is only ever read. Whether anything changed.
+fn channel_plugin_phase(it: ChannelPlugin, warn: &mut dyn FnMut(&str)) -> Result<bool, String> {
+    if it.ephemeral {
+        skip("channel plugin skipped (--ephemeral)");
+        return Ok(false);
+    }
+    if it.releases.is_empty() {
+        return Err("SPIRA_RELEASES is not set".into());
+    }
+    let mode = if it.dry {
+        claude_channel::Mode::Dry
+    } else {
+        info("installing the spira-sub channel plugin");
+        claude_channel::Mode::Run { claude_on_path: it.claude.is_some() }
+    };
+    let ran = claude_channel::phase(Path::new(it.releases), mode, &mut would, &mut |argv| {
+        tool_status(it.claude.unwrap_or("claude"), &argv.iter().map(String::as_str).collect::<Vec<_>>())
+    })?;
+    let admitted = std::fs::read_to_string(it.managed).is_ok_and(|text| spira_config::claude_channel::admits_spira_sub(&text).is_ok());
+    if !admitted {
+        warn(&spira_config::claude_channel::how_to_admit(&it.managed.display().to_string()));
+    }
+    Ok(ran)
+}
+
 /// Every `*.toml` directly inside `dir`, sorted — the operator's own fragments, composed after
 /// the shipped default. An absent directory is no fragments.
 fn operator_fragments(dir: &Path) -> Vec<String> {
@@ -666,7 +715,7 @@ fn main() -> ExitCode {
 }
 
 fn run_main() -> (ExitCode, Endpoint) {
-    let opts = match parse_args() {
+    let opts = match parse_args_from(std::env::args().skip(1)) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("install: {e}");
@@ -683,8 +732,58 @@ fn run_main() -> (ExitCode, Endpoint) {
     }
 }
 
+/// What `--channel-plugin` reads from its host.
+struct ChannelHost<'a> {
+    home: Option<String>,
+    releases: String,
+    managed: &'a Path,
+    put_local_bin_on_path: &'a dyn Fn(&str),
+    /// Asked after `put_local_bin_on_path`: the client lives in that directory.
+    claude: &'a dyn Fn() -> Option<String>,
+}
+
+/// `--channel-plugin` runs the channel plugin phase and nothing else, giving its exit code;
+/// every other invocation goes to `rest`.
+fn channel_plugin_or(opts: Opts, host: ChannelHost, warn: &mut dyn FnMut(&str), rest: impl FnOnce(Opts) -> u8) -> u8 {
+    if !opts.channel_plugin {
+        return rest(opts);
+    }
+    let Some(home) = host.home else {
+        eprintln!("install: HOME is unset");
+        return 2;
+    };
+    (host.put_local_bin_on_path)(&home);
+    let claude = (host.claude)();
+    let it = ChannelPlugin { ephemeral: opts.ephemeral, dry: opts.dry, releases: &host.releases, claude: claude.as_deref(), managed: host.managed };
+    match channel_plugin_phase(it, warn) {
+        Ok(_) => 0,
+        Err(why) => {
+            eprintln!("install: phase channel plugin failed — {why}");
+            2
+        }
+    }
+}
+
 /// Every mode that runs in the declared environment.
 fn run_declared(opts: Opts) -> ExitCode {
+    let host = ChannelHost {
+        home: std::env::var("HOME").ok(),
+        releases: nonempty_env("SPIRA_RELEASES").unwrap_or_default(),
+        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+        put_local_bin_on_path: &|home| {
+            put_local_bin_on_path(home);
+        },
+        claude: &|| which_prog("claude"),
+    };
+    let mut full = None;
+    let code = channel_plugin_or(opts, host, &mut warn, |opts| {
+        full = Some(install_or_system_user(opts));
+        0
+    });
+    full.unwrap_or_else(|| ExitCode::from(code))
+}
+
+fn install_or_system_user(opts: Opts) -> ExitCode {
     let requested = opts.instance.clone().or_else(|| nonempty_env("SPIRA_INSTANCE"));
     let ephemeral = opts.ephemeral && requested.is_none();
     if let Some(p) = nonempty_env("CONFIGURE_PROD") {
@@ -861,8 +960,6 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let mut seed_deferred = false;
-    let mut db_fresh = false;
     let mut dolt_bg: Option<std::process::Child> = None;
     if !Path::new(&dolt_data).is_dir() {
         if opts.dry {
@@ -889,7 +986,6 @@ fn run_declared(opts: Opts) -> ExitCode {
         let bead_count = store_bead_count();
         skip(&format!("database exists at {db} ({bead_count} bead(s))"));
     } else {
-        db_fresh = true;
         if opts.dry {
             would(&format!("start dolt server and run: spira-lc admin-create-beads (the beads store at {db})"));
         } else {
@@ -968,27 +1064,11 @@ fn run_declared(opts: Opts) -> ExitCode {
         eprintln!("install: could not set metrics.disabled — run: dolt config --global --add metrics.disabled true");
     }
 
-    if Path::new(&db).join(".beads").is_dir() || !opts.dry {
-        let server_up = tcp_up(dolt_port);
-        if opts.dry {
-            would("run: spira/seed.sh (skips statutes already in force)");
-        } else if install::guards::seed_when(db_fresh, server_up) == install::guards::SeedWhen::Defer {
-            seed_deferred = true;
-            info("seeding statutes after phase 4 — the database server is not running yet");
-        } else {
-            info("seeding statutes");
-            let (rc, out) = tool_output("seed.sh", &[], &[]);
-            print!("{out}");
-            if let Some(mut c) = dolt_bg.take() {
-                let _ = c.kill();
-            }
-            let close_wait: u64 = nonempty_env("SPIRA_INSTALL_DOLT_CLOSE_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
-            wait_tcp_down(dolt_port, close_wait);
-            if rc != 0 && db_fresh {
-                eprintln!("install: phase database failed — seed.sh failed — statutes not seeded on fresh database");
-                return ExitCode::from(2);
-            }
-        }
+    // The server spawned for the database init gives the port back to phase 4's unit.
+    if let Some(mut c) = dolt_bg.take() {
+        let _ = c.kill();
+        let close_wait: u64 = nonempty_env("SPIRA_INSTALL_DOLT_CLOSE_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
+        wait_tcp_down(dolt_port, close_wait);
     }
 
     // ---- phase 4: units -------------------------------------------------------------------
@@ -1074,11 +1154,10 @@ fn run_declared(opts: Opts) -> ExitCode {
         for (from, to) in spira_config::build_dir::migrate_flat(&spira_config::build_dir::configured_bases()) {
             info(&spira_config::build_dir::describe_move(&from, to.as_deref()));
         }
-        match install::kit_bump::install(Path::new(&host.run), Path::new(&host.home), &|k| spira_config::process::cfg(k)) {
-            Ok(Some(p)) => println!("installed {}", p.display()),
-            Ok(None) => skip("SPIRA_KIT_REGISTRY is empty — kit-bump.conf not written, any stale one removed"),
+        match install::kit_bump::remove_retired(Path::new(&host.run)) {
+            Ok(removed) => removed.iter().for_each(|p| info(&format!("removed the retired {}", p.display()))),
             Err(e) => {
-                eprintln!("install: kit-bump.conf: {e}");
+                eprintln!("install: {e}");
                 return ExitCode::from(2);
             }
         }
@@ -1109,7 +1188,7 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         info(&format!("dolt-beads.service listening on port {bp}"));
-        let db_max: u64 = nonempty_env("SPIRA_INSTALL_DB_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30);
+        let db_max = db_wait_secs();
         let answered = spira_store::lifecycle_row::lc_bin().and_then(|lc| {
             if install::orchestrate::wait_for_store(&HostDeps, &lc, db_max) {
                 Ok(())
@@ -1124,75 +1203,23 @@ fn run_declared(opts: Opts) -> ExitCode {
         info("beads store accepting connections");
     }
 
-    if seed_deferred {
-        info("seeding statutes (deferred from phase 3 — the database server is up now)");
-        let (rc, out) = tool_output("seed.sh", &[], &[]);
-        print!("{out}");
-        if rc != 0 {
-            eprintln!("install: phase units failed — seed.sh failed with the database server running");
-            return ExitCode::from(2);
-        }
-    }
-
-    // ---- phase 4.4: content reader --------------------------------------------------------
-    phase("phase 4.4: content reader");
-    if spira_config::resolve::lc_system_mode() {
-        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
-    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
-        info("content reader NOT provisioned — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; `spira-lc content` will not read until install runs without it");
-    } else if opts.dry {
-        would("create the content reader and writer users, their credential files and grants, and the window indexes (spira-lc admin-provision-reader, admin-provision-writer, admin-ensure-indexes)");
-    } else {
-        match content_reader_phase() {
-            Ok(line) => {
-                if !line.contains("nothing changed") {
-                    changes += 1;
-                }
-                info(&line);
+    let (mut users_changed, mut store_changed) = (false, false);
+    let stores = install::orchestrate::store_phases(
+        &mut || content_reader_step(opts.dry).map(|changed| users_changed = changed),
+        &mut || control_store_step(opts.dry, &systemctl, Path::new(&host.run)).map(|changed| store_changed = changed),
+        &mut || {
+            if opts.dry {
+                would("run: spira/seed.sh (skips statutes already in force)");
+                return Ok(());
             }
-            Err(e) => {
-                eprintln!("install: phase content reader failed — {e}");
-                return ExitCode::from(2);
-            }
-        }
+            seed_phase()
+        },
+    );
+    if let Err((name, e)) = stores {
+        eprintln!("install: phase {name} failed — {e}");
+        return ExitCode::from(2);
     }
-
-    // ---- phase 4.5: control store ---------------------------------------------------------
-    phase("phase 4.5: control store");
-    if spira_config::resolve::lc_system_mode() {
-        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
-    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
-        info("control store NOT built — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; spira-lc will not answer until install runs without it");
-    } else if opts.dry {
-        would("create the control store at SPIRA_LC_STORE_PATH if absent (spira-lc admin-create-store)");
-    } else {
-        if let Err(e) = control_store_phase() {
-            eprintln!("install: phase control store failed — {e}");
-            return ExitCode::from(2);
-        }
-        changes += 1;
-        // lc-serve.service was enabled in phase 4, before this store existed, and may have
-        // given up (StartLimitBurst): restart it now and require it to be active.
-        // batch-job: one restart of a service during install; bounded by timeout 30.
-        let _ = Command::new("timeout").args(["30", "systemctl", "--user", "restart", "lc-serve.service"]).status();
-        let mut active = false;
-        for _ in 0..20 {
-            active = Command::new("timeout")
-                .args(["5", "systemctl", "--user", "is-active", "--quiet", "lc-serve.service"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if active {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-        if !active {
-            eprintln!("install: phase control store failed — lc-serve.service is not active after the store was built (journalctl --user -u lc-serve.service)");
-            return ExitCode::from(2);
-        }
-        info("lc-serve.service active on the control store");
-    }
+    changes += u32::from(users_changed) + u32::from(store_changed);
 
     // Certify locks of rounds that ended while nothing removed them: swept once per registered
     // repo. Never fatal: a lock left behind costs a file, not a round.
@@ -1291,6 +1318,22 @@ fn run_declared(opts: Opts) -> ExitCode {
             return ExitCode::from(2);
         }
         changes += 1;
+    }
+
+    let (releases, claude) = (nonempty_env("SPIRA_RELEASES").unwrap_or_default(), which_prog("claude"));
+    let channel = ChannelPlugin {
+        ephemeral: opts.ephemeral,
+        dry: opts.dry,
+        releases: &releases,
+        claude: claude.as_deref(),
+        managed: Path::new(system_paths::CLAUDE_MANAGED_SETTINGS),
+    };
+    match channel_plugin_phase(channel, &mut warn) {
+        Ok(ran) => changes += u32::from(ran),
+        Err(why) => {
+            eprintln!("install: phase hooks failed — {why}");
+            return ExitCode::from(2);
+        }
     }
 
     if let Some(glob) = nonempty_env("SPIRA_ALERT_GLOB") {
@@ -1957,6 +2000,41 @@ fn round_records_phase(dry: bool) -> Result<(), String> {
 }
 
 /// The control store at `SPIRA_LC_STORE_PATH`, made once: no verb creates it on open.
+/// Phase 4.4. Whether anything changed.
+fn content_reader_step(dry: bool) -> Result<bool, String> {
+    phase("phase 4.4: content reader");
+    if spira_config::resolve::lc_system_mode() {
+        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
+    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
+        info("content reader NOT provisioned — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; `spira-lc content` will not read until install runs without it");
+    } else if dry {
+        would("create the content reader and writer users, their credential files and grants, and the window indexes (spira-lc admin-provision-reader, admin-provision-writer, admin-ensure-indexes)");
+    } else {
+        let line = content_reader_phase()?;
+        info(&line);
+        return Ok(!line.contains("nothing changed"));
+    }
+    Ok(false)
+}
+
+/// Phase 4.5. Whether anything changed.
+fn control_store_step(dry: bool, systemctl: &RealSystemctl, run: &Path) -> Result<bool, String> {
+    phase("phase 4.5: control store");
+    if spira_config::resolve::lc_system_mode() {
+        skip("spira-lc runs as a system service (--system-user) — its credentials are under /etc/spira-lc");
+    } else if nonempty_env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some() {
+        info("control store NOT built — SPIRA_INSTALL_LC_STORE_CONSIDERED is set; spira-lc will not answer until install runs without it");
+    } else if dry {
+        would("create the control store at SPIRA_LC_STORE_PATH if absent (spira-lc admin-create-store)");
+    } else {
+        control_store_phase()?;
+        install::orchestrate::start_store_service(systemctl, &HostDeps, "lc-serve.service", &run.join("spira-lc.log"), 20)?;
+        info("lc-serve.service active on the control store");
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn control_store_phase() -> Result<(), String> {
     let Some(path) = bootstrap::declared("SPIRA_LC_STORE_PATH") else {
         skip("SPIRA_LC_STORE_PATH is empty — no control store to create");
@@ -1977,6 +2055,23 @@ fn control_store_phase() -> Result<(), String> {
     }
     info(&format!("created the control store at {path}"));
     Ok(())
+}
+
+fn db_wait_secs() -> u64 {
+    nonempty_env("SPIRA_INSTALL_DB_WAIT").and_then(|v| v.parse().ok()).unwrap_or(30)
+}
+
+fn seed_phase() -> Result<(), String> {
+    let lc = spira_store::lifecycle_row::lc_bin()?;
+    let unit = if spira_config::resolve::lc_system_mode() { "spira-lc.service" } else { "lc-serve.service" };
+    let socket = spira_config::process::cfg("SPIRA_LC_SOCKET")?;
+    let service = install::orchestrate::StoreService { unit, socket: &socket };
+    install::orchestrate::seed_statutes(&HostDeps, &lc, &service, db_wait_secs(), &mut || {
+        info("seeding statutes");
+        let (rc, out) = tool_output("seed.sh", &[], &[]);
+        print!("{out}");
+        rc
+    })
 }
 
 /// The reader `spira-lc content` logs in as, provisioned through the one door onto the store.
@@ -2485,12 +2580,12 @@ mod proc_starts_phase_tests {
 
     /// The push of one plain-sudo run, metered as `main` meters it.
     fn metered_plain_sudo(case: Case) -> String {
-        let (addr, sink) = spira_otel::metrics::run::fixture_sink_within(std::time::Duration::from_secs(2));
+        let (addr, sink) = spira_otel::metrics::run::fixture_sink_settled();
         install::telemetry::metered_exit_to("install", || {
             let (_td, _, _, ran) = plain_sudo_metered(Case { metrics_endpoint: Some(addr), ..case });
             proc_starts_report(ran)
         });
-        let body = sink.join().unwrap().expect("no push reached the fixture sink");
+        let body = sink.settle().expect("no push reached the fixture sink");
         for want in ["spira_component_invocations", "spira_component_duration_seconds", "install"] {
             assert!(body.contains(want), "{want} missing from the push");
         }
@@ -2556,5 +2651,81 @@ mod proc_starts_phase_tests {
         assert!(e.contains("systemctl failed"), "{e}");
         assert_eq!(proc_starts_exit(&e), 2);
         assert_eq!(calls.len(), 2, "nothing runs after the failure: {calls:?}");
+    }
+}
+
+#[cfg(test)]
+mod channel_plugin_tests {
+    use super::*;
+
+    /// The phase against a `claude` that records each call and exits `rc`: its result, what the
+    /// client was asked, and what was warned.
+    fn ran(ephemeral: bool, rc: u8, managed: Option<&str>) -> (Result<bool, String>, String, String) {
+        let td = testkit::TempDir::new("channel-phase");
+        let (stub, calls, file) = (td.path().join("claude"), td.path().join("calls"), td.path().join("managed.json"));
+        testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
+        if let Some(text) = managed {
+            std::fs::write(&file, text).unwrap();
+        }
+        let mut warned = String::new();
+        let it = ChannelPlugin { ephemeral, dry: false, releases: "releases", claude: stub.to_str(), managed: &file };
+        let result = channel_plugin_phase(it, &mut |line| warned.push_str(line));
+        (result, std::fs::read_to_string(calls).unwrap_or_default(), warned)
+    }
+
+    /// `flags` as a caller spells them, through the dispatch `run_declared` uses, against a
+    /// `claude` that records and exits `rc` and is found only once `~/.local/bin` is on `PATH`:
+    /// the exit code, what the client was asked, and whether the rest of install ran.
+    fn standalone(flags: &[&str], rc: u8) -> (u8, String, bool) {
+        let td = testkit::TempDir::new("channel-mode");
+        let (stub, calls) = (td.path().join("claude"), td.path().join("calls"));
+        testkit::write_exe(&stub, &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit {rc}\n", calls.display()));
+        let opts = parse_args_from(flags.iter().map(|f| f.to_string())).unwrap();
+        let on_path = std::cell::RefCell::new(None);
+        let host = ChannelHost {
+            home: Some("home".into()),
+            releases: "releases".into(),
+            managed: &td.path().join("managed.json"),
+            put_local_bin_on_path: &|home| *on_path.borrow_mut() = Some(home.to_string()),
+            claude: &|| (on_path.borrow().as_deref() == Some("home")).then(|| stub.display().to_string()),
+        };
+        let mut rest = false;
+        let code = channel_plugin_or(opts, host, &mut |_| {}, |_| {
+            rest = true;
+            0
+        });
+        (code, std::fs::read_to_string(calls).unwrap_or_default(), rest)
+    }
+
+    #[test_id(tz52gji)]
+    #[test]
+    fn the_standalone_mode_asks_the_client_the_three_commands_and_exits_2_when_it_refuses() {
+        let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
+        let (code, calls, rest) = standalone(&["--channel-plugin"], 0);
+        assert_eq!((code, calls.lines().collect::<Vec<_>>(), rest), (0, want.iter().map(String::as_str).collect(), false));
+        assert_eq!(standalone(&["--channel-plugin"], 1).0, 2);
+        assert_eq!(standalone(&["--channel-plugin", "--dry"], 1), (0, String::new(), false));
+        assert_eq!(standalone(&[], 0), (0, String::new(), true));
+    }
+
+    #[test_id(tw8873k)]
+    #[test]
+    fn the_client_is_asked_all_three_and_an_unadmitting_file_is_answered_with_the_command() {
+        let (result, calls, warned) = ran(false, 0, None);
+        assert_eq!(result, Ok(true));
+        let want: Vec<String> = claude_channel::commands(Path::new("releases")).iter().map(|argv| argv.join(" ")).collect();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), want);
+        assert!(warned.contains("sudo install") && warned.contains("\"channelsEnabled\": true"), "{warned}");
+        let (_, _, quiet) = ran(false, 0, Some(spira_config::claude_channel::MANAGED_SETTINGS_JSON));
+        assert_eq!(quiet, "");
+    }
+
+    #[test_id(t1d85fp)]
+    #[test]
+    fn a_refusing_client_fails_the_phase_and_an_ephemeral_install_asks_it_nothing() {
+        let (result, calls, _) = ran(false, 1, None);
+        assert!(result.unwrap_err().contains("plugin marketplace add"));
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert_eq!(ran(true, 0, None), (Ok(false), String::new(), String::new()));
     }
 }

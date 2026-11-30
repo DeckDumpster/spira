@@ -84,24 +84,82 @@ fn real_main(meter: &spira_otel::metrics::Run) -> i32 {
     let world = Real { batch_tail_lines, suite_timeout_default };
     let mut tally = Tally::default();
     let code = run(&world, &home, &root, &mut tally);
-    record_tests(&root, spira_config::process::cfg("SPIRA_RUN").ok().filter(|v| !v.is_empty()).map(PathBuf::from));
+    let endpoint = gate::real::collector_endpoint(spira_config::process::cfg);
+    send_test_results(&root, &endpoint, &Caller::read(|k| std::env::var(k).ok()));
     push_tally(meter, &tally);
     code
 }
 
-/// Appends this round's `results.jsonl` to the `test-run` family as one row per test. Only a
-/// caller that names `SPIRA_RUN` has a family to append to; a failed append is said, never fatal.
-fn record_tests(root: &std::path::Path, run: Option<PathBuf>) {
-    let Some(run) = run else { return };
+/// One request to the Collector, and the most the report waits for its queued records.
+const SEND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+const SEND_FLUSH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whose tests these are, as the environment testenv inherited names it: a round, else a gate.
+struct Caller {
+    source: &'static str,
+    round: String,
+    bead: String,
+    repo: String,
+}
+
+impl Caller {
+    fn read(var: impl Fn(&str) -> Option<String>) -> Caller {
+        let get = |k: &str| var(k).unwrap_or_default();
+        use gate::engine::{BEAD_ENV, BRANCH_ENV, REPO_NAME_ENV};
+        let round = get(testenv::settings::ROUND_BATCH_ID_ENV);
+        let source = if !round.is_empty() {
+            "round"
+        } else if !get(BRANCH_ENV).is_empty() {
+            "gate"
+        } else {
+            "local"
+        };
+        Caller { source, round, bead: get(BEAD_ENV), repo: get(REPO_NAME_ENV) }
+    }
+}
+
+/// One `test.result` per case of this run's `results.jsonl`; a round's are the host's to send.
+/// A suite reads the whole tree, so the tree is its input hash. Best effort: what cannot be sent
+/// is counted on stderr.
+fn send_test_results(root: &std::path::Path, endpoint: &str, at: &Caller) {
+    use spira_otel::testresult::{self, Tier};
+    if at.source == "round" || endpoint.trim().is_empty() {
+        return;
+    }
     let Ok(jsonl) = std::fs::read_to_string(root.join("results.jsonl")) else { return };
-    let (ts, host) = (tsd::now_iso(), tsd::default_host());
-    let path = tsd::family_path(&run, tsd::testrun::FAMILY);
-    let coverage = std::fs::read_to_string(root.join(tsd::testrun::COVERAGE_EXPORT)).unwrap_or_default();
-    for row in tsd::testrun::rows_from_results(&jsonl, &coverage, &format!("{ts} {}", root.display()), &ts, &host) {
-        if let Err(e) = tsd::append_line(&path, &row) {
-            eprintln!("gate-diag: test-run rows not recorded: {e}");
-            return;
-        }
+    let cases = testresult::suite_results(&jsonl);
+    if cases.is_empty() {
+        return;
+    }
+    let tree = std::fs::read_to_string(root.join("batch.meta")).ok().and_then(|m| gate::testevents::batch_tree(&m)).unwrap_or_default();
+    let runner = tsd::default_host();
+    let load1 = gate::real::load1();
+    let sink = spira_otel::logs::LogPush::new(endpoint, "spira-gate-diag", SEND_DEADLINE, cases.len());
+    for case in cases {
+        let record = testresult::Result {
+            test_id: case.test_id,
+            name: case.name,
+            crate_name: String::new(),
+            tier: Tier::Suite,
+            input_hash: tree.clone(),
+            outcome: case.outcome,
+            duration_ms: case.duration_ms,
+            runner: runner.clone(),
+            load1,
+            source: at.source,
+            // Nothing in a trial's environment names its verdict key.
+            gate: String::new(),
+            bead: at.bead.clone(),
+            repo: at.repo.clone(),
+            tree: tree.clone(),
+            round: at.round.clone(),
+            members: Vec::new(),
+        };
+        sink.emit(testresult::EVENT, &testresult::attrs(&record));
+    }
+    let lost = sink.close(SEND_FLUSH);
+    if lost > 0 {
+        eprintln!("gate-diag: {lost} test.result record(s) not sent to the Collector");
     }
 }
 
@@ -249,37 +307,68 @@ fn run(world: &dyn World, home: &std::path::Path, root: &std::path::Path, tally:
 }
 
 #[cfg(test)]
-mod record_tests_tests {
-    use super::record_tests;
+mod test_result_tests {
+    use super::{send_test_results, Caller};
+    use spira_otel::logs::Attr;
 
-    #[test_id(tbjd8k8)]
+    #[test_id(th0z39d)]
     #[test]
-    fn a_round_appends_one_test_run_row_per_case_and_none_without_a_run_dir() {
-        let tmp = testkit::TempDir::new("gate-diag-rec");
+    fn every_suite_case_is_one_test_result_record_keyed_by_suite_and_case() {
+        let tmp = testkit::TempDir::new("gate-diag-events");
         let d = tmp.path().to_path_buf();
         std::fs::write(
             d.join("results.jsonl"),
-            "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":1}\n{\"suite\":\"a.sh\",\"case\":\"(verdict)\",\"status\":\"red-red\",\"seconds\":0}\n",
+            concat!(
+                "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":2}\n",
+                "{\"suite\":\"a.sh\",\"case\":\"y\",\"status\":\"fail\",\"seconds\":0.5}\n",
+                "{\"suite\":\"b.sh\",\"case\":\"z\",\"status\":\"unreached\",\"seconds\":0}\n",
+                "{\"suite\":\"a.sh\",\"case\":\"(verdict)\",\"status\":\"red-red\",\"seconds\":0}\n",
+            ),
         )
         .unwrap();
-        record_tests(&d, None);
-        assert!(!d.join("tsd").exists());
-        record_tests(&d, Some(d.clone()));
-        let text = std::fs::read_to_string(d.join("tsd/test-run.jsonl")).unwrap();
-        assert_eq!(text.lines().count(), 1);
-        assert!(text.contains("\"test\":\"a.sh::x\""), "{text}");
+        std::fs::write(d.join("batch.meta"), "key=k\ntree=abc123\n").unwrap();
+        let fake = spira_otel::fixture::Collector::start();
+        let gate = Caller::read(|k| (k == "SPIRA_GATE_BRANCH").then(|| "spira/sp-a".to_string()));
+        send_test_results(&d, fake.addr(), &gate);
+        let got = fake.events();
+        let field = |e: &spira_otel::fixture::Event, k: &str| match e.attr(k) {
+            Some(Attr::Str(s)) => s.clone(),
+            Some(Attr::Int(n)) => n.to_string(),
+            other => panic!("{k}: {other:?}"),
+        };
+        let seen: Vec<[String; 4]> = got.iter().map(|e| ["test_id", "tier", "outcome", "duration_ms"].map(|k| field(e, k))).collect();
+        let want = [["a.sh::x", "suite", "pass", "2000"], ["a.sh::y", "suite", "fail", "500"], ["b.sh::z", "suite", "skipped", "0"]];
+        assert_eq!(seen, want.map(|r| r.map(String::from)));
+        for e in &got {
+            assert_eq!(e.body, spira_otel::testresult::EVENT);
+            assert_eq!(["source", "tree", "input_hash"].map(|k| field(e, k)), ["gate", "abc123", "abc123"]);
+            assert!(matches!(e.attr("load1"), Some(Attr::Float(_))), "{:?}", e.attrs);
+        }
     }
 
-    #[test_id(t5853ch)]
+    #[test_id(tcr96g3)]
     #[test]
-    fn a_round_with_a_per_case_export_writes_the_covered_lines_onto_that_cases_row() {
-        let tmp = testkit::TempDir::new("gate-diag-cov");
+    fn a_rounds_run_sends_no_test_result_because_the_host_sends_the_rounds() {
+        let tmp = testkit::TempDir::new("gate-diag-round");
         let d = tmp.path().to_path_buf();
         std::fs::write(d.join("results.jsonl"), "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":1}\n").unwrap();
-        std::fs::write(d.join(tsd::testrun::COVERAGE_EXPORT), "{\"suite\":\"a.sh\",\"case\":\"x\",\"covered\":[\"src/b.rs:7\"]}\n").unwrap();
-        record_tests(&d, Some(d.clone()));
-        let text = std::fs::read_to_string(d.join("tsd/test-run.jsonl")).unwrap();
-        assert!(text.contains("\"covered\":[\"src/b.rs:7\"]"), "{text}");
+        let fake = spira_otel::fixture::Collector::start();
+        let round = Caller::read(|k| (k == "SPIRA_ROUND_BATCH_ID").then(|| "round-7".to_string()));
+        send_test_results(&d, fake.addr(), &round);
+        assert!(fake.events().is_empty(), "{:?}", fake.events());
+        send_test_results(&d, fake.addr(), &Caller::read(|_| None));
+        assert_eq!(fake.events().len(), 1, "positive control: the same results are sent outside a round");
+    }
+
+    #[test_id(txls862)]
+    #[test]
+    fn a_suite_records_source_bead_and_repo_come_from_the_gate_or_round_environment() {
+        let env = |pairs: &'static [(&str, &str)]| Caller::read(|k| pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()));
+        let gate = env(&[("SPIRA_GATE_BRANCH", "spira/sp-a"), ("SPIRA_GATE_BEAD", "sp-a"), ("SPIRA_GATE_REPO_NAME", "r")]);
+        assert_eq!((gate.source, gate.bead.as_str(), gate.repo.as_str(), gate.round.as_str()), ("gate", "sp-a", "r", ""));
+        let round = env(&[("SPIRA_ROUND_BATCH_ID", "b1")]);
+        assert_eq!((round.source, round.round.as_str()), ("round", "b1"));
+        assert_eq!(env(&[]).source, "local");
     }
 }
 

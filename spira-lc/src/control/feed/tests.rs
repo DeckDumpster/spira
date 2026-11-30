@@ -668,6 +668,25 @@ fn audits_answers_the_applied_and_refused_events_after_a_revision_in_pages<B: Ba
     assert_ne!(verbs::run(s, &zero).0, 0);
 }
 
+#[test_id(tb1ekj9)]
+#[test]
+fn audits_names_next_when_it_stops_inside_a_stretch_of_commits_with_no_audit() {
+    let s = store(MemBackend::new(), &VirtualClock::new(0));
+    create(&s, "sp-a");
+    let first = s.contract().head().unwrap();
+    for n in 0..5_000 {
+        let txn = state_store::Txn::new().put("pad/k", state_store::Object::new(serde_json::json!(n)));
+        s.contract().txn(&txn, &req(&format!("pad-{n}"))).unwrap();
+    }
+    let end_of_gap = s.contract().head().unwrap().to_string();
+    toggle(&s, "sp-a", 1);
+    let got = call(&s, &["audits", "--after", &first.to_string(), "--limit", "100"]);
+    assert_eq!(got["rows"], serde_json::json!([]), "{got}");
+    assert!(got["next"].as_u64().unwrap() > first, "{got}");
+    let reached = call(&s, &["audits", "--after", &end_of_gap]);
+    assert_eq!((reached["rows"].as_array().unwrap().len(), reached.get("next")), (1, None), "{reached}");
+}
+
 #[test_id(tpk6pd9)]
 #[test]
 fn audits_newest_reads_only_the_newest_chunk_of_a_long_log() {
@@ -723,11 +742,13 @@ fn long_log(s: &Store<MemBackend>, from: u32, to: u32, at: i64) {
 #[test_id(tw5v6zr)]
 #[test]
 fn watch_holds_one_page_of_the_log_however_long_it_is() {
-    let s = store(MemBackend::new(), &VirtualClock::new(0));
+    let ports = Ports { watch_page: 50, ..Ports::virtual_clock(&VirtualClock::new(0)) };
+    let c = Contract::open(MemBackend::new(), ports, Config { min_lock_ttl_ms: FLOOR_MS }).unwrap();
+    let s = Store::new(c, FLOOR_MS);
     let at = crate::db::now_epoch() - 2_000;
     let argv = ["watch", keys::LIFECYCLE, "--from-rev", "0", "--wait-ms", "0"];
     let mut peaks = Vec::new();
-    for (from, to) in [(0, 1_100), (1_100, 2_200)] {
+    for (from, to) in [(0, 110), (110, 220)] {
         long_log(&s, from, to, at);
         let (answer, peak) = crate::peak_alloc::peak_of(|| call(&s, &argv));
         let through = answer["through"].as_u64().unwrap();
@@ -735,7 +756,7 @@ fn watch_holds_one_page_of_the_log_however_long_it_is() {
         peaks.push(peak);
     }
     let (short, long) = (peaks[0], peaks[1]);
-    assert!(long < short * 3 / 2, "watch held {short} B at 1,100 revisions and {long} B at 2,200");
+    assert!(long < short * 3 / 2, "watch held {short} B at 110 revisions and {long} B at 220");
 }
 
 #[test_id(t5h0w6o)]
@@ -745,14 +766,14 @@ fn audits_newest_walking_the_whole_window_holds_one_chunk() {
     let at = crate::db::now_epoch() - 2_000;
     let argv = ["audits", "--newest", "--to-state", "DROPPED"];
     let mut peaks = Vec::new();
-    for (from, to) in [(0, 1_100), (1_100, 2_200)] {
+    for (from, to) in [(0, 200), (200, 800)] {
         long_log(&s, from, to, at);
         let (answer, peak) = crate::peak_alloc::peak_of(|| call(&s, &argv));
         assert_eq!(answer, serde_json::json!({ "newest_at": null }), "{to} revisions: the walk must run to the end");
         peaks.push(peak);
     }
     let (short, long) = (peaks[0], peaks[1]);
-    assert!(long < short * 3 / 2, "--newest held {short} B at 1,100 revisions and {long} B at 2,200");
+    assert!(long < short * 3 / 2, "--newest held {short} B at 200 revisions and {long} B at 800");
 }
 
 fn event_seq_names_only_the_beads_with_an_applied_event_after_the_revision<B: Backend>(

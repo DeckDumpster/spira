@@ -3,13 +3,22 @@
 //! `SPIRA_SIM_RELEASE` names, so it is `#[ignore]`d and run with `--ignored` where one exists.
 
 use spira_sim::pilgrim;
-use spira_sim::world::{self, lc_socket, PILGRIM_STEPS};
+use spira_sim::world::{self, lc_socket, ProcessSteps, Steps};
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+use testkit::{broker, ChildGuard};
+
+/// Bounds each wait on the subscriber, so a lost delivery fails the test instead of hanging it.
+const FAILSAFE: Duration = Duration::from_secs(30);
 
 struct Up<'a>(&'a Path);
 impl Drop for Up<'_> {
     fn drop(&mut self) {
-        let _ = world::down(self.0, &PILGRIM_STEPS);
+        let _ = world::down(self.0, &ProcessSteps);
     }
 }
 
@@ -60,7 +69,7 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
         &dir,
         "HEAD",
         &|k| std::env::var(k).ok(),
-        &PILGRIM_STEPS,
+        &ProcessSteps,
         &[world::RepoSpec::parse(pilgrim::FIXTURE_REPO).unwrap()],
         &|_| Ok(()),
     )
@@ -74,7 +83,7 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
         &plain,
         "HEAD",
         &|k| std::env::var(k).ok(),
-        &PILGRIM_STEPS,
+        &ProcessSteps,
         &[world::RepoSpec::parse(pilgrim::FIXTURE_REPO).unwrap()],
         &|_| Ok(()),
     )
@@ -103,9 +112,17 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
     let named = dwarf::pilgrim_world::model_env(&dir, &env_text).unwrap();
     assert!(named.contains(&("PILGRIM_TOML".to_string(), dir.join("config/sim.toml").display().to_string())), "{named:?}");
 
-    pilgrim::up(&dir, pilgrim::FIXTURE, &PILGRIM_STEPS).unwrap();
+    pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
     let loom = pilgrim::Loom::start(&dir).unwrap();
     let (base_claimable, _) = pilgrim::view_counts(&pilgrim::lc_view_once(&dir).unwrap());
+    let view = spira_config::cockpit_view_dir(&world::runtime_dir(&dir));
+    let (doc, _) = cockpit_ops::lcview::read_document(&view, 0).unwrap();
+    assert!(
+        !doc.base.is_empty() && !doc.failed.iter().any(|f| f.contains("repo root")),
+        "the document names the world's own base: {:?} {:?}",
+        doc.base,
+        doc.failed
+    );
     assert!(
         base_claimable >= 1,
         "the fixture bead is claimable in the seeded world"
@@ -124,7 +141,10 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
     let floor = pilgrim::loom_counts(&loom.factory().unwrap()).expect("Loom's READY belt");
     assert_eq!(floor, (base_claimable as u64 + 1, 1), "Loom sees A blocked");
 
+    let sub = Watching::start(&dir);
+
     pilgrim::close(&dir, &b, "walked").unwrap();
+    sub.follow.delivers(&format!("bead/{b}/state state=DROPPED from=READY"));
     let freed = pilgrim::lc_view_once(&dir).unwrap();
     assert_eq!(
         pilgrim::view_counts(&freed),
@@ -155,6 +175,88 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
         spira_store::lc_call::REFUSED,
         "an unmarked world refuses the pilgrim: {out}"
     );
+
+    let broker: u32 = std::fs::read_to_string(world::broker_pid_file(&dir)).unwrap().trim().parse().unwrap();
+    let socket = world::broker_socket(&dir);
+    let held = UnixStream::connect(&socket).expect("the world's broker accepts");
+    drop(sub);
+    world::down(&dir, &ProcessSteps).unwrap();
+    assert!(!Path::new(&format!("{}/{broker}", system_paths::PROC)).exists(), "broker pid {broker} outlived the world");
+    assert_hung_up(held);
+}
+
+/// `down` removes the socket's directory, so only a connection opened before it can show that
+/// whatever accepted on it is gone.
+fn assert_hung_up(mut held: UnixStream) {
+    held.set_read_timeout(Some(Duration::from_secs(5))).unwrap(); // batch-job: bounds a broker that outlived its world
+    match held.read(&mut [0u8; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("the world's broker still holds the connection: {other:?}"),
+    }
+}
+
+/// The world's own `spira-sub run --as t`, watching every bead's state with a `follow` attached.
+struct Watching {
+    follow: Follow,
+    _run: ChildGuard,
+}
+
+struct Follow {
+    lines: Receiver<String>,
+    _child: ChildGuard,
+}
+
+impl Follow {
+    fn delivers(&self, what: &str) {
+        let mut seen = Vec::new();
+        while !seen.last().is_some_and(|l: &String| l.contains(what)) {
+            seen.push(self.lines.recv_timeout(FAILSAFE).unwrap_or_else(|e| panic!("follow never delivered {what:?} ({e}): {seen:#?}")));
+        }
+    }
+}
+
+fn lines(from: impl std::io::Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || BufReader::new(from).lines().map_while(Result::ok).try_for_each(|l| tx.send(l).ok()));
+    rx
+}
+
+impl Watching {
+    fn start(world: &Path) -> Watching {
+        let command = |args: &[&str]| {
+            let mut cmd = Command::new(world.join("release/bin/spira-sub"));
+            cmd.args(args)
+                .args(["--as", "t"])
+                .env_clear()
+                .env("PATH", system_paths::SYSTEM_PATH_MIN)
+                .env("SPIRA_TOML", world.join("config/sim.toml"))
+                .env("SPIRA_RELEASE", world.join("release"))
+                .env("HOME", world.join("home"))
+                .stdin(Stdio::null());
+            cmd
+        };
+        let ok = |args: &[&str]| {
+            let out = command(args).output().unwrap();
+            assert!(out.status.success(), "spira-sub {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // `run` publishes this once it holds the broker, by which time its control socket answers.
+        let mut up = broker::Subscriber::to(&world::broker_socket(world), &["subscriber/t"]);
+        let run = ChildGuard::spawn(&mut command(&["run"]));
+        while !String::from_utf8_lossy(&up.recv().payload).contains("\"up\"") {}
+        let listed = ok(&["list"]);
+        assert!(listed.starts_with("t: broker up"), "{listed}");
+        ok(&["add", "bead/+/state"]);
+        let mut cmd = command(&["follow"]);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = ChildGuard::spawn(&mut cmd);
+        let (stdout, stderr) = child.pipes();
+        let notes = lines(stderr.unwrap());
+        let follow = Follow { lines: lines(stdout.unwrap()), _child: child };
+        while !notes.recv_timeout(FAILSAFE).expect("follow never attached").contains("following") {}
+        Watching { follow, _run: run }
+    }
 }
 
 #[test_id(t3o6si4)]
@@ -180,7 +282,7 @@ fn a_pilgrim_session_with_no_bd_on_path_builds_a_pilgrim_world() {
         .unwrap();
     let dir = dir.canonicalize();
     if let Ok(d) = &dir {
-        let _ = world::down(d, &PILGRIM_STEPS);
+        let _ = world::down(d, &ProcessSteps);
     }
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
@@ -227,7 +329,7 @@ fn pilgrim_up_from_non_spira_worktree(sim_release: bool, in_testenv: bool) {
     let seen = std::fs::read_to_string(dir.join("config/sim.env"));
     let built = dir.join("cache").exists();
     if let Ok(d) = &canonical {
-        let _ = world::down(d, &PILGRIM_STEPS);
+        let _ = world::down(d, &ProcessSteps);
     }
     assert!(out.status.success(), "{err}");
     assert!(seen.is_ok_and(|e| e.contains("SPIRA_LC_SOCKET")), "{err}");
@@ -272,6 +374,62 @@ fn a_pilgrim_world_with_no_active_release_is_refused_naming_the_key() {
 fn a_pilgrim_world_takes_its_tree_from_the_release_so_tree_is_a_usage_error() {
     let (code, err) = refused_pilgrim_up(&["--tree", "HEAD"], Some("release"));
     assert_eq!(code, Some(2), "{err}");
+}
+
+#[test_id(tticdkc)]
+#[test]
+#[ignore = "needs SPIRA_SIM_RELEASE and a Dolt fixture: run with --ignored"]
+fn a_pilgrim_worlds_own_runtime_publishes_a_stall_and_clears_it_and_down_stops_it() {
+    let release = std::env::var(world::RELEASE_ENV).unwrap_or_else(|_| panic!("{} is unset", world::RELEASE_ENV));
+    assert!(Path::new(&release).is_dir(), "{release}");
+    let t = testkit::TempDir::new("pw-rt");
+    let repo = t.join("repo");
+    world::fixture_repo(&testkit::manifest_dir().join("../.."), &repo).unwrap();
+    let dir = t.join("w");
+    let fixture = world::RepoSpec::parse(pilgrim::FIXTURE_REPO).unwrap();
+    world::up_repos(&repo, &dir, "HEAD", &|k| std::env::var(k).ok(), &ProcessSteps, std::slice::from_ref(&fixture), &|_| Ok(())).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let _down = Up(&dir);
+    let pid_file = dir.join("runtime.pid");
+    let records = dir.join("run/release/machine");
+    assert!(!pid_file.exists() && !records.exists(), "a plain world has no runtime and no release record");
+
+    let quick = [("spira.transitions_period", "1"), ("spira.transitions_working_min", "1"), ("spira.transitions_task_bound", "1"), ("spira.transitions_submit_bound", "2"), ("spira.runtime_mail_reconcile_secs", "1")];
+    let quick: Vec<(String, String)> = quick.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    ProcessSteps.config_set_all(&dir.join("release"), &dir.join("config/sim.toml"), &quick).unwrap();
+    pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
+
+    assert!(records.is_dir(), "no release record under {}", records.display());
+    let pid: u32 = std::fs::read_to_string(&pid_file).expect("the world started no runtime").trim().parse().unwrap();
+    let mut topics = broker::Subscriber::to(&world::broker_socket(&dir), &["watch/transitions/+"]);
+    let mut fixture_says = |what: &str, wanted: &dyn Fn(&str) -> bool| {
+        let deadline = std::time::Instant::now() + FAILSAFE;
+        loop {
+            let got = topics.recv();
+            let value = String::from_utf8_lossy(&got.payload).into_owned();
+            assert!(!value.contains("BLIND"), "{}: {value}", got.topic);
+            if got.topic == "watch/transitions/fixture" && wanted(&value) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: last was {}: {value}", got.topic); // clock-safe: caps the wait for a named delivery
+        }
+    };
+
+    let bead = pilgrim::standing_bead(&dir).unwrap();
+    pilgrim::claim(&dir, &bead).unwrap();
+    fixture_says("no value named the stall", &|v| v.contains("P0 STALL WORKING→SUBMITTED (fixture)"));
+    pilgrim::close(&dir, &bead, "walked").unwrap();
+    fixture_says("the drained stall was never cleared", &str::is_empty);
+
+    let mut unread = broker::Subscriber::to(&world::broker_socket(&dir), &["mail/#"]);
+    let sent = pilgrim::exec(&dir, "printf '## Note\\nwalked.\\n' | mail send concierge --from 'pilgrim <pilgrim@sim.invalid>' --kind note --subject 'walk note'").unwrap();
+    assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
+    let got = unread.recv();
+    let value = String::from_utf8_lossy(&got.payload);
+    assert!(got.topic.starts_with("mail/concierge/") && value.contains("walk note"), "{}: {value}", got.topic);
+
+    world::down(&dir, &ProcessSteps).unwrap();
+    assert!(!Path::new(&format!("{}/{pid}", system_paths::PROC)).exists(), "runtime pid {pid} outlived the world");
 }
 
 mod landing {
@@ -421,10 +579,10 @@ fn a_pilgrim_claims_the_standing_bead_commits_on_its_branch_and_submits_it() {
     world::fixture_repo(&testkit::manifest_dir().join("../.."), &repo).unwrap();
     let dir = t.join("w");
     let fixture = world::RepoSpec::parse(pilgrim::FIXTURE_REPO).unwrap();
-    world::up_repos(&repo, &dir, "HEAD", &|k| std::env::var(k).ok(), &PILGRIM_STEPS, std::slice::from_ref(&fixture), &|_| Ok(())).unwrap();
+    world::up_repos(&repo, &dir, "HEAD", &|k| std::env::var(k).ok(), &ProcessSteps, std::slice::from_ref(&fixture), &|_| Ok(())).unwrap();
     let dir = dir.canonicalize().unwrap();
     let _down = Up(&dir);
-    pilgrim::up(&dir, pilgrim::FIXTURE, &PILGRIM_STEPS).unwrap();
+    pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
 
     let bead = pilgrim::standing_bead(&dir).unwrap();
     pilgrim::claim(&dir, &bead).unwrap();

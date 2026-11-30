@@ -13,7 +13,7 @@
 //! restart the ring is empty and its floor is the head the file held at open. The off-box
 //! shipper reads the [`outbox`] instead, which every commit appends to before the main commit.
 //! The `versions` table is neither written nor read; a store that predates this drains those
-//! rows itself, [`DRAIN_PER_COMMIT`] a commit. The `main` counter lives in `meta`, never in a rowid, which SQLite may reuse.
+//! rows itself, at most [`DRAIN_PER_COMMIT`] a commit. The `main` counter lives in `meta`, never in a rowid, which SQLite may reuse.
 //!
 //! The schema is versioned: `PRAGMA user_version` counts the [`MIGRATIONS`] a store has applied,
 //! and every open applies the ones it lacks in place. A store that counts more migrations than
@@ -28,9 +28,11 @@ pub mod dated;
 pub mod durability;
 pub mod live;
 mod ask_since;
+mod drains;
 mod migrations;
 pub mod outbox;
 pub mod relayout;
+mod writer;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -66,6 +68,8 @@ const SCHEMA: &[&str] = &[
 ];
 
 pub use migrations::MIGRATIONS;
+pub use writer::WriterHoldReport;
+use writer::WriterLock;
 
 /// How many schema migrations this binary knows: what a store's `user_version` is checked
 /// against (law-pin-by-migration-count).
@@ -120,7 +124,8 @@ const GAUGE_EVERY: Duration = Duration::from_secs(60);
 const RESTART_POLL: Duration = Duration::from_millis(1);
 const GATE_HOLD: Duration = Duration::from_millis(50);
 
-/// WAL bytes past which a restart holds the read gate until every read in flight has ended.
+/// WAL bytes past which a restart is forced: it holds the read gate until every read in flight
+/// has ended. The routine reset starts at half of this.
 pub const WAL_LINE_BYTES: u64 = 8 << 20;
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 
@@ -160,36 +165,35 @@ struct RestartTerms<'a> {
     clock: &'a dyn Clock,
     max_read_ms: u64,
     line: u64,
+    /// Counts the restarts queued for the writer.
+    queued: &'a AtomicUsize,
 }
 
-/// A TRUNCATE checkpoint that never waits for a reader under the writer mutex. Each attempt
-/// holds that mutex only for its own I/O, with the writer connection's timeout at zero, so a read
-/// in flight makes it `busy` at once and commits run between attempts. It polls for the readers
-/// to drain with `gate` held, so no new read starts meanwhile: for `GATE_HOLD` while the WAL
-/// holds at most `line` bytes, and past `line` until every read in flight has ended, so the WAL
-/// is bounded by `line` plus the commits of one `max_read_ms`. Commits never wait either way.
+/// A TRUNCATE checkpoint that never waits for a reader under the writer mutex. The first
+/// attempt queues for that mutex without the read gate; only if a reader makes it `busy` is
+/// `gate` taken, so no new read starts, and the attempt repeated while the readers drain: for
+/// `GATE_HOLD` while the WAL holds at most `line` bytes, and past `line` until every read in
+/// flight has ended, so the WAL is bounded by `line` plus the commits of one `max_read_ms`.
+/// Each attempt holds the mutex only for its own I/O, with the writer connection's timeout at
+/// zero, so commits run between attempts. Neither is ever waited for while the other is held:
+/// a writer held elsewhere would stop every read at the gate, and two restarts would deadlock.
 /// The flag returned with the pass is whether it was forced, found busy past `line`.
 /// The hold is timed on `clock`, the one the readers' deadlines run on.
-fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
-    let RestartTerms { clock, max_read_ms, line } = *terms;
+fn restart_wal(writer: &WriterLock, gate: &Mutex<()>, terms: &RestartTerms) -> std::result::Result<(Checkpoint, bool), String> {
+    let RestartTerms { clock, max_read_ms, line, queued } = *terms;
+    queued.fetch_add(1, Ordering::SeqCst);
+    let first = writer.lock();
+    queued.fetch_sub(1, Ordering::SeqCst);
+    let started = clock.now_ms();
+    let (mut pass, page_size) = truncate(&first)?;
+    drop(first);
+    if !pass.busy {
+        return Ok((pass, false));
+    }
     let mut forced = false;
     let mut forcing = None;
-    let started = clock.now_ms();
     let _gate = lock(gate);
     loop {
-        let (pass, page_size) = {
-            let w = lock(writer);
-            let pass = w
-                .conn
-                .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
-                .and_then(|mut s| s.query_row([], checkpoint_row))
-                .map_err(|e| e.to_string())?;
-            let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
-            (pass, page_size.max(0) as u64)
-        };
-        if !pass.busy {
-            return Ok((pass, forced));
-        }
         let held = clock.now_ms().saturating_sub(started);
         let wal_bytes = (pass.wal_frames.max(0) as u64).saturating_mul(page_size);
         if wal_bytes <= line {
@@ -204,7 +208,23 @@ fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -
             }
         }
         std::thread::sleep(RESTART_POLL);
+        let Some(w) = writer.try_lock() else { continue };
+        pass = truncate(&w)?.0;
+        if !pass.busy {
+            return Ok((pass, forced));
+        }
     }
+}
+
+/// One TRUNCATE attempt on the writer connection, and the page size its frame count is in.
+fn truncate(w: &Writer) -> std::result::Result<(Checkpoint, u64), String> {
+    let pass = w
+        .conn
+        .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
+        .and_then(|mut s| s.query_row([], checkpoint_row))
+        .map_err(|e| e.to_string())?;
+    let page_size = w.conn.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+    Ok((pass, page_size.max(0) as u64))
 }
 
 /// One pass of the checkpointer's work, shared by its thread and the bench: PASSIVE when
@@ -212,7 +232,7 @@ fn restart_wal(writer: &Mutex<Writer>, gate: &Mutex<()>, terms: &RestartTerms) -
 /// does not lose it), then the TRUNCATE restart.
 fn checkpoint_step(
     conn: &Connection,
-    writer: &Mutex<Writer>,
+    writer: &WriterLock,
     gate: &Mutex<()>,
     terms: &RestartTerms,
     passive: bool,
@@ -280,9 +300,19 @@ struct Checkpointer {
     wake: Condvar,
     done: Condvar,
     every: u64,
+    /// WAL bytes at which the routine reset starts, below `line` so it can give up and retry
+    /// before a restart has to force.
+    early: u64,
     line: u64,
     wal: PathBuf,
     clock: Arc<dyn Clock>,
+    queued: AtomicUsize,
+}
+
+/// Whether a commit wakes the checkpointer. Crossing `early` wakes it once, not every commit
+/// above it, so a pass that gave up keeps its retry spacing.
+fn wake_due(prev_wal: u64, wal: u64, pending: u64, every: u64, early: u64, line: u64) -> bool {
+    pending >= every || wal >= line || (prev_wal < early && wal >= early)
 }
 
 impl Checkpointer {
@@ -290,9 +320,9 @@ impl Checkpointer {
         let wal_bytes = wal_len(&self.wal);
         let mut s = lock(&self.state);
         s.pending += 1;
-        s.wal_bytes = wal_bytes;
+        let prev_wal = std::mem::replace(&mut s.wal_bytes, wal_bytes);
         phases::set_wal_over_line(wal_bytes >= self.line);
-        if s.pending >= self.every || s.wal_bytes >= self.line {
+        if wake_due(prev_wal, wal_bytes, s.pending, self.every, self.early, self.line) {
             self.wake.notify_one();
         }
     }
@@ -301,7 +331,7 @@ impl Checkpointer {
     fn run(
         &self,
         conn: Connection,
-        writer: Arc<Mutex<Writer>>,
+        writer: Arc<WriterLock>,
         gate: Arc<Mutex<()>>,
         path: &Path,
         metrics: Option<spira_otel::metrics::MetricsSink>,
@@ -323,7 +353,7 @@ impl Checkpointer {
         loop {
             let (seen, size) = {
                 let mut s = lock(&self.state);
-                if !s.stop && ((s.pending < self.every && s.wal_bytes < self.line) || wait == RETRY_AFTER) {
+                if !s.stop && ((s.pending < self.every && s.wal_bytes < self.early) || wait == RETRY_AFTER) {
                     s = self.wake.wait_timeout(s, wait).unwrap_or_else(|p| p.into_inner()).0;
                 }
                 if s.stop {
@@ -332,9 +362,9 @@ impl Checkpointer {
                 (s.pending, s.wal_bytes)
             };
             wait = GAUGE_EVERY;
-            if seen >= self.every || owed || size >= self.line {
+            if seen >= self.every || owed || size >= self.early {
                 let mut passive_done = None;
-                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line }, seen >= self.every, |done| {
+                let step = checkpoint_step(&conn, &writer, &gate, &RestartTerms { clock: &*self.clock, max_read_ms: max_read_ms.load(Ordering::SeqCst), line: self.line, queued: &self.queued }, seen >= self.every, |done| {
                     passive_done = Some(done);
                     if done {
                         lock(&self.state).pending -= seen;
@@ -421,11 +451,29 @@ pub struct Options {
     pub day_receipts: bool,
     /// Commits between background PASSIVE checkpoints.
     pub checkpoint_every: u64,
-    /// WAL bytes past which a restart waits out every read in flight; see [`restart_wal`].
+    /// WAL bytes past which a restart is forced and waits out every read in flight; see
+    /// [`restart_wal`]. The routine background reset starts at half of this.
     pub wal_line_bytes: u64,
+    /// Runs on the draining thread, holding the writer, as a drain pass starts and, on the drain
+    /// thread, every few VM steps of its statements: the seam a test slows a drain with.
+    pub drain_probe: Option<DrainProbe>,
+    /// Where the drain thread sends the line about a slow pass.
+    pub drain_report: DrainReport,
+    /// Drain on the store's own thread rather than inside the commit. For a process that outlives
+    /// its commits: one that exits at once would leave their drains undone.
+    pub drain_on_own_thread: bool,
+    /// Where holds of the writer are reported, and with it whether this store stamps
+    /// [`state_store::phases::writer_holder`]. Only the store a process serves from takes one.
+    pub writer_holds: Option<WriterHoldReport>,
     /// Where the checkpointer reports its gauge; `None` reports nowhere.
     pub metrics: Option<spira_otel::metrics::MetricsSink>,
 }
+
+/// See [`Options::drain_probe`].
+pub type DrainProbe = Arc<dyn Fn() + Send + Sync>;
+
+/// See [`Options::drain_report`].
+pub type DrainReport = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// See [`Options::commit_probe`].
 pub type CommitProbe = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -447,6 +495,10 @@ impl Default for Options {
             day_receipts: true,
             checkpoint_every: CHECKPOINT_EVERY,
             wal_line_bytes: WAL_LINE_BYTES,
+            drain_probe: None,
+            drain_report: Arc::new(|line| eprintln!("{line}")),
+            drain_on_own_thread: false,
+            writer_holds: None,
             metrics: None,
         }
     }
@@ -495,7 +547,7 @@ pub struct SqliteBackend(Arc<Inner>);
 
 struct Inner {
     path: PathBuf,
-    writer: Arc<Mutex<Writer>>,
+    writer: Arc<WriterLock>,
     read_gate: Arc<Mutex<()>>,
     readers: Vec<Reader>,
     next_reader: AtomicUsize,
@@ -514,26 +566,13 @@ struct Inner {
     /// Names the side file a failed commit could not clear: every commit is refused until a
     /// reopen trims it.
     unclear: Mutex<Option<String>>,
-    /// When the store first opened with receipts in day files (wall ms).
-    receipts_from_at: u64,
-    /// The main file holds no receipt left to drain.
-    drained: AtomicBool,
-    events_drained: AtomicBool,
-    /// The legacy `versions` table holds no row left to drain.
-    versions_drained: AtomicBool,
-    /// The file was created `auto_vacuum=INCREMENTAL`, so freed pages can be given back.
-    incremental: bool,
-    /// Wall ms before which the main file's oldest event is within the retention window.
-    events_due: AtomicU64,
-    /// Where an unfinished scan for the first stamped event resumes; the next commit continues it.
-    events_scan_from: Mutex<Option<Vec<u8>>>,
-    /// The first stamped event a finished scan found, with its key: the unstamped events before
-    /// it are as old as it is, so the next page need not scan again.
-    events_stamped: Mutex<Option<(Vec<u8>, u64)>>,
-    /// Rows the drains have examined since [`SqliteBackend::take_drain_rows`].
-    drain_rows: AtomicU64,
+    drains: Arc<drains::Drains>,
+    /// The thread that runs the drains; `None` when each commit runs its own.
+    drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The VM steps every range statement has taken since [`SqliteBackend::take_read_steps`].
     read_steps: AtomicU64,
+    /// The database pages the usage reads touched since [`SqliteBackend::take_usage_pages`].
+    usage_pages: AtomicU64,
     checkpointer: Arc<Checkpointer>,
     checkpoint_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The WAL index (`<db>-shm`), whose backfill mark moves when a commit checkpoints.
@@ -550,6 +589,10 @@ impl Drop for Inner {
         lock(&self.checkpointer.state).stop = true;
         self.checkpointer.wake.notify_one();
         if let Some(t) = lock(&self.checkpoint_thread).take() {
+            let _ = t.join();
+        }
+        self.drains.stop();
+        if let Some(t) = lock(&self.drain_thread).take() {
             let _ = t.join();
         }
     }
@@ -773,11 +816,24 @@ fn version_row(r: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<Option<Ve
     })
 }
 
+/// The pages `conn` has fetched through its pager, hits and misses, resetting both.
+fn take_pages(conn: &Connection) -> u64 {
+    [rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT, rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS]
+        .into_iter()
+        .map(|op| {
+            let (mut now, mut high) = (0, 0);
+            // SAFETY: the handle is open while `conn` is borrowed; both out-pointers are live.
+            unsafe { rusqlite::ffi::sqlite3_db_status(conn.handle(), op, &mut now, &mut high, 1) };
+            u64::try_from(now).unwrap_or(0)
+        })
+        .sum()
+}
+
 /// The live keys after `?1`, each with its value's bytes: one key-ordered range over `latest`.
 const USAGE_KEYS: &str =
-    "SELECT key, length(CAST(value AS BLOB)) FROM latest WHERE key > ?1 ORDER BY key LIMIT ?2";
+    "SELECT key, length(value) FROM latest WHERE key > ?1 ORDER BY key LIMIT ?2";
 /// The version rows strictly after `(?1, ?2)`: one range of the `versions` primary key.
-const VERSION_USAGE: &str = "SELECT key, main, length(CAST(coalesce(value, X'') AS BLOB)) FROM versions
+const VERSION_USAGE: &str = "SELECT key, main, coalesce(length(value), 0) FROM versions
      WHERE (key, main) > (?1, ?2) ORDER BY key, main LIMIT ?3";
 
 /// The head's newest version of `?1`: one read of `latest`'s primary key.
@@ -845,7 +901,7 @@ fn set_owner_refs(tx: &rusqlite::Transaction<'_>, key: &str, value: Option<&[u8]
     Ok(())
 }
 
-enum Drain {
+enum Events {
     Empty,
     More,
     /// The oldest event left is inside the window until this wall ms.
@@ -857,10 +913,11 @@ fn recorded_at(value: &[u8]) -> Option<u64> {
     serde_json::from_slice::<serde_json::Value>(value).ok()?.get("data")?.get("at")?.as_u64()
 }
 
-/// The first `limit` rows of `[lo, hi)` in key order.
-fn event_page(tx: &rusqlite::Transaction<'_>, lo: &[u8], hi: Option<&[u8]>, limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+/// The first `limit` rows of `[lo, hi)` in key order. `hi` must stay a bare `key < ?`: behind an
+/// `?2 IS NULL OR` SQLite cannot seek to it, and an empty range then reads the rest of the table.
+fn event_page(tx: &rusqlite::Transaction<'_>, lo: &[u8], hi: &[u8], limit: usize) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut stmt = tx
-        .prepare_cached("SELECT key, value FROM latest WHERE key >= ?1 AND (?2 IS NULL OR key < ?2) ORDER BY key LIMIT ?3")
+        .prepare_cached("SELECT key, value FROM latest WHERE key >= ?1 AND key < ?2 ORDER BY key LIMIT ?3")
         .map_err(db)?;
     let rows = stmt
         .query_map(params![lo, hi, i64::try_from(limit).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -880,7 +937,7 @@ enum Scan {
 fn first_stamped_from(
     tx: &rusqlite::Transaction<'_>,
     mut cursor: Vec<u8>,
-    hi: Option<&[u8]>,
+    hi: &[u8],
     budget: usize,
     rows: &AtomicU64,
 ) -> Result<Scan> {
@@ -1329,24 +1386,63 @@ impl SqliteBackend {
             wake: Condvar::new(),
             done: Condvar::new(),
             every: opts.checkpoint_every.max(1),
+            early: (opts.wal_line_bytes / 2).max(1),
             line: opts.wal_line_bytes,
             wal: wal_of(path),
             clock: opts.clock.clone(),
+            queued: AtomicUsize::new(0),
         });
         let checkpoint_conn = connect(path)?;
         checkpoint_conn.busy_timeout(Duration::ZERO).map_err(db)?;
         let metrics = opts.metrics;
         let max_read_ms = Arc::new(AtomicU64::new(opts.max_read_ms));
-        let writer = Arc::new(Mutex::new(Writer { conn }));
+        let writer = Arc::new(WriterLock::new(Writer { conn }, opts.clock.clone(), opts.writer_holds));
         let read_gate = Arc::new(Mutex::new(()));
         let thread = {
             let c = checkpointer.clone();
             let (w, g, p, mr) = (writer.clone(), read_gate.clone(), path.to_path_buf(), max_read_ms.clone());
             std::thread::Builder::new()
                 .name("sqlite-checkpoint".into())
-                .spawn(move || c.run(checkpoint_conn, w, g, &p, metrics, mr))
+                .spawn(move || {
+                    let _holder = phases::holder_scoped("sqlite-checkpoint", "");
+                    c.run(checkpoint_conn, w, g, &p, metrics, mr)
+                })
                 .map_err(|e| Error::Backend(format!("{}: the checkpointer: {e}", path.display())))?
         };
+        let drains = Arc::new(drains::Drains {
+            day_receipts: opts.day_receipts,
+            incremental,
+            receipts_from_at,
+            receipts_drained: AtomicBool::new(false),
+            events_drained: AtomicBool::new(false),
+            versions_drained: AtomicBool::new(false),
+            events_due: AtomicU64::new(events_due),
+            events_scan_from: Mutex::new(events_scan_from),
+            events_stamped: Mutex::new(events_stamped),
+            rows: AtomicU64::new(0),
+            probe: opts.drain_probe,
+            report: opts.drain_report,
+            clock: opts.clock.clone(),
+            commits_waiting: AtomicUsize::new(0),
+            commits_admitted: AtomicU64::new(0),
+            yielded: AtomicU64::new(0),
+            state: Default::default(),
+            wake: Condvar::new(),
+            wake_passed: Condvar::new(),
+        });
+        let drain_thread = opts
+            .drain_on_own_thread
+            .then(|| {
+                let (d, w, wall, p) = (drains.clone(), writer.clone(), opts.wall.clone(), path.to_path_buf());
+                std::thread::Builder::new()
+                    .name("sqlite-drain".into())
+                    .spawn(move || {
+                        let _holder = phases::holder_scoped("sqlite-drain", "");
+                        d.run(w, wall, p)
+                    })
+                    .map_err(|e| Error::Backend(format!("{}: the drain thread: {e}", path.display())))
+            })
+            .transpose()?;
         let opened = SqliteBackend(Arc::new(Inner {
             checkpointer,
             checkpoint_thread: Mutex::new(Some(thread)),
@@ -1368,16 +1464,10 @@ impl SqliteBackend {
             commit_probe: opts.commit_probe,
             day_receipts: opts.day_receipts,
             unclear: Mutex::new(None),
-            receipts_from_at,
-            drained: AtomicBool::new(false),
-            events_drained: AtomicBool::new(false),
-            versions_drained: AtomicBool::new(false),
-            incremental,
-            events_due: AtomicU64::new(events_due),
-            events_scan_from: Mutex::new(events_scan_from),
-            events_stamped: Mutex::new(events_stamped),
-            drain_rows: AtomicU64::new(0),
+            drains,
+            drain_thread: Mutex::new(drain_thread),
             read_steps: AtomicU64::new(0),
+            usage_pages: AtomicU64::new(0),
             shm: File::open(format!("{}-shm", path.display())).ok(),
             last_commit: Mutex::new(CommitNote::default()),
             _lock: OpenerLock(lock_file),
@@ -1416,166 +1506,6 @@ impl SqliteBackend {
         cause
     }
 
-    /// Deletes up to [`DRAIN_PER_COMMIT`] receipts from the main file once all of them are a
-    /// day old: a key-range delete that writes no log entry and does not move the head. A
-    /// failure is retried by the next commit.
-    fn drain_receipts(&self, w: &mut Writer, now: u64) -> bool {
-        let due = self.0.receipts_from_at.saturating_add(state_store::REQUEST_TTL_SECS * 1_000);
-        if !self.0.day_receipts || now < due || self.0.drained.load(Ordering::SeqCst) {
-            return false;
-        }
-        let lo = state_store::REQUESTS_PREFIX.as_bytes();
-        let hi = successor(lo);
-        let drained = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let n = i64::try_from(DRAIN_PER_COMMIT).unwrap_or(i64::MAX);
-            let latest = exec(
-                &tx,
-                "DELETE FROM latest WHERE key IN (SELECT key FROM latest WHERE key >= ?1 AND key < ?2 LIMIT ?3)",
-                params![lo, hi, n],
-            )?;
-            let versions = exec(
-                &tx,
-                "DELETE FROM versions WHERE rowid IN
-                 (SELECT rowid FROM versions WHERE key >= ?1 AND key < ?2 LIMIT ?3)",
-                params![lo, hi, n],
-            )?;
-            tx.commit().map_err(db)?;
-            Ok::<bool, Error>(latest < DRAIN_PER_COMMIT && versions < DRAIN_PER_COMMIT)
-        })();
-        if drained == Ok(true) {
-            self.0.drained.store(true, Ordering::SeqCst);
-        }
-        true
-    }
-
-    /// Deletes up to [`DRAIN_PER_COMMIT`] rows of the legacy `versions` table, which nothing
-    /// reads: no log entry, the head unmoved. A failure is retried by the next commit.
-    fn drain_versions(&self, w: &mut Writer) -> bool {
-        if !self.0.day_receipts || self.0.versions_drained.load(Ordering::SeqCst) {
-            return false;
-        }
-        let drained = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let n = i64::try_from(DRAIN_PER_COMMIT).unwrap_or(i64::MAX);
-            let gone = exec(&tx, "DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions LIMIT ?1)", params![n])?;
-            tx.commit().map_err(db)?;
-            Ok::<bool, Error>(gone < DRAIN_PER_COMMIT)
-        })();
-        if drained == Ok(true) {
-            self.0.versions_drained.store(true, Ordering::SeqCst);
-        }
-        true
-    }
-
-    /// Returns up to [`VACUUM_PAGES_PER_COMMIT`] free pages to the filesystem; a no-op on a file
-    /// created without `auto_vacuum=INCREMENTAL`. A failure is retried by the next commit.
-    fn reclaim_pages(&self, w: &mut Writer) -> bool {
-        if !self.0.day_receipts || !self.0.incremental {
-            return false;
-        }
-        let mut reclaimed = false;
-        let _ = (|| {
-            let free: i64 = w.conn.pragma_query_value(None, "freelist_count", |r| r.get(0))?;
-            if free == 0 {
-                return Ok(());
-            }
-            reclaimed = true;
-            let mut stmt = w.conn.prepare(&format!("PRAGMA incremental_vacuum({VACUUM_PAGES_PER_COMMIT})"))?;
-            let mut rows = stmt.query([])?;
-            while rows.next()?.is_some() {}
-            Ok::<(), rusqlite::Error>(())
-        })();
-        reclaimed
-    }
-
-    /// Deletes up to [`DRAIN_PER_COMMIT`] events from the main file, oldest first, while they are
-    /// older than the retention window: no log entry, the head unmoved. A failure is retried by
-    /// the next commit.
-    fn drain_events(&self, w: &mut Writer, now: u64) -> bool {
-        if !self.0.day_receipts || self.0.events_drained.load(Ordering::SeqCst) || now < self.0.events_due.load(Ordering::SeqCst) {
-            return false;
-        }
-        let rows_before = self.0.drain_rows.load(Ordering::Relaxed);
-        let cutoff = now.saturating_sub(state_store::gc::EVENT_WINDOW_MS);
-        let lo = EVENTS.prefix.as_bytes();
-        let hi = successor(lo);
-        let outcome = (|| {
-            let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-            let page = event_page(&tx, lo, hi.as_deref(), DRAIN_PER_COMMIT)?;
-            self.0.drain_rows.fetch_add(page.len() as u64, Ordering::Relaxed);
-            if page.is_empty() {
-                return Ok::<Drain, Error>(Drain::Empty);
-            }
-            let unstamped_age = match page.iter().find_map(|(_, v)| recorded_at(v)) {
-                Some(at) => Some(at),
-                None if page.len() < DRAIN_PER_COMMIT => None,
-                None if lock(&self.0.events_stamped).as_ref().is_some_and(|(k, _)| page[page.len() - 1].0 < *k) => {
-                    lock(&self.0.events_stamped).as_ref().map(|(_, at)| *at)
-                }
-                None => {
-                    let resume = lock(&self.0.events_scan_from).clone().unwrap_or_else(|| {
-                        let mut c = page[page.len() - 1].0.clone();
-                        c.push(0);
-                        c
-                    });
-                    match first_stamped_from(&tx, resume, hi.as_deref(), DRAIN_PER_COMMIT, &self.0.drain_rows)? {
-                        Scan::Found(k, at) => {
-                            set_stamped_found(&tx, &k, at)?;
-                            *lock(&self.0.events_stamped) = Some((k, at));
-                            Some(at)
-                        }
-                        Scan::NoneLeft => None,
-                        Scan::Spent(cursor) => {
-                            set_scan_from(&tx, Some(&cursor))?;
-                            tx.commit().map_err(db)?;
-                            *lock(&self.0.events_scan_from) = Some(cursor);
-                            return Ok(Drain::More);
-                        }
-                    }
-                }
-            };
-            let had_cursor = lock(&self.0.events_scan_from).is_some();
-            if had_cursor {
-                set_scan_from(&tx, None)?;
-            }
-            let mut last = None;
-            let mut blocked_at = None;
-            for (k, v) in &page {
-                let Some(at) = recorded_at(v).or(unstamped_age) else {
-                    blocked_at = Some(now.saturating_add(dated::DAY_MS));
-                    break;
-                };
-                if at >= cutoff {
-                    blocked_at = Some(at.saturating_add(state_store::gc::EVENT_WINDOW_MS));
-                    break;
-                }
-                last = Some(k);
-            }
-            if let Some(last) = last {
-                exec(&tx, "DELETE FROM latest WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
-                exec(&tx, "DELETE FROM versions WHERE key >= ?1 AND key <= ?2", params![lo, last])?;
-            }
-            if let Some(due) = blocked_at {
-                set_meta(&tx, EVENTS_DUE, due.max(now.saturating_add(1)))?;
-            }
-            tx.commit().map_err(db)?;
-            if had_cursor {
-                *lock(&self.0.events_scan_from) = None;
-            }
-            Ok(match blocked_at {
-                Some(due) => Drain::Waiting(due),
-                None => Drain::More,
-            })
-        })();
-        match outcome {
-            Ok(Drain::Empty) => self.0.events_drained.store(true, Ordering::SeqCst),
-            Ok(Drain::Waiting(due)) => self.0.events_due.store(due.max(now.saturating_add(1)), Ordering::SeqCst),
-            Ok(Drain::More) | Err(_) => {}
-        }
-        self.0.drain_rows.load(Ordering::Relaxed) > rows_before
-    }
-
     /// The writer connection's `synchronous` setting: 1 is NORMAL, 2 is FULL.
     /// The VM steps the range reads have taken since the last call, and resets the count: how
     /// many rows a list read, for a test that holds a page to O(page).
@@ -1583,14 +1513,31 @@ impl SqliteBackend {
         self.0.read_steps.swap(0, Ordering::Relaxed)
     }
 
+    /// The pages `usage_page` and `version_usage_page` have fetched through the pager since the
+    /// last call, and resets the count. Unlike VM steps it sees overflow pages, but only those
+    /// still in the WAL: SQLite reads a checkpointed one straight from the file.
+    pub fn take_usage_pages(&self) -> u64 {
+        self.0.usage_pages.swap(0, Ordering::Relaxed)
+    }
+
+    /// Commits blocked on the writer now.
+    pub fn commits_waiting(&self) -> usize {
+        self.0.drains.commits_waiting.load(Ordering::SeqCst)
+    }
+
+    /// Drain passes that gave the writer up to a waiting commit.
+    pub fn drains_yielded(&self) -> u64 {
+        self.0.drains.yielded.load(Ordering::SeqCst)
+    }
+
     /// The rows the drains have examined since the last call, and resets the count.
     pub fn take_drain_rows(&self) -> u64 {
-        self.0.drain_rows.swap(0, Ordering::Relaxed)
+        self.0.drains.rows.swap(0, Ordering::Relaxed)
     }
 
     /// How many schema migrations this store has applied (`PRAGMA user_version`).
     pub fn schema_migrations(&self) -> Result<usize> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let n: i64 = w
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -1599,12 +1546,12 @@ impl SqliteBackend {
     }
 
     pub fn synchronous(&self) -> Result<i64> {
-        lock(&self.0.writer).conn.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(db)
+        self.0.writer.lock().conn.pragma_query_value(None, "synchronous", |r| r.get(0)).map_err(db)
     }
 
     /// The recorded jumps that end after `after` and start at or before `through`, in order.
     pub fn jumps(&self, after: u64, through: u64) -> Result<Vec<(u64, u64)>> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let mut st = w
             .conn
             .prepare_cached("SELECT from_main, to_main FROM jumps WHERE to_main > ?1 AND from_main <= ?2 ORDER BY from_main")
@@ -1618,7 +1565,7 @@ impl SqliteBackend {
     /// Records a jump from the current head to `through`: a restore replaying one the original
     /// store took. Err when `from` is not the head plus one.
     pub fn jump(&self, from: u64, through: u64) -> Result<()> {
-        let mut w = lock(&self.0.writer);
+        let mut w = self.0.writer.lock();
         let head = self.0.head.load(Ordering::SeqCst);
         if from != head + 1 {
             return Err(Error::Backend(format!("a jump from {from} does not follow the head {head}")));
@@ -1679,7 +1626,7 @@ impl SqliteBackend {
 
     /// `journal_mode` and `synchronous` as the writer connection reads them back.
     pub fn pragmas(&self) -> Result<(String, i64)> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let mode: String = w
             .conn
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
@@ -1694,13 +1641,13 @@ impl SqliteBackend {
     /// One restart of the WAL as the checkpointer runs it, past `line` WAL bytes: the read gate held while readers drain.
     pub fn restart_wal_now(&self, line: u64) -> std::result::Result<(Checkpoint, bool), String> {
         let inner = &self.0;
-        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line };
+        let terms = RestartTerms { clock: &*inner.clock, max_read_ms: inner.max_read_ms.load(Ordering::SeqCst), line, queued: &inner.checkpointer.queued };
         restart_wal(&inner.writer, &inner.read_gate, &terms)
     }
 
     /// A TRUNCATE checkpoint on the writer connection; it never waits for a reader.
     pub fn checkpoint(&self) -> Result<Checkpoint> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         w.conn
             .prepare_cached("PRAGMA wal_checkpoint(TRUNCATE)")
             .and_then(|mut s| {
@@ -1796,7 +1743,7 @@ impl SqliteBackend {
         rev: u64,
         items: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Result<()> {
-        let mut w = lock(&self.0.writer);
+        let mut w = self.0.writer.lock();
         let tx = w
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1835,7 +1782,7 @@ impl SqliteBackend {
 
     /// The names of the `latest` columns a row is stored in: every one that is not generated.
     pub fn latest_columns(&self) -> Result<Vec<String>> {
-        let w = lock(&self.0.writer);
+        let w = self.0.writer.lock();
         let mut s = w.conn.prepare("SELECT name FROM pragma_table_xinfo('latest') WHERE hidden = 0 ORDER BY cid").map_err(db)?;
         let names = s.query_map([], |r| r.get(0)).map_err(db)?;
         names.collect::<std::result::Result<_, _>>().map_err(db)
@@ -1850,7 +1797,7 @@ impl SqliteBackend {
         jumps: &[(u64, u64)],
         rows: impl IntoIterator<Item = Result<StoredRow>>,
     ) -> Result<()> {
-        let mut w = lock(&self.0.writer);
+        let mut w = self.0.writer.lock();
         let tx = w.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
         let any: Option<i64> = tx
             .prepare_cached("SELECT 1 FROM latest LIMIT 1")
@@ -2205,6 +2152,7 @@ impl Backend for SqliteBackend {
             let mut page = UsagePage::default();
             let mut last = None;
             let mut stmt = conn.prepare_cached(USAGE_KEYS).map_err(db)?;
+            take_pages(conn);
             stmt.reset_status(rusqlite::StatementStatus::VmStep);
             {
                 let mut rows = stmt.query(params![lo, sql_limit]).map_err(db)?;
@@ -2220,6 +2168,7 @@ impl Backend for SqliteBackend {
                 }
             }
             steps.fetch_add(u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0), Ordering::Relaxed);
+            self.0.usage_pages.fetch_add(take_pages(conn), Ordering::Relaxed);
             if page.examined == limit {
                 page.next = last;
             }
@@ -2234,6 +2183,7 @@ impl Backend for SqliteBackend {
             let mut page = VersionUsagePage::default();
             let mut last = None;
             let mut stmt = conn.prepare_cached(VERSION_USAGE).map_err(db)?;
+            take_pages(conn);
             stmt.reset_status(rusqlite::StatementStatus::VmStep);
             {
                 let mut rows = stmt.query(params![key, main, sql_limit]).map_err(db)?;
@@ -2252,6 +2202,7 @@ impl Backend for SqliteBackend {
             self.0
                 .read_steps
                 .fetch_add(u64::try_from(stmt.reset_status(rusqlite::StatementStatus::VmStep)).unwrap_or(0), Ordering::Relaxed);
+            self.0.usage_pages.fetch_add(take_pages(conn), Ordering::Relaxed);
             if page.examined == limit {
                 page.next = last;
             }
@@ -2334,7 +2285,10 @@ impl Backend for SqliteBackend {
 
     fn commit(&self, expect: u64, batch: &[Write]) -> Result<u64> {
         let waiting = Instant::now();
-        let mut w = phases::time(Phase::WriterWait, || lock(&self.0.writer));
+        self.0.drains.commits_waiting.fetch_add(1, Ordering::SeqCst);
+        let mut w = phases::time(Phase::WriterWait, || self.0.writer.lock());
+        self.0.drains.commits_waiting.fetch_sub(1, Ordering::SeqCst);
+        self.0.drains.commits_admitted.fetch_add(1, Ordering::SeqCst);
         let writer_wait = waiting.elapsed();
         let head = self.0.head.load(Ordering::SeqCst);
         if head != expect {
@@ -2509,10 +2463,11 @@ impl Backend for SqliteBackend {
                 }
             }
         }
-        drained |= self.drain_receipts(&mut w, now);
-        drained |= self.drain_events(&mut w, now);
-        drained |= self.drain_versions(&mut w);
-        drained |= self.reclaim_pages(&mut w);
+        if lock(&self.0.drain_thread).is_some() {
+            self.0.drains.owe();
+        } else {
+            drained |= self.0.drains.drain_inline(&mut w, now);
+        }
         if drained {
             draining.confirm();
         }
@@ -2587,6 +2542,27 @@ pub(crate) fn take_opener(from: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tc7vna7)]
+    #[test]
+    fn the_checkpointer_wakes_once_on_crossing_half_the_line_and_on_every_commit_past_it() {
+        const EVERY: u64 = 250;
+        const EARLY: u64 = 300;
+        const LINE: u64 = 700;
+        let woken = |prev, wal, pending| wake_due(prev, wal, pending, EVERY, EARLY, LINE);
+        assert!(woken(EARLY - 1, EARLY, 1), "crossing half the line");
+        assert!(woken(0, LINE - 1, 1), "crossing half the line in one commit");
+        assert!(!woken(EARLY, EARLY + 1, 1), "already past half the line");
+        assert!(!woken(EARLY, LINE - 1, 1), "just below the line");
+        assert!(!woken(0, EARLY - 1, 1), "still below half the line");
+        for prev in [0, EARLY, LINE, LINE + 1] {
+            assert!(woken(prev, LINE, 1), "at the line, from {prev}");
+            assert!(woken(prev, LINE + 1, 1), "past the line, from {prev}");
+        }
+        for (prev, wal) in [(0, 0), (EARLY, EARLY), (LINE, 0)] {
+            assert!(woken(prev, wal, EVERY), "a full interval of commits, {prev} to {wal}");
+        }
+    }
 
     #[test_id(t9yk1vi)]
     #[test]
@@ -2773,7 +2749,7 @@ mod tests {
         let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
         let size = |c: &Connection| c.pragma_query_value(None, "cache_size", |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(size(&lock(&b.0.readers[0].conn)), -CACHE_KIB);
-        assert_eq!(size(&lock(&b.0.writer).conn), -CACHE_KIB);
+        assert_eq!(size(&b.0.writer.lock().conn), -CACHE_KIB);
     }
 
     #[test_id(trl1khk)]
@@ -2885,7 +2861,7 @@ mod tests {
         conn.busy_timeout(Duration::ZERO).unwrap();
         let mut counts = PassCounts::default();
         let restart = |clock: &ReleasingClock, counts: &mut PassCounts| {
-            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line };
+            let terms = RestartTerms { clock, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, line, queued: &b.0.checkpointer.queued };
             let (pass, forced) = checkpoint_step(&conn, &b.0.writer, &b.0.read_gate, &terms, false, |_| {}).unwrap();
             counts.record(&pass, forced);
         };
@@ -3126,7 +3102,7 @@ mod tests {
     }
 
     fn count(b: &SqliteBackend, table: &str) -> i64 {
-        lock(&b.0.writer)
+        b.0.writer.lock()
             .conn
             .prepare(&format!("SELECT count(*) FROM {table}"))
             .and_then(|mut s| s.query_row([], |r| r.get(0)))
@@ -3154,7 +3130,7 @@ mod tests {
         let b = SqliteBackend::open(&dir.path().join("s.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
         b.commit(0, &[put_write("a", b"1", 1, None)]).unwrap();
         {
-            let w = lock(&b.0.writer);
+            let w = b.0.writer.lock();
             for sql in [
                 "PRAGMA foreign_keys = ON",
                 "CREATE TABLE p (id INTEGER PRIMARY KEY)",
@@ -3168,7 +3144,7 @@ mod tests {
         assert_eq!(b.head().unwrap(), 1);
         assert_eq!(lock(&b.0.history).newest(), 1, "the ring holds nothing above the head");
         assert_eq!(b.outbox_mains().unwrap(), [1], "nor does the outbox");
-        exec(&lock(&b.0.writer).conn, "DROP TRIGGER refuse", []).unwrap();
+        exec(&b.0.writer.lock().conn, "DROP TRIGGER refuse", []).unwrap();
         b.commit(1, &[put_write("a", b"3", 2, Some(Rev::new(1, 0)))]).unwrap();
         let log = b.log(0, 10).unwrap();
         let seen: Vec<_> = log.iter().map(|e| (e.rev.main, e.value.clone().unwrap())).collect();
@@ -3277,7 +3253,7 @@ mod tests {
     }
 
     fn plan(b: &SqliteBackend, sql: &str) -> Vec<String> {
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mut stmt = w.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let mut rows = stmt.raw_query();
         let mut out = Vec::new();
@@ -3366,7 +3342,7 @@ mod tests {
         assert!(b.version_usage_page(None, 1000).unwrap().prefixes.is_empty(), "a commit writes no version row");
         for (i, key) in ["a/old", "a/older", "b/old"].iter().enumerate() {
             exec(
-                &lock(&b.0.writer).conn,
+                &b.0.writer.lock().conn,
                 "INSERT INTO versions (key, main, sub, value, version) VALUES (?1, ?2, 0, X'01020304', 1)",
                 params![key.as_bytes(), i as i64 + 1],
             )
@@ -3415,6 +3391,37 @@ mod tests {
         assert!(steps <= 20, "{steps} VM steps for a page of 1");
         assert_eq!(page.examined, 1);
         assert_eq!(page.next.as_deref(), Some("a/hot"));
+    }
+
+    #[test_id(tpoif78)]
+    #[test]
+    fn a_usage_page_over_values_larger_than_a_page_reads_no_overflow_pages() {
+        const KEYS: usize = 200;
+        const VALUE: usize = 16 * 1024;
+        let dir = testkit::TempDir::new("sqlite-usage-overflow");
+        let b = SqliteBackend::open(&dir.path().join("o.db"), Options { day_receipts: false, checkpoint_every: u64::MAX, wal_line_bytes: u64::MAX, max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let items: Vec<(String, Vec<u8>)> = (0..KEYS).map(|i| (format!("a/{i:03}"), vec![7; VALUE])).collect();
+        b.bulk_load(1, items).unwrap();
+        let overflow = {
+            let w = b.0.writer.lock();
+            exec(&w.conn, "INSERT INTO versions (key, main, sub, value, version) SELECT key, main, sub, value, 1 FROM latest", []).unwrap();
+            let size: i64 = w.conn.pragma_query_value(None, "page_size", |r| r.get(0)).unwrap();
+            (KEYS * (VALUE / size as usize)) as u64
+        };
+        // A checkpointed overflow page is read straight from the file, past the pager's counters.
+        assert_eq!(b.backfill(), Some(0), "the values must still be in the WAL");
+        let ceiling = 2 * KEYS as u64;
+        assert!(ceiling < overflow, "the values must overflow far past the ceiling: {overflow} overflow pages");
+        b.take_usage_pages();
+        let page = b.usage_page(None, KEYS + 1).unwrap();
+        let keys = b.take_usage_pages();
+        let versions = b.version_usage_page(None, KEYS + 1).unwrap();
+        let version_pages = b.take_usage_pages();
+        assert_eq!(page.prefixes["a/"], usage(KEYS as u64, (KEYS * VALUE) as u64));
+        assert_eq!(versions.prefixes["a/"], vusage(KEYS as u64, (KEYS * VALUE) as u64));
+        for (what, pages) in [("keys", keys), ("versions", version_pages)] {
+            assert!(pages > 0 && pages <= ceiling, "{what}: {pages} pages for {KEYS} rows with {overflow} overflow pages");
+        }
     }
 
     #[test_id(t1n7qc9)]
@@ -3661,7 +3668,7 @@ mod tests {
         assert_eq!(entered("deliveries/sp-a"), serde_json::json!({ "QUEUED": 10, "BATCHED": 30 }));
         assert_eq!(entered("deliveries/sp-b"), serde_json::json!({}));
         assert_eq!(entered("deliveries/sp-c/x"), serde_json::Value::Null, "not a delivery");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare(
@@ -3771,7 +3778,7 @@ mod tests {
         );
         assert_eq!(events("batches/spira/b-2"), serde_json::json!({ "fetched": [], "last_at": null }));
         assert_eq!(events("batches/spira/b-1/progress"), serde_json::Value::Null, "not a round");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare(
@@ -3840,7 +3847,7 @@ mod tests {
         assert_eq!(manual_hold("lifecycle/sp-a"), serde_json::json!({ "at": 30, "cause": "supersede-request", "detail": "sp-z" }));
         assert_eq!(manual_hold("lifecycle/sp-b"), serde_json::Value::Null, "unheld");
         assert_eq!(manual_hold("lifecycle/sp-c"), serde_json::Value::Null, "no manual hold");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare("SELECT count(*) FROM versions v JOIN latest l ON l.key = v.key AND l.main = v.main WHERE v.value IS NOT l.value")
@@ -3905,7 +3912,7 @@ mod tests {
         };
         assert_eq!(ask_since("lifecycle/sp-a"), serde_json::json!(30));
         assert_eq!(b.get("lifecycle/sp-b", 9).unwrap().unwrap().value, plain, "no Ask hold: byte-identical");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let (mirrored, ask_in_versions): (i64, i64) = w
             .conn
             .prepare("SELECT (SELECT count(*) FROM versions v JOIN latest l ON l.key = v.key AND l.main = v.main WHERE v.value IS NOT l.value),
@@ -3949,7 +3956,7 @@ mod tests {
                 ask_put(&state_store::events_key(m), events, None),
             ])
             .unwrap();
-            let in_main: i64 = lock(&b.0.writer)
+            let in_main: i64 = b.0.writer.lock()
                 .conn
                 .prepare("SELECT count(*) FROM latest WHERE key >= CAST('events/' AS BLOB) AND key < CAST('events0' AS BLOB)")
                 .and_then(|mut s| s.query_row([], |r| r.get(0)))
@@ -4120,7 +4127,7 @@ mod tests {
         assert_eq!(expires("intents/b"), now - HOUR + 24 * HOUR);
         let s = expires("telemetry/s");
         assert!(before + HOUR <= s && s <= after + HOUR, "{before} <= {s} <= {after} + 1h");
-        let w = lock(&b.0.writer);
+        let w = b.0.writer.lock();
         let mirrored: i64 = w
             .conn
             .prepare(

@@ -12,6 +12,7 @@ macro_rules! warn {
 pub mod client;
 pub mod cmds;
 pub mod diag;
+pub mod finished;
 pub mod fork_scan;
 pub mod ports;
 pub mod real;

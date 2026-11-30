@@ -2,9 +2,10 @@
 #
 # concierge.sh — the single Remote Control session the operator talks to from their phone.
 #
-#   concierge.sh start [--opening-prompt-file F]
+#   concierge.sh start [--opening-prompt-file F] [--model M]
 #                          launch it in tmux for the phone (idempotent; converges if running);
-#                          F is the session's opening prompt, used only on a fresh start
+#                          F is the session's opening prompt, used only on a fresh start; M
+#                          replaces the resumed session's own model, or the persona's
 #   concierge.sh here      attach to the running session (start first if needed)
 #   concierge.sh attach    attach locally
 #   concierge.sh brief     render the system prompt and print its path; change nothing
@@ -73,7 +74,6 @@ set -uo pipefail
 # layer that names no file), and carrying on from there left every subcommand to die on
 # whichever unbound variable came first (sp-p35wed).
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/spira" && pwd -P)/lib.sh" || exit 1
-HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SESSION="${CONCIERGE_SESSION:-concierge}"
 SOCKET="${CONCIERGE_SOCKET:-concierge}"
 BRAIN="${SPIRA_WIKI:-$SPIRA_REPO}"
@@ -102,6 +102,11 @@ TM="tmux -L $SOCKET"
 # is the exact session this file exists to stop shipping: it looks identical to a working one
 # from outside, and the way anybody finds out is the next violated statute.
 compose_brief() {
+    # Written verbatim, never resolved: the link follows each activation, the directory behind it does not.
+    [ -n "${SPIRA_RELEASE:-}" ] || {
+        echo "concierge: SPIRA_RELEASE is not set — start it from concierge.service, whose unit sets it" >&2
+        return 1
+    }
     local md="$SPIRA_HOME/runes/$RUNE.md" out statutes n
     local bead_tool="bead.sh"
     local wiki_clause=""
@@ -128,7 +133,7 @@ compose_brief() {
         ,*) core_merged="$core_local" ;;
         *) core_merged="$core_persona,$core_local" ;;
     esac
-    statutes="$(render_memories \
+    statutes="$(SPIRA_REPO="$SPIRA_RELEASE" render_memories \
         "$(rune_get "$RUNE" RUNE_MEMORY_PREFIXES law-)" "" \
         "$core_merged")" || statutes=""
     if [ -z "$statutes" ]; then
@@ -141,7 +146,7 @@ compose_brief() {
             return 1
         fi
         echo "concierge: the statute book rendered empty — refusing to start without it" >&2
-        echo "  check: $HARNESS/rule.sh list" >&2
+        echo "  check: $SPIRA_RELEASE/rule.sh list" >&2
         return 1
     fi
     n="$(grep -c '^## ' <<<"$statutes" 2>/dev/null || printf 0)"
@@ -150,10 +155,10 @@ compose_brief() {
     mkdir -p "$SPIRA_RUN" 2>/dev/null
     {
         sed -e "s|{{CWD}}|$BRAIN|g" \
-            -e "s|{{SPIRA_HOME}}|$SPIRA_HOME|g" \
+            -e "s|{{SPIRA_HOME}}|$SPIRA_RELEASE/spira|g" \
             -e "s|{{COCKPIT}}|$SPIRA_COCKPIT|g" \
             -e "s|{{ASK}}|mail|g" \
-            -e "s|{{RULE}}|$HARNESS/rule.sh|g" \
+            -e "s|{{RULE}}|$SPIRA_RELEASE/rule.sh|g" \
             -e "s|{{DB}}|$SPIRA_DB|g" \
             -e "s|{{STATUTE_COUNT}}|$n|g" \
             -e "s|{{DEADLINE}}||g" \
@@ -174,7 +179,7 @@ compose_brief() {
     if [ -n "$core_merged" ] && ! grep -q '^## law-' "$out"; then
         echo "concierge: a core statute (RUNE_STATUTE_CORE or SPIRA_STATUTE_CORE_LOCAL) is declared but no statute rendered in full" >&2
         echo "  every slug in it was demoted to the index — check them against:" >&2
-        echo "  $HARNESS/rule.sh list" >&2
+        echo "  $SPIRA_RELEASE/rule.sh list" >&2
         return 1
     fi
 
@@ -227,6 +232,26 @@ concierge_resume_id() {
 # by id instead of reproducing that rule here cannot drift from it.
 concierge_transcript_path() {
     find "$SPIRA_TOKEN_PROJECTS" -name "$1.jsonl" -print -quit 2>/dev/null
+}
+
+# concierge_session_model <session-id> -> the model of that session's last real answer, or empty.
+# `<synthetic>` marks the rows the client writes itself for errors and interrupts.
+concierge_session_model() {
+    local transcript
+    transcript="$(concierge_transcript_path "$1")"
+    [ -n "$transcript" ] || return 0
+    python3 -I - <(tail -n 500 "$transcript") <<'PY'
+import json, sys
+model = ""
+for line in open(sys.argv[1], "rb"):
+    try:
+        row = json.loads(line)
+        if row["type"] == "assistant" and row["message"]["model"] != "<synthetic>":
+            model = row["message"]["model"]
+    except (ValueError, KeyError, TypeError):
+        pass
+sys.stdout.write(model)
+PY
 }
 
 # concierge_live_pid <session-id> -> pid holding that session id, or non-zero.
@@ -297,14 +322,19 @@ tmux_shim_dir() { printf '%s' "$SPIRA_RUN/concierge-tmux-shim"; }
 
 # The session's own hooks: PreToolUse refuses a raw PR against a registered repo
 # (hooks/concierge-raw-pr-fence.sh) and shows the statutes governing a decision command
-# first (hooks/statute-check-hook.sh).
+# first (hooks/statute-check-hook.sh). The channel plugin is installed disabled and enabled
+# only here, so no other session on the box starts its server.
 session_settings() {
     python3 -c '
 import json, sys
 h = lambda p, t: [{"hooks": [{"type": "command", "command": p, "timeout": t}]}]
 print(json.dumps({"hooks": {
-    "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}]}}))' \
-        "$SPIRA_HOME/hooks"
+    "PreToolUse": [{"matcher": "Bash", "hooks": h(sys.argv[1] + "/concierge-raw-pr-fence.sh", 30)[0]["hooks"] + h(sys.argv[1] + "/statute-check-hook.sh", 30)[0]["hooks"]}]},
+    "enabledPlugins": {"spira-sub@spira": True},
+    # Measured on Claude Code 2.1.332: an empty command starts no process, and the object
+    # merges key by key, so the interval must override the lower files. null is refused.
+    "statusLine": {"type": "command", "command": "", "refreshInterval": 86400}}))' \
+        "$SPIRA_RELEASE/spira/hooks"
 }
 
 write_tmux_shim() {
@@ -356,6 +386,7 @@ case "${1:-status}" in
 
 start)
     OPENING_PROMPT=""
+    MODEL_FLAG=""
     shift
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -365,7 +396,11 @@ start)
             OPENING_PROMPT="$(cat "$2")"
             [ -n "$OPENING_PROMPT" ] || { echo "concierge: --opening-prompt-file: '$2' is empty" >&2; exit 2; }
             shift 2 ;;
-        *) echo "concierge: start: unexpected argument '$1' (only --opening-prompt-file <path> is taken)" >&2; exit 2 ;;
+        --model)
+            [ -n "${2:-}" ] || { echo "concierge: --model needs a model id" >&2; exit 2; }
+            MODEL_FLAG="$2"
+            shift 2 ;;
+        *) echo "concierge: start: unexpected argument '$1' (only --opening-prompt-file <path> and --model <id> are taken)" >&2; exit 2 ;;
         esac
     done
     # The launcher's release (sp-31gtu): the session's gates, dwarves and panes build PATH from
@@ -475,7 +510,10 @@ start)
     bash "$_tmuxenv" scrub -L "$SOCKET" 2>/dev/null
     unset $(bash "$_tmuxenv" names) 2>/dev/null || true
     BRIEF="$(compose_brief)" || exit 1
-    MODEL="$(persona_model "$RUNE")"
+    # A resume runs the conversation under --model, so it must name the session's own.
+    MODEL="$MODEL_FLAG"
+    [ -z "$MODEL" ] && [ -n "$RESUME_ID" ] && MODEL="$(concierge_session_model "$RESUME_ID")"
+    [ -n "$MODEL" ] || MODEL="$(persona_model "$RUNE")"
     brief_summary "$BRIEF" "$MODEL"
     SHIM_DIR="$(write_tmux_shim)" || exit 1
 
@@ -506,6 +544,8 @@ start)
             printf 'exec claude --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
             [ -n "$MODEL" ] && printf -- '--model %q ' "$MODEL"
             [ -n "${1:-}" ] && printf -- '--resume %q ' "$1"
+            # --channels takes a list: another flag must follow it, or it takes the prompt too.
+            printf -- '--channels plugin:spira-sub@spira '
             printf -- '--append-system-prompt %q' "$(cat "$BRIEF")"
             if [ -z "${1:-}" ] && [ -n "$OPENING_PROMPT" ]; then
                 printf ' %q' "$OPENING_PROMPT"
@@ -693,8 +733,10 @@ stop)    $TM kill-session -t "$SESSION" 2>/dev/null && echo "concierge: stopped"
 
 _resume-id)      concierge_resume_id ;;      # internal: used by test suite
 _live-pid)       concierge_live_pid "${2:-}" ;;      # internal: used by test suite
+_session-model)  concierge_session_model "${2:-}" ;; # internal: used by test suite
+_settings)       session_settings ;;  # internal: used by test suite
 _stray-holders)  concierge_stray_holders ;;  # internal: used by test suite and doctor.sh
 _write-tmux-shim) write_tmux_shim ;;         # internal: used by test suite
 
-*)       sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+*)       sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

@@ -98,8 +98,12 @@ pub fn since(now: u64, hours: u64) -> u64 {
 pub const STAGE: &str = "bead-stage";
 const LIVE_STATES: [&str; 6] = ["READY", "WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY", "REWORK"];
 
+fn applied_bead(row: &Value) -> bool {
+    text(row, "machine") == Some("bead") && flag(row, "applied")
+}
+
 fn applied_beads(rows: &[Value]) -> impl Iterator<Item = &Value> {
-    rows.iter().filter(|r| text(r, "machine") == Some("bead") && flag(r, "applied"))
+    rows.iter().filter(|r| applied_bead(r))
 }
 
 /// WIP and dwell per bead stage, now: each bead counts once, in the state its latest applied row put it in.
@@ -109,19 +113,62 @@ pub fn wip(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
 
 /// `wip` over `bead-stage` rows already fetched.
 pub fn wip_of(rows: &[Value], now: u64) -> Value {
-    let mut latest: BTreeMap<&str, (f64, &Value)> = BTreeMap::new();
-    for r in applied_beads(rows) {
-        let (Some(key), Some(seq)) = (text(r, "key"), num(r, "seq")) else { continue };
-        if latest.get(key).is_none_or(|(s, _)| seq > *s) {
-            latest.insert(key, (seq, r));
+    wip_at(&live_stages(&typed(rows)), now)
+}
+
+/// One applied bead move: the part of a `bead-stage` row that `where` and `rework` read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageRow {
+    pub ts: u64,
+    pub key: String,
+    pub seq: f64,
+    pub to_state: String,
+    pub reason: Option<String>,
+}
+
+impl StageRow {
+    /// `None` for a row that is not an applied bead move, or that lacks `key`, `seq` or `ts`.
+    pub fn from_value(row: &Value) -> Option<StageRow> {
+        if !applied_bead(row) {
+            return None;
+        }
+        Some(StageRow {
+            key: text(row, "key")?.to_string(),
+            seq: num(row, "seq")?,
+            ts: ts_of(row)?,
+            to_state: text(row, "to_state").unwrap_or_default().to_string(),
+            reason: text(row, "reason").map(str::to_string),
+        })
+    }
+}
+
+fn typed(rows: &[Value]) -> Vec<StageRow> {
+    rows.iter().filter_map(StageRow::from_value).collect()
+}
+
+/// A bead's current stage, when it is a live one, and when it entered it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveStage {
+    state: &'static str,
+    since: u64,
+}
+
+/// The live stage of each bead: the one its highest-`seq` row put it in.
+pub fn live_stages<'a>(rows: impl IntoIterator<Item = &'a StageRow>) -> Vec<LiveStage> {
+    let mut latest: BTreeMap<&str, &StageRow> = BTreeMap::new();
+    for r in rows {
+        if latest.get(r.key.as_str()).is_none_or(|l| r.seq > l.seq) {
+            latest.insert(&r.key, r);
         }
     }
+    latest.values().filter_map(|r| Some(LiveStage { state: LIVE_STATES.into_iter().find(|s| *s == r.to_state)?, since: r.ts })).collect()
+}
+
+/// `where` as of `now`, from [`live_stages`].
+pub fn wip_at(live: &[LiveStage], now: u64) -> Value {
     let mut by_state: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
-    for (_, r) in latest.values() {
-        let (Some(state), Some(t)) = (text(r, "to_state"), ts_of(r)) else { continue };
-        if LIVE_STATES.contains(&state) {
-            by_state.entry(state).or_default().push(now as f64 - t as f64);
-        }
+    for l in live {
+        by_state.entry(l.state).or_default().push(now as f64 - l.since as f64);
     }
     Value::Array(
         LIVE_STATES
@@ -141,12 +188,22 @@ pub fn rework(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
 
 /// `rework` over `bead-stage` rows already fetched.
 pub fn rework_of(rows: &[Value]) -> Value {
-    let win: Vec<&Value> = applied_beads(rows).collect();
-    let landed = win.iter().filter(|r| text(r, "to_state") == Some("LANDED")).filter_map(|r| text(r, "key")).collect::<BTreeSet<_>>().len();
+    rework_of_typed(&typed(rows))
+}
+
+pub fn rework_of_typed<'a>(rows: impl IntoIterator<Item = &'a StageRow>) -> Value {
+    let mut landed: BTreeSet<&str> = BTreeSet::new();
     let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
-    for r in win.iter().filter(|r| text(r, "to_state") == Some("REWORK")) {
-        *reasons.entry(text(r, "reason").unwrap_or("unknown")).or_default() += 1;
+    for r in rows {
+        match r.to_state.as_str() {
+            "LANDED" => {
+                landed.insert(&r.key);
+            }
+            "REWORK" => *reasons.entry(r.reason.as_deref().unwrap_or("unknown")).or_default() += 1,
+            _ => {}
+        }
     }
+    let landed = landed.len();
     let total: usize = reasons.values().sum();
     let mut by: Vec<(&str, usize)> = reasons.into_iter().collect();
     by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -202,6 +259,25 @@ pub fn bead(src: &Source, id: &str) -> Result<Value, Failure> {
     Ok(Value::Array(out.into_iter().map(|(ts, kind, what, secs)| json!({"ts": ts, "kind": kind, "what": what, "secs": secs})).collect()))
 }
 
+/// Empty slot-seconds between `from` and `now`. A `slots` row is written only when a field
+/// changes, so each holds until the next one, and the newest until `now`.
+fn idle_slot_seconds(slots: &[Value], from: u64, now: u64) -> f64 {
+    let mut samples: Vec<(u64, &Value)> = slots.iter().filter_map(|r| Some((ts_of(r)?, r))).collect();
+    samples.sort_by_key(|s| s.0);
+    let ends = samples.iter().skip(1).map(|s| s.0).chain([now]);
+    samples
+        .iter()
+        .zip(ends)
+        .map(|((at, row), end)| {
+            let empty = match (num(row, "ceiling"), num(row, "live")) {
+                (Some(c), Some(l)) => (c.round() - l.round()).max(0.0),
+                _ => 0.0,
+            };
+            empty * end.min(now).saturating_sub((*at).max(from)) as f64
+        })
+        .sum()
+}
+
 /// Seconds spent in dwarf sessions, gate runs and batch rounds, and in empty slots.
 pub fn time(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
     let from = since(now, hours);
@@ -210,20 +286,7 @@ pub fn time(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
     let slots = src.rows("slots", 0)?;
     let rounds = optional(src.rows("batch-round", from))?.unwrap_or_default();
     let sum = |rows: &[Value], key: &str| rows.iter().filter_map(|r| num(r, key)).sum::<f64>();
-    let mut samples: Vec<(u64, &Value)> = slots.iter().filter_map(|r| Some((ts_of(r)?, r))).collect();
-    samples.sort_by_key(|s| s.0);
-    let idle: f64 = samples
-        .windows(2)
-        .filter(|w| w[0].0 >= from)
-        .map(|w| {
-            let dt = (w[1].0 - w[0].0).min(300) as f64;
-            let empty = match (num(w[0].1, "ceiling"), num(w[0].1, "live")) {
-                (Some(c), Some(l)) => (c.round() - l.round()).max(0.0),
-                _ => 0.0,
-            };
-            empty * dt
-        })
-        .sum();
+    let idle = idle_slot_seconds(&slots, from, now);
     Ok(json!([{"dwarf_s": int(sum(&dwarf, "wall_s")), "gate_s": int(sum(&gate, "ran_secs")), "round_s": int(sum(&rounds, "duration_ms") / 1000.0), "idle_slot_s": int(idle)}]))
 }
 
@@ -273,4 +336,43 @@ pub fn count_by(src: &Source, family: &str, group: &str, now: u64, hours: Option
     let mut out: Vec<(String, usize)> = acc.into_iter().collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     Ok(out.iter().map(|(g, n)| format!("{g}\t{n}\n")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Vec<Value> {
+        let at = |secs: u64| crate::iso_utc(1_700_000_000 - secs);
+        vec![
+            json!({"ts": at(900), "machine": "bead", "applied": true, "key": "sp-a", "seq": 1, "to_state": "WORKING"}),
+            json!({"ts": at(800), "machine": "bead", "applied": "true", "key": "sp-a", "seq": "3", "to_state": "REWORK", "reason": "gate"}),
+            json!({"ts": at(700), "machine": "bead", "applied": true, "key": "sp-a", "seq": "2", "to_state": "SUBMITTED"}),
+            json!({"ts": at(600), "machine": "batch", "applied": true, "key": "b-1", "seq": 9, "to_state": "REWORK", "reason": "batch"}),
+            json!({"ts": at(500), "machine": "bead", "applied": false, "key": "sp-a", "seq": 4, "to_state": "LANDED"}),
+            json!({"ts": at(400), "machine": "bead", "applied": true, "key": "sp-b", "seq": "1", "to_state": "REWORK"}),
+            json!({"ts": at(300), "machine": "bead", "applied": true, "key": "sp-b", "seq": 2, "to_state": "LANDED"}),
+            json!({"ts": at(200), "machine": "bead", "applied": true, "key": "sp-c", "seq": 1, "to_state": "WORKING"}),
+            json!({"ts": at(100), "machine": "bead", "applied": true, "key": "sp-d", "seq": 1, "to_state": "WORKING"}),
+        ]
+    }
+
+    #[test_id(tzkxbiw)]
+    #[test]
+    fn a_slots_row_holds_until_the_next_one_so_a_quiet_stretch_counts_in_full() {
+        const NOW: u64 = 1_700_000_000;
+        let row = |ago: u64, live: u64| json!({"ts": crate::iso_utc(NOW - ago), "live": live, "ceiling": 4});
+        let series = [row(10_000, 1), row(2_000, 4), row(500, 2)];
+        assert_eq!(idle_slot_seconds(&series, NOW - 3_600, NOW), (3 * 1_600 + 2 * 500) as f64, "the row from before the window holds into it, and the newest holds to now");
+    }
+
+    #[test_id(tif3q11)]
+    #[test]
+    fn where_and_rework_count_only_applied_bead_moves_and_read_string_typed_numbers() {
+        let expected_where = r#"[{"state":"WORKING","wip":2,"dwell_p50_s":150,"dwell_max_s":200},{"state":"REWORK","wip":1,"dwell_p50_s":800,"dwell_max_s":800}]"#;
+        let expected_rework = r#"[{"reason":"*","reopens":2,"landed":1,"ord":0},{"reason":"gate","reopens":1,"landed":1,"ord":1},{"reason":"unknown","reopens":1,"landed":1,"ord":1}]"#;
+        let parsed = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        assert_eq!(wip_of(&rows(), 1_700_000_000), parsed(expected_where));
+        assert_eq!(rework_of(&rows()), parsed(expected_rework));
+    }
 }

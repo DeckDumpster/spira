@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# metrics-stack.sh <vm|logs|collector|grafana> — run one container of the metrics stack in the
-# foreground, so the systemd unit that execs it owns (and fences) the process.
+# metrics-stack.sh <vm|logs|collector|grafana> — start one container of the metrics stack for the
+# Type=notify unit that execs it: podman exits once it is up, and the unit's main process is conmon.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"
@@ -11,6 +11,7 @@ case "$part" in vm|logs|collector|grafana) shift ;; *) printf 'usage: metrics-st
 
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
+    systemd-notify --ready || echo 'metrics-stack: could not report ready to systemd' >&2
     [ -z "${SPIRA_METRICS_IDLE_ONCE:-}" ] || exit 0
     _conf_file="$(spira_toml_write_target)"
     _conf_stamp_0="$(conf_stamp "$_conf_file")"
@@ -32,28 +33,29 @@ esac
 mkdir -p "$data/vm" "$data/logs" "$data/collector/logs" "$data/grafana" || exit 2
 timeout 5 podman network exists "$NETWORK" || timeout 5 podman network create "$NETWORK" >/dev/null || exit 2
 
-common=(run --rm --replace --network "$NETWORK" --cgroups=split --security-opt no-new-privileges)
+# passthrough hands the unit's own stdout and stderr to the container, so no process relays them.
+common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=conmon -d --log-driver=passthrough --security-opt no-new-privileges)
 
 case "$part" in
 vm)
-    # batch-job: the container is the unit's long-running service process
-    exec podman "${common[@]}" --name victoria-metrics \
+    # batch-job: returns once the container is started, pulling its image first if need be
+    exec podman "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
         -p 127.0.0.1:8428:8428 -v "$data/vm:/storage" "$VM_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="$RETENTION" -httpListenAddr=:8428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
 logs)
     keep="${SPIRA_OTEL_KEEP_DAYS:?metrics-stack: SPIRA_OTEL_KEEP_DAYS unset}"
     case "$keep" in ''|*[!0-9]*|0) printf 'metrics-stack: SPIRA_OTEL_KEEP_DAYS=%q is not a positive number of days\n' "$keep" >&2; exit 2 ;; esac
-    # batch-job: the container is the unit's long-running service process
-    exec podman "${common[@]}" --name victoria-logs \
+    # batch-job: returns once the container is started, pulling its image first if need be
+    exec podman "${common[@]}" --name victoria-logs -e "GOMAXPROCS=$VL_GOMAXPROCS" \
         -p 127.0.0.1:9428:9428 -v "$data/logs:/storage" "$VL_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="${keep}d" -httpListenAddr=:9428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
 collector)
     otel="${SPIRA_RUN:?metrics-stack: SPIRA_RUN unset}/otel"
     mkdir -p "$otel" || exit 2
-    # batch-job: the container is the unit's long-running service process
-    exec podman "${common[@]}" --name otel-collector \
+    # batch-job: returns once the container is started, pulling its image first if need be
+    exec podman "${common[@]}" --name otel-collector -e "GOMAXPROCS=$COLLECTOR_GOMAXPROCS" \
         -p 127.0.0.1:4318:4318 \
         -v "$HERE/metrics/collector.yaml:/etc/otelcol/config.yaml:ro" \
         -v "$otel:/otel:ro" -v "$data/collector:/state" \
@@ -70,11 +72,11 @@ grafana)
     fi
     chmod 600 "$cred" || exit 2
     [ -n "${SPIRA_METRICS_PAGE_URL:-}" ] || echo 'metrics-stack: SPIRA_METRICS_PAGE_URL is empty — metric alerts page nobody' >&2
-    # batch-job: the container is the unit's long-running service process
-    exec podman "${common[@]}" --name grafana \
+    # batch-job: returns once the container is started, pulling its image first if need be
+    exec podman "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
-        -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
+        -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
         -e "SPIRA_PAGE_URL=${SPIRA_METRICS_PAGE_URL:-http://127.0.0.1:9/unconfigured}" \
         -v "$cred:/run/credential:ro" -v "$data/grafana:/var/lib/grafana" \
         -v "$HERE/metrics/grafana/provisioning:/etc/grafana/provisioning:ro" \

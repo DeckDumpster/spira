@@ -178,9 +178,39 @@ pub fn unopened(
         .collect()
 }
 
-fn escalate_unopened(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) {
+/// What one pass positively read, which is all that can end an alarm it raised.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// The unopened references standing; `None` when the store did not answer.
+    unopened: Option<Vec<String>>,
+    /// Each stalled bead's repo and id; `None` when the store did not answer.
+    stalled: Option<Vec<(String, String)>>,
+    /// The stalled beads whose checks were read and are not red.
+    not_red: Vec<String>,
+    /// The repos read as allowing auto-merge.
+    auto_merge_on: Vec<String>,
+}
+
+impl Seen {
+    /// Whether the condition behind `reference`, one of this check's, has ended.
+    pub fn ended(&self, reference: &str) -> bool {
+        if reference.starts_with("incident:pr-stall-unopened:") {
+            return self.unopened.as_ref().is_some_and(|u| !u.iter().any(|s| s == reference));
+        }
+        let Some(stalled) = &self.stalled else { return false };
+        if let Some(key) = reference.strip_prefix("incident:pr-stall-checks-red:") {
+            return !stalled.iter().any(|(repo, id)| format!("{repo}:{id}") == key) || self.not_red.iter().any(|k| k == key);
+        }
+        reference
+            .strip_prefix("incident:pr-stall-auto-merge-off:")
+            .is_some_and(|name| !stalled.iter().any(|(repo, _)| repo == name) || self.auto_merge_on.iter().any(|r| r == name))
+    }
+}
+
+fn escalate_unopened(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) -> Option<Vec<String>> {
     let Acting { lc, cfg, db, home_repo } = *act;
-    let (Some(certified), Some(open)) = (lc::beads_in_on(lc, "CERTIFIED"), lc::pr_open_on(lc)) else { return };
+    let (Some(certified), Some(open)) = (lc::beads_in_on(lc, "CERTIFIED"), lc::pr_open_on(lc)) else { return None };
+    let mut standing = Vec::new();
     let open_ids: Vec<String> = open.into_iter().map(|r| r.id).collect();
     let repo_of = |id: &str| {
         let refname = format!("refs/heads/spira/{id}");
@@ -196,12 +226,14 @@ fn escalate_unopened(reg: &spira_config::repos::Registry, now: i64, act: &Acting
             .priority(1)
             .reference(format!("incident:pr-stall-unopened:{repo}:{id}"))
             .cause("pr-stall-unopened");
+        standing.extend(f.reference.clone());
         raise(&f);
         log(&format!("watchtower: pr-stall-check: {id} in {repo} certified {age}s with no pull request — escalated"));
     }
+    Some(standing)
 }
 
-pub fn run(now: i64, spira_home: &str, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
+pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
     if !incident::is_usable(incident_sh) {
         log(&format!(
             "watchtower: pr-stall-check skipped — {} not readable",
@@ -213,19 +245,29 @@ pub fn run(now: i64, spira_home: &str, db: &str, home_repo: &str, incident_sh: &
         log("watchtower: pr-stall-check skipped — spira-lc is unreachable");
         return;
     };
-    pass(&seams::registry(spira_home), now, &Acting { lc: &lc, cfg, db, home_repo }, &mut |f| {
+    let registry = match seams::registry() {
+        Ok(r) => r,
+        Err(e) => {
+            log(&format!("watchtower: pr-stall-check skipped — {e}"));
+            return;
+        }
+    };
+    let seen = pass(&registry, now, &Acting { lc: &lc, cfg, db, home_repo }, &mut |f| {
         incident::alarm(incident_sh, f);
     });
+    incident::clear_ended(incident_sh, run_dir, |r| seen.ended(r));
 }
 
 /// One check pass over `reg`: certified-but-unopened escalations, then each stalled PR handled
 /// by its repo's facts. Nothing is filed, requeued or armed when the store cannot answer.
-fn pass(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) {
-    escalate_unopened(reg, now, act, raise);
+fn pass(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) -> Seen {
+    let mut seen = Seen { unopened: escalate_unopened(reg, now, act, raise), ..Seen::default() };
     let Some(stalled) = gather_stalled(reg, act.lc, now, act.cfg) else {
         log("watchtower: pr-stall-check skipped — spira-lc is unreachable");
-        return;
+        return seen;
     };
+    seen.stalled = Some(stalled.iter().map(|s| (s.repo.clone(), s.id.clone())).collect());
+    let found = !stalled.is_empty() || seen.unopened.as_ref().is_some_and(|u| !u.is_empty());
     for s in stalled {
         let repo_path = match reg.root(&s.repo) {
             Some(p) if Path::new(&p).join(".git").exists() => p,
@@ -238,9 +280,19 @@ fn pass(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut
                 s.repo
             ));
         }
+        // A failed read of the pull request leaves both facts empty.
+        if !facts.mergeable.is_empty() && !is_red(&facts.concls) {
+            seen.not_red.push(format!("{}:{}", s.repo, s.id));
+        }
+        if facts.allow_auto_merge == Some(true) {
+            seen.auto_merge_on.push(s.repo.clone());
+        }
         handle(&s, &repo_path, &facts, act, raise);
     }
-    log("watchtower: pr-stall-check complete");
+    if found {
+        log("watchtower: pr-stall-check complete");
+    }
+    seen
 }
 
 /// The red-checks escalation for `s`; one per bead, its ref scoped by repo and bead.
@@ -572,5 +624,38 @@ mod tests {
         assert_eq!(with(30).stall_secs, 1800);
         assert_eq!(passed(&reg, &lc, &with(30)).len(), 1, "30 minutes old against a 30 minute threshold");
         assert!(passed(&reg, &lc, &with(31)).is_empty(), "and not against 31: the threshold is the configured one");
+    }
+
+    #[test_id(t1e6nnc)]
+    #[test]
+    fn a_pass_with_no_stall_logs_nothing_and_one_with_a_stall_says_it_completed() {
+        let d = testkit::TempDir::new("wt-prs-lines");
+        let reg = world(d.path(), &["sp-stale"]);
+        let cfg = stub_gh(&d, "false", "MERGEABLE\\tSUCCESS");
+        let (_, quiet) = scripted_by(&[("list --delivery", 0, "[]"), ("list --state CERTIFIED", 0, "[]")]);
+        crate::log::capture::start();
+        assert!(passed(&reg, &quiet, &cfg).is_empty());
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        let rows = r#"[{"bead_id":"sp-stale","mode":"pr","entered_at":4000,"version":"3"}]"#;
+        let (_, stale) = scripted_by(&[("list --delivery", 0, rows), ("list --state CERTIFIED", 0, "[]")]);
+        assert_eq!(passed(&reg, &stale, &cfg).len(), 1);
+        let said = crate::log::capture::take();
+        assert_eq!(said.last().map(String::as_str), Some("watchtower: pr-stall-check complete"), "{said:?}");
+    }
+
+    #[test_id(t7whl3c)]
+    #[test]
+    fn a_pr_alarm_ends_only_when_the_pass_read_that_it_did() {
+        const RED: &str = "incident:pr-stall-checks-red:r:sp-a";
+        const OFF: &str = "incident:pr-stall-auto-merge-off:r";
+        const UNOPENED: &str = "incident:pr-stall-unopened:r:sp-a";
+        let blind = Seen::default();
+        assert!([RED, OFF, UNOPENED].iter().all(|r| !blind.ended(r)));
+        let gone = Seen { unopened: Some(vec![]), stalled: Some(vec![]), ..Seen::default() };
+        assert!([RED, OFF, UNOPENED].iter().all(|r| gone.ended(r)));
+        let still = Seen { unopened: Some(vec![UNOPENED.into()]), stalled: Some(vec![("r".into(), "sp-a".into())]), ..Seen::default() };
+        assert!([RED, OFF, UNOPENED].iter().all(|r| !still.ended(r)), "stalled with its pull request unread");
+        let mended = Seen { not_red: vec!["r:sp-a".into()], auto_merge_on: vec!["r".into()], ..still };
+        assert!(mended.ended(RED) && mended.ended(OFF));
     }
 }

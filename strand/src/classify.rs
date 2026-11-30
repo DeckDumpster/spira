@@ -81,7 +81,6 @@ pub struct Facts {
     pub pool_paused: bool,
     /// Some("draining"|"halted") while the operator has stopped the world on purpose.
     pub world: Option<&'static str>,
-    pub pass_truncated: bool,
     pub throttle: Throttle,
     /// The scheduler's reason for this partition's runes (or why it could not say); `None` when not asked.
     pub scheduler_reason: Option<Result<String, String>>,
@@ -97,7 +96,6 @@ impl Default for Facts {
             capacity_paused: None,
             pool_paused: false,
             world: None,
-            pass_truncated: false,
             throttle: Throttle::Open,
             scheduler_reason: None,
         }
@@ -281,14 +279,6 @@ impl<'a> Partition<'a> {
                 Disposition::Info,
                 format!("{n} bead(s) ready but the task pool is set to zero — no dwarf can be called: {head}"),
                 "none — raise the task pool (dwarves.sh pool <n>) when ready to resume".into(),
-            )
-        } else if f.pass_truncated {
-            Row::new(
-                "pass-truncated",
-                "-",
-                Disposition::Info,
-                format!("{n} bead(s) ready but the last sentinel pass was truncated before evaluating this partition: {head}"),
-                "the pass was slow — check bd lock contention; this partition will be evaluated next pass".into(),
             )
         } else if let Throttle::Shut(d) = &f.throttle {
             Row::new(
@@ -981,9 +971,6 @@ mod tests {
         f.pool_paused = true;
         assert_eq!(run_with(&s, &["r"], &f)[0].kind, "pool-paused");
         f.pool_paused = false;
-        f.pass_truncated = true;
-        assert_eq!(run_with(&s, &["r"], &f)[0].kind, "pass-truncated");
-        f.pass_truncated = false;
         f.throttle = Throttle::Shut("depth 9 >= release-at 8".into());
         assert_eq!(run_with(&s, &["r"], &f)[0].kind, "throttled");
         f.throttle = Throttle::Unreadable("x".into());

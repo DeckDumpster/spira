@@ -48,7 +48,7 @@ state; see §4 R7).
 |---|---|---|
 | `spira/sentinel.sh:317` (CHECK 2b) | `"$SPIRA_HOME/strand.sh" check 2>&1` | stdout lines starting `RECLAIMED`, `RECOMPUTED`, `STRANDED`; exit status ignored |
 | `spira/cockpit.sh:2427` `strand_keys` | reads `$SPIRA_RUN/strands.json` | keys `<partition>:<kind>:<id>` split with `rsplit(":", 2)`; values carry `escalated` |
-| `heimdall/src/main.rs` (formerly `spira/heimdall.sh:108,518`, retired sp-zpaq0) | reads `$SPIRA_RUN/strands.json` (or `SPIRA_HEIMDALL_STRANDS`) | a JSON object |
+| the `reconcile.heimdall` task (`spira-runtime/src/tasks/b/reconcile_heimdall.rs`) | reads `$SPIRA_RUN/strands.json` | a JSON object; keys `ghost:<bead>` carrying `first` |
 | `cockpit/health.sh` | `SP_STRAND_GHOST`, `SP_STRANDS` from cockpit.sh | kind `ghost` spelled as before |
 | operator / concierge / runbooks | `strand.sh report [--json]` | the text and JSON shapes in §3.4 |
 | bash suites `test-strand-reclaim-n.sh`, `test-sentinel-store-reads.sh` (case 7), `test-unit-name.sh`, `test-closed-strand.sh` | run `strand.sh` | see §7 |
@@ -64,9 +64,9 @@ state; see §4 R7).
 | dwarves per partition / fleet | `systemctl --user list-units 'spira-dwarf-<rune>-*' --no-legend` (and `'spira-dwarf-*'`) when `SPIRA_CALL` is `systemd-run` (default); else live pidfiles | read-only: dead pidfiles are no longer deleted here |
 | capacity pause | first field of `$SPIRA_CAPACITY_PAUSE` (default `$SPIRA_RUN/capacity-pause`), an epoch | read-only: the probe/lift side effects of `capacity_paused` belong to the call path |
 | admission throttle | `$SPIRA_THROTTLE_STAMP` (default `$SPIRA_RUN/queue-throttled`) | exists+readable+non-empty ⇒ shut (`depth=N` parsed); exists but unreadable/empty ⇒ unreadable; absent ⇒ open |
-| pass truncation | `$SPIRA_RUN/sentinel.log`: after the last `: state: open=` line (the sentinel's pass-start marker), a `CHECK7 <rune>: not evaluated` for a rune of the partition | |
-| harness pulse (report header) | `systemctl --user is-active <unit>` for `spira-sentinel[-<instance>].timer`; mtime of sentinel.log | `?` unit ⇒ `unknown` |
+| harness pulse (report header) | the runtime's `sentinel-pass` tick stamp under `$SPIRA_RUN` | no stamp ⇒ `never` |
 | episode state | `$SPIRA_RUN/strands.json` | §3.3 |
+| listed alarms | `$SPIRA_RUN/strand-alarms` | §2.4 |
 
 ### 2.4 Outputs and side effects
 
@@ -92,12 +92,26 @@ Mechanical fixes, unchanged in effect:
 |---|---|---|
 | `stale-blocked` | `bd recompute-blocked` | `RECOMPUTED is_blocked — <id> stuck with every blocker closed` |
 
-Escalation: `$SPIRA_HOME/mail send operator --from 'Strand check <strand@spira>'
---subject <title> --kind question --default <action>`, body on **stdin**; titles exactly as
+An `unrostered` row is not mailed and does not wait out the grace. It is the retained value
+`{text, since, at}` on `alarm/strand/<segment of strand:<partition>:<kind>:<id>>`, published by
+strand itself. It is published again on every pass while the episode stands, and cleared by the
+first pass after the episode ends. A refused publish leaves the episode unmarked; a refused
+clear is tried again on the next pass. A run that did not look for unrostered beads
+(`--from`, a `SPIRA_LABELS`-narrowed run, an unreadable roster of runes or lifecycle rows)
+ends no unrostered episode, and says each listed alarm again.
+
+`$SPIRA_RUN/strand-alarms` lists the alarms that may be on the broker, as a JSON object of
+episode key to line. It is replaced atomically. An episode is listed before its first publish
+and unlisted once the broker has taken its clear. A list that cannot be parsed is an error:
+nothing is raised or cleared over it. An owed clear counts as work in `strand::check::observed`,
+so the sentinel runs a pass for it.
+
+Escalation of every other row: `$SPIRA_HOME/mail send operator --from 'Strand check <strand@spira>'
+--subject <title> --kind alert` under the operator override, body on **stdin**; titles exactly as
 before (`Spira: <id> is stranded (<kind>)`, `Spira: the [<part>] queue is stranded
 (<kind>)`, `Spira: <id> keeps losing its dwarf — the host, not the bead`). The body is the
-bead context (`bd show <id> --json`, rendered as before) + `WHY THIS IS ESCALATED` + the
-last 12 sentinel log lines. No `mail` ⇒ no mail, state still marked (as before).
+bead context (`bd show <id> --json`, rendered as before) + `WHY THIS IS ESCALATED`.
+No `mail` ⇒ no mail, state still marked (as before).
 
 ### 2.5 The roster probe — the one bash seam
 
@@ -133,7 +147,7 @@ the `conf.sh` default. strand never parses `spira.toml` itself.
 | fleet cap | `SPIRA_MAX_LIVE_DWARVES` | `max_live_dwarves` | 0 (unconfigured) |
 | throttle release | `SPIRA_QUEUE_THROTTLE_RELEASE_AT` | `queue_throttle_release_at` | 8 |
 | instance | `SPIRA_INSTANCE` | `instance` | `prod` |
-| grace windows | `SPIRA_STRAND_GRACE` (900), `SPIRA_EVENT_COOLDOWN` (3600), `BD_TIMEOUT` (180) | — | as shown |
+| grace windows | `SPIRA_STRAND_GRACE` (900), `BD_TIMEOUT` (180) | — | as shown |
 | test seams | `SPIRA_SYSTEMCTL`, `SPIRA_CALL`, `SPIRA_CAPACITY_PAUSE`, `SPIRA_THROTTLE_STAMP`, `SPIRA_NOW` | — | |
 
 ## 3. Schema
@@ -169,7 +183,7 @@ TSV, five fields: `kind  id  disposition  detail  action`; disposition ∈ `act 
 info`; tabs inside detail/action are replaced by spaces. Internally `(partition, Row)`.
 
 Kinds: `deferred-unescalated`(escalate) · `starved`(escalate) ·
-`capacity-paused` `pool-paused` `pass-truncated` `throttled` `fleet-saturated`(info) ·
+`capacity-paused` `pool-paused` `throttled` `fleet-saturated`(info) ·
 `throttle-unreadable`(escalate) · `empty`(escalate) · `waiting` `poisoned`(info) ·
 `stale-blocked`(act) · `blocked-external`(escalate) · `stuck`(escalate) · **`sequenced`
 (info, new)** · `cycle`(escalate).
@@ -181,7 +195,8 @@ Kinds: `deferred-unescalated`(escalate) · `starved`(escalate) ·
 ```
 
 Unchanged. Rewritten whole each `check` pass with exactly the rows seen this pass (a cleared
-strand starts a fresh episode). **Not** rewritten when the store could not be read (R7).
+strand starts a fresh episode). A run that did not look for unrostered beads keeps their
+episodes. **Not** rewritten when the store could not be read (R7).
 
 ### 3.4 Report output
 
@@ -248,8 +263,7 @@ Rules:
   (the old check saw only P, so a foreign live blocker read as none).
   A deferred bead whose `defer_until` is in the future is a timed hold: an `info` row `held` (`held-until <ts>`), never stranded. No `defer_until`, or one already past, stays stranded.
 
-Unchanged: starved and its five info variants (capacity, pool, truncation, throttle,
-fleet) plus throttle-unreadable; cycle (Tarjan over P's open sub-graph).
+Unchanged: starved and its four info variants (capacity, pool, throttle, fleet) plus throttle-unreadable; cycle (Tarjan over P's open sub-graph).
 
 ## 5. Module layout
 

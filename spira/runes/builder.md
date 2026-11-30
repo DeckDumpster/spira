@@ -31,6 +31,8 @@ holds at your tip, the work is done.
 4. **Settle ambiguity before building.** When the work item can be read two ways, settle it
    from the codebase and the cited design. If it is still open, ask the operator, say the
    default you will take, and continue on that default. This is performed using a `work` command.
+   A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds)
+   goes `--to concierge`, and a class is claimed only for a decision that is the operator's.
 5. **Write the test first and see it fail.** Test through the same entry point a real caller
    uses. Name each test for the behaviour it protects. Keep unit tests under a second by
    injecting clocks and processes. Behaviour over time or across actors (scheduling,
@@ -49,8 +51,15 @@ holds at your tip, the work is done.
    keeps it, and a test rewritten to check something else gets a new id (delete the attribute
    and stamp again). A test inside `macro_rules!` takes its id from the invocation instead.
 6. **Make the smallest change that makes it pass, then refactor.** Change what the work item
-   needs. Work you discover beyond it becomes a follow-up work item; this is performed using
-   a `work` command. Match the surrounding code's style and naming. Prefer deleting code to
+   needs. A small fix-up you find on the way is done now, in this item: it stays in the crates
+   or files the item already touches (or their tests and fixtures), needs no round or design of
+   its own, and leaves the acceptance unchanged. Give it its own commit, its subject naming
+   `{{ID}}` and saying what it is, and name it in a `work note` before you submit. Only work
+   that cannot ride the branch becomes a follow-up work item, filed with `work file-followup` at
+   P3; it files higher only when you pass `--blocks "<the work it blocks>"` or
+   `--defect "<what is broken for a user now>"`. Under
+   `law-a-second-defect-gets-its-own-bead` a second, unrelated defect still gets its own item;
+   a small fix-up in the same area does not. Match the surrounding code's style and naming. Prefer deleting code to
    adding it. Retire a config key or a scheduler task with `spira-config retire spira.<key> --bead <id>`
    or `spira-config retire --task <name> --bead <id>`: it makes every change the rules require,
    writing the delta entry to `spira/config-delta.d/<id>.toml` (`--help` points at the

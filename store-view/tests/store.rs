@@ -19,11 +19,25 @@ struct Script {
     seen: Vec<Vec<String>>,
     /// A watch with nothing scripted waits a moment and reports no change, as a quiet store's does.
     quiet: bool,
+    content_error: Option<String>,
+    /// This many watches find nothing listening on the socket.
+    absent_watches: usize,
 }
 
 struct Double(Arc<Mutex<Script>>);
 
 impl Transport for Double {
+    fn exchange_kind(&self, argv: &[String], stdin: Option<&str>, d: Duration, _wait: Duration) -> Result<Reply, LcError> {
+        if argv[0] == "watch" {
+            let mut s = self.0.lock().unwrap();
+            if s.absent_watches > 0 {
+                s.absent_watches -= 1;
+                return Err(LcError::NotRunning("store not running".into()));
+            }
+        }
+        self.exchange(argv, stdin, d).map_err(LcError::Fault)
+    }
+
     fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: Duration) -> Result<Reply, String> {
         let mut s = self.0.lock().unwrap();
         s.seen.push(argv.to_vec());
@@ -73,7 +87,8 @@ impl Transport for Double {
                 }
                 None => Err("the script has no watch answer left".into()),
             },
-            "content" | "show-batch" | "condition" => ok(format!("answer {}", s.seen.iter().filter(|a| a[0] == argv[0]).count())),
+            "claimable" => ok(json!({ "rev": 1, "content_error": s.content_error, "beads": [] }).to_string()),
+            "content" | "show-batch" | "condition" | "incidents" => ok(format!("answer {}", s.seen.iter().filter(|a| a[0] == argv[0]).count())),
             other => Err(format!("unscripted {other}")),
         }
     }
@@ -135,11 +150,15 @@ struct World {
 }
 
 fn world(script: Script, stale: Duration) -> World {
+    world_watching(script, stale, &[])
+}
+
+fn world_watching(script: Script, stale: Duration, prefixes: &[&str]) -> World {
     let script = Arc::new(Mutex::new(script));
     let now = Arc::new(Mutex::new(Instant::now()));
     let clock_now = Arc::clone(&now);
     let client = LcClient::over(Arc::new(Double(Arc::clone(&script))), true);
-    let p = Projection::new(client, stale, Arc::new(move || *clock_now.lock().unwrap()));
+    let p = Projection::new(client, stale, Arc::new(move || *clock_now.lock().unwrap())).with_prefixes(prefixes);
     World { script, now, p }
 }
 
@@ -902,6 +921,27 @@ fn a_lost_watch_shrinks_the_bound_back_to_the_configured_staleness() {
     });
 }
 
+#[test_id(t8td5hm)]
+#[test]
+fn a_watch_that_finds_no_store_makes_stale_reads_answer_not_running_until_one_is_answered() {
+    within(|| {
+        let w = world(Script { list_rev: 4, rows: vec![bead("sp-a", "READY", "[]", None, false)], ..Default::default() }, Duration::from_secs(10));
+        w.p.poll().unwrap();
+        w.watch(json!({ "progress_rev": 5 }));
+        w.p.poll().unwrap();
+        w.script.lock().unwrap().absent_watches = 1;
+        assert!(w.p.poll().is_err(), "nothing was listening");
+        w.advance(Duration::from_secs(11));
+        let live = || w.p.rows(&RowQuery { live: true, ..Default::default() }).unwrap();
+        for refusal in [w.p.ready_counts().err(), w.p.batch_view("spira").err(), live().err()] {
+            assert!(matches!(&refusal, Some(LcError::NotRunning(m)) if m.starts_with("stale past") && m.contains("the watch is lost")), "{refusal:?}");
+        }
+        w.watch(json!({ "progress_rev": 6 }));
+        w.p.poll().unwrap();
+        assert!(w.p.ready_counts().is_ok() && w.p.batch_view("spira").is_ok() && live().is_ok());
+    });
+}
+
 #[test_id(tj5c9ar)]
 #[test]
 fn an_unwatched_view_keeps_the_configured_staleness() {
@@ -943,4 +983,93 @@ fn after_a_failed_watch_the_next_one_sends_wait_ms_0_and_its_quiet_answer_confir
         w.advance(Duration::from_secs(11));
         assert_eq!(w.p.ready_counts().unwrap().rev, 5, "the quiet answer was confirmed, and the next watch holds");
     });
+}
+
+/// Polls `w` through one watch answer that changes `keys`.
+fn changed(w: &World, keys: &[&str], through: u64) {
+    let events: Vec<Value> = keys.iter().map(|k| json!({ "key": k, "rev": through, "value": {} })).collect();
+    w.watch(json!({ "events": events, "through": through }));
+    w.p.poll().unwrap();
+}
+
+#[test_id(t78tlzk)]
+#[test]
+fn the_claim_view_is_held_until_a_row_readiness_or_plan_changes_or_its_hold_runs_out() {
+    within(|| {
+        let w = world(Script { list_rev: 4, ..Default::default() }, Duration::from_secs(3600));
+        w.p.poll().unwrap();
+        let _watching = w.p.hold_watching();
+        let read = || w.p.claim_view().unwrap().value.out;
+        let first = read();
+        assert_eq!((read(), asked(&w, "claimable")), (first, 1), "unchanged: held");
+        changed(&w, &["conditions/x/y"], 5);
+        read();
+        assert_eq!(asked(&w, "claimable"), 1, "a condition is no input of a verdict");
+        for (n, key) in ["lifecycle/sp-a", "readiness/sp-a", "planning/watermark"].iter().enumerate() {
+            changed(&w, &[key], 6 + n as u64);
+            read();
+            read();
+            assert_eq!(asked(&w, "claimable"), 2 + n, "{key}");
+        }
+        w.advance(store_view::WINDOW_HOLD + Duration::from_secs(1));
+        read();
+        assert_eq!(asked(&w, "claimable"), 4, "outlives the other readers' hold");
+        w.advance(store_view::CLAIM_VIEW_HOLD);
+        read();
+        assert_eq!(asked(&w, "claimable"), 5, "the verdicts turn on the clock too");
+    });
+}
+
+#[test_id(t1zzd5d)]
+#[test]
+fn a_claim_view_the_content_store_could_not_describe_is_asked_again() {
+    within(|| {
+        let w = world(Script { list_rev: 4, content_error: Some("down".into()), ..Default::default() }, Duration::from_secs(10));
+        w.p.poll().unwrap();
+        let _watching = w.p.hold_watching();
+        w.p.claim_view().unwrap();
+        w.p.claim_view().unwrap();
+        assert_eq!(asked(&w, "claimable"), 2);
+    });
+}
+
+/// How often an `incidents list` reached the store after two reads, a change under
+/// `incidents/`, and a third read, on a view watching `prefixes`.
+fn incident_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
+    let (told, asked_after) = mpsc::channel();
+    within(move || {
+        let w = world_watching(Script { list_rev: 4, quiet: true, ..Default::default() }, Duration::from_secs(10), prefixes);
+        w.p.poll().unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|sc| {
+            sc.spawn(|| w.p.run(&stop, &mut |_| {}));
+            // clock-safe: a cap on the wait for the watch to start
+            while !w.p.watching() {
+                // clock-safe: a poll interval under that cap
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let list = || w.p.answer(&["incidents", "list"]).unwrap().value.out;
+            list();
+            deliver(&w, &["lifecycle/sp-x"], 8);
+            list();
+            let quiet = asked(&w, "incidents");
+            deliver(&w, &["incidents/incident:a"], 9);
+            list();
+            told.send((quiet, asked(&w, "incidents"))).unwrap();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+    });
+    asked_after.recv().unwrap()
+}
+
+#[test_id(tv7xfib)]
+#[test]
+fn a_held_incident_list_lasts_until_a_key_under_incidents_changes() {
+    assert_eq!(incident_lists_asked(&["incidents/"]), (1, 2));
+}
+
+#[test_id(t72th21)]
+#[test]
+fn a_view_that_does_not_watch_the_incidents_holds_no_list_of_them() {
+    assert_eq!(incident_lists_asked(&[]), (2, 3));
 }

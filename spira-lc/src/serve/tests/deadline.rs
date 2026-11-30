@@ -18,7 +18,7 @@ fn a_write_held_past_its_request_deadline_answers_cannot_tell_and_never_commits(
         let r = worker.txn(&Txn::new().put("late", Object::new(serde_json::json!(1))), &Request::new("1", "t", "w"));
         let _ = done.send(state_store::wire::answer(&r));
     });
-    assert!(out.is_none());
+    assert!(out.is_err());
     drop(release);
     let (code, text) = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!((code, text.as_str()), (2, r#"{"cannot_tell":"deadline"}"#));
@@ -49,7 +49,7 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
         assert!(crate::work::exec_verb(verb), "{verb}: a program-running verb is recorded for the scheduler");
         assert_eq!(w(verb), crate::db::QUERY_DEADLINE, "{verb}: recording is a plain store write, so it keeps the store-call deadline");
     }
-    for verb in ["read", "list", "search", "fence", "note-on", "label-add", "label-remove"] {
+    for verb in ["read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove"] {
         assert!(!crate::work::exec_verb(verb), "{verb}");
         assert_eq!(w(verb), super::TOOL_DEADLINE, "{verb}: answered in the service, with the bound it had");
     }
@@ -58,8 +58,12 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
 fn watch_door(held: Duration) -> Arc<super::Door> {
     let work: super::Work = Arc::new(move |_| {
         std::thread::sleep(held); // clock-safe: the deadline under test is a real recv_timeout; the sleep only outlasts it
-        crate::callers::Answer { code: 0, stdout: "idle".into(), stderr: String::new(), cert_log: None, owed: Default::default() }
+        crate::callers::Answer { code: 0, stdout: "idle".into(), stderr: String::new(), cert_log: None, owed: Default::default(), rejudge: false }
     });
+    door_of(work)
+}
+
+fn door_of(work: super::Work) -> Arc<super::Door> {
     let deadlines = super::Deadlines { default: Duration::from_millis(1000) };
     Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines })
 }
@@ -68,9 +72,17 @@ fn watch_door(held: Duration) -> Arc<super::Door> {
 #[test]
 fn a_watch_holding_two_seconds_is_not_cut_by_a_one_second_request_cutoff() {
     let _env = testkit::env_read();
-    let door = watch_door(Duration::from_secs(2));
+    let (bound_tx, bound_rx) = std::sync::mpsc::channel();
+    let work: super::Work = Arc::new(move |_| {
+        let _ = bound_tx.send(state_store::phases::deadline());
+        crate::callers::Answer { code: 0, stdout: "idle".into(), stderr: String::new(), cert_log: None, owed: Default::default(), rejudge: false }
+    });
+    let door = door_of(work);
+    let before = std::time::Instant::now();
     let (code, out) = send(&door, &["watch", "p/", "--from-rev", "0", "--wait-ms", "2000"], None);
     assert_eq!((code, out.as_str()), (0, "idle"));
+    let bound = bound_rx.recv().unwrap().expect("the work runs under a bound deadline");
+    assert!(bound >= before + Duration::from_millis(2500), "the watch is cut at its hold plus margin, not the default: {:?}", bound - before); // clock-safe: no wait; received is read after before, so bound >= before + limit on a monotonic clock
 }
 
 #[test_id(tqvecu8)]
@@ -175,7 +187,7 @@ fn work_outliving_its_deadline_holds_its_runner_and_the_next_call_runs_on_anothe
         started_tx.send(std::thread::current().id()).unwrap();
         let _ = hold_rx.recv();
     });
-    assert!(out.is_none());
+    assert!(out.is_err());
     let held = started_rx.recv().unwrap();
     let other = super::within(Duration::from_secs(5), || std::thread::current().id());
     assert_ne!(other.expect("answered in time"), held, "a runner still on abandoned work is not reused");
@@ -186,6 +198,82 @@ fn work_outliving_its_deadline_holds_its_runner_and_the_next_call_runs_on_anothe
 #[test]
 fn work_that_panics_answers_none_and_the_pool_still_answers() {
     let _env = testkit::env_read();
-    assert!(super::within(Duration::from_secs(5), || -> u8 { panic!("work failed") }).is_none());
-    assert_eq!(super::within(Duration::from_secs(5), || 7), Some(7));
+    assert!(super::within(Duration::from_secs(5), || -> u8 { panic!("work failed") }).is_err());
+    assert_eq!(super::within(Duration::from_secs(5), || 7), Ok(7));
+}
+
+fn logged_fields(log: &std::path::Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines().map(|l| l.split('\t').collect::<Vec<_>>()).map(|f| (f[1].to_string(), f[4].to_string())).collect()
+}
+
+#[test_id(tk1j8ji)]
+#[test]
+fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_shape() {
+    let dir = testkit::TempDir::new("lc-serve-cut-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let work: super::Work = Arc::new(move |_| {
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: fifty_ms() });
+    let got = send(&door, &["content", "list", "--limit", "0"], None);
+    assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    assert_eq!(logged_fields(&log), [("content:list".to_string(), "REQUEST-CUT".to_string())], "a cut is logged even under the slow threshold");
+    drop(release);
+}
+
+#[test_id(t8lv83h)]
+#[test]
+fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phase_open_at_the_cut() {
+    let dir = testkit::TempDir::new("lc-serve-journal-cut-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let work: super::Work = Arc::new(move |_| {
+        let _waiting = state_store::phases::begin(state_store::phases::Phase::WriterWait);
+        let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: fifty_ms() });
+    let got = send(&door, &["journal", "turn", "{}"], None);
+    assert_eq!(got, (2, "cannot tell: deadline".to_string()));
+    assert_eq!(logged_fields(&log), [("journal:turn@writer_wait".to_string(), "REQUEST-CUT".to_string())]);
+    drop(release);
+}
+
+#[test_id(ttrkeum)]
+#[test]
+fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of_a_grouped_subcommand() {
+    let dir = testkit::TempDir::new("lc-serve-served-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
+    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: test_deadlines() };
+    for argv in [&["content", "dep", "list", "sp-a"][..], &["content", "show", "sp-a"], &["content", "comments", "sp-abc"], &["history", "sp-a"]] {
+        let req = super::Request { argv: argv.iter().map(|s| s.to_string()).collect(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let now = std::time::Instant::now();
+        let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now, super::Cut::ByCaller);
+        super::count_answer(&called, Duration::from_millis(1500));
+    }
+    let want = ["content:dep-list", "content:show", "content:comments", "history"].map(|v| (v.to_string(), "REQUEST".to_string()));
+    assert_eq!(logged_fields(&log), want, "a bead id is never part of the name");
+}
+
+#[test_id(tewhjup)]
+#[test]
+fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
+    let dir = testkit::TempDir::new("lc-serve-panic-line");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let work: super::Work = Arc::new(|_| panic!("work failed"));
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, personas: Default::default(), deadlines: three_seconds() });
+    for request_id in [None, Some("req-panic")] {
+        send(&door, &["content", "label", "add", "sp-a", "x"], request_id);
+    }
+    assert_eq!(logged_fields(&log), []);
 }

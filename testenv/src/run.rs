@@ -32,6 +32,24 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+/// Why the unit script shares the box with no suite: the cap stands still while it compiles,
+/// and would stop metering whatever ran beside it.
+const UNIT_ALONE: &str = "the suite cap stands still while it compiles";
+
+/// The sandbox's program.
+fn bwrap() -> String {
+    #[cfg(test)]
+    if let Some(stand_in) = BWRAP_STAND_IN.with(|b| b.borrow().clone()) {
+        return stand_in;
+    }
+    "bwrap".into()
+}
+
+#[cfg(test)]
+thread_local! {
+    static BWRAP_STAND_IN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Exit code of a run whose every selected suite was skipped: not green, not a harness fault.
 pub const RC_EMPTY: i32 = 5;
 
@@ -516,7 +534,7 @@ fn run_foreign(
     }
     for (t, (o, secs)) in tiers.iter().zip(outcomes) {
         (deps.out)(&foreign::tier_line(t, o, secs));
-        (deps.out)(&format!("  log ({t}): {}", results.join(format!("{t}.log")).display()));
+        (deps.out)(&cap::log_line(t, &results.join(format!("{t}.log"))));
         if o == foreign::Outcome::Red {
             (deps.out)(&format!("  command ({t}): {}", decl.tier[t].argv.join(" ")));
             let log = fs::read_to_string(results.join(format!("{t}.log"))).unwrap_or_default();
@@ -926,7 +944,6 @@ impl Phases {
 /// `deadline-<phase>`: the VERDICT reason of a setup phase cut at its share (D9).
 fn deadline_reason(phase: &str) -> &'static str {
     match phase {
-        "build" => "deadline-build",
         "tag" => "deadline-tag",
         "up" => "deadline-up",
         "install" => "deadline-install",
@@ -1009,9 +1026,11 @@ pub fn run(args: &RunArgs, deps: &Deps) -> Finish {
     let began = Instant::now();
     let mut fin = run_recorded(args, deps, &results, &rec);
     let queued = armed.waited().as_secs();
-    if let Some((what, secs)) = armed.finish() {
-        deps.log(&cap::over_cap_line(&what, secs, cap.source));
-        fin = Finish::fault(2, "over-cap", fin.ran);
+    if let Some(trip) = armed.finish() {
+        for line in &trip.report {
+            deps.log(line);
+        }
+        fin = Finish::fault(2, trip.reason, fin.ran);
     }
     fin.timing = Some(Box::new((queued, began.elapsed().as_secs().saturating_sub(queued))));
     if let Some(path) = &args.record {
@@ -1058,21 +1077,21 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     let t_batch = Instant::now();
     let load_start = timing::load1();
     // D9: under --deadline the budget is the whole trial's; setup gets its share of it.
-    // Cells: time spent waiting for an admission slot moves both later (sp-f4ig1,
-    // gate/DESIGN-admission.md §3.1) — the budget meters work, not queueing.
+    // Cells: an admission-slot wait and the host build move both later, and `excused` keeps
+    // their sum — the budget meters neither queueing nor compiling.
     let setup_cutoff = std::cell::Cell::new(
         args.deadline
             .map(|d| t_batch + Duration::from_millis(d * 1000 * s.setup_share / 100)),
     );
     let deadline_at = std::cell::Cell::new(args.deadline.map(|d| t_batch + Duration::from_secs(d)));
     let past_cutoff = || setup_cutoff.get().is_some_and(|c| Instant::now() >= c);
-    let shift = |waited: u64| {
-        if waited > 0 {
-            let by = Duration::from_secs(waited);
-            setup_cutoff.set(setup_cutoff.get().map(|c| c + by));
-            deadline_at.set(deadline_at.get().map(|c| c + by));
-        }
+    let excused = std::cell::Cell::new(Duration::ZERO);
+    let shift = |by: Duration| {
+        excused.set(excused.get() + by);
+        setup_cutoff.set(setup_cutoff.get().map(|c| c + by));
+        deadline_at.set(deadline_at.get().map(|c| c + by));
     };
+    let setup_so_far = || t_batch.elapsed().saturating_sub(excused.get()).as_secs();
     // HOST-WIDE ADMISSION (sp-f4ig1): the container, through teardown, takes a test slot.
     // Waiting never fails; it is said on stderr.
     let admit = |pool: admission::Pool| -> Option<admission::Guard> {
@@ -1124,7 +1143,8 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             &iso_utc(now_epoch()),
             &util::hostname(),
             &SuiteTimingRow {
-                setup_secs: Some(secs),
+                setup_secs: Some(setup_so_far()),
+                excused_secs: Some(excused.get().as_secs()),
                 phases: Some(phases),
                 ..SuiteTimingRow::new(
                     &s.run_id,
@@ -1675,13 +1695,17 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         .ok()
         .map(|t| VerdictFile::parse(&t));
     let mut override_reason: Option<String> = None;
-    match verdict::decide(
+    let decision = verdict::decide(
         prior.as_ref(),
         now_epoch(),
         verdict_ttl,
         args.repeat_reason.as_deref().or(s.repeat_reason.as_deref()),
         args.repeat_reason.is_some(),
-    ) {
+    );
+    if !matches!(decision, CacheDecision::RepeatRefused { .. }) {
+        end_repeat_refused(deps, &s, named);
+    }
+    match decision {
         CacheDecision::Miss => {}
         CacheDecision::Green { when } => match cached_suite_lines(&results, &active) {
             Ok(lines) => {
@@ -1744,7 +1768,12 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         let first_attempt = (deps.env)("GITHUB_RUN_ATTEMPT").as_deref() == Some("1");
         let digests = suite_input_digests(&repo.path, &wt.path, &suite_dir, &tree);
         deps.log(&format!("resume: {} suite(s) keyed by their input closure as well as the tree", digests.len()));
-        crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt).with_inputs(digests)
+        let store = crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt).with_inputs(digests);
+        let removed = store.prune(s.results_retention.rounds_keep);
+        if removed > 0 {
+            deps.log(&format!("resume: removed {removed} tree and environment directories beyond the newest {}", s.results_retention.rounds_keep));
+        }
+        store
     });
     if let Some(store) = &resume {
         deps.log(&format!("resume: lookup took {} ms", store.lookup_time().as_millis()));
@@ -1781,7 +1810,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         && !(deps.env)(admission::INHERIT_ENV).as_deref().is_some_and(admission::is_gate_token)
     {
         let Some(l) = admit(admission::Pool::Unit) else { return Finish::fault(2, "interrupted", 0) };
-        shift(l.waited);
+        shift(Duration::from_secs(l.waited));
         crate::telemetry::note_queue_wait("unit", l.waited);
         if l.waited > 0 {
             deps.log(&format!("queue-wait={}s pool=unit", l.waited));
@@ -1836,17 +1865,18 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     } else if unit_tests_only {
         deps.log("--tests: no workspace build and no install — the unit tier builds the crates that hold the named tests, and their test-bins, in the container");
     } else {
+        // No budget meters a compile: the run's cap stands still and only the hang guard ends it.
+        let compiling = cap::hold();
         let build_started = Instant::now();
-        let built = build(args, deps, &wt.path, br, &artifacts, setup_cutoff.get());
-        build_wall_secs = build_started.elapsed().as_secs();
+        let built = build(args, deps, &wt.path, br, &artifacts, Duration::from_secs(s.build_hang_secs));
+        let build_took = build_started.elapsed();
+        cap::handle().compiled_for(build_took);
+        drop(compiling);
+        build_wall_secs = build_took.as_secs();
         if let Some(fin) = built {
-            if fin.reason == Some(deadline_reason("build")) {
-                share_note("build", &ph);
-            }
             return fin;
         }
-        // A cold build is not the container's share: the clock for boot and tests starts after it.
-        shift(build_wall_secs);
+        shift(build_took);
     }
     if cancelled() {
         return Finish::fault(2, "interrupted", 0);
@@ -1856,7 +1886,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     }
     ph.mark("build");
     let Some(_test_lease) = admit(admission::Pool::Test) else { return Finish::fault(2, "interrupted", 0) };
-    shift(_test_lease.waited);
+    shift(Duration::from_secs(_test_lease.waited));
     crate::telemetry::note_queue_wait("test", _test_lease.waited);
     if _test_lease.waited > 0 {
         deps.log(&format!("queue-wait={}s pool=test", _test_lease.waited));
@@ -2277,7 +2307,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         share_note("testdb", &ph);
         return Finish::fault(2, deadline_reason("testdb"), 0);
     }
-    let setup_secs = t_batch.elapsed().as_secs();
+    let setup_secs = setup_so_far();
 
     // ---- schedule ------------------------------------------------------------------
     let meminfo = util::read(&format!("{}/meminfo", system_paths::PROC));
@@ -2296,7 +2326,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         .map(|n| Job {
             weight: headers[n].pids.unwrap_or(schedule::DEFAULT_PIDS_WEIGHT),
             lane: headers[n].lane.clone(),
-            ..Job::new(n, headers[n].exclusive.clone())
+            ..Job::new(n, headers[n].exclusive.clone().or_else(|| (n == crate::unit::SCRIPT && runnable.len() > 1).then(|| UNIT_ALONE.to_string())))
         })
         .collect();
     // Order is never implicit (per Ryan 2026-10-03, sp-kitrt). An explicit --suites list is the
@@ -2364,6 +2394,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             mode: args.mode.as_str().into(),
             tier: tiers.get(suite).cloned().unwrap_or_default(),
             setup_secs: None,
+            excused_secs: None,
             phases: None,
             warm: None,
             suites: None,
@@ -2415,6 +2446,12 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             .cloned()
             .collect(),
         resume: resume.clone(),
+        unit_build: unit_batch.then(|| crate::unit::BuildGuard {
+            tree: wt.path.clone(),
+            hang: Duration::from_secs(s.build_hang_secs),
+            cap: cap::handle(),
+            compile: Default::default(),
+        }),
     };
     if let (Some(d), Some(left)) = (args.deadline, cfg.deadline) {
         deps.log(&format!(
@@ -2558,7 +2595,8 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         )
         .collect::<Vec<_>>(),
     );
-    if let Some(id) = &s.round_batch_id {
+    // A prebuilt run builds nothing, so it has no build phase to record.
+    if let Some(id) = s.round_batch_id.as_ref().filter(|_| prebuilt.is_none()) {
         let batch_wall = t_batch.elapsed().as_secs();
         let reds = records.values().filter(|r| r.status.blocking()).count() as u64;
         let row = RoundPhaseRow {
@@ -2643,6 +2681,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         &host,
         &SuiteTimingRow {
             setup_secs: Some(setup_secs),
+            excused_secs: Some(excused.get().as_secs()),
             phases: Some(ph.render()),
             warm: Some(warm_word.into()),
             suites: Some(ran as u64),
@@ -2824,6 +2863,11 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
     } else {
         deps.log("every suite that finished before the deadline passed");
     }
+    if ran > 0 {
+        if let Err(e) = write_results_jsonl(&results, &suite_dir) {
+            deps.log(&format!("results.jsonl not written: {e}"));
+        }
+    }
     if let Some(gt) = deps.which("gate-timing.sh") {
         let _ = helper(&gt, &[&results_s, "green"], &run_env, None);
     }
@@ -2832,6 +2876,28 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         skipped: 0,
         ..Finish::green(ran)
     }
+}
+
+/// The `results.jsonl` of a green run, with the rows gate-diag writes for a red one.
+fn write_results_jsonl(results: &Path, suite_dir: &Path) -> std::io::Result<()> {
+    let mut files: Vec<PathBuf> = fs::read_dir(results)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "result"))
+        .collect();
+    files.sort();
+    // gate-diag reads each of these with its trailing newlines trimmed.
+    let read = |p: &Path| fs::read_to_string(p).ok().map(|t| t.trim_end_matches('\n').to_string());
+    let mut rows = String::new();
+    for path in files {
+        let Some(suite) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let record = read(&path).and_then(|t| ResultRecord::parse(&t));
+        let (status, secs) = record.map_or(("red", 0), |r| (r.status.as_str(), r.secs));
+        let source = read(&suite_dir.join(suite)).unwrap_or_default();
+        let out = read(&path.with_extension("out"));
+        rows.push_str(&crate::tap::jsonl_rows(suite, &source, out.as_deref(), status, &secs.to_string()));
+    }
+    fs::write(results.join("results.jsonl"), rows)
 }
 
 /// A green, undeferred run whose selection is every suite in the tree is the full-suite round
@@ -3027,7 +3093,7 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
         deps.log("unit-tests: runner=sandbox needs SPIRA_TESTENV_SANDBOX_TARGET_ROOT (where each branch's cargo target lives) — set it, or run with --runner container");
         return Finish::fault(2, "sandbox-target-root", 0);
     };
-    if let Err(e) = crate::sandbox::usable("bwrap") {
+    if let Err(e) = crate::sandbox::usable(&bwrap()) {
         deps.log(&format!("unit-tests: runner=sandbox: {e} — run with --runner container, or set SPIRA_TESTENV_UNIT_RUNNER=container"));
         return Finish::fault(2, "sandbox-unusable", 0);
     }
@@ -3042,13 +3108,21 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
     let profile = crate::sandbox::Profile::for_run(tree, &target, Path::new(root), Path::new(&home), threads);
     let out = results.join(format!("{script}.out"));
     deps.log(&format!("unit-tests: runner=sandbox tree={} target={}", tree.display(), target.display()));
-    let ran = match crate::sandbox::run("bwrap", &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs)) {
+    let building = match crate::unit::hold_until_built(tree, Duration::from_secs(s.build_hang_secs)) {
+        Ok(w) => w,
+        Err(e) => {
+            deps.log(&format!("unit-tests: {e}"));
+            return Finish::fault(2, "unit-built-marker", 0);
+        }
+    };
+    let ran = match crate::sandbox::run(&bwrap(), &profile, &crate::sandbox::mounted_script(script), &out, args.deadline.map(Duration::from_secs), Some(&building.compile())) {
         Ok(r) => r,
         Err(e) => {
             deps.log(&format!("unit-tests: runner=sandbox could not start: {e}"));
             return Finish::fault(2, "sandbox-start", 0);
         }
     };
+    let hung = building.finish();
     crate::unit::push_clean_report(tree, &target.display().to_string(), item, repo, &clean_sink());
     let pruned = if !is_owned && !root.is_empty() { crate::sandbox::prune_targets(Path::new(root), &target, s.sandbox_target_keep) } else { Vec::new() };
     for gone in pruned {
@@ -3057,6 +3131,9 @@ fn run_sandboxed(args: &RunArgs, deps: &Deps, s: &Settings, tree: &Path, labels:
     let text = fs::read_to_string(&out).unwrap_or_default();
     let compiled = text.lines().filter(|l| l.trim_start().starts_with("Compiling ")).count();
     deps.log(&sandbox_metrics(&ran, compiled));
+    if hung {
+        return Finish::fault(2, crate::unit::BUILD_HANG, 0);
+    }
     if let Some(l) = text.lines().find(|l| l.starts_with("unit-tests: skipped ")) {
         deps.log(l);
     }
@@ -3163,7 +3240,7 @@ fn build(
     wt: &Path,
     br: &str,
     artifacts: &Path,
-    cutoff: Option<Instant>,
+    hang: Duration,
 ) -> Option<Finish> {
     if args.with_bins {
         deps.log("--with-bins: accepted as an alias (the workspace is always built); profile release unless --profile says otherwise");
@@ -3173,7 +3250,8 @@ fn build(
         args.profile,
         artifacts.display()
     ));
-    match deps.builder.build(wt, &args.profile, cutoff) {
+    let began = Instant::now();
+    match deps.builder.build(wt, &args.profile, Some(began + hang)) {
         Ok(d) => deps.log(&format!(
             "build {:.1}s — artifacts {}",
             d.as_secs_f64(),
@@ -3195,8 +3273,13 @@ fn build(
             return Some(Finish::fault(3, "no-build-cache", 0));
         }
         Err(BuildError::Deadline) => {
-            stderr("batch: cargo was still building at the trial's setup cutoff — killed; this is not the candidate's build failure");
-            return Some(Finish::fault(2, "deadline-build", 0));
+            deps.log(&format!(
+                "batch: cargo was still building at the {}s hang guard ({}) after {}s — a hang, not the candidate's build failure",
+                hang.as_secs(),
+                crate::unit::HANG_KEY,
+                began.elapsed().as_secs()
+            ));
+            return Some(Finish::fault(2, crate::unit::BUILD_HANG, 0));
         }
         Err(BuildError::Cancelled) => {
             stderr("batch: interrupted — cargo was still building");
@@ -3224,6 +3307,22 @@ fn build(
         }
     }
     None
+}
+
+/// A run of `br` that is not refused ends the alarm its refusal raised, if the intake holds it.
+fn end_repeat_refused(deps: &Deps, s: &Settings, br: &str) {
+    let reference = format!("repeat-refused:{br}");
+    let held = fs::read_to_string(s.run.join("incident-alarms.tsv"))
+        .is_ok_and(|state| state.lines().any(|l| l.split('\t').next() == Some(reference.as_str())));
+    if !held {
+        return;
+    }
+    if let Some(incident) = s.incident_cmd.clone().or_else(|| deps.which("incident.sh")) {
+        let cleared = helper(&incident, &["alarm", "--clear", &reference], &[], None);
+        if !matches!(cleared, Some((0, _))) {
+            deps.log(&format!("{reference} ended but was not cleared; the next run of {br} asks again"));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -33,8 +33,8 @@ One Maildir per mailbox under `SPIRA_MAIL` (default `$SPIRA_RUN/mail`):
 
 **A mailbox is any directory there; nothing enumerates them.** `operator` and `concierge` are
 the first two. A message is an RFC 5322 file. Delivery is write to `tmp/`, then rename into
-`new/` — atomic, so a reader never sees a partial message. **Unread is a file in `new/`**;
-reading moves it to `cur/`. There is no cursor file.
+`new/` — atomic, so a reader never sees a partial message. **Unread is a file in `new/`, or in `cur/`
+without the Seen flag `S`**; reading moves it to `cur/` flagged `S`. There is no cursor file.
 
 Headers Spira sets:
 

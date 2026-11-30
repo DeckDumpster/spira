@@ -23,6 +23,16 @@ path = "tests/image_preflight.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "image_bytes"
+path = "tests/image_bytes.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "image_readings"
+path = "tests/image_readings.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "preflight_guest_harness"
 path = "tests/preflight_guest_harness.rs"
 required-features = ["integration"]
@@ -47,11 +57,17 @@ name = "foreign_script_real"
 path = "tests/foreign_script_real.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "round_ami_teardown"
+path = "tests/round_ami_teardown.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "test-registry/integration", "gate/integration", "batcher/integration", "batcher-cut/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
+gate = { path = "../gate" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tsd = { path = "../tsd" }
@@ -72,6 +88,5 @@ testkit = { path = "../testkit" }
 toml = "0.8"
 test-registry = { path = "../test-registry" }
 runtime = { path = "../runtime" }
-gate = { path = "../gate" }
 batcher = { path = "../batcher" }
 batcher-cut = { path = "../batcher-cut" }

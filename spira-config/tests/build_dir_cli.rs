@@ -248,9 +248,9 @@ fn a_lease_after_the_holder_exits_reuses_the_warm_directory_with_a_selective_cle
         "dependencies stay warm"
     );
     assert_eq!(
-        std::fs::read_to_string(&b.log).unwrap().trim(),
-        "clean -p crate-b",
-        "only the changed crate is cleaned: {err}"
+        cargo_log(&b),
+        "",
+        "the changed crate loses its fingerprints; cargo cleans nothing: {err}"
     );
     let _ = (p2.kill(), p2.wait());
 }
@@ -291,13 +291,10 @@ fn each_released_hand_lease_logs_one_report_with_its_state_and_first_build_secon
 
     let mut p2 = sleeper();
     b.lease("hand-2", &p2);
-    let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let stamped = Command::new("bash").arg(home.join(spira_config::build_dir::CLEAN_SCRIPT)).arg("--stamp").arg(&b.tree).env("CARGO_TARGET_DIR", &dir).status().unwrap();
-    assert!(stamped.success());
+    spira_config::build_dir::note_first_build(&dir.join("debug"), std::time::Duration::from_secs(12));
     release(&b, &mut p2);
     let second = wait_reports(&log, 2).remove(1);
-    let secs = second.split_once("item:hand-2 state:warm first_build_secs:").unwrap_or_else(|| panic!("{second}")).1;
-    assert!(secs.parse::<u64>().is_ok(), "{second}");
+    assert!(second.ends_with("item:hand-2 state:warm first_build_secs:12"), "{second}");
 
     std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
     let mut p3 = sleeper();
@@ -361,7 +358,7 @@ fn a_release_cleans_a_crate_changed_during_the_lease_and_the_next_lease_trusts_t
     let _ = std::fs::remove_file(&b.log);
     std::fs::write(b.tree.join("a/src/lib.rs"), "pub fn f() { let _ = 2; }\n").unwrap();
     release(&b, &mut p3);
-    assert_eq!(cargo_log(&b), "clean -p crate-a", "release cleans only the crate changed in the lease");
+    assert_eq!(cargo_log(&b), "", "release cleans only the crate changed in the lease");
 
     let a = std::fs::File::options().write(true).open(b.tree.join("a/src/lib.rs")).unwrap();
     std::fs::write(b.tree.join("a/src/lib.rs"), LEASE_BYTES).unwrap();
@@ -372,7 +369,7 @@ fn a_release_cleans_a_crate_changed_during_the_lease_and_the_next_lease_trusts_t
     assert_eq!(d4, d1);
     assert_eq!(
         cargo_log(&b),
-        "clean -p crate-a",
+        "",
         "bytes that differ from the release record are cleaned: {err}"
     );
     let _ = (p4.kill(), p4.wait());
@@ -395,7 +392,7 @@ fn a_file_rewritten_with_the_same_bytes_during_the_lease_is_cleaned_on_release()
     std::fs::write(b.tree.join("a/src/lib.rs"), LEASE_BYTES).unwrap();
     touched_after_record(&d1, &b.tree.join("a/src/lib.rs"));
     release(&b, &mut p1);
-    assert_eq!(cargo_log(&b), "clean -p crate-a");
+    assert_eq!(cargo_log(&b), "");
 }
 
 #[test_id(tx3uue5)]
@@ -432,7 +429,7 @@ fn a_file_outside_every_crate_that_a_crate_read_is_cleaned_on_release_when_touch
     std::fs::write(root.join("doc.txt"), "doc\n").unwrap();
     touched_after_record(&d2, &root.join("doc.txt"));
     release(&b, &mut p2);
-    assert_eq!(cargo_log(&b), "clean -p crate-a");
+    assert_eq!(cargo_log(&b), "");
 }
 
 fn unit(dir: &Path, name: &str, stamp: Option<std::time::SystemTime>) -> PathBuf {
@@ -496,7 +493,7 @@ fn an_edit_with_a_back_dated_mtime_after_the_stamp_drops_the_unit() {
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
     release(&b, &mut p);
     assert!(!u.exists(), "ctime newer than the stamp drops the unit");
-    assert_eq!(cargo_log(&b), "clean -p crate-a");
+    assert_eq!(cargo_log(&b), "");
 }
 
 #[test_id(tm4w9ze)]
@@ -507,7 +504,7 @@ fn a_unit_with_no_timestamp_is_removed_and_a_deleted_file_cleans_its_crate() {
     let bare = unit(&d, "crate-a-0123456789abcdef", None);
     release(&b, &mut p);
     assert!(!bare.exists(), "a unit with no timestamp is removed");
-    assert_eq!(cargo_log(&b), "clean -p crate-a");
+    assert_eq!(cargo_log(&b), "");
 
     let mut p2 = sleeper();
     let (d2, _) = b.lease("hand-2", &p2);
@@ -515,14 +512,18 @@ fn a_unit_with_no_timestamp_is_removed_and_a_deleted_file_cleans_its_crate() {
     std::fs::remove_file(b.tree.join("b/src/lib.rs")).unwrap();
     let fresh = unit(&d2, "crate-b-0123456789abcdef", Some(std::time::SystemTime::now() + Duration::from_secs(3600)));
     release(&b, &mut p2);
-    assert!(fresh.exists());
-    assert_eq!(cargo_log(&b), "clean -p crate-b", "a deleted file cleans the crate whatever its units");
+    assert!(!fresh.exists(), "a deleted file drops the crate's fingerprints whatever their stamps");
+    assert_eq!(cargo_log(&b), "", "and cargo cleans nothing");
 }
 
 // These spawn the clean script because it is what is under test: the rule exists only in it.
-fn clean_as(b: &Box_, dir: &Path, release: bool) -> String {
+fn try_clean_as(b: &Box_, dir: &Path, release: bool) -> Result<String, String> {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, dir, &b.bin, release, "sp-test", None).unwrap()
+    spira_config::build_dir::clean(&home.join(spira_config::build_dir::CLEAN_SCRIPT), &b.tree, dir, &b.bin, release, "sp-test", None)
+}
+
+fn clean_as(b: &Box_, dir: &Path, release: bool) -> String {
+    try_clean_as(b, dir, release).unwrap()
 }
 
 fn clean_tree(b: &Box_, dir: &Path) -> String {
@@ -562,12 +563,12 @@ fn a_tree_whose_lockfile_and_one_crate_differ_cleans_that_crate_at_lease() {
     std::fs::write(b.tree.join("Cargo.lock"), "# another tree's lock\n").unwrap();
     std::fs::write(b.tree.join("a/src/lib.rs"), "pub fn f() { let _ = 2; }\n").unwrap();
     clean_tree(&b, &d);
-    assert_eq!(cargo_log(&b), "clean -p crate-a");
+    assert_eq!(cargo_log(&b), "");
 }
 
-#[test_id(tq4lk3c)]
+#[test_id(tpmwghf)]
 #[test]
-fn a_tree_whose_workspace_manifest_differs_still_cleans_the_workspace_at_lease() {
+fn a_tree_whose_workspace_manifest_alone_differs_cleans_nothing_at_lease() {
     let b = setup("bdcli-root-manifest");
     let d = b.base.join("dir.1");
     clean_tree(&b, &d);
@@ -575,8 +576,259 @@ fn a_tree_whose_workspace_manifest_differs_still_cleans_the_workspace_at_lease()
     std::fs::write(b.tree.join("Cargo.lock"), "# another tree's lock\n").unwrap();
     std::fs::write(b.tree.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n# changed\n").unwrap();
     let said = clean_tree(&b, &d);
-    assert!(said.contains("Cargo.toml changed"), "{said}");
-    assert_eq!(cargo_log(&b), "clean --workspace");
+    assert!(said.contains("Cargo.toml Cargo.lock changed") && said.contains("nothing cleaned"), "{said}");
+    assert_eq!(cargo_log(&b), "");
+    assert_eq!(report(&d).acts, []);
+}
+
+#[test_id(t8o35kd)]
+#[test]
+fn a_tree_whose_toolchain_pin_alone_differs_cleans_nothing_at_lease() {
+    let b = setup("bdcli-toolchain-pin");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let _ = std::fs::remove_file(&b.log);
+    std::fs::write(b.tree.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.80.0\"\n").unwrap();
+    let said = clean_tree(&b, &d);
+    assert_eq!(cargo_log(&b), "", "{said}");
+    assert_eq!(report(&d).acts, [], "{said}");
+    assert!(said.contains("rust-toolchain.toml changed") && said.contains("nothing cleaned"), "{said}");
+}
+
+#[test_id(tv398fu)]
+#[test]
+fn a_tree_whose_workspace_manifest_and_one_crate_differ_cleans_that_crate_at_lease() {
+    let b = setup("bdcli-root-manifest-and-crate");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::write(b.tree.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\n# changed\n").unwrap();
+    std::fs::write(b.tree.join("a/src/lib.rs"), "pub fn f() { let _ = 2; }\n").unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("per-crate", "bytes-changed"));
+    assert_eq!(a.crates, ["crate-a"]);
+}
+
+#[test_id(twe3gkx)]
+#[test]
+fn a_changed_cargo_config_still_cleans_the_workspace_at_lease() {
+    let b = setup("bdcli-cargo-config");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, [".cargo/config.toml"]);
+}
+
+#[test_id(tdz8wsf)]
+#[test]
+fn a_lease_time_wipe_by_a_cargo_config_names_the_file_on_every_clean_series() {
+    let b = setup("bdcli-cargo-config-series");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    clean_tree(&b, &d);
+    let series = spira_config::build_dir::clean_series(&report(&d), &d, "lease", "sp-test", Some("spira"));
+    assert!(!series.is_empty());
+    for s in &series {
+        assert!(s.labels.contains(&("inputs".to_string(), ".cargo/config.toml".to_string())), "{s:?}");
+    }
+}
+
+/// A record written before `.cargo` configs were hashed canonically holds the file's raw hash.
+#[test_id(t1d3c42)]
+#[test]
+fn a_record_holding_a_cargo_configs_raw_hash_wipes_the_unchanged_tree_once() {
+    let b = setup("bdcli-cargo-config-raw-record");
+    let d = b.base.join("dir.1");
+    let (host, _) = host_and_sandbox_cargo_configs();
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), &host).unwrap();
+    clean_tree(&b, &d);
+    let sum = Command::new("sha256sum").current_dir(&b.tree).arg(".cargo/config.toml").output().expect("sha256sum spawns");
+    assert!(sum.status.success());
+    let raw = String::from_utf8(sum.stdout).unwrap();
+    let record = d.join(".unit-tests-built-manifest");
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    let canonical = recorded.lines().find(|l| l.ends_with("  .cargo/config.toml")).expect("the record names the config");
+    assert_ne!(canonical, raw.trim_end(), "the two forms must differ, or the old record is the new one");
+    std::fs::write(&record, recorded.replace(canonical, raw.trim_end())).unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, [".cargo/config.toml"]);
+    clean_tree(&b, &d);
+    assert_eq!(report(&d).acts, [], "the wipe rewrote the record, so it happens once");
+}
+
+/// This repository's `.cargo/config.toml` as the host sees it, and testenv's overlay of it. A
+/// sandboxed test sees the overlay at the first path too, so that one is read from the commit.
+fn host_and_sandbox_cargo_configs() -> (String, String) {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let out = Command::new("git").arg("-C").arg(&root).args(["show", "HEAD:.cargo/config.toml"]).output().expect("git spawns");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let host = String::from_utf8(out.stdout).unwrap();
+    let sandbox = std::fs::read_to_string(root.join("tools/test-sandbox/cargo-config.toml")).unwrap();
+    assert_ne!(host, sandbox, "the two views must differ, or comparing them proves nothing");
+    (host, sandbox)
+}
+
+#[test_id(tphfrg9)]
+#[test]
+fn the_sandbox_and_the_host_cargo_configs_do_not_clean_each_others_workspace() {
+    let b = setup("bdcli-cargo-config-overlay");
+    let d = b.base.join("dir.1");
+    let (host, sandbox) = host_and_sandbox_cargo_configs();
+    let config = b.tree.join(".cargo/config.toml");
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, &host).unwrap();
+    clean_tree(&b, &d);
+    for (seen, view) in [("sandbox after host", &sandbox), ("host after sandbox", &host)] {
+        let _ = std::fs::remove_file(&b.log);
+        std::fs::write(&config, view).unwrap();
+        let said = clean_tree(&b, &d);
+        let acts = report(&d).acts;
+        assert!(acts.iter().all(|a| a.branch != "whole-workspace"), "{seen}: {acts:?}\n{said}");
+        assert!(!cargo_log(&b).contains("clean --workspace"), "{seen}: {}", cargo_log(&b));
+    }
+}
+
+#[test_id(tzbsqfb)]
+#[test]
+fn a_target_setting_other_than_the_runner_still_cleans_the_workspace_at_lease() {
+    let b = setup("bdcli-cargo-config-linker");
+    let d = b.base.join("dir.1");
+    let (host, _) = host_and_sandbox_cargo_configs();
+    let config = b.tree.join(".cargo/config.toml");
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, &host).unwrap();
+    clean_tree(&b, &d);
+    let header = "[target.x86_64-unknown-linux-gnu]\n";
+    assert!(host.contains(header), "{host}");
+    std::fs::write(&config, host.replace(header, &format!("{header}linker = \"cc\"\n"))).unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, [".cargo/config.toml"]);
+}
+
+#[test_id(tiavj1m)]
+#[test]
+fn a_root_package_manifest_that_differs_still_cleans_the_workspace_at_lease() {
+    let b = setup("bdcli-root-package");
+    let root = "[package]\nname = \"root\"\n[workspace]\nmembers = [\"a\", \"b\"]\n";
+    std::fs::write(b.tree.join("Cargo.toml"), root).unwrap();
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::write(b.tree.join("Cargo.toml"), format!("{root}# changed\n")).unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("whole-workspace", "build-input-changed"));
+    assert_eq!(a.inputs, ["Cargo.toml"]);
+}
+
+/// The acts of a clean after the tree's `.cargo/<name>` goes from `before` to `after`.
+fn acts_after_a_cargo_config_edit(case: &str, name: &str, before: &str, after: &str) -> Vec<(String, String)> {
+    let b = setup(case);
+    let d = b.base.join("dir.1");
+    let config = b.tree.join(".cargo").join(name);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(&config, before).unwrap();
+    clean_tree(&b, &d);
+    std::fs::write(&config, after).unwrap();
+    clean_tree(&b, &d);
+    report(&d).acts.into_iter().map(|a| (a.branch, a.cause)).collect()
+}
+
+fn wiped() -> Vec<(String, String)> {
+    vec![("whole-workspace".into(), "build-input-changed".into())]
+}
+
+#[test_id(tgg5yzl)]
+#[test]
+fn a_runner_key_outside_a_target_table_still_cleans_the_workspace() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-env-runner", "config.toml", "[env]\nrunner = \"a\"\n", "[env]\nrunner = \"b\"\n");
+    assert_eq!(acts, wiped());
+}
+
+#[test_id(tgydl63)]
+#[test]
+fn the_extensionless_cargo_config_is_judged_without_its_target_runner_too() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-config-no-ext", "config", "[env]\nX = \"1\"\n", "# c\n[env]\nX = \"1\"  \n\n[target.t]\nrunner = \"r\"\n");
+    assert_eq!(acts, []);
+}
+
+#[test_id(tfjxllp)]
+#[test]
+fn a_comment_like_line_changed_inside_a_multi_line_string_still_cleans_the_workspace() {
+    for (case, q) in [("bdcli-multiline-basic", "\"\"\""), ("bdcli-multiline-literal", "'''")] {
+        let text = |line: &str| format!("[env]\nX = {q}\n# {line}\n{q}\n");
+        assert_eq!(acts_after_a_cargo_config_edit(case, "config.toml", &text("a"), &text("b")), wiped(), "{q}");
+    }
+}
+
+#[test_id(t8m77od)]
+#[test]
+fn triple_quotes_in_a_comment_leave_the_cargo_config_judged_canonically() {
+    let acts = acts_after_a_cargo_config_edit("bdcli-comment-quotes", "config.toml", "# \"\"\"\n[env]\n", "# \"\"\"\n[env]\n[target.t]\nrunner = \"r\"\n");
+    assert_eq!(acts, []);
+}
+
+/// Rewrites the tree as a glob workspace holding `crates/<c>` for each of `names`.
+fn glob_tree(b: &Box_, manifest: &str, names: &[&str]) {
+    std::fs::write(b.tree.join("Cargo.toml"), manifest).unwrap();
+    for c in names {
+        let dir = b.tree.join("crates").join(c);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"crate-{c}\"\n")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    }
+}
+
+#[test_id(tgvzeqj)]
+#[test]
+fn a_workspace_with_glob_members_is_hashed_and_cleaned_per_crate() {
+    let b = setup("bdcli-glob-members");
+    glob_tree(&b, "[workspace]\nmembers = [\"crates/*\"]\n", &["a", "b"]);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    assert_eq!(kind(&only_act(&d)), ("whole-workspace", "missing-record"));
+    std::fs::write(b.tree.join("crates/b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+    clean_tree(&b, &d);
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("per-crate", "bytes-changed"));
+    assert_eq!(a.crates, ["crate-b"]);
+}
+
+#[test_id(t11li9f)]
+#[test]
+fn a_crate_named_by_a_literal_entry_and_a_glob_is_one_member() {
+    let b = setup("bdcli-glob-overlap");
+    glob_tree(&b, "[workspace]\nmembers = [\"crates/a\", \"crates/*\"]\n", &["a"]);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::write(b.tree.join("crates/a/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+    clean_tree(&b, &d);
+    assert_eq!(only_act(&d).crates, ["crate-a"]);
+}
+
+#[test_id(t9mn575)]
+#[test]
+fn a_crate_a_glob_workspace_excludes_is_not_hashed() {
+    let b = setup("bdcli-glob-exclude");
+    glob_tree(&b, "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\n  \"crates/x\", # not ours\n]\n", &["a", "x"]);
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    assert_eq!(kind(&only_act(&d)), ("whole-workspace", "missing-record"));
+    let _ = std::fs::remove_file(&b.log);
+    std::fs::write(b.tree.join("crates/x/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+    clean_tree(&b, &d);
+    assert_eq!(report(&d).acts, []);
+    assert_eq!(cargo_log(&b), "");
 }
 
 /// `cargo test --offline --locked` in `tree`, building in `target`.
@@ -632,6 +884,42 @@ fn a_tree_whose_lockfile_alone_differs_does_not_run_the_other_trees_test_binary(
     let b = real_cargo_test(&tree, &target);
     let b_said = format!("{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
     assert!(b.status.success(), "tree B built its own test binary against dep 0.1.1; it did not run tree A's: {b_said}");
+}
+
+// Real cargo for the same reason: leaving the root manifest uncleaned is safe only while cargo
+// keys a unit by what it takes from it.
+#[test_id(t6r5r4c)]
+#[test]
+fn a_tree_whose_workspace_manifest_alone_differs_does_not_run_the_other_trees_test_binary() {
+    let d = testkit::TempDir::new("bdcli-root-real");
+    let (tree, target) = (d.path().join("tree"), d.path().join("target"));
+    std::fs::create_dir_all(tree.join("w/src")).unwrap();
+    std::fs::write(tree.join("rust-toolchain.toml"), include_str!("../../rust-toolchain.toml")).unwrap();
+    std::fs::write(tree.join("w/Cargo.toml"), "[package]\nname = \"w\"\nversion.workspace = true\nedition = \"2021\"\n").unwrap();
+    std::fs::write(tree.join("w/src/lib.rs"), "#[test]\nfn v() {\n    assert_eq!(env!(\"CARGO_PKG_VERSION\"), \"0.2.0\");\n}\n").unwrap();
+    let write_root = |version: &str| {
+        std::fs::write(tree.join("Cargo.toml"), format!("[workspace]\nmembers = [\"w\"]\nresolver = \"2\"\n[workspace.package]\nversion = \"{version}\"\n")).unwrap();
+        std::fs::write(tree.join("Cargo.lock"), format!("version = 3\n\n[[package]]\nname = \"w\"\nversion = \"{version}\"\n")).unwrap();
+    };
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let script = home.join(spira_config::build_dir::CLEAN_SCRIPT);
+    let path = std::env::var("PATH").unwrap_or_default();
+
+    write_root("0.1.0");
+    spira_config::build_dir::clean(&script, &tree, &target, &path, false, "sp-test", None).unwrap();
+    let a = real_cargo_test(&tree, &target);
+    let a_said = format!("{}{}", String::from_utf8_lossy(&a.stdout), String::from_utf8_lossy(&a.stderr));
+    assert!(!a.status.success() && a_said.contains("0.1.0"), "tree A's test sees version 0.1.0 and is red: {a_said}");
+    // As unit-tests.sh does after its run; without it the next clean drops tree A's unit as unrecorded.
+    let stamped = Command::new("bash").arg(&script).arg("--stamp").arg(&tree).env("CARGO_TARGET_DIR", &target).status().unwrap();
+    assert!(stamped.success());
+
+    write_root("0.2.0");
+    let said = spira_config::build_dir::clean(&script, &tree, &target, &path, false, "sp-test", None).unwrap();
+    let b = real_cargo_test(&tree, &target);
+    let b_said = format!("{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
+    assert!(b.status.success(), "tree B built its own test binary at version 0.2.0; it did not run tree A's: {b_said}");
+    assert_eq!(report(&target).acts, [], "the lease clean removed nothing: {said}");
 }
 
 #[test_id(thvvkjk)]
@@ -754,6 +1042,119 @@ fn a_workspace_with_no_member_reports_an_unhashable_tree() {
     assert_eq!(kind(&only_act(&d)), ("whole-workspace", "unhashable-tree"));
 }
 
+/// A clean of `dir` that must fail, with a cargo that exits non-zero; the working stub is put back.
+fn failed_clean_as(b: &Box_, dir: &Path, release: bool) {
+    let cargo = Path::new(b.bin.split(':').next().unwrap()).join("cargo");
+    testkit::write_exe(&cargo, "#!/bin/sh\nexit 1\n");
+    let r = try_clean_as(b, dir, release);
+    assert!(r.is_err(), "the clean must fail: {r:?}");
+    testkit::write_exe(&cargo, &stub_cargo(&b.log, Some("Removed 3 files, 1.5GiB total")));
+}
+
+/// Why the next lease-time clean of `dir` says the record is gone.
+fn missing_record_inputs(b: &Box_, dir: &Path) -> Vec<String> {
+    clean_tree(b, dir);
+    let a = only_act(dir);
+    assert_eq!(kind(&a), ("whole-workspace", "missing-record"));
+    a.inputs
+}
+
+#[test_id(t5rs45p)]
+#[test]
+fn a_wipe_after_a_failed_release_clean_names_the_release() {
+    let b = setup("bdcli-gone-release-failed");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::write(b.tree.join("Cargo.lock"), "# lock changed\n").unwrap();
+    failed_clean_as(&b, &d, true);
+    assert_eq!(missing_record_inputs(&b, &d), ["release-clean-failed"]);
+}
+
+#[test_id(txfuadj)]
+#[test]
+fn a_wipe_of_a_folder_never_recorded_says_so_and_a_recorded_clean_forgets_the_old_reason() {
+    let b = setup("bdcli-gone-never");
+    let d = b.base.join("dir.1");
+    assert_eq!(missing_record_inputs(&b, &d), ["never-recorded"]);
+    std::fs::write(b.tree.join("Cargo.lock"), "# lock changed\n").unwrap();
+    failed_clean_as(&b, &d, true);
+    clean_tree(&b, &d);
+    clean_tree(&b, &d);
+    assert_eq!(report(&d).acts, [], "positive control: the record is back");
+    std::fs::remove_file(d.join(".unit-tests-built-manifest")).unwrap();
+    assert_eq!(missing_record_inputs(&b, &d), ["never-recorded"]);
+}
+
+#[test_id(tmj1hbt)]
+#[test]
+fn a_wipe_after_a_failed_workspace_clean_names_the_failed_clean() {
+    let b = setup("bdcli-gone-clean-all");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    failed_clean_as(&b, &d, false);
+    assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
+}
+
+#[test_id(tudblhf)]
+#[test]
+fn a_wipe_after_a_failed_per_crate_clean_names_the_failed_clean() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = setup("bdcli-gone-per-crate");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let fingerprints = unit(&d, "crate-b-0123456789abcdef", None).parent().unwrap().to_path_buf();
+    let mode = |m: u32| std::fs::set_permissions(&fingerprints, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+    mode(0o555);
+    let r = try_clean_as(&b, &d, false);
+    mode(0o755);
+    assert!(r.is_err(), "the fingerprint cannot be removed: {r:?}");
+    assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
+}
+
+// A script killed at its deadline runs nothing after cargo, so the reason must be on disk before it.
+#[test_id(tzjf6e6)]
+#[test]
+fn the_reason_is_on_disk_before_a_workspace_clean_removes_anything() {
+    let b = setup("bdcli-gone-before-cargo");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let seen = b._d.path().join("seen");
+    let stub = format!("#!/bin/sh\ncat \"$CARGO_TARGET_DIR/.unit-tests-built-gone\" > {}\n", seen.display());
+    testkit::write_exe(Path::new(b.bin.split(':').next().unwrap()).join("cargo"), &stub);
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    clean_tree(&b, &d);
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "clean-failed\n");
+    assert!(!d.join(".unit-tests-built-gone").exists(), "the rewritten record drops the reason");
+}
+
+#[test_id(te45pjo)]
+#[test]
+fn a_folder_emptied_after_a_failed_lease_clean_still_names_the_failed_clean() {
+    let b = setup("bdcli-gone-emptied");
+    let mut lease = spira_config::build_dir::lease_for(std::slice::from_ref(&b.base), "sp-test", "spira", 5).unwrap();
+    let d = lease.dir().to_path_buf();
+    clean_tree(&b, &d);
+    lease.empty_after_failed_clean();
+    assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
+}
+
+#[test_id(tkowt78)]
+#[test]
+fn a_wipe_after_a_release_of_an_unhashable_tree_names_that_release() {
+    let b = setup("bdcli-gone-unhashable");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let manifest = std::fs::read_to_string(b.tree.join("Cargo.toml")).unwrap();
+    std::fs::write(b.tree.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    clean_as(&b, &d, true);
+    std::fs::write(b.tree.join("Cargo.toml"), manifest).unwrap();
+    assert_eq!(missing_record_inputs(&b, &d), ["release-unhashable-tree"]);
+}
+
 #[test_id(tudphnf)]
 #[test]
 fn an_edited_crate_reports_a_per_crate_clean_naming_it() {
@@ -765,6 +1166,33 @@ fn an_edited_crate_reports_a_per_crate_clean_naming_it() {
     let a = only_act(&d);
     assert_eq!(kind(&a), ("per-crate", "bytes-changed"));
     assert_eq!(a.crates, ["crate-b"]);
+}
+
+#[test_id(t7aa1jf)]
+#[test]
+fn an_edited_crate_loses_its_fingerprints_in_every_profile_and_keeps_its_outputs() {
+    let b = setup("bdcli-fingerprint-clean");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let keep = unit(&d, "crate-a-0123456789abcdef", None);
+    let debug_b = unit(&d, "crate-b-0123456789abcdef", None);
+    std::fs::write(debug_b.join("lib-crate_b"), vec![0u8; 512]).unwrap();
+    let release_b = d.join("release/.fingerprint/crate-b-fedcba9876543210");
+    std::fs::create_dir_all(&release_b).unwrap();
+    let rlib = d.join("debug/deps/libcrate_b-0123456789abcdef.rlib");
+    std::fs::create_dir_all(rlib.parent().unwrap()).unwrap();
+    std::fs::write(&rlib, vec![0u8; 1 << 20]).unwrap();
+    let _ = std::fs::remove_file(&b.log);
+    std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+    clean_tree(&b, &d);
+    assert_eq!(cargo_log(&b), "", "no cargo clean: the outputs stay for rustc to overwrite");
+    assert!(!debug_b.exists() && !release_b.exists(), "crate-b's fingerprints are gone in every profile");
+    assert!(keep.exists(), "an unchanged crate keeps its fingerprint");
+    assert!(rlib.exists(), "crate-b's compiled output stays");
+    let a = only_act(&d);
+    assert_eq!(kind(&a), ("per-crate", "bytes-changed"));
+    assert_eq!(a.crates, ["crate-b"]);
+    assert!(a.bytes.unwrap_or(u64::MAX) < 1 << 20, "the act counts the fingerprints, not the outputs: {a:?}");
 }
 
 #[test_id(tisa3uc)]
@@ -887,9 +1315,17 @@ fn a_lease_pushes_what_its_clean_removed_under_its_holder_and_mode() {
 #[test]
 fn a_hand_lease_over_budget_says_why_it_evicted_another_repositorys_idle_folder() {
     let b = setup("bdcli-over-budget");
+    // Registered, so only the budget can take it.
+    let map = spira_config::process::fixture_repo_map(b._d.path(), &["spira", "other"]);
     let toml = spira_config::process::fixture_toml(
         b._d.path(),
-        &[("SPIRA_DWARF_BUILD_BASE", b.base.to_str().unwrap()), ("SPIRA_DWARF_BUILD_BUDGET_GIB", "0"), ("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "5")],
+        &[
+            ("SPIRA_DWARF_BUILD_BASE", b.base.to_str().unwrap()),
+            ("SPIRA_DWARF_BUILD_BUDGET_GIB", "0"),
+            ("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "5"),
+            ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+            ("SPIRA_HOME_REPO", "spira"),
+        ],
     );
     let b = Box_ { toml, ..b };
     let theirs = b.base.join("other/1");

@@ -25,6 +25,7 @@ pub fn is_verb(verb: &str) -> bool {
         || asks::VERBS.contains(&verb)
         || mending::VERBS.contains(&verb)
         || conditions::VERBS.contains(&verb)
+        || incidents::VERBS.contains(&verb)
         || landed::VERBS.contains(&verb)
 }
 
@@ -53,6 +54,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if asks::VERBS.contains(&v) => asks::run(store, args, call),
         Some(v) if mending::VERBS.contains(&v) => mending::run(store, args, call),
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
+        Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
         Some(v) if landed::VERBS.contains(&v) => landed::run(store, rest, call),
         Some("promote-filed") => promote(store, rest, call),
         other => (
@@ -615,7 +617,11 @@ fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
     let Some(id) = args.first() else {
         return (CANNOT_TELL, "create-bead: missing <bead-id>".into());
     };
-    if !crate::cutover::is_row_key(id) {
+    let prefix = match call.inputs.row_prefix() {
+        Ok(p) => p,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: create-bead: {e}")),
+    };
+    if !crate::cutover::is_row_key(&prefix, id) {
         return (CANNOT_TELL, format!("create-bead: {id:?} is not a bead id"));
     }
     if let Some(planning) = ["--title", "--priority"].into_iter().find(|f| args.iter().any(|a| a == f)) {
@@ -654,6 +660,7 @@ fn fill_missing_repo<B: Backend>(store: &Store<B>, id: &str, repo: Option<&str>,
 mod asks;
 mod cascades;
 mod conditions;
+mod incidents;
 pub(crate) mod landed;
 mod mending;
 mod rounds;

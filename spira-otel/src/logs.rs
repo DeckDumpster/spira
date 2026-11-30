@@ -1,6 +1,5 @@
 //! One OTLP log record per unit of work, appended as one `ExportLogsServiceRequest` JSON line to
-//! `<dir>/<service>.logs.<UTC date>.jsonl` beside the span files, so the same `otlpjsonfile`
-//! receiver ships it. The attributes are an open set the caller supplies; nothing here names a key.
+//! `<dir>/<service>.logs.<UTC date>.jsonl`, which the Collector's `otlpjsonfile` receiver ships. The attributes are an open set the caller supplies; nothing here names a key.
 
 use std::fs;
 use std::path::PathBuf;
@@ -12,6 +11,9 @@ use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{any_value::Value, AnyValue, ArrayValue, InstrumentationScope, KeyValue};
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs, SeverityNumber};
 use opentelemetry_proto::tonic::resource::v1::Resource;
+use prost::Message;
+
+use crate::push::{Bounds, Lost, Push};
 
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
@@ -22,10 +24,20 @@ pub fn dropped() -> u64 {
 
 static QUEUE_DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// Records refused by a full or closed `LogQueue` since this process started.
+static PUSH_LOST: Lost = Lost::new();
+
+/// Records refused by a full or closed queue (`LogQueue` or `LogPush`) since this process started.
 pub fn queue_dropped() -> u64 {
-    QUEUE_DROPPED.load(Ordering::Relaxed)
+    QUEUE_DROPPED.load(Ordering::Relaxed) + PUSH_LOST.refused()
 }
+
+/// Records a `LogPush` could not deliver since this process started.
+pub fn push_failed() -> u64 {
+    PUSH_LOST.failed()
+}
+
+/// How many records one request carries at most.
+const BATCH: usize = 512;
 
 /// An OTLP attribute value: a scalar or an array of one scalar type.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,12 +135,14 @@ impl LogSink {
 
     /// As `queue`, and `then` runs on the writer thread after each record is written.
     pub fn queue_then(self, cap: usize, then: impl Fn(&str, &[(String, Attr)]) + Send + 'static) -> LogQueue {
-        let (tx, rx) = sync_channel::<(String, Vec<(String, Attr)>)>(cap);
+        let (tx, rx) = sync_channel::<Queued>(cap);
         let spawned = std::thread::Builder::new().name("otel-log-writer".into()).spawn(move || {
-            while let Ok((body, mut attrs)) = rx.recv() {
-                let lost = queue_dropped() + dropped();
-                attrs.push(("telemetry.dropped".into(), Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX))));
-                self.emit(&body, &attrs);
+            while let Ok(Queued { body, mut attrs, write }) = rx.recv() {
+                if write {
+                    let lost = queue_dropped() + dropped();
+                    attrs.push(("telemetry.dropped".into(), Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX))));
+                    self.emit(&body, &attrs);
+                }
                 then(&body, &attrs);
             }
         });
@@ -158,27 +172,42 @@ impl LogSink {
 
     pub fn request(&self, body: &str, attrs: &[(String, Attr)], now: SystemTime) -> ExportLogsServiceRequest {
         let t = now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos() as u64;
-        let record = LogRecord {
-            time_unix_nano: t,
-            observed_time_unix_nano: t,
-            severity_number: SeverityNumber::Info as i32,
-            body: Some(any(Value::StringValue(body.into()))),
-            attributes: attrs.iter().map(|(k, v)| KeyValue { key: k.clone(), value: Some(any(v.value())) }).collect(),
-            ..Default::default()
-        };
-        ExportLogsServiceRequest {
-            resource_logs: vec![ResourceLogs {
-                resource: Some(Resource { attributes: vec![crate::kv_str("service.name", &self.service)], ..Default::default() }),
-                scope_logs: vec![ScopeLogs { scope: Some(InstrumentationScope { name: "spira-otel".into(), ..Default::default() }), log_records: vec![record], ..Default::default() }],
-                ..Default::default()
-            }],
-        }
+        let attributes = attrs.iter().map(|(k, v)| KeyValue { key: k.clone(), value: Some(any(v.value())) }).collect();
+        export(&self.service, vec![record(body, attributes, t)])
     }
+}
+
+/// One info record at `time_unix_nano`.
+pub(crate) fn record(body: &str, attributes: Vec<KeyValue>, time_unix_nano: u64) -> LogRecord {
+    LogRecord {
+        time_unix_nano,
+        observed_time_unix_nano: time_unix_nano,
+        severity_number: SeverityNumber::Info as i32,
+        body: Some(any(Value::StringValue(body.into()))),
+        attributes,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn export(service: &str, log_records: Vec<LogRecord>) -> ExportLogsServiceRequest {
+    ExportLogsServiceRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(Resource { attributes: vec![crate::kv_str("service.name", service)], ..Default::default() }),
+            scope_logs: vec![ScopeLogs { scope: Some(InstrumentationScope { name: "spira-otel".into(), ..Default::default() }), log_records, ..Default::default() }],
+            ..Default::default()
+        }],
+    }
+}
+
+struct Queued {
+    body: String,
+    attrs: Vec<(String, Attr)>,
+    write: bool,
 }
 
 /// A `LogSink` behind a bounded queue: `emit` never blocks, and a record it cannot take is counted.
 pub struct LogQueue {
-    tx: SyncSender<(String, Vec<(String, Attr)>)>,
+    tx: SyncSender<Queued>,
     writer: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -192,10 +221,66 @@ impl LogQueue {
     }
 
     pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send((body.into(), attrs.to_vec())) {
+        self.send(body, attrs, true);
+    }
+
+    /// Hands the record to the writer thread's `then` hook alone: it is not written.
+    pub fn pass_on(&self, body: &str, attrs: &[(String, Attr)]) {
+        self.send(body, attrs, false);
+    }
+
+    fn send(&self, body: &str, attrs: &[(String, Attr)], write: bool) {
+        let record = Queued { body: body.into(), attrs: attrs.to_vec(), write };
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send(record) {
             QUEUE_DROPPED.fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+/// Records pushed to the local OpenTelemetry Collector over OTLP/HTTP from one thread behind a
+/// bounded queue. `emit` never blocks; a record that cannot be queued or delivered is counted.
+pub struct LogPush {
+    queue: Option<Push<ExportLogsServiceRequest>>,
+    service: String,
+}
+
+impl LogPush {
+    /// `endpoint` is `http://host:port` (or `host:port`); empty disables the sink. `deadline`
+    /// bounds one request, `cap` the records waiting for the writer.
+    pub fn new(endpoint: &str, service: &str, deadline: Duration, cap: usize) -> LogPush {
+        let addr = crate::vlogs::host_port(endpoint.trim());
+        let queue = (!addr.is_empty()).then(|| {
+            let bounds = Bounds { items: Some(cap), bytes: None, batch: Some(BATCH), tick: None };
+            Push::new("otel-log-push", bounds, Some(&PUSH_LOST), move |records| {
+                merged(records).is_none_or(|request| crate::metrics::post(&addr, crate::LOGS_PATH, &request.encode_to_vec(), deadline).is_ok())
+            })
+        });
+        LogPush { queue, service: service.to_string() }
+    }
+
+    pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
+        let Some(queue) = &self.queue else { return };
+        let request = LogSink::new(PathBuf::new(), &self.service).request(body, attrs, SystemTime::now());
+        let len = request.encoded_len();
+        queue.emit(request, len);
+    }
+
+    /// Stops taking records, waits at most `bound` for the queue to drain, and returns how many
+    /// emitted records were not delivered.
+    pub fn close(self, bound: Duration) -> u64 {
+        self.queue.map_or(0, |queue| queue.close(bound))
+    }
+}
+
+/// One request carrying the records of every request given, in order.
+fn merged(requests: Vec<ExportLogsServiceRequest>) -> Option<ExportLogsServiceRequest> {
+    requests.into_iter().reduce(|mut batch, next| {
+        let records = next.resource_logs.into_iter().flat_map(|r| r.scope_logs).flat_map(|s| s.log_records);
+        if let Some(scope) = batch.resource_logs.first_mut().and_then(|r| r.scope_logs.first_mut()) {
+            scope.log_records.extend(records);
+        }
+        batch
+    })
 }
 
 /// Reads back every record a sink wrote into `dir` for `service`: the fixture collector of a test.
@@ -234,32 +319,12 @@ mod tests {
     #[test_id(txklxml)]
     #[test]
     fn every_file_tailing_receiver_polls_every_ten_seconds() {
-        let yaml = include_str!("../../spira/metrics/collector.yaml");
-        let mut blocks: Vec<(String, bool)> = Vec::new();
-        let mut in_receivers = false;
-        for line in yaml.lines() {
-            let indent = line.len() - line.trim_start().len();
-            let t = line.trim();
-            if indent == 0 && !t.is_empty() && !t.starts_with('#') {
-                in_receivers = t == "receivers:";
-                continue;
-            }
-            if !in_receivers {
-                continue;
-            }
-            if indent == 2 && t.starts_with("otlpjsonfile") && t.ends_with(':') {
-                blocks.push((t.to_string(), false));
-            } else if indent == 2 && !t.is_empty() && !t.starts_with('#') {
-                blocks.push((String::new(), true));
-            } else if t == "poll_interval: 10s" {
-                if let Some(b) = blocks.last_mut() {
-                    b.1 = true;
-                }
-            }
+        let paths = crate::test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
+        let tailing: Vec<&str> = paths.iter().filter_map(|(k, _)| k.strip_prefix("receivers.")).filter(|r| r.starts_with("otlpjsonfile") && !r.contains('.')).collect();
+        assert_eq!(tailing.len(), 1, "{tailing:?}");
+        for name in tailing {
+            assert!(paths.contains(&(format!("receivers.{name}.poll_interval"), "10s".to_string())), "{name}");
         }
-        let tail: Vec<_> = blocks.iter().filter(|(n, _)| !n.is_empty()).collect();
-        assert_eq!(tail.len(), 2, "{tail:?}");
-        assert!(tail.iter().all(|(_, ok)| *ok), "{tail:?}");
     }
 
     #[test_id(tuzwc75)]
@@ -323,5 +388,67 @@ mod tests {
             s.write("x", &[], SystemTime::now()).unwrap();
         }
         assert_eq!(files(d.path()).len(), 1);
+    }
+
+    /// A cap on a wait for the fixture's own signal.
+    const CAP: Duration = Duration::from_secs(30);
+
+    fn attrs_of(n: i64) -> Vec<(String, Attr)> {
+        vec![("n".into(), Attr::Int(n)), ("s".into(), Attr::Str(format!("v{n}"))), ("f".into(), Attr::Float(1.5)), ("b".into(), Attr::Bool(true)), ("e".into(), Attr::Str(String::new()))]
+    }
+
+    #[test_id(t8o9ige)]
+    #[test]
+    fn the_push_sink_delivers_every_record_with_every_attribute() {
+        let fake = crate::fixture::Collector::start();
+        let sink = LogPush::new(fake.addr(), "svc", CAP, 4096);
+        for n in 0..700 {
+            sink.emit("ev", &attrs_of(n));
+        }
+        assert_eq!(sink.close(CAP), 0);
+        let got = fake.events();
+        assert_eq!(got.len(), 700, "more than one batch arrives whole");
+        for (n, r) in got.iter().enumerate() {
+            assert_eq!((r.service.as_str(), r.body.as_str()), ("svc", "ev"));
+            assert_eq!(r.attrs, attrs_of(n as i64));
+        }
+    }
+
+    #[test_id(thc8sx6)]
+    #[test]
+    fn a_collector_that_never_answers_costs_the_caller_nothing_and_counts_the_loss() {
+        let silent = crate::fixture::Collector::hanging();
+        // A request deadline past the test's own: an `emit` that waited on it would never return.
+        let patient = LogPush::new(silent.addr(), "svc", Duration::from_secs(3600), 16);
+        patient.emit("ev", &attrs_of(1));
+        assert!(silent.wait_until(|p| !p.is_empty(), CAP), "positive control: the request is on the wire");
+        assert_eq!(patient.close(Duration::from_millis(10)), 1, "close is bounded too, and what it left is lost");
+        let failed = push_failed();
+        let hurried = LogPush::new(silent.addr(), "svc", Duration::from_millis(20), 16);
+        hurried.emit("ev", &attrs_of(2));
+        assert_eq!(hurried.close(CAP), 1);
+        assert!(push_failed() > failed);
+    }
+
+    #[test_id(tot2cuf)]
+    #[test]
+    fn a_full_queue_drops_and_counts() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sink = LogPush::new(&silent.local_addr().unwrap().to_string(), "svc", Duration::from_millis(100), 1);
+        let before = queue_dropped();
+        for n in 0..2000 {
+            sink.emit("ev", &attrs_of(n));
+        }
+        assert!(queue_dropped() > before);
+        assert_eq!(sink.close(Duration::from_secs(5)), 2000, "every record was lost, none twice");
+    }
+
+    #[test_id(t1sae8v)]
+    #[test]
+    fn an_empty_endpoint_sends_nothing_and_loses_nothing() {
+        let sink = LogPush::new("  ", "svc", Duration::from_millis(50), 1);
+        sink.emit("ev", &[]);
+        sink.emit("ev", &[]);
+        assert_eq!(sink.close(Duration::from_millis(50)), 0);
     }
 }

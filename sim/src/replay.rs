@@ -449,6 +449,7 @@ pub struct Store {
     contract: Contract<MemBackend>,
     clock: VirtualClock,
     sink: MetricsSink,
+    heard: spira_lc::sections::Heard,
     requests: u64,
 }
 
@@ -460,6 +461,7 @@ impl Store {
             contract,
             clock,
             sink: MetricsSink::new(None, "sim-replay", std::time::Duration::from_millis(1)),
+            heard: Default::default(),
             requests: 0,
         }
     }
@@ -478,6 +480,7 @@ impl Store {
             args.push(b.to_string());
         }
         let call = spira_lc::sections::Call {
+            heard: &self.heard,
             now_ms: self.clock.now_ms(),
             request: &request,
             metrics: &self.sink,

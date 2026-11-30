@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # session.sh — the coding agent's SessionStart hook: what is watching, what is unread,
-# unread mail, and — on the concierge socket only — the mandatory first action to start the
-# event stream. Registered by `release session-hook install`.
+# unread mail, and — on the concierge socket only — the standing event subscriptions.
+# Registered by `release session-hook install`.
 #
 # WHY A HOOK CAN ONLY PRINT. A command hook communicates with the client through stdout,
 # stderr and an exit code only — it cannot call a tool. The OUTER HARNESS owns the watcher
@@ -78,20 +78,18 @@ except Exception: print("")' 2>/dev/null)"
 # the one going away. It is handled rather than refused so that registering it is harmless,
 # but `release session-hook install` deliberately does not register it: with systemd owning the
 # watchers there are no processes for a departing session to guarantee. Checked before the
-# concierge block below too — a departing session gets no arm instruction either.
+# concierge block below too — a departing session is told of no subscription either.
 [ "$event" = SessionEnd ] && exit 0
 
-# THE CONCIERGE'S MANDATORY FIRST ACTION, ON EVERY SessionStart SOURCE — startup, resume,
-# clear, compact and fork all open a context with no reader attached. It does not wait on
-# WATCHD or a manifest. SPIRA_CONCIERGE is exported only by concierge.sh's own launcher, so
-# every other session on the box gets none of this.
+# THE CONCIERGE'S STANDING SUBSCRIPTIONS, ON EVERY SessionStart SOURCE — startup, resume,
+# clear, compact and fork. Deliveries arrive through the channel plugin, so nothing here asks
+# for a reader. It does not wait on WATCHD or a manifest. SPIRA_CONCIERGE is exported only by
+# concierge.sh's own launcher, so every other session on the box gets none of this.
 if [ -n "${SPIRA_CONCIERGE:-}" ]; then
-    _cinbox="$SPIRA_CONCIERGE_INBOX"
-    _cunread="$(wc -l < "$_cinbox" 2>/dev/null || echo 0)"
-    case "$_cunread" in *[!0-9]*|'') _cunread=0 ;; esac
+    _standing='watch/# ask/# mail/concierge/# alarm/# round/# session/+/age/# test/+/red'
     _sub="$(command -v spira-sub || printf spira-sub)"
-    printf 'MANDATORY FIRST ACTION: start your event stream, once, before anything else — one long-running background reader, command=SPIRA_TOML=%s %s follow --as concierge. It prints one line per delivery, [sub:<id>] <topic> <fields> — <note>, and keeps running; do not restart it per line. Change what it watches with spira-sub add|drop|list (same SPIRA_TOML; `%s add -h`), never by starting or stopping a reader. If the list has no concierge/inbox subscription, add one: it says when %s (%s lines) has news. Read that news now, and after each such delivery, with watchd drain concierge-inbox --all: it prints the unread lines and marks them read.\n' \
-        "${SPIRA_TOML:-}" "$_sub" "$_sub" "$_cinbox" "$_cunread"
+    printf 'Deliveries reach you on their own, as channel events. Change what is delivered with spira-sub add|drop|list (with SPIRA_TOML=%s; `%s add -h`). Run `spira-sub list`; for each of %s it does not show, `spira-sub add <filter>`. If it shows a filter that starts with concierge/, `spira-sub drop` its id.\n' \
+        "${SPIRA_TOML:-}" "$_sub" "${_standing// /, }"
 fi
 
 WATCHD=watchd
@@ -138,6 +136,16 @@ except Exception: pass
             [ -n "$_cprev" ] && [ "$_cprev" != "$_csid" ] && printf 'previous:%s\n' "$_cprev"
         } > "$_cf" 2>/dev/null || true
     fi
+    # The client drops an unregistered channel's events silently: an unacked hello is what shows
+    # a compaction broke it. After the record, which names the transcript the ack is read from.
+    case "$source" in
+        compact|clear)
+            _herr="$(timeout 5 spira-sub hello --as concierge </dev/null 2>&1 >/dev/null)" || {
+                _hrc=$?
+                printf 'spira-sub hello failed (exit %s): %s\n' "$_hrc" "${_herr//$'\n'/ }"
+            }
+            ;;
+    esac
 fi
 
 # THE SOURCE IS NOT BRANCHED ON FOR THE STATUS OUTPUT, and that is deliberate. A SessionStart

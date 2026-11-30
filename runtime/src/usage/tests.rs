@@ -154,6 +154,157 @@ fn a_disk_is_named_by_the_mount_of_its_filesystem_root() {
     assert_eq!(got, [("252:0", "dm-0", std::path::MAIN_SEPARATOR_STR, "root"), ("8:16", "sdb", "srv/ssd-a", "ssd-a"), ("8:32", "sdc", "srv/ssd-b", "ssd-b")], "bind mounts of a subtree do not name the disk");
 }
 
+fn read_disks(mountinfo: &str, plant: impl Fn(&Path)) -> Result<Vec<String>, String> {
+    let dir = testkit::TempDir::new("runtime-mounted-disks");
+    let sys = dir.path().join("sys");
+    plant(&sys);
+    let table = dir.path().join("mountinfo");
+    write(&table, mountinfo);
+    mounted_disks(&table, &sys)
+}
+
+const ONE_DISK: &str = "\
+25 1 8:17 / / rw - ext4 /dev/root rw
+26 25 8:17 / /boot/efi rw - vfat /dev/sdb15 rw
+27 25 0:27 / /proc rw - proc proc rw
+";
+
+#[test_id(tenh1dp)]
+#[test]
+fn two_filesystems_of_one_disk_are_one_disk() {
+    assert_eq!(read_disks(ONE_DISK, plant_sys), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(tutv1wv)]
+#[test]
+fn a_mapper_root_and_a_partition_elsewhere_are_two_disks() {
+    let mounts = "25 1 252:0 / / rw - ext4 /dev/mapper/vg-lv rw\n30 25 8:17 / /srv/ssd-a rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(read_disks(mounts, plant_sys), Ok(vec!["dm-0".to_string(), "sdb".to_string()]));
+}
+
+/// [`plant_sys`] plus sdb2 (8:18), and for each `(dm, MAJ:MIN, slaves)` the mapper device with
+/// the `slaves/` links sysfs gives it; a slave is a partition or an earlier mapper device.
+fn plant_mapped(sys: &Path, mapped: &[(&str, &str, &[&str])]) {
+    plant_sys(sys);
+    let sdb2 = sys.join("devices/pci0/block/sdb/sdb2");
+    write(&sdb2.join("dev"), "8:18\n");
+    write(&sdb2.join("partition"), "2\n");
+    symlink("../../devices/pci0/block/sdb/sdb2", sys.join("dev/block/8:18")).unwrap();
+    for (name, majmin, slaves) in mapped {
+        let dm = sys.join("devices/virtual/block").join(name);
+        write(&dm.join("dev"), &format!("{majmin}\n"));
+        let link = sys.join("dev/block").join(majmin);
+        if !link.is_symlink() {
+            symlink(format!("../../devices/virtual/block/{name}"), link).unwrap();
+        }
+        std::fs::create_dir_all(dm.join("slaves")).unwrap();
+        for slave in *slaves {
+            let target = match slave.strip_prefix("dm-") {
+                Some(_) => format!("../../{slave}"),
+                None => format!("../../../../pci0/block/{}/{slave}", slave.trim_end_matches(char::is_numeric)),
+            };
+            symlink(target, dm.join("slaves").join(slave)).unwrap();
+        }
+    }
+}
+
+const MAPPER_ROOT: &str = "25 1 252:0 / / rw - ext4 /dev/mapper/vg-lv rw\n";
+
+#[test_id(tm3kvcq)]
+#[test]
+fn a_mapper_root_and_boot_on_the_disk_under_it_are_one_disk() {
+    let mounts = format!("{MAPPER_ROOT}26 25 8:18 / /boot rw - ext4 /dev/sdb2 rw\n");
+    assert_eq!(read_disks(&mounts, |sys| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"])])), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(tb5q9vd)]
+#[test]
+fn stacked_mapper_devices_resolve_to_the_disk_at_the_bottom() {
+    let mounts = "25 1 252:1 / / rw - ext4 /dev/mapper/root rw\n26 25 8:18 / /boot rw - ext4 /dev/sdb2 rw\n";
+    let luks_on_lvm = |sys: &Path| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"]), ("dm-1", "252:1", &["dm-0"])]);
+    assert_eq!(read_disks(mounts, luks_on_lvm), Ok(vec!["sdb".to_string()]));
+}
+
+#[test_id(t09z144)]
+#[test]
+fn a_mapper_device_across_two_disks_counts_both() {
+    assert_eq!(read_disks(MAPPER_ROOT, |sys| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1", "sdc1"])])), Ok(vec!["sdb".to_string(), "sdc".to_string()]));
+}
+
+#[test_id(twxe2o1)]
+#[test]
+fn a_mapper_root_and_a_partition_of_another_disk_are_two_physical_disks() {
+    let mounts = format!("{MAPPER_ROOT}30 25 8:33 / /srv/ssd-a rw - ext4 /dev/sdc1 rw\n");
+    assert_eq!(read_disks(&mounts, |sys| plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"])])), Ok(vec!["sdb".to_string(), "sdc".to_string()]));
+}
+
+#[test_id(t65k375)]
+#[test]
+fn a_slaves_directory_that_cannot_be_read_cannot_be_counted() {
+    // A file where the directory should be fails the read for every user, root included.
+    let plant = |sys: &Path| {
+        plant_sys(sys);
+        write(&sys.join("devices/virtual/block/dm-0/slaves"), "");
+    };
+    let why = read_disks(MAPPER_ROOT, plant).unwrap_err();
+    assert!(why.contains("block/dm-0/slaves"), "{why}");
+}
+
+#[test_id(tgpnjjt)]
+#[test]
+fn a_slave_whose_device_cannot_be_read_cannot_be_counted() {
+    let plant = |sys: &Path| {
+        plant_mapped(sys, &[("dm-0", "252:0", &["sdb1"])]);
+        std::fs::remove_file(sys.join("devices/pci0/block/sdb/sdb1/dev")).unwrap();
+    };
+    let why = read_disks(MAPPER_ROOT, plant).unwrap_err();
+    assert!(why.contains("slaves/sdb1/dev"), "{why}");
+}
+
+#[test_id(tt79sop)]
+#[test]
+fn a_loop_mounted_image_is_not_a_disk() {
+    let with_snap = format!("{ONE_DISK}40 25 7:0 / /snap/core/1 ro - squashfs /dev/loop0 ro\n");
+    let plant = |sys: &Path| {
+        plant_sys(sys);
+        write(&sys.join("devices/virtual/block/loop0/dev"), "7:0\n");
+        symlink("../../devices/virtual/block/loop0", sys.join("dev/block/7:0")).unwrap();
+    };
+    assert_eq!(read_disks(&with_snap, plant), Ok(vec!["sdb".to_string()]));
+    let loop_root = "25 1 7:0 / / rw - ext4 /dev/loop0 rw\n30 25 8:17 / /srv/ssd-a rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(read_disks(loop_root, plant), Ok(vec!["loop0".to_string(), "sdb".to_string()]), "the disk under / is always counted");
+}
+
+#[test_id(tyuwz8b)]
+#[test]
+fn the_disk_under_a_root_mounted_from_a_subtree_is_counted() {
+    let mounts = "25 1 252:0 /rootfs / rw - ext4 /dev/mapper/vg-lv rw\n30 25 8:17 / /srv/ssd-a rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(read_disks(mounts, plant_sys), Ok(vec!["dm-0".to_string(), "sdb".to_string()]));
+}
+
+#[test_id(ttwn3y4)]
+#[test]
+fn an_unreadable_device_tree_cannot_be_counted() {
+    let why = read_disks(ONE_DISK, |_| {}).unwrap_err();
+    assert!(why.contains("dev/block/8:17"), "{why}");
+}
+
+#[test_id(tua6r7p)]
+#[test]
+fn an_unreadable_mount_table_cannot_be_counted() {
+    let dir = testkit::TempDir::new("runtime-mounted-disks");
+    let why = mounted_disks(&dir.path().join("mountinfo"), dir.path()).unwrap_err();
+    assert!(why.contains("mountinfo"), "{why}");
+}
+
+#[test_id(thkht6y)]
+#[test]
+fn a_filesystem_whose_disk_the_mount_table_hides_cannot_be_counted() {
+    for mounts in ["25 1 0:30 /@ / rw - btrfs /dev/sdb1 rw\n".to_string(), format!("{ONE_DISK}41 25 0:31 / /data rw - zfs tank rw\n"), "27 25 0:27 / /proc rw - proc proc rw\n".to_string()] {
+        assert!(read_disks(&mounts, plant_sys).is_err(), "{mounts}");
+    }
+}
+
 #[test_id(tr2unbj)]
 #[test]
 fn only_the_identity_keys_leave_an_environ() {
@@ -289,6 +440,7 @@ fn unit_names_fold_to_a_bounded_class() {
     assert_eq!(class("spira-run-gate.worker-0_2fgate_2f9c1e.service"), same("gate-worker"));
     assert_eq!(class("spira-run-sentinel_2dcall-builder_2d1795634659026_2d0.service"), same("builder"));
     assert_eq!(class(BATCHER_UNIT), same("round"));
+    assert_eq!(class(&crate::units::unit_name("batcher.local", "spira.image-abc").unwrap()), same("image-build"));
     assert_eq!(class("spira-run-sentinel_2dpass-landing.service"), same("pass-landing"));
     assert_eq!(class("spira-run-sentinel_2dtick-x.service"), same("sentinel-tick"));
     assert_eq!(class("spira-dwarf-skuld-directed-1762500000.service"), same("skuld"));

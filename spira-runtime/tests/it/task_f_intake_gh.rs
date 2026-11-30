@@ -3,7 +3,10 @@
 //! (in `tasks::f::TASKS`). T6 runs two virtual days (the contract asks seven).
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use runtime::journal::Journal;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
@@ -32,18 +35,19 @@ fn running(r: &TaskRig) {
 }
 
 fn issue(n: u64, author: &str) -> GhIssue {
-    GhIssue { number: n, title: format!("issue {n}"), body: "b".into(), author: author.into(), is_pr: false }
+    GhIssue { number: n, title: format!("issue {n}"), body: "b".into(), author: author.into(), is_pr: false, reopened: false }
 }
 
 fn snap(issues: Vec<GhIssue>, accept: Vec<Accept>) -> Snapshot {
     Snapshot {
         halted: false,
         targets: vec![Target { slug: "o/r".into(), bead_repo: "spira".into(), root_ok: true }],
-        store: vec![KnownRef { id: "sp-1".into(), ext_ref: "github:o/r#1".into(), labels: vec!["spira".into()] }],
+        store: vec![KnownRef { id: "sp-1".into(), ext_ref: "github:o/r#1".into(), labels: vec!["spira".into()], state: String::new(), updated_at: 0 }],
         now: 0,
         pages: [("o/r".to_string(), Pages::Issues(issues))].into(),
         accept,
         contributor_hidden: vec![],
+        reopens: vec![],
     }
 }
 
@@ -92,7 +96,7 @@ fn t3_every_legal_transition_is_taken_and_an_illegal_one_is_refused_naming_the_s
 #[test_id(t4yvpiw)]
 #[test]
 fn t3_the_carry_read_is_the_carry_recorded() {
-    let (next, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan"), issue(2, "x")], vec![]));
+    let (next, _, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan"), issue(2, "x")], vec![]));
     assert_eq!(next.seen.get("o/r"), Some(&vec![1, 2]), "the first read records the open issues as seen");
     let back: Carry = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
     assert_eq!(back, next);
@@ -122,10 +126,10 @@ fn t4_the_module_launches_no_process() {
 #[test_id(tucvf48)]
 #[test]
 fn t5_parity_the_first_read_files_nothing_and_a_trusted_issue_becomes_work() {
-    let (seeded, acts) = decide(&Carry::default(), &snap(vec![issue(1, "ryan")], vec![]));
+    let (seeded, acts, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan")], vec![]));
     assert!(acts.is_empty(), "the first read of a slug files nothing: {acts:?}");
     let accepted = vec![Accept { slug: "o/r".into(), number: 2, actor: Some("ryan".into()), has_access: true, hidden: false }];
-    let (_, acts) = decide(&seeded, &snap(vec![issue(1, "ryan"), issue(2, "stranger")], accepted));
+    let (_, acts, _) = decide(&seeded, &snap(vec![issue(1, "ryan"), issue(2, "stranger")], accepted));
     assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [FILE_WORK]);
     assert!(acts[0].input.contains("github:o/r#2"), "{}", acts[0].input);
 }
@@ -165,4 +169,199 @@ fn a_boot_files_a_new_issue_rather_than_baselining_it_away() {
 #[test]
 fn a_boot_keeps_the_last_good_fetch_so_a_long_rate_limit_still_alarms() {
     boot_matches(|| baselined(rate_limited_for_hours));
+}
+
+fn trusted(number: u64) -> Accept {
+    Accept { slug: "o/r".into(), number, actor: None, has_access: true, hidden: false }
+}
+
+fn a_trusted_issue(_: u64) -> Snapshot {
+    snap(vec![issue(1, "ryan"), issue(2, "ryan")], vec![trusted(2)])
+}
+
+fn holding(mut world: Snapshot, ext_ref: &str) -> Snapshot {
+    world.store.push(KnownRef { id: "sp-2".into(), ext_ref: ext_ref.into(), labels: vec!["spira".into()], state: String::new(), updated_at: 0 });
+    world
+}
+
+fn asking(numbers: &[u64]) -> Carry {
+    serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1] }, "filing": { "o/r": numbers } })).unwrap()
+}
+
+fn digested(numbers: &[u64]) -> Carry {
+    serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1] }, "filing": { "o/r": numbers }, "digested": { "o/r": numbers } })).unwrap()
+}
+
+fn names(acts: &[runtime::event::EffectSpec]) -> Vec<&str> {
+    acts.iter().map(|a| a.name.as_str()).collect()
+}
+
+fn kept(carry: &Carry, field: &str) -> serde_json::Value {
+    serde_json::to_value(carry).unwrap()[field]["o/r"].clone()
+}
+
+#[test_id(tdc23ek)]
+#[test]
+fn a_filing_that_failed_is_asked_for_again_and_its_issue_stays_unseen() {
+    let mut r = baselined(a_trusted_issue).double(FILE_WORK, |_| Err("could not create a bead for github:o/r#2".into()));
+    r.advance(2 * CADENCE_MS).unwrap();
+    running(&r);
+    let asked = r.requested().iter().filter(|q| q.name == FILE_WORK && q.input.contains("github:o/r#2")).count();
+    let seen = r.journal.state().into_iter().find(|((t, k), _)| t == NAME && k == "seen/o/r").map(|(_, v)| v).unwrap();
+    assert_eq!(asked, 2, "seen/o/r holds {seen}");
+    assert!(!seen.contains('2'), "{seen}");
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
+    assert!(rows.iter().any(|k| k == "filing/o/r"), "{rows:?}");
+}
+
+#[test_id(ti5uhnl)]
+#[test]
+fn a_filing_the_store_holds_settles_without_a_second_bead_or_a_note() {
+    for (ext_ref, world) in [("github:o/r#2", a_trusted_issue(0)), ("github-untrusted:o/r#2", a_new_issue(0))] {
+        let (next, acts, _) = decide(&asking(&[2]), &holding(world, ext_ref));
+        assert!(acts.is_empty(), "{ext_ref}: {:?}", names(&acts));
+        assert_eq!(kept(&next, "seen"), serde_json::json!([1, 2]), "{ext_ref}");
+        assert_eq!(kept(&next, "filing"), serde_json::Value::Null, "{ext_ref}");
+    }
+}
+
+#[test_id(tccjvwj)]
+#[test]
+fn a_failed_untrusted_filing_is_asked_for_again_without_a_second_digest() {
+    let (next, acts, _) = decide(&digested(&[2]), &a_new_issue(0));
+    assert_eq!(names(&acts), [FILE_UNTRUSTED]);
+    assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
+    assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
+}
+
+#[test_id(t8qn950)]
+#[test]
+fn an_issue_closed_before_its_filing_showed_is_forgotten() {
+    let world = snap(vec![issue(1, "ryan"), issue(3, "ryan")], vec![trusted(3)]);
+    let (next, acts, _) = decide(&asking(&[2, 3]), &world);
+    assert_eq!(names(&acts), [FILE_WORK]);
+    assert_eq!(kept(&next, "filing"), serde_json::json!([3]));
+    assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
+}
+
+#[test_id(t4eba0a)]
+#[test]
+fn a_promotion_whose_work_filing_has_not_shown_is_asked_for_again_beside_its_untrusted_record() {
+    let (next, acts, _) = decide(&asking(&[2]), &holding(a_trusted_issue(0), "github-untrusted:o/r#2"));
+    assert_eq!(names(&acts), [CLOSE_PROMOTED, FILE_WORK]);
+    assert_eq!(kept(&next, "seen"), serde_json::json!([1]));
+    assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
+}
+
+fn trusted_once_then_not(call: u64) -> Snapshot {
+    if call == 1 {
+        a_trusted_issue(call)
+    } else {
+        snap(vec![issue(1, "ryan"), issue(2, "ryan")], vec![])
+    }
+}
+
+#[test_id(tb310kn)]
+#[test]
+fn a_failed_work_filing_retried_as_untrusted_is_digested_once() {
+    let mut r = baselined(trusted_once_then_not).double(FILE_WORK, |_| Err("could not create a bead for github:o/r#2".into()));
+    r.advance(3 * CADENCE_MS).unwrap();
+    running(&r);
+    assert!(r.requested().iter().any(|q| q.name == FILE_UNTRUSTED && q.input.contains("github-untrusted:o/r#2")));
+    let digests: Vec<Digest> = r.requested().iter().filter(|q| q.name == DIGEST).map(|q| serde_json::from_value(serde_json::from_str::<serde_json::Value>(&q.input).unwrap()["act"].clone()).unwrap()).collect();
+    let [mail] = &digests[..] else { panic!("one digest: {digests:?}") };
+    assert_eq!((mail.slug.as_str(), mail.items.iter().map(|i| i.0).collect::<Vec<_>>()), ("o/r", vec![2]));
+}
+
+#[test_id(tlhzpu7)]
+#[test]
+fn a_pending_filing_with_no_digest_on_record_is_digested() {
+    let (next, acts, _) = decide(&asking(&[2]), &a_new_issue(0));
+    assert_eq!(names(&acts), [FILE_UNTRUSTED, DIGEST]);
+    assert_eq!(kept(&next, "digested"), serde_json::json!([2]));
+}
+
+#[test_id(t8fmec6)]
+#[test]
+fn a_digest_is_remembered_through_a_work_retry_and_forgotten_once_the_filing_settles_or_closes() {
+    let (promoting, acts, _) = decide(&digested(&[2]), &a_trusted_issue(0));
+    assert_eq!(names(&acts), [FILE_WORK]);
+    assert_eq!(kept(&promoting, "digested"), serde_json::json!([2]));
+    let (_, acts, _) = decide(&promoting, &a_new_issue(0));
+    assert_eq!(names(&acts), [FILE_UNTRUSTED]);
+    for world in [holding(a_new_issue(0), "github-untrusted:o/r#2"), snap(vec![issue(1, "ryan")], vec![])] {
+        let (next, _, _) = decide(&digested(&[2]), &world);
+        assert_eq!(kept(&next, "digested"), serde_json::Value::Null);
+    }
+}
+
+#[test_id(tu7wbry)]
+#[test]
+fn the_digest_record_is_kept_as_rows() {
+    let mut r = baselined(a_new_issue);
+    r.advance(CADENCE_MS).unwrap();
+    running(&r);
+    let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
+    assert!(rows.iter().any(|k| k == "digested/o/r"), "{rows:?}");
+}
+
+/// A store on `path` that answers every ref lookup with `rows` and refuses every create with
+/// `why` on stderr; each request's argv goes to the returned log.
+fn refusing_store(path: &std::path::Path, rows: &'static str, why: &'static str) -> Arc<Mutex<Vec<Vec<String>>>> {
+    let listener = UnixListener::bind(path).unwrap();
+    let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let head: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let argv: Vec<String> = serde_json::from_value(if head.is_array() { head.clone() } else { head["argv"].clone() }).unwrap();
+            let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
+            reader.read_exact(&mut body).unwrap();
+            let (code, out, err) = if argv.get(1).map(String::as_str) == Some("create") { (1, "", why) } else { (0, rows, "") };
+            log.lock().unwrap().push(argv);
+            write!(reader.get_mut(), "{}\n{out}{err}", serde_json::json!({ "exit_code": code, "len": out.len(), "err_len": err.len() })).unwrap();
+        }
+    });
+    asked
+}
+
+#[test_id(tff5135)]
+#[test]
+fn a_refused_work_filing_fails_with_the_stores_reason_under_the_skuld_partition() {
+    let why = "bead: refusing: a bead for builder must name what to build";
+    let dir = testkit::TempDir::new("intake-gh-refused");
+    let mut e = spira_runtime::Effects::default();
+    e.world.lc_socket = dir.path().join("lc.sock");
+    let asked = refusing_store(&e.world.lc_socket, "[]", why);
+    let cfg = [("SPIRA_SCOPE_LABEL", "spira"), ("SPIRA_SKULD_LABEL", "scribe"), ("SPIRA_PLAN_LABEL", "plan"), ("SPIRA_GH_INTAKE_PRIORITY", "1")];
+    let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into(), reopen_of: vec![] };
+    let input = serde_json::json!({ "cfg": BTreeMap::from(cfg), "act": filing }).to_string();
+
+    let got = run_file_work(&e, "github:o/r#2", &runtime::event::EffectSpec::keyed(FILE_WORK, "github:o/r#2", input, 1_000));
+
+    assert_eq!(got, Err(format!("could not create a bead for github:o/r#2: {why}")));
+    let asked = asked.lock().unwrap();
+    let create = asked.iter().find(|a| a.get(1).map(String::as_str) == Some("create")).unwrap_or_else(|| panic!("{asked:?}"));
+    let labels = create.iter().position(|a| a == "--labels").map(|i| create[i + 1].as_str());
+    assert_eq!(labels, Some("spira,scribe,repo:widgets"), "{create:?}");
+    assert!(KEYS.contains(&"SPIRA_SKULD_LABEL") && !KEYS.contains(&"SPIRA_PLAN_LABEL"), "the label is pinned config: {KEYS:?}");
+}
+
+#[test_id(tgv43a2)]
+#[test]
+fn a_reopen_filing_goes_to_the_store_past_the_settled_beads_it_names() {
+    let dir = testkit::TempDir::new("intake-gh-reopen");
+    let mut e = spira_runtime::Effects::default();
+    e.world.lc_socket = dir.path().join("lc.sock");
+    let asked = refusing_store(&e.world.lc_socket, r#"[{"id":"sp-a","external_ref":"github:o/r#2"}]"#, "no");
+    let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into(), reopen_of: vec!["sp-a".into()] };
+    let input = serde_json::json!({ "cfg": {}, "act": filing }).to_string();
+
+    let got = run_file_work(&e, "github:o/r#2@sp-a", &runtime::event::EffectSpec::keyed(FILE_WORK, "github:o/r#2@sp-a", input, 1_000));
+
+    assert_eq!(got, Err("could not create a bead for github:o/r#2: no".to_string()));
+    assert!(asked.lock().unwrap().iter().any(|a| a.get(1).map(String::as_str) == Some("create")));
 }

@@ -50,6 +50,22 @@ pub fn sample(cfg: &Cfg, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, r
     }
 }
 
+/// `s` with each reading that sits within its resolution of `prev`'s stored one replaced by
+/// that stored value, so a still host reads as still.
+pub fn held(prev: Option<&Section>, s: &Sample) -> Sample {
+    let hold = |name: &str, new: Option<f64>, resolution: f64| {
+        let new = new?;
+        let stored = prev.and_then(|p| p.status.fields.get(name)?.get("value")?.as_f64());
+        Some(stored.filter(|old| (new - old).abs() < resolution).unwrap_or(new))
+    };
+    Sample {
+        scratch: hold(host::SCRATCH, s.scratch, host::SHARE_RESOLUTION),
+        worktrees: hold(host::WORKTREES, s.worktrees, host::SHARE_RESOLUTION),
+        root: hold(host::ROOT, s.root, host::SHARE_RESOLUTION),
+        io: hold(host::IO, s.io, host::IO_RESOLUTION),
+    }
+}
+
 /// The spec's three targets as the store holds them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Targets {
@@ -344,8 +360,9 @@ fn apply_one(p: &Ports, key: &str, i: &Intent, shed_from: &mut Option<u64>, samp
     Ok(word.to_string())
 }
 
-/// The knobs the selector steps mirror what the owner holds, so each intent has a `from`.
-fn sync_knobs(p: &Ports, par: u64, stale_scratch: u64, stale_targets: u64) -> Result<(), String> {
+/// The knobs the selector steps mirror what the owner holds, so each intent has a `from`; one
+/// `snap` already shows at that value is left alone.
+fn sync_knobs(p: &Ports, snap: &Value, par: u64, stale_scratch: u64, stale_targets: u64) -> Result<(), String> {
     let section = format!("{}/{}", host::NAME, host::SECTION);
     for (action, value) in [
         (host::SHED_SLOT, par),
@@ -354,6 +371,9 @@ fn sync_knobs(p: &Ports, par: u64, stale_scratch: u64, stale_targets: u64) -> Re
         (host::REAP_TARGETS, stale_targets),
     ] {
         let knob = knob_key(&section, action);
+        if snap["knobs"][&knob] == json!(value) {
+            continue;
+        }
         lc_ok(p, &knob, &argv(&["intent", "knob-init", &knob, "--actor", host::OWNER, "--overwrite", "--json", &value.to_string()]))?;
     }
     Ok(())
@@ -376,8 +396,8 @@ pub fn run(p: &Ports, now: u64, sample: &Sample) -> Result<Report, String> {
         shed_from = None;
     }
     let (stale_scratch, stale_targets) = (p.reaper.stale(Stale::Scratch)?, p.reaper.stale(Stale::Targets)?);
-    sync_knobs(p, par, stale_scratch, stale_targets)?;
-    let h = Host { sample: sample.clone(), certify_par: par, shed_from, stale_scratch, stale_targets };
+    sync_knobs(p, &snap, par, stale_scratch, stale_targets)?;
+    let h = Host { sample: held(prev.as_ref(), sample), certify_par: par, shed_from, stale_scratch, stale_targets };
     report.unreadable = unreadable(sample);
     if !report.unreadable.is_empty() {
         return Ok(report);
@@ -456,6 +476,36 @@ mod tests {
         let s = Sample { scratch: None, worktrees: Some(0.5), root: None, io: None };
         assert_eq!(unreadable(&s), [host::SCRATCH, host::IO], "root is detail, not a term");
         assert!(unreadable(&Sample { scratch: Some(0.5), worktrees: Some(0.5), root: None, io: Some(1.0) }).is_empty());
+    }
+
+    #[test_id(tlcyrv7)]
+    #[test]
+    fn a_reading_inside_its_resolution_holds_the_stored_value_and_one_at_or_over_it_is_taken() {
+        let stored = |v: f64| {
+            let h = Host { sample: Sample { scratch: Some(v), worktrees: Some(v), root: Some(v), io: Some(v) }, certify_par: 2, shed_from: None, stale_scratch: 0, stale_targets: 0 };
+            parse_section(&section_body(&status_of(None, &h, 1_793_475_600).0, 1_793_475_600)).unwrap()
+        };
+        let all = |v: Option<f64>| Sample { scratch: v, worktrees: v, root: v, io: v };
+        // Stored at zero, so a reading at a resolution is exactly that far from it.
+        let prev = stored(0.0);
+        for (resolution, field) in [
+            (host::SHARE_RESOLUTION, (|s: &Sample| s.scratch) as fn(&Sample) -> Option<f64>),
+            (host::SHARE_RESOLUTION, |s| s.worktrees),
+            (host::SHARE_RESOLUTION, |s| s.root),
+            (host::IO_RESOLUTION, |s| s.io),
+        ] {
+            for (new, want) in [(resolution * 0.5, 0.0), (resolution, resolution), (resolution * 1.5, resolution * 1.5)] {
+                assert_eq!(field(&held(Some(&prev), &all(Some(new)))), Some(want), "{new} against 0 at {resolution}");
+            }
+        }
+        let above = stored(1.0);
+        assert_eq!(held(Some(&above), &all(Some(0.999))).io, Some(1.0), "a fall inside the resolution holds too");
+        assert_eq!(held(Some(&above), &all(Some(0.4))).io, Some(0.4));
+        assert_eq!(held(Some(&prev), &all(None)), all(None), "an unreadable term is never filled in");
+        assert_eq!(held(None, &all(Some(0.3))), all(Some(0.3)), "nothing stored");
+        let h = Host { sample: all(None), certify_par: 2, shed_from: None, stale_scratch: 0, stale_targets: 0 };
+        let blank = parse_section(&section_body(&status_of(None, &h, 1_793_475_600).0, 1_793_475_600)).unwrap();
+        assert_eq!(held(Some(&blank), &all(Some(0.3))), all(Some(0.3)), "a stored status without the field");
     }
 
     #[test_id(txs75p9)]

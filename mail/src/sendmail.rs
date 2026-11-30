@@ -9,6 +9,7 @@ use regex::Regex;
 
 use crate::maildir;
 use crate::message;
+use crate::reconcile::{self, Orig};
 
 /// The first paragraph of the body: mail.sh's own awk skips the header/body blank line,
 /// then any further leading blank lines, then collects lines up to the next blank line.
@@ -104,6 +105,46 @@ pub fn reply_mailbox(from: &str, home: &Path, mail_root: &Path) -> String {
 pub struct SendmailOutcome {
     pub dest_mailbox: String,
     pub delivered_path: PathBuf,
+    pub answered: Option<Answered>,
+    pub revision: bool,
+}
+
+/// What a message's `In-Reply-To` named; `original` is `None` when no mail carries that id.
+pub struct Answered {
+    pub in_reply_to: String,
+    pub original: Option<Orig>,
+}
+
+impl SendmailOutcome {
+    /// The one line `mail sendmail` prints. It promises only what `reconcile` does for the
+    /// original's headers, and at the next pass: nothing has been lifted yet.
+    pub fn summary(&self) -> String {
+        let to = format!("delivered to {}", self.dest_mailbox);
+        let Some(Answered { in_reply_to, original }) = &self.answered else { return to };
+        let Some(Orig { work_bead, bead, kind, .. }) = original else {
+            return format!("{to}; In-Reply-To <{in_reply_to}> matches no mail: no bead changes");
+        };
+        let named = match (work_bead.as_str(), bead.as_str()) {
+            ("", "") => "names no bead".to_string(),
+            (w, "") => format!("work bead {w}"),
+            ("", b) => format!("bead {b}"),
+            (w, b) => format!("work bead {w}, bead {b}"),
+        };
+        let next = "the next mail reconcile pass";
+        let effect = match (work_bead.as_str(), bead.as_str()) {
+            _ if self.revision => "a revision copy, no bead changes".to_string(),
+            ("", "") => "no bead changes".to_string(),
+            (_, "") => format!("{next} notes the answer and lifts its ask hold"),
+            // No work-bead header, so there is no ask hold the pass knows to lift.
+            ("", _) => match kind.as_str() {
+                "suit" => format!("{next} closes it with the verdict"),
+                k if reconcile::tracked(k) => format!("{next} closes it with the answer"),
+                _ => format!("{next} notes the answer on it and lifts no ask hold"),
+            },
+            (w, _) => format!("{next} notes the answer and lifts the ask hold on {w}"),
+        };
+        format!("{to}; answers <{in_reply_to}> ({named}): {effect}")
+    }
 }
 
 /// Runs the `sendmail` pipeline against raw RFC 5322 text already read from stdin: routes the
@@ -122,12 +163,14 @@ pub fn sendmail_to(home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Opt
     let in_reply_to = strip_angle_brackets(&message::header_ci_before_blank(raw, "in-reply-to"));
     let mut dest_mailbox = "concierge".to_string();
     let mut orig_file: Option<PathBuf> = None;
+    let mut original: Option<Orig> = None;
 
     if !in_reply_to.is_empty() {
         if let Some(path) = find_message_by_id(mail_root, &in_reply_to) {
             let text = fs::read_to_string(&path).unwrap_or_default();
             let orig_from = message::header_ci_before_blank(&text, "from");
             dest_mailbox = reply_mailbox(&orig_from, home, mail_root);
+            original = Some(Orig::read(&text));
             if to.is_none() {
                 orig_file = Some(path);
             }
@@ -148,7 +191,10 @@ pub fn sendmail_to(home: &Path, mail_root: &Path, mute: bool, raw: &str, to: Opt
     let own_mailbox = to.is_none() && from_localpart(&message::header_ci_before_blank(raw, "from")) == dest_mailbox;
     let delivered_path = maildir::mail_deliver(&dir, &msgid, mute || own_mailbox).map_err(|e| format!("cannot deliver message: {e}"))?;
 
-    Ok(SendmailOutcome { dest_mailbox, delivered_path })
+    let revision = reconcile::is_revision(raw);
+    let answered = (!in_reply_to.is_empty()).then_some(Answered { in_reply_to, original });
+
+    Ok(SendmailOutcome { dest_mailbox, delivered_path, answered, revision })
 }
 
 /// The whole `mail sendmail` verb in-process, for a caller holding the message (the scheduler's
@@ -220,6 +266,19 @@ mod tests {
         msgid
     }
 
+    fn send_question(mail_root: &Path, headers: &str) -> String {
+        maildir::mail_ensure(&mail_root.join("concierge")).unwrap();
+        let msgid = maildir::mint_msgid();
+        let raw = format!("From: Builder <builder@spira>\nSubject: May I?\n{headers}Message-ID: <{msgid}@spira>\n\nq\n");
+        fs::write(mail_root.join("concierge").join("tmp").join(&msgid), raw).unwrap();
+        maildir::mail_deliver(&mail_root.join("concierge"), &msgid, false).unwrap();
+        msgid
+    }
+
+    fn concierge_reply(msgid: &str) -> String {
+        format!("From: Concierge <concierge@spira>\nSubject: Re: May I?\nIn-Reply-To: <{msgid}@spira>\n\nGo ahead.\n")
+    }
+
     fn reply_raw(in_reply_to: Option<&str>) -> String {
         let mut s = "From: Operator <operator@spira>\nSubject: Re: routing test\n".to_string();
         if let Some(id) = in_reply_to {
@@ -227,6 +286,74 @@ mod tests {
         }
         s.push_str("\nNoted.\n");
         s
+    }
+
+    #[test_id(tqxsgn1)]
+    #[test]
+    fn a_reply_to_a_routed_question_says_which_bead_the_next_pass_lifts() {
+        let d = testkit::TempDir::new("mail-sendmail");
+        let home = d.path().join("home");
+        fs::create_dir_all(home.join("runes")).unwrap();
+        fs::write(home.join("runes/builder.md"), "# builder persona\n").unwrap();
+        let msgid = send_question(d.path(), "X-Spira-Kind: question\nX-Spira-Work-Bead: sp-work1\n");
+        let out = sendmail(&home, d.path(), false, &concierge_reply(&msgid)).unwrap();
+        assert_eq!(out.dest_mailbox, "concierge");
+        assert_eq!(
+            out.summary(),
+            format!("delivered to concierge; answers <{msgid}@spira> (work bead sp-work1): the next mail reconcile pass notes the answer and lifts its ask hold")
+        );
+    }
+
+    #[test_id(tx1e5c0)]
+    #[test]
+    fn the_line_promises_only_what_the_pass_does_for_the_originals_headers() {
+        let d = testkit::TempDir::new("mail-sendmail");
+        let home = d.path().join("home");
+        fs::create_dir_all(home.join("runes")).unwrap();
+        for (headers, tail) in [
+            ("X-Spira-Kind: question\nX-Spira-Bead: sp-ask1\nX-Spira-Work-Bead: sp-work1\n", " (work bead sp-work1, bead sp-ask1): the next mail reconcile pass notes the answer and lifts the ask hold on sp-work1"),
+            ("X-Spira-Kind: decision\nX-Spira-Bead: sp-dec1\n", " (bead sp-dec1): the next mail reconcile pass closes it with the answer"),
+            ("X-Spira-Kind: suit\nX-Spira-Bead: sp-suit1\n", " (bead sp-suit1): the next mail reconcile pass closes it with the verdict"),
+            ("X-Spira-Kind: alert\nX-Spira-Bead: sp-note1\n", " (bead sp-note1): the next mail reconcile pass notes the answer on it and lifts no ask hold"),
+            ("", " (names no bead): no bead changes"),
+        ] {
+            let msgid = send_question(d.path(), headers);
+            let out = sendmail(&home, d.path(), false, &concierge_reply(&msgid)).unwrap();
+            assert_eq!(out.summary(), format!("delivered to {}; answers <{msgid}@spira>{tail}", out.dest_mailbox), "{headers:?}");
+        }
+    }
+
+    #[test_id(t3zox7k)]
+    #[test]
+    fn a_revision_copy_says_no_bead_changes() {
+        let d = testkit::TempDir::new("mail-sendmail");
+        let home = d.path().join("home");
+        fs::create_dir_all(home.join("runes")).unwrap();
+        let msgid = send_question(d.path(), "X-Spira-Work-Bead: sp-work1\n");
+        let raw = format!("X-Spira-Kind: revision\n{}", concierge_reply(&msgid));
+        let line = sendmail(&home, d.path(), false, &raw).unwrap().summary();
+        assert_eq!(line, format!("delivered to concierge; answers <{msgid}@spira> (work bead sp-work1): a revision copy, no bead changes"));
+    }
+
+    #[test_id(tc00w0d)]
+    #[test]
+    fn a_reply_to_no_known_mail_says_no_bead_changes() {
+        let d = testkit::TempDir::new("mail-sendmail");
+        let home = d.path().join("home");
+        fs::create_dir_all(home.join("runes")).unwrap();
+        let out = sendmail(&home, d.path(), false, &reply_raw(Some("nosuch"))).unwrap();
+        assert_eq!(out.summary(), "delivered to concierge; In-Reply-To <nosuch@spira> matches no mail: no bead changes");
+    }
+
+    #[test_id(tau9b6a)]
+    #[test]
+    fn a_message_answering_nothing_says_only_where_it_went() {
+        let d = testkit::TempDir::new("mail-sendmail");
+        let home = d.path().join("home");
+        fs::create_dir_all(home.join("runes")).unwrap();
+        let raw = "From: Operator <operator@spira>\nSubject: S\nX-Spira-Work-Bead: sp-work1\n\nbody\n";
+        let out = sendmail(&home, d.path(), false, raw).unwrap();
+        assert_eq!(out.summary(), "delivered to concierge");
     }
 
     #[test_id(t0ro428)]

@@ -3,7 +3,7 @@ name = "incident"
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "incident — turn a production event into a bead Ops can claim, deduplicated on external_ref, with a write-ahead spool so an event that arrives while the store is down is never lost. Rust port of spira/incident.sh (sp-0ekp7); contract, scar and scope: DESIGN.md."
+description = "incident — turn a production event into a bead Ops can claim, deduplicated on external_ref, through one control-store row per unfiled reference. Rust port of spira/incident.sh (sp-0ekp7); contract, scar and scope: DESIGN.md."
 
 [[test]]
 name = "no_fork_edges"
@@ -11,14 +11,14 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "inbox_page"
-path = "tests/inbox_page.rs"
+name = "alarm_topics"
+path = "tests/alarm_topics.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["inbox-rules/integration", "bead/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["spira-pub/integration", "bead/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
-inbox-rules = { path = "../inbox-rules" }
+spira-pub = { path = "../spira-pub" }
 system-paths = { path = "../system-paths" }
 bead = { path = "../bead" }
 spira-config = { path = "../spira-config" }

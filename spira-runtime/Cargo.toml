@@ -28,6 +28,11 @@ path = "tests/sources_on_the_loop.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "task_f_incident_file_runners"
+path = "tests/task_f_incident_file_runners.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "task_d_broker_exec"
 path = "tests/task_d_broker_exec.rs"
 required-features = ["integration"]
@@ -53,6 +58,11 @@ path = "tests/batcher_cut_blockers.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "cockpit_tiers_idle"
+path = "tests/cockpit_tiers_idle.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "store_quiet_tick"
 path = "tests/store_quiet_tick.rs"
 required-features = ["integration"]
@@ -65,6 +75,11 @@ required-features = ["integration"]
 [[test]]
 name = "task_e_watch_unit_usage"
 path = "tests/task_e_watch_unit_usage.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "task_e_watch_throughput"
+path = "tests/task_e_watch_throughput.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -107,18 +122,15 @@ name = "world_round_records"
 path = "tests/world_round_records.rs"
 required-features = ["integration"]
 
-[[test]]
-name = "world_round_snapshot"
-path = "tests/world_round_snapshot.rs"
-required-features = ["integration"]
-
 [features]
-integration = ["watchdog/integration", "dep:testkit", "ctx-meter/integration", "archivist/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "czar-pass/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-check/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "idea-prompt/integration", "inbox-rules/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "refusal-watch/integration", "release/integration", "round-vm/integration", "runtime/integration", "runtime-watch/integration", "sentinel/integration", "sift/integration", "sim/integration", "skew/integration", "sop/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration"]
+integration = ["ports/integration", "watchdog/integration", "dep:testkit", "ctx-meter/integration", "archivist/integration", "batcher/integration", "batcher-cut/integration", "bead/integration", "cockpit-collect/integration", "cockpit-ops/integration", "cr/integration", "czar-pass/integration", "dwarf/integration", "filings-collect/integration", "forge/integration", "gate-check/integration", "gate-worker/integration", "gh-intake/integration", "groomer/integration", "heimdall/integration", "hel/integration", "incident/integration", "install/integration", "kit-bump/integration", "landing-pass/integration", "mail/integration", "mimir-trigger/integration", "perf-watch/integration", "queue/integration", "reclaim/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "refusal-watch/integration", "release/integration", "round-vm/integration", "runtime/integration", "runtime-watch/integration", "sentinel/integration", "sift/integration", "sim/integration", "skew/integration", "sop/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "state-store-sqlite/integration", "state-store/integration", "spira-otel/integration", "spira-submission/integration", "spira-world/integration", "store-view/integration", "testenv/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "watchd/integration", "watchtower/integration", "spira-test-id/integration", "lifecycle/integration", "margin-client/integration", "design-review/integration", "spira-pub/integration", "spira-lc/integration", "spira-sub/integration"]
 [dependencies]
+ports = { path = "../ports" }
 testkit = { path = "../testkit", optional = true }
 system-paths = { path = "../system-paths" }
-inbox-rules = { path = "../inbox-rules" }
 spira-pub = { path = "../spira-pub" }
+# The Concierge session record, which concierge.ensure observes.
+spira-sub = { path = "../spira-sub" }
 base64 = "0.22"
 sha2 = { version = "0.10", features = ["compress"] }
 install = { path = "../install" }
@@ -193,7 +205,6 @@ lifecycle = { path = "../lifecycle" }
 cockpit-collect = { path = "../cockpit-collect" }
 ctx-meter = { path = "../ctx-meter" }
 groomer = { path = "../groomer" }
-idea-prompt = { path = "../idea-prompt" }
 filings-collect = { path = "../filings-collect" }
 kit-bump = { path = "../kit-bump" }
 mimir-trigger = { path = "../mimir-trigger" }
@@ -214,8 +225,29 @@ release = { path = "../release" }
 watchdog = { path = "../watchdog" }
 lifecycle = { path = "../lifecycle" }
 state-store = { path = "../state-store" }
+spira-lc = { path = "../spira-lc" }
+
+[[test]]
+name = "batcher_image_build"
+path = "tests/batcher_image_build.rs"
+required-features = ["integration"]
 
 [[test]]
 name = "sift_reads"
 path = "tests/sift_reads.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "watch_topics"
+path = "tests/watch_topics.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "sweep_export_beads_runners"
+path = "tests/sweep_export_beads_runners.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "mail_topics"
+path = "tests/mail_topics.rs"
 required-features = ["integration"]

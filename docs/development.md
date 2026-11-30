@@ -41,11 +41,10 @@ Generic mechanism. A colleague clones this and it carries none of the operator's
 | `skew/` | is the activated release the latest published (Rust) — the hourly check that the installed release matches the most recent release tag; also the landing gate's fence against work landing in a copy nothing executes |
 | `doctor/` | read-only preflight (Rust) — every missing program, unreadable database, unmapped repository and unbuilt panel, named in one pass |
 | `census/` | the Mimir census (Rust) — failure classes ranked by frequency from the events table, with open-remedy suppression |
-| `spira/incident.sh` | turns a production event into a bead Ops can claim — systemd OnFailure, arbitrary payload, or a spool drain; deduplicates by external_ref |
+| `spira/incident.sh` | turns a production event into a bead Ops can claim — systemd OnFailure or an arbitrary payload, through one control-store row per unfiled reference; deduplicates by external_ref |
 | `spira/statutes/` | the SEED statute book, one file per statute. Statutes live in the beads KV store, which is per-installation, so a clone gets the mechanism and none of the law unless it ships as text |
 | `spira/seed.sh` | writes those statutes into a fresh database, and never over one already in force |
 | `spira/bare-main.sh` | operator tool: `check` or `apply [repo]` makes a repository's main worktree bare while its linked worktrees stay working |
-| `spira/otel-query.sh` | operator tool: `report` or `sql [hours]` — DuckDB views over the OTLP span files spira-otel writes (verb stats, large responses) |
 | `spira/round-spill-profile.sh` | operator tool: `ensure` or `status` prepares the AWS profile and tailscale key location the EC2 spill provider reads, never a credential |
 | `cockpit/` | the decisions panel (Rust) and the ops pane — how a human sees what the harness is doing and answers what it asks. Generic; it reads whatever database it is pointed at |
 | `loom/` | Loom — a Rust read endpoint over the live beads graph with a per-request budget; refuses to start without a database so it cannot silently serve another harness's graph |
@@ -215,7 +214,7 @@ shrink-only allow ledgers live beside them. By theme:
   language runtime per repository (`one-runtime`); no download-and-run installs; every
   unattended call has a deadline (`call-deadline`) and every wait is on an object, not a clock
   (`time-only-wait`); payloads go on stdin (`payload-argv-lint`); hash-ordered output is
-  sorted; tmux calls are scoped (`tmux-scope-fence`); the Concierge is signalled by inbox,
+  sorted; tmux calls are scoped (`tmux-scope-fence`); the Concierge is signalled by topics and mail,
   never keystrokes (`concierge-send-keys-fence`).
 - *Test hygiene:* tier budgets, `wall-clock-budget`, `tmp-leak`, `env-set-var-leak`,
   `chmod-exec-leak`, `testdb-mode-lint`, `plan-lint`, `plan-matrix`,

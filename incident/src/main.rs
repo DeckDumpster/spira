@@ -3,9 +3,10 @@
 //!
 //!   incident systemd <unit>           file an incident for a failed systemd user unit
 //!   incident file <title> [-|<file>]  file one from an arbitrary payload
-//!   incident alarm <title> [-|<file>]  note a detector's condition in the Concierge inbox, no bead
-//!   incident drain                    file everything the spool is holding
-//!   incident list                     open incidents
+//!   incident alarm <title> [-|<file>]  publish a detector's condition, no bead
+//!   incident alarm --clear <reference>  the condition ended: clear its retained `alarm/<reference>`
+//!   incident retry [<reference>]      make refused and unread rows pending again
+//!   incident list                     open incidents, then the unfiled rows
 //!   incident settle                   close incidents whose fixes landed and whose detector is quiet
 //!   incident collapse <dup> --of <keep>  mark <dup> a duplicate of <keep> and label it for the meter
 //!   incident alarms-pass [--no-fallback]  the alarms component's minute pass
@@ -22,57 +23,56 @@ extern crate spira_test_id;
 use std::io::Read;
 use std::process::ExitCode;
 
-use inbox_rules::Sink;
+use spira_pub::report::Reporter;
+use incident::alarm::Raised;
 use incident::ports::{Bd, Clock, Mailer};
 use incident::real::{RealBd, RealClock, RealMailer};
 use incident::intake::*;
 use incident::run;
 
 fn cmd_alarm(env: &Env, bd: Option<&dyn Bd>, mailer: &dyn Mailer, clock: &dyn Clock, title: &str) -> ExitCode {
-    let reference = env.repo_override_ref().unwrap_or_else(|| format!("incident:{title}"));
-    let sink = match Sink::configured("incident") {
-        Ok(sink) => sink,
+    let mut body = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut body);
+    match incident::alarm::raise(env, &Reporter::new("incident"), bd, mailer, clock, title, &body) {
+        Ok(raised) => {
+            println!("{}", match raised {
+                Raised::Noted => "noted",
+                Raised::Deduped => "deduped",
+            });
+            ExitCode::SUCCESS
+        }
         Err(e) => {
-            eprintln!("incident: {e} — refusing");
-            return ExitCode::FAILURE;
+            eprintln!("incident: {e}");
+            ExitCode::FAILURE
         }
-    };
-    let state_path = env.spira_run_path("incident-alarms.tsv");
-    let was_due = std::cell::Cell::new(false);
-    let noted = with_incident_lock(&env.lock_path, env.lock_wait_s, || {
-        let noted = incident::alarm::note(&sink, &state_path, &reference, title);
-        was_due.set(!matches!(noted, Ok(false)));
-        noted.map_err(|e| eprintln!("incident: {e}")).is_ok()
-    });
-    if was_due.get() || noted.is_none() {
-        let outcome = match noted {
-            Some(true) => tsd::alarm::Outcome::Delivered { id: format!("inbox:{reference}") },
-            Some(false) => tsd::alarm::Outcome::Failed { reason: format!("the note was not written to {}", sink.inbox.display()) },
-            None => tsd::alarm::Outcome::Failed { reason: "another intake held the lock".into() },
-        };
-        let message = matches!(outcome, tsd::alarm::Outcome::Failed { .. }).then(|| note_of(title, incident::alarm::line(title, &reference).as_bytes()));
-        record_attempt(env, "incident-alarm", "alarm", &reference, outcome, message);
-    }
-    if noted == Some(true) {
-        if let (true, Some(bd), Some(_)) = (was_due.get(), bd, env.db.as_deref()) {
-            let mut body = Vec::new();
-            let _ = std::io::stdin().read_to_end(&mut body);
-            own_alarm(env, bd, mailer, clock, title, &reference, &body);
-        }
-        println!("{}", if was_due.get() { "noted" } else { "deduped" });
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
     }
 }
 
-fn cmd_drain(env: &Env, bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock) -> ExitCode {
-    let (n, stuck) = drain_spool(env, bd, mailer, clock);
-    println!("{}", drain_report(n, stuck));
-    if stuck == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+/// `incident alarm --clear <reference>`: the detector saw its condition end.
+fn cmd_alarm_clear(env: &Env, reference: &str) -> ExitCode {
+    match incident::alarm::clear_held(env, &Reporter::new("incident"), reference) {
+        Ok(()) => {
+            println!("cleared");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("incident: alarm --clear: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_retry(bd: &dyn Bd, reference: Option<&str>) -> ExitCode {
+    let key = reference.map(spira_store::incident::key);
+    match bd.incident_rows().retry(key.as_deref()) {
+        Ok(n) => {
+            println!("retried {n}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("incident: retry: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -80,7 +80,7 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
     if env.db.is_none() {
         return require_db(env);
     }
-    let rows = match bd.list_beads(incident::decide::Scope::Unfinished, Some(&env.labels), None) {
+    let rows = match bd.list_beads(incident::decide::Scope::Unfinished, Some(&env.labels), None, None) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("incident: list: {e}");
@@ -92,25 +92,32 @@ fn cmd_list(env: &Env, bd: &incident::real::RealBd) -> ExitCode {
         let title = bead.get("title").and_then(|t| t.as_str()).unwrap_or("");
         println!("{} P{priority} {title}", row.id);
     }
-    let spooled = std::fs::read_dir(&env.spool_dir).into_iter().flatten().flatten().filter(|e| e.path().extension().map(|x| x != "bad").unwrap_or(true)).count();
-    if spooled > 0 {
-        println!("\n{spooled} event(s) still in the spool — run: incident drain");
+    match bd.incident_rows().list() {
+        Ok(unfiled) => {
+            for (_, r) in unfiled {
+                println!("unfiled {} ({} event(s)) {} {}", r.payload.reference, r.events, r.standing(), r.payload.title);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("incident: list: the unfiled rows: {e}");
+            ExitCode::FAILURE
+        }
     }
-    let bad = std::fs::read_dir(&env.spool_dir).into_iter().flatten().flatten().filter(|e| e.path().extension() == Some(std::ffi::OsStr::new("bad"))).count();
-    if bad > 0 {
-        println!("{bad} malformed spool entr(ies) in {}", env.spool_dir.display());
-    }
-    ExitCode::SUCCESS
 }
 
 /// Close the repo's open local-red incidents a green landing has outlived.
-fn cmd_supersede_red(env: &Env, bd: &RealBd, repo: &str, landing: &str) -> ExitCode {
-    let s = incident::supersede::RealSuperseder { bd, incident_label: env_or("SPIRA_INCIDENT_LABEL", "incident") };
+fn cmd_supersede_red(bd: &RealBd, repo: &str, landing: &str) -> ExitCode {
+    let Some(plan_label) = incident::intake::env("SPIRA_PLAN_LABEL") else {
+        eprintln!("incident supersede-red: SPIRA_PLAN_LABEL is not set — the plan lane's reds cannot be listed");
+        return ExitCode::FAILURE;
+    };
+    let s = incident::supersede::RealSuperseder { bd, labels: vec![env_or("SPIRA_INCIDENT_LABEL", "incident"), plan_label] };
     let landed_at = spira_config::vtime::now_epoch() as i64;
     match incident::supersede::supersede(&s, repo, landing, landed_at) {
         Ok(outcomes) => {
             for o in &outcomes {
-                ilog(env, &format!("supersede-red: {o:?}"));
+                ilog(&format!("supersede-red: {o:?}"));
             }
             let closed = outcomes.iter().filter(|o| matches!(o, incident::supersede::Outcome::Closed(_))).count();
             println!("closed {closed} of {}", outcomes.len());
@@ -146,11 +153,11 @@ fn cmd_settle(env: &Env, bd: &RealBd) -> ExitCode {
     };
     match incident::settle::settle(&settler) {
         Ok(outcomes) => {
-            let waiting_path = env.log_path.with_extension("settle-waiting");
+            let waiting_path = env.spira_run_path("incident.settle-waiting");
             let prev = std::fs::read_to_string(&waiting_path).unwrap_or_default();
             let (fresh, state) = incident::settle::changed_waiting(&prev, &outcomes);
             for o in fresh {
-                ilog(env, &format!("settle: {o:?}"));
+                ilog(&format!("settle: {o:?}"));
             }
             let _ = std::fs::write(&waiting_path, state);
             let closed = outcomes.iter().filter(|o| matches!(o, incident::settle::Outcome::Closed { .. })).count();
@@ -315,9 +322,16 @@ fn main() -> ExitCode {
 
     if args.first().map(String::as_str) == Some("alarm") {
         let Some(title) = args.get(1) else {
-            eprintln!("usage: incident alarm <title> [-|<file>]");
+            eprintln!("usage: incident alarm <title> [-|<file>] | incident alarm --clear <reference>");
             return ExitCode::from(2);
         };
+        if title == "--clear" {
+            let (Some(reference), None) = (args.get(2), args.get(3)) else {
+                eprintln!("usage: incident alarm --clear <reference>");
+                return ExitCode::from(2);
+            };
+            return cmd_alarm_clear(&env_cfg, reference);
+        }
         let bd = match RealBd::from_env() {
             Ok(b) => b,
             Err(e) => {
@@ -362,12 +376,7 @@ fn main() -> ExitCode {
             let src = args.get(2).map(String::as_str).unwrap_or("-");
             cmd_file(&env_cfg, &bd, &mailer, &clock, title, src)
         }
-        Some("drain") => {
-            if env_cfg.db.is_none() {
-                return require_db(&env_cfg);
-            }
-            cmd_drain(&env_cfg, &bd, &mailer, &clock)
-        }
+        Some("retry") => cmd_retry(&bd, args.get(1).map(String::as_str)),
         Some("list") => cmd_list(&env_cfg, &bd),
         Some("supersede-red") => {
             let (Some(repo), Some(landing), None) = (args.get(1), args.get(2), args.get(3)) else {
@@ -377,7 +386,7 @@ fn main() -> ExitCode {
             if env_cfg.db.is_none() {
                 return require_db(&env_cfg);
             }
-            cmd_supersede_red(&env_cfg, &bd, repo, landing)
+            cmd_supersede_red(&bd, repo, landing)
         }
         Some("settle") => {
             if env_cfg.db.is_none() {
@@ -405,7 +414,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident drain                    file everything the spool is holding\n  incident list                     open incidents\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident floor-cleared            exit 0 once the goodput rate is back at its floor\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
+            eprintln!("incident.sh — turn a production event into a bead Ops can claim\n\n  incident systemd <unit>           file an incident for a failed systemd user unit\n  incident file <title> [-|<file>]  file one from an arbitrary payload\n  incident alarm <title> [-|<file>]  note a detector's condition, no bead\n  incident alarm --clear <reference>  the condition ended\n  incident retry [<reference>]      make refused and unread rows pending again\n  incident list                     open incidents, then the unfiled rows\n  incident settle                   close incidents whose fix landed and detector is quiet\n  incident collapse <dup> --of <keep>  mark a duplicate incident\n  incident alarms-pass [--no-fallback]  the alarms component's minute pass\n  incident floor-cleared            exit 0 once the goodput rate is back at its floor\n  incident page --no-fallback --probe <mailbox> [--interval S] | --probe-health [--max-age S]");
             ExitCode::from(1)
         }
     }

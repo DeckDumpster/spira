@@ -77,3 +77,39 @@ fn a_log_entry_is_committed_with_the_page_an_earlier_run_left_dirty() {
     assert_eq!(git(&work, &["status", "--porcelain"]), "");
     assert!(git(&work, &["ls-files"]).contains("wiki/notes/orphan.md"));
 }
+
+const UNTOUCHED: testkit::IndexTouch = testkit::IndexTouch { took_lock: false, rewrote_index: false };
+const TOUCHED: testkit::IndexTouch = testkit::IndexTouch { took_lock: true, rewrote_index: true };
+
+#[test_id(trkjqln)]
+#[test]
+fn the_snapshot_of_a_stale_brain_neither_takes_the_index_lock_nor_rewrites_the_index() {
+    let (_remote, work) = brain("snapshot-lock");
+    std::fs::write(work.join("wiki/notes/new-page.md"), "page\n").unwrap();
+    let control = testkit::index_touch_by(&work, "wiki/notes/seed.md", || {
+        git(&work, &["status", "--porcelain"]);
+    });
+    assert_eq!(control, TOUCHED, "the probe must see a plain status take the lock");
+
+    let read = testkit::index_touch_by(&work, "wiki/notes/seed.md", || {
+        let snap = archivist::brain::snapshot(&work).unwrap();
+        assert!(snap.contains_key("wiki/notes/new-page.md"), "{snap:?}");
+    });
+    assert_eq!(read, UNTOUCHED);
+}
+
+#[test_id(t2xauq4)]
+#[test]
+fn reading_a_stale_logs_announcements_neither_takes_the_index_lock_nor_rewrites_the_index() {
+    let (_remote, work) = brain("announced-lock");
+    let control = testkit::index_touch_by(&work, "log.md", || {
+        git(&work, &["diff", "HEAD", "-U0", "--", "log.md"]);
+    });
+    assert_eq!(control, TOUCHED, "the probe must see a plain diff take the lock");
+
+    let read = testkit::index_touch_by(&work, "log.md", || {
+        let all = archivist::brain::with_announced(&work, vec!["log.md".into()], &Default::default());
+        assert_eq!(all, ["log.md"]);
+    });
+    assert_eq!(read, UNTOUCHED);
+}

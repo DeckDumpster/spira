@@ -189,6 +189,39 @@ pub fn write(tree: &Path, plan: &Plan) -> Result<Vec<PathBuf>, String> {
     Ok(done)
 }
 
+/// A plain ref has nix read a git tree's tracked files only; `path:` copies it all, ignored sockets
+/// included. Absolute, because nix reads a bare relative name as a registry id.
+fn flake_ref(into: &Path, git_tree: bool) -> Result<String, String> {
+    if !git_tree {
+        return Ok(format!("path:{}", into.display()));
+    }
+    std::path::absolute(into).map(|p| p.display().to_string()).map_err(|e| format!("{}: {e}", into.display()))
+}
+
+/// Locks `into`'s flake when it has no lock, and marks what was written intent-to-add: in a git tree
+/// before the lock, which sees only tracked files (nix adds its own lock file). `git` runs in `into`.
+pub fn lock(into: &Path, written: &mut Vec<PathBuf>, git: &dyn Fn(&[&str]) -> Option<String>, nix_lock: &dyn Fn(&str) -> Result<(), String>, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let git_tree = git(&["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+    if git_tree {
+        add_intent(into, written, git, say);
+    }
+    if !into.join("flake.lock").exists() && into.join("flake.nix").exists() {
+        nix_lock(&flake_ref(into, git_tree)?)?;
+        written.push(into.join("flake.lock"));
+    }
+    if !git_tree {
+        add_intent(into, written, git, say);
+    }
+    Ok(())
+}
+
+fn add_intent(into: &Path, written: &[PathBuf], git: &dyn Fn(&[&str]) -> Option<String>, say: &mut dyn FnMut(String)) {
+    let rels: Vec<String> = written.iter().filter_map(|w| w.strip_prefix(into).ok().map(|r| r.display().to_string())).collect();
+    if !rels.is_empty() && git(&["add", "-N", "--"].iter().copied().chain(rels.iter().map(String::as_str)).collect::<Vec<_>>()).is_none() {
+        say(format!("git add -N failed; nix reads only tracked files, so run `git add -N {}` before `check`", rels.join(" ")));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +362,49 @@ mod tests {
     fn a_bad_python_pin_is_refused() {
         assert!(python_attr("system").is_err());
         assert_eq!(python_attr("3.12.4\n").unwrap(), "312");
+    }
+
+    /// Runs the lock step over a written `flake.nix`, with git answering as a worktree or not:
+    /// the git and nix calls in order, and what was said.
+    fn lock_calls(into: &Path, git_tree: bool) -> (Vec<String>, Vec<String>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let git = |args: &[&str]| {
+            calls.borrow_mut().push(format!("git {}", args.join(" ")));
+            git_tree.then(|| "true".to_string())
+        };
+        let nix_lock = |flake: &str| {
+            calls.borrow_mut().push(format!("nix flake lock {flake}"));
+            Ok(())
+        };
+        let mut written = vec![into.join("flake.nix")];
+        let mut said = Vec::new();
+        lock(into, &mut written, &git, &nix_lock, &mut |l| said.push(l)).unwrap();
+        assert_eq!(written, [into.join("flake.nix"), into.join("flake.lock")]);
+        (calls.into_inner(), said)
+    }
+
+    #[test_id(tlbyrrg)]
+    #[test]
+    fn a_git_worktree_is_added_to_before_it_is_locked_through_git_so_ignored_files_are_not_read() {
+        let d = tree_with(&[("flake.nix", "")]);
+        let (calls, said) = lock_calls(&d, true);
+        assert_eq!(calls, ["git rev-parse --is-inside-work-tree".to_string(), "git add -N -- flake.nix".into(), format!("nix flake lock {}", d.display())]);
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    #[test_id(tcf3e4y)]
+    #[test]
+    fn a_directory_outside_git_is_locked_by_path_and_told_to_add_what_was_written() {
+        let d = tree_with(&[("flake.nix", "")]);
+        let (calls, said) = lock_calls(&d, false);
+        assert_eq!(calls, ["git rev-parse --is-inside-work-tree".to_string(), format!("nix flake lock path:{}", d.display()), "git add -N -- flake.nix flake.lock".into()]);
+        assert_eq!(said, ["git add -N failed; nix reads only tracked files, so run `git add -N flake.nix flake.lock` before `check`"]);
+    }
+
+    #[test_id(tz2gebl)]
+    #[test]
+    fn a_relative_git_target_is_locked_by_an_absolute_ref_never_a_registry_name() {
+        let into = Path::new("some-worktree");
+        assert_eq!(flake_ref(into, true).unwrap(), std::env::current_dir().unwrap().join(into).display().to_string());
     }
 }

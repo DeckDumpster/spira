@@ -1,4 +1,4 @@
-//! A fixture OTLP metrics sink for tests: accepts pushes on a local port and decodes them.
+//! Fixture OTLP receivers for tests: they accept pushes on a local port and decode them.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -6,10 +6,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use opentelemetry_proto::tonic::logs::v1::LogRecord;
+use opentelemetry_proto::tonic::trace::v1::Span;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use opentelemetry_proto::tonic::metrics::v1::{metric::Data, number_data_point::Value as Num};
 use prost::Message;
+
+use crate::logs::Attr;
 
 /// One data point as received.
 #[derive(Debug, Clone, PartialEq)]
@@ -150,8 +156,9 @@ fn flatten(req: &ExportMetricsServiceRequest) -> Vec<Seen> {
 pub struct FakeStore {
     addr: String,
     samples: Arc<Mutex<Vec<Stored>>>,
-    exports: Arc<std::sync::atomic::AtomicUsize>,
+    export_starts: Arc<Mutex<Vec<i64>>>,
     stop: Arc<AtomicBool>,
+    server: Option<std::thread::JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,9 +178,9 @@ impl FakeStore {
         l.set_nonblocking(true).unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let (samples, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
-        let exports = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (s2, st2, e2) = (samples.clone(), stop.clone(), exports.clone());
-        std::thread::spawn(move || {
+        let export_starts = Arc::new(Mutex::new(Vec::new()));
+        let (s2, st2, e2) = (samples.clone(), stop.clone(), export_starts.clone());
+        let server = std::thread::spawn(move || {
             while !st2.load(Ordering::Relaxed) {
                 let Ok((mut c, _)) = l.accept() else {
                     std::thread::sleep(Duration::from_millis(5));
@@ -185,7 +192,7 @@ impl FakeStore {
                 let _ = c.write_all(&reply);
             }
         });
-        FakeStore { addr, samples, exports, stop }
+        FakeStore { addr, samples, export_starts, stop, server: Some(server) }
     }
 
     pub fn addr(&self) -> &str {
@@ -203,13 +210,22 @@ impl FakeStore {
 
     /// How many export (read) requests it has answered.
     pub fn export_requests(&self) -> usize {
-        self.exports.load(Ordering::SeqCst)
+        self.export_starts.lock().unwrap().len()
+    }
+
+    /// The `start` (unix seconds) of each export request answered, in order.
+    pub fn export_starts(&self) -> Vec<i64> {
+        self.export_starts.lock().unwrap().clone()
     }
 }
 
 impl Drop for FakeStore {
+    /// Returns once the port is closed, so [`FakeStore::start_on`] can take it again.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
     }
 }
 
@@ -231,7 +247,7 @@ fn read_http(c: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
     }
 }
 
-fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, exports: &std::sync::atomic::AtomicUsize) -> Vec<u8> {
+fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, export_starts: &Mutex<Vec<i64>>) -> Vec<u8> {
     let Some((head, body)) = read_http(c) else { return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec() };
     let line = head.lines().next().unwrap_or("");
     if line.starts_with("POST ") {
@@ -250,7 +266,6 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, exports:
     if path != "/api/v1/export" { // not a path: VictoriaMetrics export route
         return b"HTTP/1.0 404 Not Found\r\n\r\n".to_vec();
     }
-    exports.fetch_add(1, Ordering::SeqCst);
     let mut matchers = Vec::new();
     let mut start = 0i64;
     let mut end = i64::MAX / 1000;
@@ -263,6 +278,7 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, exports:
             _ => {}
         }
     }
+    export_starts.lock().unwrap().push(start);
     let held = samples.lock().unwrap();
     let mut series: std::collections::BTreeMap<std::collections::BTreeMap<String, String>, Vec<(i64, f64)>> = Default::default();
     for s in held.iter().filter(|s| s.ms >= start * 1000 && s.ms <= end * 1000 && matchers.iter().any(|m| m.iter().all(|c| c.accepts(&s.labels)))) {
@@ -378,5 +394,199 @@ mod selector_tests {
         let got: Vec<_> = c.iter().map(|c| (c.label.as_str(), c.want.as_str())).collect();
         assert_eq!(got, vec![("__name__", "spira_tsd_value"), ("tsd_family", "bead-stage")]);
         assert_eq!(parse_selector("{a=\"x\"}").len(), 1);
+    }
+}
+
+/// One POST as the fixture Collector received it.
+#[derive(Debug, Clone)]
+pub struct Post {
+    pub path: String,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Held {
+    posts: Vec<Post>,
+    conns: Vec<std::net::TcpStream>,
+    hanging: bool,
+}
+
+type OnPost = Box<dyn Fn(&Post) + Send>;
+
+/// One log record's body and its scalar and string-array attributes, as the fixture Collector received it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub service: String,
+    pub body: String,
+    pub attrs: Vec<(String, Attr)>,
+}
+
+impl Event {
+    pub fn attr(&self, key: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+}
+
+/// The scalar attribute types only: an array value is left out.
+fn scalar(v: &Value) -> Option<Attr> {
+    match v {
+        Value::StringValue(s) => Some(Attr::Str(s.clone())),
+        Value::IntValue(i) => Some(Attr::Int(*i)),
+        Value::DoubleValue(f) => Some(Attr::Float(*f)),
+        Value::BoolValue(b) => Some(Attr::Bool(*b)),
+        Value::ArrayValue(a) => a
+            .values
+            .iter()
+            .map(|v| match &v.value {
+                Some(Value::StringValue(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Attr::Strs),
+        _ => None,
+    }
+}
+
+/// A stand-in for the OpenTelemetry Collector's OTLP/HTTP receiver: records every POST and
+/// answers 200, or, while hanging, holds the connection unanswered until [`Collector::release`].
+pub struct Collector {
+    addr: String,
+    held: Arc<(Mutex<Held>, std::sync::Condvar)>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Collector {
+    pub fn start() -> Collector {
+        Self::with(false, Box::new(|_| {}))
+    }
+
+    /// Accepts and reads every request and answers none.
+    pub fn hanging() -> Collector {
+        Self::with(true, Box::new(|_| {}))
+    }
+
+    /// As `start`, running `on_post` on each request before it is answered.
+    pub fn start_then(on_post: impl Fn(&Post) + Send + 'static) -> Collector {
+        Self::with(false, Box::new(on_post))
+    }
+
+    fn with(hanging: bool, on_post: OnPost) -> Collector {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let held = Arc::new((Mutex::new(Held { hanging, ..Held::default() }), std::sync::Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (h, st) = (held.clone(), stop.clone());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                if st.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut c) = c else { continue };
+                c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let Some((head, body)) = read_http(&mut c) else { continue };
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let content_type = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-type: ").map(str::to_string)).unwrap_or_default();
+                let post = Post { path, content_type, body };
+                on_post(&post);
+                let mut g = h.0.lock().unwrap();
+                g.posts.push(post);
+                if g.hanging {
+                    g.conns.push(c);
+                } else {
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                }
+                h.1.notify_all();
+            }
+        });
+        Collector { addr, held, stop }
+    }
+
+    /// `host:port`.
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    /// Answers every held request and every later one.
+    pub fn release(&self) {
+        let mut g = self.held.0.lock().unwrap();
+        g.hanging = false;
+        for mut c in g.conns.drain(..) {
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    }
+
+    pub fn posts(&self) -> Vec<Post> {
+        self.held.0.lock().unwrap().posts.clone()
+    }
+
+    /// Blocks until `done` holds of the posts received, or `cap` passes; whether it held.
+    pub fn wait_until(&self, done: impl Fn(&[Post]) -> bool, cap: Duration) -> bool {
+        let g = self.held.0.lock().unwrap();
+        let (g, _) = self.held.1.wait_timeout_while(g, cap, |g| !done(&g.posts)).unwrap();
+        done(&g.posts)
+    }
+
+    /// Every span received on `/v1/traces`, in order.
+    pub fn spans(&self) -> Vec<Span> {
+        spans_in(&self.posts())
+    }
+
+    /// Every span received, in the OTLP JSON shape.
+    pub fn spans_json(&self) -> Vec<serde_json::Value> {
+        self.spans().iter().map(|s| serde_json::to_value(s).unwrap()).collect()
+    }
+
+    /// [`Collector::log_records`] as bodies and attributes.
+    pub fn events(&self) -> Vec<Event> {
+        let value = |v: Option<opentelemetry_proto::tonic::common::v1::AnyValue>| v.and_then(|v| v.value);
+        self.log_records()
+            .into_iter()
+            .map(|(service, r)| Event {
+                service,
+                body: match value(r.body) {
+                    Some(Value::StringValue(s)) => s,
+                    _ => String::new(),
+                },
+                attrs: r.attributes.into_iter().filter_map(|kv| Some((kv.key, scalar(&value(kv.value)?)?))).collect(),
+            })
+            .collect()
+    }
+
+    /// Every log record received on `/v1/logs`, with its resource's `service.name`.
+    pub fn log_records(&self) -> Vec<(String, LogRecord)> {
+        self.posts()
+            .iter()
+            .filter(|p| p.path == "/v1/logs") // not a path: OTLP URL path
+            .flat_map(|p| ExportLogsServiceRequest::decode(p.body.as_slice()).unwrap().resource_logs)
+            .flat_map(|r| {
+                let service = r.resource.iter().flat_map(|x| &x.attributes).find(|a| a.key == "service.name").and_then(|a| match a.value.as_ref()?.value.as_ref()? {
+                    Value::StringValue(s) => Some(s.clone()),
+                    _ => None,
+                });
+                r.scope_logs.into_iter().flat_map(|s| s.log_records).map(move |rec| (service.clone().unwrap_or_default(), rec))
+            })
+            .collect()
+    }
+}
+
+/// The spans carried by the `/v1/traces` posts among `posts`.
+pub fn spans_in(posts: &[Post]) -> Vec<Span> {
+    posts
+        .iter()
+        .filter(|p| p.path == "/v1/traces") // not a path: OTLP URL path
+        .flat_map(|p| ExportTraceServiceRequest::decode(p.body.as_slice()).unwrap().resource_spans)
+        .flat_map(|r| r.scope_spans)
+        .flat_map(|s| s.spans)
+        .collect()
+}
+
+impl Drop for Collector {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Ok(addr) = self.addr.parse() {
+            let _ = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5));
+        }
+        self.held.0.lock().unwrap().conns.clear();
     }
 }

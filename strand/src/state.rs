@@ -98,11 +98,14 @@ pub fn mark(st: &mut State, part: &str, kind: &str, id: &str, what: Mark, now: i
     }
 }
 
+pub fn save(path: &Path, st: &State) -> std::io::Result<()> {
+    replace(path, &serde_json::to_string(st).map_err(std::io::Error::other)?)
+}
+
 /// Atomic replace through a unique temp file in the same directory — a fixed temp name
 /// shared by concurrent writers could promote the other writer's half-written file.
-pub fn save(path: &Path, st: &State) -> std::io::Result<()> {
+pub fn replace(path: &Path, body: &str) -> std::io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let body = serde_json::to_string(st).map_err(std::io::Error::other)?;
     let mut n = 0u32;
     let tmp: PathBuf = loop {
         let cand = dir.join(format!(".strands-{}-{}.tmp", std::process::id(), n));

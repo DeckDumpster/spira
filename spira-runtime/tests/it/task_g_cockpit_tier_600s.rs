@@ -38,6 +38,7 @@ fn snap(drift: &str) -> Snapshot {
     let frag = |kv: &[(&str, &str)]| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
     Snapshot {
         supervised: true,
+        unpublished: false,
         fragments: [
             ("cockpit.livelock".to_string(), frag(&[("SP_LIVELOCK", "0"), ("SP_INVALID_CLOSED", "0"), ("SP_UNFILED_FOLLOW", "0")])),
             ("cockpit.drift".to_string(), frag(&[("SP_CHECKOUT_DRIFT", drift), ("SP_UNIT_DRIFT", "clean")])),
@@ -179,5 +180,16 @@ fn a_boot_does_not_refresh_a_snapshot_no_newer_than_the_last_read() {
 fn the_tier_pins_the_keys_the_in_process_token_reader_reads() {
     for key in ["SPIRA_RUN", "SPIRA_TOKEN_PROJECTS", "SPIRA_TOKEN_WINDOW_H"] {
         assert!(KEYS.contains(&key), "{key} is read by core_detail's token section");
+    }
+}
+
+#[test_id(tr07nf5)]
+#[test]
+fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
+    let s = spira_runtime::fixture::fixture();
+    let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
+    assert!(wake.polls, "its cadence stands for the clock-driven fields");
+    for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark"] {
+        assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
     }
 }

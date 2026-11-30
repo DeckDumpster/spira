@@ -15,10 +15,13 @@
 //! answered here too, their bd half included; a verb neither serves is refused, never handed on.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
+
+use spira_pub::link::poll_readable;
 
 use crate::callers::Answer;
 
@@ -48,6 +51,44 @@ fn ledger_ttl_from(read: impl FnOnce(&str) -> Result<String, String>) -> Result<
         .map_err(|e| format!("spira.lc_request_ledger_secs: {e}"))
 }
 
+const COLLECTOR_KEY: &str = "SPIRA_OTEL_COLLECTOR_ENDPOINT";
+
+fn collector_endpoint(read: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+    let value = read(COLLECTOR_KEY).map_err(|e| format!("spira.otel_collector_endpoint: {e}"))?;
+    if value.trim().is_empty() {
+        return Err("spira.otel_collector_endpoint is empty: request spans have nowhere to go".to_string());
+    }
+    Ok(value)
+}
+
+#[derive(Default)]
+struct MetricsPushed {
+    counts: std::collections::BTreeMap<crate::slow::Key, crate::slow::Counts>,
+    reads: std::collections::BTreeMap<String, crate::slow::ReadCounts>,
+    followups: crate::followups::Pushed,
+    children: u64,
+    overflow: u64,
+}
+
+/// One push of everything the metrics thread reports.
+fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut MetricsPushed) {
+    crate::slow::push_counts(metrics, &mut pushed.counts);
+    crate::slow::push_reads(metrics, &mut pushed.reads);
+    crate::slow::push_gate_waits(metrics);
+    crate::slow::push_children_started(metrics, &mut pushed.children);
+    crate::slow::push_spans_dropped(metrics);
+    crate::disk::push_overflow(metrics, &mut pushed.overflow);
+    crate::followups::push(metrics, &mut pushed.followups);
+    if let Some(Ok(store)) = crate::control::served::configured() {
+        match crate::store_gauges::file_series(store.contract().backend(), SystemTime::now()) {
+            Ok(series) => crate::slow::hold_gauges(series),
+            Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
+        }
+    }
+    crate::slow::push_held(metrics);
+    crate::slow::push_rss(metrics);
+}
+
 const DEADLINE_KEY: &str = "SPIRA_LC_REQUEST_DEADLINE_MS";
 /// The receiver stops 3 s after receiving (law-calls-have-deadlines); no configured deadline may exceed it.
 /// `spira/testlib/complete.toml` carries it for every test-started serve; `a_test_started_serve_runs_under_the_ceiling_the_complete_fixture_carries` pins the two together.
@@ -66,6 +107,15 @@ pub(crate) fn deadlines_from(read: impl Fn(&str) -> Result<String, String>) -> R
         return Err(format!("spira.lc_request_deadline_ms: {default} is outside 1..=3000 ms"));
     }
     Ok(Deadlines { default: Duration::from_millis(default) })
+}
+
+/// The deadlines serve pinned at start. A process that runs a composed verb itself pinned none
+/// and lives for that one verb, so it reads the declared value.
+pub(crate) fn pinned_deadlines() -> Result<Deadlines, String> {
+    match DEADLINES.get() {
+        Some(d) => Ok(d.clone()),
+        None => deadlines_from(spira_config::process::cfg),
+    }
 }
 
 enum Entry {
@@ -133,20 +183,26 @@ impl Ledger {
     }
 
     /// The answer to the request `id`: the recorded one, the in-flight one's once it ends, or
-    /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is a
-    /// `None` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
-    fn answer_in_time(&self, id: &str, wait: Duration, work: impl FnOnce() -> Answer + Send + 'static) -> Option<Answer> {
+    /// `work`'s own, run at most once however many sends arrive. No answer within `wait` is an
+    /// `Err` (the caller makes the deadline answer), and a worker still running keeps its slot until it has a real one.
+    fn answer_in_time(&self, id: &str, wait: Duration, work: impl FnOnce() -> Answer + Send + 'static) -> Result<Answer, NoAnswer> {
         let end = Instant::now() + wait;
         let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let ttl = self.0.ttl;
             slots.retain(|_, s| !matches!(s, Entry::Done(_, at) if at.elapsed() >= ttl));
             match slots.get(id) {
-                Some(Entry::Done(ans, _)) => return Some(Answer { owed: Box::new([]), cert_log: None, ..ans.clone() }),
+                Some(Entry::Done(ans, _)) => {
+                    let ans = Answer { owed: Box::new([]), cert_log: None, ..ans.clone() };
+                    if ans.rejudge {
+                        slots.remove(id);
+                    }
+                    return Ok(ans);
+                }
                 Some(Entry::InFlight) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return None;
+                        return Err(NoAnswer::Timeout);
                     }
                     slots = self.0.changed.wait_timeout(slots, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
@@ -156,11 +212,18 @@ impl Ledger {
         slots.insert(id.to_string(), Entry::InFlight);
         drop(slots);
         let mut settle = Settle { ledger: self.clone(), id: id.to_string(), recorded: false };
-        within(wait, move || {
+        let answer = within(wait, move || {
             let ans = work();
             settle.record(&ans);
             ans
-        })
+        });
+        if answer.as_ref().is_ok_and(|a| a.rejudge) {
+            let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(slots.get(id), Some(Entry::Done(a, _)) if a.rejudge) {
+                slots.remove(id);
+            }
+        }
+        answer
     }
 }
 
@@ -267,15 +330,9 @@ pub fn run(args: &[String]) -> i32 {
 
     crate::disk::install(crate::disk::LogWriter::new(std::sync::Arc::new(ports::RealFs), runtime::offload::Pool::global()));
     let mut startup = Startup::begin();
-    let spans = spira_config::process::cfg("SPIRA_RUN").and_then(|run| {
-        let keep = spira_config::process::cfg_parse::<u32>("SPIRA_OTEL_KEEP_DAYS")?;
-        let day_max_mb = spira_config::process::cfg_parse::<u32>("SPIRA_OTEL_DAY_MAX_MB")?;
-        Ok((run, keep, day_max_mb))
-    });
-    match spans {
-        Ok((run, keep, day_max_mb)) => {
-            let sink = spira_otel::Sink::buffered_on(crate::disk::fs(), spira_otel::dir_of(std::path::Path::new(&run)), "spira-lc", keep, u64::from(day_max_mb) << 20);
-            let _ = SPANS.set(sink);
+    match collector_endpoint(spira_config::process::cfg) {
+        Ok(endpoint) => {
+            let _ = SPANS.set(spira_otel::Sink::buffered(&endpoint, "spira-lc"));
         }
         Err(e) => {
             eprintln!("spira-lc serve: {e}");
@@ -312,6 +369,12 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     startup.mark("config");
+
+    // Before the store opens: this process's writes stamp in-process, and its drains run off its commits.
+    crate::plan::serve_here();
+
+    // This thread opens the store and runs startup's store work: its writer holds are named.
+    let _holder = state_store::phases::holder_scoped("serve-main", crate::slow::SERVER_CALLER);
 
     // With SPIRA_LC_STORE_PATH set the control store is opened here, once, so a store that
     // cannot be opened stops the service instead of failing every request it would serve.
@@ -355,10 +418,16 @@ pub fn run(args: &[String]) -> i32 {
     startup.mark("shipper");
     if let Some(store) = &control {
         crate::control::bridge::serve(store);
+        crate::control::topic_tap::serve(store);
     }
 
-    stop_on_sigterm();
-    crate::plan::serve_here();
+    let stop = match stop_on_sigterm() {
+        Ok(stop) => stop,
+        Err(e) => {
+            eprintln!("spira-lc serve: cannot make the stop signal: {e}");
+            return 2;
+        }
+    };
     crate::settle::install();
     startup.mark("plan");
     match crate::plan::read_watermark() {
@@ -384,13 +453,17 @@ pub fn run(args: &[String]) -> i32 {
         if let Some(mut shipping) = shipping {
             let snapshotter = shipping.snapshotter.clone();
             let every = shipping.every;
-            std::thread::spawn(move || loop {
-                if let Err(e) = snapshotter.step() {
-                    eprintln!("spira-lc serve: snapshot: {e}");
+            std::thread::spawn(move || {
+                let _holder = state_store::phases::holder_scoped("snapshot", crate::slow::SERVER_CALLER);
+                loop {
+                    if let Err(e) = snapshotter.step() {
+                        eprintln!("spira-lc serve: snapshot: {e}");
+                    }
+                    std::thread::sleep(every);
                 }
-                std::thread::sleep(every);
             });
             std::thread::spawn(move || {
+                let _holder = state_store::phases::holder_scoped("durability", crate::slow::SERVER_CALLER);
                 let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
                 let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
                 loop {
@@ -402,27 +475,10 @@ pub fn run(args: &[String]) -> i32 {
         std::thread::spawn(|| {
             let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
             let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
-            let mut pushed = Default::default();
-            let mut pushed_reads = Default::default();
-            let mut pushed_followups = Default::default();
-            let mut pushed_children = 0;
-            let mut pushed_overflow = 0;
+            let mut pushed = MetricsPushed::default();
             loop {
                 std::thread::sleep(crate::slow::METRICS_EVERY);
-                crate::slow::push_counts(&metrics, &mut pushed);
-                crate::slow::push_reads(&metrics, &mut pushed_reads);
-                crate::slow::push_gate_waits(&metrics);
-                crate::slow::push_children_started(&metrics, &mut pushed_children);
-                crate::disk::push_overflow(&metrics, &mut pushed_overflow);
-                crate::followups::push(&metrics, &mut pushed_followups);
-                if let Some(Ok(store)) = crate::control::served::configured() {
-                    match crate::store_gauges::file_series(store.contract().backend(), SystemTime::now()) {
-                        Ok(series) => crate::slow::hold_gauges(series),
-                        Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
-                    }
-                }
-                crate::slow::push_held(&metrics);
-                crate::slow::push_rss(&metrics);
+                metrics_pass(&metrics, &mut pushed);
             }
         });
         if let Some(store) = control {
@@ -520,10 +576,11 @@ pub fn run(args: &[String]) -> i32 {
         let flights = flights.clone();
         let spawned = std::thread::Builder::new().name("lc-accept".into()).spawn(move || {
             let _ = running.send(());
-            std::thread::scope(|scope| {
-                accept_until_stopped(&listener, &socket_path, scope, &STOPPING, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+            accept_then_report(stop, done, || {
+                std::thread::scope(|scope| {
+                    accept_until_stopped(&listener, &socket_path, scope, stop, |stream| flights.serve(stream, |stream| handle(stream, Instant::now())))
+                });
             });
-            let _ = done.send(());
         });
         if let Err(e) = spawned {
             eprintln!("spira-lc serve: cannot start the accept thread: {e}");
@@ -535,12 +592,17 @@ pub fn run(args: &[String]) -> i32 {
     if let Err(e) = notify_ready(std::env::var("NOTIFY_SOCKET").ok().as_deref()) {
         eprintln!("spira-lc serve: {e}");
     }
-    let (drained, answered) = drain(&flights, &STOPPING, &finished, DRAIN_BOUND);
+    let mut seen = None;
+    let (drained, answered) = drain(&flights, stop, &finished, DRAIN_BOUND, || {
+        seen = Some(Instant::now());
+        end_watches(crate::control::served::configured());
+    });
+    let took = seen.map_or(Duration::ZERO, |at| at.elapsed());
     if let Some(spans) = SPANS.get() {
         spans.flush();
     }
     crate::disk::flush();
-    eprintln!("spira-lc serve: stopped after draining {drained}, answered {answered} at the bound");
+    eprintln!("{}", stopped_line(drained, took, answered, wall_ms()));
     if let Some(t) = loop_thread {
         match t.join() {
             Ok(cut) => eprintln!("spira-lc serve: the loop stopped, answered {cut} at the bound"),
@@ -663,6 +725,7 @@ impl Startup {
             before_work: Duration::ZERO,
             answer_wait: Duration::ZERO,
             after_answer: Duration::ZERO,
+            after_steps: &[],
             cut: false,
             answered: None,
             cut_at: None,
@@ -680,6 +743,7 @@ impl Startup {
             children: 0,
             programs: &[],
             subverb: None,
+            turn_tasks: None,
         });
     }
 }
@@ -751,18 +815,39 @@ impl Flights {
     }
 }
 
+pub(crate) fn stopping_line(in_flight: usize, wall_ms: u64) -> String {
+    format!("spira-lc serve: {} stopping: {in_flight} in flight", spira_lc::sections::rfc3339(wall_ms))
+}
+
+pub(crate) fn stopped_line(drained: usize, took: Duration, answered: usize, wall_ms: u64) -> String {
+    format!("spira-lc serve: {} stopped after draining {drained} in {} ms, answered {answered} at the bound", spira_lc::sections::rfc3339(wall_ms), took.as_millis())
+}
+
+/// The drain's `on_stop`: a held watch would otherwise keep the drain for its whole wait.
+fn end_watches<B: state_store::Backend>(store: Option<Result<Arc<crate::control::store::Store<B>>, String>>) {
+    if let Some(Ok(store)) = store {
+        store.contract().close_watches();
+    }
+}
+
 /// Wait for the accept loop and its connections to finish (`finished`), but for no more than
-/// `bound` after `stopping` was seen; then answer every connection still unanswered.
-/// Returns (in flight when the stop was seen, answered at the bound).
-fn drain(flights: &Flights, stopping: &AtomicBool, finished: &std::sync::mpsc::Receiver<()>, bound: Duration) -> (usize, usize) {
+/// `bound` after the stop was seen, running `on_stop` before that wait; then answer every
+/// connection still unanswered. Returns (in flight when the stop was seen, answered at the bound).
+fn drain(flights: &Flights, stop: &Stop, finished: &std::sync::mpsc::Receiver<()>, bound: Duration, on_stop: impl FnOnce()) -> (usize, usize) {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-    while !stopping.load(Ordering::SeqCst) {
-        match finished.recv_timeout(Duration::from_millis(50)) {
-            Ok(()) | Err(Disconnected) => return (0, 0),
-            Err(Timeout) => {}
+    while !stop.stopping() {
+        // waits-on: SIGTERM or the accept thread's end; no cap, an idle server waits for ever
+        if stop.wait(Idle::Drain, None, None).woken {
+            break;
         }
     }
+    // Woken without a stop: the accept thread ended on its own.
+    if !stop.stopping() {
+        return (0, 0);
+    }
     let drained = flights.len();
+    eprintln!("{}", stopping_line(drained, wall_ms()));
+    on_stop();
     match finished.recv_timeout(bound) {
         Ok(()) | Err(Disconnected) => (drained, 0),
         Err(Timeout) => (drained, flights.refuse_unanswered()),
@@ -770,29 +855,109 @@ fn drain(flights: &Flights, stopping: &AtomicBool, finished: &std::sync::mpsc::R
 }
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
+static SIGTERM_STOP: std::sync::OnceLock<Stop<'static>> = std::sync::OnceLock::new();
+/// `SIGTERM_STOP`'s waker as a bare descriptor, which is all the signal handler may touch.
+static SIGTERM_WAKER: AtomicI32 = AtomicI32::new(-1);
 const SIGTERM: i32 = 15;
-const POLLIN: i16 = 1;
 
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
+/// Which idle wait is recorded for a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Idle {
+    Accept,
+    Drain,
+}
+
+/// Where a test is sent each idle wait and the timeout it is given.
+#[cfg(test)]
+type Waits = std::sync::Mutex<Option<mpsc::Sender<(Idle, Option<Duration>)>>>;
+
+/// A stop a thread can block on: `flag` says whether to stop, and `wake` turns readable once a
+/// byte is written to `waker` and stays so for every waiter, because nothing reads it.
+struct Stop<'a> {
+    flag: &'a AtomicBool,
+    wake: UnixStream,
+    waker: UnixStream,
+    #[cfg(test)]
+    waits: Waits,
+}
+
+impl<'a> Stop<'a> {
+    fn new(flag: &'a AtomicBool) -> std::io::Result<Self> {
+        let (wake, waker) = UnixStream::pair()?;
+        // A signal handler must never block on a full buffer.
+        waker.set_nonblocking(true)?;
+        Ok(Stop {
+            flag,
+            wake,
+            waker,
+            #[cfg(test)]
+            waits: Default::default(),
+        })
+    }
+
+    fn stopping(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// What SIGTERM does, in the same order: a waiter that is woken must find the flag set.
+    #[cfg(test)]
+    fn signal(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        wake(self.waker.as_raw_fd());
+    }
+
+    /// Blocks until the waker has been written or `also` turns readable, for at most `timeout`
+    /// (`None`: no limit). A wait a signal interrupts returns with neither.
+    fn wait(&self, _idle: Idle, also: Option<RawFd>, timeout: Option<Duration>) -> Ready {
+        #[cfg(test)]
+        if let Some(seen) = &*self.waits.lock().unwrap() {
+            let _ = seen.send((_idle, timeout));
+        }
+        let [woken, also] = poll_readable([Some(self.wake.as_raw_fd()), also], timeout).expect("spira-lc serve: poll");
+        Ready { woken, also }
+    }
+}
+
+struct Ready {
+    woken: bool,
+    also: bool,
+}
+
+/// The accept thread's body. However `accept` ends, a thread blocked on the stop is woken.
+fn accept_then_report(stop: &Stop, done: mpsc::Sender<()>, accept: impl FnOnce()) {
+    struct WakeAtEnd<'s, 'a>(&'s Stop<'a>);
+    impl Drop for WakeAtEnd<'_, '_> {
+        fn drop(&mut self) {
+            wake(self.0.waker.as_raw_fd());
+        }
+    }
+    let _end = WakeAtEnd(stop);
+    accept();
+    let _ = done.send(());
+}
+
+fn wake(waker: RawFd) {
+    // SAFETY: write(2) of one byte from a live buffer; it is async-signal-safe.
+    unsafe { libc::write(waker, [1u8].as_ptr().cast(), 1) };
 }
 
 extern "C" {
     fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
-    fn poll(fds: *mut PollFd, nfds: u64, timeout_ms: i32) -> i32;
 }
 
 extern "C" fn on_sigterm(_: i32) {
     STOPPING.store(true, Ordering::SeqCst);
+    wake(SIGTERM_WAKER.load(Ordering::SeqCst));
 }
 
 /// SIGTERM stops accepting and drains instead of killing the requests this process has taken.
-fn stop_on_sigterm() {
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+fn stop_on_sigterm() -> std::io::Result<&'static Stop<'static>> {
+    let made = Stop::new(&STOPPING)?;
+    let stop = SIGTERM_STOP.get_or_init(|| made);
+    SIGTERM_WAKER.store(stop.waker.as_raw_fd(), Ordering::SeqCst);
+    // SAFETY: the handler only touches atomics and calls write(2), both async-signal-safe.
     unsafe { signal(SIGTERM, on_sigterm) };
+    Ok(stop)
 }
 
 /// Hands each connection to an idle worker, and starts a worker only when none is idle, so a
@@ -848,13 +1013,13 @@ fn accept_until_stopped<'scope, 'env, F, R>(
     listener: &UnixListener,
     socket_path: &str,
     scope: &'scope std::thread::Scope<'scope, 'env>,
-    stopping: &AtomicBool,
+    stop: &Stop,
     serve: F,
 ) -> usize
 where
     F: Fn(UnixStream) -> R + Send + Sync + Clone + 'scope,
 {
-    accept_counting_idle(listener, socket_path, scope, stopping, serve, Arc::default())
+    accept_counting_idle(listener, socket_path, scope, stop, serve, Arc::default())
 }
 
 /// `accept_until_stopped` with the idle-worker count shared with the caller, which a test reads
@@ -863,20 +1028,17 @@ fn accept_counting_idle<'scope, 'env, F, R>(
     listener: &UnixListener,
     socket_path: &str,
     scope: &'scope std::thread::Scope<'scope, 'env>,
-    stopping: &AtomicBool,
+    stop: &Stop,
     serve: F,
     idle: Arc<AtomicUsize>,
 ) -> usize
 where
     F: Fn(UnixStream) -> R + Send + Sync + Clone + 'scope,
 {
-    use std::os::unix::io::AsRawFd;
     let mut workers = Workers::new(scope, serve, idle);
-    let mut ready = PollFd { fd: listener.as_raw_fd(), events: POLLIN, revents: 0 };
-    while !stopping.load(Ordering::SeqCst) {
-        ready.revents = 0;
-        // SAFETY: one valid pollfd for a descriptor this function borrows.
-        if unsafe { poll(&mut ready, 1, 100) } <= 0 || ready.revents & POLLIN == 0 {
+    while !stop.stopping() {
+        // waits-on: a connection or the stop; no cap, an idle server waits for ever
+        if !stop.wait(Idle::Accept, Some(listener.as_raw_fd()), None).also {
             continue;
         }
         match listener.accept() {
@@ -992,21 +1154,31 @@ fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Ins
             return;
         }
     };
-    let called = call_request(req, peer_of(&stream), door, received, accepted, Cut::Within);
+    let mut called = call_request(req, peer_of(&stream), door, received, accepted, Cut::Within);
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
+    let logged = Instant::now();
+    // Timed apart from the write: it takes the recorder's lock, which the worker also takes.
+    let read_ended = called.read_ended();
+    let checked = Instant::now();
+    let (mut replied, mut counted) = (checked, checked);
     let mut answered = Duration::ZERO;
     reply_then_settle(
         &stream,
         &called.ans,
-        called.read_ended(),
+        read_ended,
         || {
+            replied = Instant::now();
             answered = read_at.elapsed();
             count_answer(&called, answered);
+            counted = Instant::now();
         },
         &mut |id, reason| crate::reconcile_content::settle_owed(&mut crate::bd::LiveBd, id, reason),
     );
+    for (step, end) in [("rss_log", logged), ("read_ended", checked), ("reply_write", replied), ("count_answer", counted), ("settle", Instant::now())] {
+        called.step_ended(step, end);
+    }
     record_served(spans, &called, size, started, received, answered);
 }
 
@@ -1024,6 +1196,7 @@ pub(crate) fn record_unread(spans: Option<&spira_otel::Sink>, size: usize, msg: 
         before_work: Duration::ZERO,
         answer_wait: Duration::ZERO,
         after_answer: Duration::ZERO,
+        after_steps: &[],
         cut: false,
         answered: None,
         cut_at: None,
@@ -1041,6 +1214,7 @@ pub(crate) fn record_unread(spans: Option<&spira_otel::Sink>, size: usize, msg: 
         children: none.children,
         programs: &none.programs,
         subverb: None,
+        turn_tasks: None,
     };
     record_span(spans, &call);
 }
@@ -1076,8 +1250,18 @@ pub(crate) struct Called {
     argv: Vec<String>,
     task: Option<String>,
     pub(crate) cut_at: Option<Duration>,
+    /// The store phase open when the deadline passed; the worker runs on, so a later look differs.
+    cut_open: Option<&'static str>,
+    /// Every phase open then, with how long each had run: the span is written without waiting
+    /// for the worker, so a step it has not ended has no other time on it.
+    cut_steps: Vec<(&'static str, u64)>,
+    /// Who held the store's writer at a cut that was waiting for it.
+    pub(crate) cut_holder: Option<state_store::phases::WriterHold>,
     accepted: Instant,
     worked: (Instant, Instant),
+    /// Each step since the answer was in hand, with the instant it ended; a step begins where
+    /// the one before it ended, the first at `worked.1`.
+    after: Vec<(&'static str, Instant)>,
     began: Arc<std::sync::Mutex<Option<Instant>>>,
     recorder: Arc<state_store::phases::Recorder>,
 }
@@ -1094,11 +1278,25 @@ impl Called {
             argv: req.argv.clone(),
             task: req.task.clone(),
             cut_at,
+            cut_open: None,
+            cut_steps: Vec::new(),
+            cut_holder: None,
             accepted,
             worked: (now, now),
+            after: vec![("cut_bookkeeping", now)],
             began: Default::default(),
             recorder: Default::default(),
         }
+    }
+
+    pub(crate) fn step_ended(&mut self, step: &'static str, at: Instant) {
+        self.after.push((step, at));
+    }
+
+    /// A step this server does not run: it ends where it began.
+    pub(crate) fn step_skipped(&mut self, step: &'static str) {
+        let began = self.after.last().map_or(self.worked.1, |(_, end)| *end);
+        self.step_ended(step, began);
     }
 
     pub(crate) fn read_ended(&self) -> bool {
@@ -1122,6 +1320,9 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let recorder = Arc::new(state_store::phases::Recorder::default());
     let started_work = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut cut_at = None;
+    let mut cut_open = None;
+    let mut cut_steps = Vec::new();
+    let mut cut_holder = None;
     let worked;
     let ans = match crate::work::bind_peer(&req.argv, peer.uid, &map) {
         Ok(argv) => {
@@ -1133,6 +1334,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             let request_id = req.request_id;
             let req = Request { argv, stdin: req.stdin, caller: req.caller, task: None, request_id: request_id.clone() };
             let worker_rec = Arc::clone(&recorder);
+            let finished = Arc::clone(&recorder);
             let work = Arc::clone(&door.work);
             let run = move || {
                 let _tracking = state_store::phases::track_scoped(worker_rec);
@@ -1142,18 +1344,30 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
                 crate::slow::set_caller(&who);
                 let _deadline = bind_deadline(received, limit);
                 let _request = crate::control::served::client_request_scoped(request_id);
-                work(req)
+                let verb = holder_verb.clone();
+                let ans = work(req);
+                if state_store::phases::deadline_passed() {
+                    eprintln!("{}", finished_late_line(&verb, received.elapsed(), &finished.snapshot()));
+                }
+                ans
             };
             let wait = limit.saturating_sub(received.elapsed());
             let handed = Instant::now();
             let in_time = match (ledgered, cut) {
                 (Some(id), _) => door.ledger.answer_in_time(&id, wait, run),
                 (None, Cut::Within) => within(wait, run),
-                (None, Cut::ByCaller) => Some(run()),
+                (None, Cut::ByCaller) => Ok(run()),
             };
             worked = (handed, Instant::now());
-            in_time.unwrap_or_else(|| {
-                cut_at = Some(limit);
+            in_time.unwrap_or_else(|lost| {
+                cut_at = (lost == NoAnswer::Timeout).then_some(limit);
+                if cut_at.is_some() {
+                    let at_cut = recorder.snapshot();
+                    (cut_open, cut_steps) = (at_cut.open, at_cut.open_for);
+                }
+                if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
+                    cut_holder = state_store::phases::writer_holder();
+                }
                 deadline_answer()
             })
         }
@@ -1163,21 +1377,44 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
             Answer::out(code, out)
         }
     };
-    Called { ans, caller, verb, argv: argv_seen, task, cut_at, accepted, worked, began: started_work, recorder }
+    let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
+    let after = vec![("cut_bookkeeping", bookkept)];
+    Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, after, began: started_work, recorder, cut_steps }
+}
+
+/// The whole of a request that outlived its deadline: its span was written before it ended.
+fn finished_late_line(verb: &str, took: Duration, store: &state_store::phases::Snapshot) -> String {
+    let phases: Vec<String> = store.phases.iter().map(|(name, us)| format!(" {name}_us={us}")).collect();
+    format!("spira-lc serve: {verb} finished {} ms after receipt, past its deadline:{}", took.as_millis(), phases.concat())
 }
 
 /// The slow-call counters for an answer that went out `answered` after its request was read.
 pub(crate) fn count_answer(called: &Called, answered: Duration) {
     let method = called.method();
-    let measured = if called.verb == "ops-view" { method.as_str() } else { called.verb.as_str() };
-    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children);
+    let measured = crate::slow::measured_of(&called.verb, &method);
+    let subcommand = logged_subcommand(&called.argv);
+    let ending = crate::slow::Ending { subcommand: subcommand.as_deref(), cut: called.cut_at.is_some(), open: called.cut_open, holder: called.cut_holder.clone() };
+    crate::slow::request_done(measured, &method, &called.caller, called.task.as_deref(), answered, called.recorder.snapshot().children, ending);
     crate::slow::sample(&method, &called.caller, answered);
+}
+
+/// Each step's microseconds, as differences of offsets from `from`, so truncation never
+/// makes them add up to other than the last end's offset.
+fn tiled(from: Instant, ends: impl Iterator<Item = (&'static str, Instant)>) -> Vec<(&'static str, u64)> {
+    let mut covered = 0;
+    ends.map(|(step, end)| {
+        let upto = (end.saturating_duration_since(from).as_micros() as u64).max(covered);
+        let took = upto - covered;
+        covered = upto;
+        (step, took)
+    })
+    .collect()
 }
 
 /// The reads and followups the answer's request made, and its span.
 pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, size: usize, started: SystemTime, received: Instant, answered: Duration) {
     let method = called.method();
-    let measured = if called.verb == "ops-view" { method.as_str() } else { called.verb.as_str() };
+    let measured = crate::slow::measured_of(&called.verb, &method);
     let (caller, ans) = (&called.caller, &called.ans);
     let began = *called.began.lock().unwrap_or_else(|e| e.into_inner());
     let waited = began.unwrap_or_else(Instant::now).saturating_duration_since(called.accepted);
@@ -1190,7 +1427,11 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
     }
     crate::followups::request_done(caller, measured, store.reads_ended > 0 || store.reads_overran > 0 || store.reads_ended_by_reset > 0 || gate_wait.is_some(), ans.code);
     let (handed, returned) = called.worked;
+    let turn_tasks = crate::journal::turn_tasks(&called.argv);
+    let at_cut: Vec<(String, u64)> = called.cut_steps.iter().map(|(name, us)| (format!("{name}_at_cut"), *us)).collect();
+    let phases: Vec<(&str, u64)> = store.phases.iter().copied().chain(at_cut.iter().map(|(name, us)| (name.as_str(), *us))).collect();
     let before_span = Instant::now();
+    let after_steps = tiled(returned, called.after.iter().copied().chain([("record_prep", before_span)]));
     let call = spira_otel::Call {
         method: measured,
         caller,
@@ -1203,16 +1444,17 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
         before_work: handed.saturating_duration_since(received),
         answer_wait: returned.saturating_duration_since(handed),
         after_answer: before_span.saturating_duration_since(returned),
+        after_steps: &after_steps,
         cut: called.cut_at.is_some(),
         answered: Some(answered),
         cut_at: called.cut_at,
-        phases: &store.phases,
+        phases: &phases,
         commits_us: &store.commits_us,
         reads: store.reads,
         read_max_us: store.read_max_us,
         reads_ended: store.reads_ended,
         reads_overran: store.reads_overran,
-        open_phase: store.open,
+        open_phase: if called.cut_at.is_some() { called.cut_open } else { store.open },
         content_queries: store.content_queries,
         content_query_max_us: store.content_query_max_us,
         content_query_max_shape: &store.content_query_max_shape,
@@ -1220,6 +1462,7 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
         children: store.children,
         programs: &store.programs,
         subverb: subverb_of(&called.argv),
+        turn_tasks: turn_tasks.as_deref(),
     };
     record_span(spans, &call);
 }
@@ -1394,6 +1637,24 @@ fn subverb_of(argv: &[String]) -> Option<&str> {
     plain.then_some(word.as_str())
 }
 
+/// Which `content` or `journal` call `argv` is: its subcommand, with the second word where a
+/// `content` first word only names a group. Only words from the fixed list join it, so a bead id
+/// or a key never does.
+fn logged_subcommand(argv: &[String]) -> Option<String> {
+    match argv.first().map(String::as_str) {
+        Some("journal") => return subverb_of(argv).map(str::to_string),
+        Some("content") => {}
+        _ => return None,
+    }
+    let sub = subverb_of(argv)?;
+    let grouped = crate::content_write::names_a_group(sub);
+    let second = argv.get(2).map(String::as_str).filter(|w| grouped && matches!(*w, "add" | "check" | "clear" | "get" | "list" | "relate" | "remove" | "resolve" | "set"));
+    Some(match second {
+        Some(second) => format!("{sub}-{second}"),
+        None => sub.to_string(),
+    })
+}
+
 fn record_span(spans: Option<&spira_otel::Sink>, call: &spira_otel::Call) {
     if let Some(sink) = spans {
         sink.emit(call);
@@ -1431,8 +1692,11 @@ fn bind_deadline(received: Instant, limit: Duration) -> state_store::phases::Dea
     state_store::phases::deadline_scoped(received + limit)
 }
 
-/// `f`'s answer, or `None` once `deadline` passes; the abandoned work finishes unobserved.
-fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// Why there is no answer: `Timeout` is the deadline passing, `Disconnected` the work ending without one.
+use std::sync::mpsc::RecvTimeoutError as NoAnswer;
+
+/// `f`'s answer, or why there is none by `deadline`; abandoned work finishes unobserved.
+fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Result<T, NoAnswer> {
     let (tx, rx) = mpsc::channel();
     RUNNERS.run(Box::new(move || {
         let answer = f();
@@ -1440,7 +1704,7 @@ fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 
             let _ = tx.send(answer);
         })
     }));
-    rx.recv_timeout(deadline).ok()
+    rx.recv_timeout(deadline)
 }
 
 /// Runs the work and returns the delivery of its answer, which the runner makes only once it is idle again.

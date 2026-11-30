@@ -368,29 +368,14 @@ pub fn throttle_line(t: &Throttle) -> String {
     }
 }
 
-/// The sentinel's pass-start marker: its `state: open=<n> …` line (sp-k6m1m dropped the
-/// `goal=` field that used to lead it).
-pub const PASS_MARKER: &str = ": state: open=";
-
-/// Did the last sentinel pass skip this partition's personas ("pass budget exhausted")?
-pub fn pass_truncated(log_text: &str, runes: &[String]) -> bool {
-    let lines: Vec<&str> = log_text.lines().collect();
-    let Some(start) = lines.iter().rposition(|l| l.contains(PASS_MARKER)) else {
-        return false;
-    };
-    runes.iter().any(|f| {
-        let needle = format!("CHECK7 {f}: not evaluated");
-        lines[start..].iter().any(|l| l.contains(&needle))
-    })
-}
-
 // ------------------------------------------------------------------------------------------
 // The harness's pulse (report header)
 // ------------------------------------------------------------------------------------------
 
-/// Seconds since the scheduler's last pass, from the runtime's tick stamp; -1 when it never ran.
-pub fn last_pass_age(cfg: &Config) -> i64 {
-    cfg.run.as_deref().and_then(|r| spira_config::ticked::quiet_secs(r, "sentinel-pass")).map_or(-1, |s| s as i64)
+/// Seconds since the sentinel pass last observed, by a `scheduler status` reply; -1 when it
+/// never has or there was no reply.
+pub fn last_pass_age(status: Option<&str>, now_ms: u64) -> i64 {
+    status.and_then(|s| spira_config::ticked::quiet_secs(s, "sentinel-pass", now_ms)).map_or(-1, |s| s as i64)
 }
 
 #[cfg(test)]
@@ -607,14 +592,13 @@ mod tests {
         assert!(e.contains("live dwarves are unknown") && e.contains("exited 1"), "{e}");
     }
 
-    #[test_id(t1ed66x)]
+    #[test_id(tlo5thc)]
     #[test]
-    fn the_last_pass_is_the_sentinel_pass_tick_and_never_ticked_is_negative() {
-        let run = testkit::TempDir::new("strand-evtrs9-pass");
-        let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
-        assert_eq!(last_pass_age(&cfg), -1);
-        spira_config::ticked::stamp(&run, "sentinel-pass");
-        assert!((0..5).contains(&last_pass_age(&cfg)));
+    fn the_last_pass_is_the_sentinel_pass_observe_and_no_observe_or_no_reply_is_negative() {
+        let reply = |observed: serde_json::Value| serde_json::json!({ "at": 50_000, "tasks": [{ "name": "sentinel-pass", "observed_at": observed }] }).to_string();
+        assert_eq!(last_pass_age(None, 50_000), -1);
+        assert_eq!(last_pass_age(Some(&reply(serde_json::Value::Null)), 50_000), -1);
+        assert_eq!(last_pass_age(Some(&reply(43_000.into())), 50_000), 7);
     }
 
     #[test_id(teb2vj0)]
@@ -660,16 +644,6 @@ mod tests {
         assert_eq!(r[0].exclude, "spira-poison,ask-x");
         assert_eq!(r[0].runes, vec!["builder"]);
         assert_eq!(r[1].exclude, "");
-    }
-
-    #[test_id(ti5f544)]
-    #[test]
-    fn truncation_reads_only_the_last_pass() {
-        let log = "a: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\nb: state: open=2\nCHECK7 ops: ok\n";
-        assert!(!pass_truncated(log, &["builder".into()]));
-        let log2 = format!("{log}CHECK7 builder: not evaluated (pass budget exhausted)\n");
-        assert!(pass_truncated(&log2, &["builder".into()]));
-        assert!(!pass_truncated("no passes", &["builder".into()]));
     }
 
     #[test_id(t5nizp7)]

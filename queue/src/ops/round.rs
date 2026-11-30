@@ -1,6 +1,6 @@
 //! `queue round`: the round lifecycle the batcher and the Concierge share, under queue.local.
 //! A round is one record (`<queue_dir>/<repo>/round`), one worktree and one spira-lc batch;
-//! the verbs differ from a hand's scratch scripts in that spira-lc, loom and round-duty can
+//! the verbs differ from a hand's scratch scripts in that spira-lc and loom can
 //! all see the round (DESIGN.md §2.2).
 
 use std::cell::Cell;
@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::batch::lc_return;
+use super::helpers::report_refused_filing;
 use super::land::land_local_deferring;
 use super::round_files;
 use super::round_rerun;
@@ -23,8 +24,9 @@ use crate::cli::{Round, Text};
 use crate::ident::bounded_text;
 use crate::lock::Guard;
 use crate::model::{parse_members, render_members, EjectCause, LandMode, Member};
-use crate::ports::{ref_branch, AmiBuild, AmiLookup, ImageCheck, RunOut};
+use crate::ports::{ref_branch, AmiBuild, AmiLookup, ImageCheck, NotFiled, RunOut};
 use crate::records::{self, one_line, write_atomic, Kv};
+use spira_config::results_retention::RoundsScope;
 use spira_config::scoped_stop;
 use spira_config::sendback::failure_excerpt;
 
@@ -738,12 +740,17 @@ pub(super) fn call_mender(
     labels.push_str(&format!(",repo:{}", c.r.name));
     let title = format!("mend {suite} red in pass {pass} of round {batch}");
     match w.lib.create_bug(&actor(w), &title, "1", &labels, &body) {
-        Some(id) => {
+        Ok(id) => {
             w.lc.create_bead_in(&id, &c.r.name);
             let _ = write_atomic(&marker, &format!("{id}\n"));
             w.out(format!("queue.sh round failed: mender bead {id} filed for {suite} in pass {pass} of {batch}"));
         }
-        None => w.err(format!("queue.sh round failed: WARNING — the mender bead for {suite} of {batch} could not be filed; report the failure again to retry")),
+        Err(not_filed) => {
+            if let NotFiled::Refused(why) = &not_filed {
+                report_refused_filing(w, c, &title, &labels, why);
+            }
+            w.err(format!("queue.sh round failed: WARNING — the mender bead for {suite} of {batch} could not be filed; report the failure again to retry"));
+        }
     }
 }
 
@@ -781,23 +788,13 @@ pub(super) fn retire_menders(w: &World, c: &Ctx, batch: &str, why: &str) {
     sweep_menders(w, c);
 }
 
-/// Before a round's results directory is recreated, drops the old closed rounds' `*.results` of
-/// this repo from `rounds`. When the open rounds cannot be listed nothing is removed.
+/// Sweeps `rounds` for every repository, before the certified round's results are recreated.
 fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
-    let mut open = match w.lc.open_batches(&c.r.name) {
-        Ok(open) => open.into_iter().map(|b| b.id).collect::<Vec<_>>(),
-        Err(e) => {
-            w.err(format!("queue.sh: round results not pruned: the open rounds of {} cannot be listed: {e}", c.r.name));
-            return;
-        }
-    };
-    open.push(batch.to_string());
-    c.s.results_retention.prune(
-        "queue.sh",
-        &rounds_dir(c),
-        spira_config::vtime::now_epoch(),
-        &spira_config::results_retention::rounds_keep(&c.r.name, &open),
-    );
+    let mut scope = RoundsScope::read(&w.lib.registry(), &mut |repo| {
+        Ok(w.lc.open_batches(repo)?.into_iter().map(|b| b.id).collect())
+    });
+    scope.writing.push(batch.to_string());
+    c.s.results_retention.prune_rounds("queue.sh", &rounds_dir(c), &scope, spira_config::vtime::now_epoch());
 }
 
 pub(super) fn sweep_menders(w: &World, c: &Ctx) {
@@ -1800,14 +1797,9 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
         .collect()
 }
 
-fn tag_inputs_touched_recipe(w: &World, repo: &Path, base: &str, tip: &str) -> bool {
-    !recipe_inputs_touched(w, repo, base, tip).is_empty()
-}
-
-/// A member whose tip changes the testenv image tag and whose image neither this host's store
-/// nor a round AMI holds: no pass could run it, and no pass builds one. Its skip names the tag
-/// and the command that builds it by hand.
-fn image_absent(w: &World, repo: &Path, wt: &Path, base: &str, m: &Member) -> Option<Skip> {
+/// A member whose tip changes the testenv image tag and whose image this host's store does not
+/// hold: no round builds one. Its skip names the tag and the command that builds it by hand.
+fn image_absent(w: &World, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
     if tag_inputs_touched(w, repo, base, &m.tip).is_empty() {
         return None;
     }
@@ -1819,22 +1811,11 @@ fn image_absent(w: &World, repo: &Path, wt: &Path, base: &str, m: &Member) -> Op
             return None;
         }
     };
-    // A tip that changes the recipe has no checkout here to hash, so its image cannot be looked up.
-    let held_by_ami = !tag_inputs_touched_recipe(w, repo, base, &m.tip)
-        && w.scripts
-            .recipe_sha(Some(wt))
-            .is_some_and(|sha| matches!(w.scripts.ami_for(&sha), AmiLookup::Found(_)));
-    if held_by_ami {
-        return None;
-    }
-    Some(skip(
-        &m.id,
-        "image-absent",
-        format!(
-            "{}: {} needs testenv image localhost/spira-testenv:{tag}, which neither this host nor a round AMI holds, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
-            m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
-        ),
-    ))
+    let why = format!(
+        "{}: {} needs testenv image localhost/spira-testenv:{tag}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
+        m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
+    );
+    Some(Skip { image: Some(tag), ..skip(&m.id, "image-absent", why) })
 }
 
 /// One named member `round open` did not admit: its id, the kind of refusal (a word a caller
@@ -1842,6 +1823,8 @@ fn image_absent(w: &World, repo: &Path, wt: &Path, base: &str, m: &Member) -> Op
 pub struct Skip {
     pub id: String,
     pub kind: &'static str,
+    /// The testenv tag an `image-absent` skip needs.
+    pub image: Option<String>,
     pub why: String,
 }
 
@@ -1849,14 +1832,16 @@ fn skip(id: &str, kind: &'static str, why: String) -> Skip {
     Skip {
         id: id.to_string(),
         kind,
+        image: None,
         why,
     }
 }
 
 /// The typed record a refused open prints on stdout for each member it did not admit, one per
-/// line: `refused=<id> kind=<kind> why=<line>`. A caller re-cuts without these members.
+/// line: `refused=<id> kind=<kind> [image=<tag>] why=<line>`. A caller re-cuts without these members.
 pub fn refused_record(s: &Skip) -> String {
-    format!("refused={} kind={} why={}", s.id, s.kind, s.why)
+    let image = s.image.as_ref().map(|tag| format!(" image={tag}")).unwrap_or_default();
+    format!("refused={} kind={}{image} why={}", s.id, s.kind, s.why)
 }
 
 fn refuse_open(w: &World, label: &str, repo: &str, named: usize, skips: &[Skip]) -> i32 {
@@ -2099,6 +2084,11 @@ fn open_timed(
     let named: Vec<String> = wanted.iter().map(|m| m.id.clone()).collect();
     let mut blockers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut provisional: Vec<String> = Vec::new();
+    let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha);
+    let riding: Vec<(String, String)> = named
+        .iter()
+        .filter_map(|id| w.lc.bead_row(id).filter(|r| r.state == "CERTIFIED" || r.state == "SUBMITTED").and_then(|r| Some((id.clone(), r.tip?))))
+        .collect();
     for m in wanted {
         if let Some(by) = super::integrate::carried_by(w, &c, &m.id) {
             skips.push(skip(
@@ -2128,21 +2118,24 @@ fn open_timed(
                 Some(tip) if tip.starts_with(&m.tip) && batch_red_at(&c, &m.id, &tip) => {
                     skips.push(skip(&m.id, "batch-red", format!("{}: {tip} already went red in a batch — not admitted until the tip changes", m.id)))
                 }
-                Some(tip) if tip.starts_with(&m.tip) => match r.blocked_by.iter().find(|d| !named.contains(d)) {
-                    Some(dep) => {
-                        let state = w.lc.bead_row(dep).map(|d| d.state).unwrap_or_else(|| "unknown".into());
-                        skips.push(skip(&m.id, "blocked", format!("{}: depends on {dep} ({state}) — not admitted until it lands", m.id)))
-                    }
-                    None if super::simple::lands_by_lint(w, &c.s, &c.r.name, &path, &base, &tip) => {
-                        skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))
-                    }
-                    None => {
-                        if r.state == "SUBMITTED" {
-                            provisional.push(m.id.clone());
+                Some(tip) if tip.starts_with(&m.tip) => match super::in_force::refusal(&m.id, in_force.not_in_force(&m.id, &riding), "admitted") {
+                    Some((class, why)) => skips.push(skip(&m.id, class, why)),
+                    None => match r.blocked_by.iter().find(|d| !named.contains(d)) {
+                        Some(dep) => {
+                            let state = w.lc.bead_row(dep).map(|d| d.state).unwrap_or_else(|| "unknown".into());
+                            skips.push(skip(&m.id, "blocked", format!("{}: depends on {dep} ({state}) — not admitted until it lands", m.id)))
                         }
-                        blockers.insert(m.id.clone(), r.blocked_by.clone());
-                        admitted.push(Member { id: m.id, tip })
-                    }
+                        None if super::simple::lands_by_lint(w, &c.s, &c.r.name, &path, &base, &tip) => {
+                            skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))
+                        }
+                        None => {
+                            if r.state == "SUBMITTED" {
+                                provisional.push(m.id.clone());
+                            }
+                            blockers.insert(m.id.clone(), r.blocked_by.clone());
+                            admitted.push(Member { id: m.id, tip })
+                        }
+                    },
                 },
                 Some(tip) => skips.push(skip(&m.id, "tip-moved", format!("{}: {} is not its row's tip {tip} — not admitted", m.id, m.tip))),
                 None => skips.push(skip(&m.id, "no-tip", format!("{}: no submitted tip — not admitted", m.id))),
@@ -2200,7 +2193,7 @@ fn open_timed(
             steps.lap(&format!("merge.{}", m.id));
             continue;
         }
-        if let Some(sk) = image_absent(w, &path, &wt, &landed_sha, &m) {
+        if let Some(sk) = image_absent(w, &path, &landed_sha, &m) {
             skips.push(sk);
             steps.lap(&format!("merge.{}", m.id));
             continue;
@@ -3485,7 +3478,7 @@ fn settings_refused(
         }
     };
     let has = |rev: &str| {
-        w.git.grep_files(path, rev, key, "**").iter().any(|f| {
+        w.git.grep_files(path, rev, key, "**").unwrap_or_default().iter().any(|f| {
             w.git
                 .file_at(path, rev, f)
                 .is_some_and(|t| names_key(&t, key))
@@ -3540,13 +3533,12 @@ fn settings_refused(
     FAULT
 }
 
-/// Whether the round's CI declaration is the landing ref's, so no member's diff chose what the
-/// round VM was asked to run. An unresolved landing ref counts against no member.
-fn declaration_unchanged(w: &World, c: &Ctx, path: &Path, wt: &Path) -> bool {
-    c.r.landref.as_deref().is_none_or(|base| {
-        fs::read_to_string(wt.join(gate::own::DECL)).ok()
+/// Whether the round's CI declaration is the round's base's, so no member's diff chose what the
+/// round VM was asked to run. An unrecorded base counts against no member.
+fn declaration_unchanged(w: &World, base: &str, path: &Path, wt: &Path) -> bool {
+    base.is_empty()
+        || fs::read_to_string(wt.join(gate::own::DECL)).ok()
             == w.git.file_at(path, base, gate::own::DECL)
-    })
 }
 
 /// Whether `text` holds `key` as a whole word: `FOO_X` is not named by `FOO_X_ROOT`.
@@ -3706,9 +3698,9 @@ fn no_output_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i3
 
 const INFRA_KEY: &str = "infra-fault";
 
-/// A pass that never reached a suite (no VM, no boot, no checkout) holds no verdict, so it
-/// touches no member and no pass ledger: the next certify places the pass again. The second on
-/// one head is paged under the infrastructure cause.
+/// A pass that never reached a suite or a CI entry (no VM, boot, checkout or image) holds no
+/// verdict, so it touches no member and no pass ledger: the next certify places the pass again.
+/// The second on one head is paged under the infrastructure cause.
 fn infra_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
     w.out(format!("fault={INFRA_KEY}"));
     let _g = match lock(w, label, c) {
@@ -3919,6 +3911,7 @@ pub(super) fn certify(
             return FAIL;
         }
     };
+    prune_round_results(w, &c, batch);
     let mut over = None;
     let mut rc = certify_pass(
         w,
@@ -4075,7 +4068,7 @@ fn certify_pass(
         return FAIL;
     }
 
-    let (head, wt, run_id, pass, rerun) = {
+    let (head, wt, run_id, pass, rerun, base) = {
         let _g = match lock(w, label, c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -4199,7 +4192,8 @@ fn certify_pass(
         }
         mark_running(c, batch);
         let pass = w.lc.batch_pass(batch).map(|(n, _)| n);
-        (head, wt, run_id, pass, rerun)
+        let base = kv.get("base").unwrap_or("").to_string();
+        (head, wt, run_id, pass, rerun, base)
     };
 
     let mut reds: Vec<String> = Vec::new();
@@ -4209,7 +4203,6 @@ fn certify_pass(
         build_s: 0,
     };
     if attest.is_none() && gate::own::declares_own_testenv(&wt) {
-        prune_round_results(w, c, batch);
         let results = rounds_dir(c).join(format!("{batch}.results"));
         let _ = fs::remove_dir_all(&results);
         let _ = fs::create_dir_all(&results);
@@ -4294,18 +4287,22 @@ fn certify_pass(
             say_fault(w, &why);
             let why_shown = format!("{why}\n{shown}");
             if !results.join("ci.result").exists() {
-                if declaration_unchanged(w, c, path, &wt) {
+                if results.join("ci.started").exists() {
+                    w.err(format!(
+                        "queue.sh {label}: the CI entry started, so a member's diff may be why it left no verdict"
+                    ));
+                } else if declaration_unchanged(w, &base, path, &wt) {
                     return infra_pass(w, label, c, batch, &why_shown);
+                } else {
+                    w.err(format!(
+                        "queue.sh {label}: {} differs from the round's base, so a member's diff may be why the CI entry never ran",
+                        gate::own::DECL
+                    ));
                 }
-                w.err(format!(
-                    "queue.sh {label}: {} differs from the landing ref, so a member's diff may be why the CI entry never ran",
-                    gate::own::DECL
-                ));
             }
             return faulted_pass(w, by, label, c, batch, &why_shown);
         }
     } else if attest.is_none() {
-        prune_round_results(w, c, batch);
         let results = rounds_dir(c).join(format!("{batch}.results"));
         let kept_deny = fs::read_to_string(results.join(DENY_LIST)).ok();
         let only_dir = rounds_dir(c).join(format!("{batch}.only"));

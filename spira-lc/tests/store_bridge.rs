@@ -1,4 +1,4 @@
-// covers: spira-lc/src/control/bridge.rs spira-lc/src/control/store.rs spira-lc/src/serve.rs
+// covers: spira-lc/src/control/bridge.rs spira-lc/src/control/store.rs spira-lc/src/control/store/asks.rs spira-lc/src/serve.rs
 //! `spira-lc serve`'s store bridge against a real broker. A running server, because what is
 //! under test is the process's own publisher, its reconnect and its stderr.
 
@@ -240,7 +240,7 @@ fn a_transition_with_the_broker_down_is_applied_and_the_failed_publish_is_logged
     let server = bridged(&broker);
     server.create("sp-bra");
     broker.stop();
-    server.wait_line("lost the broker");
+    server.wait_line("spira-pub[lc-serve]: lost the broker");
 
     server.claim("sp-bra");
 
@@ -248,4 +248,174 @@ fn a_transition_with_the_broker_down_is_applied_and_the_failed_publish_is_logged
     assert!(line.contains("spira-pub[lc-serve]"), "{line}");
     let (code, out) = server.call(&["show", "sp-bra"]);
     assert!(code == 0 && out.contains("WORKING"), "{code} {out}");
+}
+
+#[test_id(tc47ons)]
+#[test]
+fn an_unfiled_incident_is_a_retained_topic_until_it_is_filed_and_survives_a_broker_restart() {
+    let mut broker = Broker::up();
+    let server = bridged(&broker);
+    let mut watching = Subscriber::to(broker.socket(), &["incident/#"]);
+    let incidents = |words: &[&str]| {
+        let argv: Vec<&str> = std::iter::once("incidents").chain(words.iter().copied()).collect();
+        let (code, out) = server.call(&argv);
+        assert_eq!(code, 0, "{words:?}: {out}");
+    };
+    let raise = |reference: &str| incidents(&["raise", &json!({ "reference": reference, "title": "t", "repo": "spira" }).to_string()]);
+
+    raise("incident:bridge/a");
+    let (topic, value) = next(&mut watching);
+    assert_eq!(topic, "incident/incident:bridge-a");
+    assert_eq!(
+        value,
+        json!({"reference": "incident:bridge/a", "title": "t", "repo": "spira", "state": "pending", "reason": null, "events": 1, "first_at": PINNED_NOW, "last_at": PINNED_NOW, "bead": null})
+    );
+    incidents(&["record", "incident:bridge%2Fa", "refused", "--reason", "walled"]);
+    let (_, refused) = next(&mut watching);
+    assert_eq!((refused["state"].clone(), refused["reason"].clone()), (json!("refused"), json!("walled")));
+    let mut late = Subscriber::to(broker.socket(), &[topic.as_str()]);
+    assert_eq!(next(&mut late).1, refused, "retained for a later subscriber");
+
+    incidents(&["retry", "incident:bridge%2Fa"]);
+    assert_eq!(next(&mut watching).1["state"], "pending");
+    incidents(&["claim", "incident:bridge%2Fa", "--by", "t", "--for", "600"]);
+    assert_eq!(next(&mut watching).1["state"], "filing");
+    incidents(&["record", "incident:bridge%2Fa", "filed", "sp-bra"]);
+    let cleared = watching.recv();
+    assert_eq!((cleared.topic.as_str(), cleared.payload.len()), (topic.as_str(), 0));
+
+    raise("incident:one");
+    raise("incident:two");
+    raise("incident:three");
+    incidents(&["claim", "incident:three", "--by", "t", "--for", "600"]);
+    incidents(&["record", "incident:three", "filed", "sp-brb"]);
+    while !watching.recv().payload.is_empty() {}
+    broker.restart();
+    wait_up(&broker);
+    let mut after = Subscriber::to(broker.socket(), &["incident/+"]);
+    // A later raise is published behind the whole republish, so it marks its end.
+    raise("incident:last");
+    let mut again = BTreeMap::new();
+    while !again.contains_key("incident/incident:last") {
+        let d = after.recv();
+        if !d.payload.is_empty() {
+            again.insert(d.topic, serde_json::from_slice::<Value>(&d.payload).unwrap());
+        }
+    }
+    assert_eq!(again.keys().collect::<Vec<_>>(), ["incident/incident:last", "incident/incident:one", "incident/incident:two"]);
+}
+
+fn ask_words<'a>(id: &'a str, exit: &'a str) -> Vec<&'a str> {
+    let mut words = vec!["close-ask", id, "--exit", exit, "--quote", "q", "--actor", "operator"];
+    if exit == "answered" {
+        words.extend(["--channel", "pane"]);
+    }
+    words
+}
+
+fn open_ask(work_bead: Value, subject: Value) -> Value {
+    json!({"state": "OPEN", "subject": subject, "class": null, "work_bead": work_bead, "default": null, "at": PINNED_NOW})
+}
+
+fn closed_ask(exit: &str) -> Value {
+    let (state, channel) = match exit {
+        "answered" => ("ANSWERED", json!("pane")),
+        "default" => ("DEFAULT_TAKEN", Value::Null),
+        _ => ("WITHDRAWN", Value::Null),
+    };
+    json!({"state": state, "work_bead": "sp-w", "closed_by": "operator", "quote": "q", "channel": channel, "at": PINNED_NOW})
+}
+
+fn ask_is_retained_until_closed_by(exit: &str) {
+    let broker = Broker::up();
+    let server = bridged(&broker);
+    let mut watching = Subscriber::to(broker.socket(), &["ask/#"]);
+    let (code, out) = server.call(&["create-ask", "sp-a", "--work-bead", "sp-w", "--subject", "Which way?"]);
+    assert_eq!(code, 0, "{out}");
+
+    let open = open_ask(json!("sp-w"), json!("Which way?"));
+    assert_eq!(next(&mut watching), ("ask/sp-a".into(), open.clone()));
+    let mut late = Subscriber::to(broker.socket(), &["ask/sp-a"]);
+    assert_eq!(next(&mut late).1, open, "retained for a later subscriber");
+
+    let (code, out) = server.call(&ask_words("sp-a", exit));
+    assert_eq!(code, 0, "{out}");
+    let closed = watching.recv();
+    assert_eq!(closed.topic, "ask/sp-a");
+    assert_eq!(serde_json::from_slice::<Value>(&closed.payload).ok(), Some(closed_ask(exit)), "the close is said before the clear");
+    let cleared = watching.recv();
+    assert_eq!((cleared.topic.as_str(), cleared.payload.len()), ("ask/sp-a", 0));
+
+    assert_eq!(broker.retained("ask/#"), []);
+}
+
+#[test_id(t9uj1zf)]
+#[test]
+fn an_answered_ask_is_no_longer_a_retained_topic() {
+    ask_is_retained_until_closed_by("answered");
+}
+
+#[test_id(tzur80c)]
+#[test]
+fn an_ask_closed_by_its_default_is_no_longer_a_retained_topic() {
+    ask_is_retained_until_closed_by("default");
+}
+
+#[test_id(t4ni4n0)]
+#[test]
+fn a_withdrawn_ask_is_no_longer_a_retained_topic() {
+    ask_is_retained_until_closed_by("withdrawn");
+}
+
+#[test_id(t4xjxbu)]
+#[test]
+fn a_restarted_broker_is_handed_every_open_ask_again_and_no_closed_one() {
+    let mut broker = Broker::up();
+    let server = bridged(&broker);
+    for id in ["sp-aone", "sp-atwo", "sp-agone"] {
+        let (code, out) = server.call(&["create-ask", id, "--subject", id]);
+        assert_eq!(code, 0, "{out}");
+    }
+    let (code, out) = server.call(&ask_words("sp-agone", "withdrawn"));
+    assert_eq!(code, 0, "{out}");
+    // The clear is the last thing published before the restart.
+    let mut before = Subscriber::to(broker.socket(), &["ask/#", "bead/sp-amark/state"]);
+    server.create("sp-amark");
+    server.claim("sp-amark");
+    while before.recv().topic != "bead/sp-amark/state" {}
+
+    broker.restart();
+    wait_up(&broker);
+    let mut after = Subscriber::to(broker.socket(), &["ask/#"]);
+    // A later ask is published behind the whole republish, so it marks its end.
+    let (code, out) = server.call(&["create-ask", "sp-alast"]);
+    assert_eq!(code, 0, "{out}");
+    let mut again = BTreeMap::new();
+    while !again.contains_key("ask/sp-alast") {
+        let d = after.recv();
+        if !d.payload.is_empty() {
+            again.insert(d.topic, serde_json::from_slice::<Value>(&d.payload).unwrap());
+        }
+    }
+    assert_eq!(again.keys().collect::<Vec<_>>(), ["ask/sp-alast", "ask/sp-aone", "ask/sp-atwo"]);
+    assert_eq!(again["ask/sp-aone"], open_ask(Value::Null, json!("sp-aone")));
+}
+
+#[test_id(tmi8gx3)]
+#[test]
+fn a_refused_close_ask_publishes_nothing() {
+    let broker = Broker::up();
+    let server = bridged(&broker);
+    let mut watching = Subscriber::to(broker.socket(), &["ask/#"]);
+    let (code, out) = server.call(&["create-ask", "sp-a"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(next(&mut watching).0, "ask/sp-a");
+
+    let (code, out) = server.call(&ask_words("sp-wrong", "answered"));
+    assert_eq!(code, 1, "the close is refused: {out}");
+
+    // One thread publishes in commit order, so anything of the refusal would come first.
+    let (code, out) = server.call(&["create-ask", "sp-b"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(next(&mut watching).0, "ask/sp-b");
 }

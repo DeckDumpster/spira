@@ -322,7 +322,11 @@ fn run_sendmail(args: &[String]) -> ExitCode {
         return fail("sendmail: empty message — nothing to deliver");
     }
     match sendmail::deliver(&env.run_dir, &env.home, &env.mail_root, env.mute, &raw, to.as_deref()) {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(out) => {
+            // A closed stdout must not turn a delivered message into a failure the caller retries.
+            let _ = writeln!(io::stdout(), "{}", out.summary());
+            ExitCode::SUCCESS
+        }
         Err(e) => fail(format!("sendmail: {e}")),
     }
 }

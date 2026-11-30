@@ -39,6 +39,13 @@ const ROUND_HEALTH_ABSOLUTE_FLOOR: f64 = 0.2;
 /// timer period").
 const SENTINEL_OVERRUN_RATIO: f64 = 2.0;
 
+/// The percentile the dwell-regression invariant compares.
+pub const DWELL_REGRESSION_PERCENTILE: u64 = 90;
+
+/// Below this many transitions a window has no sample beyond the percentile, so its "p90" is
+/// just the maximum.
+pub const DWELL_REGRESSION_MIN_TRANSITIONS: u64 = 100 / (100 - DWELL_REGRESSION_PERCENTILE);
+
 /// A stage's p90 dwell compared to this multiple of its own trailing baseline p90 — a
 /// coarser, longer-horizon regression signal than `dwell_raw`'s (which compares a p95 to a
 /// configured limit, falling back to a 2x baseline ratio only when no limit is set). This one
@@ -55,6 +62,20 @@ const REWORK_THRESHOLD: f64 = 1.0;
 /// a terminal state (LANDED, DONE, SUPERSEDED, DROPPED) is never asked "how much longer than
 /// usual", which has no meaning once nothing follows.
 pub const DWELL_REGRESSION_STATES: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "IN_DELIVERY", "REWORK"];
+
+/// The bead states dwell is judged in, each on its own; CERTIFIED and the terminal states are not.
+pub const BEAD_DWELL_STATES: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "IN_DELIVERY", "REWORK"];
+
+/// The batch states a round is in flight in; the others are terminal.
+pub const BATCH_DWELL_STATES: [&str; 5] = ["OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING"];
+
+pub fn dwell_key(machine: &str, state: &str) -> String {
+    format!("flow:dwell:{machine}:{}", state.to_ascii_lowercase())
+}
+
+fn slowest_list(slowest: &[(String, f64)]) -> String {
+    slowest.iter().map(|(id, secs)| format!("{id} {secs:.0}s")).collect::<Vec<_>>().join(", ")
+}
 
 /// Current vs. trailing-baseline backlog size (a self-produced tsd series — see
 /// `io::backlog_of` and the `backlog` family a pass appends to).
@@ -120,31 +141,29 @@ pub fn velocity_raw(o: &VelocityObserved, floor_per_hour: Option<f64>) -> RawSta
     }
 }
 
-/// The p95 dwell time (seconds) a stage's items spent waiting, over the trailing window, and
-/// how many completed transitions that p95 is drawn from. `n == 0` means nothing transitioned
-/// in the window — there is no dwell to measure, which is not itself a gap.
+/// The p95 of one state's whole stays that ended in the window, and how many there were.
+/// `n == 0` means none ended: there is no dwell to measure, which is not itself a gap.
 pub struct DwellObserved {
     pub p95_seconds: f64,
     pub n: u64,
+    /// The window's longest stays as (key, seconds), longest first.
+    pub slowest: Vec<(String, f64)>,
 }
 
 pub fn dwell_raw(o: &DwellObserved, limit_seconds: Option<u64>, baseline_p95_seconds: Option<f64>) -> RawStatus {
     if o.n == 0 {
         return RawStatus::Satisfied;
     }
-    let mut threshold: Option<f64> = limit_seconds.map(|l| l as f64);
-    if let Some(b) = baseline_p95_seconds {
-        let baseline_threshold = b * DWELL_BASELINE_RATIO;
-        threshold = Some(threshold.map_or(baseline_threshold, |t| t.min(baseline_threshold)));
-    }
-    let Some(threshold) = threshold else {
+    let limit = limit_seconds.map(|l| (l as f64, "the configured limit".to_string()));
+    let baseline = baseline_p95_seconds.map(|b| (b * DWELL_BASELINE_RATIO, format!("{DWELL_BASELINE_RATIO:.0}x the trailing baseline p95 {b:.0}s")));
+    let Some((threshold, source)) = baseline.into_iter().chain(limit).min_by(|a, b| a.0.total_cmp(&b.0)) else {
         // No configured limit and no baseline yet: nothing to compare against.
         return RawStatus::Satisfied;
     };
     if o.p95_seconds > threshold {
         RawStatus::Gap {
-            desired: format!("p95 <= {threshold:.0}s"),
-            observed: format!("p95 {:.0}s over {} transitions", o.p95_seconds, o.n),
+            desired: format!("p95 <= {threshold:.0}s ({source})"),
+            observed: format!("p95 {:.0}s over {} transitions; slowest: {}", o.p95_seconds, o.n, slowest_list(&o.slowest)),
             since_hint: None,
         }
     } else {
@@ -274,14 +293,16 @@ pub struct DwellRegressionObserved {
     pub n: u64,
     pub baseline_p90_seconds: f64,
     pub baseline_n: u64,
+    /// The current window's slowest items as (bead id, dwell seconds), slowest first.
+    pub slowest: Vec<(String, f64)>,
 }
 
 /// "Stage dwell regression: p90 more than 3x its trailing baseline" (design §3) — unlike
 /// `dwell_raw`'s configured-limit case, this has no floor to fall back on: no baseline yet
-/// (or no transitions this pass) is satisfied, since there is nothing yet to have regressed
-/// against.
+/// (or too few transitions in either window) is satisfied, since there is nothing yet to have
+/// regressed against.
 pub fn dwell_regression_raw(o: &DwellRegressionObserved) -> RawStatus {
-    if o.n == 0 || o.baseline_n == 0 || o.baseline_p90_seconds <= 0.0 {
+    if o.n < DWELL_REGRESSION_MIN_TRANSITIONS || o.baseline_n < DWELL_REGRESSION_MIN_TRANSITIONS || o.baseline_p90_seconds <= 0.0 {
         return RawStatus::Satisfied;
     }
     let ceiling = o.baseline_p90_seconds * DWELL_REGRESSION_RATIO;
@@ -291,7 +312,7 @@ pub fn dwell_regression_raw(o: &DwellRegressionObserved) -> RawStatus {
                 "p90 <= {ceiling:.0}s ({DWELL_REGRESSION_RATIO:.0}x the trailing baseline p90 {:.0}s)",
                 o.baseline_p90_seconds
             ),
-            observed: format!("p90 {:.0}s over {} transitions", o.p90_seconds, o.n),
+            observed: format!("p90 {:.0}s over {} transitions; slowest: {}", o.p90_seconds, o.n, slowest_list(&o.slowest)),
             since_hint: None,
         }
     } else {
@@ -389,35 +410,35 @@ mod tests {
     #[test_id(tlw10ax)]
     #[test]
     fn dwell_satisfied_with_no_transitions() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 99999.0, n: 0 }, Some(3600), None);
+        let s = dwell_raw(&DwellObserved { p95_seconds: 99999.0, n: 0, slowest: vec![] }, Some(3600), None);
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(te8ktzr)]
     #[test]
     fn dwell_gap_over_configured_limit() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 4000.0, n: 10 }, Some(3600), None);
+        let s = dwell_raw(&DwellObserved { p95_seconds: 4000.0, n: 10, slowest: vec![] }, Some(3600), None);
         assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
     }
 
     #[test_id(t76lbad)]
     #[test]
     fn dwell_satisfied_under_configured_limit() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 1000.0, n: 10 }, Some(3600), None);
+        let s = dwell_raw(&DwellObserved { p95_seconds: 1000.0, n: 10, slowest: vec![] }, Some(3600), None);
         assert_eq!(s, RawStatus::Satisfied);
     }
 
     #[test_id(tuhfapy)]
     #[test]
     fn dwell_gap_over_baseline_ratio_with_no_limit_configured() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 500.0, n: 10 }, None, Some(200.0));
+        let s = dwell_raw(&DwellObserved { p95_seconds: 500.0, n: 10, slowest: vec![] }, None, Some(200.0));
         assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
     }
 
     #[test_id(tczrxtm)]
     #[test]
     fn dwell_satisfied_with_nothing_configured_and_no_baseline() {
-        let s = dwell_raw(&DwellObserved { p95_seconds: 999999.0, n: 10 }, None, None);
+        let s = dwell_raw(&DwellObserved { p95_seconds: 999999.0, n: 10, slowest: vec![] }, None, None);
         assert_eq!(s, RawStatus::Satisfied);
     }
 
@@ -582,6 +603,7 @@ mod tests {
             n: 10,
             baseline_p90_seconds: 0.0,
             baseline_n: 0,
+            slowest: vec![],
         });
         assert_eq!(s, RawStatus::Satisfied);
     }
@@ -594,6 +616,7 @@ mod tests {
             n: 0,
             baseline_p90_seconds: 300.0,
             baseline_n: 20,
+            slowest: vec![],
         });
         assert_eq!(s, RawStatus::Satisfied);
     }
@@ -606,6 +629,7 @@ mod tests {
             n: 10,
             baseline_p90_seconds: 300.0,
             baseline_n: 20,
+            slowest: vec![],
         });
         assert_eq!(s, RawStatus::Satisfied);
     }
@@ -619,7 +643,48 @@ mod tests {
             n: 10,
             baseline_p90_seconds: 300.0,
             baseline_n: 20,
+            slowest: vec![],
         });
         assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
+    }
+
+    #[test_id(tbkd4ol)]
+    #[test]
+    fn dwell_regression_satisfied_when_one_transition_makes_the_p90() {
+        let s = dwell_regression_raw(&DwellRegressionObserved {
+            p90_seconds: 62243.0,
+            n: 1,
+            baseline_p90_seconds: 9294.0,
+            baseline_n: 20,
+            slowest: vec![],
+        });
+        assert_eq!(s, RawStatus::Satisfied);
+    }
+
+    #[test_id(t6llgjd)]
+    #[test]
+    fn dwell_regression_satisfied_when_the_baseline_has_too_few_transitions() {
+        let s = dwell_regression_raw(&DwellRegressionObserved {
+            p90_seconds: 62243.0,
+            n: 10,
+            baseline_p90_seconds: 9294.0,
+            baseline_n: 3,
+            slowest: vec![],
+        });
+        assert_eq!(s, RawStatus::Satisfied);
+    }
+
+    #[test_id(tz8rs1u)]
+    #[test]
+    fn dwell_regression_gap_names_the_slowest_items_slowest_first() {
+        let s = dwell_regression_raw(&DwellRegressionObserved {
+            p90_seconds: 901.0,
+            n: 10,
+            baseline_p90_seconds: 300.0,
+            baseline_n: 20,
+            slowest: vec![("sp-slow".into(), 4000.0), ("sp-next".into(), 950.0)],
+        });
+        let RawStatus::Gap { observed, .. } = s else { panic!("expected a gap, got {s:?}") };
+        assert_eq!(observed, "p90 901s over 10 transitions; slowest: sp-slow 4000s, sp-next 950s");
     }
 }

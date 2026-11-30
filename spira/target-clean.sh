@@ -8,8 +8,7 @@
 #                                     modified since it was written, keep each unit built after
 #                                     the edit, clean the rest, then record <root>
 #   target-clean.sh --stamp <root>    mark the target's units as built from the recorded tree:
-#                                     hashes nothing, cleans nothing; the first of a lease also
-#                                     creates .lease-first-built
+#                                     hashes nothing, cleans nothing
 #
 # A target is shared by every tree built in it and cargo trusts mtimes across them, so a
 # workspace crate whose bytes differ from the tree it was last built from is cleaned;
@@ -18,9 +17,13 @@
 # inputs, and every file outside a crate that a crate's dep-info names (include_str! targets),
 # so an amend that edits a doc cleans nothing and one that edits a crate cleans that crate
 # (cargo rebuilds its dependents from the changed fingerprint). A changed build input, a missing
-# record, or a tree that cannot be hashed cleans the whole workspace. Cargo.lock is the exception
-# outside a release: a tree whose lockfile alone differs cleans only its changed crates. A tree with no Cargo.toml
-# is no cargo workspace: nothing to clean or record.
+# record, or a tree that cannot be hashed cleans the whole workspace. Outside a release the only
+# such inputs are .cargo/config.toml, .cargo/config and a root Cargo.toml holding a [package]:
+# cargo keys or fingerprints every unit by the rest (root manifest, lockfile, toolchain pin). A
+# tree with no Cargo.toml is no cargo workspace: nothing to clean or record.
+#
+# A .cargo config is judged without its [target.*] runner, which runs a binary and compiles none:
+# testenv's sandbox binds a runner-less overlay over it, and both views must record one hash.
 #
 # Every run but a stamp writes .target-clean-report.json in the target at exit: what it removed.
 #
@@ -62,10 +65,11 @@ trap write_report EXIT
 [ -f Cargo.toml ] || exit 0
 BUILT="$TARGET/.unit-tests-built-manifest"
 STAMP="$TARGET/.unit-tests-built-stamp"
+GONE="$TARGET/.unit-tests-built-gone"
+# record_gone <why>: why $BUILT was removed and not rewritten, for the next missing-record act.
+record_gone() { printf '%s\n' "$1" > "$GONE"; }
 if [ -n "$stamp_only" ]; then
   mkdir -p "$TARGET" && touch "$STAMP" || exit 2
-  # The first stamp of a lease times its first build; the lease removes the file when it starts.
-  [ -e "$TARGET/.lease-first-built" ] || touch "$TARGET/.lease-first-built" || exit 2
   exit 0
 fi
 unit_bytes=0
@@ -115,17 +119,40 @@ cargo_clean() {
 DEPS_DIR="$TARGET/debug/deps"
 rm -f "$TARGET/.unit-tests-built-tree"
 roots=(Cargo.toml Cargo.lock rust-toolchain.toml rust-toolchain .cargo/config.toml .cargo/config)
+# The strings of the root manifest's array $1, one per line.
+manifest_list() {
+  awk -v key="^$1[[:space:]]*=" '$0 ~ key {on=1} on{line=$0; sub(/#.*/,"",line); while (match(line, /"[^"]*"/)) { print substr(line, RSTART+1, RLENGTH-2); line=substr(line, RSTART+RLENGTH) } if (line ~ /\]/) exit}' Cargo.toml
+}
+mapfile -t excluded < <(manifest_list exclude)
+# The paths member entry $1 names: itself, or what its glob matches less the excluded paths.
+member_paths() {
+  case "$1" in
+    *[*?[]*) ;;
+    *) printf '%s\n' "$1"; return ;;
+  esac
+  local p x
+  (shopt -s nullglob; IFS=; for p in ${1%/}; do printf '%s\n' "$p"; done) | LC_ALL=C sort |
+    while IFS= read -r p; do
+      for x in "${excluded[@]}"; do [ "$p" != "${x%/}" ] || continue 2; done
+      printf '%s\n' "$p"
+    done
+}
+# A path two entries name is one member.
 members=()
-while IFS= read -r m; do [ -n "$m" ] && [ -f "$m/Cargo.toml" ] && members+=("$m"); done < <(
-  awk '/^members[[:space:]]*=/{on=1} on{line=$0; sub(/#.*/,"",line); while (match(line, /"[^"]*"/)) { print substr(line, RSTART+1, RLENGTH-2); line=substr(line, RSTART+RLENGTH) } if ($0 ~ /\]/) exit}' Cargo.toml)
+declare -A is_member=()
+while IFS= read -r m; do
+  [ -n "$m" ] && [ -f "$m/Cargo.toml" ] && [ -z "${is_member[$m]-}" ] || continue
+  is_member[$m]=1
+  members+=("$m")
+done < <(manifest_list members | while IFS= read -r e; do member_paths "$e"; done)
 package_name() {
   awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^name[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/,""); print; exit}' "$1/Cargo.toml"
 }
-FINGERPRINTS="$TARGET/debug/.fingerprint"
-# The fingerprint directories of package $1's units, one per line.
+# The fingerprint directories of package $1's units in every profile of the folder
+# (<profile>/.fingerprint and <triple>/<profile>/.fingerprint), one per line.
 units_of() {
   local d
-  for d in "$FINGERPRINTS/$1"-*; do
+  for d in "$TARGET"/*/.fingerprint/"$1"-* "$TARGET"/*/*/.fingerprint/"$1"-*; do
     [ -d "$d" ] || continue
     case "${d##*/$1-}" in *[!0-9a-f]*|"") continue ;; esac
     printf '%s\n' "$d"
@@ -142,22 +169,58 @@ extras() {
       [ "$inside" = 1 ] || [ ! -f "$f" ] || printf '%s\0' "$f"
     done
 }
+# The settings of cargo config $1 that can change a unit. A file with a multi-line string is
+# printed whole: a line inside one is no comment.
+canonical_cargo_config() {
+  awk -v multiline='"""|\047\047\047' '
+    { raw = raw $0 "\n"; sub(/[[:space:]]+$/, "") }
+    /^$/ || /^[[:space:]]*#/ { next }
+    $0 ~ multiline { whole = 1 }
+    /^[[:space:]]*\[/ {
+      in_target = /^[[:space:]]*\[[[:space:]]*target[[:space:]]*\./
+      header = in_target ? $0 "\n" : ""
+      if (!in_target) out = out $0 "\n"
+      next
+    }
+    in_target && /^[[:space:]]*runner[[:space:]]*=/ { next }
+    { out = out header $0 "\n"; header = "" }
+    END { printf "%s", whole ? raw : out }
+  ' "$1"
+}
+# Rewrite each .cargo config's line of a sha256sum listing to the hash of its canonical text.
+hash_cargo_configs_canonically() {
+  local line f h
+  while IFS= read -r line; do
+    f="${line:66}"
+    case "$f" in
+      .cargo/config.toml|.cargo/config)
+        h="$(canonical_cargo_config "$f" | sha256sum)" || return 1
+        line="${h%% *}  $f" ;;
+    esac
+    printf '%s\n' "$line"
+  done
+}
 manifest="$({ for r in "${roots[@]}"; do [ -f "$r" ] && printf '%s\0' "$r"; done
               [ "${#members[@]}" -gt 0 ] && find "${members[@]}" -path '*/target' -prune -o -type f -print0
-              extras; } | LC_ALL=C sort -zu | xargs -0r sha256sum)" || manifest=""
+              extras; } | LC_ALL=C sort -zu | xargs -0r sha256sum | hash_cargo_configs_canonically)" || manifest=""
 [ "${#members[@]}" -gt 0 ] || manifest=""
 mkdir -p "$TARGET" || exit 2
 if [ -n "$release" ] && [ -z "$manifest" ]; then
   rm -f "$BUILT" || exit 2
+  record_gone release-unhashable-tree || exit 2
   exit 0
 fi
-# clean_all <cause> [changed build input]...
+# clean_all <cause> [input]...: the changed build inputs, or why the record is missing.
 clean_all() {
   local cause="$1"
   shift
+  local had=""
+  [ ! -f "$BUILT" ] || { had=1; record_gone clean-failed; }
   rm -f "$BUILT" || exit 2
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
-    { echo "unit-tests: cargo clean --workspace failed" >&2; exit 2; }
+    { record_gone clean-failed; echo "unit-tests: cargo clean --workspace failed" >&2; exit 2; }
+  # An unhashable tree writes no record to drop the reason, and this clean did not fail.
+  [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }
 if [ -z "$release" ] && [ -f "$BUILT" ]; then
   since="$STAMP"
@@ -186,7 +249,13 @@ if [ -z "$release" ] && [ -f "$BUILT" ]; then
 fi
 if [ -z "$manifest" ] || [ ! -f "$BUILT" ]; then
   echo "unit-tests: no record of the tree this target was built from — cleaning the workspace crates"
-  if [ -z "$manifest" ]; then clean_all unhashable-tree; else clean_all missing-record; fi
+  if [ -z "$manifest" ]; then
+    clean_all unhashable-tree
+  else
+    gone=""
+    [ ! -f "$GONE" ] || read -r gone < "$GONE"
+    clean_all missing-record "${gone:-never-recorded}"
+  fi
 else
   changed="$(diff <(cat "$BUILT") <(printf '%s\n' "$manifest") | sed -n 's/^[<>] [0-9a-f]\{64\}  //p' | LC_ALL=C sort -u)"
   if [ -n "$release" ]; then
@@ -224,14 +293,22 @@ keep_built_units() {
   return $kept
 }
 if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
-  # A lockfile that differs between two trees is no reason to clean on its own: cargo keys each
-  # unit by the dependencies it resolved, so a unit built against other versions is a different
-  # unit. Only source files need this clean, because cargo trusts their mtimes across trees. A
-  # release still counts it: the lock changed under units this lease built.
+  # Across two trees only sources need this clean, because cargo trusts their mtimes; it keys or
+  # fingerprints units by the roots left to it. It may not by .cargo's runner, linker and env, and
+  # a root [package] makes the root manifest that package's own. A release counts every root: it
+  # changed under units this lease built.
   root_changed=()
+  left_to_cargo=()
   for r in "${roots[@]}"; do
-    [ -z "$release" ] && [ "$r" = Cargo.lock ] && continue
-    grep -qxF "$r" <<< "$changed" && root_changed+=("$r")
+    grep -qxF "$r" <<< "$changed" || continue
+    if [ -z "$release" ]; then
+      case "$r" in
+        .cargo/*) ;;
+        Cargo.toml) grep -q '^[[:space:]]*\[package\]' Cargo.toml || { left_to_cargo+=("$r"); continue; } ;;
+        *) left_to_cargo+=("$r"); continue ;;
+      esac
+    fi
+    root_changed+=("$r")
   done
   if [ "${#root_changed[@]}" -gt 0 ] && [ -z "$release" ]; then
     echo "unit-tests: ${root_changed[*]} changed — cleaning the workspace crates"
@@ -268,16 +345,31 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       clean_all build-input-changed "${root_changed[@]}"
     elif [ "${#to_clean[@]}" -gt 0 ]; then
       echo "unit-tests: cleaning the workspace crates whose bytes changed:${to_clean[*]//-p/}"
+      record_gone clean-failed
       rm -f "$BUILT" || exit 2
-      cargo_clean per-crate bytes-changed '[]' "$(json_list "${cleaned[@]}")" "${to_clean[@]}" || { echo "unit-tests: cargo clean ${to_clean[*]} failed" >&2; exit 2; }
+      # Dropping a changed crate's fingerprints makes cargo rebuild it and its dependents; its
+      # outputs stay for rustc to overwrite. Deleting them (cargo clean -p) cost gigabytes a lease.
+      unit_bytes=0
+      unit_files=0
+      for name in "${cleaned[@]}"; do
+        while IFS= read -r u; do
+          [ -n "$u" ] || continue
+          remove_unit "$u" || { echo "unit-tests: removing $name's fingerprint $u failed" >&2; exit 2; }
+        done < <(units_of "$name")
+      done
+      add_act per-crate bytes-changed '[]' "$(json_list "${cleaned[@]}")" "$unit_bytes" "$unit_files"
     else
-      if [ -z "$release" ] && grep -qxF Cargo.lock <<< "$changed"; then
+      if [ "${left_to_cargo[*]-}" = Cargo.lock ]; then
         echo "unit-tests: only Cargo.lock changed — cargo keys each unit by its resolved dependencies; nothing cleaned"
+      elif [ "${#left_to_cargo[@]}" -gt 0 ]; then
+        echo "unit-tests: ${left_to_cargo[*]} changed — cargo keys or fingerprints every unit by these itself; nothing cleaned"
       else
         echo "unit-tests: no workspace crate's bytes changed — nothing cleaned"
       fi
     fi
   fi
 fi
-[ -z "$manifest" ] || printf '%s\n' "$manifest" > "$BUILT" || exit 2
+if [ -n "$manifest" ]; then
+  printf '%s\n' "$manifest" > "$BUILT" && rm -f "$GONE" || exit 2
+fi
 touch "$STAMP" || exit 2

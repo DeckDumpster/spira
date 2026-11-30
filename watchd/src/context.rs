@@ -27,7 +27,7 @@ const CONFIG_VARS: &[&str] = &[
     "SPIRA_HEALTH_TIMEOUT",
     "SPIRA_NOTIFY_AGE",
     "SPIRA_ID_PREFIX",
-    "SPIRA_CONCIERGE_INBOX",
+    "SPIRA_RELEASES",
 ];
 
 #[derive(Debug, Clone)]
@@ -81,9 +81,10 @@ pub fn load(home: &Path) -> Result<Context, String> {
         placeholders.insert(key.to_string(), kv.get(*key).cloned().unwrap_or_default());
     }
     let mut take = |k: &str| kv.remove(k).unwrap_or_default();
+    let watchers = own_manifest(take("SPIRA_WATCHERS"), &take("SPIRA_RELEASES"), home);
     Ok(Context {
         run: take("SPIRA_RUN"),
-        watchers: take("SPIRA_WATCHERS"),
+        watchers,
         watchers_overlay: take("SPIRA_WATCHERS_OVERLAY"),
         conf_file: take("SPIRA_CONF_FILE"),
         actionable: take("SPIRA_ACTIONABLE"),
@@ -101,6 +102,17 @@ pub fn load(home: &Path) -> Result<Context, String> {
         instance: spira_config::process::cfg("SPIRA_INSTANCE")?,
         now: read_now(),
     })
+}
+
+/// A manifest configured as the active release's own copy is read from `home`, the release this
+/// `watchd` runs from: `release verify` runs a candidate's `watchd` before `current` moves, and
+/// the active release's rows may name what the candidate no longer knows.
+fn own_manifest(configured: String, releases: &str, home: &Path) -> String {
+    let active = Path::new(releases).join("current/spira/watchers");
+    if !releases.is_empty() && Path::new(&configured) == active {
+        return home.join("watchers").display().to_string();
+    }
+    configured
 }
 
 /// `SPIRA_HOME`, `SPIRA_REPO` and `SPIRA_CONF_FILE` exactly as `conf.sh` left them, computed in-process: `SPIRA_HOME` is the

@@ -682,6 +682,8 @@ impl Machine<'_> {
             self.result_titled(p.pr, "closed", p.title.clone());
         }
         match (self.rc.state, effect, ok) {
+            // Not a failed act: the next observe finds it gone from flight and drives it again.
+            _ if !ok && body == runtime::engine::LOST_AT_RESTART => {}
             (State::Adopting, RECORD, true) => {
                 // The adopted PR may already be green (PR #989 was, for 16 h): settle it now.
                 self.go(Trigger::SettleGreen);
@@ -1114,7 +1116,7 @@ pub mod edge {
         #[test]
         fn hand_landed_beads_are_members_of_the_range() {
             let commit = |sha: &str, subject: &str| queue::model::RangeCommit { sha: sha.into(), parents: vec!["p".into()], subject: subject.into() };
-            let row = |id: &str, tip: &str| queue::model::LcBeadRow { bead_id: id.into(), state: "LANDED".into(), tip: Some(tip.into()), since: Some(1), blocked_by: Vec::new(), reason: None, holds: Vec::new(), stack: Default::default(), ejected_red_tip: None, holder: None };
+            let row = |id: &str, tip: &str| queue::model::LcBeadRow { bead_id: id.into(), state: "LANDED".into(), tip: Some(tip.into()), since: Some(1), blocked_by: Vec::new(), reason: None, holds: Vec::new(), stack: Default::default(), ejected_red_tip: None, holder: None, repo: None };
             let commits = [commit("c2", "sp-b: x"), commit("c1", "sp-a: y")];
             let got = members_of(&commits, |_| Ok(vec![row("sp-a", "c1"), row("sp-b", "c2")]), &|_| true).unwrap();
             let got: Vec<_> = got.iter().map(|m| m.render()).collect();

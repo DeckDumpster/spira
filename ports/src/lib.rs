@@ -6,15 +6,98 @@ extern crate spira_test_id;
 
 pub mod fs;
 pub mod net;
+pub mod cpu_charge;
+pub mod tally;
+pub mod state;
 
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
+pub use tally::{count_start, counting, in_tally, read_calls_since, started, thread_cpu_us, thread_read_calls, Tally};
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// How much of what a [`Drain`] reads it holds on to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    All,
+    /// The last this-many bytes.
+    Tail(usize),
+}
+
+/// A pipe being read to EOF on a thread of its own, whose output may be taken before then.
+pub struct Drain {
+    /// `None` once taken.
+    captured: Arc<Mutex<Option<Vec<u8>>>>,
+    closed: Arc<AtomicBool>,
+    reader: JoinHandle<()>,
+}
+
+/// Starts reading `pipe` on a thread called `name`.
+pub fn drain(name: &str, mut pipe: impl Read + Send + 'static, keep: Keep) -> std::io::Result<Drain> {
+    let captured = Arc::new(Mutex::new(Some(Vec::new())));
+    let closed = Arc::new(AtomicBool::new(false));
+    let (into, at_eof) = (captured.clone(), closed.clone());
+    let reader = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let mut chunk = [0; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(buf) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Keep::Tail(max) = keep {
+                            buf.drain(..buf.len().saturating_sub(max));
+                        }
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        at_eof.store(true, Ordering::SeqCst);
+    })?;
+    Ok(Drain { captured, closed, reader })
+}
+
+impl Drain {
+    /// Whether the reader has stopped, at EOF or on a read error.
+    pub fn is_closed(&self) -> bool {
+        // A reader that panicked never sets the flag.
+        self.closed.load(Ordering::SeqCst) || self.reader.is_finished()
+    }
+
+    /// What has arrived so far. Anything read after this call is discarded.
+    pub fn take(&self) -> Vec<u8> {
+        self.captured.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()
+    }
+
+    /// Waits, with no cap, for the reader to stop, then returns what it captured. A holder of
+    /// the write end that never closes it blocks this forever.
+    pub fn join(self) -> Vec<u8> {
+        let captured = self.captured;
+        // A panicked reader still leaves what it had stored.
+        let _ = self.reader.join();
+        let taken = captured.lock().unwrap_or_else(|e| e.into_inner()).take();
+        taken.unwrap_or_default()
+    }
+
+    /// Waits for [`Drain::is_closed`] until `until`, and says whether it came.
+    pub fn wait_closed(&self, until: Instant) -> bool {
+        while !self.is_closed() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2)); // clock-safe: waits on the reader's close, capped at the caller's `until`
+        }
+        true
+    }
+}
 
 /// Milliseconds on one timeline: wall (since the epoch) or virtual (since zero).
 pub trait Clock: Send + Sync {
@@ -28,6 +111,33 @@ impl Clock for WallClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
+    }
+}
+
+/// A seed from the kernel's random source; there is no clock to fall back on.
+pub fn os_seed() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    loop {
+        // SAFETY: the pointer and length are those of `bytes`.
+        let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        if got == bytes.len() as isize {
+            return Ok(u64::from_ne_bytes(bytes));
+        }
+        if got >= 0 {
+            return Err(format!("getrandom: only {got} of {} bytes", bytes.len()));
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != ErrorKind::Interrupted {
+            return Err(format!("getrandom: {e}"));
+        }
+    }
+}
+
+/// `SPIRA_SEED`'s declared value: a number is the seed, empty asks `os`.
+pub fn declared_seed(declared: &str, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, String> {
+    match declared.trim() {
+        "" => os(),
+        n => n.parse().map_err(|e| format!("SPIRA_SEED {n:?} is not a number: {e}")),
     }
 }
 
@@ -93,21 +203,62 @@ pub struct ProcOutput {
     pub stderr: Vec<u8>,
 }
 
-/// Running a program. `Err` is a failure to run it (spawn failed, deadline passed); a program
-/// that ran and exited non-zero is an `Ok` with its code.
+/// Running a program. `Err` is a failure to run it (spawn failed, deadline passed with the
+/// program still running); a program that exited, whatever its code, is an `Ok` with that code.
 pub trait Proc: Send + Sync {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String>;
 }
 
+/// Runs the program as the leader of a new process group, and owns that group:
+///
+/// - a deadline that passes with the program still running kills the group, and is an `Err`;
+/// - when the program exits, what is left of the group is killed, so nothing it started
+///   outlives the call;
+/// - an exited program is never an `Err`.
+///
+/// Only a process that left the group (`setsid`) survives. If one still holds stdout or stderr
+/// at the deadline, the call returns the output read so far, and the thread draining that pipe
+/// lingers, discarding what it reads, until the holder closes it.
 pub struct SysProc;
+
+/// After the group is killed, how long the drains get to reach EOF even past the deadline, so a
+/// program that exits at the deadline does not lose output already in its pipes.
+const DRAIN_GRACE: Duration = Duration::from_millis(100);
+
+/// Whether the child has exited, leaving it unreaped: until it is reaped its pid, which is its
+/// group's id, cannot be reused.
+fn exited(child: &Child) -> std::io::Result<bool> {
+    // SAFETY: `siginfo_t` is plain data, valid zeroed, and `waitid` writes only into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) } == 0 {
+        // SAFETY: `si_pid` is set for a waited child and stays zero when none has exited.
+        return Ok(unsafe { info.si_pid() } != 0);
+    }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == ErrorKind::Interrupted {
+        Ok(false)
+    } else {
+        Err(e)
+    }
+}
+
+/// SIGKILLs the child's group and reaps the child; only valid while the child is unreaped.
+fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
+    // SAFETY: no memory is involved.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    child.wait()
+}
 
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+        count_start(spec.prog.as_ref());
         let mut child = Command::new(&spec.prog)
             .args(&spec.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", spec.prog))?;
         let mut stdin = child.stdin.take().ok_or("no stdin pipe")?;
@@ -117,33 +268,39 @@ impl Proc for SysProc {
         });
         // Drained while the child runs: a child writing past the pipe buffer blocks until read,
         // and a wait that reads only after exit reports that stall as a missed deadline.
-        let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
+        let stdout = child.stdout.take().ok_or("no stdout pipe")?;
+        let stderr = child.stderr.take().ok_or("no stderr pipe")?;
+        let drains = drain("proc-stdout", stdout, Keep::All).and_then(|o| Ok((o, drain("proc-stderr", stderr, Keep::All)?)));
+        let (out, err) = match drains {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = kill_group_and_reap(&mut child);
+                return Err(format!("output reader for {}: {e}", spec.prog));
+            }
         };
-        let out = drain(Box::new(child.stdout.take().ok_or("no stdout pipe")?));
-        let err = drain(Box::new(child.stderr.take().ok_or("no stderr pipe")?));
         let started = Instant::now();
-        let mut status = None;
         loop {
-            if status.is_none() {
-                status = child.try_wait().map_err(|e| e.to_string())?;
+            match exited(&child) {
+                Ok(true) => break,
+                Ok(false) if started.elapsed() < spec.deadline => std::thread::sleep(Duration::from_millis(2)),
+                Ok(false) => {
+                    let _ = kill_group_and_reap(&mut child);
+                    return Err(format!("{} exceeded its {:?} deadline", spec.prog, spec.deadline));
+                }
+                Err(e) => {
+                    let _ = kill_group_and_reap(&mut child);
+                    return Err(format!("wait for {}: {e}", spec.prog));
+                }
             }
-            if status.is_some() && out.is_finished() && err.is_finished() {
-                break;
-            }
-            if started.elapsed() >= spec.deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{} exceeded its {:?} deadline", spec.prog, spec.deadline));
-            }
+        }
+        let status = kill_group_and_reap(&mut child).map_err(|e| format!("wait for {}: {e}", spec.prog))?;
+        let reaped = Instant::now();
+        while !(out.is_closed() && err.is_closed())
+            && (started.elapsed() < spec.deadline || reaped.elapsed() < DRAIN_GRACE)
+        {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let status = status.expect("loop exits with a status");
-        Ok(ProcOutput { code: status.code(), stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+        Ok(ProcOutput { code: status.code(), stdout: out.take(), stderr: err.take() })
     }
 }
 
@@ -152,7 +309,7 @@ impl Proc for SysProc {
 pub struct CountingProc {
     inner: Option<Arc<dyn Proc>>,
     spawned: AtomicU64,
-    seen: std::sync::Mutex<Vec<String>>,
+    seen: Mutex<Vec<String>>,
 }
 
 impl CountingProc {
@@ -207,6 +364,18 @@ mod tests {
         assert_eq!(over.spawned(), 1);
     }
 
+    // Exception to law-a-unit-test-calls-no-binary: the real spawn path is what it measures.
+    #[test_id(tsxz9l1)]
+    #[test]
+    fn a_program_sysproc_starts_is_counted_by_name_in_the_threads_tally_and_the_process_total() {
+        let spec = ProcSpec { prog: "true".into(), args: vec![], stdin: vec![], deadline: Duration::from_secs(30) };
+        let before = started();
+        let (out, got) = counting(|| SysProc.run(&spec));
+        assert_eq!(out.unwrap().code, Some(0));
+        assert_eq!(got, std::collections::BTreeMap::from([("true".to_string(), 1)]));
+        assert_eq!(started() - before, 1);
+    }
+
     #[test_id(t3roh3w)]
     #[test]
     fn virtual_clock_only_moves_forward() {
@@ -217,6 +386,30 @@ mod tests {
         assert_eq!(c.now_ms(), 17);
     }
 
+    #[test_id(t1ykcwv)]
+    #[test]
+    fn a_declared_empty_seed_asks_the_os_a_number_does_not_and_anything_else_is_refused() {
+        let asked = std::cell::Cell::new(0);
+        let os = || {
+            asked.set(asked.get() + 1);
+            Ok(99)
+        };
+        assert_eq!(declared_seed("", &os), Ok(99));
+        assert_eq!(asked.get(), 1);
+        assert_eq!(declared_seed(" 7 ", &os), Ok(7));
+        assert_eq!(asked.get(), 1, "a number never asks the os");
+        let bad = declared_seed("seven", &os).unwrap_err();
+        assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
+        assert_eq!(asked.get(), 1);
+        assert_eq!(declared_seed("", &|| Err("no entropy".into())), Err("no entropy".into()));
+    }
+
+    #[test_id(tke5ika)]
+    #[test]
+    fn two_os_seeds_differ() {
+        assert_ne!(os_seed().unwrap(), os_seed().unwrap());
+    }
+
     #[test_id(tm0w4vq)]
     #[test]
     fn same_seed_same_stream_and_seeds_differ() {
@@ -224,5 +417,73 @@ mod tests {
         let (x, y) = (a.next_u64(), b.next_u64());
         assert_eq!(x, y);
         assert_ne!(x, c.next_u64());
+    }
+
+    /// Signals each time the drain asks for more, which it does only once it has stored what it read before.
+    struct Asking(std::io::PipeReader, std::sync::mpsc::Sender<()>);
+
+    impl Read for Asking {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.1.send(());
+            self.0.read(buf)
+        }
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    #[test_id(trafdau)]
+    #[test]
+    fn a_drain_hands_over_what_has_arrived_while_the_writer_still_holds_the_pipe() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (tx, asked) = std::sync::mpsc::channel();
+        let d = drain("t-open", Asking(r, tx), Keep::All).unwrap();
+        asked.recv().unwrap();
+        w.write_all(b"so far").unwrap();
+        asked.recv().unwrap();
+        assert!(!d.is_closed());
+        assert!(!d.wait_closed(Instant::now()));
+        assert_eq!(d.take(), b"so far");
+        w.write_all(b"later").unwrap();
+        asked.recv().unwrap();
+        assert_eq!(d.take(), b"", "what is read after a take is discarded");
+    }
+
+    #[test_id(td35iq4)]
+    #[test]
+    fn a_tail_drain_keeps_only_the_last_bytes_across_reads() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let (tx, asked) = std::sync::mpsc::channel();
+        let d = drain("t-tail", Asking(r, tx), Keep::Tail(4)).unwrap();
+        asked.recv().unwrap();
+        for part in [b"abc".as_slice(), b"defgh"] {
+            w.write_all(part).unwrap();
+            asked.recv().unwrap();
+        }
+        drop(w);
+        assert!(d.wait_closed(soon()));
+        assert_eq!(d.take(), b"efgh");
+    }
+
+    #[test_id(tasobrd)]
+    #[test]
+    fn a_drain_is_closed_once_the_write_end_is_dropped() {
+        let (r, w) = std::io::pipe().unwrap();
+        let d = drain("t-eof", r, Keep::All).unwrap();
+        assert!(!d.is_closed());
+        drop(w);
+        assert!(d.wait_closed(soon()));
+        assert!(d.is_closed());
+    }
+
+    #[test_id(t8qxvlm)]
+    #[test]
+    fn joining_a_drain_returns_everything_written_before_the_write_end_closed() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let d = drain("t-join", r, Keep::All).unwrap();
+        w.write_all(b"every byte").unwrap();
+        drop(w);
+        assert_eq!(d.join(), b"every byte");
     }
 }

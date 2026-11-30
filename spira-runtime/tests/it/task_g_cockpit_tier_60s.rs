@@ -3,10 +3,8 @@
 //! the port lands: `decide` and `step` are `unimplemented!`, and the row waits in
 //! `tasks::g::PENDING`. T6 runs two virtual days (the contract asks one).
 //!
-//! T2 note: the contract has `slots_sample` fire on every tick and counts it as zero journal
-//! rows, but a `Command::Effect` is journaled, so `assert_silent_tick` would refuse it. T2 here
-//! holds the contract's silence for `publish` and requires the sample to stay off the journal
-//! (pushed by the observe runner, or a probe), which is the contract's own intent.
+//! The contract's `slots` sample fires on every tick with no journal row: the observe runner takes
+//! it (`tasks::g::cockpit`, tested there and by the idle rig), so no effect here names it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,6 +39,7 @@ fn snap(live: u32) -> Snapshot {
     let frag = |kv: Vec<(String, String)>| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.into_iter().collect() };
     Snapshot {
         supervised: true,
+        unpublished: false,
         fragments: [
             ("cockpit.slots".to_string(), frag(vec![("SP_SLOTS_LIVE".into(), live.to_string()), ("SP_SLOTS_CEILING".into(), "4".into())])),
             ("cockpit.reachable".to_string(), frag(vec![("SP_REACHABLE".into(), "0".into())])),
@@ -52,7 +51,7 @@ fn snap(live: u32) -> Snapshot {
 
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
-    let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into())).double(SLOTS_SAMPLE, |i| Ok(i.into()));
+    let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(PUBLISH, |i| Ok(i.into()));
     let (_, stream, kind) = CockpitTier60s::boot();
     r.tick(stream, kind).unwrap();
     r
@@ -162,15 +161,6 @@ fn t5_parity_the_slots_reachable_and_tsd_keys_reach_the_merged_kv() {
     }
 }
 
-#[test_id(txq02y8)]
-#[test]
-fn t5_parity_an_ok_slots_fragment_samples_live_and_ceiling() {
-    let (_, acts) = decide(&Carry::default(), &snap(3)).unwrap();
-    let sample = acts.iter().find(|a| a.name == SLOTS_SAMPLE).expect("an ok slots fragment is sampled");
-    assert!(sample.input.contains("live=3") && sample.input.contains("ceiling=4"), "{}", sample.input);
-    assert!(!sample.input.contains("ready="), "ready is the claim view's, read when the sample runs: {}", sample.input);
-}
-
 fn with_clock(mut s: Snapshot) -> Snapshot {
     let f = s.fragments.values_mut().next().unwrap();
     f.at = 10;
@@ -212,7 +202,7 @@ fn aged(rows: &[(&str, &str)], at: u64) -> Snapshot {
 }
 
 fn age_rows(minutes: &str, mail_age: &str) -> Vec<(&'static str, String)> {
-    vec![("SP_INFLOW0", format!("{minutes}   task a")), ("SP_EVENT0", format!("{minutes}   ev a")), ("SP_MAIL0", format!("'{mail_age}|READ|hi")), ("SP_INFLOW0_REPO", "r".into())]
+    vec![("SP_INFLOW0", format!("{minutes}   task a")), ("SP_EVENT0", format!("{minutes}   ev a")), ("SP_MAIL0", format!("{mail_age}|READ|hi")), ("SP_INFLOW0_REPO", "r".into())]
 }
 
 fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, String)>) -> (TaskRig, usize, usize) {
@@ -225,15 +215,12 @@ fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, St
     (r, turns, asked)
 }
 
-#[test_id(tmzn1ls)]
+#[test_id(t415u5u)]
 #[test]
-fn a_pass_differing_only_in_row_ages_commits_no_turn_and_publishes_the_new_ages_off_the_journal() {
-    let (r, turns, asked) = second_pass(age_rows("4m", "20218"), age_rows("5m", "20278"));
-    assert_eq!(r.trace().len(), turns, "an age ticking over journaled a turn");
-    let new = &r.requested()[asked..];
-    let publish = new.iter().find(|q| q.name == PUBLISH).expect("the ages are published as a probe");
-    assert!(!publish.journaled, "{publish:?}");
-    assert!(publish.input.contains("SP_INFLOW0=5m") && publish.input.contains("SP_EVENT0=5m") && publish.input.contains("SP_MAIL0='20278|READ"), "{}", publish.input);
+fn a_pass_over_the_same_rows_read_later_commits_no_turn_and_asks_for_no_publish() {
+    let (r, turns, asked) = second_pass(age_rows("1800000000", "1800000000"), age_rows("1800000000", "1800000000"));
+    assert_eq!(r.trace().len(), turns, "a read time moving journaled a turn");
+    assert!(!r.requested()[asked..].iter().any(|q| q.name == PUBLISH));
 }
 
 #[test_id(t9k2q4w)]
@@ -243,12 +230,23 @@ fn a_changed_title_a_new_row_a_read_flip_or_a_repo_change_publishes_journalled()
     let edit = |k: &str, v: &str| -> Vec<(&'static str, String)> { base().into_iter().map(|(rk, rv)| if rk == k { (rk, v.to_string()) } else { (rk, rv) }).collect() };
     let mut added = base();
     added.push(("SP_INFLOW1", "4m   task b".into()));
-    let cases = [edit("SP_INFLOW0", "4m   task Z"), edit("SP_EVENT0", "4m   ev Z"), edit("SP_MAIL0", "'20218|UNREAD|hi"), edit("SP_INFLOW0_REPO", "other"), added];
+    let cases = [edit("SP_INFLOW0", "4m   task Z"), edit("SP_EVENT0", "4m   ev Z"), edit("SP_MAIL0", "20218|UNREAD|hi"), edit("SP_INFLOW0_REPO", "other"), added];
     for second in cases {
         let (r, turns, asked) = second_pass(base(), second.clone());
         assert!(r.trace().len() > turns, "{second:?} committed no turn");
         let published: Vec<_> = r.requested()[asked..].iter().filter(|q| q.name == PUBLISH).collect();
         assert_eq!(published.len(), 1, "{second:?}");
         assert!(published[0].journaled, "{second:?}");
+    }
+}
+
+#[test_id(td394ne)]
+#[test]
+fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
+    let s = spira_runtime::fixture::fixture();
+    let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
+    assert!(wake.polls, "its cadence stands for the clock-driven fields");
+    for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark", "asks/sp-q", "edges/0000000001", "stays/READY/0000000001", "telemetry/sections/Lifecycle/all", "telemetry/reconciler/pass", "intents/Host/h", "knobs/k"] {
+        assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
     }
 }

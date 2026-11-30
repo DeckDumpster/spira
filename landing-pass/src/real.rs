@@ -240,11 +240,18 @@ impl<'a> RealLib<'a> {
         false
     }
     fn content_on_base_checked(&self, id: &str, proof: &str) -> bool {
-        let done = self.lc().and_then(|c| spira_store::lifecycle_row::content_on_base_on(&c, id, proof, "landing-pass"));
-        if let Err(e) = &done {
-            self.seam.out.log(&format!("landing-pass: {id}: LIFECYCLE: spira-lc content-on-base did not happen: {}", e.trim()));
+        use spira_store::lifecycle_row::{content_on_base_on, LandedRecord};
+        match self.lc().and_then(|c| content_on_base_on(&c, id, proof, "landing-pass")) {
+            Ok(LandedRecord::Recorded) => true,
+            Ok(LandedRecord::Nothing { state }) => {
+                self.seam.out.log(&format!("landing-pass: {id}: already {state} — no ContentOnBase sent"));
+                false
+            }
+            Err(e) => {
+                self.seam.out.log(&format!("landing-pass: {id}: LIFECYCLE: spira-lc content-on-base did not happen: {}", e.trim()));
+                false
+            }
         }
-        done.is_ok()
     }
 
     /// lib.sh `ask_already_open <subject>` (sp-31hjr) — the strongest dedupe is "is it
@@ -553,6 +560,9 @@ impl<'a> Lib for RealLib<'a> {
     fn content_on_base(&self, id: &str, proof: &str) -> bool {
         self.content_on_base_checked(id, proof)
     }
+    fn reap_landed(&self, id: &str, branch: &str, repo: &Path, why: &str) -> Result<(), String> {
+        crate::land_verify::hel_reap(id, branch, &repo.to_string_lossy(), why)
+    }
     fn prune_worktrees(&self, repo: &Path) {
         let _ = hel::reap::prune_worktrees(&hel::real::reaplog_path_in(&self.s.run), repo);
     }
@@ -812,24 +822,57 @@ impl Beads for RealBeads {
 
 pub struct RealGit;
 
+use spira_config::git_refs;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Whether `refs/heads/<branch>` exists, from the ref files; None when git must be asked.
+fn branch_in_files(repo: &Path, branch: &str) -> Option<bool> {
+    let tips = git_refs::branch_tips(repo, &format!("refs/heads/{branch}"))?;
+    Some(tips.iter().any(|(name, _)| name == branch))
+}
+
 fn git(repo: &Path) -> std::process::Command {
     let mut c = command("git");
     c.arg("-C").arg(repo).stdin(Stdio::null());
     c
 }
 
+/// Git calls that gave no exit status, or a `--merged` read that failed.
+static UNANSWERED: AtomicU64 = AtomicU64::new(0);
+
+fn unanswered() {
+    UNANSWERED.fetch_add(1, Ordering::SeqCst);
+}
+
 fn git_ok(mut c: std::process::Command) -> bool {
     c.stdout(Stdio::null()).stderr(Stdio::null());
-    c.status().map(|s| s.success()).unwrap_or(false)
+    let status = c.status().ok().and_then(|s| s.code());
+    if status.is_none() {
+        unanswered();
+    }
+    status == Some(0)
 }
 
 fn git_out(c: std::process::Command) -> Option<String> {
     let (rc, so, _) = run_capture(c);
+    if rc == -1 {
+        unanswered();
+    }
     if rc == 0 { Some(String::from_utf8_lossy(&so).trim_end_matches('\n').to_string()) } else { None }
+}
+
+/// Only the branches directly under `spira/`, as the `refs/heads/spira/*` glob listed them: a nested
+/// name (`spira/queue/<stamp>`, `spira/batcher-attr/...`) is never a bead, and asked of the bead store
+/// it fails the whole read, blinding the pass to the repository (sp-veeeum, regressed by sp-07ykrd).
+fn direct_spira_children(tips: Vec<(String, String)>) -> Vec<(String, String)> {
+    tips.into_iter().filter(|(name, _)| name.strip_prefix("spira/").is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))).collect()
 }
 
 impl Git for RealGit {
     fn spira_refs(&self, repo: &Path) -> Vec<(String, String)> {
+        if let Some(tips) = git_refs::branch_tips(repo, "refs/heads/spira/") {
+            return direct_spira_children(tips);
+        }
         let mut c = git(repo);
         c.args(["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/spira/*"]);
         git_out(c)
@@ -842,14 +885,27 @@ impl Git for RealGit {
     fn merged_spira_refs(&self, repo: &Path, base: &str) -> std::collections::HashSet<String> {
         let mut c = git(repo);
         c.args(["for-each-ref", "--merged", base, "--format=%(refname:short)", "refs/heads/spira/*"]);
-        git_out(c).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+        let Some(out) = git_out(c) else {
+            unanswered();
+            return Default::default();
+        };
+        out.lines().filter(|l| !l.is_empty()).map(String::from).collect()
+    }
+    fn unanswered(&self) -> u64 {
+        UNANSWERED.load(Ordering::SeqCst)
     }
     fn branch_exists(&self, repo: &Path, branch: &str) -> bool {
+        if let Some(exists) = branch_in_files(repo, branch) {
+            return exists;
+        }
         let mut c = git(repo);
         c.args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]);
         git_ok(c)
     }
     fn rev_parse(&self, repo: &Path, rev: &str) -> Option<String> {
+        if let Some(sha) = git_refs::sha_of(repo, rev) {
+            return Some(sha);
+        }
         let mut c = git(repo);
         c.args(["rev-parse", "--verify", "-q", rev]);
         git_out(c).filter(|s| !s.is_empty())
@@ -927,6 +983,10 @@ impl Git for RealGit {
         let mut c = git(repo);
         c.args(["worktree", "add", "-q", "--detach"]).arg(tree).arg(at);
         let _ = git_ok(c);
+    }
+    fn tree_on_landing(&self, tree: &Path, base: &str) -> bool {
+        git_refs::head_branch(tree).as_deref() == Some("landing")
+            && git_refs::head_sha(tree).is_some_and(|head| git_refs::sha_of(tree, base) == Some(head))
     }
     fn tree_checkout_landing(&self, tree: &Path, base: &str) -> bool {
         let mut c = git(tree);
@@ -1189,10 +1249,10 @@ impl Tools for RealTools {
         let (rc, s) = combined(c);
         (rc, s.trim_end_matches('\n').to_string())
     }
-    fn skew_refresh(&self, repo: &Path) -> String {
+    fn skew_refresh(&self, repo: &Path, flags: &[&str]) -> String {
         // `skew` is a compiled binary now (sp-yyk47), same bare-name PATH resolution.
         let mut c = command("skew");
-        c.arg("refresh").arg(repo);
+        c.arg("refresh").arg(repo).args(flags);
         combined(c).1.trim_end_matches('\n').to_string()
     }
     fn ensure(&self, script: &Path) -> Vec<String> {
@@ -1314,6 +1374,59 @@ impl Clock for RealClock {
     }
     fn sleep(&self, secs: u64) {
         std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+}
+
+#[cfg(test)]
+mod ref_read_tests {
+    use super::*;
+
+    #[test_id(tuum97b)]
+    #[test]
+    fn tips_existence_and_a_ref_name_are_answered_from_the_ref_files() {
+        let t = testkit::TempDir::new("landing-pass-ref-files");
+        let (tip, base) = ("a".repeat(40), "b".repeat(40));
+        let dotgit = t.path().join(".git");
+        for (name, sha) in [("refs/heads/spira/sp-a", &tip), ("refs/remotes/origin/main", &base)] {
+            fs::create_dir_all(dotgit.join(name).parent().unwrap()).unwrap();
+            fs::write(dotgit.join(name), format!("{sha}\n")).unwrap();
+        }
+        fs::write(dotgit.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(RealGit.spira_refs(t.path()), vec![("spira/sp-a".to_string(), tip)]);
+        assert!(RealGit.branch_exists(t.path(), "spira/sp-a"));
+        assert!(!RealGit.branch_exists(t.path(), "spira/sp-b"));
+        assert_eq!(branch_in_files(t.path(), "spira/sp-b"), Some(false), "absence needs no git");
+        assert_eq!(branch_in_files(t.path(), "spira/sp"), Some(false), "a prefix of a branch is not that branch");
+        assert_eq!(RealGit.rev_parse(t.path(), "refs/remotes/origin/main"), Some(base));
+    }
+
+    #[test_id(tr8ufri)]
+    #[test]
+    fn nested_spira_refs_are_not_listed_as_beads() {
+        let t = testkit::TempDir::new("landing-pass-nested-refs");
+        let tip = "a".repeat(40);
+        let dotgit = t.path().join(".git");
+        for name in ["refs/heads/spira/sp-a", "refs/heads/spira/queue/20261013T075150Z", "refs/heads/spira/batcher-attr/x/y"] {
+            fs::create_dir_all(dotgit.join(name).parent().unwrap()).unwrap();
+            fs::write(dotgit.join(name), format!("{tip}\n")).unwrap();
+        }
+        fs::write(dotgit.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(RealGit.spira_refs(t.path()), vec![("spira/sp-a".to_string(), tip)], "only direct children of spira/ are bead branches");
+    }
+}
+
+#[cfg(test)]
+mod unanswered_tests {
+    use super::*;
+
+    #[test_id(trapo0t)]
+    #[test]
+    fn a_git_that_never_ran_is_counted_as_unanswered() {
+        let before = RealGit.unanswered();
+        let missing = || std::process::Command::new(system_paths::NONEXISTENT);
+        assert!(!git_ok(missing()));
+        assert_eq!(git_out(missing()), None);
+        assert!(RealGit.unanswered() >= before + 2);
     }
 }
 
@@ -1517,6 +1630,25 @@ mod store_tests {
         let want = format!("event bead sp-a --expect SUBMITTED --version 7 --actor landing-pass --kind {{\"ContentOnBase\":{{\"proof\":\"{proof}\"}}}}");
         assert!(seen.contains(&want), "{seen:?}");
         assert!(!seen.iter().any(|l| l.starts_with("content-on-base")), "{seen:?}");
+    }
+
+    #[test_id(trlahl0)]
+    #[test]
+    fn a_content_on_base_for_a_landed_row_sends_no_event_and_says_it_is_already_landed() {
+        let (s, c) = store(|a| match a[0].as_str() {
+            "show" => (0, r#"{"bead":{"bead_id":"sp-a","state":"LANDED","version":8},"delivery":null}"#.into()),
+            "event" => (3, "refused: Terminal".into()),
+            _ => (2, "cannot tell".into()),
+        });
+        let t = testkit::TempDir::new("landing-pass-cob-landed");
+        let out = Reporter::capture(None);
+        let lib = RealLib { seam: SeamRunner { home: t.path().to_path_buf(), out: &out }, s: Settings::for_run(t.path().to_path_buf()), beads: beads(&c) };
+        assert!(!lib.content_on_base("sp-a", "p"));
+        let seen = s.seen.lock().unwrap();
+        assert!(!seen.iter().any(|l| l.starts_with("event bead")), "{seen:?}");
+        let lines = out.lines();
+        assert!(lines.iter().any(|l| l.contains("landing-pass: sp-a: already LANDED — no ContentOnBase sent")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("did not happen")), "{lines:?}");
     }
 
     #[test_id(tpeotxf)]

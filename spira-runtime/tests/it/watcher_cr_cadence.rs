@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use cr::record::{Kind, State};
 use runtime::taskrig::TaskRig;
 use spira_runtime::watchers::cr_cadence::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 const HOUR_MS: u64 = 3_600_000;
 const OFFSET: u64 = 9 * 3600; // the zone is UTC+9 all year, so the virtual epoch 0 is 09:00 local
@@ -49,7 +49,7 @@ fn rig() -> Rig {
             rs.push(review(n, Kind::Scheduled, State::Staged, None));
             Ok(format!("{n:03} unit\nseal with: cr seal --review {n:03} < comments.json\n"))
         })
-        .double(INBOX_APPEND, |l| Ok(l.into()));
+        .double(WATCH_PUBLISH, |l| Ok(l.into()));
     rig.tick(stream, kind).unwrap();
     Rig { rig, reviews }
 }
@@ -70,7 +70,7 @@ impl Rig {
     }
 
     fn said(&self) -> Vec<String> {
-        self.rig.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+        crate::said(&self.rig)
     }
 }
 
@@ -112,7 +112,7 @@ fn on_demand_reviews_opened_in_between_change_nothing() {
 
 #[test_id(tb6m3hc)]
 #[test]
-fn a_failed_open_is_said_with_cr_stderr_and_tried_again_at_the_next_tick() {
+fn a_failed_open_is_published_with_cr_stderr_and_tried_again_at_the_next_tick() {
     let reviews = Arc::new(Mutex::new(vec![review(1, Kind::Scheduled, State::Closed, Some(0))]));
     let seen = reviews.clone();
     let (_, stream, kind) = CrCadence::boot();
@@ -123,12 +123,12 @@ fn a_failed_open_is_said_with_cr_stderr_and_tried_again_at_the_next_tick() {
             Ok(serde_json::to_string(&Snapshot::new(rs.clone(), due_at(&rs, 0))).unwrap())
         })
         .double(OPEN, |_| Err("cr exited 1: only 0 of 1 units are drawable".into()))
-        .double(INBOX_APPEND, |l| Ok(l.into()));
+        .double(WATCH_PUBLISH, |l| Ok(l.into()));
     rig.tick(stream, kind).unwrap();
     rig.advance(24 * HOUR_MS).unwrap();
     let tries = rig.requested().iter().filter(|q| q.name == OPEN).count();
     assert!(tries >= 2, "{tries}");
-    assert!(rig.requested().iter().any(|q| q.name == INBOX_APPEND && q.input.contains("only 0 of 1 units are drawable")));
+    assert!(crate::said(&rig).iter().any(|l| l.contains("only 0 of 1 units are drawable")), "{:?}", crate::said(&rig));
 }
 
 #[test_id(t5uhtxz)]
@@ -136,7 +136,7 @@ fn a_failed_open_is_said_with_cr_stderr_and_tried_again_at_the_next_tick() {
 fn the_row_is_registered_with_its_cadence_and_effects() {
     let t = spira_runtime::tasks::d::acceptance::row(NAME);
     let s = spira_runtime::tasks::d::acceptance::pinned_settings(&[]).expect("settings from the complete fixture");
-    assert_eq!((t.stream(), t.effects), (STREAM, &[OBSERVE, OPEN, INBOX_APPEND][..]));
+    assert_eq!((t.stream(), t.effects), (STREAM, &[OBSERVE, OPEN, WATCH_PUBLISH][..]));
     assert_eq!((t.cadence_ms)(&s), 5000.max(s.cr_cadence.interval_ms));
     assert_eq!((s.cr_cadence.stale_days, s.world.cr_tz.as_str(), s.world.cr_open_hour.as_str()), (7, "Pacific/Auckland", "6"));
 }
@@ -149,7 +149,7 @@ fn an_observe_that_fails_changes_nothing() {
         .unwrap()
         .double(OBSERVE, |_| Err("SPIRA_CR_TZ is not set; the review cadence has no zone".into()))
         .double(OPEN, |_| Ok("001 unit".into()))
-        .double(INBOX_APPEND, |l| Ok(l.into()));
+        .double(WATCH_PUBLISH, |l| Ok(l.into()));
     rig.tick(stream, kind).unwrap();
     rig.advance(48 * HOUR_MS).unwrap();
     let asked: Vec<String> = rig.requested().iter().map(|q| q.name.clone()).filter(|n| n != OBSERVE).collect();

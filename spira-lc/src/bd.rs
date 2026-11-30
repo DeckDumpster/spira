@@ -171,6 +171,20 @@ fn bead(bead_id: &str) -> Result<Option<Bead>, String> {
     store(|sql, db| content_sql::bead(sql, db, bead_id))
 }
 
+fn text_of(bead_id: &str, column: &str) -> Result<String, String> {
+    let found = bead(bead_id)?.ok_or_else(|| format!("{NO_SUCH} {bead_id:?}"))?;
+    Ok(found.text.get(column).cloned().unwrap_or_default())
+}
+
+/// `bead_id`'s notes alone.
+pub fn notes(bead_id: &str) -> Result<String, String> {
+    text_of(bead_id, "notes")
+}
+
+pub fn description(bead_id: &str) -> Result<String, String> {
+    text_of(bead_id, "description")
+}
+
 /// `bead_id`'s external reference; `Ok(None)` when it has none or the store holds no such bead.
 pub fn external_ref_of(bead_id: &str) -> Result<Option<String>, String> {
     Ok(bead(bead_id)?.and_then(|b| b.external_ref).filter(|r| !r.trim().is_empty()))
@@ -267,8 +281,8 @@ pub fn note(bead_id: &str, text: &str) -> Result<String, String> {
 /// enforce), with `--parent` set by this layer, never the caller — see bead.sh's own
 /// `--parent` doc for why an inherited `branch:` label made `groomer split-piece` a
 /// two-step dance that this avoids by filing with the right labels from the start.
-pub fn file_child(title: &str, persona: &str, repo: &str, parent: Option<&str>, body: Option<&str>, contract_considered: Option<&str>) -> Result<String, String> {
-    file_child_via(("bead.sh", FILING_SECS), title, persona, repo, parent, body, contract_considered)
+pub fn file_child(title: &str, persona: &str, repo: &str, parent: Option<&str>, body: Option<&str>, contract_considered: Option<&str>, priority: Option<&str>) -> Result<String, String> {
+    file_child_via(("bead.sh", FILING_SECS), title, persona, repo, parent, body, contract_considered, priority)
 }
 
 /// A filing is a store write that queues behind a loaded host's other writes; five seconds
@@ -284,8 +298,12 @@ fn failed(program: &str, secs: &str, args: &[&str], out: &std::process::Output) 
     }
 }
 
-fn file_child_via((program, secs): (&str, &str), title: &str, persona: &str, repo: &str, parent: Option<&str>, body: Option<&str>, contract_considered: Option<&str>) -> Result<String, String> {
+#[allow(clippy::too_many_arguments)]
+fn file_child_via((program, secs): (&str, &str), title: &str, persona: &str, repo: &str, parent: Option<&str>, body: Option<&str>, contract_considered: Option<&str>, priority: Option<&str>) -> Result<String, String> {
     let mut args = vec!["file", title, "--for", persona, "--repo", repo];
+    if let Some(priority) = priority {
+        args.extend(["--priority", priority]);
+    }
     if let Some(parent) = parent {
         args.extend(["--parent", parent]);
     }
@@ -362,18 +380,44 @@ pub fn amend_replace(id: &str, body: &str) -> Result<(), String> {
     content_write(&["update", id, "--body-file", "-"], body)
 }
 
-/// Notes `text` on `id` unless it is already there as a whole line.
+/// Whether `held` already carries `text`: as a whole line, or, for several lines, as a block.
+fn already_noted(held: &str, text: &str) -> bool {
+    let text = text.trim();
+    if text.contains('\n') {
+        format!("\n{held}\n").contains(&format!("\n{text}\n"))
+    } else {
+        held.lines().any(|l| l.trim() == text)
+    }
+}
+
+/// Notes `text` on `id` unless it is already there.
 pub fn amend_note(id: &str, text: &str) -> Result<(), String> {
-    if show(id)?.lines().any(|l| l.trim() == text.trim()) {
+    if already_noted(&show(id)?, text) {
         return Ok(());
     }
     content_write(&["note", id, "--stdin"], text)
 }
 
-/// The open beads that wait on `id` through a `blocks` edge, each with its title.
-pub fn blocked_dependents(id: &str) -> Result<Vec<(String, String)>, String> {
-    let ids = <LiveBd as crate::callers::Bd>::blocking_dependents(&mut LiveBd, id)?;
-    ids.into_iter().map(|d| { let t = title(&d)?.unwrap_or_default(); Ok((d, t)) }).collect()
+/// A bead behind another's `blocks` edge, and whether it is still open.
+pub struct Dependent {
+    pub id: String,
+    pub title: String,
+    pub open: bool,
+}
+
+/// Every bead behind a `blocks` edge on `id`, the closed ones included.
+pub fn blocked_dependents(id: &str) -> Result<Vec<Dependent>, String> {
+    let ids = store(|sql, db| content_sql::blocked_by(sql, db, id))?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let open = <LiveBd as crate::callers::Bd>::open_among(&mut LiveBd, &ids)?;
+    ids.into_iter().map(|d| Ok(Dependent { title: title(&d)?.unwrap_or_default(), open: open.contains(&d), id: d })).collect()
+}
+
+/// The (target, kind) of each edge `id` has onto another bead.
+pub fn edges(id: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(bead(id)?.map(|b| b.dependencies).unwrap_or_default().into_iter().map(|e| (e.depends_on_id, e.kind)).collect())
 }
 
 /// Pushes a count of `name`, labelled by `op`; a failed push is dropped.
@@ -576,6 +620,21 @@ mod settled_tests {
 }
 
 #[cfg(test)]
+mod noted_tests {
+    use super::already_noted;
+
+    #[test_id(t0ukt6y)]
+    #[test]
+    fn evidence_of_several_lines_is_noted_once() {
+        let held = "○ sp-x\n\nNOTES\nAmended by Skuld: sp-r1\n\nnew evidence\nlater note\n";
+        assert!(already_noted(held, "Amended by Skuld: sp-r1\n\nnew evidence\n"));
+        assert!(!already_noted(held, "Amended by Skuld: sp-r1\n\nother evidence"));
+        assert!(already_noted(held, "later note"));
+        assert!(!already_noted(held, "later"));
+    }
+}
+
+#[cfg(test)]
 mod verb_tests {
     use super::verb_of;
 
@@ -631,7 +690,7 @@ mod filing_tests {
     fn a_filing_that_outlives_its_deadline_names_the_call_that_timed_out() {
         let dir = testkit::TempDir::new("filing");
         let prog = slow_bead_sh(dir.path());
-        let err = file_child_via((&prog, "0.2"), "t", "builder", "r", Some("sp-x"), None, None).unwrap_err();
+        let err = file_child_via((&prog, "0.2"), "t", "builder", "r", Some("sp-x"), None, None, None).unwrap_err();
         assert!(err.contains("bead.sh file") && err.contains("timed out"), "reason names the call: {err:?}");
     }
 
@@ -643,9 +702,9 @@ mod filing_tests {
         let p = dir.path().join("bead.sh");
         testkit::write_exe(&p, "#!/bin/sh\necho \"[${BEAD_CONTRACT_CONSIDERED-unset}]\"\n");
         let prog = p.to_string_lossy().into_owned();
-        let said = file_child_via((&prog, "5"), "t", "builder", "r", None, None, Some("a defect against an unready repo")).unwrap();
+        let said = file_child_via((&prog, "5"), "t", "builder", "r", None, None, Some("a defect against an unready repo"), None).unwrap();
         assert_eq!(said, "[a defect against an unready repo]");
-        assert_eq!(file_child_via((&prog, "5"), "t", "builder", "r", None, None, None).unwrap(), "[unset]");
+        assert_eq!(file_child_via((&prog, "5"), "t", "builder", "r", None, None, None, None).unwrap(), "[unset]");
     }
 
     #[test_id(tuq9r4u)]

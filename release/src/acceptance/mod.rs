@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: release acceptance <tag> --scratch-repo <path> [--prev-tag <tag>] [--record]
-                          [--notes-repo <path>] [--file-defects] [--agent <path>]
+                          [--notes-repo <path>] [--agent <path>]
                           [--waive-upgrade] [--tarball <path>] [--prev-tarball <path>]
                           [--aged-tag <tag> [--aged-tarball <path>]]";
 
@@ -43,7 +43,6 @@ pub struct Args {
     pub scratch_repo: PathBuf,
     pub prev_tag: Option<String>,
     pub record: bool,
-    pub file_defects: bool,
     pub waive_upgrade: bool,
     /// The commit an operator declared a waiver for (WAIVE_UPGRADE_COMMIT). Lets a cut waive
     /// again after a waived predecessor, but only when it names this cut's own commit.
@@ -89,7 +88,6 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--agent" => a.agent = Some(val()?).filter(|s| !s.is_empty()),
             "--notes-repo" => a.notes_repo = Some(val()?.into()),
             "--record" => a.record = true,
-            "--file-defects" => a.file_defects = true,
             "--waive-upgrade" => a.waive_upgrade = true,
             "--standing-waiver" => a.standing_waiver = true,
             "--declared-waiver" => a.declared_waiver = Some(val()?).filter(|s| !s.is_empty()),
@@ -433,12 +431,7 @@ pub fn claim_view_offer(view_json: &str, id: &str) -> Option<Offer> {
     Some(if to_builder { Offer::ToBuilder } else { Offer::Withheld })
 }
 
-/// `last_fired_at` of `task` in a `scheduler status` document (`world scheduler-status --json`):
-/// `None` when the task has not fired, is not registered, or the document does not parse.
-pub fn fired_at(status_json: &str, task: &str) -> Option<u64> {
-    let v: serde_json::Value = serde_json::from_str(status_json).ok()?;
-    v.get("tasks")?.as_array()?.iter().find(|t| t.get("name").and_then(serde_json::Value::as_str) == Some(task))?.get("last_fired_at")?.as_u64()
-}
+pub use spira_config::scheduler_link::last_fired_ms as fired_at;
 
 /// The states a bead passed through per `spira-lc history <id>`: the first applied event's
 /// `from_state`, then every applied event's `to_state`, consecutive repeats collapsed.

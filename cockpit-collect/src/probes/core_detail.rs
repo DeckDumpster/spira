@@ -5,7 +5,7 @@
 
 use super::{push, Cfg, Kv};
 use crate::io;
-use crate::quoting::{parse_iso8601, rel_age, sanitize, sanitize_title};
+use crate::quoting::{parse_iso8601, sanitize, sanitize_title};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
 use std::collections::{HashMap, HashSet};
@@ -90,8 +90,6 @@ fn recent_section(out: &mut Kv, run: &std::path::Path) {
     let (titles, repos) = shown_facts(&shown);
     for (n, (ts_str, actor, body, verb, bead)) in rows.iter().take(5).enumerate() {
         let Some(t) = parse_iso8601(ts_str) else { continue };
-        let secs = (io::now() - t).max(0);
-        let rel = rel_age(secs);
         let mut toks: Vec<String> = body.split_whitespace().map(String::from).collect();
         let mut body = body.clone();
         if verb == "landed" && toks.last().map(|l| l.contains('/')).unwrap_or(false) {
@@ -107,7 +105,7 @@ fn recent_section(out: &mut Kv, run: &std::path::Path) {
         body_display.truncate(80);
         body_display = body_display.replace('=', "-");
         let actor_disp: String = actor.chars().take(8).collect();
-        push(out, &format!("SP_EVENT{n}"), format!("{rel:<4} {actor_disp:<8} {body_display}"));
+        push(out, &format!("SP_EVENT{n}"), format!("{t} {actor_disp:<8} {body_display}"));
         push(out, &format!("SP_EVENT{n}_REPO"), repos.get(bead).cloned().unwrap_or_default());
     }
 }
@@ -213,8 +211,7 @@ fn inflow_section(out: &mut Kv, _run: &std::path::Path) {
         let k = if k.is_empty() { "task".to_string() } else { k };
         let pri = i.get("priority").map(|v| v.to_string()).unwrap_or_else(|| "?".to_string());
         let id = i.get("id").and_then(Value::as_str).unwrap_or("");
-        let rel = rel_age(now - t);
-        push(out, &format!("SP_INFLOW{n}"), format!("{rel:<4} {k:<8} P{pri} {id} {title}"));
+        push(out, &format!("SP_INFLOW{n}"), format!("{t} {k:<8} P{pri} {id} {title}"));
         push(out, &format!("SP_INFLOW{n}_REPO"), repo_tag(i.get("labels").and_then(Value::as_array)));
     }
 }
@@ -260,10 +257,10 @@ fn awaiting_ci_section(out: &mut Kv, cfg: &Cfg) {
         let id = i.get("id").and_then(Value::as_str).unwrap_or("");
         let created_at = i.get("created_at").and_then(Value::as_str).unwrap_or("");
         let t = parse_iso8601(created_at);
-        let rel = t.map(|t| rel_age(now - t)).unwrap_or_else(|| "?".to_string());
+        let since = t.map(|t| t.to_string()).unwrap_or_else(|| "?".to_string());
         if n == 0 {
             oldest = id.to_string();
-            age = rel.clone();
+            age = since.clone();
         }
         let mut title = sanitize(i.get("description").and_then(Value::as_str).unwrap_or(""));
         title.truncate(80);
@@ -286,7 +283,7 @@ fn awaiting_ci_section(out: &mut Kv, cfg: &Cfg) {
             watch += 1;
             title
         };
-        push(out, &format!("SP_AWAITING{n}"), format!("{id:<10} {rel:<4} {title}"));
+        push(out, &format!("SP_AWAITING{n}"), format!("{id:<10} {since:<4} {title}"));
     }
     push(out, "SP_AWAITING_N", watch.to_string());
     push(out, "SP_AWAITING_STUCK", stuck.to_string());

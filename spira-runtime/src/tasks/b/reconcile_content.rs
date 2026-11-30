@@ -32,7 +32,8 @@
 //! | lifecycle records | `list`, `list --ids` | `reconcile_content.rs:52-77` |
 //! | scope since the carried seq | `event-seq --since N` | `reconcile_content.rs:131-138` |
 //! | open planning items | `plan items --ids … --open`, `plan items --type epic --open` | `reconcile_content.rs:26-49,170` |
-//! | closed asks | `list-asks --state ALL` | `reconcile_content.rs:213-235` |
+//! | closed asks (full pass) | `list-asks --state ALL` | `reconcile_content.rs:213-235` |
+//! | open asks (every pass) | `list-asks --state OPEN`; by id, `show-ask` | `moot_asks` in `reconcile_content.rs` |
 //! | epic children | `plan children` (`unverified` verb name) | `complete_epics` at `reconcile_content.rs:259` |
 //!
 //! `world_halted` comes from the halt stamp, through the same function `world guard` uses
@@ -40,6 +41,10 @@
 //! a tick precondition: a halted world makes the tick a no-op, as the ExecStartPre does today.
 //!
 //! ## Decide
+//!
+//! Every pass, incremental ones included, also lists each OPEN ask whose work item is LANDED,
+//! SUPERSEDED or DROPPED, as `would withdraw ask <ask> (work item <id> <STATE>)`. It is a close
+//! under the **ask** id, so it takes the same path as any other. A DONE item's ask stays open.
 //!
 //! The computation of the closes is already a pure function of `Machine` answers. Splitting
 //! `reconcile_content` at its `apply` branch (`reconcile_content.rs:176`) gives the decide:
@@ -66,11 +71,25 @@
 //!
 //! Notes on the act:
 //!
+//! - A `close` of an ask id listed for withdrawal makes the store's apply withdraw the ask
+//!   (`close-ask --exit withdrawn`, actor `reconcile-content`) and then close its decision
+//!   bead. An ask that closed in between keeps its own exit, and that is success.
 //! - One `close` effect per bead, not one per batch, so a single failure does not hold back the
 //!   rest. Today a failure sets exit 3 and the pass continues (`reconcile_content.rs:193-196`).
 //! - The bd fork lives inside the runner until design step 5 moves content behind the socket's
 //!   `content` verb (S7a). Until then the static scan allow-lists the runner module, not the task
 //!   module.
+//!
+//! Per bead:
+//!
+//! | State | Event | Next |
+//! |---|---|---|
+//! | open, failed | close | close_requested |
+//! | close_requested | close:ok | closed |
+//! | close_requested | close:failed | failed |
+//! | close_requested | close:lost (a restart; the next pass is full) | open |
+//!
+//! A `skew_check` lost at a restart is asked again, so the closes it holds are carried across.
 //!
 //! ## Silence
 //!
@@ -162,7 +181,7 @@ pub enum Phase {
 }
 
 /// `state × event → state` per bead (T3). A second close on a closed id is refused by name.
-pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Open, "close", Phase::CloseRequested), (Phase::CloseRequested, "close:ok", Phase::Closed), (Phase::CloseRequested, "close:failed", Phase::Failed), (Phase::Failed, "close", Phase::CloseRequested)];
+pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Open, "close", Phase::CloseRequested), (Phase::CloseRequested, "close:ok", Phase::Closed), (Phase::CloseRequested, "close:failed", Phase::Failed), (Phase::CloseRequested, "close:lost", Phase::Open), (Phase::Failed, "close", Phase::CloseRequested)];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -266,6 +285,17 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             }
         }
         Input::Outcome { effect, .. } => Err(format!("{NAME}: no outcome of {effect} is expected")),
+        Input::Lost(a) if a.name == SKEW_CHECK => Ok((carry.clone(), vec![a.clone()])),
+        Input::Lost(a) if a.name == CLOSE => {
+            let c: Close = serde_json::from_str(&a.input).map_err(|e| format!("{NAME}: a lost close's input does not decode: {e}"))?;
+            let mut next = carry.clone();
+            if next.beads.get(&c.id) == Some(&Phase::CloseRequested) {
+                next.beads.insert(c.id, Phase::Open);
+                next.full_at = 0;
+            }
+            Ok((next, vec![]))
+        }
+        Input::Lost(_) => Ok((carry.clone(), vec![])),
         Input::Ran(r) => Err(format!("{NAME}: no unit is expected, got {r:?}")),
     }
 }
@@ -279,11 +309,15 @@ pub fn closed_id(body: &str) -> &str {
 /// A close's deadline: bd's write bound (`WRITE_SECS`), which the store's apply rides.
 pub const CLOSE_DEADLINE_MS: u64 = 60_000;
 
-/// The store's dry run as closes: each `would close <id> (<why>)` line. The reason is the
-/// store's own, written when it closes the id.
+/// The store's dry run as closes: each `would close <id> (<why>)` line, and each
+/// `would withdraw ask <id> (<why>)` line under the ask's id. The reason is the store's own,
+/// written when it closes the id.
 pub fn parse_dry_run(out: &str) -> Vec<Close> {
     out.lines()
-        .filter_map(|l| l.trim().strip_prefix("would close "))
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("would close ").or_else(|| l.strip_prefix("would withdraw ask "))
+        })
         .map(|rest| {
             let (id, why) = rest.split_once(' ').unwrap_or((rest, ""));
             let why = why.trim().trim_start_matches('(').trim_end_matches(')').to_string();
@@ -351,6 +385,6 @@ pub fn close(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<String,
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("through_seq"), runtime::rows::Part::Field("full_at"), runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("skew_red_at")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("through_seq"), runtime::rows::Part::Field("full_at"), runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("pending"), runtime::rows::Part::Field("skew_red_at")];
 
 super::hosted!(ReconcileContent);

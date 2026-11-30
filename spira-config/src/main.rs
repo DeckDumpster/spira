@@ -89,7 +89,7 @@ use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
 use spira_config::resolve::{resolve, ResolveError, ResolveInput, EXPORT_KEYS};
 use spira_config::{
-    atomic_write_commit, atomic_write_start, backup_existing, convert, discover, export_sh,
+    atomic_write_commit, atomic_write_start, backup_existing, convert, discover, export_sh, lock_config, ConfigLock,
     get_path, json_schema, load, migrate_goal_to_id_prefix_in_file, set_path, shrink_reason,
     tail_refusals, unset_path, validate, validate_strict, write_atomic, LocateOutcome, SpiraToml,
 };
@@ -269,6 +269,15 @@ fn tell_scheduler(written: ExitCode, in_force: bool, path: &str) -> ExitCode {
         return exit_for_told(taken);
     }
     written
+}
+
+/// After a write to the repository map, tells the running scheduler: the map keeps its path,
+/// so the tasks that read it learn of a change only from this. The write has happened
+/// whatever the answer, which goes to stderr, apart from what the verb prints.
+fn repo_map_written() -> ExitCode {
+    let (line, _) = spira_config::scheduler_link::told(spira_config::process::cfg("SPIRA_RUNTIME_SOCKET"), "SPIRA_REPO_MAP");
+    eprintln!("{line}");
+    ExitCode::SUCCESS
 }
 
 /// A scheduler that was reached and kept its old value has not taken the write: not success.
@@ -627,12 +636,7 @@ fn cmd_repo_containment_check() -> ExitCode {
         .and_then(|p| spira_config::containment::read_repo_map(Path::new(&p)))
         .or_else(|| {
             let doc = spira_config::locate::locate(None).found().and_then(|p| spira_config::load(&p).ok())?;
-            Some(
-                spira_config::repos::rows_from_toml(&doc)
-                    .iter()
-                    .map(|r| format!("{} | {} | {} | {} | {} | {} | {}\n", r.name, r.path, r.land, r.base, r.format, r.gate, r.lanes))
-                    .collect::<String>(),
-            )
+            Some(spira_config::repos::render_map(&doc))
         });
     match spira_config::containment::check(&instance, &workspaces, map_text.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -647,7 +651,7 @@ fn cmd_repo_containment_check() -> ExitCode {
 }
 
 fn cmd_repo_add(args: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: spira-config repo add <name> --path P --queue local|forge [--remote URL] [--land-ref R] [--format CMD] [--gate CMD] [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]]  (--publish is required with --queue local)";
+    const USAGE: &str = "usage: spira-config repo add <name> --path P --queue local|forge [--remote URL] [--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]]  (--publish is required with --queue local)";
     let Some(name) = args.first().filter(|a| !a.starts_with("--")) else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
@@ -679,15 +683,7 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let env_map = spira_config::repos::registry_env(env::vars().collect(), &home);
-    let targets = spira_config::repo_admin::Targets {
-        map: env_map
-            .get("SPIRA_REPO_MAP")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from),
-        toml: spira_config::locate::locate(None).found(),
-    };
+    let targets = repo_targets();
     let a = spira_config::repo_admin::AddArgs {
         name: name.clone(),
         path,
@@ -707,6 +703,8 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
             }
             if did.is_empty() {
                 println!("repo add: {name} already registered, nothing changed");
+            } else {
+                repo_map_written();
             }
             let code = cmd_repo_check(&repo_registry(), std::slice::from_ref(name));
             print_contract(name);
@@ -744,26 +742,44 @@ fn contract_hint(name: &str, check_output: &str) -> Option<String> {
 }
 
 fn repo_targets() -> spira_config::repo_admin::Targets {
-    let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let env_map = spira_config::repos::registry_env(env::vars().collect(), &home);
     spira_config::repo_admin::Targets {
-        map: env_map
-            .get("SPIRA_REPO_MAP")
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from),
+        map: spira_config::repos::process_map_path(),
         toml: spira_config::locate::locate(None).found(),
+    }
+}
+
+fn cmd_repo_import(args: &[String]) -> ExitCode {
+    if !args.is_empty() {
+        eprintln!("usage: spira-config repo import");
+        return ExitCode::FAILURE;
+    }
+    match spira_config::repo_admin::import(&repo_targets()) {
+        Ok(did) => {
+            for d in &did {
+                println!("repo import: {d}");
+            }
+            if did.is_empty() {
+                println!("repo import: [repo.*] and the repo-map already agree, nothing changed");
+                return ExitCode::SUCCESS;
+            }
+            repo_map_written()
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
 fn cmd_repo_set(args: &[String]) -> ExitCode {
     let [name, field, value] = args else {
-        eprintln!("usage: spira-config repo set <name> <path|queue|land|format|gate|lanes|publish-remote|publish-branch|publish-mode> <value>");
+        eprintln!("usage: spira-config repo set <name> <path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode> <value>");
         return ExitCode::FAILURE;
     };
     match spira_config::repo_admin::set(name, field, value, &repo_targets()) {
         Ok((old, new)) => {
             println!("repo set: {name} {field}: {old:?} -> {new:?}");
-            ExitCode::SUCCESS
+            repo_map_written()
         }
         Err(e) => {
             eprintln!("{e}");
@@ -800,7 +816,7 @@ fn cmd_repo_rm(args: &[String]) -> ExitCode {
     match spira_config::repo_admin::rm(name, &repo_targets()) {
         Ok(old) => {
             println!("repo rm: {name}: removed {old:?}");
-            ExitCode::SUCCESS
+            repo_map_written()
         }
         Err(e) => {
             eprintln!("{e}");
@@ -879,6 +895,7 @@ fn cmd_repo(args: &[String]) -> ExitCode {
         Some("add") => cmd_repo_add(&args[1..]),
         Some("set") => cmd_repo_set(&args[1..]),
         Some("rm") => cmd_repo_rm(&args[1..]),
+        Some("import") => cmd_repo_import(&args[1..]),
         Some("publish") => cmd_repo_publish(&reg, &args[1..]),
         Some("check") => cmd_repo_check(&reg, &args[1..]),
         Some("home-repo") => {
@@ -1090,7 +1107,7 @@ fn cmd_repo(args: &[String]) -> ExitCode {
             eprintln!(
                 "usage: spira-config repo <field|names|all|home-repo|root|land|land-queued|\n\
                  \x20            gate|format|base|name-at|same|containment-check|landref|\n\
-                 \x20            ref-remote|ref-branch|qualify-base-ref|landrefs|publish-forge|publishes-nowhere|add|check> ..."
+                 \x20            ref-remote|ref-branch|qualify-base-ref|landrefs|publish-forge|publishes-nowhere|add|set|rm|import|check> ..."
             );
             ExitCode::FAILURE
         }
@@ -1123,15 +1140,24 @@ fn is_checked_in_fixture(path: &Path) -> bool {
     parts.windows(2).any(|w| w[0].as_os_str() == "tests" && w[1].as_os_str() == "fixtures")
 }
 
+/// The lock a writing verb takes before it reads `file`. A fixture is refused first, so that
+/// not even a lock file lands beside one.
+fn lock_for_write(file: &str, verb: &str) -> Result<ConfigLock, ExitCode> {
+    if is_checked_in_fixture(Path::new(file)) {
+        eprintln!("spira-config {verb}: {file}: refusing to write a checked-in test fixture — layer an override file over it instead");
+        return Err(ExitCode::FAILURE);
+    }
+    lock_config(Path::new(file)).map_err(|e| {
+        eprintln!("spira-config {verb}: {file}: {e}");
+        ExitCode::FAILURE
+    })
+}
+
 /// Writes `doc` to `file` for `set`/`unset`: temp file, validate the temp file's own
 /// contents, back up whatever `file` currently holds, then rename — in that order, so a
 /// crash at any point before the rename leaves `file` exactly as it was, and a doc that
 /// fails to round-trip through validation is never renamed into place at all.
-fn write_doc(file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> ExitCode {
-    if is_checked_in_fixture(Path::new(file)) {
-        eprintln!("spira-config {verb}: {file}: refusing to write a checked-in test fixture — layer an override file over it instead");
-        return ExitCode::FAILURE;
-    }
+fn write_doc(lock: ConfigLock, file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> ExitCode {
     let out = text.to_string();
     let path = Path::new(file);
     let pending = match atomic_write_start(path, &out) {
@@ -1145,12 +1171,26 @@ fn write_doc(file: &str, text: &str, verb: &str, reg: Option<&ConfRegistry>) -> 
         eprintln!("spira-config {verb}: {file}: refusing to write a document that fails to validate: {e}");
         return ExitCode::FAILURE;
     }
+    let old = fs::read_to_string(path).unwrap_or_default();
+    let mirror = match spira_config::repos::stage_mirror(path, &old, &out, reg) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("spira-config {verb}: {file}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(e) = backup_existing(path) {
         eprintln!("spira-config {verb}: {file}: could not back up existing file: {e}");
         return ExitCode::FAILURE;
     }
-    match atomic_write_commit(pending) {
-        Ok(()) => ExitCode::SUCCESS,
+    let written = atomic_write_commit(pending)
+        .map_err(|e| e.to_string())
+        .and_then(|()| mirror.map_or(Ok(false), |m| m.commit_or_restore(path, &old).map(|()| true)));
+    // Released before the scheduler is told: it may write this file while we wait on it.
+    drop(lock);
+    match written {
+        Ok(true) => repo_map_written(),
+        Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("spira-config {verb}: {file}: {e}");
             ExitCode::FAILURE
@@ -1190,6 +1230,10 @@ fn split_release(args: &[String]) -> Result<(Option<ConfRegistry>, &[String]), S
 /// in place. `--release` types the write against that release's registry instead of the one in
 /// force, so a staged release's new keys can be written before it is active.
 fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> ExitCode {
+    let lock = match lock_for_write(file, "set") {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let (text, doc) = match read_text_and_doc(file, reg) {
         Ok(d) => d,
         Err(e) => {
@@ -1209,7 +1253,7 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
         }
     };
     match edit_text(&text, &doc, &new_doc) {
-        Ok(out) => write_doc(file, &out, "set", reg),
+        Ok(out) => write_doc(lock, file, &out, "set", reg),
         Err(e) => {
             eprintln!("spira-config set: {file}: {e}");
             ExitCode::FAILURE
@@ -1219,6 +1263,10 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
 
 /// `rename-persona <old> <new> <file>` — move a persona table and its roster and lane entries.
 fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
+    let lock = match lock_for_write(file, "rename-persona") {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => {
@@ -1227,7 +1275,7 @@ fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
         }
     };
     match spira_config::rename::rename_persona_text(&text, old, new) {
-        Ok(out) => write_doc(file, &out, "rename-persona", None),
+        Ok(out) => write_doc(lock, file, &out, "rename-persona", None),
         Err(e) => {
             eprintln!("spira-config rename-persona: {file}: {e}");
             ExitCode::FAILURE
@@ -1238,6 +1286,10 @@ fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
 /// `unset [--release <dir>] <dotted.path> <file>` — remove one path's value from `file` in
 /// place, so the key stops appearing rather than being left behind as an empty string.
 fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
+    let lock = match lock_for_write(file, "unset") {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
     let (text, doc) = match read_text_and_doc(file, reg) {
         Ok(d) => d,
         Err(e) => {
@@ -1258,7 +1310,7 @@ fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
     };
     let edited = if is_retired_path(path) { remove_retired_text(&text, path) } else { edit_text(&text, &doc, &new_doc) };
     match edited {
-        Ok(out) => write_doc(file, &out, "unset", reg),
+        Ok(out) => write_doc(lock, file, &out, "unset", reg),
         Err(e) => {
             eprintln!("spira-config unset: {file}: {e}");
             ExitCode::FAILURE

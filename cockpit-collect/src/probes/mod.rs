@@ -7,6 +7,8 @@
 
 mod admission;
 mod core_detail;
+mod dwarflog;
+mod follow;
 mod goodput;
 mod inflight;
 pub mod lc;
@@ -19,12 +21,17 @@ mod tsd;
 mod unsent;
 
 use crate::io;
+use ports::state::{replace_if_changed, Unchanged};
 use crate::quoting::{sanitize, sanitize_title};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+
+use runtime::units::Units;
 
 /// The capacity pause file's path (wave 4.26: family K's home is `dwarf::capacity`, read
 /// in-process here instead of shelling into lib.sh via `io::lib_call`). `SPIRA_CAPACITY_PAUSE`
@@ -76,6 +83,15 @@ pub struct Cfg {
 }
 
 impl Cfg {
+    /// [`Cfg::load`] once per process for a long-lived caller; a refusal is not kept, so it is asked again.
+    pub fn pinned() -> Result<&'static Cfg, String> {
+        static PINNED: std::sync::OnceLock<Cfg> = std::sync::OnceLock::new();
+        match PINNED.get() {
+            Some(c) => Ok(c),
+            None => Cfg::load().map(|c| PINNED.get_or_init(|| c)),
+        }
+    }
+
     pub fn load() -> Result<Cfg, String> {
         use spira_config::process::{cfg, cfg_parse};
         Ok(Cfg {
@@ -165,10 +181,16 @@ pub fn full_pass(cfg: &Cfg) -> Kv {
     out.extend(sop_keys());
     out.extend(ratelim::ratelim_keys());
     out.extend(statute_keys(cfg));
-    out.extend(drift_keys());
+    out.extend(drift_keys_one_shot());
     out.extend(czar_triggers_keys(cfg));
     out.push(("SP_PASS_SECS".to_string(), (io::now() - start).to_string()));
     out
+}
+
+/// The keys a probe with no read to show still names, so the merge publishes each as `?`.
+pub fn unread_keys(probe: &str) -> Kv {
+    let keys: &[&str] = if probe == "drift" { &["SP_CHECKOUT_DRIFT", "SP_UNIT_DRIFT"] } else { &[] };
+    keys.iter().map(|k| (k.to_string(), "?".to_string())).collect()
 }
 
 /// Dispatch by the same subcommand names `spira/cockpit.sh`'s case statement used.
@@ -194,7 +216,7 @@ pub fn run(subcommand: &str, cfg: &Cfg) -> Option<Kv> {
         "ratelim" => Some(ratelim::ratelim_keys()),
         "sops" => Some(sop_keys()),
         "statute" => Some(statute_keys(cfg)),
-        "drift" => Some(drift_keys()),
+        "drift" => drift_keys(),
         "mail" => Some(mail_keys(cfg)),
         "czar_triggers" => Some(czar_triggers_keys(cfg)),
         "hel" => Some(hel_keys()),
@@ -215,112 +237,287 @@ fn stamp_keys(start: i64) -> Kv {
     out
 }
 
-/// The `dwarf-*.pid` and `cockpit-dwarf-*.cache` paths in the run directory, from one listing.
-#[derive(Default)]
-struct DwarfFiles {
-    pids: Vec<PathBuf>,
-    caches: Vec<PathBuf>,
-}
-
-fn list_dwarf_files(run: &Path) -> DwarfFiles {
-    let mut found = DwarfFiles::default();
-    for e in std::fs::read_dir(run).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.starts_with("dwarf-") && name.ends_with(".pid") {
-            found.pids.push(e.path());
-        } else if name.starts_with("cockpit-dwarf-") && name.ends_with(".cache") {
-            found.caches.push(e.path());
-        }
-    }
-    found.pids.sort();
+/// The paths in `run` whose names start and end so, from one listing of the whole directory.
+fn list_run_files(run: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(run)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix)))
+        .map(|e| e.path())
+        .collect();
+    found.sort();
     found
 }
 
-pub fn now_keys(cfg: &Cfg) -> Kv {
-    now_keys_with(cfg, &io::run_dir(), &list_dwarf_files)
+/// A worktree's newest mtime as last walked, and when that walk was made.
+type HeldWalks = HashMap<PathBuf, (i64, Option<i64>)>;
+
+/// The fuse reads whole minutes, so a walk of a whole worktree is good for one.
+const WALK_HELD_S: i64 = 60;
+
+/// What the per-dwarf fuse reads the world through, and what it holds between passes.
+struct Fuse<'a> {
+    now: &'a dyn Fn() -> i64,
+    walk: &'a dyn Fn(&Path) -> Option<i64>,
+    is_gate: &'a dyn Fn(&str) -> bool,
+    held: &'a Mutex<HeldWalks>,
 }
 
-fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles) -> Kv {
-    let start = io::now();
-    let mut out = stamp_keys(start);
+impl Fuse<'_> {
+    /// The real clock, walk and gate check, over the one memo every pass of this process shares.
+    fn live() -> Fuse<'static> {
+        static HELD: LazyLock<Mutex<HeldWalks>> = LazyLock::new(Default::default);
+        Fuse { now: &io::now, walk: &dwarf::trace::newest_mtime, is_gate: &dwarf::trace::pid_cmdline_names_gate, held: &HELD }
+    }
 
-    let home = io::home_dir();
-    let run = run.to_path_buf();
-    let mut i = 0usize;
-    let files = list(&run);
-    let mut live_dwarves = 0;
-    {
-        for pf in &files.pids {
-            if !dwarf_alive(pf) {
-                continue;
-            }
-            live_dwarves += 1;
-            let base = pf.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            // base = dwarf-<rune>-<bead>
-            let rest = base.strip_prefix("dwarf-").unwrap_or("");
-            let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
-            let st = dwarf_static(&run, &home, bead, fay, pf);
-            let pid = io::read_trim(pf).and_then(|s| s.trim().parse::<i64>().ok());
-            let secs = pid.and_then(io::proc_etimes).unwrap_or(0);
+    fn held(&self) -> MutexGuard<'_, HeldWalks> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-            push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
-            push(&mut out, &format!("SP_DWARF{i}_PARTITION"), st.partition.clone());
-            push(&mut out, &format!("SP_DWARF{i}_TITLE"), st.title.clone());
-            push(&mut out, &format!("SP_DWARF{i}_NAME"), st.name.clone());
-            push(&mut out, &format!("SP_DWARF{i}_RUNE"), if fay.is_empty() { "?".into() } else { fay.to_string() });
-
-            let seed = std::fs::read_to_string(home.join("runes").join(format!("{fay}.rune")))
-                .ok()
-                .and_then(|c| c.lines().find_map(|l| l.strip_prefix("RUNE_MODEL=").map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())));
-            let rune_model = st.rune_model.clone();
-            let repo_name = st.repo.clone();
-            let overridden = seed.as_deref().is_some_and(|s| !s.is_empty() && s != rune_model) && rune_model != "?";
-            push(&mut out, &format!("SP_DWARF{i}_MODEL_OVERRIDE"), if overridden { "1" } else { "0" }.to_string());
-            push(&mut out, &format!("SP_DWARF{i}_RUNE_MODEL"), rune_model);
-            push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
-            push(&mut out, &format!("SP_DWARF{i}_MIN"), (secs / 60).to_string());
-
-            // dwarf_fuse_minutes (wave 4.34, sp-27d3d): ported to dwarf::trace, called
-            // in-process. `base` (family W, base refs) is in-process too now (sp-k6lku,
-            // "wave 4.13") through the same `io::repo_registry()` unsent.rs/queue.rs
-            // already use, not the generic lib.sh bridge — the commit-ahead timestamp and
-            // everything else is native.
-            let wt = run.join("worktree").join(bead);
-            let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
-                .filter(|b| !b.is_empty())
-                .and_then(|base| commit_ahead_ts(&wt, &base));
-            let fuse = dwarf::trace::dwarf_fuse_minutes(bead, &wt, &run, commit_ahead_ts, io::now());
-            push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse);
-            push(&mut out, &format!("SP_DWARF{i}_WALL"), (secs / 60).to_string());
-
-            let lease = dwarf::trace::dwarf_lease_minutes(bead, &run, io::now());
-            push(&mut out, &format!("SP_DWARF{i}_LEASE"), lease);
-
-            let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
-            let log_path = run.join(format!("{bead}.log"));
-            let stats = dwarf::trace::trace_stats(&log_path, &mark, io::now());
-            for line in stats.lines() {
-                if let Some((k, v)) = line.split_once('=') {
-                    push(&mut out, &format!("SP_DWARF{i}_{k}"), v.to_string());
+    fn since(&self, bead: &str, wt: &Path, run: &Path, commit_ahead_ts: Option<i64>) -> String {
+        let now = (self.now)();
+        dwarf::trace::dwarf_fuse_since_walking(bead, wt, run, commit_ahead_ts, self.is_gate, |wt| {
+            if let Some((at, newest)) = self.held().get(wt) {
+                if (0..WALK_HELD_S).contains(&(now - at)) {
+                    return *newest;
                 }
             }
-            let tl: i64 = cfg.trace_lines;
-            if tl > 0 {
-                let tail = dwarf::trace::trace_tail(&log_path, &mark, tl as usize);
-                let lines: Vec<&str> = tail.lines().map(sanitize_line).collect();
-                let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
-                let n = lines.len();
-                let start_n = n.saturating_sub(tl as usize);
-                for (j, l) in lines[start_n..].iter().enumerate() {
-                    push(&mut out, &format!("SP_DWARF{i}_ACT{j}"), l.to_string());
-                }
+            let newest = (self.walk)(wt);
+            self.held().insert(wt.to_path_buf(), (now, newest));
+            newest
+        })
+    }
+}
+
+/// Every `dwarf-*.pid`, for a caller with no unit manager (the CLI, never the tier).
+fn list_dwarf_pidfiles(run: &Path) -> Vec<PathBuf> {
+    list_run_files(run, "dwarf-", ".pid")
+}
+
+static UNITS: Mutex<Option<Arc<dyn Units>>> = std::sync::Mutex::new(None);
+
+/// The unit manager [`set_units`] last gave.
+pub fn units() -> Option<Arc<dyn Units>> {
+    UNITS.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// The unit manager the `now` probe lists the live dwarves from.
+pub fn set_units(units: Option<Arc<dyn Units>>) {
+    *UNITS.lock().unwrap_or_else(|p| p.into_inner()) = units;
+}
+
+/// What the release record says, and when a standing hotfix began.
+#[derive(Clone, Debug, Default)]
+struct Hotfix {
+    line: String,
+    alert: String,
+    since: Option<i64>,
+}
+
+/// What the record was read from. The alert names the whole hours a hotfix has stood, so a new
+/// hour is a new input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HotfixSig {
+    state: StateSig,
+    hours: Option<i64>,
+}
+
+/// `(name, len, mtime)` of every entry in the release state directory: the release crate decides
+/// which of them it reads.
+type StateSig = Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>;
+
+fn state_sig(dir: &Path) -> StateSig {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut sig: StateSig = entries.filter_map(|e| e.metadata().ok().map(|m| (e.file_name(), m.len(), m.modified().ok()))).collect();
+    sig.sort();
+    sig
+}
+
+fn hotfix_sig(cfg: &release::config::Config, since: Option<i64>, now: i64) -> HotfixSig {
+    let state = cfg.state_dir().map(|d| state_sig(&d)).unwrap_or_default();
+    HotfixSig { state, hours: since.map(|s| (now - s).max(0) / 3600) }
+}
+
+type Leases = std::collections::BTreeMap<(String, u32), PathBuf>;
+
+/// Where the matches outlive the process: a submitted dwarf's row names it no longer, so a
+/// restarted collector could not match it again.
+const LIVE_DWARVES: &str = "cockpit-live-dwarves.json";
+
+fn read_leases(run: &Path) -> Leases {
+    let saved: Vec<(String, u32, String)> = std::fs::read_to_string(run.join(LIVE_DWARVES)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    saved.into_iter().map(|(unit, pid, file)| ((unit, pid), run.join(file))).collect()
+}
+
+fn write_leases(run: &Path, leases: &Leases) {
+    let saved: Vec<_> = leases.iter().filter_map(|((unit, pid), lease)| Some((unit, pid, lease.file_name()?.to_str()?))).collect();
+    // A lost write costs only the rows of dwarves that submitted before a restart.
+    let _ = replace_if_changed(&run.join(LIVE_DWARVES), &serde_json::json!(saved).to_string(), Unchanged::Touch);
+}
+
+/// What a `now` pass keeps for the next one: each answer beside what it was read from.
+#[derive(Default)]
+struct Held {
+    /// Each live dwarf's lease file, by unit name and main pid; `None` until read from
+    /// [`LIVE_DWARVES`].
+    leases: Option<Leases>,
+    release: Option<release::config::Config>,
+    hotfix: Option<(HotfixSig, Hotfix)>,
+    lc: Option<(Option<std::time::SystemTime>, lc::Markers)>,
+    logs: dwarflog::DwarfLogs,
+}
+
+/// The reads a `now` pass is built from.
+struct Sources<'a> {
+    now: &'a dyn Fn() -> i64,
+    units: Option<&'a dyn Units>,
+    /// Lists the run directory; asked only when there is no unit manager.
+    list: &'a dyn Fn(&Path) -> Vec<PathBuf>,
+    /// `(holder pid, bead)` of every WORKING row.
+    working: &'a dyn Fn() -> Option<Vec<(u32, String)>>,
+    /// The rune ids a unit that names none may have been started for.
+    roster: &'a dyn Fn() -> Vec<String>,
+    release: &'a dyn Fn() -> Option<release::config::Config>,
+    hotfix: &'a dyn Fn(&release::config::Config) -> Result<Hotfix, String>,
+    lc_markers: &'a dyn Fn(&Path) -> lc::Markers,
+    overrides_dir: &'a dyn Fn() -> PathBuf,
+    /// A process's command line, or `None` when it is not alive.
+    argv_of: &'a dyn Fn(i64) -> Option<String>,
+}
+
+/// One dwarf a pass may show: a file of its own (the rest of its files differ only by extension)
+/// and its pid.
+struct DwarfProc {
+    record: PathBuf,
+    pid: Option<i64>,
+}
+
+impl DwarfProc {
+    fn of_pidfile(record: PathBuf) -> DwarfProc {
+        DwarfProc { pid: io::read_trim(&record).and_then(|s| s.trim().parse().ok()), record }
+    }
+}
+
+/// What the unit manager's live dwarves amount to: those found, and whether any may be missing
+/// because the rows that would name it could not be read.
+struct Live {
+    dwarves: Vec<DwarfProc>,
+    complete: bool,
+    /// The held matches differ from the last pass's.
+    changed: bool,
+}
+
+/// The dwarves the unit manager says are live, each found by its lease file's own name. A unit
+/// does not name its bead, so one not seen before is matched to the WORKING row its main pid
+/// holds. The match is kept: a submit clears the holder while the dwarf still runs.
+fn unit_dwarves(
+    run: &Path,
+    units: &dyn Units,
+    held: &mut Option<Leases>,
+    working_rows: &dyn Fn() -> Option<Vec<(u32, String)>>,
+    roster: &dyn Fn() -> Vec<String>,
+) -> Result<Live, String> {
+    let mut live = std::collections::BTreeSet::new();
+    for glob in runtime::units::dwarf_globs() {
+        for d in units.list(&glob).map_err(|e| e.to_string())? {
+            if let Some(pid) = d.main_pid.filter(|p| *p > 0 && runtime::units::is_live_dwarf(&d.name, d.state)) {
+                live.insert((d.name, pid));
             }
-            i += 1;
         }
     }
-    push(&mut out, "SP_DWARF_N", i.to_string());
-    sweep_dwarf_static(&files.caches, io::now());
+    let held = held.get_or_insert_with(|| read_leases(run));
+    let before = held.clone();
+    held.retain(|key, lease| live.contains(key) && lease.is_file());
+    let mut saved = None;
+    let mut working = None;
+    let mut complete = true;
+    for key in &live {
+        if held.contains_key(key) {
+            continue;
+        }
+        // The saving probe may have matched it while its row still named it.
+        if let Some(lease) = saved.get_or_insert_with(|| read_leases(run)).get(key).filter(|l| l.is_file()) {
+            held.insert(key.clone(), lease.clone());
+            continue;
+        }
+        let (unit, pid) = (&key.0, key.1);
+        let runes = runtime::units::dwarf_rune(unit).map_or_else(roster, |r| vec![r]);
+        let lease_of = |rune: &str, bead: &str| run.join(format!("dwarf-{rune}-{bead}.lease"));
+        let mut found = runes.iter().map(|r| lease_of(r, &format!("sweep-{pid}"))).find(|p| p.is_file());
+        if found.is_none() {
+            match working.get_or_insert_with(working_rows) {
+                Some(rows) => {
+                    let mine = rows.iter().filter(|(holder, _)| *holder == pid);
+                    found = mine.flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead))).find(|p| p.is_file());
+                }
+                None => complete = false,
+            }
+        }
+        if let Some(lease) = found {
+            held.insert(key.clone(), lease);
+        }
+    }
+    let changed = *held != before;
+    let mut dwarves: Vec<DwarfProc> = held.iter().map(|((_, pid), lease)| DwarfProc { record: lease.clone(), pid: Some(i64::from(*pid)) }).collect();
+    dwarves.sort_by(|a, b| a.record.cmp(&b.record));
+    Ok(Live { dwarves, complete, changed })
+}
+
+/// `(holder pid, bead)` of each held row in a `list` reply; `None` for a reply that is not one.
+fn holders_of(reply: &str) -> Option<Vec<(u32, String)>> {
+    let rows = spira_store::lc_state::parse_rows(reply).ok()?;
+    Some(rows.into_iter().filter_map(|r| Some((spira_config::session::parse(r.holder.as_deref()?)?.pid, r.bead_id))).collect())
+}
+
+fn working_holders() -> Option<Vec<(u32, String)>> {
+    holders_of(&lc::verb_read(&["list", "--state", "WORKING"]) /* BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read" */ .ok()?)
+}
+
+fn roster() -> Vec<String> {
+    let home = io::home_dir();
+    io::lib_call(&home, "spira_runes", &[]).map(|r| r.split_whitespace().map(str::to_string).collect()).unwrap_or_default()
+}
+
+pub fn now_keys(cfg: &Cfg) -> Kv {
+    static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let units = units();
+    let sources = Sources {
+        now: &io::now,
+        units: units.as_deref(),
+        list: &list_dwarf_pidfiles,
+        working: &working_holders,
+        roster: &roster,
+        release: &release_config,
+        hotfix: &hotfix_of,
+        lc_markers: &lc::markers,
+        overrides_dir: &|| PathBuf::from(spira_config::process::cfg("SPIRA_OVERRIDES").unwrap_or_default()),
+        argv_of: &live_argv,
+    };
+    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    now_keys_with(cfg, &io::run_dir(), &sources, held.get_or_insert_with(Held::default), &Fuse::live())
+}
+
+fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &Fuse) -> Kv {
+    let start = (src.now)();
+    let mut out = stamp_keys(start);
+
+    let run = run.to_path_buf();
+    let found = match src.units {
+        Some(units) => unit_dwarves(&run, units, &mut held.leases, src.working, src.roster),
+        None => Ok(Live { dwarves: (src.list)(&run).into_iter().map(DwarfProc::of_pidfile).collect(), complete: true, changed: false }),
+    };
+    // `now` alone saves its matches: a second writer would drop one it never made.
+    if let (Ok(Live { changed: true, .. }), Some(leases)) = (&found, &held.leases) {
+        write_leases(&run, leases);
+    }
+    // SP_DWARF_N counts the rows that follow, so it is `?` only with no list at all; the total is
+    // `?` whenever a live dwarf may be missing from it.
+    let (rows, live_dwarves) = match &found {
+        Ok(f) => dwarf_rows(cfg, &run, &f.dwarves, fuse, &mut held.logs),
+        Err(_) => (vec![("SP_DWARF_N".to_string(), "?".to_string())], 0),
+    };
+    out.extend(rows);
 
     for (key, value) in loop_pulse(scheduler_status()) {
         push(&mut out, key, value);
@@ -330,25 +527,25 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles) -> K
     push(&mut out, "SP_HEIMDALL_FIRING", firing);
     push(&mut out, "SP_HEIMDALL_KEYS", keys);
 
-    let (rs_line, rs_alert) = hotfix_lines();
-    push(&mut out, "SP_HOTFIX_LINE", rs_line);
-    push(&mut out, "SP_HOTFIX_ALERT", rs_alert);
+    let hotfix = held_hotfix(held, src, start);
+    push(&mut out, "SP_HOTFIX_LINE", hotfix.line);
+    push(&mut out, "SP_HOTFIX_ALERT", hotfix.alert);
 
-    push(&mut out, "SP_LC_STALE_S", lc::stale_age().to_string());
-    if lc::not_running() {
+    let markers = held_markers(held, src, &lc::cache_dir_in(&run));
+    push(&mut out, "SP_LC_STALE_S", markers.stale_since.unwrap_or(0).to_string());
+    if markers.not_running {
         push(&mut out, "SP_LC_NOT_RUNNING", "1");
     }
 
-    let overrides_dir = spira_config::process::cfg("SPIRA_OVERRIDES").unwrap_or_default();
-    let (ov_n, ov_failed, ov_list) = overrides_summary(Path::new(&overrides_dir));
+    let (ov_n, ov_failed, ov_list) = overrides_summary(&(src.overrides_dir)());
     push(&mut out, "SP_OVERRIDES_N", ov_n.to_string());
     push(&mut out, "SP_OVERRIDES_FAILED", ov_failed.to_string());
     push(&mut out, "SP_OVERRIDES_LIST", ov_list);
 
-    let (gate_rows, gate_n, gate_live) = gate_run_scan(&run);
-    for (idx, (slug, age, phase, why)) in gate_rows.iter().enumerate() {
+    let (gate_rows, gate_n, gate_live) = gate_scan_with(&run, src.argv_of);
+    for (idx, (slug, started, phase, why)) in gate_rows.iter().enumerate() {
         push(&mut out, &format!("SP_GATE{idx}_SLUG"), slug.clone());
-        push(&mut out, &format!("SP_GATE{idx}_AGE"), age.clone());
+        push(&mut out, &format!("SP_GATE{idx}_AGE"), started.clone());
         push(&mut out, &format!("SP_GATE{idx}_PHASE"), phase.clone());
         if !why.is_empty() {
             push(&mut out, &format!("SP_GATE{idx}_WHY"), why.clone());
@@ -357,13 +554,14 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles) -> K
     push(&mut out, "SP_GATE_N", gate_n.to_string());
     push(&mut out, "SP_GATE_LIVE", gate_live.to_string());
 
-    push(&mut out, "SP_DWARVES", live_dwarves.to_string());
+    let complete = found.as_ref().is_ok_and(|f| f.complete);
+    push(&mut out, "SP_DWARVES", if complete { live_dwarves.to_string() } else { "?".to_string() });
 
-    let cap_now = io::now();
+    let cap_now = (src.now)();
     match dwarf::capacity::pause_state(&capacity_pause_file(&run), cap_now) {
         dwarf::capacity::PauseState::Paused { until, why } => {
             push(&mut out, "SP_CAPACITY_PAUSED", "1");
-            push(&mut out, "SP_CAPACITY_LEFT", (until - cap_now).to_string());
+            push(&mut out, "SP_CAPACITY_LEFT", until.to_string());
             push(&mut out, "SP_CAPACITY_AT", fmt_hm(until));
             push(&mut out, "SP_CAPACITY_WHY", why);
         }
@@ -385,6 +583,85 @@ fn now_keys_with(cfg: &Cfg, run: &Path, list: &dyn Fn(&Path) -> DwarfFiles) -> K
     }
 
     out
+}
+
+/// One `SP_DWARF<i>_*` row per live dwarf among `dwarves` then `SP_DWARF_N`, and how many were live.
+fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse, logs: &mut dwarflog::DwarfLogs) -> (Kv, usize) {
+    let home = io::home_dir();
+    let mut out = Kv::new();
+    let mut walked: Vec<PathBuf> = Vec::new();
+    let mut followed: Vec<PathBuf> = Vec::new();
+    let mut i = 0usize;
+    for DwarfProc { record: pf, pid } in dwarves {
+        if !dwarf_alive(pf) {
+            continue;
+        }
+        let base = pf.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        // base = dwarf-<rune>-<bead>
+        let rest = base.strip_prefix("dwarf-").unwrap_or("");
+        let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
+        let st = dwarf_static(run, &home, bead, fay, pf);
+        let started = pid.and_then(io::proc_started).map_or("0".to_string(), |t| t.to_string());
+
+        push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
+        push(&mut out, &format!("SP_DWARF{i}_PARTITION"), st.partition.clone());
+        push(&mut out, &format!("SP_DWARF{i}_TITLE"), st.title.clone());
+        push(&mut out, &format!("SP_DWARF{i}_NAME"), st.name.clone());
+        push(&mut out, &format!("SP_DWARF{i}_RUNE"), if fay.is_empty() { "?".into() } else { fay.to_string() });
+
+        let seed = std::fs::read_to_string(home.join("runes").join(format!("{fay}.rune")))
+            .ok()
+            .and_then(|c| c.lines().find_map(|l| l.strip_prefix("RUNE_MODEL=").map(|s| s.trim_matches(|c| c == '"' || c == '\'').to_string())));
+        let rune_model = st.rune_model.clone();
+        let repo_name = st.repo.clone();
+        let overridden = seed.as_deref().is_some_and(|s| !s.is_empty() && s != rune_model) && rune_model != "?";
+        push(&mut out, &format!("SP_DWARF{i}_MODEL_OVERRIDE"), if overridden { "1" } else { "0" }.to_string());
+        push(&mut out, &format!("SP_DWARF{i}_RUNE_MODEL"), rune_model);
+        push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
+        push(&mut out, &format!("SP_DWARF{i}_MIN"), started.clone());
+
+        let wt = run.join("worktree").join(bead);
+        let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
+            .filter(|b| !b.is_empty())
+            .and_then(|base| commit_ahead_ts(&wt, &base));
+        push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse.since(bead, &wt, run, commit_ahead_ts));
+        walked.push(wt);
+        push(&mut out, &format!("SP_DWARF{i}_WALL"), started);
+
+        let lease = dwarf::trace::dwarf_lease_deadline(bead, run).map_or("?".to_string(), |t| t.to_string());
+        push(&mut out, &format!("SP_DWARF{i}_LEASE"), lease);
+
+        let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
+        let log_path = run.join(format!("{bead}.log"));
+        let read_at = io::now();
+        let tl = usize::try_from(cfg.trace_lines).unwrap_or(0);
+        let (stats, tail) = match logs.read(&log_path, &mark, tl) {
+            Some((fold, mtime)) => (fold.render_stats(mtime, read_at), fold.render_tail()),
+            None => (dwarf::trace::unreadable_stats(), dwarf::trace::NO_SESSION_LOG.to_string()),
+        };
+        followed.push(log_path);
+        for line in stats.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                // QUIET is `read_at - mtime`; the snapshot stores the mtime.
+                let v = v.parse::<i64>().ok().filter(|_| k == "QUIET").map_or_else(|| v.to_string(), |quiet| (read_at - quiet).to_string());
+                push(&mut out, &format!("SP_DWARF{i}_{k}"), v);
+            }
+        }
+        if tl > 0 {
+            let lines: Vec<&str> = tail.lines().map(sanitize_line).collect();
+            let lines: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+            let n = lines.len();
+            let start_n = n.saturating_sub(tl);
+            for (j, l) in lines[start_n..].iter().enumerate() {
+                push(&mut out, &format!("SP_DWARF{i}_ACT{j}"), l.to_string());
+            }
+        }
+        i += 1;
+    }
+    fuse.held().retain(|wt, _| walked.contains(wt));
+    logs.retain(&followed);
+    push(&mut out, "SP_DWARF_N", i.to_string());
+    (out, i)
 }
 
 fn sanitize_line(l: &str) -> &str {
@@ -434,16 +711,58 @@ fn heimdall_alerts(reply: Option<String>) -> (String, String) {
     (keys.len().to_string(), keys.join(","))
 }
 
-/// The `RUNNING UNLANDED` and `ALERT` lines of `release status`, read in-process.
-fn hotfix_lines() -> (String, String) {
-    let cfg = release::config::Config::resolve(&release::config::Flags::default(), &release::config::process_env());
-    cfg.ok().map(|c| hotfix_lines_of(&c)).unwrap_or_default()
+/// The release configuration, resolved once per process and kept once it resolves.
+fn release_config() -> Option<release::config::Config> {
+    release::config::Config::resolve(&release::config::Flags::default(), &release::config::process_env()).ok()
 }
 
-fn hotfix_lines_of(cfg: &release::config::Config) -> (String, String) {
-    let status = release::activate::status(cfg).unwrap_or_default();
+fn hotfix_of(cfg: &release::config::Config) -> Result<Hotfix, String> {
+    let (line, alert) = hotfix_lines_of(cfg)?;
+    let since = line.rsplit_once("(since ").and_then(|(_, at)| release::fsutil::parse_rfc3339(at.trim_end_matches(')'))).map(|s| s as i64);
+    Ok(Hotfix { line, alert, since })
+}
+
+/// The release record, read again only when its files changed or a standing hotfix reached a new hour.
+fn held_hotfix(held: &mut Held, src: &Sources, now: i64) -> Hotfix {
+    if held.release.is_none() {
+        held.release = (src.release)();
+    }
+    let Some(cfg) = &held.release else { return Hotfix::default() };
+    if let Some((sig, read)) = &held.hotfix {
+        if *sig == hotfix_sig(cfg, read.since, now) {
+            return read.clone();
+        }
+    }
+    // The directory's signature is taken before the read, so a write during it is read next pass.
+    let before = hotfix_sig(cfg, None, now);
+    let Ok(read) = (src.hotfix)(cfg) else {
+        // Not kept: the next pass asks again.
+        held.hotfix = None;
+        return Hotfix::default();
+    };
+    let sig = HotfixSig { hours: hotfix_sig(cfg, read.since, now).hours, ..before };
+    held.hotfix = Some((sig, read.clone()));
+    read
+}
+
+/// The `RUNNING UNLANDED` and `ALERT` lines of `release status`, read in-process.
+fn hotfix_lines_of(cfg: &release::config::Config) -> Result<(String, String), String> {
+    let status = release::activate::status(cfg)?;
     let pick = |prefix: &str| status.lines().find(|l| l.starts_with(prefix)).unwrap_or("").to_string();
-    (pick("RUNNING UNLANDED "), pick("ALERT "))
+    Ok((pick("RUNNING UNLANDED "), pick("ALERT ")))
+}
+
+/// The lc snapshot markers, listed again only when an entry of their directory came or went.
+fn held_markers(held: &mut Held, src: &Sources, dir: &Path) -> lc::Markers {
+    let seen = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    match &held.lc {
+        Some((at, markers)) if *at == seen => markers.clone(),
+        _ => {
+            let markers = (src.lc_markers)(dir);
+            held.lc = (!markers.unsettled).then(|| (seen, markers.clone()));
+            markers
+        }
+    }
 }
 
 /// (active + failed count, failed count, `name:bead,…`) over the override specs in `dir`;
@@ -491,13 +810,29 @@ fn overrides_summary(dir: &Path) -> (usize, usize, String) {
 
 #[allow(clippy::type_complexity)]
 pub(super) fn gate_run_scan(run: &Path) -> (Vec<(String, String, String, String)>, usize, usize) {
-    gate_scan_with(run, io::now(), &|pid| io::proc_exists(pid).then(|| io::proc_cmdline(pid).unwrap_or_default()))
+    gate_scan_with(run, &live_argv)
 }
 
-/// `argv_of` answers the process's command line, or `None` when no such process is alive.
+fn live_argv(pid: i64) -> Option<String> {
+    io::proc_exists(pid).then(|| io::proc_cmdline(pid).unwrap_or_default())
+}
+
+/// A pid file's `(inode, len, mtime)`: a re-run replaces or rewrites the file.
+type PidSig = (u64, u64, Option<std::time::SystemTime>);
+
+/// By `gate-run` directory, the gates last found not alive and the pid file each verdict was read from.
+type DeadGates = HashMap<PathBuf, HashMap<PathBuf, PidSig>>;
+
+/// `argv_of` answers the process's command line, or `None` when no such process is alive. A gate
+/// found not alive is not looked at again until its pid file changes.
 #[allow(clippy::type_complexity)]
-fn gate_scan_with(run: &Path, now: i64, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(String, String, String, String)>, usize, usize) {
+fn gate_scan_with(run: &Path, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(String, String, String, String)>, usize, usize) {
+    static DEAD: LazyLock<Mutex<DeadGates>> = LazyLock::new(Default::default);
     let dir = run.join("gate-run");
+    let mut held = DEAD.lock().unwrap_or_else(|p| p.into_inner());
+    // Rebuilt from the listing, so a directory that is gone is forgotten.
+    let before = held.remove(&dir).unwrap_or_default();
+    let mut dead = HashMap::new();
     let mut rows = Vec::new();
     let mut n = 0;
     let mut live = 0;
@@ -506,21 +841,24 @@ fn gate_scan_with(run: &Path, now: i64, argv_of: &dyn Fn(i64) -> Option<String>)
         dirs.sort();
         for gd in dirs {
             let pid_file = gd.join("pid");
-            if !pid_file.is_file() {
+            // Taken before the read, so a write during it is read next pass.
+            let Some(meta) = std::fs::metadata(&pid_file).ok().filter(|m| m.is_file()) else { continue };
+            let sig: PidSig = (meta.ino(), meta.len(), meta.modified().ok());
+            if before.get(&gd) == Some(&sig) {
+                dead.insert(gd, sig);
+                continue;
+            }
+            // An unreadable pid file is not held: nothing says its next read fails too.
+            let Some(text) = io::read_trim(&pid_file) else { continue };
+            let pid: Option<i64> = text.parse().ok();
+            if !pid.and_then(argv_of).is_some_and(|cmd| cmd.contains("gate")) {
+                dead.insert(gd, sig);
                 continue;
             }
             let slug = gd.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            let pid: i64 = match io::read_trim(&pid_file).and_then(|s| s.parse().ok()) {
-                Some(p) => p,
-                None => continue,
-            };
-            let Some(cmd) = argv_of(pid) else { continue };
-            if !cmd.contains("gate") {
-                continue;
-            }
             live += 1;
             let started: Option<i64> = io::read_trim(&gd.join("started")).and_then(|s| s.parse().ok());
-            let age = started.map(|s| (now - s).to_string()).unwrap_or_else(|| "?".to_string());
+            let started = started.map_or("?".to_string(), |s| s.to_string());
             let out_file = gd.join("out");
             let out_has_content = std::fs::metadata(&out_file).map(|m| m.len() > 0).unwrap_or(false);
             let phase = if out_has_content { "running" } else { "waiting" };
@@ -534,31 +872,31 @@ fn gate_scan_with(run: &Path, now: i64, argv_of: &dyn Fn(i64) -> Option<String>)
                 }
             }
             n += 1;
-            rows.push((slug, age, phase.to_string(), why));
+            rows.push((slug, started, phase.to_string(), why));
         }
     }
+    held.insert(dir, dead);
     (rows, n, live)
 }
 
-/// Liveness keys the loop's readers consume, each fed by the runtime task that does the work.
-const LOOP_PULSE: [(&str, &str, &str); 3] = [
-    ("SP_SENTINEL_TIMER", "SP_SENTINEL_AGE", "sentinel-pass"),
-    ("SP_OPS_TIMER", "SP_OPS_AGE", "persona.ops"),
-    ("SP_HEIMDALL_TIMER", "SP_HEIMDALL_AGE", "reconcile.heimdall"),
+/// Whether each loop task is armed, which the loop's readers consume. When each last fired
+/// moves for as long as the scheduler runs, so a reader asks the scheduler
+/// (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
+const LOOP_TIMERS: [(&str, &str); 3] = [
+    ("SP_SENTINEL_TIMER", "sentinel-pass"),
+    ("SP_OPS_TIMER", "persona.ops"),
+    ("SP_HEIMDALL_TIMER", "reconcile.heimdall"),
 ];
 
-/// The loop tasks' keys from one `scheduler status` reply: TIMER is `1` armed / `0` not, AGE the
-/// seconds since the task last fired. Any key is `?` when the reply failed, did not parse or lacks the task.
+/// [`LOOP_TIMERS`] from one `scheduler status` reply: `1` armed, `0` not, `?` when the reply
+/// failed, did not parse or lacks the task.
 fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
     let doc = reply.ok().and_then(|r| serde_json::from_str::<Value>(&r).ok());
-    let at = doc.as_ref().and_then(|d| d["at"].as_u64());
-    LOOP_PULSE
+    LOOP_TIMERS
         .iter()
-        .flat_map(|(timer_key, age_key, task)| {
+        .map(|(key, task)| {
             let row = doc.as_ref().and_then(|d| d["tasks"].as_array()?.iter().find(|t| t["name"] == *task));
-            let timer = row.map_or("?", |t| if t["next_due_at"].is_null() { "0" } else { "1" });
-            let age = row.and_then(|t| Some(at?.saturating_sub(t["last_fired_at"].as_u64()?) / 1000)).map_or("?".to_string(), |n| n.to_string());
-            [(*timer_key, timer.to_string()), (*age_key, age)]
+            (*key, row.map_or("?", |t| if t["next_due_at"].is_null() { "0" } else { "1" }).to_string())
         })
         .collect()
 }
@@ -643,9 +981,11 @@ fn dwarf_static(run: &std::path::Path, home: &std::path::Path, bead: &str, fay: 
     st
 }
 
-fn sweep_dwarf_static(caches: &[PathBuf], now: i64) {
-    for path in caches {
-        let age = std::fs::metadata(path).and_then(|m| m.modified()).ok()
+/// Removes the dwarf caches no running dwarf has refreshed. It lists the whole run directory, so
+/// it runs on the 600 s tier (with the `drift` probe), never on the `now` pass.
+fn sweep_dwarf_static(run: &Path, now: i64) {
+    for path in list_run_files(run, "cockpit-dwarf-", ".cache") {
+        let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| now - d.as_secs() as i64);
         if age.is_some_and(|a| a > 2 * DWARF_STATIC_TTL_S) {
@@ -756,7 +1096,7 @@ mod sop_tests {
         let none = probe(None, SHELF_FLAT);
         assert_eq!((get(&none, "SP_SOP_NEVER_FIRED").as_str(), get(&none, "SP_SOP_RECURRED").as_str(), get(&none, "SP_SWEEP_AGE").as_str()), ("2", "0", "?"));
         let held = probe(Some(&entry("sop-disk-full", "pass", "yes", NOW)), SHELF_FLAT);
-        assert_eq!((get(&held, "SP_SOP_NEVER_FIRED").as_str(), get(&held, "SP_SOP_RECURRED").as_str(), get(&held, "SP_SWEEP_AGE").as_str()), ("1", "0", "0"));
+        assert_eq!((get(&held, "SP_SOP_NEVER_FIRED").as_str(), get(&held, "SP_SOP_RECURRED").as_str(), get(&held, "SP_SWEEP_AGE")), ("1", "0", NOW.to_string()));
         let recurred = probe(Some(&entry("sop-disk-full", "pass", "no", NOW)), SHELF_FLAT);
         assert_eq!(get(&recurred, "SP_SOP_RECURRED"), "1");
         let outside = probe(Some(&(entry("sop-clock-skew", "pass", "no", NOW - 3 * 86400) + &entry("sop-disk-full", "pass", "yes", NOW))), SHELF_FLAT);
@@ -766,13 +1106,13 @@ mod sop_tests {
     }
 
     // covers: UC-cockpit-observability-14
-    #[test_id(tf6ryeq)]
+    #[test_id(tfa60cl)]
     #[test]
-    fn the_sweep_age_is_the_newest_ledger_entry_and_unreadable_sources_are_unknown() {
+    fn the_sweep_time_is_the_newest_ledger_entrys_and_unreadable_sources_are_unknown() {
         let stale = probe(Some(&entry("sop-disk-full", "pass", "yes", NOW - 7200)), SHELF_FLAT);
-        assert_eq!(get(&stale, "SP_SWEEP_AGE"), "7200");
+        assert_eq!(get(&stale, "SP_SWEEP_AGE"), (NOW - 7200).to_string());
         let newest = probe(Some(&(entry("sop-disk-full", "pass", "yes", NOW - 7200) + &entry("sop-clock-skew", "pass", "yes", NOW))), SHELF_FLAT);
-        assert_eq!(get(&newest, "SP_SWEEP_AGE"), "0", "the newest entry wins");
+        assert_eq!(get(&newest, "SP_SWEEP_AGE"), NOW.to_string(), "the newest entry wins");
         let empty = probe(Some(""), SHELF_FLAT);
         assert_eq!(get(&empty, "SP_SWEEP_AGE"), "?");
         for broken in [None, Some(String::new()), Some("not json".to_string())] {
@@ -790,7 +1130,7 @@ mod mail_tests {
     use super::*;
 
     // covers: UC-cockpit-observability-26
-    #[test_id(ti9bv0w)]
+    #[test_id(try7cj7)]
     #[test]
     fn mail_keys_count_unread_and_label_each_message_new_read_or_done() {
         let dir = testkit::TempDir::new("mail-keys");
@@ -800,14 +1140,29 @@ mod mail_tests {
         }
         let msg = |subject: &str| format!("From: Operator <op@h>\nSubject: {subject}\n\nbody\n");
         std::fs::write(concierge.join("new/n1"), msg("New message")).unwrap();
-        std::fs::write(concierge.join("cur/r1"), msg("Read message")).unwrap();
-        std::fs::write(concierge.join("cur/d1:2,R"), msg("Done message")).unwrap();
+        std::fs::write(concierge.join("cur/f1"), msg("Flagless message")).unwrap();
+        std::fs::write(concierge.join("cur/e1:2,"), msg("Synced message")).unwrap();
+        std::fs::write(concierge.join("cur/r1:2,S"), msg("Read message")).unwrap();
+        std::fs::write(concierge.join("cur/d1:2,RS"), msg("Done message")).unwrap();
+        for (file, secs_ago) in [("new/n1", 100), ("cur/f1", 200), ("cur/e1:2,", 5000), ("cur/r1:2,S", 9000), ("cur/d1:2,RS", 9000)] {
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+            std::fs::File::options().write(true).open(concierge.join(file)).unwrap().set_modified(when).unwrap();
+        }
         let cfg = Cfg { mail: dir.path().display().to_string(), ..Cfg::default() };
         let kv = mail_keys(&cfg);
         let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
-        assert_eq!((get("SP_MAIL_UNREAD").as_str(), get("SP_MAIL_N").as_str()), ("1", "3"));
-        let rows: String = (0..3).map(|i| get(&format!("SP_MAIL{i}"))).collect();
-        for state in ["|NEW|New message", "|READ|Read message", "|DONE|Done message"] {
+        assert_eq!((get("SP_MAIL_UNREAD").as_str(), get("SP_MAIL_N").as_str()), ("3", "5"));
+        let modified = |file: &str| std::fs::metadata(concierge.join(file)).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(get("SP_MAIL_OLDEST_AGE"), modified("cur/e1:2,").to_string(), "the time of the oldest unread");
+        for i in 0..5 {
+            let row = get(&format!("SP_MAIL{i}"));
+            assert!(row.starts_with(|c: char| c.is_ascii_digit()) && !row.contains('\''), "the publish writer does the quoting: SP_MAIL{i}={row}");
+        }
+        assert_eq!(get("SP_MAIL0"), format!("{}|NEW|New message", modified("new/n1")), "a row leads with the time, not an age");
+        // The probe reads no clock: whenever the next pass runs, the same mail is the same bytes.
+        assert_eq!(render(&mail_keys(&cfg)), render(&kv));
+        let rows: String = (0..5).map(|i| get(&format!("SP_MAIL{i}"))).collect();
+        for state in ["|NEW|New message", "|NEW|Flagless message", "|NEW|Synced message", "|READ|Read message", "|DONE|Done message"] {
             assert!(rows.contains(state), "{state} missing from {rows}");
         }
         let none = mail_keys(&Cfg { mail: "nonexistent/mail".into(), ..Cfg::default() });
@@ -816,9 +1171,401 @@ mod mail_tests {
 }
 
 #[cfg(test)]
-mod now_listing_tests {
+mod now_pass_tests {
     use super::*;
-    use std::cell::Cell;
+    use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
+    use std::cell::{Cell, RefCell};
+
+    const SHA: &str = "abc1230000000000000000000000000000000000";
+    const HOTFIX_AT: &str = "2020-01-01T00:00:00Z";
+    const RECORD: &str = "hotfix";
+
+    fn unit_of(pid: u32) -> String {
+        format!("spira-run-sentinel_2dcall-builder_2d{pid}_2d0.service")
+    }
+
+    /// A run directory, its unit manager, and what each expensive reader was asked.
+    fn secs_of(t: std::time::SystemTime) -> i64 {
+        t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    struct World {
+        _env: testkit::EnvGuard,
+        dir: testkit::TempDir,
+        run: PathBuf,
+        units: ScriptedUnits,
+        clock: Cell<i64>,
+        working: RefCell<Option<Vec<(u32, String)>>>,
+        lists: Cell<u32>,
+        holder_reads: Cell<u32>,
+        roster_reads: Cell<u32>,
+        release_reads: Cell<u32>,
+        hotfix_reads: Cell<u32>,
+        marker_reads: Cell<u32>,
+        hotfix_fails: Cell<bool>,
+        held: RefCell<Held>,
+        trace_lines: Cell<i64>,
+        walks: Mutex<HeldWalks>,
+    }
+
+    fn bump(c: &Cell<u32>) {
+        c.set(c.get() + 1);
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let dir = testkit::TempDir::new(name);
+            let run = dir.path().join("run");
+            std::fs::create_dir_all(&run).unwrap();
+            let world = spira_config::process::fixture_world_env(dir.path(), &run, &["spira"]);
+            let mut edits: Vec<(&str, Option<&str>)> = world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
+            edits.push(("SPIRA_CAPACITY_PAUSE", None));
+            let _env = testkit::env(&edits);
+            let units = ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
+            let clock = release::fsutil::parse_rfc3339(HOTFIX_AT).unwrap() as i64 + 2 * 3600 + 10;
+            World {
+                _env,
+                run,
+                units,
+                clock: Cell::new(clock),
+                working: RefCell::new(Some(Vec::new())),
+                lists: Cell::default(),
+                holder_reads: Cell::default(),
+                roster_reads: Cell::default(),
+                release_reads: Cell::default(),
+                hotfix_reads: Cell::default(),
+                marker_reads: Cell::default(),
+                hotfix_fails: Cell::default(),
+                held: RefCell::default(),
+                trace_lines: Cell::default(),
+                walks: Mutex::default(),
+                dir,
+            }
+        }
+
+        fn unit(&self, pid: u32, state: UnitState) {
+            self.units.install_detail(UnitDetail { name: unit_of(pid), state, main_pid: Some(pid), ..Default::default() });
+        }
+
+        /// A live dwarf: its lease, its unit, the row it holds, and its static row already cached.
+        fn dwarf(&self, pid: u32, bead: &str) {
+            std::fs::write(self.run.join(format!("dwarf-builder-{bead}.lease")), (io::now() + 3600).to_string()).unwrap();
+            let row = serde_json::json!({"at": io::now(), "name": "n", "pri": "2", "title": "t", "repo": "spira", "partition": "p", "rune_model": "m"});
+            std::fs::write(dwarf_static_path(&self.run, bead), row.to_string()).unwrap();
+            self.working.borrow_mut().get_or_insert_with(Vec::new).push((pid, bead.to_string()));
+            self.unit(pid, UnitState::Active);
+        }
+
+        fn clear_holders(&self) {
+            *self.working.borrow_mut() = Some(Vec::new());
+        }
+
+        fn overrides(&self) -> PathBuf {
+            self.dir.path().join("overrides")
+        }
+
+        fn release_dir(&self) -> PathBuf {
+            self.run.join("release")
+        }
+
+        fn gate(&self, slug: &str) {
+            let d = self.run.join("gate-run").join(slug);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("pid"), "7").unwrap();
+        }
+
+        fn release_cfg(&self) -> release::config::Config {
+            let mut env = release::config::Env::new();
+            env.insert("HOME".into(), self.dir.path().display().to_string());
+            let flags = release::config::Flags { releases: Some(self.dir.path().join("rel")), run: Some(self.run.clone()), keep: Some(2) };
+            let reg = release::config::Registered { releases_keep: "2".into(), ..Default::default() };
+            release::config::Config::resolve_with(&flags, &env, None, &reg).unwrap()
+        }
+
+        fn pass(&self) -> HashMap<String, String> {
+            self.pass_with(&self.units)
+        }
+
+        /// One pass five seconds after the last.
+        fn pass_with(&self, units: &dyn Units) -> HashMap<String, String> {
+            self.clock.set(self.clock.get() + 5);
+            let sources = Sources {
+                now: &|| self.clock.get(),
+                units: Some(units),
+                list: &|r| {
+                    bump(&self.lists);
+                    list_dwarf_pidfiles(r)
+                },
+                working: &|| {
+                    bump(&self.holder_reads);
+                    self.working.borrow().clone()
+                },
+                roster: &|| {
+                    bump(&self.roster_reads);
+                    vec!["builder".into()]
+                },
+                release: &|| {
+                    bump(&self.release_reads);
+                    Some(self.release_cfg())
+                },
+                hotfix: &|cfg| {
+                    bump(&self.hotfix_reads);
+                    if self.hotfix_fails.get() {
+                        return Err("unreadable".into());
+                    }
+                    hotfix_of(cfg)
+                },
+                lc_markers: &|d| {
+                    bump(&self.marker_reads);
+                    lc::markers(d)
+                },
+                overrides_dir: &|| self.overrides(),
+                argv_of: &|_| Some("gate-run.sh".into()),
+            };
+            let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &self.walks };
+            let cfg = Cfg { trace_lines: self.trace_lines.get(), ..Cfg::default() };
+            now_keys_with(&cfg, &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
+        }
+
+        fn expensive_reads(&self) -> [u32; 6] {
+            [self.lists.get(), self.holder_reads.get(), self.roster_reads.get(), self.release_reads.get(), self.hotfix_reads.get(), self.marker_reads.get()]
+        }
+    }
+
+    #[test_id(tdmizln)]
+    #[test]
+    fn unchanged_passes_read_nothing_twice_and_each_change_shows_on_the_next_pass() {
+        let w = World::new("cockpit-now-held");
+        w.dwarf(11, "sp-one");
+        w.dwarf(12, "sp-two");
+        std::fs::create_dir_all(w.overrides()).unwrap();
+        std::fs::write(w.overrides().join("alpha.override"), "BEAD=sp-aaa\n").unwrap();
+        std::fs::create_dir_all(w.release_dir()).unwrap();
+        std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason fix it\nat {HOTFIX_AT}\n")).unwrap();
+        w.gate("g1");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("list-funnel.json"), "[]").unwrap();
+        std::fs::write(snapshots.join("list-funnel.stale"), "3").unwrap();
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs((w.clock.get() - 100) as u64);
+        std::fs::File::options().write(true).open(snapshots.join("list-funnel.json")).unwrap().set_modified(taken).unwrap();
+
+        let passes: Vec<_> = (0..5).map(|_| w.pass()).collect();
+        assert_eq!(w.expensive_reads(), [0, 1, 0, 1, 1, 1], "[run dir listings, holders, roster, release config, hotfix record, lc markers]");
+        let (first, last) = (&passes[0], &passes[4]);
+        for k in ["SP_DWARF_N", "SP_DWARVES", "SP_DWARF0_BEAD", "SP_DWARF1_BEAD", "SP_OVERRIDES_N", "SP_HOTFIX_LINE", "SP_GATE_N", "SP_CAPACITY_PAUSED"] {
+            assert_eq!(first.get(k), last.get(k), "{k}");
+        }
+        assert_eq!((last["SP_DWARF_N"].as_str(), last["SP_DWARF0_BEAD"].as_str(), last["SP_DWARF0_RUNE"].as_str()), ("2", "sp-one", "builder"));
+        assert!(last["SP_HOTFIX_LINE"].starts_with(&format!("RUNNING UNLANDED {SHA}: fix it")), "{last:?}");
+        assert_eq!((last["SP_OVERRIDES_N"].as_str(), last["SP_GATE_N"].as_str(), last["SP_CAPACITY_PAUSED"].as_str()), ("1", "1", "0"));
+        let num = |kv: &HashMap<String, String>, k: &str| kv[k].parse::<i64>().unwrap();
+        assert_eq!(num(last, "SP_AT") - num(first, "SP_AT"), 20, "the pass's own time moves");
+        assert_eq!(first["SP_LC_STALE_S"], last["SP_LC_STALE_S"], "the time of the last good read does not");
+        assert_eq!(num(first, "SP_LC_STALE_S"), secs_of(taken), "the time of the last good read");
+
+        // A submit clears the holder while the dwarf runs on: the two keep their rows.
+        w.clear_holders();
+        w.dwarf(13, "sp-three");
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("3", "3"));
+        w.unit(13, UnitState::Inactive);
+        assert_eq!(w.pass()["SP_DWARF_N"], "2", "an ended dwarf leaves the pane");
+
+        std::fs::write(w.overrides().join("beta.override"), "BEAD=sp-bbb\n").unwrap();
+        assert_eq!(w.pass()["SP_OVERRIDES_N"], "2");
+        std::fs::remove_file(w.release_dir().join(RECORD)).unwrap();
+        assert_eq!(w.pass()["SP_HOTFIX_LINE"], "");
+        w.gate("g2");
+        assert_eq!(w.pass()["SP_GATE_N"], "2");
+        std::fs::write(w.run.join("capacity-pause"), format!("{} stamp out of capacity\n", w.clock.get() + 600)).unwrap();
+        let kv = w.pass();
+        assert_eq!((kv["SP_CAPACITY_PAUSED"].as_str(), kv["SP_CAPACITY_LEFT"].clone()), ("1", (w.clock.get() + 600 - 5).to_string()));
+        std::fs::remove_file(snapshots.join("list-funnel.stale")).unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "0", "a live read clears the age");
+        assert_eq!(w.lists.get(), 0, "no pass lists the run directory");
+    }
+
+    #[test_id(t5puqh2)]
+    #[test]
+    fn a_standing_hotfix_is_read_again_when_it_reaches_a_new_hour() {
+        let w = World::new("cockpit-now-hotfix-hour");
+        std::fs::create_dir_all(w.release_dir()).unwrap();
+        std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason r\nat {HOTFIX_AT}\n")).unwrap();
+        w.pass();
+        w.pass();
+        assert_eq!(w.hotfix_reads.get(), 1);
+        w.clock.set(w.clock.get() + 3600);
+        w.pass();
+        assert_eq!(w.hotfix_reads.get(), 2, "the alert names the hours it has stood");
+    }
+
+    #[test_id(tlwvfs6)]
+    #[test]
+    fn a_sweep_dwarf_and_one_started_by_its_own_name_are_rows() {
+        let w = World::new("cockpit-now-unit-names");
+        w.dwarf(21, "sweep-21");
+        w.clear_holders();
+        w.dwarf(22, "sp-directed");
+        w.unit(22, UnitState::Inactive);
+        w.units.install_detail(UnitDetail { name: "spira-dwarf-builder-directed-1.service".into(), state: UnitState::Active, main_pid: Some(22), ..Default::default() });
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str(), kv["SP_DWARF1_BEAD"].as_str()), ("2", "sp-directed", "sweep-21"));
+        assert_eq!(w.roster_reads.get(), 1, "only a unit that names no rune asks the roster");
+    }
+
+    #[test_id(te2ir9e)]
+    #[test]
+    fn a_restarted_collector_still_shows_a_dwarf_whose_submit_cleared_its_holder() {
+        let w = World::new("cockpit-now-restart");
+        w.dwarf(41, "sp-submitted");
+        w.pass();
+        w.clear_holders();
+        *w.held.borrow_mut() = Held::default();
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARF0_BEAD"].as_str()), ("1", "sp-submitted"));
+        assert_eq!(w.holder_reads.get(), 1, "the saved match needs no holder");
+    }
+
+    #[test_id(t8mesb2)]
+    #[test]
+    fn a_dwarf_that_could_not_be_looked_up_makes_the_total_unknown_and_keeps_the_rows_found() {
+        let w = World::new("cockpit-now-unread");
+        w.dwarf(51, "sp-one");
+        w.pass();
+        w.dwarf(52, "sp-two");
+        let rows = w.working.replace(None);
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("1", "?"));
+        *w.working.borrow_mut() = rows;
+        assert_eq!(w.pass()["SP_DWARVES"], "2", "the next pass asks again");
+    }
+
+    #[test_id(tmbhsg6)]
+    #[test]
+    fn a_unit_manager_that_does_not_answer_is_unknown_not_an_empty_fleet() {
+        let w = World::new("cockpit-now-no-units");
+        let dead = runtime::units::unreachable("no bus");
+        let kv = w.pass_with(dead.as_ref());
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("?", "?"));
+    }
+
+    #[test_id(tu8u7f7)]
+    #[test]
+    fn a_release_record_that_could_not_be_read_is_asked_again_with_its_files_unchanged() {
+        let w = World::new("cockpit-now-hotfix-failed");
+        std::fs::create_dir_all(w.release_dir()).unwrap();
+        std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason r\nat {HOTFIX_AT}\n")).unwrap();
+        w.hotfix_fails.set(true);
+        assert_eq!(w.pass()["SP_HOTFIX_LINE"], "");
+        w.hotfix_fails.set(false);
+        assert!(w.pass()["SP_HOTFIX_LINE"].starts_with("RUNNING UNLANDED "));
+        assert_eq!(w.hotfix_reads.get(), 2);
+    }
+
+    #[test_id(tx91bre)]
+    #[test]
+    fn a_stale_marker_caught_before_its_age_is_written_is_listed_again() {
+        let w = World::new("cockpit-now-marker-race");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("k.json"), "[]").unwrap();
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs((w.clock.get() - 100) as u64);
+        std::fs::File::options().write(true).open(snapshots.join("k.json")).unwrap().set_modified(taken).unwrap();
+        std::fs::write(snapshots.join("k.stale"), "").unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "0");
+        // The age lands in place, which leaves the directory's mtime alone.
+        std::fs::write(snapshots.join("k.stale"), "40").unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], secs_of(taken).to_string());
+        assert_eq!(w.marker_reads.get(), 2);
+    }
+
+    #[test_id(t1rbljv)]
+    #[test]
+    fn the_holder_of_a_row_names_the_pid_that_claimed_it() {
+        let reply = r#"[{"bead_id":"sp-a","state":"WORKING","holder":"dwarf-eitri@4242.99"},{"bead_id":"sp-b","state":"WORKING","holder":null},{"bead_id":"sp-c","state":"WORKING","holder":"by-name"}]"#;
+        assert_eq!(holders_of(reply), Some(vec![(4242, "sp-a".to_string())]));
+        assert_eq!(holders_of("cannot tell"), None);
+    }
+
+    /// The caches are swept by [`drift_keys`] on the 600 s tier; a `now` pass leaves them.
+    #[test_id(tn6ciu9)]
+    #[test]
+    fn only_live_dwarves_are_rows_and_the_600s_tiers_sweep_removes_only_expired_caches() {
+        let w = World::new("cockpit-now-rows");
+        w.dwarf(31, "sp-one");
+        w.dwarf(32, "sp-two");
+        w.dwarf(33, "sp-dead");
+        w.unit(33, UnitState::Failed);
+        let expired = dwarf_static_path(&w.run, "sp-old");
+        let fresh = dwarf_static_path(&w.run, "sp-new");
+        std::fs::write(&expired, "{}").unwrap();
+        std::fs::write(&fresh, "{}").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
+        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
+
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF_N"].as_str(), kv["SP_DWARVES"].as_str()), ("2", "2"), "only live dwarves are rows");
+        assert!(expired.exists(), "the pass does not sweep");
+        sweep_dwarf_static(&w.run, io::now());
+        assert!(!expired.exists(), "the expired cache is removed");
+        assert!(fresh.exists(), "a fresh cache stays");
+    }
+
+    fn tool_line(id: &str, command: &str) -> String {
+        format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"{command}\"}}}}]}}}}\n")
+    }
+
+    #[test_id(t32vdza)]
+    #[test]
+    fn a_pass_over_a_log_that_has_not_grown_reads_none_of_it() {
+        let w = World::new("cockpit-now-unread");
+        w.dwarf(41, "sp-one");
+        let log = w.run.join("sp-one.log");
+        let first = tool_line("m1", "aaaa") + &tool_line("m1", "bbbb");
+        let other = tool_line("m1", "cccc") + &tool_line("m2", "dddd");
+        assert_eq!(first.len(), other.len());
+        std::fs::write(&log, &first).unwrap();
+        let read = |kv: &HashMap<String, String>| (kv["SP_DWARF0_TURNS"].clone(), kv["SP_DWARF0_ACT"].clone());
+        let held = ("1".to_string(), "Bash bbbb".to_string());
+        assert_eq!(read(&w.pass()), held);
+
+        let written = std::fs::metadata(&log).unwrap().modified().unwrap();
+        let mut f = std::fs::File::options().write(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut f, other.as_bytes()).unwrap();
+        f.set_modified(written).unwrap();
+        assert_eq!(read(&w.pass()), held, "nothing was appended, so nothing is read");
+
+        *w.held.borrow_mut() = Held::default();
+        assert_eq!(read(&w.pass()), ("2".to_string(), "Bash dddd".to_string()), "a whole read would have shown the new content");
+    }
+
+    #[test_id(tgb8jzo)]
+    #[test]
+    fn the_tail_lines_follow_appends_and_a_dwarf_no_longer_live_is_forgotten() {
+        let w = World::new("cockpit-now-tail");
+        w.trace_lines.set(2);
+        w.dwarf(42, "sp-one");
+        let log = w.run.join("sp-one.log");
+        let unlogged = w.pass();
+        assert_eq!((unlogged["SP_DWARF0_TURNS"].as_str(), unlogged["SP_DWARF0_QUIET"].as_str()), ("?", "?"));
+        assert_eq!(unlogged["SP_DWARF0_ACT0"], "(no session log)");
+
+        std::fs::write(&log, tool_line("m1", "first")).unwrap();
+        assert_eq!(w.pass()["SP_DWARF0_ACT0"], "  $ Bash first");
+
+        let appended = tool_line("m2", "second") + &tool_line("m3", "third");
+        std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&log).unwrap(), appended.as_bytes()).unwrap();
+        let kv = w.pass();
+        assert_eq!((kv["SP_DWARF0_ACT0"].as_str(), kv["SP_DWARF0_ACT1"].as_str()), ("  $ Bash second", "  $ Bash third"));
+        assert!(!kv.contains_key("SP_DWARF0_ACT2"));
+        assert_eq!(kv["SP_DWARF0_TURNS"], "3");
+        assert!(w.held.borrow().logs.holds(&log));
+
+        w.unit(42, UnitState::Failed);
+        assert_eq!(w.pass()["SP_DWARF_N"], "0");
+        assert!(!w.held.borrow().logs.holds(&log));
+    }
 
     fn pid_file(run: &Path, rune: &str, bead: &str) -> PathBuf {
         run.join(format!("dwarf-{rune}-{bead}.{}", "pid"))
@@ -830,37 +1577,76 @@ mod now_listing_tests {
         std::fs::write(pf.with_extension("lease"), (io::now() + 3600).to_string()).unwrap();
     }
 
-    #[test_id(tdt9ga9)]
+    #[test_id(terrp2s)]
     #[test]
-    fn one_now_pass_lists_the_run_directory_once() {
-        let dir = testkit::TempDir::new("cockpit-now-listing");
+    fn a_worktree_is_walked_once_a_minute_while_a_gate_shows_at_once() {
+        const T: i64 = 1_000_000;
+        let dir = testkit::TempDir::new("cockpit-now-fuse");
         let run = dir.path().join("run");
-        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(run.join("worktree/sp-one")).unwrap();
         let world = spira_config::process::fixture_world_env(dir.path(), &run, &["spira"]);
         let edits: Vec<(&str, Option<&str>)> = world.iter().map(|(k, v)| (*k, v.as_deref())).collect();
         let _env = testkit::env(&edits);
         live_pid(&run, "a", "sp-one");
-        live_pid(&run, "b", "sp-two");
-        std::fs::write(pid_file(&run, "c", "sp-dead"), "1").unwrap();
-        let expired = run.join("cockpit-dwarf-sp-old.cache");
-        let fresh = run.join("cockpit-dwarf-sp-new.cache");
-        std::fs::write(&expired, "{}").unwrap();
-        std::fs::write(&fresh, "{}").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
-        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
+        // A whole static row keeps the pass from asking any program for it.
+        let row = serde_json::json!({"at": io::now(), "name": "n", "pri": "2", "title": "t", "repo": "", "partition": "p", "rune_model": "m"});
+        std::fs::write(dwarf_static_path(&run, "sp-one"), row.to_string()).unwrap();
+        let pids = [pid_file(&run, "a", "sp-one")];
 
-        let listings = Cell::new(0);
-        let kv = now_keys_with(&Cfg::default(), &run, &|r| {
-            listings.set(listings.get() + 1);
-            list_dwarf_files(r)
-        });
-        let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let clock = Cell::new(T);
+        let newest = Cell::new(T - 600);
+        let walks = Cell::new(0);
+        let now = || clock.get();
+        let walk = |_: &Path| {
+            walks.set(walks.get() + 1);
+            Some(newest.get())
+        };
+        let held = Mutex::default();
+        let logs = RefCell::new(dwarflog::DwarfLogs::default());
+        let pass = |at: i64, pids: &[PathBuf]| {
+            clock.set(at);
+            let fuse = Fuse { now: &now, walk: &walk, is_gate: &|pid| pid == "4242", held: &held };
+            let dwarves: Vec<DwarfProc> = pids.iter().cloned().map(DwarfProc::of_pidfile).collect();
+            let (kv, _) = dwarf_rows(&Cfg::default(), &run, &dwarves, &fuse, &mut logs.borrow_mut());
+            let held = fuse.held().len();
+            (kv.into_iter().find(|(k, _)| k == "SP_DWARF0_FUSE").map(|(_, v)| v), held)
+        };
+        let read = |v: &str| (Some(v.to_string()), 1);
 
-        assert_eq!(listings.get(), 1, "the run directory is listed once per pass");
-        assert_eq!(get("SP_DWARF_N").as_deref(), Some("2"), "only live pids are rows");
-        assert_eq!(get("SP_DWARVES").as_deref(), Some("2"), "only live pids are counted");
-        assert!(!expired.exists(), "the expired cache is removed");
-        assert!(fresh.exists(), "a fresh cache stays");
+        let at = |t: i64| read(&t.to_string());
+        assert_eq!(pass(T, &pids), at(T - 600));
+        assert_eq!(pass(T + 5, &pids), at(T - 600));
+        newest.set(T + 10);
+        let gate = run.join("gate-run/x.spira_sp-one");
+        std::fs::create_dir_all(&gate).unwrap();
+        std::fs::write(gate.join("pid"), "4242").unwrap();
+        assert_eq!(pass(T + 15, &pids), read("gate"), "a gate shows at once");
+        std::fs::remove_dir_all(&gate).unwrap();
+        let at_55 = pass(T + 55, &pids);
+        assert_eq!(walks.get(), 1, "one walk serves the first minute");
+        assert_eq!(at_55, at(T - 600), "the held reading names the same time, however late it is read");
+        assert_eq!(pass(T + 60, &pids), at(T + 10), "the file written at T+10 is in");
+        assert_eq!(walks.get(), 2);
+
+        newest.set(T - 600);
+        assert_eq!(pass(T + 120, &pids), at(T - 600));
+        std::fs::create_dir_all(&gate).unwrap();
+        let rc = std::fs::File::create(gate.join("rc")).unwrap();
+        rc.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(T as u64 + 120)).unwrap();
+        assert_eq!(pass(T + 125, &pids), at(T + 120), "a gate's own write shows over a held walk");
+        std::fs::remove_dir_all(&gate).unwrap();
+        let committed = Fuse { now: &|| T + 130, walk: &walk, is_gate: &|_| false, held: &held };
+        let wt = run.join("worktree/sp-one");
+        assert_eq!(committed.since("sp-one", &wt, &run, Some(T + 70)), (T + 70).to_string(), "a commit shows over a held walk");
+        assert_eq!(walks.get(), 3);
+
+        assert_eq!(pass(T + 135, &[]), (None, 0), "a worktree no longer live is dropped");
+    }
+
+    #[test_id(tvt3otd)]
+    #[test]
+    fn every_production_pass_shares_one_held_walk_memo() {
+        assert!(std::ptr::eq(Fuse::live().held, Fuse::live().held));
     }
 }
 
@@ -905,9 +1691,59 @@ mod gate_scan_tests {
             33 => Some("bin/bash gate-run.sh spira/sp-x".to_string()),
             _ => None,
         };
-        let (rows, n, live) = gate_scan_with(run.path(), 1000, &argv_of);
+        let (rows, n, live) = gate_scan_with(run.path(), &argv_of);
         assert_eq!((n, live), (1, 1));
-        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()), ("live", "100", "running"));
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()), ("live", "900", "running"));
+    }
+
+    #[test_id(tsft8da)]
+    #[test]
+    fn a_dead_gate_is_looked_up_again_only_when_its_pid_file_changes() {
+        let run = testkit::TempDir::new("gate-scan-held");
+        for (slug, pid) in [("a", 11), ("b", 12), ("c", 13)] {
+            gate_dir(run.path(), slug, pid);
+        }
+        let lookups = std::cell::RefCell::new(Vec::new());
+        let argv_of = |pid: i64| {
+            lookups.borrow_mut().push(pid);
+            (pid == 99).then(|| "gate-run.sh".to_string())
+        };
+        gate_scan_with(run.path(), &argv_of);
+        gate_scan_with(run.path(), &argv_of);
+        assert_eq!(*lookups.borrow(), [11, 12, 13]);
+
+        let pid_file = run.path().join("gate-run/b/pid");
+        std::fs::write(&pid_file, "99").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&pid_file).unwrap().set_modified(later).unwrap();
+        let (rows, _, live) = gate_scan_with(run.path(), &argv_of);
+        assert_eq!((rows[0].0.as_str(), live), ("b", 1), "a re-run gate shows on the next pass");
+        assert_eq!(*lookups.borrow(), [11, 12, 13, 99]);
+
+        gate_dir(run.path(), "d", 14);
+        let (_, _, live) = gate_scan_with(run.path(), &|_| None);
+        assert_eq!(live, 0, "a live gate is looked up every pass, so one that ends drops out");
+    }
+
+    #[test_id(tp8t045)]
+    #[test]
+    fn a_gate_directory_that_went_away_is_forgotten() {
+        let run = testkit::TempDir::new("gate-scan-gone");
+        gate_dir(run.path(), "a", 11);
+        let pid_file = run.path().join("gate-run/a/pid");
+        let aside = run.path().join("aside");
+        let lookups = std::cell::Cell::new(0);
+        let argv_of = |_: i64| {
+            lookups.set(lookups.get() + 1);
+            None
+        };
+        gate_scan_with(run.path(), &argv_of);
+        // Moved out and back, the file keeps its inode, length and mtime.
+        std::fs::rename(&pid_file, &aside).unwrap();
+        gate_scan_with(run.path(), &argv_of);
+        std::fs::rename(&aside, &pid_file).unwrap();
+        gate_scan_with(run.path(), &argv_of);
+        assert_eq!(lookups.get(), 2);
     }
 
     // covers: UC-cockpit-observability-15
@@ -915,7 +1751,7 @@ mod gate_scan_tests {
     #[test]
     fn no_gate_run_directory_is_zero_gates() {
         let run = testkit::TempDir::new("gate-scan-none");
-        let (rows, n, live) = gate_scan_with(run.path(), 1000, &|_| Some("gate".into()));
+        let (rows, n, live) = gate_scan_with(run.path(), &|_| Some("gate".into()));
         assert_eq!((rows.len(), n, live), (0, 0, 0));
     }
 }
@@ -1181,11 +2017,11 @@ fn strand_cfg() -> strand::config::Config {
 
 pub fn livelock_keys() -> Kv {
     let cfg = strand_cfg();
-    let door = spira_store::lc_call::LcClient::configured().unwrap_or_else(|e| {
+    let door = crate::store::door().unwrap_or_else(|e| {
         eprintln!("cockpit-collect: {e}");
         std::process::exit(1)
     });
-    let week_ago = strand::timefmt::utc_stamp(strand::timefmt::now() - 7 * 86_400);
+    let week_ago = strand::timefmt::utc_stamp(io::window_end(strand::timefmt::now()) - 7 * 86_400);
     livelock_report(
         &strand::detectors::detect_livelocked(&cfg, &door),
         strand::detectors::invalid_closed_since(&cfg, &door, &week_ago).as_deref(),
@@ -1474,7 +2310,7 @@ fn sop_keys_from(shelf_raw: Option<String>, ledger: &str, window_h: f64, now: i6
     let never_fired = sop_keys_set.iter().filter(|k| !ledger_sops.contains(**k)).count();
     push(&mut out, "SP_SOP_NEVER_FIRED", never_fired.to_string());
     push(&mut out, "SP_SOP_RECURRED", recurred.len().to_string());
-    push(&mut out, "SP_SWEEP_AGE", newest_epoch.map(|e| (now - e).max(0).to_string()).unwrap_or_else(|| "?".to_string()));
+    push(&mut out, "SP_SWEEP_AGE", newest_epoch.map(|e| e.to_string()).unwrap_or_else(|| "?".to_string()));
     out
 }
 
@@ -1541,18 +2377,17 @@ fn drift_repo(repo: Option<String>, home: &Path) -> std::path::PathBuf {
     spira_config::resolve::derive_home_repo(home, &env)
 }
 
-pub fn drift_keys() -> Kv {
+fn drift_kv(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Kv {
     use install::checkout_drift::Probe;
     use install::unit_drift::UnitDrift;
-    let repo = io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home));
     let mut out = Kv::new();
-    let (rc, text) = match repo.map_or(Probe::Unreadable, |r| install::checkout_drift::checkout(&r.to_string_lossy())) {
+    let (rc, text) = match checkout {
         Probe::Clean => (Some(0), String::new()),
         Probe::Drift(t) => (Some(1), t),
-        Probe::Unreadable => (None, String::new()),
+        Probe::Unreadable | Probe::NoAnswer => (None, String::new()),
     };
     push(&mut out, "SP_CHECKOUT_DRIFT", drift_value(rc, &text, "DIRTY", "DIRTY "));
-    let (rc, text) = match install::unit_drift::units_drift(&install::unit_drift::default_unit_dir()) {
+    let (rc, text) = match units {
         UnitDrift::Clean => (Some(0), String::new()),
         UnitDrift::Drift(t) => (Some(1), t),
         UnitDrift::Unreadable => (None, String::new()),
@@ -1561,13 +2396,39 @@ pub fn drift_keys() -> Kv {
     out
 }
 
+/// `None` when git gave no answer: the tier then keeps the last good words.
+fn drift_answer(checkout: install::checkout_drift::Probe, units: install::unit_drift::UnitDrift) -> Option<Kv> {
+    (checkout != install::checkout_drift::Probe::NoAnswer).then(|| drift_kv(checkout, units))
+}
+
+fn drift_read() -> (install::checkout_drift::Probe, install::unit_drift::UnitDrift) {
+    use install::checkout_drift::Probe;
+    let repo = io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home));
+    let checkout = repo.map_or(Probe::Unreadable, |r| install::checkout_drift::checkout(&r.to_string_lossy()));
+    let units = install::unit_drift::units_drift(&install::unit_drift::default_unit_dir());
+    if let Ok(run) = io::try_run_dir() {
+        sweep_dwarf_static(&run, io::now());
+    }
+    (checkout, units)
+}
+
+pub fn drift_keys() -> Option<Kv> {
+    let (checkout, units) = drift_read();
+    drift_answer(checkout, units)
+}
+
+/// For a one-shot reader, which has no last good words: no answer reads `?`.
+pub fn drift_keys_one_shot() -> Kv {
+    let (checkout, units) = drift_read();
+    drift_kv(checkout, units)
+}
+
 // ---------------------------------------------------------------------------------------
 // mail_keys
 // ---------------------------------------------------------------------------------------
 
 pub fn mail_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
-    let now = io::now();
     let mail_base = &cfg.mail;
     let dir = Path::new(mail_base).join("concierge");
     let new_dir = dir.join("new");
@@ -1580,7 +2441,7 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
     let mut unread = 0;
     let mut oldest_t: Option<i64> = None;
     let mut rows: Vec<(i64, &'static str, String)> = Vec::new();
-    for (sub, is_new) in [("new", true), ("cur", false)] {
+    for sub in ["new", "cur"] {
         let d = dir.join(sub);
         let Ok(entries) = std::fs::read_dir(&d) else { continue };
         for e in entries.flatten() {
@@ -1589,14 +2450,15 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
                 continue;
             }
             let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-            if is_new {
+            let is_unread = mail::maildir::is_unread(&path);
+            if is_unread {
                 unread += 1;
                 if oldest_t.map(|t| mtime < t).unwrap_or(true) {
                     oldest_t = Some(mtime);
                 }
             }
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let state = if is_new {
+            let state = if is_unread {
                 "NEW"
             } else if fname.contains(":2,") && fname.rsplit_once(":2,").map(|(_, f)| f.contains('R')).unwrap_or(false) {
                 "DONE"
@@ -1608,10 +2470,10 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
         }
     }
     push(&mut out, "SP_MAIL_UNREAD", unread.to_string());
-    push(&mut out, "SP_MAIL_OLDEST_AGE", oldest_t.map(|t| (now - t).to_string()).unwrap_or_else(|| "-".to_string()));
+    push(&mut out, "SP_MAIL_OLDEST_AGE", oldest_t.map(|t| t.to_string()).unwrap_or_else(|| "-".to_string()));
     rows.sort_by_key(|e| std::cmp::Reverse(e.0));
     for (i, (mtime, state, subj)) in rows.iter().take(5).enumerate() {
-        push(&mut out, &format!("SP_MAIL{i}"), format!("'{}|{}|{}'", now - mtime, state, subj));
+        push(&mut out, &format!("SP_MAIL{i}"), format!("{mtime}|{state}|{subj}"));
     }
     push(&mut out, "SP_MAIL_N", rows.len().min(5).to_string());
     out
@@ -1807,23 +2669,17 @@ mod tests {
         assert_eq!(heimdall_alerts(Some("garbage".into())).0, "?");
     }
 
-    #[test_id(tltvb0a)]
+    #[test_id(t36sw7z)]
     #[test]
-    fn loop_keys_come_from_the_schedulers_own_record_of_each_task() {
+    fn each_loop_timer_is_read_from_the_schedulers_record_and_no_last_fire_is_stored() {
         let doc = r#"{"at":100000,"tasks":[
             {"name":"sentinel-pass","next_due_at":160000,"last_fired_at":95000},
-            {"name":"persona.ops","next_due_at":null,"last_fired_at":40000},
-            {"name":"reconcile.heimdall","next_due_at":1,"last_fired_at":null}]}"#;
-        let get = |reply: Result<String, String>, k: &str| loop_pulse(reply).into_iter().find(|(key, _)| *key == k).unwrap().1;
-        let ok = || Ok(doc.to_string());
-        assert_eq!((get(ok(), "SP_SENTINEL_TIMER").as_str(), get(ok(), "SP_SENTINEL_AGE").as_str()), ("1", "5"));
-        assert_eq!((get(ok(), "SP_OPS_TIMER").as_str(), get(ok(), "SP_OPS_AGE").as_str()), ("0", "60"));
-        assert_eq!((get(ok(), "SP_HEIMDALL_TIMER").as_str(), get(ok(), "SP_HEIMDALL_AGE").as_str()), ("1", "?"));
+            {"name":"persona.ops","next_due_at":null,"last_fired_at":40000}]}"#;
+        let armed: Vec<String> = loop_pulse(Ok(doc.to_string())).into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(armed, ["SP_SENTINEL_TIMER=1", "SP_OPS_TIMER=0", "SP_HEIMDALL_TIMER=?"]);
         let lacking = || Ok(r#"{"at":1,"tasks":[]}"#.to_string());
         for reply in [lacking as fn() -> Result<String, String>, || Err("down".into()), || Ok("not json".into())] {
-            for (t, a, _) in LOOP_PULSE {
-                assert_eq!((get(reply(), t).as_str(), get(reply(), a).as_str()), ("?", "?"));
-            }
+            assert!(loop_pulse(reply()).iter().all(|(_, v)| v == "?"));
         }
     }
 
@@ -1872,7 +2728,7 @@ mod tests {
         let flags = release::config::Flags { releases: Some(t.path().join("rel")), run: Some(t.path().join("run")), keep: Some(2) };
         let reg = release::config::Registered { releases_keep: "2".into(), ..Default::default() };
         let cfg = release::config::Config::resolve_with(&flags, &env, None, &reg).unwrap();
-        let (line, alert) = hotfix_lines_of(&cfg);
+        let (line, alert) = hotfix_lines_of(&cfg).unwrap();
         assert!(line.starts_with(&format!("RUNNING UNLANDED {SHA}: fix it")), "{line}");
         assert!(alert.starts_with(&format!("ALERT hotfix {SHA}")), "{alert}");
     }
@@ -2068,6 +2924,40 @@ mod drift_tests {
         assert_eq!(drift_value(Some(1), "DIRTY a\nDIRTY b\nnote\n", "DIRTY", "DIRTY "), "DIRTY:2");
         assert_eq!(drift_value(Some(3), "", "DIRTY", "DIRTY "), "?");
         assert_eq!(drift_value(None, "", "DIRTY", "DIRTY "), "?");
+    }
+
+    /// A deadline that comes and goes must not read as a change of the checkout's word.
+    #[test_id(tyedpew)]
+    #[test]
+    fn a_drift_read_git_never_answered_keeps_the_last_good_word_as_stale() {
+        use install::checkout_drift::Probe;
+        use install::unit_drift::UnitDrift;
+        static PASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn stand_in(_: &str) -> Option<crate::probes::Kv> {
+            let checkout = match PASS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                1 => Probe::Drift("DIRTY ?? x (repo)\n".into()),
+                _ => Probe::NoAnswer,
+            };
+            crate::probes::drift_answer(checkout, UnitDrift::Clean)
+        }
+        let probes = [("drift".to_string(), std::time::Duration::from_secs(30))];
+        let observe = || {
+            let f = crate::tiers::observe_with(&probes, stand_in).remove(0);
+            let word = f.kv.iter().find(|(k, _)| k == "SP_CHECKOUT_DRIFT").map(|(_, v)| v.clone());
+            (f.status, word)
+        };
+        assert_eq!(observe(), ("error", Some("?".to_string())), "nothing held yet");
+        assert_eq!(observe(), ("ok", Some("DIRTY:1".to_string())));
+        assert_eq!(observe(), ("stale", Some("DIRTY:1".to_string())));
+    }
+
+    #[test_id(tn34rp1)]
+    #[test]
+    fn a_one_shot_read_git_never_answered_says_question_mark_and_keeps_the_unit_word() {
+        use install::checkout_drift::Probe;
+        let kv = crate::probes::drift_kv(Probe::NoAnswer, install::unit_drift::UnitDrift::Clean);
+        let want = [("SP_CHECKOUT_DRIFT", "?"), ("SP_UNIT_DRIFT", "OK")];
+        assert_eq!(kv, want.map(|(k, v)| (k.to_string(), v.to_string())));
     }
 
     fn strand_val(kv: &[(String, String)], k: &str) -> String {

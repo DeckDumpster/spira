@@ -58,9 +58,29 @@ pub fn git(repo: &Path, args: &[&str], at: u64) {
     let date = format!("@{at} +0000");
     let o = Command::new(real_git()).arg("-C").arg(repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).env("GIT_AUTHOR_DATE", &date).env("GIT_COMMITTER_DATE", &date).output().unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    if let Some((gitdir, common)) = spira_config::git_refs::git_dirs(repo) {
+        for path in [common.join("refs"), common.join("packed-refs"), gitdir.join("HEAD")] {
+            backdate_recent(&path);
+        }
+    }
 }
 
-/// A config the ref files cannot list remotes from, as a checkout with dwarf worktrees has.
+/// `refs_digest` moves once more as a recent write settles in real time, which no virtual clock
+/// orders: what this git just wrote is made settled, so the git counts do not depend on the host's speed.
+fn backdate_recent(path: &Path) {
+    let Ok(m) = std::fs::metadata(path) else { return };
+    if m.is_dir() {
+        for e in std::fs::read_dir(path).unwrap() {
+            backdate_recent(&e.unwrap().path());
+        }
+    }
+    let (written, back) = (m.modified().unwrap(), std::time::Duration::from_secs(60));
+    if written > std::time::SystemTime::now() - back / 2 { // clock-safe: file mtimes are real time, and nothing waits on this
+        std::fs::File::open(path).unwrap().set_modified(written - back).unwrap();
+    }
+}
+
+/// The extension every checkout with dwarf worktrees has set.
 pub fn per_worktree_config(repo: &Path) {
     git(repo, &["config", "extensions.worktreeConfig", "true"], 1);
 }
@@ -391,10 +411,9 @@ pub fn logged_programs(f: &Fixture) -> Vec<String> {
     all.lines().filter(|l| l.starts_with("spira-claim ") || l.contains(" list-units") || IDLE_TASK_PROGRAMS.iter().any(|p| l.split_whitespace().next() == Some(p))).map(str::to_string).collect()
 }
 
-// `date -d @N +%H` is the idea prompt's own hour read, not one of the four reads under test.
 pub fn started(f: &Fixture, program: &str) -> usize {
     let prefix = format!("{program} ");
-    std::fs::read_to_string(&f.started).unwrap_or_default().lines().filter(|l| !l.ends_with(" +%H")).filter(|l| *l == program || l.starts_with(&prefix)).count()
+    std::fs::read_to_string(&f.started).unwrap_or_default().lines().filter(|l| *l == program || l.starts_with(&prefix)).count()
 }
 
 pub fn assert_stubs_log(f: &Fixture) {

@@ -9,7 +9,7 @@ fn seed<T: serde::Serialize>(r: &Rig<Counting>, key: &str, rec: &T) {
 fn ask_rec(id: &str, state: lifecycle::ask::AskState, at: i64) -> crate::control::store::asks::AskRecord {
     let mut row = lifecycle::ask::AskRow::open(id, None);
     row.state = state;
-    crate::control::store::asks::AskRecord { row, opened_at: at, closed_at: None }
+    crate::control::store::asks::AskRecord { row, subject: None, opened_at: at, closed_at: None }
 }
 
 fn reads_of(r: &Rig<Counting>) -> Vec<(&'static str, String)> {

@@ -56,7 +56,7 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     let calls = AtomicU64::new(0);
     let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap()));
     r = r.double(BRIEF, |_| Ok(r#"{"name":"ops-1","sys_file":"s.md","task_file":"t.md","argv":["claude"]}"#.into()));
-    for e in [INTAKE_INSTALL, INCIDENT_DRAIN, LEDGER, CLEANUP, UNIT_START, UNIT_STOP] {
+    for e in [INTAKE_INSTALL, LEDGER, CLEANUP, UNIT_START, UNIT_STOP] {
         r = r.double(e, |i| Ok(i.into()));
     }
     let (_, stream, kind) = PersonaOps::boot();
@@ -169,7 +169,6 @@ fn t9_the_prepare_acts_are_keyed_by_the_run_the_handler_assigned() {
     let intake = key(INTAKE_INSTALL).expect("the prepare step asks for the intake install");
     let id = intake.strip_prefix("ops/").and_then(|k| k.strip_suffix("/intake")).expect("ops/<run>/intake");
     assert!(!id.is_empty(), "the run id is built into the key: {intake}");
-    assert_eq!(key(INCIDENT_DRAIN), Some(format!("ops/{id}/drain")));
     assert_eq!(key(BRIEF), Some(format!("ops/{id}/brief")));
 }
 
@@ -300,42 +299,28 @@ fn cleanup_without_the_keep_days_key_errs_naming_it_after_removing_the_brief_fil
 
 #[test_id(tqsna7j)]
 #[test]
-fn the_same_failing_line_three_times_asks_the_concierge_once() {
+fn the_same_failing_line_counts_up_and_another_line_or_a_start_resets_it() {
     let mut carry = in_state(State::Starting);
-    let mut asks = vec![];
     for _ in 0..4 {
-        let (red, acts) = decide(&carry, &failed(UNIT_START, "boom")).unwrap();
-        asks.push(acts.iter().filter(|a| a.name == INBOX_APPEND).count());
+        let (red, _) = decide(&carry, &failed(UNIT_START, "boom")).unwrap();
         let (idle, _) = decide(&red, &Input::Succeeded { effect: CLEANUP.into(), body: String::new() }).unwrap();
         assert_eq!(idle.red, red.red, "the count survives the attempt's end");
         carry = Carry { state: State::Starting, ..idle };
     }
-    assert_eq!(asks, vec![0, 0, 1, 0]);
-    let (_, acts) = decide(&Carry { red: 3, red_why: Some("boom".into()), ..in_state(State::Starting) }, &failed(UNIT_START, "boom")).unwrap();
-    assert!(!names(&acts).contains(&INBOX_APPEND));
+    assert_eq!(carry.red, 4);
     let (c, _) = decide(&carry, &failed(UNIT_START, "other")).unwrap();
     assert_eq!((c.red, c.red_why.as_deref()), (1, Some("other")));
     let (c, _) = decide(&Carry { red: 2, red_why: Some("boom".into()), ..in_state(State::Starting) }, &Input::Succeeded { effect: UNIT_START.into(), body: String::new() }).unwrap();
     assert_eq!((c.red, c.red_why), (0, None));
 }
 
-#[test_id(tqly41t)]
-#[test]
-fn the_concierge_line_is_keyed_on_the_failing_line_and_names_it() {
-    let carry = Carry { red: 2, red_why: Some("boom".into()), ..in_state(State::Starting) };
-    let (_, acts) = decide(&carry, &failed(UNIT_START, "boom")).unwrap();
-    let ask = acts.iter().find(|a| a.name == INBOX_APPEND).unwrap();
-    assert_eq!(ask.key, format!("ops/harness-red/{:x}", runtime::event::fnv1a("boom")));
-    assert!(ask.input.contains("[persona.ops] the ops sweep has failed to start 3 times running: boom"), "{}", ask.input);
-}
-
 #[test_id(tltgunn)]
 #[test]
-fn three_failed_starts_through_the_handler_ask_once_with_a_stamped_raw_line_and_keep_the_count_as_rows() {
+fn three_failed_starts_through_the_handler_publish_the_red_once_and_keep_the_count_as_rows() {
     let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap("SWEEP: go", 0, false, Pause::Open)).unwrap()));
     r = r.double(BRIEF, |_| Ok(r#"{"name":"ops-1","sys_file":"s.md","task_file":"t.md","argv":["claude"]}"#.into()));
     r = r.double(UNIT_START, |_| Err("boom\nmore".into()));
-    for e in [INTAKE_INSTALL, INCIDENT_DRAIN, LEDGER, CLEANUP, UNIT_STOP, INBOX_APPEND] {
+    for e in [INTAKE_INSTALL, LEDGER, CLEANUP, UNIT_STOP, spira_runtime::watchers::WATCH_PUBLISH] {
         r = r.double(e, |i| Ok(i.into()));
     }
     let (_, stream, kind) = PersonaOps::boot();
@@ -344,11 +329,7 @@ fn three_failed_starts_through_the_handler_ask_once_with_a_stamped_raw_line_and_
         r.advance(CADENCE_MS).unwrap();
     }
     running(&r);
-    let asks: Vec<serde_json::Value> = r.journaled().iter().filter(|e| e.kind.tag == runtime::event::EFFECT_REQUESTED).filter_map(|e| serde_json::from_str::<serde_json::Value>(&e.kind.body).ok()).filter(|b| b["spec"]["name"] == INBOX_APPEND).collect();
-    assert_eq!(asks.len(), 1, "{asks:?}");
-    let input = asks[0]["spec"]["input"].as_str().unwrap();
-    assert!(input.contains("Z [persona.ops] the ops sweep has failed to start 3 times running: boom"), "{input}");
-    assert!(!input.starts_with('{'), "the shared runner takes the raw line: {input}");
+    assert_eq!(crate::said(&r), ["the ops sweep has failed to start 3 times running: boom (run/ops.log, run/dwarf-ledger.log)"]);
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
     assert!(rows.iter().any(|k| k == "red") && rows.iter().any(|k| k == "red_why"), "{rows:?}");
 }
@@ -361,7 +342,7 @@ fn a_snapshot_already_swept_is_skipped_and_a_new_one_sweeps() {
     assert_eq!((next.state, names(&acts)), (State::Idle, vec![]));
     assert_eq!(next.swept_head.as_deref(), Some("## Spira pipeline, T1"));
     let (next, acts) = decide(&carry, &Input::Observed(snap("## Spira pipeline, T2", 0, false, Pause::Open))).unwrap();
-    assert_eq!((next.state, names(&acts)), (State::Preparing, vec![INTAKE_INSTALL, INCIDENT_DRAIN]));
+    assert_eq!((next.state, names(&acts)), (State::Preparing, vec![INTAKE_INSTALL]));
 }
 
 #[test_id(tcdaz68)]

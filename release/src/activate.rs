@@ -23,21 +23,32 @@ const HOTFIX: &str = "hotfix";
 /// History is a rollback stack, not an audit log: the oldest entries go past this depth.
 const HISTORY_DEPTH: usize = 50;
 
-/// The reads activation makes through the new release's own `spira-lc`, once its units are up.
+/// The bound on one read; a hung store is a refusal.
+const READ_BOUND: Duration = Duration::from_secs(20);
+
+/// The bound on `admin-ensure-indexes`: building an index walks every bead.
+const INDEX_BOUND: Duration = Duration::from_secs(120);
+
+/// The calls activation makes through the new release's own `spira-lc`, once its units are up.
 pub trait Reads {
-    /// `spira-lc <args>` from the release at `rel`: its stdout, or the refusal in its words.
-    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String>;
+    /// `spira-lc <args>` from the release at `rel`, cut at `bound`: its stdout, or the refusal in its words.
+    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String>;
+
+    /// [`Reads::lc_within`] bounded as a read.
+    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String> {
+        self.lc_within(rel, READ_BOUND, args)
+    }
 }
 
 /// Runs the release's own `spira-lc` under the environment its services get.
 pub struct RealReads<'a>(pub &'a Config);
 
 impl Reads for RealReads<'_> {
-    fn lc(&self, rel: &Path, args: &[&str]) -> Result<String, String> {
+    fn lc_within(&self, rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String> {
         let bin = rel.join("bin/spira-lc");
-        // batch-job: one bounded read through the new release; a hung store is a refusal
+        // batch-job: one call through the new release, bounded by timeout(1)
         let mut cmd = Command::new("timeout");
-        cmd.arg("20").arg(&bin).args(args).env_remove("SPIRA_REPO");
+        cmd.arg(bound.as_secs().to_string()).arg(&bin).args(args).env_remove("SPIRA_REPO");
         for (k, v) in verify::pre_activate_env(self.0, rel)? {
             cmd.env(k, v);
         }
@@ -121,10 +132,12 @@ pub struct Ctx<'a> {
     pub warm_wait: Duration,
     /// The pause between warm-up attempts.
     pub warm_pause: Duration,
-    /// Where the lines that state a measurement go.
+    /// Where the lines that state a measurement, and a post-activation warning, go.
     pub report: &'a dyn Fn(&str),
     /// Installs the units the new release adds: [`ensure_new_units`], which runs its `unit-ensure`.
     pub unit_ensure: &'a dyn Fn(&Config, &str) -> Result<(), String>,
+    /// Gives the client the channel plugin the new release ships: [`install_channel_plugin`].
+    pub channel_plugin: &'a dyn Fn(&Config, &str) -> Result<(), String>,
     /// Collects the envs a switch supersedes; `None` collects nothing.
     pub gc: Option<spira_env::Collector<'a>>,
     /// The publisher `release/active` goes out on, built only once an activation stands.
@@ -614,6 +627,8 @@ pub fn switch(ctx: &Ctx, sha: &str, install_new: bool, live: &dyn Fn(&[String]) 
     }
     if install_new {
         start_changed_triggers(ctx, &rendered, &roots, &mut out);
+        give_channel_plugin(ctx, &roots, sha);
+        ensure_window_indexes(ctx, &rel, sha);
     }
     Ok(out)
 }
@@ -636,19 +651,39 @@ fn start_changed_triggers(ctx: &Ctx, rendered: &[(String, String, String, bool)]
     }
 }
 
-/// The first of `paths` (files, or directories taken whole) whose bytes differ between the old
-/// and new release root, as a reason; `None` when none does. No old root counts as changed.
-fn listed_paths_changed(paths: &[String], roots: &Roots) -> Option<String> {
-    let Some(old) = roots.old else { return Some("no previous release to compare against".into()) };
-    for p in paths {
-        let rel = Path::new(p);
-        match (tree_of(old, rel), tree_of(roots.new, rel)) {
-            (Some(o), Some(n)) if o == n => {}
-            (Some(_), Some(_)) => return Some(format!("{p} changed")),
-            _ => return Some(format!("cannot compare {p} between releases")),
+/// Runs `ctx.channel_plugin` for a release that ships the plugin's marketplace, only when its
+/// plugin tree differs from the previous release's or cannot be compared: each reinstall
+/// detaches and re-attaches the client's channel. A failure is warned of and never undoes the
+/// activation.
+fn give_channel_plugin(ctx: &Ctx, roots: &Roots, sha: &str) {
+    use spira_config::claude_channel::RELEASE_MARKETPLACE;
+    if !roots.new.join(RELEASE_MARKETPLACE).join(".claude-plugin/marketplace.json").is_file() {
+        return;
+    }
+    let Some(why) = listed_paths_changed(&[RELEASE_MARKETPLACE.to_string()], roots) else {
+        (ctx.report)("release: spira-sub channel plugin unchanged; not reinstalled");
+        return;
+    };
+    (ctx.report)(&format!("release: installing the spira-sub channel plugin: {why}"));
+    if let Err(e) = (ctx.channel_plugin)(ctx.cfg, sha) {
+        (ctx.report)(&format!("release: WARN: {sha} is active; the spira-sub channel plugin was not installed: {e}"));
+    }
+}
+
+/// Has the new release create whichever window indexes the beads database lacks. Skipped where
+/// install's phase 4.4 skips it; a failure is warned of and never undoes the activation, because
+/// the content door serves without them.
+fn ensure_window_indexes(ctx: &Ctx, rel: &Path, sha: &str) {
+    if ctx.cfg.lc_system_mode {
+        (ctx.report)("release: window indexes not ensured: spira-lc runs as a system service, and its credentials are under /etc/spira-lc");
+    } else if ctx.cfg.lc_store_considered() {
+        (ctx.report)("release: window indexes not ensured: SPIRA_INSTALL_LC_STORE_CONSIDERED is set");
+    } else {
+        match ctx.reads.lc_within(rel, INDEX_BOUND, &["admin-ensure-indexes"]) {
+            Ok(line) => (ctx.report)(&format!("release: {}", one_line(&line))),
+            Err(e) => (ctx.report)(&format!("release: WARN: {sha} is active; the window indexes were not ensured: {e}")),
         }
     }
-    None
 }
 
 /// Every file at `rel` under `root` by path (the file itself, or all under a directory); empty
@@ -1026,24 +1061,42 @@ fn switch_with_config(ctx: &Ctx, sha: &str, txn: Option<&Txn>, install_new: bool
 /// has nothing to install them with and is skipped.
 pub fn ensure_new_units(cfg: &Config, sha: &str) -> Result<(), String> {
     let rel = verify::release_dir(cfg, sha)?;
-    let bin = rel.join("bin/unit-ensure");
-    if !fsutil::is_executable(&bin) {
+    if !fsutil::is_executable(&rel.join("bin/unit-ensure")) {
         return Ok(());
     }
-    // batch-job: installs and starts whatever units are new, bounded at 120 s by timeout(1)
+    let status = run_new_release(cfg, &rel, "unit-ensure", "--retire")?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!("{sha}: unit-ensure could not install its new units ({status})"))
+}
+
+/// Gives the client the channel plugin through the release's own `spira-install`, which this
+/// crate cannot link: `install` depends on it.
+pub fn install_channel_plugin(cfg: &Config, sha: &str) -> Result<(), String> {
+    let rel = verify::release_dir(cfg, sha)?;
+    let status = run_new_release(cfg, &rel, "spira-install", "--channel-plugin")?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(format!("{sha}: spira-install --channel-plugin failed ({status})"))
+}
+
+/// Runs the release's own `bin/<tool> <arg>` under its pre-activate environment, printing
+/// what it says.
+fn run_new_release(cfg: &Config, rel: &Path, tool: &str, arg: &str) -> Result<std::process::ExitStatus, String> {
+    let bin = rel.join("bin").join(tool);
+    // batch-job: installs what the new release adds, bounded at 120 s by timeout(1)
     let mut cmd = Command::new("timeout");
-    cmd.arg("120").arg(&bin).arg("--retire").env_remove("SPIRA_REPO");
-    for (k, v) in verify::pre_activate_env(cfg, &rel)? {
+    cmd.arg("120").arg(&bin).arg(arg).env_remove("SPIRA_REPO");
+    for (k, v) in verify::pre_activate_env(cfg, rel)? {
         cmd.env(k, v);
     }
     let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
     for l in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
         eprintln!("release: {l}");
     }
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(format!("{sha}: unit-ensure could not install its new units ({})", out.status))
+    Ok(out.status)
 }
 
 /// The unit whose `RefuseManualStop=yes` denies a restart job; `systemctl kill` plus its
@@ -1056,6 +1109,13 @@ const KILL_RESTARTED: &str = "dolt-beads.service";
 /// compiled from (`backend_source`) leaves it running.
 const COMPILER_CACHE_BACKEND: &str = "sccache-dav.service";
 const BACKEND_CRATE_DIR: &str = "sccache-dav";
+
+/// Every file a Spira script sources is in here, some by a name computed at run time.
+const SCRIPT_TREE: &str = "spira";
+/// Every service reads the config registry from its release.
+const REGISTRY: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
+/// Derived from [`REGISTRY`], with a stat-derived stamp that differs on every build.
+const REGISTRY_INDEX: &str = "spira/conf.d.index";
 
 /// The two release roots a unit's paths resolve under (sp-m9rruh): the one `current` named
 /// before this switch, which the running process started from, and the one it switches to.
@@ -1085,12 +1145,11 @@ impl Roots<'_> {
 }
 
 /// Why a rendered service must be restarted whatever its run state (over-broad-scopes #4,
-/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed, or a program
-/// one of its `Exec*=` lines runs differs in bytes between the release it ran and the one it
-/// switches to. Every unit names the release root, so comparing exec lines verbatim restarted
-/// 80 of 82 services on every release — a single changed binary cycled loom, watchd and the
-/// scheduler and drained every running oneshot. A program that cannot be read, or one that is
-/// a script (it reads siblings such as `lib.sh` that its bytes do not show), is a change.
+/// sp-ipwlic), or `None`: its unit text, with the release root collapsed, changed; the config
+/// registry changed; or [`program_changed`] finds that what it runs did. Every unit names the
+/// release root, so comparing exec lines verbatim restarted 80 of 82 services on every release
+/// — a single changed binary cycled loom, watchd and the scheduler and drained every running
+/// oneshot.
 ///
 /// The store server restarts like any other service: when its unit text or `bin/spira-lc`'s
 /// bytes change, and a restart is an outage for every caller.
@@ -1105,7 +1164,7 @@ fn restart_reason(unit: &str, old: &str, new: &str, roots: &Roots) -> Option<Str
     if unit == COMPILER_CACHE_BACKEND {
         return backend_binary_changed(roots);
     }
-    program_changed(old, new, roots)
+    inputs_changed(&REGISTRY, roots).or_else(|| program_changed(old, new, roots))
 }
 
 fn backend_binary_changed(roots: &Roots) -> Option<String> {
@@ -1121,8 +1180,7 @@ fn backend_binary_changed(roots: &Roots) -> Option<String> {
     }
     match (backend_source(old), backend_source(roots.new)) {
         (Some(o), Some(n)) => {
-            let first = o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min();
-            first.map(|p| format!("its backend's source changed ({})", p.display()))
+            first_difference(&o, &n).map(|p| format!("its backend's source changed ({})", p.display()))
         }
         _ => unreadable(),
     }
@@ -1184,8 +1242,52 @@ fn collect_files(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap
     Some(())
 }
 
+/// The first of `paths` (files, or directories taken whole) whose bytes differ between the old
+/// and new release root, with the first differing file in it; `Err` says why they cannot be
+/// compared, and no old root is such a case. `None` when every one matches.
+fn first_change<'a>(paths: &[&'a str], roots: &Roots) -> Option<Result<(&'a str, PathBuf), String>> {
+    let Some(old) = roots.old else { return Some(Err("no previous release to compare against".into())) };
+    for &p in paths {
+        let (Some(mut o), Some(mut n)) = (tree_of(old, Path::new(p)), tree_of(roots.new, Path::new(p))) else {
+            return Some(Err(format!("cannot compare {p} between releases")));
+        };
+        o.remove(Path::new(REGISTRY_INDEX));
+        n.remove(Path::new(REGISTRY_INDEX));
+        if let Some(file) = first_difference(&o, &n) {
+            return Some(Ok((p, file.clone())));
+        }
+    }
+    None
+}
+
+/// [`first_change`] as a reason naming the listed path.
+fn listed_paths_changed(paths: &[String], roots: &Roots) -> Option<String> {
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    first_change(&paths, roots).map(|c| c.map_or_else(|why| why, |(listed, _)| format!("{listed} changed")))
+}
+
+/// [`first_change`] as a reason naming the file.
+fn inputs_changed(paths: &[&str], roots: &Roots) -> Option<String> {
+    first_change(paths, roots).map(|c| c.map_or_else(|why| why, |(_, file)| format!("{} changed", file.display())))
+}
+
+/// [`inputs_changed`] over the tree scripts and release-pinned servers read; an old release
+/// without one cannot be shown to match.
+fn script_tree_changed(roots: &Roots) -> Option<String> {
+    if roots.old.is_some_and(|old| !old.join(SCRIPT_TREE).is_dir()) {
+        return Some(format!("cannot compare {SCRIPT_TREE} between releases"));
+    }
+    inputs_changed(&[SCRIPT_TREE], roots)
+}
+
+fn first_difference<'a>(o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>, n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<&'a PathBuf> {
+    o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min()
+}
+
 /// The first program an `Exec*=` line runs whose content differs between the two roots (or
-/// cannot be shown to match), as a reason; `None` when every one matches.
+/// cannot be shown to match), as a reason; `None` when every one matches. A script also reads
+/// files its bytes do not show, so it matches only when the whole `spira/` tree does too. A
+/// binary it goes on to exec is [`stale_executables`]'s to compare.
 fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
     let path_of = |w: &str| w.find('/').map(|i| w[i..].trim_end_matches(['"', '\'', ';']).to_string());
     for (o, n) in units::exec_lines(old).iter().zip(units::exec_lines(new).iter()) {
@@ -1204,8 +1306,11 @@ fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
                 continue;
             }
             match (std::fs::read(&or), std::fs::read(&nr)) {
-                (Ok(a), Ok(b)) if a == b && !b.starts_with(b"#!") => {}
-                (Ok(_), Ok(b)) if b.starts_with(b"#!") => return Some(format!("{} is a script; restarted", nr.display())),
+                (Ok(a), Ok(b)) if a == b => {
+                    if let Some(why) = b.starts_with(b"#!").then(|| script_tree_changed(roots)).flatten() {
+                        return Some(format!("{} is a script and {why}", nr.display()));
+                    }
+                }
                 (Ok(_), Ok(_)) => return Some(format!("{} differs from {}", nr.display(), or.display())),
                 _ => return Some(format!("cannot compare {} with {}; restarted", or.display(), nr.display())),
             }
@@ -1215,9 +1320,9 @@ fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
 }
 
 /// Why a RUNNING long-lived service is on old code although its unit's programs match
-/// (sp-m9rruh), or `None`: an `Environment=` line pins a release by name other than the one it
-/// switches to (lc-serve's `SPIRA_HOME=<sha>/spira` kept its broker resolving the old
-/// release's registry for hours), or the executable its main process runs (`exe`, from
+/// (sp-m9rruh), or `None`: its process started under another release; its environment differs
+/// by more than how it names the release root; it names a release by sha, which it reads at run
+/// time, and `spira/` changed; or the executable its main process runs (`exe`, from
 /// [`Systemctl::running_exe`]) differs in bytes from the program its `ExecStart=` names — a
 /// process left behind by an earlier activation, whatever the unit file now says.
 fn live_reason(old: &str, new: &str, roots: &Roots, exe: Option<&Path>, started_under: Option<&str>) -> Option<String> {
@@ -1226,28 +1331,33 @@ fn live_reason(old: &str, new: &str, roots: &Roots, exe: Option<&Path>, started_
             return Some(format!("its process started under release {r}"));
         }
     }
-    let cur = roots.current_prefix();
-    let now = format!("{}/", roots.new.display());
-    let env = |t: &str| t.lines().filter(|l| l.starts_with("Environment=")).map(|l| l.replace(&cur, &now)).collect::<Vec<_>>();
-    let (oe, ne) = (env(old), env(new));
-    if let Some((o, n)) = oe.iter().zip(ne.iter()).find(|(o, n)| o != n) {
-        return Some(format!("its environment pins the previous release ({o}; now {n})"));
+    fn env(t: &str) -> impl Iterator<Item = &str> {
+        t.lines().filter(|l| l.starts_with("Environment="))
+    }
+    if let Some((o, n)) = env(old).zip(env(new)).find(|(o, n)| unrooted(o, roots.new) != unrooted(n, roots.new)) {
+        return Some(format!("its environment changed ({o}; now {n})"));
+    }
+    if let Some(line) = env(old).find(|l| pins_another_release(l, roots)) {
+        if let Some(why) = script_tree_changed(roots) {
+            return Some(format!("its environment names a release by sha ({line}) and {why}"));
+        }
     }
     let exe = exe?;
-    let line = units::exec_lines(new).into_iter().find(|l| l.starts_with("ExecStart="))?;
-    let prog = line["ExecStart=".len()..].trim_start_matches(['-', '@', '+', '!', ':']).split_whitespace().next()?.to_string();
+    let prog = units::exec_start_program(new)?;
     if !prog.starts_with(&format!("{}/", roots.releases.display())) {
         return None;
     }
-    let path = roots.resolve(&prog, Some(roots.new))?;
-    let (have, want) = match (std::fs::read(exe), std::fs::read(&path)) {
-        (Ok(h), Ok(w)) => (h, w),
-        _ => return Some(format!("cannot compare its running executable with {}; restarted", path.display())),
-    };
-    if want.starts_with(b"#!") {
-        return None;
-    }
-    (have != want).then(|| format!("its running process's executable is not {}", path.display()))
+    units::outlived(exe, &roots.resolve(&prog, Some(roots.new))?)
+}
+
+/// Whether `line` names, other than through `current`, a release that is not the one being
+/// switched to.
+fn pins_another_release(line: &str, roots: &Roots) -> bool {
+    let prefix = format!("{}/", roots.releases.display());
+    line.split(&prefix).skip(1).any(|tail| {
+        let name = tail.split(|c: char| matches!(c, '/' | ':' | '"') || c.is_whitespace()).next().unwrap_or(tail);
+        name != CURRENT && Some(name) != roots.new.file_name().and_then(|n| n.to_str())
+    })
 }
 
 /// The text with every `<releases>/<name>` prefix collapsed, whatever `<name>` is: an installed
@@ -1274,22 +1384,32 @@ fn restart_unit(sc: &dyn Systemctl, unit: &str) -> Result<(), String> {
     }
     sc.restart(unit)?;
     if unit == COMPILER_CACHE_BACKEND {
-        sc.stop_compiler_cache_server();
+        if let Some(warning) = cycle_cache_server(sc) {
+            eprintln!("{warning}");
+        }
     }
     Ok(())
 }
 
-/// The binary that must perform `release activate <sha>`: the target release's own, so an
-/// older activator never renders templates it predates. `None` when `me` already is that
-/// binary or the release carries none; an error when its files fail the manifest check.
-pub fn delegate_target(cfg: &Config, sha: &str, me: &Path) -> Result<Option<PathBuf>, String> {
-    delegate_target_in(&cfg.releases, sha, me)
+/// Cycled as a unit so only its cgroup is signalled: other sccache servers belong to someone
+/// else. An inactive unit is left for the next build setup. Best effort: a failure is only the
+/// returned warning.
+pub(crate) fn cycle_cache_server(sc: &dyn Systemctl) -> Option<String> {
+    let unit = format!("{}.service", spira_config::build::SERVER_UNIT);
+    let cycled = sc.state(&unit).and_then(|s| if s.active == "active" { sc.restart(&unit) } else { Ok(()) });
+    cycled.err().map(|e| format!("release: {unit} did not restart: {}", one_line(&e)))
 }
 
-/// [`delegate_target`] from the releases directory alone: deciding whether to hand over must not
-/// resolve config, because the process-wide config resolves once and a resolution before the
-/// release's delta is staged caches its refusal of every key the delta adds.
-pub fn delegate_target_in(releases: &Path, sha: &str, me: &Path) -> Result<Option<PathBuf>, String> {
+/// The binary that must perform `release <cmd> <sha>`, for the verbs that judge the target
+/// release: its own, so another release's code never judges it. `None` when `me` already is that
+/// binary, the release carries none, or `cmd` is another verb; an error when its files fail the
+/// manifest check.
+///
+/// Takes the releases directory alone: deciding whether to hand over must not resolve config,
+/// because the process-wide config resolves once and a resolution before the release's delta is
+/// staged caches its refusal of every key the delta adds.
+pub fn handover_target(cmd: &str, rest: &[String], releases: &Path, me: &Path) -> Result<Option<PathBuf>, String> {
+    let ("verify" | "activate", Some(sha)) = (cmd, rest.first()) else { return Ok(None) };
     if !crate::is_sha(sha) {
         return Err(format!("{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"));
     }
@@ -1306,7 +1426,7 @@ pub fn delegate_target_in(releases: &Path, sha: &str, me: &Path) -> Result<Optio
     }
     let problems = verify::check_files(&rel, sha);
     if !problems.is_empty() {
-        return Err(format!("release {sha} fails verify; not handing activation to its binary:\n  {}", problems.join("\n  ")));
+        return Err(format!("release {sha} fails verify; not handing {cmd} to its binary:\n  {}", problems.join("\n  ")));
     }
     Ok(Some(bin))
 }
@@ -1387,7 +1507,7 @@ const ANNOUNCE_FLUSH: Duration = Duration::from_secs(1);
 fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let payload = serde_json::json!({ "sha": sha, "at": at, "restarted": restarted });
-    let sent = (ctx.publisher)().and_then(|p| p.publish("release/active", &payload).and_then(|()| p.flush(ANNOUNCE_FLUSH)));
+    let sent = (ctx.publisher)().and_then(|p| p.publish(spira_pub::Class::State, "release/active", &payload).and_then(|()| p.flush(ANNOUNCE_FLUSH)));
     if let Err(e) = sent {
         eprintln!("release: WARN: {sha} is active; release/active was not published: {e}");
     }
@@ -1473,6 +1593,66 @@ pub fn status(cfg: &Config) -> Result<String, String> {
         }
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A releases dir holding one release, with `bin/release` when `with_bin`, and a MANIFEST
+    /// that `check_files` accepts; and another file standing for the caller's binary.
+    fn releases(with_bin: bool) -> (testkit::TempDir, PathBuf, PathBuf) {
+        let dir = testkit::TempDir::new("handover");
+        let releases = dir.join("releases");
+        let rel = releases.join(SHA);
+        fs::create_dir_all(rel.join("bin")).unwrap();
+        if with_bin {
+            fs::write(rel.join("bin/release"), "").unwrap();
+        }
+        let m = crate::manifest::Manifest { commit: SHA.into(), built: None, repo: None, entries: crate::manifest::Manifest::scan(&rel).unwrap() };
+        fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+        assert_eq!(verify::check_files(&rel, SHA), Vec::<String>::new());
+        let me = dir.join("caller");
+        fs::write(&me, "").unwrap();
+        (dir, releases, me)
+    }
+
+    fn decide(cmd: &str, releases: &Path, me: &Path) -> Result<Option<PathBuf>, String> {
+        handover_target(cmd, &[SHA.to_string()], releases, me)
+    }
+
+    #[test_id(t1n3fay)]
+    #[test]
+    fn verify_and_activate_by_another_binary_go_to_the_targets_own() {
+        let (_dir, releases, me) = releases(true);
+        let own = releases.join(SHA).join("bin/release");
+        for cmd in ["verify", "activate"] {
+            assert_eq!(decide(cmd, &releases, &me), Ok(Some(own.clone())), "{cmd}");
+            assert_eq!(decide(cmd, &releases, &own), Ok(None), "{cmd} by the target's binary");
+        }
+        assert_eq!(decide("status", &releases, &me), Ok(None), "no other verb is handed over");
+    }
+
+    #[test_id(tjaytzl)]
+    #[test]
+    fn a_release_without_a_release_binary_is_left_to_the_caller() {
+        let (_dir, releases, me) = releases(false);
+        for cmd in ["verify", "activate"] {
+            assert_eq!(decide(cmd, &releases, &me), Ok(None), "{cmd}");
+        }
+    }
+
+    #[test_id(tb6yevj)]
+    #[test]
+    fn a_target_failing_its_manifest_is_refused_naming_the_verb_and_the_problem() {
+        let (_dir, releases, me) = releases(true);
+        fs::write(releases.join(SHA).join("stray"), "").unwrap();
+        let e = decide("verify", &releases, &me).expect_err("an unverifiable target is refused");
+        assert!(e.contains("not handing verify to its binary"), "{e}");
+        assert!(e.contains("stray"), "{e}");
+    }
 }
 
 #[cfg(test)]

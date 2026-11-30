@@ -71,14 +71,13 @@ fn t2_disabled_with_an_unchanged_waiting_set_is_silent() {
     kit::assert_unpoisoned(&r, STREAM);
 }
 
-/// `main.rs:1235-1254` (restored, see the contract): disabled pages BATCHES HELD once per change of the waiting set.
+/// A disabled repo with work waiting is `Disabled`, and a tick over the same waiting set does nothing.
 #[test_id(tp89hj8)]
 #[test]
-fn t5_disabled_pages_the_held_set_once() {
-    let (carry, acts) = decide(&Carry::default(), &Snapshot { enabled: false, ..busy() });
-    assert_eq!(acts.iter().filter(|a| a.effect == INBOX_APPEND).count(), 1, "{acts:?}");
+fn t5_a_disabled_repo_with_work_waiting_is_disabled_and_stays_quiet() {
+    let (carry, _) = decide(&Carry::default(), &Snapshot { enabled: false, ..busy() });
     assert_eq!(carry.repos["deckdumpster"].state, State::Disabled);
-    assert!(decide(&carry, &Snapshot { enabled: false, ..busy() }).1.is_empty(), "the same waiting set is not paged twice");
+    assert!(decide(&carry, &Snapshot { enabled: false, ..busy() }).1.is_empty(), "the same waiting set asks nothing twice");
 }
 
 /// `main.rs:285-288`: an open batch means no cut; its settlement is handed to queue.step.
@@ -296,13 +295,6 @@ fn an_open_batch_notes_nothing() {
     assert!(named(&acts).is_empty(), "{acts:?}");
 }
 
-#[test_id(tz74dm7)]
-#[test]
-fn a_disabled_repo_pages_marked_work_that_waits() {
-    let (_, acts) = decide(&Carry::default(), &Snapshot { enabled: false, ..observed(vec![read("dd-a", true)], vec![]) });
-    assert!(acts.iter().any(|a| a.effect == INBOX_APPEND && a.input.contains("dd-a")), "{acts:?}");
-}
-
 #[test_id(tz0gzx7)]
 #[test]
 fn a_member_whose_round_is_held_is_noted_with_that_cause() {
@@ -378,6 +370,93 @@ fn a_carried_assembling_round_with_nothing_in_flight_is_cut_through_the_handler(
     assert_eq!(leg.members, [("sp-0iavy8.1".to_string(), "t1".to_string())]);
 }
 
+/// The PR opens without its screenshots; they are asked for once, after it exists.
+#[test_id(t4swm4o)]
+#[test]
+fn an_opened_batch_pr_asks_for_its_shots_once() {
+    use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
+    let mut world = one_submitted_flying(None);
+    let before = serde_json::to_string(&world).unwrap();
+    world.repos.get_mut("deckdumpster").unwrap().open_batch = Some(Batch { pr: 378, head: "h-round".into(), members: vec!["sp-0iavy8.1".into()] });
+    let after = serde_json::to_string(&world).unwrap();
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw = opened.clone();
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("sp-0iavy8.1".into(), "t1".into())], base: "b1".into(), suites: false, ..Assembled::default() }).unwrap();
+    let mut r = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration())
+        .unwrap()
+        .double(OBSERVE, move |_| Ok(if saw.load(std::sync::atomic::Ordering::SeqCst) { after.clone() } else { before.clone() }))
+        .double(ASSEMBLE, move |_| Ok(assembled.clone()))
+        .double(BATCH_OPEN, move |_| {
+            opened.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(r#"{"pr":"378","head":"h-round"}"#.into())
+        });
+    for e in EFFECTS.iter().filter(|e| ![OBSERVE, ASSEMBLE, BATCH_OPEN].contains(e)) {
+        r = r.double(e, |_| Ok("{}".into()));
+    }
+    r.tick(STREAM, EventKind::new(STATE, &serde_json::to_string(&waiting_on_a_round(State::Assembling)).unwrap())).unwrap();
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS * 2).unwrap();
+    kit::assert_unpoisoned(&r, STREAM);
+    let names: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).collect();
+    let open = names.iter().position(|n| *n == BATCH_OPEN).unwrap_or_else(|| panic!("no batch_open was requested: {names:?}"));
+    let shots: Vec<usize> = (0..names.len()).filter(|i| names[*i] == SHOTS).collect();
+    assert!(matches!(shots[..], [at] if at > open), "one shots request follows the open: {names:?}");
+    let input = &r.requested()[shots[0]].input;
+    let leg: Leg = serde_json::from_str(input).unwrap();
+    assert_eq!((leg.repo.as_str(), leg.base.as_str(), leg.head.as_str(), leg.key.as_str()), ("deckdumpster", "b1", "h-round", "deckdumpster:b1:h-round"));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(input).unwrap()["pr"], "378", "{input}");
+}
+
+/// A forge repo whose round tree holds member `sp-aaa`, with doubles for `queue`, `testenv`
+/// and the forge, each recording that it ran.
+fn forge_fixture(d: &std::path::Path) -> (batcher_cut::io::Env, batcher_cut::io::Repo, spira_runtime::tasks::a::batcher_local::Leg) {
+    let tree = d.join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    testkit::git(&tree, &["init", "-q", "-b", "main"]);
+    testkit::git(&tree, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let base = testkit::git(&tree, &["rev-parse", "HEAD"]).trim().to_string();
+    testkit::git(&tree, &["checkout", "-q", "-b", "spira/sp-aaa"]);
+    std::fs::write(tree.join("work"), "work").unwrap();
+    testkit::git(&tree, &["add", "work"]);
+    testkit::git(&tree, &["commit", "-q", "-m", "sp-aaa: work"]);
+    let head = testkit::git(&tree, &["rev-parse", "HEAD"]).trim().to_string();
+    let at = d.display();
+    testkit::write_exe(d.join("queue"), &format!("#!/bin/sh\ncat > {at}/body\necho pr=378\n"));
+    testkit::write_exe(d.join("testenv"), &format!("#!/bin/sh\ntouch {at}/captured\n[ ! -e {at}/capture-fails ] || {{ echo 'no page' >&2; exit 1; }}\n"));
+    std::fs::write(d.join("forge.sh"), format!("printf '%s|' \"$1\" \"$3\" \"$4\" > {at}/commented\n[ ! -e {at}/comment-refused ]\n")).unwrap();
+    let repo = batcher_cut::io::Repo { name: "alpha".into(), path: tree.clone(), base: "main".into(), forge: d.join("forge.sh"), land: batcher_cut::io::Land::Local };
+    let leg = spira_runtime::tasks::a::batcher_local::Leg { members: vec![("sp-aaa".into(), head.clone())], wt: tree.display().to_string(), base, head, pr: "378".into(), ..spira_runtime::tasks::a::batcher_local::Leg::on("alpha") };
+    (batcher_cut::io::lifecycle_tests_env(d), repo, leg)
+}
+
+#[test_id(t9ipbwr)]
+#[test]
+fn batch_open_answers_the_head_it_opened_and_captures_nothing() {
+    let d = testkit::TempDir::new("forge-edge-open");
+    let (env, repo, leg) = forge_fixture(d.path());
+    let opened = edge::open_pr(&env, &repo, &leg).unwrap();
+    assert_eq!((opened.pr.as_str(), opened.head.as_str()), ("378", leg.head.as_str()));
+    assert!(d.path().join("body").exists(), "control: the batch was opened through queue");
+    assert!(!d.path().join("captured").exists(), "batch_open ran testenv");
+}
+
+#[test_id(tlt3fdo)]
+#[test]
+fn shots_comments_the_section_on_the_pr_and_reports_a_refused_comment() {
+    let d = testkit::TempDir::new("forge-edge-shots");
+    let (env, repo, leg) = forge_fixture(d.path());
+    let commented = d.path().join("commented");
+    assert_eq!(edge::post_shots(&env, &repo, &leg, None).unwrap(), "");
+    assert!(d.path().join("captured").exists() && !commented.exists(), "no pages, so nothing to post");
+    std::fs::write(d.path().join("capture-fails"), "").unwrap();
+    let section = edge::post_shots(&env, &repo, &leg, None).unwrap();
+    assert!(section.contains("capture failed: "), "{section}");
+    assert_eq!(std::fs::read_to_string(&commented).unwrap(), format!("pr-comment|378|{section}|"));
+    std::fs::write(d.path().join("comment-refused"), "").unwrap();
+    let refused = edge::post_shots(&env, &repo, &leg, None).unwrap_err();
+    assert!(refused.contains("pr-comment 378"), "{refused}");
+}
+
 /// The rig after three cadences with `hung` requested and never answered.
 fn waiting_out_a_hung(hung: &str) -> TaskRig {
     let assembled = serde_json::to_string(&spira_runtime::tasks::a::batcher_local::Assembled { merged: vec![("dd-a".into(), "t1".into())], ..Default::default() }).unwrap();
@@ -441,4 +520,194 @@ fn a_forgotten_round_is_not_cut_again_while_the_forge_is_disabled() {
     let (carry, acts) = decide(&waiting_on_a_round(State::Assembling), &Snapshot { enabled: false, ..one_submitted_flying(Some(vec![])) });
     assert!(acts.iter().all(|a| a.effect != FETCH && a.effect != ASSEMBLE), "{acts:?}");
     assert_eq!(carry.repos["deckdumpster"].state, State::Disabled);
+}
+
+/// The forge task with every effect but `assemble` answering `{}`.
+fn restarted_world(r: TaskRig, assembled: String) -> TaskRig {
+    let mut r = r.double(OBSERVE, |_| Ok(serde_json::to_string(&busy()).unwrap())).double(ASSEMBLE, move |_| Ok(assembled.clone()));
+    for e in EFFECTS.iter().filter(|e| ![OBSERVE, ASSEMBLE].contains(e)) {
+        r = r.double(e, |_| Ok("{}".into()));
+    }
+    r
+}
+
+#[test_id(t4ulool)]
+#[test]
+fn an_assemble_lost_at_a_restart_is_asked_again_for_the_members_the_cut_chose() {
+    use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("dd-a".into(), "t1".into())], suites: false, ..Assembled::default() }).unwrap();
+    let fresh = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration()).unwrap().hanging(ASSEMBLE);
+    let mut r = restarted_world(fresh, assembled);
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(cut_asks(&r), [1, 1, 0], "the assemble is in flight at the restart");
+    r.reopen(BatcherForge::new(BTreeMap::new()).registration()).unwrap();
+    // The open the retried assemble leads to stays in flight: an answer would start another round.
+    let mut r = r.hanging(BATCH_OPEN);
+    r.run_until_idle().unwrap();
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS * 2).unwrap();
+    kit::assert_unpoisoned(&r, STREAM);
+    assert_eq!(cut_asks(&r)[0], 1, "one fetch: no re-cut: {:?}", cut_asks(&r));
+    let open = r.requested().iter().find(|q| q.name == BATCH_OPEN).expect("a batch_open follows the retried assemble");
+    let leg: Leg = serde_json::from_str(&open.input).unwrap();
+    assert_eq!(leg.members, [("dd-a".to_string(), "t1".to_string())]);
+}
+
+#[test_id(tlkbdrx)]
+#[test]
+fn a_batch_open_lost_at_a_restart_is_asked_again_with_the_same_leg() {
+    use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("dd-a".into(), "t1".into())], suites: false, ..Assembled::default() }).unwrap();
+    let fresh = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration()).unwrap().hanging(BATCH_OPEN);
+    let mut r = restarted_world(fresh, assembled);
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(cut_asks(&r), [1, 1, 1], "the batch_open is in flight at the restart");
+    r.reopen(BatcherForge::new(BTreeMap::new()).registration()).unwrap();
+    r.run_until_idle().unwrap();
+    kit::assert_unpoisoned(&r, STREAM);
+    assert_eq!(cut_asks(&r), [1, 1, 2]);
+    let legs: Vec<Leg> = r.requested().iter().filter(|q| q.name == BATCH_OPEN).map(|q| serde_json::from_str(&q.input).unwrap()).collect();
+    assert_eq!(legs[0], legs[1]);
+}
+
+#[test_id(thugvpq)]
+#[test]
+fn an_opening_round_whose_pr_is_already_open_is_adopted_not_opened_again() {
+    for in_flight in [Some(vec![]), Some(vec![BATCH_OPEN.to_string()]), None] {
+        let rc = RepoCarry { state: State::Opening, round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], ..RepoCarry::default() };
+        let carry = Carry { repos: [("deckdumpster".to_string(), rc)].into() };
+        let mut s = busy();
+        let repo = s.repos.get_mut("deckdumpster").unwrap();
+        repo.open_batch = Some(Batch { pr: 12, head: String::new(), members: vec!["dd-a".into()] });
+        repo.in_flight = in_flight.clone();
+        let (next, acts) = decide(&carry, &s);
+        assert_eq!(next.repos["deckdumpster"].state, State::Open, "{in_flight:?}");
+        assert!(acts.iter().all(|a| a.effect != BATCH_OPEN && a.effect != FETCH), "{in_flight:?}: {acts:?}");
+    }
+}
+
+#[test_id(tqd6pvp)]
+#[test]
+fn an_open_batch_with_other_members_is_not_adopted() {
+    let rc = RepoCarry { state: State::Opening, round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], ..RepoCarry::default() };
+    let carry = Carry { repos: [("deckdumpster".to_string(), rc)].into() };
+    let mut s = busy();
+    s.repos.get_mut("deckdumpster").unwrap().open_batch = Some(Batch { pr: 12, head: String::new(), members: vec!["dd-z".into()] });
+    let (next, _) = decide(&carry, &s);
+    assert_eq!(next.repos["deckdumpster"].state, State::Opening);
+}
+
+#[test_id(tz8fool)]
+#[test]
+fn a_corpus_start_lost_at_a_restart_does_not_judge_the_leg() {
+    let rc = RepoCarry { state: State::Corpus, leg: Some("spira.c1".into()), round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], ..RepoCarry::default() };
+    let carry = Carry { repos: [("deckdumpster".to_string(), rc)].into() };
+    let leg = spira_runtime::tasks::a::batcher_local::Leg { repo: "deckdumpster".into(), unit: "spira.c1".into(), ..Default::default() };
+    let (next, acts) = on_outcome(&carry, CORPUS, false, runtime::engine::LOST_AT_RESTART, &leg, NOW);
+    assert_eq!((next, acts), (carry, vec![]));
+}
+
+#[test_id(t8frzr3)]
+#[test]
+fn an_opening_round_whose_batch_record_has_no_pr_is_not_adopted() {
+    let rc = RepoCarry { state: State::Opening, round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], ..RepoCarry::default() };
+    let carry = Carry { repos: [("deckdumpster".to_string(), rc)].into() };
+    let mut s = busy();
+    let repo = s.repos.get_mut("deckdumpster").unwrap();
+    repo.open_batch = Some(Batch { pr: 0, head: String::new(), members: vec!["dd-a".into()] });
+    repo.in_flight = Some(vec![BATCH_OPEN.to_string()]);
+    let (next, _) = decide(&carry, &s);
+    assert_eq!(next.repos["deckdumpster"].state, State::Opening);
+}
+
+#[test_id(t20vgzv)]
+#[test]
+fn the_batch_open_runner_answers_the_pr_already_open_for_its_members() {
+    use batcher_cut::io::OpenBatch;
+    let ids = |v: &[&str]| v.iter().map(|id| (id.to_string(), "t1".to_string())).collect::<Vec<_>>();
+    let open = |pr: &str, members: &[&str]| OpenBatch { pr: pr.into(), members: ids(members) };
+    let asked = ids(&["dd-a", "dd-b"]);
+    assert_eq!(edge::already_open(Some(&open("12", &["dd-b", "dd-a"])), &asked), Some("12".to_string()));
+    assert_eq!(edge::already_open(Some(&open("", &["dd-a", "dd-b"])), &asked), None, "a record with no PR is no PR");
+    assert_eq!(edge::already_open(Some(&open("12", &["dd-a"])), &asked), None);
+    assert_eq!(edge::already_open(None, &asked), None);
+}
+
+#[test_id(t4q6acv)]
+#[test]
+fn a_pr_adopted_before_its_open_answered_still_gets_its_shots_once() {
+    use spira_runtime::tasks::a::batcher_local::Leg;
+    let rc = RepoCarry { state: State::Opening, round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], base: "b1".into(), ..RepoCarry::default() };
+    let carry = Carry { repos: [("deckdumpster".to_string(), rc)].into() };
+    let mut s = busy();
+    let repo = s.repos.get_mut("deckdumpster").unwrap();
+    repo.open_batch = Some(Batch { pr: 378, head: String::new(), members: vec!["dd-a".into()] });
+    repo.in_flight = Some(vec![BATCH_OPEN.to_string()]);
+    let (adopted, acts) = decide(&carry, &s);
+    assert!(acts.iter().all(|a| a.effect != SHOTS), "{acts:?}");
+    let (next, acts) = on_outcome(&adopted, BATCH_OPEN, true, r#"{"pr":"378","head":"h-round"}"#, &Leg::on("deckdumpster"), NOW);
+    assert_eq!(next, adopted);
+    let shots: Vec<Leg> = acts.iter().filter(|a| a.effect == SHOTS).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+    assert_eq!(shots.iter().map(|l| (l.pr.as_str(), l.head.as_str())).collect::<Vec<_>>(), [("378", "h-round")]);
+}
+
+#[test_id(twi5h39)]
+#[test]
+fn the_batch_open_runner_adopts_the_open_pr_without_asking_queue_for_another() {
+    let d = testkit::TempDir::new("forge-edge-adopt");
+    let (env, repo, leg) = forge_fixture(d.path());
+    let open = batcher_cut::io::OpenBatch { pr: "378".into(), members: leg.members.clone() };
+    let opened = edge::open_or_adopt(&env, &repo, &leg, Some(&open)).unwrap();
+    assert_eq!((opened.pr.as_str(), opened.head.as_str()), ("378", leg.head.as_str()));
+    assert!(!d.path().join("body").exists(), "queue was asked to open a second batch");
+    edge::open_or_adopt(&env, &repo, &leg, None).unwrap();
+    assert!(d.path().join("body").exists(), "control: with none open, queue opens it");
+}
+
+#[test_id(t9mjifz)]
+#[test]
+fn the_batch_open_runner_answers_pending_for_a_record_of_its_members_with_no_pr_yet() {
+    let d = testkit::TempDir::new("forge-edge-pending");
+    let (env, repo, leg) = forge_fixture(d.path());
+    let open = batcher_cut::io::OpenBatch { pr: String::new(), members: leg.members.clone() };
+    let opened = edge::open_or_adopt(&env, &repo, &leg, Some(&open)).unwrap();
+    assert!(!d.path().join("body").exists(), "queue was asked to open a second batch");
+    assert_eq!(serde_json::to_value(&opened).unwrap(), serde_json::json!({ "pr": "", "head": "", "pending": true }));
+}
+
+fn opening_round() -> Carry {
+    let rc = RepoCarry { state: State::Opening, round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], ..RepoCarry::default() };
+    Carry { repos: [("deckdumpster".to_string(), rc)].into() }
+}
+
+#[test_id(tzua6ux)]
+#[test]
+fn a_pending_open_answer_keeps_the_round_opening_and_writes_no_verdict() {
+    let leg = spira_runtime::tasks::a::batcher_local::Leg::on("deckdumpster");
+    let (next, acts) = on_outcome(&opening_round(), BATCH_OPEN, true, r#"{"pending":true}"#, &leg, NOW);
+    assert_eq!(next, opening_round());
+    assert!(acts.iter().all(|a| a.effect != VERDICT_WRITE), "{acts:?}");
+}
+
+#[test_id(tv94dw6)]
+#[test]
+fn a_round_waits_on_its_record_with_no_pr_until_it_gains_one_or_is_released() {
+    let seen = |record: Option<Batch>| {
+        // An empty pool: a forgotten round is not cut again in the same pass.
+        let mut s = idle();
+        let repo = s.repos.get_mut("deckdumpster").unwrap();
+        repo.open_batch = record;
+        repo.in_flight = Some(vec![]);
+        decide(&opening_round(), &s).0
+    };
+    let record = |pr, member: &str| Some(Batch { pr, head: String::new(), members: vec![member.into()] });
+    assert_eq!(seen(record(0, "dd-a")), opening_round(), "the record is waited for");
+    assert_eq!(seen(record(12, "dd-a")).repos["deckdumpster"].state, State::Open, "its PR is adopted");
+    // Released, the round is forgotten; a record of other members is then settled like any open batch.
+    for (released, state) in [(None, State::Idle), (record(0, "dd-z"), State::Settling)] {
+        let rc = seen(released.clone()).repos.get("deckdumpster").cloned().unwrap_or_default();
+        assert_eq!((rc.state, rc.round_key), (state, None), "{released:?}");
+    }
 }

@@ -6,6 +6,15 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// A restart's answer from `timeout`'s exit code: a client cut at its deadline says nothing itself.
+fn restart_answer(code: Option<i32>, stderr: String, secs: &str) -> Result<(), String> {
+    match code {
+        Some(0) => Ok(()),
+        Some(124) => Err(format!("systemctl restart did not return within {secs}s")),
+        _ => Err(stderr),
+    }
+}
+
 /// [`RealSystemctl::running_exe`] over `systemctl`'s `(succeeded, stdout, stderr)`.
 fn running_exe_via(unit: &str, systemctl: impl FnOnce(&[&str]) -> (bool, String, String)) -> Option<PathBuf> {
     let (ok, out, _) = systemctl(&["show", unit, "-p", "MainPID", "--value"]);
@@ -37,6 +46,11 @@ pub trait Systemctl {
     /// `systemctl restart`. Some units (`dolt-beads.service`, `RefuseManualStop=yes`) refuse
     /// this outright; callers needing that unit's own kill+respawn path use [`Self::kill`].
     fn restart(&self, unit: &str) -> Result<(), String>;
+    /// [`Self::restart`] with a deadline of the caller's own, for a `Type=notify` unit whose
+    /// restart returns only once it is ready.
+    fn restart_within(&self, unit: &str, _secs: &str) -> Result<(), String> {
+        self.restart(unit)
+    }
     /// `systemctl start` — a oneshot unit blocks until it has finished.
     fn start(&self, unit: &str) -> Result<(), String>;
     /// `systemctl kill` — bypasses job control, for a unit that refuses a restart job.
@@ -45,6 +59,10 @@ pub trait Systemctl {
     /// after its path was replaced), or `None` when it has no main process.
     fn running_exe(&self, _unit: &str) -> Option<PathBuf> {
         None
+    }
+    /// `SubState=` (empty when the unit cannot be shown).
+    fn sub_state(&self, _unit: &str) -> String {
+        String::new()
     }
     /// `Type=` (empty when the unit cannot be shown).
     fn unit_type(&self, unit: &str) -> String;
@@ -178,6 +196,12 @@ impl Systemctl for RealSystemctl {
             Err(err)
         }
     }
+    fn restart_within(&self, unit: &str, secs: &str) -> Result<(), String> {
+        match spira_config::bounded::bounded_for(&self.program, secs).args(["--user", "restart", unit]).output() {
+            Ok(out) => restart_answer(out.status.code(), String::from_utf8_lossy(&out.stderr).to_string(), secs),
+            Err(e) => Err(format!("cannot run {}: {e}", self.program)),
+        }
+    }
     fn kill(&self, unit: &str) -> Result<(), String> {
         let (ok, _, err) = self.run(&["kill", unit]);
         if ok {
@@ -188,6 +212,9 @@ impl Systemctl for RealSystemctl {
     }
     fn running_exe(&self, unit: &str) -> Option<PathBuf> {
         running_exe_via(unit, |args| self.run(args))
+    }
+    fn sub_state(&self, unit: &str) -> String {
+        self.run(&["show", "-p", "SubState", "--value", unit]).1.trim().to_string()
     }
     fn unit_type(&self, unit: &str) -> String {
         self.run(&["show", "-p", "Type", "--value", unit]).1.trim().to_string()
@@ -229,6 +256,10 @@ pub struct FakeSystemctl {
     pub disabled_now: std::cell::RefCell<Vec<String>>,
     pub disabled: std::cell::RefCell<Vec<String>>,
     pub reset_failed: std::cell::RefCell<Vec<String>>,
+    /// Units that ended failed: `restart` refuses each until `reset_failed` clears it.
+    pub failed: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// `restart` refuses these units with this text, whatever was reset.
+    pub restart_refusals: std::cell::RefCell<BTreeMap<String, String>>,
     pub single_queries: std::cell::Cell<u32>,
     pub batched_queries: std::cell::Cell<u32>,
     /// A running unit that reads inactive after this many more `is_active` polls.
@@ -236,6 +267,7 @@ pub struct FakeSystemctl {
     /// `enable` and `enable_now` refuse these units.
     pub enable_fails: std::cell::RefCell<std::collections::BTreeSet<String>>,
     pub running_exes: std::cell::RefCell<BTreeMap<String, PathBuf>>,
+    pub sub_states: std::cell::RefCell<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -253,6 +285,9 @@ impl FakeSystemctl {
 }
 
 impl Systemctl for FakeSystemctl {
+    fn sub_state(&self, unit: &str) -> String {
+        self.sub_states.borrow().get(unit).cloned().unwrap_or_default()
+    }
     fn daemon_reload(&self) -> Result<(), String> {
         self.reloads.set(self.reloads.get() + 1);
         Ok(())
@@ -312,6 +347,8 @@ impl Systemctl for FakeSystemctl {
     }
     fn reset_failed(&self, unit: &str) -> Result<(), String> {
         self.reset_failed.borrow_mut().push(unit.to_string());
+        self.order.borrow_mut().push(format!("reset_failed {unit}"));
+        self.failed.borrow_mut().remove(unit);
         Ok(())
     }
     fn disable(&self, unit: &str) -> Result<(), String> {
@@ -326,6 +363,12 @@ impl Systemctl for FakeSystemctl {
     }
     fn restart(&self, unit: &str) -> Result<(), String> {
         self.restarts.borrow_mut().push(unit.to_string());
+        if let Some(why) = self.restart_refusals.borrow().get(unit) {
+            return Err(why.clone());
+        }
+        if self.failed.borrow().contains(unit) {
+            return Err(format!("{unit}: start request repeated too quickly"));
+        }
         let draining = self.finishes_after_polls.borrow().values().any(|n| *n > 0);
         self.order.borrow_mut().push(format!("restart {unit}{}", if draining { " (oneshot still running)" } else { "" }));
         self.units.borrow_mut().entry(unit.to_string()).or_default().active = true;
@@ -407,6 +450,14 @@ mod tests {
         };
         assert_eq!(shown(true), Some(std::path::Path::new(system_paths::PROC).join("42/exe")));
         assert_eq!(shown(false), None, "a failed show names no process");
+    }
+
+    #[test_id(tgdk6vu)]
+    #[test]
+    fn a_restart_cut_at_its_deadline_says_so_though_the_client_printed_nothing() {
+        assert_eq!(restart_answer(Some(0), String::new(), "30"), Ok(()));
+        assert_eq!(restart_answer(Some(124), String::new(), "30"), Err("systemctl restart did not return within 30s".into()));
+        assert_eq!(restart_answer(Some(1), "refused".into(), "30"), Err("refused".into()));
     }
 
     #[test_id(tuckxsb)]

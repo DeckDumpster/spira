@@ -166,6 +166,39 @@ pub fn a_restart_never_relaunches_an_unresolved_effect_and_delivers_timed_out(ri
     assert_eq!(count_tag(&*j, "done:effect.timed_out"), 1, "the lost effect is resolved once");
 }
 
+type Heard = Arc<std::sync::Mutex<Vec<(Option<String>, String)>>>;
+
+/// Records, for each outcome it hears, the name of the effect the view says it answers.
+struct Listener(Heard);
+impl Handler for Listener {
+    fn interests(&self) -> &[EventKindTag] {
+        &["start", EFFECT_TIMED_OUT]
+    }
+    fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if ev.kind.tag == "start" {
+            return vec![Command::Effect(EffectSpec { name: "work".into(), input: String::new(), deadline_ms: 1000, key: "work".into() })];
+        }
+        let requested = ev.cause.as_ref().and_then(|c| view.events(&ev.stream).iter().rev().find(|e| &e.id == c && e.kind.tag == EFFECT_REQUESTED));
+        let name = requested.and_then(|e| serde_json::from_str::<serde_json::Value>(&e.kind.body).ok()?["spec"]["name"].as_str().map(str::to_string));
+        self.0.lock().unwrap().push((name, ev.kind.body.clone()));
+        vec![]
+    }
+}
+
+pub fn a_task_told_an_effect_was_lost_at_a_restart_can_read_which_effect(rig: &dyn Rig) {
+    let (j, clock, heard) = (rig.journal(), VirtualClock::new(0), Heard::default());
+    let listener = || vec![Registration::new("listener", Listener(heard.clone()))];
+    let mut x = rig.boot(j.clone(), &clock, 1, listener()).unwrap();
+    x.submit("s1", "s", EventKind::new("start", "")).unwrap();
+    x.run_until_idle().unwrap();
+    drop(x);
+
+    let mut y = rig.boot(j.clone(), &clock, 1, listener()).unwrap();
+    y.run_until_idle().unwrap();
+    assert_eq!(*heard.lock().unwrap(), [(Some("work".to_string()), "lost at restart".to_string())]);
+    assert_eq!(count_tag(&*j, EFFECT_REQUESTED), 1, "reading the request back journals nothing");
+}
+
 pub fn out_of_order_effect_outcomes(rig: &dyn Rig) {
     let (j, clock, n) = (rig.journal(), VirtualClock::new(0), Counter::default());
     let mut x = rig.boot(j.clone(), &clock, 1, all(&n)).unwrap();
@@ -256,6 +289,21 @@ pub fn handler_panic_quarantines_its_stream_only(rig: &dyn Rig) {
     ping(&mut *y, "p-ok2", "ok");
     y.run_until_idle().unwrap();
     assert_eq!(count_tag(&*j, "pong"), 2, "the quarantine outlives a restart");
+}
+
+pub fn one_read_lists_every_poisoned_stream_and_no_other(rig: &dyn Rig) {
+    let (j, clock, n) = (rig.journal(), VirtualClock::new(0), Counter::default());
+    assert_eq!(j.poisoned_all().unwrap(), vec![], "a fresh journal holds no poison");
+    let mut x = rig.boot(j.clone(), &clock, 1, all(&n)).unwrap();
+    for stream in ["bad", "worse"] {
+        x.submit(&format!("boom-{stream}"), stream, EventKind::new("boom", "")).unwrap();
+    }
+    ping(&mut *x, "p-ok", "ok");
+    x.run_until_idle().unwrap();
+    let mut rows = j.poisoned_all().unwrap();
+    rows.sort_by(|a, b| a.stream.cmp(&b.stream));
+    let one = |s: &str| j.poisoned(&StreamKey(s.into())).unwrap().expect("poisoned");
+    assert_eq!(rows, vec![one("bad"), one("worse")]);
 }
 
 pub fn schedule_rows_survive_restart_and_fire_once(rig: &dyn Rig) {
@@ -653,11 +701,13 @@ pub fn run_all(rig: &dyn Rig) {
     a_duplicate_submit_dispatches_once(rig);
     a_failed_commit_is_sent_again_and_the_turn_lands_once(rig);
     a_restart_never_relaunches_an_unresolved_effect_and_delivers_timed_out(rig);
+    a_task_told_an_effect_was_lost_at_a_restart_can_read_which_effect(rig);
     out_of_order_effect_outcomes(rig);
     effect_deadline_times_out(rig);
     determinism_under_one_seed(rig);
     a_fired_schedule_row_is_not_fired_by_the_next_process(rig);
     handler_panic_quarantines_its_stream_only(rig);
+    one_read_lists_every_poisoned_stream_and_no_other(rig);
     schedule_rows_survive_restart_and_fire_once(rig);
     observe_shadows_writes_and_runs_probes(rig);
     halt_holds_writes_runs_probes_and_resume_releases_once_in_order(rig);

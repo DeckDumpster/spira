@@ -3,7 +3,7 @@ groups:
   - orgId: 1
     name: gate
     folder: Spira
-    interval: 1m
+    interval: 5m
     rules:
       - uid: spira-gate-unit-test-recompiled
         title: A unit gate recompiled inside its test phase

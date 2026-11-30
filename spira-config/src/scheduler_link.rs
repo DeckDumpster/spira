@@ -48,6 +48,28 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
     if code == 0 { Ok(body) } else { Err(Fault::Refused(body)) }
 }
 
+/// The task whose last fire says the cockpit tiers are running.
+pub const COCKPIT_WRITER_TASK: &str = "cockpit-tier-5s";
+
+/// `task`'s `last_fired_at` (ms) in a `scheduler status` reply: `None` when it has not fired,
+/// is not registered, or the reply does not parse.
+pub fn last_fired_ms(reply: &str, task: &str) -> Option<u64> {
+    let doc: serde_json::Value = serde_json::from_str(reply).ok()?;
+    doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?["last_fired_at"].as_u64()
+}
+
+/// [`last_fired_ms`] in epoch seconds.
+pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
+    i64::try_from(last_fired_ms(reply, task)? / 1000).ok()
+}
+
+/// Seconds at `now` since [`COCKPIT_WRITER_TASK`] last fired. `None` (no reply, or no such
+/// fire in it) is a stale cockpit, never a fresh one. Measured against the caller's clock, not
+/// the document's `at`, which stands still when the engine does.
+pub fn cockpit_writer_age(reply: Option<&str>, now: i64) -> Option<i64> {
+    Some((now - last_fired_secs(reply?, COCKPIT_WRITER_TASK)?).max(0))
+}
+
 /// The registry key a dotted `spira.<field>` path names; `None` for a path outside `[spira]`.
 pub fn key_of_path(path: &str) -> Option<String> {
     let field = path.strip_prefix("spira.")?;
@@ -87,7 +109,7 @@ pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) 
     let v: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
     let (held, wanted) = (v["held"].as_str().unwrap_or("").to_string(), v["wanted"].as_str().unwrap_or("").to_string());
     let line = match v["state"].as_str() {
-        Some("unchanged") => format!("scheduler already holds {held} for {key}"),
+        Some("unchanged") => format!("in force: the scheduler holds {held} for {key}"),
         Some("restart") => format!("written; the scheduler reads {key} only when it starts and holds {held}; restart it to take {wanted}"),
         Some("pending") => {
             for _ in 0..POLLS {
@@ -143,7 +165,12 @@ impl Limit {
     }
 
     pub fn read(key: &str, file: Option<&str>) -> Limit {
-        let sock = match crate::process::cfg("SPIRA_RUNTIME_SOCKET") {
+        Limit::read_at(key, file, crate::process::cfg("SPIRA_RUNTIME_SOCKET"))
+    }
+
+    /// [`Limit::read`] asking the scheduler on `sock`, or saying why there is no socket to ask.
+    pub fn read_at(key: &str, file: Option<&str>, sock: Result<String, String>) -> Limit {
+        let sock = match sock {
             Ok(s) if !s.trim().is_empty() => s,
             Ok(_) => return Limit::Unanswered { file: file.map(str::to_string), why: "no scheduler control socket is configured".into() },
             Err(e) => return Limit::Unanswered { file: file.map(str::to_string), why: e },
@@ -194,6 +221,7 @@ impl Limit {
 mod tests {
     use super::{key_of_path, told_within, Limit, Pending};
     use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
     use std::time::Duration;
 
     #[test_id(tf6t0j3)]
@@ -212,6 +240,27 @@ mod tests {
         assert!(!taken && line.contains("did not answer within") && line.contains("still holds"), "{line}");
         release.send(()).unwrap();
         held.join().unwrap().unwrap();
+    }
+
+    #[test_id(tfxt7we)]
+    #[test]
+    fn a_written_value_the_scheduler_already_holds_is_in_force_and_a_differing_one_asks_for_a_restart() {
+        let dir = testkit::TempDir::new("told-held");
+        let sock = dir.path().join("c.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let replies = std::thread::spawn(move || {
+            for body in [json!({"state": "unchanged", "held": "5", "wanted": "5"}), json!({"state": "restart", "held": "5", "wanted": "6"})] {
+                let (mut conn, _) = listener.accept().unwrap();
+                BufReader::new(&conn).read_line(&mut String::new()).unwrap();
+                let body = body.to_string();
+                write!(conn, "{}\n{body}", json!({"exit_code": 0, "len": body.len()})).unwrap();
+            }
+        });
+        let tell = || told_within(Ok(sock.display().to_string()), "SPIRA_MAX_DWARVES", Duration::from_secs(5));
+        assert_eq!(tell(), ("in force: the scheduler holds 5 for SPIRA_MAX_DWARVES".to_string(), true));
+        let (line, taken) = tell();
+        assert!(taken && line.ends_with("restart it to take 6"), "{line}");
+        replies.join().unwrap();
     }
 
     #[test_id(tyx56jb)]
@@ -267,6 +316,13 @@ mod tests {
         let l = Limit::from_parts("SPIRA_MAX_DWARVES", Some("9"), Err("the scheduler is not answering on /s: refused".into()), None);
         assert_eq!(l.held(), None);
         assert!(l.render().starts_with("9 per the config file, NOT confirmed held"), "{}", l.render());
+    }
+
+    #[test_id(tefavwe)]
+    #[test]
+    fn a_limit_read_with_no_socket_to_ask_is_unanswered_with_that_reason_and_the_file_value() {
+        let l = Limit::read_at("SPIRA_MAX_DWARVES", Some("9"), Err("SPIRA_RUNTIME_SOCKET is not declared".into()));
+        assert_eq!(l, Limit::Unanswered { file: Some("9".into()), why: "SPIRA_RUNTIME_SOCKET is not declared".into() });
     }
 
     #[test_id(t4ht5lk)]

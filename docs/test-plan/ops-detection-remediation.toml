@@ -9,7 +9,7 @@ statement = "N filings of one ref leave exactly one open bead and log N-1 recurr
 [[use_case]]
 id = "UC-ops-detection-remediation-02"
 tier = "T2"
-statement = "Two concurrent filers of one ref create exactly one bead; `drain_one` holds a flock around the check-and-create, proven with a deterministic barrier rather than timing."
+statement = "Two concurrent filers of one ref create exactly one bead; the filer holds its reference's row claim around the check-and-create, so of two claims one is refused."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-03"
@@ -24,7 +24,7 @@ statement = "The dedup lookup is label-keyed (`ref:<hash>`) and issues zero `bd 
 [[use_case]]
 id = "UC-ops-detection-remediation-05"
 tier = "T1"
-statement = "A declared `SPIRA_INCIDENT_REPO` is recorded as the bead's repo; an undeclared repo yields `needs-repo-triage` and a note naming the missing declaration."
+statement = "A declared product repo's landing-ref red, or its filing that asks for the plan lane, is filed against that repo in the plan lane with a `## Build` section; every other filing, undeclared included, is filed against the home repo in the incident lane."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-06"
@@ -49,7 +49,7 @@ statement = "Every filing site that sets `SPIRA_INCIDENT_REF` also declares `SPI
 [[use_case]]
 id = "UC-ops-detection-remediation-10"
 tier = "T2"
-statement = "When bd is unreachable a filing stays in the spool (exit 1); `incident.sh drain` later files it, reports both \"drained N, still spooled M\", moves a REF-less entry to `.bad`, and drains a pre-CAUSE entry as `unrecorded`."
+statement = "When the content store is unreachable a filing stays on its control-store row (exit 1) and is retried on a doubling delay; once it answers, the row is filed once and deleted."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-11"
@@ -89,17 +89,17 @@ statement = "The Mimir brief encodes the five-step pass, the threshold, the outp
 [[use_case]]
 id = "UC-ops-detection-remediation-18"
 tier = "T1"
-statement = "The Heimdall classifier: a healthy loop (including a replay of a real log) fires nothing; wedged passes or a dead timer raise `sentinel-stalled` with evidence naming the cause; an unreadable log is `sentinel-unobservable`; halt or drain suppresses the alarm; call starvation needs sustained passes and excludes governor/capacity withholds and dwarves at cap; DB, mirror, ghost-lease and restart-loop alerts are distinct and do not mask each other; the old `ready=` spelling still parses."
+statement = "The Heimdall classifier: a sentinel task that is unarmed or has not fired within the threshold raises `sentinel-stale` unless the world is halted or draining; a live builder whose command tree has started nothing and written nothing past the threshold, whatever CPU it uses, raises `builder-still` naming its bead, command, running time and silence; a beads mirror under a configured wiki that is missing, or not rewritten or touched within the threshold, raises `mirror-stale`; a gate no-verdict streak fires at the configured count."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-19"
 tier = "T2"
-statement = "Heimdall reconcile: an alert must be seen twice before it raises a bead and clear twice before the bead closes; there is one bead per cause, and a return reopens the same bead with a single `flaps:N` label; an operator-closed alert is never reopened; when the DB is down or write-failing, alerts go to a fallback file and the heartbeat says so; a lock timeout reports `saturated`; extra probe beads are closed, not leaked."
+statement = "Heimdall reconcile: an alert must be seen twice before it raises and clear twice before it clears; there is one condition per cause, and a return reopens it as one more flap; an operator-closed alert is never reopened; with the store down the firing alerts go to a fallback file, which goes when the store answers."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-20"
 tier = "T1"
-statement = "The strand classifier: ready work with no live dwarf is `starved`; capacity-paused, pool-paused, fleet-saturated and pass-truncated each replace `starved` with an info row; a deferred bead with a live blocker or an ask label is exempt, otherwise `deferred-unescalated`; an expired lease with a live holder pidfile is not a ghost; starved rows cite only their own partition's beads and state slots."
+statement = "The strand classifier: ready work with no live dwarf is `starved`; capacity-paused, pool-paused and fleet-saturated each replace `starved` with an info row; a deferred bead with a live blocker or an ask label is exempt, otherwise `deferred-unescalated`; an expired lease with a live holder pidfile is not a ghost; starved rows cite only their own partition's beads and state slots."
 
 [use_case.uncovered]
 reason = "the classifier is Rust (strand::classify) with its cases in cargo tests; the strand binary has no bash seam that feeds it a bead graph, only the already-classified tsv path"
@@ -117,9 +117,9 @@ tier = "T2"
 statement = "`strand.sh report` detects an exhausted sentinel pass budget (\"CHECK7 <rune>: not evaluated\" in the latest pass) and reports pass-truncated, marking every rune not evaluated and calling none."
 
 [use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-w5l1pi"
+reason = "the pass budget it detects was retired by the Rust sentinel port (sentinel_call.rs: decide is O(runes))"
+date = "2026-11-29"
+bead = "sp-8ajwq8"
 
 [[use_case]]
 id = "UC-ops-detection-remediation-23"

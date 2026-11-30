@@ -6,9 +6,13 @@
 use crate::ports::{Gh, Proc};
 use std::path::{Path, PathBuf};
 
-/// Downloads the run's `batch-results-*` artifact zip to a temp dir; None if there is none
-/// (no artifact, or the download failed). Caller removes the parent dir.
-fn artifact_zip(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> Option<PathBuf> {
+/// The run's artifact is, or may be, there and could not be read: not the same as having none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread;
+
+/// Downloads the run's `batch-results-*` artifact zip to a temp dir; `Ok(None)` if the run
+/// has none. Caller removes the parent dir.
+fn artifact_zip(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> Result<Option<PathBuf>, Unread> {
     let list = gh.call(
         Some(repo),
         &[
@@ -17,7 +21,7 @@ fn artifact_zip(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> Opti
         ],
     );
     if !list.ok() {
-        return None;
+        return Err(Unread);
     }
     const FIND_ID: &str = r#"
 import json, sys
@@ -29,11 +33,11 @@ except: pass
 "#;
     let (rc, out) = proc.run("python3", &["-c", FIND_ID], Some(&list.stdout));
     if rc != 0 {
-        return None;
+        return Err(Unread);
     }
     let art_id = String::from_utf8_lossy(&out).trim().to_string();
     if art_id.is_empty() {
-        return None;
+        return Ok(None);
     }
     let zip_bytes = gh.call(
         Some(repo),
@@ -43,17 +47,17 @@ except: pass
         ],
     );
     if !zip_bytes.ok() || zip_bytes.stdout.is_empty() {
-        return None;
+        return Err(Unread);
     }
     let dir = std::env::temp_dir().join(format!(
         "forge-artifact-{}-{}",
         std::process::id(),
         unique()
     ));
-    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::create_dir_all(&dir).map_err(|_| Unread)?;
     let zpath = dir.join("b.zip");
-    std::fs::write(&zpath, &zip_bytes.stdout).ok()?;
-    Some(zpath)
+    std::fs::write(&zpath, &zip_bytes.stdout).map_err(|_| Unread)?;
+    Ok(Some(zpath))
 }
 
 fn unique() -> u64 {
@@ -114,16 +118,16 @@ except Exception:
 /// The run's full red/flaky suite list, or "" if there is no artifact to read. A
 /// `artifact-truncated: n/m` line means the artifact's own count disagrees with what it
 /// holds — the caller must not attribute against a partial list.
-pub fn red_suites_artifact(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> String {
-    let Some(zip) = artifact_zip(gh, proc, repo, run_id) else {
-        return String::new();
+pub fn red_suites_artifact(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str) -> Result<String, Unread> {
+    let Some(zip) = artifact_zip(gh, proc, repo, run_id)? else {
+        return Ok(String::new());
     };
     let zip_s = zip.to_string_lossy().into_owned();
     let (_, out) = proc.run("python3", &["-c", RED_SUITES_PY, &zip_s], None);
     if let Some(parent) = zip.parent() {
         let _ = std::fs::remove_dir_all(parent);
     }
-    String::from_utf8_lossy(&out).trim_end().to_string()
+    Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
 
 const FAIL_LINES_PY: &str = r#"
@@ -154,7 +158,7 @@ pub fn fail_lines_artifact(
     run_id: &str,
     suites: &[&str],
 ) -> Vec<String> {
-    let Some(zip) = artifact_zip(gh, proc, repo, run_id) else {
+    let Ok(Some(zip)) = artifact_zip(gh, proc, repo, run_id) else {
         return Vec::new();
     };
     let zip_s = zip.to_string_lossy().into_owned();

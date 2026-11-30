@@ -1,0 +1,8 @@
+TYPE=u64
+GROUP=runtime
+DOC=Unfiled incident rows one filing pass takes at most; the rest wait for the next pass.
+SCHEMA=REQUIRED: Unfiled incident rows one incident.file pass files at most; a positive number.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # One filing per reference, so this bounds the beads one pass can create; the rest are logged as held back.
+    : "${SPIRA_INCIDENT_DRAIN_BATCH:=20}"
+SPIRA_CONF_DEFAULT_EOF

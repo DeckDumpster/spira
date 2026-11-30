@@ -369,7 +369,7 @@ pub struct Registration {
     /// The task's plane: `Signal` is shorthand for every one of its effects on the signal plane.
     pub plane: Plane,
     /// The effects on the signal plane whatever the task's plane: those whose only act is to
-    /// page, send mail or append to the inbox.
+    /// page, send mail or publish a signal.
     pub signal_effects: Vec<&'static str>,
     /// Every effect the task declares, for `status`; the plane of each is [`Self::plane_of`].
     pub effects: Vec<&'static str>,

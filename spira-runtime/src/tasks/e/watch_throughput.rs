@@ -4,35 +4,42 @@
 //! waited `SPIRA_THROUGHPUT_STALL_SECS` with nothing landing (counted from the later of its entering
 //! that state and the last landing) is a stall, named by its oldest bead. A stall files one express P0 incident
 //! (hourly landings, the repo's rounds, the last landing) for the ops lane to root-cause and
-//! repair, and appends one inbox line once the filing succeeded. The episode is cleared by the
+//! repair; once the filing succeeded the stall is held on its topic. The episode is cleared by the
 //! next landing; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
 //!
-//! A stall whose every waiting bead is held back by a prerequisite the batcher named and that is
-//! itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency wait: no incident, one
-//! un-prioritised inbox line per episode, and the row's `waiting_on`. The rule is
+//! A stall whose every waiting bead is held back by a prerequisite (its row's `blocked_by`, or the
+//! batcher's refusal) that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is a dependency
+//! wait: no incident, one report per episode, and the row's `waiting_on`. The rule is
 //! `watchers::dependency`, shared with `watch.transitions`; a waiting bead with no live blocker
-//! (an idle prerequisite, or none) files as any stall.
+//! (an idle prerequisite, or none) files as any stall, naming the oldest bead's prerequisite.
 //!
-//! A second condition, per repo, pages (and stops nothing) when `SPIRA_THROUGHPUT_ABANDON_COUNT`
+//! A second condition, per repo, is held (and stops nothing) when `SPIRA_THROUGHPUT_ABANDON_COUNT`
 //! rounds were abandoned inside `SPIRA_THROUGHPUT_ABANDON_WINDOW` seconds with no landing.
 //!
 //! Two more per-repo conditions page and stop nothing. A repo whose rounds pass CI far more often
 //! than they land (landed under `SPIRA_THROUGHPUT_RATIO_MIN_PCT` per cent of passing runs, once
-//! there are `SPIRA_THROUGHPUT_RATIO_MIN_RUNS` of them) is paged, and so is a round that passed and
+//! there are `SPIRA_THROUGHPUT_RATIO_MIN_RUNS` of them) is held, and so is a round that passed and
 //! has not landed within `SPIRA_THROUGHPUT_PASSED_GRACE` seconds. Round record files naming a round
 //! the store has ended, or never held, are removed each tick (`CLEAR`); a file naming a round the
-//! store holds open, or cannot answer for, is refused clearing and paged by name once. A bare
+//! store holds open, or cannot answer for, is refused clearing and held by name. A bare
 //! `forge-state` file (`pending`, naming no round) is live while the store holds an open batch for
-//! its repo, and refused and paged by name when it holds none or cannot say.
+//! its repo, and refused and held by name when it holds none or cannot say.
 //!
 //! A waiting bead's entry time is the `since` column of its lifecycle row, as `spira-lc list
 //! --state WORKING,SUBMITTED,CERTIFIED,IN_DELIVERY` (its WORKING rows are only blockers' states) prints it (a string of digits); the bead machine stamps
-//! it on every state change. A null `since` is a P2 data defect, paged once per repo per episode.
+//! it on every state change. A null `since` is a P2 data defect, held per repo while it lasts.
 //!
 //! A landing is a commit naming a bead on a repo's landing ref (resolved as `spira_landref` does,
 //! never the lane name): the ref is the authority on what landed. A count that cannot be read
-//! files nothing, and pages BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, then says CLEAR at the next good read; inside an activation's store-restart window (`SPIRA_ACTIVATION_STORE_BOUND`) the tick writes a non-paging `WAIT BLIND` instead. A git ref read is
-//! retried once in the same pass; store reads are not.
+//! files nothing, and holds BLIND once it has stayed unreadable past `SPIRA_THROUGHPUT_STALL_SECS`, until the next good read. A store read that fails inside an activation's restart window
+//! (`SPIRA_ACTIVATION_STORE_BOUND`) says nothing; if the store is still unreadable on a later pass past that bound, BLIND is held at once, naming the activation and the bound. A git
+//! failure is never put down to the restart. A git ref read is retried once in the same pass; store reads are not.
+//!
+//! A filed stall episode, an undated waiting bead, an abandon-count breach, a ratio breach and an
+//! unlanded passed round are held on `watch/throughput/<repo>`, BLIND and a refused record on
+//! `watch/throughput/all`, each in the words it was first held with. Conditions past the stored
+//! row's bound are counted (`and N more`), not named. A dependency wait is a report on
+//! `watch/throughput/event`, not a condition.
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -42,7 +49,8 @@ use spira_config::process::cfg_parse;
 use crate::tasks::d::pattern;
 use crate::watchers::dependency;
 use crate::watchers::halt::Halt;
-use crate::watchers::{carried, INBOX_APPEND};
+use crate::watch_topics::{self, Published, Standing};
+use crate::watchers::{carried, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.throughput";
 pub const STREAM: &str = "watch.throughput";
@@ -51,7 +59,7 @@ pub const STATE: EventKindTag = "watch.throughput.state";
 pub const OBSERVE: &str = "watch.throughput.observe";
 pub const FILE: &str = "watch.throughput.file";
 pub const CLEAR: &str = "watch.throughput.clear";
-pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &["SPIRA_THROUGHPUT_STALL_SECS", "SPIRA_THROUGHPUT_ABANDON_COUNT", "SPIRA_THROUGHPUT_ABANDON_WINDOW", "SPIRA_THROUGHPUT_RATIO_MIN_PCT", "SPIRA_THROUGHPUT_RATIO_MIN_RUNS", "SPIRA_THROUGHPUT_PASSED_GRACE", "SPIRA_ACTIVATION_STORE_BOUND", "SPIRA_ID_PREFIX"];
 pub const CADENCE_MS: u64 = 60_000;
 const DEADLINE_MS: u64 = 60_000;
@@ -166,10 +174,14 @@ pub struct Snapshot {
     /// The refusal the failing read returned; empty when the snapshot is readable.
     #[serde(default)]
     pub why: String,
-    /// Lifecycle state of every bead in a live state (`dependency::LIVE`), in any repo.
+    /// The refusal came from a lifecycle-store read.
+    #[serde(default)]
+    pub store_down: bool,
+    /// `dependency::prerequisite_state` of every bead in a live state (`dependency::LIVE`), in any
+    /// repo, and of every other prerequisite a waiting row names.
     #[serde(default)]
     pub states: BTreeMap<String, String>,
-    /// The batchers' refusals: pool member → its first unlanded prerequisite.
+    /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.
     #[serde(default)]
     pub blocked: BTreeMap<String, String>,
 }
@@ -195,26 +207,23 @@ impl Filing {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    /// BLIND was paged and no good read has said CLEAR since.
+    /// BLIND is held and there has been no good read since.
     pub blind: bool,
     /// When the landings first went unreadable; none while they read.
     pub blind_since_ms: Option<u64>,
-    /// The maintenance (by its start) whose orphaning was already paged.
-    pub orphan_paged: Option<u64>,
+    /// The activation whose restart the store was last seen down for; none once a read is good.
+    pub restarting: Option<crate::watchers::Activation>,
     /// Repo → the last landing of the stall episode already filed.
     pub stalled: BTreeMap<String, u64>,
-    pub starved: Vec<String>,
-    pub diluted: Vec<String>,
-    pub unlanded: Vec<String>,
-    pub held: Vec<String>,
-    /// Repos whose oldest waiting bead has no entry time, already paged.
-    pub undated: Vec<String>,
     /// What holds the stall conditions while the work plane is halted; empty when it is not.
     pub halted: String,
     /// The last time a halt was seen: no wait counts from before it.
     pub resumed_at: u64,
     /// Repo → the clause of the dependency wait its stall is excused by.
     pub waiting_on: BTreeMap<String, String>,
+    /// The conditions standing, in line order, and what is held on the broker for them.
+    pub conditions: Vec<Standing>,
+    pub published: Published,
 }
 
 pub struct Verdict {
@@ -222,15 +231,19 @@ pub struct Verdict {
     pub acts: Vec<EffectSpec>,
 }
 
-fn say(now_ms: u64, line: &str) -> EffectSpec {
-    EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:{now_ms}:{:016x}", fnv1a(line)), pattern::inbox_line(now_ms, TAG, line), DEADLINE_MS)
+fn report(now_ms: u64, line: &str) -> EffectSpec {
+    watch_topics::report(TAG, line, now_ms)
 }
 
-fn stall_filing(l: &RepoLanding, rounds: Option<&RepoRounds>, now_ms: u64, cfg: &Config) -> Filing {
+fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Filing {
+    let rounds = snap.repos.iter().find(|r| r.repo == l.repo);
     let hourly: Vec<String> = l.hourly.iter().map(u64::to_string).collect();
     let since = if l.last_landing == 0 { "no landing in the last 24h".to_string() } else { format!("last landing {} ({}s ago)", crate::watchers::iso8601(l.last_landing), (now_ms / 1000).saturating_sub(l.last_landing)) };
     let rounds = rounds.map_or("none".to_string(), |r| format!("cut {} abandoned {} landed {}", r.cut, r.abandoned, r.landed));
-    let oldest = l.oldest.as_ref().map_or(String::new(), |o| format!("oldest {} waiting {}s", o.bead, waited_s(l, now_ms).unwrap_or(0)));
+    let oldest = l.oldest.as_ref().map_or(String::new(), |o| {
+        let held = dependency::blocker_of(&o.bead, &snap.blocked, &|id| snap.states.get(id).cloned()).map_or(String::new(), |(dep, state)| format!(", {}", dependency::blocked_by_text(&dep, state.as_deref())));
+        format!("oldest {} waiting {}s{held}", o.bead, waited_s(l, now_ms).unwrap_or(0))
+    });
     let title = format!("landing stalled on {}: {} beads waiting, {oldest}", l.repo, l.waiting);
     let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
     let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; incident filed for the ops lane", l.repo, l.waiting);
@@ -252,44 +265,92 @@ fn past_halt(carry: &Carry, now_ms: u64, bound_s: u64) -> bool {
     (now_ms / 1000).saturating_sub(carry.resumed_at) >= bound_s
 }
 
+fn stall_id(repo: &str) -> String {
+    format!("stall/{repo}")
+}
+
+fn blind_condition(line: String) -> Standing {
+    Standing { id: "blind".into(), subject: "all".into(), line }
+}
+
+fn unlanded_id(batch: &str) -> String {
+    format!("unlanded/{batch}")
+}
+
+fn unlanded_line(u: &Unlanded) -> String {
+    format!("P0 {}: round {} passed {}s ago and has not landed (still {})", u.repo, u.batch, u.age_s, u.state)
+}
+
+fn undated_line(l: &RepoLanding) -> String {
+    let bead = l.undated.as_deref().unwrap_or_default();
+    format!("P2 {}: data defect — waiting bead {bead} has a null `since` in its lifecycle row (spira-lc list --state SUBMITTED,CERTIFIED,IN_DELIVERY), so its wait is unknown and no stall is judged for it", l.repo)
+}
+
+fn starved_line(r: &RepoRounds, cfg: &Config) -> String {
+    format!("P0 {}: {} abandoned rounds and 0 landings in {}s — rounds are being cut and thrown away", r.repo, r.abandoned_recent, cfg.abandon_window_s)
+}
+
+fn diluted_line(r: &RepoRounds, cfg: &Config) -> String {
+    format!("P0 {}: {} landed against {} passing test runs in 24h, under {}% — rounds pass and do not land", r.repo, r.landed, r.green_runs, cfg.ratio_min_pct)
+}
+
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
+    let mut v = judge(carry, snap, now_ms, cfg);
+    v.acts.extend(watch_topics::stand(TAG, &mut v.carry.published, &v.carry.conditions, now_ms));
+    v
+}
+
+fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verdict {
     let mut next = carry.clone();
     let mut acts = vec![];
     if let Some(h) = &snap.halt {
         next.halted = h.held_text(now_ms / 1000);
         next.blind_since_ms = None;
+        if snap.readable {
+            next.restarting = None;
+        }
         next.resumed_at = now_ms / 1000;
         return Verdict { carry: next, acts };
     }
     next.halted.clear();
     if !snap.readable {
+        let orphaned = snap.maintenance.as_ref().filter(|m| !spira_world::freeze::owner_alive(m));
+        watch_topics::drop_orphans(&mut next.conditions, orphaned.map(|m| m.since));
         if let Some(m) = &snap.maintenance {
-            if spira_world::freeze::owner_alive(m) {
-                acts.push(say(now_ms, &crate::watchers::maintenance_wait(m)));
-            } else if carry.orphan_paged != Some(m.since) {
-                acts.push(say(now_ms, &crate::watchers::maintenance_orphaned(m)));
-                next.orphan_paged = Some(m.since);
+            if !spira_world::freeze::owner_alive(m) {
+                watch_topics::lead(&mut next.conditions, watch_topics::orphan(m.since, crate::watchers::maintenance_orphaned(m)));
             }
             return Verdict { carry: next, acts };
         }
-        if let Some(a) = &snap.activation {
-            acts.push(say(now_ms, &crate::watchers::restart_wait(a, cfg.activation_bound_s, &snap.why)));
-            return Verdict { carry: next, acts };
+        if snap.store_down {
+            if let Some(a) = &snap.activation {
+                next.restarting = Some(a.clone());
+                return Verdict { carry: next, acts };
+            }
+            if let Some(a) = &carry.restarting {
+                if !carry.blind {
+                    let page = crate::watchers::restart_overrun(a, cfg.activation_bound_s, &snap.why);
+                    watch_topics::lead(&mut next.conditions, blind_condition(page));
+                    next.blind = true;
+                }
+                return Verdict { carry: next, acts };
+            }
         }
         let since = *next.blind_since_ms.get_or_insert(now_ms);
         let blind_ms = now_ms.saturating_sub(since);
-        if !carry.blind && blind_ms > cfg.stall_s.saturating_mul(1000) {
-            let refusal = if snap.why.is_empty() { String::new() } else { format!(" ({})", snap.why) };
-            acts.push(say(now_ms, &format!("P0 BLIND: the landings cannot be read{refusal} for {}s, so landing stalls are not being checked", blind_ms / 1000)));
+        let refusal = if snap.why.is_empty() { String::new() } else { format!(" ({})", snap.why) };
+        let page = format!("P0 BLIND: the landings cannot be read{refusal} for {}s, so landing stalls are not being checked", blind_ms / 1000);
+        if blind_ms > cfg.stall_s.saturating_mul(1000) {
             next.blind = true;
+        }
+        if next.blind {
+            watch_topics::lead(&mut next.conditions, blind_condition(page));
         }
         return Verdict { carry: next, acts };
     }
-    if carry.blind {
-        acts.push(say(now_ms, "CLEAR: the landings are read again"));
-    }
     next.blind = false;
     next.blind_since_ms = None;
+    next.restarting = None;
 
     next.waiting_on.clear();
     next.stalled.retain(|repo, _| snap.landings.iter().any(|l| l.repo == *repo && is_stalled(l, now_ms, cfg)));
@@ -302,56 +363,33 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Verd
         }
         if let Some(clause) = dependency_wait(l, snap) {
             if carry.waiting_on.get(&l.repo) != Some(&clause) {
-                acts.push(say(now_ms, &format!("{}: landing waits on a dependency — {clause}; no incident filed", l.repo)));
+                acts.push(report(now_ms, &format!("{}: landing waits on a dependency — {clause}; no incident filed", l.repo)));
             }
             next.waiting_on.insert(l.repo.clone(), clause);
             continue;
         }
-        let f = stall_filing(l, snap.repos.iter().find(|r| r.repo == l.repo), now_ms, cfg);
+        let f = stall_filing(l, snap, now_ms, cfg);
         acts.push(EffectSpec::keyed(FILE, format!("{NAME}:file:{}:{}", f.repo, f.last_landing), serde_json::to_string(&f).unwrap_or_default(), FILE_DEADLINE_MS));
     }
 
-    for l in snap.landings.iter().filter(|l| undated(l)) {
-        if !carry.undated.contains(&l.repo) {
-            let bead = l.undated.as_deref().unwrap_or_default();
-            acts.push(say(now_ms, &format!("P2 {}: data defect — waiting bead {bead} has a null `since` in its lifecycle row (spira-lc list --state SUBMITTED,CERTIFIED,IN_DELIVERY), so its wait is unknown and no stall is judged for it", l.repo)));
-        }
-    }
-    next.undated = snap.landings.iter().filter(|l| undated(l)).map(|l| l.repo.clone()).collect();
-
     let starving: Vec<&RepoRounds> = snap.repos.iter().filter(|r| r.abandoned_recent >= cfg.abandon_count && r.landed_recent == 0).collect();
-    for r in &starving {
-        if !carry.starved.contains(&r.repo) {
-            acts.push(say(now_ms, &format!("P0 {}: {} abandoned rounds and 0 landings in {}s — rounds are being cut and thrown away", r.repo, r.abandoned_recent, cfg.abandon_window_s)));
-        }
-    }
-    next.starved = starving.iter().map(|r| r.repo.clone()).collect();
-
     let diluted: Vec<&RepoRounds> = snap.repos.iter().filter(|r| r.green_runs >= cfg.ratio_min_runs && r.landed * 100 < r.green_runs * cfg.ratio_min_pct).collect();
-    for r in &diluted {
-        if !carry.diluted.contains(&r.repo) {
-            acts.push(say(now_ms, &format!("P0 {}: {} landed against {} passing test runs in 24h, under {}% — rounds pass and do not land", r.repo, r.landed, r.green_runs, cfg.ratio_min_pct)));
-        }
-    }
-    next.diluted = diluted.iter().map(|r| r.repo.clone()).collect();
-
-    let stuck: Vec<&Unlanded> = snap.unlanded.iter().filter(|u| u.age_s >= cfg.passed_grace_s && past_halt(carry, now_ms, cfg.passed_grace_s)).collect();
-    for u in &stuck {
-        if !carry.unlanded.contains(&u.batch) {
-            acts.push(say(now_ms, &format!("P0 {}: round {} passed {}s ago and has not landed (still {})", u.repo, u.batch, u.age_s, u.state)));
-        }
-    }
-    next.unlanded = stuck.iter().map(|u| u.batch.clone()).collect();
+    // The grace after a halt holds back a new page, never one already standing.
+    let stuck: Vec<&Unlanded> = snap.unlanded.iter().filter(|u| u.age_s >= cfg.passed_grace_s).filter(|u| past_halt(carry, now_ms, cfg.passed_grace_s) || carry.conditions.iter().any(|c| c.id == unlanded_id(&u.batch))).collect();
 
     if !snap.records.clear.is_empty() {
         acts.push(EffectSpec::keyed(CLEAR, format!("{NAME}:clear:{now_ms}"), serde_json::to_string(&snap.records.clear).unwrap_or_default(), DEADLINE_MS));
     }
-    for h in &snap.records.held {
-        if !carry.held.contains(h) {
-            acts.push(say(now_ms, &format!("P0 round record refused clearing: {h}")));
-        }
+    let mut standing: Vec<Standing> = vec![];
+    for l in snap.landings.iter().filter(|l| next.stalled.contains_key(&l.repo)) {
+        standing.push(Standing { id: stall_id(&l.repo), subject: l.repo.clone(), line: stall_filing(l, snap, now_ms, cfg).line });
     }
-    next.held = snap.records.held.clone();
+    standing.extend(snap.landings.iter().filter(|l| undated(l)).map(|l| Standing { id: format!("undated/{}", l.repo), subject: l.repo.clone(), line: undated_line(l) }));
+    standing.extend(starving.iter().map(|r| Standing { id: format!("starved/{}", r.repo), subject: r.repo.clone(), line: starved_line(r, cfg) }));
+    standing.extend(diluted.iter().map(|r| Standing { id: format!("diluted/{}", r.repo), subject: r.repo.clone(), line: diluted_line(r, cfg) }));
+    standing.extend(stuck.iter().map(|u| Standing { id: unlanded_id(&u.batch), subject: u.repo.clone(), line: unlanded_line(u) }));
+    standing.extend(snap.records.held.iter().map(|h| Standing { id: watch_topics::digest_id("held/", h), subject: "all".into(), line: format!("P0 round record refused clearing: {h}") }));
+    next.conditions = watch_topics::bounded(watch_topics::keep(&carry.conditions, standing));
     Verdict { carry: next, acts }
 }
 
@@ -377,11 +415,11 @@ impl WatchThroughput {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("orphan_paged"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("starved"), runtime::rows::Part::Field("diluted"), runtime::rows::Part::Field("unlanded"), runtime::rows::Part::Field("held"), runtime::rows::Part::Field("undated"), runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("restarting"), runtime::rows::Part::Map { name: "stalled", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Map { name: "waiting_on", drop: &[] }, runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }];
 
 impl Handler for WatchThroughput {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -390,19 +428,28 @@ impl Handler for WatchThroughput {
         }
         if ev.kind.tag == TICK {
             let input = match &self.config {
-                Ok(c) => serde_json::json!({ "now": ev.at / 1000, "abandon_window_s": c.abandon_window_s }).to_string(),
+                Ok(c) => watch_topics::asked_with(serde_json::json!({ "now": ev.at / 1000, "abandon_window_s": c.abandon_window_s }), TAG, &carried::<Carry>(view, &ev.stream, STATE).published),
                 Err(_) => String::new(),
             };
             return pattern::tick(ev, OBSERVE, input, DEADLINE_MS, ev.at + CADENCE_MS);
+        }
+        if ev.kind.tag == EFFECT_TIMED_OUT {
+            let published = carried::<Carry>(view, &ev.stream, STATE).published;
+            return watch_topics::again(view, ev, &published).map(Command::Effect).into_iter().collect();
         }
         if let Some(f) = crate::watchers::answered_spec(view, ev).filter(|s| s.name == FILE).and_then(|s| serde_json::from_str::<Filing>(&s.input).ok()) {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
             let mut next = carry.clone();
             next.stalled.insert(f.repo.clone(), f.last_landing);
-            return pattern::commands(STATE, &carry, &next, vec![say(ev.at, &f.line)]);
+            let id = stall_id(&f.repo);
+            next.conditions.retain(|c| c.id != id);
+            watch_topics::lead(&mut next.conditions, Standing { id, subject: f.repo.clone(), line: f.line.clone() });
+            let mut acts = vec![];
+            acts.extend(watch_topics::stand(TAG, &mut next.published, &next.conditions, ev.at));
+            return pattern::commands(STATE, &carry, &next, acts);
         }
         let Some(mut snap) = pattern::answer::<Snapshot>(view, ev, OBSERVE) else { return vec![] };
-        snap.blocked = dependency::batcher_blocks(view);
+        snap.blocked.extend(dependency::batcher_blocks(view));
         let cfg = match &self.config {
             Ok(c) => c,
             Err(e) => {

@@ -55,7 +55,6 @@
 //! | `submission-provision.password_write` | host | 5 s | digest of the derived line | no users file (`NoSource`, `provision.rs:326`) |
 //! | `submission-provision.firewall_open` | host | 10 s | `<iface>/<port>` | ufw absent or already open (`provision.rs:345`) |
 //! | `submission-provision.unit_restart` | host | 30 s | `restart/<day>` | nothing set or renewed; any source but `submission` |
-//! | `submission-provision.note` → `inbox.append` | store | 10 s | line text | — |
 //!
 //! `config_set` today forks the release's `spira-config set spira.<key> <value> <layer>`
 //! (`provision.rs:82`, `provision.rs:259`) — a Spira→Spira child; it becomes a library call into
@@ -64,10 +63,15 @@
 //! anew, in this process. The certificate, key and password need no reload at all — the listener
 //! reads them per connection.
 //!
+//! ## Topics
+//!
+//! A note is a condition, retained on `watch/submission-provision/all` while the tailnet is
+//! down, the password source is unusable or the certificate waits on the operator.
+//!
 //! ## Silence
 //!
 //! A daily tick whose decide yields only "certificate has N days left" (`provision.rs:302`)
-//! emits nothing: notes go to the inbox only on change or error.
+//! emits nothing.
 //!
 //! ## Replaces
 //!
@@ -91,6 +95,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::kit::{self, Act, Cadence, Shape};
+use crate::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "submission-provision";
 pub const STREAM: &str = "task.submission-provision";
@@ -104,8 +109,7 @@ pub const CONFIG_SET: &str = "submission-provision.config_set";
 pub const PASSWORD_WRITE: &str = "submission-provision.password_write";
 pub const FIREWALL_OPEN: &str = "submission-provision.firewall_open";
 pub const UNIT_RESTART: &str = "submission-provision.unit_restart";
-/// `submission-provision.note` is an `inbox.append`.
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
+pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
 
 pub const CALENDAR: &str = "daily";
 /// `OnBootSec=2min`: the one boot tick.
@@ -114,9 +118,9 @@ pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// `RENEW_DAYS` (`provision.rs:10`).
 pub const RENEW_DAYS: u32 = 30;
 
-pub const ACTS: &[(&str, u64)] = &[(CERT_RENEW, 120_000), (CONFIG_SET, 10_000), (PASSWORD_WRITE, 5_000), (FIREWALL_OPEN, 10_000), (UNIT_RESTART, 30_000), (INBOX_APPEND, 10_000)];
+pub const ACTS: &[(&str, u64)] = &[(CERT_RENEW, 120_000), (CONFIG_SET, 10_000), (PASSWORD_WRITE, 5_000), (FIREWALL_OPEN, 10_000), (UNIT_RESTART, 30_000), (WATCH_PUBLISH, 10_000)];
 pub const EMITS: &[EventKindTag] = &[];
-pub const EFFECTS: &[&str] = &[OBSERVE, CERT_RENEW, CONFIG_SET, PASSWORD_WRITE, FIREWALL_OPEN, UNIT_RESTART, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, CERT_RENEW, CONFIG_SET, PASSWORD_WRITE, FIREWALL_OPEN, UNIT_RESTART, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_SUBMISSION_PORT",
     "SPIRA_SUBMISSION_ADDR",
@@ -221,12 +225,12 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Restarting, Trigger::Restarted, State::Idle),
 ];
 
-/// Carried: the machine, and the last note sent, so a note goes to the inbox only on change.
+/// Carried: the machine and what is held on the broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub state: State,
-    pub last_note: Option<String>,
+    pub watch: Watched,
 }
 
 pub fn step(state: State, event: Trigger) -> Result<State, String> {
@@ -259,11 +263,38 @@ pub struct FirewallOpen {
     pub port: String,
 }
 
-fn note(carry: &mut Carry, acts: &mut Vec<Act>, line: String) {
-    if carry.last_note.as_deref() != Some(line.as_str()) {
-        acts.push(Act::new(INBOX_APPEND, line.clone()).with_input(format!("{NAME}: {line}")));
-        carry.last_note = Some(line);
+const TAILSCALE_DOWN: &str = "tailscale is not up: no tailnet address, certificate or firewall rule to provision";
+
+fn no_source_line(p: &Plan) -> String {
+    format!("password source unusable: {} has no entry for {}", p.users_file, p.user)
+}
+
+const TAILSCALE: &str = "tailscale";
+const PASSWORD: &str = "password";
+const OPERATOR: &str = "operator/";
+
+/// What the topic holds once `snap` is observed. A tailnet that is down hides the rest, so it
+/// ends none of them.
+fn observed_standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
+    let others = |drop: &[&str]| watch.held.iter().filter(|h| !drop.iter().any(|d| h.id.starts_with(d))).cloned().collect::<Vec<_>>();
+    if snap.tailnet_ip.is_none() {
+        let mut held = others(&[TAILSCALE]);
+        held.push(watch.kept(TAILSCALE, "all", || TAILSCALE_DOWN.into()));
+        return held;
     }
+    let renewing = snap.dns_name.is_some() && spira_submission::provision::renew_due(snap.cert_days.is_some(), snap.cert_days.map(i64::from));
+    let mut held = others(if renewing { &[TAILSCALE, PASSWORD] } else { &[TAILSCALE, PASSWORD, OPERATOR] });
+    if snap.password == Password::NoSource && !snap.plan.users_file.is_empty() && !want_addr(snap).is_empty() {
+        held.push(watch.kept(PASSWORD, "all", || no_source_line(&snap.plan)));
+    }
+    held
+}
+
+/// What the topic holds once a renewal has answered: the operator's note, or none.
+fn renewed_standing(watch: &Watched, note: Option<&str>) -> Vec<Standing> {
+    let mut held: Vec<Standing> = watch.held.iter().filter(|h| !h.id.starts_with(OPERATOR)).cloned().collect();
+    held.extend(note.map(|n| watch.kept(&crate::watch_topics::digest_id(OPERATOR, n), "all", || n.to_string())));
+    held
 }
 
 /// The address submission listens on: the configured one, else the tailnet's.
@@ -284,14 +315,13 @@ fn sets(snap: &Snapshot) -> Vec<Act> {
 }
 
 /// Branches 4 and 5: the password file and the firewall rule.
-fn password_and_firewall(carry: &mut Carry, snap: &Snapshot, acts: &mut Vec<Act>) {
+fn password_and_firewall(snap: &Snapshot, acts: &mut Vec<Act>) {
     let p = &snap.plan;
     let addr = want_addr(snap);
     let password_file = if p.password_file.is_empty() { format!("{DIR}/password") } else { p.password_file.clone() };
     if !p.users_file.is_empty() && !addr.is_empty() {
         match snap.password {
-            Password::Ok => {}
-            Password::NoSource => note(carry, acts, format!("password source unusable: {} has no entry for {}", p.users_file, p.user)),
+            Password::Ok | Password::NoSource => {}
             Password::Drifted | Password::Missing | Password::Mode => {
                 let w = PasswordWrite { users_file: p.users_file.clone(), user: p.user.clone(), password_file: password_file.clone() };
                 acts.push(Act::new(PASSWORD_WRITE, format!("password/{password_file}")).with_input(serde_json::to_string(&w).unwrap_or_default()));
@@ -314,15 +344,11 @@ fn restart(snap: &Snapshot) -> Act {
 /// first and the rest waits on its outcome (`after_renewal`); otherwise the empty values are
 /// set, the password and firewall mended, and a set restarts the unit once every set is done.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
-    let mut next = Carry { state: State::Idle, last_note: carry.last_note.clone() };
-    let mut acts = vec![];
+    let mut next = Carry { state: State::Idle, watch: carry.watch.clone() };
     if snap.tailnet_ip.is_none() {
-        note(&mut next, &mut acts, "tailscale is not up: no tailnet address, certificate or firewall rule to provision".into());
-        return (next, acts);
+        return (next, vec![]);
     }
-    if next.last_note.as_deref().is_some_and(|n| n.starts_with("tailscale is not up")) {
-        next.last_note = None;
-    }
+    let mut acts = vec![];
     if let Some(name) = &snap.dns_name {
         if spira_submission::provision::renew_due(snap.cert_days.is_some(), snap.cert_days.map(i64::from)) {
             next.state = State::Renewing;
@@ -337,7 +363,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
 /// nothing is set and `renewed`, after the sets otherwise.
 fn finish(mut next: Carry, snap: &Snapshot, renewed: bool, mut acts: Vec<Act>) -> (Carry, Vec<Act>) {
     let sets = if snap.cert_days.is_some() { sets(snap) } else { vec![] };
-    password_and_firewall(&mut next, snap, &mut acts);
+    password_and_firewall(snap, &mut acts);
     next.state = if !sets.is_empty() {
         State::Setting
     } else if renewed {
@@ -360,7 +386,7 @@ pub fn after_renewal(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
 /// nothing to set, there is nothing to restart either.
 pub fn after_renewal_with(carry: &Carry, snap: &Snapshot, renewed: bool) -> (Carry, Vec<Act>) {
     let renewed_snap = Snapshot { cert_days: snap.cert_days.or(Some(0)), ..snap.clone() };
-    finish(Carry { state: State::Setting, last_note: carry.last_note.clone() }, &renewed_snap, renewed, vec![])
+    finish(Carry { state: State::Setting, watch: carry.watch.clone() }, &renewed_snap, renewed, vec![])
 }
 
 /// What `cert_renew` answered: renewed, unchanged, or the operator note it needs.
@@ -563,7 +589,7 @@ impl SubmissionProvision {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("last_note")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("watch")];
 
 impl Handler for SubmissionProvision {
     fn interests(&self) -> &[EventKindTag] {
@@ -579,13 +605,21 @@ impl Handler for SubmissionProvision {
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
-            return kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default(), self.cadence.next_after(ev.at));
+            let input = watch_topics::asked_with(serde_json::to_value(&carry).unwrap_or_default(), NAME, &carry.watch.published);
+            return kit::on_tick(&SHAPE, input, self.cadence.next_after(ev.at));
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
+            return vec![Command::Effect(again)];
         }
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
-        let (next, acts) = match (carry.state, spec.name.as_str()) {
+        let mut standing = None;
+        let (mut next, mut acts) = match (carry.state, spec.name.as_str()) {
             (_, OBSERVE) if ok => match serde_json::from_str::<Snapshot>(&ev.kind.body) {
-                Ok(snap) => decide(&carry, &snap),
+                Ok(snap) => {
+                    standing = Some(observed_standing(&carry.watch, &snap));
+                    decide(&carry, &snap)
+                }
                 Err(_) => return vec![],
             },
             (State::Renewing, CERT_RENEW) => {
@@ -594,13 +628,12 @@ impl Handler for SubmissionProvision {
                     (Carry { state: State::Idle, ..carry.clone() }, vec![])
                 } else {
                     let r = renewal_of(&ev.kind.body);
-                    let (mut next, mut acts) = after_renewal_with(&carry, &snap, r.renewed);
-                    if let Some(n) = r.note {
-                        note(&mut next, &mut acts, n);
-                    }
-                    (next, acts)
+                    standing = Some(renewed_standing(&carry.watch, r.note.as_deref()));
+                    after_renewal_with(&carry, &snap, r.renewed)
                 }
             }
+            // Whether the value was written is unknown: no restart on it, and the next observe decides again.
+            (State::Setting, CONFIG_SET) if crate::watchers::lost_at_restart(ev) => (Carry { state: State::Idle, ..carry.clone() }, vec![]),
             (State::Setting, CONFIG_SET) if sets_done(view, ev) => {
                 // The restart reloads the scheduler's own submission source.
                 let snap = Snapshot { day: the_day(ev.at as i64 / 1000), ..Snapshot::default() };
@@ -609,6 +642,49 @@ impl Handler for SubmissionProvision {
             (State::Restarting, UNIT_RESTART) => (Carry { state: State::Idle, ..carry.clone() }, vec![]),
             _ => return vec![],
         };
+        if let Some(held) = standing {
+            acts.extend(next.watch.pass(NAME, held, ev.at).map(Act::from));
+        }
         kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tvsc0w6)]
+    #[test]
+    fn a_tailnet_that_is_down_publishes_the_condition_on_its_topic() {
+        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let world = serde_json::to_string(&Snapshot::default()).unwrap();
+        let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::boot(), OBSERVE, world);
+        rig.advance(86_400_000).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
+        assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    #[test_id(tv1qm8s)]
+    #[test]
+    fn the_operators_note_is_held_while_the_renewal_is_due_and_cleared_when_it_is_not() {
+        use std::sync::{Arc, Mutex};
+        let due = Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() };
+        let world = Arc::new(Mutex::new(serde_json::to_string(&due).unwrap()));
+        let seen = world.clone();
+        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
+            .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
+            .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))
+            .double(PASSWORD_WRITE, |_| Ok(String::new()));
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(3 * 86_400_000).unwrap();
+        let [set] = &watch_topics::asked(&rig)[..] else { panic!("one set: {:?}", watch_topics::asked(&rig)) };
+        assert_eq!(set.set["all"].text, "enable HTTPS certificates");
+        *world.lock().unwrap() = serde_json::to_string(&Snapshot { cert_days: Some(80), ..due }).unwrap();
+        rig.advance(86_400_000).unwrap();
+        assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
     }
 }

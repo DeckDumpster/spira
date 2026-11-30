@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use spira_otel::fixture::{spans_in, Collector, Post};
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 
 /// The tool on this process's PATH, else on the harness's declared tool path (`spira.path`) or
@@ -101,7 +101,11 @@ impl Store {
 
     /// A bead the writes land on, planted as a row: the writer under test is never its author.
     fn create_bead(&self) -> String {
-        let id = format!("sp-seed{}", self.seeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.create_bead_under("sp")
+    }
+
+    fn create_bead_under(&self, prefix: &str) -> String {
+        let id = format!("{prefix}-seed{}", self.seeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         self.sql(&format!("INSERT INTO issues (id, title, description, design, acceptance_criteria, notes) VALUES ('{id}', 'a bead the writes land on', '', '', '', '')"));
         id
     }
@@ -128,7 +132,7 @@ struct Lc {
     toml: PathBuf,
     home: PathBuf,
     dir: PathBuf,
-    otel: PathBuf,
+    collector: Collector,
     bd_log: PathBuf,
     bd: String,
     child: Option<Child>,
@@ -140,6 +144,11 @@ struct Lc {
 
 impl Lc {
     fn new(store: &Store, name: &str, writer_file: &str) -> Lc {
+        Lc::with_keys(store, name, writer_file, &[])
+    }
+
+    /// [`Lc::new`] with `keys` laid over the fixture's config.
+    fn with_keys(store: &Store, name: &str, writer_file: &str, keys: &[(&str, &str)]) -> Lc {
         let dir = store.dir.join(name);
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
@@ -154,9 +163,7 @@ impl Lc {
         let (d, r, ctl, sock) = (dir.display().to_string(), run.display().to_string(), dir.join("control.db").display().to_string(), dir.join("s").display().to_string());
         let (rf, db) = (reader.display().to_string(), store.db.clone());
         let (mail, index, kinds) = (dir.join("mail").display().to_string(), dir.join("mail/index").display().to_string(), harness.join("mail/kinds").display().to_string());
-        let toml = spira_config::process::fixture_toml(
-            &dir,
-            &[
+        let mut declared: Vec<(&str, &str)> = vec![
                 ("SPIRA_WORKSPACES", &d),
                 ("SPIRA_RUN", &r),
                 ("SPIRA_LC_STORE_PATH", &ctl),
@@ -173,11 +180,13 @@ impl Lc {
                 ("SPIRA_MAIL", &mail),
                 ("SPIRA_MAIL_INDEX", &index),
                 ("SPIRA_MAIL_KINDS", &kinds),
-            ],
-        );
+        ];
+        declared.extend_from_slice(keys);
+        let collector = Collector::start();
+        declared.push(("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()));
+        let toml = spira_config::process::fixture_toml(&dir, &declared);
         let home = spira_config::resolve::locate_home_for_process().expect("SPIRA_HOME names the harness tree");
-        let otel = spira_otel::dir_of(&run);
-        Lc { toml, home, dir, otel, bd_log, bd: bd_program, child: None, runner: None, cut: Default::default() }
+        Lc { toml, home, dir, collector, bd_log, bd: bd_program, child: None, runner: None, cut: Default::default() }
     }
 
     fn command(&self) -> Command {
@@ -253,60 +262,43 @@ impl Lc {
         said
     }
 
-    /// The children (count, programs) of every span the service has written for `method`.
+    /// The children counted by every span of `method` among `posts`.
+    fn children_in(posts: &[Post], method: &str) -> Vec<i64> {
+        spans_in(posts)
+            .iter()
+            .filter(|span| span.name == method)
+            .map(|span| match span.attributes.iter().find(|a| a.key == "spira.children").and_then(|a| a.value.clone()).and_then(|v| v.value) {
+                Some(Value::IntValue(n)) => n,
+                _ => 0,
+            })
+            .collect()
+    }
+
     fn spans(&self, method: &str) -> Vec<i64> {
-        let mut found = vec![];
-        for entry in std::fs::read_dir(&self.otel).into_iter().flatten().flatten() {
-            for line in std::fs::read_to_string(entry.path()).unwrap_or_default().lines() {
-                let Ok(r) = serde_json::from_str::<ExportTraceServiceRequest>(line) else { continue };
-                for span in r.resource_spans.iter().flat_map(|r| &r.scope_spans).flat_map(|s| &s.spans) {
-                    if span.name != method {
-                        continue;
-                    }
-                    let children = span.attributes.iter().find(|a| a.key == "spira.children").and_then(|a| a.value.clone()).and_then(|v| v.value);
-                    found.push(match children {
-                        Some(Value::IntValue(n)) => n,
-                        _ => 0,
-                    });
-                }
-            }
-        }
-        found
+        Self::children_in(&self.collector.posts(), method)
+    }
+
+    /// The most children among the spans of `method` past the first `before`, once there is one.
+    fn next_children(&self, method: &str, before: usize, args: &[&str]) -> i64 {
+        assert!(self.collector.wait_until(|p| Self::children_in(p, method).len() > before, Duration::from_secs(30)), "no {method} span after {args:?}");
+        self.spans(method)[before..].iter().copied().max().unwrap_or(0)
     }
 
     /// The `spira.children` of the span the request `args` makes.
     fn children_of(&self, method: &str, args: &[&str], stdin: Option<&str>) -> (String, i64) {
         let before = self.spans(method).len();
         let (rc, said) = self.settled(args, stdin);
-        let mut polls = 0;
-        loop {
-            let now = self.spans(method);
-            if now.len() > before {
-                let children = now[before..].iter().copied().max().unwrap_or(0);
-                let (rc, out) = self.finished(rc, said);
-                assert!(rc == 0, "{args:?}: {out}");
-                return (out, children);
-            }
-            polls += 1;
-            assert!(polls < 3_000, "no {method} span after {args:?}");
-            std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the span file, the signal waited on
-        }
+        let children = self.next_children(method, before, args);
+        let (rc, out) = self.finished(rc, said);
+        assert!(rc == 0, "{args:?}: {out}");
+        (out, children)
     }
 
     /// A request the service refuses: its exit code, its answer, and the children its span counted.
     fn refused_of(&self, method: &str, args: &[&str], stdin: Option<&str>) -> (i32, String, i64) {
         let before = self.spans(method).len();
         let (rc, out) = self.settled(args, stdin);
-        let mut polls = 0;
-        loop {
-            let now = self.spans(method);
-            if now.len() > before {
-                return (rc, out, now[before..].iter().copied().max().unwrap_or(0));
-            }
-            polls += 1;
-            assert!(polls < 3_000, "no {method} span after {args:?}");
-            std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the span file, the signal waited on
-        }
+        (rc, out, self.next_children(method, before, args))
     }
 
     /// The bead as `content show --json` prints it, once its own span is written, so a later
@@ -407,9 +399,39 @@ fn a_content_write_against_a_store_with_no_writer_key_is_refused_by_the_key_and_
     assert!(!shown.contains("refused note") && !shown.contains("writes:refused"), "a refused write landed: {shown}");
 }
 
+#[test_id(tmkbrgm)]
+#[test]
+fn work_open_items_answers_titles_and_outcomes_from_the_content_store_and_logs_under_its_own_name() {
+    let Some(store) = Store::up() else { return };
+    let id = "sp-waiting1";
+    store.sql(&format!(
+        "INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, priority) VALUES ('{id}', 'a waiting item', '## Outcome\nit answers\n\n## Build\nnot this', '', '', '', 1)"
+    ));
+    let mut lc = Lc::with_keys(&store, "oi", "", &[("SPIRA_SLOW_QUERY_MS", "0")]);
+    provision(&lc);
+    lc.serve();
+    let (rc, out) = lc.settled(&["create-bead", id, "--repo", "spira", "--ready"], None);
+    assert_eq!(rc, 0, "{out}");
+    let (rc, out) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--json", "--actor", "skuld"], None);
+    assert_eq!(rc, 0, "{out}");
+    let rows: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(rows, serde_json::json!([{ "id": id, "state": "READY", "priority": 1, "title": "a waiting item", "outcome": "it answers" }]));
+    let log = lc.dir.join("run/slow-queries.log");
+    let mut polls = 0;
+    while !std::fs::read_to_string(&log).unwrap_or_default().lines().any(|l| l.split('\t').nth(1) == Some("work:open-items") && l.ends_with("\tREQUEST")) {
+        polls += 1;
+        assert!(polls < 3_000, "no work:open-items request line in {}", log.display());
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls the slow log, the signal waited on
+    }
+}
+
 fn writer_lc(store: &Store, name: &str) -> Lc {
+    writer_lc_with(store, name, &[])
+}
+
+fn writer_lc_with(store: &Store, name: &str, keys: &[(&str, &str)]) -> Lc {
     let writer = store.dir.join(format!("{name}.writer"));
-    let mut lc = Lc::new(store, name, &writer.display().to_string());
+    let mut lc = Lc::with_keys(store, name, &writer.display().to_string(), keys);
     provision(&lc);
     lc.admin("admin-provision-writer");
     lc.serve();
@@ -436,6 +458,66 @@ fn a_create_gets_its_id_from_the_server_in_the_one_transaction_and_starts_no_pro
     assert_ne!(lc.run(&["show", &seed], None).0, 0, "a bead made outside the door has no lifecycle row");
     let (rc, row) = lc.run(&["show", &id], None);
     assert!(rc == 0 && row.to_lowercase().contains("ready"), "create-bead files the lifecycle row from the create's output ({rc}): {row}");
+}
+
+#[test_id(txs80y6)]
+#[test]
+fn on_an_installation_with_another_prefix_a_create_gets_a_row_and_a_dep_edge_is_mirrored() {
+    let Some(store) = Store::up() else { return };
+    store.sql("UPDATE config SET value='zz' WHERE `key`='issue_prefix'");
+    let (a, b) = (store.create_bead_under("zz"), store.create_bead_under("zz"));
+    let lc = writer_lc_with(&store, "z", &[("SPIRA_ID_PREFIX", "zz")]);
+    let (rc, out) = lc.settled(&["content", "dep", "add", &a, &b, "--type", "blocks"], None);
+    assert!(rc == 0 && !out.contains("was not mirrored"), "({rc}) {out}");
+    let (rc, listed) = lc.settled(&["content", "dep", "list", &a], None);
+    assert!(rc == 0 && listed.contains(&b), "({rc}) {listed}");
+    let (rc, out) = lc.settled(&["content", "create", "T", "--type", "task", "--labels", "repo:spira", "--silent", "--body-file", "-"], Some("what the bead says\n"));
+    assert!(rc == 0 && !out.contains("NO lifecycle row"), "({rc}) {out}");
+    let id = first_line(&out);
+    assert!(id.starts_with("zz-"), "{out}");
+    let (rc, row) = lc.run(&["show", &id], None);
+    assert!(rc == 0 && row.to_lowercase().contains("ready"), "({rc}): {row}");
+
+    let epic = store.create_bead_under("zz");
+    store.sql(&format!("UPDATE issues SET issue_type = 'epic' WHERE id = '{epic}'"));
+    let (rc, out) = lc.settled(&["create-bead", &epic, "--ready"], None);
+    assert!(rc == 3 && out.contains("no lifecycle record"), "({rc}) {out}");
+    for args in [&["bd-note", &a, "a note"][..], &["create-ask", "zz-ask1", "--work-bead", &id]] {
+        let (rc, out) = lc.settled(args, None);
+        assert_eq!(rc, 0, "{args:?}: {out}");
+    }
+    let (_, out) = lc.settled(&["bd-supersede", &a, &b], None);
+    assert!(!out.contains("must be bead ids"), "{out}");
+}
+
+#[test_id(tl3v9t3)]
+#[test]
+fn an_installation_naming_no_prefix_is_refused_by_the_key_and_no_prefix_is_assumed() {
+    let Some(store) = Store::up() else { return };
+    let (a, b) = (store.create_bead(), store.create_bead());
+    let lc = writer_lc_with(&store, "n", &[("SPIRA_ID_PREFIX", "")]);
+    let (rc, out) = lc.settled(&["content", "dep", "add", &a, &b, "--type", "blocks"], None);
+    assert!(out.contains("was not mirrored") && out.contains("exit 2: cannot tell: dep-add: SPIRA_ID_PREFIX"), "({rc}) {out}");
+}
+
+#[test_id(t58x6n3)]
+#[test]
+fn the_work_door_reads_the_installations_prefix_and_refuses_by_the_key_when_it_names_none() {
+    let Some(store) = Store::up() else { return };
+    let verbs: [(&[&str], &str); 2] = [
+        (&["work", "zz-q1", "superseded-by", "sp-b2", "--actor", "builder"], "not another bead's id"),
+        (&["work", "-", "label-add", "sp-a1", "x", "--actor", "groomer"], "must be a bead id"),
+    ];
+    let zz = writer_lc_with(&store, "wz", &[("SPIRA_ID_PREFIX", "zz")]);
+    let unnamed = writer_lc_with(&store, "wn", &[("SPIRA_ID_PREFIX", "")]);
+    for (args, refusal) in verbs {
+        let (rc, out) = zz.settled(args, None);
+        let (rc, out) = zz.finished(rc, out);
+        assert!(rc != 0 && out.contains(refusal), "({rc}) {out}");
+        let (rc, out) = unnamed.settled(args, None);
+        let (rc, out) = unnamed.finished(rc, out);
+        assert!(rc == 2 && out.contains("spira.id_prefix"), "({rc}) {out}");
+    }
 }
 
 #[test_id(t2itwbv)]
@@ -941,13 +1023,23 @@ fn admin_store_sql_ping_and_config_answer_from_the_server_and_start_no_bd() {
     let unset = admin_store(&lc, &["config", "get", "status.custom"], "");
     let set_status = admin_store(&lc, &["config", "set", "status.custom", "approved,retired"], "");
     let status = admin_store(&lc, &["config", "get", "status.custom"], "");
+    let status_table = || store.dolt_sql("SELECT name, category FROM custom_statuses ORDER BY name", &["-r", "csv"]).lines().skip(1).map(str::to_string).collect::<Vec<_>>();
+    let first_statuses = status_table();
+    let reset_status = admin_store(&lc, &["config", "set", "status.custom", "retired, review:active,it's"], "");
+    let respelled = admin_store(&lc, &["config", "get", "status.custom"], "");
+    let second_statuses = status_table();
+    let repeated = admin_store(&lc, &["config", "set", "status.custom", "review : active,,review : active,"], "");
+    let repeated_statuses = status_table();
+    let emptied = admin_store(&lc, &["config", "set", "status.custom", ""], "");
+    let emptied_value = admin_store(&lc, &["config", "get", "status.custom"], "");
+    let emptied_statuses = status_table();
     let set_first = admin_store(&lc, &["config", "set", "types.custom", "event,gate"], "");
     let set_types = admin_store(&lc, &["config", "set", "types.custom", "gate, proposal,it's"], "");
     let types = admin_store(&lc, &["config", "get", "types.custom"], "");
     let argv = std::fs::read_to_string(&lc.bd_log).unwrap_or_default();
     assert!(argv.is_empty(), "admin-store started bd: {argv}");
 
-    for (name, (rc, _, err)) in [("ping", &ping), ("one", &one), ("table", &table), ("json", &json), ("none", &none), ("none_json", &none_json), ("ddl", &ddl), ("unset", &unset), ("set_status", &set_status), ("status", &status), ("set_first", &set_first), ("set_types", &set_types), ("types", &types)] {
+    for (name, (rc, _, err)) in [("ping", &ping), ("one", &one), ("table", &table), ("json", &json), ("none", &none), ("none_json", &none_json), ("ddl", &ddl), ("unset", &unset), ("set_status", &set_status), ("status", &status), ("reset_status", &reset_status), ("respelled", &respelled), ("repeated", &repeated), ("emptied", &emptied), ("emptied_value", &emptied_value), ("set_first", &set_first), ("set_types", &set_types), ("types", &types)] {
         assert_eq!(*rc, 0, "{name}: {err}");
     }
     assert_eq!(ping.1.lines().nth(2), Some("1"), "{}", ping.1);
@@ -963,6 +1055,12 @@ fn admin_store_sql_ping_and_config_answer_from_the_server_and_start_no_bd() {
     assert!(store.sql_said("select constraint_name from information_schema.table_constraints where constraint_type = 'CHECK'").contains("spira_priority_range"));
     assert_eq!(unset.1, "status.custom (not set)\n");
     assert_eq!(status.1, "approved,retired\n");
+    assert_eq!(first_statuses, ["approved,unspecified", "retired,unspecified"]);
+    assert_eq!(second_statuses, ["it's,unspecified", "retired,unspecified", "review,active"]);
+    assert_eq!(respelled.1, "retired, review:active,it's\n");
+    assert_eq!(repeated_statuses, ["review,active"]);
+    assert_eq!(emptied_statuses, Vec::<String>::new());
+    assert_eq!(emptied_value.1, "\n");
     assert_eq!(types.1, "gate, proposal,it's\n");
     let listed = store.dolt_sql("SELECT name FROM custom_types ORDER BY name", &["-r", "csv"]);
     assert_eq!(listed.lines().skip(1).collect::<Vec<_>>(), ["gate", "it's", "proposal"], "{listed}");
@@ -971,6 +1069,11 @@ fn admin_store_sql_ping_and_config_answer_from_the_server_and_start_no_bd() {
     let (rc, _, err) = admin_store(&lc, &["config", "set", "types.custom", "event"], "");
     assert_eq!(rc, 0, "a store with no custom_types table: {err}");
     assert_eq!(admin_store(&lc, &["config", "get", "types.custom"], "").1, "event\n");
+
+    store.sql("DROP TABLE custom_statuses");
+    let (rc, _, err) = admin_store(&lc, &["config", "set", "status.custom", "approved"], "");
+    assert_eq!(rc, 0, "a store with no custom_statuses table: {err}");
+    assert_eq!(admin_store(&lc, &["config", "get", "status.custom"], "").1, "approved\n");
 }
 
 #[test_id(toqt39a)]
@@ -1021,6 +1124,55 @@ fn the_exporters_event_query_answers_rows_it_can_parse_and_stamp() {
     let events: Vec<tsd_lifecycle_export::BdAuditEvent> = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     assert_eq!(events.iter().map(|e| (e.event_type.as_str(), e.created_at.as_str())).collect::<Vec<_>>(), [("closed", "2026-09-15T11:00:00Z")]);
     assert!(tsd::parse_ts(&events[0].created_at).is_some());
+}
+
+#[test_id(tktq8jo)]
+#[test]
+fn changed_after_lists_a_bead_whose_only_change_is_a_label_add_and_not_an_untouched_one() {
+    let Some(store) = Store::up() else { return };
+    let (labelled, untouched) = (store.create_bead(), store.create_bead());
+    store.sql("UPDATE issues SET created_at = '2026-01-01 00:00:00', updated_at = '2026-01-01 00:00:00'");
+    let lc = writer_lc(&store, "ca");
+    let (rc, out) = lc.settled(&["content", "label", "add", &labelled, "writes:changed"], None);
+    assert_eq!(rc, 0, "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-06-01T00:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains(&labelled) && !out.contains(&untouched), "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--updated-after", "2026-06-01T00:00:00Z", "--all", "--limit", "0", "--json"], None);
+    assert!(rc == 0 && !out.contains(&labelled), "the label add left updated_at alone ({rc}): {out}");
+}
+
+#[test_id(t0ius1m)]
+#[test]
+fn changed_after_lists_a_bead_whose_only_change_is_a_comment_and_a_changed_bead_of_a_hidden_type() {
+    let Some(store) = Store::up() else { return };
+    let (commented, untouched, blocked) = (store.create_bead(), store.create_bead(), store.create_bead());
+    let gate = store.gate(&blocked, "human", "", 0);
+    store.sql("UPDATE issues SET created_at = '2026-01-01 00:00:00', updated_at = '2026-01-01 00:00:00'");
+    store.sql(&format!("UPDATE issues SET updated_at = '2026-07-01 00:00:00' WHERE id = '{gate}'"));
+    let lc = writer_lc(&store, "cc");
+    let (rc, out) = lc.settled(&["content", "comments", "add", &commented, "a word"], None);
+    assert_eq!(rc, 0, "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-06-01T00:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains(&commented) && out.contains(&gate) && !out.contains(&untouched), "{out}");
+}
+
+#[test_id(tmm0xec)]
+#[test]
+fn changed_after_lists_a_closed_bead_marked_a_duplicate_or_superseded_after_the_instant() {
+    let Some(store) = Store::up() else { return };
+    let (duplicate, superseded, of) = (store.create_bead(), store.create_bead(), store.create_bead());
+    store.sql(&format!("UPDATE issues SET status = 'closed', closed_at = '2026-01-01 00:00:00' WHERE id IN ('{duplicate}', '{superseded}')"));
+    store.sql("UPDATE issues SET created_at = '2026-01-01 00:00:00', updated_at = '2026-01-01 00:00:00'");
+    let lc = writer_lc(&store, "cd");
+    for write in [&["content", "duplicate", &duplicate, "--of", &of][..], &["bd-supersede", &superseded, &of]] {
+        let (rc, out) = lc.settled(write, None);
+        assert_eq!(rc, 0, "{out}");
+    }
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-06-01T00:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains(&duplicate) && out.contains(&superseded), "{out}");
 }
 
 #[test_id(tu3jyzu)]
@@ -1442,7 +1594,16 @@ fn admin_create_beads_makes_a_store_the_content_verbs_work_on_and_a_second_run_c
     let shown = lc.shows(&a);
     assert!(shown.contains("a note on the new store") && shown.contains(&b), "{shown}");
     lc.children_of("close", &["close", &b, "--reason", "done"], None);
-    assert!(lc.shows(&b).contains("closed"), "{}", lc.shows(&b));
+    // A bead with its lifecycle row has its store close written by the settler after the reply.
+    let mut last = String::new();
+    for _ in 0..600 {
+        last = lc.run(&["content", "show", &b, "--json"], None).1;
+        if last.contains("\"status\":\"closed\"") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50)); // clock-safe: polls the store, the signal waited on
+    }
+    assert!(last.contains("\"status\":\"closed\""), "{last}");
     lc.children_of("content", &["content", "remember", "--key", "a-key"], Some("what is remembered"));
     let kept = lc.children_of("content", &["content", "memories", "--json"], None).0;
     assert!(kept.contains("what is remembered"), "{kept}");
@@ -1500,4 +1661,287 @@ fn work_blocked_delivers_a_classed_sectioned_ask_and_holds_the_bead_ask() {
         assert!(labels.contains(&want.as_str()), "no {want} in {labels:?}");
     }
     assert_eq!(holds(), ["ask"]);
+}
+
+/// `bead.sh` on the service's PATH, as the release ships it: the real `bead` over this tree's home.
+fn filing_through_the_real_bead(lc: &Lc) {
+    for program in ["spira-lc", "spira-config"] {
+        std::os::unix::fs::symlink(testkit::bin_exe(program), lc.dir.join("release/bin").join(program)).unwrap();
+    }
+    let shim = format!("#!/bin/sh\nexec {} --home {} \"$@\"\n", testkit::bin_exe("bead").display(), lc.home.display());
+    testkit::write_exe(lc.dir.join("release/bin/bead.sh"), &shim);
+}
+
+#[test_id(t7up6y3)]
+#[test]
+fn a_followup_files_at_p3_and_goes_higher_only_with_a_statement_its_review_reads() {
+    let Some(store) = Store::up() else { return };
+    let writer = store.dir.join("rank.writer");
+    let map = spira_config::process::fixture_filing_repo_map(&store.dir, &["spira"]).display().to_string();
+    let mut lc = Lc::with_keys(&store, "rank", &writer.display().to_string(), &[("SPIRA_REPO_MAP", &map)]);
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    filing_through_the_real_bead(&lc);
+    lc.serve();
+    let sent = |args: &[&str]| {
+        let (rc, out) = lc.settled(args, None);
+        lc.finished(rc, out)
+    };
+    let ok = |args: &[&str]| {
+        let (rc, out) = sent(args);
+        assert_eq!(rc, 0, "{args:?}: {out}");
+        out
+    };
+    let bound = first_line(&ok(&["content", "create", "a builder's own bead", "--silent", "--labels", "repo:spira"]));
+    ok(&["create-bead", &bound, "--ready", "--repo", "spira"]);
+    let request = |title: &'static str, flags: &[&str]| -> Vec<String> {
+        let mut args = vec!["work", &bound, "file-followup", title, "--for", "builder", "--repo", "spira"];
+        args.extend_from_slice(flags);
+        args.extend(["--body-file", "-", "--stdin", "## Build\nthe artifact, in spira-lc\n", "--actor", "builder"]);
+        args.iter().map(|a| a.to_string()).collect()
+    };
+    let file = |title: &'static str, flags: &[&str]| {
+        let args = request(title, flags);
+        let out = ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let review = out.lines().nth(1).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no review filed: {out}")).to_string();
+        (first_line(&out), review)
+    };
+    let shown = |id: &str| {
+        let shown: serde_json::Value = serde_json::from_str(&lc.shows(id)).unwrap();
+        shown.as_array().map_or_else(|| shown.clone(), |a| a[0].clone())
+    };
+
+    let (plain, plain_review) = file("A tidy of x", &[]);
+    assert_eq!((shown(&plain)["priority"].as_i64(), shown(&plain_review)["priority"].as_i64()), (Some(3), Some(3)));
+
+    let blocks = format!("blocks {plain} from landing");
+    let (urgent, urgent_review) = file("Fix y", &["--priority", "1", "--blocks", &blocks]);
+    let item = shown(&urgent);
+    assert_eq!((item["priority"].as_i64(), shown(&urgent_review)["priority"].as_i64()), (Some(1), Some(1)), "{item}");
+    let notes = item["notes"].as_str().unwrap_or_default();
+    assert!(notes.contains(&format!("Filed at P1 by builder from {bound}: blocks: {blocks}")), "{notes}");
+    let asked = shown(&urgent_review)["description"].as_str().unwrap_or_default().to_string();
+    assert!(asked.contains(&format!("\nPriority: P1 — blocks: {blocks}\n")), "{asked}");
+
+    let waiting = || {
+        let listed = ok(&["work", "-", "open-items", "--repo", "spira", "--json", "--actor", "skuld"]);
+        serde_json::from_str::<Vec<serde_json::Value>>(&listed).unwrap().len()
+    };
+    let before = waiting();
+    let args = request("Fix z", &["--priority", "1"]);
+    let (rc, out) = sent(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_ne!(rc, 0, "{out}");
+    assert!(out.contains("--blocks") && out.contains("--defect"), "{out}");
+    assert_eq!(waiting(), before, "a refusal files nothing");
+}
+
+#[test_id(t3xplmr)]
+#[test]
+fn a_second_filing_of_a_waiting_outcome_is_folded_into_the_first_and_leaves_no_new_row() {
+    let Some(store) = Store::up() else { return };
+    let writer = store.dir.join("fold.writer");
+    let map = spira_config::process::fixture_filing_repo_map(&store.dir, &["spira"]).display().to_string();
+    let mut lc = Lc::with_keys(&store, "fold", &writer.display().to_string(), &[("SPIRA_REPO_MAP", &map)]);
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    filing_through_the_real_bead(&lc);
+    lc.serve();
+    let ok = |args: &[&str], stdin: Option<&str>| {
+        let (rc, out) = lc.settled(args, stdin);
+        let (rc, out) = lc.finished(rc, out);
+        assert_eq!(rc, 0, "{args:?}: {out}");
+        out
+    };
+    let claim = |id: &str, persona: &str| {
+        let kind = format!(r#"{{"Claim":{{"holder":"{persona}-{id}","lease_until":4102444800,"persona":"{persona}"}}}}"#);
+        let (rc, out) = lc.run(&["show", id], None);
+        assert_eq!(rc, 0, "{out}");
+        let shown: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let version = shown["bead"]["version"].to_string().replace('"', "");
+        ok(&["event", "bead", id, "--expect", "READY", "--version", &version, "--actor", "test", "--kind", &kind], None);
+    };
+    let builder = || {
+        let id = first_line(&ok(&["content", "create", "a builder's own bead", "--silent", "--labels", "repo:spira"], None));
+        ok(&["create-bead", &id, "--ready", "--repo", "spira"], None);
+        claim(&id, "builder");
+        id
+    };
+    let file = |bound: &str, title: &str| {
+        let out = ok(&["work", bound, "file-followup", title, "--for", "builder", "--repo", "spira", "--body-file", "-", "--stdin", "## Build\nthe artifact, in spira-lc\n", "--actor", "builder"], None);
+        let followup = first_line(&out);
+        let request = out.lines().nth(1).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no review filed: {out}")).to_string();
+        (followup, request)
+    };
+    let review = |request: &str, note: &str| {
+        claim(request, "skuld");
+        ok(&["work", request, "note", "-", "--stdin", note, "--actor", "skuld"], None);
+        lc.settled(&["work", request, "done", "--delivers", "x", "--actor", "skuld"], None)
+    };
+    let field = |id: &str, key: &str| {
+        let shown: serde_json::Value = serde_json::from_str(&lc.shows(id)).unwrap();
+        let one = shown.as_array().map_or(&shown, |a| &a[0]);
+        one[key].as_str().unwrap_or_default().to_string()
+    };
+
+    let b0 = builder();
+    let (f1, s1) = file(&b0, "Fix x");
+    let (rc, out) = review(&s1, "### Draft: Fix x\n\n## Outcome\nx is fixed\n");
+    assert_eq!(rc, 0, "{out}");
+    assert!(field(&f1, "description").starts_with(&format!("Drafted by Skuld: {s1}")), "{}", field(&f1, "description"));
+
+    let b1 = builder();
+    let (f2, s2) = file(&b1, "Fix x once more");
+    let (rc, out) = review(&s2, &format!("### Amend {f1}: Fix x once more\n\nthe second sighting:\nexit 127 from kill\n"));
+    assert_eq!(rc, 0, "{out}");
+
+    let (rc, row) = lc.run(&["show", &f2], None);
+    let row: serde_json::Value = serde_json::from_str(&row).unwrap_or_else(|e| panic!("{rc} {e}: {row}"));
+    assert_eq!((row["bead"]["state"].as_str(), row["bead"]["reason"].as_str()), (Some("SUPERSEDED"), Some(f1.as_str())), "{row}");
+    assert_eq!(field(&f2, "status"), "closed");
+    let held = field(&f1, "notes");
+    assert!(held.contains(&format!("Amended by Skuld: {s2}, from {f2} filed by builder from {b1}")) && held.contains("the second sighting:\nexit 127 from kill"), "{held}");
+    let told = field(&b1, "notes");
+    assert!(told.contains(&format!("{f2} was folded into {f1} (\"Fix x\")")), "{told}");
+    assert!(state_of(&lc, &s2).contains("DONE"), "{}", state_of(&lc, &s2));
+    let waiting_now = || -> Vec<String> {
+        let listed = ok(&["work", "-", "open-items", "--repo", "spira", "--json", "--actor", "skuld"], None);
+        let listed: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+        listed.iter().filter_map(|w| w["id"].as_str().map(str::to_string)).collect()
+    };
+    let waiting = waiting_now();
+    assert!(waiting.contains(&f1) && !waiting.contains(&f2), "{waiting:?}");
+
+    let blockers = |id: &str| -> Vec<String> {
+        let (rc, out) = lc.run(&["show", id], None);
+        assert_eq!(rc, 0, "{out}");
+        let row: serde_json::Value = serde_json::from_str(&out).unwrap();
+        row["bead"]["claim"]["blocks"].as_array().unwrap_or_else(|| panic!("no edges: {row}")).iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
+    };
+    // A pilgrim waits on its defect: folding the follow-up moves that wait to the survivor.
+    let walk = builder();
+    let out = ok(&["work", &walk, "file-followup", "Fix x seen on a walk", "--for", "pilgrim", "--repo", "spira", "--body-file", "-", "--stdin", "## Build\nthe artifact, in spira-lc\n", "--actor", "pilgrim"], None);
+    let defect = first_line(&out);
+    let walked = out.lines().nth(1).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no review filed: {out}")).to_string();
+    assert_eq!(blockers(&walk), std::slice::from_ref(&defect));
+    // A pair holds one edge, so one the follow-up already has onto the survivor is in the way.
+    ok(&["content", "dep", "add", &defect, &f1], None);
+    let (rc, out) = review(&walked, &format!("### Amend {f1}: Fix x seen on a walk\n\nseen on a walk\n"));
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(blockers(&walk), std::slice::from_ref(&f1), "{defect} was folded, and the walk still waits for the defect");
+
+    // An --after-landing follow-up has an order of its own, which the survivor would not keep.
+    let b2 = builder();
+    let out = ok(&["work", &b2, "file-followup", "Fix x after mine", "--for", "builder", "--repo", "spira", "--after-landing", "--body-file", "-", "--stdin", "## Build\nthe artifact, in spira-lc\n", "--actor", "builder"], None);
+    let later = first_line(&out);
+    let ordered = out.lines().nth(1).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no review filed: {out}")).to_string();
+    let (rc, out) = review(&ordered, &format!("### Amend {f1}: Fix x after mine\n\nafter mine\n"));
+    assert_ne!(rc, 0, "{out}");
+    assert!(out.contains(&format!("{later} waits on {b2}")), "{out}");
+    assert!(!field(&f1, "notes").contains("after mine"), "a refusal changes nothing");
+
+    // A half-applied fold: the row retired, the content write lost; and a whole one whose filer
+    // was never told. The survivor has since been claimed.
+    let half = [builder(), builder()].map(|bound| {
+        let (followup, request) = file(&bound, &format!("Fix x for {bound}"));
+        (bound, followup, request)
+    });
+    for (n, (_, followup, _)) in half.iter().enumerate() {
+        let (rc, row) = lc.run(&["show", followup], None);
+        let row: serde_json::Value = serde_json::from_str(&row).unwrap_or_else(|e| panic!("{rc} {e}: {row}"));
+        let version = row["bead"]["version"].to_string().replace('"', "");
+        ok(&["event", "bead", followup, "--expect", "READY", "--version", &version, "--actor", "skuld", "--kind", &format!(r#"{{"Supersede":{{"by":"{f1}"}}}}"#)], None);
+        if n == 1 {
+            ok(&["bd-supersede", followup, &f1], None);
+            assert_eq!(field(followup, "status"), "closed");
+        }
+    }
+    claim(&f1, "builder");
+    for (bound, followup, request) in &half {
+        let (rc, out) = review(request, &format!("### Amend {f1}: Fix x for {bound}\n\nseen again from {bound}\n"));
+        assert_eq!(rc, 0, "{out}");
+        assert_eq!(field(followup, "status"), "closed");
+        assert!(field(&f1, "notes").contains(&format!("seen again from {bound}")), "{}", field(&f1, "notes"));
+        assert!(field(bound, "notes").contains(&format!("{followup} was folded into {f1}")), "{}", field(bound, "notes"));
+    }
+
+    // A Concierge request reviews nothing: its amendment lands on the item and nothing is retired.
+    let (f4, s4) = file(&b0, "Fix y");
+    let (rc, out) = review(&s4, "### Draft: Fix y\n\n## Outcome\ny is fixed\n");
+    assert_eq!(rc, 0, "{out}");
+    let asked = first_line(&ok(&["content", "create", "an intent about y", "--silent", "--labels", "repo:spira,draft"], None));
+    ok(&["create-bead", &asked, "--ready", "--repo", "spira"], None);
+    let (rc, out) = review(&asked, &format!("### Amend {f4}: an intent about y\n\nthe Concierge's sighting\n"));
+    assert_eq!(rc, 0, "{out}");
+    let held = field(&f4, "notes");
+    assert!(held.contains(&format!("Amended by Skuld: {asked}\n\nthe Concierge's sighting")), "{held}");
+    assert!(state_of(&lc, &asked).contains("DONE"));
+
+    let waiting = waiting_now();
+    assert!(waiting.contains(&f4) && half.iter().all(|(_, followup, _)| !waiting.contains(followup)), "{waiting:?}");
+}
+
+const LONG_BODY_BYTES: usize = 17_000;
+
+/// A body of exactly [`LONG_BODY_BYTES`] bytes ending `Depends: none`, with the characters a SQL
+/// literal must escape.
+fn long_body(mark: &str) -> String {
+    const END: &str = "\nDepends: none";
+    let mut body = format!("## Outcome\n{mark}\n");
+    for n in 0.. {
+        let line = format!("line {n}: it's a \\ \"quoted\" – value; %s\n");
+        if body.len() + line.len() + END.len() > LONG_BODY_BYTES {
+            break;
+        }
+        body.push_str(&line);
+    }
+    body.push_str(&"x".repeat(LONG_BODY_BYTES - body.len() - END.len()));
+    body.push_str(END);
+    body
+}
+
+fn long_draft(body: &str) -> String {
+    format!("### Draft: T\n\n{body}\n\nOpen: x; default: y")
+}
+
+/// Writes `text` as a note and requires the request to read back as exactly `held`, from which
+/// `body` files as draft `T`.
+fn note_reads_back(lc: &Lc, request: &str, text: &str, held: &str, body: &str) {
+    let (rc, out) = lc.settled(&["content", "note", request, "--stdin"], Some(text));
+    assert_eq!(rc, 0, "{out}");
+    let row = bead::parse_show_row(&lc.shows(request)).expect("content show --json is a row");
+    assert!(row.notes == held, "the notes came back as {} bytes, wrote {}: {:?}", row.notes.len(), held.len(), row.notes.lines().zip(held.lines()).find(|(a, b)| a != b));
+    assert_eq!(bead::skuld_drafted("T", body, "scribe-request", request, &row.labels, &row.notes), Ok(()));
+}
+
+fn skuld_request(lc: &Lc) -> String {
+    let (rc, out) = lc.settled(&["content", "create", "review the follow-up", "--silent", "--labels", "scribe-request"], None);
+    assert_eq!(rc, 0, "{out}");
+    first_line(&out)
+}
+
+#[test_id(t51s16v)]
+#[test]
+fn a_17_kb_draft_note_reads_back_byte_for_byte_and_files() {
+    let Some(store) = Store::up() else { return };
+    let lc = writer_lc_with(&store, "long", &[("SPIRA_SKULD_LABEL", "scribe-request")]);
+    let request = skuld_request(&lc);
+    let body = long_body("first");
+    assert_eq!(body.len(), LONG_BODY_BYTES);
+    note_reads_back(&lc, &request, &long_draft(&body), &long_draft(&body), &body);
+}
+
+#[test_id(t0cr7b7)]
+#[test]
+fn a_17_kb_draft_note_over_a_prior_draft_reads_back_byte_for_byte_and_files() {
+    let Some(store) = Store::up() else { return };
+    let lc = writer_lc_with(&store, "prior", &[("SPIRA_SKULD_LABEL", "scribe-request")]);
+    let request = skuld_request(&lc);
+    let prior = "### Draft: P\n\nprior body\n\nOpen: z; default: w";
+    let (rc, out) = lc.settled(&["content", "note", &request, "--stdin"], Some(prior));
+    assert_eq!(rc, 0, "{out}");
+    let body = long_body("first");
+    note_reads_back(&lc, &request, &long_draft(&body), &format!("{prior}\n{}", long_draft(&body)), &body);
+    // A resend replaces only when the CASE matched the long value read: CONCAT would keep both.
+    let again = long_body("second");
+    note_reads_back(&lc, &request, &long_draft(&again), &format!("{prior}\n{}", long_draft(&again)), &again);
 }

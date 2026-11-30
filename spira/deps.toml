@@ -307,13 +307,6 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v dwarves)\""
 
 [[dep]]
-name = "heimdall"
-tier = "release"
-purpose = "Spira's heimdall binary, from the release's bin/ — the watchdog over the loop (replaces spira/heimdall.sh, sp-zpaq0)"
-version_min = ""
-version_probe = "readlink -f \"$(command -v heimdall)\""
-
-[[dep]]
 name = "batcher"
 tier = "release"
 purpose = "Spira's batcher binary, from the release's bin/"
@@ -396,13 +389,6 @@ tier = "release"
 purpose = "Spira's gh-intake binary, from the release's bin/ — ingest, and (sp-j3fim) the GitHub closeout and closeout-pending verbs the intake.gh_closeout task and the operator call"
 version_min = ""
 version_probe = "readlink -f \"$(command -v gh-intake)\""
-
-[[dep]]
-name = "inbox-triage"
-tier = "release"
-purpose = "Spira's inbox-triage binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v inbox-triage)\""
 
 [[dep]]
 name = "intent-report"
@@ -657,6 +643,13 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v target-reap)\""
 
 [[dep]]
+name = "spira-pub"
+tier = "release"
+purpose = "Spira's spira-pub binary, from the release's bin/: overrides.sh reports a retirement on the broker"
+version_min = ""
+version_probe = "readlink -f \"$(command -v spira-pub)\""
+
+[[dep]]
 name = "testenv-cap"
 tier = "release"
 purpose = "Spira's testenv-cap binary, from the release's bin/"
@@ -839,25 +832,11 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v refusal-watch)\""
 
 [[dep]]
-name = "idea-prompt"
-tier = "release"
-purpose = "Spira's idea-prompt binary, from the release's bin/ — mails the operator the parked ideas when Spira has been idle"
-version_min = ""
-version_probe = "readlink -f \"$(command -v idea-prompt)\""
-
-[[dep]]
 name = "filings-collect"
 tier = "release"
 purpose = "Spira's filings-collect binary, from the release's bin/ — reads product hosts' filings outboxes over ssh into builder beads and acknowledges them"
 version_min = ""
 version_probe = "readlink -f \"$(command -v filings-collect)\""
-
-[[dep]]
-name = "kit-bump"
-tier = "release"
-purpose = "Spira's kit-bump binary, from the release's bin/ — files or amends one bump bead per consuming site whose pinned kit commit is behind the kit's landing tip"
-version_min = ""
-version_probe = "readlink -f \"$(command -v kit-bump)\""
 
 [[dep]]
 name = "runtime-watch"

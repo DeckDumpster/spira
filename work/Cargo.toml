@@ -24,7 +24,6 @@ repo-contract = { path = "../repo-contract" }
 [[bin]]
 name = "work"
 path = "src/main.rs"
-test = false
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
@@ -33,4 +32,14 @@ testkit = { path = "../testkit" }
 [[test]]
 name = "scratch_gate"
 path = "tests/scratch_gate.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "reads_gate"
+path = "tests/reads_gate.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "help_flag"
+path = "tests/help_flag.rs"
 required-features = ["integration"]

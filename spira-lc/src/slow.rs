@@ -1,7 +1,11 @@
 //! Wall time of every Dolt query and of every served request. One over the threshold appends a
 //! line to the slow-query log; watchtower's `--slow-query-check` turns the log into one
 //! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
-//! the shape `REQUEST`. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
+//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. Its `content` or
+//! `journal` verb is written `<verb>:<subcommand>`, and a cut's ends `@<phase>`, the store phase
+//! open at the cut, when one was. A cut while waiting for the store's writer goes on with
+//! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
+//! its own line, shape `WRITER-HOLD`, naming the holder. The caller is the peer's `/proc/<pid>/comm`, never its cmdline.
 //! `stats_json` is the per-verb and per-caller counter of what this process has served.
 
 use std::cell::RefCell;
@@ -9,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+
+use state_store::phases::{Phase, WriterHold};
 
 thread_local! {
     static VERB: RefCell<String> = const { RefCell::new(String::new()) };
@@ -24,13 +30,13 @@ struct Counters {
 }
 
 /// Reads the store ended at its limit, reads that ran past it without being ended, and reads a WAL restart's gate hold ended.
-type ReadCounts = (u64, u64, u64);
+pub(crate) type ReadCounts = (u64, u64, u64);
 
 /// What a key has served: calls, milliseconds, calls over the answer limit, and child processes started.
-type Counts = (u64, u64, u64, u64);
+pub(crate) type Counts = (u64, u64, u64, u64);
 
 /// (verb, caller, task): what a request is counted under.
-type Key = (String, String, String);
+pub(crate) type Key = (String, String, String);
 
 static COUNTERS: Mutex<Counters> = Mutex::new(Counters { verbs: BTreeMap::new(), tasks: BTreeMap::new(), reads: BTreeMap::new(), gate_max: BTreeMap::new() });
 
@@ -64,6 +70,15 @@ fn push_children_count(started: u64, pushed: &mut u64, push: impl Fn(&[spira_ote
     if push(&[children_started_series(started, *pushed, std::time::SystemTime::now())]).is_ok() {
         *pushed = started;
     }
+}
+
+/// Request spans lost to a full queue or a failed push since this process started.
+pub const SPANS_DROPPED: &str = "spira_otel_spans_dropped_total";
+
+/// Pushes the cumulative dropped-span count, 0 included.
+pub fn push_spans_dropped(sink: &spira_otel::metrics::MetricsSink) {
+    let series = spira_otel::metrics::Series { name: SPANS_DROPPED.into(), value: spira_otel::dropped() as f64, labels: vec![("service".to_string(), "spira-lc".to_string())], at: std::time::SystemTime::now() };
+    let _ = sink.try_push_series(&[series]);
 }
 
 /// How often the counts are pushed over OTLP.
@@ -150,6 +165,12 @@ pub fn caller_of_pid(pid: i32) -> String {
     clean(&named.or_else(parent).unwrap_or(comm))
 }
 
+/// The lock every answered request is counted under, for a test that holds that step.
+#[cfg(test)]
+pub(crate) fn hold_counters() -> impl Sized {
+    COUNTERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn reads_done(verb: &str, ended: u64, overran: u64, by_reset: u64) {
     if ended == 0 && overran == 0 && by_reset == 0 {
         return;
@@ -186,7 +207,20 @@ pub fn push_gate_waits(sink: &spira_otel::metrics::MetricsSink) {
     }
 }
 
-pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64) {
+/// What a request's slow-log line says beyond what the request is counted under.
+#[derive(Default)]
+pub struct Ending<'a> {
+    /// The `content` or `journal` call, which the line's verb carries; counts and metrics do not.
+    pub subcommand: Option<&'a str>,
+    /// The request was abandoned at its deadline, so its time is not how long its work takes.
+    pub cut: bool,
+    /// The innermost store phase still running at the cut.
+    pub open: Option<&'a str>,
+    /// Who held the store's writer at a cut that was waiting for it.
+    pub holder: Option<WriterHold>,
+}
+
+pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, took: Duration, children: u64, ending: Ending) {
     let (verb, caller, task) = (clean(verb), clean(caller), clean(task.unwrap_or("")));
     let over = limits().is_some_and(|l| l.is_over(method, took.as_millis() as u64));
     PROCESS_CHILDREN.fetch_add(children, Ordering::Relaxed);
@@ -200,8 +234,28 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
         t.2 += u64::from(over);
         t.3 += children;
     }
-    if !is_batch_method(method) && !limits().is_some_and(|l| l.waits(method)) {
-        append(took, &verb, &caller, "REQUEST");
+    if is_batch_method(method) || limits().is_some_and(|l| l.waits(method)) {
+        return;
+    }
+    let logged = match ending.subcommand {
+        Some(sub) => format!("{verb}:{}", clean(sub)),
+        None => verb,
+    };
+    if ending.cut {
+        let logged = match ending.open {
+            Some(open) => format!("{logged}@{open}"),
+            None => logged,
+        };
+        let held_by = match ending.holder {
+            _ if ending.open != Some(Phase::WriterWait.name()) => String::new(),
+            Some(h) => format!("\theld_by={}\theld_by_caller={}\theld_ms={}", clean(&h.verb), clean(&h.caller), h.held.as_millis()),
+            None => "\theld_by=-".to_string(),
+        };
+        // The threshold does not apply: the time starts after the deadline's own clock does, so a cut can read under it.
+        let cut = line(crate::db::now_epoch(), &logged, &caller, took, REQUEST_CUT);
+        write_line(&format!("{}{held_by}\n", cut.trim_end_matches('\n')));
+    } else {
+        append(took, &logged, &caller, "REQUEST");
     }
 }
 
@@ -268,6 +322,16 @@ pub struct Latency {
 
 static LATENCY: Mutex<Latency> = Mutex::new(Latency { samples: BTreeMap::new(), red: BTreeSet::new() });
 
+/// The name a request's counts and slow-log lines are filed under: its first word, except where
+/// that would hide which read was slow.
+pub fn measured_of<'a>(verb: &'a str, method: &'a str) -> &'a str {
+    if verb == "ops-view" || method == "work:open-items" {
+        method
+    } else {
+        verb
+    }
+}
+
 /// The method a request is measured under: the verb, and for `work` the lane verb after the
 /// bead id, so a slow brokered tool does not hide behind `work show`; for `ops-view` the view.
 pub fn method_of(argv: &[String]) -> String {
@@ -285,7 +349,7 @@ pub fn method_of(argv: &[String]) -> String {
 /// Brokered batch jobs run a harness tool; they are bounded by their own deadline, not the
 /// store-call ceiling.
 fn is_batch_method(method: &str) -> bool {
-    method.strip_prefix("work:").is_some_and(|v| crate::work::brokers_tool(v) && !crate::work::exec_verb(v) && !crate::work::answered_write(v))
+    method.strip_prefix("work:").is_some_and(|v| crate::work::brokers_tool(v) && !crate::work::exec_verb(v) && !crate::work::held_to_latency_limit(v))
 }
 
 pub fn sample(method: &str, caller: &str, took: Duration) {
@@ -414,34 +478,59 @@ pub fn push_counts(sink: &spira_otel::metrics::MetricsSink, pushed: &mut BTreeMa
 }
 
 type HeldKey = (String, Vec<(String, String)>);
+type Held = Mutex<BTreeMap<HeldKey, spira_otel::metrics::Series>>;
 
-static HELD: Mutex<BTreeMap<HeldKey, spira_otel::metrics::Series>> = Mutex::new(BTreeMap::new());
+#[cfg(not(test))]
+fn held_map() -> &'static Held {
+    static HELD: Held = Mutex::new(BTreeMap::new());
+    &HELD
+}
 
-/// Holds gauges for the metrics thread: a new value for a (name, labels) replaces the old.
-pub fn hold_gauges(series: Vec<spira_otel::metrics::Series>) {
-    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+/// One per test thread: a push empties the map, so a shared one would let tests take each other's gauges.
+#[cfg(test)]
+fn held_map() -> &'static Held {
+    thread_local!(static HELD: &'static Held = Box::leak(Box::default()));
+    HELD.with(|h| *h)
+}
+
+fn hold_in(map: &Held, series: Vec<spira_otel::metrics::Series>) {
+    let mut held = map.lock().unwrap_or_else(|e| e.into_inner());
     for s in series {
         held.insert((s.name.clone(), s.labels.clone()), s);
     }
 }
 
-/// Replaces every held gauge named in `names` with `series`, so a label that has gone away stops
-/// being pushed.
+/// Holds gauges for the metrics thread: a new value for a (name, labels) replaces the old.
+pub fn hold_gauges(series: Vec<spira_otel::metrics::Series>) {
+    hold_in(held_map(), series);
+}
+
+/// Replaces every held gauge named in `names` with `series`, so a label that has gone away is
+/// not pushed.
 pub fn replace_gauges(names: &[&str], series: Vec<spira_otel::metrics::Series>) {
-    HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|(name, _), _| !names.contains(&name.as_str()));
+    held_map().lock().unwrap_or_else(|e| e.into_inner()).retain(|(name, _), _| !names.contains(&name.as_str()));
     hold_gauges(series);
 }
 
 #[cfg(test)]
 pub fn held() -> Vec<spira_otel::metrics::Series> {
-    HELD.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    held_map().lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
 }
 
-/// Pushes every held gauge in one request.
+/// Pushes every held gauge in one request, and forgets each one pushed: a sample re-sent with its
+/// old timestamp makes VictoriaMetrics reset its rollup result cache. The map is not locked during the post.
 pub fn push_held(sink: &spira_otel::metrics::MetricsSink) {
-    let series: Vec<_> = HELD.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
-    if !series.is_empty() {
-        let _ = sink.try_push_series(&series);
+    let map = held_map();
+    let series: Vec<_> = map.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    if series.is_empty() || sink.try_push_series(&series).is_err() {
+        return;
+    }
+    let mut held = map.lock().unwrap_or_else(|e| e.into_inner());
+    for sent in series {
+        let key = (sent.name, sent.labels);
+        if held.get(&key).is_some_and(|now| now.at == sent.at && now.value.to_bits() == sent.value.to_bits()) {
+            held.remove(&key);
+        }
     }
 }
 
@@ -500,6 +589,7 @@ pub mod threads {
 /// Runs `body` on a new thread whose store calls are logged under `verb` and caller `lc-serve`.
 pub fn spawn_background(verb: &'static str, body: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        let _holder = state_store::phases::holder_scoped(verb, SERVER_CALLER);
         set_verb(verb);
         set_caller(SERVER_CALLER);
         body()
@@ -507,7 +597,7 @@ pub fn spawn_background(verb: &'static str, body: impl FnOnce() + Send + 'static
 }
 
 /// The slow-query threshold from the declared `SPIRA_SLOW_QUERY_MS`; a missing or unparsable key is an `Err`, never a default.
-fn threshold_from(declared: Result<String, String>) -> Result<Duration, String> {
+pub(crate) fn threshold_from(declared: Result<String, String>) -> Result<Duration, String> {
     let v = declared?;
     v.trim().parse::<u64>().map(Duration::from_millis).map_err(|_| format!("SPIRA_SLOW_QUERY_MS is not a whole number of milliseconds: {v:?}"))
 }
@@ -620,10 +710,19 @@ fn write_line(l: &str) {
     crate::disk::log_line(&path, l.to_string());
 }
 
+/// Shape of a request answered "cannot tell: deadline" because the deadline passed with its work unfinished.
+pub const REQUEST_CUT: &str = "REQUEST-CUT";
+/// Shape of a hold of the store's writer that reached the threshold.
+pub const WRITER_HOLD: &str = "WRITER-HOLD";
 /// Shape of a request one of whose reads a forced WAL restart waited on until the limit cut it.
 pub const WAL_RESET_ENDED: &str = "WAL-RESET-ENDED";
 /// Shape of a request served while the WAL stood past its line.
 pub const WAL_OVER_LINE: &str = "WAL-OVER-LINE";
+
+/// Logs a hold of the store's writer; the store calls this only for one past its threshold.
+pub fn writer_hold(hold: &WriterHold) {
+    write_line(&line(crate::db::now_epoch(), &clean(&hold.verb), &clean(&hold.caller), hold.held, WRITER_HOLD));
+}
 
 /// One line per request is too many for a WAL that stays over its line.
 const WAL_OVER_LINE_EVERY_S: i64 = 60;
@@ -744,12 +843,22 @@ mod tests {
         assert!(is_batch_method("work:read"));
     }
 
+    #[test_id(tubxbzw)]
+    #[test]
+    fn a_slow_open_items_is_held_to_the_limit_and_named_in_its_own_log_lines() {
+        let argv: Vec<String> = ["work", "-", "open-items", "--repo", "spira"].map(String::from).to_vec();
+        let method = method_of(&argv);
+        assert!(limits(&[]).is_over(&method, 150), "not exempted as a batch job");
+        assert_eq!(measured_of("work", &method), "work:open-items");
+        assert_eq!(measured_of("work", "work:list"), "work");
+    }
+
     #[test_id(tlpkksv)]
     #[test]
     fn calls_over_the_limit_are_counted_by_verb_and_caller() {
-        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(150), 0);
-        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(20), 0);
-        request_done("over-probe-wait", "watch", "over-probe-caller", None, Duration::from_millis(5000), 0);
+        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(150), 0, Ending::default());
+        request_done("over-probe", "over-probe", "over-probe-caller", None, Duration::from_millis(20), 0, Ending::default());
+        request_done("over-probe-wait", "watch", "over-probe-caller", None, Duration::from_millis(5000), 0, Ending::default());
         let c = COUNTERS.lock().unwrap();
         let got = series_since(&c, &BTreeMap::new(), std::time::SystemTime::now());
         let over = |verb: &str| got.iter().find(|s| s.name == "spira_lc_requests_over" && s.labels.contains(&("verb".into(), verb.into())) && s.labels.contains(&("caller".into(), "over-probe-caller".into()))).map(|s| s.value);
@@ -916,10 +1025,10 @@ mod tests {
         let log = d.join("s.log");
         let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
         THRESHOLD_MS.with(|t| t.set(0));
-        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(40), 0);
-        request_done("other-verb", "other-verb", "other", None, Duration::from_millis(7), 0);
-        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(60), 0);
-        request_done("work", "work:read", "probe\tcaller", None, Duration::from_millis(9000), 0);
+        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(40), 0, Ending::default());
+        request_done("other-verb", "other-verb", "other", None, Duration::from_millis(7), 0, Ending::default());
+        request_done("probe-verb", "probe-verb", "probe\tcaller", None, Duration::from_millis(60), 0, Ending::default());
+        request_done("work", "work:read", "probe\tcaller", None, Duration::from_millis(9000), 0, Ending::default());
         let got: String = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("\tprobe-verb\t")).map(|l| format!("{l}\n")).collect();
         assert_eq!(got.lines().count(), 2, "{got}");
         let all = std::fs::read_to_string(&log).unwrap();
@@ -959,8 +1068,8 @@ mod tests {
     #[test_id(t3o0b28)]
     #[test]
     fn children_started_are_pushed_by_verb_caller_and_task_as_the_delta() {
-        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 2);
-        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 1);
+        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 2, Ending::default());
+        request_done("kid-verb", "kid-verb", "kid-caller", None, Duration::from_millis(1), 1, Ending::default());
         let at = std::time::SystemTime::now();
         let c = COUNTERS.lock().unwrap();
         let mine = |series: Vec<spira_otel::metrics::Series>| series.into_iter().filter(|s| s.labels.contains(&("verb".to_string(), "kid-verb".to_string()))).collect::<Vec<_>>();
@@ -1002,7 +1111,7 @@ mod tests {
     #[test]
     fn a_child_a_request_started_moves_the_whole_process_count() {
         let before = PROCESS_CHILDREN.load(Ordering::Relaxed);
-        request_done("whole-verb", "whole-verb", "whole-caller", None, Duration::from_millis(1), 4);
+        request_done("whole-verb", "whole-verb", "whole-caller", None, Duration::from_millis(1), 4, Ending::default());
         assert!(PROCESS_CHILDREN.load(Ordering::Relaxed) >= before + 4);
     }
 
@@ -1197,7 +1306,7 @@ mod tests {
     #[test_id(t4lq1md)]
     #[test]
     fn a_failed_push_keeps_the_delta_for_the_next_period() {
-        request_done("push-probe", "push-probe", "who", Some("t"), Duration::from_millis(3), 0);
+        request_done("push-probe", "push-probe", "who", Some("t"), Duration::from_millis(3), 0, Ending::default());
         let unreachable = spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
         let mut pushed = BTreeMap::new();
         push_counts(&unreachable, &mut pushed);
@@ -1212,5 +1321,84 @@ mod tests {
         let comm = std::fs::read_to_string(format!("{}/comm", system_paths::PROC_SELF)).unwrap();
         assert_eq!(caller_of_pid(std::process::id() as i32), clean(comm.trim()));
         assert_eq!(caller_of_pid(-1), "-");
+    }
+
+    #[test_id(tg859zi)]
+    #[test]
+    fn a_background_thread_holds_the_writer_under_its_own_verb() {
+        let label = std::sync::Arc::new(Mutex::new(None));
+        let seen = label.clone();
+        spawn_background(threads::SETTLE, move || *seen.lock().unwrap() = Some(state_store::phases::holder())).join().unwrap();
+        assert_eq!(label.lock().unwrap().take(), Some((threads::SETTLE.to_string(), SERVER_CALLER.to_string())));
+    }
+
+    fn cut_line(open: Option<&str>, holder: Option<WriterHold>) -> Vec<String> {
+        let dir = testkit::TempDir::new("slow-cut-holder");
+        let log = dir.join("slow.log");
+        let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+        let ending = Ending { subcommand: Some("turn"), cut: true, open, holder };
+        request_done("journal", "journal", "spira-runtime", None, Duration::from_millis(1000), 0, ending);
+        let text = std::fs::read_to_string(&log).unwrap();
+        text.strip_suffix('\n').expect("one ended line").split('\t').skip(1).map(str::to_string).collect()
+    }
+
+    fn a_drain_hold() -> WriterHold {
+        WriterHold { verb: "sqlite-drain".into(), caller: String::new(), held: Duration::from_millis(8123) }
+    }
+
+    #[test_id(tgwnsmt)]
+    #[test]
+    fn a_cut_waiting_for_the_writer_names_its_holder() {
+        assert_eq!(
+            cut_line(Some("writer_wait"), Some(a_drain_hold())),
+            ["journal:turn@writer_wait", "spira-runtime", "1000", "REQUEST-CUT", "held_by=sqlite-drain", "held_by_caller=-", "held_ms=8123"]
+        );
+    }
+
+    #[test_id(tum360s)]
+    #[test]
+    fn a_cut_waiting_for_a_writer_nobody_held_says_so() {
+        assert_eq!(cut_line(Some("writer_wait"), None), ["journal:turn@writer_wait", "spira-runtime", "1000", "REQUEST-CUT", "held_by=-"]);
+    }
+
+    #[test_id(tqb1e83)]
+    #[test]
+    fn a_cut_in_another_phase_names_no_holder() {
+        assert_eq!(cut_line(Some("commit"), Some(a_drain_hold())), ["journal:turn@commit", "spira-runtime", "1000", "REQUEST-CUT"]);
+        assert_eq!(cut_line(None, None), ["journal:turn", "spira-runtime", "1000", "REQUEST-CUT"]);
+    }
+
+    fn sink_to(collector: &spira_otel::fixture::Collector) -> spira_otel::metrics::MetricsSink {
+        spira_otel::metrics::MetricsSink::new(Some(collector.addr()), "test", Duration::from_secs(2))
+    }
+
+    fn gauge(name: &str, value: f64) -> spira_otel::metrics::Series {
+        spira_otel::metrics::Series { name: name.into(), value, labels: vec![], at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1) }
+    }
+
+    #[test_id(t1sjve3)]
+    #[test]
+    fn a_refused_push_keeps_every_series_held_for_the_next() {
+        hold_gauges(vec![gauge("retry_a", 1.0), gauge("retry_b", 2.0)]);
+        push_held(&spira_otel::metrics::MetricsSink::new(None, "test", Duration::from_secs(2)));
+        let names: Vec<_> = held().into_iter().map(|s| s.name).collect();
+        for want in ["retry_a", "retry_b"] {
+            assert!(names.iter().any(|n| n == want), "{want} is not held: {names:?}");
+        }
+        let collector = spira_otel::fixture::Collector::start();
+        push_held(&sink_to(&collector));
+        let body = String::from_utf8_lossy(&collector.posts().first().expect("the held series are posted").body).into_owned();
+        assert!(body.contains("retry_a") && body.contains("retry_b"), "{body:?}");
+    }
+
+    #[test_id(tjx0tn5)]
+    #[test]
+    fn a_value_held_while_its_predecessor_is_posted_stays_held() {
+        hold_gauges(vec![gauge("replaced", 1.0), gauge("unchanged", 1.0)]);
+        let map = held_map();
+        let collector = spira_otel::fixture::Collector::start_then(move |_| hold_in(map, vec![gauge("replaced", 2.0)]));
+        push_held(&sink_to(&collector));
+        let left: Vec<_> = held().into_iter().map(|s| (s.name, s.value)).collect();
+        assert_eq!(left, [("replaced".to_string(), 2.0)]);
     }
 }

@@ -74,7 +74,7 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # "$HERE/lib.sh"` for a name this file shims — acceptance-local.sh, branch-guard.sh,
 # branch-sweep.sh, cadence.sh, citations.sh, deploy.sh, escape-classify.sh,
 # gate-locks.sh, groom-trigger.sh, held.sh, hold.sh, holds.sh,
-# pr-notify.sh, publish-backlog.sh, released-defects.sh,
+# publish-backlog.sh, released-defects.sh,
 # release.sh, tokens.sh, unhold.sh — plus roughly fifty of this directory's own
 # `test-*.sh` suites that exercise a shim (or one of the allow-listed functions) directly
 # as bash, rather than through the crate's own unit tests. Wave 4 does not own any of
@@ -417,6 +417,7 @@ lc_claim_bead() {
     fi
     IFS=$'\t' read -r state version cur_holder _ <<< "$row"
     [ -n "$state" ] || return 2
+    # No fact here: an earlier send by this holder made the row WORKING, and that send owns it.
     [ "$state" = WORKING ] && [ "$cur_holder" = "$holder" ] && return 0
     local persona_json=null
     [ -z "$persona" ] || persona_json="\"$persona\""
@@ -427,7 +428,10 @@ lc_claim_bead() {
         # A refusal is not "not mine" until the row says so: a double-sent claim applies once.
         row="$(lc_bead_row "$id")" || return 2
         IFS=$'\t' read -r state _ cur_holder _ <<< "$row"
-        [ "$state" = WORKING ] && [ "$cur_holder" = "$holder" ] && return 0
+        if [ "$state" = WORKING ] && [ "$cur_holder" = "$holder" ]; then
+            _bump_write_event "$id" claimed "$holder"
+            return 0
+        fi
     fi
     if [ "$rc" -eq 3 ]; then printf '%s\n' "$LC_EVENT_REPLY" >&2; fi
     [ "$rc" -eq 0 ] || return "$rc"

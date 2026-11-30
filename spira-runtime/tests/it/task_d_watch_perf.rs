@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use runtime::taskrig::{effects_runnable, TaskRig};
 use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::d::watch_perf::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use super::published;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 const MIN: u64 = 60_000;
 
 fn config() -> Config {
-    Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, inbox: "q/inbox".into(), metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() }
+    Config { budget_ms: 500, interval_secs: 300, remind_secs: 3600, metrics_endpoint: "127.0.0.1:9".into(), run: "r".into() }
 }
 
 fn timing(name: &str, millis: u64) -> Timing {
@@ -38,17 +39,17 @@ fn rig(seed: u64, world: World) -> TaskRig {
     let mut r = TaskRig::new(seed, WatchPerf::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
-        .double(INBOX_APPEND, |l| Ok(l.into()))
         .double(LOG, |l| Ok(l.into()))
         .double(SLOW_SAMPLE, |l| Ok(l.into()))
-        .double(METRICS, |_| Ok("{}".into()));
+        .double(METRICS, |_| Ok("{}".into()))
+        .double(WATCH_PUBLISH, |l| Ok(l.into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
     r
 }
 
 fn said(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+    r.requested().iter().filter(|q| q.name == LOG).map(|q| q.input.clone()).collect()
 }
 
 fn carry(r: &TaskRig) -> Carry {
@@ -70,19 +71,68 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_five_minute_tick() {
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
 }
 
-/// The contract's silence: the probe, one metrics push and the state Emit, never an inbox line.
-#[test_id(tlt5nuf)]
+fn states(r: &TaskRig) -> usize {
+    r.journaled().iter().filter(|e| e.kind.tag == STATE).count()
+}
+
+fn pushes(r: &TaskRig) -> usize {
+    r.requested().iter().filter(|q| q.name == METRICS).count()
+}
+
+fn rising(world: &World) {
+    world.lock().unwrap().callers.values_mut().for_each(|n| *n += 7);
+}
+
+/// The contract's silence: the probe and one metrics push, with nothing journaled and no row written.
+#[test_id(tx1u23x)]
 #[test]
-fn t2_an_idle_pass_pushes_metrics_and_its_state_and_says_nothing() {
+fn t2_an_idle_pass_pushes_metrics_journals_nothing_and_says_nothing() {
     let mut r = rig(1, Arc::new(Mutex::new(idle())));
-    let (journal, asked) = (r.journaled().len(), r.requested().len());
+    let (journal, rows, asked) = (r.journaled().len(), r.journal.state(), r.requested().len());
     r.advance(CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
     let names: Vec<&str> = r.requested()[asked..].iter().map(|q| q.name.as_str()).collect();
     assert_eq!(names, [OBSERVE, METRICS]);
-    let tags: Vec<String> = r.journaled()[journal..].iter().map(|e| e.kind.tag.clone()).filter(|t| t == STATE).collect();
-    assert_eq!(tags, [STATE]);
+    assert_eq!(r.journaled()[journal..], []);
+    assert_eq!(r.journal.state(), rows);
     assert!(said(&r).is_empty());
+}
+
+#[test_id(tuzc7cq)]
+#[test]
+fn twelve_idle_passes_with_rising_caller_counts_journal_no_state_after_the_first_and_each_pushes_metrics() {
+    let world = Arc::new(Mutex::new(idle()));
+    let mut r = rig(1, world.clone());
+    let (after_first, rows) = (states(&r), r.journal.state());
+    for pass in 2..=12 {
+        rising(&world);
+        r.advance(CADENCE_MS).unwrap();
+        assert_eq!(pushes(&r), pass, "every pass pushes");
+    }
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(states(&r), after_first);
+    assert_eq!(r.journal.state(), rows);
+}
+
+/// The callers are rated against the sample of the pass before, which only memory holds.
+#[test_id(tanffy3)]
+#[test]
+fn a_pass_that_opens_an_alarm_journals_its_state_once_and_a_held_one_journals_none() {
+    let world = Arc::new(Mutex::new(idle()));
+    let mut r = rig(1, world.clone());
+    rising(&world);
+    r.advance(CADENCE_MS).unwrap();
+    let before = states(&r);
+    let callers = world.lock().unwrap().callers.clone();
+    *world.lock().unwrap() = Snapshot { callers, ..slow("lc-list", 900) };
+    rising(&world);
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(said(&r), ["PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: concierge=1.4/min, sentinel=1.4/min"]);
+    assert_eq!(states(&r), before + 1);
+    rising(&world);
+    r.advance(CADENCE_MS).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!((said(&r).len(), states(&r)), (1, before + 1));
 }
 
 #[test_id(tmoovo8)]
@@ -113,18 +163,77 @@ fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {
     assert_eq!(effects_runnable(EFFECTS, &real, &sim), Ok(()));
 }
 
-/// `perf-watch/src/lib.rs` `alarms` and `inbox_line` on the same timings.
+/// `perf-watch/src/lib.rs` `alarms` on the same timings.
 #[test_id(t2e3szg)]
 #[test]
 fn t5_the_lines_are_the_ones_perf_watch_wrote() {
     let r = rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
-    assert_eq!(said(&r), ["1970-01-01T00:00:00Z [watch:perf-watch] PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: unknown"]);
+    assert_eq!(said(&r), ["PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: unknown"]);
     let mut unrunnable = idle();
     unrunnable.timings[1].error = Some("exit status: 1".into());
     let r = rig(1, Arc::new(Mutex::new(unrunnable)));
-    assert_eq!(said(&r), ["1970-01-01T00:00:00Z [watch:perf-watch] PERF UNRUNNABLE lc-show: exit status: 1 (after 40ms; phases unreported)"]);
+    assert_eq!(said(&r), ["PERF UNRUNNABLE lc-show: exit status: 1 (after 40ms; phases unreported)"]);
     let logged: Vec<&str> = r.requested().iter().filter(|q| q.name == LOG).map(|q| q.input.as_str()).collect();
     assert_eq!(logged, ["PERF UNRUNNABLE lc-show: exit status: 1 (after 40ms; phases unreported)"], "the log carries the bare alarm");
+}
+
+#[test_id(td41rgu)]
+#[test]
+fn a_slow_probe_held_across_three_passes_is_set_once_and_cleared_once_and_probes_are_distinct_subjects() {
+    let mut two = slow("lc-list", 900);
+    two.timings.iter_mut().filter(|t| t.name == "lc-show").for_each(|t| *t = timing("lc-show", 700));
+    let world = Arc::new(Mutex::new(two));
+    let mut r = rig(1, world.clone());
+    for millis in [950, 990] {
+        world.lock().unwrap().timings[0] = timing("lc-list", millis);
+        r.advance(CADENCE_MS).unwrap();
+    }
+    let held = published(&r);
+    let [set] = held.as_slice() else { panic!("one set: {held:?}") };
+    assert_eq!((set.prefix.clone(), set.set.keys().map(String::as_str).collect::<Vec<_>>(), set.clear.len()), (format!("watch/{ROW}"), vec!["lc-list", "lc-show"], 0));
+    assert_eq!(set.set["lc-list"].text, "PERF SLOW lc-list 900ms (limit 500ms) phases unreported; top callers: unknown");
+    assert_eq!(set.set["lc-list"].level, "P2");
+
+    *world.lock().unwrap() = slow("lc-show", 700);
+    r.advance(CADENCE_MS).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    let all = published(&r);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!((all[1].set.len(), all[1].clear.clone()), (0, vec!["lc-list".to_string()]));
+    acc::assert_healthy(&r, STREAM);
+}
+
+#[test_id(tzrq160)]
+#[test]
+fn a_reminder_says_the_value_again_and_keeps_when_the_alarm_began() {
+    let world = Arc::new(Mutex::new(slow("lc-list", 900)));
+    let mut r = rig(1, world.clone());
+    *world.lock().unwrap() = slow("lc-list", 950);
+    r.advance(61 * MIN).unwrap();
+    let held = published(&r);
+    assert_eq!(held.len(), 2, "{held:?}");
+    let again = &held[1].set["lc-list"];
+    assert!(again.text.contains("950ms"), "{again:?}");
+    assert_eq!(again.since, held[0].set["lc-list"].since);
+}
+
+/// A cut probe measured nothing, so it is no recovery: the first cut says nothing at all.
+#[test_id(ti2smw1)]
+#[test]
+fn a_slow_probe_that_is_then_cut_stays_held_from_when_it_began() {
+    let world = Arc::new(Mutex::new(slow("lc-list", 900)));
+    let mut r = rig(1, world.clone());
+    let mut cut = idle();
+    cut.timings[0] = Timing { error: Some("deadline".into()), timed_out_ms: Some(5000), ..timing("lc-list", 5000) };
+    *world.lock().unwrap() = cut;
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(published(&r).len(), 1, "the first cut clears nothing and sets nothing");
+    r.advance(CADENCE_MS).unwrap();
+    let held = published(&r);
+    assert!(held.iter().all(|c| c.clear.is_empty()), "{held:?}");
+    let [first, second] = held.as_slice() else { panic!("the second cut changes the text: {held:?}") };
+    assert!(second.set["lc-list"].text.starts_with("PERF TIMEOUT lc-list"), "{second:?}");
+    assert_eq!(second.set["lc-list"].since, first.set["lc-list"].since);
 }
 
 fn standing_alarm() -> TaskRig {
@@ -144,5 +253,52 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(tiu14cq)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(standing_alarm, || WatchPerf::new(config()).registration(), STREAM, WatchPerf::boot().2);
+    // One pass, which opened the alarm: the store holds all that memory does. A later quiet pass
+    // would be remembered only, and the restarted runtime rightly runs it again.
+    let opened = || rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(opened, || WatchPerf::new(config()).registration(), STREAM, WatchPerf::boot().2);
+}
+
+#[test_id(txo61vr)]
+#[test]
+fn a_restart_with_a_standing_alarm_does_not_print_it_again_before_the_remind_window() {
+    let mut r = standing_alarm();
+    let journaled = states(&r);
+    r.reopen(WatchPerf::new(config()).registration()).unwrap();
+    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.advance(50 * MIN).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!((said(&r).len(), states(&r)), (1, journaled));
+    r.advance(11 * MIN).unwrap();
+    assert_eq!(said(&r).len(), 2, "the restarted runtime still reminds once the window has passed");
+}
+
+/// A reminder in the same words moves only when the alarm was printed.
+#[test_id(t41dl20)]
+#[test]
+fn a_restart_after_a_reminder_does_not_remind_again_inside_the_new_window() {
+    let mut r = rig(1, Arc::new(Mutex::new(slow("lc-list", 900))));
+    r.advance(60 * MIN).unwrap();
+    assert_eq!((said(&r).len(), states(&r)), (2, 2), "opened and reminded, each journaled once");
+    r.reopen(WatchPerf::new(config()).registration()).unwrap();
+    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    r.advance(50 * MIN).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(said(&r).len(), 2);
+}
+
+#[test_id(trar5px)]
+#[test]
+fn a_probe_cut_before_and_after_a_restart_is_paged_on_the_first_pass_after_it() {
+    let world = Arc::new(Mutex::new(idle()));
+    let mut r = rig(1, world.clone());
+    world.lock().unwrap().timings[0] = Timing { error: Some("deadline".into()), timed_out_ms: Some(5000), ..timing("lc-list", 5000) };
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!((said(&r).len(), states(&r)), (0, 1), "the first cut pages nothing and is journaled");
+    r.reopen(WatchPerf::new(config()).registration()).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    r.tick(STREAM, WatchPerf::boot().2).unwrap();
+    acc::assert_healthy(&r, STREAM);
+    let lines = said(&r);
+    assert!(matches!(lines.as_slice(), [l] if l.starts_with("PERF TIMEOUT lc-list")), "{lines:?}");
 }

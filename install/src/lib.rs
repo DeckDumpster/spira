@@ -19,6 +19,7 @@ pub mod bootstrap;
 pub mod broker;
 pub mod checkout_drift;
 pub mod checks;
+pub mod claude_channel;
 pub mod decide;
 pub mod ensure;
 pub mod guards;

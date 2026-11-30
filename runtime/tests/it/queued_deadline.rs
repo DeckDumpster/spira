@@ -100,7 +100,7 @@ fn started(r: &Host, name: &str) -> bool {
     r.started.lock().unwrap().contains_key(name)
 }
 
-async fn until(what: &str, f: impl Fn() -> bool) {
+pub(crate) async fn until(what: &str, f: impl Fn() -> bool) {
     for _ in 0..3000 {
         if f() {
             return;
@@ -264,6 +264,9 @@ impl Journal for SlowJournal {
     }
     fn poisoned(&self, stream: &StreamKey) -> runtime::Result<Option<Poison>> {
         self.inner.poisoned(stream)
+    }
+    fn poisoned_all(&self) -> runtime::Result<Vec<Poison>> {
+        self.inner.poisoned_all()
     }
     fn history(&self) -> Vec<Event> {
         self.inner.history()

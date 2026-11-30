@@ -35,15 +35,15 @@
 //!
 //! Two steps, both pure:
 //!
-//! 1. `decide(&Snapshot) -> Vec<Check{id, cmd}>` — one check per ask; plus one inbox line per
-//!    mislabelled epic **only when the set changes** (carried `mislabelled_seen`), replacing
-//!    the every-15-min `MISLABELLED` stdout (`verify-asks.sh:124-142`).
+//! 1. `decide(&Snapshot) -> Vec<Check{id, cmd}>` — one check per ask; each mislabelled epic is a
+//!    condition on the topic, replacing the every-15-min `MISLABELLED` stdout
+//!    (`verify-asks.sh:124-142`).
 //! 2. On a check's outcome: `rc == 0` → `Close{id, reason: "Verified already done — its own
 //!    VERIFY check now passes: <cmd> → exit 0. Evidence: <first 400 bytes>"}`
 //!    (`verify-asks.sh:59-68`); then for each work bead not terminal (`LANDED|SUPERSEDED|
 //!    DROPPED|DONE`, `:79`) a `Withdraw{work, actor: claude}` (`:75-87`). `rc != 0` → nothing.
 //!
-//! Carried state: `mislabelled_seen`.
+//! A `close` or `withdraw` lost at a restart is asked again as it was.
 //!
 //! ## Act
 //!
@@ -52,15 +52,19 @@
 //! | `asks.verify.check` | host | 120 s (`SPIRA_VERIFY_TIMEOUT`, `:59`) | `<ask id>/<hash(cmd)>/<tick>` | an empty command; it is read-only by convention only (`:24-26`) — a child `bash -c`, the one fork that stays |
 //! | `asks.verify.close` | store | 15 s | `<ask id>/close` | an already-closed ask (lifecycle exit is quiet); actor fixed `claude` (`:67`) |
 //! | `asks.verify.withdraw` | store | 15 s | `<work id>/withdraw/<ask id>` | terminal work bead; exit 1/3 quiet, other exit → warning line (`:81-85`) |
-//! | `asks.verify.note` | host | 10 s | `mislabelled/<sorted ids hash>` | unchanged set; becomes `inbox.append` |
 //!
 //! `check` runs under the S3 `host` class cap; a 120 s check must not hold a `store` permit.
+//!
+//! ## Topics
+//!
+//! A `MISLABELLED` line is a condition, retained on `watch/asks.verify/<id>` while the epic
+//! carries the ask label.
 //!
 //! ## Silence
 //!
 //! An idle tick (no ask carries VERIFY, or every check fails, and the mislabelled set is
 //! unchanged) emits the observe probe and the check effects' outcomes only — no journaled
-//! `Emit`, no inbox line. Today it prints a summary and the `(none yet …)` hint every pass
+//! `Emit`. Today it prints a summary and the `(none yet …)` hint every pass
 //! (`verify-asks.sh:144-145`); dropped. Open question: a check per ask per tick is itself
 //! traffic — `check` outcomes should be `Probe`-class (unjournaled) when `rc != 0`.
 //!
@@ -88,6 +92,8 @@ use runtime::event::{fnv1a, EventKindTag};
 use serde::{Deserialize, Serialize};
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+use crate::watch_topics::Watched;
+use crate::watchers::WATCH_PUBLISH;
 
 pub const NAME: &str = "asks.verify";
 pub const STREAM: &str = "task.asks.verify";
@@ -98,8 +104,7 @@ pub const OBSERVE: &str = "asks.verify.observe";
 pub const CHECK: &str = "asks.verify.check";
 pub const CLOSE: &str = "asks.verify.close";
 pub const WITHDRAW: &str = "asks.verify.withdraw";
-pub const NOTE: &str = "asks.verify.note";
-pub const EFFECTS: &[&str] = &[OBSERVE, CHECK, CLOSE, WITHDRAW, NOTE];
+pub const EFFECTS: &[&str] = &[OBSERVE, CHECK, CLOSE, WITHDRAW, WATCH_PUBLISH];
 
 /// Work-bead states a withdraw skips.
 pub const TERMINAL: &[&str] = &["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
@@ -163,11 +168,11 @@ pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub mislabelled_seen: BTreeSet<String>,
     pub asks: BTreeMap<String, Phase>,
     /// Each ask in flight as last observed: its command (the close reason quotes it) and the
     /// work beads, already filtered to the non-terminal ones, a satisfied close withdraws.
     pub checks: BTreeMap<String, Ask>,
+    pub watch: Watched,
 }
 
 pub struct AsksVerify {
@@ -210,6 +215,10 @@ pub fn close_reason(cmd: &str, output: &str) -> String {
     format!("Verified already done — its own VERIFY check now passes: {cmd} → exit 0. Evidence: {}", &output[..end])
 }
 
+fn mislabelled_line((id, kind, title): &(String, String, String)) -> String {
+    format!("MISLABELLED {id} ({kind}) — {title}: an {kind} cannot be answered; strip the ask label or write the question")
+}
+
 /// One check per ask; on `rc == 0` a close then a withdraw per non-terminal work bead. The
 /// check is a probe (an `rc != 0` is the common answer and journals nothing); an ask that
 /// stays open re-checks each tick without a state change.
@@ -220,15 +229,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     match input {
         Input::Fire => {}
         Input::Observed(s) => {
-            let seen: BTreeSet<String> = s.mislabelled.iter().map(|m| m.0.clone()).collect();
-            if seen != carry.mislabelled_seen {
-                let fresh: Vec<String> = s.mislabelled.iter().filter(|m| !carry.mislabelled_seen.contains(&m.0)).map(|(id, kind, title)| format!("MISLABELLED {id} ({kind}) — {title}: an {kind} cannot be answered; strip the ask label or write the question")).collect();
-                if !fresh.is_empty() {
-                    let note = Job { reason: fresh.join("\n"), ..Job::default() };
-                    acts.push(act(NOTE, format!("mislabelled/{:016x}", fnv1a(&note.reason)), &note, 10_000, false));
-                }
-                next.mislabelled_seen = seen;
-            }
+            let held = s.mislabelled.iter().map(|m| carry.watch.kept(&m.0, &m.0, || mislabelled_line(m))).collect();
+            acts.extend(next.watch.pass(NAME, held, now_ms).map(Act::from));
             let present: BTreeSet<&str> = s.asks.iter().map(|a| a.id.as_str()).collect();
             next.asks.retain(|id, p| present.contains(id.as_str()) || matches!(p, Phase::Satisfied | Phase::Closed));
             next.checks.retain(|id, _| next.asks.contains_key(id) || present.contains(id.as_str()));
@@ -290,8 +292,10 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             next.asks.remove(&id);
             next.checks.remove(&id);
         }
-        Input::Outcome { effect, .. } if effect == NOTE || effect == OBSERVE => {}
+        Input::Outcome { effect, .. } if effect == OBSERVE => {}
         Input::Outcome { effect, .. } => return Err(format!("{NAME}: no outcome of {effect} is expected")),
+        Input::Lost(a) if [CLOSE, WITHDRAW].contains(&a.name.as_str()) => acts.push(a.clone()),
+        Input::Lost(_) => {}
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     }
     Ok((next, acts))
@@ -346,6 +350,25 @@ pub fn observe_on(lc: &spira_store::lc_call::LcClient, label: &str) -> Result<St
     serde_json::to_string(&Snapshot { asks, mislabelled, work_states }).map_err(|e| e.to_string())
 }
 
+/// The runner of [`CLOSE`]. A close lost at a restart is asked again though it may have run,
+/// so a refused close of an ask whose bead reads closed is success.
+fn close(lc: &spira_store::lc_call::LcClient, j: &Job) -> Result<String, String> {
+    let r = lc.call_stdin(&["close", j.id.as_str(), "--reason-file", "-", "--actor", "claude"], &j.reason).map_err(|why| format!("{}: {why}", j.id))?;
+    if r.code == 0 || shows_closed(lc, &j.id) {
+        Ok(j.id.clone())
+    } else {
+        Err(format!("{}: close exited {}: {}", j.id, r.code, r.why()))
+    }
+}
+
+/// `content show`, not `show`: an ask has no lifecycle row.
+fn shows_closed(lc: &spira_store::lc_call::LcClient, id: &str) -> bool {
+    let Ok(text) = lc.answer(&["content", "show", id, "--json"]) else { return false };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let row = doc.as_array().and_then(|a| a.first()).unwrap_or(&doc);
+    spira_config::nonwork::row_closed(spira_config::nonwork::Kind::Ask, row)
+}
+
 /// Every act's runner, by `spec.name`. The check is the one child that stays: the operator's
 /// `bash -c <cmd>`, bounded, through `runtime::ports::Proc`.
 pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, String> {
@@ -363,14 +386,7 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
             };
             serde_json::to_string(&CheckOutcome { id: j.id, rc, output }).map_err(|e| e.to_string())
         }
-        CLOSE => {
-            let r = super::lc(e).call_stdin(&["close", j.id.as_str(), "--reason-file", "-", "--actor", "claude"], &j.reason).map_err(|why| format!("{}: {why}", j.id))?;
-            if r.code == 0 {
-                Ok(j.id)
-            } else {
-                Err(format!("{}: close exited {}: {}", j.id, r.code, r.why()))
-            }
-        }
+        CLOSE => close(&super::lc(e), &j),
         WITHDRAW => {
             let client = super::lc(e);
             let lc = mail::lc::Routed { client: Ok(&client), unserved: &mail::lc::LcProgram };
@@ -379,17 +395,11 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
                 Some(w) => Err(format!("{}/{}: {w}", j.id, j.work)),
             }
         }
-        NOTE => {
-            for line in j.reason.lines() {
-                e.world.inbox_append(line)?;
-            }
-            Ok("noted".into())
-        }
         other => Err(format!("{NAME}: no runner for {other}")),
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("mislabelled_seen"), runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 super::hosted!(AsksVerify);
 
@@ -489,5 +499,56 @@ mod tests {
         let snap: Snapshot = serde_json::from_str(&observe_on(&LcClient::over(store.clone(), true), "needs-x").unwrap()).unwrap();
         assert_eq!(snap.asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["sp-open"]);
         assert!(store.requests().iter().all(|r| !spira_store::lc_call::reads_whole_history(r)), "{:?}", store.requests());
+    }
+
+    #[test_id(tfv3dap)]
+    #[test]
+    fn a_labelled_epic_publishes_the_condition_on_its_topic() {
+        let snap = Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())], ..Snapshot::default() };
+        let (_, acts) = decide(&cfg(), &Carry::default(), &Input::Observed(snap), 0).unwrap();
+        let published: Vec<crate::watch_topics::Change> = acts.iter().filter(|a| a.name == WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+        let [change] = &published[..] else { panic!("one publish: {acts:?}") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["sp-e"]));
+        assert!(change.set["sp-e"].text.starts_with("MISLABELLED sp-e (epic)"), "{change:?}");
+    }
+
+    #[test_id(txrqp5s)]
+    #[test]
+    fn the_next_tick_asks_the_observe_with_what_is_held() {
+        let snap = Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())], ..Snapshot::default() };
+        let world = serde_json::to_string(&snap).unwrap();
+        let mut rig = crate::tasks::b::kit::testing::rig::<AsksVerify>(1, &[(CADENCE_KEY, "60")], &world);
+        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
+        let held = crate::watch_topics::asked(&rig)[0].set.clone();
+        rig.tick(STREAM, runtime::EventKind::new(TICK, "")).unwrap();
+        let asked = rig.requested().iter().rfind(|q| q.name == OBSERVE).map(|q| q.input.clone());
+        assert_eq!(asked, Some(crate::watch_topics::carried(NAME, &held)));
+    }
+
+    /// The content fake, with `close` refused.
+    struct RefusedClose(fake::Content);
+
+    impl spira_store::lc_call::Transport for RefusedClose {
+        fn exchange(&self, argv: &[String], stdin: Option<&str>, deadline: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+            if argv.first().is_some_and(|a| a == "close") {
+                return Ok(spira_store::lc_call::Reply { code: 3, out: String::new(), err: "refused\n".into(), read_ended: false });
+            }
+            self.0.exchange(argv, stdin, deadline)
+        }
+    }
+
+    // covers: UC-operator-channel-26
+    #[test_id(t0x96b3)]
+    #[test]
+    fn a_refused_close_succeeds_only_when_the_ask_shows_closed() {
+        for (status, closed) in [("closed", true), ("open", false)] {
+            let lc = LcClient::over(Arc::new(RefusedClose(fake::Content::new(vec![ask("sp-a", status)]))), true);
+            let got = close(&lc, &Job { id: "sp-a".into(), reason: "r".into(), ..Job::default() });
+            if closed {
+                assert_eq!(got, Ok("sp-a".into()));
+            } else {
+                assert_eq!(got, Err("sp-a: close exited 3: refused".into()));
+            }
+        }
     }
 }

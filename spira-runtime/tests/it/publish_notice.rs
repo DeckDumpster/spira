@@ -1,4 +1,4 @@
-//! A publish PR's opened, red, merged or closed line reaches the Concierge inbox when the scheduler
+//! A publish PR's opened, red, merged or closed state is published when the scheduler
 //! observes it, not at `pr-notify`'s own poll — through the real engine and host, with that poll
 //! set to half an hour.
 
@@ -9,13 +9,12 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
 use serde_json::{json, Value};
 use spira_runtime::tasks::a::{publish, queue_step};
-use spira_runtime::watchers::{pr_notify, INBOX_APPEND};
+use spira_runtime::watchers::pr_notify;
 use spira_runtime::{open_engine, tasks, BOOT_STAGGER_MS};
 
 const NOW: u64 = 1_794_294_300_000;
 const TWO_MIN: u64 = 120_000;
 const HEAD: &str = "abcdef0123456789";
-const TITLE: &str = "publish: abcdef012345 for spira";
 
 #[derive(Clone, Debug)]
 struct Ask {
@@ -102,8 +101,13 @@ fn run(script: Script, until: u64) -> Vec<Ask> {
     asked
 }
 
+/// Each `pr/spira/<n>` state published, as `<STATE> #<n>`.
 fn lines(asked: &[Ask]) -> Vec<(String, u64)> {
-    asked.iter().filter(|a| a.name == INBOX_APPEND && a.input.contains("[watch:pr-notify]")).map(|a| (a.input.split("[watch:pr-notify] ").nth(1).unwrap_or_default().to_string(), a.at)).collect()
+    asked
+        .iter()
+        .filter(|a| a.name == pr_notify::PUBLISH)
+        .flat_map(|a| serde_json::from_str::<pr_notify::Topics>(&a.input).unwrap().into_iter().map(|(topic, v)| (format!("{} #{}", v["state"].as_str().unwrap(), topic.rsplit('/').next().unwrap()), a.at)))
+        .collect()
 }
 
 fn first_at(asked: &[Ask], name: &str) -> u64 {
@@ -117,12 +121,12 @@ fn said_by(asked: &[Ask], prefix: &str, observed: &str) -> Vec<u64> {
 
 #[test_id(tcee24c)]
 #[test]
-fn a_red_publish_check_is_in_the_inbox_within_two_minutes_and_once_while_it_stays() {
+fn a_red_publish_check_is_published_within_two_minutes_and_once_while_it_stays() {
     let script: Script = Arc::new(|name, _, _| (name == queue_step::OBSERVE).then(|| queue_snapshot(1301, "red", "build,lint")));
     let asked = run(script, 3 * queue_step::CADENCE_MS + 30_000);
     assert!(asked.iter().filter(|a| a.name == queue_step::OBSERVE).count() >= 3, "red must stand across three ticks");
     let said = lines(&asked);
-    assert_eq!(said.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), [format!("FAIL RED #1301 {TITLE} [spira]: build,lint")]);
+    assert_eq!(said.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["FAIL RED #1301"]);
     assert!(said_by(&asked, "FAIL RED", queue_step::OBSERVE)[0] <= TWO_MIN);
 }
 
@@ -136,7 +140,7 @@ fn publish_notice(script: impl Fn(&str, u64, &[Ask]) -> Option<String> + Send + 
 
 #[test_id(t2ul38j)]
 #[test]
-fn a_created_publish_pr_is_opened_in_the_inbox_within_two_minutes() {
+fn a_created_publish_pr_is_published_opened_within_two_minutes() {
     let at = publish_notice(
         |name, now, asked| {
             if name != publish::OBSERVE {
@@ -144,14 +148,14 @@ fn a_created_publish_pr_is_opened_in_the_inbox_within_two_minutes() {
             }
             Some(if ran(asked, publish::PR_CREATE) { publish_snapshot(Some((1301, HEAD)), open_pr("pending", false), "OPEN", HEAD, "f0", now) } else { publish_snapshot(None, json!("unknown"), "", HEAD, "f0", now) })
         },
-        &format!("OPENED #1301 {TITLE}"),
+        "OPENED #1301",
     );
     assert!(at[0] <= TWO_MIN);
 }
 
 #[test_id(taqn3pz)]
 #[test]
-fn a_superseded_publish_pr_is_closed_in_the_inbox_under_its_own_title() {
+fn a_superseded_publish_pr_is_published_closed() {
     let at = publish_notice(
         |name, now, asked| {
             if name != publish::OBSERVE {
@@ -159,14 +163,14 @@ fn a_superseded_publish_pr_is_closed_in_the_inbox_under_its_own_title() {
             }
             Some(if ran(asked, publish::PR_CLOSE) { publish_snapshot(None, json!("unknown"), "", "h2", "h2", now) } else { publish_snapshot(Some((1302, HEAD)), open_pr("red", true), "OPEN", "h2", "f0", now) })
         },
-        &format!("CLOSED #1302 {TITLE}"),
+        "CLOSED #1302",
     );
     assert!(at[0] <= TWO_MIN);
 }
 
 #[test_id(tv3kqkq)]
 #[test]
-fn a_settled_publish_pr_is_merged_in_the_inbox_within_two_minutes() {
+fn a_settled_publish_pr_is_published_merged_within_two_minutes() {
     let at = publish_notice(
         |name, now, asked| match name {
             publish::OBSERVE if ran(asked, publish::SETTLE) => Some(publish_snapshot(None, json!("unknown"), "", HEAD, HEAD, now)),
@@ -174,7 +178,7 @@ fn a_settled_publish_pr_is_merged_in_the_inbox_within_two_minutes() {
             publish::SETTLE => Some(json!({ "settled": true, "why": "" }).to_string()),
             _ => None,
         },
-        &format!("MERGED #1304 {TITLE}"),
+        "MERGED #1304",
     );
     assert!(at[0] <= TWO_MIN);
 }
@@ -194,11 +198,11 @@ fn a_settle_that_waited_says_nothing() {
 
 #[test_id(tag9nms)]
 #[test]
-fn a_publish_pr_the_forge_shows_gone_is_said_in_the_state_it_went() {
+fn a_publish_pr_the_forge_shows_gone_is_published_in_the_state_it_went() {
     for (word, line) in [("MERGED", "MERGED"), ("CLOSED", "CLOSED")] {
         let at = publish_notice(
             move |name, now, asked| (name == publish::OBSERVE).then(|| if ran(asked, publish::RETIRE) { publish_snapshot(None, json!("unknown"), "", HEAD, HEAD, now) } else { publish_snapshot(Some((1305, HEAD)), json!("gone"), word, HEAD, HEAD, now) }),
-            &format!("{line} #1305 {TITLE}"),
+            &format!("{line} #1305"),
         );
         assert!(at[0] <= TWO_MIN, "{word}");
     }
@@ -211,41 +215,39 @@ fn poll_script(settles: bool) -> Script {
         publish::SETTLE => Some(json!({ "settled": true, "why": "" }).to_string()),
         pr_notify::OBSERVE => {
             let n = asked.iter().filter(|a| a.name == pr_notify::OBSERVE).count();
-            let open = |v: Vec<Value>| Some(json!({ "repos": [["spira", { "open": v, "finals": {}, "runs": {}, "strays": null }]] }).to_string());
+            let open = |v: Vec<Value>| Some(json!({ "repos": [["spira", { "open": v, "finals": {}, "runs": {} }]] }).to_string());
             if n == 1 {
                 open(vec![json!({ "number": 1304, "status": "pending", "title": "held title", "fail": "" })])
             } else {
-                Some(json!({ "repos": [["spira", { "open": [], "finals": { "1304": { "state": "MERGED", "sha": "0123456789abcdef", "beads": [] } }, "runs": {}, "strays": null }]] }).to_string())
+                Some(json!({ "repos": [["spira", { "open": [], "finals": { "1304": { "state": "MERGED", "sha": "0123456789abcdef", "beads": [] } }, "runs": {} }]] }).to_string())
             }
         }
         _ => None,
     })
 }
 
-#[test_id(taj0t6b)]
+#[test_id(txxcc85)]
 #[test]
-fn the_later_poll_repeats_no_line_still_mails_the_merge_and_asks_what_it_asked() {
+fn a_merge_is_published_at_the_event_and_the_later_poll_mails_no_merge_and_asks_what_it_asked() {
     let until = 70 * 60_000;
     let with = run(poll_script(true), until);
     let without = run(poll_script(false), until);
 
     let owned: Vec<&str> = tasks::all().filter(|t| BOOTED.contains(&(t.boot)().0)).flat_map(|t| t.effects.iter().copied()).collect();
     for asked in [&with, &without] {
-        let strangers: Vec<&str> = asked.iter().map(|a| a.name.as_str()).filter(|n| ![INBOX_APPEND, pr_notify::OPERATOR_NOTE].contains(n) && !owned.contains(n)).collect();
+        let strangers: Vec<&str> = asked.iter().map(|a| a.name.as_str()).filter(|n| ![pr_notify::PUBLISH, pr_notify::OPERATOR_NOTE].contains(n) && !owned.contains(n)).collect();
         assert_eq!(strangers, Vec::<&str>::new(), "only the three tasks run");
         assert!(asked.len() < 200, "{} asks", asked.len());
     }
 
     let merged = lines(&with).into_iter().filter(|(l, _)| l.starts_with("MERGED #1304")).collect::<Vec<_>>();
-    assert_eq!(merged.len(), 1, "{:?}", lines(&with));
-    assert!(merged[0].0.contains("held title"), "{}", merged[0].0);
     assert!(merged[0].1 < NOW + 30 * 60_000, "said at the event, not at the poll");
     let late = lines(&without).into_iter().filter(|(l, _)| l.starts_with("MERGED #1304")).collect::<Vec<_>>();
-    assert_eq!(late.len(), 1, "the poll alone says it once, late");
+    assert_eq!(late.len(), 1, "the poll alone publishes it once, late");
     assert!(late[0].1 >= NOW + 30 * 60_000);
 
-    let notes = |a: &[Ask]| a.iter().filter(|x| x.name == pr_notify::OPERATOR_NOTE && x.input.contains("MERGED #1304")).count();
-    assert_eq!((notes(&with), notes(&without)), (1, 1));
+    let notes = |a: &[Ask]| a.iter().filter(|x| x.name == pr_notify::OPERATOR_NOTE).count();
+    assert_eq!((notes(&with), notes(&without)), (0, 0));
     let observes = |a: &[Ask]| a.iter().filter(|x| x.name == pr_notify::OBSERVE).map(|x| serde_json::from_str::<pr_notify::Carry>(&x.input).unwrap().repos.get("spira").map(|r| r.prs.keys().copied().collect::<Vec<_>>())).collect::<Vec<_>>();
     assert_eq!(observes(&with), observes(&without));
 }

@@ -5,13 +5,16 @@
 extern crate spira_test_id;
 pub mod broker;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::ops::Deref;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 /// A fresh scratch directory under the system temp dir, removed with everything under it
 /// when dropped — including when a failing test unwinds. The only way test code in this
@@ -62,6 +65,47 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().expect("spawn git");
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// What a git read did to `repo`'s index while `file`'s cached stat data was stale.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IndexTouch {
+    pub took_lock: bool,
+    pub rewrote_index: bool,
+}
+
+/// Moves tracked `file`'s mtime back, so the index's stat data for it is stale, then runs `read`.
+/// The lock is seen through inotify, so one created and removed within `read` still counts.
+pub fn index_touch_by(repo: &Path, file: &str, read: impl FnOnce()) -> IndexTouch {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let f = std::fs::File::options().write(true).open(repo.join(file)).expect("open the file to age");
+    let aged = f.metadata().and_then(|m| m.modified()).expect("mtime") - std::time::Duration::from_secs(3600);
+    f.set_modified(aged).expect("age the file");
+    let index = repo.join(".git/index");
+    let state = || (std::fs::metadata(&index).expect("stat index").ino(), std::fs::read(&index).expect("read index"));
+    let before = state();
+    let dir = std::ffi::CString::new(repo.join(".git").as_os_str().as_bytes()).expect("path");
+    // SAFETY: the fd is checked, then owned by `events`; `dir` is NUL-terminated and outlives the call.
+    let mut events = unsafe {
+        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+        assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+        std::fs::File::from_raw_fd(fd)
+    };
+    let added = unsafe { libc::inotify_add_watch(events.as_raw_fd(), dir.as_ptr(), libc::IN_CREATE) };
+    assert!(added >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+    read();
+    let mut took_lock = false;
+    let mut buf = [0u8; 4096];
+    loop {
+        match events.read(&mut buf) {
+            Ok(n) => took_lock |= buf[..n].windows(11).any(|w| w == b"index.lock\0"),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("inotify read: {e}"),
+        }
+    }
+    IndexTouch { took_lock, rewrote_index: state() != before }
 }
 
 /// A repo where `main` declares `f merge=union` and holds one side's edit of `f`, `b` holds
@@ -222,6 +266,7 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 thread_local! {
     static ENV_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ENV_READ_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Process environment edits for one test, serialized across every test thread in the
@@ -272,12 +317,27 @@ impl Drop for EnvGuard {
 }
 
 /// Held by a test that READS the environment without editing it, so no [`env`] edit lands
-/// under it. Reentrant: a no-op on a thread already holding an [`EnvGuard`].
-pub fn env_read() -> Option<std::sync::MutexGuard<'static, ()>> {
-    if ENV_HELD.with(|h| h.get()) {
-        None
-    } else {
-        Some(ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+/// under it. Reentrant: a no-op on a thread already holding an [`EnvGuard`] or an
+/// [`EnvReadGuard`].
+pub fn env_read() -> EnvReadGuard {
+    if ENV_HELD.with(|h| h.get()) || ENV_READ_HELD.with(|h| h.get()) {
+        return EnvReadGuard(None);
+    }
+    let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ENV_READ_HELD.with(|h| h.set(true));
+    EnvReadGuard(Some(lock))
+}
+
+/// What [`env_read`] returns. Only the outermost one on a thread holds the lock, so it must
+/// outlive the ones nested in it.
+#[must_use]
+pub struct EnvReadGuard(Option<std::sync::MutexGuard<'static, ()>>);
+
+impl Drop for EnvReadGuard {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            ENV_READ_HELD.with(|h| h.set(false));
+        }
     }
 }
 
@@ -306,25 +366,38 @@ fn bin_beside(test_exe: &Path, name: &str) -> PathBuf {
 /// and nextest differ on it, and there is one way to find the binary.
 ///
 /// A binary that is neither the crate's own nor in its `[package.metadata.spira] test-bins` is refused,
-/// because nothing builds it for the test.
+/// because nothing builds it for the test, and so is one older than the sources it is built from.
 pub fn bin_exe(name: &str) -> PathBuf {
     let dir = manifest_dir();
     if let Err(why) = declared_bin(&dir, name) {
         panic!("{why}");
     }
-    built_beside(&std::env::current_exe().expect("current_exe"), name)
+    built_beside(&dir, &std::env::current_exe().expect("current_exe"), name)
+}
+
+fn read_manifest(dir: &Path, name: &str) -> Result<toml::Value, String> {
+    let manifest = dir.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("binary {name}: cannot read {}: {e}", manifest.display()))?;
+    text.parse().map_err(|e| format!("binary {name}: {} is not TOML: {e}", manifest.display()))
+}
+
+fn package_name(doc: &toml::Value) -> Option<&str> {
+    doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str())
+}
+
+/// Whether the crate at `dir` has a `[[bin]]` or `src/bin` target called `name`.
+fn names_bin_target(dir: &Path, doc: &toml::Value, name: &str) -> bool {
+    doc.get("bin").and_then(|b| b.as_array()).is_some_and(|b| b.iter().any(|b| b.get("name").and_then(|n| n.as_str()) == Some(name)))
+        || std::fs::read_dir(dir.join("src/bin")).into_iter().flatten().flatten().any(|e| {
+            let p = e.path();
+            p.file_stem().and_then(|s| s.to_str()) == Some(name) && (p.is_dir() || p.extension().is_some_and(|x| x == "rs"))
+        })
 }
 
 fn declared_bin(manifest_dir: &Path, name: &str) -> Result<(), String> {
     let manifest = manifest_dir.join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("binary {name}: cannot read {}: {e}", manifest.display()))?;
-    let doc: toml::Value = text.parse().map_err(|e| format!("binary {name}: {} is not TOML: {e}", manifest.display()))?;
-    let own = doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) == Some(name)
-        || doc.get("bin").and_then(|b| b.as_array()).is_some_and(|b| b.iter().any(|b| b.get("name").and_then(|n| n.as_str()) == Some(name)))
-        || std::fs::read_dir(manifest_dir.join("src/bin")).into_iter().flatten().flatten().any(|e| {
-            let p = e.path();
-            p.file_stem().and_then(|s| s.to_str()) == Some(name) && (p.is_dir() || p.extension().is_some_and(|x| x == "rs"))
-        });
+    let doc = read_manifest(manifest_dir, name)?;
+    let own = package_name(&doc) == Some(name) || names_bin_target(manifest_dir, &doc, name);
     let declared = doc
         .get("package")
         .and_then(|p| p.get("metadata"))
@@ -342,14 +415,273 @@ fn declared_bin(manifest_dir: &Path, name: &str) -> Result<(), String> {
     }
 }
 
-fn built_beside(test_exe: &Path, name: &str) -> PathBuf {
+/// [`bin_exe`] with the crate and the test executable named, and without the declaration check.
+pub fn built_beside(manifest_dir: &Path, test_exe: &Path, name: &str) -> PathBuf {
     let bin = bin_beside(test_exe, name);
     assert!(
         bin.is_file(),
         "binary {name} is not built at {}: build it with cargo before running this test",
         bin.display()
     );
+    if let Some(why) = staleness(manifest_dir, &bin, name) {
+        let test = std::thread::current().name().unwrap_or("<test name>").to_string();
+        panic!("{why}, or run the test through `testenv --tests {test} <branch>`");
+    }
     bin
+}
+
+/// [`stale_why`], judged once per binary per process.
+fn staleness(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
+    static SEEN: Mutex<BTreeMap<PathBuf, Option<String>>> = Mutex::new(BTreeMap::new());
+    let seen = || SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(verdict) = seen().get(bin) {
+        return verdict.clone();
+    }
+    let verdict = stale_why(manifest_dir, bin, name);
+    seen().insert(bin.to_path_buf(), verdict.clone());
+    verdict
+}
+
+/// Why `bin` is older than what it is built from; None when it is not. Reads files only, and
+/// panics or refuses where it cannot tell, since a pass would run the binary unchecked.
+fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
+    let (root, package, dir) = building_member(manifest_dir, name);
+    let built = modified(bin).unwrap_or_else(|| panic!("binary {name}: cannot read the build time of {}", bin.display()));
+    let crates = build_inputs(&dir, name);
+    let newer: Vec<(SystemTime, usize, &PathBuf)> = crates
+        .iter()
+        .enumerate()
+        .flat_map(|(i, c)| c.files.iter().map(move |f| (i, f)))
+        .filter_map(|(i, f)| Some((modified(f)?, i, f)))
+        .filter(|(changed, ..)| *changed > built)
+        .collect();
+    if newer.is_empty() {
+        return None;
+    }
+    // cargo does not relink for a file it left out of the binary (a cfg(test) module, a manifest
+    // edit), so only what its dep-info lists can make the binary stale.
+    let (compiled, unknown) = compiled_inputs(&root, bin, name, &crates);
+    let head = |changed: SystemTime, file: &Path| {
+        format!("binary {name} at {} was built {} and {} changed after it ({})", bin.display(), utc(built), file.display(), utc(changed))
+    };
+    if let Some((changed, _, file)) = newer.iter().filter(|(.., f)| compiled.contains(*f)).max() {
+        return Some(format!("{}: rebuild it with `cargo build -p {package} --bins`", head(*changed, file)));
+    }
+    let (changed, _, file) = newer.iter().filter(|(_, i, _)| unknown.contains(i)).max()?;
+    let missing: Vec<&str> = unknown.iter().map(|i| crates[*i].package.as_str()).collect();
+    let profile = match bin.parent().and_then(Path::file_name).and_then(OsStr::to_str) {
+        Some("debug") | None => "dev",
+        Some(profile) => profile,
+    };
+    // A rebuild alone relinks nothing here, so cargo never rewrites the lost dep-info.
+    let clean: String = missing.iter().map(|p| format!(" -p {p}")).collect();
+    Some(format!(
+        "{}, and cargo left no dep-info for {} to say whether it is compiled in, so the binary cannot be judged: \
+         run `cargo clean --profile {profile}{clean}`, then `cargo build -p {package} --bins` under that profile",
+        head(*changed, file),
+        missing.join(", ")
+    ))
+}
+
+/// The files cargo's dep-info says `bin` is compiled from, and the indices into `crates` of
+/// those it says nothing about. cargo writes `<bin>.d` beside the binary only when the build
+/// asked for that binary; otherwise rustc's own `deps/<crate>-<hash>.d` holds the binary's
+/// sources, and one more for each library it links.
+fn compiled_inputs(root: &Path, bin: &Path, name: &str, crates: &[CrateInputs]) -> (BTreeSet<PathBuf>, BTreeSet<usize>) {
+    let describes = |inputs: &BTreeSet<PathBuf>, i: usize| crates[i].files.iter().any(|f| inputs.contains(f));
+    if let Ok(text) = std::fs::read_to_string(bin.with_extension("d")) {
+        let inputs = dep_info_inputs(root, &text);
+        if (0..crates.len()).any(|i| describes(&inputs, i)) {
+            return (inputs, BTreeSet::new());
+        }
+    }
+    let deps = DepsDir::read(bin);
+    let (mut compiled, mut unknown) = (BTreeSet::new(), BTreeSet::new());
+    for (i, c) in crates.iter().enumerate() {
+        let own = (i == 0).then(|| deps.of_binary(root, bin, name));
+        let lib = c.lib.as_deref().map(|lib| deps.of_library(root, lib));
+        for inputs in own.into_iter().chain(lib) {
+            if !describes(&inputs, i) {
+                unknown.insert(i);
+            }
+            compiled.extend(inputs);
+        }
+    }
+    (compiled, unknown)
+}
+
+/// `<profile>/deps` beside a binary.
+struct DepsDir {
+    dir: PathBuf,
+    names: Vec<String>,
+}
+
+impl DepsDir {
+    fn read(bin: &Path) -> DepsDir {
+        let dir = bin.with_file_name("deps");
+        let names = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        DepsDir { dir, names }
+    }
+
+    /// Each `<krate>-<16 hex>` that has a dep-info file.
+    fn units<'a>(&'a self, krate: &'a str) -> impl Iterator<Item = &'a str> {
+        self.names.iter().filter_map(move |n| {
+            let stem = n.strip_suffix(".d")?;
+            let hash = stem.strip_prefix(krate)?.strip_prefix('-')?;
+            (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(stem)
+        })
+    }
+
+    fn dep_info(&self, unit: &str) -> String {
+        std::fs::read_to_string(self.dir.join(format!("{unit}.d"))).unwrap_or_default()
+    }
+
+    /// The unit `bin` is a hard link to: its own sources, whatever else shares its crate name.
+    fn of_binary(&self, root: &Path, bin: &Path, name: &str) -> BTreeSet<PathBuf> {
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let uplifted = id(bin);
+        let krate = name.replace('-', "_");
+        let found = self.units(&krate).find(|unit| id(&self.dir.join(unit)) == uplifted);
+        found.map(|unit| dep_info_inputs(root, &self.dep_info(unit))).unwrap_or_default()
+    }
+
+    /// Every linkable build of `lib`. A test harness shares the crate name and lists cfg(test)
+    /// files, and so does a test-mode check, which writes only `.rmeta`.
+    fn of_library(&self, root: &Path, lib: &str) -> BTreeSet<PathBuf> {
+        let mut inputs = BTreeSet::new();
+        for unit in self.units(lib) {
+            let text = self.dep_info(unit);
+            let linkable = [format!("lib{unit}.rlib"), format!("lib{unit}.so")];
+            let mut targets = text.lines().filter_map(|l| l.split_once(": ")).filter_map(|(target, _)| Path::new(target).file_name()?.to_str());
+            if targets.any(|t| linkable.iter().any(|a| a == t)) {
+                inputs.extend(dep_info_inputs(root, &text));
+            }
+        }
+        inputs
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn manifest_of(dir: &Path, name: &str) -> toml::Value {
+    read_manifest(dir, name).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// The workspace root, and the package name and directory of the member that builds the binary `name`.
+fn building_member(manifest_dir: &Path, name: &str) -> (PathBuf, String, PathBuf) {
+    let (root, members) = manifest_dir
+        .ancestors()
+        .filter(|dir| dir.join("Cargo.toml").is_file())
+        .find_map(|dir| {
+            let members = manifest_of(dir, name).get("workspace")?.get("members")?.as_array()?.clone();
+            Some((dir.to_path_buf(), members))
+        })
+        .unwrap_or_else(|| panic!("binary {name}: no workspace holds {}, so its age cannot be judged", manifest_dir.display()));
+    let crates: Vec<(PathBuf, toml::Value)> = members
+        .iter()
+        .filter_map(|m| m.as_str())
+        .map(|m| {
+            let dir = root.join(m);
+            let doc = manifest_of(&dir, name);
+            (dir, doc)
+        })
+        .collect();
+    // A bin target outranks a package of the same name, which may build no binary.
+    crates
+        .iter()
+        .find(|(dir, doc)| names_bin_target(dir, doc, name))
+        .or_else(|| crates.iter().find(|(dir, doc)| package_name(doc) == Some(name) && dir.join("src/main.rs").is_file()))
+        .and_then(|(dir, doc)| Some((root.clone(), package_name(doc)?.to_string(), normal(dir))))
+        .unwrap_or_else(|| panic!("binary {name}: no member of {} builds it, so its age cannot be judged", root.display()))
+}
+
+struct CrateInputs {
+    package: String,
+    /// The crate name of its library target.
+    lib: Option<String>,
+    files: Vec<PathBuf>,
+}
+
+/// `Cargo.toml` and `src/**` of the crate at `dir`, first, and of every crate it reaches through
+/// non-dev `path =` dependencies.
+fn build_inputs(dir: &Path, name: &str) -> Vec<CrateInputs> {
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut crates = vec![dir.to_path_buf()];
+    while let Some(dir) = crates.pop() {
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let doc = manifest_of(&dir, name);
+        let package = package_name(&doc).unwrap_or_else(|| panic!("binary {name}: {} names no package", dir.join("Cargo.toml").display())).to_string();
+        let lib_table = doc.get("lib");
+        let lib = (lib_table.is_some() || dir.join("src/lib.rs").is_file())
+            .then(|| lib_table.and_then(|l| l.get("name")).and_then(|n| n.as_str()).map_or_else(|| package.replace('-', "_"), str::to_string));
+        let mut files = vec![dir.join("Cargo.toml")];
+        files_under(&dir.join("src"), &mut files);
+        found.push(CrateInputs { package, lib, files });
+        let targets = doc.get("target").and_then(|t| t.as_table()).into_iter().flat_map(|t| t.values());
+        for scope in std::iter::once(&doc).chain(targets) {
+            for kind in ["dependencies", "build-dependencies"] {
+                let deps = scope.get(kind).and_then(|d| d.as_table()).into_iter().flat_map(|d| d.values());
+                crates.extend(deps.filter_map(|d| d.get("path")?.as_str()).map(|p| normal(&dir.join(p))));
+            }
+        }
+    }
+    found
+}
+
+fn files_under(dir: &Path, into: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => files_under(&entry.path(), into),
+            Ok(_) => into.push(entry.path()),
+            Err(_) => {}
+        }
+    }
+}
+
+/// `path` with `.` and `..` resolved by name, as cargo writes paths in dep-info.
+fn normal(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The inputs of a `<target>: <input> <input>` dep-info file; a space in a path is `\ `, and
+/// rustc writes a workspace member's paths relative to the workspace `root`.
+fn dep_info_inputs(root: &Path, text: &str) -> BTreeSet<PathBuf> {
+    let rules = text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(": "));
+    rules
+        .map(|(_, inputs)| inputs.replace("\\ ", "\0"))
+        .flat_map(|l| l.split_whitespace().map(|p| normal(&root.join(p.replace('\0', " ")))).collect::<Vec<_>>())
+        .collect()
+}
+
+fn utc(at: SystemTime) -> String {
+    let secs = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as libc::time_t;
+    // SAFETY: gmtime_r writes only the zeroed tm it is handed.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::gmtime_r(&secs, &mut tm) };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
 }
 
 #[cfg(test)]
@@ -365,6 +697,53 @@ mod tests {
             std::fs::write(p, "fn main() {}").unwrap();
         }
         t
+    }
+
+    #[test_id(tlhq2jy)]
+    #[test]
+    fn env_read_nests_on_one_thread_and_frees_the_lock_when_the_outer_guard_drops() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let wait = Duration::from_secs(5);
+        let (nested_tx, nested_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        // A timed channel, so a self-deadlock fails the test instead of hanging it.
+        let reader = std::thread::spawn(move || {
+            let outer = env_read();
+            let inner = env_read();
+            drop(inner);
+            // Dropping a nested guard must not forget the outer hold.
+            drop(env_read());
+            nested_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(outer);
+            release_rx.recv().unwrap();
+            // The hold is forgotten with its guard: this one takes the lock afresh.
+            let again = env_read();
+            nested_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(again);
+        });
+        let editor = || {
+            let (tx, rx) = channel();
+            let t = std::thread::spawn(move || {
+                let _g = env(&[]);
+                tx.send(()).unwrap();
+            });
+            (t, rx)
+        };
+        for hold in ["nested", "again"] {
+            nested_rx.recv_timeout(wait).expect("a nested env_read returns without blocking");
+            let (t, got) = editor();
+            assert!(got.recv_timeout(Duration::from_millis(100)).is_err(), "{hold}: env() was taken under a held env_read");
+            release_tx.send(()).unwrap();
+            got.recv_timeout(wait).expect("env() is free once the outer guard drops");
+            t.join().unwrap();
+            if hold == "nested" {
+                release_tx.send(()).unwrap();
+            }
+        }
+        reader.join().unwrap();
     }
 
     #[test_id(te3sqtk)]
@@ -431,10 +810,281 @@ mod tests {
     #[test_id(t0rq2lc)]
     #[test]
     fn a_binary_beside_the_test_exe_is_found() {
-        let t = TempDir::new("testkit-bin");
-        std::fs::create_dir_all(t.join("debug/deps")).unwrap();
-        std::fs::write(t.join("debug/a"), b"").unwrap();
-        assert_eq!(built_beside(&t.join("debug/deps/x-1"), "a"), t.join("debug/a"));
+        let t = built_workspace();
+        assert_eq!(built_tool(&t), t.join("target/debug/tool"));
+    }
+
+    fn age(path: &Path, secs: u64) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    /// A workspace whose `tool` binary (package `me`) links the path dependency `dep`, with every
+    /// source at time 100 and the binary built at 200.
+    fn built_workspace() -> TempDir {
+        let t = crate_with("[workspace]\nmembers = [\"me\", \"dep\", \"dev\"]\n", &[]);
+        let me = "[package]\nname = \"me\"\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n\
+                  [dependencies]\ndep = { path = \"../dep\" }\n[dev-dependencies]\ndev = { path = \"../dev\" }\n";
+        for (rel, body) in [
+            ("me/Cargo.toml", me),
+            ("me/src/main.rs", ""),
+            ("me/src/deep/tests.rs", ""),
+            ("dep/Cargo.toml", "[package]\nname = \"dep\"\n"),
+            ("dep/src/lib.rs", ""),
+            ("dev/Cargo.toml", "[package]\nname = \"dev\"\n"),
+            ("dev/src/lib.rs", ""),
+            ("target/debug/tool", ""),
+        ] {
+            let p = t.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            age(&p, if rel.starts_with("target") { 200 } else { 100 });
+        }
+        t
+    }
+
+    fn built_tool(t: &Path) -> PathBuf {
+        built_beside(&t.join("me"), &t.join("target/debug/deps/x-1"), "tool")
+    }
+
+    fn refusal(t: &Path) -> String {
+        let why = std::panic::catch_unwind(|| built_tool(t)).expect_err("a stale binary is refused");
+        why.downcast_ref::<String>().expect("a formatted panic").clone()
+    }
+
+    fn assert_stale(changed: &str) {
+        let t = built_workspace();
+        age(&t.join(changed), 300);
+        let why = refusal(&t);
+        for needle in [
+            "binary tool at ".to_string(),
+            t.join("target/debug/tool").display().to_string(),
+            "was built 1970-01-01T00:03:20Z".to_string(),
+            format!("{} changed after it (1970-01-01T00:05:00Z)", t.join(changed).display()),
+            "`cargo build -p me --bins`".to_string(),
+            "`testenv --tests ".to_string(),
+        ] {
+            assert!(why.contains(&needle), "{needle:?} missing from {why}");
+        }
+    }
+
+    #[test_id(t0a25gt)]
+    #[test]
+    fn a_binary_older_than_its_own_source_is_refused_naming_the_rebuild() {
+        assert_stale("me/src/deep/tests.rs");
+    }
+
+    #[test_id(tiddxlb)]
+    #[test]
+    fn a_binary_older_than_a_path_dependencys_source_is_refused() {
+        assert_stale("dep/src/lib.rs");
+    }
+
+    #[test_id(tjxl71t)]
+    #[test]
+    fn a_binary_older_than_a_manifest_is_refused_when_cargo_left_no_dep_info() {
+        assert_stale("dep/Cargo.toml");
+    }
+
+    #[test_id(t8qwhgj)]
+    #[test]
+    fn a_binary_newer_than_every_file_that_builds_it_is_returned() {
+        let t = built_workspace();
+        age(&t.join("dev/src/lib.rs"), 300);
+        assert_eq!(built_tool(&t), t.join("target/debug/tool"));
+    }
+
+    #[test_id(tedffl1)]
+    #[test]
+    fn dep_info_clears_a_newer_file_cargo_did_not_compile_into_the_binary() {
+        let t = built_workspace();
+        let dep_info = format!("{0}/target/debug/tool: {0}/me/src/main.rs {0}/dep/src/lib.rs\n", t.display());
+        std::fs::write(t.join("target/debug/tool.d"), dep_info).unwrap();
+        age(&t.join("me/src/deep/tests.rs"), 300);
+        age(&t.join("me/Cargo.toml"), 300);
+        assert_eq!(built_tool(&t), t.join("target/debug/tool"));
+    }
+
+    #[test_id(tswip0m)]
+    #[test]
+    fn dep_info_keeps_a_newer_compiled_source_refused() {
+        let t = built_workspace();
+        let dep_info = format!("{0}/target/debug/tool: {0}/me/src/main.rs {0}/dep/src/lib.rs\n", t.display());
+        std::fs::write(t.join("target/debug/tool.d"), dep_info).unwrap();
+        age(&t.join("dep/src/lib.rs"), 300);
+        assert!(refusal(&t).contains("dep/src/lib.rs"));
+    }
+
+    const BIN_HASH: &str = "0123456789abcdef";
+    const LIB_HASH: &str = "aaaaaaaaaaaaaaaa";
+    const HARNESS_HASH: &str = "bbbbbbbbbbbbbbbb";
+    const CHECK_HASH: &str = "cccccccccccccccc";
+
+    /// [`built_workspace`] laid out as a round leaves its target: `tool` hard-linked into
+    /// `target/unittest/deps`, no `tool.d` beside it, and rustc's dep-info under `deps/` with
+    /// workspace-relative paths, for the binary, the `dep` library and a test harness of each.
+    fn round_workspace() -> TempDir {
+        let t = built_workspace();
+        let deps = t.join("target/unittest/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        for rel in ["me/src/only_tests.rs", "dep/src/only_tests.rs"] {
+            std::fs::write(t.join(rel), "").unwrap();
+            age(&t.join(rel), 100);
+        }
+        let exe = deps.join(format!("tool-{BIN_HASH}"));
+        std::fs::write(&exe, "").unwrap();
+        age(&exe, 200);
+        std::fs::hard_link(&exe, t.join("target/unittest/tool")).unwrap();
+        let info = |stem: String, target: String, inputs: &str| {
+            let d = deps.display();
+            let phony: String = inputs.split(' ').map(|i| format!("{i}:\n")).collect();
+            let text = format!("{d}/{stem}.d: {inputs}\n\n{d}/{target}: {inputs}\n\n{phony}\n# env-dep:X=a: b\n");
+            std::fs::write(deps.join(format!("{stem}.d")), text).unwrap();
+        };
+        info(format!("tool-{BIN_HASH}"), format!("tool-{BIN_HASH}"), "me/src/main.rs");
+        info(format!("tool-{HARNESS_HASH}"), format!("tool-{HARNESS_HASH}"), "me/src/main.rs me/src/only_tests.rs");
+        info(format!("dep-{LIB_HASH}"), format!("libdep-{LIB_HASH}.rlib"), "dep/src/lib.rs");
+        info(format!("dep-{HARNESS_HASH}"), format!("dep-{HARNESS_HASH}"), "dep/src/lib.rs dep/src/only_tests.rs");
+        // `cargo check --all-targets` names its test-mode check like a library.
+        info(format!("dep-{CHECK_HASH}"), format!("libdep-{CHECK_HASH}.rmeta"), "dep/src/lib.rs dep/src/only_tests.rs");
+        t
+    }
+
+    fn round_tool(t: &Path) -> PathBuf {
+        built_beside(&t.join("me"), &t.join("target/unittest/deps/x-1"), "tool")
+    }
+
+    fn round_refusal(t: &Path) -> String {
+        let why = std::panic::catch_unwind(|| round_tool(t)).expect_err("the binary is refused");
+        why.downcast_ref::<String>().expect("a formatted panic").clone()
+    }
+
+    #[test_id(typatts)]
+    #[test]
+    fn with_no_dep_info_beside_the_binary_a_newer_file_cargo_did_not_compile_into_it_does_not_make_it_stale() {
+        let t = round_workspace();
+        for rel in ["me/src/only_tests.rs", "dep/src/only_tests.rs", "me/Cargo.toml", "dep/Cargo.toml"] {
+            age(&t.join(rel), 300);
+        }
+        assert_eq!(round_tool(&t), t.join("target/unittest/tool"));
+    }
+
+    #[test_id(tokbjkd)]
+    #[test]
+    fn dep_info_under_deps_keeps_a_newer_file_of_the_binary_or_its_library_refused() {
+        for changed in ["me/src/main.rs", "dep/src/lib.rs"] {
+            let t = round_workspace();
+            age(&t.join(changed), 300);
+            age(&t.join("me/src/only_tests.rs"), 400);
+            let why = round_refusal(&t);
+            let needle = format!("{} changed after it (1970-01-01T00:05:00Z): rebuild it with `cargo build -p me --bins`", t.join(changed).display());
+            assert!(why.contains(&needle), "{needle:?} missing from {why}");
+        }
+    }
+
+    #[test_id(tpwpo6o)]
+    #[test]
+    fn a_newer_file_of_a_crate_with_no_dep_info_is_refused_as_unjudgeable_naming_a_command_that_clears_it() {
+        for (removed, package, changed) in [
+            (format!("tool-{BIN_HASH}.d"), "me", "me/src/only_tests.rs"),
+            (format!("dep-{LIB_HASH}.d"), "dep", "dep/src/only_tests.rs"),
+        ] {
+            let t = round_workspace();
+            std::fs::remove_file(t.join("target/unittest/deps").join(removed)).unwrap();
+            age(&t.join(changed), 300);
+            let why = round_refusal(&t);
+            for needle in [
+                format!("{} changed after it", t.join(changed).display()),
+                format!("no dep-info for {package} "),
+                "cannot be judged".to_string(),
+                format!("`cargo clean --profile unittest -p {package}`, then `cargo build -p me --bins` under that profile"),
+            ] {
+                assert!(why.contains(&needle), "{needle:?} missing from {why}");
+            }
+        }
+    }
+
+    #[test_id(trmua45)]
+    #[test]
+    fn a_build_or_target_specific_path_dependency_makes_the_binary_stale() {
+        for table in ["build-dependencies", "target.'cfg(unix)'.dependencies", "target.'cfg(unix)'.build-dependencies"] {
+            let t = built_workspace();
+            let manifest = format!("[package]\nname = \"dep\"\n[{table}]\ndev = {{ path = \"../dev\" }}\n");
+            std::fs::write(t.join("dep/Cargo.toml"), manifest).unwrap();
+            age(&t.join("dep/Cargo.toml"), 100);
+            age(&t.join("dev/src/lib.rs"), 300);
+            assert!(refusal(&t).contains("dev/src/lib.rs"), "{table}");
+        }
+    }
+
+    #[test_id(tuk4uay)]
+    #[test]
+    fn a_package_named_binary_is_judged_by_the_member_that_has_its_main() {
+        let t = built_workspace();
+        std::fs::write(t.join("target/debug/dep"), "").unwrap();
+        age(&t.join("target/debug/dep"), 200);
+        std::fs::write(t.join("dep/src/main.rs"), "").unwrap();
+        age(&t.join("dep/src/main.rs"), 300);
+        let why = std::panic::catch_unwind(|| built_beside(&t.join("me"), &t.join("target/debug/deps/x-1"), "dep")).unwrap_err();
+        let why = why.downcast_ref::<String>().unwrap();
+        assert!(why.contains("dep/src/main.rs") && why.contains("`cargo build -p dep --bins`"), "{why}");
+    }
+
+    #[test_id(t5m47cn)]
+    #[test]
+    fn a_bin_target_outranks_an_earlier_package_of_the_same_name() {
+        let t = built_workspace();
+        std::fs::write(t.join("Cargo.toml"), "[workspace]\nmembers = [\"tool\", \"me\", \"dep\"]\n").unwrap();
+        std::fs::create_dir_all(t.join("tool/src")).unwrap();
+        std::fs::write(t.join("tool/Cargo.toml"), "[package]\nname = \"tool\"\n").unwrap();
+        std::fs::write(t.join("tool/src/main.rs"), "").unwrap();
+        age(&t.join("me/src/main.rs"), 300);
+        assert!(refusal(&t).contains("`cargo build -p me --bins`"));
+    }
+
+    #[test_id(tr1akxa)]
+    #[test]
+    fn dep_info_from_another_tree_does_not_clear_a_stale_binary() {
+        let t = built_workspace();
+        std::fs::write(t.join("target/debug/tool.d"), "other/tool: other/me/src/main.rs\n").unwrap();
+        age(&t.join("me/src/main.rs"), 300);
+        assert!(refusal(&t).contains("me/src/main.rs"));
+    }
+
+    #[test_id(td932ft)]
+    #[test]
+    fn dep_info_paths_may_hold_spaces() {
+        let abs = TempDir::new("testkit-dep-info").join("c.rs");
+        let inputs = dep_info_inputs(Path::new("w"), &format!("t/a b: s/with\\ space.rs {}\n", abs.display()));
+        assert_eq!(inputs, BTreeSet::from([PathBuf::from("w/s/with space.rs"), abs]));
+    }
+
+    #[test_id(thx7uke)]
+    #[test]
+    fn a_binary_is_judged_once_per_process() {
+        let t = built_workspace();
+        built_tool(&t);
+        age(&t.join("me/src/main.rs"), 300);
+        built_tool(&t);
+    }
+
+    #[test_id(t2qavqi)]
+    #[test]
+    #[should_panic(expected = "no member of")]
+    fn a_binary_no_member_builds_is_refused_not_passed() {
+        let t = built_workspace();
+        std::fs::write(t.join("target/debug/stray"), "").unwrap();
+        built_beside(&t.join("me"), &t.join("target/debug/deps/x-1"), "stray");
+    }
+
+    #[test_id(tbi73wh)]
+    #[test]
+    #[should_panic(expected = "cannot read")]
+    fn an_unreadable_path_dependency_is_refused_not_skipped() {
+        let t = built_workspace();
+        std::fs::write(t.join("Cargo.toml"), "[workspace]\nmembers = [\"me\"]\n").unwrap();
+        std::fs::remove_file(t.join("dep/Cargo.toml")).unwrap();
+        built_tool(&t);
     }
 
     #[test_id(t3uc07s)]
@@ -476,6 +1126,61 @@ mod tests {
         assert!(!p.exists(), "{} survived an unwinding test", p.display());
     }
 
+    #[test_id(tsf2jlu)]
+    #[test]
+    fn the_running_process_is_alive() {
+        assert!(alive(std::process::id()));
+    }
+
+    #[test_id(tdr89zv)]
+    #[test]
+    fn a_process_that_outlives_the_polls_is_not_gone() {
+        assert!(!gone_within(std::process::id(), 2));
+    }
+
+    #[test_id(tb39apy)]
+    #[test]
+    fn an_exited_child_nobody_has_reaped_is_gone() {
+        // SAFETY: the child only calls `_exit`, which is async-signal-safe.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe { libc::_exit(0) };
+        }
+        assert!(pid > 0, "fork: {}", std::io::Error::last_os_error());
+        let dead = gone(pid as u32);
+        // SAFETY: `waitpid` writes only into `status`.
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid, "the zombie was there to be reaped");
+        assert!(dead, "the unreaped child {pid} was reported alive");
+    }
+}
+
+/// Whether the kernel lists a flock request queued behind the one held on the file at `lock`.
+pub fn flock_has_waiter(lock: &Path) -> bool {
+    let inode = format!(":{}", std::fs::metadata(lock).unwrap().ino());
+    let locks = std::fs::read_to_string(Path::new(system_paths::PROC).join("locks")).unwrap();
+    locks.lines().any(|l| l.contains("->") && l.split_whitespace().any(|f| f.ends_with(&inode)))
+}
+
+/// Whether `pid` is a process that has not died. A zombie has.
+pub fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))
+        .is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, state)| !state.starts_with(['Z', 'X'])))
+}
+
+/// Waits, up to a cap, for `pid` to die; false if it outlived the cap.
+pub fn gone(pid: u32) -> bool {
+    gone_within(pid, 3000)
+}
+
+fn gone_within(pid: u32, polls: u32) -> bool {
+    (0..polls).any(|_| {
+        let dead = !alive(pid);
+        if !dead {
+            std::thread::sleep(std::time::Duration::from_millis(10)); // clock-safe: caps the wait for a killed process to be reaped
+        }
+        dead
+    })
 }
 
 /// A fixture OTLP/HTTP sink: answers 204 to every push until the pushes stop, and hands back

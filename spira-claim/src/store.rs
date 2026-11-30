@@ -3,6 +3,7 @@
 //! time and in argv size. DESIGN.md §2 "Data in".
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::events::{self, EventRow};
@@ -10,6 +11,20 @@ use lifecycle::bead::BeadState;
 use spira_store::lc_call::{LcClient, LcError};
 
 use crate::rank::{self, LifecycleRow, ReadyRow};
+
+thread_local! {
+    static CLAIM_VIEW_FROM_VIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with this thread's claim views answered by the process's watched views. For a reader that
+/// only counts: the verdict also rests on stops and runes no store key reports, so a held one can
+/// be [`store_view::WINDOW_HOLD`] behind them, which a reader that acts must not be.
+pub fn claim_view_from_views<T>(f: impl FnOnce() -> T) -> T {
+    let before = CLAIM_VIEW_FROM_VIEWS.with(|c| c.replace(true));
+    let out = f();
+    CLAIM_VIEW_FROM_VIEWS.with(|c| c.set(before));
+    out
+}
 
 /// Ids per `content events` request and per `plan items --ids` call: keeps the argv bounded.
 pub const EVENT_CHUNK: usize = 200;
@@ -24,6 +39,21 @@ pub struct Store {
     pub timeout: Duration,
     /// The process's held lifecycle rows, when it keeps the store's watch.
     pub views: Option<std::sync::Arc<store_view::Projection>>,
+    /// Set from raising the readiness alert until a clear of it is taken.
+    pub readiness_alert: AlertRaised,
+}
+
+/// Shared by every [`Store`] a process makes, so a later pass knows what an earlier one raised.
+pub type AlertRaised = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// Whether this process's last refused readiness publish has not been followed by an accepted one.
+pub fn readiness_publish_refused() -> bool {
+    process_alert().load(Ordering::SeqCst)
+}
+
+fn process_alert() -> AlertRaised {
+    static RAISED: std::sync::OnceLock<AlertRaised> = std::sync::OnceLock::new();
+    RAISED.get_or_init(AlertRaised::default).clone()
 }
 
 impl std::fmt::Debug for Store {
@@ -68,6 +98,12 @@ pub struct Config {
     pub skuld_label: String,
     /// `SPIRA_QUEUE_DIR` — where each repo's `integrations` record lives; a member it names is not claimable.
     pub queue_dir: String,
+    /// `SPIRA_DWARF_BUILD_BASE` — where the build folders whose leases decide whether a repository is full live.
+    pub build_base: String,
+    /// `SPIRA_DWARF_BUILD_FOLDERS_PER_REPO` — the most build folders one repository may hold leased.
+    pub build_ceiling: usize,
+    /// `SPIRA_HOME_REPO` — the repository a bead that names none builds in.
+    pub home_repo: String,
     /// `SPIRA_LC_STORE_PATH` is set: the control store is where readiness is published.
     pub control_store: bool,
 }
@@ -91,6 +127,9 @@ pub fn load_config() -> Result<Config, String> {
         pilgrim_label: spira_config::process::cfg("SPIRA_PILGRIM_LABEL")?,
         skuld_label: spira_config::process::cfg("SPIRA_SKULD_LABEL")?,
         queue_dir: spira_config::process::cfg("SPIRA_QUEUE_DIR")?,
+        build_base: spira_config::process::cfg(spira_config::build_dir::BASE_ENV)?,
+        build_ceiling: spira_config::process::cfg_parse(spira_config::build_dir::CEILING_ENV)?,
+        home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
         control_store: !spira_config::process::cfg("SPIRA_LC_STORE_PATH")?.is_empty(),
     })
 }
@@ -99,7 +138,12 @@ impl Store {
     pub fn new(timeout_s: u64) -> Result<Store, String> {
         let lc_bin = spira_store::lifecycle_row::lc_bin()?;
         let timeout = Duration::from_secs(timeout_s.max(1));
-        Ok(Store { lc: LcClient::for_bin(&lc_bin)?.within(timeout), lc_bin, timeout, views: store_view::shared() })
+        Ok(Store::of_process(LcClient::for_bin(&lc_bin)?.within(timeout), lc_bin, timeout))
+    }
+
+    /// A store sharing what every other one in this process holds.
+    pub(crate) fn of_process(lc: LcClient, lc_bin: String, timeout: Duration) -> Store {
+        Store { lc, lc_bin, timeout, views: store_view::shared(), readiness_alert: process_alert() }
     }
 
     /// One lifecycle request; any exit code is an answer. `Err` only when there is none.
@@ -213,7 +257,9 @@ impl Store {
     }
 
     fn claim_view_asked(&self) -> Result<Vec<ViewRow>, String> {
-        let text = self.lc_run(&["claimable"]).map_err(|e| format!("spira-lc claimable: {e}"))?;
+        let argv = ["claimable".to_string()];
+        let text = if CLAIM_VIEW_FROM_VIEWS.with(std::cell::Cell::get) { self.read_held(&argv) } else { self.lc_run(&argv) };
+        let text = text.map_err(|e| format!("spira-lc claimable: {e}"))?;
         let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("spira-lc claimable: not JSON: {e}"))?;
         let content_error = v.get("content_error").and_then(serde_json::Value::as_str).map(str::to_string);
         let beads = v.get("beads").and_then(serde_json::Value::as_array).ok_or("spira-lc claimable: no beads array")?;
@@ -300,12 +346,34 @@ impl Store {
     /// Raises the alert for a refused readiness publish; the store counts each return as a flap.
     pub fn alert_readiness_refused(&self, why: &str) -> Result<(), String> {
         let message = format!("readiness not published\n\n{why}");
+        // Marked first: a set whose reply was lost may still have landed.
+        self.readiness_alert.store(true, Ordering::SeqCst);
         self.lc_verb(&["condition", "set", READINESS_ALERT, "--type", "Alert", "--reason", "Firing", "--message", &message, "--status", "True", "--owner", "heimdall"], &[0])
     }
 
-    /// Clears that alert once a publish is accepted; nothing firing is a no-op.
-    pub fn clear_readiness_refused(&self) -> Result<(), String> {
-        self.lc_verb(&["condition", "clear", READINESS_ALERT, "--reason", "Cleared", "--message", "readiness published again", "--owner", "heimdall"], &[0])
+    /// After an accepted publish: clears the alert if this process raised it or the watched
+    /// view shows it firing (another process, or this one before a restart); else sends nothing.
+    pub fn settle_readiness_alert(&self) -> Result<(), String> {
+        if !self.readiness_alert.load(Ordering::SeqCst) && !self.readiness_alert_held_firing()? {
+            return Ok(());
+        }
+        self.lc_verb(&["condition", "clear", READINESS_ALERT, "--reason", "Cleared", "--message", "readiness published again", "--owner", "heimdall"], &[0])?;
+        self.readiness_alert.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Only a watched view is asked: it holds the answer until a condition changes, where an
+    /// unwatched one would read the store on every pass.
+    fn readiness_alert_held_firing(&self) -> Result<bool, String> {
+        let Some(views) = self.views.as_ref().filter(|v| v.watching()) else { return Ok(false) };
+        let what = "spira-lc condition list";
+        let reply = views.answer(&["condition", "list", "--owner", "heimdall"]).map_err(|e| format!("{what}: {e}"))?.value;
+        if reply.code != 0 {
+            return Err(format!("{what}: exit {}: {}", reply.code, reply.why()));
+        }
+        let v: serde_json::Value = serde_json::from_str(reply.out.trim()).map_err(|e| format!("{what}: not JSON: {e}"))?;
+        let rows = v["conditions"].as_array().ok_or_else(|| format!("{what}: no conditions array"))?;
+        Ok(rows.iter().any(|c| c["key"] == READINESS_ALERT && c["status"] == "True"))
     }
 
     /// The machine's return-to-rework, through the one client of `spira-lc reopen`.
@@ -350,6 +418,22 @@ impl TickView {
     pub fn begin() -> TickView {
         TICK.with(|t| *t.borrow_mut() = Some(None));
         TickView
+    }
+
+    /// The earliest time after `now` at which a bead of the held view leaves a snooze or a
+    /// deferral: the clock alone then changes what is claimable. `now` itself when the view
+    /// still calls a bead snoozed whose snooze is over. `None` without a held view.
+    pub fn next_due(now: i64) -> Option<i64> {
+        TICK.with(|t| {
+            let held = t.borrow();
+            let rows = held.as_ref()?.as_ref()?;
+            let deferred = |r: &ViewRow| r.content.as_ref().ok()?.as_ref()?.defer_until.as_deref().and_then(crate::ready::rfc3339_epoch);
+            let overtaken = rows.iter().any(|r| r.verdict == crate::verdicts::Kind::Snoozed && r.lifecycle.snoozed_until.is_none());
+            if overtaken {
+                return Some(now);
+            }
+            rows.iter().flat_map(|r| [r.lifecycle.snoozed_until, deferred(r)]).flatten().filter(|t| *t > now).min()
+        })
     }
 }
 
@@ -410,7 +494,7 @@ mod tests {
 
     fn store_over_views(reply: fn(&[String]) -> Reply, views: Option<Arc<store_view::Projection>>) -> (Store, Arc<Scripted>) {
         let t = Arc::new(Scripted { seen: Mutex::new(Vec::new()), reply });
-        let st = Store { lc: LcClient::over(t.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views };
+        let st = Store { lc: LcClient::over(t.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views, readiness_alert: Default::default() };
         (st, t)
     }
 

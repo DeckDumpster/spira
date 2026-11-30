@@ -271,6 +271,15 @@ jobs:
           }
           chmod +x "$HOME/.local/bin/release"
 
+      - name: Give the installer a client and the settings that admit its channel
+        # The installer registers the channel plugin through `claude`, and doctor (which
+        # deploy.sh runs before every upgrade) wants the root-owned managed settings.
+        run: |
+          sudo install -D -m 0644 spira/claude-plugins/managed-settings.json /etc/claude-code/managed-settings.json
+          if ! command -v claude >/dev/null 2>&1; then
+            sudo install -m 0755 spira/acceptance-claude-stub.sh /usr/local/bin/claude
+          fi
+
       - name: Run acceptance (scratch repo, config, run, verdict)
         # acceptance-ci.sh creates the scratch repo with --initial-branch=main,
         # writes the repo-map, calls release acceptance, pushes notes, and writes

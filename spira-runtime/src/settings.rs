@@ -8,7 +8,6 @@ use spira_config::process::cfg;
 use crate::forge::Forge;
 use crate::watchers::cr_cadence::CrCadence;
 use crate::watchers::pr_notify::PrNotify;
-use crate::watchers::asks::Asks;
 use crate::watchers::design_asks::DesignAsks;
 use crate::watchers::brain_dirty::BrainDirty;
 use crate::watchers::claim_count::ClaimCount;
@@ -20,7 +19,6 @@ use crate::watchers::overrides::Overrides;
 use crate::watchers::readiness_dependents::ReadinessDependents;
 use crate::watchers::reconciler_flow::ReconcilerFlow;
 use crate::watchers::reconciler::Reconciler;
-use crate::watchers::round_duty::RoundDuty;
 use crate::watchers::view::View;
 use crate::world::World;
 
@@ -37,11 +35,9 @@ pub struct Settings {
     pub lc_socket: PathBuf,
     /// Where every event is shipped; required, so a runtime that could not ship refuses to start.
     pub victorialogs_url: String,
-    pub round_duty: RoundDuty,
     pub pr_notify: PrNotify,
     pub cr_cadence: CrCadence,
     pub forge: Forge,
-    pub asks: Asks,
     pub design_asks: DesignAsks,
     pub brain_dirty: BrainDirty,
     pub writer_grants: WriterGrants,
@@ -57,6 +53,8 @@ pub struct Settings {
     pub world: World,
     pub task_modes: std::collections::BTreeMap<String, runtime::Mode>,
     pub control_socket: PathBuf,
+    /// The unit backend, as the config names it; `runtime::units::from_value` refuses an unknown one.
+    pub units: String,
     /// Effects of each class running at once (S3).
     pub pool_caps: runtime::pools::PoolCaps,
     /// Every key a row of `tasks::all()` declares, with the value `from_lookup` read for it: what
@@ -105,9 +103,6 @@ impl Settings {
         "SPIRA_QUEUE_DIR",
         "SPIRA_REPO_MAP",
         "SPIRA_HOME_REPO",
-        "SPIRA_CONCIERGE_INBOX",
-        "SPIRA_CONCIERGE_PUSH_WAKE",
-        "SPIRA_CONCIERGE_PUSH_PATTERN",
         "SPIRA_MAIL",
         "SPIRA_ASK_LABEL",
         "SPIRA_WIKI",
@@ -127,6 +122,7 @@ impl Settings {
         "SPIRA_POOL_CAP_HOST",
         "SPIRA_POOL_CAP_CONTAINER",
         "SPIRA_RUNTIME_BROKER_CAP",
+        runtime::units::UNITS_KEY,
     ];
 
     /// Every key `from_lookup` may read, each once: the service's, its real sources'
@@ -202,26 +198,14 @@ impl Settings {
         }
         let run_dir = PathBuf::from(get("SPIRA_RUN")?);
         let secs = |key: &str| -> Result<u64, String> { num(key, &get(key)?) };
-        let round_duty = RoundDuty {
-            interval_ms: secs("SPIRA_RUNTIME_ROUND_DUTY_SECS")? * 1000,
-            min: secs("SPIRA_ROUND_MIN")?,
-            max_open: secs("SPIRA_ROUND_MAX_OPEN")?,
-            remind_secs: secs("SPIRA_ROUND_DUE_REMIND")?,
-            idle_cut_secs: secs("SPIRA_ROUND_IDLE_CUT")?,
-            lease_ttl_secs: secs("SPIRA_ROUND_LEASE_TTL_SECS")?,
-            halt_page_secs: secs("SPIRA_HALT_PAGE_AFTER")?,
-            activation_bound_s: secs("SPIRA_ACTIVATION_STORE_BOUND")?,
-            run_dir: run_dir.clone(),
-        };
         let home_repo = get("SPIRA_HOME_REPO")?;
         if home_repo.is_empty() {
-            return Err("SPIRA_HOME_REPO is empty — round-duty cannot tell which repo's rounds are its own".into());
+            return Err("SPIRA_HOME_REPO is empty — no task can tell which repo is the home one".into());
         }
         let pr_notify = PrNotify { interval_ms: secs("SPIRA_RUNTIME_PR_NOTIFY_SECS")? * 1000, deploy_giveup_secs: secs("SPIRA_PR_DEPLOY_GIVEUP")? };
         let cr_cadence = CrCadence { interval_ms: secs("SPIRA_RUNTIME_CR_CADENCE_SECS")? * 1000, stale_days: secs("SPIRA_CR_STALE_DAYS")? };
         let forge = Forge { api: get("SPIRA_GH_API")?, token: get("SPIRA_BROKER_GH_TOKEN")?, gh_config_dir: get("SPIRA_BROKER_GH_CONFIG_DIR")?, gh: get("SPIRA_GH")?, metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()) };
-        let asks = Asks { interval_ms: secs("SPIRA_RUNTIME_ASKS_SECS")? * 1000 };
-        let design_asks = DesignAsks { interval_ms: secs("SPIRA_RUNTIME_DESIGN_ASKS_SECS")? * 1000, repeat_secs: secs("SPIRA_DESIGN_ASKS_REPEAT")? };
+        let design_asks = DesignAsks { interval_ms: secs("SPIRA_RUNTIME_DESIGN_ASKS_SECS")? * 1000 };
         let brain_dirty = BrainDirty { interval_ms: secs("SPIRA_RUNTIME_BRAIN_DIRTY_SECS")? * 1000, age_secs: secs("SPIRA_BRAIN_DIRTY_AGE")? };
         let writer_grants = WriterGrants { interval_ms: secs("SPIRA_RUNTIME_WRITER_GRANTS_SECS")? * 1000 };
         let supersede_duty = SupersedeDuty { interval_ms: secs("SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS")? * 1000 };
@@ -265,16 +249,18 @@ impl Settings {
         let reconciler = Reconciler { interval_ms: secs("SPIRA_RUNTIME_RECONCILER_SECS")? * 1000, rules: reads.rules(), values, home: String::new() };
         let overrides = Overrides { interval_ms: secs("SPIRA_RUNTIME_OVERRIDES_SECS")? * 1000 };
         let readiness_dependents = ReadinessDependents { interval_ms: secs("SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS")? * 1000 };
+        let control_socket = get("SPIRA_RUNTIME_SOCKET")?;
+        if control_socket.trim().is_empty() {
+            return Err("SPIRA_RUNTIME_SOCKET is empty — scheduler status|halt|resume has no door".into());
+        }
         let world = World {
+            control_socket: PathBuf::from(&control_socket),
             cockpit_session: view_session,
             tmux: PathBuf::from("tmux"),
             proc_dir: PathBuf::from(system_paths::PROC),
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: PathBuf::from(get("SPIRA_REPO_MAP")?),
             home_repo,
-            inbox: PathBuf::from(get("SPIRA_CONCIERGE_INBOX")?),
-            push_wake: get("SPIRA_CONCIERGE_PUSH_WAKE")?,
-            push_pattern: get("SPIRA_CONCIERGE_PUSH_PATTERN")?,
             lc_socket: PathBuf::from(&socket),
             mail: PathBuf::from(get("SPIRA_MAIL")?),
             ask_label: get("SPIRA_ASK_LABEL")?,
@@ -294,9 +280,9 @@ impl Settings {
             },
             ..World::default()
         };
-        let control_socket = get("SPIRA_RUNTIME_SOCKET")?;
-        if control_socket.trim().is_empty() {
-            return Err("SPIRA_RUNTIME_SOCKET is empty — scheduler status|halt|resume has no door".into());
+        let units = get(runtime::units::UNITS_KEY)?;
+        if units.trim().is_empty() {
+            return Err("SPIRA_UNITS is empty — it names the unit backend, and there is no fallback".into());
         }
         let task_config = crate::tasks::all().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())).map(|k| Ok((k.to_string(), get(k)?))).collect::<Result<_, String>>()?;
         let settings = Settings {
@@ -304,11 +290,10 @@ impl Settings {
             pool_caps: pool_caps(&get)?,
             task_modes: crate::modes::parse(&get(crate::modes::KEY)?)?,
             control_socket: PathBuf::from(control_socket),
-            round_duty,
+            units,
             pr_notify,
             cr_cadence,
             forge,
-            asks,
             design_asks,
             brain_dirty,
             writer_grants,
@@ -354,7 +339,7 @@ impl Settings {
 
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     pub fn hash(&self) -> String {
-        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.round_duty, self.pr_notify, self.forge, self.asks, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs);
+        let text = format!("{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{}\n{}", self.heartbeat_url, self.heartbeat_secs, self.stall_limit, self.metrics_endpoint, self.run_dir.display(), self.lc_socket.display(), self.pr_notify, self.forge, self.design_asks, self.brain_dirty, self.writer_grants, self.supersede_duty, self.bead_sweep, self.publish_backlog, self.overrides, self.readiness_dependents, self.view, self.reconciler, self.reconciler_flow, self.world, self.task_modes, self.control_socket.display(), self.pool_caps, self.cr_cadence, self.claim_count, self.sweep_secs, self.units);
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
         format!("{h:016x}")
     }
@@ -427,6 +412,34 @@ mod tests {
         let base = lookup("7");
         let dir = move |k: &str| if k == "SPIRA_BROKER_GH_CONFIG_DIR" { Ok("gh/conf".to_string()) } else { base(k) };
         assert_eq!(Settings::from_lookup(&dir).unwrap().forge.gh_config_dir, "gh/conf");
+    }
+
+    #[test_id(t7lyykc)]
+    #[test]
+    fn the_units_key_is_pinned_from_the_config_door_and_checked_at_start() {
+        assert!(Settings::keys().contains(&"SPIRA_UNITS"), "check-config must check SPIRA_UNITS: {:?}", Settings::keys());
+        let base = lookup("7");
+        let process = move |k: &str| if k == "SPIRA_UNITS" { Ok("process".to_string()) } else { base(k) };
+        let s = Settings::from_lookup(&process).unwrap();
+        assert_eq!(s.units, "process");
+        let env = |k: &str| (k == "SPIRA_UNITS").then(|| "scripted".to_string());
+        assert_eq!(s.clone().with_environment(&env).unwrap().units, "process", "the environment does not pick the backend");
+        let base = lookup("7");
+        let scripted = move |k: &str| if k == "SPIRA_UNITS" { Ok("scripted".to_string()) } else { base(k) };
+        assert_ne!(s.hash(), Settings::from_lookup(&scripted).unwrap().hash(), "the backend is part of the pinned configuration");
+        let base = lookup("7");
+        let refusing = move |k: &str| if k == "SPIRA_UNITS" { Err(format!("{k} refused")) } else { base(k) };
+        let e = Settings::from_lookup(&refusing).unwrap_err();
+        assert!(e.contains("unregistered or unresolved config keys:") && e.contains("SPIRA_UNITS"), "{e}");
+    }
+
+    #[test_id(tssmk4e)]
+    #[test]
+    fn an_empty_units_value_is_refused_by_name_rather_than_taken_as_the_platform_default() {
+        for empty in ["", "  "] {
+            let err = Settings::from_lookup(&|k| if k == "SPIRA_UNITS" { Ok(empty.to_string()) } else { lookup("7")(k) }).unwrap_err();
+            assert!(err.contains("SPIRA_UNITS is empty"), "{err}");
+        }
     }
 
     #[test_id(tfekkkx)]
@@ -546,12 +559,13 @@ mod tests {
     fn each_task_takes_the_mode_the_table_gives_it_and_a_task_left_out_refuses_the_load() {
         let s = Settings::from_lookup(&lookup("7")).unwrap();
         let modes: Vec<(String, runtime::Mode)> = crate::registrations(&s).into_iter().map(|r| (r.name, r.mode)).filter(|(_, m)| *m == runtime::Mode::Observe).collect();
-        assert_eq!(modes, [("asks".to_string(), runtime::Mode::Observe), ("view".to_string(), runtime::Mode::Observe)]);
+        assert_eq!(modes, [("design-asks".to_string(), runtime::Mode::Observe), ("view".to_string(), runtime::Mode::Observe)]);
         assert_eq!(s.control_socket, PathBuf::from("d/control.sock"));
+        assert_eq!(s.world.control_socket, s.control_socket);
         let base = lookup("7");
         let short = move |k: &str| if k == crate::modes::KEY { Ok("heartbeat=act".to_string()) } else { base(k) };
         let e = Settings::from_lookup(&short).unwrap_err();
-        assert!(e.contains(crate::modes::KEY) && e.contains("round-duty"), "{e}");
+        assert!(e.contains(crate::modes::KEY) && e.contains("pr-notify"), "{e}");
     }
 
     #[test_id(ttlktrm)]

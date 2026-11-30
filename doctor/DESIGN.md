@@ -82,6 +82,10 @@ phase 0, before phase 0 has touched anything, so what they find there necessaril
 this install and cannot be something the install broke (`doctor_check_failed_units`'s own
 comment, carried forward verbatim from sp-r15cf). Outside that flag, both checks stay FAIL.
 
+The flag also makes **store** stricter in one case: an unset or empty `SPIRA_DOLT_DATA` is one
+FAIL, because install refuses it. It replaces every verdict of the not-installing empty-key
+branch, including the host/port probe.
+
 ### 3.4 The two mandatory callers
 
 | caller | invocation | reads |
@@ -99,7 +103,10 @@ the bead's brief requires.
 `gate_compile_check`, `store`, `duckdb`, `events_probe`, `failed_units`, `orphan_units`
 (same section, "systemd units"), `snapshot_fresh` ("the cockpit"), `operator_channel`,
 `concierge_singleton`. Each is a free function `check_<name>(&dyn World) -> Vec<Line>`,
-callable on its own — `run()` is only the printer and tallier.
+callable on its own — `run()` is only the printer and tallier. The "concierge" section also
+runs `channel_managed_settings` (the root-owned file admits the channel) and
+`channel_plugin_installed` (`claude plugin list --json` shows the plugin, read from the current
+release); neither answers for the other. Both only warn while install is running.
 
 ## 5. Schema
 

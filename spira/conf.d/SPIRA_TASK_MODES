@@ -4,7 +4,6 @@ DOC=Each spira-runtime task as name=observe|act. Observe runs a task's probes an
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # Each spira-runtime task as name=observe|act; every task must be named, or the runtime refuses to start.
     : "${SPIRA_TASK_MODES:=
-asks.ideas=act
 asks.moot=act
 asks.verify=act
 asks=act
@@ -30,6 +29,7 @@ hel.reap_terminal=act
 hel.sweep=act
 inbox.notify=act
 incident.alarms=act
+incident.file=act
 incident.probe=act
 incident.settle=act
 intake.filings=act
@@ -56,7 +56,6 @@ reconcile.heimdall=act
 reconcile.section=act
 reconciler-flow=act
 reconciler=act
-round-duty=act
 roundvm.ami_prune=act
 roundvm.drain=act
 roundvm.section=act

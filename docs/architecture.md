@@ -35,14 +35,14 @@
    verdicts/trees/<repo>/<tree>  tree certificates          <releases>/current -> <sha>
    queue/<repo>/...              open-round records
    gate-worker/                  gate queue + locks
-   tsd/ otel/ watchd/ ...        time series, spans, watcher logs
+   tsd/ otel/ watchd/ ...        time series, log records, watcher logs
 ```
 
 | Store | Where | Holds | Written by |
 |---|---|---|---|
 | Beads database | Dolt server (`dolt-beads.service`), `$SPIRA_DB` | bead content, labels, deps, comments, statute and SOP memories | `bd` (through `bead`, `rule`, `sop`) |
 | `spira_lifecycle` | same Dolt server | `bead`, `delivery`, `batch`, `batch_member`, `ask`, `mending`, `mend`, append-only `event`, `bead_dep` | **only** `spira-lc` (a distinct database user holds the grants; the event table is insert/select only) |
-| `run/` state | `$SPIRA_RUN` | tree certificates, open-round records, gate queue and locks, time-series rows, spans, watcher logs, pass state | the binaries that own each file |
+| `run/` state | `$SPIRA_RUN` | tree certificates, open-round records, gate queue and locks, time-series rows, log records, watcher logs, pass state | the binaries that own each file |
 | Git repositories | the registry's paths | branches `spira/<id>`, round branches, the landing ref, `refs/archive/rounds/<n>` | dwarves (their branches), `batcher` / `queue` (rounds, landing) |
 | Releases | `$SPIRA_RELEASES` | immutable releases and the `current` link | `release` |
 
@@ -72,8 +72,9 @@ and the `spira-runtime serve` task that does it.
    worker (step 7).
 
 3. **Claim.** The called `dwarf` asks `spira-claim select` for the top-ranked claimable bead
-   (`READY`/`REWORK`, no hold but `wait`, in its partition, blockers satisfied; epics first,
-   express beads ahead) and sends `Claim` to `spira-lc`. The compare-and-swap means two dwarves
+   (`READY`/`REWORK`, no hold but `wait`, in its partition, blockers satisfied; express
+   first, then `REWORK`, then fresh work by each bead's own priority, with epic grouping only
+   breaking ties) and sends `Claim` to `spira-lc`. The compare-and-swap means two dwarves
    cannot win the same bead. The claim records holder, persona, lease and, for a bead built on
    unlanded prerequisites, the stack of their certified tips.
 

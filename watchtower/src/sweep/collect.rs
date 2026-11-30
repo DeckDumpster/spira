@@ -29,6 +29,14 @@ pub struct SweepData {
     pub last_land_id: Option<String>,
     pub gate_wait: gate_wait::GateWait,
     pub gate_win_label: String,
+    /// `gate.log` was read and the SUBMITTED beads were listed: only then does an empty
+    /// `gate_silence` say the gate is heard from.
+    pub gate_read: bool,
+    /// `gate.log` held enough rows to judge: only then does an empty `gate_slow` say it is not.
+    pub gate_slow_judged: bool,
+    /// The pipeline probe and the dwarf ledger were read: only then does a rune missing from
+    /// `idle_while_ready` say it is not idle.
+    pub idle_read: bool,
     pub gate_silence: Option<gate_wait::Silence>,
     pub gate_slow: Option<gate_wait::Slow>,
     pub gate_build_p90: Option<i64>,
@@ -94,6 +102,9 @@ impl SweepData {
                 oldest_branch: String::new(),
             },
             gate_win_label: "last 6h".to_string(),
+            gate_read: true,
+            gate_slow_judged: true,
+            idle_read: true,
             gate_silence: None,
             gate_slow: None,
             gate_build_p90: None,
@@ -215,6 +226,9 @@ fn claim_ready(view_dir: Option<&std::path::Path>, now: i64) -> String {
     claim.map(|c| cockpit_ops::lcview::claim_keys(&c)).and_then(|k| k.into_iter().find(|(k, _)| k == "SP_READY")).map_or_else(|| "?".to_string(), |(_, v)| v)
 }
 
+/// The gates in a day below which the p90 is not judged.
+const GATE_SLOW_MIN_ROWS: usize = 20;
+
 pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let run = &cfg.spira_run;
 
@@ -244,20 +258,13 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let envf_a = run.join("cockpit/cockpit.env");
     let envf_b = run.join("cockpit.env");
     let envf = if envf_a.is_file() { Some(envf_a) } else if envf_b.is_file() { Some(envf_b) } else { None };
-    let mut snap_age: Option<i64> = None;
-    if let Some(p) = &envf {
-        if let Ok(text) = std::fs::read_to_string(p) {
-            env.merge_lines(&text, "SP_");
-            if let Some(at) = env.raw("SP_AT").and_then(|v| v.parse::<i64>().ok()) {
-                snap_age = Some(now - at);
-            }
-        }
-    }
+    let (snap_age, no_reply) = read_snapshot(&mut env, envf.as_deref(), &cfg.scheduler_socket, now);
     env.set("SP_READY", claim_ready(cfg.cockpit_view_dir.as_deref(), now));
     let snap_age_disp_raw = snap_age.map(|s| s.to_string()).unwrap_or_else(|| "?".into());
     let snap_age_disp = match snap_age {
         Some(s) if s >= cfg.snap_stale_s => format!("FAULT ({s}s, stale above {}s)", cfg.snap_stale_s),
         Some(s) => format!("{s}s"),
+        None if no_reply => "FAULT (no last fire from the scheduler)".to_string(),
         None => "?s".to_string(),
     };
 
@@ -273,12 +280,16 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let (since_land_disp, last_land_id) = landing_field(&cfg.lc, now);
 
     // GATE WAIT ------------------------------------------------------------------------
-    let gate_log_text = std::fs::read_to_string(cfg.gate_log()).unwrap_or_default();
+    let gate_log = std::fs::read_to_string(cfg.gate_log());
+    let submitted = lc::beads_in("SUBMITTED");
+    let gate_read = gate_log.is_ok() && submitted.is_some();
+    let gate_log_text = gate_log.unwrap_or_default();
     let gw = gate_wait::compute(&gate_log_text, now, cfg.gate_window_s);
     let gate_win_label = gate_wait::window_label(cfg.gate_window_s);
-    let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, 20);
+    let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS);
+    let gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
     let gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
-    let gate_silence = gate_wait::silence(&gate_log_text, &lc::beads_in("SUBMITTED").unwrap_or_default(), now, cfg.gate_silence_window_s);
+    let gate_silence = gate_wait::silence(&gate_log_text, &submitted.unwrap_or_default(), now, cfg.gate_silence_window_s);
 
     // YIELD ------------------------------------------------------------------------------
     for (key, value) in strand::yield_report::report(&cfg.yield_dir, &cfg.gate_log(), cfg.yield_window_s.max(0) as u64, now.max(0) as u64) {
@@ -314,6 +325,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         .flat_map(|s| lc::beads_in(s).unwrap_or_default())
         .filter_map(|b| b.since)
         .collect();
+    let idle_read = probe.is_some() && std::fs::read_to_string(&ledger_path).is_ok();
     let idle_while_ready = idle_while_ready_hits(&ledger_path, &probe, cfg.idle_while_ready_n, &active_since);
 
     // DISK / MEM / TMP ---------------------------------------------------------------------
@@ -358,9 +370,11 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     };
 
     // MENU / GUARD -----------------------------------------------------------------------------
-    let registry = seams::registry(&cfg.lib_sh_dir);
-    let guard_block = crate::deadline::call("branch guard", move || branch_guard::block(&branch_guard::check(&registry)))
-        .unwrap_or_else(|| "  (unavailable — the branch guard did not answer within its deadline)".to_string());
+    let guard_block = match seams::registry() {
+        Ok(registry) => crate::deadline::call("branch guard", move || branch_guard::block(&branch_guard::check(&registry)))
+            .unwrap_or_else(|| "  (unavailable — the branch guard did not answer within its deadline)".to_string()),
+        Err(e) => format!("  (unavailable — {e})"),
+    };
 
     // RELEASE STATUS (for the hotfix escalation, computed here so escalate.rs need not
     // ask `release` a second time).
@@ -376,6 +390,9 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         last_land_id,
         gate_wait: gw,
         gate_win_label,
+        gate_read,
+        gate_slow_judged,
+        idle_read,
         gate_silence,
         gate_slow,
         gate_build_p90,
@@ -518,9 +535,46 @@ fn idle_while_ready_hits(
     out
 }
 
+/// Reads the snapshot at `file` into `env`, every stored time as its age at `now`. Answers the
+/// snapshot's age, which is the cockpit writer's (`None` with no snapshot or no answer), and
+/// whether a snapshot was there that the scheduler gave no answer for.
+fn read_snapshot(env: &mut Env, file: Option<&std::path::Path>, scheduler_socket: &std::path::Path, now: i64) -> (Option<i64>, bool) {
+    let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else { return (None, false) };
+    let reply = (!scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(scheduler_socket, &["scheduler", "status"]).ok()).flatten();
+    let (content, age) = cockpit_ops::health::ages::with_scheduler(&text, reply.as_deref(), now);
+    env.merge_lines(&content, "SP_");
+    env.age_forms(now);
+    (age, age.is_none())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tdy6gxw)]
+    #[test]
+    fn the_snapshots_times_are_read_as_ages_and_its_staleness_is_the_cockpit_writers_last_fire() {
+        const NOW: i64 = 1_900_000_000;
+        let d = testkit::TempDir::new("wt-snap");
+        let file = d.path().join("cockpit.env");
+        std::fs::write(&file, format!("SP_AT='1000000000'
+SP_AWAITING_AGE='{}'
+SP_UNSENT_OLDEST_H='{}'
+", NOW - 7_200, NOW - 90_000)).unwrap();
+        let socket = d.path().join("c.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let fired = |task: &str, ago: i64| format!(r#"{{"name":"{task}","last_fired_at":{}}}"#, (NOW - ago) * 1000);
+        let reply = format!(r#"{{"tasks":[{},{}]}}"#, fired("cockpit-tier-5s", 4), fired("sentinel-pass", 33));
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(reply.clone())));
+
+        let mut env = Env::new();
+        assert_eq!(read_snapshot(&mut env, Some(&file), &socket, NOW), (Some(4), false), "fresh by the writer, however old SP_AT is");
+        assert_eq!((env.g("SP_AWAITING_AGE"), env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE"), env.g("SP_OPS_AGE")), ("2h", "25", "33", "?"));
+
+        let mut env = Env::new();
+        assert_eq!(read_snapshot(&mut env, Some(&file), &d.path().join("no.sock"), NOW), (None, true), "no reply is stale");
+        assert_eq!((env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE")), ("25", "?"));
+    }
 
     /// A counter whose branch never passed is never cleared, so the directory keeps it forever.
     /// Inside the window it is reported; a day older it is not — and the positive control is the

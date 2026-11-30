@@ -1,16 +1,18 @@
-//! SUSPECT lines for the Concierge inbox: every live bead is classified (OK, BLOCKED, HELD, ASK,
-//! SUSPECT) and each SUSPECT class is announced the pass it first appears, again only after it
-//! cleared and came back. The world supplies one snapshot per pass; `decide` does no IO.
-//! An open bead with no lifecycle row is repaired between observing and deciding.
+//! SUSPECT findings: every live bead is classified (OK, BLOCKED, HELD, ASK, SUSPECT). The world
+//! supplies one snapshot per pass; `pass` does no IO. An open bead with no lifecycle row is
+//! repaired between observing and deciding. Each item's standing SUSPECT lines are held on
+//! `watch/bead-sweep/<id>`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::event::*;
+use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spira_config::nonwork::{is_open, Kind};
 
-use super::{iso8601, INBOX_APPEND};
+use super::iso8601;
+use crate::watch_topics::{self, Change, Published};
 
 pub const STREAM: &str = "watch.bead-sweep";
 pub const TICK: EventKindTag = "bead-sweep.tick";
@@ -144,19 +146,28 @@ pub struct Repaired {
     pub claimed: Vec<String>,
 }
 
-/// Carried between passes: the SUSPECT lines already announced and not yet cleared.
+/// Carried between passes: the keys of the findings the last pass made, and what is held on the
+/// broker.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Carry {
     pub seen: BTreeSet<String>,
+    pub published: Published,
 }
+
+const PUBLISHED_PARTS: &[Part] = &[Part::Map { name: "published", drop: &[] }];
 
 fn split(body: &str) -> std::collections::BTreeMap<String, String> {
     let carry: Carry = serde_json::from_str(body).unwrap_or_default();
-    carry.seen.into_iter().map(|l| (runtime::rows::entry_key("seen", &l), l)).collect()
+    let mut rows = runtime::rows::split(body, PUBLISHED_PARTS);
+    rows.extend(carry.seen.into_iter().map(|l| (runtime::rows::entry_key("seen", &l), l)));
+    rows
 }
 
 fn join(rows: &std::collections::BTreeMap<String, String>) -> String {
-    serde_json::to_string(&Carry { seen: rows.values().cloned().collect() }).unwrap_or_default()
+    let mut carry: Carry = serde_json::from_str(&runtime::rows::join(rows, PUBLISHED_PARTS)).unwrap_or_default();
+    carry.seen = rows.iter().filter(|(k, _)| k.starts_with("seen/")).map(|(_, l)| l.clone()).collect();
+    serde_json::to_string(&carry).unwrap_or_default()
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -401,7 +412,7 @@ pub fn suspects(p: &BeadSweep, snap: &Snapshot, room: Option<&Room>, claimed: &[
     out.into_iter().map(|(k, l)| Suspect { key: format!("SUSPECT {k}"), line: format!("SUSPECT {l}") }).collect()
 }
 
-/// The key tail and line for a claimable P0, express or REWORK bead that has waited past the threshold while the scheduler's fresh judgement shows no open slot, giving the limit the scheduler judged full and the WORKING beads.
+/// The key tail and line for a claimable P0, express or REWORK bead that has waited past the threshold while the scheduler's fresh judgement shows no open slot, giving the limit the scheduler judged full and the beads holding it (the WORKING beads when it names none).
 fn pool_wait(p: &BeadSweep, snap: &Snapshot, content: &BTreeMap<&str, &Bead>, r: &Row, age: i64, room: Option<&Room>, now: f64) -> Option<(String, String)> {
     let priority = |id: &str| content.get(id).map_or("P?".to_string(), |b| format!("P{}", b.priority));
     let express = if r.express { " express" } else { "" };
@@ -411,7 +422,11 @@ fn pool_wait(p: &BeadSweep, snap: &Snapshot, content: &BTreeMap<&str, &Bead>, r:
         return None;
     }
     let head = format!("{}{express} WAITING", priority(&r.id));
-    let holders: Vec<String> = snap.rows.iter().filter(|h| h.state == "WORKING").map(|h| format!("{} {}", h.id, priority(&h.id))).collect();
+    let mut ids: Vec<&str> = room.and_then(|x| x.limit.as_ref()).map(|l| l.holders.iter().map(String::as_str).collect()).unwrap_or_default();
+    if ids.is_empty() {
+        ids = snap.rows.iter().filter(|h| h.state == "WORKING").map(|h| h.id.as_str()).collect();
+    }
+    let holders: Vec<String> = ids.iter().map(|id| format!("{id} {}", priority(id))).collect();
     let judged = room.map_or(String::new(), |x| iso8601(x.at_ms / 1000));
     let limit = match room.and_then(|x| x.limit.as_ref()) {
         Some(l) => format!("{} {} of {} held, judged {judged}", l.name, l.held, l.limit),
@@ -437,28 +452,69 @@ fn unclaimed_rework(p: &BeadSweep, r: &Row, room: Option<&Room>, why: &str, now:
     stale(r.since.unwrap_or(now).max(since)).then(|| format!("{head} ({why})"))
 }
 
-pub fn decide(p: &BeadSweep, carry: &Carry, snap: &Snapshot, room: Option<&Room>, repaired: &Repaired, now: f64) -> (Carry, Vec<String>) {
-    let mut say = vec![];
+/// The item a SUSPECT line or its carry key names; `all` when it names none.
+fn subject(line: &str) -> &str {
+    let mut words = line.split_whitespace().skip(1);
+    match words.next() {
+        Some("-") => match (words.next(), words.next(), words.next()) {
+            (Some("SCOPED"), Some("reservation"), Some(id)) => id,
+            _ => "all",
+        },
+        Some(id) => id,
+        None => "all",
+    }
+}
+
+/// A finding's own priority: the word after its state, which only a wait for a builder has.
+/// Later words can be the priorities of other items.
+fn own_priority(line: &str) -> Option<&str> {
+    line.split_whitespace().nth(3).filter(|w| matches!(*w, "P0" | "P1" | "P2" | "P3"))
+}
+
+/// The pass's topics: a finding's condition holds while the pass still finds it, said or not.
+/// A subject whose findings have the keys they had keeps its first text, so the ages and judged
+/// times its lines carry change nothing.
+fn topics(carry: &Carry, found: &[Suspect], now_ms: u64) -> (Published, Option<Change>) {
+    let mut now: BTreeMap<&str, (BTreeSet<&str>, Vec<&str>)> = BTreeMap::new();
+    for s in found {
+        let (keys, lines) = now.entry(subject(&s.line)).or_default();
+        keys.insert(&s.key);
+        lines.push(&s.line);
+    }
+    let mut before: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for key in &carry.seen {
+        before.entry(subject(key)).or_default().insert(key);
+    }
+    let conditions = now.into_iter().map(|(subject, (keys, lines))| {
+        let held = carry.published.get(subject).filter(|_| before.get(subject) == Some(&keys));
+        let level = lines.iter().filter_map(|l| own_priority(l)).min().unwrap_or("P2");
+        (subject.to_string(), (level.to_string(), held.map_or_else(|| lines.join("; "), |h| h.text.clone())))
+    });
+    watch_topics::settle_levelled(NAME, &carry.published, conditions.collect(), now_ms)
+}
+
+/// What the repair did, each line a one-off report.
+fn repair_reports(snap: &Snapshot, repaired: &Repaired) -> Vec<String> {
+    let mut said = vec![];
     for id in &repaired.claimed {
         if let Some(r) = snap.rows.iter().find(|r| &r.id == id) {
-            say.push(format!("REPAIRED {id} {} bead had no claim inputs; wrote them", r.state));
+            said.push(format!("REPAIRED {id} {} bead had no claim inputs; wrote them", r.state));
         }
     }
     for id in &repaired.ids {
         if let Some(b) = snap.content.iter().find(|b| &b.id == id) {
             let edges = repaired.edges.get(id).filter(|e| !e.is_empty()).map(|e| format!("; mirrored blocks edges {}", e.join(", "))).unwrap_or_default();
-            say.push(format!("REPAIRED {id} open bead had no lifecycle row; created it (priority {}, repo {}){edges}", b.priority, b.labels.iter().find_map(|l| l.strip_prefix("repo:")).unwrap_or("none")));
+            said.push(format!("REPAIRED {id} open bead had no lifecycle row; created it (priority {}, repo {}){edges}", b.priority, b.labels.iter().find_map(|l| l.strip_prefix("repo:")).unwrap_or("none")));
         }
     }
-    let now_set: Vec<Suspect> = suspects(p, snap, room, &repaired.claimed, now).into_iter().filter(|s| !repaired.ids.iter().any(|id| s.line.starts_with(&format!("SUSPECT {id} ROWLESS")))).collect();
-    let mut next = Carry::default();
-    for s in now_set {
-        if !carry.seen.contains(&s.key) {
-            say.push(s.line);
-        }
-        next.seen.insert(s.key);
-    }
-    (next, say)
+    said
+}
+
+fn pass(p: &BeadSweep, carry: &Carry, snap: &Snapshot, room: Option<&Room>, repaired: &Repaired, now: f64) -> (Carry, Option<Change>) {
+    let found: Vec<Suspect> = suspects(p, snap, room, &repaired.claimed, now).into_iter().filter(|s| !repaired.ids.iter().any(|id| s.line.starts_with(&format!("SUSPECT {id} ROWLESS")))).collect();
+    let (published, change) = topics(carry, &found, (now * 1000.0) as u64);
+    let next = Carry { published, seen: found.into_iter().map(|s| s.key).collect() };
+    (next, change)
 }
 
 impl BeadSweep {
@@ -478,11 +534,12 @@ impl BeadSweep {
         let now = ev.at as f64 / 1000.0;
         let called: crate::tasks::a::sentinel_call::Carry = crate::tasks::a::kit::carry(&crate::tasks::a::sentinel_call::SHAPE, view);
         let room = called.room_at_ms.map(|at_ms| Room { since_ms: called.room_since_ms, at_ms, limit: called.task_limit.clone() });
-        let (next, say) = decide(self, &Self::carry(view, &ev.stream), snap, room.as_ref(), repaired, now);
-        ctx.event().set("bead-sweep.said", say.len() as u64);
+        let (next, change) = pass(self, &Self::carry(view, &ev.stream), snap, room.as_ref(), repaired, now);
+        ctx.event().set("bead-sweep.found", next.seen.len() as u64);
         let mut cmds = vec![Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default()))];
-        for m in say {
-            cmds.push(Command::Effect(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:inbox:{}:{:016x}", ev.at / 1000, runtime::event::fnv1a(&m)), format!("{} [watch:{NAME}] {m}", iso8601(ev.at / 1000)), DEADLINE_MS)));
+        cmds.extend(repair_reports(snap, repaired).iter().map(|line| Command::Effect(watch_topics::report(NAME, line, ev.at))));
+        if let Some(change) = change {
+            cmds.extend(watch_topics::effects(change, ev.at).into_iter().map(Command::Effect));
         }
         cmds
     }
@@ -490,7 +547,7 @@ impl BeadSweep {
 
 impl Handler for BeadSweep {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -498,17 +555,21 @@ impl Handler for BeadSweep {
             return vec![];
         }
         if ev.kind.tag == TICK {
+            let held = watch_topics::carried(NAME, &Self::carry(view, &ev.stream).published);
             return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, String::new(), DEADLINE_MS)),
+                Command::Probe(EffectSpec::probe(OBSERVE, held, DEADLINE_MS)),
                 Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
             ];
+        }
+        if ev.kind.tag == EFFECT_TIMED_OUT {
+            return watch_topics::again(view, ev, &Self::carry(view, &ev.stream).published).map(Command::Effect).into_iter().collect();
         }
         match super::answered_effect(view, ev).as_deref() {
             Some(OBSERVE) => {
                 let Ok(snap) = serde_json::from_str::<Snapshot>(&ev.kind.body) else { return vec![] };
-                let repaired = super::answered_spec(view, ev).map(|s| s.input).filter(|i| !i.is_empty());
-                if let Some(ids) = repaired {
-                    return self.finish(ctx, view, ev, &snap, &serde_json::from_str::<Repaired>(&ids).unwrap_or_default());
+                let repaired = super::answered_spec(view, ev).and_then(|s| serde_json::from_str::<Repaired>(&s.input).ok());
+                if let Some(repaired) = repaired {
+                    return self.finish(ctx, view, ev, &snap, &repaired);
                 }
                 let mut spent = "{\"ids\":[]}".len();
                 let ids: Vec<String> = repairable(&self.ask_label, &snap).into_iter().take(REPAIR_BATCH).map(|r| r.id).take_while(|id| {
@@ -560,13 +621,13 @@ mod tests {
     }
 
     fn said(snap: &Snapshot, room: Option<Room>) -> Vec<String> {
-        decide(&sweep(), &Carry::default(), snap, room.as_ref(), &Repaired::default(), NOW).1
+        suspects(&sweep(), snap, room.as_ref(), &[], NOW).into_iter().map(|s| s.line).collect()
     }
 
     const ROW: &str = "SUSPECT sp-r REWORK UNCLAIMED REWORK over 5m (suites-failed)";
 
     fn full() -> Option<Room> {
-        Some(Room { since_ms: None, at_ms: 3_600_000, limit: Some(sentinel::plan::TaskLimit { name: "pool".into(), limit: 4, held: 4 }) })
+        Some(Room { since_ms: None, at_ms: 3_600_000, limit: Some(sentinel::plan::TaskLimit { name: "pool".into(), limit: 4, held: 4, holders: vec![] }) })
     }
 
     fn pool(waiting: Row, priority: i64) -> Snapshot {
@@ -589,6 +650,20 @@ mod tests {
     #[test]
     fn a_p0_ready_bead_behind_a_full_pool_is_announced_with_the_working_beads() {
         assert_eq!(said(&pool(ready("sp-p"), 0), full()), [format!("SUSPECT sp-p READY P0 WAITING over 20m for a builder slot: pool full {HOLDERS}")]);
+    }
+
+    /// The holders a pool wait names carry their own priorities, which are not the finding's.
+    #[test_id(tyuyccy)]
+    #[test]
+    fn a_held_finding_takes_its_own_priority_and_not_one_its_line_names_for_another_item() {
+        let row = Row { id: "sp-x".into(), state: "REWORK".into(), express: true, ..Row::default() };
+        let mut snap = pool(row, 2);
+        // The last holder named: the one priority in the line with no comma after it.
+        snap.content.last_mut().unwrap().priority = 0;
+        let (next, ..) = pass(&sweep(), &Carry::default(), &snap, full().as_ref(), &Repaired::default(), NOW);
+        assert_eq!(next.published["sp-x"].level, "P2", "{next:?}");
+        let (next, ..) = pass(&sweep(), &Carry::default(), &pool(ready("sp-p"), 0), full().as_ref(), &Repaired::default(), NOW);
+        assert_eq!(next.published["sp-p"].level, "P0", "{next:?}");
     }
 
     #[test_id(tzjm3hm)]
@@ -616,21 +691,31 @@ mod tests {
     #[test_id(te0s42a)]
     #[test]
     fn a_pool_wait_names_the_limit_the_scheduler_judged_not_the_holders() {
-        let room = Some(Room { since_ms: None, at_ms: 3_600_000, limit: Some(sentinel::plan::TaskLimit { name: "pool".into(), limit: 4, held: 4 }) });
+        let room = Some(Room { since_ms: None, at_ms: 3_600_000, limit: Some(sentinel::plan::TaskLimit { name: "pool".into(), limit: 4, held: 4, holders: vec![] }) });
         let row = Row { state: "REWORK".into(), ..ready("sp-r") };
         let line = said(&pool(row, 1), room).remove(0);
         assert!(line.contains("pool 4 of 4 held") && line.contains("working: sp-w0 P1, ") && !line.contains("held by"), "{line}");
     }
 
-    #[test_id(t66x1ef)]
+    #[test_id(tfj9zks)]
     #[test]
-    fn a_change_of_holders_does_not_announce_the_wait_again() {
+    fn a_pool_wait_lists_the_beads_that_hold_the_judged_limit() {
+        let holders = (0..4).map(|n| format!("sp-w{n}")).collect();
+        let room = Some(Room { since_ms: None, at_ms: 3_600_000, limit: Some(sentinel::plan::TaskLimit { name: "pool".into(), limit: 4, held: 4, holders }) });
+        let line = said(&pool(ready("sp-p"), 0), room).remove(0);
+        assert!(line.ends_with("working: sp-w0 P1, sp-w1 P2, sp-w2 P2, sp-w3 P1") && !line.contains("sp-w4"), "{line}");
+    }
+
+    #[test_id(tgd5as1)]
+    #[test]
+    fn a_change_of_holders_does_not_republish_the_wait() {
         let p = sweep();
         let mut snap = pool(ready("sp-p"), 0);
-        let (c, _) = decide(&p, &Carry::default(), &snap, full().as_ref(), &Repaired::default(), NOW);
+        let (c, change) = pass(&p, &Carry::default(), &snap, full().as_ref(), &Repaired::default(), NOW);
+        assert!(change.is_some());
         snap.rows[1].id = "sp-new".into();
         snap.content[1].id = "sp-new".into();
-        assert!(decide(&p, &c, &snap, full().as_ref(), &Repaired::default(), NOW).1.is_empty());
+        assert_eq!(pass(&p, &c, &snap, full().as_ref(), &Repaired::default(), NOW).1, None);
     }
 
     #[test_id(trf382k)]
@@ -657,20 +742,20 @@ mod tests {
         assert!(said(&pool(ready("sp-p"), 1), full()).is_empty());
     }
 
-    #[test_id(txru7ig)]
+    #[test_id(t33nzhg)]
     #[test]
-    fn the_pool_wait_is_announced_once_and_again_after_it_clears() {
+    fn the_pool_wait_is_published_once_cleared_and_published_again_when_it_returns() {
         let p = sweep();
         let snap = pool(ready("sp-p"), 0);
-        let (c, say) = decide(&p, &Carry::default(), &snap, full().as_ref(), &Repaired::default(), NOW);
-        assert_eq!(say.len(), 1);
-        let (c, say) = decide(&p, &c, &snap, full().as_ref(), &Repaired::default(), NOW + 60.0);
-        assert!(say.is_empty(), "{say:?}");
+        let (c, change) = pass(&p, &Carry::default(), &snap, full().as_ref(), &Repaired::default(), NOW);
+        assert!(change.is_some_and(|c| c.set.contains_key("sp-p")));
+        let (c, change) = pass(&p, &c, &snap, full().as_ref(), &Repaired::default(), NOW + 60.0);
+        assert_eq!(change, None);
         let open = Some(Room { since_ms: Some(3_600_000), at_ms: 3_660_000, limit: None });
-        let (c, say) = decide(&p, &c, &snap, open.as_ref(), &Repaired::default(), NOW + 120.0);
-        assert!(say.is_empty() && c.seen.is_empty(), "{say:?}");
-        let (_, say) = decide(&p, &c, &snap, Some(Room { since_ms: None, at_ms: 3_720_000, limit: None }).as_ref(), &Repaired::default(), NOW + 180.0);
-        assert_eq!(say.len(), 1);
+        let (c, change) = pass(&p, &c, &snap, open.as_ref(), &Repaired::default(), NOW + 120.0);
+        assert!(change.is_some_and(|c| c.clear == ["sp-p"]) && c.seen.is_empty());
+        let (_, change) = pass(&p, &c, &snap, Some(Room { since_ms: None, at_ms: 3_720_000, limit: None }).as_ref(), &Repaired::default(), NOW + 180.0);
+        assert!(change.is_some_and(|c| c.set.contains_key("sp-p")));
     }
 
     #[test_id(tpglsch)]
@@ -719,13 +804,14 @@ mod tests {
             let [Command::Probe(observe), _] = &p.handle(&ctx, view, &tick)[..] else { panic!("one look and the next tick") };
             let req = at(view, "r", 3_600_000, EventKind::new(EFFECT_REQUESTED, &serde_json::json!({ "spec": observe, "deadline_at": 2 }).to_string()), Some("t"));
             let seen = at(view, "o", 3_600_001, EventKind::new(EFFECT_SUCCEEDED, &serde_json::to_string(&snap).unwrap()), Some(&req.id.0));
-            p.handle(&ctx, view, &seen).len()
+            let published = |c: &Command| matches!(c, Command::Effect(s) if s.name == crate::watchers::WATCH_PUBLISH);
+            p.handle(&ctx, view, &seen).into_iter().filter(published).count()
         };
-        assert_eq!(ask(&mut view), 2, "the state, and the one row: the scheduler has not judged");
+        assert_eq!(ask(&mut view), 1, "the scheduler has not judged, so the row is published");
         let mut view = Projection::default();
         let state = sentinel_call::Carry { room_since_ms: Some(3_540_000), room_at_ms: Some(3_600_000), ..Default::default() };
         view.push(&Event { id: EventId("s".into()), stream: StreamKey(sentinel_call::STREAM.into()), kind: EventKind::new(sentinel_call::STATE, &serde_json::to_string(&state).unwrap()), at: 1, cause: None, correlation: CorrelationId("s".into()) });
-        assert_eq!(ask(&mut view), 1, "a slot open under the threshold says nothing, so only the state");
+        assert_eq!(ask(&mut view), 0, "a slot open under the threshold raises nothing");
     }
 
     fn held(held_at: Option<f64>) -> Snapshot {
@@ -739,15 +825,16 @@ mod tests {
         assert!(said(&held(Some(NOW - 600.0)), None).is_empty());
     }
 
-    #[test_id(tqw9020)]
+    #[test_id(tfjc8dz)]
     #[test]
-    fn an_old_hold_states_its_own_age_and_is_said_once() {
+    fn an_old_hold_states_its_own_age_and_keeps_that_text() {
         let p = sweep();
         let snap = held(Some(NOW - 10_800.0));
-        let (c, say) = decide(&p, &Carry::default(), &snap, None, &Repaired::default(), NOW);
-        assert_eq!(say.len(), 1);
-        assert!(say[0].contains("held 3h00m") && say[0].contains("no review date; set one with --review-by"), "{say:?}");
-        assert!(decide(&p, &c, &snap, None, &Repaired::default(), NOW + 1800.0).1.is_empty());
+        let lines = said(&snap, None);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("held 3h00m") && lines[0].contains("no review date; set one with --review-by"), "{lines:?}");
+        let (c, _) = pass(&p, &Carry::default(), &snap, None, &Repaired::default(), NOW);
+        assert_eq!(pass(&p, &c, &snap, None, &Repaired::default(), NOW + 1800.0).1, None);
     }
 
     #[test_id(t1jf0sa)]
@@ -776,16 +863,6 @@ mod tests {
         assert_eq!(hold_in_history(&h), Some((100.0, None)));
     }
 
-    #[test_id(t954ff1)]
-    #[test]
-    fn a_line_the_carry_already_holds_for_another_class_is_not_said_again() {
-        let p = sweep();
-        let snap = Snapshot { rows: vec![poisoned("sp-a")], ..Snapshot::default() };
-        let (c, _) = decide(&p, &Carry::default(), &snap, None, &Repaired::default(), 0.0);
-        assert!(c.seen.contains("SUSPECT sp-a READY POISONED ()"));
-        assert!(decide(&p, &c, &snap, None, &Repaired::default(), 1800.0).1.is_empty());
-    }
-
     fn held_for_review(v: &str) -> Snapshot {
         let row = Row { id: "sp-r".into(), state: "READY".into(), holds: vec!["manual".into()], reason: format!("review-by:{v} x"), ..Row::default() };
         Snapshot { rows: vec![row], ..Snapshot::default() }
@@ -810,26 +887,18 @@ mod tests {
         assert!(review("reviewed-by:2026-10-29 x").is_none() && review("review-by:2026-13-01 x").is_none() && review("review-by:26-10-29 x").is_none());
     }
 
-    #[test_id(t64hrli)]
+    #[test_id(tk8ilbg)]
     #[test]
-    fn a_suspect_is_said_when_it_appears_not_while_it_stays_and_again_after_it_clears() {
+    fn a_suspect_is_published_when_it_appears_not_while_it_stays_and_again_after_it_clears() {
         let p = sweep();
         let snap = Snapshot { rows: vec![poisoned("sp-a")], ..Snapshot::default() };
-        let (c, say) = decide(&p, &Carry::default(), &snap, None, &Repaired::default(), 0.0);
-        assert_eq!(say, ["SUSPECT sp-a READY POISONED ()"]);
-        let (c, say) = decide(&p, &c, &snap, None, &Repaired::default(), 0.0);
-        assert!(say.is_empty());
-        let (c, _) = decide(&p, &c, &Snapshot::default(), None, &Repaired::default(), 0.0);
-        assert_eq!(decide(&p, &c, &snap, None, &Repaired::default(), 0.0).1.len(), 1);
-    }
-
-    #[test_id(thxx2hy)]
-    #[test]
-    fn the_repaired_line_names_the_edges_it_mirrored() {
-        let snap = Snapshot { content: vec![Bead { id: "sp-o".into(), status: "open".into(), priority: 2, ..Bead::default() }], ..Snapshot::default() };
-        let repaired = Repaired { ids: vec!["sp-o".into()], edges: BTreeMap::from([("sp-o".to_string(), vec!["sp-b".to_string()])]), ..Repaired::default() };
-        let say = decide(&sweep(), &Carry::default(), &snap, None, &repaired, 0.0).1;
-        assert_eq!(say, ["REPAIRED sp-o open bead had no lifecycle row; created it (priority 2, repo none); mirrored blocks edges sp-b"]);
+        let (c, change) = pass(&p, &Carry::default(), &snap, None, &Repaired::default(), 0.0);
+        assert!(change.is_some_and(|c| c.set["sp-a"].text == "SUSPECT sp-a READY POISONED ()"));
+        assert!(c.seen.contains("SUSPECT sp-a READY POISONED ()"));
+        let (c, change) = pass(&p, &c, &snap, None, &Repaired::default(), 0.0);
+        assert_eq!(change, None);
+        let (c, _) = pass(&p, &c, &Snapshot::default(), None, &Repaired::default(), 0.0);
+        assert!(pass(&p, &c, &snap, None, &Repaired::default(), 0.0).1.is_some());
     }
 
     #[test_id(tff4x7h)]
@@ -842,14 +911,24 @@ mod tests {
         assert_eq!(ids, ["sp-none", "sp-open"]);
     }
 
-    #[test_id(t3rr6jl)]
+    #[test_id(tzpxcup)]
     #[test]
-    fn a_repaired_rowless_bead_is_reported_repaired_and_not_suspect() {
+    fn a_repair_is_reported_naming_its_edges_and_its_claim_inputs() {
+        let content = vec![Bead { id: "sp-o".into(), status: "open".into(), priority: 2, ..Bead::default() }];
+        let snap = Snapshot { content, rows: vec![Row { id: "sp-r".into(), state: "READY".into(), ..Row::default() }], ..Snapshot::default() };
+        let repaired = Repaired { ids: vec!["sp-o".into()], claimed: vec!["sp-r".into()], edges: BTreeMap::from([("sp-o".to_string(), vec!["sp-b".to_string()])]) };
+        assert_eq!(repair_reports(&snap, &repaired), ["REPAIRED sp-r READY bead had no claim inputs; wrote them", "REPAIRED sp-o open bead had no lifecycle row; created it (priority 2, repo none); mirrored blocks edges sp-b"]);
+    }
+
+    #[test_id(tsoub0j)]
+    #[test]
+    fn a_repaired_rowless_bead_is_not_suspect() {
         let p = sweep();
         let bead = Bead { id: "sp-o".into(), status: "open".into(), priority: 2, ..Bead::default() };
         let snap = Snapshot { content: vec![bead], ..Snapshot::default() };
-        assert_eq!(decide(&p, &Carry::default(), &snap, None, &Repaired::default(), 0.0).1, ["SUSPECT sp-o ROWLESS open bead with no lifecycle row"]);
-        assert_eq!(decide(&p, &Carry::default(), &snap, None, &Repaired { ids: vec!["sp-o".into()], ..Repaired::default() }, 0.0).1, ["REPAIRED sp-o open bead had no lifecycle row; created it (priority 2, repo none)"]);
+        assert_eq!(said(&snap, None), ["SUSPECT sp-o ROWLESS open bead with no lifecycle row"]);
+        let (next, _) = pass(&p, &Carry::default(), &snap, None, &Repaired { ids: vec!["sp-o".into()], ..Repaired::default() }, 0.0);
+        assert!(next.seen.is_empty() && next.published.is_empty(), "{next:?}");
     }
 
     fn at(view: &mut Projection, id: &str, at: u64, kind: EventKind, cause: Option<&str>) -> Event {
@@ -907,7 +986,7 @@ mod tests {
         assert!(cmds.iter().all(|c| !matches!(c, Command::Effect(e) if e.name == REPAIR)), "a second look finishes the pass");
         let said: Vec<&str> = cmds.iter().filter_map(|c| match c { Command::Effect(e) => Some(e.input.as_str()), _ => None }).collect();
         assert!(said.iter().any(|m| m.contains("REPAIRED sp-012999 ") && m.contains("repo spira")), "{said:?}");
-        assert!(said.iter().all(|m| m.len() < 8 * 1024));
+        assert!(said.iter().all(|m| m.len() < 20 * 1024));
     }
 
     #[test_id(t69xhfk)]
@@ -939,21 +1018,11 @@ mod tests {
         assert_eq!((asked.ids, asked.claims), (vec![], vec!["sp-r".to_string()]));
     }
 
-    #[test_id(t9fafo1)]
+    #[test_id(tvxwx3w)]
     #[test]
-    fn a_claim_repair_is_announced_once_per_record() {
-        let snap = claim_row("READY", Some("claimable"), false);
-        let (_, say) = decide(&sweep(), &Carry::default(), &snap, None, &Repaired { claimed: vec!["sp-r".into()], ..Repaired::default() }, NOW);
-        assert_eq!(say, ["REPAIRED sp-r READY bead had no claim inputs; wrote them"]);
-    }
-
-    #[test_id(tv5zhkr)]
-    #[test]
-    fn a_ready_row_the_claim_view_cannot_judge_is_announced_on_the_first_pass_only() {
+    fn a_ready_row_the_claim_view_cannot_judge_is_suspect() {
         let snap = claim_row("READY", Some("cannot-tell"), false);
-        let (carry, say) = decide(&sweep(), &Carry::default(), &snap, None, &Repaired::default(), NOW);
-        assert_eq!(say, ["SUSPECT sp-r READY CLAIM UNJUDGED (claim view cannot tell)"]);
-        assert!(decide(&sweep(), &carry, &snap, None, &Repaired::default(), NOW).1.is_empty());
+        assert_eq!(said(&snap, None), ["SUSPECT sp-r READY CLAIM UNJUDGED (claim view cannot tell)"]);
     }
 
     #[test_id(txj2lkf)]
@@ -961,9 +1030,7 @@ mod tests {
     fn an_unjudged_claim_line_names_why_the_view_cannot_tell() {
         let mut snap = claim_row("READY", Some("cannot-tell"), false);
         snap.rows[0].claim_why = Some("no repo".into());
-        let (carry, say) = decide(&sweep(), &Carry::default(), &snap, None, &Repaired::default(), NOW);
-        assert_eq!(say, ["SUSPECT sp-r READY CLAIM UNJUDGED (claim view cannot tell: no repo)"]);
-        assert!(decide(&sweep(), &carry, &snap, None, &Repaired::default(), NOW).1.is_empty());
+        assert_eq!(said(&snap, None), ["SUSPECT sp-r READY CLAIM UNJUDGED (claim view cannot tell: no repo)"]);
     }
 
     #[test_id(ttqjfpf)]
@@ -971,7 +1038,7 @@ mod tests {
     fn an_unjudged_claim_adds_to_a_poisoned_rows_own_line() {
         let mut snap = claim_row("READY", Some("cannot-tell"), false);
         snap.rows[0].holds = vec!["poison".into()];
-        let say = decide(&sweep(), &Carry::default(), &snap, None, &Repaired::default(), NOW).1;
+        let say = said(&snap, None);
         assert!(say.iter().any(|l| l.contains("POISONED")) && say.iter().any(|l| l.contains("CLAIM UNJUDGED")), "{say:?}");
     }
 
@@ -979,7 +1046,7 @@ mod tests {
     #[test]
     fn a_row_repaired_this_pass_is_not_called_unjudged() {
         let snap = claim_row("READY", Some("cannot-tell"), false);
-        let (_, say) = decide(&sweep(), &Carry::default(), &snap, None, &Repaired { claimed: vec!["sp-r".into()], ..Repaired::default() }, NOW);
-        assert!(say.iter().all(|l| !l.contains("UNJUDGED")), "{say:?}");
+        let (next, _) = pass(&sweep(), &Carry::default(), &snap, None, &Repaired { claimed: vec!["sp-r".into()], ..Repaired::default() }, NOW);
+        assert!(next.seen.iter().all(|l| !l.contains("UNJUDGED")), "{next:?}");
     }
 }

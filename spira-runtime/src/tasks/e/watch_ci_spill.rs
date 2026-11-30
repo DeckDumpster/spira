@@ -1,12 +1,12 @@
 //! # watch.ci_spill — contract
 //!
-//! watchd row `ci-spill-guard` (`spira/watchers:159`), target `@SPIRA_HOME@/ci-spill-guard.sh watch --interval 900`; pattern P1 (§3 of [[scheduler-consolidation-2026-11-03]]).
+//! Replaced the watchd row `ci-spill-guard`, target `@SPIRA_HOME@/ci-spill-guard.sh watch --interval 900`; pattern P1 (§3 of [[scheduler-consolidation-2026-11-03]]).
 //!
-//! Catalogue differs: the children are `lib.sh`, `git rev-parse`, `git archive | tar -x` and `awk` (`spira/ci-spill-guard.sh:89`, `:93`, `:19`), not `gh`. The guard reads each repo's landing ref from git, never the forge.
+//! Catalogue differs: the children of the deleted `cmd_pass`/`_csg_once` of `spira/ci-spill-guard.sh` were `lib.sh`, `git rev-parse`, `git archive | tar -x` and `awk`, not `gh`. The guard read each repo's landing ref from git, never the forge.
 //!
 //! ## Tick
 //!
-//! - Cadence 900 s (`spira/watchers:159`; loop `:120-137`). A landing on any registered repo is the natural extra wake (the landing ref moved) (unverified: no such event on the bus yet). Single-flight.
+//! - Cadence 900 s, the interval of the deleted loop. A landing on any registered repo is the natural extra wake (the landing ref moved) (unverified: no such event on the bus yet). Single-flight.
 //!
 //! ## Observe
 //!
@@ -17,35 +17,30 @@
 //! Repo { name, ref_: Option<String>, sha: Option<String>, workflows: Option<Vec<(path, text)>> }  // workflows only when sha != seen
 //! ```
 //!
-//! - Repo set and roots from the repo map: `repo_names` / `repo_root` (`spira/lib.sh:1728`, `:1737`) — in-process from `Settings` (S10).
-//! - `ref_` from `spira_landref` (`spira/lib.sh:1930`), the landing component's own answer; `None` → the "no resolvable landing ref" finding (`ci-spill-guard.sh:88`).
-//! - `sha` = `git rev-parse <ref>` (`:89`); `workflows` = the `.github/workflows/*.y{a,}ml` blobs at that ref — today `git archive <ref> .github/workflows | tar -x` into a tmpdir (`:92-93`); in-process a `git show`/tree read, no tmpdir.
+//! - Repo set and roots from the repo map, as `repo_names` / `repo_root` gave them — in-process from `Settings` (S10).
+//! - `ref_` is the landing component's own answer, as `spira_landref` gave it; `None` → the "no resolvable landing ref" finding.
+//! - `sha` = `git rev-parse <ref>`; `workflows` = the `.github/workflows/*.y{a,}ml` blobs at that ref — the deleted loop ran `git archive <ref> .github/workflows | tar -x` into a tmpdir; in-process a `git show`/tree read, no tmpdir.
 //!
 //! ## Decide
 //!
-//! - Pure scan: the awk in `_csg_file` (`:18-38`) becomes a Rust function `violations(path, text) -> Vec<String>` — a `uses: …/provision@…` step whose `spill:` is absent or not `ec2-only`. The same function serves `ci-spill-guard.sh --gate` (gate fence, `gate.steps`) once the gate moves; until then both exist (parity test pins them equal).
-//! - Carry `watch.ci_spill.state` = `{ said: BTreeSet<String>, seen: BTreeMap<repo, sha> }` — today `run/watchd/ci-spill-guard.said` (append-only, `:75-80`, never cleared) and `run/watchd/ci-spill-guard.refs/<repo>` (`:90`, `:98`).
-//! - For each repo with a new sha: every violation line not in `said` → one inbox line; then `seen[repo] = sha`. A repo with no ref → key `noref-<repo>` once.
-//! - Note (from code): `said` is never pruned today, so a violation fixed and later reintroduced is not said again. Kept for parity; flagged for Ryan.
+//! - Pure scan: the awk in `_csg_file` becomes a Rust function `violations(path, text) -> Vec<String>` — a `uses: …/provision@…` step whose `spill:` is absent or not `ec2-only`. The same function serves `ci-spill-guard.sh --gate` (gate fence, `gate.steps`) once the gate moves; until then both exist.
+//! - Carry `watch.ci_spill.state` = `{ seen: BTreeMap<repo, sha>, watch }`.
+//! - For each repo with a new sha: its violations replace what its topic holds; then `seen[repo] = sha`. A repo with no ref holds one `noref` condition.
 //! - Fixtures: none in the release (unverified: no `test-ci-spill-guard*.sh`). New: compliant workflow; missing `spill:`; `spill: ec2` (wrong); quoted value; nested step indentation; repo with no ref; unchanged sha skipped.
 //!
 //! ## Act
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `watch.ci_spill.observe` | git | 30 s | (probe) | a repo whose root does not exist → omitted, as `repo_root … || continue` (`:87`) |
-//! | `inbox.append` (shared) | host | 10 s | `ci_spill/<said-key>` | — |
+//! | `watch.ci_spill.observe` | git | 30 s | (probe) | a repo whose root does not exist → omitted, as the deleted loop's `repo_root … || continue` |
+//! | `watch.publish` (shared) | host | 10 s | pass + input | — |
 //!
-//! Inbox line, exactly as today (`spira/ci-spill-guard.sh:79`, text `:96` / `:88`):
+//! The deleted loop's health mode → S13 `scheduler status`.
 //!
-//! ```text
-//! <YYYY-MM-DDTHH:MM:SSZ> [watch:ci-spill-guard] CI SPILL: law-buy-capacity-rather-than-wait: <repo>:<file>:<line>: provision has no spill: input; override: spill: ec2-only (at <ref>)
-//! <YYYY-MM-DDTHH:MM:SSZ> [watch:ci-spill-guard] CI SPILL: <repo> has no resolvable landing ref; its workflows are unchecked
-//! ```
+//! ## Topics
 //!
-//! Today each line also goes to stdout → `run/watchd/ci-spill-guard.log` (`:77`). Readers of that log: none by name in the release or `run/concierge-notes`; watchd's generic walkers only; no cursor file exists. The log copy is dropped.
-//!
-//! Health (`ci-spill-guard.sh health`, `:109-118`) → S13 `scheduler status`.
+//! A `CI SPILL` line is a condition, retained on `watch/ci-spill-guard/<repo>` while the
+//! violation is in the repo's workflows at its landing ref, or the repo has no such ref.
 //!
 //! ## Silence
 //!
@@ -53,16 +48,16 @@
 //!
 //! ## Replaces
 //!
-//! - `spira-watch-ci-spill-guard-prod.service`; row `spira/watchers:159`.
-//! - Children: `bash lib.sh` (`:70`), `git rev-parse` (`:89`), `git archive` + `tar` (`:93`), `mktemp`/`rm -rf` (`:92`, `:100`), `awk` (`:19`).
+//! - `spira-watch-ci-spill-guard-prod.service` and its watchd row.
+//! - Children: `bash lib.sh`, `git rev-parse`, `git archive` + `tar`, `mktemp`/`rm -rf`, `awk`.
 //! - Files retired: `run/watchd/ci-spill-guard.{said,health,log,restarts}`, `run/watchd/ci-spill-guard.refs/`.
-//! - Config pinned: the repo map behind `repo_names`/`repo_root`/`spira_landref`; `SPIRA_CONCIERGE_INBOX`.
+//! - Config pinned: the repo map behind `repo_names`/`repo_root`/`spira_landref`.
 //!
 //! ## Reverse
 //!
-//! Release rollback restores unit and row; `Observe` mode shadows `inbox.append`. The `scan`/`--gate` subcommands stay in the script until the gate fence moves, so nothing else regresses.
+//! A release rollback restores the old script and unit, and the row; `Observe` mode shadows the publish. The script now holds only `scan`/`--gate`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap};
 use std::time::Duration;
 
 use runtime::event::*;
@@ -72,7 +67,8 @@ use spira_config::process::cfg;
 use spira_config::repos::Registry;
 
 use crate::tasks::d::pattern;
-use crate::watchers::{carried, INBOX_APPEND};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{carried, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "watch.ci_spill";
@@ -80,25 +76,23 @@ pub const STREAM: &str = "watch.ci_spill";
 pub const TICK: EventKindTag = "watch.ci_spill.tick";
 pub const STATE: EventKindTag = "watch.ci_spill.state";
 pub const OBSERVE: &str = "watch.ci_spill.observe";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND];
-pub const KEYS: &[&str] = &["SPIRA_REPO_MAP", "SPIRA_CONCIERGE_INBOX"];
-/// The row's tag in every line it wrote (`spira/ci-spill-guard.sh:79`).
-pub const INBOX_TAG: &str = "ci-spill-guard";
+pub const EFFECTS: &[&str] = &[OBSERVE, WATCH_PUBLISH];
+pub const KEYS: &[&str] = &["SPIRA_REPO_MAP"];
+/// The row's topic name.
+pub const ROW: &str = "ci-spill-guard";
 /// `--interval 900`.
 pub const CADENCE_MS: u64 = 900_000;
 const OBSERVE_DEADLINE_MS: u64 = 30_000;
-const INBOX_DEADLINE_MS: u64 = 10_000;
 const GIT_DEADLINE_MS: u64 = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub repo_map: String,
-    pub inbox: String,
 }
 
 impl Config {
     pub fn pinned() -> Result<Config, String> {
-        Ok(Config { repo_map: cfg("SPIRA_REPO_MAP")?, inbox: cfg("SPIRA_CONCIERGE_INBOX")? })
+        Ok(Config { repo_map: cfg("SPIRA_REPO_MAP")? })
     }
 }
 
@@ -117,12 +111,12 @@ pub struct Snapshot {
     pub repos: Vec<Repo>,
 }
 
-/// `{ said, seen: repo → sha }`; `said` is never pruned, as today.
+/// `seen` maps a repo to the sha its workflows were last read at.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub said: BTreeSet<String>,
     pub seen: BTreeMap<String, String>,
+    pub watch: Watched,
 }
 
 /// One line's indentation: its leading spaces, as the awk's `ind()`.
@@ -200,38 +194,54 @@ pub fn violations(path: &str, text: &str) -> Vec<String> {
     out
 }
 
-/// The text `_csg_once` wrote after the stamp, and the key it marked said.
-fn said(carry: &mut Carry, acts: &mut Vec<EffectSpec>, now_ms: u64, key: String, message: String) {
-    if carry.said.insert(key.clone()) {
-        acts.push(EffectSpec::keyed(INBOX_APPEND, format!("ci_spill/{key}"), pattern::inbox_line(now_ms, INBOX_TAG, &message), INBOX_DEADLINE_MS));
-    }
+fn noref_line(repo: &str) -> String {
+    format!("CI SPILL: {repo} has no resolvable landing ref; its workflows are unchecked")
 }
 
-/// For each repo with a new sha, every violation not yet said as one inbox line; then `seen`.
-/// A repo whose workflows were not read (the archive failed) keeps its old `seen`, as the
-/// script's stamp did.
-pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, _cfg: &Config) -> (Carry, Vec<EffectSpec>) {
-    let (mut next, mut acts) = (carry.clone(), vec![]);
+fn violation_line(violation: &str, ref_: &str) -> String {
+    format!("CI SPILL: law-buy-capacity-rather-than-wait: {violation} (at {ref_})")
+}
+
+const NOREF: &str = "noref";
+
+/// What the topics hold after a snapshot taken against `seen`. Workflows are read only when a
+/// repo's sha moved, so a repo not read this time keeps what it held.
+fn standing(watch: &Watched, snap: &Snapshot) -> Vec<Standing> {
+    let mut held = vec![];
+    // Conditions counted past the byte bound across repos may be any unread repo's.
+    if snap.repos.iter().any(|r| r.ref_.is_some() && r.workflows.is_none()) {
+        held.extend(watch.held.iter().filter(|h| h.subject == "all" && watch_topics::counted(h).is_some()).cloned());
+    }
     for repo in &snap.repos {
+        let violations_held = || watch.held.iter().filter(|h| h.subject == repo.name && h.id != NOREF).cloned();
         let Some(ref_) = &repo.ref_ else {
-            said(&mut next, &mut acts, now_ms, format!("noref-{}", repo.name), format!("CI SPILL: {} has no resolvable landing ref; its workflows are unchecked", repo.name));
+            held.push(watch.kept(NOREF, &repo.name, || noref_line(&repo.name)));
+            held.extend(violations_held());
             continue;
         };
-        if repo.sha.is_some() && repo.sha.as_ref() == carry.seen.get(&repo.name) {
-            continue;
-        }
-        let Some(workflows) = &repo.workflows else { continue };
-        for (path, text) in workflows {
-            for v in violations(&format!("{}:{path}", repo.name), text) {
-                let message = format!("CI SPILL: law-buy-capacity-rather-than-wait: {v} (at {ref_})");
-                said(&mut next, &mut acts, now_ms, v, message);
+        match &repo.workflows {
+            Some(workflows) => {
+                let found = workflows.iter().flat_map(|(path, text)| violations(&format!("{}:{path}", repo.name), text));
+                held.extend(found.map(|v| watch.kept(&v, &repo.name, || violation_line(&v, ref_))));
             }
-        }
-        if let Some(sha) = &repo.sha {
-            next.seen.insert(repo.name.clone(), sha.clone());
+            None => held.extend(violations_held()),
         }
     }
-    (next, acts)
+    held
+}
+
+/// `carry` with each read repo's sha taken into `seen`. A repo whose workflows were not read (the
+/// archive failed) keeps its old `seen`, as the script's stamp did.
+pub fn with_seen(carry: &Carry, snap: &Snapshot) -> Carry {
+    let mut next = carry.clone();
+    for repo in &snap.repos {
+        if repo.ref_.is_some() && repo.workflows.is_some() {
+            if let Some(sha) = &repo.sha {
+                next.seen.insert(repo.name.clone(), sha.clone());
+            }
+        }
+    }
+    next
 }
 
 /// One git read in `root`, bounded; its stdout when git exited 0.
@@ -257,10 +267,19 @@ fn workflows(root: &str, ref_: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
+/// The carried shas in an observe's input: the bare map, or its `seen` beside carried topics.
+fn asked_seen(input: &str) -> BTreeMap<String, String> {
+    let mut asked: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+    if watch_topics::carries(input) {
+        asked = asked["seen"].take();
+    }
+    serde_json::from_value(asked).unwrap_or_default()
+}
+
 /// The observe runner: every registered repo whose checkout exists, its landing ref and sha, and
 /// its workflows when the sha differs from `input`'s carried `seen`.
 pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
-    let seen: BTreeMap<String, String> = serde_json::from_str(input).unwrap_or_default();
+    let seen = asked_seen(input);
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
     let map = std::fs::read_to_string(&e.world.repo_map).ok();
     let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), e.world.home_repo.clone())]);
@@ -302,11 +321,11 @@ impl WatchCiSpill {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("said"), runtime::rows::Part::Map { name: "seen", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 impl Handler for WatchCiSpill {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -314,10 +333,26 @@ impl Handler for WatchCiSpill {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            let seen = serde_json::to_string(&carried::<Carry>(view, &ev.stream, STATE).seen).unwrap_or_default();
-            return pattern::tick(ev, OBSERVE, seen, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            // Until the topics have been read from every repo once, none counts as seen.
+            let seen = if carry.watch.seeded { carry.seen } else { BTreeMap::new() };
+            let input = if carry.watch.published.is_empty() {
+                serde_json::to_string(&seen).unwrap_or_default()
+            } else {
+                watch_topics::asked_with(serde_json::json!({ "seen": seen }), ROW, &carry.watch.published)
+            };
+            return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
+        }
+        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |carry: &Carry, snap: &Snapshot, now, _: &Config| {
+            let mut next = with_seen(carry, snap);
+            let held = standing(&carry.watch, snap);
+            let acts: Vec<EffectSpec> = next.watch.pass(ROW, held, now).into_iter().collect();
+            next.watch.seeded |= snap.repos.iter().all(|r| r.ref_.is_none() || r.workflows.is_some());
+            (next, acts)
+        })
     }
 }
 
@@ -343,14 +378,49 @@ mod tests {
         assert!(violations(W, "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n").is_empty());
     }
 
-    #[test_id(txpnbj7)]
+    #[test_id(trdv75y)]
     #[test]
-    fn an_unreadable_tree_keeps_its_old_seen_and_a_missing_ref_is_said_once() {
-        let cfg = Config { repo_map: String::new(), inbox: String::new() };
+    fn an_unreadable_tree_keeps_its_old_seen() {
         let snap = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: None }, Repo { name: "d".into(), ..Repo::default() }] };
-        let (next, acts) = decide(&Carry::default(), &snap, 0, &cfg);
-        assert!(next.seen.is_empty());
-        assert_eq!(acts.len(), 1);
-        assert!(decide(&next, &snap, 0, &cfg).1.is_empty());
+        assert!(with_seen(&Carry::default(), &snap).seen.is_empty());
+        let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("b".into()), workflows: Some(vec![]) }] };
+        assert_eq!(with_seen(&Carry::default(), &read).seen.get("r").map(String::as_str), Some("b"));
+    }
+
+    #[test_id(tf8iulk)]
+    #[test]
+    fn a_repo_with_no_landing_ref_publishes_the_condition_on_its_topic() {
+        let snap = Snapshot { repos: vec![Repo { name: "d".into(), ..Repo::default() }] };
+        let task = WatchCiSpill::new(Config { repo_map: String::new() });
+        let mut rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&snap).unwrap());
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["d"]));
+        assert_eq!(change.set["d"].text, noref_line("d"));
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    #[test_id(t777bix)]
+    #[test]
+    fn a_ref_that_goes_and_comes_back_at_the_same_sha_keeps_the_violations() {
+        let spilling = "jobs:\n  a:\n    steps:\n      - uses: o/a/provision@v1\n";
+        let read = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: Some(vec![(W.into(), spilling.into())]) }] };
+        let mut watch = Watched::default();
+        watch.pass(ROW, standing(&watch, &read), 1);
+        let blind = Snapshot { repos: vec![Repo { name: "r".into(), ..Repo::default() }] };
+        watch.pass(ROW, standing(&watch, &blind), 2);
+        let back = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
+        watch.pass(ROW, standing(&watch, &back), 3);
+        assert!(watch.published["r"].text.contains("provision has no spill"), "{watch:?}");
+        assert!(!watch.published["r"].text.contains("no resolvable landing ref"), "{watch:?}");
+    }
+
+    #[test_id(tcfh8mm)]
+    #[test]
+    fn a_repo_whose_workflows_could_not_be_read_is_read_again_until_it_is() {
+        let task = WatchCiSpill::new(Config { repo_map: String::new() });
+        let unread = Snapshot { repos: vec![Repo { name: "r".into(), ref_: Some("main".into()), sha: Some("a".into()), workflows: None }] };
+        let rig = watch_topics::fired(task.registration(), WatchCiSpill::boot(), OBSERVE, serde_json::to_string(&unread).unwrap());
+        let seeded = rig.journaled().iter().rev().find(|e| e.kind.tag == STATE).is_some_and(|e| serde_json::from_str::<Carry>(&e.kind.body).unwrap().watch.seeded);
+        assert!(!seeded);
     }
 }

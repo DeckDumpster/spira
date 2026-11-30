@@ -46,6 +46,8 @@ impl Runner {
 pub struct Profile {
     /// The run's worktree, writable: the script and the crates it builds.
     pub tree: PathBuf,
+    /// The real uid of the process that starts `bwrap`.
+    pub caller_uid: u32,
     /// This branch's cargo target, writable, kept between runs.
     pub target: PathBuf,
     /// The caller's home directory, replaced by a tmpfs inside.
@@ -106,6 +108,7 @@ impl Profile {
             .join(":");
         Profile {
             tree: tree.to_path_buf(),
+            caller_uid: spira_config::resolve::current_uid(),
             target: target.to_path_buf(),
             home: home.to_path_buf(),
             gitdir: worktree_gitdir(tree),
@@ -176,6 +179,11 @@ impl Profile {
         .iter()
         .map(|x| x.to_string())
         .collect();
+        // No test runs as uid 0, as in tools/test-sandbox/runner.
+        if self.caller_uid == 0 {
+            let id = crate::container::SPIRA_UID.to_string();
+            a.extend(["--unshare-user".into(), "--uid".into(), id.clone(), "--gid".into(), id]);
+        }
         a.extend(["--tmpfs".into(), s(&self.home)]);
         for p in &self.ro_under_home {
             a.extend(["--ro-bind".into(), s(p), s(p)]);
@@ -485,9 +493,10 @@ fn supervisor_command() -> Result<Command, String> {
     Ok(c)
 }
 
-/// Runs `script` in `profile` with `bwrap`, writing its output to `out`, cut at `deadline`.
+/// Runs `script` in `profile` with `bwrap`, writing its output to `out`, cut at `deadline`,
+/// which does not count what `compile` holds.
 /// Err: the sandbox could not be started at all (no bwrap, a refused namespace).
-pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>) -> Result<Ran, String> {
+pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: Option<Duration>, compile: Option<&crate::unit::CompileTime>) -> Result<Ran, String> {
     fs::create_dir_all(&profile.target).map_err(|e| format!("cannot create {}: {e}", profile.target.display()))?;
     if let Some(c) = &profile.cache {
         fs::create_dir_all(&c.dir).map_err(|e| format!("cannot create {}: {e}", c.dir.display()))?;
@@ -520,7 +529,7 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
             let _ = child.wait();
             return Ok(Ran { rc: None, secs: started.elapsed().as_secs(), timed_out: false, stopped: None });
         }
-        if deadline.is_some_and(|d| started.elapsed() >= d) {
+        if deadline.is_some_and(|d| started.elapsed() >= d + compile.map_or(Duration::ZERO, |c| c.total())) {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(Ran { rc: None, secs: started.elapsed().as_secs(), timed_out: true, stopped: None });
@@ -592,6 +601,7 @@ mod tests {
     fn profile() -> Profile {
         Profile {
             tree: "tmp/spira-testenv-x/tree".into(),
+            caller_uid: 1000,
             target: "r/t/spira-unit-cargo-target-b".into(),
             home: "h/u".into(),
             gitdir: Some("h/u/repo/.git".into()),
@@ -652,6 +662,16 @@ mod tests {
         for f in ["--unshare-net", "--unshare-pid", "--die-with-parent", "--clearenv"] {
             assert!(a.iter().any(|x| x == f), "{f} missing: {a:?}");
         }
+    }
+
+    #[test_id(tcliuio)]
+    #[test]
+    fn a_root_callers_sandbox_runs_as_the_test_user_and_any_other_callers_keeps_its_own_identity() {
+        let root = Profile { caller_uid: 0, ..profile() }.bwrap_args();
+        let want = ["--unshare-user", "--uid", "1001", "--gid", "1001"];
+        assert!(root.windows(want.len()).any(|w| w == want), "{want:?} missing: {root:?}");
+        let other = profile().bwrap_args();
+        assert!(other.iter().all(|a| !["--unshare-user", "--uid", "--gid"].contains(&a.as_str())), "{other:?}");
     }
 
     #[test_id(tekb5m0)]
@@ -806,7 +826,7 @@ mod tests {
         let mut p = Profile::for_run(tree.path(), &root.path().join("t"), root.path(), home.path(), 1);
         p.cache = Some(Cache { dir: root.path().join(CACHE_DIR_NAME), sccache: system_paths::USR_BIN_TRUE.into() });
         let out = root.path().join("out");
-        let ran = run("bwrap", &p, &Path::new(TREE_MOUNT).join("probe.sh"), &out, Some(Duration::from_secs(60))).unwrap();
+        let ran = run("bwrap", &p, &Path::new(TREE_MOUNT).join("probe.sh"), &out, Some(Duration::from_secs(60)), None).unwrap();
         let text = fs::read_to_string(&out).unwrap();
         assert_eq!(ran.rc, Some(0), "{text}");
         let store = root.path().join(CACHE_DIR_NAME).display().to_string();
@@ -831,7 +851,7 @@ mod tests {
         let out = root.path().join("out");
         let runner = {
             let out = out.clone();
-            std::thread::spawn(move || run("bwrap", &p, &Path::new(TREE_MOUNT).join("stop.sh"), &out, Some(Duration::from_secs(60))))
+            std::thread::spawn(move || run("bwrap", &p, &Path::new(TREE_MOUNT).join("stop.sh"), &out, Some(Duration::from_secs(60)), None))
         };
         let supervisor = loop {
             let all: Vec<String> = fs::read_dir(system_paths::PROC).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.chars().all(|c| c.is_ascii_digit())).collect();

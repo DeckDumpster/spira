@@ -67,6 +67,10 @@ fn pass_trailing_by(exported: u64, trail_secs: i64) -> (serde_json::Value, Strin
 }
 
 fn pass_with_exporter_exiting(code: u8, exported: u64, trail_secs: i64) -> (serde_json::Value, String) {
+    pass_over_live_rows(Some("[]"), code, exported, trail_secs)
+}
+
+fn pass_over_live_rows(live: Option<&'static str>, code: u8, exported: u64, trail_secs: i64) -> (serde_json::Value, String) {
     let dir = testkit::TempDir::new("world-flow-check");
     let sock = dir.path().join("lc.sock");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -74,7 +78,7 @@ fn pass_with_exporter_exiting(code: u8, exported: u64, trail_secs: i64) -> (serd
         runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["event-seq", "--head"] => Ok(r#"{"seq":7}"#.into()),
             ["audits", "--newest"] => Ok(r#"{"newest_at":1700000000}"#.into()),
-            ["list", "--live"] => Ok("[]".into()),
+            ["list", "--live"] => live.map(String::from).ok_or_else(|| RuntimeError::new("the lifecycle is unreadable")),
             _ => Err(RuntimeError::new("the double has no such verb")),
         })
     });
@@ -163,4 +167,43 @@ fn a_world_with_no_metrics_endpoint_blinds_the_pass_when_an_exporter_is_configur
     let w = World { lc_socket: sock, run_dir: run, export_bin: dir.path().join("never-run").display().to_string(), ..World::default() };
     let snap: serde_json::Value = serde_json::from_str(&w.flow_snapshot(PARAMS).unwrap_or_else(|e| panic!("{e}"))).unwrap();
     assert!(snap["export"]["Err"].is_string(), "{snap}");
+}
+
+const HELD_ROWS: &str = r#"[{"bead_id":"sp-h1","state":"CERTIFIED","holds":["manual"]},{"bead_id":"sp-h2","state":"SUBMITTED","holds":["ask"]}]"#;
+const HELD_AND_ONE_UNHELD: &str = r#"[{"bead_id":"sp-h1","state":"CERTIFIED","holds":["manual"]},{"bead_id":"sp-h2","state":"SUBMITTED","holds":["ask"]},{"bead_id":"sp-u1","state":"CERTIFIED","holds":[]}]"#;
+
+/// The velocity verdict and its mails over a stalled land rate, for a pass whose lifecycle lists `live`.
+fn stalled_velocity_over(live: &'static str, waiting: u64) -> (String, Vec<Mail>) {
+    let (snap, _) = pass_over_live_rows(Some(live), 0, 7, 60);
+    assert_eq!(snap["stage"]["Ok"]["waiting"], serde_json::json!({"Ok": waiting}), "{snap}");
+    let mut snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
+    snap.stage.as_mut().unwrap().velocity = (0.0, 4.0);
+    let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
+    let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None);
+    let mails = pass.mails.into_iter().filter(|m| m.subject.ends_with("flow:velocity:queue")).collect();
+    (pass.carry.words["flow:velocity:queue"].clone(), mails)
+}
+
+#[test_id(tfb11gz)]
+#[test]
+fn work_held_on_purpose_is_not_waiting_and_unheld_work_that_is_not_landing_is_a_gap() {
+    let (word, mails) = stalled_velocity_over(HELD_AND_ONE_UNHELD, 1);
+    assert_eq!(word, "gap");
+    assert!(mails.len() == 1 && mails[0].body.contains("1 waiting"), "{mails:?}");
+    let (word, mails) = stalled_velocity_over(HELD_ROWS, 0);
+    assert_eq!((word.as_str(), mails), ("satisfied", vec![]));
+}
+
+#[test_id(ttxsgwc)]
+#[test]
+fn a_lifecycle_read_that_fails_blinds_velocity_alone() {
+    let (snap, _) = pass_over_live_rows(None, 0, 7, 60);
+    assert!(snap["stage"]["Ok"]["waiting"]["Err"].as_str().is_some_and(|e| e.contains("the lifecycle is unreadable")), "{snap}");
+    let snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
+    let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
+    let words = judge(&cfg, snap.now, &Carry::default(), &snap, None).carry.words;
+    assert_eq!(words["flow:velocity:queue"], "unobservable");
+    for key in ["flow:dwell:bead:submitted", "flow:round-health", "flow:rework"] {
+        assert_ne!(words[key], "unobservable", "{key}");
+    }
 }

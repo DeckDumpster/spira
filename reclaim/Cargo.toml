@@ -2,15 +2,16 @@
 name = "reclaim"
 version = "0.1.0"
 edition = "2021"
-description = "reclaim — loses nothing: judges idle top-level tmp directories no live process holds, and chooses the oldest compilation-cache files to trim to a size cap."
+description = "reclaim — judges idle top-level tmp directories no live process holds, chooses the oldest compilation-cache files to trim to a size cap, and caps appended logs by copy and truncate."
 
 [lib]
 name = "reclaim"
 path = "src/lib.rs"
 
 [features]
-integration = ["testkit/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["spira-config/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
+spira-config = { path = "../spira-config" }
 system-paths = { path = "../system-paths" }
 
 [dev-dependencies]

@@ -483,6 +483,15 @@
           "expr": "sum(sum_over_time(build_dir_evicted[1d]))",
           "legendFormat": "evictions per day",
           "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "last_over_time(build_dir_reap_bytes[1d])",
+          "legendFormat": "waiting to be reaped",
+          "refId": "E"
         }
       ]
     },
@@ -512,8 +521,8 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (branch, cause) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9",
-          "legendFormat": "{{branch}} {{cause}}",
+          "expr": "sum by (branch, cause, inputs) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9",
+          "legendFormat": "{{branch}} {{cause}} {{inputs}}",
           "refId": "A"
         },
         {
@@ -686,8 +695,8 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (repo, cause) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))",
-          "legendFormat": "{{repo}} {{cause}}",
+          "expr": "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))",
+          "legendFormat": "{{repo}} {{cause}} {{inputs}}",
           "refId": "A"
         }
       ]
@@ -695,7 +704,7 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "build folders: median first-build seconds by repository",
+      "title": "build folders: median first unit-test or release build seconds by repository",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_VM}"

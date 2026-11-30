@@ -7,10 +7,7 @@
 //! **Code vs catalogue.** (1) The pass is per `land == queue` repo: *settle, then cut* (`batcher-cut/src/main.rs:1183-1189`).
 //! Settle forks `queue verdict <repo>` and waits on CI (`main.rs:1256-1264`) — the same machine as [[queue-step]],
 //! so this task must hand off to it, not run it. (2) The forge child is `forge pr-arm-queue` (`io.rs:1501-1515`);
-//! the PR itself is opened by `queue batch open` (`io.rs:577-580`). (3) With `SPIRA_BATCHER_FORGE_ENABLE=0`
-//! the pass returns at `main.rs:1306` before `page_held` (`main.rs:1315-1318`), so **`rounds-forge` never
-//! writes the BATCHES HELD line** its config doc promises (`spira/conf.d/SPIRA_BATCHER_FORGE_ENABLE:4`); only the
-//! retired combined `rounds` pass did. The task should restore it.
+//! the PR itself is opened by `queue batch open` (`io.rs:577-580`).
 //!
 //! ## Tick
 //!
@@ -32,20 +29,19 @@
 //!   An open batch means *no cut* (`main.rs:285-288`).
 //! - **Config (S10):** registry `land/root/landref/forge` (`main.rs:142-167`), `SPIRA_LOOM_ADDR` (`main.rs:1132`).
 //! - Git edge reads: branch tips (`io.rs:394`), `confirm_base` and `foreign_beads` (`io.rs:625-692`).
-//! - Carried, not observed: the held-page marker `run/rounds-held/<repo>` (`main.rs:1238-1253`), base-moved, conflict streaks.
+//! - Carried, not observed: base-moved, conflict streaks.
 //!
 //! ## Decide
 //!
 //! Same pure core as [[batcher-local]] (`batcher/src/core.rs:44-717`, `drive.rs:296`) minus pacing, plus
-//! `pr_record` / `opened_event` (`batcher/src/core.rs`) and the held-page rule: page once per change of the
-//! waiting set (certified and provisional) while disabled (`main.rs:1235-1254`). Carry: per repo machine state, held set,
+//! `pr_record` / `opened_event` (`batcher/src/core.rs`). Carry: per repo machine state,
 //! base-moved, conflict streaks. Fixtures: as [[batcher-local]], plus `main.rs` `drive_pass`/`plan` tests.
 //!
 //! **States:** `Idle`, `Disabled`, `Settling`, `Assembling`, `Corpus`, `Attributing`, `Opening`, `Open`.
 //!
 //! | State | Event | → State |
 //! |---|---|---|
-//! | Idle | observe: forge disabled | Disabled (`inbox.append` once per waiting set) |
+//! | Idle | observe: forge disabled | Disabled |
 //! | Disabled | observe: enabled | Idle |
 //! | Assembling | observe: assemble not in flight | Idle |
 //! | Opening | observe: batch_open not in flight | Idle |
@@ -61,7 +57,14 @@
 //! | Corpus | `unit.ran` green | Opening |
 //! | Opening | moved members (`main.rs:1032`) or foreign commits (`main.rs:1126`) | Idle (verdict red) |
 //! | Opening | `batch_open` ok | Open (verdict green, metric) |
+//! | Opening | observe: open batch with a PR, holding the round's members | Open (adopted: no second `batch_open`) |
+//! | Opening | `batch_open` answers pending, or observe: that batch with no PR yet | Opening (`batch sweep` gives it a PR or releases it) |
+//! | Assembling / Opening | `assemble` / `batch_open` lost at restart | unchanged (the same leg is asked again) |
 //! | Open | `batch.settled` | Idle |
+//!
+//! `shots` is requested on `batch_open`'s answer, for the PR just opened, also when `observe` adopted
+//! that PR first; its outcome moves no state. An adoption with no such answer asks for no shots.
+//! Adopting writes no verdict or round metric, and leaves an unarmed auto-merge to the reconciler.
 //!
 //! Illegal: a second `batch_open` while the projection shows one open is refused naming `Open`.
 //!
@@ -75,18 +78,17 @@
 //! | `batcher.forge.fetch` / `.assemble` | git | 60 s / 120 s | repo + round_key | lock held (`main.rs:261-264`) |
 //! | `batcher.forge.corpus` | unit (`unit.start`) | `SPIRA_BATCHER_WALL_SECS` | repo + round + run n | one live run (`vm.rs:370`) |
 //! | `batcher.forge.withdraw` | store | 30 s | bead + version | not CERTIFIED (`io.rs:1178-1194`, `:851`) |
-//! | `batcher.forge.shots` | container | 1500 s (`io.rs:1477-1478`) | repo + base + head | — best effort |
-//! | `batcher.forge.batch_open` | forge | 120 s (unverified) | repo + head | batch already open (`io.rs:577-586`) |
+//! | `batcher.forge.shots` | container | 1500 s (`io.rs:1477-1478`) | repo + base + head | — best effort; comments the section on the PR |
+//! | `batcher.forge.batch_open` | forge | 120 s (unverified) | repo + head | moved member, foreign commits, batch already open (`io.rs:577-586`); runs no capture |
 //! | `batcher.forge.file` (judgement / incident) | store | 30 s | judgement ref | duplicate (`io.rs:2129`, `main.rs:461`) |
 //! | `batcher.forge.verdict_write` | store | 5 s | repo + at | — (`io.rs:1434`) |
-//! | `inbox.append` | store | 10 s | line | — |
 //!
 //! `batch.settle_wanted` is an Emit, not an effect: settlement belongs to [[queue-step]].
 //!
 //! ## Silence
 //!
-//! Idle tick with the left-out set unchanged, an open batch already being settled, or a disabled repo
-//! whose waiting set has not changed: the probe only.
+//! Idle tick with the left-out set unchanged, an open batch already being settled, or a disabled repo: the
+//! probe only.
 //!
 //! ## Replaces
 //!
@@ -103,7 +105,7 @@
 //! remains the operator hold in both.
 //!
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use batcher::core;
 use runtime::event::*;
@@ -111,7 +113,7 @@ use batcher_cut::attribute::Attribution;
 use runtime::units::{Exit, RanOutput, UnitRan};
 use serde::{Deserialize, Serialize};
 
-use super::batcher_local::{P2, digest, green, handle_p2, interests, left_out_note, page_line, select_split, table_step, unit_key, Assembled, On, Leg, Policy, ATTRIBUTE, leg_deadline_ms, flying_by_repo};
+use super::batcher_local::{P2, digest, green, handle_p2, interests, left_out_note, select_split, table_step, unit_key, Assembled, On, Leg, Policy, ATTRIBUTE, leg_deadline_ms, flying_by_repo};
 use super::kit::{self, Act, Cadence, Shape};
 
 pub use super::batcher_local::Member;
@@ -135,7 +137,6 @@ pub const SHOTS: &str = "batcher.forge.shots";
 pub const BATCH_OPEN: &str = "batcher.forge.batch_open";
 pub const FILE: &str = "batcher.forge.file";
 pub const VERDICT_WRITE: &str = "batcher.forge.verdict_write";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
 pub const NOTE_LEFT_OUT: &str = "batcher.forge.note_left_out";
 
 pub const CADENCE_MS: u64 = 30_000;
@@ -151,13 +152,12 @@ pub const ACTS: &[(&str, u64)] = &[
     (BATCH_OPEN, 120_000),
     (FILE, 30_000),
     (VERDICT_WRITE, 5_000),
-    (INBOX_APPEND, 10_000),
     (NOTE_LEFT_OUT, 60_000),
 ];
 pub const EMITS: &[EventKindTag] = &[SETTLE_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, ARM, FETCH, ASSEMBLE, CORPUS, WITHDRAW, SHOTS, BATCH_OPEN, FILE, VERDICT_WRITE, NOTE_LEFT_OUT, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, ARM, FETCH, ASSEMBLE, CORPUS, WITHDRAW, SHOTS, BATCH_OPEN, FILE, VERDICT_WRITE, NOTE_LEFT_OUT];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -297,8 +297,6 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 pub struct RepoCarry {
     pub state: State,
     pub round_key: Option<String>,
-    /// The waiting set last paged while disabled: page once per change of it.
-    pub held: Vec<String>,
     pub base_moved: Option<(String, u64)>,
     pub conflict_streaks: BTreeMap<String, u32>,
     /// Round keys whose cut assembled nothing: not re-cut until the pool changes.
@@ -329,11 +327,16 @@ pub struct Carry {
     pub repos: BTreeMap<String, RepoCarry>,
 }
 
-/// What `batch_open` answers: the PR it opened.
+/// What `batch_open` answers: the PR it opened, and the round head it opened it at.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened {
     #[serde(default)]
     pub pr: String,
+    #[serde(default)]
+    pub head: String,
+    /// The round's batch is recorded and has no PR yet: neither opened nor refused.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 pub fn step(state: State, event: Trigger) -> Result<State, String> {
@@ -382,6 +385,12 @@ impl Machine<'_> {
         self.acts.push(Leg { key, ..self.leg() }.act(BATCH_OPEN));
     }
 
+    /// Best effort: nothing waits on the capture, and its outcome moves no state.
+    fn shots(&mut self, opened: Opened) {
+        let key = format!("{}:{}:{}", self.repo, self.rc.base, opened.head);
+        self.acts.push(Leg { key, head: opened.head, pr: opened.pr, ..self.leg() }.act(SHOTS));
+    }
+
     fn verdict(&mut self, verdict: &str, why: &str) {
         self.acts.push(Leg { key: format!("{}:{}", self.repo, self.now_ms), bead: verdict.into(), why: why.into(), ..Leg::on(self.repo) }.act(VERDICT_WRITE));
     }
@@ -389,20 +398,30 @@ impl Machine<'_> {
     /// Back to Idle with the round forgotten.
     fn reset(&mut self) {
         let kept = std::mem::take(&mut self.rc);
-        self.rc = RepoCarry { state: kept.state, held: kept.held, base_moved: kept.base_moved, conflict_streaks: kept.conflict_streaks, held_keys: kept.held_keys, left_noted: kept.left_noted, ..RepoCarry::default() };
+        self.rc = RepoCarry { state: kept.state, base_moved: kept.base_moved, conflict_streaks: kept.conflict_streaks, held_keys: kept.held_keys, left_noted: kept.left_noted, ..RepoCarry::default() };
+    }
+
+    /// The open batch holding this round's members; its `pr` is 0 until it has one.
+    fn recorded<'r>(&self, repo: &'r Repo) -> Option<&'r Batch> {
+        repo.open_batch.as_ref().filter(|b| same_members(&self.rc.members, b.members.iter().map(String::as_str)))
     }
 
     /// The effect the state waits on, when the scheduler says it holds none in flight for the repo.
     fn unsent(&self, repo: &Repo) -> Option<&'static str> {
         let effect = match self.rc.state {
             State::Assembling => ASSEMBLE,
-            State::Opening => BATCH_OPEN,
+            State::Opening if self.recorded(repo).is_none_or(|b| b.pr != 0) => BATCH_OPEN,
             _ => return None,
         };
         repo.in_flight.as_ref().filter(|f| !f.iter().any(|e| e == effect)).map(|_| effect)
     }
 
     fn observe(&mut self, policy: &Policy, enabled: bool, repo: &Repo) {
+        // Ahead of `unsent`: a PR opened just before a restart is adopted, not cut again.
+        // A record with no PR is an open cut short, not one to adopt.
+        if self.rc.state == State::Opening && self.recorded(repo).is_some_and(|b| b.pr != 0) {
+            self.go(Trigger::BatchOpened);
+        }
         // Ahead of the disabled gate: a forgotten round must not be cut again under the hold.
         if let Some(effect) = self.unsent(repo) {
             eprintln!("{NAME} {}: forgetting its {:?} round {:?}: its {effect} was never answered and none is in flight", self.repo, self.rc.state, self.rc.round_key);
@@ -411,18 +430,10 @@ impl Machine<'_> {
         }
         if !enabled && matches!(self.rc.state, State::Idle | State::Disabled) {
             self.go(Trigger::ForgeDisabled);
-            // `page_held` (`main.rs:1235-1254`): once per change of the waiting set, the whole pool.
-            let waiting: Vec<String> = repo.pool.iter().map(|m| m.id.clone()).collect();
-            if !waiting.is_empty() && waiting != self.rc.held {
-                let text = format!("BATCHES HELD {}: SPIRA_BATCHER_FORGE_ENABLE=0 with certified or provisional work waiting: {}", self.repo, waiting.join(","));
-                self.acts.push(Act::new(INBOX_APPEND, text.clone()).with_input(page_line(self.now_ms, &text)));
-            }
-            self.rc.held = waiting;
             return;
         }
         if self.rc.state == State::Disabled {
             self.go(Trigger::ForgeEnabled);
-            self.rc.held.clear();
         }
         match self.rc.state {
             State::Idle => self.idle(policy, repo),
@@ -510,7 +521,11 @@ impl Machine<'_> {
     }
 
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, leg: &Leg) {
+        let lost = !ok && body == runtime::engine::LOST_AT_RESTART;
         match (self.rc.state, effect) {
+            (State::Assembling, ASSEMBLE) | (State::Opening, BATCH_OPEN) if lost => self.acts.push(leg.clone().act(effect)),
+            // Whether it ran is unknown, so it is no refusal: a leg's end is read through `unit.facts`.
+            _ if lost => {}
             (State::Assembling, ASSEMBLE) => {
                 let a: Assembled = if ok { serde_json::from_str(body).unwrap_or_default() } else { Assembled::default() };
                 self.assembled(a, leg, ok);
@@ -518,12 +533,22 @@ impl Machine<'_> {
             (State::Corpus | State::Attributing, CORPUS) if !ok && self.rc.leg.as_deref() == Some(leg.unit.as_str()) => self.leg_ended(Exit::Unknown),
             (State::Opening, BATCH_OPEN) => {
                 let o: Opened = if ok { serde_json::from_str(body).unwrap_or_default() } else { Opened::default() };
-                if o.pr.is_empty() {
+                if o.pending {
+                    // `observe` waits on the record.
+                } else if o.pr.is_empty() {
                     self.go(Trigger::MovedOrForeign);
                     self.verdict("red", body.trim());
                     self.reset();
                 } else {
                     self.go(Trigger::BatchOpened);
+                    self.shots(o);
+                }
+            }
+            // `observe` adopted the PR before this answer came: its shots are still to ask for.
+            (State::Open, BATCH_OPEN) if ok => {
+                let o: Opened = serde_json::from_str(body).unwrap_or_default();
+                if !o.pr.is_empty() {
+                    self.shots(o);
                 }
             }
             _ => {}
@@ -567,6 +592,11 @@ impl Machine<'_> {
             self.open();
         }
     }
+}
+
+/// Whether a batch holding the ids `held` is the round of `members`.
+fn same_members<'a>(members: &'a [(String, String)], held: impl Iterator<Item = &'a str>) -> bool {
+    !members.is_empty() && members.iter().map(|(id, _)| id.as_str()).collect::<BTreeSet<_>>() == held.collect()
 }
 
 fn store(carry: &mut Carry, repo: &str, rc: RepoCarry) {
@@ -691,7 +721,7 @@ fn in_flight(view: &Projection, stream: &StreamKey, snap: &mut Snapshot) {
 pub mod edge {
     use batcher_cut::io;
 
-    use super::super::batcher_local::edge::{env, leg};
+    use super::super::batcher_local::{edge::{env, leg}, Leg};
     use super::{Batch, Opened, Repo, Snapshot};
     use crate::{Effects, EffectSpec};
 
@@ -748,29 +778,66 @@ pub mod edge {
         super::super::batcher_local::edge::withdraw(e, k, spec)
     }
 
-    /// `testenv shots` for the round's head, as the PR body's shots section; best effort.
+    /// `testenv shots` for the opened PR's head, posted on the PR as a comment; best effort.
     pub fn shots(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let loom = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok();
-        Ok(io::batch_shots_section(&env.testenv_bin, &env.run, loom.as_deref(), &leg.repo, &leg.base, &leg.head))
+        post_shots(&env, &batcher_cut::find_repo(&env, &leg.repo)?, &leg, loom.as_deref())
     }
 
-    /// The batch PR (`open_round_pr`): refused when a member moved since the round was built or
-    /// the head carries a non-member's commits.
+    /// [`shots`] on a resolved repo.
+    pub fn post_shots(env: &io::Env, repo: &io::Repo, leg: &Leg, loom: Option<&str>) -> Result<String, String> {
+        let section = io::batch_shots_section(&env.testenv_bin, &env.run, loom, &repo.name, &leg.base, &leg.head);
+        if !section.is_empty() {
+            io::forge_pr_comment(repo, &leg.pr, &section)?;
+        }
+        Ok(section)
+    }
+
+    /// The PR of the open batch that holds exactly `members`, once it has one.
+    pub fn already_open(open: Option<&io::OpenBatch>, members: &[(String, String)]) -> Option<String> {
+        open.filter(|o| !o.pr.is_empty() && holds(members, o)).map(|o| o.pr.trim_start_matches('#').to_string())
+    }
+
+    fn holds(members: &[(String, String)], open: &io::OpenBatch) -> bool {
+        super::same_members(members, open.members.iter().map(|(id, _)| id.as_str()))
+    }
+
+    /// The batch PR (`open_round_pr`), or the one already open for these members, since an open
+    /// asked again after a restart may have succeeded; pending while their batch has no PR yet.
+    /// Refused when a member moved since the round was built or the head carries a non-member's
+    /// commits.
     pub fn batch_open(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
         let repo = batcher_cut::find_repo(&env, &leg.repo)?;
+        json(&open_or_adopt(&env, &repo, &leg, io::read_open_batch(&env, &leg.repo)?.as_ref())?)
+    }
+
+    /// [`batch_open`] on a resolved repo whose open batch is `open`.
+    pub fn open_or_adopt(env: &io::Env, repo: &io::Repo, leg: &Leg, open: Option<&io::OpenBatch>) -> Result<Opened, String> {
+        if let Some(pr) = already_open(open, &leg.members) {
+            return Ok(Opened { pr, head: io::head_of(std::path::Path::new(&leg.wt))?, ..Opened::default() });
+        }
+        if open.is_some_and(|o| o.pr.is_empty() && holds(&leg.members, o)) {
+            return Ok(Opened { pending: true, ..Opened::default() });
+        }
+        open_pr(env, repo, leg)
+    }
+
+    /// [`batch_open`] on a resolved repo, with no batch open for it yet.
+    pub fn open_pr(env: &io::Env, repo: &io::Repo, leg: &Leg) -> Result<Opened, String> {
         let members: Vec<batcher::core::Member> = leg.members.iter().map(|(id, tip)| batcher::core::Member { id: id.clone(), tip: tip.clone(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false }).collect();
-        let moved = io::moved_members(&repo, &leg.base, &members);
+        let moved = io::moved_members(repo, &leg.base, &members);
         if !moved.is_empty() {
             return Err(format!("refused to open — {} changed since the round was built (new patches); rebuild and retest", moved.join(", ")));
         }
         let head = io::head_of(std::path::Path::new(&leg.wt))?;
-        let (pr, armed) = batcher_cut::open_round_pr(&env, &repo, &members, &head, spira_config::vtime::now_epoch(), None, None, None)?;
+        // No shots here: a capture outlives this effect's deadline; `shots` comments them later.
+        let (pr, armed) = batcher_cut::open_round_pr(env, repo, &members, &head, "", spira_config::vtime::now_epoch(), None, None, None)?;
         if let Err(e) = armed {
             eprintln!("batcher.forge {}: PR {pr} opened, auto-merge not armed ({e}) — the reconciler arms it", leg.repo);
         }
-        json(&Opened { pr })
+        Ok(Opened { pr, head, ..Opened::default() })
     }
 
     /// The judgement a twice-red round files against its members.

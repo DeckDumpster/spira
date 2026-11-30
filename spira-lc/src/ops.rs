@@ -261,7 +261,10 @@ fn filling(covered_from: Option<i64>) -> String {
 fn ops_dwell_p95<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     match stay_tally(store, now)? {
         StayTally::Filling { covered_from } => Err(filling(covered_from)),
-        StayTally::Ready(p95) => Ok(p95.into_iter().map(|(state, (p95, n))| object(vec![("state", text(state)), ("p95_s", text(p95)), ("samples", text(n))])).collect()),
+        StayTally::Ready { p95, uncovered } => Ok(p95
+            .into_iter()
+            .map(|(state, (p95, n))| object(vec![("state", text(state)), ("p95_s", text(p95)), ("samples", text(n)), ("uncovered_from", opt(uncovered.map(|u| u.0))), ("uncovered_to", opt(uncovered.map(|u| u.1)))]))
+            .collect()),
     }
 }
 
@@ -269,7 +272,7 @@ fn ops_dwell_p95<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, S
 fn ops_dwell<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, String> {
     let live = live(store)?;
     let p95 = match stay_tally(store, now)? {
-        StayTally::Ready(p95) => p95,
+        StayTally::Ready { p95, .. } => p95,
         StayTally::Filling { .. } => BTreeMap::new(),
     };
     let plan = planned(&live.rows.iter().map(|r| r.row.bead_id.clone()).collect::<Vec<_>>());
@@ -945,7 +948,7 @@ mod tests {
         for n in [20, 41, 3] {
             let (s, stays) = worked(n, now);
             s.fold_stays(now, 1_000).unwrap();
-            let StayTally::Ready(p) = s.stay_tally(now).unwrap() else { panic!("filling") };
+            let StayTally::Ready { p95: p, .. } = s.stay_tally(now).unwrap() else { panic!("filling") };
             let (p95, samples) = p["WORKING"];
             let exact = exact_p95(stays);
             assert_eq!(samples, n as usize);
@@ -1001,7 +1004,7 @@ mod tests {
         assert_eq!(day_keys(&stepped), day_keys(&whole));
         let cursor = whole.contract().get(crate::control::keys::STAYS_CURSOR).unwrap().unwrap().value.data;
         assert_eq!(cursor["filled_from"], now - 14 * DAY_S, "the fill started from the window's start");
-        let StayTally::Ready(p) = whole.stay_tally(now).unwrap() else { panic!("filling: {cursor}") };
+        let StayTally::Ready { p95: p, .. } = whole.stay_tally(now).unwrap() else { panic!("filling: {cursor}") };
         assert_eq!(p["WORKING"].1, 1, "only the stay that ended inside the window, which began before it");
         assert!(p["WORKING"].0 >= 10 * DAY_S);
     }
@@ -1020,7 +1023,7 @@ mod tests {
         let stale = crate::control::keys::stay_day("WORKING", (now - 14 * DAY_S).div_euclid(DAY_S) - 1);
         s.contract().txn(&Txn::new().put(&stale, Object::new(json!({"n": 5, "b": {"200": 5}}))), &Request::new("plant", "t", "t")).unwrap();
         let samples = |s: &Store<MemBackend>| match s.stay_tally(now).unwrap() {
-            StayTally::Ready(p) => p.get("WORKING").map_or(0, |w| w.1),
+            StayTally::Ready { p95: p, .. } => p.get("WORKING").map_or(0, |w| w.1),
             _ => panic!("filling"),
         };
         assert_eq!(samples(&s), 0, "a day outside the window is not counted");
@@ -1030,6 +1033,117 @@ mod tests {
         s.fold_stays(now, 10_000).unwrap();
         assert_eq!(samples(&s), 1);
         assert!(day_keys(&s).iter().all(|(k, _)| *k != stale), "the stale day key is deleted by the next fold");
+    }
+
+    /// One bead claimed at `from` and released at `to`: a READY stay and a WORKING stay end.
+    fn one_stay(s: &Store<MemBackend>, id: &str, from: i64, to: i64) {
+        s.create(id, Some("harness"), None, from - 1, &Request::new(&format!("c-{id}"), "t", "t")).unwrap();
+        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None }, actor: "d".into(), at: Some(from) };
+        s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t")).unwrap();
+        let version = s.record(id).unwrap().unwrap().value.row.version;
+        let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(to) };
+        s.apply(id, &release, &Request::new(&format!("r-{id}"), "t", "t")).unwrap();
+    }
+
+    fn stays_cursor_of(s: &Store<MemBackend>) -> Value {
+        s.contract().get(crate::control::keys::STAYS_CURSOR).unwrap().unwrap().value.data
+    }
+
+    fn working_samples(s: &Store<MemBackend>, now: i64) -> usize {
+        match s.stay_tally(now).unwrap() {
+            StayTally::Ready { p95, .. } => p95.get("WORKING").map_or(0, |w| w.1),
+            filling => panic!("{filling:?}"),
+        }
+    }
+
+    /// Five folded stays, then one more the fold has not reached when history is compacted past it.
+    fn compacted_past_the_cursor(now: i64) -> (Store<MemBackend>, u64) {
+        let (s, _) = worked(5, now);
+        s.fold_stays(now, 10_000).unwrap();
+        assert!(stays_cursor_of(&s).get("uncovered").is_none(), "no compaction, no span");
+        one_stay(&s, "sp-lost", now - 100, now - 40);
+        let head = s.contract().head().unwrap();
+        s.contract().compact(head).unwrap();
+        (s, head)
+    }
+
+    #[test_id(tnjomji)]
+    #[test]
+    fn a_fold_whose_cursor_is_behind_compaction_skips_and_the_next_fold_folds_new_stays() {
+        let now = 1_000_000_000;
+        let (s, floor) = compacted_past_the_cursor(now);
+        let done = s.fold_stays(now, 10_000).unwrap();
+        assert_eq!((done.skipped_to, done.committed, done.stays), (Some(floor), true, 0), "{done:?}");
+        let cursor = stays_cursor_of(&s);
+        assert_eq!(cursor["rev"], floor);
+        assert_eq!(cursor["uncovered"], json!([now - 100, now]));
+        one_stay(&s, "sp-new", now - 30, now - 10);
+        let next = s.fold_stays(now, 10_000).unwrap();
+        assert_eq!(next.skipped_to, None);
+        assert_eq!(working_samples(&s, now), 6);
+        assert_eq!(stays_cursor_of(&s)["uncovered"], cursor["uncovered"], "an ordinary fold keeps the span");
+    }
+
+    #[test_id(tee6xt0)]
+    #[test]
+    fn a_second_skip_widens_the_held_span() {
+        let now = 1_000_000_000;
+        let (s, _) = compacted_past_the_cursor(now);
+        s.fold_stays(now, 10_000).unwrap();
+        one_stay(&s, "sp-lost-again", now + 20, now + 40);
+        s.contract().compact(s.contract().head().unwrap()).unwrap();
+        s.fold_stays(now + 60, 10_000).unwrap();
+        assert_eq!(stays_cursor_of(&s)["uncovered"], json!([now - 100, now + 60]));
+    }
+
+    #[test_id(t7addrr)]
+    #[test]
+    fn a_first_fill_with_history_compacted_behind_it_skips_and_is_ready() {
+        let now = 1_000_000_000;
+        let (s, _) = worked(5, now);
+        let head = s.contract().head().unwrap();
+        s.contract().compact(head).unwrap();
+        let done = s.fold_stays(now, 10_000).unwrap();
+        assert_eq!((done.skipped_to, done.committed), (Some(head), true), "{done:?}");
+        assert!(matches!(s.stay_tally(now).unwrap(), StayTally::Ready { .. }));
+    }
+
+    #[test_id(thikogu)]
+    #[test]
+    fn the_p95_view_names_the_uncovered_span_while_it_is_inside_the_window() {
+        let now = 1_000_000_000;
+        let (s, _) = compacted_past_the_cursor(now);
+        s.fold_stays(now, 10_000).unwrap();
+        let check = |at: i64, from: Value, to: Value| {
+            let rows = rows_of(&s, "ops_dwell_p95", at);
+            assert!(!rows.is_empty(), "a view with no rows names nothing");
+            for r in &rows {
+                assert_eq!((r.get("uncovered_from"), r.get("uncovered_to")), (Some(&from), Some(&to)), "at {at}: {r}");
+            }
+        };
+        let (from, to) = (json!((now - 100).to_string()), json!(now.to_string()));
+        check(now, from.clone(), to.clone());
+        one_stay(&s, "sp-later", now + DAY_S, now + DAY_S + 20);
+        s.fold_stays(now + DAY_S + 30, 10_000).unwrap();
+        check(now + 14 * DAY_S, from, to);
+        check(now + 14 * DAY_S + 1, Value::Null, Value::Null);
+    }
+
+    #[test_id(t04odgz)]
+    #[test]
+    fn a_fold_that_skips_still_folds_the_readable_stays_past_the_floor() {
+        let now = 1_000_000_000;
+        let (s, _) = worked(5, now);
+        s.fold_stays(now, 10_000).unwrap();
+        one_stay(&s, "sp-lost", now - 100, now - 80);
+        let floor = s.contract().head().unwrap();
+        one_stay(&s, "sp-kept", now - 60, now - 40);
+        let head = s.contract().head().unwrap();
+        s.contract().compact(floor).unwrap();
+        let done = s.fold_stays(now, 10_000).unwrap();
+        assert_eq!((done.skipped_to, done.committed), (Some(floor), true), "{done:?}");
+        assert_eq!(working_samples(&s, now), 6, "the stay past the floor is folded on the same tick");
+        assert_eq!(stays_cursor_of(&s)["rev"], head, "a floor that keeps rising must not catch the cursor");
     }
 
     fn landed_keys<B: Backend>(s: &Store<B>) -> Vec<(String, Value)> {

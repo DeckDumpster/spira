@@ -1,21 +1,26 @@
 //! The store bridge: each committed transition and claim as the retained topics
-//! `bead/<id>/state` and `bead/<id>/sessions`, and every open bead's both again on each connect
-//! to the broker. A store call only hands a message to the publishing thread, because a publish
-//! waits while the publisher is connecting.
+//! `bead/<id>/state` and `bead/<id>/sessions`, each unfiled incident as `incident/<ref>`
+//! (cleared once its row goes), each open ask as `ask/<id>` (once it closes, the closed ask is
+//! published and then cleared), and every open bead's, unfiled incident's and open ask's again
+//! on each connect to the broker. A store call only hands a message to the publishing thread, because a publish waits while the
+//! publisher is connecting.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use lifecycle::ask::AskState;
 use lifecycle::bead::{BeadState, LifecycleRow};
 use serde_json::{json, Value};
+use spira_store::incident::Row as IncidentRow;
 use spira_otel::metrics::{MetricsSink, Point};
-use spira_pub::{Publisher, Republish};
-use state_store::Backend;
+use spira_pub::{Class, Publisher, Republish};
+use state_store::{Backend, Selector};
 
-use super::records::{Audit, LifecycleRecord};
-use super::store::{Store, RECORD_CHUNK};
+use super::keys;
+use super::records::{decode, Audit, LifecycleRecord};
+use super::store::{AskRecord, Store, RECORD_CHUNK};
 use crate::ops::LIVE;
 
 mod topics;
@@ -34,7 +39,32 @@ const REPUBLISH_SECONDS: &str = "spira_lc_republish_seconds";
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Message {
     topic: String,
+    /// Null clears the topic's retained value.
     payload: Value,
+}
+
+/// `row`'s topic with what it holds; a deleted row, keyed `key`, is cleared.
+fn incident_message(key: &str, row: Option<&IncidentRow>) -> Message {
+    let reference = row.map_or_else(|| key.replace("%2F", "/").replace("%25", "%"), |r| r.payload.reference.clone());
+    let payload = row.map_or(Value::Null, |r| {
+        json!({ "reference": r.payload.reference, "title": r.payload.title, "repo": r.payload.repo, "state": r.state.as_str(), "reason": r.reason, "events": r.events, "first_at": r.first_at, "last_at": r.last_at, "bead": r.bead })
+    });
+    Message { topic: topics::incident(&spira_pub::segment(&reference)), payload }
+}
+
+/// The store's ask row holds no class or default: they are its bead's, so each is null.
+fn ask_message(a: &AskRecord) -> Message {
+    Message {
+        topic: topics::ask(&a.row.ask_id),
+        payload: json!({ "state": a.row.state.as_str(), "subject": a.subject, "class": null, "work_bead": a.row.work_bead, "default": null, "at": a.opened_at }),
+    }
+}
+
+fn ask_closed_message(a: &AskRecord) -> Message {
+    Message {
+        topic: topics::ask(&a.row.ask_id),
+        payload: json!({ "state": a.row.state.as_str(), "work_bead": a.row.work_bead, "closed_by": a.row.closed_by, "quote": a.row.quote, "channel": a.row.channel, "at": a.closed_at }),
+    }
 }
 
 fn state_of(id: &str, state: &str, from: Option<&str>, actor: Option<&str>, at: Option<i64>) -> Message {
@@ -67,6 +97,13 @@ fn row_messages(r: &LifecycleRecord) -> Option<[Message; 2]> {
 pub(crate) struct Outbox(SyncSender<(u64, Message)>);
 
 impl Outbox {
+    /// An outbox and every topic handed to it, with whether the message clears it.
+    #[cfg(test)]
+    pub(crate) fn captured() -> (Outbox, impl Fn() -> Vec<(String, bool)>) {
+        let (tx, rx) = sync_channel(BACKLOG);
+        (Outbox(tx), move || rx.try_iter().map(|(_, m)| (m.topic, m.payload.is_null())).collect())
+    }
+
     fn send(&self, rev: u64, m: Message) {
         if let Err(e) = self.0.try_send((rev, m)) {
             let (std::sync::mpsc::TrySendError::Full((_, m)) | std::sync::mpsc::TrySendError::Disconnected((_, m))) = e;
@@ -80,6 +117,20 @@ impl Outbox {
 
     pub(super) fn claim(&self, rev: u64, row: &LifecycleRow, at: Option<i64>) {
         self.send(rev, sessions_message(row, at));
+    }
+
+    pub(super) fn incident(&self, rev: u64, key: &str, row: Option<&IncidentRow>) {
+        self.send(rev, incident_message(key, row));
+    }
+
+    pub(super) fn ask_opened(&self, rev: u64, ask: &AskRecord) {
+        self.send(rev, ask_message(ask));
+    }
+
+    /// A bare clear names no answer, so a subscriber is told of the close before it.
+    pub(super) fn ask_closed(&self, rev: u64, ask: &AskRecord) {
+        self.send(rev, ask_closed_message(ask));
+        self.send(rev, Message { topic: topics::ask(&ask.row.ask_id), payload: Value::Null });
     }
 }
 
@@ -103,6 +154,14 @@ impl Ledger {
         true
     }
 
+    /// The incident and ask topics last told to clear: a clear the broker never received leaves the
+    /// old value retained, so a connect says it again.
+    fn cleared(&self) -> Vec<String> {
+        let mut gone: Vec<String> = self.topics.iter().filter(|(t, (_, p))| [topics::INCIDENTS, topics::ASKS].iter().any(|f| t.starts_with(f)) && p.is_null()).map(|(t, _)| t.clone()).collect();
+        gone.sort();
+        gone
+    }
+
     /// What a connect says for `row`, read from a record last written at `rev`: what this
     /// process already said of the same facts, which carries what a row does not record.
     fn republished(&mut self, rev: u64, row: Message) -> Message {
@@ -119,7 +178,9 @@ impl Ledger {
 /// clears once it is let go.
 fn same_facts(said: &Value, row: &Value) -> bool {
     let same = |key: &str| said.get(key) == row.get(key);
-    if row.get("sessions").is_some() {
+    if row.get("events").is_some() {
+        said == row
+    } else if row.get("sessions").is_some() {
         same("sessions") && (row["holder"].is_null() || same("holder"))
     } else {
         same("state") && same("at")
@@ -164,6 +225,7 @@ pub(crate) fn serve<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>) {
 fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, publisher: Publisher, metrics: MetricsSink) -> Result<(), String> {
     let shared = Arc::new(Shared::default());
     let (weak, hooked, metrics) = (Arc::downgrade(store), shared.clone(), Arc::new(metrics));
+    publisher.resident();
     publisher.on_connect(move |again| republish(&weak, &hooked, again, &metrics));
     let (tx, rx) = sync_channel::<(u64, Message)>(BACKLOG);
     std::thread::Builder::new()
@@ -178,7 +240,7 @@ fn start<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>, publisher: P
                 // A republish can fill the publisher's queue. What a flush finds lost, and what
                 // a publish fails on, the publisher has already logged; neither is retried.
                 let _ = publisher.flush(DRAIN);
-                let _ = publisher.publish(&m.topic, &m.payload);
+                let _ = if m.payload.is_null() { publisher.clear(&m.topic) } else { publisher.publish(Class::State, &m.topic, &m.payload) };
             }
         })
         .map_err(|e| format!("cannot start the publishing thread: {e}"))?;
@@ -193,10 +255,15 @@ fn republish<B: Backend>(store: &Weak<Store<B>>, shared: &Shared, again: &mut Re
     shared.set_republishing(true);
     let read = open_messages(&store, |rev, row| {
         let m = shared.ledger().republished(rev, row);
-        if let Err(e) = again.publish(&m.topic, &m.payload) {
+        if let Err(e) = again.publish(Class::State, &m.topic, &m.payload) {
             eprintln!("spira-lc serve: publish failed ({}): {e}", m.topic);
         }
     });
+    for topic in shared.ledger().cleared() {
+        if let Err(e) = again.clear(&topic) {
+            eprintln!("spira-lc serve: publish failed ({topic}): {e}");
+        }
+    }
     shared.set_republishing(false);
     match read {
         Ok(beads) => push_republished(metrics.clone(), beads, began.elapsed()),
@@ -214,9 +281,21 @@ fn push_republished(metrics: Arc<MetricsSink>, beads: u64, took: Duration) {
     });
 }
 
-/// Hands `emit` both messages of every open bead, each with the revision its record was last
-/// written at, read a page at a time from one revision; answers how many beads.
+/// Hands `emit` the message of every unfiled incident and open ask and both messages of every
+/// open bead, each with the revision its record was last written at, the beads read a page at a time from
+/// one revision; answers how many beads.
 fn open_messages<B: Backend>(store: &Store<B>, mut emit: impl FnMut(u64, Message)) -> state_store::Result<u64> {
+    let (incidents, _) = store.contract().list(&[keys::INCIDENTS], &Selector::Everything)?;
+    for item in incidents {
+        let Some(key) = keys::id_of(keys::INCIDENTS, &item.key) else { continue };
+        let row: IncidentRow = decode(&item.key, &item.value)?;
+        emit(item.mod_rev.main, incident_message(key, Some(&row)));
+    }
+    // Read before the list, so a commit the list missed is newer than what is said of it.
+    let rev = store.contract().head()?;
+    for ask in store.asks_in(AskState::Open)? {
+        emit(rev, ask_message(&ask));
+    }
     let rev = store.contract().head()?;
     let mut after: Option<String> = None;
     let mut beads = 0;
@@ -294,6 +373,55 @@ mod tests {
 
     fn moved(to: &str, from: &str) -> Message {
         state_of("sp-a", to, Some(from), Some("dwarf-1"), Some(100))
+    }
+
+    #[test_id(tij2fxs)]
+    #[test]
+    fn a_cleared_incident_topic_is_said_again_on_connect_until_it_is_raised_again() {
+        let mut ledger = Ledger::default();
+        let row = IncidentRow { payload: spira_store::incident::Payload { reference: "incident:a".into(), ..Default::default() }, ..Default::default() };
+        let gone = incident_message("incident:a", None);
+        assert!(ledger.admits(3, &incident_message("incident:a", Some(&row))));
+        assert!(ledger.cleared().is_empty());
+        assert!(ledger.admits(4, &gone));
+        assert!(ledger.admits(4, &Message { topic: topics::state("sp-a"), payload: Value::Null }));
+        assert_eq!(ledger.cleared(), ["incident/incident:a"]);
+        assert!(ledger.admits(5, &incident_message("incident:a", Some(&row))));
+        assert!(ledger.cleared().is_empty());
+    }
+
+    #[test_id(tw2wnwd)]
+    #[test]
+    fn an_ask_message_carries_the_asks_subject_or_null() {
+        let said = |subject: Option<&str>| {
+            let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: subject.map(str::to_string), opened_at: 100, closed_at: None };
+            ask_message(&ask).payload["subject"].clone()
+        };
+        assert_eq!(said(Some("s")), json!("s"));
+        assert_eq!(said(None), Value::Null);
+    }
+
+    #[test_id(tnovinb)]
+    #[test]
+    fn a_cleared_ask_topic_is_said_again_on_connect_and_an_older_open_one_does_not_replace_it() {
+        let mut ledger = Ledger::default();
+        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: None };
+        assert!(ledger.admits(4, &Message { topic: topics::ask("sp-a"), payload: Value::Null }));
+        assert!(!ledger.admits(3, &ask_message(&ask)));
+        assert_eq!(ledger.cleared(), ["ask/sp-a"]);
+    }
+
+    #[test_id(tm1zxlj)]
+    #[test]
+    fn a_closed_ask_and_the_clear_at_its_revision_are_both_news_and_the_topic_ends_cleared() {
+        let mut ledger = Ledger::default();
+        let (outbox, rx) = sync_channel(BACKLOG);
+        let ask = AskRecord { row: lifecycle::ask::AskRow::open("sp-a", None), subject: None, opened_at: 100, closed_at: Some(140) };
+        Outbox(outbox).ask_closed(4, &ask);
+        let said: Vec<_> = rx.try_iter().collect();
+        assert_eq!(said.iter().map(|(_, m)| m.payload.is_null()).collect::<Vec<_>>(), [false, true]);
+        assert!(said.iter().all(|(rev, m)| ledger.admits(*rev, m)));
+        assert_eq!(ledger.cleared(), ["ask/sp-a"]);
     }
 
     #[test_id(td3baj6)]

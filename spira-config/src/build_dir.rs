@@ -40,7 +40,9 @@
 //!   leased at once in the day ending at its newest lease (`<repo>/peaks.json`), never below one.
 //!   A lease is never refused or delayed for want of space.
 //! - **Deleting is a rename.** The folder moves into `<base>/.reap` under the repository's
-//!   allocation lock and its own; [`reap`] removes it later. Its bytes count until then.
+//!   allocation lock and its own; [`reap`] removes it later. Bytes still waiting count only once
+//!   a finished reap has left them: one that began after they arrived (`<base>/.reap.done`), or
+//!   at once when the entry's name carries no arrival. The rest are about to go.
 //!
 //! - **Trim on release.** [`trim`] drops what no later build can use: idle profiles, and
 //!   incremental, `deps`, `.fingerprint` and `build` entries untouched in the lease and a day old.
@@ -64,10 +66,22 @@ pub const CEILING_ENV: &str = "SPIRA_DWARF_BUILD_FOLDERS_PER_REPO";
 /// The shared selective clean (`spira/target-clean.sh`): the one copy of the logic, called by
 /// `spira/unit-tests.sh` and by the lease path.
 pub const CLEAN_SCRIPT: &str = "target-clean.sh";
-/// What [`CLEAN_SCRIPT`] `--stamp` creates in a folder at the first build it marks.
-const FIRST_BUILT: &str = ".lease-first-built";
+/// In a profile directory: the whole seconds the lease's first build there took.
+/// `spira/unit-tests.sh` writes the one in `debug/`.
+pub const FIRST_BUILD: &str = ".lease-first-build-secs";
+/// The profile directories that may hold a [`FIRST_BUILD`], in the order a report reads them.
+const TIMED_PROFILES: [&str; 2] = ["debug", "release"];
 /// The selective clean's deadline, in seconds as `timeout` takes them.
 pub const CLEAN_DEADLINE_SECS: &str = "900";
+
+/// Record `took` as the first build in `profile_dir`, unless one is already recorded. Best
+/// effort: a lost measurement must not fail a build.
+pub fn note_first_build(profile_dir: &Path, took: std::time::Duration) {
+    let _ = std::fs::create_dir_all(profile_dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(profile_dir.join(FIRST_BUILD)) {
+        let _ = std::io::Write::write_all(&mut f, took.as_secs().to_string().as_bytes());
+    }
+}
 
 /// A held slot lock: the lock file, released by `LOCK_UN` when dropped.
 struct SlotLock(std::fs::File);
@@ -132,7 +146,7 @@ impl Lease {
         let crates: std::collections::BTreeSet<&String> = report.acts.iter().flat_map(|a| &a.crates).collect();
         self.cleaned = Some(match wiped {
             _ if !self.reused => LeaseState::New,
-            Some(act) => LeaseState::Wiped { cause: act.cause.clone() },
+            Some(act) => LeaseState::Wiped { cause: act.cause.clone(), inputs: act.inputs.clone() },
             None if crates.is_empty() => LeaseState::Warm,
             None => LeaseState::CleanedCrates { crates: crates.len() },
         });
@@ -141,21 +155,21 @@ impl Lease {
     /// [`empty`] the folder because its lease-time clean failed.
     pub fn empty_after_failed_clean(&mut self) {
         empty(&self.dir);
-        self.cleaned = Some(LeaseState::Wiped { cause: "clean failed".into() });
+        let _ = std::fs::write(self.dir.join(BUILT_GONE), "clean-failed\n");
+        self.cleaned = Some(LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
     }
 
     /// What this lease reports for `item`. Read it before releasing: the next lease removes the
-    /// first-build marker.
+    /// first-build record.
     pub fn report(&self, item: &str) -> LeaseReport {
         let unclean = if self.reused { LeaseState::Warm } else { LeaseState::New };
-        let first_built = std::fs::metadata(self.dir.join(FIRST_BUILT)).and_then(|m| m.modified()).ok();
+        let first_build_secs = TIMED_PROFILES.iter().find_map(|p| std::fs::read_to_string(self.dir.join(p).join(FIRST_BUILD)).ok()?.trim().parse().ok());
         LeaseReport {
             item: item.to_string(),
             repo: self.repo.clone(),
             folder: self.dir.clone(),
             state: self.cleaned.clone().unwrap_or(unclean),
-            // A file time is coarser than the clock `started` is read from, so it can fall just before it.
-            first_build_secs: first_built.map(|at| at.duration_since(self.started).unwrap_or_default().as_secs()),
+            first_build_secs,
         }
     }
 
@@ -365,19 +379,16 @@ fn discard(dir: &Path, held: SlotLock) -> bool {
     };
     let Some((base, repo, n)) = parts() else { return false };
     let reap = base.join(REAP_DIR);
-    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let to = reap.join(format!("{repo}.{n}.{nanos}"));
     if std::fs::create_dir_all(&reap).is_err() {
         return false;
     }
-    match std::fs::rename(dir, &to) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    let to = match arrive(base, dir, &format!("{repo}.{n}"), &epoch_nanos) {
+        Ok(to) => to,
         Err(e) => {
             eprintln!("cannot delete idle build directory {}: {e}", dir.display());
             return false;
         }
-    }
+    };
     for ext in ["json", "gate"] {
         let _ = std::fs::rename(side(dir, ext), side(&to, ext));
     }
@@ -386,23 +397,99 @@ fn discard(dir: &Path, held: SlotLock) -> bool {
     true
 }
 
+/// Held while an arrival is stamped and renamed in, while a reap takes its start and lists, and
+/// while its record is written: so a reap that began after a stamp has seen that entry.
+const REAP_LOCK: &str = ".reap.done.lock";
+
+fn reap_lock(base: &Path) -> std::io::Result<crate::admission::Mutex> {
+    crate::admission::Mutex::lock(base, REAP_LOCK)
+}
+
+/// Rename `dir` into `base`'s [`REAP_DIR`] as `<name>.<arrival>`. A `dir` already gone is no error.
+fn arrive(base: &Path, dir: &Path, name: &str, clock: &dyn Fn() -> u128) -> std::io::Result<PathBuf> {
+    let _held = reap_lock(base)?;
+    let to = base.join(REAP_DIR).join(format!("{name}.{}", clock()));
+    match std::fs::rename(dir, &to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(to),
+    }
+}
+
+/// One base's part in a reap: when it began there and what it will try to remove.
+struct Reaping {
+    base: PathBuf,
+    started: u128,
+    waiting: Vec<PathBuf>,
+}
+
+/// None for a base that is not there, or whose lock cannot be taken: nothing is removed there.
+fn begin_reap(base: &Path, clock: &dyn Fn() -> u128) -> Option<Reaping> {
+    if !base.is_dir() {
+        return None;
+    }
+    let _held = reap_lock(base).map_err(|e| eprintln!("cannot reap under {}: {e}", base.display())).ok()?;
+    Some(Reaping { base: base.to_path_buf(), started: clock(), waiting: children(&base.join(REAP_DIR)) })
+}
+
+impl Reaping {
+    fn finish(self) {
+        self.waiting.iter().for_each(|c| remove_any(c));
+        record_reap(&self.base, self.started);
+    }
+}
+
 /// Everything waiting in the bases' [`REAP_DIR`]s.
 fn awaiting_reap(bases: &[PathBuf]) -> Vec<PathBuf> {
     bases.iter().flat_map(|b| children(&b.join(REAP_DIR))).collect()
 }
 
-/// Remove everything waiting to be reaped.
-pub fn reap(bases: &[PathBuf]) {
-    awaiting_reap(bases).iter().for_each(|c| remove_any(c));
+/// What waits under `base` and counts against the budget: what a finished reap that began after
+/// it arrived has left, and anything whose name carries no arrival.
+fn stuck(base: &Path) -> Vec<PathBuf> {
+    // Before the listing, so nothing listed is judged by a reap that was still removing it.
+    let through = reaped_through(base);
+    let arrival = |e: &Path| e.file_name()?.to_str()?.rsplit('.').next()?.parse::<u128>().ok();
+    children(&base.join(REAP_DIR)).into_iter().filter(|e| arrival(e).is_none_or(|at| through.is_some_and(|began| at < began))).collect()
 }
 
-/// Remove what is waiting now, on a thread nobody joins: what the process does not finish, a
-/// later lease's does. Every lease starts one.
-pub fn reap_in_background(bases: &[PathBuf]) {
-    let waiting = awaiting_reap(bases);
-    if !waiting.is_empty() {
-        std::thread::spawn(move || waiting.iter().for_each(|c| remove_any(c)));
+/// How a waiting entry's arrival and a reap's start are written.
+fn epoch_nanos() -> u128 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos()
+}
+
+/// Beside [`REAP_DIR`], not in it, so no reap removes it.
+const REAP_DONE: &str = ".reap.done";
+
+/// When the latest-begun reap that has finished under `base` began.
+fn reaped_through(base: &Path) -> Option<u128> {
+    std::fs::read_to_string(base.join(REAP_DONE)).ok()?.trim().parse().ok()
+}
+
+/// Record that a reap begun at `started` has finished under `base`. The record only moves forward.
+fn record_reap(base: &Path, started: u128) {
+    // The lock would make the directory again.
+    if !base.is_dir() {
+        return;
     }
+    let written = reap_lock(base).and_then(|_held| match reaped_through(base) {
+        Some(later) if later >= started => Ok(()),
+        _ => crate::write_atomic(&base.join(REAP_DONE), &started.to_string()),
+    });
+    if let Err(e) = written {
+        eprintln!("cannot record the finished reap under {}: {e}", base.display());
+    }
+}
+
+/// Remove everything waiting to be reaped.
+pub fn reap(bases: &[PathBuf]) {
+    bases.iter().filter_map(|b| begin_reap(b, &epoch_nanos)).for_each(Reaping::finish);
+}
+
+/// Remove what is waiting now, on a thread the callers do not join: what the process does not
+/// finish, a later lease's does. Every lease starts one.
+pub fn reap_in_background(bases: &[PathBuf]) -> Option<std::thread::JoinHandle<()>> {
+    let reaping: Vec<Reaping> = bases.iter().filter_map(|b| begin_reap(b, &epoch_nanos)).filter(|r| !r.waiting.is_empty()).collect();
+    (!reaping.is_empty()).then(|| std::thread::spawn(move || reaping.into_iter().for_each(Reaping::finish)))
 }
 
 /// What a lease's folder held for it when it started.
@@ -411,7 +498,7 @@ pub enum LeaseState {
     Warm,
     New,
     CleanedCrates { crates: usize },
-    Wiped { cause: String },
+    Wiped { cause: String, inputs: Vec<String> },
 }
 
 impl LeaseState {
@@ -426,10 +513,22 @@ impl LeaseState {
 
     fn cause(&self) -> Option<&str> {
         match self {
-            LeaseState::Wiped { cause } => Some(cause),
+            LeaseState::Wiped { cause, .. } => Some(cause),
             _ => None,
         }
     }
+
+    fn inputs(&self) -> &[String] {
+        match self {
+            LeaseState::Wiped { inputs, .. } => inputs,
+            _ => &[],
+        }
+    }
+}
+
+/// The `inputs` label: one value for the clean's series and the lease's sample, so one query matches both.
+fn inputs_label(inputs: &[String]) -> String {
+    inputs.join(" ")
 }
 
 /// One lease, as its holder reports it at release.
@@ -439,7 +538,8 @@ pub struct LeaseReport {
     pub repo: String,
     pub folder: PathBuf,
     pub state: LeaseState,
-    /// Seconds from the lease to its first stamped build; None when none was stamped.
+    /// Cargo's time for the lease's first unit-test or release build; None when the leased folder
+    /// holds no record of one.
     pub first_build_secs: Option<u64>,
 }
 
@@ -448,6 +548,9 @@ impl std::fmt::Display for LeaseReport {
         write!(f, "build folder {} repo:{} item:{} state:{}", self.folder.display(), self.repo, self.item, self.state.name())?;
         if let Some(cause) = self.state.cause() {
             write!(f, " cause:{cause}")?;
+        }
+        if !self.state.inputs().is_empty() {
+            write!(f, " inputs:{}", self.state.inputs().join(","))?;
         }
         match self.first_build_secs {
             Some(secs) => write!(f, " first_build_secs:{secs}"),
@@ -516,9 +619,8 @@ fn head_tree(root: &Path) -> Option<String> {
 }
 
 fn toolchain_of(root: &Path) -> Option<String> {
-    use sha2::Digest;
     let bytes = ["rust-toolchain.toml", "rust-toolchain"].iter().find_map(|f| std::fs::read(root.join(f)).ok())?;
-    Some(sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect())
+    Some(crate::input_hash::sha256_hex(&bytes))
 }
 
 /// The bases a [`BASE_ENV`] value lists.
@@ -614,7 +716,7 @@ fn last_used(dir: &Path) -> SystemTime {
 }
 
 fn holds_anything(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some())
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name() != BUILT_GONE))
 }
 
 /// The holder's name as [`claim`] wrote it; empty on a released folder.
@@ -700,6 +802,40 @@ pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize) -> Re
     notes.extend(record_peak(bases, repo, leased + 1, SystemTime::now()));
     drop(alloc);
     Ok(Lease { notes, ..take(bases, dir, repo, lock)? })
+}
+
+/// The repositories under `bases` holding at least `ceiling` leased folders: those
+/// [`lease_for`] would refuse now. Makes no folder and moves none; like a lease, taking the
+/// allocation lock can make the repository's directory on the first base.
+pub fn full_repositories(bases: &[PathBuf], ceiling: usize) -> Result<Vec<String>, LeaseError> {
+    let mut repos = BTreeSet::new();
+    for base in bases {
+        // The listing helpers read an unreadable directory as empty, which here would be "not full".
+        readable(base)?;
+        for dir in repo_dirs(base) {
+            readable(&dir)?;
+            repos.extend(dir.file_name().and_then(|n| n.to_str()).map(str::to_string));
+        }
+    }
+    let mut full = Vec::new();
+    for repo in repos {
+        if repo_folders(bases, &repo).is_empty() {
+            continue;
+        }
+        let _alloc = alloc_lock(bases, &repo)?;
+        if leased_count(bases, &repo) >= ceiling {
+            full.push(repo);
+        }
+    }
+    Ok(full)
+}
+
+/// `dir` can be listed, or is not there.
+fn readable(dir: &Path) -> std::io::Result<()> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(std::io::Error::new(e.kind(), format!("cannot list {}: {e}", dir.display()))),
+        _ => Ok(()),
+    }
 }
 
 /// Why [`lease_dir`] did not lease the folder.
@@ -807,7 +943,9 @@ fn take(bases: &[PathBuf], dir: PathBuf, repo: &str, lock: SlotLock) -> std::io:
     reap_in_background(bases);
     std::fs::create_dir_all(&dir)?;
     let _ = std::fs::remove_file(side(&dir, "gate"));
-    let _ = std::fs::remove_file(dir.join(FIRST_BUILT));
+    for profile in TIMED_PROFILES {
+        let _ = std::fs::remove_file(dir.join(profile).join(FIRST_BUILD));
+    }
     let trusted = read_record(&dir).and_then(|r| match r.repository == repo {
         true => Ok(()),
         false => Err(format!("{}: names repository {:?}, not {repo:?}", side(&dir, "json").display(), r.repository)),
@@ -1026,7 +1164,7 @@ fn evict_budget(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u6
         for path in dirs(b).into_iter().filter(|p| !repos.contains(p) && *p != reap).chain(in_repos) {
             sized.push((Kind::Stray, size(&path), path));
         }
-        waiting += children(&reap).iter().map(|c| size(c)).sum::<u64>();
+        waiting += stuck(b).iter().map(|c| size(c)).sum::<u64>();
     }
     if sized.iter().map(|(_, bytes, _)| bytes).sum::<u64>() + waiting <= budget_bytes {
         return Vec::new();
@@ -1085,17 +1223,16 @@ fn evict_budget(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u6
     })
 }
 
-/// What a lease deletes: over the budget, then for repositories no longer registered. The second
-/// value is [`evict_unregistered`]'s refusal, for the caller's log.
+/// What a lease deletes: for repositories no longer registered, then over the budget, so the
+/// budget never deletes for space the first is already freeing. The second value is
+/// [`evict_unregistered`]'s refusal, for the caller's log.
 pub fn evict_at_lease(bases: &[PathBuf], budget_bytes: u64, registry: &crate::repos::Registry) -> (Vec<Deleted>, Option<String>) {
-    let mut gone = evict_over_budget(bases, budget_bytes);
-    match evict_unregistered(bases, registry.home_repo(), &registered_repos(registry)) {
-        Ok(more) => {
-            gone.extend(more);
-            (gone, None)
-        }
-        Err(refused) => (gone, Some(refused)),
-    }
+    let (mut gone, refused) = match evict_unregistered(bases, registry.home_repo(), &registered_repos(registry)) {
+        Ok(gone) => (gone, None),
+        Err(refused) => (Vec::new(), Some(refused)),
+    };
+    gone.extend(evict_over_budget(bases, budget_bytes));
+    (gone, refused)
 }
 
 /// The registry as [`evict_unregistered`] reads it: the rows of its map, none without a map.
@@ -1225,14 +1362,17 @@ fn sample(name: &'static str, value: u64, dir: Option<String>) -> Sample {
 }
 
 /// What a lease or a release of `dir` reports: its own bytes, the pool the budget counts (every
-/// repository's folders and what waits to be reaped), the base total (everything under each base, including what no budget counts) and
-/// the budget itself. `size` answers the bytes one path holds.
+/// repository's folders and what a finished reap has left), everything waiting to be reaped,
+/// counted or not, the base total (everything under each base, including what no budget counts)
+/// and the budget itself. `size` answers the bytes one path holds.
 pub fn lease_samples(bases: &[PathBuf], dir: &Path, budget_bytes: u64, size: &dyn Fn(&Path) -> u64) -> Vec<Sample> {
-    let pool: u64 = bases.iter().flat_map(|b| base_slots(b)).chain(awaiting_reap(bases)).map(|d| size(&d)).sum();
+    let pool: u64 = bases.iter().flat_map(|b| base_slots(b).into_iter().chain(stuck(b))).map(|d| size(&d)).sum();
+    let waiting: u64 = awaiting_reap(bases).iter().map(|d| size(d)).sum();
     let base: u64 = bases.iter().map(|b| size(b)).sum();
     vec![
         sample("build_dir_bytes", size(dir), Some(dir.display().to_string())),
         sample("build_dir_pool_bytes", pool, None),
+        sample("build_dir_reap_bytes", waiting, None),
         sample("build_dir_base_bytes", base, None),
         sample("build_dir_budget_bytes", budget_bytes, None),
     ]
@@ -1248,7 +1388,7 @@ pub fn eviction_samples(gone: &[Deleted]) -> Vec<Sample> {
         .collect()
 }
 
-/// One `build_dir_lease` event, and the first build's seconds when one was stamped.
+/// One `build_dir_lease` event, and the first build's seconds when one was recorded.
 pub fn report_samples(report: &LeaseReport) -> Vec<Sample> {
     let (repo, state) = (("repo", report.repo.clone()), ("state", report.state.name().to_string()));
     let labels = vec![
@@ -1257,6 +1397,7 @@ pub fn report_samples(report: &LeaseReport) -> Vec<Sample> {
         ("folder", report.folder.display().to_string()),
         state.clone(),
         ("cause", report.state.cause().unwrap_or_default().to_string()),
+        ("inputs", inputs_label(report.state.inputs())),
     ];
     let mut out = vec![Sample { name: "build_dir_lease", value: 1.0, labels }];
     if let Some(secs) = report.first_build_secs {
@@ -1319,16 +1460,16 @@ pub fn owned(var: Option<std::ffi::OsString>, bases: &[PathBuf]) -> Option<PathB
 /// What the clean script writes in the build directory at exit.
 const CLEAN_REPORT: &str = ".target-clean-report.json";
 
-/// GB the cleans removed per day, by the script's branch and its cause.
-pub const PANEL_CLEAN_GB_BY_CAUSE: &str = "sum by (branch, cause) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
+/// GB the cleans removed per day, by the script's branch, its cause and its inputs: the build inputs that changed, or why the record was missing.
+pub const PANEL_CLEAN_GB_BY_CAUSE: &str = "sum by (branch, cause, inputs) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
 /// GB the cleans removed per day, by mode: lease, release and testenv's unit run.
 pub const PANEL_CLEAN_GB_BY_MODE: &str = "sum by (mode) (sum_over_time(build_dir_clean_bytes[1d])) / 1e9";
 
 /// Leases per day, by repository and the state each started in.
 pub const PANEL_LEASES_BY_REPO_STATE: &str = "sum by (repo, state) (sum_over_time(build_dir_lease[1d]))";
-/// Leases per day that started on a wiped folder, by repository and cause.
-pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
-/// The median seconds a lease's first build took, by repository.
+/// Leases per day that started on a wiped folder, by repository, cause and the clean's inputs.
+pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
+/// The median of cargo's time for the lease's first unit-test or release build, by repository.
 pub const PANEL_FIRST_BUILD_BY_REPO: &str = "max by (repo) (quantile_over_time(0.5, build_dir_first_build_seconds[1d]))";
 
 /// One run of the clean script: `at` is its own clock at exit.
@@ -1392,6 +1533,7 @@ pub fn clean_series(report: &CleanReport, dir: &Path, mode: &str, item: &str, re
             ("mode", mode.into()),
             ("branch", act.branch.clone()),
             ("cause", act.cause.clone()),
+            ("inputs", inputs_label(&act.inputs)),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -1414,6 +1556,8 @@ pub fn clean_series(report: &CleanReport, dir: &Path, mode: &str, item: &str, re
 
 const BUILT_RECORD: &str = ".unit-tests-built-manifest";
 const BUILT_STAMP: &str = ".unit-tests-built-stamp";
+/// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
+const BUILT_GONE: &str = ".unit-tests-built-gone";
 
 /// Run the shared selective clean (`script`, [`CLEAN_SCRIPT`]) for the tree at `root` against
 /// the build directory `dir`: only the workspace crates whose bytes differ from the tree the
@@ -1433,6 +1577,7 @@ pub fn clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool, 
     if release && r.is_err() {
         let _ = std::fs::remove_file(dir.join(BUILT_RECORD));
         let _ = std::fs::remove_file(dir.join(BUILT_STAMP));
+        let _ = std::fs::write(dir.join(BUILT_GONE), "release-clean-failed\n");
     }
     r
 }
@@ -1932,9 +2077,9 @@ mod tests {
             [("build_dir_clean_bytes", 10.0), ("build_dir_clean_files", 2.0), ("build_dir_clean_crates", 2.0), ("build_dir_clean_files", 4.0), ("build_dir_clean_crates", 0.0)],
             "an act whose bytes are unknown has no bytes sample"
         );
-        let want = [("dir", "pool/dir.7"), ("item", "sp-x"), ("repo", "spira"), ("mode", "lease"), ("branch", "units-built-after-stamp"), ("cause", ""), ("crates", "crate-a crate-b")];
+        let want = [("dir", "pool/dir.7"), ("item", "sp-x"), ("repo", "spira"), ("mode", "lease"), ("branch", "units-built-after-stamp"), ("cause", ""), ("inputs", ""), ("crates", "crate-a crate-b")];
         let labels = |i: usize| series[i].labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>();
-        assert_eq!(labels(0), want[..6]);
+        assert_eq!(labels(0), want[..7]);
         assert_eq!(labels(2), want);
         assert!(labels(3).contains(&("cause", "missing-record")));
     }
@@ -2020,7 +2165,7 @@ mod tests {
         assert_eq!(l.report("sp-a").state, LeaseState::New, "a lease that reused nothing is new, whatever its clean removed");
         l.reused = true;
         l.note_clean(&clean_of(&[("per-crate", "bytes-changed", &["a"]), ("whole-workspace", "build-input-changed", &[])]));
-        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "build-input-changed".into() });
+        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "build-input-changed".into(), inputs: Vec::new() });
         l.note_clean(&clean_of(&[("units-built-after-stamp", "", &["a", "b"]), ("per-crate", "bytes-changed", &["b"])]));
         assert_eq!(l.report("sp-a").state, LeaseState::CleanedCrates { crates: 2 });
         l.note_clean(&clean_of(&[]));
@@ -2036,28 +2181,64 @@ mod tests {
         fill(&l.dir().join("debug/x"), 1);
         l.empty_after_failed_clean();
         assert!(!holds_anything(l.dir()));
-        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "clean failed".into() });
+        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
     }
 
-    #[test_id(tk50klw)]
+    #[test_id(t3vcu7b)]
     #[test]
-    fn first_build_seconds_run_from_the_lease_to_the_first_stamp_and_are_none_without_one() {
-        let d = testkit::TempDir::new("bdir-first-built");
+    fn first_build_seconds_are_the_first_noted_build_of_this_lease_and_none_without_one() {
+        let d = testkit::TempDir::new("bdir-first-build");
         let base = d.path().join("base");
         let first = lease(std::slice::from_ref(&base), "sp-a").unwrap();
         let dir = first.dir().to_path_buf();
         assert_eq!(first.report("sp-a").first_build_secs, None);
-        std::fs::write(dir.join(FIRST_BUILT), "").unwrap();
-        let stamp = std::fs::File::options().write(true).open(dir.join(FIRST_BUILT)).unwrap();
-        stamp.set_modified(first.started() + Duration::from_secs(90)).unwrap();
-        assert_eq!(first.report("sp-a").first_build_secs, Some(90));
+        note_first_build(&dir.join("debug"), Duration::from_secs(12));
+        let noted = std::fs::File::options().write(true).open(dir.join("debug").join(FIRST_BUILD)).unwrap();
+        noted.set_modified(first.started() + Duration::from_secs(300)).unwrap();
+        assert_eq!(first.report("sp-a").first_build_secs, Some(12), "the file's content, not its time");
+        note_first_build(&dir.join("debug"), Duration::from_secs(40));
+        assert_eq!(first.report("sp-a").first_build_secs, Some(12), "the first build wins");
         first.release();
         let next = lease(std::slice::from_ref(&base), "sp-b").unwrap();
-        assert_eq!(next.report("sp-b").first_build_secs, None, "an earlier lease's stamp is not this one's");
+        assert_eq!(next.report("sp-b").first_build_secs, None, "an earlier lease's build is not this one's");
+        note_first_build(&dir.join("release"), Duration::from_secs(7));
+        assert_eq!(next.report("sp-b").first_build_secs, Some(7));
+        next.release();
+        let last = lease(std::slice::from_ref(&base), "sp-c").unwrap();
+        assert_eq!(last.report("sp-c").first_build_secs, None, "release/ is cleared too");
+    }
+
+    #[test_id(tdv17az)]
+    #[test]
+    fn a_build_input_wipe_names_the_inputs_on_its_clean_series_lease_line_and_lease_sample() {
+        let d = testkit::TempDir::new("bdir-wipe-inputs");
+        let base = d.path().join("base");
+        let mut l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
+        l.reused = true;
+        for (inputs, label, line) in [
+            (r#"[".cargo/config.toml"]"#, ".cargo/config.toml", ".cargo/config.toml"),
+            (r#"[".cargo/config.toml",".cargo/config"]"#, ".cargo/config.toml .cargo/config", ".cargo/config.toml,.cargo/config"),
+        ] {
+            let r = report_of(&format!(
+                r#"{{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[{{"branch":"whole-workspace","cause":"build-input-changed","inputs":{inputs},"crates":[],"bytes":9,"files":1}}]}}"#
+            ));
+            let series = clean_series(&r, Path::new("pool/dir.7"), "lease", "sp-a", Some("spira"));
+            assert_eq!(series.len(), 3, "{series:?}");
+            for s in &series {
+                assert!(s.labels.contains(&("inputs".to_string(), label.to_string())), "{s:?}");
+            }
+            l.note_clean(&r);
+            let report = l.report("sp-a");
+            let said = report.to_string();
+            assert!(said.contains(&format!(" state:wiped cause:build-input-changed inputs:{line} first_build_secs:")), "{said}");
+            let sample = &report_samples(&report)[0];
+            assert_eq!(sample.name, "build_dir_lease");
+            assert!(sample.labels.contains(&("inputs", label.to_string())), "{:?}", sample.labels);
+        }
     }
 
     fn wiped_report(first_build_secs: Option<u64>) -> LeaseReport {
-        LeaseReport { item: "sp-a".into(), repo: "spira".into(), folder: PathBuf::from("pool/spira/1"), state: LeaseState::Wiped { cause: "missing-record".into() }, first_build_secs }
+        LeaseReport { item: "sp-a".into(), repo: "spira".into(), folder: PathBuf::from("pool/spira/1"), state: LeaseState::Wiped { cause: "missing-record".into(), inputs: Vec::new() }, first_build_secs }
     }
 
     #[test_id(tai517f)]
@@ -2075,7 +2256,7 @@ mod tests {
         let without = report_samples(&wiped_report(None));
         assert_eq!(without.len(), 1, "{without:?}");
         assert_eq!((without[0].name, without[0].value), ("build_dir_lease", 1.0));
-        assert_eq!(labels(&without[0]), ["item=sp-a", "repo=spira", "folder=pool/spira/1", "state=wiped", "cause=missing-record"]);
+        assert_eq!(labels(&without[0]), ["item=sp-a", "repo=spira", "folder=pool/spira/1", "state=wiped", "cause=missing-record", "inputs="]);
         let with = report_samples(&wiped_report(Some(7)));
         assert_eq!((with[1].name, with[1].value), ("build_dir_first_build_seconds", 7.0));
         assert_eq!(labels(&with[1]), ["repo=spira", "state=wiped"]);
@@ -2100,7 +2281,7 @@ mod tests {
         for (title, expr) in [
             ("build folders: leases per day by repository and state", PANEL_LEASES_BY_REPO_STATE),
             ("build folders: wipes per day by repository and cause", PANEL_WIPES_BY_CAUSE),
-            ("build folders: median first-build seconds by repository", PANEL_FIRST_BUILD_BY_REPO),
+            ("build folders: median first unit-test or release build seconds by repository", PANEL_FIRST_BUILD_BY_REPO),
         ] {
             let panel = dash["panels"].as_array().unwrap().iter().find(|p| p["title"] == title).expect(title);
             assert_eq!(panel["targets"][0]["expr"], expr, "{title}");
@@ -2358,6 +2539,35 @@ mod tests {
         assert_eq!(text, "repo:A already has 2 build folders leased, the most builds that can run at once (SPIRA_DWARF_BUILD_FOLDERS_PER_REPO)");
         assert!(!bases[0].join("A/3.lock").exists(), "a refusal makes no folder");
         assert!(lease_for(&bases, "b1", "B", 2).is_ok());
+    }
+
+    #[test_id(ttf8e5h)]
+    #[test]
+    fn a_repository_whose_folders_builders_and_gates_hold_to_the_ceiling_is_full_until_one_is_released() {
+        let d = testkit::TempDir::new("bdir-full");
+        let bases = vec![d.path().join("base"), d.path().join("absent")];
+        let _builder = lease_for(&bases, "sp-b", "spira", 2).unwrap();
+        let gate = lease_for(&bases, "gate sp-g.1", "spira", 2).unwrap();
+        let _other = lease_for(&bases, "sp-o", "other", 2).unwrap();
+        assert_eq!(full_repositories(&bases, 2).unwrap(), ["spira"]);
+        gate.release();
+        assert!(full_repositories(&bases, 2).unwrap().is_empty());
+    }
+
+    #[test_id(t9eljjc)]
+    #[test]
+    fn counting_full_repositories_makes_nothing_and_refuses_a_base_it_cannot_read() {
+        let d = testkit::TempDir::new("bdir-full-bare");
+        let absent = d.path().join("absent");
+        assert!(full_repositories(std::slice::from_ref(&absent), 0).unwrap().is_empty());
+        assert!(!absent.exists());
+        std::fs::create_dir_all(d.path().join("base/empty")).unwrap();
+        std::fs::write(d.path().join("base/empty/.alloc.lock"), "").unwrap();
+        assert!(full_repositories(&[d.path().join("base")], 0).unwrap().is_empty(), "a repository with no folders is never full");
+        let file = d.path().join("not-a-dir");
+        std::fs::write(&file, "").unwrap();
+        let e = full_repositories(std::slice::from_ref(&file), 1).unwrap_err().to_string();
+        assert!(e.contains(&file.display().to_string()), "{e}");
     }
 
     #[test_id(tbelzkm)]
@@ -2727,17 +2937,126 @@ mod tests {
 
     #[test_id(tfgdqij)]
     #[test]
-    fn bytes_waiting_to_be_reaped_count_against_the_budget_and_are_no_candidate() {
+    fn bytes_a_finished_reap_left_count_against_the_budget_and_are_no_candidate() {
         let d = testkit::TempDir::new("bdir-reap-counts");
         let base = d.path().join("base");
         let bases = vec![base.clone()];
         let a = idle_folders(&bases, "A", 1);
         let waiting = base.join(".reap/B.1.7");
         fill(&waiting.join("x"), 1);
+        record_reap(&base, 8);
         let proc = empty_proc(d.path());
         assert!(evict_idle_in(&bases, 20, &ten, &proc).is_empty(), "positive control: within budget");
         assert_eq!(evict_idle_in(&bases, 19, &ten, &proc), [a[0].clone()]);
         assert!(waiting.join("x").exists(), "eviction leaves it to the reaper");
+    }
+
+    #[test_id(t42hkq1)]
+    #[test]
+    fn bytes_still_on_their_way_out_delete_nothing_until_a_reap_that_began_after_them_has_left_them() {
+        let d = testkit::TempDir::new("bdir-reap-pending");
+        let base = d.path().join("base");
+        let bases = vec![base.clone()];
+        let a = idle_folders(&bases, "A", 1);
+        let waiting = base.join(".reap/B.v2.1.7");
+        fill(&waiting.join("x"), 1);
+        let proc = empty_proc(d.path());
+        assert!(evict_idle_in(&bases, 19, &ten, &proc).is_empty(), "no reap has finished");
+        for started in [6, 7] {
+            record_reap(&base, started);
+            assert!(evict_idle_in(&bases, 19, &ten, &proc).is_empty(), "the reap that began at {started} did not begin after the arrival");
+        }
+        record_reap(&base, 8);
+        assert_eq!(evict_idle_in(&bases, 19, &ten, &proc), [a[0].clone()]);
+    }
+
+    #[test_id(t7m30a6)]
+    #[test]
+    fn what_waits_with_no_arrival_in_its_name_counts_at_once() {
+        for name in ["B.1.7.json", "B.1.7.gate", "hand-made"] {
+            let d = testkit::TempDir::new("bdir-reap-no-arrival");
+            let base = d.path().join("base");
+            let bases = vec![base.clone()];
+            let a = idle_folders(&bases, "A", 1);
+            fill(&base.join(".reap").join(name).join("x"), 1);
+            assert_eq!(evict_idle_in(&bases, 19, &ten, &empty_proc(d.path())), [a[0].clone()], "{name}");
+        }
+    }
+
+    #[test_id(tt0g6sc)]
+    #[test]
+    fn a_finished_reap_records_when_it_began_and_an_earlier_one_never_moves_the_record_back() {
+        let d = testkit::TempDir::new("bdir-reap-record");
+        let base = d.path().join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(reaped_through(&base), None);
+        let called = epoch_nanos();
+        reap(std::slice::from_ref(&base));
+        let recorded = reaped_through(&base).expect("a finished reap is recorded");
+        assert!(recorded >= called, "{recorded} is before {called}");
+        record_reap(&base, recorded - 1);
+        assert_eq!(reaped_through(&base), Some(recorded));
+        record_reap(&base, recorded + 1);
+        assert_eq!(reaped_through(&base), Some(recorded + 1), "positive control: a later one does");
+    }
+
+    #[test_id(td8e7ia)]
+    #[test]
+    fn a_background_reap_records_when_it_began_once_it_has_removed_what_waited() {
+        let d = testkit::TempDir::new("bdir-reap-record-background");
+        let base = d.path().join("base");
+        let left = base.join(".reap/A.1.7");
+        fill(&left.join("x"), 1);
+        let called = epoch_nanos();
+        reap_in_background(std::slice::from_ref(&base)).expect("something waits").join().unwrap();
+        assert!(!left.exists());
+        assert!(reaped_through(&base).is_some_and(|started| started >= called));
+    }
+
+    #[test_id(t3zmqv7)]
+    #[test]
+    fn an_unregistered_repositorys_folder_goes_before_the_budget_is_measured() {
+        let d = testkit::TempDir::new("bdir-lease-order");
+        let base = d.path().join("base");
+        let bases = vec![base.clone()];
+        let home = idle_folders(&bases, "home", 1);
+        let u = idle_folders(&bases, "U", 1);
+        let a = idle_folders(&bases, "A", 2);
+        for dir in home.iter().chain(&u).chain(&a) {
+            fill(&dir.join("x"), 256);
+        }
+        set_last_used(&a[0], 1);
+        // Room for the three that stay and half a folder of side files, not for U's.
+        let budget = home.iter().chain(&a).map(|d| crate::build::size_of(d)).sum::<u64>() + (128 << 10);
+        let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), "home".to_string())]);
+        let registry = crate::repos::Registry::new(Some("home|x\nA|y\n"), &env, Path::new("x"));
+        let (gone, refused) = evict_at_lease(&bases, budget, &registry);
+        assert_eq!(gone, [Deleted { dir: u[0].clone(), repo: Some("U".into()), why: Why::Unregistered }]);
+        assert_eq!(refused, None);
+        assert!(a.iter().all(|d| d.join("x").exists()));
+    }
+
+    #[test_id(tpqq1c1)]
+    #[test]
+    fn an_arrival_and_a_reaps_start_are_both_stamped_under_the_bases_reap_lock() {
+        let d = testkit::TempDir::new("bdir-reap-lock");
+        let base = d.path().join("base");
+        std::fs::create_dir_all(base.join(".reap")).unwrap();
+        fill(&base.join("A/1/x"), 1);
+        let free = || {
+            let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(base.join(REAP_LOCK)).unwrap();
+            // SAFETY: flock on a descriptor we own; closing it releases what was taken.
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+        };
+        assert!(free(), "positive control");
+        let stamp = || {
+            assert!(!free(), "stamped outside the lock");
+            7
+        };
+        let to = arrive(&base, &base.join("A/1"), "A.1", &stamp).unwrap();
+        assert!(to.join("x").exists());
+        assert_eq!(begin_reap(&base, &stamp).unwrap().waiting, [to]);
+        assert!(free(), "and let go before anything is removed");
     }
 
     #[test_id(tojme4t)]
@@ -2908,9 +3227,16 @@ mod tests {
         let bases = vec![base.clone()];
         let l = lease_in(&bases, "a", "A");
         fill(&l.dir().join("x"), 1);
-        fill(&base.join(".reap/B.1.7/x"), 1);
+        for entry in [".reap/B.1.7", ".reap/B.2.9"] {
+            fill(&base.join(entry).join("x"), 1);
+        }
+        record_reap(&base, 8);
         let s = lease_samples(&bases, l.dir(), 777, &|p| if p.join("x").exists() { 10 } else { 0 });
-        assert_eq!(value(&s, "build_dir_pool_bytes", None), Some(20.0));
+        assert_eq!(value(&s, "build_dir_reap_bytes", None), Some(20.0), "everything waiting");
+        assert_eq!(value(&s, "build_dir_pool_bytes", None), Some(20.0), "the folder and the entry a reap left");
+        record_reap(&base, 10);
+        let s = lease_samples(&bases, l.dir(), 777, &|p| if p.join("x").exists() { 10 } else { 0 });
+        assert_eq!(value(&s, "build_dir_pool_bytes", None), Some(30.0));
     }
 
     #[test_id(tu291h4)]

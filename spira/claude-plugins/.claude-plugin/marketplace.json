@@ -1,0 +1,8 @@
+{
+  "name": "spira",
+  "owner": { "name": "spira" },
+  "description": "Plugins the Spira harness ships for its own Claude Code sessions.",
+  "plugins": [
+    { "name": "spira-sub", "source": "./spira-sub", "description": "Pushes subscription deliveries into the Concierge session." }
+  ]
+}

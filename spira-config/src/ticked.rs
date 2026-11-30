@@ -1,25 +1,25 @@
-//! A runtime task's pulse: its observe stamps a file under `$SPIRA_RUN` each time it answers,
-//! and whoever asks whether the task is alive reads the file's age.
+//! A runtime task's pulse: the running scheduler holds when each task's observe last answered,
+//! and whoever asks whether a task is alive reads that from `scheduler status`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub const DIR: &str = "task-ticked";
-
-pub fn path(run_dir: &Path, task: &str) -> PathBuf {
-    run_dir.join(DIR).join(task)
+/// The running scheduler's `scheduler status` reply, on the socket the config names.
+pub fn status() -> Result<String, String> {
+    status_at(Path::new(crate::process::cfg("SPIRA_RUNTIME_SOCKET")?.trim()))
 }
 
-pub fn stamp(run_dir: &Path, task: &str) {
-    let file = path(run_dir, task);
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&file, "");
+pub fn status_at(sock: &Path) -> Result<String, String> {
+    crate::scheduler_link::call(sock, &["scheduler", "status"])
 }
 
-/// Seconds since the task last stamped; `None` when it never has.
-pub fn quiet_secs(run_dir: &Path, task: &str) -> Option<u64> {
-    std::fs::metadata(path(run_dir, task)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs())
+/// Seconds since the task last observed, by a `scheduler status` reply; `None` when the reply
+/// does not parse, lacks the task, or the task never has. The reply's `at` is the scheduler's
+/// last turn, so a later `now_ms` counts instead: a stopped scheduler's tasks keep going quiet.
+pub fn quiet_secs(status: &str, task: &str, now_ms: u64) -> Option<u64> {
+    let doc: serde_json::Value = serde_json::from_str(status).ok()?;
+    let at = doc["at"].as_u64()?;
+    let observed = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?["observed_at"].as_u64()?;
+    Some(at.max(now_ms).saturating_sub(observed) / 1000)
 }
 
 /// The task an effect name is the observe probe of: `batcher.local.observe` is `batcher.local`'s.
@@ -39,13 +39,21 @@ mod tests {
         assert_eq!(task_of_probe(".observe"), None);
     }
 
-    #[test_id(tyl5fkm)]
+    #[test_id(t840dbn)]
     #[test]
-    fn a_stamp_is_fresh_and_a_task_that_never_stamped_has_no_age() {
-        let run = testkit::TempDir::new("ticked");
-        assert_eq!(quiet_secs(&run, "batcher.local"), None);
-        stamp(&run, "batcher.local");
-        assert!(quiet_secs(&run, "batcher.local").is_some());
-        assert!(path(&run, "batcher.local").exists());
+    fn a_tasks_quiet_time_is_counted_from_when_it_observed_and_an_absent_task_has_none() {
+        let reply = r#"{"at":100000,"tasks":[{"name":"batcher.local","observed_at":70000},{"name":"landing","observed_at":null}]}"#;
+        assert_eq!(quiet_secs(reply, "batcher.local", 100_000), Some(30));
+        assert_eq!(quiet_secs(reply, "gate.worker", 100_000), None);
+        assert_eq!(quiet_secs(reply, "landing", 100_000), None);
+        assert_eq!(quiet_secs("cannot tell: no turn has run yet", "batcher.local", 100_000), None);
+    }
+
+    #[test_id(tr574u9)]
+    #[test]
+    fn a_reply_whose_last_turn_is_old_does_not_keep_a_task_fresh() {
+        let reply = r#"{"at":100000,"tasks":[{"name":"landing","observed_at":100000}]}"#;
+        assert_eq!(quiet_secs(reply, "landing", 700_000), Some(600));
+        assert_eq!(quiet_secs(reply, "landing", 99_000), Some(0));
     }
 }

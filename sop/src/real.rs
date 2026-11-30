@@ -231,11 +231,12 @@ pub fn commit_page(out_path: &str, subject: &str) -> Result<Option<String>, Stri
     let Some(top) = git_out(&["rev-parse", "--show-toplevel"], Some(dir)) else {
         return Ok(None);
     };
-    let run = |args: &[&str]| -> Result<String, String> {
+    let run_env = |args: &[&str], envs: &[(&str, &str)]| -> Result<String, String> {
         let out = spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(&top)
             .args(args)
+            .envs(envs.iter().copied())
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("git {}: {e}", args[0]))?;
@@ -245,9 +246,11 @@ pub fn commit_page(out_path: &str, subject: &str) -> Result<Option<String>, Stri
             Err(format!("git {} failed: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()))
         }
     };
+    let run = |args: &[&str]| run_env(args, &[]);
     let abs = std::fs::canonicalize(path).map_err(|e| format!("{out_path}: {e}"))?;
     let abs = abs.to_string_lossy().into_owned();
-    if run(&["status", "--porcelain", "--", &abs])?.trim().is_empty() {
+    // A status killed at its deadline while refreshing the index would orphan index.lock.
+    if run_env(&["status", "--porcelain", "--", &abs], &[("GIT_OPTIONAL_LOCKS", "0")])?.trim().is_empty() {
         return Ok(None);
     }
     run(&["add", "--", &abs])?;

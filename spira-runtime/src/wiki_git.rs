@@ -3,6 +3,7 @@
 //! overrides tick, and the bead-stage exporter on a reconciler-flow pass. Effects run on the offload
 //! pool, never on the event loop.
 
+use ports::Keep;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -13,8 +14,7 @@ const GIT_DEADLINE: Duration = Duration::from_secs(4);
 /// `GIT_DEADLINE`. Stdout is drained while git runs so a large listing cannot fill the pipe and
 /// stall it into the deadline.
 pub fn git(dir: &Path, args: &[&str]) -> Result<(Option<i32>, Vec<u8>), String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args);
+    let cmd = reading(Path::new("git"), dir, args);
     bounded(cmd, GIT_DEADLINE).map(|(code, out, _)| (code, out))
 }
 
@@ -26,9 +26,14 @@ pub fn git_ok(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
 
 /// [`git_ok`] through the git program `program`.
 pub fn git_ok_with(program: &Path, dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    ok_or_cause(reading(program, dir, args), GIT_DEADLINE)
+}
+
+/// For reads only. No optional lock: the deadline's SIGKILL would leave `index.lock` behind.
+fn reading(program: &Path, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(program);
-    cmd.arg("-C").arg(dir).args(args);
-    ok_or_cause(cmd, GIT_DEADLINE)
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").arg("-C").arg(dir).args(args);
+    cmd
 }
 
 fn ok_or_cause(cmd: Command, deadline: Duration) -> Result<Vec<u8>, String> {
@@ -142,17 +147,19 @@ pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
 type Ran = (Option<i32>, Vec<u8>, Vec<u8>);
 
 fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
-    use std::io::Read;
-    fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf = vec![];
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn: {e}"))?;
-    let out = drain(child.stdout.take().ok_or("no stdout pipe")?);
-    let err = drain(child.stderr.take().ok_or("no stderr pipe")?);
+    let out = child.stdout.take().ok_or("no stdout pipe")?;
+    let err = child.stderr.take().ok_or("no stderr pipe")?;
+    let drains = ports::drain("spira-runtime-stdout", out, Keep::All)
+        .and_then(|o| Ok((o, ports::drain("spira-runtime-stderr", err, Keep::All)?)));
+    let (out, err) = match drains {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("output reader: {e}"));
+        }
+    };
     let started = Instant::now();
     let code = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -165,7 +172,7 @@ fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
             None => std::thread::sleep(Duration::from_millis(5)),
         }
     };
-    Ok((code, out.join().map_err(|_| "stdout reader panicked")?, err.join().map_err(|_| "stderr reader panicked")?))
+    Ok((code, out.join(), err.join()))
 }
 
 #[cfg(test)]

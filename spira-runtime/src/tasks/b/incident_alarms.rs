@@ -77,6 +77,8 @@
 //! `attempt` is recorded by the `page`/`retry`/`floor_ask` runners themselves, so a page and its
 //! attempt row never diverge.
 //!
+//! A `floor_ask` lost at a restart is asked again; any other lost effect changes nothing.
+//!
 //! ## Silence
 //!
 //! Idle: no candidate Sends or Notes, no retry intent, no floor change, section unchanged and
@@ -291,13 +293,10 @@ fn act(name: &str, key: String, input: &impl Serialize, deadline_ms: u64, probe:
     Ok(Act { name: name.into(), key, input: serde_json::to_string(input).map_err(|e| e.to_string())?, deadline_ms, probe })
 }
 
-/// The status without its clock fields (`pass_age_secs`, each condition's transition time),
-/// so one standing status is asked for once.
+/// The status without its clock field (each condition's transition time), so one standing
+/// status is asked for once.
 fn status_key(status: &serde_json::Value) -> String {
     let mut s = status.clone();
-    if let Some(o) = s.as_object_mut() {
-        o.remove("pass_age_secs");
-    }
     if let Some(cs) = s.get_mut("conditions").and_then(serde_json::Value::as_array_mut) {
         for c in cs.iter_mut().filter_map(serde_json::Value::as_object_mut) {
             c.remove("lastTransitionTime");
@@ -325,6 +324,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         Input::Fire => return Ok((carry.clone(), vec![])),
         Input::Observed(s) => s,
         Input::Outcome { effect, ok, body } => return outcome(carry, effect, *ok, body),
+        // The store refuses a second ask of one binding, so the floor stays asking.
+        Input::Lost(a) => return Ok((carry.clone(), Some(a.clone()).into_iter().filter(|a| a.name == FLOOR_ASK).collect())),
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     };
     let deadman_secs = cfg.get(DEADMAN_KEY).and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).ok_or_else(|| format!("{DEADMAN_KEY} must be a positive integer"))?;
@@ -394,7 +395,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         acts.push(Act { name: HEARTBEAT.into(), key: format!("{NAME}:heartbeat:{now_ms}"), input: heartbeat_url, deadline_ms: SHORT_DEADLINE_MS, probe: true });
     }
     let prev = ap::previous(&seen);
-    let (status, unchanged) = ap::status_of(prev, pass.as_ref(), &dm, &snap.attempts, None, now);
+    let (status, unchanged) = ap::status_of(prev, &dm, &snap.attempts, None, now);
     if !unchanged {
         let key = status_key(&status);
         let rev = prev.and_then(|s| s.metadata.resource_version.clone()).unwrap_or_else(|| "0".into());

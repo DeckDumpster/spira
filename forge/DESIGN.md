@@ -38,7 +38,8 @@ bash used to launch, with the same argv shape. Nothing about *who Spira is on Gi
 
 `forge <verb> <repo-dir> [args...]`, exactly forge.sh's argv shape. `repo-dir` is a path;
 most verbs run `gh` with that as the working directory (a `cd "$repo" && gh ...` in bash
-terms). Body payloads that were `stdin` in bash (`pr-create`) stay stdin.
+terms). Body payloads that were `stdin` in bash (`pr-create`) stay stdin, and so is
+`variable-set`'s value.
 
 | verb | args | prints |
 |---|---|---|
@@ -61,16 +62,23 @@ terms). Body payloads that were `stdin` in bash (`pr-create`) stay stdin.
 | `queued-since` | `<branch>` | earliest queued job's epoch, or nothing |
 | `run-metadata` | `<run-id>` | `started-at:`/`last-activity:` |
 | `run-cancel` | `<run-id>` | cancels; silent |
-| `workflow-rerun` | `<run-id>` | re-queues a failed run; silent |
+| `workflow-rerun` | `<run-id> [--flip] [--wait-cancel <secs>]` | re-queues a run that never decided its tree; silent. A decided run exits 3 with the reason. `--flip` also admits a `failure` whose `run_attempt` is 1, the one discriminating rerun of a red test, and refuses any later attempt, naming it |
 | `dispatch` | `<ref> <suites-csv>` | triggers a Gate run restricted to `suites-csv`; silent |
 | `ami-runs` | — | the id of each Round AMI run not yet completed, one per line; `?` when unreadable |
-| `ami-dispatch` | `<ref>` | triggers the Round AMI workflow on `ref`; silent |
+| `ami-at` | branch prefix, tip | the tip's Round AMI runs on branches under the prefix, newest first, `<queued\|running\|success\|failure> <id> <branch>`, or `none`; then `stale <branch>` per branch under the prefix whose listed runs are finished and none at the tip; `?` when either read fails |
+| `ami-dispatch` | `<ref> [force]` | triggers the Round AMI workflow on `ref`; `force` sends `-f force=true`, so it builds even when an image carries the recipe; silent |
 | `ami-log` | `<run-id> [<lines>]` | the last lines (default 40) of the run's failed-step log; `?` when unreadable |
 | `fail-lines` | `<run-id> <suites-space-sep>` | `fail-line: <suite>: <text>` |
+| `variable-set` | `<name>`, value on stdin | creates or replaces the repository variable; silent. Exit 1, with `gh`'s own words on stderr, when it was not written or the name or value is empty |
 | `pr-close` | `<pr-number>` | silent |
 | `pr-comment` | `<pr-number> <body>` | silent |
 | `branch-protect` | `<base-branch>` | GitHub's response (stdout+stderr merged, as bash did) |
 | `branch-protection-status` | `<base-branch>` | `protected \| unprotected` |
+
+`check-status` and `batch-ci-status` list the branch's latest run on every call. When that run
+is `completed` and its run id and `attempt` have been answered before in this process, the held
+answer is given and nothing else is read. An answer with a failed read among its sources is not
+held. The hold is capped (`finished::MAX_HELD`, oldest dropped); the binary starts empty.
 
 ### 3.2 Fail closed
 

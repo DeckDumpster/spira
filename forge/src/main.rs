@@ -3,6 +3,7 @@
 //! no change beyond conf.sh's default (`forge.sh` → `forge`). The verbs themselves live in the
 //! library ([`forge::client`]), which in-process callers use directly.
 
+use forge::finished::Finished;
 use forge::real::{RealGh, RealProc};
 use spira_otel::exit::ExitCode;
 use std::io::Read;
@@ -29,8 +30,8 @@ fn run_main() -> ExitCode {
     } else {
         String::new()
     };
-    let input = (cmd == "pr-create").then(stdin_bytes);
-    let out = forge::client::dispatch(&RealGh, &RealProc, &cmd, Path::new(&repo), &argv, input.as_deref());
+    let input = matches!(cmd.as_str(), "pr-create" | "variable-set").then(stdin_bytes);
+    let out = forge::client::dispatch(&RealGh, &RealProc, &Finished::new(), &cmd, Path::new(&repo), &argv, input.as_deref());
     for l in forge::diag::take() {
         eprintln!("{l}");
     }

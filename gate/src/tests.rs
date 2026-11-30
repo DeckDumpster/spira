@@ -86,6 +86,8 @@ struct Fake {
     builders: RefCell<Vec<Option<crate::ports::Builder>>>,
     lc_refusal: RefCell<String>,
     removed_trees: Cell<u32>,
+    /// Every (profile directory, seconds) `note_first_build` was handed.
+    first_builds: RefCell<Vec<(PathBuf, u64)>>,
     err: RefCell<Vec<String>>,
     clock: Cell<u64>,
     signal: Cell<bool>,
@@ -108,6 +110,9 @@ struct Fake {
     /// The cgroup readings `cgroup_mark` hands out, in order.
     marks: RefCell<std::collections::VecDeque<spira_otel::cgroup::Mark>>,
     ops: RefCell<Vec<spira_otel::ops::Op>>,
+    otlp_endpoint: RefCell<String>,
+    ls_tree_inputs: RefCell<String>,
+    load_reads: Cell<u32>,
     repo_build_secs: Cell<Option<u64>>,
     publish_run: Cell<(i32, u64)>,
     repo_build_result: RefCell<Option<(i32, String)>>,
@@ -328,6 +333,7 @@ impl Fake {
             builders: RefCell::new(Vec::new()),
             lc_refusal: RefCell::new(String::new()),
             removed_trees: Cell::new(0),
+            first_builds: RefCell::new(Vec::new()),
             err: RefCell::new(Vec::new()),
             clock: Cell::new(1_000_000),
             signal: Cell::new(false),
@@ -339,6 +345,9 @@ impl Fake {
             cmds: RefCell::new(Vec::new()),
             phase_secs: Cell::new(7),
             marks: RefCell::new(Default::default()),
+            otlp_endpoint: RefCell::new(String::new()),
+            ls_tree_inputs: RefCell::new(String::new()),
+            load_reads: Cell::new(0),
             ops: RefCell::new(Vec::new()),
             repo_build_secs: Cell::new(None),
             publish_run: Cell::new((0, 0)),
@@ -588,6 +597,9 @@ impl Fake {
 }
 
 impl World for Fake {
+    fn note_first_build(&self, profile_dir: &Path, secs: u64) {
+        self.first_builds.borrow_mut().push((profile_dir.to_path_buf(), secs));
+    }
     fn deny_list(&self, _at: u64) -> Result<String, String> {
         self.deny_calls.set(self.deny_calls.get() + 1);
         self.deny.borrow().clone()
@@ -974,6 +986,17 @@ impl World for Fake {
     }
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         self.marks.borrow_mut().pop_front()
+    }
+    fn otlp_endpoint(&self) -> String {
+        self.otlp_endpoint.borrow().clone()
+    }
+    fn load1(&self) -> Option<f64> {
+        self.load_reads.set(self.load_reads.get() + 1);
+        Some(3.25)
+    }
+    fn input_trees(&self, _: &Path, tree: &str) -> Result<String, String> {
+        assert_eq!(tree, "mergedtree", "the hashes read the merged tree");
+        Ok(self.ls_tree_inputs.borrow().clone())
     }
     fn emit_op(&self, op: &spira_otel::ops::Op) {
         self.ops.borrow_mut().push(op.clone());
@@ -2814,6 +2837,63 @@ const UNIT_DATA = [{"name":"runtime","target":"","start":4.2,"duration":88.4}];"
     assert!(m.contains(" compiled=14 fresh=6 "), "{m}");
 }
 
+/// The summed walls of the `build` phases the gate.log row names.
+fn build_phase_secs(f: &Fake) -> u64 {
+    let m = meter(f);
+    let phases = m.split_once(" phases=").unwrap_or_else(|| panic!("{m}")).1.split(' ').next().unwrap();
+    phases.split(',').filter_map(|p| p.strip_prefix("build:")).map(|s| s.parse::<u64>().unwrap()).sum()
+}
+
+#[test_id(tp8sop7)]
+#[test]
+fn a_passing_unit_gate_notes_its_build_phases_seconds_once_as_the_lease_folders_first_build() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(7);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let secs = build_phase_secs(&f);
+    assert_eq!(secs, 7, "{}", meter(&f));
+    assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), secs)]);
+}
+
+#[test_id(tuoj7ij)]
+#[test]
+fn a_unit_gate_with_two_build_commands_notes_their_sum_once() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(7);
+    let meta = metadata_json(&[("gate", &[]), ("spira-config", &[]), ("queue", &["spira-config"])])
+        .replace(r#""name":"queue","#, r#""name":"queue","metadata":{"spira":{"test-bins":["gate"]}},"#);
+    f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(build_phase_secs(&f), 14, "{}", meter(&f));
+    assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), 14)]);
+}
+
+#[test_id(taznl9x)]
+#[test]
+fn a_unit_gate_whose_build_fails_notes_no_first_build() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(7);
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error: could not compile".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.first_builds.borrow().is_empty(), "{:?}", f.first_builds.borrow());
+}
+
+#[test_id(tp9y2yy)]
+#[test]
+fn a_gate_that_runs_no_unit_build_notes_no_first_build_even_after_a_tools_build() {
+    let fences = unit_fake(&["docs/x.md"]);
+    fences.phase_secs.set(7);
+    assert_eq!(fences.run(), PASS, "{}", fences.stderr());
+    assert!(fences.first_builds.borrow().is_empty(), "{:?}", fences.first_builds.borrow());
+
+    let tools = fences_fake(&["Cargo.lock", "spira/lib.sh"]);
+    tools.put_var("SPIRA_GATE_BEAD", "");
+    tools.phase_secs.set(7);
+    assert_eq!(tools.run(), PASS, "{}", tools.stderr());
+    assert!(meter(&tools).contains(" phases=tools:7,fences:7"), "{}", meter(&tools));
+    assert!(tools.first_builds.borrow().is_empty(), "{:?}", tools.first_builds.borrow());
+}
+
 #[test_id(tnpiai0)]
 #[test]
 fn a_unit_gate_records_the_test_phases_count_seconds_and_slowest_tests_beside_the_build() {
@@ -3835,6 +3915,20 @@ fn a_test_red_once_and_green_on_a_rerun_of_the_same_tree_is_disabled_and_the_ite
     assert!(body.contains("law-a-flipping-test-is-disabled-by-a-registry-row") && body.contains("FAIL [") && body.contains("PASS ["), "{body}");
 }
 
+/// What fences that passed print into the same output as the unit tests.
+const PASSING_FENCE_NOTES: &str = "bdq-read: considered x.rs:1: why\nlifecycle-guard: not yet refused at the gate: credential=1\n";
+
+#[test_id(tvvh6lf)]
+#[test]
+fn a_passing_fences_note_does_not_stop_the_rerun_of_a_red_test() {
+    let f = rerun_fake(&format!("{PASSING_FENCE_NOTES}{RERUN_RED}"), Some(RERUN_GREEN));
+    let status = f.run();
+    assert_eq!(status, PASS, "reruns: {:?}\n{}", rerun_cmds(&f), f.stderr());
+    assert_eq!(f.fix_beads.borrow().len(), 1);
+    assert_eq!(f.registry_rows.borrow().len(), 1);
+    assert!(meter(&f).contains(" reruns=t::t0aaaaa:red/green"), "{}", meter(&f));
+}
+
 #[test_id(txoga17)]
 #[test]
 fn a_libtest_integration_red_is_rerun_on_its_own_target_exactly() {
@@ -3870,6 +3964,38 @@ fn a_test_that_times_out_twice_is_red_twice_under_the_same_nextest_config() {
     assert_eq!(with_config.len(), 2, "{cmds:?}");
 }
 
+#[test_id(t3t9txf)]
+#[test]
+fn a_slow_timeout_kill_cleared_by_its_rerun_is_a_gate_fault_and_never_reaches_file_flip_fix() {
+    let f = rerun_fake(RERUN_TIMEOUT, Some(RERUN_GREEN));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(f.stderr().contains("gate: slow-kill — t::t0aaaaa"), "{}", f.stderr());
+    assert!(meter(&f).contains(" reruns=t::t0aaaaa:timeout/green"), "{}", meter(&f));
+}
+
+#[test_id(t7qmerp)]
+#[test]
+fn several_slow_timeout_kills_in_one_run_are_a_host_stall_that_disables_nothing() {
+    let f = rerun_fake(&many_reds("TIMEOUT", 4), Some(&many_reds("PASS", 4)));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.fix_beads.borrow().is_empty() && f.registry_rows.borrow().is_empty());
+    assert!(f.stderr().contains("gate: host stall — t::t000001 t::t000002 t::t000003 t::t000004 "), "{}", f.stderr());
+    assert!(!f.stderr().contains("held back"), "{}", f.stderr());
+    assert!(meter(&f).contains("t::t000004:timeout/stall"), "{}", meter(&f));
+}
+
+#[test_id(tklnfq1)]
+#[test]
+fn a_slow_kill_beside_an_assertion_flip_disables_only_the_flip() {
+    let first = "     TIMEOUT [  10.010s] (1/2) bin/t t::t0aaaaa\n        FAIL [   0.010s] (2/2) bin/t t::t0bbbbb\n     Summary [  10.010s] 2 tests run: 0 passed, 2 failed, 0 skipped\n";
+    let again = "        PASS [   0.010s] (1/2) bin/t t::t0aaaaa\n        PASS [   0.010s] (2/2) bin/t t::t0bbbbb\n";
+    let f = rerun_fake(first, Some(again));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let rows: Vec<String> = f.registry_rows.borrow().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(rows, ["test:t0bbbbb"]);
+}
+
 #[test_id(t9pu12h)]
 #[test]
 fn a_flip_whose_row_is_refused_is_no_verdict_flip_unrecorded() {
@@ -3891,6 +4017,16 @@ fn a_red_beside_a_failed_build_or_a_red_fence_is_not_rerun() {
     let g = rerun_fake(&format!("lifecycle-guard: REFUSED\n{RERUN_RED}"), Some(RERUN_GREEN));
     assert_eq!(g.run(), FAIL);
     assert!(rerun_cmds(&g).is_empty());
+}
+
+#[test_id(ttvuxtx)]
+#[test]
+fn a_red_fence_that_printed_no_gate_step_line_still_stops_the_rerun() {
+    let f = rerun_fake(RERUN_RED, Some(RERUN_GREEN));
+    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "the fence found an offender".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(rerun_cmds(&f).is_empty(), "{:?}", rerun_cmds(&f));
+    assert!(f.registry_rows.borrow().is_empty());
 }
 
 #[test_id(tk4s30s)]
@@ -3947,6 +4083,44 @@ fn flips_beyond_the_cap_file_nothing_are_named_as_held_back_and_the_item_goes_ba
     assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
     assert!(meter(&f).contains("t::t000003:red/green,t::t000004:red/held"), "{}", meter(&f));
     assert_eq!(certified(&f, "pass"), 0);
+}
+
+#[test_id(tbyjsvv)]
+#[test]
+fn held_flips_that_other_beads_also_showed_stay_red_and_file_no_deletion() {
+    let first = many_reds("FAIL", 4);
+    let digest = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
+    let f = rerun_fake(&first, Some(&many_reds("PASS", 4)));
+    *f.prior_failures.borrow_mut() = Ok(vec![digest("sp-x", "t1", "a.rs"), digest("sp-y", "t2", "b.rs")]);
+    let status = f.run();
+    assert_eq!((status, f.flips.borrow().len()), (FAIL, 0), "(status, deletion incidents)");
+    assert_eq!((f.fix_beads.borrow().len(), certified(&f, "pass")), (3, 0), "(fix beads, certified passes)");
+    let verdict = verdict_message(&f);
+    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
+}
+
+#[test_id(tmhqnd6)]
+#[test]
+fn held_flips_beside_a_red_base_fence_are_still_named_on_the_verdict() {
+    let f = rerun_fake(&many_reds("FAIL", 4), Some(&many_reds("PASS", 4)));
+    f.runs.borrow_mut().insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    let verdict = verdict_message(&f);
+    assert!(verdict.contains("gate: local/main is red on:"), "{verdict}");
+    assert!(!verdict.contains("red on this branch and not on"), "{verdict}");
+    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
+}
+
+#[test_id(tld5v6r)]
+#[test]
+fn held_flips_stay_the_branchs_red_when_the_base_was_never_tried() {
+    let f = rerun_fake(&many_reds("FAIL", 4), Some(&many_reds("PASS", 4)));
+    f.runs.borrow_mut().insert(BASE.into(), (NOVERDICT, "base-host-broke".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    let verdict = verdict_message(&f);
+    assert!(verdict.contains("\ngate: held back by the flip cap (3): t::t000004 "), "{verdict}");
+    assert!(verdict.contains("local/main gave no verdict") && verdict.contains("base-host-broke"), "{verdict}");
+    assert!(!verdict.contains("fences pass"), "{verdict}");
 }
 
 #[test_id(thocb57)]
@@ -4031,6 +4205,15 @@ fn a_nextest_unit_red_that_two_other_beads_showed_on_disjoint_diffs_certifies_no
     assert!(f.stderr().contains("not judged — t::flip"), "{}", f.stderr());
 }
 
+#[test_id(t0wh90d)]
+#[test]
+fn a_passing_fences_note_does_not_stop_the_shared_unit_red_detector() {
+    let out = format!("{PASSING_FENCE_NOTES}{FLIP_OUT_NEXTEST}");
+    let f = flip_fake_with(&out, Ok(vec![other_nextest_red("sp-x", "t1", "a.rs"), other_nextest_red("sp-y", "t2", "b.rs")]));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.stderr().contains("not judged — t::flip"), "{}", f.stderr());
+}
+
 #[test_id(tlaw34x)]
 #[test]
 fn a_nextest_unit_red_whose_diff_shares_a_path_with_the_other_beads_is_the_branchs() {
@@ -4056,6 +4239,30 @@ fn a_flip_the_gate_declines_to_judge_files_one_deletion_incident() {
     let (title, body) = (f.flips_body.borrow()[0].clone(), f.flips_body.borrow()[1].clone());
     assert_eq!(title, "test t::flip flips: red on 3 beads with disjoint diffs");
     assert!(body.contains("law-a-test-that-flips-is-deleted") && body.contains("sp-x") && body.contains("sp-y"), "{body}");
+}
+
+#[test_id(ta5p3na)]
+#[test]
+fn the_cross_bead_detector_files_at_most_the_cap_of_deletions_names_the_rest_and_still_passes() {
+    let gate = |reds: usize| {
+        let first = many_reds("FAIL", reds);
+        let other = |bead: &str, tip: &str, file: &str| (bead.to_string(), spira_config::ejection::digest(tip, &[file.into()], &first));
+        let f = flip_fake_with(&first, Ok(vec![other("sp-x", "t1", "a.rs"), other("sp-y", "t2", "b.rs")]));
+        f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test-rerun"), (100, first.clone()));
+        assert_eq!(f.run(), PASS, "{}", f.stderr());
+        let filed: Vec<String> = f.flips.borrow().iter().map(|r| r.1.clone()).collect();
+        assert_eq!(filed, ["t::t000001", "t::t000002", "t::t000003"]);
+        assert_eq!(certified(&f, "pass"), 1);
+        f
+    };
+    let at_the_cap = gate(3);
+    assert!(!at_the_cap.stderr().contains("held back"), "{}", at_the_cap.stderr());
+    let over = gate(4);
+    let held = "gate: held back by the flip cap (3): t::t000004 ";
+    assert!(over.err.borrow().iter().any(|l| l.starts_with(held)), "{}", over.stderr());
+    let verdict = verdict_message(&over);
+    assert!(verdict.contains(&format!("\n{held}")), "{verdict}");
+    assert!(verdict.contains("not judged — t::t000004"), "{verdict}");
 }
 
 #[test_id(tf1r2e3)]
@@ -4163,13 +4370,52 @@ fn a_gate_on_a_tree_with_a_proved_fences_verdict_runs_no_fences_phase() {
     *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
     f.files.borrow_mut().insert(
         PathBuf::from(format!("run/verdicts/fences/spira/{BASE_TREE_HEX}")),
-        fencecache::render("harness", "", "bash spira/fence.sh && run-suites", "fence: x checked 3 files"),
+        fencecache::render(
+            "harness",
+            "bash spira/fence.sh && run-suites",
+            &fencecache::deny_id(&Default::default(), ""),
+            "fence: x checked 3 files",
+        ),
     );
     assert_eq!(f.run(), FAIL);
     let cmds = f.cmds.borrow().clone();
     assert_eq!(cmds[0], "bash spira/fence.sh && run-suites", "{cmds:?}");
     assert_eq!(cmds.len(), 3, "the red fence is followed by build and test, and no base trial: {cmds:?}");
     assert!(!meter(&f).contains("base-fences"), "{}", meter(&f));
+}
+
+#[test_id(t3p3xcf)]
+#[test]
+fn a_fences_verdict_is_reused_only_under_the_same_deny_rows_and_own_set() {
+    let gate = |deny: &str, bead: &str, carried: Option<(PathBuf, String)>| {
+        let f = unit_fake(&["gate/src/x.rs"]);
+        f.runs
+            .borrow_mut()
+            .insert(MERGE_SHA.into(), (1, "literal-lint: RED".into()));
+        *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
+        *f.deny.borrow_mut() = Ok(deny.to_string());
+        f.put_var("SPIRA_GATE_BEAD", bead);
+        f.files.borrow_mut().extend(carried);
+        assert_eq!(f.run(), FAIL, "{}", f.stderr());
+        f
+    };
+    let proved = |f: &Fake| {
+        let want = PathBuf::from(format!("run/verdicts/fences/spira/{BASE_TREE_HEX}"));
+        let entry = f.written.borrow().iter().find(|(p, _)| *p == want).cloned();
+        entry.expect("the base trial records its fences PASS")
+    };
+    const ROW: &str = "disabled\ttest:t0aaaaa\tsp-x\t-\n";
+    const OWNED: &str = "disabled\ttest:t0aaaaa\tsp-a\t-\n";
+    for (case, written, read, reused) in [
+        ("unchanged", ("", "sp-a"), ("", "sp-a"), true),
+        ("row added", ("", "sp-a"), (ROW, "sp-a"), false),
+        ("own set changed", (OWNED, "sp-a"), (OWNED, "sp-b"), false),
+        ("another's rows do not split", (ROW, "sp-a"), (ROW, "sp-b"), true),
+    ] {
+        let first = gate(written.0, written.1, None);
+        let second = gate(read.0, read.1, Some(proved(&first)));
+        assert_eq!(!meter(&second).contains("base-fences"), reused, "{case}: {}", meter(&second));
+    }
 }
 
 #[test_id(t4mz4kt)]
@@ -4815,6 +5061,24 @@ fn a_suites_trial_cut_at_its_setup_share_is_a_budget_no_verdict_naming_the_phase
     );
     assert_eq!(f.run(), NOVERDICT);
     assert!(f.verdict_line().contains("reason=harness-fault"));
+}
+
+#[test_id(towmqo7)]
+#[test]
+fn a_foreign_trial_that_waited_out_the_warm_cache_is_a_cache_wait_no_verdict() {
+    let f = Fake::new();
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (75, "  the warm cache stayed held for the 300s cap by round-vm x\nVERDICT FAULT rc=2 ran=0 reason=cache-wait".into()),
+    );
+    assert_eq!(f.run(), NOVERDICT);
+    assert!(f.verdict_line().contains("reason=cache-wait"), "{}", f.verdict_line());
+    assert!(f.stderr().contains("waited for the repository's warm cache"), "{}", f.stderr());
+    assert!(!f.stderr().contains("container or install failed"), "{}", f.stderr());
+    assert_eq!(f.ran.borrow().len(), 1, "no base trial for a cache wait");
+    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
+    assert!(y.last().unwrap().contains("by round-vm x"), "the record names the holder: {y:?}");
+    assert!(!crate::publish::is_cap_reason("cache-wait"));
 }
 
 #[test_id(t7omhqx)]
@@ -6868,6 +7132,23 @@ fn a_red_trial_publishes_its_result_and_its_red_test() {
 }
 
 #[cfg(feature = "integration")]
+#[test_id(tb148by)]
+#[test]
+fn a_red_test_reaches_a_connected_subscriber_and_is_retained_for_no_later_one() {
+    let broker = testkit::broker::Broker::up();
+    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["test/#"]);
+    let f = published_red_fake();
+    *f.broker.borrow_mut() = Some(broker.socket().to_path_buf());
+
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+
+    assert!(delivered(&mut sub, 1).contains_key("test/t0aaaaa/red"));
+    assert_eq!(broker.retained("test/#"), []);
+    let topics: Vec<String> = broker.retained("gate/#").into_iter().map(|(t, _)| t).collect();
+    assert_eq!(topics, ["gate/spira/sp-a"]);
+}
+
+#[cfg(feature = "integration")]
 #[test_id(t6lsjx1)]
 #[test]
 fn a_trial_whose_testenv_run_was_stopped_publishes_who_sent_the_signal() {
@@ -6942,3 +7223,84 @@ fn a_trial_that_ran_no_testenv_takes_no_sender_from_what_its_tests_print() {
 
     assert_eq!(delivered(&mut sub, 1)["gate/spira/sp-a"]["killed_by"], serde_json::Value::Null);
 }
+
+// ---------------------------------------------------------------------------- test.result events
+
+const THREE_TESTS: &str = "        PASS [   0.250s] ( 1/2) spira-config a::t0aaaaa\n        FAIL [   4.500s] ( 2/2) spira-config a::no_id\n     Summary [   4.750s] 2 tests run: 1 passed, 1 failed, 0 skipped\n        FAIL [   4.500s] ( 2/2) spira-config a::no_id\ngate-substep unit secs=5\n        PASS [   1.000s] ( 1/1) queue::round b::t0bbbbb\n     Summary [   1.000s] 1 test run: 1 passed, 0 skipped\ngate-substep integration secs=1\n";
+
+const LS_TREE: &str = "040000 tree g1\tgate\n040000 tree c1\tspira-config\n040000 tree q1\tqueue\n100644 blob l1\tCargo.lock\n";
+
+fn tested_fake(endpoint: &str) -> Fake {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
+    *f.otlp_endpoint.borrow_mut() = endpoint.to_string();
+    *f.ls_tree_inputs.borrow_mut() = LS_TREE.to_string();
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (0, THREE_TESTS.into()));
+    f
+}
+
+#[test_id(th6gwcc)]
+#[test]
+fn a_gates_test_step_sends_one_test_result_event_per_test_with_its_crates_input_hash() {
+    let collector = spira_otel::fixture::Collector::start();
+    let f = tested_fake(collector.addr());
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let got = collector.events();
+    assert_eq!(got.len(), 3, "{got:?}");
+    let meta = metadata_json(&[("gate", &[]), ("spira-config", &[]), ("queue", &["spira-config"])]);
+    let members: Vec<_> = crate::compose::parse_metadata(&meta).unwrap().iter().map(spira_config::input_hash::Member::from).collect();
+    let hashes = spira_config::input_hash::input_hashes(&members, LS_TREE);
+    assert_ne!(hashes["queue"], hashes["spira-config"]);
+    let want = [
+        ("t0aaaaa", "a::t0aaaaa", "spira-config", "unit", "pass", 250),
+        ("", "a::no_id", "spira-config", "unit", "fail", 4500),
+        ("t0bbbbb", "b::t0bbbbb", "queue", "integration", "pass", 1000),
+    ];
+    let verdict_key = f
+        .written
+        .borrow()
+        .iter()
+        .find(|(_, c)| c.contains("compose=unit"))
+        .and_then(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap();
+    for (r, (id, name, krate, tier, outcome, ms)) in got.iter().zip(want) {
+        assert_eq!((r.body.as_str(), r.service.as_str()), ("test.result", "spira-gate"));
+        let text = |k: &str| match r.attr(k) {
+            Some(spira_otel::logs::Attr::Str(s)) => s.clone(),
+            other => panic!("{k}: {other:?} in {r:?}"),
+        };
+        assert_eq!([text("test_id"), text("name"), text("crate"), text("tier"), text("outcome")], [id, name, krate, tier, outcome]);
+        assert_eq!(r.attr("duration_ms"), Some(&spira_otel::logs::Attr::Int(ms)));
+        assert_eq!(r.attr("load1"), Some(&spira_otel::logs::Attr::Float(3.25)));
+        assert_eq!(text("input_hash"), hashes[krate]);
+        assert_eq!([text("source"), text("gate"), text("bead"), text("repo"), text("tree")], ["gate".to_string(), verdict_key.clone(), "sp-a".into(), "spira".into(), "mergedtree".into()]);
+        assert_eq!(text("runner"), crate::telemetry::host());
+    }
+    assert_eq!(f.load_reads.get(), 1, "the load is read once, when the step ends");
+}
+
+#[test_id(tv3r03f)]
+#[test]
+fn an_empty_otlp_endpoint_sends_nothing_and_leaves_the_verdict_and_meter_as_they_were() {
+    let collector = spira_otel::fixture::Collector::start();
+    let on = tested_fake(collector.addr());
+    assert_eq!(on.run(), PASS);
+    let off = tested_fake("");
+    assert_eq!(off.run(), PASS);
+    assert_eq!(collector.events().len(), 3, "positive control: only the configured gate sent");
+    assert_eq!(off.full_verdict_line(), on.full_verdict_line());
+    assert_eq!(meter(&off), meter(&on));
+    assert!(meter(&off).contains(" unit_tests=2 unit_slowest=spira-config/a::no_id:4.5,spira-config/a::t0aaaaa:0.25"), "{}", meter(&off));
+    assert_eq!(off.load_reads.get(), 0);
+}
+
+#[test_id(tkb5ea2)]
+#[test]
+fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
+    let down = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let f = tested_fake(&down);
+    assert_eq!(f.run(), PASS);
+    assert!(f.stderr().contains("gate: 3 test.result record(s) not sent"), "{}", f.stderr());
+    assert!(f.full_verdict_line().starts_with("gate: VERDICT=PASS"), "the verdict line stays last: {}", f.stderr());
+}
+

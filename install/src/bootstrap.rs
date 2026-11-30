@@ -75,16 +75,14 @@ pub fn units_repo(mapped: Option<String>, derived: String, is_git: impl Fn(&Path
     }
 }
 
-/// The mailbox names `SPIRA_MAIL_READERS` registers (`name=command` entries, whitespace-
-/// separated) — a registered key (spira/conf.d), through the one door, never a
-/// competing environment override (per Ryan 2026-10-05: one source of config).
+/// The mailbox names `SPIRA_MAIL_READERS` registers — a registered key (spira/conf.d), through
+/// the one door, never a competing environment override.
 pub fn reader_mailboxes() -> Result<Vec<String>, String> {
-    let raw = spira_config::process::cfg("SPIRA_MAIL_READERS")?;
-    Ok(parse_reader_mailboxes(&raw))
+    reader_mailboxes_from(&spira_config::process::cfg)
 }
 
-fn parse_reader_mailboxes(raw: &str) -> Vec<String> {
-    raw.split_whitespace().filter_map(|e| e.split('=').next()).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect()
+fn reader_mailboxes_from(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Vec<String>, String> {
+    Ok(mail::maildir::reader_mailboxes(&cfg("SPIRA_MAIL_READERS")?))
 }
 
 /// `mail ensure <name>` for every registered reader mailbox (sp-xp0u2). A fresh install made
@@ -144,6 +142,7 @@ pub fn host_from(instance: &str, env_map: &std::collections::BTreeMap<String, St
     Ok(HostValues {
         home,
         lc_password_file,
+        lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
         toml,
         repo,
         run,
@@ -598,6 +597,19 @@ mod stale_release_tests {
         host_from("prod", &env, cfg, "t/cfg".into(), String::new())
     }
 
+    #[test_id(tj2dry8)]
+    #[test]
+    fn the_control_store_path_reaches_the_host_values_from_its_key() {
+        let cfg = |k: &str| {
+            Ok(match k {
+                "SPIRA_LC_STORE_PATH" => "elsewhere/control.db".to_string(),
+                "SPIRA_BROKER_SOCKET" => "broker.sock".to_string(),
+                _ => String::new(),
+            })
+        };
+        assert_eq!(host_over_fixture(&cfg).expect("host values").lc_store_path, "elsewhere/control.db");
+    }
+
     fn rendered_cache_root(configured: &str) -> String {
         let cfg = |k: &str| {
             Ok(match k {
@@ -826,5 +838,16 @@ mod proc_starts_env_tests {
         assert_eq!(user, "operator");
         assert_eq!(env["SPIRA_HOME"], format!("{release}/spira"));
         assert_eq!(env["HOME"], r.td.path().join("home").display().to_string());
+    }
+}
+
+#[cfg(test)]
+mod reader_mailbox_tests {
+    #[test_id(ti9lk94)]
+    #[test]
+    fn install_ensures_only_the_registered_mailboxes_never_a_word_of_a_wake_command() {
+        let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
+        let cfg = |key: &str| if key == "SPIRA_MAIL_READERS" { Ok(v.to_string()) } else { Err(format!("unexpected key {key}")) };
+        assert_eq!(crate::bootstrap::reader_mailboxes_from(&cfg).unwrap(), ["concierge", "ops", "quiet"]);
     }
 }

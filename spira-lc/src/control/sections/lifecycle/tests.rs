@@ -8,7 +8,7 @@ use state_store::{Backend, Config, Contract, MemBackend, Ports, Request};
 
 use super::{round_events, run, LoopEvent, Outside, RunDir, StopKind};
 
-use crate::control::sections::Call;
+use crate::control::sections::{Call, Heard};
 use crate::counting::Counting;
 use crate::control::store::Store;
 
@@ -59,6 +59,7 @@ struct Rig<B: Backend> {
     clock: VirtualClock,
     n: Cell<u32>,
     sink: MetricsSink,
+    heard: Heard,
     outside: Loop,
     cold: Cell<bool>,
 }
@@ -74,6 +75,7 @@ fn rig_on<B: Backend>(backend: B) -> Rig<B> {
         store: Store::new(c, FLOOR_MS),
         clock,
         n: Cell::new(0),
+        heard: Default::default(),
         sink: MetricsSink::new(None, "test", std::time::Duration::from_millis(1)),
         outside: Loop::default(),
         cold: Cell::new(false),
@@ -98,7 +100,7 @@ impl<B: Backend> Rig<B> {
             args.push("--json".into());
             args.push(b.to_string());
         }
-        let call = Call { now_ms: self.clock.now_ms(), request: &request, metrics: sink };
+        let call = Call { heard: &self.heard, now_ms: self.clock.now_ms(), request: &request, metrics: sink };
         let (code, out) = if argv[0] == super::VERB {
             run(&self.store, &args, &call, &self.outside)
         } else {
@@ -130,7 +132,7 @@ impl<B: Backend> Rig<B> {
         self.n.set(self.n.get() + 1);
         let request = format!("t/{}", self.n.get());
         let args: Vec<String> = ["publish-section", "lifecycle"].map(String::from).to_vec();
-        let call = Call { now_ms: self.clock.now_ms(), request: &request, metrics: &self.sink };
+        let call = Call { heard: &self.heard, now_ms: self.clock.now_ms(), request: &request, metrics: &self.sink };
         let (code, out) = run(&self.store, &args, &call, outside);
         assert_eq!(code, 0, "{out}");
         serde_json::from_str(&out).unwrap()
@@ -550,6 +552,8 @@ fn a_publish_posts_no_metric_and_holds_its_gauges_for_one_push() {
 
     crate::slow::push_held(&sink);
     assert_eq!(accepted.load(Ordering::SeqCst), 1, "one request carries every held series");
+    crate::slow::push_held(&sink);
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "a series already posted is not sent again");
 }
 
 fn seeded_run_dir(tmp: &testkit::TempDir, now: u64) {
@@ -618,4 +622,52 @@ fn a_family_file_replaced_by_a_shorter_one_is_read_again_from_the_start() {
     r.advance(super::super::MIN_GAP_SECS + 10);
     r.publish_from(&RunDir::new(tmp.path().to_path_buf()));
     assert_eq!(r.status(), cached);
+}
+
+#[test_id(tlvz91h)]
+#[test]
+fn a_keepalive_that_committed_nothing_still_holds_the_next_one_off_for_five_minutes() {
+    let r = rig();
+    r.publish();
+    let head = r.store.contract().head().unwrap();
+    r.advance(5 * MIN);
+    assert_eq!(r.publish()["published"], true, "the keepalive");
+    assert_eq!(r.store.contract().head().unwrap(), head, "which moved only observedAt");
+    r.advance(MIN);
+    let out = r.publish();
+    assert_eq!(out["published"], false, "{out}");
+}
+
+#[test_id(t3tf6fb)]
+#[test]
+fn a_publish_times_each_of_its_steps_on_the_request_recorder() {
+    let r = rig();
+    let now = r.now();
+    r.land("b-1", "harness", now - 2 * H, now - H);
+    let tmp = testkit::TempDir::new("lifecycle-phases");
+    seeded_run_dir(&tmp, now);
+    r.warm();
+    let recorder = std::sync::Arc::new(state_store::phases::Recorder::default());
+    {
+        let _tracking = state_store::phases::track_scoped(recorder.clone());
+        assert_eq!(r.publish_from(&RunDir::new(tmp.path().to_path_buf()))["published"], true);
+    }
+    let timed: Vec<&str> = recorder.snapshot().phases.iter().map(|p| p.0).collect();
+    for step in ["section_read", "run_rows", "loop_transitions", "records_page", "section_publish"] {
+        assert!(timed.contains(&step), "{step} is not timed: {timed:?}");
+    }
+}
+
+#[test_id(tmua1wc)]
+#[test]
+fn a_family_nothing_was_appended_to_is_handed_out_without_being_copied() {
+    let tmp = testkit::TempDir::new("lifecycle-shared-rows");
+    write_rows(tmp.path(), "cert-pass", &[pass("r-1", &["a"], "over-cap", "2026-10-31T13:00:00Z")]);
+    let dir = RunDir::new(tmp.path().to_path_buf());
+    let first = dir.rows("cert-pass").unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &dir.rows("cert-pass").unwrap()));
+
+    append_row(tmp.path(), "cert-pass", &pass("r-2", &["a"], "over-cap", "2026-10-31T14:00:00Z"));
+    assert_eq!(dir.rows("cert-pass").unwrap().len(), 2);
+    assert_eq!(first.len(), 1, "a reader still holding the earlier rows keeps them as they were");
 }

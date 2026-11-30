@@ -4,7 +4,7 @@
 extern crate spira_test_id;
 use std::collections::BTreeMap;
 
-use rule::code::{append, drift, generate, page_dates, require_dates, with_frontmatter, parse_pointers, parse_toc, record_moves, render_pointers, render_toc, resolve, write_tree, Merged, Moved, Pointers, Retired};
+use rule::code::{append, check_pointers, drift, generate, page_dates, require_dates, with_frontmatter, parse_pointers, parse_toc, record_moves, render_pointers, render_toc, resolve, write_tree, Merged, Moved, Pointers, Retired};
 
 const TOC: &str = r#"[[part]]
 number = 1
@@ -197,6 +197,43 @@ fn a_retired_slug_leaves_the_toc_and_its_pointer_stays_and_the_later_sections_mo
     let r = resolve(&toc, &p, "1.1").unwrap();
     assert_eq!(r.slug, "law-two", "a current section wins over a pointer");
     assert_eq!(resolve(&toc, &p, "law-one").unwrap().slug, "law-three");
+}
+
+#[test_id(tmlpluc)]
+#[test]
+fn a_pointer_to_a_slug_that_a_later_pointer_carries_on_is_accepted() {
+    let _env = testkit::env_read();
+    let toc = parse_toc("[[part]]\nnumber = 2\nname = \"Beta\"\nslug = \"beta\"\nscope = \"s\"\nslugs = [\"law-three\"]\n").unwrap();
+    let moved = "[[moved]]\nsection = \"1.1\"\nslug = \"law-two\"\non = \"d\"\n";
+    for onward in [
+        "[[retired]]\nslug = \"law-two\"\nreason = \"Restated.\"\nreplaced_by = \"law-three\"\non = \"e\"\n",
+        "[[merged]]\nfrom = \"law-two\"\ninto = \"law-three\"\nreason = \"Same rule.\"\non = \"e\"\n",
+    ] {
+        let p = ptrs(&format!("{moved}{onward}"));
+        assert_eq!(check_pointers(&toc, &p), Vec::<String>::new(), "{onward}");
+        let r = resolve(&toc, &p, "1.1").unwrap();
+        assert_eq!((r.slug.as_str(), r.hops.len()), ("law-three", 2), "{onward}");
+    }
+    let ended = ptrs(&format!("{moved}[[retired]]\nslug = \"law-two\"\nreason = \"Obsolete.\"\non = \"e\"\n"));
+    assert_eq!(check_pointers(&toc, &ended), Vec::<String>::new());
+}
+
+#[test_id(tjwandr)]
+#[test]
+fn a_pointer_chain_that_ends_nowhere_or_loops_is_refused() {
+    let _env = testkit::env_read();
+    let toc = parse_toc(TOC).unwrap();
+    let dropped = ptrs("[[moved]]\nsection = \"1.9\"\nslug = \"law-gone\"\non = \"d\"\n");
+    assert_eq!(check_pointers(&toc, &dropped), ["pointers.toml: names law-gone, which is not in toc.toml"]);
+    let hops = "[[merged]]\nfrom = \"law-a\"\ninto = \"law-gone\"\nreason = \"r\"\non = \"d\"\n";
+    let p = ptrs(&format!("[[moved]]\nsection = \"1.9\"\nslug = \"law-a\"\non = \"d\"\n{hops}"));
+    assert_eq!(check_pointers(&toc, &p), ["pointers.toml: names law-a, which is not in toc.toml", "pointers.toml: names law-gone, which is not in toc.toml"], "every target on a dead chain is refused");
+    for raw in ["three", "1.1"] {
+        let p = ptrs(&format!("[[moved]]\nsection = \"1.9\"\nslug = \"{raw}\"\non = \"d\"\n"));
+        assert_eq!(check_pointers(&toc, &p), [format!("pointers.toml: names {raw}, which is not in toc.toml")], "a target is a slug, not a lookup argument");
+    }
+    let looped = ptrs("[[retired]]\nslug = \"law-a\"\nreason = \"r\"\nreplaced_by = \"law-b\"\non = \"d\"\n[[retired]]\nslug = \"law-b\"\nreason = \"r\"\nreplaced_by = \"law-a\"\non = \"d\"\n");
+    assert_eq!(check_pointers(&toc, &looped), ["pointers.toml: pointers form a cycle: law-a -> law-b -> law-a", "pointers.toml: pointers form a cycle: law-b -> law-a -> law-b"]);
 }
 
 #[test_id(tsqu5c1)]
@@ -676,4 +713,26 @@ fn code_land_with_a_refusing_remote_fails_with_its_text_and_leaves_the_wiki_at_t
     assert_eq!(out.status.code(), Some(1), "{}", said(&out));
     assert!(said(&out).contains("REJECTED — refusing for the test"), "{}", said(&out));
     assert_eq!(testkit::git(&bare, &["rev-parse", "main"]), testkit::git(&world.wiki(), &["rev-parse", "HEAD"]));
+}
+
+#[test_id(tnbxudr)]
+#[test]
+fn listing_a_stale_wikis_book_changes_neither_takes_the_index_lock_nor_rewrites_the_index() {
+    let _env = testkit::env_read();
+    let wiki = testkit::TempDir::new("rule-status-lock");
+    testkit::git(&wiki, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(wiki.join("wiki/law")).unwrap();
+    std::fs::write(wiki.join("wiki/law/seed.md"), "seed\n").unwrap();
+    testkit::git(&wiki, &["add", "."]);
+    testkit::git(&wiki, &["commit", "-q", "-m", "seed"]);
+    std::fs::write(wiki.join("wiki/law/new.md"), "page\n").unwrap();
+    let control = testkit::index_touch_by(&wiki, "wiki/law/seed.md", || {
+        testkit::git(&wiki, &["status", "--porcelain"]);
+    });
+    assert_eq!(control, testkit::IndexTouch { took_lock: true, rewrote_index: true }, "the probe must see a plain status take the lock");
+
+    let read = testkit::index_touch_by(&wiki, "wiki/law/seed.md", || {
+        assert_eq!(rule::code::changed_paths(&wiki, "wiki/law").unwrap(), ["wiki/law/new.md"]);
+    });
+    assert_eq!(read, testkit::IndexTouch { took_lock: false, rewrote_index: false });
 }

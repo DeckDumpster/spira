@@ -65,8 +65,43 @@ neither keeps any state. `broker::Process::start(dir, conf)` is the one launcher
 test that places its own config; `stop_clean()` ends it with SIGTERM and requires a clean exit. A missing `mosquitto` panics: a test of the broker never skips.
 `broker::Subscriber::to(socket, filters)` is a raw subscriber, returned once the broker has
 acknowledged every filter; a retained message delivered between acknowledgements is kept for
-`recv()`, which hands back the next message. `Broker::retained(filter)`
-returns each retained `(topic, payload)` a new subscriber would be handed.
+`recv()`, which hands back the next message. `broker::retained(socket, filter)`
+returns each retained `(topic, payload)` a new subscriber would be handed, and
+`Broker::retained(filter)` is that on its own socket. It reads up to an end marker, which a
+broker with a full queue drops like any message, so it asks for the marker again whenever the
+stream goes quiet. `broker::retain(socket, values)` publishes each value retained at QoS 1 and
+returns once every PUBACK has arrived.
+
+`testkit::bin_exe(name)` returns the built binary beside the test executable. It builds and
+runs nothing. It panics when the binary is undeclared, not built, or older than what builds it:
+`cargo test -p <crate>` does not rebuild another crate's binary, and a stale one fails a test
+later with a wrong cause. The candidates are `Cargo.toml` and `src/**` of the crate that builds
+the binary and of its non-dev `path =` dependencies. A candidate newer than the binary counts only
+if cargo's dep-info says it was compiled in: cargo does not relink for a file it left out (a
+`cfg(test)` module, a manifest edit), so no rebuild could clear such a refusal. The dep-info is
+`<name>.d` beside the binary, which cargo writes only for a binary the build asked for; otherwise
+rustc's `deps/<name>-<hash>.d` for the unit the binary is a hard link to, plus, for each library
+among the crates, every `deps/<lib>-<hash>.d` that names a `lib<lib>-<hash>.rlib` (or `.so`)
+artifact: a test harness shares the crate name and lists `cfg(test)` files, and so does a
+test-mode `cargo check`, which writes only `.rmeta`. A newer file of a crate with no
+dep-info is refused as unjudgeable, naming the `cargo clean` that makes cargo write it again: a
+pass would run the binary unchecked. A `<name>.d` that names no file of these crates was written
+for another tree and says nothing about this binary, so `deps/` is read then too. Which library
+build the binary linked is recorded only in cargo's private fingerprint format, so every linkable
+build counts, as does every `path =` dependency, enabled or not: a target holding other feature
+sets can refuse for a file this binary did not take. Rounds keep one generation, built with
+`integration`, and keep its dep-info (round-vm DESIGN.md). The verdict
+is computed once per binary per process. Where it cannot judge (no workspace, no member that
+builds the binary, an unreadable manifest) it panics rather than pass.
+
+`testkit::alive(pid)` is false for a pid with no `/proc` entry and for a zombie, which has
+died and only awaits its parent. `testkit::gone(pid)` polls it under a cap and says whether
+the process died: a killed process that is not the test's child signals nothing to wait on.
+
+`testkit::index_touch_by(repo, file, read)` moves tracked `file`'s mtime back so the index's stat
+data is stale, runs `read`, and says whether `.git/index.lock` was created and whether the index
+was replaced. The lock is read from inotify after `read` returns, so one that came and went is
+still seen and nothing waits. A caller first shows it a plain git command that takes the lock.
 
 **The rule that holds every crate to it:** spira-lint's `tmp-leak` refuses a call to
 `temp_dir()` in test code anywhere outside testkit (see spira-lint/DESIGN.md). Test code

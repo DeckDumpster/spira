@@ -92,6 +92,8 @@ pub const PSI_CPU: &str = "/proc/pressure/cpu";
 pub const LC_SYSTEM_SOCKET: &str = "/run/spira-lc/sock";
 /// The dovecot unit drop-in the mail host carries.
 pub const DOVECOT_DROPIN: &str = "/etc/systemd/system/dovecot.service.d/spira-tailnet.conf";
+/// The coding agent client's root-owned settings, which apply to every session on the host.
+pub const CLAUDE_MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
 /// A unit condition path that never exists, so the store stays frozen.
 pub const FROZEN_CONDITION: &str = "/nonexistent/spira-store-frozen-thaw-with-world-thaw-store";
 

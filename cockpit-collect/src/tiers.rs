@@ -2,20 +2,25 @@
 //! tier's probes as library calls, each on its probe's own long-lived thread (one per probe name, started on first use, so the
 //! thread count is bounded by the tier registries' union) under its own timeout, and answers
 //! each probe's fragment by the supervisor's lifecycle (`ok`, `stale` with the last good
-//! values, `error`/`timeout` with none); [`publish`] writes one tier's merged `Kv` and merges
-//! every tier into `run/cockpit.env`, the pane's read contract, then appends the history row.
+//! values, `error`/`timeout` with none beyond [`probes::unread_keys`]); [`publish`] writes one tier's merged `Kv` and merges
+//! every tier into `run/cockpit.env`, the pane's read contract, then, when one of the history
+//! row's values changed, appends it.
 //!
 //! Replaces the supervisor's child chain for these probes: no self re-exec, no `timeout`, no
 //! `cockpit-collect probe <name>`. A probe still running when asked again is skipped, not
 //! stacked: it answers as a fault, exactly as a killed probe did.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use runtime::ports::cpu_charge::{self, Charge};
+
 use crate::probes::{self, Kv};
 use crate::{io, quoting};
+use ports::state::{replace_if_changed, Unchanged};
 
 /// One probe's answer, in the supervisor's fragment terms.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +42,7 @@ pub const TIER_DIR: &str = "cockpit.tiers";
 struct Job {
     run: fn(&str) -> Option<Kv>,
     task: Option<String>,
+    cpu: Charge,
     reply: mpsc::Sender<Option<(i64, Kv)>>,
 }
 
@@ -44,22 +50,25 @@ struct Memory {
     running: HashSet<String>,
     last_good: HashMap<String, (i64, Kv)>,
     workers: HashMap<String, mpsc::Sender<Job>>,
+    /// Per observing task, the probe CPU and read calls no observe has handed on yet.
+    unbilled: HashMap<Option<String>, Charge>,
 }
 
 fn memory() -> &'static Mutex<Memory> {
     static M: OnceLock<Mutex<Memory>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), workers: HashMap::new() }))
+    M.get_or_init(|| Mutex::new(Memory { running: HashSet::new(), last_good: HashMap::new(), workers: HashMap::new(), unbilled: HashMap::new() }))
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Memory> {
     memory().lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The fault answer: the last good values as `stale`, or none as `fault` when there are none.
+/// The fault answer: the last good values as `stale`, or `fault` with only
+/// [`probes::unread_keys`] when there are none.
 fn fault(name: &str, fault: &'static str) -> Fragment {
     match lock().last_good.get(name) {
         Some((at, kv)) => Fragment { name: name.into(), status: "stale", at: *at, killed: true, kv: kv.clone() },
-        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: Kv::new() },
+        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: probes::unread_keys(name) },
     }
 }
 
@@ -84,9 +93,10 @@ fn dispatch(name: &str, job: Job) -> bool {
 }
 
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
-    while let Ok(Job { run, task, reply }) = jobs.recv() {
+    while let Ok(Job { run, task, cpu, reply }) = jobs.recv() {
         let at = io::now();
-        let got = std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten();
+        // Added before the reply, so the observe that waited for it finds it.
+        let got = cpu.measure(|| std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten());
         let mut m = lock();
         m.running.remove(n);
         if let Some(kv) = &got {
@@ -101,14 +111,17 @@ fn work(n: &str, jobs: mpsc::Receiver<Job>) {
 /// timeout. A probe whose previous run is still going is not started again.
 pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
     observe_with(probes, |name| {
-        let cfg = probes::Cfg::load().ok()?;
-        probes::run(name, &cfg)
+        probes::run(name, probes::Cfg::pinned().ok()?)
     })
 }
 
-/// [`observe`] over `run`, the probe library or a test's stand-in.
+/// [`observe`] over `run`, the probe library or a test's stand-in. The CPU the probes' threads
+/// spent and the read calls they made are added to the caller's [`cpu_charge::current`]; a probe
+/// that outlives this call is added to the charge of the next observe by the same task.
 pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
     let start = Instant::now();
+    let task = spira_store::lc_call::current_task();
+    let cpu = lock().unbilled.entry(task.clone()).or_default().clone();
     let mut waiting = vec![];
     for (name, timeout) in probes {
         if !lock().running.insert(name.clone()) {
@@ -116,15 +129,14 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
             continue;
         }
         let (tx, rx) = mpsc::channel();
-        let task = spira_store::lc_call::current_task();
-        if dispatch(name, Job { run, task, reply: tx }) {
+        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), reply: tx }) {
             waiting.push((name.clone(), *timeout, Some(rx)));
         } else {
             lock().running.remove(name);
             waiting.push((name.clone(), *timeout, None));
         }
     }
-    waiting
+    let fragments = waiting
         .into_iter()
         .map(|(name, timeout, rx)| {
             let Some(rx) = rx else { return fault(&name, "timeout") };
@@ -134,17 +146,23 @@ pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) 
                 Err(mpsc::RecvTimeoutError::Timeout) => fault(&name, "timeout"),
             }
         })
-        .collect()
+        .collect();
+    if let Some(charge) = cpu_charge::current() {
+        charge.add(cpu.take());
+        charge.add_read_calls(cpu.take_read_calls());
+    }
+    fragments
 }
 
 fn parse_lines(text: &str) -> Vec<(String, String)> {
     text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
+/// Replaces `path` when `content` differs from what it holds.
 fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    io::replace_if_changed(path, content).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
+    replace_if_changed(path, content, Unchanged::Leave).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Every tier's merged `Kv`, tiers in name order, the first value of a key winning.
@@ -157,8 +175,8 @@ fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
 
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines) and merges every tier's into
 /// `run/cockpit.env`, quoted as the supervisor's merge quoted it, plus `SP_WRITER` and
-/// `SP_COLLECTOR_REV`; then appends the history row, and sets the in-flight segment of every
-/// status line file under `status_root` (none when empty). Answers the snapshot's path.
+/// `SP_COLLECTOR_REV`; then appends the history row if one of its values changed, and
+/// [`keep_status_alive`]. Answers the snapshot's path.
 pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
@@ -173,21 +191,47 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
     let rev = io::try_home_dir().ok().and_then(|h| spira_config::git_refs::head_sha(&h)).map(|s| s[..10].to_string()).unwrap_or_else(|| "unknown".into());
     out.push_str(&format!("SP_COLLECTOR_REV={}\n", quoting::self_quote(&rev)));
     let snap = run_dir.join("cockpit.env");
+    let before = snap.is_file().then(|| history_values(&snap));
     write_atomic(&snap, &out)?;
-    if !status_root.as_os_str().is_empty() {
-        let seg = merged_tiers(&dir).into_iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v).unwrap_or_default();
-        ctx_meter::status::set_inflight(status_root, &seg);
+    keep_status_alive(run_dir, status_root);
+    if before != Some(history_values(&snap)) {
+        append_history(run_dir);
     }
-    append_history(run_dir);
     Ok(snap.display().to_string())
 }
 
+/// Whether tier `tier`'s file and the merged snapshot are both there to be read.
+pub fn published(run_dir: &Path, tier: &str) -> bool {
+    run_dir.join(TIER_DIR).join(format!("{tier}.env")).is_file() && run_dir.join("cockpit.env").is_file()
+}
+
+/// Sets the published in-flight segment on every status line file under `status_root` (none
+/// when empty). A file already showing it is touched, which is what the status line reads as
+/// its writer being alive, so this runs on every pass whether or not anything was published.
+pub fn keep_status_alive(run_dir: &Path, status_root: &Path) {
+    if status_root.as_os_str().is_empty() {
+        return;
+    }
+    let published = merged_tiers(&run_dir.join(TIER_DIR));
+    if published.is_empty() {
+        return;
+    }
+    let seg = published.into_iter().find(|(k, _)| k == "SP_INFLIGHT_SEG").map(|(_, v)| v).unwrap_or_default();
+    ctx_meter::status::set_inflight(status_root, &seg);
+}
+
 /// The `slots` tsd row, from `field=value` lines (`live`, `ceiling`, `ready`,
-/// `capacity_paused`); a missing field is `?`.
+/// `capacity_paused`); a missing field is `?`. Appended only when a field differs from the
+/// last row this process appended under `run_dir`.
 pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String> {
+    static LAST: Mutex<BTreeMap<PathBuf, Vec<(&str, String)>>> = Mutex::new(BTreeMap::new());
     let given: BTreeMap<String, String> = parse_lines(fields_text).into_iter().collect();
     let fields: Vec<(&str, String)> = ["live", "ceiling", "ready", "capacity_paused"].iter().map(|k| (*k, given.get(*k).cloned().unwrap_or_else(|| "?".into()))).collect();
-    io::slots_row(run_dir, &fields, &tsd::iso_utc(io::now() as u64), &tsd::default_host())?;
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if last.get(run_dir) != Some(&fields) {
+        io::slots_row(run_dir, &fields, &tsd::iso_utc(io::now() as u64), &tsd::default_host())?;
+        last.insert(run_dir.to_path_buf(), fields);
+    }
     Ok(String::new())
 }
 
@@ -209,26 +253,50 @@ pub fn sweep_stale_snapshot_tmps(run_dir: &std::path::Path) {
     }
 }
 
+/// The history row's values, every column but `ts`, as the snapshot at `snap_path` holds them.
+fn history_values(snap_path: &Path) -> String {
+    let snap: HashMap<String, String> = std::fs::read_to_string(snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
+    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS", "SP_CTX_NOW", "SP_RATELIM_5H", "SP_RATELIM_7D"]
+        .map(|k| snap.get(k).map_or("?", String::as_str))
+        .join(",")
+}
+
+const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d";
+/// Named outside the `.cockpit.*` temps [`sweep_stale_snapshot_tmps`] removes.
+const HIST_LOCK: &str = ".cockpit-history.lock";
+
 /// `append_history`: read the snapshot back (never the probe's own in-memory output — the
 /// snapshot is what every other reader sees) and append one row, rotating the file on a
 /// column-set change rather than overwriting it.
 pub fn append_history(run_dir: &Path) {
-    let snap_path = run_dir.join("cockpit.env");
-    let snap: HashMap<String, String> = std::fs::read_to_string(&snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
-    let get = |k: &str| snap.get(k).cloned().unwrap_or_else(|| "?".to_string());
-    let at = snap.get("SP_AT").cloned().unwrap_or_else(|| io::now().to_string());
-    let row = format!(
-        "{at},{},{},{},{},{},{},{},{}",
-        get("SP_TOK_WIN"),
-        get("SP_TOK_DWARF_WIN"),
-        get("SP_TOK_SESS_WIN"),
-        get("SP_TOK_DWARF_TURNS"),
-        get("SP_TOK_SESS_TURNS"),
-        get("SP_CTX_NOW"),
-        get("SP_RATELIM_5H"),
-        get("SP_RATELIM_7D"),
-    );
-    const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d";
+    // The row's time is the publish's: `SP_AT` is the 5 s tier's, whichever tier changed.
+    append_row(run_dir, || format!("{},{}", io::now(), history_values(&run_dir.join("cockpit.env"))));
+}
+
+/// The exclusive flock every history writer holds, across threads and processes; closing the
+/// file releases it.
+fn lock_history(run_dir: &Path) -> std::io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(run_dir.join(HIST_LOCK))?;
+    // SAFETY: flock on an fd we own for the life of `f`.
+    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(f)
+}
+
+fn append_row(run_dir: &Path, row: impl FnOnce() -> String) {
+    // Header, rotate, append and trim are each read-then-write: never without the lock.
+    let _lock = match lock_history(run_dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("cockpit-collect: history row skipped, cannot lock {}: {e}", run_dir.join(HIST_LOCK).display());
+            return;
+        }
+    };
+    let row = row();
     let hist_path = run_dir.join("cockpit-history.csv");
     let existing = std::fs::read_to_string(&hist_path).ok();
     let needs_header = match &existing {
@@ -245,7 +313,8 @@ pub fn append_history(run_dir: &Path) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&hist_path) {
         use std::io::Write;
-        let _ = writeln!(f, "{row}");
+        // One buffer: `writeln!` sends the newline as a write of its own.
+        let _ = f.write_all(format!("{row}\n").as_bytes());
     }
 
     let max: usize = std::env::var("SPIRA_COCKPIT_HISTORY_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(20160);
@@ -259,7 +328,7 @@ pub fn append_history(run_dir: &Path) {
                 kept.push_str(l);
                 kept.push('\n');
             }
-            let _ = std::fs::write(&hist_path, kept);
+            let _ = write_atomic(&hist_path, &kept);
         }
     }
 }
@@ -339,17 +408,117 @@ mod tests {
         assert_eq!(got[0].kv, vec![("TASK".to_string(), "cockpit-tier-5s".to_string())]);
     }
 
+    #[test_id(t31eosb)]
+    #[test]
+    fn a_probes_cpu_on_its_own_thread_is_in_the_charge_the_observe_hands_back() {
+        const BURN_US: u64 = 20_000;
+        fn burn(_: &str) -> Option<Kv> {
+            let from = runtime::ports::thread_cpu_us()?;
+            while runtime::ports::thread_cpu_us()? - from < BURN_US {
+                std::hint::black_box(0);
+            }
+            Some(Kv::new())
+        }
+        let charge = Charge::default();
+        let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("cpu-charge-task", || observe_with(&[("cpu-charge-probe".to_string(), Duration::from_secs(30))], burn)));
+        assert_eq!(got[0].status, "ok");
+        assert!(charge.take() >= BURN_US);
+    }
+
+    #[test_id(t5nx9sp)]
+    #[test]
+    fn a_probes_read_calls_on_its_own_thread_are_in_the_charge_the_observe_hands_back() {
+        fn reads(_: &str) -> Option<Kv> {
+            for _ in 0..50 {
+                std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).ok()?;
+            }
+            Some(Kv::new())
+        }
+        let charge = Charge::default();
+        let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("read-charge-task", || observe_with(&[("read-charge-probe".to_string(), Duration::from_secs(30))], reads)));
+        assert_eq!(got[0].status, "ok");
+        let handed = charge.take_read_calls();
+        assert!(handed >= 50, "{handed}");
+    }
+
+    #[test_id(trmzch4)]
+    #[test]
+    fn a_late_probes_read_calls_are_charged_to_the_next_observe_of_its_task() {
+        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        fn late(_: &str) -> Option<Kv> {
+            let _open = HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap();
+            for _ in 0..50 {
+                std::fs::read(std::path::Path::new(system_paths::PROC).join("version")).ok()?;
+            }
+            Some(Kv::new())
+        }
+        fn nothing(_: &str) -> Option<Kv> {
+            Some(Kv::new())
+        }
+        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
+            let charge = Charge::default();
+            let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("late-reads-task", || observe_with(&[(name.to_string(), wait)], run)));
+            (got[0].status, charge.take_read_calls())
+        };
+        assert_eq!(observe("late-reads-probe", Duration::from_millis(1), late).0, "timeout");
+        *HELD.0.lock().unwrap() = true;
+        HELD.1.notify_all();
+        // The same worker takes its jobs in order, so this answer follows the late one's billing.
+        let (tx, rx) = mpsc::channel();
+        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), reply: tx }));
+        rx.recv().unwrap();
+        let (status, charged) = observe("late-reads-other", Duration::from_secs(30), nothing);
+        assert_eq!(status, "ok");
+        assert!(charged >= 50, "{charged}");
+    }
+
+    /// A probe that outlives its observe is billed to the same task's next one, never dropped.
+    #[test_id(t9965sv)]
+    #[test]
+    fn a_late_probes_cpu_is_charged_to_the_next_observe_of_its_task() {
+        const BURN_US: u64 = 20_000;
+        static HELD: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+        fn late(_: &str) -> Option<Kv> {
+            let _open = HELD.1.wait_while(HELD.0.lock().unwrap(), |open| !*open).unwrap();
+            let from = runtime::ports::thread_cpu_us()?;
+            while runtime::ports::thread_cpu_us()? - from < BURN_US {
+                std::hint::black_box(0);
+            }
+            Some(Kv::new())
+        }
+        fn nothing(_: &str) -> Option<Kv> {
+            Some(Kv::new())
+        }
+        let observe = |name: &str, wait, run: fn(&str) -> Option<Kv>| {
+            let charge = Charge::default();
+            let got = cpu_charge::charging(charge.clone(), || spira_store::lc_call::as_task("late-charge-task", || observe_with(&[(name.to_string(), wait)], run)));
+            (got[0].status, charge.take())
+        };
+        assert_eq!(observe("late-charge-probe", Duration::from_millis(1), late).0, "timeout");
+        *HELD.0.lock().unwrap() = true;
+        HELD.1.notify_all();
+        // The same worker takes its jobs in order, so this answer follows the late one's billing.
+        let (tx, rx) = mpsc::channel();
+        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), reply: tx }));
+        rx.recv().unwrap();
+        let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
+        assert_eq!(status, "ok");
+        assert!(charged >= BURN_US, "{charged}");
+    }
+
     #[test_id(tb23owa)]
     #[test]
     fn republishing_an_unchanged_tier_writes_no_snapshot_data() {
         let _env = testkit::env_read();
         let run = testkit::TempDir::new("tier-nowrite");
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
-        let before = io::data_writes();
+        let before = ports::state::data_writes();
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
-        assert_eq!(io::data_writes(), before);
+        assert_eq!(ports::state::data_writes(), before);
+        let history = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count();
+        assert_eq!(history(), 2, "a publish that left the snapshot alone appends no row");
         publish(run.path(), Path::new(""), "5s", "SP_A=2\n").unwrap();
-        assert_eq!(io::data_writes(), before + 2, "tier file and merged snapshot both changed");
+        assert_eq!(ports::state::data_writes(), before + 2, "tier file and merged snapshot both changed");
     }
 
     #[test_id(t98o5f7)]
@@ -398,6 +567,98 @@ mod tests {
         lock().running.remove("slow");
     }
 
+    const THREADS: usize = 8;
+    const APPENDS: usize = 200;
+
+    /// The history's rows, having checked the header is there once and no line is torn.
+    fn whole_rows(run: &Path) -> Vec<String> {
+        let text = std::fs::read_to_string(run.join("cockpit-history.csv")).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some(HIST_COLS));
+        let rows: Vec<String> = lines.map(String::from).collect();
+        for row in &rows {
+            assert_ne!(row, HIST_COLS, "the header is written once");
+            assert_eq!(row.split(',').count(), 9, "torn row: {row:?}");
+        }
+        rows
+    }
+
+    fn at_once(writer: impl Fn(usize, &std::sync::Barrier) + Sync) {
+        let barrier = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                let (barrier, writer) = (&barrier, &writer);
+                s.spawn(move || {
+                    barrier.wait();
+                    writer(t, barrier);
+                });
+            }
+        });
+    }
+
+    #[test_id(t15rznu)]
+    #[test]
+    fn overlapping_appends_leave_one_header_and_every_row_whole() {
+        let _env = testkit::env_read();
+        let run = testkit::TempDir::new("hist-overlap");
+        std::fs::write(run.path().join("cockpit.env"), "SP_CTX_NOW='7'\n").unwrap();
+        at_once(|_, _| {
+            for _ in 0..APPENDS {
+                append_history(run.path());
+            }
+        });
+        assert_eq!(whole_rows(run.path()).len(), THREADS * APPENDS);
+        sweep_stale_snapshot_tmps(run.path());
+        assert!(run.path().join(HIST_LOCK).exists(), "the startup sweep leaves the lock alone");
+    }
+
+    #[test_id(t84lcew)]
+    #[test]
+    fn a_trim_keeps_the_rows_appended_while_it_runs() {
+        // Above the rows any other test appends: they share this process's environment.
+        const MAX: usize = 100;
+        let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
+        let run = testkit::TempDir::new("hist-trim-overlap");
+        at_once(|t, barrier| {
+            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1,?,?,?"));
+            for i in 0..APPENDS - 1 {
+                append(i);
+            }
+            // Every thread's last row is then among the newest THREADS, which no trim may cut.
+            barrier.wait();
+            append(APPENDS - 1);
+        });
+        let rows = whole_rows(run.path());
+        assert!(rows.len() >= MAX && rows.len() <= MAX + 1 + MAX / 10, "{}", rows.len());
+        for t in 0..THREADS {
+            let last = format!("{t}-{},", APPENDS - 1);
+            assert!(rows.iter().any(|r| r.starts_with(&last)), "thread {t} lost its last row");
+        }
+    }
+
+    #[test_id(ta5qpzi)]
+    #[test]
+    fn a_trim_replaces_the_history_so_a_reader_never_sees_it_half_written() {
+        let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
+        let run = testkit::TempDir::new("hist-trim-rename");
+        let p = run.path().join("cockpit-history.csv");
+        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1,?,?,?\n".repeat(200))).unwrap();
+        // Held open, as a reader would: its inode cannot be reused by the replacement.
+        let reader = std::fs::File::open(&p).unwrap();
+        append_history(run.path());
+        assert_eq!(whole_rows(run.path()).len(), 100);
+        assert_ne!(ino(&p), reader.metadata().unwrap().ino(), "the trim rewrote the file in place");
+    }
+
+    #[test_id(t17jtld)]
+    #[test]
+    fn nothing_is_written_when_the_history_lock_cannot_be_taken() {
+        let run = testkit::TempDir::new("hist-nolock");
+        std::fs::create_dir(run.path().join(HIST_LOCK)).unwrap();
+        append_history(run.path());
+        assert!(!run.path().join("cockpit-history.csv").exists());
+    }
+
     // covers: UC-cockpit-observability-06
     #[test_id(tn2k7qw)]
     #[test]
@@ -421,7 +682,7 @@ mod tests {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
         publish(dir.path(), Path::new(""), "cockpit-tier-60s", "SP_SLOTS_LIVE=2\nSP_AT=9\n").unwrap();
-        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\n").unwrap();
+        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\nSP_CTX_NOW=7\n").unwrap();
         let text = std::fs::read_to_string(&snap).unwrap();
         assert!(text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"), "the first tier by name wins a shared key: {text}");
         assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_ROUND='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
@@ -429,6 +690,39 @@ mod tests {
         let hist = std::fs::read_to_string(dir.path().join("cockpit-history.csv")).unwrap();
         assert_eq!(hist.lines().count(), 3, "{hist}");
         assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());
+    }
+
+    /// The weekly ETA is computed from the history: a row appended because it moved would
+    /// move it again, and an idle box would write for as long as the estimate had a value.
+    #[test_id(tc9tk80)]
+    #[test]
+    fn a_publish_appends_a_history_row_only_when_one_of_the_rows_own_values_changed() {
+        let _env = testkit::env_read();
+        let run = testkit::TempDir::new("hist-own-values");
+        let rows = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count() - 1;
+        let publish = |kv: &str| publish(run.path(), Path::new(""), "60s", kv).unwrap();
+        publish("SP_RATELIM_7D=0.150\nSP_RATELIM_7D_ETA=?\n");
+        publish("SP_RATELIM_7D=0.150\nSP_RATELIM_7D_ETA=1800\n");
+        assert_eq!(rows(), 1, "an estimate moved and no column of the row did");
+        publish("SP_RATELIM_7D=0.160\nSP_RATELIM_7D_ETA=1800\n");
+        assert_eq!(rows(), 2);
+    }
+
+    #[test_id(tnok430)]
+    #[test]
+    fn a_slots_row_is_appended_only_when_a_field_differs_from_the_last_one_appended() {
+        let run = testkit::TempDir::new("slots-dedupe");
+        let rows = || std::fs::read_to_string(tsd::family_path(run.path(), "slots")).unwrap().lines().count();
+        let fields = "live=1\nceiling=4\nready=2\ncapacity_paused=0\n";
+        slots_sample(run.path(), fields).unwrap();
+        slots_sample(run.path(), fields).unwrap();
+        assert_eq!(rows(), 1);
+        for (n, changed) in ["live=2\nceiling=4\nready=2\ncapacity_paused=0\n", "live=2\nceiling=5\nready=2\ncapacity_paused=0\n", "live=2\nceiling=5\nready=3\ncapacity_paused=0\n", "live=2\nceiling=5\nready=3\ncapacity_paused=1\n"].iter().enumerate() {
+            slots_sample(run.path(), changed).unwrap();
+            assert_eq!(rows(), n + 2, "{changed}");
+        }
+        slots_sample(run.path(), fields).unwrap();
+        assert_eq!(rows(), 6, "only the last row is remembered");
     }
 
     fn ino(p: &Path) -> u64 {

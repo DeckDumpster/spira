@@ -1,5 +1,5 @@
 //! `queue round` (DESIGN.md §2.2): one world of fakes, a real scratch directory for the
-//! round record, the markers round-duty reads and the certificate land-local checks.
+//! round record, the markers it writes and the certificate land-local checks.
 
 use super::*;
 
@@ -134,7 +134,7 @@ fn open_certify_land_is_one_round_the_whole_way() {
     );
     assert!(
         marker(&t, &batch, "running").exists(),
-        "round-duty sees a round in flight"
+        "a round is in flight"
     );
 
     let out = t.io.out.borrow().len();
@@ -251,6 +251,24 @@ fn a_round_subscriber_sees_open_then_green_then_land() {
     assert_eq!(kinds, ["open", "green", "land"]);
     let land = &seen[2].1;
     assert_eq!((land["by"].as_str(), land["at"].as_u64(), land["fields"]["head"].as_str()), (Some("batcher"), Some(1000), Some("merged-tb")), "{land}");
+}
+
+#[cfg(feature = "integration")]
+#[test_id(t2857wx)]
+#[test]
+fn a_subscriber_attaching_after_a_land_is_handed_no_retained_ending() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.rounds = bus_on(broker.socket());
+
+    let (batch, codes) = a_green_round(&t);
+    assert_eq!(codes, [0, 0, 0], "{}", t.err());
+    t.rounds.flush(std::time::Duration::from_secs(30)).unwrap();
+
+    // Retained messages arrive in subscription order, so a retained round topic would be first.
+    let topic = format!("round/spira/{batch}");
+    let first = testkit::broker::Subscriber::to(broker.socket(), &[&topic, "publisher/queue"]).recv();
+    assert_eq!(first.topic, "publisher/queue", "{}", String::from_utf8_lossy(&first.payload));
 }
 
 #[cfg(feature = "integration")]
@@ -700,6 +718,39 @@ fn clearing_forced_suites_removes_the_proof_and_the_sidecar_and_is_gated_on_who_
     assert!(
         spira_config::proof::failing(&run, "sp-a").is_empty() && !run.join("ejected/sp-a").exists()
     );
+}
+
+#[test_id(t7fi7fu)]
+#[test]
+fn regate_clears_a_gate_back_off_and_records_who_and_why_three_ways() {
+    let t = round_world();
+    let files = landing_pass::records::Files::new(&t.s().run);
+    let file = t.s().run.join("gate-backoff/spira-sp-a");
+
+    assert_eq!(t.run(&["regate", "sp-a"]), crate::ops::USAGE);
+    assert!(t.err().contains("--bead"), "{}", t.err());
+
+    assert_eq!(t.run(&["regate", "--bead", "sp-a", "--by", "concierge", "--reason", "x"]), 0, "{}", t.err());
+    assert!(t.out().contains("sp-a has no gate back-off"), "{}", t.out());
+
+    files.back_off("spira/sp-a", "ta", 400);
+    assert_eq!(t.run(&["regate", "--bead", "sp-a", "--by", "dwarf", "--reason", "x"]), 1);
+    assert!(file.exists(), "a refused regate changes nothing");
+    assert_eq!(t.run(&["regate", "--bead", "sp-a", "--by", "concierge", "--reason", " "]), crate::ops::USAGE);
+    assert!(file.exists(), "a regate with no reason changes nothing");
+
+    assert_eq!(t.run(&["regate", "--bead", "sp-a", "--by", "concierge", "--reason", "stale back-off"]), 0, "{}", t.err());
+    assert!(!file.exists());
+    assert!(t.out().contains("cleared sp-a's gate back-off at ta"), "{}", t.out());
+    let calls = t.lib.calls.borrow().clone();
+    for prefix in ["comment sp-a ", "event gate.backoff-cleared "] {
+        let line = calls.iter().find(|c| c.starts_with(prefix)).unwrap_or_else(|| panic!("no {prefix}: {calls:?}"));
+        assert!(line.contains("concierge") && line.contains("stale back-off"), "{line}");
+    }
+    let log = t.landing_log();
+    let line = log.lines().find(|l| l.starts_with("QUEUE REGATE ")).unwrap_or_else(|| panic!("{log}"));
+    assert!(line.contains("branch=spira/sp-a by=concierge tip=ta until=400"), "{line}");
+    assert!(line.contains("stale back-off"), "{line}");
 }
 
 fn certified_round() -> (T, String) {
@@ -2050,6 +2101,222 @@ fn block(t: &T, id: &str, by: &[&str]) {
     {
         r.blocked_by = by.iter().map(|b| b.to_string()).collect();
     }
+}
+
+/// The landing ref's gate owns `queue/`, and the running release is this repo's, built at `rel`.
+fn owning_queue(t: &T) {
+    t.git.files.borrow_mut().insert("b0:gate.steps".into(), "step true\nown queue/\n".into());
+    *t.env.manifest.borrow_mut() = Some(ReleaseManifest { commit: "rel".into(), repo: "spira".into() });
+    for tip in ["ta", "tb", "tc"] {
+        t.git.bases.borrow_mut().insert(("b0".into(), tip.into()), "b0".into());
+    }
+}
+
+/// `id`'s content row, blocked on `on`.
+fn content_row(t: &T, id: &str, on: &[&str]) {
+    t.bd.rows.borrow_mut().push(crate::model::BeadRow {
+        id: id.into(),
+        dependencies: on
+            .iter()
+            .map(|d| crate::model::Dependency { depends_on_id: d.to_string(), kind: "blocks".into() })
+            .collect(),
+        ..Default::default()
+    });
+}
+
+const WAITS: &str = "sp-b: blocked by sp-a, which changes the round machinery (`gate.steps` own) the running release lacks — waits for the release carrying sp-a";
+
+#[test_id(tftjnsd)]
+#[test]
+fn open_leaves_out_a_member_whose_blocker_in_the_round_changes_an_owned_path() {
+    let t = round_world();
+    owning_queue(&t);
+    block(&t, "sp-b", &["sp-a"]);
+    content_row(&t, "sp-a", &[]);
+    content_row(&t, "sp-b", &["sp-a"]);
+    t.git.stat("b0", "ta", &[("queue/src/x.rs", 1, 0)]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.out());
+    assert!(t.err().contains(&format!("{WAITS}; not admitted")), "{}", t.err());
+    assert!(t.err().contains("1 of 2 named members") && !t.lc.has("cut") && !t.qfile("round").exists(), "{}", t.err());
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a"]), 0, "{}", t.err());
+}
+
+#[test_id(t80o8qv)]
+#[test]
+fn open_leaves_out_a_member_whose_landed_blocker_the_release_lacks() {
+    let landed = "a".repeat(40);
+    let t = round_world();
+    owning_queue(&t);
+    content_row(&t, "sp-b", &["sp-a"]);
+    set_row(&t, "sp-a", |r| {
+        r.state = "LANDED".into();
+        r.tip = Some(landed.clone());
+    });
+    t.git.ancestor(&landed, "b0");
+    t.git.log.borrow_mut().push(RangeCommit { sha: "land-a".into(), parents: vec!["before".into(), landed.clone()], subject: String::new() });
+    t.git.stat("before", "land-a", &[("queue/src/x.rs", 1, 0)]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-b"]), 1, "{}", t.out());
+    assert!(t.out().contains("not-in-force") && t.err().contains(WAITS), "{}\n{}", t.out(), t.err());
+    assert!(!t.lc.has("cut"));
+    t.git.ancestor(&landed, "rel");
+    assert_eq!(t.run(&["round", "open", "--members", "sp-b"]), 0, "{}", t.err());
+}
+
+#[test_id(tcy4n0w)]
+#[test]
+fn open_refuses_when_the_release_cannot_be_read() {
+    let t = round_world();
+    owning_queue(&t);
+    *t.env.manifest.borrow_mut() = None;
+    block(&t, "sp-b", &["sp-a"]);
+    content_row(&t, "sp-a", &[]);
+    content_row(&t, "sp-b", &["sp-a"]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.out());
+    assert!(t.out().contains("in-force-unread"), "{}", t.out());
+    assert!(t.err().contains("sp-b: whether the release carries sp-a could not be read: MANIFEST unreadable — not admitted"), "{}", t.err());
+    assert!(!t.lc.has("cut"));
+}
+
+#[test_id(tw1tap1)]
+#[test]
+fn open_judges_a_blocker_that_is_behind_the_landing_ref_by_what_it_changed_since_it_forked() {
+    let t = round_world();
+    owning_queue(&t);
+    block(&t, "sp-b", &["sp-a"]);
+    content_row(&t, "sp-a", &[]);
+    content_row(&t, "sp-b", &["sp-a"]);
+    t.git.bases.borrow_mut().insert(("b0".into(), "ta".into()), "fork".into());
+    t.git.stat("b0", "ta", &[("queue/src/landed-by-another.rs", 0, 1)]);
+    t.git.stat("fork", "ta", &[("docs/x.md", 1, 0)]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 0, "{}", t.err());
+}
+
+#[test_id(tz99t73)]
+#[test]
+fn open_admits_a_three_deep_chain_touching_no_owned_path_in_one_round() {
+    let t = round_world();
+    owning_queue(&t);
+    block(&t, "sp-b", &["sp-a"]);
+    block(&t, "sp-c", &["sp-b"]);
+    content_row(&t, "sp-a", &[]);
+    content_row(&t, "sp-b", &["sp-a"]);
+    content_row(&t, "sp-c", &["sp-b"]);
+    for tip in ["ta", "tb", "tc"] {
+        t.git.stat("b0", tip, &[("docs/x.md", 1, 0)]);
+    }
+    assert_eq!(t.run(&["round", "open", "--members", "sp-c,sp-b,sp-a"]), 0, "{}", t.err());
+    assert!(t.out().contains("members=sp-a:ta sp-b:tb sp-c:tc"), "{}", t.out());
+    assert_eq!(t.env.manifest_reads.get(), 1, "the release is read once per open");
+}
+
+#[test_id(to2zn2s)]
+#[test]
+fn stage_leaves_out_a_member_whose_blocker_ahead_changes_an_owned_path() {
+    let t = round_world();
+    owning_queue(&t);
+    content_row(&t, "sp-a", &[]);
+    content_row(&t, "sp-b", &["sp-a"]);
+    content_row(&t, "sp-c", &[]);
+    t.git.stat("b0", "ta", &[("queue/src/x.rs", 1, 0)]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    block(&t, "sp-b", &["sp-a"]);
+    assert_eq!(t.run(&["round", "stage", "--members", "sp-b:tb,sp-c:tc"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.out().contains(&format!("{WAITS}; not staged")), "{}", t.out());
+    assert_eq!(kv_of(&t, "round-staged")["members"], "sp-c:tc");
+}
+
+/// sp-b depends on the landed sp-a at `landed`, which is on the landing ref.
+fn landed_blocker(t: &T, landed: &str) {
+    owning_queue(t);
+    content_row(t, "sp-b", &["sp-a"]);
+    set_row(t, "sp-a", |r| {
+        r.state = "LANDED".into();
+        r.tip = Some(landed.into());
+    });
+    t.git.ancestor(landed, "b0");
+}
+
+/// sp-a rides with sp-b, which depends on it, and changes `queue/`.
+fn owned_pair(t: &T) {
+    owning_queue(t);
+    block(t, "sp-b", &["sp-a"]);
+    content_row(t, "sp-a", &[]);
+    content_row(t, "sp-b", &["sp-a"]);
+    t.git.stat("b0", "ta", &[("queue/src/x.rs", 1, 0)]);
+}
+
+fn assert_unread(t: &T, members: &str, why: &str) {
+    assert_eq!(t.run(&["round", "open", "--members", members]), 1, "{}", t.out());
+    assert!(t.out().contains("in-force-unread") && t.err().contains(why), "{}\n{}", t.out(), t.err());
+    assert!(!t.lc.has("cut"));
+}
+
+#[test_id(tdl9cap)]
+#[test]
+fn open_judges_a_landed_blocker_no_merge_took_in_by_its_changes_since_the_release() {
+    let landed = "a".repeat(40);
+    let t = round_world();
+    landed_blocker(&t, &landed);
+    t.git.bases.borrow_mut().insert(("rel".into(), landed.clone()), "fork".into());
+    t.git.stat("fork", &landed, &[("queue/src/x.rs", 1, 0)]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-b"]), 1, "{}", t.out());
+    assert!(t.out().contains("not-in-force"), "{}", t.out());
+}
+
+#[test_id(tehed07)]
+#[test]
+fn open_refuses_a_landed_blocker_whose_tip_is_no_full_sha() {
+    let t = round_world();
+    landed_blocker(&t, "abc123");
+    assert_unread(&t, "sp-b", "its LANDED row for sp-a carries no full-sha tip (`abc123`)");
+}
+
+#[test_id(tpo8112)]
+#[test]
+fn open_refuses_when_git_cannot_say_whether_the_release_holds_a_landed_blocker() {
+    let t = round_world();
+    landed_blocker(&t, &"a".repeat(40));
+    t.git.cannot_say.borrow_mut().insert("ancestry");
+    assert_unread(&t, "sp-b", "git cannot walk");
+}
+
+#[test_id(t0qd4sv)]
+#[test]
+fn open_refuses_when_git_cannot_read_the_gate_definition() {
+    let t = round_world();
+    owned_pair(&t);
+    t.git.cannot_say.borrow_mut().insert("read_at");
+    assert_unread(&t, "sp-a,sp-b", "git cannot read");
+}
+
+#[test_id(tbosr7s)]
+#[test]
+fn open_refuses_when_the_gate_definition_does_not_parse() {
+    let t = round_world();
+    owned_pair(&t);
+    t.git.files.borrow_mut().insert("b0:gate.steps".into(), "nonsense\n".into());
+    assert_unread(&t, "sp-a,sp-b", "gate.steps on the landing ref does not read");
+}
+
+#[test_id(tzssv0v)]
+#[test]
+fn open_checks_nothing_when_the_release_is_of_another_repository() {
+    let t = round_world();
+    owned_pair(&t);
+    *t.env.manifest.borrow_mut() = Some(ReleaseManifest { commit: "rel".into(), repo: "elsewhere".into() });
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 0, "{}", t.err());
+}
+
+#[test_id(trh7hnx)]
+#[test]
+fn stage_leaves_out_a_member_whose_blocker_in_the_same_stage_changes_an_owned_path() {
+    let t = round_world();
+    owned_pair(&t);
+    content_row(&t, "sp-c", &[]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-c:tc"]), 0, "{}", t.err());
+    assert_eq!(t.run(&["round", "stage", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.out().contains(&format!("{WAITS}; not staged")), "{}", t.out());
+    assert_eq!(kv_of(&t, "round-staged")["members"], "sp-a:ta");
 }
 
 #[test_id(tkma5fh)]
@@ -7523,6 +7790,10 @@ fn a_repo_that_declares_its_own_testenv_certifies_and_lands_from_its_verdict() {
 }
 
 fn prune_world(own_testenv: bool) -> (T, PathBuf) {
+    prune_world_certified(own_testenv, &[])
+}
+
+fn prune_world_certified(own_testenv: bool, certify_args: &[&str]) -> (T, PathBuf) {
     let t = round_world();
     let store = t.lc.store.get_or_init(crate::batches::mem::MemDoor::default);
     assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}", t.err());
@@ -7534,13 +7805,18 @@ fn prune_world(own_testenv: bool) -> (T, PathBuf) {
         fs::write(wt.join(".spira").join("testenv.toml"), format!("ci_entry = \"deploy/ci.sh all\"\nimage = \"{OWN_IMAGE}\"\n")).unwrap();
     }
     store.put_round("spira", "spira-open", "OPEN", &[("sp-c", "tc")], 10);
+    store.put_round("cubby", "hand-cubby", "OPEN", &[("sp-d", "td")], 10);
     let rounds = t.s().run.join("rounds");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
-    for n in ["spira-old.results", "spira-open.results", "cubby-old.results"] {
+    for n in ["spira-old.results", "spira-open.results", "cubby-old.results", "hand-cubby.results"] {
         fs::create_dir_all(rounds.join(n)).unwrap();
         fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
     }
-    t.run(&["round", "certify", &batch]);
+    fs::write(rounds.join("spira-old.result"), "x").unwrap();
+    fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
+    let mut certify = vec!["round", "certify", &batch];
+    certify.extend_from_slice(certify_args);
+    t.run(&certify);
     (t, rounds)
 }
 
@@ -7549,8 +7825,10 @@ fn prune_world(own_testenv: bool) -> (T, PathBuf) {
 fn a_round_pass_prunes_the_repos_old_closed_round_results_and_keeps_open_ones() {
     let (t, rounds) = prune_world(false);
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
+    assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
-    assert!(rounds.join("cubby-old.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists());
+    assert!(rounds.join("hand-cubby.results").exists());
 }
 
 #[test_id(t11zjk0)]
@@ -7560,7 +7838,33 @@ fn an_own_testenv_round_pass_prunes_the_repos_old_closed_round_results_and_keeps
     assert!(t.scripts.calls.borrow().iter().any(|c| c.starts_with("repo-round-vm ")), "{}", t.err());
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
-    assert!(rounds.join("cubby-old.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists());
+    assert!(rounds.join("hand-cubby.results").exists());
+}
+
+#[test_id(tva7e0f)]
+#[test]
+fn an_attested_certify_prunes_old_closed_round_results_too() {
+    let (t, rounds) = prune_world_certified(false, &["--attest", "merged-tb", "--ran", "3"]);
+    assert!(certified_tree_exists(&t), "{}", t.err());
+    assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
+    assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
+    assert!(rounds.join("spira-open.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists(), "{}", t.err());
+    assert!(rounds.join("hand-cubby.results").exists(), "{}", t.err());
+}
+
+#[test_id(tsfzpxe)]
+#[test]
+fn a_recertify_of_a_green_round_still_prunes() {
+    let (t, rounds) = prune_world_certified(false, &["--attest", "merged-tb", "--ran", "3"]);
+    let batch = batch_of(&t);
+    assert_eq!(t.lc.batch_state(&batch).unwrap().0, "GREEN", "{}", t.err());
+    fs::create_dir_all(rounds.join("cubby-later.results")).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    fs::File::open(rounds.join("cubby-later.results")).unwrap().set_modified(old).unwrap();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert!(!rounds.join("cubby-later.results").exists(), "{}", t.err());
 }
 
 #[test_id(tnjdq6r)]
@@ -7787,8 +8091,15 @@ fn a_ci_entry_cut_at_its_own_cap_takes_the_over_cap_path_whatever_the_run_exit()
     );
 }
 
-/// A one-member own-testenv round whose CI entry never ran, certified twice. The landing ref
-/// declares what the round does; `vary` departs from that before the first certify.
+fn base_declaration_key(t: &T) -> String {
+    format!("{}:.spira/testenv.toml", kv_of(t, "round")["base"])
+}
+
+const OTHER_DECLARATION: &str =
+    "ci_entry = \"deploy/ci.sh all\"\nimage = \"docker.io/library/rust:landed\"\n";
+
+/// A one-member own-testenv round whose CI entry never ran, certified twice. The round's
+/// recorded base declares what the round does; `vary` departs from that before the first certify.
 fn two_passes_whose_ci_entry_never_ran(vary: impl FnOnce(&T)) -> T {
     let t = round_world();
     *t.scripts.repo_testenv.borrow_mut() = RunOut {
@@ -7807,7 +8118,7 @@ fn two_passes_whose_ci_entry_never_ran(vary: impl FnOnce(&T)) -> T {
     let batch = batch_of(&t);
     declare_own_testenv(&t);
     t.git.files.borrow_mut().insert(
-        "local/main:.spira/testenv.toml".into(),
+        base_declaration_key(&t),
         format!("ci_entry = \"deploy/ci.sh all\"\nimage = \"{OWN_IMAGE}\"\n"),
     );
     vary(&t);
@@ -7832,19 +8143,48 @@ fn a_one_member_round_whose_ci_entry_never_ran_twice_ejects_nobody_and_pages_the
     assert_eq!(paged, 1, "{calls:?}");
 }
 
+#[test_id(t1xgd80)]
+#[test]
+fn a_declaration_landed_after_the_rounds_base_ejects_no_one_whose_ci_entry_never_ran() {
+    let t = two_passes_whose_ci_entry_never_ran(|t| {
+        t.git.files.borrow_mut().insert("local/main:.spira/testenv.toml".into(), OTHER_DECLARATION.into());
+    });
+    assert!(t.out().contains("fault=infra-fault"), "{}{}", t.out(), t.err());
+    assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
+    assert!(kv_of(&t, "round")["members"].contains("sp-a"));
+    let calls = t.lib.calls.borrow();
+    let paged = calls
+        .iter()
+        .filter(|c| c.starts_with("notify") && c.contains("cannot be placed"))
+        .count();
+    assert_eq!(paged, 1, "{calls:?}");
+}
+
+#[test_id(twkxbgs)]
+#[test]
+fn a_one_member_round_whose_started_ci_entry_left_no_verdict_twice_ejects_the_member() {
+    let t = two_passes_whose_ci_entry_never_ran(|t| {
+        t.scripts.repo_testenv.borrow_mut().rc = 2;
+        t.scripts.repo_ci_started.set(true);
+    });
+    assert!(t.lib.has("bead_reopen sp-a eject-red"), "{:?}", t.lib.calls.borrow());
+    assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
+    assert!(t.err().contains("the CI entry started"), "{}", t.err());
+    let calls = t.lib.calls.borrow();
+    assert!(calls.iter().any(|c| c.contains("consecutive passes") && c.contains("that ended without a verdict")), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("cannot be placed")), "{calls:?}");
+}
+
 #[test_id(t1bn5r8)]
 #[test]
 fn a_one_member_round_whose_changed_declaration_stops_the_entry_twice_ejects_the_member() {
     let t = two_passes_whose_ci_entry_never_ran(|t| {
-        t.git.files.borrow_mut().insert(
-            "local/main:.spira/testenv.toml".into(),
-            "ci_entry = \"deploy/ci.sh all\"\nimage = \"docker.io/library/rust:landed\"\n".into(),
-        );
+        t.git.files.borrow_mut().insert(base_declaration_key(t), OTHER_DECLARATION.into());
     });
     assert!(t.lib.has("bead_reopen sp-a eject-red"), "{:?}", t.lib.calls.borrow());
     assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
     assert!(
-        t.err().contains(".spira/testenv.toml differs from the landing ref"),
+        t.err().contains(".spira/testenv.toml differs from the round's base"),
         "{}",
         t.err()
     );
@@ -7867,10 +8207,16 @@ fn a_run_that_faulted_twice_after_writing_a_ci_result_is_still_a_faulted_pass() 
     assert!(!t.out().contains("fault=infra-fault"), "{}", t.out());
 }
 
-#[test_id(tncoyp8)]
+#[test_id(tjhzwz3)]
 #[test]
-fn a_ci_entry_that_never_ran_with_no_landing_ref_to_compare_ejects_nobody() {
-    let t = two_passes_whose_ci_entry_never_ran(|t| t.lib.r.borrow_mut().landref = None);
+fn a_ci_entry_that_never_ran_with_no_recorded_base_to_compare_ejects_nobody() {
+    let t = two_passes_whose_ci_entry_never_ran(|t| {
+        let batch = batch_of(t);
+        let mut kv = round_record(t, &batch);
+        kv.remove("base");
+        kv.push("base", "");
+        save_round_record(t, &kv);
+    });
     assert!(t.out().contains("fault=infra-fault"), "{}", t.out());
     assert!(!t.lib.has("bead_reopen sp-a"), "{:?}", t.lib.calls.borrow());
 }
@@ -8598,6 +8944,79 @@ fn open_files_one_integration_with_both_members_context_instead_of_skipping_one(
     assert!(
         integration_bugs(&t2).is_empty(),
         "no readable overlap files nothing"
+    );
+}
+
+#[test_id(thv2t27)]
+#[test]
+fn a_refused_integration_filing_mails_the_doors_text_once() {
+    let t = round_world();
+    *t.lib.bug_not_filed.borrow_mut() =
+        Some(crate::ports::NotFiled::Refused("bead: refusing: contradicts law-x".into()));
+    touches(&t, "ta", "child.rs");
+    touches(&t, "tb", "other.rs");
+    touches(&t, "tc", "child.rs");
+    t.git.merge_fail.borrow_mut().insert("tc".into());
+    t.git
+        .rebase_fail
+        .borrow_mut()
+        .insert("tc".into(), vec!["child.rs".into()]);
+    t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]);
+    t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]);
+    assert_eq!(integration_bugs(&t).len(), 2, "the filing is tried again");
+    let mails: Vec<(String, String)> = t
+        .lib
+        .mails
+        .borrow()
+        .iter()
+        .filter(|(s, _)| s == "filing refused")
+        .cloned()
+        .collect();
+    assert_eq!(mails.len(), 1, "{:?}", t.lib.mails.borrow());
+    assert!(
+        mails[0].1.contains("integrate sp-a + sp-c in spira")
+            && mails[0].1.contains(",integrate,repo:spira")
+            && mails[0].1.contains("bead: refusing: contradicts law-x"),
+        "{}",
+        mails[0].1
+    );
+    assert!(!t.lc.has("set-carrier"), "{:?}", t.lc.calls.borrow());
+}
+
+#[test_id(tprgvaa)]
+#[test]
+fn a_refused_mender_filing_mails_the_doors_text_once() {
+    let mut t = round_world();
+    t.lib.s.verdict.mender_label = "mend-fixture".into();
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    assert_eq!(t.run(&["round", "pass-start", &batch]), 0, "{}", t.err());
+    *t.lib.bug_not_filed.borrow_mut() =
+        Some(crate::ports::NotFiled::Refused("bead: refusing: contradicts law-x".into()));
+    for _ in 0..2 {
+        t.run(&["round", "failed", &batch, "--suite", "test-z.sh"]);
+    }
+    let mails: Vec<(String, String)> = t
+        .lib
+        .mails
+        .borrow()
+        .iter()
+        .filter(|(s, _)| s == "filing refused")
+        .cloned()
+        .collect();
+    assert_eq!(mails.len(), 1, "{:?}", t.lib.mails.borrow());
+    assert!(
+        mails[0].1.contains("mend test-z.sh red in pass")
+            && mails[0].1.contains("mend-fixture,repo:spira")
+            && mails[0].1.contains("bead: refusing: contradicts law-x"),
+        "{}",
+        mails[0].1
     );
 }
 
@@ -10125,19 +10544,21 @@ fn open_skips_by_name_a_member_whose_image_nothing_holds_and_cuts_the_rest() {
     let t = image_world(&[("ta", "spira/deps.toml")]);
     assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.err());
     let o = t.out();
-    let line = o.lines().find(|l| l.starts_with("refused=sp-a kind=image-absent")).unwrap_or_else(|| panic!("{o}"));
+    let line = o.lines().find(|l| l.starts_with("refused=sp-a kind=image-absent image=tagz why=")).unwrap_or_else(|| panic!("{o}"));
     assert!(line.contains("localhost/spira-testenv:tagz") && line.contains(spira_config::recipe::HAND_BUILD), "{line}");
     assert!(!o.lines().any(|l| l.starts_with("refused=sp-b")), "the others are cut: {o}");
-    assert!(t.scripts.calls.borrow().iter().any(|c| c == "ami-for tree-recipe"), "the AMI was asked after the host");
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("ami-for")), "no AMI is asked");
 }
 
-#[test_id(txa4b5l)]
+#[test_id(taf27bb)]
 #[test]
-fn open_admits_a_mover_whose_image_a_round_ami_holds() {
+fn open_refuses_a_mover_the_host_lacks_though_a_round_ami_exists_for_the_recipe() {
     let t = image_world(&[("ta", "spira/deps.toml")]);
     *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Found("ami-1".into())];
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 0, "{}", t.err());
-    assert!(!t.out().contains("image-absent"));
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.err());
+    let o = t.out();
+    assert!(o.lines().any(|l| l.starts_with("refused=sp-a kind=image-absent image=tagz why=")), "{o}");
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("ami-for")));
 }
 
 #[test_id(tphsups)]
@@ -11398,6 +11819,36 @@ fn a_detached_activation_that_exits_0_leaving_current_behind_is_a_deploy_fault()
     assert!(m.contains("exited 0 but current is"), "{m}");
 }
 
+fn unread_activation_round(leave_current: bool) -> (T, String) {
+    let (t, batch) = deploy_faulting_round(true);
+    t.scripts.detached_unread.set(true);
+    t.scripts.leave_current.set(leave_current);
+    (t, batch)
+}
+
+#[test_id(tsm73cn)]
+#[test]
+fn a_detached_activation_whose_unit_state_cannot_be_read_but_whose_release_is_current_lands_with_exit_0() {
+    let (t, batch) = unread_activation_round(false);
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+    assert!(!t.qfile("deploy-fault").exists());
+    let mails = t.lib.mails.borrow();
+    assert!(!mails.iter().any(|(s, b)| s.starts_with("local landing") && b.contains("DEPLOY FAULT")), "{mails:?}");
+    let log = t.landing_log();
+    let line = log.lines().find(|l| l.starts_with("QUEUE LANDED ")).unwrap_or_else(|| panic!("{log}"));
+    assert!(line.split(' ').any(|f| f == "release=merged-tb"), "{line}");
+    assert!(t.err().contains("so release") && t.err().contains("is in effect"), "{}", t.err());
+}
+
+#[test_id(t1rojmw)]
+#[test]
+fn an_unread_activation_whose_release_is_not_current_is_a_deploy_fault_naming_both() {
+    let (t, batch) = unread_activation_round(true);
+    assert_eq!(t.run(&["round", "land", &batch]), crate::ops::DEPLOY_FAULT, "{}", t.err());
+    let m = fs::read_to_string(t.qfile("deploy-fault")).unwrap();
+    assert!(m.contains("cannot read the state of") && m.contains("current is"), "{m}");
+}
+
 #[test_id(tgcdkij)]
 #[test]
 fn a_deferred_landing_whose_activation_faults_mails_once_after_it_with_the_fault() {
@@ -11781,4 +12232,26 @@ fn a_round_the_store_ended_with_no_event_is_not_republished_after_the_next_event
     t.with_world(|w| crate::ops::round_event(w, &t.s().run, "red", "spira", "spira-next", "batcher", &[]));
 
     assert_eq!(republished(&mut broker, "round/spira/spira-next"), ["round/spira/spira-next"]);
+}
+
+#[cfg(feature = "integration")]
+#[test_id(t9d57p1)]
+#[test]
+fn a_subscriber_attaching_after_a_round_is_forgotten_is_handed_nothing_for_it() {
+    let broker = testkit::broker::Broker::up();
+    let mut t = round_world();
+    t.rounds = bus_on(broker.socket());
+    let store = t.lc.store.get_or_init(crate::batches::mem::MemDoor::default);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    let ended = batch_of(&t);
+    store.step("spira", &ended, "ABANDONED", None);
+    store.put_round("spira", "spira-next", "OPEN", &[("sp-c", "tc")], 10);
+
+    t.with_world(|w| crate::ops::round_event(w, &t.s().run, "red", "spira", "spira-next", "batcher", &[]));
+    t.rounds.flush(std::time::Duration::from_secs(30)).unwrap();
+
+    // Retained messages arrive in subscription order, so a retained round topic would be first.
+    let topic = format!("round/spira/{ended}");
+    let first = testkit::broker::Subscriber::to(broker.socket(), &[&topic, "publisher/queue"]).recv();
+    assert_eq!(first.topic, "publisher/queue", "{}: {}", first.topic, String::from_utf8_lossy(&first.payload));
 }

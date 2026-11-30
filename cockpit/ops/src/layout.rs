@@ -38,11 +38,12 @@
 //! `DOWN_MARKER`; `ensure` rebuilds from nothing only when that marker is ABSENT.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::procfs;
 use crate::tmux::Tmux;
+use spira_config::cockpit_hooks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -398,6 +399,7 @@ pub fn parse_snapshot(text: &str) -> Vec<PaneRow> {
 
 const CLIENTS_MARK: &str = "spira-section:clients";
 const ENV_MARK: &str = "spira-section:environment";
+const HOOKS_MARK: &str = "spira-section:hooks";
 
 /// What one `ensure` read of the server answered, cut at the section marks.
 #[derive(Default)]
@@ -406,15 +408,21 @@ struct ServerRead {
     clients: String,
     /// The global environment; `None` when the read did not reach it.
     env: Option<String>,
+    /// The global hooks of both scopes; `None` when the read did not reach them.
+    hooks: Option<String>,
 }
 
 fn split_server_read(text: &str) -> ServerRead {
+    let (text, hooks) = match text.split_once(&format!("{HOOKS_MARK}\n")) {
+        Some((b, h)) => (b, Some(h.to_string())),
+        None => (text, None),
+    };
     let (before_env, env) = match text.split_once(&format!("{ENV_MARK}\n")) {
         Some((b, e)) => (b, Some(e.to_string())),
         None => (text, None),
     };
     let (panes, clients) = before_env.split_once(&format!("{CLIENTS_MARK}\n")).unwrap_or((before_env, ""));
-    ServerRead { panes: panes.to_string(), clients: clients.to_string(), env }
+    ServerRead { panes: panes.to_string(), clients: clients.to_string(), env, hooks }
 }
 
 /// `cockpit_window_targets` over a snapshot.
@@ -483,6 +491,12 @@ pub fn hook_writes(window_rows: &[&PaneRow], right_pct: u32) -> Vec<Vec<String>>
         .filter(|(i, _)| without_quotes(&health.hooks[*i]) != cmd)
         .map(|(_, hook)| args(&["set-hook", "-t", session, hook, &cmd]))
         .collect()
+}
+
+/// The `set-hook` writes for each change hook `listing` lacks.
+fn change_hook_writes(listing: &str, run: &Path) -> Vec<Vec<String>> {
+    let cmd = cockpit_hooks::command(run);
+    cockpit_hooks::missing(listing, run).into_iter().map(|(hook, scope)| args(&["set-hook", scope, hook, &cmd])).collect()
 }
 
 /// What `window_is_healthy` needs to know that the snapshot cannot say.
@@ -898,15 +912,29 @@ impl Layout {
         }
     }
 
-    /// The panes, the clients (only while an idle limit is set) and the global environment, in
-    /// the one tmux invocation `ensure` makes; `None` when it failed, as with no server.
+    /// The panes, the clients (only while an idle limit is set), the global environment and the
+    /// global hooks, in the one tmux invocation `ensure` makes; `None` when it failed, as with no server.
     fn read_server(&self) -> Option<ServerRead> {
         let mut args = vec!["list-panes", "-a", "-F", SNAPSHOT_FORMAT];
         if self.conf.idle_secs > 0 {
             args.extend([";", "display-message", "-p", CLIENTS_MARK, ";", "list-clients", "-F", "#{client_tty} #{client_activity}"]);
         }
         args.extend([";", "display-message", "-p", ENV_MARK, ";", "show-environment", "-g"]);
+        args.extend([";", "display-message", "-p", HOOKS_MARK, ";"]);
+        args.extend(cockpit_hooks::SHOW);
         self.tmux.run(&args).map(|text| split_server_read(&text))
+    }
+
+    fn install_change_hooks(&self, listing: &str) {
+        let writes = change_hook_writes(listing, &self.conf.run);
+        for w in &writes {
+            let a: Vec<&str> = w.iter().map(String::as_str).collect();
+            self.tmux.run_ok(&a);
+        }
+        if !writes.is_empty() {
+            // A change made before its hook was there left no stamp.
+            let _ = fs::write(cockpit_hooks::stamp(&self.conf.run), "");
+        }
     }
 
     fn heal_ready(&self) -> bool {
@@ -948,6 +976,9 @@ impl Layout {
 
         if let Some(env) = &read.env {
             crate::tmux_env::scrub_from(&self.tmux, env, std::env::var(spira_config::process::TOML_ENV).ok().as_deref());
+        }
+        if let Some(hooks) = &read.hooks {
+            self.install_change_hooks(hooks);
         }
         self.detach_idle_clients(&read.clients);
         let windows = snapshot_window_targets(&rows);
@@ -1415,7 +1446,9 @@ mod tests {
         fs::write(&script_path, "sleep 30\n").unwrap();
         let mut health = std::process::Command::new("sh").arg(&script_path).spawn().unwrap();
         let mut sess = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let fixture = rows(sess.id(), health.id()).join("\n") + "\n";
+        // A server that already has every change hook.
+        let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(dir.path()))).collect();
+        let fixture = format!("{}\n{HOOKS_MARK}\n{hooks}", rows(sess.id(), health.id()).join("\n"));
         let fake = script(FakeTmux::new(&dir).answer("list-panes -a", &fixture));
         let mut conf = conf_with("", "");
         conf.run = dir.path().to_path_buf();
@@ -1465,6 +1498,8 @@ mod tests {
         let r = split_server_read(&format!("row-a\n{ENV_MARK}\nA=b\n"));
         assert_eq!((r.panes.as_str(), r.clients.as_str(), r.env.as_deref()), ("row-a\n", "", Some("A=b\n")), "no idle limit, no client section");
         assert_eq!(split_server_read("row-a\n").env, None);
+        let r = split_server_read(&format!("row-a\n{ENV_MARK}\nA=b\n{HOOKS_MARK}\nsession-closed\n"));
+        assert_eq!((r.env.as_deref(), r.hooks.as_deref()), (Some("A=b\n"), Some("session-closed\n")));
     }
 
     #[test_id(txrbz49)]
@@ -1590,6 +1625,30 @@ mod tests {
 
         let calls = ensure_over("layout-ensure-no-mail", rows, 0, None, script);
         assert!(pane_writes(&calls).is_empty(), "{calls:?}");
+    }
+
+    #[test_id(t68gges)]
+    #[test]
+    fn ensure_rewrites_each_unset_or_differing_change_hook_and_then_touches_the_stamp() {
+        let dir = testkit::TempDir::new("layout-ensure-hooks");
+        let want = cockpit_hooks::command(dir.path());
+        let elsewhere = cockpit_hooks::command(&dir.join("another-run"));
+        let listing: String = cockpit_hooks::HOOKS
+            .iter()
+            .map(|(hook, _)| match *hook {
+                "session-renamed" => format!("{hook}[0] {elsewhere}\n"),
+                "window-layout-changed" => format!("{hook}\n"),
+                _ => format!("{hook}[0] {want}\n"),
+            })
+            .collect();
+        let fake = FakeTmux::new(&dir).answer("list-panes -a", &format!("{HOOKS_MARK}\n{listing}"));
+        let mut conf = conf_with("", "");
+        conf.run = dir.path().to_path_buf();
+        fs::write(conf.down_marker(), "").unwrap();
+        let me = std::env::current_exe().unwrap();
+        Layout { tmux: fake.tmux(), conf }.ensure(&me, &me).unwrap();
+        assert_eq!(fake.calls()[1..], [format!("set-hook -g session-renamed {want}"), format!("set-hook -gw window-layout-changed {want}")]);
+        assert!(cockpit_hooks::stamp(dir.path()).is_file(), "the fake runs no hook, so only ensure can have touched it");
     }
 
     fn healthy_rows() -> Vec<PaneRow> {

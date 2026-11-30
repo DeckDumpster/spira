@@ -43,7 +43,7 @@ Every option also accepts the `--opt=value` spelling. An unknown verb or no verb
 `warm` means a ready VM was handed out without waiting. `cold` means `acquire` had to
 wait for a VM, whether it provisioned one itself or waited on the provision in flight.
 
-`--ci-entry CMD` is the round of a registered repository that is not the harness: the VM clones the tree and runs `CMD` (the repository's own CI entry point, declared as `ci_entry` in its `.spira/testenv.toml`) instead of the corpus, so the round covers what CI covers. Its exit status is the one verdict, recorded as `ci.result` (`ok`/`red`) beside `ci.out` (its output and exit status, the file the mender bead quotes); the entry runs in a `podman run --rm` of the declared image (`--ci-image`, required with `--ci-entry`) with the tree mounted at the declared workdir (`--ci-workdir`, default `/work`); a failed `podman pull` is a fault (exit 3, no `ci.result`), never a red; no suite ordering, image build, lint or binaries apply. The script stamps `clone`, `pull` and `entry` into `round-phases` and `round-phase`. The cap covers the entry alone: one still running at the cap is cut (exit 124; an entry that exits 124 or 137 before the cap is an ordinary red), records `over-cap guard=ci-entry-cap phase=entry elapsed=<N>s cap=<C>s` in `round-fault-kind` and writes no `ci.result`; clone and pull stay under the caller's hang guard. `queue round certify` treats either cut as an over-cap pass (certified once more, a capacity fault on the second, no member implicated) and, when no kind was recorded, names it `guard=hang-guard` with the last phase stamped (`lease` when none). Every not-green exit of its `ci_entry` pass that has no red step prints `fault=FAULT <why>` on stdout.
+`--ci-entry CMD` is the round of a registered repository that is not the harness: the VM clones the tree and runs `CMD` (the repository's own CI entry point, declared as `ci_entry` in its `.spira/testenv.toml`) instead of the corpus, so the round covers what CI covers. Its exit status is the one verdict, recorded as `ci.result` (`ok`/`red`) beside `ci.out` (its output and exit status, the file the mender bead quotes); the entry runs in a `podman run --rm` of the declared image (`--ci-image`, required with `--ci-entry`) with the tree mounted at the declared workdir (`--ci-workdir`, default `/work`); the container runs under the operator's `SPIRA_TESTENV_PIDS_LIMIT` (`--pids-limit`, as host testenv runs that repository's tiers; a script sent none refuses), and `ci.out` opens with `round-vm: container pids.max <value>` as read inside it, reported rather than compared; a failed `podman pull` is a fault (exit 3, no `ci.result`), never a red; the entry's own shell, inside the image, writes `ci.started` before running `CMD`, and both the streaming and the final pull carry it into the results, so `queue round certify` books a pass with no `ci.result` as infrastructure only when the entry never started (an entry that loses ssh within one stream interval of starting is still unmarked); no suite ordering, image build, lint or binaries apply. The script stamps `clone`, `pull` and `entry` into `round-phases` and `round-phase`. The cap covers the entry alone: one still running at the cap is cut (exit 124; an entry that exits 124 or 137 before the cap is an ordinary red), records `over-cap guard=ci-entry-cap phase=entry elapsed=<N>s cap=<C>s` in `round-fault-kind` and writes no `ci.result`; clone and pull stay under the caller's hang guard. `queue round certify` treats either cut as an over-cap pass (certified once more, a capacity fault on the second, no member implicated) and, when no kind was recorded, names it `guard=hang-guard` with the last phase stamped (`lease` when none). Every not-green exit of its `ci_entry` pass that has no red step prints `fault=FAULT <why>` on stdout.
 
 ### 2.2 `run`
 
@@ -133,6 +133,15 @@ output and kernel log as `vm-boot.tail` (never the user-data, which carries secr
 destroys the VM and exits 77. `queue round certify` passes 77 through, counts it on the round per
 head and holds it against no member; `round-recert` certifies once more, on a fresh VM, and a second
 77 parks the round and pages. A repository CI entry (`--ci-entry`) is not watched.
+
+#### The round script's logs
+
+No VM script runs an external log copier. A line of the script's own is appended to each file it
+belongs in (`log_line`); a stream copied while it runs goes through the shell function
+`round_copy`, which reads to EOF and exits 0 whatever its outputs do, so a pipeline's status is
+the producer's. A script-wide copier gone before the script ends adds
+`copier=dead:<stdout|stderr>` to `round-phase`, and a panic that the launcher's stderr holds and
+`round-script.log` lacks is quoted in the `ROUND-FAULT:` line.
 
 #### The pass record
 
@@ -249,7 +258,9 @@ healthy warm round measured 108 s of setup, a cold image build 1314 s).
 5. Stream `git archive <commit>` of the tree to `/root/template-work` on the VM, then run
    `TEMPLATE_SCRIPT` there: `cargo run -q --locked --release -p testenv -- container image`
    (the tree's own driver — the VM has the tree and cargo but no release, sp-s0e1k; builds
-   with podman's default `--layers`, keeping the cache), `podman rmi` every other `localhost/spira-testenv:*` tag, `cargo
+   with podman's default `--layers`, keeping the cache), `podman rmi` every other `localhost/spira-testenv:*` tag, `podman image
+   prune` the untagged images and the build cache (the tagged image keeps its own layers; an untagged build stage is
+   rebuilt when the closure next changes), `cargo
    fetch --locked`, then delete the work tree and `/root/.ssh/authorized_keys`. The script
    prints `image=<ref>`; a missing line is a failure.
 6. Graceful shutdown (the guest flushes its image store), verify stopped, convert to a
@@ -315,7 +326,7 @@ The host takes a round only when the host slot (a kernel lock in the state dir, 
 
 A foreign repo's CI round is offered on the same terms (the harness image check is not applied: it runs its declared `ci_image`, which its script pulls from the operator's container store). It runs under its own home (`$SPIRA_RUN/host-round-foreign`), because its script removes `~/round-work`, which in the harness's home holds the warm build target. Its entry builds in `$SPIRA_RUN/foreign-cache/<repo>`, the cache testenv's gate uses (`spira_config::foreign_cache`: same layout, container paths and lock). The round writes that target directly, so it holds the cache's lock exclusive for the whole entry; it waits for running gates within its wall and does not run the entry if they never let go. While it waits it holds the cache's intent lock, so it goes ahead of every gate that arrives after it starts waiting. Such a gate, like one that starts during the entry, waits outside its cap: the wait is uncharged, bounded by a time as long as the cap, and ends `FAULT reason=cache-wait`, naming the holder, if it reaches that bound. So the target a gate reads also holds what a red or stopped round compiled. The round applies no size cutoff of its own: testenv's next publish does. The foreign home holds only the last checkout, which the next foreign pass removes. Without `--round-repo` there is no cache to name, so the round spills (a pinned one is refused). A spilled foreign round is sent no cache home and builds as before. `runner.place` names the spill's reason, or that the host is off.
 
-The home is bounded: after a host round it holds the last round's unit-test build, the release, debug and prebuilt outputs, and the staged release, under 10 GB. Two things enforce it, both run with the slot held. After the unit-test build succeeds the round script re-lists the build (`unit_cargo --message-format=json`) and deletes from `target/unittest/deps` every file whose hash no `compiler-artifact` names and that is not hard-linked to a named file (`prune_superseded_unit`; cargo never removes a superseded artifact itself). A failed or empty listing deletes nothing and never changes the verdict. And `host::reclaim` removes `round-scratch`, `attr`, `attr-results` and `attr-target` before the round starts, which covers a killed round, and again when it ends, results pulled and attribution over; a VM round never touches them. Compilation stays cached by sccache, so a cold scratch costs link time, not compile time. The warm `round-work/target`, `round-resume` and `round-releases` are kept.
+The home is bounded: after a host round it holds the last round's unit-test build, the release, debug and prebuilt outputs, and the staged release, under 10 GB. Two things enforce it, both run with the slot held. After the unit-test build succeeds the round script re-lists the build (`unit_cargo --message-format=json`) and deletes from `target/unittest/deps` every file whose hash is neither named by a `compiler-artifact` nor that of a file hard-linked to a named one (`prune_superseded_unit`; cargo never removes a superseded artifact itself). Cargo names a plain binary only by its uplifted path, which has no hash, so the hard link is what keeps its `deps/<name>-<hash>.d`. `testkit::bin_exe` judges a binary's age by that file, and cargo rewrites it only on a relink, so before the build the script removes any executable in `deps` that has none (`drop_unit_binaries_without_dep_info`). A failed or empty listing deletes nothing and never changes the verdict. And `host::reclaim` removes `round-scratch`, `attr`, `attr-results` and `attr-target` before the round starts, which covers a killed round, and again when it ends, results pulled and attribution over; a VM round never touches them. Compilation stays cached by sccache, so a cold scratch costs link time, not compile time. The warm `round-work/target`, `round-resume` and `round-releases` are kept.
 
 ### 2.3 Guarantees
 
@@ -534,10 +545,18 @@ transport, a fake remote and a fake alarm. They are derived from section 2: ever
 guarantee G1-G8 and every live bug in 2.4 has a test named for it. Nothing in the test
 suite reaches a real hypervisor, ssh or rsync.
 
-## Build once per tree
+## One record per test (`test.result`)
 
-Before its release build the VM looks the tree up in the shared store by tree id, toolchain and
-profile (release DESIGN.md "artifacts") and on a hit unpacks the stored executables into
-`target/release` and skips cargo, logging `round-vm: artifacts: hit <key>`. After a build it
-stores the executables; an unreachable or refusing store costs speed, never the round. The
-unit-test build is separate and still compiles.
+The VM script leaves `unit-timings` and `integration-timings` (each tier's seconds, its `load1`
+as the tier ended, and nextest's per-test lines), `workspace-metadata.json` and
+`workspace-trees`. At the pass's record the host sends one `test.result` per line to
+`SPIRA_OTEL_COLLECTOR_ENDPOINT` (empty sends nothing), `source=round`, with the batch, its
+members, `runner=<place>:<instance type>` and the crate's `input_hash`. `tree` is
+`batch.meta`'s; a pass red before any suite wrote none, and names the tree the host sent.
+The host also sends one `tier=suite` record per case of the `results.jsonl` in the pulled
+results leaf, which testenv writes on a green run and gate-diag on a red one. Its `tree` and
+`input_hash` are both the round's tree, and its `load1` the unit tier's. The round script sends
+no suite record: it marks each of its `testenv` runs with `SPIRA_ROUND_BATCH_ID`, which
+silences gate-diag's.
+A file this pass did not write sends nothing for its tier and says so on stderr. The push is
+bounded and changes neither the pass's record nor its exit code.

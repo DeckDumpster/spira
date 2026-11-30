@@ -146,11 +146,22 @@ fn fault_title(repo: &str, head: &str, why: &str) -> String {
 
 pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
     let Ok(entries) = std::fs::read_dir(queue_dir) else { return };
+    // The faults still standing, and the repos whose marker says nothing either way.
+    let (mut standing, mut unread) = (Vec::new(), Vec::new());
     for e in entries.flatten() {
         let marker = e.path().join("deploy-fault");
-        let Ok(text) = std::fs::read_to_string(&marker) else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
+        let text = match std::fs::read_to_string(&marker) {
+            Ok(text) => text,
+            Err(err) => {
+                if !matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) {
+                    unread.push(format!("incident:deploy-fault:{name}:"));
+                }
+                continue;
+            }
+        };
         let Some((head, why)) = parse(&text) else {
+            unread.push(format!("incident:deploy-fault:{name}:"));
             log(&format!("watchtower: deploy-fault-check: unreadable marker {}", marker.display()));
             continue;
         };
@@ -184,11 +195,15 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
             .priority(1)
             .reference(format!("incident:deploy-fault:{name}:{head}"))
             .cause("deploy-fault");
+        standing.push(format!("incident:deploy-fault:{name}:{head}"));
         if incident::is_usable(incident_sh) {
             incident::alarm(incident_sh, &f);
         }
         log(&format!("watchtower: deploy-fault-check: {name} {head} — {retried}"));
     }
+    incident::clear_ended(incident_sh, run_dir, |r| {
+        r.starts_with("incident:deploy-fault:") && !standing.iter().any(|s| s == r) && !unread.iter().any(|u| r.starts_with(u.as_str()))
+    });
 }
 
 #[cfg(test)]

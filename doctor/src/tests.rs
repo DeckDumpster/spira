@@ -45,6 +45,7 @@ pub struct Fake {
     pub enabled_units: RefCell<Result<Vec<String>, String>>,
     pub spira_unit: RefCell<String>,
     pub spira_unit_asked: RefCell<Vec<(String, String)>>,
+    pub scheduler_status: RefCell<Option<String>>,
     pub file_ages: RefCell<BTreeMap<PathBuf, u64>>,
     pub stray: RefCell<Vec<String>>,
     pub stdout: RefCell<Vec<String>>,
@@ -55,6 +56,7 @@ pub struct Fake {
     pub tmpfs: RefCell<Vec<PathBuf>>,
     pub unnamed_roots: RefCell<Vec<String>>,
     pub placements: RefCell<Vec<(String, PathBuf, crate::ports::Placement)>>,
+    pub mounted_disks: RefCell<Result<Vec<String>, String>>,
     pub daemon_bases: RefCell<Vec<String>>,
     pub hooks_path: RefCell<Option<String>>,
     pub env_provided: RefCell<Vec<String>>,
@@ -64,6 +66,7 @@ pub struct Fake {
     pub env_files: RefCell<Vec<String>>,
     pub tool_versions: RefCell<BTreeMap<PathBuf, String>>,
     pub submission: RefCell<Option<String>>,
+    pub plugin_list: RefCell<Result<String, String>>,
     pub root_scan: RefCell<crate::ports::RootScan>,
     pub root_targets: RefCell<Vec<PathBuf>>,
 }
@@ -104,6 +107,7 @@ impl Default for Fake {
             spira_unit: RefCell::new(String::new()),
             spira_unit_asked: RefCell::new(Vec::new()),
             file_ages: RefCell::new(BTreeMap::new()),
+            scheduler_status: RefCell::new(None),
             stray: RefCell::new(Vec::new()),
             stdout: RefCell::new(Vec::new()),
             sccache_help: RefCell::new(None),
@@ -113,6 +117,7 @@ impl Default for Fake {
             tmpfs: RefCell::new(Vec::new()),
             placements: RefCell::new(Vec::new()),
             unnamed_roots: RefCell::new(Vec::new()),
+            mounted_disks: RefCell::new(Err("no fixture".into())),
             daemon_bases: RefCell::new(Vec::new()),
             hooks_path: RefCell::new(None),
             env_provided: RefCell::new(Vec::new()),
@@ -122,6 +127,7 @@ impl Default for Fake {
             env_files: RefCell::new(Vec::new()),
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
+            plugin_list: RefCell::new(Err("no fixture".into())),
             root_scan: RefCell::new(crate::ports::RootScan::Seen(Vec::new())),
             root_targets: RefCell::new(Vec::new()),
         }
@@ -129,12 +135,20 @@ impl Default for Fake {
 }
 
 impl Fake {
+    fn cockpit_tier_fired(&self, secs_ago: u64) {
+        let ms = (spira_config::vtime::now_epoch() as u64 - secs_ago) * 1000;
+        *self.scheduler_status.borrow_mut() = Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{ms}}}]}}"#));
+    }
+
     fn set(&self, k: &str, v: &str) {
         self.env.borrow_mut().insert(k.to_string(), v.to_string());
     }
 }
 
 impl World for Fake {
+    fn claude_plugin_list(&self) -> Result<String, String> {
+        self.plugin_list.borrow().clone()
+    }
     fn env(&self, k: &str) -> Option<String> {
         self.env.borrow().get(k).cloned()
     }
@@ -229,6 +243,9 @@ impl World for Fake {
         self.spira_unit_asked.borrow_mut().push((kind.into(), subkind.into()));
         self.spira_unit.borrow().clone()
     }
+    fn scheduler_status(&self) -> Option<String> {
+        self.scheduler_status.borrow().clone()
+    }
     fn file_age_secs(&self, p: &Path) -> Option<u64> {
         self.file_ages.borrow().get(p).copied()
     }
@@ -261,6 +278,9 @@ impl World for Fake {
     }
     fn placement_of(&self, p: &Path) -> crate::ports::Placement {
         self.placements.borrow().iter().find(|(_, q, _)| q == p).map(|(_, _, v)| v.clone()).unwrap_or_else(|| crate::ports::Placement::Unresolved("no fixture".into()))
+    }
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        self.mounted_disks.borrow().clone()
     }
     fn on_tmpfs(&self, p: &Path) -> bool {
         self.tmpfs.borrow().iter().any(|t| p.starts_with(t))
@@ -556,7 +576,10 @@ fn store_embedded_mode_fails() {
     f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
     f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_mode: Some("embedded".into()), ..Default::default() });
     let out = check_store(&f);
-    assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("embedded mode")));
+    let embedded = out.iter().find(|l| l.level == Level::Fail && l.msg.contains("embedded mode")).expect("an embedded store fails");
+    let detail = embedded.detail.as_deref().unwrap_or("");
+    assert!(!detail.contains("migrate to") && !detail.contains("to migrate"), "install does not migrate: {detail}");
+    assert!(detail.contains("db/.beads"), "{detail}");
 }
 
 #[test_id(tf8zcaf)]
@@ -605,6 +628,37 @@ fn store_dolt_server_unreachable_fails() {
     f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_server_host: "127.0.0.1".into(), dolt_server_port: Some(3306), ..Default::default() });
     let out = check_store(&f);
     assert!(out.iter().any(|l| l.level == Level::Fail && l.msg.contains("no server answers")));
+}
+
+fn assert_install_refuses_an_unnamed_dolt_data_dir(out: &[Line]) {
+    let named = out.iter().find(|l| l.level == Level::Fail && l.msg.contains("SPIRA_DOLT_DATA"));
+    let named = named.unwrap_or_else(|| panic!("no FAIL names SPIRA_DOLT_DATA: {out:?}"));
+    assert!(named.detail.as_deref().unwrap_or("").contains("spira.dolt_data"), "{named:?}");
+    assert!(!out.iter().any(|l| l.msg.contains("managed independently") || l.msg.contains("server answering")), "{out:?}");
+}
+
+// covers: UC-config-store-preflight-07
+#[test_id(tsks6b7)]
+#[test]
+fn store_unset_dolt_data_fails_during_install() {
+    let f = Fake::default();
+    f.set("SPIRA_DB", "db");
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    assert_install_refuses_an_unnamed_dolt_data_dir(&check_store(&f));
+}
+
+// covers: UC-config-store-preflight-07
+#[test_id(t6g5llx)]
+#[test]
+fn store_empty_dolt_data_fails_during_install_even_with_a_server_answering() {
+    let f = Fake::default();
+    f.set("SPIRA_DB", "db");
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    f.set("SPIRA_DOLT_DATA", "");
+    *f.tcp_open.borrow_mut() = true;
+    f.files.borrow_mut().push(PathBuf::from("db/.beads/metadata.json"));
+    f.store_meta.borrow_mut().insert(PathBuf::from("db/.beads/metadata.json"), StoreMeta { dolt_server_host: "127.0.0.1".into(), dolt_server_port: Some(3306), ..Default::default() });
+    assert_install_refuses_an_unnamed_dolt_data_dir(&check_store(&f));
 }
 
 // ============================================================================ duckdb
@@ -722,12 +776,48 @@ fn disk_placement_fails_a_root_on_the_root_fs_and_reports_every_root() {
         ("SPIRA_DOLT_DATA".into(), "srv/gone".into(), Unresolved("no such file".into())),
     ];
     f.unnamed_roots.borrow_mut().push("SPIRA_GATE_TARGET_ROOT".into());
+    *f.mounted_disks.borrow_mut() = Ok(vec!["sda".into(), "sdb".into()]);
     let lines = check_disk_placement(&f);
     assert_eq!(levels(&lines), vec![Level::Fail, Level::Ok, Level::Warn, Level::Warn]);
     assert!(lines[3].msg.contains("cannot tell"), "{:?}", lines[3].msg);
     assert!(lines[0].msg.contains("podman graphroot") && lines[0].msg.contains("home/x/boot/storage") && lines[0].msg.contains("mapper-root"), "{:?}", lines[0].msg);
     assert!(lines[0].detail.as_deref().unwrap_or("").contains("disk-model"));
     assert!(lines[2].msg.contains("cannot tell"), "{:?}", lines[2].msg);
+}
+
+fn store_root_on_root_fs(disks: Result<Vec<String>, String>) -> Line {
+    let f = Fake::default();
+    let on_root = crate::ports::Placement::OnRoot { canonical: "home/x/.local/share/spira/run".into(), source: "dev-root".into() };
+    *f.placements.borrow_mut() = vec![("SPIRA_LC_STORE_PATH (directory)".into(), "home/x/.local/share/spira/run".into(), on_root)];
+    *f.mounted_disks.borrow_mut() = disks;
+    let mut lines = check_disk_placement(&f);
+    assert_eq!(lines.len(), 1);
+    lines.remove(0)
+}
+
+#[test_id(tblstue)]
+#[test]
+fn disk_placement_passes_a_root_on_the_root_fs_when_the_machine_mounts_one_disk() {
+    let line = store_root_on_root_fs(Ok(vec!["vda".into()]));
+    assert_eq!(line.level, Level::Ok, "{:?}", line.msg);
+    assert_eq!(line.msg, "SPIRA_LC_STORE_PATH (directory) is on the root filesystem; this machine mounts one disk (vda), so there is none to place it on");
+}
+
+#[test_id(tii09gy)]
+#[test]
+fn disk_placement_fails_a_root_on_the_root_fs_when_another_disk_is_mounted() {
+    let line = store_root_on_root_fs(Ok(vec!["sda".into(), "sdb".into()]));
+    assert_eq!(line.level, Level::Fail);
+    assert_eq!(line.msg, "SPIRA_LC_STORE_PATH (directory) resolves onto the root filesystem: home/x/.local/share/spira/run (on dev-root)");
+    assert!(line.detail.as_deref().unwrap_or("").contains("disk-model"));
+}
+
+#[test_id(t40gz44)]
+#[test]
+fn disk_placement_fails_a_root_on_the_root_fs_when_the_disks_cannot_be_read() {
+    let line = store_root_on_root_fs(Err("cannot read the mount table: denied".into()));
+    assert_eq!(line.level, Level::Fail);
+    assert_eq!(line.msg, "SPIRA_LC_STORE_PATH (directory) resolves onto the root filesystem and doctor cannot tell whether another disk exists: cannot read the mount table: denied");
 }
 
 #[test_id(tc2swle)]
@@ -1188,7 +1278,8 @@ fn snapshot_missing_warns() {
 fn snapshot_fresh_ok() {
     let f = Fake::default();
     f.set("SPIRA_RUN", "run");
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 5);
+    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 600);
+    f.cockpit_tier_fired(5);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
 }
 
@@ -1199,6 +1290,7 @@ fn snapshot_stale_fails() {
     f.set("SPIRA_RUN", "run");
     f.set("SPIRA_SNAP_STALE_S", "60");
     f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 120);
+    f.cockpit_tier_fired(120);
     let out = check_snapshot_fresh(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -1220,9 +1312,19 @@ fn snapshot_threshold_key_decides_between_fresh_and_stale() {
     f.set("SPIRA_RUN", "run");
     f.set("SPIRA_SNAP_STALE_S", "7");
     f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 20);
+    f.cockpit_tier_fired(20);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
-    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 0);
+    f.cockpit_tier_fired(0);
     assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Ok]);
+}
+
+#[test_id(trtqzca)]
+#[test]
+fn a_scheduler_that_does_not_answer_leaves_a_just_written_snapshot_stale() {
+    let f = Fake::default();
+    f.set("SPIRA_RUN", "run");
+    f.file_ages.borrow_mut().insert(PathBuf::from("run/cockpit.env"), 0);
+    assert_eq!(levels(&check_snapshot_fresh(&f)), vec![Level::Fail]);
 }
 
 // ============================================================================ operator channel
@@ -1749,6 +1851,107 @@ fn dovecot_dropin_missing_warns_and_present_is_ok() {
     assert!(out[0].detail.as_deref().unwrap().contains("systemctl restart dovecot"));
     f.files.borrow_mut().push(Path::new(system_paths::DOVECOT_DROPIN).to_path_buf());
     assert_eq!(levels(&check_dovecot_dropin(&f)), vec![Level::Ok]);
+}
+
+#[test_id(tehibem)]
+#[test]
+fn the_channel_is_ok_only_where_the_managed_settings_admit_the_plugin() {
+    let judged = |text: Option<&str>| {
+        let f = Fake::default();
+        if let Some(text) = text {
+            f.contents.borrow_mut().insert(PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS), text.to_string());
+        }
+        check_channel_managed_settings(&f)
+    };
+    for planted in [
+        None,
+        Some(r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}]}"#),
+        Some(r#"{"channelsEnabled": false, "allowedChannelPlugins": [{"marketplace": "spira", "plugin": "spira-sub"}]}"#),
+        Some("{not json"),
+    ] {
+        let out = judged(planted);
+        assert_eq!(levels(&out), vec![Level::Fail], "{planted:?}");
+        let detail = out[0].detail.as_deref().unwrap();
+        assert!(detail.contains("\"allowedChannelPlugins\"") && detail.contains("sudo "), "{detail}");
+        assert!(detail.contains(system_paths::CLAUDE_MANAGED_SETTINGS), "{detail}");
+    }
+    let admitting = r#"{"channelsEnabled": true, "allowedChannelPlugins": [{"marketplace": "other", "plugin": "x"}, {"marketplace": "spira", "plugin": "spira-sub"}]}"#;
+    assert_eq!(levels(&judged(Some(admitting))), vec![Level::Ok]);
+}
+
+#[test_id(t7luptv)]
+#[test]
+fn installing_only_warns_of_the_managed_settings_so_the_phase_that_prints_them_is_reached() {
+    let f = Fake::default();
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    let out = check_channel_managed_settings(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    assert!(out[0].detail.as_deref().unwrap().contains("sudo "), "{out:?}");
+}
+
+const PLUGIN_ENTRY: &str = r#"[{"id": "spira-sub@spira", "scope": "user", "enabled": false,
+    "readFromFolder": "rels/current/spira/claude-plugins/spira-sub"}]"#;
+
+/// A host whose current release ships the plugin and whose managed settings admit it.
+fn concierge_host(list: Result<&str, &str>) -> Fake {
+    let f = Fake::default();
+    f.set("SPIRA_RELEASES", "rels");
+    f.dirs.borrow_mut().push(PathBuf::from("rels/current/spira/claude-plugins"));
+    f.contents.borrow_mut().insert(PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS), spira_config::claude_channel::MANAGED_SETTINGS_JSON.to_string());
+    *f.plugin_list.borrow_mut() = list.map(str::to_string).map_err(str::to_string);
+    f
+}
+
+/// What `run` prints under the "concierge" heading.
+fn concierge_section(f: &Fake) -> Vec<String> {
+    run(f);
+    let out = f.stdout.borrow();
+    let at = out.iter().position(|l| l == "concierge").expect("a concierge section");
+    out[at + 1..].iter().take_while(|l| !l.is_empty()).cloned().collect()
+}
+
+#[test_id(tk54lfg)]
+#[test]
+fn an_admitted_channel_whose_plugin_the_client_lacks_fails_the_concierge_section() {
+    let said = concierge_section(&concierge_host(Ok("[]"))).join("\n");
+    assert!(said.contains("FAIL") && said.contains("rels/current/bin/spira-install --channel-plugin"), "{said}");
+}
+
+#[test_id(t3xe1vd)]
+#[test]
+fn the_channel_plugin_is_ok_only_where_the_client_lists_it_from_the_current_release() {
+    let out = check_channel_plugin_installed(&concierge_host(Ok(PLUGIN_ENTRY)));
+    assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
+    for (list, why) in [
+        (Ok("[]".to_string()), "no spira-sub@spira entry"),
+        (Ok(PLUGIN_ENTRY.replace("rels/current/", "rels/0123abc/")), "rels/0123abc/"),
+        (Err("claude is not on PATH"), "claude is not on PATH"),
+    ] {
+        let out = check_channel_plugin_installed(&concierge_host(list.as_deref().map_err(|e| *e)));
+        assert_eq!(levels(&out), vec![Level::Fail], "{list:?}");
+        assert!(out[0].msg.contains(why), "{list:?}: {}", out[0].msg);
+        assert!(out[0].detail.as_deref().unwrap().contains("rels/current/bin/spira-install --channel-plugin"), "{out:?}");
+    }
+}
+
+#[test_id(tfo1j84)]
+#[test]
+fn installing_only_warns_of_a_missing_channel_plugin_and_a_release_without_one_says_nothing() {
+    let f = concierge_host(Ok("[]"));
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    assert_eq!(levels(&check_channel_plugin_installed(&f)), vec![Level::Warn]);
+    f.dirs.borrow_mut().clear();
+    assert!(check_channel_plugin_installed(&f).is_empty());
+}
+
+#[test_id(tly8g50)]
+#[test]
+fn an_unset_releases_directory_is_named_rather_than_read_as_a_relative_path() {
+    let f = concierge_host(Ok(PLUGIN_ENTRY));
+    f.set("SPIRA_RELEASES", "");
+    let out = check_channel_plugin_installed(&f);
+    assert_eq!(levels(&out), vec![Level::Fail]);
+    assert!(out[0].msg.contains("SPIRA_RELEASES is not set"), "{out:?}");
 }
 
 #[test_id(tdqrrqb)]

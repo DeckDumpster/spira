@@ -1,7 +1,8 @@
 TYPE=string
 GROUP=gh
-DOC=WHICH REPOSITORY LABEL to put on ingested beads. Default is the tracker name.
+DOC=The registered repository that beads ingested from SPIRA_GH_INTAKE_REPO are labelled with (repo:<name>). Required whenever SPIRA_GH_INTAKE_REPO is set; an empty value is refused.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # WHICH REPOSITORY LABEL to put on ingested beads. Default is the tracker name.
+    # The registered repository that beads ingested from SPIRA_GH_INTAKE_REPO are labelled with.
+    # Required whenever SPIRA_GH_INTAKE_REPO is set; an empty value is refused.
     : "${SPIRA_GH_INTAKE_BEAD_REPO:=}"
 SPIRA_CONF_DEFAULT_EOF

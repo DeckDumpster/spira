@@ -99,7 +99,15 @@ pub fn run(w: &dyn World) -> i32 {
         },
         Section { title: "the cockpit", lines: check_snapshot_fresh(w) },
         Section { title: "operator channel", lines: check_operator_channel(w) },
-        Section { title: "concierge", lines: check_concierge_singleton(w) },
+        Section {
+            title: "concierge",
+            lines: {
+                let mut v = check_concierge_singleton(w);
+                v.extend(check_channel_managed_settings(w));
+                v.extend(check_channel_plugin_installed(w));
+                v
+            },
+        },
         Section { title: "git hooks", lines: check_hooks_path(w) },
         Section { title: "spira-env", lines: check_spira_env(w) },
     ];
@@ -381,7 +389,7 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
                 if m.dolt_mode.as_deref() == Some("embedded") {
                     out.push(fail(
                         "store is in embedded mode — one client at a time, every call serialises on one lock",
-                        format!("Set SPIRA_DOLT_DATA in {conf} and re-run install.sh to migrate to server mode."),
+                        format!("Move {db}/.beads aside (its beads are not migrated) and re-run install to create a server store."),
                     ));
                 } else {
                     out.push(ok(format!("store mode: {}", m.dolt_mode.unwrap_or_else(|| "unknown".to_string()))));
@@ -431,6 +439,11 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
                 "The database is unreachable without the server. Start it:\n        systemctl --user start dolt-beads.service\n        Or run install.sh to enable and start it.",
             ));
         }
+    } else if install {
+        out.push(fail(
+            "SPIRA_DOLT_DATA is unset — install refuses it in phase 3",
+            format!("Set spira.dolt_data in {conf} to the directory the dolt server serves."),
+        ));
     } else {
         let meta_srv = Path::new(&db).join(".beads").join("metadata.json");
         if w.file_exists(&meta_srv) {
@@ -677,9 +690,11 @@ pub fn check_dwarf_build(w: &dyn World) -> Vec<Line> {
 // ============================================================================ disk placement
 
 /// Detects drift, never repairs it: a heavy-write root whose canonical path (symlinks followed)
-/// is on the root filesystem breaks the disk model, whatever its configured value says.
+/// is on the root filesystem breaks the disk model, whatever its configured value says, unless
+/// the machine mounts no other disk.
 pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
     use ports::Placement;
+    let disks = w.mounted_disks();
     w.placement_roots()
         .iter()
         .map(|(key, path)| {
@@ -687,10 +702,17 @@ pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
                 return warn(format!("{key}: cannot tell where it lands"), "no path is configured or the owning tool did not answer; a root nobody can name may sit on the root filesystem.");
             };
             match w.placement_of(path) {
-            Placement::OnRoot { canonical, source } => fail(
-                format!("{key} resolves onto the root filesystem: {} (on {source})", canonical.display()),
-                format!("the disk model gives Root no heavy writes; point {key} at its SSD per wiki disk-model — a symlink counts as where it lands (configured: {}).", path.display()),
-            ),
+            Placement::OnRoot { canonical, source } => match disks.as_deref() {
+                Ok([only]) => ok(format!("{key} is on the root filesystem; this machine mounts one disk ({only}), so there is none to place it on")),
+                Ok(_) => fail(
+                    format!("{key} resolves onto the root filesystem: {} (on {source})", canonical.display()),
+                    format!("the disk model gives Root no heavy writes; point {key} at its SSD per wiki disk-model — a symlink counts as where it lands (configured: {}).", path.display()),
+                ),
+                Err(why) => fail(
+                    format!("{key} resolves onto the root filesystem and doctor cannot tell whether another disk exists: {why}"),
+                    "an uncounted disk is not evidence of one disk.",
+                ),
+            },
             Placement::Elsewhere => ok(format!("{key} {} is off the root filesystem", path.display())),
             Placement::Unresolved(why) => warn(format!("{key}: cannot tell where {} lands", path.display()), why),
             }
@@ -915,23 +937,63 @@ pub fn check_dovecot_dropin(w: &dyn World) -> Vec<Line> {
     )]
 }
 
+/// A channel the client has not registered drops every delivery silently.
+pub fn check_channel_managed_settings(w: &dyn World) -> Vec<Line> {
+    let path = system_paths::CLAUDE_MANAGED_SETTINGS;
+    let judged = match w.read_file(Path::new(path)) {
+        Some(text) => spira_config::claude_channel::admits_spira_sub(&text),
+        None => Err("the file is missing or unreadable".to_string()),
+    };
+    match judged {
+        Ok(()) => vec![ok(format!("{path} admits the spira-sub channel"))],
+        Err(why) => {
+            let msg = format!("{path} does not admit the spira-sub channel: {why}");
+            let detail = spira_config::claude_channel::how_to_admit(path);
+            // The install preflight must pass: the phase after it installs the plugin the file admits.
+            vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }]
+        }
+    }
+}
+
+/// The client's own answer: the managed file admitting the channel says nothing about whether
+/// the plugin is there to use it.
+pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
+    // The install preflight must pass: install is what installs the plugin.
+    let judged = |msg: String, detail: String| vec![if installing(w) { warn(msg, detail) } else { fail(msg, detail) }];
+    let Some(releases) = w.env("SPIRA_RELEASES").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+        return judged("cannot check the spira-sub channel plugin: SPIRA_RELEASES is not set".into(), "Set spira.releases in the config SPIRA_TOML names.".into());
+    };
+    let marketplace = spira_config::claude_channel::marketplace_dir(&releases);
+    if !w.dir_exists(&marketplace) {
+        return Vec::new();
+    }
+    match w.claude_plugin_list().and_then(|list| spira_config::claude_channel::installed_from_current(&list, &releases)) {
+        Ok(()) => vec![ok(format!("the client has the spira-sub channel plugin from {}", marketplace.display()))],
+        Err(why) => {
+            let msg = format!("the client does not have the spira-sub channel plugin: {why}");
+            let detail = format!("Install it: {} --channel-plugin", releases.join("current/bin/spira-install").display());
+            judged(msg, detail)
+        }
+    }
+}
+
 // ============================================================================ snapshot freshness
 
 pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
     let run = w.env("SPIRA_RUN").unwrap_or_default();
     let snap = Path::new(&run).join("cockpit.env");
     let hint = w.spira_unit("runtime", "service");
-    let Some(age) = w.file_age_secs(&snap) else {
+    if w.file_age_secs(&snap).is_none() {
         return vec![warn(format!("no cockpit snapshot at {} — collector may not have run yet", snap.display()), format!("Check: systemctl --user status {hint}"))];
-    };
-    let limit = w.env("SPIRA_SNAP_STALE_S").and_then(|v| v.parse::<u64>().ok()).unwrap_or(60);
-    if age > limit {
-        vec![fail(
-            format!("cockpit snapshot stale — last written {age}s ago (limit {limit}s)"),
-            format!("The collector is not writing. Check: systemctl --user status {hint}"),
-        )]
-    } else {
-        vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))]
+    }
+    // The file is written only when a value changes, so its own age says nothing.
+    let limit = w.env("SPIRA_SNAP_STALE_S").and_then(|v| v.parse::<i64>().ok()).unwrap_or(60);
+    let now = spira_config::vtime::now_epoch() as i64;
+    let stale = |why: String| vec![fail(format!("cockpit snapshot stale — {why} (limit {limit}s)"), format!("The collector is not writing. Check: systemctl --user status {hint}"))];
+    match spira_config::scheduler_link::cockpit_writer_age(w.scheduler_status().as_deref(), now) {
+        None => stale(format!("the scheduler gave no last fire of {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK)),
+        Some(age) if age > limit => stale(format!("last written {age}s ago")),
+        Some(age) => vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))],
     }
 }
 

@@ -129,9 +129,9 @@ fn fail_err(m: String) -> (u8, String) {
     (1, m)
 }
 
-/// [`Config::resolve`], except that `verify` and `activate` of a release resolve against the
-/// layers with that release's own config delta already applied: this binary is the new
-/// release's, its registry requires the keys the delta adds, and `activate` is what writes them.
+/// [`Config::resolve`], except that `verify` and `activate` of a release resolve against that
+/// release's registry, and the layers with its own config delta already applied: this binary is
+/// the new release's, its registry requires the keys the delta adds, and `activate` is what writes them.
 /// The real spec stays in `env`, so units are still rendered with, and the delta still applied
 /// to, the files in force.
 fn resolve_config(a: &Args, env: &config::Env, cmd: &str, rest: &[String]) -> Result<Config, String> {
@@ -143,9 +143,17 @@ fn resolve_config(a: &Args, env: &config::Env, cmd: &str, rest: &[String]) -> Re
         }
         _ => None,
     };
-    let Some((dir, spec)) = staged else { return Config::resolve(&a.flags, env) };
+    let target = match (cmd, rest.first(), env.get("SPIRA_TOML").filter(|s| !s.is_empty())) {
+        ("verify" | "activate", Some(sha), Some(spec)) => release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref())?.map(|r| r.join(sha)),
+        _ => None,
+    };
+    let resolve = || match &target {
+        Some(rel) => config::resolve_as_release(&a.flags, env, rel),
+        None => Config::resolve(&a.flags, env),
+    };
+    let Some((dir, spec)) = staged else { return resolve() };
     std::env::set_var("SPIRA_TOML", &spec);
-    let cfg = Config::resolve(&a.flags, env);
+    let cfg = resolve();
     std::env::set_var("SPIRA_TOML", env.get("SPIRA_TOML").map(String::as_str).unwrap_or_default());
     let _ = std::fs::remove_dir_all(dir);
     cfg
@@ -404,15 +412,13 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
         let tb = rest.first().ok_or_else(|| usage("install-tarball takes 1 argument(s)".into()))?;
         _home = ensure_install_env(&env, Path::new(tb), a.answers.as_deref()).map_err(fail)?;
     }
-    if cmd == "activate" {
-        let releases = env.get("SPIRA_TOML").filter(|s| !s.is_empty()).and_then(|spec| release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref()).ok().flatten());
-        if let (Some(sha), Some(releases), Ok(me)) = (rest.first(), releases, std::env::current_exe()) {
-            if let Some(target) = activate::delegate_target_in(&releases, sha, &me).map_err(fail)? {
-                use std::os::unix::process::CommandExt;
-                // batch-job: exec replaces this process with the delegate release's own binary
-                let e = std::process::Command::new(&target).args(argv).exec();
-                return Err(fail(format!("cannot exec {}: {e}", target.display())));
-            }
+    let releases = env.get("SPIRA_TOML").filter(|s| !s.is_empty()).and_then(|spec| release::config_delta::releases_for_spec(spec, a.flags.releases.as_deref()).ok().flatten());
+    if let (Some(releases), Ok(me)) = (releases, std::env::current_exe()) {
+        if let Some(target) = activate::handover_target(cmd, rest, &releases, &me).map_err(fail)? {
+            use std::os::unix::process::CommandExt;
+            // batch-job: exec replaces this process with the delegate release's own binary
+            let e = std::process::Command::new(&target).args(argv).exec();
+            return Err(fail(format!("cannot exec {}: {e}", target.display())));
         }
     }
     let cfg = resolve_config(&a, &env, cmd, rest).map_err(|e| (1, e))?;
@@ -424,22 +430,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             if a.bin_dir.is_some() && a.target_dir.is_some() {
                 return Err(usage("--bin-dir and --target-dir exclude each other (--bin-dir runs no cargo)".into()));
             }
-            let dav = release::artifacts::configured_dav();
-            let artifacts = match (&dav, a.bin_dir.is_some()) {
-                (_, true) => None,
-                (None, false) => {
-                    eprintln!("release: artifacts: no shared store configured; building");
-                    None
-                }
-                (Some(d), false) => match release::artifacts::local_toolchain() {
-                    Ok(toolchain) => Some(release::build::ArtifactStore { dav: d, toolchain }),
-                    Err(e) => {
-                        eprintln!("release: artifacts: skipped ({e}); building");
-                        None
-                    }
-                },
-            };
-            let o = BuildOpts { repo: &r, commit: &rest[0], target_dir: a.target_dir.clone(), system_dirs: system_dirs(), bin_dir: a.bin_dir.clone(), artifacts };
+            let o = BuildOpts { repo: &r, commit: &rest[0], target_dir: a.target_dir.clone(), system_dirs: system_dirs(), bin_dir: a.bin_dir.clone() };
             let b = build::build(&cfg, &RealGit, &RealCargo, &o).map_err(fail)?;
             record(&cfg, &b.sha, ReleaseState::Cut, "built").map_err(fail)?;
             println!("{}", b.sha);
@@ -463,7 +454,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 Ok::<_, String>(release::spira_env::Collector { units: u.as_ref(), profile_bin, run_dir })
             });
             let gc = gc.map_err(|e| eprintln!("release: WARN: nix garbage will not be collected: {e}")).ok();
-            let ctx = Ctx { cfg: &cfg, reads: &activate::RealReads(&cfg), sc: &sc, nix: &release::spira_env::RealNix, git: &RealGit, repo: repo(), landed_ref: a.landed_ref.clone(), settle: a.settle, drain: a.drain, steady: a.steady, warm_wait: a.warm_wait, warm_pause: Duration::from_secs(1), unit_ensure: &activate::ensure_new_units, report: &|l| eprintln!("{l}"), gc, publisher: &|| spira_pub::Publisher::new("release") };
+            let ctx = Ctx { cfg: &cfg, reads: &activate::RealReads(&cfg), sc: &sc, nix: &release::spira_env::RealNix, git: &RealGit, repo: repo(), landed_ref: a.landed_ref.clone(), settle: a.settle, drain: a.drain, steady: a.steady, warm_wait: a.warm_wait, warm_pause: Duration::from_secs(1), unit_ensure: &activate::ensure_new_units, channel_plugin: &activate::install_channel_plugin, report: &|l| eprintln!("{l}"), gc, publisher: &|| spira_pub::Publisher::new("release") };
             if cmd == "activate" {
                 want(1)?;
                 if activate::current(&cfg).as_deref() != Some(rest[0].as_str()) {

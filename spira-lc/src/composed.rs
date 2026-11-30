@@ -57,6 +57,10 @@ pub trait Content {
         Err("this content store cannot apply a mutation".into())
     }
     fn delete(&self, ids: &[String]) -> Result<(), String>;
+    /// The prefix `bd-note`/`bd-supersede` judge their ids by; a double that names none is refused.
+    fn row_prefix(&self) -> Result<String, String> {
+        Err("this content store names no bead id prefix".into())
+    }
     /// The ask label (`SPIRA_ASK_LABEL`) a content write is judged against.
     fn ask_label(&self) -> Result<String, String>;
     /// The repo map a create's `repo:` label is judged against.
@@ -111,6 +115,9 @@ impl Content for LiveContent {
     fn delete(&self, ids: &[String]) -> Result<(), String> {
         crate::content_write::delete(ids).unwrap_or_else(|| Err(crate::bd::no_writer("delete")))
     }
+    fn row_prefix(&self) -> Result<String, String> {
+        crate::cutover::row_prefix()
+    }
     fn ask_label(&self) -> Result<String, String> {
         spira_config::process::cfg("SPIRA_ASK_LABEL")
     }
@@ -125,8 +132,14 @@ impl Content for LiveContent {
         spira_config::repos::Registry::from_env(env, &home)
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
-        bead::filing::Policy::load(&spira_config::process::spira_home(), &spira_config::process::cfg)
+        let contract = door_contract(spira_config::process::cfg("SPIRA_HOME_REPO")?, &crate::serve::pinned_deadlines()?);
+        bead::filing::Policy::load(&spira_config::process::spira_home(), &spira_config::process::cfg, contract)
     }
+}
+
+/// The landing-contract check a filing through the door is judged by.
+fn door_contract(home_repo: String, deadlines: &crate::serve::Deadlines) -> bead::filing::Contract {
+    bead::filing::Contract::door(home_repo, deadlines.default)
 }
 
 /// Everything a composed verb reaches: the primitives, bd's bead half, the content store, the
@@ -204,8 +217,11 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         "drop-bead" => callers::drop_bead(rest, m, bd),
         "drop-row" => callers::drop_row(rest, m, bd),
         "reopen" => callers::reopen_cmd(rest, m, bd),
-        "bd-supersede" => crate::store_write::supersede(rest, &|a| content.write(a)),
-        "bd-note" => crate::store_write::note(rest, &|a| content.write(a)),
+        "bd-supersede" | "bd-note" => match content.row_prefix() {
+            Ok(prefix) if verb == "bd-note" => crate::store_write::note(&prefix, rest, &|a| content.write(a)),
+            Ok(prefix) => crate::store_write::supersede(&prefix, rest, &|a| content.write(a)),
+            Err(e) => Answer { code: callers::CANNOT_TELL, stderr: format!("spira-lc {verb}: cannot tell: {e}\n"), ..Default::default() },
+        },
         "content" if rest.first().map(String::as_str) == Some("purge-alerts") => match run_dir() {
             Ok(dir) => crate::content::purge_alerts(&rest[1..], &|a| content.read(a).map_err(|e| e.text), &|ids| content.delete(ids), &dir, now),
             Err(e) => Answer { code: callers::CANNOT_TELL, stderr: format!("spira-lc content purge-alerts: {e}\n"), ..Default::default() },
@@ -292,6 +308,15 @@ pub fn client_request(argv: &[String], stdin: &mut dyn FnMut() -> Result<String,
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tu686sd)]
+    #[test]
+    fn the_doors_contract_check_realises_nothing_and_is_bounded_at_the_pinned_request_deadline() {
+        let pinned = crate::serve::Deadlines { default: std::time::Duration::from_millis(750) };
+        let contract = super::door_contract("home".into(), &pinned);
+        assert_eq!(contract.home_repo, "home");
+        assert_eq!(contract.invocation, Some(bead::filing::Invocation { cached_shell: true, bound: pinned.default }));
+    }
+
     use super::*;
 
     #[test_id(ty6cksb)]

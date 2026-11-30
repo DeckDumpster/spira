@@ -3,11 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
+use spira_config::unit_tier::nextest_red_in;
+
 use super::forge_batch::{self, Open};
+use super::helpers::report_refused_filing;
 use super::{idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK, USAGE};
 use crate::lock::{self, Acquire, Guard};
 use crate::model::{LandMode, Member};
-use crate::ports::{ref_branch, Rerun};
+use crate::ports::{ref_branch, NotFiled, Rerun};
 use crate::records::{self, write_atomic, Kv};
 
 /// The publish settle's answer: red is left for the unlocked half (§2.1).
@@ -226,24 +229,26 @@ pub fn red_suites_csv(out: &str) -> String {
     seen.join(",")
 }
 
-/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files, else the
-/// repo's own `CI FAILED during step: <tier>`, else a bare `N failed` count as `tests`.
+/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files and nextest
+/// red binaries, else the repo's own `CI FAILED during step: <tier>`, else a bare `N failed`
+/// count as `tests`.
 fn test_red_csv(out: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
     let mut tier: Option<String> = None;
     let mut counted = false;
     for l in tagged(out, "step-log: ") {
         let l = l.trim();
-        if let Some(rest) = l.strip_prefix("FAILED ") {
-            let file = rest
-                .split("::")
+        let pytest = l.strip_prefix("FAILED ").map(|rest| {
+            rest.split("::")
                 .next()
                 .unwrap_or("")
                 .split_whitespace()
                 .next()
-                .unwrap_or("");
-            if !file.is_empty() && !seen.iter().any(|s| s == file) {
-                seen.push(file.to_string());
+                .unwrap_or("")
+        });
+        if let Some(suite) = pytest.or_else(|| nextest_red_in(l).map(|(binary, _)| binary)) {
+            if !suite.is_empty() && !seen.iter().any(|s| s == suite) {
+                seen.push(suite.to_string());
             }
         } else if let Some(t) = l.split("CI FAILED during step:").nth(1) {
             tier = Some(t.trim().replace(char::is_whitespace, "-")).filter(|t| !t.is_empty());
@@ -264,6 +269,79 @@ fn test_red_csv(out: &str) -> String {
         }
     }
     seen.join(",")
+}
+
+/// The failed test a step-log line names: a pytest `FAILED <id>::<test>` or a nextest red.
+fn named_test(l: &str) -> Option<String> {
+    let pytest = l
+        .strip_prefix("FAILED ")
+        .map(|rest| rest.split_once(" - ").map_or(rest, |(id, _)| id).trim())
+        .filter(|id| id.contains("::"))
+        .map(str::to_string);
+    let test =
+        pytest.or_else(|| nextest_red_in(l).map(|(binary, test)| format!("{binary} {test}")))?;
+    // `flip_tests` is a CSV.
+    Some(test.replace(',', ";"))
+}
+
+/// How many failures a summary line counts (`2 failed, 1 error`, `1 timed out`).
+fn counted_failures(l: &str) -> usize {
+    let words: Vec<&str> = l.trim_start_matches('=').split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|w| {
+            ["failed", "error", "timed", "exec"]
+                .iter()
+                .any(|s| w[1].starts_with(s))
+        })
+        .filter_map(|w| w[0].parse::<usize>().ok())
+        .sum()
+}
+
+/// `(test, its line)` for each failing test of the red. None when any failed job names no test
+/// or counts more failures than it names: a rerun would leave some without a fix bead.
+fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
+    // One block per `failed-step:`, after the lines that precede the first.
+    let mut jobs: Vec<Vec<&str>> = vec![Vec::new()];
+    for l in out.lines() {
+        if l.starts_with("failed-step: ") {
+            jobs.push(Vec::new());
+        } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
+            job.push(line.trim());
+        }
+    }
+    let mut named: Vec<(String, String)> = Vec::new();
+    for (i, job) in jobs.iter().enumerate() {
+        if i == 0 && job.is_empty() {
+            continue;
+        }
+        let mut here: Vec<(String, &str)> = Vec::new();
+        for l in job {
+            if let Some(test) = named_test(l) {
+                if !here.iter().any(|(t, _)| *t == test) {
+                    here.push((test, l));
+                }
+            }
+        }
+        let counted = job.iter().map(|l| counted_failures(l)).max().unwrap_or(0);
+        if here.is_empty() || counted > here.len() {
+            return None;
+        }
+        for (test, line) in here {
+            if !named.iter().any(|(t, _)| *t == test) {
+                named.push((test, line.to_string()));
+            }
+        }
+    }
+    Some(named)
+}
+
+/// The failures of a red the flip rerun takes: named tests only, no more than the flip cap.
+pub fn flip_candidate(out: &str) -> Option<Vec<(String, String)>> {
+    if !red_suites_csv(out).is_empty() {
+        return None;
+    }
+    named_failures(out).filter(|f| (1..=gate::engine::MAX_GATE_FLIPS).contains(&f.len()))
 }
 
 fn publish_status(w: &World, c: &Ctx, path: &Path, kv: &Kv) -> String {
@@ -491,7 +569,7 @@ fn rerun_gate(w: &World, c: &Ctx, path: &Path, branch: &str) -> Result<(), NoRer
     let Some(run) = w.forge.run_id(&c.s.forge, path, branch) else {
         return Err(NoRerun::Other(format!("no gate run found for {branch}")));
     };
-    match w.forge.workflow_rerun(&c.s.forge, path, &run) {
+    match w.forge.workflow_rerun(&c.s.forge, path, &run, false) {
         Rerun::Started => Ok(()),
         Rerun::Decided(why) => Err(NoRerun::Decided(why)),
         Rerun::Failed => Err(NoRerun::Other(format!(
@@ -794,20 +872,38 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
         .ok()
         .flatten()
         .filter(|k| !suites.is_empty() && k.get("suites") == Some(suites.as_str()));
-    let amended = prior.as_ref().and_then(|k| k.get("fix_forward")).filter(|id| id.starts_with(|ch: char| ch.is_ascii_alphanumeric()) && !id.starts_with('<')).map(str::to_string).filter(|id| {
-        w.lib.amend_bug(&actor, id, &format!("Publish PR {pr} red again for the same suites ({suites}); {}. Range {}..{}; members: {}.{}", if run_url.is_empty() { "run link unavailable" } else { &run_url }, short(&forge_sha), short(&head), if member_ids.is_empty() { "<none>" } else { &member_ids }, if fail_lines.is_empty() { String::new() } else { format!("\nFailing lines:\n{fail_lines}") }))
-    });
     let mut labels = format!("spira,plan,repo:{name}");
     if !c.s.verdict.red_tracker_label.is_empty() {
         labels.push(',');
         labels.push_str(&c.s.verdict.red_tracker_label);
     }
+    let amended = prior.as_ref().and_then(|k| k.get("fix_forward")).filter(|id| id.starts_with(|ch: char| ch.is_ascii_alphanumeric()) && !id.starts_with('<')).map(str::to_string).filter(|id| {
+        let noted = w.lib.amend_bug(&actor, id, &format!("Publish PR {pr} red again for the same suites ({suites}); {}. Range {}..{}; members: {}.{}", if run_url.is_empty() { "run link unavailable" } else { &run_url }, short(&forge_sha), short(&head), if member_ids.is_empty() { "<none>" } else { &member_ids }, if fail_lines.is_empty() { String::new() } else { format!("\nFailing lines:\n{fail_lines}") }));
+        if let Err(NotFiled::Refused(why)) = &noted {
+            report_refused_filing(w, c, &format!("note on {id}: {title}"), &labels, why);
+        }
+        noted == Ok(true)
+    });
+    let mut not_filed = None;
     let fid = amended.clone().or_else(|| {
-        let id = w
+        match w
             .lib
-            .create_bug(&actor, &title, &c.s.publish_red_priority, &labels, &body)?;
-        w.lc.create_bead_in(&id, &c.r.name);
-        Some(id)
+            .create_bug(&actor, &title, &c.s.publish_red_priority, &labels, &body)
+        {
+            Ok(id) => {
+                w.lc.create_bead_in(&id, &c.r.name);
+                Some(id)
+            }
+            Err(NotFiled::Refused(why)) => {
+                report_refused_filing(w, c, &title, &labels, &why);
+                not_filed = Some(format!("not filed, the content door refused it: {why}"));
+                None
+            }
+            Err(NotFiled::Unknown(why)) => {
+                not_filed = Some(format!("unknown whether {title:?} was filed, look it up by that title: {why}"));
+                None
+            }
+        }
     });
     let fid_s = fid.clone().unwrap_or_else(|| "<create-failed>".into());
 
@@ -841,7 +937,7 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
         &format!("publish PR {pr} red"),
         &format!(
             "PR {pr} red (suites: {suites_s}). Fix-forward bead: {}.",
-            fid.clone().unwrap_or_else(|| "<create failed>".into())
+            fid.clone().or(not_filed).unwrap_or_default()
         ),
     );
     w.out(format!(
@@ -1265,7 +1361,8 @@ fn record_forge_state(w: &World, c: &Ctx, b: &Batch, ci: &str, run: &str, meta: 
 fn record_pass(w: &World, c: &Ctx, b: &Batch, status: &str, out: &str) {
     use tsd::pass::{Cause, PassRecord, Place};
     let retries = b.kv.get("retries").unwrap_or("0");
-    let key = format!("{}/{retries}/{status}", b.head);
+    let flip = b.kv.get("flip_rerun").map_or("", |_| "+flip");
+    let key = format!("{}/{retries}/{status}{flip}", b.head);
     if b.kv.get("pass_recorded") == Some(key.as_str()) {
         return;
     }
@@ -1611,6 +1708,16 @@ fn green(w: &World, c: &Ctx, b: &Batch, base: &str, out: &str) -> i32 {
         }
         return OK;
     }
+    let mut second = format!("green on the same run, head {ci_head}");
+    if let Some(u) = tagged(out, "run-url: ").last() {
+        second.push_str(&format!(" — {u}"));
+    }
+    if let Err(e) = file_flips(w, c, b.rec, &b.kv, pr, &second) {
+        w.err(format!(
+            "verdict {name}: PR {pr} green after a flip rerun, not landed: {e}"
+        ));
+        return FAIL;
+    }
     let remote = c.r.ref_remote(base).unwrap_or_default();
     let base_branch = ref_branch(base).to_string();
     let current = w.git.rev_parse(b.path, base);
@@ -1758,6 +1865,25 @@ fn lc_land(w: &World, b: &Batch) -> bool {
     }
 }
 
+/// The base whose rebuild the deny-list variable last stopped: the operator is mailed once per base.
+const DENY_ALERT: &str = "deny_variable_alerted";
+
+fn rebuild_refused(w: &World, c: &Ctx, b: &Batch, base: &str, why: &str) -> i32 {
+    let (name, pr) = (b.name, &b.pr);
+    w.err(format!("verdict {name}: PR {pr} not rebuilt on {base}: {why} — nothing pushed; the next pass retries"));
+    if b.kv.get(DENY_ALERT) != Some(base)
+        && rewrite(w, c, b, &[DENY_ALERT], &[(DENY_ALERT, base)]).is_ok()
+    {
+        w.lib.notify(
+            &c.s.mailbox,
+            name,
+            &format!("PR {pr} cannot be rebuilt: deny-list variable not written"),
+            &format!("PR {pr} for {name} is green on a base that moved to {base}, and was not rebuilt: {why}\nNothing was pushed; the batch stays open and each verdict pass retries, so no other batch can be cut. Fix the cause (the App's write access to repository variables, the registry, or the list's size), or release the repository with `queue abandon {name} --reason \"<why>\"`. This mail is sent once per moved base."),
+        );
+    }
+    FAIL
+}
+
 fn base_moved(w: &World, c: &Ctx, b: &Batch, remote: &str, current: Option<String>) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     // A tip already in the new base means the batch merged some other way: no rebuild.
@@ -1792,6 +1918,9 @@ fn base_moved(w: &World, c: &Ctx, b: &Batch, remote: &str, current: Option<Strin
             };
             w.git.worktree_remove(b.path, &wt);
             if let Some(h) = new_head {
+                if let Err(e) = super::batch::write_deny_list_variable(w, c, b.path, &h) {
+                    return rebuild_refused(w, c, b, cur, &e);
+                }
                 if w.lib
                     .push(b.path, remote, &format!("+{h}:refs/heads/{}", b.branch))
                 {
@@ -1800,7 +1929,16 @@ fn base_moved(w: &World, c: &Ctx, b: &Batch, remote: &str, current: Option<Strin
                         w,
                         c,
                         b,
-                        &["head", "members", "retries", "base"],
+                        &[
+                            "head",
+                            DENY_ALERT,
+                            "members",
+                            "retries",
+                            "base",
+                            FLIP_RERUN,
+                            FLIP_TESTS,
+                            FLIP_FIRST,
+                        ],
                         &[
                             ("head", &h),
                             ("retries", "0"),
@@ -1980,7 +2118,6 @@ fn eject_red_members(
     let (name, pr) = (b.name, &b.pr);
     let batch_id = b.kv.get("batch_id").unwrap_or("").to_string();
     let mut failed = false;
-    call_forge_mender(w, c, b, faulty, step);
     for (m, lines) in faulty {
         let why = format!("batch PR {pr} red at {}: {}", m.tip, lines.join(" | "));
         if let Err(e) = super::round::record_batch_red(c, &m.id, &m.tip) {
@@ -2015,6 +2152,8 @@ fn eject_red_members(
             lines.join(" | ")
         ));
     }
+    // After the ejects: its Failed event leaves a forge row running, where Eject is refused.
+    call_forge_mender(w, c, b, faulty, step);
     lc_requeue(
         w,
         c,
@@ -2061,7 +2200,7 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
             return OK;
         }
     } else if let Some(run) = w.forge.run_id(&c.s.forge, b.path, &b.branch) {
-        match w.forge.workflow_rerun(&c.s.forge, b.path, &run) {
+        match w.forge.workflow_rerun(&c.s.forge, b.path, &run, false) {
             Rerun::Started => {
                 w.out(format!("verdict {name}: PR {pr} red — {bo}no suite annotations (step: {}); re-running run {run} once", if step.is_empty() { "unknown" } else { &step }));
                 return match rewrite(
@@ -2183,12 +2322,14 @@ fn note_red_evidence(w: &World, c: &Ctx, b: &Batch, out: &str) {
         .last()
         .map(|r| r.trim().to_string())
         .unwrap_or_default();
-    let key = format!("{run}/{}", b.head);
+    let twice = b.kv.get(FLIP_RERUN);
+    let again = twice.map_or("", |_| "+twice");
+    let key = format!("{run}/{}{again}", b.head);
     if b.kv.get("evidence_noted") == Some(key.as_str()) {
         return;
     }
     if tagged(out, "fail-evidence: ").is_empty() {
-        if run.is_empty() {
+        if run.is_empty() && twice.is_none() {
             return;
         }
         let tail: Vec<&str> = tagged(out, "step-log: ");
@@ -2205,7 +2346,11 @@ fn note_red_evidence(w: &World, c: &Ctx, b: &Batch, out: &str) {
         .last()
         .map(|u| u.trim().to_string())
         .unwrap_or_default();
-    let note = format!("Batch PR {} for {} went red at run {run} {url}. The failing lines, so you need no forge access:\n{evidence}", b.pr, b.name);
+    let went = twice.map_or_else(
+        || format!("went red at run {run}"),
+        |first| format!("went red twice on the same run {first}"),
+    );
+    let note = format!("Batch PR {} for {} {went} {url}. The failing lines, so you need no forge access:\n{evidence}", b.pr, b.name);
     for m in &b.members {
         w.lib.comment(&m.id, &note);
     }
@@ -2215,6 +2360,109 @@ fn note_red_evidence(w: &World, c: &Ctx, b: &Batch, out: &str) {
             b.name
         ));
     }
+}
+
+const FLIP_RERUN: &str = "flip_rerun";
+const FLIP_TESTS: &str = "flip_tests";
+const FLIP_FIRST: &str = "flip_first";
+const FLIP_LINE_MAX: usize = 300;
+
+/// The one discriminating rerun of a red that names only tests
+/// (law-a-flipping-test-is-disabled-by-a-registry-row). `None`: no rerun, judge the red.
+fn flip_rerun(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32> {
+    let (name, pr) = (b.name, &b.pr);
+    if b.kv.get(FLIP_RERUN).is_some() {
+        // Red on both runs is a real defect, not a flip: no test is owed a flip bead.
+        if b.kv.get(FLIP_TESTS).is_some() {
+            if let Err(e) = rewrite(w, c, b, &[FLIP_TESTS], &[]) {
+                w.err(format!(
+                    "verdict {name}: PR {pr} cannot strike the tests that were red twice: {e}"
+                ));
+                return Some(FAIL);
+            }
+        }
+        return None;
+    }
+    let failures = flip_candidate(out)?;
+    let run = w.forge.run_id(&c.s.forge, b.path, &b.branch)?;
+    let tests: Vec<&str> = failures.iter().map(|(t, _)| t.as_str()).collect();
+    let tests = tests.join(",");
+    let mut first: Vec<String> = failures
+        .iter()
+        .map(|(_, l)| l.chars().take(FLIP_LINE_MAX).collect())
+        .collect();
+    if let Some(u) = tagged(out, "run-url: ").last() {
+        first.push(u.trim().to_string());
+    }
+    let first = records::one_line(&first.join(" | "));
+    let keys = [FLIP_RERUN, FLIP_TESTS, FLIP_FIRST];
+    // Recorded before the forge is asked: a rerun with no record could land its flip unfiled.
+    let add = [
+        (FLIP_RERUN, run.as_str()),
+        (FLIP_TESTS, tests.as_str()),
+        (FLIP_FIRST, first.as_str()),
+    ];
+    if let Err(e) = rewrite(w, c, b, &keys, &add) {
+        w.err(format!(
+            "verdict {name}: PR {pr} cannot record the flip rerun, not asked: {e}"
+        ));
+        return Some(FAIL);
+    }
+    if w.forge.workflow_rerun(&c.s.forge, b.path, &run, true) == Rerun::Started {
+        w.out(format!(
+            "verdict {name}: PR {pr} red — {bo}only named tests ({tests}); re-running run {run} once"
+        ));
+        return Some(OK);
+    }
+    if let Err(e) = rewrite(w, c, b, &keys, &[]) {
+        w.err(format!(
+            "verdict {name}: PR {pr} the flip rerun did not start but is still recorded: {e}"
+        ));
+        return Some(FAIL);
+    }
+    None
+}
+
+/// One fix bead per test still in `flip_tests`, each struck from the record once filed. Err: a
+/// flip is never landed without its record.
+pub(super) fn file_flips(
+    w: &World,
+    c: &Ctx,
+    rec: &Open,
+    kv: &Kv,
+    pr: &str,
+    second: &str,
+) -> Result<(), String> {
+    let name = c.r.name.as_str();
+    let tests: Vec<&str> = kv
+        .get(FLIP_TESTS)
+        .unwrap_or("")
+        .split(',')
+        .filter(|t| !t.is_empty())
+        .collect();
+    let run = kv.get(FLIP_RERUN).unwrap_or("");
+    let first = kv.get(FLIP_FIRST).unwrap_or("");
+    for (i, test) in tests.iter().enumerate() {
+        let title = format!("{name}: {test} flipped on batch PR {pr} and was rerun — fix it or replace it with a deterministic test");
+        let body = format!(
+            "{test} was red on batch PR {pr} and run {run} was rerun once on the same tree (law-a-flipping-test-is-disabled-by-a-registry-row). No registry row was written, so it can flip again on a later batch.\n\nFirst run: {first}\nRerun:     {second}\n\n## Build\n\nFind the nondeterminism in {test} in {name}, then fix the test or replace it with a deterministic one.\n"
+        );
+        let id = w
+            .lib
+            .file_flip_fix(&c.s.run, name, &title, &body)
+            .map_err(|e| format!("the fix bead of flipped test {test} could not be filed: {e}"))?;
+        let rest = tests[i + 1..].join(",");
+        let add: Vec<(&str, &str)> = (!rest.is_empty())
+            .then_some((FLIP_TESTS, rest.as_str()))
+            .into_iter()
+            .collect();
+        rec.rewrite(w, c, &[FLIP_TESTS], &add)
+            .map_err(|e| format!("fix bead {id} of {test} filed but not recorded: {e}"))?;
+        w.out(format!(
+            "verdict {name}: PR {pr} flipped — {test}, fix bead {id}"
+        ));
+    }
+    Ok(())
 }
 
 /// A red batch PR goes to the batcher persona (D1): the suites and a run link, nothing else
@@ -2253,6 +2501,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         }
         return setup_red(w, c, b, out, bo);
     }
+    if let Some(rc) = flip_rerun(w, c, b, out, bo) {
+        return rc;
+    }
     super::round::raise_forge_reds(w, c, &b.kv, &suites);
     for m in &b.members {
         if let Err(e) = super::round::record_batch_red(c, &m.id, &m.tip) {
@@ -2281,6 +2532,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     let mut evidence = format!("PR {pr}");
     if let Some(u) = tagged(out, "run-url: ").last() {
         evidence.push_str(&format!(" — {u}"));
+    }
+    if let Some(run) = b.kv.get(FLIP_RERUN) {
+        evidence.push_str(&format!(" — red twice on the same run {run}"));
     }
     let r = w
         .scripts

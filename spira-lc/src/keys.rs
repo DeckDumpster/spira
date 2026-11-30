@@ -10,6 +10,8 @@ pub const MENDS: &str = "mends/";
 /// Each GitHub bead's pending issue closeout, `gh-closeout/<bead>`: written in the txn that
 /// moves the bead to LANDED, SUPERSEDED or DROPPED, deleted once the issue is settled.
 pub const GH_CLOSEOUTS: &str = "gh-closeout/";
+/// Each incident raised and not yet filed, `incidents/<component of the bounded reference>`.
+pub const INCIDENTS: &str = "incidents/";
 pub const BATCHES: &str = "batches/";
 /// Each round's id, naming the repo it was cut in: a round id is unique across repos.
 pub const BATCH_IDS: &str = "batch-ids/";
@@ -18,6 +20,9 @@ pub const BATCH_MEMBERS: &str = "batch-members/";
 /// The runtime's journal: `runtime/state/`, `runtime/effect/`, `runtime/resolved/`,
 /// `runtime/schedule/`, `runtime/fired/` and `runtime/poison/`, each keyed by its escaped natural key.
 pub const RUNTIME: &str = "runtime/";
+/// Each topic family ever published on the broker, `topics/<family>`; a family holds `/`.
+/// Written by the topic tap alone.
+pub const TOPICS: &str = "topics/";
 /// The attempt and poison history, `facts/<bead>/<request id>`: facts that change no bead's state.
 pub const FACTS: &str = "facts/";
 pub const HISTORY: &str = "history/";
@@ -55,10 +60,7 @@ pub fn fact(bead: &str, request: &str) -> String {
     format!("{}{request}", facts_of(bead))
 }
 
-/// A natural key as one key component: `%` and `/` are escaped, so the component never splits.
-pub fn component(raw: &str) -> String {
-    raw.replace('%', "%25").replace('/', "%2F")
-}
+pub use spira_store::incident::component;
 
 pub fn runtime(table: &str, natural: &[&str]) -> String {
     let parts: Vec<String> = natural.iter().map(|p| component(p)).collect();
@@ -88,6 +90,10 @@ pub fn delivery(id: &str) -> String {
 
 pub fn ask(id: &str) -> String {
     format!("{ASKS}{id}")
+}
+
+pub fn topic(family: &str) -> String {
+    format!("{TOPICS}{family}")
 }
 
 pub fn conditions(owner: &str) -> String {

@@ -149,7 +149,7 @@ mod tests {
             rig
         }
         fn cfg(&self) -> ctx_meter::Config {
-            ctx_meter::Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.path().join("projects"), run: self.dir.path().join("run"), status: self.dir.path().join("rt"), idle: 1800, hhmm: |_| String::new() }
+            ctx_meter::Config { warn: 200_000, high: 400_000, limit: 1_000_000, projects: self.dir.path().join("projects"), run: self.dir.path().join("run"), status: self.dir.path().join("rt"), scheduler_socket: Default::default(), idle: 1800, hhmm: |_| String::new() }
         }
         fn transcript(&self) -> PathBuf {
             self.dir.path().join("s1.jsonl")

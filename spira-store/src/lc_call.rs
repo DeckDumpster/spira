@@ -208,7 +208,7 @@ pub fn is_read(argv: &[String]) -> bool {
         a.as_slice(),
         ["show" | "list" | "history" | "stats" | "claimable", ..] | ["content", "list" | "show" | "memories" | "state" | "search" | "events", ..]
             | ["content", "dep" | "label", "list", ..] | ["fact", "list", ..]
-            | ["git-fact", "get", ..]
+            | ["git-fact", "get", ..] | ["journal", "has-done", ..]
     )
 }
 
@@ -296,10 +296,10 @@ pub fn retrying<T>(argv: &[String], target: &Path, budget: Duration, not_running
     }
 }
 
-const BOUNDING: &[&str] = &["--id", "--parent", "--updated-after", "--closed-after", "--created-after"];
+const BOUNDING: &[&str] = &["--id", "--external-ref", "--parent", "--updated-after", "--closed-after", "--created-after", "--changed-after"];
 
 /// Whether `argv` is a `content list` of every bead there is: `--all --limit 0` with nothing
-/// that bounds it to ids, a parent or a time window (a label can match every bead). The store
+/// that bounds it to ids, one external reference, a parent or a time window (a label can match every bead). The store
 /// refuses it from a scheduler task or the cockpit collector.
 pub fn reads_whole_history<S: AsRef<str>>(argv: &[S]) -> bool {
     let a: Vec<&str> = argv.iter().map(AsRef::as_ref).collect();
@@ -600,6 +600,9 @@ impl LcClient {
 
     fn send<S: AsRef<str>>(&self, argv: &[S], stdin: Option<&str>) -> Result<Reply, LcError> {
         let argv: Vec<String> = argv.iter().map(|a| a.as_ref().to_string()).collect();
+        if let Some(held) = ThreadReads::ask(&argv, stdin) {
+            return held;
+        }
         let reply = self.transport.exchange_kind(&argv, stdin, self.deadline, self.not_running_wait)?;
         match queued_id(&reply.out) {
             Some(id) if reply.code == 0 => self.await_record(id),
@@ -631,6 +634,38 @@ impl LcClient {
     /// The answer's stdout when it applied (exit 0); a refusal (3) or anything else is an error.
     pub fn answer<S: AsRef<str>>(&self, argv: &[S]) -> Result<String, LcError> {
         self.call(argv)?.into_answer()
+    }
+}
+
+/// Answers a request from memory: `None` sends it to the transport as before.
+pub type ReadAnswerer = fn(&[String]) -> Option<Result<Reply, LcError>>;
+
+thread_local! {
+    static THREAD_READS: std::cell::Cell<Option<ReadAnswerer>> = const { std::cell::Cell::new(None) };
+}
+
+/// While held, every bodiless call this thread makes through any [`LcClient`] is offered to the
+/// answerer first, so reads made inside libraries are served as the caller's own are. The
+/// answerer's own calls go to the transport. Not nestable.
+pub struct ThreadReads(std::marker::PhantomData<*const ()>);
+
+impl ThreadReads {
+    pub fn begin(answerer: ReadAnswerer) -> ThreadReads {
+        THREAD_READS.set(Some(answerer));
+        ThreadReads(std::marker::PhantomData)
+    }
+
+    fn ask(argv: &[String], stdin: Option<&str>) -> Option<Result<Reply, LcError>> {
+        let answerer = THREAD_READS.take()?;
+        let held = stdin.is_none().then(|| answerer(argv)).flatten();
+        THREAD_READS.set(Some(answerer));
+        held
+    }
+}
+
+impl Drop for ThreadReads {
+    fn drop(&mut self) {
+        THREAD_READS.set(None);
     }
 }
 
@@ -732,6 +767,30 @@ pub fn run_bounded(mut cmd: Command, limit: Duration) -> (i32, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t6e45p3)]
+    #[test]
+    fn a_thread_read_answers_what_it_holds_sends_the_rest_and_lets_its_own_calls_through() {
+        use super::{LcClient, LcError, Reply, ThreadReads};
+        fn answerer(argv: &[String]) -> Option<Result<Reply, LcError>> {
+            (argv[0] == "list").then(|| {
+                // A `list` of its own: offered back to the answerer, this would never return.
+                let own = LcClient::over(std::sync::Arc::new(super::fake::Content::new(vec![])), true).call(&["list", "--ids", "sp-a"])?;
+                Ok(Reply { code: 0, out: format!("held {}", own.code), ..Reply::default() })
+            })
+        }
+        let sent = std::sync::Arc::new(super::fake::Content::new(vec![]));
+        let lc = LcClient::over(sent.clone(), true);
+        {
+            let _held = ThreadReads::begin(answerer);
+            assert!(lc.call(&["list", "--live"]).unwrap().out.starts_with("held "), "answered in place of the store");
+            assert!(lc.call(&["list", "--live"]).unwrap().out.starts_with("held "), "and again after its own call");
+            let _ = lc.call(&["content", "list"]);
+            let _ = lc.call_stdin(&["list"], "body");
+        }
+        let _ = lc.call(&["list", "--live"]);
+        let verbs: Vec<String> = sent.requests().iter().map(|a| a.join(" ")).collect();
+        assert_eq!(verbs, ["content list", "list", "list --live"], "unheld, bodied and after the guard go to the store");
+    }
     use std::io::{BufRead, BufReader, Read};
     use std::os::unix::net::UnixStream;
     #[test_id(t862q11)]
@@ -859,10 +918,10 @@ mod tests {
     #[test]
     fn only_reads_are_retried() {
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        for r in [&["show", "x"][..], &["claimable"], &["list", "--state", "WORKING"], &["content", "list"], &["content", "show", "x"], &["content", "search", "x"], &["content", "events", "--id", "x"], &["content", "dep", "list", "x"], &["content", "label", "list", "x"], &["fact", "list", "--ids", "x"]] {
+        for r in [&["show", "x"][..], &["claimable"], &["list", "--state", "WORKING"], &["content", "list"], &["content", "show", "x"], &["content", "search", "x"], &["content", "events", "--id", "x"], &["content", "dep", "list", "x"], &["content", "label", "list", "x"], &["fact", "list", "--ids", "x"], &["journal", "has-done", "x"]] {
             assert!(is_read(&s(r)), "{r:?}");
         }
-        for w in [&["hold", "x"][..], &["event", "x"], &["content", "close", "x"], &["content", "note", "x"], &["content", "comments", "add", "x", "text"], &["content", "label", "add", "sp-a", "x"], &["work", "x", "show"], &["create-bead"], &["fact", "add", "x", "--kind", "claimed", "--actor", "a"], &["facts"], &[]] {
+        for w in [&["hold", "x"][..], &["event", "x"], &["content", "close", "x"], &["content", "note", "x"], &["content", "comments", "add", "x", "text"], &["content", "label", "add", "sp-a", "x"], &["work", "x", "show"], &["create-bead"], &["fact", "add", "x", "--kind", "claimed", "--actor", "a"], &["facts"], &["journal", "done", "x"], &[]] {
             assert!(!is_read(&s(w)), "{w:?}");
         }
     }
@@ -978,7 +1037,7 @@ mod tests {
         assert!(whole(&["--all", "--limit", "0", "--json"]));
         assert!(whole(&["--all", "-n", "0"]));
         assert!(whole(&["--all", "--limit=0", "--label-any", "x"]), "a label can match every bead");
-        for bounded in [&["--all", "--limit", "0", "--id=sp-a"][..], &["--all", "--limit", "0", "--id", "sp-a"], &["--all", "--limit", "0", "--parent", "e"], &["--all", "--limit=0", "--updated-after=2026-01-01"], &["--limit", "0"], &["--all"], &["--all", "--limit", "50"]] {
+        for bounded in [&["--all", "--limit", "0", "--id=sp-a"][..], &["--all", "--limit", "0", "--id", "sp-a"], &["--all", "--limit", "0", "--external-ref", "incident:x"], &["--all", "--limit", "0", "--parent", "e"], &["--all", "--limit=0", "--updated-after=2026-01-01"], &["--all", "--limit", "0", "--changed-after", "2026-01-01T00:00:00Z"], &["--all", "--limit", "0", "--changed-after=2026-01-01T00:00:00Z"], &["--limit", "0"], &["--all"], &["--all", "--limit", "50"]] {
             assert!(!whole(bounded), "{bounded:?}");
         }
         assert!(!reads_whole_history(&["list", "--all", "--limit", "0"]) && !reads_whole_history(&["content", "show", "--all", "--limit", "0"]));
@@ -1063,7 +1122,7 @@ mod tests {
         assert_eq!(crate::lc_state::row_on(&c, "sp-zz").unwrap(), None, "exit 1 is no row");
         crate::lifecycle_row::set_express_on(&c, "sp-a", true).unwrap();
         assert!(crate::lifecycle_row::set_express_on(&c, "sp-zz", true).is_err(), "no row is nothing to mark");
-        crate::lifecycle_row::content_on_base_on(&c, "sp-a", "p", "x").unwrap();
+        assert_eq!(crate::lifecycle_row::content_on_base_on(&c, "sp-a", "p", "x"), Ok(crate::lifecycle_row::LandedRecord::Recorded));
         assert_eq!(launched(), before, "no program ran");
         crate::lc_state::list_ids_on(&c, &["sp-a".to_string(), "sp-b".to_string()]).unwrap();
         let seen = seen.lock().unwrap();
@@ -1388,7 +1447,7 @@ pub mod fake {
 
     pub struct Content {
         pub rows: Vec<Value>,
-        /// What `list --live` answers: lifecycle rows.
+        /// Lifecycle rows: what `list --live` and `list --ids` answer from.
         pub live: Vec<Value>,
         pub seen: Mutex<Vec<Vec<String>>>,
     }
@@ -1425,6 +1484,11 @@ pub mod fake {
             if argv == ["list", "--live"] {
                 return Ok(Reply { code: 0, out: Value::Array(self.live.clone()).to_string(), err: String::new(), read_ended: false });
             }
+            if argv.get(..2) == Some(&["list".to_string(), "--ids".to_string()][..]) {
+                let ids: Vec<&str> = argv.get(2).map(|v| v.split(',').collect()).unwrap_or_default();
+                let rows: Vec<&Value> = self.live.iter().filter(|r| r["bead_id"].as_str().is_some_and(|id| ids.contains(&id))).collect();
+                return Ok(Reply { code: 0, out: serde_json::to_string(&rows).unwrap_or_default(), err: String::new(), read_ended: false });
+            }
             if argv.first().map(String::as_str) == Some("show") {
                 let row = self.live.iter().find(|r| argv.get(1).map(String::as_str) == r["bead_id"].as_str());
                 return Ok(match row {
@@ -1450,6 +1514,7 @@ pub mod fake {
             let since = flag(a, "--updated-after");
             let label = flag(a, "--label");
             let closed_after = flag(a, "--closed-after");
+            let external_ref = flag(a, "--external-ref");
             let kind = flag(a, "--type").or_else(|| flag(a, "-t"));
             let limit = flag(a, "--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50);
             let rows: Vec<&Value> = self
@@ -1460,6 +1525,7 @@ pub mod fake {
                 .filter(|r| parent.is_none_or(|p| r["parent"].as_str() == Some(p)))
                 .filter(|r| any.as_ref().is_none_or(|any| labels(r).iter().any(|l| any.contains(l))))
                 .filter(|r| label.is_none_or(|l| labels(r).contains(&l)))
+                .filter(|r| external_ref.is_none_or(|x| r["external_ref"].as_str() == Some(x)))
                 .filter(|r| closed_after.is_none_or(|d| r["closed_at"].as_str().is_some_and(|c| c >= d)))
                 .filter(|r| since.is_none_or(|d| r["updated_at"].as_str().is_some_and(|u| u >= d)))
                 .filter(|r| kind.is_none_or(|k| r["issue_type"].as_str() == Some(k)))

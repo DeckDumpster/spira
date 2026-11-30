@@ -18,6 +18,9 @@ pub mod states;
 pub mod stuck;
 pub mod telemetry;
 pub mod units;
+pub mod units_source;
+
+use units_source::{HostUnitsSource, UnitsSource};
 
 use axum::extract::State;
 use axum::http::{header, StatusCode};
@@ -26,7 +29,7 @@ use axum::routing::get;
 use axum::Router;
 use ops::OpsSnapshot;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
@@ -48,6 +51,9 @@ pub struct Config {
     /// The runtime directory holding cockpit.env and the world stamps.
     /// From `SPIRA_RUN`. Empty means no ops endpoint data.
     pub run: String,
+    /// The scheduler's control socket, whose status says whether the cockpit is being written.
+    /// Empty reads as no answer: the cockpit is shown stale.
+    pub scheduler_socket: String,
     /// The user runtime directory the scheduler keeps the cockpit document under, from `XDG_RUNTIME_DIR`.
     pub runtime_dir: String,
     /// Spira instance name, used to construct the sentinel timer unit name.
@@ -87,6 +93,7 @@ impl Config {
             cache: Duration::from_secs(cfg_parse::<u64>("SPIRA_LOOM_CACHE_S").map_err(|e| format!("loom: {e}"))?),
             addr: cfg("SPIRA_LOOM_ADDR").map_err(|e| format!("loom: {e}"))?,
             run: cfg("SPIRA_RUN").map_err(|e| format!("loom: {e}"))?,
+            scheduler_socket: cfg("SPIRA_RUNTIME_SOCKET").map_err(|e| format!("loom: {e}"))?,
             runtime_dir: env.get("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).cloned().ok_or("loom: XDG_RUNTIME_DIR is unset; refusing to start without the runtime directory the cockpit document is read from")?,
             instance: spira_config::resolve::resolve_instance(&env, &home).map_err(|e| format!("loom: {e}"))?,
             // SPIRA_SYSTEMCTL is not a registered config key — test-only override, left as env.
@@ -126,6 +133,7 @@ impl Config {
             format!("SPIRA_LC_BIN={}\n", self.lc),
             format!("SPIRA_PATH={}\n", self.path),
             format!("SPIRA_RUN={}\n", self.run),
+            format!("SPIRA_RUNTIME_SOCKET={}\n", self.scheduler_socket),
             format!("SPIRA_INSTANCE={}\n", self.instance),
             format!("SPIRA_SYSTEMCTL={}\n", self.systemctl),
             format!("SPIRA_METRICS_ENDPOINT={}\n", self.metrics_endpoint.clone().unwrap_or_default()),
@@ -141,20 +149,44 @@ impl Config {
     }
 }
 
-const UNITS_SYNC_WAIT: Duration = Duration::from_millis(300);
+/// How old a take is when its history is read once more: unit-run hears the same signal and stores
+/// the run only after it.
+const UNITS_RECHECK_AFTER: Duration = Duration::from_secs(2);
+
+/// The units snapshot as taken, with what was heard of unit changes when the take began.
+struct HeldUnits {
+    snap: units::Snapshot,
+    heard: Option<u64>,
+    settled: bool,
+    rechecked: bool,
+    history_rev: u64,
+}
+
+impl HeldUnits {
+    fn recheck_due(&self) -> bool {
+        !self.rechecked && self.snap.taken.elapsed() >= UNITS_RECHECK_AFTER
+    }
+}
+
+/// The held units snapshot as read now.
+pub struct UnitsReading {
+    pub snap: Arc<units::Snapshot>,
+    pub age: Duration,
+    /// A retake or a recheck is due, so this reading may be out of date.
+    pub due: bool,
+}
 
 pub struct Loom {
     cfg: Config,
     limits: Limits,
     /// The ops snapshot cache. A 5-second TTL: two small file reads and one systemctl call.
     ops_cell: Mutex<Option<Arc<OpsSnapshot>>>,
-    /// The units snapshot, held for `cfg.cache`; the lock is kept across the refresh so
-    /// concurrent viewers share one.
-    units_cell: Mutex<Option<Arc<units::Snapshot>>>,
+    units: Arc<dyn UnitsSource>,
+    /// The last units take, replaced only when one is due (see [`Loom::units_due`]).
+    units_cell: std::sync::Mutex<Option<Arc<HeldUnits>>>,
+    /// Held across a take so concurrent viewers share one.
+    units_taking: Mutex<()>,
     units_refreshing: AtomicBool,
-    units_installed: Arc<std::sync::Mutex<Option<std::collections::BTreeSet<String>>>>,
-    units_history: tokio::sync::Mutex<units::History>,
-    units_syncing: AtomicBool,
     forge_ci: forge_rounds::Cache,
     /// `spira-lc` batch reads by query, each held for `cfg.cache`; a failed refresh serves the last good read, marked stale.
     batches_cell: Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
@@ -168,15 +200,19 @@ impl Loom {
     }
 
     pub fn with_limits(cfg: Config, limits: Limits) -> Loom {
+        let units = Arc::new(HostUnitsSource::new(cfg.clone()));
+        Loom::with_units(cfg, limits, units)
+    }
+
+    pub fn with_units(cfg: Config, limits: Limits, units: Arc<dyn UnitsSource>) -> Loom {
         Loom {
             cfg,
             limits,
             ops_cell: Mutex::new(None),
-            units_cell: Mutex::new(None),
+            units,
+            units_cell: Default::default(),
+            units_taking: Mutex::new(()),
             units_refreshing: AtomicBool::new(false),
-            units_installed: Default::default(),
-            units_history: Default::default(),
-            units_syncing: AtomicBool::new(false),
             forge_ci: forge_rounds::Cache::default(),
             batches_cell: Mutex::new(Default::default()),
             factory_cell: Mutex::new(None),
@@ -187,52 +223,75 @@ impl Loom {
         &self.cfg
     }
 
-    pub async fn units_snapshot(self: &Arc<Self>) -> Arc<units::Snapshot> {
-        let mut held = self.units_cell.lock().await;
-        if let Some(s) = held.as_ref().filter(|s| s.taken.elapsed() < self.cfg.cache) {
-            return s.clone();
-        }
-        let src = units::Sources {
-            run: self.cfg.run.clone(),
-            systemctl: self.cfg.systemctl.clone(),
-            metrics_endpoint: self.cfg.metrics_endpoint.clone(),
-            path: self.cfg.path.clone(),
-            budget: self.cfg.budget,
-            desired_dir: self.cfg.desired_dir.clone(),
-            units_install: self.cfg.units_install.clone(),
-            installed: self.units_installed.clone(),
-        };
-        self.sync_units_history().await;
-        let snap = Arc::new(units::take(&src, now_s(), &*self.units_history.lock().await).await);
-        *held = Some(snap.clone());
-        snap
+    fn held_units(&self) -> Option<Arc<HeldUnits>> {
+        self.units_cell.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Tops the execution history up from the store in the background, waiting a bounded moment for it: a store slower than that is served as the history held, marked as loading or failed.
-    async fn sync_units_history(self: &Arc<Self>) {
-        if self.units_syncing.swap(true, Ordering::AcqRel) {
-            return;
+    /// A take stands until a unit change is signalled. `cfg.cache` bounds only a take that was not
+    /// settled, and every take while changes are not being followed.
+    fn units_due(&self, held: &HeldUnits) -> bool {
+        let expired = held.snap.taken.elapsed() >= self.cfg.cache;
+        match self.units.changes() {
+            Ok(heard) => held.heard != Some(heard) || (!held.settled && expired),
+            Err(_) => expired,
         }
-        let me = self.clone();
-        let task = tokio::spawn(async move {
-            units::sync_history(me.cfg.metrics_endpoint.clone(), &me.units_history, now_s()).await;
-            me.units_syncing.store(false, Ordering::Release);
-        });
-        let _ = tokio::time::timeout(UNITS_SYNC_WAIT, task).await;
+    }
+
+    /// `held` judged at this moment, naming why changes are not followed if they are not.
+    fn read_units(&self, held: &HeldUnits) -> Arc<units::Snapshot> {
+        let mut snap = held.snap.at(now_s());
+        if let Err(why) = self.units.changes() {
+            snap.errors.push(format!("{} ({why}); units are retaken every {} s while viewed", units::NOT_FOLLOWING, self.cfg.cache.as_secs()));
+        }
+        Arc::new(snap)
+    }
+
+    pub async fn units_snapshot(self: &Arc<Self>) -> Arc<units::Snapshot> {
+        let _taking = self.units_taking.lock().await;
+        let next = match self.held_units() {
+            Some(held) if !self.units_due(&held) => {
+                if !held.recheck_due() {
+                    return self.read_units(&held);
+                }
+                self.recheck_units(&held).await
+            }
+            _ => self.take_units().await,
+        };
+        let held = Arc::new(next);
+        *self.units_cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(held.clone());
+        self.read_units(&held)
+    }
+
+    async fn take_units(&self) -> HeldUnits {
+        // Heard before the take begins, so a change during it makes the next read due.
+        let heard = self.units.changes().ok();
+        let units_source::Taken { snap, settled, history_rev } = self.units.take().await;
+        HeldUnits { snap, heard, settled, rechecked: false, history_rev }
+    }
+
+    /// `held` after the one re-read of its history. It stays as old as its take, so a re-read never
+    /// puts off a retake.
+    async fn recheck_units(&self, held: &HeldUnits) -> HeldUnits {
+        let (snap, settled, history_rev) = match self.units.recheck(held.history_rev).await {
+            Some(new) => (units::Snapshot { taken: held.snap.taken, ..new.snap }, held.settled && new.settled, new.history_rev),
+            None => (held.snap.clone(), held.settled, held.history_rev),
+        };
+        HeldUnits { snap, heard: held.heard, settled, rechecked: true, history_rev }
     }
 
     /// The units snapshot as held, never waiting on the source: a page with a latency budget
-    /// shows what it has (marked stale) and starts at most one refresh behind it.
-    pub fn units_held(self: &Arc<Self>) -> Option<Arc<units::Snapshot>> {
-        let held = self.units_cell.try_lock().ok().and_then(|h| h.clone());
-        if held.as_ref().is_none_or(|s| s.taken.elapsed() >= self.cfg.cache) && !self.units_refreshing.swap(true, Ordering::AcqRel) {
+    /// shows what it has and, when a retake or a recheck is due, starts at most one behind it.
+    pub fn units_held(self: &Arc<Self>) -> Option<UnitsReading> {
+        let held = self.held_units();
+        let due = held.as_deref().is_none_or(|h| self.units_due(h) || h.recheck_due());
+        if due && !self.units_refreshing.swap(true, Ordering::AcqRel) {
             let me = self.clone();
             tokio::spawn(async move {
                 me.units_snapshot().await;
                 me.units_refreshing.store(false, Ordering::Release);
             });
         }
-        held
+        held.map(|h| UnitsReading { snap: self.read_units(&h), age: h.snap.taken.elapsed(), due })
     }
 
     /// `list --batches` for `args`: the cached read, the fresh one, or the last good one with the error that kept it from refreshing.
@@ -289,7 +348,8 @@ impl Loom {
             .map(|s| s.taken.elapsed() < OPS_CACHE)
             .unwrap_or(false);
         if !fresh {
-            let snap = OpsSnapshot::take(&self.cfg.run, &self.cfg.instance, host_units()).await;
+            let reply = scheduler_reply(&self.cfg).await;
+            let snap = OpsSnapshot::take(&self.cfg.run, &self.cfg.instance, host_units(), reply.as_deref()).await;
             *held = Some(Arc::new(snap));
         }
         let s = held.as_ref().expect("a snapshot was just stored");
@@ -320,12 +380,24 @@ fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64
     Ok((snap, age))
 }
 
+/// The scheduler's `scheduler status` reply, asked off the async workers: the socket call
+/// blocks for as long as its deadline. `None` is no answer.
+async fn scheduler_reply(cfg: &Config) -> Option<String> {
+    let socket = cfg.scheduler_socket.trim().to_string();
+    if socket.is_empty() {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).await.ok().flatten()
+}
+
 /// Work in flight, read from the collector's `cockpit.env` through the same `Flight` the pane
 /// uses. A missing or unparsable file is the unreadable view (`?`), never an idle one.
-fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
+async fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
     use cockpit_ops::health::{inflight::Flight, model::Snapshot};
     let text = std::fs::read_to_string(std::path::Path::new(&loom.config().run).join("cockpit.env")).unwrap_or_default();
-    Flight::from_snapshot(&Snapshot::parse(&text), now_s(), LIFECYCLE_STALE_S)
+    let reply = scheduler_reply(loom.config()).await;
+    let writer_age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now_s());
+    Flight::from_snapshot(&Snapshot::parse(&text), writer_age, LIFECYCLE_STALE_S)
 }
 
 /// Older than this, the page says the collector has stopped rather than showing old numbers as live.
@@ -378,7 +450,7 @@ async fn lifecycle_api_route(State(loom): State<Arc<Loom>>) -> Response {
     let (status, body) = match lifecycle_snapshot(&loom) {
         Ok((snap, age)) => {
             let v = cockpit_ops::lcview::view(&snap);
-            (StatusCode::OK, serde_json::json!({ "age_s": age, "stale": age > LIFECYCLE_STALE_S, "view": v, "inflight": inflight(&loom) }).to_string())
+            (StatusCode::OK, serde_json::json!({ "age_s": age, "stale": age > LIFECYCLE_STALE_S, "view": v, "inflight": inflight(&loom).await }).to_string())
         }
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({ "error": e }).to_string()),
     };
@@ -440,21 +512,38 @@ async fn lc_cli_json(loom: &Loom, args: &[&str]) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("spira-lc {}: {e}", args.join(" ")))
 }
 
-/// This process's connection to the user manager, opened once; `None` when there is none.
+#[cfg(target_os = "linux")]
+type HostManager = Arc<runtime::units::SessionUnits>;
+
+/// This process's connection to the user manager, opened once; `Err` says why there is none.
+#[cfg(target_os = "linux")]
+fn host_manager() -> Result<&'static HostManager, String> {
+    static MANAGER: std::sync::OnceLock<Result<HostManager, String>> = std::sync::OnceLock::new();
+    MANAGER
+        .get_or_init(|| runtime::units::SystemdUnits::connect(Arc::new(runtime::ports::WallClock)).map(Arc::new).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 fn host_units() -> Option<&'static dyn runtime::units::Units> {
     #[cfg(target_os = "linux")]
     {
-        static UNITS: std::sync::OnceLock<Option<Box<dyn runtime::units::Units>>> = std::sync::OnceLock::new();
-        UNITS
-            .get_or_init(|| {
-                let units = runtime::units::SystemdUnits::connect(Arc::new(runtime::ports::WallClock)).ok()?;
-                Some(Box::new(units) as Box<dyn runtime::units::Units>)
-            })
-            .as_deref()
+        host_manager().ok().map(|m| &**m as &dyn runtime::units::Units)
     }
     #[cfg(not(target_os = "linux"))]
     {
         None
+    }
+}
+
+fn host_changes() -> Result<Arc<dyn runtime::units::UnitChanges>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        host_manager().map(|m| m.clone() as Arc<dyn runtime::units::UnitChanges>)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("no user manager on this platform".into())
     }
 }
 
@@ -644,7 +733,7 @@ async fn dwarves_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapsh
     let path = std::path::Path::new(&loom.config().run).join("cockpit.env");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (working, note) = working_rows(loom).await;
-    Ok((cockpit_ops::health::model::Snapshot::parse(&text), working, note))
+    Ok((cockpit_ops::health::model::Snapshot::parse_at(&text, now_s()), working, note))
 }
 
 fn goodput_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapshot, i64, i64), String> {
@@ -940,11 +1029,11 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
     }
     snap.loom_base = Some(String::new());
     let view = cockpit_ops::lcview::view(&snap);
-    let flight = inflight(&loom);
+    let flight = inflight(&loom).await;
     let held = loom.units_held();
-    let units = match held.as_deref() {
+    let units = match held.as_ref() {
         None => now::UnitsState::Pending,
-        Some(u) => now::UnitsState::Held { snap: u, age_s: u.taken.elapsed().as_secs() as i64, stale: u.taken.elapsed() >= loom.config().cache },
+        Some(u) => now::UnitsState::Held { snap: &u.snap, age_s: u.age.as_secs() as i64, stale: u.due },
     };
     let page = next::Page { snap: &snap, view: &view, flight: &flight, units: &units, now, age_s: age };
     let (ctype, body) = if fragment { ("application/json", next::fragment(&page)) } else { ("text/html; charset=utf-8", next::page(&page)) };
@@ -1067,7 +1156,7 @@ mod shot_path_tests {
 }
 
 #[cfg(test)]
-mod in_process_tests {
+pub(crate) mod in_process_tests {
     use super::*;
     use crate::ops::check_sentinel;
     use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
@@ -1099,7 +1188,7 @@ mod in_process_tests {
         assert!(e.contains("exited 3") && e.contains("no such ask"), "{e}");
     }
 
-    fn test_config() -> Config {
+    pub(crate) fn test_config() -> Config {
         Config {
             lc: "spira-lc".into(),
             path: String::new(),
@@ -1107,6 +1196,7 @@ mod in_process_tests {
             cache: Duration::from_secs(60),
             addr: String::new(),
             run: "nonexistent-run".into(),
+            scheduler_socket: String::new(),
             runtime_dir: "nonexistent-runtime".into(),
             instance: "test".into(),
             systemctl: "systemctl".into(),
@@ -1129,11 +1219,269 @@ mod in_process_tests {
         testkit::write_exe(d.join("units-install"), &format!("#!/bin/sh\necho start >> '{}'\necho a.service\n", starts.display()));
         std::fs::create_dir(d.join("desired")).unwrap();
         let cfg = Config { cache: Duration::ZERO, systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("units-install").display().to_string(), ..test_config() };
-        let loom = Arc::new(Loom::with_limits(cfg, Arc::new(|_| Ok(Default::default()))));
+        let source = HostUnitsSource::following(cfg.clone(), Box::new(|| Err("no manager in this test".into())));
+        let loom = Arc::new(Loom::with_units(cfg, Arc::new(|_| Ok(Default::default())), Arc::new(source)));
         for _ in 0..5 {
             loom.units_snapshot().await;
         }
         assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 1);
+    }
+
+    /// A units source that reads nothing: it counts takes and hears what the test signals.
+    #[derive(Default)]
+    struct CountingUnits {
+        takes: std::sync::atomic::AtomicUsize,
+        heard: std::sync::atomic::AtomicU64,
+        lost: std::sync::Mutex<Option<String>>,
+        unsettled: AtomicBool,
+        /// When set, every take is dated here and holds a timer's job last successful then.
+        taken_at: std::sync::atomic::AtomicI64,
+        rechecks: std::sync::atomic::AtomicUsize,
+        /// When set, every take is dated `UNITS_RECHECK_AFTER` ago, so no test waits for it to age.
+        backdate: AtomicBool,
+        recheck_unsettled: AtomicBool,
+        change_during_recheck: AtomicBool,
+        history: std::sync::Mutex<units::History>,
+    }
+
+    impl CountingUnits {
+        fn takes(&self) -> usize {
+            self.takes.load(Ordering::SeqCst)
+        }
+
+        fn rechecks(&self) -> usize {
+            self.rechecks.load(Ordering::SeqCst)
+        }
+
+        fn store_run(&self, unit: &str, t: i64) {
+            self.history.lock().unwrap().insert(&units::store_row(unit, t));
+        }
+    }
+
+    fn job_listing() -> units::Listing {
+        let live = [("job.timer".to_string(), units::Live { active: "active".into(), ..Default::default() })].into();
+        units::Listing { names: vec!["job.service".into(), "job.timer".into()], live, declared: None, errors: vec![] }
+    }
+
+    impl UnitsSource for CountingUnits {
+        fn changes(&self) -> Result<u64, String> {
+            match self.lost.lock().unwrap().clone() {
+                Some(why) => Err(why),
+                None => Ok(self.heard.load(Ordering::SeqCst)),
+            }
+        }
+
+        fn take(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = units_source::Taken> + Send + '_>> {
+            self.takes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let at = Some(self.taken_at.load(Ordering::SeqCst)).filter(|t| *t > 0);
+                let history = self.history.lock().unwrap();
+                let rows = at.map_or_else(|| units::snapshot(&job_listing(), now_s(), &history).rows, timer_job_rows);
+                let age = if self.backdate.load(Ordering::SeqCst) { UNITS_RECHECK_AFTER } else { Duration::ZERO };
+                let taken = std::time::Instant::now().checked_sub(age).expect("the host has been up longer than the recheck delay");
+                let snap = units::Snapshot { taken, now: at.unwrap_or_else(now_s), rows, foreign: 0, errors: vec![] };
+                units_source::Taken { snap, settled: !self.unsettled.load(Ordering::SeqCst), history_rev: history.revision() }
+            })
+        }
+
+        fn recheck(&self, after_rev: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<units_source::Taken>> + Send + '_>> {
+            self.rechecks.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if self.change_during_recheck.load(Ordering::SeqCst) {
+                    self.heard.fetch_add(1, Ordering::SeqCst);
+                }
+                let history = self.history.lock().unwrap();
+                let settled = !self.recheck_unsettled.load(Ordering::SeqCst);
+                (!settled || history.revision() > after_rev).then(|| units_source::Taken { snap: units::snapshot(&job_listing(), now_s(), &history), settled, history_rev: history.revision() })
+            })
+        }
+    }
+
+    /// `job.service` as built at `at`: run every 300 s by an active timer, the last run then.
+    fn timer_job_rows(at: i64) -> Vec<units::Row> {
+        let names = vec!["job.service".to_string(), "job.timer".to_string()];
+        let live = [("job.timer".to_string(), units::Live { active: "active".into(), ..Default::default() })].into();
+        let runs: Vec<Value> = (0..5).map(|i| json!({"unit": "job.service", "t": at - i * 300, "result": "success"})).collect();
+        units::build(at, &[], None, &names, &live, &units::parse_execs(&runs)).0
+    }
+
+    #[test_id(tbq7iaw)]
+    #[tokio::test]
+    async fn both_reads_judge_a_held_take_at_the_present_without_retaking() {
+        let (loom, source) = counting_loom();
+        let then = now_s() - 3600;
+        source.taken_at.store(then, Ordering::SeqCst);
+        assert!(!timer_job_rows(then)[0].stale, "on time when it was taken");
+        held_then_settled(&loom).await;
+        for snap in [held_then_settled(&loom).await.unwrap().snap, loom.units_snapshot().await] {
+            assert!(snap.now >= then + 3600);
+            assert_eq!((snap.rows[0].stale, snap.rows[0].verdict), (true, units::Verdict::Late));
+        }
+        assert_eq!(source.takes(), 1);
+    }
+
+    #[test_id(t4lp72z)]
+    #[tokio::test]
+    async fn a_host_take_with_a_failed_read_is_unsettled() {
+        let d = testkit::TempDir::new("loom-units-unsettled");
+        std::fs::create_dir(d.join("desired")).unwrap();
+        let cfg = Config { systemctl: d.join("no-systemctl").display().to_string(), desired_dir: d.join("desired").display().to_string(), units_install: d.join("no-installer").display().to_string(), ..test_config() };
+        let taken = HostUnitsSource::following(cfg, Box::new(|| Err("none".into()))).take().await;
+        assert!(!taken.settled);
+        assert!(taken.snap.errors.iter().any(|e| e.starts_with("unit list:")), "{:?}", taken.snap.errors);
+    }
+
+    /// A zero cache, so every call is past it.
+    fn counting_loom() -> (Arc<Loom>, Arc<CountingUnits>) {
+        let source = Arc::new(CountingUnits::default());
+        let cfg = Config { cache: Duration::ZERO, ..test_config() };
+        (Arc::new(Loom::with_units(cfg, Arc::new(|_| Ok(Default::default())), source.clone())), source)
+    }
+
+    /// `units_held`, then any refresh it started run to its end.
+    async fn held_then_settled(loom: &Arc<Loom>) -> Option<UnitsReading> {
+        let held = loom.units_held();
+        while loom.units_refreshing.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        held
+    }
+
+    #[test_id(t6q7wc2)]
+    #[tokio::test]
+    async fn a_held_units_snapshot_is_retaken_only_after_a_signalled_change() {
+        let (loom, source) = counting_loom();
+        held_then_settled(&loom).await;
+        let again = held_then_settled(&loom).await.unwrap();
+        loom.units_snapshot().await;
+        assert_eq!(source.takes(), 1, "no change signalled between calls past the cache");
+        assert!(!again.due, "current however old");
+        source.heard.fetch_add(1, Ordering::SeqCst);
+        assert!(held_then_settled(&loom).await.unwrap().due);
+        held_then_settled(&loom).await;
+        assert_eq!(source.takes(), 2);
+    }
+
+    #[test_id(tnmnmhm)]
+    #[tokio::test]
+    async fn with_changes_not_followed_the_snapshot_expires_by_age_and_says_why() {
+        let (loom, source) = counting_loom();
+        *source.lost.lock().unwrap() = Some("bus closed the connection".into());
+        held_then_settled(&loom).await;
+        let held = held_then_settled(&loom).await.unwrap();
+        assert_eq!(source.takes(), 2);
+        assert!(held.due);
+        assert!(held.snap.errors.iter().any(|e| e.starts_with("not following unit changes (bus closed the connection)")), "{:?}", held.snap.errors);
+        let page = loom.units_snapshot().await;
+        assert_eq!(source.takes(), 3);
+        assert_eq!(page.errors.len(), 1, "named once, not once per read: {:?}", page.errors);
+    }
+
+    #[test_id(tj3ak4e)]
+    #[tokio::test]
+    async fn an_unsettled_take_is_retaken_past_the_cache() {
+        let (loom, source) = counting_loom();
+        source.unsettled.store(true, Ordering::SeqCst);
+        held_then_settled(&loom).await;
+        held_then_settled(&loom).await;
+        assert_eq!(source.takes(), 2);
+    }
+
+    fn job_row(snap: &units::Snapshot) -> &units::Row {
+        snap.rows.iter().find(|r| r.unit == "job.service").expect("a job.service row")
+    }
+
+    #[test_id(toqsvp4)]
+    #[tokio::test]
+    async fn a_run_stored_after_the_take_is_shown_by_one_recheck_with_no_retake() {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        let page = loom.units_snapshot().await;
+        assert_eq!(job_row(&page).last_success, None);
+        let ran = now_s() - 5;
+        source.store_run("job.service", ran);
+        assert!(held_then_settled(&loom).await.unwrap().due, "a pending recheck marks the reading stale");
+        let second = held_then_settled(&loom).await.unwrap();
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        assert_eq!(job_row(&second.snap).last_success, Some(ran));
+        assert!(!second.due);
+        assert!(second.age >= UNITS_RECHECK_AFTER, "the reading is as old as its take");
+        held_then_settled(&loom).await;
+        loom.units_snapshot().await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+    }
+
+    #[test_id(tdxsmlf)]
+    #[tokio::test]
+    async fn a_take_younger_than_the_recheck_delay_is_not_rechecked() {
+        let (loom, source) = counting_loom();
+        held_then_settled(&loom).await;
+        source.store_run("job.service", now_s());
+        assert!(!held_then_settled(&loom).await.unwrap().due);
+        loom.units_snapshot().await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 0));
+    }
+
+    #[test_id(t1ia4n3)]
+    #[tokio::test]
+    async fn a_recheck_that_finds_nothing_new_keeps_the_held_rows_and_is_not_repeated() {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        let then = now_s() - 60;
+        source.taken_at.store(then, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        assert!(held_then_settled(&loom).await.unwrap().due);
+        for _ in 0..2 {
+            let held = held_then_settled(&loom).await.unwrap();
+            assert!(!held.due);
+            assert_eq!(job_row(&held.snap).last_success, Some(then));
+        }
+        let page = loom.units_snapshot().await;
+        assert_eq!(job_row(&page).last_success, Some(then));
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+    }
+
+    /// A settled take, then one run stored late and the recheck that finds it, with `set` applied to
+    /// the source first. Returns the takes made by the end of the read after the recheck.
+    async fn takes_after_a_recheck(set: fn(&CountingUnits) -> &AtomicBool) -> usize {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        source.store_run("job.service", now_s());
+        set(&source).store(true, Ordering::SeqCst);
+        held_then_settled(&loom).await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        held_then_settled(&loom).await;
+        source.takes()
+    }
+
+    #[test_id(t66xq9z)]
+    #[tokio::test]
+    async fn an_unsettled_recheck_leaves_the_take_to_be_retaken_past_the_cache() {
+        assert_eq!(takes_after_a_recheck(|s| &s.recheck_unsettled).await, 2);
+    }
+
+    #[test_id(t2bc3hp)]
+    #[tokio::test]
+    async fn a_run_the_unfinished_recheck_missed_is_shown_by_a_retake_past_the_cache() {
+        let (loom, source) = counting_loom();
+        source.backdate.store(true, Ordering::SeqCst);
+        loom.units_snapshot().await;
+        source.recheck_unsettled.store(true, Ordering::SeqCst);
+        held_then_settled(&loom).await;
+        assert_eq!((source.takes(), source.rechecks()), (1, 1));
+        let ran = now_s() - 5;
+        source.store_run("job.service", ran);
+        let page = loom.units_snapshot().await;
+        assert_eq!(source.takes(), 2);
+        assert_eq!(job_row(&page).last_success, Some(ran));
+        assert_eq!(source.heard.load(Ordering::SeqCst), 0, "no unit changed");
+    }
+
+    #[test_id(tna71p7)]
+    #[tokio::test]
+    async fn a_change_signalled_during_a_recheck_still_causes_a_retake() {
+        assert_eq!(takes_after_a_recheck(|s| &s.change_during_recheck).await, 2);
     }
 
     fn serve_claim_snapshot(run: &std::path::Path, ids: &[&str], at: i64) {
@@ -1228,6 +1576,25 @@ mod in_process_tests {
         plant_document(d.path(), &quiet.to_string(), now_s() - LIFECYCLE_STALE_S - 30);
         let (_, old) = served(&loom).await;
         assert_eq!(old["stale"], json!(true), "{old}");
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(tncj9us)]
+    #[tokio::test]
+    async fn the_served_page_header_carries_the_week_and_the_concierge_from_the_document() {
+        let d = testkit::TempDir::new("loom-lifecycle-week");
+        let loom = Arc::new(Loom::with_limits(Config { run: d.path().to_str().unwrap().into(), runtime_dir: d.path().to_str().unwrap().into(), ..test_config() }, Arc::new(|_| Ok(Default::default()))));
+        let now = now_s();
+        let doc = serde_json::json!({"now": now, "release": "", "world": "", "base": "", "rows": [], "meta": {}, "on_base": {}, "ceiling": 0, "tails": {}, "errors": [], "store_errors": [],
+            "week": {"pct": 13, "full": {"At": now + 101_000}, "resets_at": now + 538_200, "observed_at": now},
+            "concierge": {"session": "sess-1", "state": "none", "items_filed": "0", "retry_at": 0, "state_mtime": null, "sweep_skipped": false}});
+        plant_document(d.path(), &doc.to_string(), now);
+        let r = next_route(State(loom.clone()), "/?fragment=1".parse().unwrap()).await;
+        let page: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let head = page["head"].as_str().unwrap();
+        for want in ["<div class=week>week <span class=grn>13%</span>", "full in ~1d4h", "resets 6d5h", "concierge not archived"] {
+            assert!(head.contains(want), "{want}: {head}");
+        }
     }
 
     struct Counted(std::sync::atomic::AtomicUsize, Vec<(&'static str, i32, String)>);
@@ -1405,6 +1772,36 @@ mod in_process_tests {
         let ((_, api), (_, page)) = goodput_routes(Some(&snap), 900).await;
         assert_eq!(serde_json::from_str::<Value>(&api).unwrap()["stale"], json!(false), "the same pass is current against a 900s deadman");
         assert!(page.contains("GOODPUT 3.2/day of 5"), "{page}");
+    }
+
+    /// A control socket answering every request with `reply`, as the scheduler frames it.
+    fn scheduler_saying(path: &std::path::Path, reply: String) {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::io::BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+                write!(stream, "{{\"exit_code\":0,\"len\":{}}}\n{reply}", reply.len()).unwrap();
+            }
+        });
+    }
+
+    #[test_id(tkv8c9t)]
+    #[tokio::test]
+    async fn work_in_flight_is_fresh_by_the_writers_last_fire_and_the_dwarves_page_reads_ages() {
+        let run = testkit::TempDir::new("loom-writer");
+        let now = now_s();
+        std::fs::write(run.join("cockpit.env"), format!("SP_AT='1000000000'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='1 dwarf'\nSP_DWARF_N='1'\nSP_DWARF0_BEAD='sp-a'\nSP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
+        let socket = run.join("c.sock");
+        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (now - 3) * 1000));
+        let with = |scheduler_socket: String| Loom::new(Config { run: run.path().to_string_lossy().into_owned(), scheduler_socket, ..test_config() });
+
+        let live = with(socket.display().to_string());
+        assert!(inflight(&live).await.readable, "an old SP_AT says nothing");
+        let (snap, _, _) = dwarves_data(&live).await.unwrap();
+        assert_eq!(snap.get("SP_DWARF0_MIN"), Some("10"));
+        assert!(!inflight(&with(run.join("absent.sock").display().to_string())).await.readable, "no reply is stale");
     }
 
     #[test_id(t1z734n)]

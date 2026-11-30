@@ -115,9 +115,8 @@ duplication is exactly what let a timer added after a hand list was written esca
 - Writes: an `incident.sh` bead (red-check / auto-merge-off), `rm` the landstate record
   (CONFLICTING), or `gh pr merge --auto --squash` (otherwise).
 - Env seams: `SPIRA_PR_STALL_MINS` (60), `SPIRA_GH` (gh), `GH_TIMEOUT` (120),
-  `SPIRA_INCIDENT_SH`, `SPIRA_DB` — plus whatever `seams::repo_root` needs to resolve the
-  repo (`SPIRA_REPO_MAP`, etc.); it sources lib.sh from `main::lib_sh_dir` (§6), never from
-  `$SPIRA_HOME`.
+  `SPIRA_INCIDENT_SH`, `SPIRA_DB` — plus whatever `seams::registry` needs to resolve the
+  repo, from the located home (§6).
 
 ### `--disabled-timer-check`
 - Reads: `world.sh`'s `TIMER_PRIORITY` and `ctrl.sh`'s suspension map (via the seam, §3);
@@ -136,10 +135,24 @@ duplication is exactly what let a timer added after a hand list was written esca
 - Probes: a `SPIRA_RELEASE_CURRENCY_UNITS` unit rendering a pinned release other than `current`, or rendering `current` while its MainPID runs from another release, for
   `SPIRA_RELEASE_STALE_SECS`; a spira unit failed `SPIRA_FAILED_UNIT_RUNS` consecutive
   invocations (shares `incident:failed-unit-<unit>` with the sweep, so the two never double-file);
-  `/tmp` free under `SPIRA_TMPFS_SHED_FREE_MIB`; every filesystem holding root, the run directory, `SPIRA_DWARF_BUILD_BASE` or a path in `SPIRA_DISK_WATCH_PATHS` (default the Nix store; one reading per device) free under `SPIRA_DISK_FLOOR_PCT` or filling fast enough to empty within `SPIRA_DISK_FILL_HOURS` (rate from samples kept in `conditions/disk-fill.state`); io/memory
+  `/tmp` free under `SPIRA_TMPFS_SHED_FREE_MIB`; every filesystem holding root, the run directory, `SPIRA_DWARF_BUILD_BASE`, a `SPIRA_HAND_TARGET_ROOTS` root, the store's data directory `SPIRA_DOLT_DATA` (empty: nothing extra) or a path in `SPIRA_DISK_WATCH_PATHS` (default the Nix store; one reading per device) free under `SPIRA_DISK_FLOOR_PCT` or filling fast enough to empty within `SPIRA_DISK_FILL_HOURS` (rate: the least-squares trend of free space over the samples carried from pass to pass, seeded after a start from `conditions/disk-fill.state`, plus the current reading, so a fall the window makes good is not a fill); io/memory
   PSI `full avg60` at `SPIRA_PSI_FULL_AVG60` for `SPIRA_PSI_SUSTAIN_SECS`; release trees over
   `SPIRA_RELEASES_KEEP` + `SPIRA_RELEASE_STORE_SLACK`.
-- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>`, `failed-runs.tally`.
+- The io condition does not stand while build writers explain the stall (`io_writers.rs`): since
+  the last pass, the gate, round, image-build, landing-pass and sccache-server units, the
+  round and CPU-quota gate scopes, and any unit hosting `cargo`, `rustc` or `rust-lld`, wrote at least 1 MiB and more than half of what
+  the host wrote (root cgroup `io.stat`). Stuck builds, another writer carrying the host, no
+  earlier pass within `SPIRA_PSI_SUSTAIN_SECS` or unreadable counters explain nothing. An
+  explained pass files nothing and restarts the sustain window; an incident already filed stays
+  open until pressure falls or the stall goes unexplained (`Reading::Holding`). Memory pressure
+  is never explained.
+- Writes: `$SPIRA_RUN/conditions/{filed,pending}/<probe>/<key>` and the state files
+  `failed-runs.tally`, `oom-restarts.state`, `content-drift.state`, `io-writers.state`,
+  `rowless.state` and `disk-fill.state`. A state file is written only when its bytes would
+  change. What moves every pass is held in `probes::Carry` by the process that runs the passes,
+  and a file only seeds it after a start: `io-writers.state` is written when the cgroup set
+  changes or a counter starts over, `rowless.state` when the last full sweep, the watermark or
+  the flagged beads change, and `disk-fill.state` at most hourly.
 - `host/pressure` (`pressure_topic.rs`, run by this pass and by the sentinel's in-process one):
   cpu PSI `some avg300` and io PSI `full avg300` against `SPIRA_PRESSURE_CPU_AVG300` and
   `SPIRA_PRESSURE_IO_AVG300`, published only when either changes side. The band the broker took
@@ -157,16 +170,15 @@ runs `cockpit/moot-sweep.sh --apply`.
 
 ## 6. Seams
 
-- **`main::lib_sh_dir` vs `main::spira_home` — two different questions, not one.**
+- **`process::lib_sh_dir` vs the located home — two different questions, not one.**
   `lib_sh_dir` is where lib.sh's CODE lives, found via `incident::which("lib.sh")` on
   `$PATH`. The bash always had lib.sh's functions by sourcing it relative to `$0`
   (`. "$(dirname "$0")/lib.sh"`) at the top of watchtower.sh, regardless of what
   `$SPIRA_HOME` was set to — a compiled binary has no `$0` directory to be relative to, so
-  this is the equivalent self-location. Every seam that needs lib.sh's code uses it:
-  `git::spira_landref`, `seams::repo_root`, `seams::pipeline_probe`. `spira_home` is
-  `$SPIRA_HOME` the environment variable (falling back to `lib_sh_dir` only when unset),
-  used only by `seams::timer_priority_and_suspended` — the bash reached world.sh/ctrl.sh
-  via a literal `"${SPIRA_HOME}/world.sh"`, genuinely `SPIRA_HOME`-driven, not `$0`-relative.
+  this is the equivalent self-location. `process::resolved_config` and `seams::registry`
+  (and so `git::spira_landref`) both read the located home (`$SPIRA_HOME`, else
+  `$SPIRA_RELEASE/spira`) and never `lib_sh_dir`; with no home named, `resolved_config`
+  says so and resolves nothing, and `seams::registry` refuses.
   Conflating the two was a real bug (sp-lnmbq): a caller that points `SPIRA_HOME` at a
   fixture directory holding data files but no lib.sh (an idle-while-ready
   fixture, which overrides `SPIRA_HOME` so `bulk_ready_by_rune`'s runes lookup reads its
@@ -174,12 +186,9 @@ runs `cockpit/moot-sweep.sh --apply`.
   seam fail closed with no error. `SPIRA_HOME` still reaches lib.sh's own functions
   correctly either way — it is inherited in the seam's subprocess environment, never
   passed as the sourcing path.
-- `incident::file` — spawns `bash $SPIRA_INCIDENT_SH file <title> -` with the same
-  `SPIRA_INCIDENT_*` env and body-on-stdin contract as every bash call site.
-- `seams::timer_priority_and_suspended` — one `bash -c` that sources `world.sh`
-  (`WORLD_LIB=1`) and `ctrl.sh` (`CTRL_LIB=1`) and prints `TIMER_PRIORITY` plus the
-  suspended-base list, NUL-separated. Fixed script, no interpolation — the base names come
-  back on stdout, never assembled into the script text.
+- `incident::alarm` / `incident::clear` — call the `incident` library's `alarm::raise` and
+  `alarm::clear_held` in the calling process, the `Finding`'s fields set on the intake's
+  loaded environment. A condition held across passes starts no program.
 - `czar_outcome::classify` is a pure function over `&[TriggerBead]` — no IO, table-tested
   against fixtures.
 - `throttle::decide`, `pr_stall::decide` are pure decision functions over already-gathered
@@ -199,5 +208,5 @@ fake systemctl).
 - **Not the collector.** `collect.sh`/`cockpit.sh` write `cockpit.env`; this only reads it.
 - **Not the yield meter.** `strand::yield_report` computes `YIELD_*` from the records
   `yield.sh record` writes and from `gate.log`; this only calls it.
-- **Not incident.sh's dedup.** That logic (lookback window, `SPIRA_FENRIR_EXEMPT`) lives in
-  incident.sh; this crate only calls it with the same `SPIRA_INCIDENT_*` env the bash used.
+- **Not the intake's dedup.** That logic (reminder interval, lookback window, the Fenrir
+  exemption) lives in the `incident` crate; this crate only hands it a `Finding`.

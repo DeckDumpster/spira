@@ -1,12 +1,12 @@
 //! The two entry points that touch the world: gathering a classification from the live
 //! store (or a saved TSV), `report`, and `check` with its mechanical fixes and escalations.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use inbox_rules::Sink;
+use spira_pub::report::Reporter;
 
 use crate::classify::{Facts, Partition, Store};
 use crate::config::Config;
@@ -27,6 +27,10 @@ pub struct Classified {
     pub rows: Vec<PartRow>,
     pub watching: Vec<String>,
     pub live: Vec<String>,
+    /// Whether this run looked for unrostered beads: where it did not, an absent row ends nothing.
+    pub unrostered_judged: bool,
+    /// This pass's one `scheduler status` reply; `None` when there was none.
+    pub scheduler: Option<String>,
 }
 
 /// Rows from a saved classifier TSV (`--from <f|->`), attributed to SPIRA_LABELS or `-`.
@@ -37,7 +41,7 @@ pub fn from_tsv(cfg: &Config, text: &str) -> Classified {
         .filter_map(Row::from_tsv)
         .map(|row| PartRow { part: part.clone(), row })
         .collect();
-    Classified { rows, watching: vec![part], live: Vec::new() }
+    Classified { rows, watching: vec![part], live: Vec::new(), unrostered_judged: false, scheduler: None }
 }
 
 fn world_state(run_dir: &std::path::Path) -> Option<&'static str> {
@@ -103,9 +107,9 @@ fn expired_wait_alone(r: &spira_store::lc_state::Row, now: i64) -> bool {
 pub const TASK_SILENT_S: u64 = 120;
 
 /// A row when `waiting` work is parked on `task` and it has not observed for `TASK_SILENT_S`.
-/// A host with no stamp at all has never run the task, which is silence too.
-fn task_silent(run_dir: &Path, task: &str, waiting: usize, what: &str) -> Option<PartRow> {
-    task_silent_past(run_dir, task, TASK_SILENT_S, waiting, what)
+/// A task the scheduler has no observe for, or a scheduler that gave no reply, is silent too.
+fn task_silent(pulse: &Pulse, task: &str, waiting: usize, what: &str) -> Option<PartRow> {
+    task_silent_past(pulse, task, TASK_SILENT_S, waiting, what)
 }
 
 /// The scheduler's own tick, `watch.transitions`, which runs whether or not work waits: silent
@@ -113,15 +117,21 @@ fn task_silent(run_dir: &Path, task: &str, waiting: usize, what: &str) -> Option
 pub const SCHEDULER_TASK: &str = "watch.transitions";
 pub const SCHEDULER_MISSED_TICKS: u64 = 3;
 
-fn scheduler_silent(run_dir: &Path, period_s: u64) -> Option<PartRow> {
-    task_silent_past(run_dir, SCHEDULER_TASK, period_s * SCHEDULER_MISSED_TICKS, 1, "lifecycle wait(s) unwatched")
+fn scheduler_silent(pulse: &Pulse, period_s: u64) -> Option<PartRow> {
+    task_silent_past(pulse, SCHEDULER_TASK, period_s * SCHEDULER_MISSED_TICKS, 1, "lifecycle wait(s) unwatched")
 }
 
-fn task_silent_past(run_dir: &Path, task: &str, silent_s: u64, waiting: usize, what: &str) -> Option<PartRow> {
+/// One pass's `scheduler status` reply, `None` when there was none, and when it is judged.
+struct Pulse<'a> {
+    status: Option<&'a str>,
+    now_ms: u64,
+}
+
+fn task_silent_past(pulse: &Pulse, task: &str, silent_s: u64, waiting: usize, what: &str) -> Option<PartRow> {
     if waiting == 0 {
         return None;
     }
-    let quiet = spira_config::ticked::quiet_secs(run_dir, task);
+    let quiet = pulse.status.and_then(|s| spira_config::ticked::quiet_secs(s, task, pulse.now_ms));
     if quiet.is_some_and(|s| s <= silent_s) {
         return None;
     }
@@ -162,12 +172,11 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         .collect();
     if parts.is_empty() {
         warn("WARN no persona in the runes declares a partition — no work is being watched for strands");
-        return Ok(Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new() });
+        return Ok(Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: spira_config::ticked::status().ok() });
     }
 
     let store = Store::new(probe::load_store(&spira_store::lc_call::LcClient::configured()?)?);
     let now = timefmt::now();
-    let log_text = cfg.sentinel_log().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
     let run_dir = cfg.run.clone().ok_or("SPIRA_RUN is unknown (not in the environment, no [spira].run)")?;
     let live = probe::live_units(cfg)?;
     let total_live = live.len() as u32;
@@ -175,10 +184,12 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
     let throttle = probe::throttle(cfg);
     let uncalled = probe::scheduler_uncalled();
 
+    let mut lc_read = true;
     let lc_rows = match spira_store::lc_state::list_live() {
         Ok(rows) => rows,
         Err(e) => {
             warn(&format!("WARN the lifecycle rows could not be read ({e}) — no bead is counted as moving by WORKING, parked or poisoned"));
+            lc_read = false;
             Vec::new()
         }
     };
@@ -208,7 +219,6 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             capacity_paused: capacity.clone(),
             pool_paused: cfg.max_dwarves == Some(0),
             world: world_state(&run_dir),
-            pass_truncated: probe::pass_truncated(&log_text, &runes),
             throttle: throttle.clone(),
             scheduler_reason: Some(probe::scheduler_reason(&uncalled, &runes)),
         };
@@ -227,9 +237,12 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         rows.extend(p.classify().into_iter().map(|row| PartRow { part: labels.clone(), row }));
     }
     let certified = lc_rows.iter().filter(|r| r.state == "CERTIFIED" && !r.terminal()).count();
-    rows.extend(task_silent(&run_dir, "gate.worker", ungated.len(), "SUBMITTED bead(s) ungated"));
-    rows.extend(task_silent(&run_dir, "batcher.local", certified, "CERTIFIED bead(s) waiting for a round"));
-    rows.extend(scheduler_silent(&run_dir, spira_config::process::cfg_parse("SPIRA_TRANSITIONS_PERIOD")?));
+    let status = spira_config::ticked::status().ok();
+    let pulse = Pulse { status: status.as_deref(), now_ms: timefmt::now().max(0) as u64 * 1000 };
+    rows.extend(task_silent(&pulse, "gate.worker", ungated.len(), "SUBMITTED bead(s) ungated"));
+    rows.extend(task_silent(&pulse, "batcher.local", certified, "CERTIFIED bead(s) waiting for a round"));
+    rows.extend(scheduler_silent(&pulse, spira_config::process::cfg_parse("SPIRA_TRANSITIONS_PERIOD")?));
+    let mut unrostered_judged = false;
     if cfg.labels.is_none() {
         let claimable: std::collections::HashSet<String> = lc_rows
             .iter()
@@ -237,15 +250,18 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             .map(|r| r.bead_id.clone())
             .collect();
         match crate::unrostered::personas(cfg) {
-            Ok(ps) => rows.extend(
-                crate::unrostered::rows(&claimable, &store, &ps, &cfg.shared_exclude())
-                    .into_iter()
-                    .map(|row| PartRow { part: crate::unrostered::PART.to_string(), row }),
-            ),
+            Ok(ps) => {
+                unrostered_judged = lc_read;
+                rows.extend(
+                    crate::unrostered::rows(&claimable, &store, &ps, &cfg.shared_exclude())
+                        .into_iter()
+                        .map(|row| PartRow { part: crate::unrostered::PART.to_string(), row }),
+                )
+            }
             Err(e) => warn(&format!("WARN the persona runes could not be read ({e}) — unrostered READY beads are not checked")),
         }
     }
-    Ok(Classified { rows, watching, live })
+    Ok(Classified { rows, watching, live, unrostered_judged, scheduler: status })
 }
 
 // ------------------------------------------------------------------------------------------
@@ -357,7 +373,7 @@ pub fn render_json(live: &[String], age: i64, rows: &[AgedRow]) -> String {
 pub fn report(cfg: &Config, c: &Classified, json: bool) {
     let st = cfg.state_path().map(|p| state::load(&p)).unwrap_or_default();
     let (aged, _) = state::apply(&st, &c.rows, timefmt::now());
-    let age = probe::last_pass_age(cfg);
+    let age = probe::last_pass_age(c.scheduler.as_deref(), timefmt::now().max(0) as u64 * 1000);
     if json {
         print!("{}", render_json(&c.live, age, &aged));
     } else {
@@ -377,6 +393,8 @@ pub enum Step {
     DryRun,
     Act,
     Escalate { detail: String },
+    /// An escalated condition that stands: its retained value is said again.
+    Hold { detail: String },
 }
 
 pub fn decide(r: &AgedRow, dry: bool, strand_grace: i64) -> Step {
@@ -390,7 +408,7 @@ pub fn decide(r: &AgedRow, dry: bool, strand_grace: i64) -> Step {
         return Step::Act;
     }
     if r.escalated != 0 {
-        return Step::Skip;
+        return if r.part == crate::unrostered::PART { Step::Hold { detail: r.row.detail.clone() } } else { Step::Skip };
     }
     if r.row.disp == Disposition::Act {
         return Step::Escalate {
@@ -404,17 +422,18 @@ pub fn decide(r: &AgedRow, dry: bool, strand_grace: i64) -> Step {
 }
 
 pub fn check(cfg: &Config, c: Classified, dry: bool) -> i32 {
-    check_into(cfg, &spira_store::lc_call::LcClient::configured(), &Sink::configured("strand"), c, dry)
+    check_into(cfg, &spira_store::lc_call::LcClient::configured(), &Reporter::new("strand"), c, dry)
 }
 
-/// [`check`] over a given store door and Concierge inbox.
-pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, inbox: &Result<Sink, String>, c: Classified, dry: bool) -> i32 {
-    check_raising(cfg, door, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, inbox, part, kind, id, detail, action))
+/// [`check`] over a given store door and reporter.
+pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool) -> i32 {
+    check_raising(cfg, door, reporter, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, reporter, part, kind, id, detail, action))
 }
 
-type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) + 'a;
+/// `false` is an escalation that reached no one: the episode stays unescalated for the next pass.
+type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) -> bool + 'a;
 
-fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, c: Classified, dry: bool, raise: &mut Raise) -> i32 {
+fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool, raise: &mut Raise) -> i32 {
     let Some(state_path) = cfg.state_path() else {
         warn("FATAL SPIRA_RUN is unknown — cannot keep episode state");
         return 2;
@@ -434,15 +453,28 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
     let now = timefmt::now();
     let st = state::load(&state_path);
     let (aged, mut keep) = state::apply(&st, &c.rows, now);
+    if !c.unrostered_judged {
+        let unrostered = format!("{}:", crate::unrostered::PART);
+        for (key, entry) in st.iter().filter(|(k, _)| k.starts_with(&unrostered)) {
+            keep.entry(key.clone()).or_insert(*entry);
+        }
+    }
     if !dry {
         if let Err(e) = state::save(&state_path, &keep) {
             warn(&format!("check: cannot write {}: {e}", state_path.display()));
+        }
+        clear_ended_alarms(&state_path, reporter, &keep);
+        if !c.unrostered_judged {
+            repeat_alarms(&state_path, reporter, &keep);
         }
     }
     let mut handled = 0;
     for r in &aged {
         match decide(r, dry, cfg.strand_grace) {
             Step::Skip => continue,
+            Step::Hold { detail } => {
+                raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action);
+            }
             Step::DryRun => {
                 log(&format!(
                     "would {} {} {} in [{}] ({}s, acted={} escalated={}): {}",
@@ -475,7 +507,9 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
                         warn(&format!("check: [{}] lane liveness unreadable at raise time — escalating on the classification", r.part));
                     }
                 }
-                raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action);
+                if !raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action) {
+                    continue;
+                }
                 mark(&state_path, &mut keep, &r.part, &r.row, Mark::Escalated);
                 println!("STRANDED {} {} — {}", r.row.kind, r.row.id, detail);
                 handled += 1;
@@ -510,87 +544,28 @@ fn mark(path: &Path, st: &mut state::State, part: &str, row: &Row, what: Mark) {
     }
 }
 
-/// lib.sh `spira_event`: one line in `$SPIRA_RUN/events.log`, with a per-key cooldown kept in
-/// `$SPIRA_RUN/events/<key>` ("<last> <suppressed>"). `bead::event::emit`
-/// (`bead/src/event.rs`, sp-ogu8x, wave 4.24, family Z) is the same algorithm's owning-crate
-/// home now, but THIS copy is not delegated to it: `bead` depends on `strand` already (for
-/// `strand::probe::dwarf_alive`), and a `strand` -> `bead` dependency the other way would be a
-/// cycle Cargo refuses to build. See `bead/DESIGN.md` "event" — "strand's own duplicate" for
-/// the full account and the follow-up this leaves (break the cycle with a third, lower crate
-/// before actually collapsing this copy).
-///
-/// One behavioural fix carried here independently of that consolidation: the LOGGED
-/// timestamp is the real wall clock (`wall_clock_now`), not `timefmt::now()` (which honours
-/// `$SPIRA_NOW`) — matching the bash's own fresh `date -u` call, which never read
-/// `$SPIRA_NOW` either. The cooldown *decision* and the cooldown file still use the
-/// (possibly injected) `now` the caller passes, exactly as the bash's own `now` variable did.
-pub fn spira_event(cfg: &Config, kind: &str, target: &str, title: &str, detail: &str) {
-    let Some(run_dir) = cfg.run.as_ref() else { return };
-    let dir = run_dir.join("events");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let target = if target == "-" { "" } else { target };
-    let key: String = format!("{kind}@{}", if target.is_empty() { "plan" } else { target })
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-') { c } else { '_' })
-        .collect();
-    let now = timefmt::now();
-    let cooldown = cfg.event_cooldown;
-    // Prune cooldown files well past their window — real wall-clock age, not `now`.
-    let max_age = std::time::Duration::from_secs((((cooldown * 2) / 60 + 1) * 60).max(60) as u64);
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let old = e
-                .metadata()
-                .ok()
-                .filter(|m| m.is_file())
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|el| el > max_age);
-            if old {
-                let _ = fs::remove_file(e.path());
-            }
-        }
-    }
-    let f = dir.join(&key);
-    let (last, supp) = fs::read_to_string(&f)
-        .ok()
-        .map(|s| {
-            let mut it = s.split_whitespace();
-            (
-                it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0),
-                it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0),
-            )
-        })
-        .unwrap_or((0, 0));
-    if last > 0 && now - last < cooldown {
-        let _ = fs::write(&f, format!("{} {}\n", last, supp + 1));
-        return;
-    }
-    let mut title = title.to_string();
-    if supp > 0 {
-        title.push_str(&format!(" (+{supp} more since {})", timefmt::utc_hhmm(last)));
-    }
-    let _ = fs::write(&f, format!("{now} 0\n"));
-    let mut line = format!(
-        "{}\tkind: {}\ttarget: {}\t{}",
-        timefmt::utc_stamp(wall_clock_now()),
-        kind,
-        if target.is_empty() { "-" } else { target },
-        title
-    );
+/// The sentinel-pass incident writer: one line in `$SPIRA_RUN/events.log`. No cooldown, because
+/// the pass asks once per finding (sp-xn852m) and one here could only drop lines;
+/// `bead::event::emit` stays the cooled-down writer. `Err` lets the pass ask again.
+pub fn spira_event(cfg: &Config, kind: &str, target: &str, title: &str, detail: &str) -> Result<(), String> {
+    let Some(run_dir) = cfg.run.as_ref() else { return Err("cannot write $SPIRA_RUN/events.log: SPIRA_RUN is empty".into()) };
+    let target = if target.is_empty() { "-" } else { target };
+    let mut line = format!("{}\tkind: {kind}\ttarget: {target}\t{title}", timefmt::utc_stamp(wall_clock_now()));
     if !detail.is_empty() {
         line.push('\t');
         line.push_str(detail);
     }
     line.push('\n');
-    if let Ok(mut fh) = fs::OpenOptions::new().create(true).append(true).open(run_dir.join("events.log")) {
-        let _ = fh.write_all(line.as_bytes());
-    }
+    let path = run_dir.join("events.log");
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut fh| fh.write_all(line.as_bytes()))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// The real wall clock, never `$SPIRA_NOW` — see `spira_event`'s doc comment.
+/// The real wall clock, never `$SPIRA_NOW`: a logged line says when it was really written.
 fn wall_clock_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -651,20 +626,22 @@ pub fn bead_context(bead: Option<&crate::model::Bead>, id: &str, now: i64) -> St
 }
 
 pub fn escalation_body(title: &str, action: &str, why: &str, ctx: &str) -> String {
-    format!("## Note\n{title}\n\nAction: {action}\n\n{why}\n\n{ctx}\n")
+    format!("## Alert\n{title}\n\nAction: {action}\n\n{why}\n\n{ctx}\n")
 }
 
-/// A stranded-work alert is about the very mailboxes a dead reader leaves unread; it is a note
-/// to the operator with the bypass, since an unclassed question is rerouted to the concierge.
+/// A stranded-work alert is about the very mailboxes a dead reader leaves unread; it is an alert
+/// to the operator with the bypass, without which it is rerouted to the concierge.
 pub fn operator_send_args<'a>(title: &'a str, condition: &'a str) -> Vec<&'a str> {
-    vec!["send", "operator", "--from", "Strand check <strand@spira>", "--subject", title, "--kind", "note", "--condition", condition]
+    vec!["send", "operator", "--from", "Strand check <strand@spira>", "--subject", title, "--kind", "alert", "--condition", condition]
 }
 
 /// The `X-Spira-Condition` of a stranded-work alarm: the owner `mail tidy` asks, and the episode
 /// key in `strands.json`.
 pub fn condition_key(part: &str, kind: &str, id: &str) -> String {
-    format!("strand:{}", state::key(part, kind, id))
+    format!("{CONDITION_PREFIX}{}", state::key(part, kind, id))
 }
+
+const CONDITION_PREFIX: &str = "strand:";
 
 /// `strand condition <part:kind:id>`: exit [`CONDITION_ENDED`] once the episode is gone from the
 /// state, 0 while it stands, 1 when that cannot be told.
@@ -679,40 +656,104 @@ pub fn condition_exit(cfg: &Config, episode: &str) -> i32 {
 
 pub const OPERATOR_CONSIDERED: (&str, &str) = ("SPIRA_MAIL_OPERATOR_CONSIDERED", "strand-check alerts the operator about stranded work whoever reads the concierge");
 
-fn tail_lines(path: Option<&Path>, n: usize) -> String {
-    match path.and_then(|p| fs::read(p).ok()) {
-        Some(b) => {
-            let text = String::from_utf8_lossy(&b);
-            let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(n)..].join("\n")
-        }
-        None => "(sentinel log unreadable)".into(),
+fn report_line(title: &str, detail: &str, action: &str) -> String {
+    format!("[strand] {title}: {detail} — {action}").replace('\n', " ")
+}
+
+const ALARMS_FILE: &str = "strand-alarms";
+
+/// The episodes whose alarm may be on the broker, each with its line: listed before it is first
+/// published and unlisted once the broker has taken its clear. Kept apart from the episode state,
+/// which forgets an episode the moment it ends.
+type Alarms = BTreeMap<String, String>;
+
+/// A list that cannot be parsed is an error, never an empty one: an empty one owes no clear.
+fn load_alarms(state_path: &Path) -> std::io::Result<Alarms> {
+    match fs::read_to_string(state_path.with_file_name(ALARMS_FILE)) {
+        Ok(text) => serde_json::from_str(&text).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Alarms::new()),
+        Err(e) => Err(e),
     }
 }
 
-fn inbox_line(title: &str, detail: &str, action: &str) -> String {
-    format!("[strand] {title}: {detail} — {action}")
+fn save_alarms(state_path: &Path, alarms: &Alarms) -> std::io::Result<()> {
+    let body = serde_json::to_string(alarms).map_err(std::io::Error::other)?;
+    state::replace(&state_path.with_file_name(ALARMS_FILE), &body)
 }
 
-fn escalate_to_inbox(inbox: &Result<Sink, String>, title: &str, detail: &str, action: &str) {
-    let sink = match inbox {
-        Ok(sink) => sink,
-        Err(e) => {
-            warn(&format!("check: the concierge inbox cannot be written ({e}) — the unrostered row reached no one"));
-            return;
+fn alarm_topic(episode: &str) -> String {
+    format!("alarm/strand/{}", spira_pub::segment(&format!("{CONDITION_PREFIX}{episode}")))
+}
+
+/// Raises, or says again, the retained alarm of the episode `key`. `false` is one the broker did
+/// not take.
+fn hold_alarm(state_path: &Path, reporter: &Reporter, key: &str, line: &str) -> bool {
+    let listed = load_alarms(state_path).and_then(|mut alarms| if alarms.insert(key.to_string(), line.to_string()).as_deref() == Some(line) { Ok(()) } else { save_alarms(state_path, &alarms) });
+    if let Err(e) = listed {
+        warn(&format!("check: {key} not raised: its alarm cannot be listed, so it could never be cleared: {e}"));
+        return false;
+    }
+    let since = state::load(state_path).get(key).map_or_else(timefmt::now, |e| e.first);
+    publish_alarm(reporter, key, line, since)
+}
+
+fn publish_alarm(reporter: &Reporter, key: &str, line: &str, since: i64) -> bool {
+    let value = serde_json::json!({ "text": line, "since": since, "at": since });
+    let sent = reporter.retain(&alarm_topic(key), Some(&value));
+    if let Err(e) = &sent {
+        warn(&format!("check: the unrostered row reached no one: {e}"));
+    }
+    sent.is_ok()
+}
+
+/// A pass that did not look for unrostered beads has no row to say a standing alarm from, so it
+/// says each listed one again in the words it was listed with.
+fn repeat_alarms(state_path: &Path, reporter: &Reporter, standing: &state::State) {
+    match load_alarms(state_path) {
+        Ok(alarms) => {
+            for (key, line) in &alarms {
+                if let Some(e) = standing.get(key) {
+                    publish_alarm(reporter, key, line, e.first);
+                }
+            }
         }
+        Err(e) => warn(&format!("check: the listed alarms cannot be read, so none is said again: {e}")),
+    }
+}
+
+/// Clears the alarm of every listed episode `standing` no longer holds. A refused clear stays
+/// listed for the next pass.
+fn clear_ended_alarms(state_path: &Path, reporter: &Reporter, standing: &state::State) {
+    let mut alarms = match load_alarms(state_path) {
+        Ok(alarms) => alarms,
+        Err(e) => return warn(&format!("check: the listed alarms cannot be read, so none is cleared: {e}")),
     };
-    let line = format!("{} {}", timefmt::utc_stamp(timefmt::now()), inbox_line(title, detail, action).replace('\n', " "));
-    if let Err(e) = sink.record(&line) {
-        warn(&format!("check: the concierge inbox: {e}"));
+    let listed = alarms.len();
+    alarms.retain(|key, _| {
+        standing.contains_key(key) || reporter.retain(&alarm_topic(key), None).inspect_err(|e| warn(&format!("check: the alarm of ended {key} not cleared: {e}"))).is_err()
+    });
+    if alarms.len() != listed {
+        if let Err(e) = save_alarms(state_path, &alarms) {
+            warn(&format!("check: cannot write {ALARMS_FILE}: {e}"));
+        }
     }
 }
 
-fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, id: &str, detail: &str, action: &str) {
+/// What a `check` pass over `c` has to do, one `<part>\t<kind>\t<id>\t<detail>` each: every row
+/// it would act on or escalate, and every ended episode whose alarm it has yet to clear. The
+/// scheduler runs no pass when this is empty, and only a pass clears an alarm.
+pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
+    let standing: HashSet<String> = c.rows.iter().map(|r| state::key(&r.part, &r.row.kind, &r.row.id)).collect();
+    let listed = cfg.state_path().and_then(|p| load_alarms(&p).ok()).unwrap_or_default();
+    let ended = listed.keys().filter(|k| c.unrostered_judged && !standing.contains(*k)).map(|k| format!("{}\talarm\t{k}\tended: its alarm is to be cleared", crate::unrostered::PART));
+    c.rows.iter().filter(|r| r.row.disp != Disposition::Info).map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail)).chain(ended).collect()
+}
+
+fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
     let title = title_for(part, kind, id);
     if part == crate::unrostered::PART {
-        escalate_to_inbox(inbox, &title, detail, action);
-        return;
+        let Some(state_path) = cfg.state_path() else { return false };
+        return hold_alarm(&state_path, reporter, &state::key(part, kind, id), &report_line(&title, detail, action));
     }
     let bead = if id.is_empty() || id == "-" { None } else { match spira_store::lc_call::LcClient::configured() {
             Ok(lc) => probe::show(&lc, id),
@@ -722,10 +763,9 @@ fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, 
             }
         } };
     let ctx = format!(
-        "{}\n\nWHY THIS IS ESCALATED\n{}\n\nSENTINEL STATE\n{}",
+        "{}\n\nWHY THIS IS ESCALATED\n{}",
         bead_context(bead.as_ref(), id, timefmt::now()),
-        detail,
-        tail_lines(cfg.sentinel_log().as_deref(), 12)
+        detail
     );
     let why = if kind == "reclaim-ceiling" {
         format!("{detail} — the bead is still claimable and nothing below it is blocked")
@@ -741,6 +781,7 @@ fn escalate(cfg: &Config, inbox: &Result<Sink, String>, part: &str, kind: &str, 
         Some(body.as_bytes()),
         &[OPERATOR_CONSIDERED],
     );
+    true
 }
 
 #[cfg(test)]
@@ -748,7 +789,14 @@ mod tests {
     use super::*;
     use crate::model::Row;
 
-    #[test_id(tn4crgz)]
+    #[test_id(t9q8yye)]
+    #[test]
+    fn an_incident_line_with_no_run_directory_is_an_error() {
+        let said = spira_event(&Config::test_fixture(), "queue.starved", "-", "held", "");
+        assert!(said.as_ref().is_err_and(|e| e.contains("events.log")), "{said:?}");
+    }
+
+    #[test_id(tclhklv)]
     #[test]
     fn an_unrostered_row_escalates_inside_the_grace_and_a_stuck_row_does_not() {
         let mut r = aged("unrostered", Disposition::Escalate, 0, 0, 0);
@@ -756,14 +804,53 @@ mod tests {
         r.part = crate::unrostered::PART.into();
         assert_eq!(decide(&r, false, 900), Step::Escalate { detail: "d".into() });
         r.escalated = 5;
-        assert_eq!(decide(&r, false, 900), Step::Skip, "once");
+        assert_eq!(decide(&r, false, 900), Step::Hold { detail: "d".into() }, "escalated once, held while it stands");
     }
 
     #[test_id(t576zgl)]
     #[test]
-    fn the_inbox_line_names_the_row_and_its_action() {
-        let l = inbox_line("Spira: sp-x is stranded (unrostered)", "no persona", "roster it");
+    fn the_report_line_names_the_row_and_its_action() {
+        let l = report_line("Spira: sp-x is stranded (unrostered)", "no persona", "roster it");
         assert!(l.contains("sp-x") && l.contains("no persona") && l.contains("roster it"), "{l}");
+    }
+
+    fn no_bus() -> Reporter {
+        Reporter { bus: spira_pub::report::Bus::Off, name: "strand".into() }
+    }
+
+    #[test_id(tgin0n0)]
+    #[test]
+    fn an_ended_alarm_still_to_be_cleared_is_work_for_a_pass_with_nothing_stranded() {
+        let run = testkit::TempDir::new("strand-check-ended");
+        let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
+        let quiet = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None };
+        assert!(observed(&cfg, &quiet).is_empty());
+        std::fs::write(run.join(ALARMS_FILE), r#"{"unrostered:unrostered:sp-x":"the line"}"#).unwrap();
+        let said = observed(&cfg, &quiet);
+        assert!(said.len() == 1 && said[0].contains("sp-x"), "{said:?}");
+        assert!(observed(&cfg, &Classified { unrostered_judged: false, ..quiet }).is_empty(), "a run that did not look ends nothing");
+    }
+
+    #[test_id(tc62wj0)]
+    #[test]
+    fn the_alarm_list_is_replaced_whole_never_rewritten_in_place() {
+        let run = testkit::TempDir::new("strand-check-atomic");
+        let state_path = run.join("strands.json");
+        save_alarms(&state_path, &Alarms::from([("a".to_string(), "first".to_string())])).unwrap();
+        // A second name for the old file shows whether the next save wrote over it.
+        std::fs::hard_link(run.join(ALARMS_FILE), run.join("before")).unwrap();
+        let old = std::fs::read_to_string(run.join("before")).unwrap();
+        save_alarms(&state_path, &Alarms::from([("b".to_string(), "second".to_string())])).unwrap();
+        assert_eq!(std::fs::read_to_string(run.join("before")).unwrap(), old);
+        assert_eq!(load_alarms(&state_path).unwrap().into_keys().collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test_id(tf9btt0)]
+    #[test]
+    fn rows_from_a_saved_tsv_did_not_look_for_unrostered_beads() {
+        let c = from_tsv(&Config::test_fixture(), "stuck\tsp-x\tescalate\td\ta\n");
+        assert_eq!(c.rows.len(), 1, "positive control: the row was read");
+        assert!(!c.unrostered_judged);
     }
 
     fn no_door() -> Result<spira_store::lc_call::LcClient, String> {
@@ -779,7 +866,7 @@ mod tests {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stale-blocked", "sp-x", Disposition::Act, "d".into(), "a".into()) }];
         let door = std::sync::Arc::new(Content::new(vec![]));
-        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), Classified { rows, watching: Vec::new(), live: Vec::new() }, false, &mut |_, _, _, _, _| {});
+        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None }, false, &mut |_, _, _, _, _| true);
         assert_eq!(rc, 0);
         assert_eq!(door.requests(), vec![vec!["content".to_string(), "recompute-blocked".to_string()]]);
     }
@@ -787,7 +874,7 @@ mod tests {
     fn escalating_fixture(run: &Path, disp: Disposition) -> (Config, Classified) {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stuck", "sp-x", disp, "d".into(), "a".into()) }];
-        (cfg, Classified { rows, watching: Vec::new(), live: Vec::new() })
+        (cfg, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None })
     }
 
     // covers: UC-ops-detection-remediation-21
@@ -798,18 +885,19 @@ mod tests {
         let (cfg, c) = escalating_fixture(&run, Disposition::Escalate);
         let mut raised = 0;
         let mut inner_rc = None;
-        let rc = check_raising(&cfg, &no_door(), c, false, &mut |_, _, _, _, _| {
+        let rc = check_raising(&cfg, &no_door(), &no_bus(), c, false, &mut |_, _, _, _, _| {
             raised += 1;
             // The first runner is inside its critical section, holding the lock, right now.
             let (cfg2, c2) = escalating_fixture(&run, Disposition::Escalate);
-            inner_rc = Some(check_raising(&cfg2, &no_door(), c2, false, &mut |_, _, _, _, _| panic!("a declined runner raised an escalation")));
+            inner_rc = Some(check_raising(&cfg2, &no_door(), &no_bus(), c2, false, &mut |_, _, _, _, _| panic!("a declined runner raised an escalation")));
+            true
         });
         assert_eq!(rc, 0);
         assert_eq!(inner_rc, Some(0), "the second runner declines cleanly");
         assert_eq!(raised, 1);
 
         let (cfg3, c3) = escalating_fixture(&run, Disposition::Escalate);
-        let rc = check_raising(&cfg3, &no_door(), c3, false, &mut |_, _, _, _, _| panic!("the same episode escalated again"));
+        let rc = check_raising(&cfg3, &no_door(), &no_bus(), c3, false, &mut |_, _, _, _, _| panic!("the same episode escalated again"));
         assert_eq!(rc, 0, "a later runner finds the episode already escalated");
     }
 
@@ -819,7 +907,7 @@ mod tests {
     fn an_info_row_never_raises_an_escalation() {
         let run = testkit::TempDir::new("strand-check-info");
         let (cfg, c) = escalating_fixture(&run, Disposition::Info);
-        let rc = check_raising(&cfg, &no_door(), c, false, &mut |_, _, _, _, _| panic!("an info row reached the escalation path"));
+        let rc = check_raising(&cfg, &no_door(), &no_bus(), c, false, &mut |_, _, _, _, _| panic!("an info row reached the escalation path"));
         assert_eq!(rc, 0);
     }
 
@@ -835,15 +923,15 @@ mod tests {
 
     #[test_id(twmcflu)]
     #[test]
-    fn a_stranded_alert_is_a_note_to_the_operator_with_the_bypass_and_no_question() {
+    fn a_stranded_alert_is_an_alert_to_the_operator_with_the_bypass_and_no_question() {
         let a = operator_send_args("t", "strand:p:k:i");
         assert_eq!(a[1], "operator");
-        assert!(a.windows(2).any(|w| w == ["--kind", "note"]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--kind", "alert"]), "{a:?}");
         assert!(!a.contains(&"--default") && !a.contains(&"question"), "{a:?}");
         assert!(a.windows(2).any(|w| w == ["--condition", "strand:p:k:i"]), "{a:?}");
         assert_eq!(OPERATOR_CONSIDERED.0, "SPIRA_MAIL_OPERATOR_CONSIDERED");
         let b = escalation_body("T", "do x", "why", "ctx");
-        assert!(b.starts_with("## Note\n") && b.contains("do x"), "{b}");
+        assert!(b.starts_with("## Alert\n") && b.contains("do x"), "{b}");
     }
 
     #[test_id(txfb4en)]
@@ -979,35 +1067,37 @@ mod ungated_submitted_tests {
         assert_eq!(ungated_submitted(&run, &rows, &Default::default(), now).len(), 2, "an ended backoff is a stranding again");
     }
 
-    #[test_id(tx1f0ud)]
+    const NOW_MS: u64 = 10_000_000;
+
+    fn observed_ago(task: &str, secs: u64) -> String {
+        serde_json::json!({ "at": NOW_MS, "tasks": [{ "name": task, "observed_at": NOW_MS - secs * 1000 }] }).to_string()
+    }
+
+    fn pulse(status: Option<&str>) -> Pulse<'_> {
+        Pulse { status, now_ms: NOW_MS }
+    }
+
+    #[test_id(t351c7y)]
     #[test]
-    fn work_waiting_on_a_task_that_has_not_ticked_is_reported_and_a_fresh_tick_is_not() {
-        let run = testkit::TempDir::new("strand-task-silent");
+    fn work_waiting_on_a_task_the_scheduler_has_not_seen_observe_lately_is_reported_and_a_fresh_one_is_not() {
         for task in ["gate.worker", "batcher.local"] {
-            assert!(task_silent(&run, task, 0, "waiting").is_none(), "no work waiting, nothing to report");
-            let silent = task_silent(&run, task, 1, "waiting").expect("never ticked");
+            let never = serde_json::json!({ "at": NOW_MS, "tasks": [{ "name": task, "observed_at": null }] }).to_string();
+            assert!(task_silent(&pulse(Some(&never)), task, 0, "waiting").is_none(), "no work waiting, nothing to report");
+            let silent = task_silent(&pulse(Some(&never)), task, 1, "waiting").expect("never observed");
             assert_eq!(silent.row.kind, format!("{}-silent", task.replace('.', "-")));
-            spira_config::ticked::stamp(&run, task);
-            assert!(task_silent(&run, task, 1, "waiting").is_none(), "ticked just now");
-            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(TASK_SILENT_S + 60);
-            fs::File::options().write(true).open(spira_config::ticked::path(&run, task)).unwrap().set_modified(old).unwrap();
-            assert!(task_silent(&run, task, 1, "waiting").is_some(), "ticked over two minutes ago");
+            assert!(task_silent(&pulse(Some(&observed_ago(task, 0))), task, 1, "waiting").is_none(), "observed just now");
+            assert!(task_silent(&pulse(Some(&observed_ago(task, TASK_SILENT_S + 60))), task, 1, "waiting").is_some(), "observed over two minutes ago");
+            assert!(task_silent(&pulse(None), task, 1, "waiting").is_some(), "no scheduler to ask");
         }
     }
 
-    #[test_id(tupi8yf)]
+    #[test_id(t72ply8)]
     #[test]
-    fn a_scheduler_whose_transitions_tick_went_stale_is_reported_whether_or_not_work_waits() {
-        let run = testkit::TempDir::new("strand-scheduler-silent");
-        let silent = scheduler_silent(&run, 300).expect("never ticked");
-        assert_eq!(silent.row.kind, "watch-transitions-silent");
-        spira_config::ticked::stamp(&run, SCHEDULER_TASK);
-        assert!(scheduler_silent(&run, 300).is_none(), "ticked just now");
-        let late = std::time::SystemTime::now() - std::time::Duration::from_secs(300 * SCHEDULER_MISSED_TICKS - 60);
-        fs::File::options().write(true).open(spira_config::ticked::path(&run, SCHEDULER_TASK)).unwrap().set_modified(late).unwrap();
-        assert!(scheduler_silent(&run, 300).is_none(), "two periods late is not yet three missed ticks");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(300 * SCHEDULER_MISSED_TICKS + 60);
-        fs::File::options().write(true).open(spira_config::ticked::path(&run, SCHEDULER_TASK)).unwrap().set_modified(old).unwrap();
-        assert!(scheduler_silent(&run, 300).is_some(), "three periods without a tick");
+    fn a_scheduler_whose_transitions_observe_went_stale_or_that_does_not_answer_is_reported_whether_or_not_work_waits() {
+        let judged = |reply: Option<&str>| scheduler_silent(&pulse(reply), 300);
+        assert_eq!(judged(None).expect("no scheduler to ask").row.kind, "watch-transitions-silent");
+        assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 0))).is_none(), "observed just now");
+        assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 300 * SCHEDULER_MISSED_TICKS - 60))).is_none(), "two periods late is not yet three missed ticks");
+        assert!(judged(Some(&observed_ago(SCHEDULER_TASK, 300 * SCHEDULER_MISSED_TICKS + 60))).is_some(), "three periods without a tick");
     }
 }

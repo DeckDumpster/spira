@@ -18,6 +18,7 @@ pub enum R {
     StoreNotRunning,
     SubmitNoTip,
     SubmitTipArg,
+    SubmitImageRebuild,
     StatuteUsage,
     StatuteStdin,
     StatuteConfig,
@@ -44,15 +45,16 @@ pub enum R {
     ChecksConfig,
     ChecksBuild,
     SubmitScratch,
+    SubmitReads,
 }
 
 impl R {
     pub const ALL: &'static [R] = &[
         R::UnknownVerb, R::ReservedFlag, R::NotBound, R::ForeignBead, R::ForFlag, R::TwoBodies, R::BodyRead, R::NoBinding, R::SocketUnreachable, R::StoreNotRunning, R::SubmitNoTip,
-        R::SubmitTipArg, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
+        R::SubmitTipArg, R::SubmitImageRebuild, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
         R::StatuteNoteNotRecorded, R::CratesGit, R::CratesCargo, R::CratesSelect, R::HelpUsage, R::HelpUnknown, R::LawUsage, R::LawNotFound,
         R::ReviewArgs, R::ReviewShow, R::ReviewGit, R::ReviewConfig, R::ReviewAgentUnset, R::ReviewTimedOut, R::ReviewFailed,
-        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::SubmitScratch,
+        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::SubmitScratch, R::SubmitReads,
     ];
 }
 
@@ -129,6 +131,7 @@ pub const GENERAL: Entry = Entry {
     args: &[],
     checks: &[
         "the verb is one `work` serves",
+        "`--help` or `-h` anywhere in the arguments prints the verb's entry and does nothing else",
         "no argument is `--actor` or `--stdin`: the client sends those itself",
         "a bound verb runs only inside a bead's environment and names no bead but the bound one",
         "at most one body (`--body-file`, `--reason-file`, `--why`, or a lone `-`) per request",
@@ -187,14 +190,14 @@ pub static ENTRIES: &[Entry] = &[
         checks: &["the citation rule is the one `work submit` and the gate apply"],
         refusals: &[],
     },
-    lane("ask", "Posts an ask to the operator's mailbox.", "A decision outside your bead needs a human; always give a default and a class basis.", &["--subject <q>", "--kind question", "--class <permissions|policy|destructive|design>", "--default <what you would do>", "--body-file -"]),
+    lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -"]),
     Entry {
         verb: "blocked",
         group: Group::Ask,
         does: "Holds your bead and files the ask in one step.",
-        when: "Only the operator can answer, and you cannot finish without it.",
-        args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>", "--class-basis \"<why it is that class>\""],
-        checks: &["the bead is the bound one", "a default is given", "a class and a class basis are given"],
+        when: "You cannot finish without an answer. A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds) goes `--to concierge`; otherwise only the operator can answer.",
+        args: &["\"<the question>\"   (the human topic; never start it with a bead id: the bound bead is attached automatically)", "--default \"<what you would do by default>\"", "--class <permissions|policy|destructive|design>   (operator only)", "--class-basis \"<why it is that class>\"   (operator only)", "[--to concierge]   (takes no --class or --class-basis)"],
+        checks: &["the bead is the bound one", "a default is given", "a question for the operator has a class and a class basis; one for the Concierge has neither"],
         refusals: &[],
     },
     Entry {
@@ -209,11 +212,20 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "file-followup",
         group: Group::Followups,
-        does: "Files a bead for work that follows from yours, parented to it.",
-        when: "You found work you must not do now. A builder child needs a body with a `## Build` section naming the artifact and where.",
-        args: &["\"<title>\"", "--repo <name>   (required: where the child's work lives)", "--body-file -   (body on stdin)"],
-        checks: &["the parent is your bead", "the child never carries your `branch:` label"],
+        does: "Files a bead for work that cannot ride your branch, parented to your bead, at P3.",
+        when: "The work is in another subsystem, needs its own round or design, or is a defect whose fix is not small. A small fix-up (in the crates or files your bead already touches, or their tests and fixtures; no round or design of its own; your acceptance unchanged) is not filed: do it now, in its own commit that says what it is, and name it in your note before submit (a mender: in its outcome diagnosis). A second, unrelated defect still gets its own bead (`law-a-second-defect-gets-its-own-bead`); a small fix-up in the same area does not. A builder child needs a body with a `## Build` section naming the artifact and where.",
+        args: &["\"<title>\"", "--repo <name>   (required: where the child's work lives)", "--body-file -   (body on stdin)", "--priority <0..4>   (default P3)", "--blocks \"<the work it blocks, naming its bead id>\"", "--defect \"<what is broken for a user now>\""],
+        checks: &["the parent is your bead", "the child never carries your `branch:` label", "with no statement it files at P3; with --blocks or --defect and no --priority it files at P2", "--priority 0, 1 or 2 without --blocks or --defect is refused and nothing is filed", "--blocks must name a bead id", "the statement is noted on the new bead and shown to its Skuld review"],
         refusals: &[Refusal { id: R::ForFlag, text: "--for is the client's to send (it files as your own persona)", fix: "drop --for" }],
+    },
+    Entry {
+        verb: "open-items",
+        group: Group::Followups,
+        does: "Lists one repository's READY and REWORK items: id, state, priority, title and the text under each `## Outcome` heading (null with none).",
+        when: "Before you draft or file work, to see what is already waiting.",
+        args: &["--repo <name>   (required)", "[--exclude <id,…>]", "[--json]"],
+        checks: &["the broker's allow row for your persona names this verb"],
+        refusals: &[],
     },
     Entry {
         verb: "split",
@@ -221,7 +233,7 @@ pub static ENTRIES: &[Entry] = &[
         does: "Files a bead for a piece of your own bead's scope: a child of it, or with `--prerequisite` a bead beside it that yours waits on.",
         when: "Part of this bead's scope is better landed on its own. Use `--prerequisite` when the piece must land before your bead can.",
         args: &["\"<title>\"", "--repo <name>   (required)", "--body-file -", "--prerequisite   (this piece lands first; your bead waits on it)"],
-        checks: &["without `--prerequisite` the parent is your bead; with it the new bead has no parent and yours waits on it", "the new bead never carries your `branch:` label", "`--prerequisite` is refused with `--after-landing`, and for a filer whose lane carries the incident label"],
+        checks: &["without `--prerequisite` the parent is your bead; with it the new bead has no parent and yours waits on it", "the new bead never carries your `branch:` label", "`--prerequisite` is refused with `--after-landing`, and for a filer whose lane carries the incident label", "in a lane that requires Skuld, the new bead waits on its Skuld review"],
         refusals: &[],
     },
     Entry {
@@ -286,7 +298,7 @@ pub static ENTRIES: &[Entry] = &[
         does: "Launches one read-only reviewer session over your bead's text and your branch's diff, and prints its findings, one `- file:line — what to change` per line. It changes nothing.",
         when: "Before you submit. Answer each finding in your submission.",
         args: &["[--timeout SECONDS]   (default 600)", "[--base REF]   (default local/main)"],
-        checks: &["the bead's text is read through `work show`", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124"],
+        checks: &["the bead's text is read through `work show`", "the reviewer runs with your persona's configured model", "a reviewer that outlives the timeout is stopped; exit 124", "a review that cannot run exits 3"],
         refusals: &[
             Refusal { id: R::ReviewArgs, text: "{err}", fix: "`work review [--timeout SECONDS] [--base REF]`; the timeout is a whole number of seconds, at least 1" },
             Refusal { id: R::ReviewShow, text: "work show refused (exit {code}): {err}", fix: "run it from your bead's own session; `work show` must answer first" },
@@ -302,19 +314,24 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Submit,
         does: "Moves your bead to SUBMITTED; the landing pass certifies and lands it.",
         when: "The work is committed on your branch, its commit subject names your bead. No rebase is needed: the round merges it onto local/main. Do not run the full gate first.",
-        args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)"],
+        args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)", "[--image-rebuild \"<what changed>\"]   (only after the round image run at this tip failed: build the same tip again)"],
         checks: &[
             "the tip is read from your branch, never taken from you",
             "a tip whose merge onto local/main has a content conflict is refused, naming the conflicting paths; a tip that is only behind is submitted",
-            "in a repository carrying the round image workflow, a branch whose diff against its landing ref touches the recipe has its Round AMI build dispatched and awaited; a failed build refuses, naming the step and its last log lines",
+            "in a repository carrying the round image workflow, a branch whose diff against its landing ref touches the recipe takes the tip's newest Round AMI run: a green one passes, a queued or running one is waited on, and only a tip with none has a build dispatched; a failed one refuses, naming the run, the step and its last log lines, until `--image-rebuild` says what changed",
+            "a submit refused or cut off while its run is unfinished leaves the run and its candidate branch; `work submit` again at the same tip waits on it",
             "in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line",
             "a branch whose diff against its landing ref adds a path under `.runtime/session-tmp-*` is refused, naming the paths",
+            "in the home repo, a branch that deletes a round-image recipe or tag input file, or a fixture key the active release's config registry still requires, is refused, naming it",
             "a bead with a `Target:` line is submitted with a verdict; a submission without one is refused by the broker",
             "a --short verdict names a follow-on or escalation you filed",
+            "your rune's `RUNE_WORKING_EXITS` names SUBMITTED; a rune without it is refused, and the refusal names the next step",
         ],
         refusals: &[
             Refusal { id: R::SubmitNoTip, text: "no tip could be read from the worktree", fix: "run it from your worktree after committing; your branch is spira/<bead>" },
             Refusal { id: R::SubmitScratch, text: "{err}", fix: "`git rm -r --cached .runtime`, commit, and run `work submit` again" },
+            Refusal { id: R::SubmitReads, text: "refused: {err}", fix: "land the change that stops the active release reading it first; submit the removal once a release carrying that change is in effect (`rule.sh show a-removal-the-round-machinery-reads-lands-in-two-steps`)" },
+            Refusal { id: R::SubmitImageRebuild, text: "--image-rebuild takes one non-empty statement of what changed", fix: "run `work submit --image-rebuild \"<what changed>\"`, giving the flag once" },
             Refusal { id: R::SubmitTipArg, text: "{flag} is read from the worktree, never taken from the caller", fix: "drop {flag}; commit and run `work submit` bare" },
         ],
     },
@@ -324,7 +341,11 @@ pub static ENTRIES: &[Entry] = &[
         does: "Closes a bead whose deliverable is not code on this branch (child beads, a document, mail).",
         when: "You produced something other than a commit.",
         args: &["--delivers \"<what you produced, or where it lives>\"", "verdict flags as for submit"],
-        checks: &["the bead is the bound one", "a bead with a `Target:` line carries a verdict"],
+        checks: &[
+            "the bead is the bound one",
+            "a bead with a `Target:` line carries a verdict",
+            "your rune's `RUNE_WORKING_EXITS` names DONE; a rune without it is refused and asks with `work blocked` that the bead be closed",
+        ],
         refusals: &[],
     },
     Entry {
@@ -354,7 +375,7 @@ pub static ENTRIES: &[Entry] = &[
     lane("landing-pass", "Runs the landing pass.", "Landing persona only.", &["<sub>"]),
     lane("strand", "Runs the stranded-work tool.", "Operations persona only.", &["<sub>"]),
     lane("fence", "Runs the fence tool.", "Operations persona only.", &["<sub>"]),
-    lane("forge", "Reads and starts the round image build on the forge for your bead's candidate branch. `work submit` calls it for you.", "Never by hand: submit runs it when the branch changes the round image recipe.", &["ami-result|ami-dispatch|ami-delete <candidate-branch> | ami-push <candidate-branch> <tip> | ami-log <run-id> <lines>"]),
+    lane("forge", "Reads and starts the round image build on the forge for your bead's candidate branch. `work submit` calls it for you.", "Never by hand: submit runs it when the branch changes the round image recipe.", &["ami-result|ami-delete <candidate-branch> | ami-dispatch <candidate-branch> [force] | ami-push <candidate-branch> <tip> | ami-log <run-id> <lines> | ami-at <tip>"]),
     lane("hel", "Runs the hel tool.", "Operations persona only.", &["<sub>"]),
     lane("mender", "Runs the mender tool.", "Mender persona only.", &["diagnose|outcome <path> ... (text on stdin)"]),
     Entry {
@@ -445,6 +466,15 @@ pub fn help(verb: &str) -> Result<String, String> {
     e.map(render_entry).ok_or_else(|| refusal(R::HelpUnknown, "help", &[("verb", verb)]))
 }
 
+/// The verb's entry when its arguments ask for help; the client prints it and does nothing else.
+pub fn help_requested(verb: &str, args: &[String]) -> Option<String> {
+    let served = crate::VERBS.contains(&verb) || crate::LOCAL_VERBS.contains(&verb);
+    if !served || !args.iter().any(|a| a == "--help" || a == "-h") {
+        return None;
+    }
+    entry(verb).map(render_entry)
+}
+
 pub fn prime() -> String {
     let mut s = String::from("# work — the builder's manual\n\nEvery verb below is run as `work <verb>`. Generated from the verb definitions; it cannot drift from them.\n\n");
     for g in Group::FLOW {
@@ -506,5 +536,32 @@ mod tests {
     #[test]
     fn prime_matches_its_golden() {
         assert_eq!(prime(), include_str!("../tests/prime.golden"));
+    }
+
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test_id(tdvlunl)]
+    #[test]
+    fn every_verb_answers_both_help_flags_wherever_they_sit() {
+        for verb in crate::VERBS.iter().chain(crate::LOCAL_VERBS) {
+            for flag in ["--help", "-h"] {
+                for args in [argv(&[flag]), argv(&["x", flag])] {
+                    let text = help_requested(verb, &args).unwrap_or_else(|| panic!("work {verb} {args:?}: no help for {flag}"));
+                    assert!(text.starts_with(&format!("### work {verb}\n")), "{verb} {flag}: {text}");
+                    assert_eq!(text, help(verb).unwrap(), "{verb} {flag}");
+                }
+            }
+        }
+    }
+
+    #[test_id(tmyurj7)]
+    #[test]
+    fn a_call_that_asks_for_no_help_reaches_its_verb() {
+        assert_eq!(help_requested("nonesuch", &argv(&["--help"])), None);
+        assert_eq!(help_requested("note", &argv(&["-"])), None);
+        assert_eq!(help_requested("submit", &argv(&[])), None);
+        assert_eq!(help_requested("done", &argv(&["--delivers", "x"])), None);
     }
 }

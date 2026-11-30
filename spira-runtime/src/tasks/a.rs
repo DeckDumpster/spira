@@ -27,11 +27,12 @@ pub mod sentinel_pass;
 pub mod sift;
 pub mod submission_provision;
 pub mod sweep_target;
+pub mod view_reads;
 
 pub static TASKS: &[Task] = &[
     Task {
         name: sentinel_call::NAME,
-        reads: Reads::None,
+        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
@@ -43,7 +44,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sentinel_pass::NAME,
-        reads: Reads::None,
+        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
@@ -58,12 +59,11 @@ pub static TASKS: &[Task] = &[
             (sentinel_pass::LC_CLOSE, |e, _, s| sentinel_pass::lc_close(e, s)),
             (sentinel_pass::CONTENT_LABEL, |e, _, s| sentinel_pass::content_label(e, s)),
             (sentinel_pass::CONTENT_NOTE, |e, _, s| sentinel_pass::content_note(e, s)),
-            (sentinel_pass::CONTENT_CLOSE, |e, _, s| sentinel_pass::content_close(e, s)),
             (sentinel_pass::RECOMPUTE_BLOCKED, |_, _, s| sentinel_pass::recompute_blocked(s)),
             (sentinel_pass::STOP_HOLDER, |e, _, s| sentinel_pass::stop_holder(e, s)),
             (sentinel_pass::STOP_DOOMED, |e, _, s| sentinel_pass::stop_doomed(e, s)),
             (sentinel_pass::LANDING_START, |e, _, s| sentinel_pass::landing_start(e, s)),
-            (sentinel_pass::WATCHTOWER, |_, _, s| sentinel_pass::watchtower(&s.input)),
+            (sentinel_pass::WATCHTOWER, |e, _, s| sentinel_pass::watchtower(e, &s.input)),
             (sentinel_pass::STRAND, |_, _, s| sentinel_pass::strand(s)),
             (sentinel_pass::PILGRIMAGE_CLOSE, |e, _, s| sentinel_pass::pilgrimage_close(e, s)),
             (sentinel_pass::ASK, |_, _, s| sentinel_pass::ask(s)),
@@ -82,7 +82,10 @@ pub static TASKS: &[Task] = &[
         boot: czar::Czar::boot,
         cadence_ms: |_| czar::CADENCE_MS,
         effects: czar::EFFECTS,
-        runners: &[(czar::OBSERVE, |e, _, s| czar::observe(e, &s.input)), (czar::FILE_INCIDENT, |_, _, s| czar::file(&s.input)), (czar::FILE_BASE_RED, |_, _, s| czar::file(&s.input)), (czar::RERUN_WORKFLOW, |_, _, s| czar::rerun_workflow(&s.input)), (czar::RESTART_LANDING, |e, _, _| czar::restart_landing(e)), (czar::STATUS, |e, _, s| czar::status(e, &s.input))],
+        runners: &[(czar::OBSERVE, |e, _, s| {
+            e.watch_track(&s.input);
+            czar::observe(e, &s.input)
+        }), (czar::FILE_INCIDENT, |_, _, s| czar::file(&s.input)), (czar::FILE_BASE_RED, |_, _, s| czar::file(&s.input)), (czar::RERUN_WORKFLOW, |_, _, s| czar::rerun_workflow(&s.input)), (czar::RESTART_LANDING, |e, _, _| czar::restart_landing(e)), (czar::STATUS, |e, _, s| czar::status(e, &s.input))],
         keys: &[czar::KEYS],
         build: |s| czar::Czar::from_settings(s).registration(),
     },
@@ -108,7 +111,7 @@ pub static TASKS: &[Task] = &[
         effects: batcher_local::EFFECTS,
         runners: {
             use batcher_local::{edge as x, *};
-            &[(OBSERVE, x::observe), (FETCH, x::fetch), (ASSEMBLE, x::assemble), (ROUND_OPEN, x::round_open), (CORPUS, x::corpus), (STAGE, x::stage), (STAGE_TEST, x::stage_test), (NOTE_LEFT_OUT, x::note_left_out), (EJECT, x::eject), (EJECT_GATE_RED, x::eject_gate_red), (WITHDRAW, x::withdraw), (REBASE_STALE, x::rebase_stale), (CERTIFY, x::certify), (LC_CERTIFY, x::lc_certify), (LAND, x::land), (ABANDON, x::abandon), (PROMOTE, x::promote), (REDRIVE, x::redrive), (FILE, x::file), (SUPERSEDE_REDS, x::supersede_reds), (CLEAR_LANDED, x::clear_landed), (PAUSE, x::pause), (PAUSE_ASK, x::pause_ask), (KEEP_CERTIFY_OUTPUT, x::keep_certify_output)]
+            &[(OBSERVE, x::observe), (FETCH, x::fetch), (ASSEMBLE, x::assemble), (ROUND_OPEN, x::round_open), (CORPUS, x::corpus), (STAGE, x::stage), (STAGE_TEST, x::stage_test), (NOTE_LEFT_OUT, x::note_left_out), (EJECT, x::eject), (EJECT_GATE_RED, x::eject_gate_red), (WITHDRAW, x::withdraw), (REBASE_STALE, x::rebase_stale), (CERTIFY, x::certify), (LC_CERTIFY, x::lc_certify), (LAND, x::land), (ABANDON, x::abandon), (PROMOTE, x::promote), (REDRIVE, x::redrive), (FILE, x::file), (SUPERSEDE_REDS, x::supersede_reds), (CLEAR_LANDED, x::clear_landed), (PAUSE, x::pause), (PAUSE_ASK, x::pause_ask), (PAUSE_ALARM, x::pause_alarm), (PAUSE_CLEAR, x::pause_clear), (KEEP_CERTIFY_OUTPUT, x::keep_certify_output), (IMAGE_BUILD, x::image_build), (IMAGE_CLEAN, x::image_clean)]
         },
         keys: &[batcher_local::KEYS],
         build: |s| batcher_local::BatcherLocal::from_settings(s).registration(),
@@ -243,7 +246,10 @@ pub static TASKS: &[Task] = &[
         effects: submission_provision::EFFECTS,
         runners: {
             use submission_provision::*;
-            &[(OBSERVE, |_, _, _| observe()), (CERT_RENEW, |_, _, s| cert_renew(&s.input)), (CONFIG_SET, |_, _, s| config_set(&s.input)), (PASSWORD_WRITE, |_, _, s| password_write(&s.input)), (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)), (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input))]
+            &[(OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                observe()
+            }), (CERT_RENEW, |_, _, s| cert_renew(&s.input)), (CONFIG_SET, |_, _, s| config_set(&s.input)), (PASSWORD_WRITE, |_, _, s| password_write(&s.input)), (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)), (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input))]
         },
         keys: &[submission_provision::KEYS],
         build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),
@@ -260,7 +266,7 @@ mod tests {
     #[test_id(trul97k)]
     #[test]
     fn every_pending_row_declares_each_effect_once_and_has_a_runner_for_each_unshared_one() {
-        // `inbox.append` and the Units port's `unit.*` effects are in `SHARED`, not on a row.
+        // The Units port's `unit.*` effects are in `SHARED`, not on a row.
         let shared: Vec<&str> = crate::tasks::SHARED.iter().map(|(n, _)| *n).collect();
         for t in PENDING {
             let mut names = t.effects.to_vec();

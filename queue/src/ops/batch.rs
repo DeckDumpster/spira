@@ -296,12 +296,14 @@ pub fn eject(
 
     // The PR is closed and no rebuilt one is opened: the batch row must not outlive it, or its
     // members stay IN_DELIVERY behind a PR that is gone, or an emptied batch stays OPEN.
+    let mut abandoned = false;
     if !batch_id.is_empty() {
         let r = bounded_text(&format!(
             "{id} ejected; the batch PR is closed and not rebuilt"
         ));
         match lc_abandon(w, &batch_id, "queue.sh", &r) {
             Ok(()) => {
+                abandoned = true;
                 w.out(format!(
                     "queue.sh eject: {batch_id} abandoned on spira-lc (survivors requeued)"
                 ));
@@ -315,7 +317,7 @@ pub fn eject(
     }
     let requeued: Vec<String> = survivors
         .iter()
-        .map(|m| report_requeued(w, "eject", &m.id, ""))
+        .map(|m| report_requeued(w, "eject", &m.id, "", abandoned))
         .collect();
     if failed {
         converge_orphans(w);
@@ -350,7 +352,12 @@ pub fn eject(
     if !reason.is_empty() {
         body.push_str(&format!(" Reason: {reason}"));
     }
-    body.push_str(&format!("\nSurvivors requeued: {surv}"));
+    let heading = if abandoned || requeued.is_empty() {
+        "Survivors requeued"
+    } else {
+        "Survivors not requeued (abandon-batch did not complete)"
+    };
+    body.push_str(&format!("\n{heading}: {surv}"));
     w.lib.notify(
         &c.s.mailbox,
         &c.r.name,
@@ -440,10 +447,18 @@ pub fn abandon(w: &World, repo: Option<&str>, reason: &Text, dry_run: bool) -> i
 
 /// Reports where a member's row stands now that its batch let it go, and returns its
 /// `id:STATE` token. The state is read, never assumed: a requeue has more than one target.
-fn report_requeued(w: &World, verb: &str, id: &str, colon: &str) -> String {
+/// Only an `applied` abandon may be said to have moved the row.
+fn report_requeued(w: &World, verb: &str, id: &str, colon: &str, applied: bool) -> String {
     match w.lc.bead_row(id) {
         Some(r) => {
-            w.out(format!("queue.sh {verb}: {id}{colon} returned to {}", r.state));
+            w.out(if applied {
+                format!("queue.sh {verb}: {id}{colon} returned to {}", r.state)
+            } else {
+                format!(
+                    "queue.sh {verb}: {id}{colon} reads {} (abandon-batch did not complete)",
+                    r.state
+                )
+            });
             format!("{id}:{}", r.state)
         }
         None => {
@@ -555,10 +570,12 @@ fn abandon_locked(
     // Read before the abandon: afterwards a REWORK may be the requeue's own doing.
     let left: Vec<Option<String>> = members.iter().map(|m| kept(&m.id)).collect();
 
+    let mut abandoned = false;
     if !batch_id.is_empty() {
         let r = bounded_text(reason);
         match lc_abandon(w, &batch_id, "queue.sh", &r) {
             Ok(()) => {
+                abandoned = true;
                 w.out(format!(
                     "queue.sh {label}: {batch_id} abandoned on spira-lc"
                 ));
@@ -588,7 +605,7 @@ fn abandon_locked(
                 w.out(format!("queue.sh {label}: {}: left as {st}", m.id));
                 audit.push(format!("{}:{st}", m.id));
             }
-            None => audit.push(report_requeued(w, label, &m.id, ":")),
+            None => audit.push(report_requeued(w, label, &m.id, ":", abandoned)),
         }
     }
     let audit = if audit.is_empty() {
@@ -889,6 +906,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     // the work verbs never move it). A row the machine cannot read is not admitted
     // (DESIGN.md §8 D8).
     let mut admitted = Vec::new();
+    let mut provisional_ids: Vec<String> = Vec::new();
     for (id, tip) in cands {
         let Some(r) = w.lc.bead_row(&id) else {
             skips.push(format!(
@@ -915,6 +933,9 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         } else if let Some(p) = barred_prereq(w, &r) {
             skips.push(format!("{id}: stacked on held {p} — not admitted"));
         } else {
+            if provisional {
+                provisional_ids.push(id.clone());
+            }
             admitted.push((id, tip));
         }
     }
@@ -946,6 +967,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             &path,
             a,
             &members,
+            &provisional_ids,
             &head,
             None,
             &base_sha,
@@ -999,6 +1021,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         w.git.worktree_remove(&path, &wt);
         return FAIL;
     }
+    provisional_ids.retain(|id| members.iter().any(|m| &m.id == id));
     w.lib.format_batch(&wt, &base_sha, &name);
     let head = w.git.rev_parse(&wt, "HEAD").unwrap_or_default();
     publish(
@@ -1007,6 +1030,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         &path,
         a,
         &members,
+        &provisional_ids,
         &head,
         Some(&wt),
         &base_sha,
@@ -1023,6 +1047,7 @@ fn publish(
     path: &std::path::Path,
     a: &OpenArgs,
     members: &[Member],
+    provisional: &[String],
     head: &str,
     wt: Option<&std::path::Path>,
     base_sha: &str,
@@ -1040,6 +1065,10 @@ fn publish(
     let stamp = w.clock.stamp();
     let batch_br = format!("spira/queue/{stamp}");
     let rendered = crate::model::render_members(members);
+    // A member that certifies nothing leaves the local gate no verdict to give.
+    let skip_for_provisional = !a.skip_pregate && !provisional.is_empty();
+    let certifies = if provisional.len() == 1 { "certifies" } else { "certify" };
+    let provisional = provisional.join(" ");
 
     if a.dry_run {
         w.out(format!("queue.sh open-batch: dry-run for {name}"));
@@ -1053,6 +1082,9 @@ fn publish(
         w.out(format!("  head={head}"));
         w.out(format!("  base={base_sha}"));
         w.out(format!("  members={rendered}"));
+        if !provisional.is_empty() {
+            w.out(format!("  provisional={provisional}"));
+        }
         w.out("  opened=<pending>");
         w.out(format!("  branch={batch_br}"));
         w.out(format!("  owner={actor}"));
@@ -1074,6 +1106,8 @@ fn publish(
         w.out(
             "queue.sh open-batch: pre-flight gate skipped (--skip-pregate) — CI is the authority",
         );
+    } else if skip_for_provisional {
+        w.out(format!("queue.sh open-batch: pre-flight gate not run — {provisional} {certifies} nothing at their tips; the batch PR's CI is their check"));
     } else {
         let (mut rc, out) = w
             .lib
@@ -1101,6 +1135,9 @@ fn publish(
             if a.skip_pregate {
                 body.push_str("Opened with --skip-pregate: the local pre-flight gate was not run for this batch; CI is the gate.\n\n");
             }
+            if skip_for_provisional {
+                body.push_str(&format!("Opened without the local pre-flight gate: {provisional} {certifies} nothing at their tips; CI is their check.\n\n"));
+            }
             for id in &ids {
                 body.push_str(&format!("- {id} — {}\n", title_line(&titles, id)));
             }
@@ -1117,6 +1154,11 @@ fn publish(
             }
         },
     };
+    if let Err(e) = write_deny_list_variable(w, c, path, head) {
+        w.err(format!("queue.sh open-batch: {e} — nothing pushed"));
+        w.git.branch_delete(path, &batch_br);
+        return FAIL;
+    }
     let lc_id = a
         .name
         .map_or_else(|| format!("{name}-{stamp}"), str::to_string);
@@ -1139,6 +1181,9 @@ fn publish(
         ("owner", actor),
     ] {
         rec.push(k, v);
+        if k == "members" && !provisional.is_empty() {
+            rec.push("provisional", &provisional);
+        }
     }
     let title = format!("queue: {} beads for {name}", members.len());
     let pr_req = PrRequest {
@@ -1172,6 +1217,36 @@ fn publish(
     } else {
         FAIL
     }
+}
+
+/// What a workflow or action says to read the flip deny list.
+const DENY_LIST_READ: &str = "vars.SPIRA_TEST_DENY_LIST";
+
+/// Whether a YAML file under `.github` at `head` reads the list outside a comment line.
+fn reads_deny_list(w: &World, path: &std::path::Path, head: &str) -> Result<bool, String> {
+    for file in w.git.grep_files(path, head, DENY_LIST_READ, ".github/**/*.y*ml")? {
+        let text = w.git.read_at(path, head, &file)?.unwrap_or_default();
+        if text.lines().any(|l| !l.trim_start().starts_with('#') && l.contains(DENY_LIST_READ)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Run before any push of a batch head: when `head`'s workflows read the deny list, the
+/// repository variable they read is set to the snapshot as of now. Err: nothing may be pushed.
+/// DESIGN.md "The deny-list variable".
+pub(super) fn write_deny_list_variable(w: &World, c: &super::Ctx, path: &std::path::Path, head: &str) -> Result<(), String> {
+    let name = spira_config::unit_tier::DENY_LIST_ENV;
+    let failed = |e: String| format!("could not write repository variable {name} for {}: {e}", c.r.name);
+    if !reads_deny_list(w, path, head).map_err(failed)? {
+        return Ok(());
+    }
+    let at = w.clock.now();
+    let list = w.scripts.deny_list(at).map_err(failed)?;
+    w.forge.variable_set(&c.s.forge, path, name, &list).map_err(failed)?;
+    w.out(format!("queue.sh: wrote repository variable {name} for {} (deny-list --at {at})", c.r.name));
+    Ok(())
 }
 
 /// The batch PR `batch open` asks the forge for.

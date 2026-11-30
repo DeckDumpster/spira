@@ -11,11 +11,11 @@
 
 use spira_config::SpiraToml;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The environment a `Config` is resolved from — a map, so tests pass their own. Only ever
 /// consulted for keys that are NOT registered config (`SPIRA_UNIT_DIR`, `HOME`,
-/// `XDG_CONFIG_HOME`, `SPIRA_HOTFIX_ALERT_HOURS`, `DOLT`) — every registered key comes from
+/// `XDG_CONFIG_HOME`, `SPIRA_HOTFIX_ALERT_HOURS`, `DOLT`, `SPIRA_INSTALL_LC_STORE_CONSIDERED`) — every registered key comes from
 /// [`Registered`] instead.
 pub type Env = BTreeMap<String, String>;
 
@@ -28,6 +28,18 @@ pub struct Flags {
     pub releases: Option<PathBuf>,
     pub run: Option<PathBuf>,
     pub keep: Option<usize>,
+}
+
+/// [`Config::resolve`] against the registry of the release at `rel`, for a verb acting on it.
+pub fn resolve_as_release(flags: &Flags, env: &Env, rel: &Path) -> Result<Config, String> {
+    let home = rel.join("spira");
+    let registry = home.join("conf.d");
+    if !registry.is_dir() {
+        return Err(format!("{} is not a directory — refusing to judge this release against another release's registry", registry.display()));
+    }
+    // Left set: `cfg` re-reads the home on every call, so later reads must judge the same registry.
+    spira_config::resolve::set_home_for_process(&home);
+    Config::resolve(flags, env)
 }
 
 /// Every registered config key [`Config::resolve`] reads through `cfg`/`cfg_parse`, already
@@ -51,6 +63,7 @@ pub struct Registered {
     pub sccache_dav_addr: String,
     pub sccache_dav_root: String,
     pub lc_password_file: String,
+    pub lc_store_path: String,
     pub repo_map: String,
     pub broker_socket: String,
     /// Why `broker_socket` could not be read, when it could not.
@@ -76,13 +89,17 @@ pub struct Config {
     sccache_dav_addr: String,
     sccache_dav_root: String,
     lc_password_file: String,
+    lc_store_path: String,
     repo_map: String,
     broker_socket: String,
-    pub(crate) broker_socket_refusal: String,
+    pub broker_socket_refusal: String,
     /// `spira.hotfix_alert_hours` from the host config document — `SPIRA_HOTFIX_ALERT_HOURS`
     /// is not a registered key, so this one field is still read from the typed document
     /// rather than `cfg_parse` (see [`Config::hotfix_alert_hours`]).
     hotfix_alert_hours_toml: Option<u32>,
+    /// Whether spira-lc runs as a system service here (`spira_config::resolve::lc_system_mode`):
+    /// a fact about the host, so only [`Config::resolve`] looks.
+    pub lc_system_mode: bool,
 }
 
 /// Default hours a standing hotfix may run before `release status` alerts (DESIGN.md
@@ -133,18 +150,20 @@ impl Config {
             snap_stale_s: cfg("SPIRA_SNAP_STALE_S")?,
             watchtower_start_timeout_s: cfg("SPIRA_WATCHTOWER_START_TIMEOUT_S")?,
             sccache_dav_addr: cfg("SPIRA_SCCACHE_DAV_ADDR")?,
-            // `release build` and `activate` resolve against the ACTIVE release's registry, which
-            // does not register this key until the release that adds it is the active one:
+            // `release build` resolves against the ACTIVE release's registry, which does not
+            // register this key until the release that adds it is the active one:
             // unregistered there is unset, and unset means the run directory's store.
             sccache_dav_root: cfg("SPIRA_SCCACHE_DAV_ROOT").unwrap_or_default(),
             lc_password_file: cfg("SPIRA_LC_PASSWORD_FILE")?,
+            lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
             // An active registry older than the key refuses it. That must not refuse every
             // release command: only placing the broker's config needs it, and says why.
             broker_socket_refusal: broker_socket.as_ref().err().cloned().unwrap_or_default(),
             broker_socket: broker_socket.unwrap_or_default(),
         };
-        Config::resolve_with(flags, env, doc, &reg)
+        let cfg = Config::resolve_with(flags, env, doc, &reg)?;
+        Ok(Config { lc_system_mode: spira_config::resolve::lc_system_mode(), ..cfg })
     }
 
     /// The pure half of resolution: `flags` override `reg` (every registered key, already
@@ -188,16 +207,23 @@ impl Config {
             sccache_dav_addr: reg.sccache_dav_addr.clone(),
             sccache_dav_root: reg.sccache_dav_root.clone(),
             lc_password_file: reg.lc_password_file.clone(),
+            lc_store_path: reg.lc_store_path.clone(),
             repo_map: reg.repo_map.clone(),
             broker_socket: reg.broker_socket.clone(),
             broker_socket_refusal: reg.broker_socket_refusal.clone(),
             hotfix_alert_hours_toml,
+            lc_system_mode: false,
         })
     }
 
     /// The `SPIRA_TOML` spec (one file, or `base:override` layers) the running system reads.
     pub fn toml_spec(&self) -> Option<String> {
         self.env("SPIRA_TOML")
+    }
+
+    /// Whether `SPIRA_INSTALL_LC_STORE_CONSIDERED` says this run leaves the lifecycle store alone.
+    pub fn lc_store_considered(&self) -> bool {
+        self.env("SPIRA_INSTALL_LC_STORE_CONSIDERED").is_some()
     }
 
     /// `$SPIRA_RUN/release`, where the history and the hotfix record live.
@@ -208,8 +234,8 @@ impl Config {
             .ok_or_else(|| "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file".to_string())
     }
 
-    /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`], or
-    /// `SPIRA_HOTFIX_ALERT_HOURS`) — never a registered config key, which always comes
+    /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`],
+    /// `SPIRA_INSTALL_LC_STORE_CONSIDERED` or `SPIRA_HOTFIX_ALERT_HOURS`) — never a registered config key, which always comes
     /// through a [`Config`] field resolved at construction instead.
     fn env(&self, key: &str) -> Option<String> {
         nonempty_opt(self.env.get(key))
@@ -269,6 +295,7 @@ impl Config {
         let socket = spira_config::broker::socket_path(&run, &|_| Ok(self.broker_socket.clone()));
         m.insert(spira_config::broker::SOCKET_KEY.into(), socket.unwrap_or_default());
         m.insert("SPIRA_LC_PASSWORD_FILE".into(), self.lc_password_file.clone());
+        m.insert("SPIRA_LC_STORE_PATH".into(), self.lc_store_path.clone());
         // The spec every unit runs under (the one source); empty refuses any template using it.
         m.insert("SPIRA_TOML".into(), self.env("SPIRA_TOML").unwrap_or_default());
         m.insert("SPIRA_REPO_MAP".into(), self.repo_map.clone());

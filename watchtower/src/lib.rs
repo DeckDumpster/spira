@@ -22,6 +22,7 @@ pub mod git;
 pub mod host_real;
 pub mod host_section;
 pub mod incident;
+pub mod io_writers;
 pub mod lc;
 pub mod lapsed;
 pub mod load_fence;

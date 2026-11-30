@@ -211,9 +211,10 @@ pub fn gate_open(template_name: &str, host: &BTreeMap<String, String>) -> bool {
 /// Placeholders an empty value fills rather than refuses: `SPIRA_PATH_TAIL` ("nothing
 /// configured" is its ordinary case) and `SPIRA_REPO_MAP` (conf.sh falls back to its own
 /// candidate search on an empty value, and the pass refuses to run when that finds nothing),
-/// and `SPIRA_LC_PASSWORD_FILE` (empty until a same-user credential exists; spira-lc then reads
-/// SPIRA_LC_PASSWORD).
-const OPTIONAL_EMPTY: &[&str] = &["SPIRA_PATH_TAIL", "SPIRA_REPO_MAP", "SPIRA_LC_PASSWORD_FILE"];
+/// `SPIRA_LC_PASSWORD_FILE` (empty until a same-user credential exists; spira-lc then reads
+/// SPIRA_LC_PASSWORD), and `SPIRA_LC_STORE_PATH` (empty when no control store is configured;
+/// lc-serve's `ConditionPathExists=` is then no condition).
+const OPTIONAL_EMPTY: &[&str] = &["SPIRA_PATH_TAIL", "SPIRA_REPO_MAP", "SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_STORE_PATH"];
 
 /// Render one template against release `rel` (systemd/render.py's rules, in Rust).
 /// `host` supplies the host keys. A placeholder no key fills, or a key the template uses
@@ -263,10 +264,10 @@ pub fn render_from_values(template_name: &str, text: &str, values: &BTreeMap<Str
     render_from_lookup(template_name, text, |k| values.get(k).cloned(), watcher, instance)
 }
 
-/// Optional keys a host map may omit entirely; they render empty. `SPIRA_LC_PASSWORD_FILE`
-/// (sp-9c2o5) is new to every unit, and a host map written before it — a test fixture or a
+/// Optional keys a host map may omit entirely; they render empty. A host map written before a
+/// unit used `SPIRA_LC_PASSWORD_FILE` or `SPIRA_LC_STORE_PATH` — a test fixture or a
 /// predecessor's activation — must not be refused for lacking a value that may be empty anyway.
-const ABSENT_IS_EMPTY: &[&str] = &["SPIRA_LC_PASSWORD_FILE"];
+const ABSENT_IS_EMPTY: &[&str] = &["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_STORE_PATH"];
 
 fn render_from_lookup(template_name: &str, text: &str, lookup: impl Fn(&str) -> Option<String>, watcher: Option<&str>, instance: &str) -> Result<String, String> {
     let lookup = |k: &str| lookup(k).or_else(|| ABSENT_IS_EMPTY.contains(&k).then(String::new));
@@ -313,6 +314,26 @@ pub fn normalize(text: &str) -> String {
 /// The `Exec*=` lines of a unit (what it runs), in order.
 pub fn exec_lines(text: &str) -> Vec<String> {
     text.lines().filter(|l| l.starts_with("Exec") && l.contains('=')).map(str::to_string).collect()
+}
+
+/// The program the first `ExecStart=` line runs, without systemd's prefixes.
+pub fn exec_start_program(text: &str) -> Option<String> {
+    let line = exec_lines(text).into_iter().find(|l| l.starts_with("ExecStart="))?;
+    line["ExecStart=".len()..].trim_start_matches(['-', '@', '+', '!', ':']).split_whitespace().next().map(str::to_string)
+}
+
+/// Why the process running `exe` has outlived `prog`, or `None`. A file that cannot be read
+/// is not shown to match.
+pub fn outlived(exe: &Path, prog: &Path) -> Option<String> {
+    let (have, want) = match (fs::read(exe), fs::read(prog)) {
+        (Ok(have), Ok(want)) => (have, want),
+        _ => return Some(format!("cannot compare its running executable with {}", prog.display())),
+    };
+    // A script's process runs its interpreter, so its bytes never match the script's.
+    if want.starts_with(b"#!") {
+        return None;
+    }
+    (have != want).then(|| format!("its running process's executable is not {}", prog.display()))
 }
 
 /// A unit that opts out of the activation drain: it touches no state an activation swaps, so
@@ -432,6 +453,19 @@ mod absent_is_empty_tests {
         let err = render_from_lookup("x.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", |_| None, None, "prod").unwrap_err();
         assert!(err.contains("SPIRA_DB"), "{err}");
     }
+
+    const STORE_CONDITION: &str = "ConditionPathExists=@SPIRA_LC_STORE_PATH@\n";
+
+    #[test_id(tmkg4k3)]
+    #[test]
+    fn an_omitted_or_empty_lc_store_path_renders_no_condition_and_an_omitted_other_key_still_refuses() {
+        let omitted = render_from_lookup("x.service", STORE_CONDITION, |_| None, None, "prod");
+        assert_eq!(omitted.as_deref(), Ok("ConditionPathExists=\n"));
+        let empty = render_from_lookup("x.service", STORE_CONDITION, |_| Some(String::new()), None, "prod");
+        assert_eq!(empty.as_deref(), Ok("ConditionPathExists=\n"));
+        let err = render_from_lookup("x.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", |_| None, None, "prod").unwrap_err();
+        assert!(err.contains("SPIRA_DB"), "{err}");
+    }
 }
 
 #[cfg(test)]
@@ -519,5 +553,65 @@ mod own_log_tests {
         assert_eq!(own_log("[Service]\nStandardError=journal\nStandardOutput=journal\n"), None);
         assert_eq!(own_log("[Unit]\nStandardError=append:r/a.log\n"), None);
         assert_eq!(own_log("[Service]\nExecStart=/bin/true\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod outlived_tests {
+    use super::{exec_start_program, outlived};
+    use std::fs;
+
+    #[test_id(tpybzi5)]
+    #[test]
+    fn exec_start_program_strips_systemds_prefixes_and_drops_the_arguments() {
+        assert_eq!(exec_start_program("[Service]\nExecStart=-x/prog a\n").as_deref(), Some("x/prog"));
+        assert_eq!(exec_start_program("ExecStart=-@+!:x/prog\n").as_deref(), Some("x/prog"));
+    }
+
+    #[test_id(teqwpo9)]
+    #[test]
+    fn exec_start_program_skips_exec_start_pre_and_is_none_without_exec_start() {
+        assert_eq!(exec_start_program("ExecStartPre=x/pre\nExecStart=x/prog\n").as_deref(), Some("x/prog"));
+        assert_eq!(exec_start_program("ExecStartPre=x/pre\n"), None);
+    }
+
+    #[test_id(twta34p)]
+    #[test]
+    fn a_process_running_the_programs_bytes_has_not_outlived_it() {
+        let t = testkit::TempDir::new("release-outlived-same");
+        let (exe, prog) = (t.path().join("exe"), t.path().join("prog"));
+        fs::write(&exe, "V1").unwrap();
+        fs::write(&prog, "V1").unwrap();
+        assert_eq!(outlived(&exe, &prog), None);
+    }
+
+    #[test_id(tjjrqba)]
+    #[test]
+    fn a_process_running_other_bytes_has_outlived_the_program() {
+        let t = testkit::TempDir::new("release-outlived-differs");
+        let (exe, prog) = (t.path().join("exe"), t.path().join("prog"));
+        fs::write(&exe, "V1").unwrap();
+        fs::write(&prog, "V2").unwrap();
+        assert_eq!(outlived(&exe, &prog), Some(format!("its running process's executable is not {}", prog.display())));
+    }
+
+    #[test_id(tko2r03)]
+    #[test]
+    fn an_unreadable_executable_or_program_counts_as_changed() {
+        let t = testkit::TempDir::new("release-outlived-unreadable");
+        let (there, gone) = (t.path().join("there"), t.path().join("gone"));
+        fs::write(&there, "V1").unwrap();
+        assert_eq!(outlived(&gone, &there), Some(format!("cannot compare its running executable with {}", there.display())));
+        assert_eq!(outlived(&there, &gone), Some(format!("cannot compare its running executable with {}", gone.display())));
+    }
+
+    #[test_id(tteh5db)]
+    #[test]
+    fn a_script_is_not_compared_with_its_interpreter() {
+        let t = testkit::TempDir::new("release-outlived-script");
+        let (exe, prog) = (t.path().join("exe"), t.path().join("prog"));
+        fs::write(&exe, "INTERPRETER").unwrap();
+        fs::write(&prog, "#!/bin/sh\n").unwrap();
+        assert_eq!(outlived(&exe, &prog), None);
     }
 }

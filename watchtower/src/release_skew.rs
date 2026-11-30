@@ -111,6 +111,7 @@ pub fn check(units: &dyn Units, now: i64, run_dir: &Path, db: &str, home_repo: &
     match &verdict {
         Verdict::Clear => {
             let _ = std::fs::remove_file(&stamp);
+            incident::clear_ended(incident_sh, run_dir, |r| r == "incident:release-skew");
         }
         &Verdict::Since(s) => {
             if since != Some(s) {

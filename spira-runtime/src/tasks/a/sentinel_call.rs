@@ -116,8 +116,10 @@ use runtime::event::*;
 use runtime::units::{self, UnitRan, UnitSpec, UNIT_RAN};
 use sentinel::plan;
 use serde::{Deserialize, Serialize};
+use spira_store::lc_call::ThreadReads;
 
 use super::kit::{self, Act, Cadence, Shape};
+use super::view_reads;
 use crate::Effects;
 
 pub const NAME: &str = "sentinel-call";
@@ -218,6 +220,9 @@ pub struct Snapshot {
     pub express_ready: Option<u32>,
     pub throttle: bool,
     pub reactive_dwarves: Vec<LiveUnit>,
+    /// Every roster rune's live dwarf that a pidfile names, newest first.
+    #[serde(default)]
+    pub live_dwarves: Vec<LiveUnit>,
     /// The fleet ceiling `SPIRA_MAX_LIVE_DWARVES`, as pinned.
     pub max_live: Option<u32>,
     /// The `build-disk` limit `SPIRA_MAX_DWARVES`, as pinned.
@@ -234,6 +239,44 @@ pub struct Snapshot {
     pub live_units: Vec<String>,
     /// When the probe read the world; it names the units a call starts.
     pub now_ms: u64,
+    /// What the claim answers above were read at; `None` when they may not be reused.
+    pub read_at: Option<ReadAt>,
+}
+
+/// What the claim answers depend on: while all of it holds, they are what a new read would say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadAt {
+    /// The in-process copy's revision of lifecycle, readiness and planning.
+    pub rev: u64,
+    /// The inputs no store change reports ([`local_inputs`]).
+    pub local: String,
+    /// When the first snooze or deferral among the beads read ends, in epoch seconds.
+    pub until_s: Option<i64>,
+    /// The reader's [`reader_stamp`]: a new release judges the same rows by other code and runes.
+    pub reader: u64,
+}
+
+/// One value for this run of the service, taken at its first use.
+fn reader_stamp() -> u64 {
+    static STAMP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *STAMP.get_or_init(now_ms)
+}
+
+/// The claim answers of one read, carried to the next tick.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reading {
+    pub at: ReadAt,
+    pub ready_by_rune: BTreeMap<String, Option<u32>>,
+    pub urgent: Option<Vec<UrgentBead>>,
+    pub express_ready: Option<u32>,
+}
+
+impl Reading {
+    fn holds(&self, rev: u64, local: &str, now_s: i64) -> bool {
+        self.at.rev == rev && self.at.local == local && self.at.reader == reader_stamp() && self.at.until_s.is_none_or(|t| now_s < t)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -306,7 +349,7 @@ pub struct Carry {
     pub refusal: Option<String>,
     /// Since when a task slot has been open on every pass; `None` while none is.
     pub room_since_ms: Option<u64>,
-    /// When the scheduler last judged the room.
+    /// When the scheduler last judged the room. Not in [`ROW_PARTS`]: it moves every pass.
     pub room_at_ms: Option<u64>,
     /// Each bound class as the last pass left it, for `scheduler bound`; `None` before the first pass.
     pub bound: Option<Vec<plan::Bound>>,
@@ -314,6 +357,7 @@ pub struct Carry {
     pub task_limit: Option<plan::TaskLimit>,
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
     pub uncalled: Option<BTreeMap<String, String>>,
+    pub reading: Option<Reading>,
 }
 
 fn moved<S: Copy + PartialEq + std::fmt::Debug, E: Copy + PartialEq + std::fmt::Debug>(table: &[(S, E, S)], state: S, event: E) -> Result<S, String> {
@@ -371,6 +415,7 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
         express_ready: snap.express_ready.is_some_and(|n| n > 0),
         urgent: snap.urgent.as_ref().map(|u| u.iter().map(|b| plan::Urgent { id: b.id.clone(), p0: b.p0, express: b.express }).collect()),
         reactive_dwarves: snap.reactive_dwarves.iter().map(|d| plan::ReactiveDwarf { rune: d.rune.clone(), bead: d.bead.clone(), started_ms: d.started_ms }).collect(),
+        live_dwarves: snap.live_dwarves.iter().map(|d| plan::LiveDwarf { rune: d.rune.clone(), bead: d.bead.clone() }).collect(),
     }
 }
 
@@ -403,6 +448,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     next.bound = Some(p.bound.clone());
     next.task_limit = p.task_limit.clone();
     next.uncalled = Some(p.uncalled.clone());
+    next.reading = snap.read_at.clone().map(|at| Reading { at, ready_by_rune: snap.ready_by_rune.clone(), urgent: snap.urgent.clone(), express_ready: snap.express_ready });
     let mut acts = vec![];
     if let Some(x) = &p.preempt {
         let key = format!("{}:{}", x.bead, x.express);
@@ -459,7 +505,7 @@ impl SentinelCall {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("room_at_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Field("reading"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
 
 impl Handler for SentinelCall {
     fn interests(&self) -> &[EventKindTag] {
@@ -486,7 +532,8 @@ impl Handler for SentinelCall {
             out.extend(self.observe(&next, self.cadence.next_after(ev.at)));
             return out;
         }
-        if let Some(spec) = crate::watchers::answered_spec(view, ev).filter(|s| s.name == UNIT_START) {
+        // A start lost at a restart may have started: the next observe says what runs.
+        if let Some(spec) = crate::watchers::answered_spec(view, ev).filter(|s| s.name == UNIT_START && !crate::watchers::lost_at_restart(ev)) {
             let Ok(start) = serde_json::from_str::<Start>(&spec.input) else { return vec![] };
             let ok = ev.kind.tag == EFFECT_SUCCEEDED;
             let mut next = carry.clone();
@@ -532,6 +579,16 @@ fn run_dir(e: &Effects, pinned: &BTreeMap<String, String>) -> PathBuf {
 fn claim(pinned: &BTreeMap<String, String>, args: &[String]) -> sentinel::claim::Outcome {
     let lookup = |k: &str| pinned.get(k).cloned().or_else(|| spira_config::process::cfg(k).ok()).or_else(|| std::env::var(k).ok());
     sentinel::claim::dispatch_in(args, &mut std::io::empty(), &lookup)
+}
+
+/// Whether an express bead carries `labels` and none of the `rune-exclude` answer's labels.
+fn any_express(labels: String, exclude: sentinel::claim::Outcome, count: impl FnOnce(&[String]) -> sentinel::claim::Outcome) -> bool {
+    // A refusal prints nothing, and counting with no exclusions would count everything.
+    if exclude.code != 0 {
+        return false;
+    }
+    let n = count(&["ready-count".into(), labels, exclude.out.trim().to_string(), "--express".into()]);
+    n.out.trim().parse::<i64>().unwrap_or(0) > 0
 }
 
 fn world_of(run: &Path) -> World {
@@ -593,18 +650,18 @@ pub fn fleet(unitp: &dyn units::Units, roster: &[String], rune_name: &dyn Fn(&st
     let mut fleet = Fleet::default();
     let mut seen = std::collections::BTreeSet::new();
     for glob in units::dwarf_globs() {
-        for d in unitp.list(&glob).map_err(|e| e.to_string())? {
-            if !units::is_live_dwarf(&d.name, d.state) || !seen.insert(d.name.clone()) {
+        for (name, state) in unitp.live_states(&glob).map_err(|e| e.to_string())? {
+            if !units::is_live_dwarf(&name, state) || !seen.insert(name.clone()) {
                 continue;
             }
-            let ran = UnitRan { handle: units::UnitHandle::named(&d.name), exit: units::Exit::Unknown, duration_ms: 0 };
+            let ran = UnitRan { handle: units::UnitHandle::named(&name), exit: units::Exit::Unknown, duration_ms: 0 };
             let rune = match ran.key_for(NAME) {
                 Some(key) => {
-                    fleet.live_units.push(d.name.clone());
+                    fleet.live_units.push(name.clone());
                     rune_of_key(&key).filter(|r| roster.contains(r))
                 }
                 None => {
-                    let rest = d.name.trim_start_matches(DWARF_PREFIX);
+                    let rest = name.trim_start_matches(DWARF_PREFIX);
                     roster.iter().find(|f| rest.starts_with(&format!("{}-", rune_name(f)))).cloned()
                 }
             };
@@ -666,10 +723,46 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let rune_name = |f: &str| get(f, "RUNE_NAME", f);
     let fleet = fleet(unitp, &roster, &rune_name)?;
     (snap.live_by_rune, snap.other_live, snap.live_units) = (fleet.live_by_rune, fleet.other_live, fleet.live_units);
-    let _one_view = sentinel::claim::TickView::begin();
+    let task: Vec<String> = roster.iter().filter(|f| !snap.runes[*f].reactive).cloned().collect();
+    // Each labelled task rune with its exclusions, which read rune files and build folders only.
+    let express_parts: Vec<(String, sentinel::claim::Outcome)> = task
+        .iter()
+        .filter_map(|f| {
+            let p = spira_config::runes::rune_predicate(&home, f).ok().filter(|p| !p.labels.is_empty())?;
+            Some((p.labels, claim(pinned, &["rune-exclude".into(), f.clone(), p.exclude_labels])))
+        })
+        .collect();
+    scan_pidfiles(&run, &mut snap, &rune_name);
+    let local = local_inputs(&run, &snap, &express_parts);
+    // Taken before the reads, so a change that lands during them is read again.
+    let rev = store_view::shared().and_then(|v| v.claim_rev());
+    let now_s = (snap_ms / 1000) as i64;
+    match req.carry.reading.as_ref().filter(|r| rev.is_some_and(|rev| r.holds(rev, &local, now_s))) {
+        Some(r) => {
+            (snap.ready_by_rune, snap.urgent, snap.express_ready) = (r.ready_by_rune.clone(), r.urgent.clone(), r.express_ready);
+            snap.read_at = Some(r.at.clone());
+        }
+        None => {
+            // The held view answers only after a store change, which ends what it held. A change
+            // in the local inputs alone ends nothing there, so that read goes to the store.
+            let moved = rev.is_some_and(|rev| req.carry.reading.as_ref().is_some_and(|r| r.at.rev != rev));
+            let _held_reads = moved.then(|| ThreadReads::begin(view_reads::from_view));
+            let _one_view = sentinel::claim::TickView::begin();
+            let published = read_claims(pinned, &roster, &task, express_parts, &mut snap);
+            let answered = published && snap.urgent.is_some() && snap.ready_by_rune.values().all(Option::is_some);
+            snap.read_at = rev.filter(|_| answered).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
+        }
+    }
+    snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// The ready counts, the urgent list and whether express work waits, as spira-claim answers
+/// them. `false` when the pass did not publish readiness: the next tick must try again.
+fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[String], express_parts: Vec<(String, sentinel::claim::Outcome)>, snap: &mut Snapshot) -> bool {
     let bulk = claim(pinned, &["bulk-ready-by-rune".into()]);
     let counts: BTreeMap<String, usize> = if bulk.code == 0 { plan::parse_cache(&bulk.out).into_iter().collect() } else { BTreeMap::new() };
-    for f in &roster {
+    for f in roster {
         let n = match counts.get(f) {
             Some(n) => Some(*n as u32),
             None => {
@@ -679,7 +772,6 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         };
         snap.ready_by_rune.insert(f.clone(), n);
     }
-    let task: Vec<String> = roster.iter().filter(|f| !snap.runes[*f].reactive).cloned().collect();
     snap.urgent = if task.is_empty() {
         Some(vec![])
     } else {
@@ -695,30 +787,58 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
                 .collect()
         })
     };
-    let express = task.iter().any(|f| {
-        let Ok(p) = spira_config::runes::rune_predicate(&home, f) else { return false };
-        if p.labels.is_empty() {
-            return false;
-        }
-        let ex = claim(pinned, &["rune-exclude".into(), f.clone(), p.exclude_labels]);
-        let n = claim(pinned, &["ready-count".into(), p.labels, ex.out.trim().to_string(), "--express".into()]);
-        n.out.trim().parse::<i64>().unwrap_or(0) > 0
-    });
+    let express = express_parts.into_iter().any(|(labels, ex)| any_express(labels, ex, |args| claim(pinned, args)));
     snap.express_ready = Some(u32::from(express));
-    snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
-    let reactive_names: Vec<(String, String)> = roster.iter().filter(|f| snap.runes[*f].reactive).map(|f| (f.clone(), get(f, "RUNE_NAME", f))).collect();
-    for entry in std::fs::read_dir(&run).into_iter().flatten().flatten() {
+    bulk.code == 0 && !bulk.err.contains(sentinel::claim::NOT_PUBLISHED) && !sentinel::claim::readiness_publish_refused()
+}
+
+/// What the claim reads turn on that no store change reports: the roster and its settings, the
+/// live dwarves (whose end frees a build folder), occupied worktrees, each rune's exclusions
+/// (rune files, full build folders), the scoped stops and the stack-conflict markers still
+/// young enough to block. Snoozes and deferrals are [`ReadAt::until_s`].
+fn local_inputs(run: &Path, snap: &Snapshot, express_parts: &[(String, sentinel::claim::Outcome)]) -> String {
+    let mut stops: Vec<(String, Option<std::time::SystemTime>)> = std::fs::read_dir(spira_config::scoped_stop::dir(run))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().and_then(|m| m.modified()).ok()))
+        .collect();
+    stops.sort();
+    let exclusions: Vec<(&str, i32, &str)> = express_parts.iter().map(|(labels, o)| (labels.as_str(), o.code, o.out.as_str())).collect();
+    let dwarves: Vec<&str> = snap.live_dwarves.iter().map(|d| d.unit.as_str()).collect();
+    let mut units = snap.live_units.clone();
+    units.sort();
+    let mut conflicts: Vec<(String, Option<(String, bool)>)> = spira_config::stack_conflict::marked(run)
+        .into_iter()
+        .map(|id| {
+            let marker = spira_config::stack_conflict::recorded(run, &id).map(|(tip, age)| (tip, age < spira_config::stack_conflict::MAX_AGE));
+            (id, marker)
+        })
+        .collect();
+    conflicts.sort();
+    let occupied = sentinel::claim::occupied_worktrees(run);
+    format!("{:?}", (&snap.roster, &snap.runes, &snap.live_by_rune, snap.other_live, units, dwarves, exclusions, stops, conflicts, occupied))
+}
+
+/// The live dwarves the pidfiles in `run` name, for each rune on `snap`'s roster.
+fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> String) {
+    let names: Vec<(String, String)> = snap.roster.iter().map(|f| (f.clone(), rune_name(f))).collect();
+    for entry in std::fs::read_dir(run).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(stem) = name.strip_prefix("dwarf-").and_then(|n| n.strip_suffix(".pid")) else { continue };
-        let Some((rune, unit)) = reactive_names.iter().find(|(_, u)| stem.starts_with(&format!("{u}-"))) else { continue };
+        let Some((rune, unit)) = names.iter().find(|(_, u)| stem.starts_with(&format!("{u}-"))) else { continue };
         let bead = stem[unit.len() + 1..].to_string();
         if bead.starts_with("sweep-") || !sentinel::dwarf_alive(&entry.path()) {
             continue;
         }
         let started_ms = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
-        snap.reactive_dwarves.push(LiveUnit { unit: format!("dwarf-{stem}"), rune: rune.clone(), bead, started_ms });
+        let dwarf = LiveUnit { unit: format!("dwarf-{stem}"), rune: rune.clone(), bead, started_ms };
+        if snap.runes[rune].reactive {
+            snap.reactive_dwarves.push(dwarf.clone());
+        }
+        snap.live_dwarves.push(dwarf);
     }
-    serde_json::to_string(&snap).map_err(|e| e.to_string())
+    snap.live_dwarves.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| a.unit.cmp(&b.unit)));
 }
 
 /// `dwarf` on this process's PATH, strictly: a bare name is never handed to the unit manager.
@@ -790,4 +910,117 @@ pub fn metric(e: &Effects, input: &str) -> Result<String, String> {
     let fields: Vec<(String, serde_json::Value)> = ["rune", "result"].iter().map(|k| (k.to_string(), v[*k].clone())).collect();
     tsd::store::Pusher::new(e.world.metrics_endpoint.clone()).push("call", &tsd::now_iso(), &fields).map_err(|e| e.to_string())?;
     Ok("call".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tlxtmi1)]
+    #[test]
+    fn a_refused_rune_exclude_leaves_nothing_express_and_counts_nothing() {
+        let said = |code, out: &str| sentinel::claim::Outcome { code, out: out.into(), err: String::new() };
+        assert!(!any_express("plan".into(), said(2, ""), |_| panic!("counted with no exclusions")));
+        let mut asked = Vec::new();
+        assert!(any_express("plan".into(), said(0, "repo:spira\n"), |a| {
+            asked = a.to_vec();
+            said(0, "1")
+        }));
+        assert_eq!(asked, ["ready-count", "plan", "repo:spira", "--express"]);
+    }
+
+    #[test_id(twdkp6t)]
+    #[test]
+    fn the_pidfile_scan_names_every_rostered_dwarf_and_keeps_the_preemption_list_reactive() {
+        let run = testkit::TempDir::new("sentinel-call-pidfiles");
+        for stem in ["dwarf-builder-sp-a", "dwarf-skuld-sp-b", "dwarf-builder-sweep-7", "dwarf-skuld-sweep-8"] {
+            std::fs::write(run.join(format!("{stem}.pid")), "1").unwrap();
+            std::fs::write(run.join(format!("{stem}.lease")), i64::MAX.to_string()).unwrap();
+        }
+        std::fs::write(run.join("dwarf-builder-sp-ended.pid"), "1").unwrap();
+        let runes = [("builder", false), ("skuld", true)];
+        let mut snap = Snapshot { roster: runes.map(|(f, _)| f.to_string()).into(), runes: runes.map(|(f, reactive)| (f.to_string(), RuneCfg { reactive, ..RuneCfg::default() })).into(), ..Snapshot::default() };
+        scan_pidfiles(&run, &mut snap, &|f| f.to_string());
+        let pairs = |v: &[LiveUnit]| v.iter().map(|d| (d.rune.clone(), d.bead.clone())).collect::<std::collections::BTreeSet<_>>();
+        let pair = |f: &str, b: &str| (f.to_string(), b.to_string());
+        assert_eq!(pairs(&snap.live_dwarves), [pair("builder", "sp-a"), pair("skuld", "sp-b")].into());
+        assert_eq!(pairs(&snap.reactive_dwarves), [pair("skuld", "sp-b")].into());
+    }
+
+    #[test_id(tyfqu8j)]
+    #[test]
+    fn the_pidfile_scan_lists_the_newest_dwarf_first() {
+        let run = testkit::TempDir::new("sentinel-call-pidfile-order");
+        for (bead, secs) in [("sp-b", 20), ("sp-a", 10), ("sp-c", 30)] {
+            let pidfile = run.join(format!("dwarf-builder-{bead}.pid"));
+            std::fs::write(&pidfile, "1").unwrap();
+            std::fs::write(run.join(format!("dwarf-builder-{bead}.lease")), i64::MAX.to_string()).unwrap();
+            std::fs::File::options().write(true).open(&pidfile).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        }
+        let mut snap = Snapshot { roster: vec!["builder".into()], runes: [("builder".to_string(), RuneCfg::default())].into(), ..Snapshot::default() };
+        scan_pidfiles(&run, &mut snap, &|f| f.to_string());
+        assert_eq!(snap.live_dwarves.iter().map(|d| d.bead.as_str()).collect::<Vec<_>>(), ["sp-c", "sp-b", "sp-a"]);
+    }
+
+    #[test_id(tfdx0qo)]
+    #[test]
+    fn the_carried_pool_limit_names_the_snapshots_build_disk_dwarves() {
+        let dwarf = |rune: &str, bead: &str| LiveUnit { rune: rune.into(), bead: bead.into(), ..LiveUnit::default() };
+        let snap = Snapshot {
+            live_by_rune: [("builder".to_string(), 1), ("skuld".to_string(), 1)].into(),
+            roster: vec!["builder".into(), "skuld".into()],
+            runes: [("builder".to_string(), RuneCfg { uses: vec![plan::BUILD_DISK.into()], ..RuneCfg::default() })].into(),
+            max_dwarves: Some(1),
+            live_dwarves: vec![dwarf("skuld", "sp-s"), dwarf("builder", "sp-b")],
+            ..Snapshot::default()
+        };
+        assert_eq!(decide(&Carry::default(), &snap).0.task_limit.unwrap().holders, ["sp-b"]);
+    }
+
+    #[test_id(txm5snt)]
+    #[test]
+    fn the_carried_reading_is_a_stored_row() {
+        let carry = Carry { reading: Some(Reading { at: ReadAt { rev: 7, ..ReadAt::default() }, ..Reading::default() }), ..Carry::default() };
+        let rows = runtime::rows::split(&serde_json::to_string(&carry).unwrap(), ROW_PARTS);
+        let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
+        assert_eq!(back.reading, carry.reading);
+    }
+
+    #[test_id(teo12k6)]
+    #[test]
+    fn the_time_of_the_last_judgement_is_not_a_stored_row() {
+        let carry = Carry { room_since_ms: Some(1), room_at_ms: Some(2), ..Carry::default() };
+        let rows = runtime::rows::split(&serde_json::to_string(&carry).unwrap(), ROW_PARTS);
+        assert!(rows.contains_key("room_since_ms"), "{rows:?}");
+        assert!(!rows.contains_key("room_at_ms"), "{rows:?}");
+    }
+
+    #[test_id(tv247vk)]
+    #[test]
+    fn a_pass_that_judges_the_same_room_stores_no_row_and_still_says_when_it_judged() {
+        use runtime::ports::{Clock, VirtualClock};
+        use runtime::{Engine, Executor, MemJournal, Outcome};
+        let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
+        let mut e = Engine::open(journal.clone(), std::sync::Arc::new(clock.clone()), vec![SentinelCall::new(BTreeMap::new()).registration()], 1).unwrap();
+        let (_, stream, tick) = SentinelCall::boot();
+        e.start(stream, tick);
+        let mut judged = vec![];
+        let mut pass = |e: &mut Engine| {
+            let before = journal.commits().len();
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            let observe = e.pending_effects().into_iter().find(|p| p.spec.name == OBSERVE).expect("the pass observes");
+            let snap = Snapshot { now_ms: clock.now_ms(), ready_by_rune: [("builder".to_string(), Some(0))].into(), max_live: Some(4), ..Snapshot::default() };
+            e.complete(&observe.key, Outcome::Succeeded(serde_json::to_string(&snap).unwrap())).unwrap();
+            e.run_until_idle().unwrap();
+            judged.push(serde_json::from_str::<ObserveIn>(&observe.spec.input).unwrap().carry.room_at_ms);
+            journal.commits().split_off(before)
+        };
+        let first = pass(&mut e);
+        assert!(first.iter().flat_map(|t| &t.state).any(|r| r.task == NAME && r.skey == "room_since_ms"), "the first judgement is stored: {first:?}");
+        assert_eq!(pass(&mut e), []);
+        assert_eq!(pass(&mut e), []);
+        assert_eq!(judged[1..], [judged[1], judged[1].map(|at| at + 60_000)], "memory keeps the time of the last pass");
+        assert!(judged[1].is_some());
+    }
 }

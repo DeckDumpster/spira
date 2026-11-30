@@ -15,68 +15,68 @@
 //!
 //! ## Observe
 //!
-//! `reconcile.heimdall.observe` is a Probe. Its snapshot is the existing `classify::Observation` (`heimdall/src/classify.rs`; built at `main.rs:227-248`). Each field must come from the component that owns it:
+//! `reconcile.heimdall.observe` is a Probe. Its snapshot is [`Snapshot`], each field from the component that owns it:
 //!
-//! | Field | Today (`path:line`) | Hosted source |
-//! |---|---|---|
-//! | `sentinel_log` tail, mtime | file read, 256 KiB (`main.rs:185`, `gather.rs:22`) | the `sentinel.pass` task's own status (S13), not its log |
-//! | `sentinel_timer` | `systemctl --user is-enabled/is-active` (`gather.rs:59-66,133`) | `scheduler status` → `sentinel.pass` armed/last-fired (S13) |
-//! | `restart_alerts` | `systemctl list-units` + `show NRestarts` (`gather.rs:68-96`, `main.rs:192-203`) | `unit.facts` (S6) for the P6 units that remain, plus per-task effect-failure counts from S13 |
-//! | `db_reachable`, `alert_rows` | `spira-lc condition list --owner heimdall`, timeout 10 s (`conditions.rs:70-92`, `main.rs:207-217`) | store verb `condition list` |
-//! | `mirror` | stat of `raw/spira-beads/spira.jsonl` (`gather.rs:155`, `main.rs:161,188`) | the `sweep.export_beads` task's last outcome |
-//! | `world_halted/draining` | run-dir stamps, with `date -d` forked to parse them (`gather.rs:180-205`) | the `world` status read, with time parsed in-process |
-//! | `strands` | `$SPIRA_RUN/strands.json` (`main.rs:190`) | unchanged file read (`unverified` who writes it) |
+//! | Field | Source |
+//! |---|---|
+//! | `sentinel`, `sentinel_unread` | the `sentinel.pass` task's row of `scheduler status` (S13) |
+//! | `restart_alerts` | empty until `UnitFacts` carries `NRestarts` |
+//! | `db_reachable`, `conditions_unread`, `alert_rows`, `closed_rows` | the store's `condition list --owner heimdall` |
+//! | `mirror_age_secs`, `mirror_missing` | the mtime of the beads mirror under `SPIRA_WIKI` ([`sweep_export_beads::REL`](crate::tasks::c::sweep_export_beads::REL)) |
+//! | `world_halted`, `world_draining` | the run-dir stamps' presence |
+//! | `strands`, `strands_unread` | `$SPIRA_RUN/strands.json` |
+//! | `gate_runs`, `gate_runs_unread` | the `Gate/gate` section (`heimdall::gather::gate_runs`) |
+//! | `stills` | `$SPIRA_RUN/dwarf/<bead>.still` of each builder whose lease is live |
+//! | `broker` | one connect (`heimdall::broker::check`) |
 //!
-//! The write probe (`alerts::maintain_probe`, `alerts.rs:66-71`) calls `condition set heimdall-probe … --status False` on every pass. It stays part of observe: "the alert query is also the read probe" (`main.rs:205`).
+//! The observe writes nothing to the store: whether it takes writes is known from the writes an effect needs.
 //!
 //! ## Decide
 //!
-//! `decide(carry, snap) -> (Carry, Vec<Act>)` composes two functions that are already pure:
+//! `decide(cfg, carry, input, now_ms)` composes two pure functions:
 //!
-//! - `judge::classify(&obs)` (`judge.rs:171`)
-//! - `reconcile::step_keys(now, confirm=2, clear=2, refresh=3600, db_reachable, firing, prior)` (`reconcile.rs:93`)
+//! - `heimdall::hosted::classify(&readings, &thresholds)`
+//! - `heimdall::hosted::step`, which is `heimdall::reconcile::step_keys` with `confirm=2, clear=2, refresh=3600` and its counters saturated
 //!
-//! **Carry** is `heimdall::state::State`: `first_run`, per-key `KeyState{seen, unseen, state, first, flaps, refreshed, bead}`, restart baselines and `probe_id`. Today it is the file `$SPIRA_RUN/heimdall.state` (`main.rs:156,178-182,357`). It becomes a journaled `reconcile.heimdall.state` Emit, written only when it changes.
+//! With the gate rows unread, `heimdall::streak::hold` keeps a raised streak firing. The raised keys are the listed rows, or, with the list unread too, those the carry holds raised.
 //!
-//! **Fixtures** are the existing tests in `reconcile.rs`, `judge.rs`, `restart.rs` and `pass.rs`.
+//! **Carry** is [`Carry`]: per-key counters ([`KeyState`]), the alarms and the broker outage. It is the journaled `reconcile.heimdall.state` Emit, written only when it changes.
 //!
 //! ## Act
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `reconcile.heimdall.raise` → `condition set <key> --type alert --status True --owner heimdall` (`alerts.rs:42-45`) | store | 10 s (`SPIRA_HEIMDALL_BD_TIMEOUT`, `main.rs:95`) | `heimdall/<key>/raise/<flaps>`, because the store counts flaps (`alerts.rs:40-41`) | any write while `db_reachable=false` (`reconcile.rs:108`) |
-//! | `reconcile.heimdall.clear` → `condition clear <key>` (`alerts.rs:48-51`) | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success, `alerts.rs:49`) |
-//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key closed by hand (`main.rs:318-320`) |
-//! | `reconcile.heimdall.fallback` → write or remove `$SPIRA_RUN/heimdall.alerts.json` (`fallback.rs`, `main.rs:342-354`) | host | 2 s | the content hash of the doc | nothing |
+//! | `reconcile.heimdall.raise` → `condition set <key> --type Alert --status True --owner heimdall` | store | 10 s | `heimdall/<key>/raise/<flaps>`, because the store counts flaps | any write while `db_reachable=false` |
+//! | `reconcile.heimdall.clear` → `condition clear <key>` | store | 10 s | `heimdall/<key>/clear/<flaps>` | a key that is not firing (a no-op success) |
+//! | `reconcile.heimdall.refresh` → `condition set` on a firing key after 3600 s | store | 10 s | `heimdall/<key>/refresh/<refreshed>` | a key in `closed_rows` whose row's flaps exceed the `row_flaps` recorded at its raise: that raise landed and the row was closed by hand since |
+//! | `reconcile.heimdall.fallback` → write `$SPIRA_RUN/heimdall.alerts.json` while the store is unreachable (`heimdall::fallback`); the observe removes it | host | 2 s | `heimdall/fallback/<now>` | nothing |
 //!
-//! Today a timeout (exit 124) is classed as *saturated*, not unreachable (`conditions.rs:61-67`). An effect `timed_out` keeps that meaning.
+//! A `condition list` that times out is *saturated*, not unreachable (`heimdall::conditions::Failure`): the store stays reachable, `conditions_unread` is set, and a raise or refresh that comes due is held for the next pass whose list answers.
+//!
+//! | `reconcile.heimdall.alarms` → retained `alarm/<key>` on the broker, as `heimdall` (`heimdall::alarm`); a memory-only probe, sent on each tick that is not refused while an alarm or an undelivered clear is carried, and republished when its publisher reconnects | host | 10 s | `heimdall/alarms/<now>` | nothing: an unreachable broker is logged and is not the effect's failure |
+//!
+//! | `reconcile.heimdall.broker` → `condition set|clear broker-down` and the one operator mail of an outage (`heimdall::broker`), neither through the broker; a memory-only probe, sent while something is owed | host | 30 s | `heimdall/broker/<now>` | nothing: what did not get through is owed again by the next pass |
+//!
+//! The observe makes one connect to the broker. The outage is carried: the second failed pass running raises and mails, whether or not the store is reachable, and the first pass that connects clears.
+//!
+//! An alarm follows the sighting, not the debounce: it is set by the first pass that sees the key
+//! firing and cleared by the first whose check ran and did not. The topics do not wait for the store: with it
+//! unreachable and a raise pending, a pass is refused only when its alarms have nothing new to
+//! send; otherwise it sends and carries them, and leaves the debounce counters as they were.
 //!
 //! ## Silence
 //!
 //! A tick where nothing is firing and every counter is unchanged emits no store write.
 //!
-//! The write probe writes on every pass, by design, so the probe stays an unjournaled Probe. The pass's liveness is `scheduler status` (S13); no per-pass file is written.
+//! The pass's liveness is `scheduler status` (S13); no per-pass file is written.
 //!
-//! ## Replaces
+//! ## Settings
 //!
-//! **Units and logs:** `spira-heimdall-prod.{service,timer}`, `StandardOutput=append:$SPIRA_RUN/heimdall.log`.
-//!
-//! **Children per pass** (catalogue: "(param runner)"):
-//!
-//! - `systemctl` ×4+: is-enabled, is-active, list-units, show
-//! - `spira-lc condition` ×2+: list, the probe set, plus one per raise or clear
-//! - `date` ×1–N (`gather.rs:183`, `util.rs:147`)
-//!
-//! **Keys pinned:**
-//!
-//! - registered: `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_WIKI`, `SPIRA_EXPORTER`, `SPIRA_INSTANCE`, `SPIRA_TZ`, `SPIRA_HEIMDALL_RESTARTS`, `SPIRA_HEIMDALL_RESTART_WINDOW`
-//! - ad hoc: `SPIRA_HEIMDALL_{BD_TIMEOUT,FALLBACK,SENTINEL_LOG,STRANDS,MIRROR,TAIL_BYTES,CONFIRM,CLEAR,REFRESH,PASS_STALE,STARVE_PASSES,MIRROR_STALE,GHOST_STALE}`, `SPIRA_SYSTEMCTL` (`main.rs:95-175`)
-//!
-//! All of these join `Settings::KEYS` (S10).
+//! [`KEYS`] lists them; all join `Settings::KEYS` (S10).
 //!
 //! ## Reverse
 //!
-//! Release rollback restores the unit. With the task in `Observe` mode, raise and clear are shadowed. The probe keeps running because it is observe. Conditions that are already raised stay raised until the task acts again.
+//! Release rollback restores the unit. With the task in `Observe` mode, raise and clear are shadowed. The observe probe keeps running. Conditions that are already raised stay raised until the task acts again.
 //!
 
 use std::collections::BTreeMap;
@@ -85,6 +85,7 @@ use runtime::event::EventKindTag;
 use serde::{Deserialize, Serialize};
 
 use super::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
+pub use heimdall::hosted::Still;
 
 pub const NAME: &str = "reconcile.heimdall";
 pub const STREAM: &str = "task.reconcile.heimdall";
@@ -96,7 +97,9 @@ pub const RAISE: &str = "reconcile.heimdall.raise";
 pub const CLEAR: &str = "reconcile.heimdall.clear";
 pub const REFRESH: &str = "reconcile.heimdall.refresh";
 pub const FALLBACK: &str = "reconcile.heimdall.fallback";
-pub const EFFECTS: &[&str] = &[OBSERVE, RAISE, CLEAR, REFRESH, FALLBACK];
+pub const ALARMS: &str = "reconcile.heimdall.alarms";
+pub const BROKER: &str = "reconcile.heimdall.broker";
+pub const EFFECTS: &[&str] = &[OBSERVE, RAISE, CLEAR, REFRESH, FALLBACK, ALARMS, BROKER];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS";
 /// The in-scheduler checks' keys only. `SPIRA_SYSTEMCTL`, `SPIRA_HEIMDALL_SENTINEL_LOG` and
@@ -116,15 +119,10 @@ pub const KEYS: &[&str] = &[
     "SPIRA_TZ",
     "SPIRA_HEIMDALL_RESTARTS",
     "SPIRA_HEIMDALL_RESTART_WINDOW",
-    "SPIRA_HEIMDALL_BD_TIMEOUT",
-    "SPIRA_HEIMDALL_FALLBACK",
-    "SPIRA_HEIMDALL_STRANDS",
-    "SPIRA_HEIMDALL_MIRROR",
     "SPIRA_HEIMDALL_CONFIRM",
     "SPIRA_HEIMDALL_CLEAR",
     "SPIRA_HEIMDALL_REFRESH",
     "SPIRA_HEIMDALL_PASS_STALE",
-    "SPIRA_HEIMDALL_STARVE_PASSES",
     "SPIRA_HEIMDALL_MIRROR_STALE",
     "SPIRA_HEIMDALL_GHOST_STALE",
     "SPIRA_HEIMDALL_RED_STREAK",
@@ -152,10 +150,19 @@ pub struct Snapshot {
     /// (unit, restarts in the window) from `unit.facts` for the P6 units that remain.
     pub restart_alerts: Vec<(String, u64)>,
     pub db_reachable: bool,
+    /// The condition list timed out; `alert_rows` and `closed_rows` say nothing.
+    #[serde(default)]
+    pub conditions_unread: bool,
     /// Keys of the conditions the store holds raised with owner heimdall.
     pub alert_rows: Vec<String>,
-    /// `sweep.export_beads`' last outcome age, replacing the mirror file's mtime.
+    /// Heimdall-owned conditions the store lists at a status other than True, with each
+    /// row's flap count.
+    pub closed_rows: BTreeMap<String, u64>,
+    /// Seconds since the beads mirror was last rewritten or touched. `None` when no wiki is
+    /// configured, or the file is missing or cannot be stat'ed.
     pub mirror_age_secs: Option<u64>,
+    /// A wiki is configured and holds no mirror file.
+    pub mirror_missing: bool,
     pub world_halted: bool,
     pub world_draining: bool,
     pub strands: Vec<String>,
@@ -163,18 +170,14 @@ pub struct Snapshot {
     pub gate_runs: Vec<(String, Vec<serde_json::Value>)>,
     /// The Gate section could not be read; a raised streak is held, not cleared.
     pub gate_runs_unread: bool,
-    /// Live builders whose transcript is unwritten and whose commands are idle.
+    /// `scheduler status` held no row for the sentinel.
+    pub sentinel_unread: bool,
+    /// The strands file is there and could not be read.
+    pub strands_unread: bool,
+    /// Live builders whose command tree has stopped moving.
     pub stills: Vec<Still>,
-}
-
-/// One `<run>/dwarf/<bead>.still` file of a builder whose lease is live.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Still {
-    pub bead: String,
-    pub command: String,
-    /// The transcript's last write, epoch seconds.
-    pub transcript: i64,
+    /// What one connect to the broker found.
+    pub broker: heimdall::broker::Reading,
 }
 
 /// Per key (T3).
@@ -215,6 +218,10 @@ pub struct KeyState {
     pub flaps: u32,
     pub refreshed: Option<u64>,
     pub bead: Option<String>,
+    /// The closed row's flap count in the snapshot that decided the key's raise; 0 when that
+    /// snapshot held no closed row for it.
+    #[serde(default)]
+    pub row_flaps: Option<u64>,
 }
 
 /// `heimdall::state::State`, journaled only when it changes.
@@ -225,6 +232,9 @@ pub struct Carry {
     pub keys: BTreeMap<String, KeyState>,
     pub restart_baselines: BTreeMap<String, u64>,
     pub probe_id: Option<String>,
+    /// What stands on `alarm/<key>`, and the clears the broker has not taken.
+    pub alarms: heimdall::alarm::Alarms,
+    pub broker: heimdall::broker::Outage,
 }
 
 pub struct ReconcileHeimdall {
@@ -234,8 +244,6 @@ pub struct ReconcileHeimdall {
 
 /// The sentinel task, as `scheduler status` names it.
 pub const SENTINEL_TASK: &str = super::super::a::sentinel_pass::NAME;
-/// The export task whose last success is the mirror's age.
-pub const EXPORT_TASK: &str = "sweep.export_beads";
 
 fn num(cfg: &Cfg, key: &str) -> Result<i64, String> {
     cfg.get(key).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0).ok_or_else(|| format!("{key} must be a positive integer"))
@@ -247,14 +255,19 @@ fn optional(cfg: &Cfg, key: &str) -> Option<i64> {
     cfg.get(key).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0)
 }
 
+/// Whether the carry holds the key's alert as raised.
+fn raised(phase: Phase) -> bool {
+    matches!(phase, Phase::Firing | Phase::Unseen | Phase::Refreshed)
+}
+
 fn to_heimdall(k: &KeyState) -> heimdall::state::KeyState {
-    let firing = matches!(k.phase, Phase::Firing | Phase::Unseen | Phase::Refreshed);
+    let firing = raised(k.phase);
     heimdall::state::KeyState { state: if firing { "firing" } else { "clear" }.into(), seen: k.seen.into(), unseen: k.unseen.into(), since: 0, first: k.first.map_or(0, |ms| (ms / 1000) as i64), flaps: k.flaps.into(), bead: k.bead.clone().unwrap_or_default(), refreshed: k.refreshed.map_or(0, |ms| (ms / 1000) as i64) }
 }
 
-fn from_heimdall(h: &heimdall::state::KeyState, phase: Phase) -> KeyState {
+fn from_heimdall(h: &heimdall::state::KeyState, phase: Phase, row_flaps: Option<u64>) -> KeyState {
     let ms = |s: i64| (s > 0).then_some(s as u64 * 1000);
-    KeyState { phase, seen: h.seen.max(0) as u32, unseen: h.unseen.max(0) as u32, first: ms(h.first), flaps: h.flaps.max(0) as u32, refreshed: ms(h.refreshed), bead: Some(h.bead.clone()).filter(|b| !b.is_empty()) }
+    KeyState { phase, seen: h.seen.max(0) as u32, unseen: h.unseen.max(0) as u32, first: ms(h.first), flaps: h.flaps.max(0) as u32, refreshed: ms(h.refreshed), bead: Some(h.bead.clone()).filter(|b| !b.is_empty()), row_flaps }
 }
 
 /// The readings `heimdall::hosted::classify` takes, from the snapshot. A strand is
@@ -266,7 +279,7 @@ fn readings(cfg: &Cfg, snap: &Snapshot, now: i64) -> heimdall::hosted::Readings 
         let first: i64 = first.trim().parse().unwrap_or(0);
         ghost.filter(|g| first > 0 && now - first > *g).map(|_| id.to_string())
     });
-    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), restart_alerts: snap.restart_alerts.clone(), mirror_age_secs: snap.mirror_age_secs, world_halted: snap.world_halted, world_draining: snap.world_draining, strands: strands.collect(), gate_runs: snap.gate_runs.clone(), stills: snap.stills.iter().map(|s| (s.bead.clone(), s.command.clone(), s.transcript)).collect() }
+    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), restart_alerts: snap.restart_alerts.clone(), mirror_age_secs: snap.mirror_age_secs, mirror_missing: snap.mirror_missing, world_halted: snap.world_halted, world_draining: snap.world_draining, strands: strands.collect(), gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
 }
 
 /// What a raise or refresh writes.
@@ -284,24 +297,57 @@ pub struct Clear {
     pub reason: String,
 }
 
-/// Each condition's deadline: `SPIRA_HEIMDALL_BD_TIMEOUT`'s 10 s.
+/// Each condition's deadline: a fixed 10 s.
 pub const WRITE_DEADLINE_MS: u64 = 10_000;
 /// The host writes' deadline.
 pub const HOST_DEADLINE_MS: u64 = 2_000;
+/// Longer than the publisher's own connect and flush bounds together.
+pub const ALARMS_DEADLINE_MS: u64 = 10_000;
 
 fn act(name: &str, key: String, input: &impl Serialize, deadline_ms: u64, probe: bool) -> Result<Act, String> {
     Ok(Act { name: name.into(), key, input: serde_json::to_string(input).map_err(|e| e.to_string())?, deadline_ms, probe })
+}
+
+/// Longer than a condition write and the page's own deadline together.
+pub const BROKER_DEADLINE_MS: u64 = 30_000;
+
+/// Whether the check that decides `key` could not run, so its absence says nothing.
+fn unread(snap: &Snapshot, key: &str) -> bool {
+    match key {
+        "sentinel-stale" => snap.sentinel_unread,
+        "mirror-stale" => snap.mirror_age_secs.is_none() && !snap.mirror_missing,
+        "lease-unreclaimed" => snap.strands_unread,
+        _ => snap.gate_runs_unread && heimdall::streak::is_streak(key),
+    }
 }
 
 /// `hosted::classify` then `hosted::step` (`reconcile::step_keys` with its counters saturated).
 /// A raise is a journaled effect; a refresh rewrites an alert already raised and goes as a
 /// memory-only probe, its time carried. With the store unreachable nothing is written to it:
 /// a pass that would raise is refused naming `unreachable`, and any other writes the fallback
-/// channel. A raise that fails is retried by the next refresh.
+/// channel. See Act for what the alarms do meanwhile. A raise that fails or is lost is
+/// retried by the next refresh: a closed row reads as closed by hand only once its flaps exceed
+/// the key's `row_flaps`, which the store bumps when a raise lands. A key carried with no
+/// `row_flaps` cannot be told apart over an older row, and it is skipped. Both writes are decided
+/// against the listed rows, so with the list unread (`conditions_unread`) they are held. With the
+/// gate rows unread, a raised streak is held: raised as the list says, or as the carry says when
+/// the list is unread.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let snap = match input {
         Input::Observed(s) => s,
-        Input::Fire | Input::Outcome { .. } => return Ok((carry.clone(), vec![])),
+        Input::Outcome { effect, ok: true, body } if effect == ALARMS => {
+            let cleared: Vec<String> = serde_json::from_str(body).map_err(|e| format!("{ALARMS}: {e}"))?;
+            let mut next = carry.clone();
+            heimdall::alarm::delivered(&mut next.alarms, &cleared);
+            return Ok((next, vec![]));
+        }
+        Input::Outcome { effect, ok: true, body } if effect == BROKER => {
+            let done: heimdall::broker::Done = serde_json::from_str(body).map_err(|e| format!("{BROKER}: {e}"))?;
+            let mut next = carry.clone();
+            next.broker.apply(&done);
+            return Ok((next, vec![]));
+        }
+        Input::Fire | Input::Outcome { .. } | Input::Lost(_) => return Ok((carry.clone(), vec![])),
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     };
     let (confirm, clear_n, refresh) = (num(cfg, "SPIRA_HEIMDALL_CONFIRM")?, num(cfg, "SPIRA_HEIMDALL_CLEAR")?, num(cfg, "SPIRA_HEIMDALL_REFRESH")?);
@@ -309,44 +355,72 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     let now = (now_ms / 1000) as i64;
     let mut firing = heimdall::hosted::classify(&readings(cfg, snap, now), &th);
     if snap.gate_runs_unread {
-        heimdall::streak::hold(&snap.alert_rows, &mut firing);
+        let held: Vec<String> = if snap.conditions_unread { carry.keys.iter().filter(|(_, k)| raised(k.phase)).map(|(key, _)| key.clone()).collect() } else { snap.alert_rows.clone() };
+        heimdall::streak::hold(&held, &mut firing);
     }
+    let alarms = heimdall::alarm::step(&carry.alarms, &firing, |key| unread(snap, key), now);
+    let announce = (!alarms.is_empty()).then(|| act(ALARMS, format!("heimdall/alarms/{now}"), &alarms, ALARMS_DEADLINE_MS, true)).transpose()?;
+    let row_firing = snap.alert_rows.iter().any(|k| k == heimdall::broker::KEY);
+    let (outage, todos) = heimdall::broker::step(&carry.broker, &snap.broker, row_firing, now);
+    let owed = (!todos.is_empty()).then(|| act(BROKER, format!("heimdall/broker/{now}"), &todos, BROKER_DEADLINE_MS, true)).transpose()?;
     let prior: BTreeMap<String, heimdall::state::KeyState> = carry.keys.iter().map(|(k, v)| (k.clone(), to_heimdall(v))).collect();
     if !snap.db_reachable {
         let would = heimdall::hosted::raises(&heimdall::hosted::step(now, confirm, clear_n, refresh, true, &firing, &prior));
         if !would.is_empty() {
+            let mut acts: Vec<Act> = announce.filter(|_| alarms != carry.alarms).into_iter().collect();
+            acts.extend(owed);
+            if !acts.is_empty() || outage != carry.broker {
+                return Ok((Carry { alarms, broker: outage, ..carry.clone() }, acts));
+            }
             return Err(format!("{NAME}: the store is unreachable; the raise of {} is refused and waits for it", would.join(", ")));
         }
-        let doc = heimdall::fallback::build(now, false, None, &firing);
-        return Ok((carry.clone(), vec![act(FALLBACK, format!("heimdall/fallback/{now}"), &doc, HOST_DEADLINE_MS, true)?]));
+        let mut listed = firing.clone();
+        if let (heimdall::broker::Reading::Down(why), Some(since), true) = (&snap.broker, outage.down_since, carry.broker.down_since.is_some()) {
+            listed.push(heimdall::broker::firing(&crate::watchers::iso8601(since.max(0) as u64), why));
+        }
+        let doc = heimdall::fallback::build(now, false, None, &listed);
+        let mut acts = vec![act(FALLBACK, format!("heimdall/fallback/{now}"), &doc, HOST_DEADLINE_MS, true)?];
+        acts.extend(announce);
+        acts.extend(owed);
+        return Ok((Carry { alarms, broker: outage, ..carry.clone() }, acts));
     }
     let by_key: BTreeMap<&str, &heimdall::classify::Firing> = firing.iter().map(|f| (f.key.as_str(), f)).collect();
     let when = |s: i64| crate::watchers::iso8601(s.max(0) as u64);
-    let mut next = Carry { keys: BTreeMap::new(), ..carry.clone() };
-    let mut acts = vec![];
+    let mut next = Carry { keys: BTreeMap::new(), alarms, broker: outage, ..carry.clone() };
+    let mut acts: Vec<Act> = announce.into_iter().chain(owed).collect();
     for st in heimdall::hosted::step(now, confirm, clear_n, refresh, true, &firing, &prior) {
         let was = carry.keys.get(&st.key).map(|k| k.phase).unwrap_or_default();
+        let row_flaps = carry.keys.get(&st.key).and_then(|k| k.row_flaps);
+        let closed = snap.closed_rows.get(&st.key).copied();
+        let closed_by_hand = closed.is_some_and(|now_at| row_flaps.is_none_or(|raised_at| now_at > raised_at));
         let is_firing = by_key.contains_key(st.key.as_str());
         let write = |k: &heimdall::state::KeyState| -> Write {
             let f = by_key.get(st.key.as_str());
             Write { key: st.key.clone(), title: f.map(|f| f.title.clone()).unwrap_or_default(), body: heimdall::hosted::body_at(&st.key, &when(k.first), k.flaps, f.map_or("", |f| f.evidence.as_str())) }
         };
         let ks = match st.trigger {
+            // The carried state, not `st.counters`: those already hold the raise's `first` and flap.
+            heimdall::reconcile::Trigger::ConfirmRaise if snap.conditions_unread => {
+                next.keys.extend(carry.keys.get(&st.key).map(|k| (st.key.clone(), k.clone())));
+                continue;
+            }
+            // The counters keep this sighting, so misses either side of it do not add up to a clear.
+            heimdall::reconcile::Trigger::Refresh if snap.conditions_unread => from_heimdall(&st.counters, Phase::Firing, row_flaps),
             heimdall::reconcile::Trigger::ConfirmRaise => {
                 let k = st.on_success(now);
                 acts.push(act(RAISE, format!("heimdall/{}/raise/{}", st.key, k.flaps), &write(&k), WRITE_DEADLINE_MS, false)?);
-                from_heimdall(&k, Phase::Firing)
+                from_heimdall(&k, Phase::Firing, Some(closed.unwrap_or(0)))
             }
             heimdall::reconcile::Trigger::ConfirmClear => {
                 let k = st.on_success(now);
                 acts.push(act(CLEAR, format!("heimdall/{}/clear/{}", st.key, k.flaps), &Clear { key: st.key.clone(), reason: heimdall::alerts::clear_reason_with(&when(k.first), k.flaps, clear_n) }, WRITE_DEADLINE_MS, false)?);
-                from_heimdall(&k, Phase::Cleared)
+                from_heimdall(&k, Phase::Cleared, row_flaps)
             }
-            heimdall::reconcile::Trigger::Refresh if !snap.alert_rows.is_empty() && !snap.alert_rows.contains(&st.key) => from_heimdall(&st.on_refresh_skip_closed(now), Phase::Firing),
+            heimdall::reconcile::Trigger::Refresh if closed_by_hand => from_heimdall(&st.on_refresh_skip_closed(now), Phase::Firing, row_flaps),
             heimdall::reconcile::Trigger::Refresh => {
                 let k = st.on_success(now);
                 acts.push(act(REFRESH, format!("heimdall/{}/refresh/{}", st.key, k.refreshed), &write(&k), WRITE_DEADLINE_MS, true)?);
-                from_heimdall(&k, Phase::Firing)
+                from_heimdall(&k, Phase::Firing, row_flaps)
             }
             heimdall::reconcile::Trigger::None => {
                 let phase = match (st.counters.state == "firing", is_firing) {
@@ -355,7 +429,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                     (false, true) => Phase::Seen,
                     (false, false) => Phase::Quiet,
                 };
-                from_heimdall(&st.counters, phase)
+                from_heimdall(&st.counters, phase, row_flaps)
             }
         };
         if ks.phase == Phase::Quiet && ks.flaps == 0 && was != Phase::Cleared {
@@ -385,38 +459,68 @@ pub fn stills(run_dir: &std::path::Path) -> Vec<Still> {
             let path = e.path();
             let bead = path.file_name()?.to_str()?.strip_suffix(".still")?.to_string();
             let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
-            hel::reap::holder_alive(run_dir, &bead).then(|| Still { bead, command: doc["last"].as_str().unwrap_or_default().to_string(), transcript: doc["transcript"].as_i64().unwrap_or(0) })
+            let since = doc["since"].as_i64()?;
+            hel::reap::holder_alive(run_dir, &bead).then(|| Still { bead, command: doc["command"].as_str().unwrap_or_default().to_string(), since, command_secs: doc["command_secs"].as_i64().unwrap_or(0) })
         })
         .collect();
     out.sort_by(|a, b| a.bead.cmp(&b.bead));
     out
 }
 
-/// The observe probe: the sentinel and export tasks from `scheduler status` on `control`, the
-/// store's heimdall conditions (and the write probe, which stays part of observe), the run
-/// dir's halt and drain stamps and its strands file. A store that answers removes a fallback
-/// file left by an outage. Restart counts wait on `NRestarts` in `UnitFacts` and are empty.
-pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, control: &str, now_ms: u64) -> Result<String, String> {
+/// The beads mirror's age in seconds, and whether a configured wiki holds none. An empty `wiki`
+/// is neither, as the export is then disabled; a stat that fails otherwise says nothing.
+fn mirror(wiki: &str, now_ms: u64) -> (Option<u64>, bool) {
+    if wiki.trim().is_empty() {
+        return (None, false);
+    }
+    match std::fs::metadata(std::path::Path::new(wiki).join(crate::tasks::c::sweep_export_beads::REL)).and_then(|m| m.modified()) {
+        Ok(at) => (at.duration_since(std::time::UNIX_EPOCH).ok().map(|at| (now_ms / 1000).saturating_sub(at.as_secs())), false),
+        Err(e) => (None, e.kind() == std::io::ErrorKind::NotFound),
+    }
+}
+
+/// The observe probe: the sentinel task from `scheduler status` on `control`, the beads
+/// mirror's mtime under `wiki`, the store's heimdall conditions, the run dir's halt and drain
+/// stamps and its strands file. It writes nothing to the store. A store that answers removes a
+/// fallback file left by an outage. Restart counts wait on `NRestarts` in `UnitFacts` and are empty.
+pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, wiki: &str, control: &str, broker: &heimdall::broker::Bus, now_ms: u64) -> Result<String, String> {
     use heimdall::conditions::{Conditions, Failure, LcConditions};
     let status: Option<serde_json::Value> = runtime::socket::lc_call(std::path::Path::new(control), &["scheduler", "status"]).ok().and_then(|t| serde_json::from_str(&t).ok());
     let task = |name: &str| status.as_ref().and_then(|s| s["tasks"].as_array()?.iter().find(|t| t["name"] == name).cloned());
     let sentinel = sentinel_status(status.as_ref());
-    let mirror_age_secs = task(EXPORT_TASK).filter(|t| t["last_outcome"] == "succeeded").and_then(|t| t["last_fired_at"].as_u64()).map(|at| now_ms.saturating_sub(at) / 1000);
+    let sentinel_unread = task(SENTINEL_TASK).is_none();
+    let (mirror_age_secs, mirror_missing) = mirror(wiki, now_ms);
     let ops = LcConditions { client: lc.clone() };
-    let (db_reachable, alert_rows) = match ops.list() {
-        Ok(rows) => (true, rows.into_iter().filter(|c| c.firing()).map(|c| c.key).collect()),
-        Err(Failure::Saturated) => (true, vec![]),
-        Err(Failure::Other) => (false, vec![]),
+    let (db_reachable, conditions_unread, alert_rows, closed_rows) = match ops.list() {
+        Ok(rows) => {
+            let (firing, closed): (Vec<_>, Vec<_>) = rows.into_iter().partition(|c| c.firing());
+            (true, false, firing.into_iter().map(|c| c.key).collect(), closed.into_iter().map(|c| (c.key, c.flaps)).collect())
+        }
+        Err(Failure::Saturated) => (true, true, vec![], BTreeMap::new()),
+        Err(Failure::Other) => (false, false, vec![], BTreeMap::new()),
     };
     if db_reachable {
-        heimdall::alerts::maintain_probe(&ops);
         heimdall::fallback::remove(&run_dir.join("heimdall.alerts.json"));
     }
-    let strands = std::fs::read_to_string(run_dir.join("strands.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let (strands, strands_unread) = match std::fs::read_to_string(run_dir.join("strands.json")) {
+        Ok(t) => serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v.as_object().cloned()).map_or_else(|| (Default::default(), true), |o| (o, false)),
+        Err(e) => (serde_json::Map::new(), e.kind() != std::io::ErrorKind::NotFound),
+    };
     let strands = strands.iter().filter_map(|(k, v)| k.strip_prefix("ghost:").map(|id| format!("{id}\t{}", v["first"].as_i64().or_else(|| v["first"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0)))).collect();
     let gate_runs = heimdall::gather::gate_runs(lc);
-    let snap = Snapshot { sentinel, restart_alerts: vec![], db_reachable, alert_rows, mirror_age_secs, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), strands, gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), stills: stills(run_dir) };
+    let snap = Snapshot { sentinel, restart_alerts: vec![], db_reachable, conditions_unread, alert_rows, closed_rows, mirror_age_secs, mirror_missing, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), strands, gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, strands_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// The runner of [`BROKER`]: what a down or returned broker owes the store and the operator.
+/// `page_env` is the operator's mail environment.
+pub fn broker(lc: &spira_store::lc_call::LcClient, page_env: Result<mail::env::Env, String>, input: &str) -> Result<String, String> {
+    let todos: Vec<heimdall::broker::Todo> = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let page_env = page_env.map(heimdall::broker::pager_env);
+    let pager = |subject: &str, body: String| heimdall::broker::send_page(page_env.clone(), subject, body);
+    let done = heimdall::broker::perform(&todos, &ops(lc), &pager, &|at| crate::watchers::iso8601(at.max(0) as u64));
+    done.errors.iter().for_each(|e| eprintln!("{NAME}: {e}"));
+    serde_json::to_string(&done).map_err(|e| e.to_string())
 }
 
 fn ops(lc: &spira_store::lc_call::LcClient) -> heimdall::conditions::LcConditions {
@@ -442,6 +546,6 @@ pub fn fallback(run_dir: &std::path::Path, input: &str) -> Result<String, String
     heimdall::fallback::write(&run_dir.join("heimdall.alerts.json"), &doc).map(|()| "written".into()).map_err(|e| e.to_string())
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "keys", drop: &[] }, runtime::rows::Part::Map { name: "restart_baselines", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("broker"), runtime::rows::Part::Map { name: "keys", drop: &[] }, runtime::rows::Part::Map { name: "restart_baselines", drop: &[] }, runtime::rows::Part::Map { name: "alarms", drop: &[] }];
 
 super::hosted!(ReconcileHeimdall);

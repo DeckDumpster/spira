@@ -3,7 +3,6 @@
 //! host's systemd or runs cargo: `FakeGit`, `FakeCargo` and `FakeSystemctl` stand in.
 
 use crate::activate;
-use crate::artifacts;
 use crate::config::{Config, Env, Flags, Registered};
 use crate::config_delta;
 use crate::fsutil;
@@ -89,9 +88,6 @@ impl Git for FakeGit {
         } else {
             Err(format!("{rev} is not a commit"))
         }
-    }
-    fn tree(&self, _repo: &Path, sha: &str) -> Result<String, String> {
-        Ok(format!("tree-of-{sha}"))
     }
     fn archive(&self, _repo: &Path, sha: &str, into: &Path) -> Result<(), String> {
         let members = match (self.validator, self.unit_ensure) {
@@ -204,7 +200,6 @@ struct FakeSystemctl {
     at_restart: RefCell<Vec<String>>,
     /// Units that go inactive once `state` has been asked about them this many more times.
     exits_after: RefCell<BTreeMap<String, usize>>,
-    cache_server_stops: RefCell<usize>,
     /// Where a unit's process executes from; a restart moves it to `restart_lands` unless pinned.
     exes: RefCell<BTreeMap<String, PathBuf>>,
     restart_lands: Option<PathBuf>,
@@ -243,7 +238,6 @@ impl FakeSystemctl {
             on_restart: None,
             at_restart: RefCell::new(vec![]),
             exits_after: RefCell::new(BTreeMap::new()),
-            cache_server_stops: RefCell::new(0),
             exes: RefCell::new(BTreeMap::new()),
             restart_lands: None,
             pinned: BTreeSet::new(),
@@ -297,9 +291,6 @@ impl Systemctl for FakeSystemctl {
     fn reset_failed(&self, unit: &str) -> Result<(), String> {
         self.resets.borrow_mut().push(unit.into());
         Ok(())
-    }
-    fn stop_compiler_cache_server(&self) {
-        *self.cache_server_stops.borrow_mut() += 1;
     }
     fn kill(&self, unit: &str) -> Result<(), String> {
         self.kills.borrow_mut().push(unit.into());
@@ -519,7 +510,7 @@ fn world_rolling_back_to_a() -> World {
 fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
     activate::rollback(&ctx)
 }
 
@@ -610,7 +601,7 @@ fn broker_running(w: &World) -> FakeSystemctl {
 fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
     activate::activate(&ctx, sha, None)
 }
 
@@ -652,7 +643,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
     };
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc: &sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &unit_ensure, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker };
     assert_eq!(activate::activate(&ctx, B, None).unwrap().restarted, [BROKER]);
 }
 
@@ -731,7 +722,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
     activate::rollback(&ctx)
 }
 
@@ -741,7 +732,7 @@ fn activate_publishing(w: &World, sc: &FakeSystemctl, sha: &str, socket: &Path) 
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
     let publisher = || publisher_to(socket);
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &publisher };
     activate::activate(&ctx, sha, None)
 }
 
@@ -838,7 +829,7 @@ fn world_activating_over_a_landed_hotfix() -> World {
 fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Switched, String> {
     let reads = FakeReads::serving();
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads: &reads, sc, nix: &nix, git: &w._git, repo: Some(w.cfg.releases.clone()), landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(5), report: &|_| {}, gc: None, publisher: &no_broker };
     activate::activate(&ctx, A, None)
 }
 
@@ -862,6 +853,61 @@ fn a_failed_restart_puts_the_superseded_hotfix_record_back() {
     sc.restart_fails.insert("spira-tool-prod.service".into());
     activate_as_the_batcher(&w, &sc).unwrap_err();
     assert_eq!(fs::read_to_string(w.cfg.state_dir().unwrap().join("hotfix")).unwrap(), STANDING_HOTFIX);
+}
+
+// ---------------------------------------------------------------- build
+
+/// A cargo that records the target directory it was given and leaves `tool` there, or fails.
+struct FakeCargo {
+    targets: RefCell<Vec<PathBuf>>,
+    fails: bool,
+}
+
+impl crate::build::Cargo for FakeCargo {
+    fn build(&self, _tree: &Path, target: &Path) -> Result<(), String> {
+        self.targets.borrow_mut().push(target.to_path_buf());
+        if self.fails {
+            return Err("cargo said no".into());
+        }
+        exe(&target.join("release/tool"), "#!/bin/sh\n# cargo's\n");
+        Ok(())
+    }
+}
+
+fn build_a(w: &World, cargo: &FakeCargo, bin_dir: Option<PathBuf>) -> Result<crate::build::Built, String> {
+    let o = crate::build::BuildOpts { repo: Path::new("repo"), commit: A, target_dir: None, system_dirs: Vec::new(), bin_dir };
+    crate::build::build(&w.cfg, &w._git, cargo, &o)
+}
+
+#[test_id(tvid6zu)]
+#[test]
+fn a_build_without_a_bin_dir_releases_what_cargo_built_in_the_run_target() {
+    let w = World::with_git(FakeGit::default());
+    let cargo = FakeCargo { targets: RefCell::default(), fails: false };
+    let built = build_a(&w, &cargo, None).unwrap();
+    assert_eq!(*cargo.targets.borrow(), [w.cfg.run.as_ref().unwrap().join("release/target")]);
+    assert_eq!(fs::read_to_string(built.dir.join("bin/tool")).unwrap(), "#!/bin/sh\n# cargo's\n");
+}
+
+#[test_id(t1nfx76)]
+#[test]
+fn a_failed_cargo_build_is_returned_and_leaves_no_release() {
+    let w = World::with_git(FakeGit::default());
+    let cargo = FakeCargo { targets: RefCell::default(), fails: true };
+    assert_eq!(build_a(&w, &cargo, None).unwrap_err(), "cargo said no");
+    assert_eq!(fs::read_dir(&w.cfg.releases).unwrap().count(), 0);
+}
+
+#[test_id(t06bnft)]
+#[test]
+fn a_build_with_a_bin_dir_releases_those_binaries_and_runs_no_cargo() {
+    let w = World::with_git(FakeGit::default());
+    let tested = w._sb.p().join("tested");
+    exe(&tested.join("tool"), "#!/bin/sh\n# tested\n");
+    let cargo = FakeCargo { targets: RefCell::default(), fails: true };
+    let built = build_a(&w, &cargo, Some(tested)).unwrap();
+    assert!(cargo.targets.borrow().is_empty());
+    assert_eq!(fs::read_to_string(built.dir.join("bin/tool")).unwrap(), "#!/bin/sh\n# tested\n");
 }
 
 // ---------------------------------------------------------------- prune
@@ -922,6 +968,26 @@ fn host_values_carries_the_cache_store_root_the_sccache_dav_unit_renders() {
     let unit = std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd/sccache-dav.service")).unwrap();
     let rendered = units::render("sccache-dav.service", &unit, std::path::Path::new("e/0123"), &c.host_values().unwrap(), None, "");
     assert!(!rendered.as_ref().err().is_some_and(|e| e.contains("SPIRA_SCCACHE_DAV_ROOT")), "{rendered:?}");
+}
+
+#[test_id(tp5onbz)]
+#[test]
+fn activation_renders_the_store_server_unit_conditioned_on_the_configured_control_store() {
+    let mut env = Env::new();
+    env.insert("HOME".into(), "h".into());
+    env.insert("SPIRA_TOML".into(), "h/cfg.toml".into());
+    let reg = Registered {
+        releases: "e".into(),
+        run: "h/run".into(),
+        releases_keep: "10".into(),
+        db: "h/db".into(),
+        lc_store_path: "s/control.db".into(),
+        ..Default::default()
+    };
+    let host = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap().host_values().unwrap();
+    assert_eq!(host.get("SPIRA_LC_STORE_PATH").map(String::as_str), Some("s/control.db"));
+    let rendered = units::render("lc-serve.service", &shipped_unit("lc-serve.service"), Path::new("e/0123"), &host, None, "prod").unwrap();
+    assert!(rendered.lines().any(|l| l == "ConditionPathExists=s/control.db"), "{rendered}");
 }
 
 #[test_id(t6bnbe0)]
@@ -1179,6 +1245,55 @@ fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
     assert!(txn.deferred.is_empty());
 }
 
+#[test_id(t9wvj3w)]
+#[test]
+fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
+    let w = World::with_git(delta_git(""));
+    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\nround_vm_disk_need_gib = 7\n");
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    let state = w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let scratch = w.cfg.releases.join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    let retire = || config_delta::save_retired(&state, &["spira.round_vm_disk_need_gib".to_string()]).unwrap();
+    let activate = |delta: &config_delta::Delta| {
+        retire();
+        let txn = config_delta::prepare(&w.cfg, &rel, delta, true).unwrap();
+        let staged = fs::read_to_string(txn.stage(&scratch).unwrap()).unwrap();
+        (staged, txn)
+    };
+    for old_declares in [false, true] {
+        let _ = fs::remove_file(w.cfg.releases.join("current"));
+        let old = tree_declaring(&w.cfg.releases.join(format!("old-{old_declares}")), if old_declares { &["SPIRA_ROUND_VM_DISK_NEED_GIB"] } else { &["SPIRA_OTHER_SECS"] });
+        std::os::unix::fs::symlink(&old, w.cfg.releases.join("current")).unwrap();
+
+        let declares = config_delta::Delta::parse("[spira]\nround_vm_disk_need_gib = 0\n").unwrap();
+        let (staged, txn) = activate(&declares);
+        assert!(staged.contains("round_vm_disk_need_gib = 7"), "the delta declares it again: {staged}");
+        assert!(txn.deferred.is_empty() && txn.undo.is_empty(), "{:?} {:?}", txn.deferred, txn.undo);
+    }
+
+    tree_declaring(&rel, &["SPIRA_ROUND_VM_DISK_NEED_GIB"]);
+    fs::remove_file(w.cfg.releases.join("current")).unwrap();
+    std::os::unix::fs::symlink(w.cfg.releases.join("old-false"), w.cfg.releases.join("current")).unwrap();
+    let (staged, txn) = activate(&config_delta::Delta::default());
+    assert!(staged.contains("round_vm_disk_need_gib = 7"), "the new release's registry declares it again: {staged}");
+    assert!(txn.deferred.is_empty(), "{:?}", txn.deferred);
+}
+
+#[test_id(tn52767)]
+#[test]
+fn a_release_whose_fragment_revives_a_removed_key_declares_it_added() {
+    let d = testkit::TempDir::new("release-delta-revive");
+    file(&d.path().join(config_delta::DELTA_PATH), "removed = [\"spira.k\"]\n");
+    file(&d.path().join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n");
+    let delta = config_delta::load(d.path()).unwrap().unwrap();
+    assert_eq!(delta.added.get("spira.k").and_then(|v| v.as_str()), Some("v"), "{delta:?}");
+    assert!(delta.removed.is_empty(), "{delta:?}");
+}
+
 #[test_id(tn5ziug)]
 #[test]
 fn systemd_timespans_parse_into_a_start_budget() {
@@ -1245,19 +1360,6 @@ fn a_release_whose_two_changes_each_retire_a_key_in_their_own_fragment_loads_bot
     file(&tree.join("spira/config-delta.d/sp-d.toml"), "[spira]\nk = 3\n");
     let e = config_delta::load(&tree).unwrap_err();
     assert!(e.contains("sp-c.toml") && e.contains("sp-d.toml"), "{e}");
-}
-
-const TC: &str = "1.99.0 abc";
-
-#[test_id(tdp7d65)]
-#[test]
-fn the_manifest_round_trips_and_the_key_names_tree_and_toolchain() {
-    let m = artifacts::Manifest { key: "k".into(), tree: "t".into(), toolchain: TC.into(), tarball_sha256: "s".into(), tarball_bytes: 7, files: vec![("a".into(), "h1".into()), ("b".into(), "h2".into())] };
-    assert_eq!(artifacts::Manifest::parse(&m.render()).unwrap(), m);
-    assert_eq!(artifacts::key("t1", "deadbeef 1.99.0"), "55ff5d54bdd1a52763970e49c935c72df12820f8369f1e5d6ca4f4b1c2f56561", "the round VM's bash computes this same value");
-    assert_ne!(artifacts::key("t1", TC), artifacts::key("t2", TC));
-    assert_ne!(artifacts::key("t1", TC), artifacts::key("t1", "1.100.0 def"));
-    assert_eq!(artifacts::toolchain_id("rustc 1.99.0 (abc 2026)\nbinary: rustc\ncommit-hash: deadbeef\nrelease: 1.99.0\nhost: x\n"), "deadbeef 1.99.0");
 }
 
 #[test_id(talreuc)]
@@ -1424,24 +1526,32 @@ struct FakeReads {
     asked: RefCell<Vec<String>>,
     /// How many `dwell` reads answer "deadline" before the server is warm.
     cold_dwells: Cell<u32>,
+    /// The time bound the index step was asked under.
+    index_bound: Cell<Option<Duration>>,
 }
 
 impl FakeReads {
     fn serving() -> FakeReads {
-        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0) }
+        FakeReads { refuses: None, asked: RefCell::new(vec![]), cold_dwells: Cell::new(0), index_bound: Cell::new(None) }
     }
 }
 
 impl activate::Reads for FakeReads {
-    fn lc(&self, _rel: &Path, args: &[&str]) -> Result<String, String> {
+    fn lc_within(&self, _rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String> {
         let call = args.join(" ");
         self.asked.borrow_mut().push(call.clone());
+        if call == "admin-ensure-indexes" {
+            self.index_bound.set(Some(bound));
+        }
         if call.starts_with("dwell") && self.cold_dwells.get() > 0 {
             self.cold_dwells.set(self.cold_dwells.get() - 1);
             return Err("dwell (exit status: 2): spira-lc: cannot tell: deadline".into());
         }
         if self.refuses.is_some_and(|r| call.starts_with(r)) {
             return Err(format!("{call} (exit status: 2): spira-lc content: cannot tell: the beads database spira does not have the layout the content reads query (missing events.issue_id, ...)"));
+        }
+        if call == "admin-ensure-indexes" {
+            return Ok("admin-ensure-indexes: the window indexes are present: nothing changed".into());
         }
         Ok(if call.starts_with("list") { r#"[{"bead_id":"sp-first"},{"bead_id":"sp-second"}]"#.into() } else { "[]".into() })
     }
@@ -1461,8 +1571,119 @@ fn activate_reading_within(w: &World, sc: &FakeSystemctl, reads: &FakeReads, ste
 
 fn activate_reporting(w: &World, sc: &FakeSystemctl, reads: &FakeReads, steady: Duration, warm_wait: Duration, report: &dyn Fn(&str)) -> Result<activate::Switched, String> {
     let nix = FakeNix::default();
-    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker };
+    let ctx = activate::Ctx { cfg: &w.cfg, reads, sc, nix: &nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady, warm_wait, warm_pause: Duration::from_millis(5), report, gc: None, publisher: &no_broker };
     activate::activate(&ctx, A, None)
+}
+
+fn no_channel_plugin(_: &Config, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
+const MARKETPLACE_FILE: &str = "spira/claude-plugins/.claude-plugin/marketplace.json";
+
+/// Activates `A`, shipping `files` besides a changed unit, with `answer` as what the channel
+/// plugin step returns: the activation, each sha the step was handed, and what was reported.
+fn activate_shipping(files: &[&str], answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
+    let w = world_activating_a_changed_unit();
+    release_gains(&w, A, files);
+    activate_with_plugin_step(w, answer)
+}
+
+/// Activates `A` over a current `B`, each shipping the plugin tree holding its files (path
+/// under `spira/claude-plugins`, text) besides the marketplace both have.
+fn activate_over_plugin_tree(before: &[(&str, &str)], after: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let w = world_activating_a_changed_unit();
+    for (sha, files) in [(B, before), (A, after)] {
+        for (path, text) in files {
+            file(&w.cfg.releases.join(sha).join("spira/claude-plugins").join(path), text);
+        }
+        release_gains(&w, sha, &[MARKETPLACE_FILE]);
+    }
+    std::os::unix::fs::symlink(B, w.cfg.releases.join("current")).unwrap();
+    let (out, asked, said, _) = activate_with_plugin_step(w, Ok(()));
+    out.unwrap();
+    (asked, said)
+}
+
+fn activate_with_plugin_step(w: World, answer: Result<(), &str>) -> (Result<activate::Switched, String>, Vec<String>, Vec<String>, Option<String>) {
+    let (sc, reads, nix) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), FakeNix::default());
+    let (asked, said) = (RefCell::new(vec![]), RefCell::new(vec![]));
+    let channel_plugin = |_: &Config, sha: &str| {
+        asked.borrow_mut().push(sha.to_string());
+        answer.map_err(str::to_string)
+    };
+    let report = |line: &str| said.borrow_mut().push(line.to_string());
+    let ctx = activate::Ctx { channel_plugin: &channel_plugin, report: &report, ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    let out = activate::activate(&ctx, A, None);
+    let current = activate::current(&w.cfg);
+    (out, asked.into_inner(), said.into_inner(), current)
+}
+
+#[test_id(tay6uhu)]
+#[test]
+fn activating_a_release_that_ships_the_channel_plugin_installs_it_once() {
+    let (out, asked, _, _) = activate_shipping(&[MARKETPLACE_FILE], Ok(()));
+    out.unwrap();
+    assert_eq!(asked, [A], "the plugin step runs once, for the activated release");
+}
+
+const PLUGIN_UNCHANGED: &str = "release: spira-sub channel plugin unchanged; not reinstalled";
+
+#[test_id(tyqmxyo)]
+#[test]
+fn an_unchanged_channel_plugin_is_not_reinstalled() {
+    let tree = [("spira-sub/.mcp.json", "{}\n")];
+    let (asked, said) = activate_over_plugin_tree(&tree, &tree);
+    assert_eq!(asked, Vec::<String>::new());
+    assert!(said.iter().any(|l| l == PLUGIN_UNCHANGED), "{said:?}");
+}
+
+#[test_id(tjfp1bd)]
+#[test]
+fn a_changed_channel_plugin_file_reinstalls_the_plugin_and_names_the_change() {
+    let (asked, said) = activate_over_plugin_tree(&[("spira-sub/.mcp.json", "{}\n")], &[("spira-sub/.mcp.json", "{\"a\": 1}\n")]);
+    assert_eq!(asked, [A]);
+    assert!(said.iter().any(|l| l == "release: installing the spira-sub channel plugin: spira/claude-plugins changed"), "{said:?}");
+}
+
+#[test_id(tsyv52x)]
+#[test]
+fn an_added_channel_plugin_file_reinstalls_the_plugin() {
+    let (asked, _) = activate_over_plugin_tree(&[], &[("spira-sub/.mcp.json", "{}\n")]);
+    assert_eq!(asked, [A]);
+}
+
+#[test_id(t7mdezx)]
+#[test]
+fn a_release_that_ships_no_channel_plugin_runs_no_plugin_step() {
+    let (out, asked, _, _) = activate_shipping(&[], Ok(()));
+    out.unwrap();
+    assert_eq!(asked, Vec::<String>::new());
+}
+
+#[test_id(tvudcw9)]
+#[test]
+fn a_failed_plugin_step_is_warned_of_and_the_activation_stands() {
+    let (out, _, said, current) = activate_shipping(&[MARKETPLACE_FILE], Err("claude exited 3"));
+    out.unwrap();
+    assert_eq!(current.as_deref(), Some(A));
+    assert!(said.iter().any(|l| l.starts_with("release: WARN: ") && l.contains("claude exited 3")), "{said:?}");
+}
+
+// Exception to law-a-unit-test-calls-no-binary: running the new release's own binary under its
+// environment is the code under test, so this spawns only the stub it writes into that release.
+#[test_id(ts1deyi)]
+#[test]
+fn the_real_plugin_step_runs_the_new_releases_installer_and_reports_its_failure() {
+    let w = world_activating_a_changed_unit();
+    let (rel, calls) = (w.cfg.releases.join(A), w.cfg.releases.join("calls"));
+    let installer = |rc: u8| exe(&rel.join("bin/spira-install"), &format!("#!/bin/sh\necho \"$* $SPIRA_RELEASE\" >> '{}'\nexit {rc}\n", calls.display()));
+    installer(0);
+    assert_eq!(activate::install_channel_plugin(&w.cfg, A), Ok(()));
+    assert_eq!(fs::read_to_string(&calls).unwrap(), format!("--channel-plugin {}\n", rel.display()));
+    installer(3);
+    let why = activate::install_channel_plugin(&w.cfg, A).unwrap_err();
+    assert!(why.contains("spira-install --channel-plugin") && why.contains('3'), "{why}");
 }
 
 fn recorded_state(w: &World) -> Option<String> {
@@ -1585,18 +1806,26 @@ fn world_activating_over_a_running_cache(binary_changes: bool) -> World {
     w
 }
 
+/// The backend and the host's compiler-cache server both running.
+fn run_cache_units(sc: &FakeSystemctl) {
+    for unit in ["sccache-dav.service", SERVER] {
+        sc.states.borrow_mut().insert(unit.into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    }
+}
+
+const SERVER: &str = "spira-sccache-server.service";
 
 #[test_id(tifkkpp)]
 #[test]
 fn an_activation_that_changes_neither_the_cache_backends_unit_nor_its_binary_leaves_it_and_the_sccache_server_alone() {
     let w = world_activating_over_a_running_cache(false);
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    run_cache_units(&sc);
     let out = activate_with(&w, &sc).unwrap();
     assert_eq!(out.retired, Vec::<String>::new(), "the unit must be live for this to show anything");
     assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
     assert_eq!(out.left_running, vec!["sccache-dav.service".to_string()], "the activation names what it left running");
-    assert_eq!(*sc.cache_server_stops.borrow(), 0);
+    assert!(!sc.restarts.borrow().iter().any(|u| u == "sccache-dav.service" || u == SERVER), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(trn0ehd)]
@@ -1605,11 +1834,10 @@ fn an_activation_that_changes_the_cache_backends_binary_restarts_it_and_stops_th
     let w = world_activating_over_a_running_cache(true);
     change_new_release_file(&w, "Cargo.lock", "# lock v2\n");
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    run_cache_units(&sc);
     let out = activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
     assert!(out.left_running.is_empty(), "{:?}", out.left_running);
-    assert_eq!(*sc.cache_server_stops.borrow(), 1);
 }
 
 #[test_id(tbkuk4i)]
@@ -1622,10 +1850,34 @@ fn an_activation_that_changes_the_cache_backends_unit_restarts_it_and_stops_the_
     let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    run_cache_units(&sc);
+    activate_with(&w, &sc).unwrap();
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
+}
+
+#[test_id(tetqy5h)]
+#[test]
+fn a_cache_backend_restart_leaves_an_inactive_server_unit_for_the_next_build_to_start() {
+    let w = world_activating_over_a_running_cache(false);
+    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
     activate_with(&w, &sc).unwrap();
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
-    assert_eq!(*sc.cache_server_stops.borrow(), 1);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service"]);
+}
+
+#[test_id(tae5d22)]
+#[test]
+fn a_server_unit_that_fails_to_restart_does_not_fail_the_cache_backends_restart() {
+    let w = world_activating_over_a_running_cache(false);
+    change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.restart_fails.insert(SERVER.into());
+    run_cache_units(&sc);
+    let out = activate_with(&w, &sc).unwrap();
+    assert!(out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
+    assert_eq!(activate::cycle_cache_server(&sc), Some(format!("release: {SERVER} did not restart: {SERVER}: simulated restart failure")));
 }
 
 fn change_new_release_file(w: &World, path: &str, content: &str) {
@@ -1637,7 +1889,7 @@ fn change_new_release_file(w: &World, path: &str, content: &str) {
 
 fn activate_over_running_cache(w: &World) -> (activate::Switched, FakeSystemctl) {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    sc.states.borrow_mut().insert("sccache-dav.service".into(), UnitState { active: "active".into(), result: "success".into(), kind: "simple".into() });
+    run_cache_units(&sc);
     let out = activate_with(w, &sc).unwrap();
     (out, sc)
 }
@@ -1649,7 +1901,7 @@ fn a_rebuild_that_changes_the_cache_backends_bytes_but_not_its_source_leaves_it_
     let (out, sc) = activate_over_running_cache(&w);
     assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
     assert_eq!(out.left_running, vec!["sccache-dav.service".to_string()]);
-    assert_eq!(*sc.cache_server_stops.borrow(), 0);
+    assert!(!sc.restarts.borrow().iter().any(|u| u == SERVER), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(to8jlx4)]
@@ -1658,8 +1910,7 @@ fn a_changed_binary_and_a_changed_dependency_source_restarts_the_cache_backend()
     let w = world_activating_over_a_running_cache(true);
     change_new_release_file(&w, "dep/src/lib.rs", "pub fn f() { 1; }\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
-    assert_eq!(*sc.cache_server_stops.borrow(), 1);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(tjvpvc4)]
@@ -1669,7 +1920,7 @@ fn a_changed_binary_and_a_changed_dev_dependency_source_leaves_the_cache_backend
     change_new_release_file(&w, "devdep/src/lib.rs", "pub fn g() { 1; }\n");
     let (out, sc) = activate_over_running_cache(&w);
     assert!(!out.restarted.iter().any(|u| u == "sccache-dav.service"), "{:?}", out.restarted);
-    assert_eq!(*sc.cache_server_stops.borrow(), 0);
+    assert!(!sc.restarts.borrow().iter().any(|u| u == SERVER), "{:?}", sc.restarts.borrow());
 }
 
 #[test_id(tbww3d2)]
@@ -1678,7 +1929,7 @@ fn a_changed_launcher_restarts_the_cache_backend_though_its_binary_is_identical(
     let w = world_activating_over_a_running_cache(false);
     change_new_release_file(&w, "spira/sccache-dav.sh", "#!/bin/sh\nexec sccache-dav --x\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(twn6z1h)]
@@ -1688,7 +1939,7 @@ fn a_changed_binary_with_no_source_tree_to_compare_restarts_the_cache_backend() 
     fs::remove_file(w.cfg.releases.join(A).join("Cargo.lock")).unwrap();
     change_new_release_file(&w, "dep/src/lib.rs", "pub fn f() {}\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(t3nj26q)]
@@ -1703,7 +1954,7 @@ fn a_changed_binary_and_a_changed_transitive_dependency_restarts_the_cache_backe
     }
     change_new_release_file(&w, "deep/src/lib.rs", "pub fn d() { 1; }\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 #[test_id(tuf12nn)]
@@ -1712,7 +1963,7 @@ fn a_changed_binary_and_a_changed_toolchain_pin_restarts_the_cache_backend() {
     let w = world_activating_over_a_running_cache(true);
     change_new_release_file(&w, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.99\"\n");
     let (_, sc) = activate_over_running_cache(&w);
-    assert_eq!(*sc.restarts.borrow(), vec!["sccache-dav.service".to_string()]);
+    assert_eq!(*sc.restarts.borrow(), ["sccache-dav.service", SERVER]);
 }
 
 const LC_UNIT: &str = "[Service]\nType=simple\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
@@ -1810,7 +2061,91 @@ fn an_activation_reads_the_lifecycle_and_the_first_beads_content_through_the_new
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let reads = FakeReads::serving();
     activate_reading(&w, &sc, &reads).unwrap();
-    assert_eq!(*reads.asked.borrow(), vec!["list --state READY".to_string(), "content show sp-first".to_string(), "dwell".to_string(), "list --state READY".to_string()]);
+    assert_eq!(*reads.asked.borrow(), vec!["list --state READY".to_string(), "content show sp-first".to_string(), "dwell".to_string(), "list --state READY".to_string(), "admin-ensure-indexes".to_string()]);
+}
+
+#[test_id(t7cfryh)]
+#[test]
+fn a_refused_index_step_is_warned_of_with_its_words_and_the_activation_stands() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let reads = FakeReads { refuses: Some("admin-ensure-indexes"), ..FakeReads::serving() };
+    let said = RefCell::new(Vec::new());
+    activate_reporting(&w, &sc, &reads, Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
+    let said = said.into_inner();
+    let prefix = format!("release: WARN: {A} is active; the window indexes were not ensured: ");
+    assert!(said.iter().any(|l| l.starts_with(&prefix) && l.contains("admin-ensure-indexes (exit status: 2)") && l.contains("missing events.issue_id")), "{said:?}");
+}
+
+#[test_id(tvr5i4s)]
+#[test]
+fn the_index_verbs_answer_is_reported_as_one_release_line() {
+    let w = world_activating_a_changed_unit();
+    let said = RefCell::new(Vec::new());
+    activate_reporting(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    let said = said.into_inner();
+    let about: Vec<&String> = said.iter().filter(|l| l.contains("window indexes")).collect();
+    assert_eq!(about, ["release: admin-ensure-indexes: the window indexes are present: nothing changed"], "{said:?}");
+}
+
+#[test_id(t2uyxbn)]
+#[test]
+fn the_index_step_gets_the_two_minutes_install_allows_it() {
+    let w = world_activating_a_changed_unit();
+    let reads = FakeReads::serving();
+    activate_reading(&w, &FakeSystemctl::new(w.cfg.unit_dir.clone()), &reads).unwrap();
+    assert_eq!(reads.index_bound.get(), Some(Duration::from_secs(120)));
+}
+
+/// Activates `A` on a box `set_up` has altered: what the new release was asked, and what was reported.
+fn activate_on_a_box(set_up: impl FnOnce(World) -> World) -> (Vec<String>, Vec<String>) {
+    let w = set_up(world_activating_a_changed_unit());
+    let (sc, reads, said) = (FakeSystemctl::new(w.cfg.unit_dir.clone()), FakeReads::serving(), RefCell::new(vec![]));
+    activate_reporting(&w, &sc, &reads, Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
+    (reads.asked.into_inner(), said.into_inner())
+}
+
+fn assert_index_step_skipped(asked: &[String], said: &[String], why: &str) {
+    assert!(!asked.iter().any(|a| a == "admin-ensure-indexes"), "{asked:?}");
+    assert!(said.len() == 1 && said[0].starts_with("release: window indexes not ensured: ") && said[0].contains(why), "{said:?}");
+}
+
+#[test_id(tc8rxqn)]
+#[test]
+fn a_system_mode_box_skips_the_index_step_and_says_why() {
+    let (asked, said) = activate_on_a_box(|mut w| {
+        w.cfg.lc_system_mode = true;
+        w
+    });
+    assert_index_step_skipped(&asked, &said, "system service");
+}
+
+#[test_id(toirc0a)]
+#[test]
+fn a_run_that_leaves_the_lifecycle_store_alone_skips_the_index_step_and_says_why() {
+    let (asked, said) = activate_on_a_box(|w| {
+        let mut env = Env::new();
+        env.insert("HOME".into(), w.cfg.home().unwrap().display().to_string());
+        env.insert("SPIRA_UNIT_DIR".into(), w.cfg.unit_dir.display().to_string());
+        env.insert("SPIRA_TOML".into(), w.cfg.toml_spec().unwrap());
+        env.insert("SPIRA_INSTALL_LC_STORE_CONSIDERED".into(), "1".into());
+        let flags = Flags { releases: Some(w.cfg.releases.clone()), run: w.cfg.run.clone(), keep: Some(2) };
+        let reg = Registered { instance: "prod".into(), ..Default::default() };
+        World { cfg: Config::resolve_with(&flags, &env, None, &reg).unwrap(), ..w }
+    });
+    assert_index_step_skipped(&asked, &said, "SPIRA_INSTALL_LC_STORE_CONSIDERED");
+}
+
+#[test_id(tv0sw8v)]
+#[test]
+fn a_rollback_never_asks_for_the_window_indexes() {
+    let w = world_rolling_back_to_a();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let (reads, nix) = (FakeReads::serving(), FakeNix::default());
+    activate::rollback(&ctx_with_nix(&w, &sc, &nix, &reads)).unwrap();
+    assert_eq!(activate::current(&w.cfg).as_deref(), Some(A));
+    assert!(!reads.asked.borrow().iter().any(|a| a == "admin-ensure-indexes"), "{:?}", reads.asked.borrow());
 }
 
 #[test_id(t1r5ccu)]
@@ -1823,7 +2158,8 @@ fn an_activation_waits_for_a_cold_store_server_to_answer_a_dwell_and_a_list_befo
     activate_reading(&w, &sc, &reads).unwrap();
     let asked = reads.asked.borrow();
     assert_eq!(asked.iter().filter(|a| a.starts_with("dwell")).count(), 4, "{asked:?}");
-    assert_eq!(asked.last().map(String::as_str), Some("list --state READY"), "the list read follows the warm dwell: {asked:?}");
+    let warm = asked.iter().rposition(|a| a == "dwell").unwrap();
+    assert_eq!(asked.get(warm + 1).map(String::as_str), Some("list --state READY"), "the list read follows the warm dwell: {asked:?}");
 }
 
 #[test_id(t8fsycc)]
@@ -1862,7 +2198,8 @@ fn an_activation_that_restarts_the_store_states_how_long_it_took_to_answer() {
 fn an_activation_whose_restarted_store_never_answers_warns_and_still_is_not_rolled_back() {
     let reads = FakeReads::serving();
     reads.cold_dwells.set(u32::MAX);
-    let said = store_restart_report(&reads, Duration::from_millis(200));
+    let mut said = store_restart_report(&reads, Duration::from_millis(200));
+    said.retain(|l| l.contains("the store"));
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("release: WARN: the store did not answer inside ") && said[0].ends_with(" s of its restart"), "{said:?}");
 }
@@ -1874,7 +2211,8 @@ fn an_activation_that_leaves_the_store_running_states_nothing_about_it() {
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     let said = RefCell::new(Vec::new());
     activate_reporting(&w, &sc, &FakeReads::serving(), Duration::from_secs(60), Duration::from_secs(60), &|l| said.borrow_mut().push(l.to_string())).unwrap();
-    assert!(said.into_inner().is_empty());
+    let said = said.into_inner();
+    assert!(!said.iter().any(|l| l.contains("the store")), "{said:?}");
 }
 
 #[test_id(t6va949)]
@@ -1970,6 +2308,21 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
     assert!(!missing.is_empty());
 }
 
+// Exception to law-a-unit-test-calls-no-binary: the bound is only real in the command line the
+// runner builds, so the stub it writes reads its parent's.
+#[test_id(ttc1jc2)]
+#[test]
+fn the_real_reads_cut_each_call_at_the_bound_it_was_given() {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    exe(&rel.join("bin/spira-lc"), "#!/bin/sh\ntr '\\0' ' ' < /proc/$PPID/cmdline\n");
+    let reads = activate::RealReads(&w.cfg);
+    let bounded = activate::Reads::lc_within(&reads, &rel, Duration::from_secs(120), &["admin-ensure-indexes"]).unwrap();
+    assert!(bounded.starts_with("timeout 120 "), "{bounded}");
+    let read = activate::Reads::lc(&reads, &rel, &["list"]).unwrap();
+    assert!(read.starts_with("timeout 20 "), "{read}");
+}
+
 fn lc_serve_running_old_binary_under(installed: &str, shipped: &str) -> (activate::Switched, Vec<String>) {
     let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
     file(&w.cfg.releases.join(A).join("systemd/lc-serve.service"), shipped);
@@ -2017,18 +2370,7 @@ fn an_activation_restarts_a_watcher_whose_installed_idle_restart_reason_differs_
 /// `current` on the previous release `P`, whose installed `lc-serve` unit names it; release `A`
 /// ships `spira-lc` with `new_bytes`, `P` with the bytes `spira-lc v1`.
 fn world_switching_lc_serve_from_the_previous_release(new_bytes: &str) -> World {
-    let w = World::with_git(FakeGit::default());
-    let prev = "p".repeat(40);
-    for (name, bin) in [(prev.as_str(), "spira-lc v1"), (A, new_bytes)] {
-        file(&w.cfg.releases.join(name).join("systemd/lc-serve.service"), LC_UNIT);
-        exe(&w.cfg.releases.join(name).join("bin/spira-lc"), bin);
-    }
-    let rel = w.cfg.releases.join(A);
-    let m = Manifest { commit: A.into(), built: None, repo: None, entries: Manifest::scan(&rel).unwrap() };
-    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
-    std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
-    file(&w.cfg.unit_dir.join("lc-serve.service"), &LC_UNIT.replace("@SPIRA_PROD_ROOT@", &w.cfg.releases.join(&prev).display().to_string()));
-    w
+    world_activating_over_unchanged(LC_UNIT, "prev", &[("bin/spira-lc", new_bytes)])
 }
 
 fn running_lc_serve(w: &World) -> FakeSystemctl {
@@ -2061,6 +2403,149 @@ fn an_activation_that_leaves_spira_lc_identical_records_no_lc_serve_restart() {
     activate_with(&w, &sc).unwrap();
     assert!(sc.restarts.borrow().is_empty());
     assert!(!recorded_restarts(&w).contains(&"lc-serve.service".to_string()));
+}
+
+const SCRIPT_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_RELEASE=@SPIRA_RELEASE@\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD@/x.sh\n";
+
+const LC_ENV_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_RELEASE=@SPIRA_RELEASE@\nEnvironment=PATH=@SPIRA_RELEASE@/bin:/usr/bin\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
+
+const PINNED_UNIT: &str = "[Service]\nType=simple\nEnvironment=SPIRA_HOME=@SPIRA_HOME@\nExecStart=@SPIRA_PROD_ROOT@/bin/spira-lc serve\n";
+
+/// `template`'s render against `root`, for the three keys the unchanged-unit templates use.
+fn rendered_at(template: &str, root: &Path) -> String {
+    let r = root.display().to_string();
+    template.replace("@SPIRA_RELEASE@", &r).replace("@SPIRA_PROD_ROOT@", &r).replace("@SPIRA_PROD@", &format!("{r}/spira")).replace("@SPIRA_HOME@", &format!("{r}/spira"))
+}
+
+/// A running `lc-serve.service` rendered from `template`, `current` on a previous release `P`:
+/// `P` and `A` ship identical `files` except what `incoming` overwrites in `A`. The installed
+/// unit names `installed_root`: `current`, as install writes it, or `P`.
+fn world_activating_over_unchanged(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> World {
+    let w = World::with_git(FakeGit::default());
+    let prev = "p".repeat(40);
+    for name in [prev.as_str(), A] {
+        let rel = w.cfg.releases.join(name);
+        file(&rel.join("systemd/lc-serve.service"), template);
+        exe(&rel.join("bin/spira-lc"), "spira-lc v1");
+        file(&rel.join("spira/x.sh"), "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n");
+        file(&rel.join("spira/conf.sh"), "A=1\n");
+        file(&rel.join("spira/conf.d.index"), &format!("stamp {name}\n"));
+    }
+    for (path, body) in incoming {
+        file(&w.cfg.releases.join(A).join(path), body);
+    }
+    release_gains(&w, A, &[]);
+    file(Path::new(&w.cfg.toml_spec().unwrap()), "[spira]\nid_prefix = \"sp\"\n");
+    std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
+    let root = match installed_root {
+        "prev" => w.cfg.releases.join(&prev),
+        name => w.cfg.releases.join(name),
+    };
+    file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(template, &root));
+    w
+}
+
+fn activate_unchanged(w: &World) -> (activate::Switched, Vec<String>) {
+    let sc = running_lc_serve(w);
+    let out = activate_with(w, &sc).unwrap();
+    let restarts = sc.restarts.borrow().clone();
+    (out, restarts)
+}
+
+/// Why activation would restart the unit, read from the STALE line of the same world with a
+/// template that forbids the restart.
+fn reason_for_restart(template: &str, installed_root: &str, incoming: &[(&str, &str)]) -> String {
+    let exempt = format!("{template}X-Spira-NoRestart=to read the reason\n");
+    let (out, restarts) = activate_unchanged(&world_activating_over_unchanged(&exempt, installed_root, incoming));
+    assert!(restarts.is_empty(), "{restarts:?}");
+    out.stale.join("\n")
+}
+
+fn assert_left_running_on_the_new_unit_file(w: &World, template: &str) {
+    let (out, restarts) = activate_unchanged(w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
+    assert_eq!(out.rewritten, ["lc-serve.service"], "{out:?}");
+    let written = fs::read_to_string(w.cfg.unit_dir.join("lc-serve.service")).unwrap();
+    assert_eq!(written.trim_end(), rendered_at(template, &w.cfg.releases.join(A)).trim_end(), "its next start runs the new release");
+}
+
+#[test_id(t448zlr)]
+#[test]
+fn a_script_unit_with_identical_inputs_is_left_running_on_its_new_unit_file() {
+    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[]), SCRIPT_UNIT);
+}
+
+#[test_id(ttoyv1k)]
+#[test]
+fn a_changed_sourced_file_or_script_restarts_the_script_unit_and_names_it() {
+    for (path, body) in [("spira/conf.sh", "A=2\n"), ("spira/x.sh", "#!/bin/sh\nexit 0\n"), ("spira/new/sourced.sh", "B=1\n")] {
+        let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(SCRIPT_UNIT, "current", &[(path, body)]));
+        assert_eq!(restarts, ["lc-serve.service"], "{path}");
+        let why = reason_for_restart(SCRIPT_UNIT, "current", &[(path, body)]);
+        assert!(why.contains(path), "{path}: {why}");
+    }
+}
+
+#[test_id(txl9dgb)]
+#[test]
+fn a_registry_index_differing_only_in_its_build_stamp_leaves_the_script_unit_running() {
+    let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[("spira/conf.d.index", "stamp 2a0b003eec156e56\n")]);
+    let (out, restarts) = activate_unchanged(&w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"]);
+}
+
+#[test_id(ttdwc4i)]
+#[test]
+fn a_unit_whose_environment_differs_only_in_how_it_names_the_root_is_left_running() {
+    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(LC_ENV_UNIT, "current", &[]), LC_ENV_UNIT);
+}
+
+#[test_id(tllhcri)]
+#[test]
+fn an_environment_naming_a_release_by_sha_restarts_only_when_its_spira_tree_changed() {
+    assert_left_running_on_the_new_unit_file(&world_activating_over_unchanged(PINNED_UNIT, "prev", &[]), PINNED_UNIT);
+    let changed = [("spira/conf.sh", "A=2\n")];
+    let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(PINNED_UNIT, "prev", &changed));
+    assert_eq!(restarts, ["lc-serve.service"]);
+    let why = reason_for_restart(PINNED_UNIT, "prev", &changed);
+    assert!(why.contains("Environment=SPIRA_HOME=") && why.contains("spira/conf.sh"), "{why}");
+}
+
+#[test_id(tcx0ryl)]
+#[test]
+fn a_binary_service_is_left_running_when_only_a_non_registry_file_under_spira_changed() {
+    let (out, restarts) = activate_unchanged(&world_activating_over_unchanged(LC_ENV_UNIT, "current", &[("spira/conf.sh", "A=2\n")]));
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"]);
+}
+
+#[test_id(t6rlcpo)]
+#[test]
+fn a_script_unit_with_identical_inputs_restarts_only_when_the_binary_it_execd_differs() {
+    for (new_loom, want) in [("loom v1", vec![]), ("loom v2", vec!["lc-serve.service".to_string()])] {
+        let w = world_activating_over_unchanged(SCRIPT_UNIT, "current", &[("bin/loom", new_loom)]);
+        let old_loom = w.cfg.releases.join("p".repeat(40)).join("bin/loom");
+        file(&old_loom, "loom v1");
+        let mut sc = running_lc_serve(&w);
+        sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/loom"));
+        sc.exes.borrow_mut().insert("lc-serve.service".into(), old_loom);
+        activate_with(&w, &sc).unwrap();
+        assert_eq!(*sc.restarts.borrow(), want, "{new_loom}");
+    }
+}
+
+#[test_id(tqzhzbk)]
+#[test]
+fn a_registry_change_restarts_a_service_whose_binary_is_identical() {
+    for path in ["spira/conf.d/SPIRA_NEW_KEY", "spira/conf.toml.d/new.toml"] {
+        let changed = [(path, "TYPE=string\n")];
+        let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(LC_UNIT, "current", &changed));
+        assert_eq!(restarts, ["lc-serve.service"], "{path}");
+        let why = reason_for_restart(LC_UNIT, "current", &changed);
+        assert!(why.contains(path), "{path}: {why}");
+    }
 }
 
 const DRILL_UNIT: &str = "[Unit]\nX-Spira-StartWhenChanged=spira/lc-backup.sh state-store-sqlite/src/durability/\n[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/lc-backup.sh drill\n";
@@ -2769,7 +3254,7 @@ fn world_activating_a_flake_release() -> World {
 }
 
 fn ctx_with_nix<'a>(w: &'a World, sc: &'a FakeSystemctl, nix: &'a FakeNix, reads: &'a FakeReads) -> activate::Ctx<'a> {
-    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker }
+    activate::Ctx { cfg: &w.cfg, reads, sc, nix, git: &w._git, repo: None, landed_ref: "main".into(), unit_ensure: &activate::ensure_new_units, channel_plugin: &no_channel_plugin, settle: Duration::from_millis(10), drain: Duration::from_millis(10), steady: Duration::from_secs(60), warm_wait: Duration::from_secs(60), warm_pause: Duration::from_millis(1), report: &|_| {}, gc: None, publisher: &no_broker }
 }
 
 fn activate_with_nix(w: &World, sc: &FakeSystemctl, nix: &FakeNix) -> Result<activate::Switched, String> {

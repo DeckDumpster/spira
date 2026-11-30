@@ -7,7 +7,7 @@ use crate::model::*;
 use crate::pass::Pass;
 use crate::ports::*;
 use crate::pr::{PrPass, PrTools};
-use crate::records::Files;
+use crate::records::{Against, Files, Graphs, Question};
 use crate::report::Reporter;
 use crate::testutil::tmpdir;
 use std::cell::{Cell, RefCell};
@@ -75,6 +75,8 @@ struct FakeGit {
     shas: RefCell<HashMap<String, String>>,
     head: Cell<u32>,
     tree: Cell<bool>,
+    /// The base commit the landing tree was last checked out at.
+    landing_at: RefCell<Option<Option<String>>>,
     merge_conflict: RefCell<HashSet<String>>,
     deleted: RefCell<Vec<String>>,
     matching: RefCell<HashMap<String, Vec<String>>>,
@@ -84,6 +86,7 @@ struct FakeGit {
     grep: RefCell<HashMap<String, String>>,
     /// Every per-branch call, as `method args`, in the order made.
     calls: RefCell<Vec<String>>,
+    unanswered: Cell<u64>,
     /// The branches `merged_spira_refs` answers for.
     merged: RefCell<HashSet<String>>,
 }
@@ -104,7 +107,8 @@ impl Git for FakeGit {
     fn spira_refs(&self, _: &Path) -> Vec<(String, String)> {
         self.refs.borrow().clone()
     }
-    fn merged_spira_refs(&self, _: &Path, _: &str) -> HashSet<String> {
+    fn merged_spira_refs(&self, _: &Path, base: &str) -> HashSet<String> {
+        self.rec(format!("merged_spira_refs {base}"));
         self.merged.borrow().clone()
     }
     fn branch_exists(&self, _: &Path, b: &str) -> bool {
@@ -127,17 +131,28 @@ impl Git for FakeGit {
         self.rec(format!("content_on_base {b}"));
         self.content.borrow().contains(b)
     }
-    fn count(&self, _: &Path, _: &str) -> Option<u64> {
+    fn count(&self, _: &Path, range: &str) -> Option<u64> {
+        self.rec(format!("count {range}"));
         Some(2)
     }
-    fn fetch(&self, _: &Path, _: &str) {}
+    fn unanswered(&self) -> u64 {
+        self.unanswered.get()
+    }
+    fn fetch(&self, _: &Path, remote: &str) {
+        self.rec(format!("fetch {remote}"));
+    }
     fn tree_ok(&self, _: &Path) -> bool {
         self.tree.get()
     }
     fn tree_add_detached(&self, _: &Path, _: &Path, _: &str) {
         self.tree.set(true);
     }
-    fn tree_checkout_landing(&self, _: &Path, _: &str) -> bool {
+    fn tree_on_landing(&self, _: &Path, base: &str) -> bool {
+        *self.landing_at.borrow() == Some(self.shas.borrow().get(base).cloned())
+    }
+    fn tree_checkout_landing(&self, _: &Path, base: &str) -> bool {
+        self.rec(format!("tree_checkout_landing {base}"));
+        *self.landing_at.borrow_mut() = Some(self.shas.borrow().get(base).cloned());
         true
     }
     fn tree_merge(&self, _: &Path, _: &str, b: &str, _: &str, _: &str) -> Result<(), String> {
@@ -177,6 +192,7 @@ impl Git for FakeGit {
 #[derive(Default)]
 struct FakeLib {
     content_refused: Cell<Option<i32>>,
+    reap_refused: RefCell<Option<String>>,
     calls: RefCell<Vec<String>>,
     rebase_fail: RefCell<HashMap<String, Rebase>>,
     recut: RefCell<Option<Recut>>,
@@ -293,6 +309,13 @@ impl Lib for FakeLib {
         self.rec(format!("content_on_base {id} {proof}"));
         self.content_refused.get().is_none()
     }
+    fn reap_landed(&self, id: &str, branch: &str, _: &Path, why: &str) -> Result<(), String> {
+        self.rec(format!("reap_landed {id} {branch} {why}"));
+        match self.reap_refused.borrow().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
     fn prune_worktrees(&self, _: &Path) {
         self.rec("prune_worktrees".into());
     }
@@ -321,7 +344,7 @@ struct FakeTools {
     gate_calls: RefCell<Vec<(String, String, String)>>,
     confine: RefCell<HashMap<String, (i32, String)>>,
     status: RefCell<Option<String>>,
-    skews: RefCell<Vec<PathBuf>>,
+    skews: RefCell<Vec<(PathBuf, Vec<String>)>>,
     /// Advance the fake clock by this much per gate (to exercise the budget).
     gate_cost: Cell<u64>,
     clock: RefCell<Option<std::rc::Rc<FakeClock>>>,
@@ -406,8 +429,8 @@ impl Tools for FakeTools {
     fn confine(&self, id: &str, _: &str, _: &Path, _: &str, _: &str) -> (i32, String) {
         self.confine.borrow().get(id).cloned().unwrap_or((0, String::new()))
     }
-    fn skew_refresh(&self, repo: &Path) -> String {
-        self.skews.borrow_mut().push(repo.into());
+    fn skew_refresh(&self, repo: &Path, flags: &[&str]) -> String {
+        self.skews.borrow_mut().push((repo.into(), flags.iter().map(|f| f.to_string()).collect()));
         String::new()
     }
     fn ensure(&self, _: &Path) -> Vec<String> {
@@ -620,6 +643,8 @@ impl H {
             swept: Cell::new(0),
             swept_conflict: Cell::new(0),
             settled_from_memory: Cell::new(0),
+            graphs: Default::default(),
+            fetched: Default::default(),
         }
     }
     fn run(&self) {
@@ -1322,6 +1347,22 @@ fn the_pass_runs_no_queue_step_and_the_skew_refresh_stays() {
     assert_eq!(h.tools.skews.borrow().len(), 1, "queue(forge) refreshes the checkout");
 }
 
+/// With a branch and with none: the pass has fetched the remote itself before it tells skew not to.
+#[test_id(tm19kh8)]
+#[test]
+fn a_forge_queue_pass_fetches_once_and_refreshes_with_no_fetch() {
+    for branch in [false, true] {
+        let h = H::new(LandMode::Queue);
+        if branch {
+            empty_submit(&h);
+        }
+        h.run();
+        let path = h.repos[0].path.clone();
+        assert_eq!(*h.tools.skews.borrow(), [(path.clone(), vec!["--no-fetch".to_string()])], "branch={branch}");
+        assert_eq!(asked(&h, "fetch"), ["origin"], "branch={branch}");
+    }
+}
+
 #[test_id(tc1accu)]
 #[test]
 fn a_settled_branch_costs_no_git_call_and_the_walk_line_counts_it() {
@@ -1340,13 +1381,71 @@ fn a_settled_branch_costs_no_git_call_and_the_walk_line_counts_it() {
 #[test]
 fn a_merged_unsettled_branch_of_a_terminal_bead_settles_from_the_merged_read() {
     let h = H::new(LandMode::Queue);
-    h.bead("sp-l", "LANDED", &[]);
+    h.bead("sp-l", "DONE", &[]);
     h.git.add("spira/sp-l", "t5");
     h.git.merged.borrow_mut().insert("spira/sp-l".into());
     h.git.content.borrow_mut().insert("spira/sp-l".into());
     h.run();
     assert!(Files::new(&h.s.run).content_settled("spira/sp-l", "t5"));
     assert!(!h.git.called("content_on_base", "spira/sp-l") && !h.git.called("rev_parse", "spira/sp-l"), "{:?}", h.git.calls.borrow());
+}
+
+#[test_id(t4x817d)]
+#[test]
+fn a_merged_branch_of_a_landed_bead_is_reaped_in_the_pass_and_sends_no_content_on_base() {
+    let h = H::new(LandMode::Queue);
+    h.bead("sp-l", "LANDED", &[]);
+    h.git.add("spira/sp-l", "t5");
+    h.git.merged.borrow_mut().insert("spira/sp-l".into());
+    h.run();
+    assert_eq!(h.lib.count("reap_landed sp-l spira/sp-l LANDED; content on origin/main"), 1, "{:?}", h.lib.calls.borrow());
+    assert_eq!(h.lib.count("content_on_base sp-l"), 0, "{:?}", h.lib.calls.borrow());
+    assert!(h.logged("CHECK6 sp-l: spira/sp-l is LANDED and on origin/main — reaped"), "{:?}", h.out.lines());
+    assert_eq!(h.mailbox(), "", "a reap is not a movement");
+    h.git.refs.borrow_mut().clear();
+    assert!(h.logged("landing: walk complete — 1 branch(es)"), "{:?}", h.out.lines());
+    h.run();
+    assert!(h.logged("landing: walk complete — 0 branch(es)"), "{:?}", h.out.lines());
+    assert_eq!(h.lib.count("reap_landed"), 1, "{:?}", h.lib.calls.borrow());
+}
+
+#[test_id(tkk31qz)]
+#[test]
+fn a_landed_branch_whose_content_is_on_the_base_unmerged_is_reaped_even_when_settled_before() {
+    let h = H::new(LandMode::Queue);
+    h.bead("sp-l", "LANDED", &[]);
+    h.git.add("spira/sp-l", "t5");
+    h.git.content.borrow_mut().insert("spira/sp-l".into());
+    Files::new(&h.s.run).settle_content("spira/sp-l", "t5");
+    h.run();
+    assert_eq!(h.lib.count("reap_landed sp-l spira/sp-l"), 1, "{:?}", h.lib.calls.borrow());
+}
+
+#[test_id(tkvlxw9)]
+#[test]
+fn a_landed_branch_off_the_base_is_not_reaped() {
+    let h = H::new(LandMode::Queue);
+    h.bead("sp-l", "LANDED", &[]);
+    h.git.add("spira/sp-l", "t5");
+    h.run();
+    assert!(!h.lib.has("reap_landed"), "{:?}", h.lib.calls.borrow());
+    assert!(h.logged("spira/sp-l is LANDED — the batcher's now"), "{:?}", h.out.lines());
+}
+
+#[test_id(tk7v29q)]
+#[test]
+fn a_landed_branch_whose_reap_is_refused_is_left_for_the_hel_and_settles_as_before() {
+    let h = H::new(LandMode::Queue);
+    h.bead("sp-l", "LANDED", &[]);
+    h.git.add("spira/sp-l", "t5");
+    h.git.merged.borrow_mut().insert("spira/sp-l".into());
+    h.git.content.borrow_mut().insert("spira/sp-l".into());
+    *h.lib.reap_refused.borrow_mut() = Some("held".into());
+    h.run();
+    assert!(h.logged("CHECK6 sp-l: spira/sp-l is LANDED — not reaped (held), left for the Hel"), "{:?}", h.out.lines());
+    assert!(Files::new(&h.s.run).content_settled("spira/sp-l", "t5"));
+    assert!(!h.git.called("content_on_base", "spira/sp-l") && !h.git.called("rev_parse", "spira/sp-l"), "{:?}", h.git.calls.borrow());
+    assert_eq!(h.lib.count("content_on_base sp-l"), 0, "{:?}", h.lib.calls.borrow());
 }
 
 #[test_id(tvcyfft)]
@@ -1957,8 +2056,8 @@ impl Tools for Injecting<'_> {
     fn confine(&self, a: &str, b: &str, c: &Path, d: &str, e: &str) -> (i32, String) {
         self.t.confine(a, b, c, d, e)
     }
-    fn skew_refresh(&self, r: &Path) -> String {
-        self.t.skew_refresh(r)
+    fn skew_refresh(&self, r: &Path, flags: &[&str]) -> String {
+        self.t.skew_refresh(r, flags)
     }
     fn ensure(&self, s: &Path) -> Vec<String> {
         self.t.ensure(s)
@@ -2700,6 +2799,64 @@ fn under_queue_forge_a_certifies_nothing_verdict_is_recorded_on_the_row_and_neve
     gated_again_at_a_new_tip(&h);
 }
 
+fn write_backoff(h: &H, text: &str) {
+    let dir = h.s.run.join("gate-backoff");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(spira_config::branch_key::branch_key("spira/sp-a")), text).unwrap();
+}
+
+#[test_id(tyyjw5e)]
+#[test]
+fn a_back_off_from_another_release_is_gated_once_and_the_fresh_one_is_honoured() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    write_backoff(&h, &format!("t1\n{}\nrelease=/elsewhere\n", h.clock.t.get() + 86_400));
+    h.run();
+    assert_eq!(q.queued().iter().map(|j| j.tip.as_str()).collect::<Vec<_>>(), ["t1"], "{:?}", h.out.lines());
+    assert!(h.logged("carries a back-off from another release"), "{:?}", h.out.lines());
+    h.run();
+    let said = h.out.lines().iter().filter(|l| l.contains("carries a back-off from another release")).count();
+    assert_eq!(said, 1, "{:?}", h.out.lines());
+
+    let word = spira_config::gate_source::CERTIFIES_NOTHING;
+    file_verdict(&h, "sp-a", "t1", 75, &format!("gate: VERDICT=NO_VERDICT reason={word} branch=b repo=spira suite=- (x)\n"));
+    h.run();
+    set_row_reason(&h, "sp-a", Some("gate-certifies-nothing"));
+    h.run();
+    assert!(q.queued().is_empty(), "{:?}", h.out.lines());
+}
+
+#[test_id(tjzjq8a)]
+#[test]
+fn an_inline_gate_runs_past_a_back_off_from_another_release() {
+    let mut h = H::new(LandMode::Queue);
+    h.s.gate_worker = false;
+    h.closed("sp-a", "t1");
+    write_backoff(&h, &format!("t1\n{}\n", h.clock.t.get() + 86_400));
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (75, "gate: VERDICT=NO_VERDICT reason=deadline branch=b repo=spira suite=-\n".into()));
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+    assert!(h.logged("carries a back-off from another release"), "{:?}", h.out.lines());
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), 1, "{:?}", h.out.lines());
+}
+
+#[test_id(t8a4s61)]
+#[test]
+fn a_cleared_back_off_is_queued_on_the_next_pass() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    let files = Files::new(&h.s.run);
+    files.back_off("spira/sp-a", "t1", h.clock.t.get() + 86_400);
+    h.run();
+    assert!(q.queued().is_empty(), "{:?}", h.out.lines());
+    files.clear_backoff("spira/sp-a");
+    h.run();
+    assert_eq!(q.queued().len(), 1, "{:?}", h.out.lines());
+}
+
 #[test_id(ti3iym5)]
 #[test]
 fn under_queue_local_a_certifies_nothing_verdict_records_nothing() {
@@ -3165,4 +3322,161 @@ fn an_express_bead_is_queued_for_gate_worker_as_an_express_job() {
     let queued = crate::gateq::GateQueue::new(&h.s.run).queued();
     let express: Vec<(&str, bool)> = queued.iter().map(|j| (j.bead.as_str(), j.express)).collect();
     assert!(express.contains(&("sp-x", true)) && express.contains(&("sp-n", false)), "{express:?}");
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// The graph memo: a pass redoes only what moved
+// ──────────────────────────────────────────────────────────────────────────────
+
+const QUEUE_BASE: &str = "refs/remotes/origin/main";
+
+/// A forge-queue repository with a waiting row off every live tip and three branches: one
+/// with gate-worker, one held by a round, one not handed on.
+fn quiet_queue() -> H {
+    let mut h = H::new(LandMode::Queue);
+    h.s.gate_worker = true;
+    h.git.shas.borrow_mut().insert(QUEUE_BASE.into(), "b00".into());
+    h.closed("sp-sub", "t1");
+    h.bead("sp-round", "IN_DELIVERY", &[]);
+    h.git.add("spira/sp-round", "t2");
+    h.beads.batched.borrow_mut().insert("sp-round".into());
+    h.bead("sp-ready", "READY", &[]);
+    h.git.add("spira/sp-ready", "t3");
+    h.lc.waiting.borrow_mut().push(("sp-gone".to_string(), "tw".to_string()));
+    h
+}
+
+fn asked(h: &H, method: &str) -> Vec<String> {
+    let prefix = format!("{method} ");
+    h.git.calls.borrow().iter().filter_map(|c| c.strip_prefix(&prefix).map(String::from)).collect()
+}
+
+#[test_id(t528zfb)]
+#[test]
+fn a_pass_in_which_no_ref_moved_asks_git_only_to_fetch() {
+    let h = quiet_queue();
+    h.pass().run();
+    assert!(!asked(&h, "content_on_base").is_empty() && !asked(&h, "is_ancestor").is_empty(), "{:?}", h.git.calls.borrow());
+    h.git.calls.borrow_mut().clear();
+    h.pass().run();
+    for method in ["content_on_base", "is_ancestor", "merged_spira_refs", "count"] {
+        assert_eq!(asked(&h, method), Vec::<String>::new(), "{method} asked again: {:?}", h.git.calls.borrow());
+    }
+    assert_eq!(asked(&h, "fetch"), vec!["origin"]);
+}
+
+#[test_id(te3kcqg)]
+#[test]
+fn a_quiet_push_pass_checks_out_the_landing_tree_only_when_the_base_moves() {
+    let h = H::new(LandMode::Push);
+    h.git.shas.borrow_mut().insert(QUEUE_BASE.into(), "b00".into());
+    h.bead("sp-ready", "READY", &[]);
+    h.git.add("spira/sp-ready", "t1");
+    h.pass().run();
+    assert_eq!(asked(&h, "tree_checkout_landing"), vec![QUEUE_BASE]);
+    h.git.calls.borrow_mut().clear();
+    h.pass().run();
+    assert_eq!(asked(&h, "tree_checkout_landing"), Vec::<String>::new());
+    h.git.shas.borrow_mut().insert(QUEUE_BASE.into(), "b01".into());
+    h.git.calls.borrow_mut().clear();
+    h.pass().run();
+    assert_eq!(asked(&h, "tree_checkout_landing"), vec![QUEUE_BASE]);
+}
+
+#[test_id(t7q15m9)]
+#[test]
+fn a_moved_base_or_tip_is_asked_again() {
+    let h = quiet_queue();
+    h.pass().run();
+    h.git.shas.borrow_mut().insert(QUEUE_BASE.into(), "b01".into());
+    h.git.calls.borrow_mut().clear();
+    h.pass().run();
+    let mut again = asked(&h, "content_on_base");
+    again.sort();
+    assert_eq!(again, vec!["spira/sp-round", "spira/sp-sub"]);
+    h.git.refs.borrow_mut().iter_mut().filter(|(b, _)| b == "spira/sp-sub").for_each(|(_, t)| *t = "t1b".into());
+    h.git.calls.borrow_mut().clear();
+    h.pass().run();
+    assert_eq!(asked(&h, "content_on_base"), vec!["spira/sp-sub"]);
+}
+
+#[test_id(togeaoc)]
+#[test]
+fn the_graph_memo_holds_only_what_the_pass_walked_for_mapped_repositories() {
+    let h = quiet_queue();
+    h.lc.waiting.borrow_mut().clear();
+    let dir = h.s.run.join("landing-graph");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("spira"), "b00\ntold ancestor 1\ntold content 1\n").unwrap();
+    fs::write(dir.join("unmapped"), "b00\nt1 content 1\n").unwrap();
+    h.pass().run();
+    let kept = fs::read_to_string(dir.join("spira")).unwrap();
+    let mut lines = kept.lines();
+    assert_eq!(lines.next(), Some("b00"));
+    let tips: std::collections::BTreeSet<&str> = lines.filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(tips.into_iter().collect::<Vec<_>>(), vec!["t1", "t2", "t3"]);
+    let files: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, vec!["spira"]);
+}
+
+#[test_id(tm00fxp)]
+#[test]
+fn a_remembered_yes_is_still_a_yes_on_the_next_pass() {
+    let h = quiet_queue();
+    h.git.merged.borrow_mut().insert("spira/sp-ready".into());
+    h.git.ancestors.borrow_mut().insert(("tg".into(), QUEUE_BASE.into()));
+    *h.lc.waiting.borrow_mut() = vec![("sp-ready".into(), "t3".into()), ("sp-gone".into(), "tg".into())];
+    h.lib.content_refused.set(Some(3));
+    h.pass().run();
+    h.git.calls.borrow_mut().clear();
+    h.pass().run();
+    assert_eq!(h.lib.count("content_on_base sp-ready settle-landed:t3"), 2, "{:?}", h.lib.calls.borrow());
+    assert_eq!(h.lib.count("content_on_base sp-gone settle-landed:tg"), 2, "{:?}", h.lib.calls.borrow());
+    assert!(asked(&h, "is_ancestor").is_empty() && asked(&h, "merged_spira_refs").is_empty(), "{:?}", h.git.calls.borrow());
+}
+
+#[test_id(thsmbsf)]
+#[test]
+fn an_answer_git_never_gave_or_gave_about_something_that_moved_is_asked_again() {
+    let h = quiet_queue();
+    let files = Files::new(&h.s.run);
+    let graphs = Graphs::default();
+    let at = Against { files: &files, git: &h.git, name: "spira", path: &h.repos[0].path, base_fq: QUEUE_BASE };
+    let asks = Cell::new(0);
+    let ask = |tip: &str, still: bool, during: &dyn Fn()| {
+        graphs.answer(at, tip, Question::Content, || still, || {
+            asks.set(asks.get() + 1);
+            during();
+            false
+        })
+    };
+    let unanswered = || h.git.unanswered.set(h.git.unanswered.get() + 1);
+    let base_moves = || drop(h.git.shas.borrow_mut().insert(QUEUE_BASE.into(), "b01".into()));
+    let quiet = || {};
+    let cases: [(&str, bool, &dyn Fn()); 3] = [("unanswered", true, &unanswered), ("tip-moved", false, &quiet), ("base-moved", true, &base_moves)];
+    for (tip, still, during) in cases {
+        let before = asks.get();
+        ask(tip, still, during);
+        ask(tip, true, &quiet);
+        assert_eq!(asks.get(), before + 2, "{tip} was remembered");
+        ask(tip, true, &quiet);
+        assert_eq!(asks.get(), before + 2, "{tip}: a settled answer is remembered");
+    }
+}
+
+#[test_id(t15dn6m)]
+#[test]
+fn the_pr_pass_fetches_a_shared_checkout_once_and_asks_about_an_unmoved_branch_once() {
+    let mut h = H::new(LandMode::Pr);
+    let mut twin = h.repos[0].clone();
+    twin.name = "twin".into();
+    h.repos.push(twin);
+    h.git.shas.borrow_mut().insert(QUEUE_BASE.into(), "b00".into());
+    h.closed("sp-a", "t1");
+    pr_run(&h, &FakePr::default());
+    assert_eq!(asked(&h, "fetch"), vec!["origin"]);
+    assert_eq!(asked(&h, "content_on_base"), vec!["spira/sp-a", "spira/sp-a"], "once for each repository row");
+    h.git.calls.borrow_mut().clear();
+    pr_run(&h, &FakePr::default());
+    assert_eq!(asked(&h, "content_on_base"), Vec::<String>::new());
 }

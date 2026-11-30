@@ -129,7 +129,7 @@ mod tests {
     use super::*;
 
     fn store() -> Contract<MemBackend> {
-        let ports = Ports { mono: Arc::new(MonotonicClock::new()), wall: Arc::new(MonotonicClock::new()) };
+        let ports = Ports { mono: Arc::new(MonotonicClock::new()), wall: Arc::new(MonotonicClock::new()), watch_slice: None, watch_page: state_store::WATCH_PAGE };
         let s = Contract::open(MemBackend::new(), ports, Config { min_lock_ttl_ms: 1 }).unwrap();
         let mut t = Txn::new();
         for (k, state) in [("batches/r/a", "Open"), ("batches/r/b", "Landed"), ("batches/r/c", "CiRunning"), ("batches/q/d", "Open")] {
@@ -172,7 +172,7 @@ mod tests {
         fn file() -> (testkit::TempDir, Contract<SqliteBackend>) {
             let dir = testkit::TempDir::new("rc-sqlite");
             let backend = SqliteBackend::open(&dir.join("store.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-            let ports = Ports { mono: Arc::new(MonotonicClock::new()), wall: Arc::new(MonotonicClock::new()) };
+            let ports = Ports { mono: Arc::new(MonotonicClock::new()), wall: Arc::new(MonotonicClock::new()), watch_slice: None, watch_page: state_store::WATCH_PAGE };
             let s = Contract::open(backend, ports, Config { min_lock_ttl_ms: 1 }).unwrap();
             (dir, s)
         }

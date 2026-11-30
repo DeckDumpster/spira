@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::fs;
 use std::io::Write;
@@ -12,11 +12,12 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use serde_json::Value;
+use spira_config::round_reads;
 
 use crate::config::{Config, PveEnv};
 use crate::template::Record;
 use crate::pool::{Deps, Pool};
-use crate::procs::{command, FileLock};
+use crate::procs::{command, command_within, FileLock};
 use crate::schema::{AcquireMode, Manifest, ProcId, Vm};
 use crate::spool::{linger, stream_into, Server, Spool};
 
@@ -192,6 +193,8 @@ pub struct BatchJob {
     pub cap_secs: u64,
     /// `key = value` lines for the VM's `round-config.toml`: the operator's testenv limits.
     pub testenv_limits: String,
+    /// The task limit the foreign entry's container runs under: host testenv's `SPIRA_TESTENV_PIDS_LIMIT`.
+    pub pids_limit: u64,
     /// Seconds the VM waits for the unit-test job once the cap clock has stopped.
     pub post_guard_secs: u64,
     /// Mirror ref `base` holds the landing ref; set: the round lints before its suites.
@@ -214,6 +217,8 @@ pub struct BatchJob {
     pub deny_list: String,
     /// The one step the VM runs after set-up; empty runs the whole round.
     pub only: String,
+    /// The round's batch id, which marks the VM's testenv run as the round's; empty outside one.
+    pub round_batch: String,
     /// Set by the host when the VM showed no sign of the round: `run_batch` stops the batch's ssh.
     pub cancel: std::sync::atomic::AtomicBool,
 }
@@ -256,6 +261,10 @@ pub trait Remote: Sync {
     fn boot_log_tail(&self, addr: &str) -> Result<String, String>;
     /// Copies the remote directory `remote_path` into `local`.
     fn pull(&self, addr: &str, remote_path: &str, local: &Path) -> Result<(), PullError>;
+    /// [`Self::pull`] whose transfer is ended after `within`, where the implementation can end it.
+    fn pull_within(&self, addr: &str, remote_path: &str, local: &Path, _within: Duration) -> Result<(), PullError> {
+        self.pull(addr, remote_path, local)
+    }
     /// Copies the local directory `local` into the remote `remote_path`.
     fn push(&self, addr: &str, local: &Path, remote_path: &str) -> Result<(), String>;
     /// After the batch's ssh dropped: reconnects until the runner's exit code is recorded on the
@@ -301,16 +310,45 @@ macro_rules! phase_stamp_fn {
     };
 }
 
+/// What every VM script copies and logs with. A copier that exits or fails would hand its producer a
+/// broken pipe and change the producer's status, so `round_copy` reads to EOF and exits 0 whatever
+/// its outputs do. `log_line` ignores SIGPIPE: a gone stderr copier must not end the script.
+macro_rules! round_copy_fn {
+    () => {
+        r#"round_copy() (
+    trap '' PIPE
+    while IFS= read -r line || [ -n "$line" ]; do
+        printf '%s\n' "$line" 2>/dev/null || true
+        for file; do { printf '%s\n' "$line" >> "$file"; } 2>/dev/null || true; done
+    done
+    return 0
+)
+log_line() {
+    printf '%s\n' "$2" >> "$1"
+    trap '' PIPE
+    printf '%s\n' "$2" >&2 || true
+    trap - PIPE
+}
+"#
+    };
+}
+pub(crate) use round_copy_fn;
+
+#[cfg(test)]
+pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
+
 /// The VM side of a round for a registered repository that is not the harness: clone the round's
 /// tree and run the repository's own CI entry point (`${14}`) in its declared image (`${21}`). Its exit status is the one verdict,
 /// written as `ci.result`, so the round covers what CI covers by construction. An entry that runs past the
 /// cap (`$9`) is cut and recorded as a fault kind instead: it has no verdict. A non-empty `$6`
-/// is the repository's warm cache on this host ([`spira_config::foreign_cache`]).
+/// is the repository's warm cache on this host ([`spira_config::foreign_cache`]). `ci.out` opens with
+/// the container's own `pids.max`, as observed, not as asked for.
 pub const FOREIGN_SCRIPT: &str = concat!(r#"set -euo pipefail
-host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" image="${21}" workdir="${22:-/work}"
+host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}"
+[ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/"#, crate::entry_cid_file!(), r#"
-exec 2> >(tee ~/round-setup.log >&2)
+"#, round_copy_fn!(), r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
 res="$HOME/round-work/.runtime/spira/batch-results"
 mkdir -p "$res"
@@ -344,7 +382,8 @@ fi
 phase entry
 t0=$(date +%s)
 rc=0
-timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" "${cache[@]}" "$image" bash -c "$entry" 2>&1 | tee "$res/ci.out" || rc=${PIPESTATUS[0]}
+: > "$res/ci.out"
+timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
@@ -359,7 +398,7 @@ if [ "$rc" -eq 125 ]; then
     exit 3
 fi
 if [ "$rc" -eq 0 ]; then status=ok; else status=red; fi
-printf 'round-vm: ci_entry exited %s\n' "$rc" | tee -a "$res/ci.out"
+log_line "$res/ci.out" "round-vm: ci_entry exited $rc"
 printf '%s %s %s - - - %s\n' "$status" 1 "$(( $(date +%s) - t0 ))" "$rc" > "$res/ci.result"
 [ "$rc" -eq 0 ]
 "#);
@@ -402,21 +441,21 @@ pub const REMOTE_SCRIPT: &str = concat!(r#"set -Eeuo pipefail
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
-exec > >(tee -a ~/round-script.log)
-script_out_tee=${!:-}
-exec 2> >(tee -a ~/round-script.log ~/round-setup.log >&2)
-script_err_tee=${!:-}
+"#, round_copy_fn!(), r#"exec > >(round_copy ~/round-script.log)
+script_out_copy=${!:-}
+exec 2> >(round_copy ~/round-script.log ~/round-setup.log >&2)
+script_err_copy=${!:-}
 # Every exit leaves its phase and the script's log in the results, where the host names a pass
 # that ended with no verdict from them (round-phase: the first phase that failed, else the last).
-round_phase=start fault_phase="" fault_rc="" err_rc="" err_line="" err_cmd=""
+round_phase=start fault_phase="" fault_rc="" err_rc="" err_line="" err_cmd="" dead_copiers=""
 round_marker() {
     local rc="$1" at="" out="$HOME/round-work/.runtime/spira/batch-results"
     [ -z "$err_line" ] || [ "$err_rc" != "$rc" ] || [ -n "$fault_phase" ] || at=" line=$err_line cmd=$err_cmd"
-    { mkdir -p "$out" && printf 'phase=%s rc=%s%s\n' "${fault_phase:-$round_phase}" "${fault_rc:-$rc}" "$at" > "$out/round-phase"; } 2>/dev/null || true
+    { mkdir -p "$out" && printf 'phase=%s rc=%s%s%s\n' "${fault_phase:-$round_phase}" "${fault_rc:-$rc}" "${dead_copiers:+ copier=dead:$dead_copiers}" "$at" > "$out/round-phase"; } 2>/dev/null || true
 }
 round_err() {
     err_rc=$1 err_line=$2 err_cmd=${3//$'\n'/ }
@@ -434,13 +473,16 @@ round_exit() {
     local rc=$? dir="$HOME/round-work/.runtime/spira/batch-results" i
     trap - EXIT
     phase_stamp end
+    # A copier lives until its input closes, so one already gone died before the script ended.
+    [ -z "$script_out_copy" ] || kill -0 "$script_out_copy" 2>/dev/null || dead_copiers=stdout
+    [ -z "$script_err_copy" ] || kill -0 "$script_err_copy" 2>/dev/null || dead_copiers="${dead_copiers:+$dead_copiers,}stderr"
     exec >&- 2>&-
     for i in {1..20}; do
-        { [ -n "$script_out_tee" ] && kill -0 "$script_out_tee" 2>/dev/null; } || { [ -n "$script_err_tee" ] && kill -0 "$script_err_tee" 2>/dev/null; } || break
+        { [ -n "$script_out_copy" ] && kill -0 "$script_out_copy" 2>/dev/null; } || { [ -n "$script_err_copy" ] && kill -0 "$script_err_copy" 2>/dev/null; } || break
         sleep 0.1
     done
-    { mkdir -p "$dir" && cp -f ~/round-script.log "$dir/round-script.log" \
-        && round_marker "$rc"; } 2>/dev/null || true
+    { mkdir -p "$dir" && cp -f ~/round-script.log "$dir/round-script.log"; } 2>/dev/null || true
+    round_marker "$rc"
     # The round's own cache server ends with the round: nothing of a pass outlives it.
     if [ -n "${SCCACHE_SERVER_PORT:-}" ] && [ -n "${RUSTC_WRAPPER:-}" ]; then "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true; fi
     exit "$rc"
@@ -494,7 +536,7 @@ fs_line() {
         path="(no path named)"
     elif used="$(df -B1 --output=used "$path" 2>/dev/null | tail -n1 | tr -d ' ')"; then :; fi
     case "$used" in ''|*[!0-9]*) used=unread ;; esac
-    echo "round-vm: DISK $phase $label $used $path" | tee -a "$disk_out" >&2
+    log_line "$disk_out" "round-vm: DISK $phase $label $used $path"
 }
 own_dirs() {
     local phase="$1" label path bytes
@@ -512,7 +554,7 @@ own_dirs() {
             path="$path (du could not read all of it: a lower bound)"
         fi
         case "$bytes" in ''|*[!0-9]*) bytes=unread ;; esac
-        echo "round-vm: DISK $phase $label $bytes $path" | tee -a "$disk_out" >&2
+        log_line "$disk_out" "round-vm: DISK $phase $label $bytes $path"
     done
 }
 disk_walks=()
@@ -526,7 +568,7 @@ disk_report() {
     fs_line "$phase" fs-nix /nix
     total="$(fs_used)"
     case "$total" in ''|*[!0-9]*) total=unread ;; esac
-    echo "round-vm: DISK $phase total $total -" | tee -a "$disk_out" >&2
+    log_line "$disk_out" "round-vm: DISK $phase total $total -"
     own_dirs "$phase" & disk_walks+=($!)
 }
 # The phase reports see only their instants; per-suite scratch rises and is cleaned between them.
@@ -680,20 +722,17 @@ if ! start_sccache; then
     export RUSTC_WRAPPER=""
     sccache_mode="without sccache (fallback after two failed server starts)"
 fi
+# What the host hashes each crate's inputs from for its test.result records; unread costs only the hash.
+rdir="$HOME/round-work/.runtime/spira/batch-results"
+mkdir -p "$rdir"
+cargo metadata --format-version 1 --no-deps --offline > "$rdir/workspace-metadata.json" || { rm -f "$rdir/workspace-metadata.json"; echo "round-vm: workspace metadata unread: this round's test.result records carry no input hash" >&2; }
+{ git -C ~/round-work ls-tree -r -d HEAD && git -C ~/round-work ls-tree HEAD; } > "$rdir/workspace-trees" || { rm -f "$rdir/workspace-trees"; echo "round-vm: workspace trees unread: this round's test.result records carry no input hash" >&2; }
 phase build
-art_base="$SCCACHE_WEBDAV_ENDPOINT/artifacts"
-"#, include_str!("../artifact-store.sh"), r#"art_tree="$(git -C ~/round-work rev-parse 'HEAD^{tree}')"
-art_id="$(art_key "$art_tree" "$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | paste -sd' ')")"
 t0=$(date +%s)
-if art_fetch "$art_id" ~/round-work/target/release; then
-    echo "round-vm: used the stored build of this tree; cargo did not run" >&2
-else
-    if ! cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false; then
-        echo "round-vm: the round's workspace build failed, built $sccache_mode" >&2
-        tail -40 "$SCCACHE_ERROR_LOG" >&2 2>/dev/null || true
-        exit 4
-    fi
-    art_store "$art_id" "$art_tree" "$(rustc -vV | sed -n 's/^\(release\|commit-hash\): //p' | paste -sd' ')" ~/round-work/target/release || true
+if ! cargo build -j "$(nproc)" -q --profile release --workspace --config profile.release.incremental=false; then
+    echo "round-vm: the round's workspace build failed, built $sccache_mode" >&2
+    tail -40 "$SCCACHE_ERROR_LOG" >&2 2>/dev/null || true
+    exit 4
 fi
 echo "round-vm: built the round in $(( $(date +%s) - t0 ))s" >&2
 # THE UNIT-TEST BINARIES COMPILE HERE, in the build phase and outside the suite clock; the unit
@@ -702,9 +741,19 @@ echo "round-vm: built the round in $(( $(date +%s) - t0 ))s" >&2
 "#, unit_env_fn!(), r#"unit_cargo() {
     unit_env "#, spira_config::unit_tier_build!("unittest", "--workspace"), r#" "$@"
 }
+# Cargo rewrites a lost dep-info only on a relink, and testkit cannot judge a binary's age without it.
+drop_unit_binaries_without_dep_info() {
+    local f n=0
+    for f in "$HOME/round-work/target/unittest/deps"/*; do
+        [[ -f $f && -x $f && ${f##*/} =~ -[0-9a-f]{16}$ && ! -e $f.d ]] || continue
+        rm -f "$f" && n=$((n + 1))
+    done
+    [ "$n" -eq 0 ] || echo "round-vm: removed ${n} unit-build binaries without dep-info; cargo relinks them" >&2
+}
 # Cargo never deletes a superseded artifact, so deps grows by a generation a round. Keep the files
-# the build just reported, their hashes' siblings (.d, .rmeta) and anything hard-linked to one
-# (a binary is named by its uplifted link); a failed or empty report deletes nothing.
+# the build just reported, anything hard-linked to one (a binary is named by its uplifted link,
+# which carries no hash) and the siblings (.d, .rmeta) of every hash so kept; a failed or empty
+# report deletes nothing.
 prune_superseded_unit() {
     local d="$HOME/round-work/target/unittest/deps" rep="$HOME/round-unit-artifacts.json"
     local -A keep_hash=() keep_ino=()
@@ -726,6 +775,10 @@ prune_superseded_unit() {
         echo "round-vm: unit prune skipped: the build named no files" >&2
         return 0
     fi
+    while read -r ino path; do
+        [ -n "${keep_ino[$ino]:-}" ] || continue
+        if [[ ${path##*/} =~ -([0-9a-f]{16})(\.|$) ]]; then keep_hash[${BASH_REMATCH[1]}]=1; fi
+    done < <(find "$d" -maxdepth 1 -type f -printf '%i %p\n')
     while read -r ino size path; do
         base="${path##*/}"
         [[ $base =~ -([0-9a-f]{16})(\.|$) ]] || continue
@@ -746,6 +799,7 @@ phase unit-build
 unit_build_mark="$HOME/round-work/.runtime/spira/batch-results/unit-build"
 mkdir -p "$(dirname "$unit_build_mark")"
 echo building > "$unit_build_mark"
+drop_unit_binaries_without_dep_info
 t_ut=$(date +%s)
 if ! unit_cargo > ~/round-unit-build.log 2>&1; then
     echo "round-vm: the round's unit-test build failed:" >&2
@@ -803,7 +857,7 @@ test_phase_bound() {
     while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done
     kill -0 "$pid" 2>/dev/null || return 0
     running="$(last_binary "$log")"
-    echo "round-vm: $label: HUNG guard=$guard elapsed=${secs}s; binary=${running:-none-started}; killed" | tee -a "$hung" >&2
+    log_line "$hung" "round-vm: $label: HUNG guard=$guard elapsed=${secs}s; binary=${running:-none-started}; killed"
     pkill -TERM -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null
     return 0
 }
@@ -1106,6 +1160,9 @@ write_round_nextest_config() {
     tsecs="$(target/release/spira-config get spira.integration_test_deadline_secs)" && tperiods="$(target/release/spira-config get spira.integration_test_deadline_periods)" || { echo "round-vm: cannot read the tests/ deadline (spira.integration_test_deadline_secs, spira.integration_test_deadline_periods) from the round's config" >&2; exit 2; }
     write_unit_nextest_config "$secs" "$periods" "$tsecs" "$tperiods" "$HOME/round-nextest.toml" "$deny_filter_line"
 }
+write_integration_timings() {
+    { echo "unit_build_secs 0"; echo "unit_secs $1"; echo "load1 $2"; grep -E '"#, spira_config::unit_tier_timing_lines!(), r#"' ~/round-integration-tests.log; } > "$rdir/integration-timings" || true
+}
 # THE WORKSPACE'S OWN TESTS, once per round (per Ryan 2026-10-05: no suite invokes cargo), in the
 # standard two phases (sp-cddf76). UNIT FIRST: the tests inside src/ (--lib --bins) run to the end
 # BEFORE any suite. They are the cheapest red the round can find, so a red there ends the pass:
@@ -1124,6 +1181,7 @@ if [ -n "$only" ]; then
         rc=0
         write_round_nextest_config
         test_env "#, spira_config::unit_tier_integration!("\"$HOME/round-nextest.toml\"", "unittest", "--workspace"), r#" > ~/round-integration-tests.log 2>&1 || rc=$?
+        write_integration_timings "$(( $(date +%s) - only_t0 ))" "$(cut -d' ' -f1 /proc/loadavg)"
         if [ "$rc" -ne 0 ]; then
             phase_failed integration-tests "$rc"
             test_phase_red integration-tests ~/round-integration-tests.log "$rc" "$(( $(date +%s) - only_t0 ))" "$integ_hung" "$rdir/integration-tests.out" "$rdir/integration.json" false
@@ -1131,7 +1189,7 @@ if [ -n "$only" ]; then
         ;;
     *)
         : > ~/round-runner.out
-        testenv --artifacts "$HOME/round-work/target/release" --mode parallel --suites "$only" round 2>&1 | tee -a ~/round-runner.out >&2
+        SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --artifacts "$HOME/round-work/target/release" --mode parallel --suites "$only" round 2>&1 | round_copy ~/round-runner.out >&2
         rc=${PIPESTATUS[0]}
         [ "$rc" -eq 0 ] || phase_failed "$only" "$rc"
         ;;
@@ -1145,7 +1203,7 @@ fi
 phase unit-tests
 rdir="$HOME/round-work/.runtime/spira/batch-results"
 write_unit_timings() {
-    { echo "unit_build_secs $unit_build_secs"; echo "unit_secs $unit_secs"; grep -E '"#, spira_config::unit_tier_timing_lines!(), r#"' ~/round-unit-tests.log; } > "$rdir/unit-timings" || true
+    { echo "unit_build_secs $unit_build_secs"; echo "unit_secs $unit_secs"; echo "load1 $(cut -d' ' -f1 /proc/loadavg)"; grep -E '"#, spira_config::unit_tier_timing_lines!(), r#"' ~/round-unit-tests.log; } > "$rdir/unit-timings" || true
 }
 # One line per `test:` row of the deny list ($1) saying whether nextest ($2) reported a test ending `::<id>` skipped.
 unit_registry_skips() {
@@ -1201,9 +1259,10 @@ integ_hung="$HOME/round-integration-hung"
 : > "$integ_hung"
 integ_t0=$(date +%s)
 integ_end="$HOME/round-integration-end"
-rm -f "$integ_end"
+integ_load="$HOME/round-integration-load1"
+rm -f "$integ_end" "$integ_load"
 # The job stamps its own end: it is collected only after the suites, so the wait says nothing of its length.
-( integ_cargo; r=$?; date +%s > "$integ_end"; exit "$r" ) > ~/round-integration-tests.log 2>&1 &
+( integ_cargo; r=$?; date +%s > "$integ_end"; cut -d' ' -f1 /proc/loadavg > "$integ_load"; exit "$r" ) > ~/round-integration-tests.log 2>&1 &
 integ_pid=$!
 tail -n +1 -f --pid="$integ_pid" ~/round-integration-tests.log | unit_stream "$integ_total" "$integ_progress" integration &
 integ_stream_pid=$!
@@ -1252,9 +1311,9 @@ if [ "$suites" = "-" ]; then
     printf 'ok 1 0 - - - 0\n' > "$rdir/unit-tests.result"
     true &
 elif [ -n "$suites" ]; then
-    testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | tee -a "$runner_out") 2> >(suites_mark_stream | tee -a "$runner_out" >&2) &
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 else
-    testenv --mode parallel --artifacts "$HOME/round-work/target/release" round > >(suites_mark_stream | tee -a "$runner_out") 2> >(suites_mark_stream | tee -a "$runner_out" >&2) &
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 fi
 testenv_pid=$!
 suites_cap_guard "$suites_mark" "$cap" "$cap_fired" "$testenv_pid" &
@@ -1282,6 +1341,7 @@ integ_secs=$(( $(cat "$integ_end" 2>/dev/null || date +%s) - integ_t0 ))
 wait "$integ_stream_pid"
 [ ! -s "$integ_hung" ] || [ "$integ_rc" -ne 0 ] || integ_rc=1
 echo "round-vm: INTEGRATION-TESTS took ${integ_secs}s (tests/, ${integ_total} test binaries, beside the suites)" >&2
+write_integration_timings "$integ_secs" "$(cat "$integ_load")"
 unit_registry_skips ~/round-deny-list ~/round-integration-tests.log INTEGRATION-TESTS
 if [ "$integ_rc" -eq 0 ]; then
     echo "round-vm: INTEGRATION-TESTS: PASS ($(awk '/^ *Summary \[/ { print $4 }' ~/round-integration-tests.log) tests)" >&2
@@ -1439,6 +1499,8 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.ci_image.clone().unwrap_or_default());
     args.push(job.ci_workdir.clone().unwrap_or_default());
     args.push(job.only.clone());
+    args.push(job.pids_limit.to_string());
+    args.push(job.round_batch.clone());
     args
 }
 
@@ -1490,6 +1552,29 @@ impl SshRemote {
         }
         o.extend(["-E".to_string(), log.to_string_lossy().into_owned()]);
         o
+    }
+}
+
+impl SshRemote {
+    fn pull_command(&self, addr: &str, remote_path: &str, local: &Path, within: Option<Duration>) -> std::process::Command {
+        let mut cmd = command_within("rsync", within);
+        cmd.arg("-a")
+            .arg("-e")
+            .arg(format!("ssh {}", self.ssh_opts().join(" ")))
+            .arg(format!("{}@{addr}:{remote_path}", self.user))
+            .arg(format!("{}/", local.display()))
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    fn pull_with(&self, addr: &str, remote_path: &str, local: &Path, within: Option<Duration>) -> Result<(), PullError> {
+        fs::create_dir_all(local).map_err(|e| format!("{}: {e}", local.display()))?;
+        let st = self.pull_command(addr, remote_path, local, within).output().map_err(|e| format!("rsync: {e}"))?;
+        if st.status.success() {
+            Ok(())
+        } else {
+            Err(classify_pull_failure(remote_path, st.status.code().unwrap_or(-1), &st.stderr))
+        }
     }
 }
 
@@ -1628,21 +1713,11 @@ impl Remote for SshRemote {
     }
 
     fn pull(&self, addr: &str, remote_path: &str, local: &Path) -> Result<(), PullError> {
-        fs::create_dir_all(local).map_err(|e| format!("{}: {e}", local.display()))?;
-        let st = command("rsync")
-            .arg("-a")
-            .arg("-e")
-            .arg(format!("ssh {}", self.ssh_opts().join(" ")))
-            .arg(format!("{}@{addr}:{remote_path}", self.user))
-            .arg(format!("{}/", local.display()))
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("rsync: {e}"))?;
-        if st.status.success() {
-            Ok(())
-        } else {
-            Err(classify_pull_failure(remote_path, st.status.code().unwrap_or(-1), &st.stderr))
-        }
+        self.pull_with(addr, remote_path, local, None)
+    }
+
+    fn pull_within(&self, addr: &str, remote_path: &str, local: &Path, within: Duration) -> Result<(), PullError> {
+        self.pull_with(addr, remote_path, local, Some(within))
     }
 }
 
@@ -1783,7 +1858,7 @@ impl Host for GitHost {
     }
 
     fn image_present(&self, tag: &str) -> bool {
-        command("podman").args(["image", "exists", &format!("localhost/spira-testenv:{tag}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        command("podman").args(crate::host::image_exists_args(tag)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     }
 
     fn suites_in(&self, tree: &Path) -> Result<Vec<String>, String> {
@@ -1928,8 +2003,7 @@ pub fn build_wall(dir: &Path) -> Option<u64> {
 
 /// The tree the VM's testenv run built and tested: `tree=` in the pulled `batch.meta`.
 pub fn reported_tree(results: &Path) -> Option<String> {
-    let t = fs::read_to_string(results.join("batch.meta")).ok()?;
-    t.lines().find_map(|l| l.strip_prefix("tree=")).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    gate::testevents::batch_tree(&fs::read_to_string(results.join("batch.meta")).ok()?)
 }
 
 /// How the batch itself ended, from the last `verdict` line of `run.events` (in `dir` or one
@@ -2303,14 +2377,14 @@ struct Facts {
     instance_type: Option<String>,
     marks: Option<crate::progress::Marks>,
     attribution_s: u64,
+    /// The tree the host sent to be tested.
+    tree: Option<String>,
 }
 
 /// Seconds per fence from this pass's pulled `fence-times` (`<name> <secs> <rc>` lines); a file
 /// older than the pass is a previous pass's and is not counted.
 fn fence_seconds(results: &Path, started: u64) -> Vec<(String, u64)> {
-    let path = results.join(FENCE_TIMES);
-    let fresh = fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t >= std::time::UNIX_EPOCH + Duration::from_secs(started));
-    let text = if fresh { fs::read_to_string(&path).unwrap_or_default() } else { String::new() };
+    let text = pass_file(results, FENCE_TIMES, started).unwrap_or_default();
     let mut out: Vec<(String, u64)> = text
         .lines()
         .filter_map(|l| {
@@ -2322,12 +2396,97 @@ fn fence_seconds(results: &Path, started: u64) -> Vec<(String, u64)> {
     out
 }
 
-/// The unit tier's seconds and nextest timings from this pass's pulled `unit-timings`; a file
-/// older than the pass is a previous pass's and reads as empty, as [`fence_seconds`] does.
-fn unit_timings(results: &Path, started: u64) -> spira_config::unit_tier::UnitFile {
-    let path = results.join(UNIT_TIMINGS);
+/// A pulled file this pass wrote; one older than the pass is a previous pass's and is not read.
+fn pass_file(results: &Path, name: &str, started: u64) -> Option<String> {
+    let path = results.join(name);
     let fresh = fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t >= std::time::UNIX_EPOCH + Duration::from_secs(started));
-    fresh.then(|| fs::read_to_string(&path).ok()).flatten().and_then(|t| spira_config::unit_tier::parse(&t)).unwrap_or_default()
+    fresh.then(|| fs::read_to_string(&path).ok()).flatten()
+}
+
+/// The unit tier's seconds and nextest timings from this pass's pulled `unit-timings`, else empty.
+fn unit_timings(results: &Path, started: u64) -> spira_config::unit_tier::UnitFile {
+    pass_file(results, UNIT_TIMINGS, started).and_then(|t| spira_config::unit_tier::parse(&t)).unwrap_or_default()
+}
+
+/// One request to the Collector.
+const EVENT_DEADLINE: Duration = Duration::from_secs(2);
+/// The most a finishing pass waits for its queued records.
+const EVENT_FLUSH: Duration = Duration::from_secs(10);
+/// Several times the whole workspace's tests: a pass's records are queued at once.
+const EVENT_QUEUE: usize = 1 << 16;
+
+fn crate_hashes(results: &Path, started: u64) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let read = |name: &str| pass_file(results, name, started).ok_or_else(|| format!("no {name} from this pass"));
+    let members: Vec<_> = gate::compose::parse_metadata(&read(WORKSPACE_METADATA)?)?.iter().map(spira_config::input_hash::Member::from).collect();
+    Ok(spira_config::input_hash::input_hashes(&members, &read(WORKSPACE_TREES)?))
+}
+
+/// One `test.result` per unit and integration test this pass's timings files report, and per
+/// shell-suite case of its `results.jsonl`; returns how many were queued. Best effort: it changes neither the pass's record nor its exit code.
+/// `tree_sent` names the tree of a pass that ended before `batch.meta` was written.
+fn emit_test_results(endpoint: &str, results: &Path, started: u64, tree_sent: Option<&str>, rec: &tsd::pass::PassRecord) -> usize {
+    use spira_otel::testresult::{self, Tier};
+    if endpoint.trim().is_empty() {
+        return 0;
+    }
+    let reported = pass_file(results, "batch.meta", started).and_then(|_| reported_tree(results));
+    let tree = reported.as_deref().or(tree_sent).unwrap_or_default();
+    let hashes = crate_hashes(results, started).unwrap_or_else(|e| {
+        eprintln!("round-vm run: test.result records carry no input hash: {e}");
+        Default::default()
+    });
+    let runner = format!("{}:{}", rec.place.as_str(), rec.instance_type);
+    let sink = spira_otel::logs::LogPush::new(endpoint, "spira-round-vm", EVENT_DEADLINE, EVENT_QUEUE);
+    let of_round = |tier: Tier, test_id: String, name: String, crate_name: String, input_hash: String, outcome, duration_ms, load1| testresult::Result {
+        test_id,
+        name,
+        crate_name,
+        tier,
+        input_hash,
+        outcome,
+        duration_ms,
+        runner: runner.clone(),
+        load1,
+        source: "round",
+        gate: String::new(),
+        bead: String::new(),
+        repo: rec.repo.clone(),
+        tree: tree.to_string(),
+        round: rec.batch.clone(),
+        members: rec.members.clone(),
+    };
+    let mut queued = 0;
+    let mut send = |record: testresult::Result| {
+        sink.emit(testresult::EVENT, &testresult::attrs(&record));
+        queued += 1;
+    };
+    for (file, tier) in [(UNIT_TIMINGS, Tier::Unit), (INTEGRATION_TIMINGS, Tier::Integration)] {
+        let Some(text) = pass_file(results, file, started) else {
+            eprintln!("round-vm run: no {file} from this pass: no {} test.result records", tier.as_str());
+            continue;
+        };
+        let load1 = spira_config::unit_tier::parse(&text).and_then(|f| f.load1);
+        for t in spira_config::unit_tier::results(&text) {
+            let input_hash = hashes.get(t.crate_name()).cloned().unwrap_or_default();
+            let (test_id, crate_name) = (t.test_id().to_string(), t.crate_name().to_string());
+            send(of_round(tier, test_id, t.name, crate_name, input_hash, t.outcome, (t.secs * 1000.0).round() as u64, load1));
+        }
+    }
+    // A suite reads the whole tree, so the tree is its input hash.
+    match results_leaf(results).and_then(|leaf| pass_file(&leaf, SUITE_RESULTS, started)) {
+        Some(jsonl) => {
+            let load1 = pass_file(results, UNIT_TIMINGS, started).and_then(|t| spira_config::unit_tier::parse(&t)).and_then(|f| f.load1);
+            for c in testresult::suite_results(&jsonl) {
+                send(of_round(Tier::Suite, c.test_id, c.name, String::new(), tree.to_string(), c.outcome, c.duration_ms, load1));
+            }
+        }
+        None => eprintln!("round-vm run: no {SUITE_RESULTS} from this pass: no {} test.result records", Tier::Suite.as_str()),
+    }
+    let lost = sink.close(EVENT_FLUSH);
+    if lost > 0 {
+        eprintln!("round-vm run: {lost} test.result record(s) not sent to the Collector");
+    }
+    queued
 }
 
 fn with_unit_timings(rec: tsd::pass::PassRecord, unit: &spira_config::unit_tier::UnitFile) -> tsd::pass::PassRecord {
@@ -2368,6 +2527,16 @@ pub const FENCE_TIMES: &str = "fence-times";
 
 /// What REMOTE_SCRIPT writes after the unit tier, green or red: its build and run seconds and nextest's per-test lines.
 pub const UNIT_TIMINGS: &str = "unit-timings";
+
+/// testenv's per-case record of its suites, in the results leaf.
+const SUITE_RESULTS: &str = "results.jsonl";
+
+/// [`UNIT_TIMINGS`] for the integration tier.
+pub const INTEGRATION_TIMINGS: &str = "integration-timings";
+
+/// What REMOTE_SCRIPT writes after its checkout, from which each crate's input hash is computed: `cargo metadata` and the head's tree ids.
+pub const WORKSPACE_METADATA: &str = "workspace-metadata.json";
+pub const WORKSPACE_TREES: &str = "workspace-trees";
 
 /// What REMOTE_SCRIPT leaves at the top of the results when a test phase goes red (sp-cddf76):
 /// each phase's verdict as a record and its failures' output — the unit phase's, before any
@@ -2458,10 +2627,15 @@ fn emit_phase_ops(run_dir: &Path, results: &Path, args: &RunArgs, handle: Option
 
 /// Carries the files the VM leaves outside testenv's leaf from `pulled` to `results_dir`, by name.
 pub fn keep_top_files(pulled: &Path, results_dir: &Path) {
-    for top in [FIXTURE_FAULT_FILE, FENCE_TIMES, UNIT_TIMINGS].into_iter().chain(PROGRESS_FILES).chain(TEST_PHASE_FILES).chain(SCRIPT_FILES) {
-        if pulled.join(top).is_file() {
-            let _ = fs::create_dir_all(results_dir);
-            let _ = fs::copy(pulled.join(top), results_dir.join(top));
+    let tops = [FIXTURE_FAULT_FILE, FENCE_TIMES, UNIT_TIMINGS, INTEGRATION_TIMINGS, WORKSPACE_METADATA, WORKSPACE_TREES, CI_STARTED_FILE].into_iter().chain(PROGRESS_FILES).chain(TEST_PHASE_FILES).chain(SCRIPT_FILES);
+    copy_present(pulled, results_dir, tops);
+}
+
+fn copy_present<'a>(from: &Path, to: &Path, names: impl IntoIterator<Item = &'a str>) {
+    for name in names {
+        if from.join(name).is_file() {
+            let _ = fs::create_dir_all(to);
+            let _ = fs::copy(from.join(name), to.join(name));
         }
     }
 }
@@ -2550,6 +2724,7 @@ pub fn run(env: &RunEnv, args: &RunArgs) -> i32 {
         unit_slowest: String::new(),
     };
     let record = with_unit_timings(record, &unit);
+    emit_test_results(&env.cfg.collector_endpoint, &results_root, started, facts.tree.as_deref(), &record);
     match env.record.pass_record(&env.cfg.run_dir, &record) {
         Ok(()) => {
             crate::telemetry::push_pass(&record);
@@ -2663,6 +2838,7 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
     {
         let mut f = facts.lock().unwrap_or_else(|e| e.into_inner());
         f.started = Some(crate::progress::now_secs());
+        f.tree = Some(tree_sha.clone());
         f.marks = Some(progress.lock().unwrap_or_else(|e| e.into_inner()).marks());
     }
     let (host_slot, spill_reason, decision) = match place_on_host(env, args, &commit_sha) {
@@ -3137,6 +3313,7 @@ fn on_vm_run(
         setup_alarm_secs: cfg.setup_alarm_secs,
         cap_secs: cfg.cap_secs,
         testenv_limits: cfg.testenv_limits.clone(),
+        pids_limit: cfg.pids_limit,
         post_guard_secs: cfg.post_guard_secs,
         lint: lints(args),
         image_tag: env.host.image_tag(&args.tree_dir, commit_sha).map_err(|e| eprintln!("round-vm run: no image tag for the preflight ({e}) — the round checks the image only after its builds")).ok(),
@@ -3150,6 +3327,7 @@ fn on_vm_run(
         fences: args.fences.clone().unwrap_or_default(),
         deny_list: args.deny_list.clone().unwrap_or_default(),
         only: args.only.clone().unwrap_or_default(),
+        round_batch: args.round_batch.clone().unwrap_or_default(),
         cancel: Default::default(),
     };
     if let (Some(dir), None) = (&cfg.resume_credentials, &args.ci_entry) {
@@ -3404,12 +3582,8 @@ fn stream_pull(remote: &dyn Remote, addr: &str, scratch: &Path, results_dir: &Pa
         if let Err(e) = stream_into(scratch, results_dir) {
             eprintln!("round-vm run: streaming results: {e}");
         }
-        for f in PROGRESS_FILES {
-            if scratch.join(f).is_file() {
-                let _ = fs::create_dir_all(results_dir);
-                let _ = fs::copy(scratch.join(f), results_dir.join(f));
-            }
-        }
+        // A foreign pass has no result leaf until its verdict, so `stream_into` carries none of these.
+        copy_present(scratch, results_dir, PROGRESS_FILES.into_iter().chain([CI_STARTED_FILE]));
     }
     tally.elapsed += t0.elapsed();
 }
@@ -3549,6 +3723,7 @@ fn keep_after_lost_ssh(env: &RunEnv, vm: &Vm, results_dir: &Path, expected: usiz
     let _ = fs::remove_dir_all(&scratch);
     if pull_retry(env.remote, env.cfg, &vm.addr, REMOTE_RESULTS, &scratch) {
         let n = stream_into(&scratch, results_dir).unwrap_or(0);
+        copy_present(&scratch, results_dir, [CI_STARTED_FILE]);
         eprintln!("{}", incomplete_count_line(results_present(results_dir), expected, n));
         env.pool.mark_pulled(&vm.handle);
     } else {
@@ -3571,39 +3746,57 @@ fn results_present(dir: &Path) -> usize {
     fs::read_dir(dir).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "result")).count()).unwrap_or(0)
 }
 
+/// What one of [`salvage_results`]' pulls brought back.
+enum Salvaged {
+    Corpus(bool),
+    File { remote_path: String, kept: &'static str, pulled: Result<(), PullError> },
+}
+
 /// A run cut by a signal still holds the verdicts and the log its VM produced: pulls them into
-/// `results_dir` (results already there are kept) before the VM is released. `within` is how long
-/// the results pull may take to count, because the caller's kill-after is seconds away. Returns how many results were new, or `None` when the results pull itself failed or timed out.
-pub fn salvage_results(remote: &dyn Remote, addr: &str, results_dir: &Path, scratch: &Path, within: Duration) -> Option<usize> {
+/// `results_dir` (results already there are kept) before the VM is released. Returns at `within`
+/// whatever is still running, because the caller's kill-after is seconds away: the pulls' threads
+/// are never joined, and only this thread writes `results_dir`. Returns how many results were new,
+/// or `None` when the results pull itself failed or timed out.
+pub fn salvage_results(remote: Arc<dyn Remote + Send + Sync>, addr: &str, results_dir: &Path, scratch: &Path, within: Duration) -> Option<usize> {
+    let deadline = Instant::now() + within;
     let _ = fs::remove_dir_all(scratch);
     let corpus = scratch.join("results");
     let stamps = [crate::vm_fault::PHASE_FILE, PHASE_TIMES].map(|f| (format!("{REMOTE_RESULTS}{f}"), f));
     let logs = LAUNCHER_FILES.map(|(remote_name, kept)| (remote_name.to_string(), kept));
-    let n = std::thread::scope(|sc| {
-        // Each lands as its own pull returns: the kill may arrive while the corpus is still coming.
-        for (remote_path, kept) in logs.into_iter().chain(stamps) {
-            let to = scratch.join(kept);
-            sc.spawn(move || salvage_file(remote, addr, &remote_path, &to, &results_dir.join(kept)));
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let corpus = &corpus;
-        sc.spawn(move || {
-            let _ = tx.send(remote.pull(addr, REMOTE_RESULTS, corpus).is_ok());
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (remote_path, kept) in logs.into_iter().chain(stamps) {
+        let (remote, addr, to, tx) = (remote.clone(), addr.to_string(), scratch.join(kept), tx.clone());
+        std::thread::spawn(move || {
+            let pulled = remote.pull_within(&addr, &remote_path, &to, within);
+            let _ = tx.send(Salvaged::File { remote_path, kept, pulled });
         });
-        // Copied before the scope joins: a stalled log pull must not hold back verdicts already here.
-        rx.recv_timeout(within).unwrap_or(false).then(|| {
-            // A cut round may have no result at all, so its top files are carried by name.
-            keep_top_files(corpus, results_dir);
-            stream_into(corpus, results_dir).unwrap_or(0)
-        })
+    }
+    let (addr, to) = (addr.to_string(), corpus.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(Salvaged::Corpus(remote.pull_within(&addr, REMOTE_RESULTS, &to, within).is_ok()));
     });
+    let mut new_results = None;
+    // Each lands as its own pull returns: the kill may arrive while another is still coming.
+    while let Ok(landed) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match landed {
+            Salvaged::Corpus(true) => {
+                // A cut round may have no result at all, so its top files are carried by name.
+                keep_top_files(&corpus, results_dir);
+                new_results = Some(stream_into(&corpus, results_dir).unwrap_or(0));
+            }
+            Salvaged::Corpus(false) => {}
+            Salvaged::File { remote_path, kept, pulled } => {
+                keep_salvaged(pulled, &remote_path, &scratch.join(kept), &results_dir.join(kept));
+            }
+        }
+    }
     let _ = fs::remove_dir_all(scratch);
-    n
+    new_results
 }
 
-/// Pulls the one file `remote_path` through `scratch` to `kept`; a pull that brings nothing leaves `kept` as it was.
-fn salvage_file(remote: &dyn Remote, addr: &str, remote_path: &str, scratch: &Path, kept: &Path) {
-    if let Err(e) = remote.pull(addr, remote_path, scratch) {
+/// Keeps the one file `remote_path` pulled into `scratch` as `kept`; a pull that brought nothing leaves `kept` as it was.
+fn keep_salvaged(pulled: Result<(), PullError>, remote_path: &str, scratch: &Path, kept: &Path) {
+    if let Err(e) = pulled {
         eprintln!("round-vm run: the VM's {remote_path} could not be pulled: {e:?}");
         return;
     }
@@ -3683,6 +3876,9 @@ fn keep_runner_output(remote: &dyn Remote, cfg: &Config, addr: &str, scratch: &P
 /// Where the VM's testenv writes the corpus's results.
 pub const REMOTE_RESULTS: &str = "round-work/.runtime/spira/batch-results/";
 
+/// Written by the foreign entry's own shell inside its image: the entry started, whatever became of its verdict.
+pub const CI_STARTED_FILE: &str = "ci.started";
+
 /// Everything after the remote corpus returned `remote_rc`: pull results, tsd and binaries,
 /// write the manifest, install by tree sha. Returns `run`'s exit code.
 /// The round's use-case coverage report and its delta against the last green round; a red round has
@@ -3691,7 +3887,7 @@ fn record_coverage(args: &RunArgs, state_dir: &Path, results_dir: &Path, round: 
     if !green {
         return;
     }
-    let script = args.tree_dir.join("spira").join("coverage-round.sh");
+    let script = args.tree_dir.join(round_reads::COVERAGE_ROUND);
     let out = command("bash")
         .arg(&script)
         .arg(&args.tree_dir)
@@ -4041,8 +4237,19 @@ mod tests {
         for (label, path) in [("fs-home", "\"$HOME\""), ("fs-tmpdir", "\"${TMPDIR:-/tmp}\""), ("fs-podman-graphroot", "\"$graph\""), ("fs-nix", nix.as_str())] {
             assert!(func.contains(&format!("fs_line \"$phase\" {label} {path}")), "{label} is read from its filesystem at {path}: {func}");
         }
-        assert!(func.contains("| tee -a \"$disk_out\" >&2"), "the stderr log and the results file carry the same lines");
+        assert!(func.contains("log_line \"$disk_out\" \"round-vm: DISK "), "the stderr log and the results file carry the same lines");
         assert!(REMOTE_SCRIPT.contains("disk_out=\"$HOME/round-work/.runtime/spira/batch-results/disk-usage\""), "the lines land in the pass's results");
+    }
+
+    #[test_id(tk9ygb3)]
+    #[test]
+    fn the_build_phase_runs_cargo_with_no_stored_build_lookup_or_upload() {
+        let from = REMOTE_SCRIPT.find("\nphase build\n").unwrap();
+        let to = from + REMOTE_SCRIPT[from..].find("\nphase unit-build\n").unwrap();
+        assert!(REMOTE_SCRIPT[from..to].contains("if ! cargo build -j \"$(nproc)\" -q --profile release --workspace --config profile.release.incremental=false; then"));
+        for gone in ["/artifacts", concat!("art_", "fetch"), concat!("art_", "store"), "curl -sS -f --max-time 600 -o /dev/null -T"] { // not a path: URL and shell fragments
+            assert!(!REMOTE_SCRIPT.contains(gone), "the round script still holds {gone:?}");
+        }
     }
 
     fn script_fn(name: &str) -> String {
@@ -4486,6 +4693,13 @@ mod tests {
         assert!(REMOTE_SCRIPT.find("unit_build_secs=$((").unwrap() < call);
     }
 
+    #[test_id(tivku49)]
+    #[test]
+    fn binaries_without_dep_info_are_dropped_before_the_unit_build_that_relinks_them() {
+        let drop = REMOTE_SCRIPT.find("\ndrop_unit_binaries_without_dep_info\n").unwrap();
+        assert!(drop < REMOTE_SCRIPT.find("if ! unit_cargo > ~/round-unit-build.log").unwrap());
+    }
+
     #[test_id(tykuu6t)]
     #[test]
     fn two_passes_at_different_heads_leave_one_release_and_the_log_names_the_removed() {
@@ -4641,6 +4855,19 @@ mod tests {
     fn a_config_delta_that_does_not_apply_ends_the_pass_red_not_as_a_harness_fault() {
         let stage = REMOTE_SCRIPT.lines().find(|l| l.contains("release config-stage")).expect("the stage line");
         assert!(stage.contains("CONFIG-DELTA: RED") && stage.ends_with("exit 4; }"), "{stage}");
+    }
+
+    #[test_id(tn0yq5e)]
+    #[test]
+    fn the_remote_script_names_the_tree_files_declared_in_round_reads() {
+        let commands: String = REMOTE_SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#')).map(|l| format!("{l}\n")).collect();
+        for used in [
+            format!("bash {}", round_reads::CONF_GEN),
+            format!("$HOME/round-work/{}:", round_reads::FIXTURE),
+            format!("{} --around cargo", round_reads::SANDBOX_RUNNER),
+        ] {
+            assert!(commands.contains(&used), "no REMOTE_SCRIPT command contains `{used}`, a path round_reads declares");
+        }
     }
 
     #[test_id(t8bs28x)]
@@ -4862,16 +5089,6 @@ mod tests {
         assert!(at < guard && guard < build);
     }
 
-    #[test_id(tcws0c5)]
-    #[test]
-    fn the_build_is_skipped_on_a_hit_and_a_miss_stores_what_it_builds() {
-        let fetch = REMOTE_SCRIPT.find("if art_fetch \"$art_id\"").expect("fetched before building");
-        let build = REMOTE_SCRIPT.find("cargo build -j \"$(nproc)\" -q --profile release --workspace").unwrap();
-        let store = REMOTE_SCRIPT.find("art_store \"$art_id\"").expect("a build is stored");
-        assert!(fetch < build && build < store);
-        assert!(REMOTE_SCRIPT[fetch..build].contains("\nelse\n"), "cargo runs only in the miss branch");
-    }
-
     #[test_id(txeb0qy)]
     #[test]
     fn the_warm_target_is_cleared_when_the_rustc_that_built_it_differs() {
@@ -4997,6 +5214,161 @@ mod tests {
         assert_eq!(unit_timings(&dir.path().join("none"), started), Default::default());
     }
 
+    /// `app` depends on `lib`; the metadata is cargo's own shape, cut to what the reader reads.
+    const METADATA: &str = r#"{"workspace_root":"/w","workspace_members":["a","l"],"packages":[
+        {"id":"a","name":"app","manifest_path":"/w/app/Cargo.toml","dependencies":[{"path":"/w/lib"}],"targets":[{"kind":["lib"],"name":"app"}]},
+        {"id":"l","name":"lib","manifest_path":"/w/lib/Cargo.toml","dependencies":[],"targets":[{"kind":["lib"],"name":"lib"}]}]}"#;
+    const TREES: &str = "040000 tree aaa\tapp\n040000 tree bbb\tlib\n100644 blob ccc\tCargo.lock\n";
+
+    /// A pass's pulled results: three unit tests, two integration tests, and what they are hashed from.
+    fn results_with_test_timings() -> (TempDir, u64) {
+        let dir = TempDir::new();
+        let unit = "load1 1.5\n        PASS [   0.250s] (1/3) app a::t0aaaaa\n        FAIL [   1.000s] (2/3) lib b\n     TIMEOUT [  60.000s] (3/3) lib c\n     Summary [  61.000s] 3 tests run: 1 passed, 2 failed, 0 skipped\n        FAIL [   1.000s] (2/3) lib b\n";
+        let integration = "load1 7.25\n        PASS [   2.000s] (1/2) app::it d\n        PASS [   3.000s] (2/2) lib::it e\n     Summary [   5.000s] 2 tests run: 2 passed, 0 skipped\n";
+        for (name, text) in [(UNIT_TIMINGS, spira_config::unit_tier::render(1, 61, unit)), (INTEGRATION_TIMINGS, spira_config::unit_tier::render(0, 5, integration))] {
+            fs::write(dir.path().join(name), text).unwrap();
+        }
+        fs::write(dir.path().join(WORKSPACE_METADATA), METADATA).unwrap();
+        fs::write(dir.path().join(WORKSPACE_TREES), TREES).unwrap();
+        fs::write(dir.path().join("batch.meta"), "key=k\ntree=29518c0d\n").unwrap();
+        let leaf = dir.path().join("KEY");
+        fs::create_dir(&leaf).unwrap();
+        fs::write(leaf.join("a.sh.result"), "ok 1 2 - - - 0\n").unwrap();
+        fs::write(
+            leaf.join("results.jsonl"),
+            "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":2}\n{\"suite\":\"a.sh\",\"case\":\"y\",\"status\":\"fail\",\"seconds\":0.5}\n",
+        )
+        .unwrap();
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 100;
+        (dir, started)
+    }
+
+    fn pass_of_two_members() -> tsd::pass::PassRecord {
+        let a: Vec<String> = "--repo r --batch round-9 --pass 1 --where ec2 --cause green --instance-type c7i.8xlarge --members sp-a,sp-b".split(' ').map(String::from).collect();
+        tsd::pass::from_args(&a).unwrap()
+    }
+
+    fn text_of(e: &spira_otel::fixture::Event, key: &str) -> String {
+        match e.attr(key) {
+            Some(spira_otel::logs::Attr::Str(s)) => s.clone(),
+            other => panic!("{key}: {other:?}"),
+        }
+    }
+
+    #[test_id(t8zeopa)]
+    #[test]
+    fn every_unit_and_integration_test_of_a_pass_is_one_test_result_record() {
+        use spira_otel::logs::Attr;
+        let (dir, started) = results_with_test_timings();
+        let fake = spira_otel::fixture::Collector::start();
+        emit_test_results(fake.addr(), dir.path(), started, None, &pass_of_two_members());
+        let member = |name: &str, deps: &[&str]| spira_config::input_hash::Member {
+            name: name.into(),
+            dir: name.into(),
+            deps: deps.iter().map(|d| d.to_string()).collect(),
+            build_deps: deps.iter().map(|d| d.to_string()).collect(),
+            test_bins: vec![],
+        };
+        let hashes = spira_config::input_hash::input_hashes(&[member("app", &["lib"]), member("lib", &[])], TREES);
+        assert_ne!(hashes["app"], hashes["lib"], "positive control: the two crates hash apart");
+        let got: Vec<_> = fake.events().into_iter().filter(|e| text_of(e, "tier") != "suite").collect();
+        let rows: Vec<[String; 4]> = got.iter().map(|e| ["name", "crate", "tier", "outcome"].map(|k| text_of(e, k))).collect();
+        let want = [["a::t0aaaaa", "app", "unit", "pass"], ["b", "lib", "unit", "fail"], ["c", "lib", "unit", "timeout"], ["d", "app", "integration", "pass"], ["e", "lib", "integration", "pass"]];
+        assert_eq!(rows, want.map(|r| r.map(String::from)));
+        assert_eq!(text_of(&got[0], "test_id"), "t0aaaaa");
+        assert_eq!(got[0].attr("duration_ms"), Some(&Attr::Int(250)));
+        for e in &got {
+            assert_eq!(e.body, spira_otel::testresult::EVENT);
+            assert_eq!(["source", "round", "tree", "runner", "repo"].map(|k| text_of(e, k)), ["round", "round-9", "29518c0d", "ec2:c7i.8xlarge", "r"]);
+            assert_eq!(e.attr("members"), Some(&Attr::Strs(vec!["sp-a".into(), "sp-b".into()])));
+            assert_eq!(text_of(e, "input_hash"), hashes[&text_of(e, "crate")]);
+            let load1 = if text_of(e, "tier") == "unit" { 1.5 } else { 7.25 };
+            assert_eq!(e.attr("load1"), Some(&Attr::Float(load1)));
+        }
+    }
+
+    #[test_id(t1ur6fa)]
+    #[test]
+    fn a_timings_file_older_than_the_pass_sends_none_of_its_tiers_tests() {
+        let (dir, started) = results_with_test_timings();
+        let stale = std::time::UNIX_EPOCH + Duration::from_secs(started - 1);
+        fs::File::options().write(true).open(dir.path().join(INTEGRATION_TIMINGS)).unwrap().set_modified(stale).unwrap();
+        let fake = spira_otel::fixture::Collector::start();
+        emit_test_results(fake.addr(), dir.path(), started, None, &pass_of_two_members());
+        let tiers: Vec<String> = fake.events().iter().map(|e| text_of(e, "tier")).filter(|t| t != "suite").collect();
+        assert_eq!(tiers, ["unit", "unit", "unit"]);
+    }
+
+    #[test_id(tdleexk)]
+    #[test]
+    fn every_shell_suite_case_a_round_ran_is_one_test_result_record_of_the_rounds_tree() {
+        use spira_otel::logs::Attr;
+        let (dir, started) = results_with_test_timings();
+        let fake = spira_otel::fixture::Collector::start();
+        assert_eq!(emit_test_results(fake.addr(), dir.path(), started, None, &pass_of_two_members()), 7);
+        let got = fake.events();
+        let suite: Vec<_> = got.iter().filter(|e| text_of(e, "tier") == "suite").collect();
+        assert_eq!(got.len() - suite.len(), 5);
+        let rows: Vec<[String; 4]> = suite.iter().map(|e| ["test_id", "name", "crate", "outcome"].map(|k| text_of(e, k))).collect();
+        assert_eq!(rows, [["a.sh::x", "x", "", "pass"], ["a.sh::y", "y", "", "fail"]].map(|r| r.map(String::from)));
+        assert_eq!(suite[1].attr("duration_ms"), Some(&Attr::Int(500)));
+        for e in suite {
+            let want = ["round", "round-9", "ec2:c7i.8xlarge", "r", "29518c0d", "29518c0d"];
+            assert_eq!(["source", "round", "runner", "repo", "tree", "input_hash"].map(|k| text_of(e, k)), want);
+            assert_eq!(e.attr("members"), Some(&Attr::Strs(vec!["sp-a".into(), "sp-b".into()])));
+            assert_eq!(e.attr("load1"), Some(&Attr::Float(1.5)), "the unit tier's load");
+        }
+    }
+
+    #[test_id(thwn1i0)]
+    #[test]
+    fn a_results_jsonl_older_than_the_pass_sends_no_shell_suite_record() {
+        let (dir, started) = results_with_test_timings();
+        let stale = std::time::UNIX_EPOCH + Duration::from_secs(started - 1);
+        fs::File::options().write(true).open(dir.path().join("KEY/results.jsonl")).unwrap().set_modified(stale).unwrap();
+        let fake = spira_otel::fixture::Collector::start();
+        assert_eq!(emit_test_results(fake.addr(), dir.path(), started, None, &pass_of_two_members()), 5);
+        assert!(fake.events().iter().all(|e| text_of(e, "tier") != "suite"));
+    }
+
+    #[test_id(tfk4o9x)]
+    #[test]
+    fn a_pass_red_before_any_suite_names_the_tree_the_host_sent() {
+        let (dir, started) = results_with_test_timings();
+        fs::remove_file(dir.path().join("batch.meta")).unwrap();
+        let fake = spira_otel::fixture::Collector::start();
+        emit_test_results(fake.addr(), dir.path(), started, Some("sent-tree"), &pass_of_two_members());
+        let got = fake.events();
+        assert_eq!(got.len(), 7);
+        assert!(got.iter().all(|e| text_of(e, "tree") == "sent-tree"), "{got:?}");
+    }
+
+    #[test_id(tfion2d)]
+    #[test]
+    fn an_empty_endpoint_sends_no_test_result_and_leaves_the_pass_record_unchanged() {
+        let (dir, started) = results_with_test_timings();
+        let (record, before) = (pass_of_two_members(), pass_of_two_members());
+        assert_eq!(emit_test_results("", dir.path(), started, None, &record), 0);
+        assert_eq!(record, before);
+        let fake = spira_otel::fixture::Collector::start();
+        assert_eq!(emit_test_results(fake.addr(), dir.path(), started, None, &record), 7, "positive control: the same pass has seven to send");
+    }
+
+    #[test_id(t7qjkta)]
+    #[test]
+    fn the_workspace_files_and_integration_timings_are_pulled_with_the_unit_timings() {
+        let pulled = TempDir::new();
+        let kept = TempDir::new();
+        let names = [INTEGRATION_TIMINGS, WORKSPACE_METADATA, WORKSPACE_TREES];
+        for name in names {
+            fs::write(pulled.path().join(name), "x").unwrap();
+        }
+        keep_top_files(pulled.path(), kept.path());
+        for name in names {
+            assert!(kept.path().join(name).is_file(), "{name}");
+        }
+    }
+
     #[test_id(tqupoiw)]
     #[test]
     fn the_script_writes_unit_timings_after_the_unit_tier_on_the_green_and_the_red_path() {
@@ -5008,6 +5380,19 @@ mod tests {
         let body = script_fn("write_unit_timings");
         assert!(body.contains("unit_build_secs") && body.contains("unit_secs") && body.contains("$rdir/unit-timings") && body.contains("round-unit-tests.log"), "{body}");
         assert!(body.contains(&format!("grep -E '{}'", spira_config::unit_tier_timing_lines!())), "{body}");
+        assert!(body.contains(r#"echo "load1 $(cut -d' ' -f1 /proc/loadavg)""#), "{body}");
+        let integ = script_fn("write_integration_timings");
+        assert!(integ.contains("$rdir/integration-timings") && integ.contains("round-integration-tests.log") && integ.contains(r#"echo "load1 $2""#), "{integ}");
+        assert!(integ.contains(&format!("grep -E '{}'", spira_config::unit_tier_timing_lines!())), "{integ}");
+        assert!(REMOTE_SCRIPT.contains(r#"date +%s > "$integ_end"; cut -d' ' -f1 /proc/loadavg > "$integ_load"; exit "$r""#), "the load is read at the tier's own end, not after the suites");
+        let call = REMOTE_SCRIPT.find("\nwrite_integration_timings \"$integ_secs\" \"$(cat \"$integ_load\")\"\n").expect("the corpus path writes them");
+        assert!(call < REMOTE_SCRIPT.find("INTEGRATION-TESTS: PASS").unwrap() && call < REMOTE_SCRIPT.find("INTEGRATION-TESTS: FAIL").unwrap(), "before either verdict branch");
+        assert!(REMOTE_SCRIPT.contains("write_integration_timings \"$(( $(date +%s) - only_t0 ))\""), "and the one-step path");
+        let (checkout, build) = (REMOTE_SCRIPT.find("\nphase checkout\n").unwrap(), REMOTE_SCRIPT.find("\nphase build\n").unwrap());
+        for write in [r#"cargo metadata --format-version 1 --no-deps --offline > "$rdir/workspace-metadata.json""#, r#"{ git -C ~/round-work ls-tree -r -d HEAD && git -C ~/round-work ls-tree HEAD; } > "$rdir/workspace-trees""#] {
+            let at = REMOTE_SCRIPT.find(write).unwrap_or_else(|| panic!("{write}"));
+            assert!(checkout < at && at < build, "{write}");
+        }
     }
 
     #[test_id(tcplfb7)]
@@ -5113,7 +5498,8 @@ mod tests {
             ci_entry: Some("deploy/ci.sh all".into()),
             ci_image: Some("registry.example/rust:1".into()),
             ci_workdir: Some("work".into()),
-            fences: String::new(), deny_list: String::new(), only: String::new(),
+            fences: String::new(), deny_list: String::new(), only: String::new(), pids_limit: 32768,
+            round_batch: String::new(),
             cancel: Default::default(),
         }
     }
@@ -5122,7 +5508,7 @@ mod tests {
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -5153,6 +5539,16 @@ mod tests {
         }
     }
 
+    #[test_id(tjtrw29)]
+    #[test]
+    fn every_testenv_the_round_script_starts_is_told_the_rounds_batch_id() {
+        let runs: Vec<&str> = REMOTE_SCRIPT.lines().filter(|l| l.contains("--mode parallel") && l.contains("testenv ")).collect();
+        assert_eq!(runs.len(), 3, "positive control: the one-step run and both corpus runs: {runs:#?}");
+        for l in runs {
+            assert!(l.trim_start().starts_with("SPIRA_ROUND_BATCH_ID=\"${round_batch:-}\" testenv "), "{l}");
+        }
+    }
+
     #[test_id(trwfg36)]
     #[test]
     fn foreign_script_reads_image_and_workdir_where_remote_args_puts_them() {
@@ -5166,6 +5562,7 @@ mod tests {
             ("cache_home", "opt/spira/cargo".into()),
             ("image", "registry.example/rust:1".into()),
             ("workdir", "work".into()),
+            ("pids_limit", "32768".into()),
             ("entry", "entry-sentinel".into()),
             ("round_ref", job.round_ref.clone()),
             ("round_sha", job.round_sha.clone()),
@@ -5186,6 +5583,7 @@ mod tests {
             fences: "fence\ttrue\n".into(),
             deny_list: deny_list.into(),
             only: "integration-tests".into(),
+            round_batch: "batch-sentinel".into(),
             ..sample_job()
         };
         let filter = spira_config::unit_tier::DenyList::parse(deny_list).unwrap().config_filter_line();
@@ -5210,6 +5608,7 @@ mod tests {
             ("deny_list", deny_list.into()),
             ("deny_filter_line", filter),
             ("only", "integration-tests".into()),
+            ("round_batch", "batch-sentinel".into()),
         ]);
     }
 
@@ -5243,9 +5642,15 @@ mod tests {
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_only_inside_the_declared_image() {
-        assert!(FOREIGN_SCRIPT.contains(concat!(r#"podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" "${cache[@]}" "$image" bash -c "$entry" 2>&1"#)));
+        assert!(FOREIGN_SCRIPT.contains(concat!(r#"podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
+        let marker = format!("bash -c ': > {}{CI_STARTED_FILE}; ", REMOTE_RESULTS.trim_start_matches("round-work/"));
+        let at = FOREIGN_SCRIPT.find(&marker).expect("the container's shell writes the marker where the host pulls it from");
+        assert!(at < FOREIGN_SCRIPT.find(r#"exec bash -c "$1""#).unwrap(), "the marker precedes the entry");
+        assert_eq!(FOREIGN_SCRIPT.matches(CI_STARTED_FILE).count(), 1, "only the entry's own shell writes the marker");
         assert!(!FOREIGN_SCRIPT.lines().any(|l| l.starts_with(r#"bash -c "$entry" 2>&1"#)));
         assert!(FOREIGN_SCRIPT.contains("round-vm: podman pull $image failed"));
+        let refusal = FOREIGN_SCRIPT.find(r#"[ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }"#).expect("an empty limit is refused");
+        assert!(refusal < FOREIGN_SCRIPT.find("git clone").unwrap(), "refused before the clone");
     }
 
     #[test_id(t38qtx9)]
@@ -5287,10 +5692,10 @@ mod tests {
         let deny = spira_config::unit_tier::DenyList::parse(text).unwrap();
         let mut job = BatchJob { deny_list: text.into(), ..sample_job() };
         let cmd = remote_command(&job);
-        let tail = format!("'{}' '{}' 'registry.example/rust:1' 'work' ''", text, deny.config_filter_line());
+        let tail = format!("'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' ''", text, deny.config_filter_line());
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
-        assert!(remote_command(&job).ends_with(" '' '' 'registry.example/rust:1' 'work' ''"));
+        assert!(remote_command(&job).ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' ''"));
     }
 
     #[test_id(thuax12)]
@@ -5303,7 +5708,7 @@ mod tests {
             assert!(parse_run_args(&args(bad)).unwrap_err().contains("--only"), "{bad:?}");
         }
         let job = BatchJob { only: "integration-tests".into(), ..sample_job() };
-        assert!(remote_command(&job).ends_with(" 'work' 'integration-tests'"));
+        assert!(remote_command(&job).ends_with(" 'work' 'integration-tests' '32768' ''"));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
         assert!(REMOTE_SCRIPT[exit..].starts_with("exit \"$rc\"\nfi\nphase unit-tests\n"), "the only step ends the script before the unit tier");
@@ -5545,9 +5950,9 @@ mod tests {
             host_addr: "h".into(), mirror_port: 1, suites: None, maxpar: 1, toolchain: None, cache_home: None,
             testenv_registry: None, resume_url: Some("s3://bkt/pre".into()), setup_alarm_secs: 1, cap_secs: 1,
             testenv_limits: "x".into(), post_guard_secs: 1, lint: false, image_tag: None,
-            ssh_log: PathBuf::from("ssh.log"), round_ref: "r".into(), round_sha: "s".into(), ci_entry: None, ci_image: None, ci_workdir: None, fences: String::new(), deny_list: String::new(), only: String::new(), cancel: Default::default(),
+            ssh_log: PathBuf::from("ssh.log"), round_ref: "r".into(), round_sha: "s".into(), ci_entry: None, ci_image: None, ci_workdir: None, fences: String::new(), deny_list: String::new(), only: String::new(), pids_limit: 1, round_batch: String::new(), cancel: Default::default(),
         };
-        assert!(remote_command(&job).ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' ''"));
+        assert!(remote_command(&job).ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' ''"));
         assert!(!REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"), "the script never carries a key");
         let remote = FakeRemote::green();
         push_resume_credentials(&remote, "10.0.0.2", Path::new("creds"));
@@ -5775,6 +6180,8 @@ mod tests {
         result_pulls: std::sync::atomic::AtomicUsize,
         /// how many results pulls fail before one succeeds
         fail_result_pulls: std::sync::atomic::AtomicUsize,
+        /// how many results pulls succeed before `fail_result_pulls` applies
+        result_pulls_before_failing: usize,
         /// every path pulled from the files map, in order
         pull_paths: Mutex<Vec<String>>,
         /// the VM is stopped under the batch, as a hard-stop would
@@ -5817,6 +6224,7 @@ mod tests {
                 hold_for_stream: false,
                 result_pulls: std::sync::atomic::AtomicUsize::new(0),
                 fail_result_pulls: std::sync::atomic::AtomicUsize::new(0),
+                result_pulls_before_failing: 0,
                 kill_vm: None,
                 recorded_exit: None,
                 ssh_log_text: None,
@@ -5890,8 +6298,9 @@ mod tests {
         }
         fn pull(&self, _: &str, remote_path: &str, local: &Path) -> Result<(), PullError> {
             if remote_path == REMOTE_RESULTS {
-                self.result_pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let failing = self.fail_result_pulls.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+                let earlier = self.result_pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let failing = earlier >= self.result_pulls_before_failing
+                    && self.fail_result_pulls.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
                 if failing {
                     return Err("rsync exited 255".into());
                 }
@@ -5966,10 +6375,12 @@ mod tests {
             attr_linger_secs: 3600,
             cap_secs: 1234,
             testenv_limits: "testenv_suite_cap = 600\n".into(),
+            pids_limit: 12345,
             post_guard_secs: 77,
             vm_budget_secs: 300,
             build_budget_secs: 600,
             no_output_secs: 0,
+            collector_endpoint: String::new(),
         });
         Fixture { d, fp: FakeProvider::new(), cfg }
     }
@@ -6041,6 +6452,58 @@ mod tests {
             }
             rec.write(root, "h", "2026-10-14T00:00:00Z")
         }
+    }
+
+    /// A round pass whose pulled results hold two unit tests and no `batch.meta`, as a red unit tier leaves them.
+    fn unit_red_round(endpoint: &str) -> (Fixture, i32, Value) {
+        let mut fx = fixture();
+        fx.cfg.collector_endpoint = endpoint.to_string();
+        let mut remote = FakeRemote::green();
+        remote.rc = Ok(1);
+        remote.files.insert(REMOTE_RESULTS, vec![
+            (UNIT_TIMINGS, "unit_build_secs 1\nunit_secs 2\nload1 0.5\n PASS [ 1.000s] (1/2) app a\n FAIL [ 1.000s] (2/2) app b\n"),
+            ("KEY/unit-tests.result", "red 1 2 - - - 1\n"),
+        ]);
+        let code = go(&fx, &remote, &round_args(&fx));
+        let rows = fs::read_to_string(fx.cfg.run_dir.join("tsd/cert-pass.jsonl")).unwrap();
+        let mut row: Value = serde_json::from_str(rows.lines().last().expect("a pass row")).unwrap();
+        for timed in ["capacity_wait_s", "boot_s", "build_s", "suites_s", "attribution_s", "total_s"] {
+            row.as_object_mut().unwrap().remove(timed);
+        }
+        (fx, code, row)
+    }
+
+    #[test_id(tv2ckn7)]
+    #[test]
+    fn a_rounds_pass_sends_its_pulled_tests_and_sending_changes_neither_its_record_nor_its_exit_code() {
+        let fake = spira_otel::fixture::Collector::start();
+        let (_fx, code, row) = unit_red_round(fake.addr());
+        let got = fake.events();
+        assert_eq!(got.len(), 2, "{got:?}");
+        let sent_tree = FakeHost.head(Path::new("tree")).unwrap().1;
+        for e in &got {
+            assert_eq!(["round", "runner", "tree"].map(|k| text_of(e, k)), ["r-1".to_string(), format!("{}:{}", row["where"].as_str().unwrap(), row["instance_type"].as_str().unwrap()), sent_tree.clone()]);
+            assert_eq!(e.attr("members"), Some(&spira_otel::logs::Attr::Strs(vec!["m1".into(), "m2".into()])));
+        }
+        let (_fx, silent_code, silent_row) = unit_red_round("");
+        assert_eq!((code, row), (silent_code, silent_row));
+    }
+
+    #[test_id(t54txxd)]
+    #[test]
+    fn a_green_rounds_pulled_results_leaf_reaches_the_collector_as_suite_records() {
+        let fake = spira_otel::fixture::Collector::start();
+        let mut fx = fixture();
+        fx.cfg.collector_endpoint = fake.addr().to_string();
+        let mut remote = FakeRemote::green();
+        remote.files.insert(REMOTE_RESULTS, vec![
+            ("KEY/batch.meta", "key=KEY\ntree=treesha\n"),
+            ("KEY/a.sh.result", "ok 1 2 - - - 0\n"),
+            ("KEY/results.jsonl", "{\"suite\":\"a.sh\",\"case\":\"x\",\"status\":\"pass\",\"seconds\":2}\n"),
+        ]);
+        assert_eq!(go(&fx, &remote, &round_args(&fx)), 0);
+        let got: Vec<[String; 4]> = fake.events().iter().map(|e| ["tier", "test_id", "round", "tree"].map(|k| text_of(e, k))).collect();
+        assert_eq!(got, [["suite", "a.sh::x", "r-1", "treesha"].map(String::from)]);
     }
 
     #[test_id(tlk1tpj)]
@@ -6184,15 +6647,114 @@ mod tests {
         assert!(!verdict_missing(&empty, 1), "a unit red is its own record");
     }
 
+    /// A `tee` that dies the way the host's did: it panics and exits without reading its input.
+    fn dying_tee(home: &TempDir) -> String {
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        testkit::write_exe(bin.join("tee"), "#!/bin/sh\necho \"thread 'main' panicked at src/uu/tee/src/tee.rs:188:21:\" >&2\nexit 101\n");
+        format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN)
+    }
+
+    fn bash(home: &TempDir, path: &str, script: &str) -> std::process::Output {
+        std::process::Command::new("bash").args(["-c", script]).env_clear().env("HOME", home.path()).env("PATH", path).output().unwrap()
+    }
+
+    #[test_id(tzejfzu)]
+    #[test]
+    fn no_round_script_runs_tee() {
+        let tee_words = |s: &str| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| *w == "tee").count();
+        assert_eq!(tee_words("echo x | tee -a f; exec 2> >(tee f)"), 2, "the matcher finds a planted tee");
+        for (name, script) in [("round", REMOTE_SCRIPT), ("foreign", FOREIGN_SCRIPT), ("attr", crate::spool::REMOTE_ATTR_SCRIPT)] {
+            let found: Vec<&str> = script.lines().filter(|l| tee_words(l) > 0).collect();
+            assert!(found.is_empty(), "{name}: {found:?}");
+        }
+    }
+
+    #[test_id(t7hlvaj)]
+    #[test]
+    fn the_disk_lines_reach_the_results_and_stderr_when_tee_dies() {
+        let home = TempDir::new();
+        let path = dying_tee(&home);
+        let funcs = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("fs_line() {").unwrap()..REMOTE_SCRIPT.find("# The phase reports see only their instants").unwrap()];
+        let script = format!("set -Eeuo pipefail\ndisk_out=\"$HOME/disk-usage\"\n{ROUND_COPY_FN}\n{funcs}own_dirs() {{ :; }}\nfs_used() {{ echo 42; }}\npodman() {{ :; }}\ndisk_report build\nwait\n");
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, &path, &script);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        let kept = fs::read_to_string(home.path().join("disk-usage")).unwrap_or_default();
+        for text in [kept.as_str(), &err] {
+            assert_eq!(text.lines().filter(|l| l.starts_with("round-vm: DISK build ")).count(), 6, "{text}");
+        }
+    }
+
+    #[test_id(ttopkib)]
+    #[test]
+    fn a_copier_whose_outputs_are_all_dead_reads_to_the_end_and_leaves_the_producers_status_alone() {
+        let home = TempDir::new();
+        let script = format!("{ROUND_COPY_FN}\nhead -c 1000000 /dev/zero | tr '\\0' 'x' | fold -w 100 | round_copy \"$HOME\" >/dev/full\necho \"${{PIPESTATUS[@]}}\"\nexec 3> >(true)\nwait $!\nprintf 'a\\nb\\n' | round_copy \"$HOME/copy\" >&3\necho \"${{PIPESTATUS[@]}}\"\nlog_line \"$HOME/copy\" c 2>&3\necho alive\n");
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "0 0 0 0\n0 0\nalive\n", "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read_to_string(home.path().join("copy")).unwrap(), "a\nb\nc\n");
+    }
+
+    #[test_id(tx02qdi)]
+    #[test]
+    fn a_script_wide_copier_gone_before_the_script_ends_is_named_in_the_phase_marker() {
+        let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
+        for (out_copy, dead) in [("", "stderr"), ("$!", "stdout,stderr")] {
+            let home = TempDir::new();
+            fs::write(home.path().join("round-script.log"), "").unwrap();
+            let script = format!("set -Eeuo pipefail\ntrue &\nscript_err_copy=$! script_out_copy={out_copy}\nwait\n{head}trap round_exit EXIT\nexit 0\n");
+            // law-a-unit-test-calls-no-binary: the script is the unit under test.
+            let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+            assert_eq!(out.status.code(), Some(0));
+            let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
+            assert_eq!(marker, format!("phase=start rc=0 copier=dead:{dead}\n"));
+        }
+    }
+
+    #[test_id(tid8ar8)]
+    #[test]
+    fn a_suite_runs_streams_reach_the_runner_log_and_their_own_outputs_and_keep_testenvs_status() {
+        let testenv = "testenv() { echo 'batch: running 1 suite(s)'; echo to-stderr >&2; return 3; }";
+        let from = REMOTE_SCRIPT.find("\nsuites_mark_stream() {").unwrap();
+        let to = from + REMOTE_SCRIPT[from..].find("\ntestenv_pid=$!\n").unwrap();
+        let home = TempDir::new();
+        let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase() {{ :; }}\n{testenv}\ncap=60 suites=s.sh rdir=\"$HOME\"{}\nwait $!\nexit $?\n", &REMOTE_SCRIPT[from..to]);
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(3), "{stderr}");
+        assert_eq!(stdout, "batch: running 1 suite(s)\n");
+        assert!(stderr.contains("to-stderr\n") && !stderr.contains("batch: running"), "{stderr}");
+        let mut kept: Vec<String> = fs::read_to_string(home.path().join("round-runner.out")).unwrap().lines().map(str::to_string).collect();
+        kept.sort();
+        assert_eq!(kept, ["batch: running 1 suite(s)", "to-stderr"]);
+        assert!(home.path().join("round-suites-mark").exists());
+
+        let from = REMOTE_SCRIPT.find("        : > ~/round-runner.out\n").unwrap();
+        let end = "|| phase_failed \"$only\" \"$rc\"\n";
+        let to = from + REMOTE_SCRIPT[from..].find(end).unwrap() + end.len();
+        let home = TempDir::new();
+        let script = format!("set +e -uo pipefail\n{ROUND_COPY_FN}\nphase_failed() {{ echo \"FAILED $1 $2\"; }}\n{testenv}\nonly=s.sh\n{}", &REMOTE_SCRIPT[from..to]);
+        // law-a-unit-test-calls-no-binary: the script is the unit under test.
+        let out = bash(&home, system_paths::SYSTEM_PATH_MIN, &script);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "FAILED s.sh 3\n");
+        let kept = fs::read_to_string(home.path().join("round-runner.out")).unwrap();
+        assert_eq!(kept, "batch: running 1 suite(s)\nto-stderr\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), kept);
+    }
+
     #[test_id(tyilxpn)]
     #[test]
     fn every_exit_of_the_remote_script_leaves_its_phase_and_its_log_in_the_results() {
         let s = REMOTE_SCRIPT;
-        let tee = s.find("exec 2> >(tee -a ~/round-script.log ~/round-setup.log >&2)").expect("stderr is kept in the script log");
-        let out = s.find("exec > >(tee -a ~/round-script.log)").expect("stdout too: testenv's VERDICT line is on it");
+        let err = s.find("exec 2> >(round_copy ~/round-script.log ~/round-setup.log >&2)").expect("stderr is kept in the script log");
+        let out = s.find("exec > >(round_copy ~/round-script.log)").expect("stdout too: testenv's VERDICT line is on it");
         let trap = s.find("trap round_exit EXIT").expect("an EXIT trap");
         let first_exit = s.find("exit 2;").unwrap();
-        assert!(out < trap && tee < trap && trap < first_exit, "the log and the trap are in place before the first exit");
+        assert!(out < trap && err < trap && trap < first_exit, "the log and the trap are in place before the first exit");
         let exit_fn = &s[s.find("round_exit() {").unwrap()..trap];
         assert!(exit_fn.contains("cp -f ~/round-script.log \"$dir/round-script.log\""), "{exit_fn}");
         assert!(exit_fn.contains("round_marker \"$rc\""), "{exit_fn}");
@@ -6210,7 +6772,7 @@ mod tests {
     fn a_command_killed_by_set_e_is_named_in_the_phase_marker_without_the_tee() {
         let home = TempDir::new();
         let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
-        let script = format!("set -Eeuo pipefail\nscript_out_tee= script_err_tee=\n{head}trap round_exit EXIT\nfalse\n");
+        let script = format!("set -Eeuo pipefail\nscript_out_copy= script_err_copy=\n{head}trap round_exit EXIT\nfalse\n");
         let st = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).status().unwrap();
         assert_eq!(st.code(), Some(1));
         let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
@@ -6223,7 +6785,7 @@ mod tests {
         let home = TempDir::new();
         fs::write(home.path().join("round-script.log"), "").unwrap();
         let head = &REMOTE_SCRIPT[REMOTE_SCRIPT.find("round_phase=start").unwrap()..REMOTE_SCRIPT.find("trap round_exit EXIT").unwrap()];
-        let script = format!("set -Eeuo pipefail\nscript_out_tee= script_err_tee=\n{head}trap round_exit EXIT\nphase suites\n(exit 3) || true\nfalse || phase_failed suites 2\nexit 2\n");
+        let script = format!("set -Eeuo pipefail\nscript_out_copy= script_err_copy=\n{head}trap round_exit EXIT\nphase suites\n(exit 3) || true\nfalse || phase_failed suites 2\nexit 2\n");
         let st = std::process::Command::new("bash").args(["-c", &script]).env_clear().env("HOME", home.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).status().unwrap();
         assert_eq!(st.code(), Some(2));
         let marker = fs::read_to_string(home.path().join("round-work/.runtime/spira/batch-results/round-phase")).unwrap();
@@ -6315,13 +6877,13 @@ mod tests {
         let remote = FakeRemote::green();
         let dest = fx.cfg.run_dir.join("salvaged");
         let scratch = fx.cfg.state_dir.join(".salvage-test");
-        let n = salvage_results(&remote, "addr", &dest, &scratch, Duration::from_secs(5));
+        let n = salvage_results(Arc::new(remote), "addr", &dest, &scratch, Duration::from_secs(5));
         assert_eq!(n, Some(2));
         assert!(dest.join("test-a.sh.result").is_file());
         assert!(!scratch.exists(), "scratch is removed");
         let mut none = FakeRemote::green();
         none.files.clear();
-        assert_eq!(salvage_results(&none, "addr", &dest, &scratch, Duration::from_secs(5)), None, "an unreachable VM salvages nothing and says the pull failed");
+        assert_eq!(salvage_results(Arc::new(none), "addr", &dest, &scratch, Duration::from_secs(5)), None, "an unreachable VM salvages nothing and says the pull failed");
     }
 
     #[test_id(tno3dii)]
@@ -6334,7 +6896,7 @@ mod tests {
         remote.files.insert("round-batch.err", vec![("round-batch.err", "round-vm: PHASE entry\n")]);
         let dest = fx.cfg.run_dir.join("cut");
         let scratch = fx.cfg.state_dir.join(".salvage-cut-test");
-        assert_eq!(salvage_results(&remote, "addr", &dest, &scratch, Duration::from_secs(5)), Some(0));
+        assert_eq!(salvage_results(Arc::new(remote), "addr", &dest, &scratch, Duration::from_secs(5)), Some(0));
         let read = |f: &str| fs::read_to_string(dest.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
         assert_eq!(read(crate::vm_fault::LAUNCHER_OUT_FILE), "the entry's output\n");
         assert_eq!(read(crate::vm_fault::LAUNCHER_ERR_FILE), "round-vm: PHASE entry\n");
@@ -6373,7 +6935,98 @@ mod tests {
         remote.files.insert("round-batch.err", vec![("round-batch.err", "err\n")]);
         let dest = fx.cfg.run_dir.join("slow");
         let waits = CorpusWaits(remote, dest.clone());
-        assert_eq!(salvage_results(&waits, "addr", &dest, &fx.cfg.state_dir.join(".salvage-slow-test"), Duration::from_secs(90)), Some(2));
+        assert_eq!(salvage_results(Arc::new(waits), "addr", &dest, &fx.cfg.state_dir.join(".salvage-slow-test"), Duration::from_secs(90)), Some(2));
+    }
+
+    /// Answers only the time-limited pull: a salvage that calls `pull` gets nothing.
+    struct BoundedPullsOnly(FakeRemote, Duration);
+    impl Remote for BoundedPullsOnly {
+        fn round_started(&self, a: &str) -> bool { self.0.round_started(a) }
+        fn boot_log_tail(&self, a: &str) -> Result<String, String> { self.0.boot_log_tail(a) }
+        fn reachable(&self, a: &str) -> bool { self.0.reachable(a) }
+        fn run_batch(&self, a: &str, j: &BatchJob) -> Result<i32, String> { self.0.run_batch(a, j) }
+        fn push(&self, a: &str, l: &Path, r: &str) -> Result<(), String> { self.0.push(a, l, r) }
+        fn await_exit(&self, a: &str, w: Duration, s: &Path) -> Result<Option<i32>, String> { self.0.await_exit(a, w, s) }
+        fn run_attr(&self, a: &str, j: &crate::spool::AttrJob) -> Result<i32, String> { self.0.run_attr(a, j) }
+        fn clear_results(&self, a: &str) -> Result<(), String> { self.0.clear_results(a) }
+        fn pull(&self, _: &str, r: &str, _: &Path) -> Result<(), PullError> { Err(format!("{r}: pulled with no time limit").into()) }
+        fn pull_within(&self, a: &str, r: &str, l: &Path, within: Duration) -> Result<(), PullError> {
+            if within != self.1 {
+                return Err(format!("{r}: limited to {within:?}").into());
+            }
+            self.0.pull(a, r, l)
+        }
+    }
+
+    #[test_id(t7ybvwd)]
+    #[test]
+    fn every_salvage_pull_carries_the_salvages_time_limit() {
+        let fx = fixture();
+        let mut remote = FakeRemote::green();
+        remote.files.insert("round-batch.out", vec![("round-batch.out", "out\n")]);
+        let dest = fx.cfg.run_dir.join("bounded");
+        let within = Duration::from_secs(90);
+        let bounded = Arc::new(BoundedPullsOnly(remote, within));
+        assert_eq!(salvage_results(bounded, "addr", &dest, &fx.cfg.state_dir.join(".salvage-bounded-test"), within), Some(2));
+        assert!(dest.join(crate::vm_fault::LAUNCHER_OUT_FILE).is_file());
+    }
+
+    /// Every pull blocks until the test releases it: the VM that is hung at the signal.
+    struct HungPulls(FakeRemote, std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>);
+    impl Remote for HungPulls {
+        fn round_started(&self, a: &str) -> bool { self.0.round_started(a) }
+        fn boot_log_tail(&self, a: &str) -> Result<String, String> { self.0.boot_log_tail(a) }
+        fn reachable(&self, a: &str) -> bool { self.0.reachable(a) }
+        fn run_batch(&self, a: &str, j: &BatchJob) -> Result<i32, String> { self.0.run_batch(a, j) }
+        fn push(&self, a: &str, l: &Path, r: &str) -> Result<(), String> { self.0.push(a, l, r) }
+        fn await_exit(&self, a: &str, w: Duration, s: &Path) -> Result<Option<i32>, String> { self.0.await_exit(a, w, s) }
+        fn run_attr(&self, a: &str, j: &crate::spool::AttrJob) -> Result<i32, String> { self.0.run_attr(a, j) }
+        fn clear_results(&self, a: &str) -> Result<(), String> { self.0.clear_results(a) }
+        fn pull(&self, a: &str, r: &str, l: &Path) -> Result<(), PullError> {
+            let (released, wake) = &*self.1;
+            drop(wake.wait_while(released.lock().unwrap(), |released| !*released).unwrap());
+            self.0.pull(a, r, l)
+        }
+    }
+
+    #[test_id(tpo5bif)]
+    #[test]
+    fn a_hung_pull_does_not_hold_the_salvage_past_its_deadline() {
+        let fx = fixture();
+        let release = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let hung = HungPulls(FakeRemote::green(), release.clone());
+        let dest = fx.cfg.run_dir.join("hung");
+        let scratch = fx.cfg.state_dir.join(".salvage-hung-test");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(salvage_results(Arc::new(hung), "addr", &dest, &scratch, Duration::from_millis(100)));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(30));
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        assert_eq!(got.expect("salvage_results joined a pull still running"), None);
+    }
+
+    #[test_id(tl6im3h)]
+    #[test]
+    fn a_salvage_pulls_rsync_is_ended_by_timeout_at_the_deadline() {
+        let ssh = SshRemote { user: "root".into(), port: 2222, key: PathBuf::from("k") };
+        let argv = |within| {
+            let cmd = ssh.pull_command("vm", "dir/", Path::new("to"), within);
+            std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let shell = format!("ssh {}", ssh.ssh_opts().join(" "));
+        let plain = ["rsync", "-a", "-e", &shell, "root@vm:dir/", "to/"];
+        assert_eq!(argv(None), plain);
+        assert_eq!(argv(Some(Duration::from_secs(3))), [["timeout", "-k", "1", "3"].as_slice(), &plain].concat());
+        assert_eq!(argv(Some(Duration::from_millis(2900)))[3], "3", "a part second is not cut off the budget");
+        assert_eq!(argv(Some(Duration::ZERO))[3], "1", "timeout reads 0 as no limit");
+    }
+
+    #[test_id(t8u1apv)]
+    #[test]
+    fn the_signal_handlers_salvage_ends_before_the_queues_kill_after() {
+        assert!(crate::cli::SALVAGE_WITHIN < Duration::from_secs(5), "queue/src/real.rs runs round-vm under `timeout -k 5`: the salvage must leave time to release the VM");
     }
 
     #[test_id(t2pn393)]
@@ -6783,6 +7436,16 @@ mod tests {
         RunArgs { ci_entry: Some("deploy/ci.sh".into()), ci_image: Some("registry.example/rust:1".into()), ..round_args(fx) }
     }
 
+    #[test_id(txrd1my)]
+    #[test]
+    fn a_runs_batch_carries_the_configured_task_limit() {
+        let fx = fixture();
+        let remote = FakeRemote::green();
+        go(&fx, &remote, &foreign_args(&fx));
+        let jobs = remote.jobs.lock().unwrap();
+        assert!(jobs.iter().any(|j| j.starts_with("bash -c ") && j.ends_with(" '12345' 'r-1'")), "{jobs:?}");
+    }
+
     /// Records, while the batch runs, whether a gate could take the cache's shared lock.
     struct CacheProbe {
         inner: std::sync::Arc<FakeRemote>,
@@ -7081,7 +7744,7 @@ mod tests {
         let probe = round_started_command();
         let path = probe.trim_start_matches("test -s \"").trim_end_matches('"').replace("$HOME", "~");
         assert_eq!(path, "~/round-script.log");
-        assert!(REMOTE_SCRIPT.contains(&format!("tee -a {path}")), "the script must write {path}");
+        assert!(REMOTE_SCRIPT.contains(&format!("round_copy {path}")), "the script must write {path}");
     }
 
     #[test_id(tt8s3hm)]
@@ -7089,6 +7752,80 @@ mod tests {
     fn a_vm_whose_round_script_has_begun_is_not_a_no_output_fault() {
         let fx = fixture();
         assert_ne!(go(&fx, &FakeRemote::green(), &round_args(&fx)), VM_NO_OUTPUT_EXIT);
+    }
+
+    /// A foreign VM as the host streams it: no testenv leaf, only what the VM script left at the top.
+    fn foreign_vm(top: Vec<(&'static str, &'static str)>) -> FakeRemote {
+        let mut remote = FakeRemote::green();
+        remote.files.insert(REMOTE_RESULTS, top);
+        remote.hold_for_stream = true;
+        remote
+    }
+
+    /// The foreign pass whose ssh dropped on a live VM with no exit recorded: its exit and results dir.
+    fn dropped_foreign_pass(top: Vec<(&'static str, &'static str)>) -> (i32, PathBuf, Fixture) {
+        let fx = fixture();
+        let mut remote = foreign_vm(top);
+        remote.rc = Ok(255);
+        let a = foreign_args(&fx);
+        let code = go(&fx, &remote, &a);
+        (code, a.results_dir.unwrap(), fx)
+    }
+
+    #[test_id(tmcvtw6)]
+    #[test]
+    fn a_ci_entry_that_started_before_ssh_was_lost_leaves_its_marker_in_the_results() {
+        let (code, results, _fx) = dropped_foreign_pass(vec![("ci.started", ""), ("round-phase", "phase=entry rc=-\n")]);
+        assert_eq!(code, 2);
+        assert!(!results.join("ci.result").exists());
+        assert!(results.join("ci.started").is_file(), "the entry started");
+    }
+
+    #[test_id(tu8g8c0)]
+    #[test]
+    fn a_ci_entry_that_never_started_before_ssh_was_lost_leaves_no_marker() {
+        let (code, results, _fx) = dropped_foreign_pass(vec![("round-phase", "phase=pull rc=-\n")]);
+        assert_eq!(code, 2);
+        assert!(!results.join("ci.started").exists(), "nothing started the entry");
+    }
+
+    /// A foreign pass whose stream pull fails, so only a later pull can carry the marker.
+    fn foreign_pass_with_no_stream_pull(rc: i32) -> (i32, PathBuf, Fixture) {
+        let fx = fixture();
+        let mut remote = foreign_vm(vec![("ci.started", "")]);
+        remote.rc = Ok(rc);
+        remote.fail_result_pulls.store(1, std::sync::atomic::Ordering::SeqCst);
+        let a = foreign_args(&fx);
+        let code = go(&fx, &remote, &a);
+        (code, a.results_dir.unwrap(), fx)
+    }
+
+    #[test_id(tew9hfy)]
+    #[test]
+    fn the_pull_after_an_unrecovered_ssh_drop_carries_the_marker() {
+        let (code, results, _fx) = foreign_pass_with_no_stream_pull(255);
+        assert_eq!(code, 2);
+        assert!(results.join("ci.started").is_file());
+    }
+
+    #[test_id(tv5czp8)]
+    #[test]
+    fn the_final_results_pull_carries_the_marker() {
+        let (_, results, _fx) = foreign_pass_with_no_stream_pull(1);
+        assert!(results.join("ci.started").is_file());
+    }
+
+    #[test_id(tfxztrm)]
+    #[test]
+    fn a_ci_entry_whose_final_results_pull_failed_keeps_the_marker_the_stream_carried() {
+        let fx = fixture();
+        let mut remote = foreign_vm(vec![("ci.started", "")]);
+        remote.result_pulls_before_failing = 1;
+        remote.fail_result_pulls.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
+        let a = foreign_args(&fx);
+        assert_eq!(go(&fx, &remote, &a), 2);
+        assert!(remote.result_pulls.load(std::sync::atomic::Ordering::SeqCst) > 1, "the final pull ran and failed");
+        assert!(a.results_dir.unwrap().join("ci.started").is_file());
     }
 
     #[test_id(tj2xr2z)]
@@ -7134,10 +7871,11 @@ mod tests {
         let fx = fixture();
         let remote = FakeRemote::green();
         remote.fail_result_pulls.store(1, std::sync::atomic::Ordering::SeqCst);
+        let remote = Arc::new(remote);
         let dest = fx.cfg.run_dir.join("salvaged");
         let scratch = fx.cfg.state_dir.join(".salvage-fail");
-        assert_eq!(salvage_results(&remote, "addr", &dest, &scratch, Duration::from_secs(5)), None);
-        assert_eq!(salvage_results(&remote, "addr", &dest, &scratch, Duration::from_secs(5)), Some(2), "the re-pull recovers every result");
+        assert_eq!(salvage_results(remote.clone(), "addr", &dest, &scratch, Duration::from_secs(5)), None);
+        assert_eq!(salvage_results(remote.clone(), "addr", &dest, &scratch, Duration::from_secs(5)), Some(2), "the re-pull recovers every result");
     }
 
     fn pulls_of(remote: &FakeRemote, path: &str) -> usize {

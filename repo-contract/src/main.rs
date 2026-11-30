@@ -1,4 +1,4 @@
-//! `repo-contract check <repo>|--all [--tree <dir>] [--clauses <csv>]`: read-only; one line per
+//! `repo-contract check <repo>|--all [--tree <dir>] [--clauses <csv>] [--cached-shell]`: read-only; one line per
 //! clause. Exit 0 all met, 1 any not met, 2 cannot tell.
 //! `repo-contract scaffold <repo> [--into <dir>]`: writes the contract files the tree lacks.
 
@@ -8,19 +8,21 @@ use repo_contract::real::Real;
 use std::path::PathBuf;
 
 const SCAFFOLD_USAGE: &str = "usage: repo-contract scaffold <repo> [--into <dir>]";
-const USAGE: &str = "usage: repo-contract check <repo>|--all [--tree <dir>] [--clauses <csv>]";
+const USAGE: &str = "usage: repo-contract check <repo>|--all [--tree <dir>] [--clauses <csv>] [--cached-shell]";
 
 struct Args {
     repo: Option<String>,
     tree: Option<PathBuf>,
     clauses: Vec<Clause>,
+    cached_shell: bool,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { repo: None, tree: None, clauses: clause::ALL.to_vec() };
+    let mut a = Args { repo: None, tree: None, clauses: clause::ALL.to_vec(), cached_shell: false };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--cached-shell" => a.cached_shell = true,
             "--all" => a.repo = Some("--all".into()),
             "--tree" => a.tree = Some(it.next().ok_or(USAGE)?.into()),
             "--clauses" => {
@@ -65,7 +67,7 @@ fn run() -> i32 {
         }
     };
     let ports = match Real::from_env() {
-        Ok(p) => p,
+        Ok(p) => p.cached_shell(a.cached_shell),
         Err(e) => {
             eprintln!("repo-contract: {e}");
             return 2;
@@ -142,18 +144,16 @@ fn scaffold_in(args: &[String]) -> Result<(), String> {
     for n in &plan.notes {
         println!("{n}");
     }
-    if !into.join("flake.lock").exists() && into.join("flake.nix").exists() {
+    let git = |args: &[&str]| git_out(&into, args);
+    let nix_lock = |flake: &str| {
         let nix = repo_contract::shell::nix_bin()?;
-        let out = spira_config::bounded::bounded_for(&nix, "600").args(["flake", "lock"]).arg(format!("path:{}", into.display())).output().map_err(|e| format!("cannot run {}: {e}", nix.display()))?;
+        let out = spira_config::bounded::bounded_for(&nix, "600").args(["flake", "lock", flake]).output().map_err(|e| format!("cannot run {}: {e}", nix.display()))?;
         if !out.status.success() {
             return Err(format!("nix flake lock: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
-        written.push(into.join("flake.lock"));
-    }
-    let rels: Vec<String> = written.iter().filter_map(|w| w.strip_prefix(&into).ok().map(|r| r.display().to_string())).collect();
-    if !rels.is_empty() && git_out(&into, &["add", "-N", "--"].iter().copied().chain(rels.iter().map(String::as_str)).collect::<Vec<_>>()).is_none() {
-        println!("git add -N failed; nix reads only tracked files, so run `git add -N {}` before `check`", rels.join(" "));
-    }
+        Ok(())
+    };
+    sc::lock(&into, &mut written, &git, &nix_lock, &mut |l| println!("{l}"))?;
     for w in &written {
         println!("wrote {}", w.display());
     }

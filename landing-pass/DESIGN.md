@@ -147,6 +147,7 @@ All paths under `$SPIRA_RUN` unless absolute. Formats unchanged (§3).
 | `landing.run` | `halt` | `land` at each phase (atomic); removed on exit |
 | `landing.containers` | `halt` | truncated at start; appended by testenv (via `SPIRA_LANDING_CONTAINERS`); removed on exit |
 | `landing.cursor` | `land` (rotation) | on a budget cut: the repo name |
+| `landing-graph/<repo>` | `land`, pr pass | line 1 the base commit, then `<tip> ancestor\|content <0\|1>`; only the answers consulted that pass, renamed into place, the file removed when none was; read as empty when the base commit differs; an answer git never gave is not kept; `land` removes files of unmapped repos |
 | `landing.deferred/<br with / → _>` | `land` | per-branch deferral count; removed when visited |
 | `landing.interrupted` | operators | `halt` (atomic) |
 | `landing.lock` (new) | — | `land` flock (§8 D7) |
@@ -167,7 +168,7 @@ All paths under `$SPIRA_RUN` unless absolute. Formats unchanged (§3).
 | `gate.sh <branch> <repo>` | env `SPIRA_GATE_LOCK_WAIT=<secs>`, `SPIRA_GATE_BEAD=<id>`; stdout+stderr captured together | push/hold/queue walk |
 | `gate-run.sh --status <branch> <repo>` | read-only | cert-gate-red note |
 | `confine.sh <id> <branch> <repo-path> <base> <labels>` | labels are the bead's own label words | push/hold |
-| `skew refresh <repo-path>` | | push, queue |
+| `skew refresh <repo-path> --no-fetch` | | push, queue |
 | `unit-ensure` (sp-31dm0, bare name on the launcher PATH — was `$SPIRA_REPO/systemd/unit-ensure.sh`, since systemd/ is not on PATH), `target-reap` (sp-z61hj) | | once per pass |
 | `testenv container down --name <c> --volumes --force-foreign` | | `halt` |
 | `forge pr-state/pr-create/pr-list-open/pr-automerge <repo> …` | `pr-create`'s body on stdin | `pr_branch`'s `land_pr`/needs_refresh decision (sp-t4y60) |
@@ -278,8 +279,9 @@ enum BranchVerdict { Gone, NotClosed, WrongRepo, Superseded, CutoverRound, Eject
 6. For each repository — the walk (§4.1 push/hold, §4.2 queue).
 7. **Prune** (§5).
 8. Log `landing: walk complete — N branch(es), S settled from memory`.
-9. `skew refresh <path>` for push and queue(forge) repositories (queue.local's base is
-   local; its refresh belongs to land-local, as before).
+9. `skew refresh <path> --no-fetch` for push and queue(forge) repositories (queue.local's base
+   is local; its refresh belongs to land-local, as before). The walk fetches each of these
+   repositories' base remote before any early return, with or without branches.
 10. `unit-ensure` (sp-31dm0), `target-reap` (lines logged; sp-z61hj replaced `land-build-ensure.sh`).
 11. The pass-complete line; status file; remove `landing.run`/`landing.containers`.
 
@@ -288,13 +290,19 @@ enum BranchVerdict { Gone, NotClosed, WrongRepo, Superseded, CutoverRound, Eject
 - Enumerate `refs/heads/spira/*` with tips (count them all into `branches`, pr included).
   None → next repository. pr → nothing more here.
 - No landref → "CHECK6 <name>: cannot resolve the ref its branches land on — skipped. …".
-  Fetch the base's remote if it has one. push: ensure the landing worktree.
+  Fetch the base's remote if it has one (push and queue(forge): before enumerating, §4 step 9).
+  push: ensure the landing worktree, checking out `-B landing <base_fq>` only when it is not
+  already on `landing` at the base.
 - One bulk bead read for every id. Order by `certify_order` (bucket 0 base-fix
   `external_ref = basefail:<name>:*`, 1 express label, 2 rest; each by priority then
   closed_at). Log the base-fix and express fronts.
 
 For each branch, in order (`landing.run` repo/branch):
 
+0. The row is LANDED and the base holds the branch (merged, or its content) → reap it in this
+   pass through hel's `reap-landed-branch`, which keeps its own refusals; not a movement. Refused
+   → "left for the Hel", and the steps below run. DROPPED, SUPERSEDED and DONE are the Hel's.
+   `ContentOnBase` is never sent to a terminal row.
 1. Gone since enumeration → one of three lines (tip on base / not on base / unknown); skip.
 2. Not closed → "not landed — its bead is S, held by a live dwarf | and no dwarf holds it".
 3. Bead's repo path ≠ this path → WrongRepo line. Superseded → line. Labelled
@@ -320,6 +328,8 @@ phase=gate; `land_mark GATING tip`; run the gate. Then by outcome:
     backs off only `gate_backoff`. `$SPIRA_RUN/certifies-nothing/<branch>` records the tip such a
     back-off rests on the row's mark for: a row found without the mark (a closed batch's requeue)
     lifts the back-off and is gated again. `queue.local` records nothing.
+    A back-off names the release that wrote it. One naming another release, or none, is logged,
+    removed and not honoured: the tip is gated again. `queue regate` removes one by hand.
   - BASE_FAIL: "held — the base fails its own gate (suite S)"; a base-fix branch green on its
     suite, or (S=`-`, a fence red with no suite named) green on every suite
     (`basefail_fix_decision`) → re-read status, closed → `CERTIFIED` + submitted

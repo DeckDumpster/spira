@@ -8,9 +8,14 @@ use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crate::procs::{command, feed_script, FileLock};
+use crate::procs::{command, command_within, feed_script, FileLock};
 use crate::run::{remote_command, BatchJob, Remote, FOREIGN_SCRIPT, REMOTE_EXIT_FILE, REMOTE_SCRIPT};
 use crate::spill::{HostLoad, HostRule};
+
+/// The `podman` arguments that ask whether a store holds the testenv image `tag`.
+pub fn image_exists_args(tag: &str) -> [String; 3] {
+    ["image".into(), "exists".into(), format!("localhost/spira-testenv:{tag}")]
+}
 
 pub const HOST_HANDLE: &str = "host";
 pub const SLOT_FILE: &str = "host-round.lock";
@@ -191,13 +196,14 @@ impl LocalRemote {
 
     /// Ends the pass a signalled round-vm has running here, keeping what a signalled VM run
     /// keeps. A home running another's pass, or none, holds some other round's results.
-    pub fn end_signalled_pass(&self, owner: u32, results_dir: &Path, scratch: &Path, within: Duration) {
+    pub fn end_signalled_pass(&self, owner: u32, results_dir: &Path, scratch: &Path, deadline: Instant) {
         let ours = self.pass_owner() == Some(owner);
         // Stopped before the copy: a slow copy must not outlast the caller's kill-after with the
         // pass and its container still running. The files stay on disk.
         self.stop_pass_of(Some(owner));
         if ours {
-            match crate::run::salvage_results(self, "", results_dir, scratch, within) {
+            let home = std::sync::Arc::new(LocalRemote { home: self.home.clone() });
+            match crate::run::salvage_results(home, "", results_dir, scratch, deadline.saturating_duration_since(Instant::now())) {
                 Some(n) => eprintln!("round-vm run: salvaged {n} suite result(s) from the host pass before stopping it"),
                 None => eprintln!("round-vm run: the host pass's results could not be copied; they stay under {}", self.home.display()),
             }
@@ -256,9 +262,23 @@ impl LocalRemote {
         Ok(child)
     }
 
-    fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    fn pull_from(&self, remote_path: &str, local: &Path, within: Option<Duration>) -> Result<(), crate::run::PullError> {
+        let from = self.at(remote_path);
+        if !from.exists() {
+            return Err(crate::run::PullError::Missing(format!("{}: no such file or directory", from.display())));
+        }
+        if from.is_dir() {
+            Ok(Self::copy_dir(&from, local, within)?)
+        } else {
+            fs::create_dir_all(local).map_err(|e| format!("{}: {e}", local.display()))?;
+            let to = local.join(from.file_name().ok_or_else(|| format!("{remote_path}: no file name"))?);
+            Ok(fs::copy(&from, &to).map(|_| ()).map_err(|e| format!("{}: {e}", from.display()))?)
+        }
+    }
+
+    fn copy_dir(from: &Path, to: &Path, within: Option<Duration>) -> Result<(), String> {
         fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        let st = command("cp").arg("-a").arg(format!("{}/.", from.display())).arg(to).stdin(Stdio::null()).output().map_err(|e| format!("cp: {e}"))?;
+        let st = command_within("cp", within).arg("-a").arg(format!("{}/.", from.display())).arg(to).stdin(Stdio::null()).output().map_err(|e| format!("cp: {e}"))?;
         if st.status.success() {
             Ok(())
         } else {
@@ -309,21 +329,15 @@ impl Remote for LocalRemote {
     }
 
     fn pull(&self, _addr: &str, remote_path: &str, local: &Path) -> Result<(), crate::run::PullError> {
-        let from = self.at(remote_path);
-        if !from.exists() {
-            return Err(crate::run::PullError::Missing(format!("{}: no such file or directory", from.display())));
-        }
-        if from.is_dir() {
-            Ok(Self::copy_dir(&from, local)?)
-        } else {
-            fs::create_dir_all(local).map_err(|e| format!("{}: {e}", local.display()))?;
-            let to = local.join(from.file_name().ok_or_else(|| format!("{remote_path}: no file name"))?);
-            Ok(fs::copy(&from, &to).map(|_| ()).map_err(|e| format!("{}: {e}", from.display()))?)
-        }
+        self.pull_from(remote_path, local, None)
+    }
+
+    fn pull_within(&self, _addr: &str, remote_path: &str, local: &Path, within: Duration) -> Result<(), crate::run::PullError> {
+        self.pull_from(remote_path, local, Some(within))
     }
 
     fn push(&self, _addr: &str, local: &Path, remote_path: &str) -> Result<(), String> {
-        Self::copy_dir(local, &self.at(remote_path))
+        Self::copy_dir(local, &self.at(remote_path), None)
     }
 
     fn await_exit(&self, _addr: &str, within: Duration, _ssh_log: &Path) -> Result<Option<i32>, String> {
@@ -564,10 +578,6 @@ mod tests {
         assert_eq!(said.lines().collect::<Vec<_>>(), vec![d.path().to_str().unwrap(); 2]);
     }
 
-    fn alive(pid: i32) -> bool {
-        fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).is_ok_and(|s| s.rsplit_once(')').is_some_and(|x| !x.1.trim_start().starts_with('Z')))
-    }
-
     #[test_id(tpghpq1)]
     #[test]
     fn starting_a_pass_kills_what_the_earlier_pass_left_running_in_the_home() {
@@ -578,11 +588,12 @@ mod tests {
         let mut child = remote.start_pass(sh).unwrap();
         let straggler = (0..500).find_map(|_| fs::read_to_string(home.path().join("straggler")).ok().or_else(|| { std::thread::sleep(Duration::from_millis(10)); None })).expect("the script started its job"); // clock-safe: a cap on the wait for the shell to start its job
         let straggler: i32 = straggler.trim().parse().unwrap();
-        assert!(alive(straggler));
+        assert!(testkit::alive(straggler as u32));
         let mut next = remote.shell("exit 0");
         next.stdin(Stdio::null());
         let mut second = remote.start_pass(next).unwrap();
-        let gone = !alive(straggler);
+        // A missed kill leaves the job alive for its 300s; a killed one that /proc still shows exiting is gone within the cap.
+        let gone = testkit::gone(straggler as u32);
         remote.stop_pass();
         let _ = child.kill();
         let _ = child.wait();
@@ -603,7 +614,7 @@ mod tests {
         let straggler: i32 = straggler.trim().parse().unwrap();
         remote.stop_pass();
         let _ = child.wait();
-        let gone = !alive(straggler);
+        let gone = !testkit::alive(straggler as u32);
         if !gone {
             // SAFETY: SIGKILL to the one process this test started and found still running.
             unsafe { libc::kill(straggler, libc::SIGKILL) };
@@ -640,9 +651,9 @@ mod tests {
         fs::write(home.join(PASS_GROUP_FILE), "999999999 1 7\n").unwrap();
         let remote = LocalRemote { home: home.clone() };
         let (dest, scratch) = (d.path().join("results"), d.path().join("scratch"));
-        remote.end_signalled_pass(8, &dest, &scratch, Duration::from_secs(5));
+        remote.end_signalled_pass(8, &dest, &scratch, Instant::now() + Duration::from_secs(5));
         assert!(!dest.exists() && home.join(PASS_GROUP_FILE).exists(), "another round-vm's pass is neither read nor stopped");
-        remote.end_signalled_pass(7, &dest, &scratch, Duration::from_secs(5));
+        remote.end_signalled_pass(7, &dest, &scratch, Instant::now() + Duration::from_secs(5));
         let read = |f: &str| fs::read_to_string(dest.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
         assert_eq!(read(crate::run::PHASE_TIMES), "entry 2 - -\n");
         assert_eq!(read(crate::vm_fault::LAUNCHER_OUT_FILE), "the entry's output\n");
@@ -660,10 +671,10 @@ mod tests {
         let mut child = remote.start_pass(sh).unwrap();
         let id = child.id() as i32;
         remote.stop_pass_of(Some(std::process::id() + 1));
-        assert!(alive(id), "another round-vm's end killed this pass");
+        assert!(testkit::alive(id as u32), "another round-vm's end killed this pass");
         remote.stop_pass_of(Some(std::process::id()));
         let _ = child.wait();
-        assert!(!alive(id));
+        assert!(!testkit::alive(id as u32));
     }
 
     #[test_id(t6yqag9)]
@@ -675,7 +686,7 @@ mod tests {
         let id = bystander.id();
         fs::write(home.path().join(PASS_GROUP_FILE), format!("{id} 1 1\n")).unwrap();
         remote.stop_pass();
-        assert!(alive(id as i32), "a process that is not the recorded script was killed");
+        assert!(testkit::alive(id), "a process that is not the recorded script was killed");
         let _ = bystander.kill();
         let _ = bystander.wait();
     }

@@ -26,6 +26,7 @@ pub fn scope_argv(quota: &str, exe: &Path, args: &[String]) -> Result<Vec<String
     .iter()
     .map(|s| s.to_string())
     .collect();
+    v.push(format!("--unit={}", runtime::units::gate_quota_scope_unit(std::process::id())));
     v.push(format!("--property=CPUQuota={pct}%"));
     v.push("--".into());
     v.push(exe.to_string_lossy().into_owned());

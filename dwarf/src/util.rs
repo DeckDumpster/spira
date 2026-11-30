@@ -1,6 +1,7 @@
 //! Clock formatting, the log line, and one bounded process runner every port uses.
 
-use std::io::{Read, Write};
+use ports::Keep;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -66,18 +67,18 @@ pub fn run(spec: Spec) -> Out {
             let _ = sin.write_all(&data);
         });
     }
-    let mut so = child.stdout.take().expect("piped");
-    let mut se = child.stderr.take().expect("piped");
-    let t_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
+    let so = child.stdout.take().expect("piped");
+    let se = child.stderr.take().expect("piped");
+    let drains = ports::drain("dwarf-stdout", so, Keep::All)
+        .and_then(|o| Ok((o, ports::drain("dwarf-stderr", se, Keep::All)?)));
+    let (t_out, t_err) = match drains {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Out::fail(-1, format!("{}: output reader: {e}", spec.prog));
+        }
+    };
     let start = Instant::now();
     let code = loop {
         match child.try_wait() {
@@ -95,8 +96,8 @@ pub fn run(spec: Spec) -> Out {
     };
     Out {
         code,
-        stdout: String::from_utf8_lossy(&t_out.join().unwrap_or_default()).into_owned(),
-        stderr: String::from_utf8_lossy(&t_err.join().unwrap_or_default()).into_owned(),
+        stdout: String::from_utf8_lossy(&t_out.join()).into_owned(),
+        stderr: String::from_utf8_lossy(&t_err.join()).into_owned(),
     }
 }
 

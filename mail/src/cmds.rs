@@ -172,6 +172,16 @@ pub fn operator_refusal(kind: &str, default: &str, class: &str, body: &str, requ
     class_refusal(class, default, body)
 }
 
+/// Why the operator's door turns a send away. The kind is judged first: a kind that asks nothing
+/// is turned away whatever flag or override the sender sets.
+fn door_refusal(args: &SendArgs, body: &str, overridden: bool) -> Option<String> {
+    match args.kind {
+        "question" | "decision" | "alert" if overridden => None,
+        "question" | "decision" | "alert" | "report" => operator_refusal(args.kind, args.default, args.class, body, args.requested_by),
+        kind => Some(format!("kind '{kind}' is never admitted to the operator: it reports and asks nothing (law-wake-only-for-what-must-be-decided)")),
+    }
+}
+
 const PROBE_MARKERS: [&str; 4] = ["probe", "deleteme", "plumbing test", "test ping"];
 
 /// The probe marker an operator-bound message carries in its subject or first body line.
@@ -191,7 +201,8 @@ fn statute_check(env: &Env, subject: &str, body: &str) -> Result<Option<String>,
         return Ok(None);
     }
     let registry = fs::read_to_string(&env.statute_guards).map_err(|e| format!("refusing: cannot read the statute registry {}: {e}", env.statute_guards))?;
-    match ::bead::statute::gate(&registry, &format!("{subject}\n{body}"), env.statute_considered.clone())? {
+    let judged = ::bead::statute::without_reports(&format!("{subject}\n{body}"));
+    match ::bead::statute::gate(&registry, &judged, env.statute_considered.clone())? {
         Some(a) => {
             eprint!("{}", a.shown);
             Ok(Some(a.line))
@@ -202,7 +213,8 @@ fn statute_check(env: &Env, subject: &str, body: &str) -> Result<Option<String>,
 
 pub type DeliverFn<'a> = &'a dyn Fn(&Path, &str, &str, bool) -> Result<PathBuf, String>;
 
-fn deliver_to_maildir(dir: &Path, msgid: &str, msg: &str, mute: bool) -> Result<PathBuf, String> {
+/// The delivery [`send`] makes.
+pub fn deliver_to_maildir(dir: &Path, msgid: &str, msg: &str, mute: bool) -> Result<PathBuf, String> {
     maildir::mail_ensure(dir).map_err(|e| format!("cannot create mailbox {}: {e}", dir.display()))?;
     let tmp = dir.join("tmp").join(msgid);
     if let Err(e) = fs::write(&tmp, msg) {
@@ -253,7 +265,7 @@ pub fn send_with(bd: &dyn Bd, env: &Env, args: &SendArgs, mut body: String, deli
         }
     }
 
-    if mailbox == "operator" && !args.digest && env.operator_considered.is_none() {
+    if mailbox == "operator" && env.operator_considered.is_none() {
         if let Some(why) = unknown_class_refusal(args.class) {
             return Err(why);
         }
@@ -261,8 +273,8 @@ pub fn send_with(bd: &dyn Bd, env: &Env, args: &SendArgs, mut body: String, deli
 
     let sent_body = body.clone();
     let mut rerouted: Option<String> = None;
-    if mailbox == "operator" && !args.digest && env.operator_considered.is_none() {
-        if let Some(why) = operator_refusal(args.kind, args.default, args.class, &body, args.requested_by) {
+    if mailbox == "operator" {
+        if let Some(why) = door_refusal(args, &body, env.operator_considered.is_some()) {
             if matches!(args.kind, "question" | "decision") {
                 if env.lint_considered.is_none() {
                     let from = args.from.map(str::to_string).or_else(|| env.mail_from.clone()).unwrap_or_default();
@@ -272,7 +284,7 @@ pub fn send_with(bd: &dyn Bd, env: &Env, args: &SendArgs, mut body: String, deli
                 return Err(format!("refusing an ask for the operator — {why}"));
             }
             eprintln!(
-                "mail: routed to the concierge, not the operator — {why}. The operator mailbox admits only question asks with a class, a default and the sections above; everything else is the concierge's judgement, and carries no ask label."
+                "mail: routed to the concierge, not the operator — {why}. The operator mailbox admits only asks with a class, a default and the sections above, a requested report, and an alert from a sender that declares an operator override; everything else is the concierge's judgement, and carries no ask label."
             );
             body = format!("(Routed here from an operator mail: {why}.)\n\n{body}");
             mailbox = "concierge".to_string();
@@ -541,21 +553,17 @@ fn require_mailbox(env: &Env, mailbox: &str) -> Result<PathBuf, String> {
 
 pub fn list(env: &Env, mailbox: &str, unread_only: bool) -> Result<String, String> {
     let dir = require_mailbox(env, mailbox)?;
-    let mut subs = vec!["new"];
-    if !unread_only {
-        subs.push("cur");
-    }
+    let files = if unread_only { maildir::unread_entries(&dir) } else { ["new", "cur"].iter().flat_map(|sub| maildir::sorted_entries(&dir.join(sub))).collect() };
     let mut lines = Vec::new();
-    for sub in subs {
-        for f in maildir::sorted_entries(&dir.join(sub)) {
-            let text = fs::read_to_string(&f).unwrap_or_default();
-            let from = non_empty_or_dash(message::header_line_sed(&text, "From"));
-            let subject = non_empty_or_dash(message::header_line_sed(&text, "Subject"));
-            let date = non_empty_or_dash(message::header_line_sed(&text, "Date"));
-            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let id = if sub == "cur" { name.split(':').next().unwrap_or(&name).to_string() } else { name };
-            lines.push(format!("{id}  {date}  [{sub}]  From: {from}  Subject: {subject}"));
-        }
+    for f in files {
+        let sub = if f.parent() == Some(dir.join("cur").as_path()) { "cur" } else { "new" };
+        let text = fs::read_to_string(&f).unwrap_or_default();
+        let from = non_empty_or_dash(message::header_line_sed(&text, "From"));
+        let subject = non_empty_or_dash(message::header_line_sed(&text, "Subject"));
+        let date = non_empty_or_dash(message::header_line_sed(&text, "Date"));
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = if sub == "cur" { name.split(':').next().unwrap_or(&name).to_string() } else { name };
+        lines.push(format!("{id}  {date}  [{sub}]  From: {from}  Subject: {subject}"));
     }
     Ok(lines.join("\n"))
 }
@@ -572,11 +580,10 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
     let dir = require_mailbox(env, mailbox)?;
 
     let path = if let Some(msg) = msg {
-        let candidates = [dir.join("new").join(msg), dir.join("cur").join(msg)];
-        candidates.into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(&dir, msg)).ok_or_else(|| format!("{msg}: not found"))?
+        maildir::find_message(&dir, msg).ok_or_else(|| format!("{msg}: not found"))?
     } else {
         let mut oldest: Option<(u64, PathBuf)> = None;
-        for c in maildir::sorted_entries(&dir.join("new")) {
+        for c in maildir::unread_entries(&dir) {
             let mt = maildir::mtime_secs(&c);
             if oldest.as_ref().map(|(m, _)| mt < *m).unwrap_or(true) {
                 oldest = Some((mt, c));
@@ -586,37 +593,19 @@ pub fn read_cmd(env: &Env, mailbox: &str, msg: Option<&str>) -> Result<String, S
     };
 
     let content = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    mark_seen(&dir, &path).map_err(|e| format!("cannot mark {} read: {e}", path.display()))?;
+    maildir::mark_seen(&dir, &path).map_err(|e| format!("cannot mark {} read: {e}", path.display()))?;
     Ok(content)
-}
-
-/// Moves `path` into `cur/` carrying the maildir `S` flag, so `is_unread`, `count` and
-/// `unread-age` agree it was read. Returns the new path.
-fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let Some(name) = path.file_name().and_then(|f| f.to_str()) else { return Ok(path.to_path_buf()) };
-    let new_name = maildir::add_flag(name, 'S').unwrap_or_else(|| name.to_string());
-    let dest = dir.join("cur").join(new_name);
-    if dest == path {
-        return Ok(dest);
-    }
-    fs::rename(path, &dest).map_err(|e| e.to_string())?;
-    Ok(dest)
-}
-
-fn find_in_cur(dir: &Path, msgid: &str) -> Option<PathBuf> {
-    let prefix = format!("{msgid}:");
-    maildir::sorted_entries(&dir.join("cur")).into_iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&prefix)))
 }
 
 pub fn count(env: &Env, mailbox: &str) -> Result<usize, String> {
     let dir = require_mailbox(env, mailbox)?;
-    Ok(maildir::sorted_entries(&dir.join("new")).len())
+    Ok(maildir::unread_entries(&dir).len())
 }
 
 pub fn unread_age(env: &Env, mailbox: &str) -> Result<Option<u64>, String> {
     let dir = require_mailbox(env, mailbox)?;
     let mut oldest: Option<u64> = None;
-    for c in maildir::sorted_entries(&dir.join("new")) {
+    for c in maildir::unread_entries(&dir) {
         let mt = maildir::mtime_secs(&c);
         oldest = Some(oldest.map_or(mt, |o| o.min(mt)));
     }
@@ -632,10 +621,9 @@ pub fn done(env: &Env, mailbox: &str, msgid: &str, note: Option<&str>) -> Result
     }
     let dir = require_mailbox(env, mailbox)?;
 
-    let found = [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(&dir, msgid));
-    let mut path = found.ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
+    let mut path = maildir::find_message(&dir, msgid).ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
 
-    path = mark_seen(&dir, &path).map_err(|e| format!("cannot move to cur: {e}"))?;
+    path = maildir::mark_seen(&dir, &path).map_err(|e| format!("cannot move to cur: {e}"))?;
 
     if let Some(base) = path.file_name().and_then(|f| f.to_str()) {
         if let Some(new_name) = maildir::add_flag(base, 'R') {
@@ -665,7 +653,7 @@ pub fn archive(env: &Env, mailbox: &str, msgid: &str, why: &str, actor: &str) ->
         return Err("--why <text> is required: an archive by hand records who and why".to_string());
     }
     let dir = require_mailbox(env, mailbox)?;
-    let path = [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(&dir, msgid)).ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
+    let path = maildir::find_message(&dir, msgid).ok_or_else(|| format!("{msgid}: not found in {mailbox}"))?;
     let name = path.file_name().map(|f| f.to_owned()).ok_or_else(|| format!("{msgid}: not a message"))?;
     tidy::archive(&env.mail_root, std::slice::from_ref(&path))?;
     let dest = env.mail_root.join("archive").join("cur").join(name);
@@ -1151,6 +1139,66 @@ mod probe_tests {
         assert!(line.ends_with(')') && !line.contains('\n'), "{line}");
     }
 
+    fn send_to_operator(t: &testkit::TempDir, kind: &str, digest: bool, considered: bool) -> SendOutcome {
+        let mut e = env(t.path());
+        e.operator_considered = considered.then(|| "a sender that states a failure".to_string());
+        let a = SendArgs { kind, default: "", class: "", digest, ..args("Disk is filling", false) };
+        send(&FakeBd::new(vec![]), &e, &a, "## Note\nx\n\n## Alert\nx\n".into()).unwrap()
+    }
+
+    fn assert_rerouted_note(t: &testkit::TempDir, out: &SendOutcome) {
+        let line = sent_line(out).unwrap();
+        assert!(line.contains(" to concierge (rerouted from operator: kind 'note'"), "{line}");
+        assert_eq!((root_mailbox_entries(t.path(), "operator"), root_mailbox_entries(t.path(), "concierge")), (0, 1));
+    }
+
+    // covers: UC-operator-channel-02
+    #[test_id(t83psj6)]
+    #[test]
+    fn a_digest_flag_does_not_carry_a_note_to_the_operator() {
+        let t = testkit::TempDir::new("mail-door-digest");
+        let out = send_to_operator(&t, "note", true, false);
+        assert_rerouted_note(&t, &out);
+    }
+
+    // covers: UC-operator-channel-02
+    #[test_id(twfovrb)]
+    #[test]
+    fn an_operator_override_does_not_carry_a_note_to_the_operator() {
+        let t = testkit::TempDir::new("mail-door-considered");
+        let out = send_to_operator(&t, "note", false, true);
+        assert_rerouted_note(&t, &out);
+    }
+
+    // covers: UC-operator-channel-02
+    #[test_id(t4idzgm)]
+    #[test]
+    fn an_alert_with_an_operator_override_reaches_the_operator() {
+        let t = testkit::TempDir::new("mail-door-alert");
+        let out = send_to_operator(&t, "alert", true, true);
+        assert_eq!((out.mailbox.as_str(), out.rerouted), ("operator", None));
+        assert!(written_message(t.path()).contains("\nX-Spira-Kind: alert\n"));
+    }
+
+    // covers: UC-operator-channel-02
+    #[test_id(tpm1mx6)]
+    #[test]
+    fn an_alert_without_an_operator_override_goes_to_the_concierge() {
+        let t = testkit::TempDir::new("mail-door-alert-bare");
+        let out = send_to_operator(&t, "alert", true, false);
+        assert_eq!(out.mailbox, "concierge");
+        assert_eq!((root_mailbox_entries(t.path(), "operator"), root_mailbox_entries(t.path(), "concierge")), (0, 1));
+    }
+
+    // covers: UC-operator-channel-02
+    #[test_id(tlbzr98)]
+    #[test]
+    fn an_operator_override_does_not_admit_a_report_the_operator_never_asked_for() {
+        let t = testkit::TempDir::new("mail-door-report");
+        let out = send_to_operator(&t, "report", false, true);
+        assert_eq!(out.mailbox, "concierge");
+    }
+
     #[test_id(tnd5mxf)]
     #[test]
     fn a_note_citing_a_bead_reports_no_ask() {
@@ -1405,8 +1453,29 @@ mod probe_tests {
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]);
         let ask = SendArgs { bead: "sp-w1", ..ask_args() };
         send(&bd, &ask_env(t.path()), &ask, ASK_BODY.into()).unwrap();
-        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), "sp-w1".to_string())]);
+        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), "sp-w1".to_string(), "Grant it?".to_string())]);
         assert!(!closed(&bd));
+    }
+
+    #[test_id(tjm3mqf)]
+    #[test]
+    fn a_question_to_the_concierge_opens_no_ask_row_and_the_same_one_to_the_operator_opens_one() {
+        let unclassed = "## Question\nDispatch the run?\n\n## Default\nwait\n";
+        let classed = format!("{unclassed}\n## Class basis\nit is policy\n");
+        for (mailbox, class, body, rows) in [("concierge", "", unclassed, 0), ("operator", "policy", classed.as_str(), 1)] {
+            let t = testkit::TempDir::new("mail-ask-row-by-mailbox");
+            let mut e = ask_env(t.path());
+            e.lint_considered = None;
+            e.kinds_dir = spira_config::resolve::locate_home_for_process().unwrap().join("mail/kinds");
+            std::fs::create_dir_all(t.path().join("mail/concierge/new")).unwrap();
+            let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok("sp-new1\n"), BdOut::ok("")]);
+            let ask = SendArgs { mailbox, class, from: Some("builder <builder@spira>"), bead: "sp-w1", default: "wait", subject: "Dispatch the run?", ..ask_args() };
+            let out = send_with(&bd, &e, &ask, body.into(), &deliver_to_maildir).unwrap();
+            assert_eq!(out.mailbox, mailbox);
+            assert_eq!(bd.ask_rows.borrow().len(), rows, "{mailbox}");
+            let filed = bd.calls().iter().any(|c| c.0[0] == "create");
+            assert_eq!(filed, rows == 1, "{mailbox}: {:?}", bd.calls());
+        }
     }
 
     #[test_id(twm9w02)]
@@ -1441,7 +1510,7 @@ mod probe_tests {
         let out = send(&bd, &ask_env(t.path()), &ask_args(), ASK_BODY.into()).unwrap();
         assert_eq!(out.x_bead.as_deref(), Some("sp-new1"));
         assert_eq!(mailbox_entries(t.path()), 1);
-        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), String::new())]);
+        assert_eq!(*bd.ask_rows.borrow(), vec![("sp-new1".to_string(), String::new(), "Grant it?".to_string())]);
     }
 
     #[test_id(t8uhdzk)]
@@ -1535,6 +1604,28 @@ mod probe_tests {
         send(&FakeBd::new(vec![]), &e, &args("Pick VMIDs from a configured range?", false), "## Class basis\nit is policy\n".into()).unwrap();
         let m = body_of(t.path());
         assert!(m.contains("Statute check: law-alloc (override: fixture only)"), "{m}");
+    }
+
+    #[test_id(tfyv9vj)]
+    #[test]
+    fn an_alert_quoting_the_shipped_guards_own_refusal_is_delivered_and_its_own_words_are_still_judged() {
+        const SHIPPED: &str = include_str!("../../spira/statute-guards");
+        let refusal = ::bead::statute::gate(SHIPPED, "we will run the suite on the host", None).unwrap_err();
+        let t = testkit::TempDir::new("mail-statute-quote");
+        let reg = t.path().join("guards");
+        std::fs::write(&reg, SHIPPED).unwrap();
+        let mut e = env(t.path());
+        e.statute_guards = reg.to_string_lossy().into_owned();
+        let alert = SendArgs { mailbox: "concierge", kind: "alert", ..args("Merge queue: spira filing refused", false) };
+        for lead in ["", "Fix-forward bead: not filed, the content door refused it: "] {
+            let out = send(&FakeBd::new(vec![]), &e, &alert, format!("## Alert\nThe door refused a filing.\n\n{lead}{refusal}\n")).unwrap();
+            assert!(std::fs::read_to_string(out.delivered_path).unwrap().contains(&refusal), "verbatim");
+        }
+        let own = format!("## Alert\n{refusal}\n\nSo we will run the suite on the host.\n");
+        let err = send(&FakeBd::new(vec![]), &e, &alert, own).unwrap_err();
+        assert!(err.contains("law-tests-run-only-through-testenv"), "{err}");
+        let unheaded = "## Alert\n  law-x (contradicts: \"run the suite on the host\")\n".to_string();
+        assert!(send(&FakeBd::new(vec![]), &e, &alert, unheaded).is_err(), "a quoted line outside a report is judged");
     }
 
     #[test_id(temjuft)]

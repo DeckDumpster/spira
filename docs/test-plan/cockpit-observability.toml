@@ -54,7 +54,7 @@ statement = "`SP_DUP_REFS`/`SP_DUP_BEADS` count external_refs shared by more tha
 [[use_case]]
 id = "UC-cockpit-observability-14"
 tier = "T1"
-statement = "SOP/sweep meters: never-fired and recurred counts respect the window, `held` and `check=fail`; `SP_SWEEP_AGE` is the newest applied-ledger entry's age; a missing, empty or unreadable ledger, or a broken shelf, gives `?`"
+statement = "SOP/sweep meters: never-fired and recurred counts respect the window, `held` and `check=fail`; `SP_SWEEP_AGE` is the newest applied-ledger entry's time; a missing, empty or unreadable ledger, or a broken shelf, gives `?`"
 
 [[use_case]]
 id = "UC-cockpit-observability-15"
@@ -64,7 +64,7 @@ statement = "a gate is live only when its pid is alive and its cmdline is the ga
 [[use_case]]
 id = "UC-cockpit-observability-16"
 tier = "T1"
-statement = "`SP_RATELIM_*` comes from the newest `rate_limit_event` and is `?` with no trace; SELF metrics (repeated ACT across passes, stillborn dwarves) are computed over their window"
+statement = "`SP_RATELIM_*`: each window is the last reading seen (the highest of its latest window), held with its age until a newer one or its reset, across restarts, and is `?` when none was ever seen or its window has reset; SELF metrics (repeated ACT across passes, stillborn dwarves) are computed over their window"
 
 [[use_case]]
 id = "UC-cockpit-observability-17"
@@ -346,3 +346,8 @@ id = "UC-cockpit-observability-51"
 tier = "T2"
 statement = "The ops pane's start command, run on a terminal under the tmux server's environment, resolves its config from the release and draws the lifecycle view; without `SPIRA_TOML` it says so rather than drawing."
 launcher = { site = "cockpit/ops/src/layout.rs", needle = "lc-view tui" }
+
+[[use_case]]
+id = "UC-cockpit-observability-52"
+tier = "T1"
+statement = "The ops pane and lifecycle page show the 7-day window's use, time-to-full and reset, and the Concierge session's archive state, under the banner; an unread field is `?`."

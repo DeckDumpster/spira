@@ -12,7 +12,7 @@ use crate::decide::{AskedStamp, Inputs, Thresholds};
 use events::EventRow;
 use rank::{EpicLookup, LifecycleRow, ReadyRow, Verdict};
 use crate::verdicts;
-pub use store::TickView;
+pub use store::{readiness_publish_refused, TickView};
 use store::{Config, Store};
 
 pub const USAGE: i32 = 1;
@@ -56,7 +56,7 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim ready-args [--raw] [--scope-label L] [--noloop-label L]   (READY_ARGS/ready_raw_args, one token a line)
        spira-claim shared-exclude                                            (ready_shared_exclude)
        spira-claim ready-count <labels> [<exclude-labels>] [--json] [--express]          (ready_count; prints '0' on a failed query too; --json: the rows)
-       spira-claim urgent [<rune>...]                                                  (claimable P0 and REWORK beads: id, priority, rework 0|1, express 0|1, tab-separated)
+       spira-claim urgent [<rune>...]                                                  (claimable P0 and REWORK beads, less those only full-repository building runes take: id, priority, rework 0|1, express 0|1, tab-separated)
        spira-claim rune-exclude <rune> [own-exclusions]                    (rune_exclude; resolves $SPIRA_HOME in-process, $SPIRA_RUNES)
        spira-claim rune-ready <rune> [--json [--freshness]] [--express]                             (rune_ready; ditto, plus $SPIRA_READY_CACHE; --json: the rows themselves, never cached)
        spira-claim bulk-ready-by-rune                                      (bulk_ready_by_rune; the machine's claimable set)
@@ -418,17 +418,33 @@ fn read_ready(a: &Args, env: &mut Env) -> Result<Vec<ReadyRow>, Outcome> {
     rank::parse_ready(&text).map_err(Outcome::cannot_tell)
 }
 
+/// Zero bytes on stdin is a caller that piped nothing, not an empty queue (which is `[]`).
+fn read_select_ready(a: &Args, env: &mut Env) -> Result<Vec<ReadyRow>, Outcome> {
+    if a.has("--ready") {
+        return read_ready(a, env);
+    }
+    let text = read_source("-", env.stdin).map_err(Outcome::cannot_tell)?;
+    if text.trim().is_empty() {
+        return Err(Outcome::cannot_tell("select: no ready set on stdin — pipe the rows of `spira-claim rune-ready <rune> --json`, or pass --ready F"));
+    }
+    rank::parse_ready(&text).map_err(Outcome::cannot_tell)
+}
+
 fn fetch_lookup(a: &Args, rows: &[ReadyRow], known: Option<&HashMap<String, LifecycleRow>>) -> Result<EpicLookup, Outcome> {
-    let parents = rank::parents(rows);
-    if parents.is_empty() {
+    if rank::parents(rows).is_empty() {
         return Ok(EpicLookup::default());
     }
-    let s = store(a).map_err(Outcome::usage)?;
+    fetch_lookup_over(&store(a).map_err(Outcome::usage)?, rows, known)
+}
+
+fn fetch_lookup_over(s: &Store, rows: &[ReadyRow], known: Option<&HashMap<String, LifecycleRow>>) -> Result<EpicLookup, Outcome> {
+    let parents = rank::parents(rows);
     let machine = |e: String| Outcome::cannot_tell(format!("epic lookup: {e} (the machine must answer)"));
-    let epics = s.items_by_ids(&parents).map_err(machine)?;
-    let prio = epics.iter().map(|e| (e.id.clone(), e.priority.unwrap_or(99))).collect();
+    let mut epics = s.items_by_ids(&parents).map_err(machine)?;
+    epics.retain(|e| e.issue_type.as_deref() == Some("epic"));
+    let prio: BTreeMap<String, i64> = epics.iter().map(|e| (e.id.clone(), e.prio())).collect();
     let mut kids_of = Vec::new();
-    for p in &parents {
+    for p in prio.keys() {
         kids_of.push((p.clone(), s.children(p).map_err(machine)?));
     }
     // A child's progress is its lifecycle row (never bd's status); a machine that cannot
@@ -479,7 +495,7 @@ fn cmd_select(a: &Args, env: &mut Env) -> Outcome {
     if let Err(e) = a.num("--stack-max-depth", env.config.stack_max_depth) {
         return Outcome::usage(e);
     }
-    let mut rows = match read_ready(a, env) {
+    let mut rows = match read_select_ready(a, env) {
         Ok(r) => r,
         Err(o) => return o,
     };
@@ -773,11 +789,12 @@ fn ready_count_over(a: &Args, env: &Env, st: &Store) -> Outcome {
     }
 }
 
-/// The partitions named by `urgent`'s positional runes; empty when none are named. A rune
-/// that is not in runes/ or whose predicate would widen is a refusal, never skipped.
-fn urgent_scope(a: &Args, env: &Env) -> Result<Vec<ready::RunePart>, String> {
+/// The partitions named by `urgent`'s positional runes and the home they were read from; empty
+/// when none are named. A rune that is not in runes/ or whose predicate would widen is a
+/// refusal, never skipped.
+fn urgent_scope(a: &Args, env: &Env) -> Result<(std::path::PathBuf, Vec<ready::RunePart>), String> {
     if a.pos.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let home = rune_home()?;
     let mut parts = Vec::new();
@@ -789,18 +806,19 @@ fn urgent_scope(a: &Args, env: &Env) -> Result<Vec<ready::RunePart>, String> {
         if p.labels.is_empty() {
             continue;
         }
-        let exclude = rune_exclude_str(env, &home, f, &p.exclude_labels);
+        let exclude = partition_exclude(env, &home, f, &p.exclude_labels);
         parts.push(ready::RunePart { name: f.clone(), inc: ready::split_csv(&p.labels), exc: ready::split_csv(&exclude) });
     }
     if parts.is_empty() {
         return Err("none of the named runes has a claim partition".into());
     }
-    Ok(parts)
+    Ok((home, parts))
 }
 
 /// `urgent [<rune>...]`: the claimable beads that outrank the lanes — P0, or in REWORK —
 /// restricted to those claimable under one of the named runes' partitions when any are
-/// named. A machine that cannot answer is a refusal, never an empty list.
+/// named, less those only building runes of a full repository would take. A machine or a build
+/// folder count that cannot answer is a refusal, never an empty list.
 fn cmd_urgent(a: &Args, env: &mut Env) -> Outcome {
     if let Err(e) = a.check_known(&["--scope-label", "--noloop-label"]) {
         return Outcome::usage(e);
@@ -813,8 +831,12 @@ fn cmd_urgent(a: &Args, env: &mut Env) -> Outcome {
 }
 
 fn urgent_over(a: &Args, env: &Env, st: &Store) -> Result<String, String> {
-    let parts = urgent_scope(a, env)?;
-    let v = viewed(a, env, st)?;
+    let (home, parts) = urgent_scope(a, env)?;
+    let mut v = viewed(a, env, st)?;
+    for p in &parts {
+        let full = full_repo_labels(env, &home, &p.name)?;
+        withhold_full(&mut v, &p.name, &full, &env.config.home_repo);
+    }
     let mut out = String::new();
     for r in v.rows.iter().filter(|r| !rank::is_container(r)) {
         if !parts.is_empty() && !parts.iter().any(|p| v.runes.get(&r.id).is_some_and(|taking| taking.contains(&p.name))) {
@@ -848,7 +870,51 @@ fn roster(home: &std::path::Path, runes: &str) -> Vec<String> {
     spira_config::runes::spira_runes(home, ov).split_whitespace().map(str::to_string).collect()
 }
 
-fn rune_exclude_str(env: &Env, home: &std::path::Path, me: &str, own: &str) -> String {
+/// What `me` may not take right now: [`partition_exclude`], and the repositories it cannot start in.
+fn rune_exclude_str(env: &Env, home: &std::path::Path, me: &str, own: &str) -> Result<String, String> {
+    let mut out = partition_exclude(env, home, me, own);
+    for label in full_repo_labels(env, home, me)? {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&label);
+    }
+    Ok(out)
+}
+
+/// The `repo:<name>` of each repository with no build folder left to lease, for a rune that
+/// leases one; empty for any other. `Err` is never "none is full".
+fn full_repo_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<String>, String> {
+    if spira_config::runes::rune_get(home, me, "RUNE_BUILDS", "0") != "1" {
+        return Ok(Vec::new());
+    }
+    let uncounted = |why: String| format!("{me}: build folders cannot be counted: {why}");
+    let bases = spira_config::build_dir::parse_bases(&env.config.build_base);
+    if bases.is_empty() {
+        return Err(uncounted(format!("{} names no directory", spira_config::build_dir::BASE_ENV)));
+    }
+    let full = spira_config::build_dir::full_repositories(&bases, env.config.build_ceiling).map_err(|e| uncounted(e.to_string()))?;
+    Ok(full.into_iter().map(|repo| format!("repo:{repo}")).collect())
+}
+
+/// Takes `rune` off every row of a repository in `full` (as [`full_repo_labels`] names them).
+/// A row naming no repository builds in `home`.
+fn withhold_full(view: &mut Viewed, rune: &str, full: &[String], home: &str) {
+    let in_full = |r: &&rank::ReadyRow| {
+        let repo = r.label_value("repo:").filter(|repo| !repo.is_empty()).unwrap_or(home);
+        full.iter().any(|l| l.strip_prefix("repo:") == Some(repo))
+    };
+    for r in view.rows.iter().filter(in_full) {
+        let Some(taking) = view.runes.get_mut(&r.id) else { continue };
+        if taking.iter().any(|t| t == rune) {
+            taking.retain(|t| t != rune);
+            view.leased_out.insert(r.id.clone());
+        }
+    }
+}
+
+/// The shared and per-rune exclusions that decide which rune a bead belongs to.
+fn partition_exclude(env: &Env, home: &std::path::Path, me: &str, own: &str) -> String {
     let shared = ready::shared_exclude(&queue_wait_label(env), &open_children_label(env));
     ready::rune_exclude(me, own, &roster(home, &env.config.runes), &shared)
 }
@@ -867,7 +933,10 @@ fn cmd_rune_exclude(a: &Args, env: &mut Env) -> Outcome {
         Ok(h) => h,
         Err(e) => return Outcome::cannot_tell(format!("rune-exclude: {e}")),
     };
-    Outcome::ok(rune_exclude_str(env, &home, &me, own))
+    match rune_exclude_str(env, &home, &me, own) {
+        Ok(x) => Outcome::ok(x),
+        Err(e) => Outcome::cannot_tell(format!("rune-exclude: {e}")),
+    }
 }
 
 /// `shared-exclude`: `ready_shared_exclude` (lib.sh:652) — the four labels every "is this
@@ -904,6 +973,8 @@ struct Viewed {
     express: BTreeSet<String>,
     /// The REWORK beads the claim path left out, with the rule that did it.
     dropped: Vec<Dropped>,
+    /// The rows [`withhold_full`] took a rune off.
+    leased_out: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -948,7 +1019,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
     let express = view.iter().filter(|v| v.express).map(|v| v.id.clone()).collect();
     let runes = view.iter().map(|v| (v.id.clone(), v.runes.clone())).collect();
     let lifecycle = view.into_iter().map(|v| (v.id, v.lifecycle)).collect();
-    Ok(Viewed { rows, runes, lifecycle, express, dropped })
+    Ok(Viewed { rows, runes, lifecycle, express, dropped, leased_out: BTreeSet::new() })
 }
 
 /// The claimable rows by the claim view, only the express ones when `--express` is given.
@@ -1038,7 +1109,7 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
     if publish && env.config.control_store {
         match publish_readiness(st, &entries, only) {
             Ok(()) => {
-                if let Err(e) = st.clear_readiness_refused() {
+                if let Err(e) = st.settle_readiness_alert() {
                     eprintln!("spira-claim: readiness alert not cleared: {e}");
                 }
             }
@@ -1062,13 +1133,13 @@ fn publish_readiness(st: &Store, entries: &[verdicts::Entry], only: Option<&BTre
     if let Some(only) = only {
         lc.retain(|id, _| only.contains(id));
     }
-    let ids: Vec<String> = lc.keys().cloned().collect();
-    let bd = rank::index_rows(st.items_by_ids(&ids)?);
+    let mut live: Vec<String> = lc.keys().cloned().collect();
+    // The held view keys an answer by its argv: ids in map order would never ask it twice alike.
+    live.sort();
+    let bd = rank::index_rows(st.items_by_ids(&live)?);
     let blockers: Vec<String> = rank::all_blockers(&bd.values().cloned().collect::<Vec<_>>()).into_iter().filter(|b| !lc.contains_key(b)).collect();
-    let live: Vec<String> = lc.keys().cloned().collect();
     lc.extend(st.lifecycle_of(&blockers)?);
-    let mut records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
-    records.sort_by(|a, b| a.bead_id.cmp(&b.bead_id));
+    let records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
     let body = readiness::payload(&records, &lc, &bd, entries, &verdicts::stamp(ready::now_epoch()), Some(&watermark));
     st.lc_publish_readiness(&body)
 }
@@ -1118,16 +1189,31 @@ fn retain_unstopped(rows: &mut Vec<rank::ReadyRow>, run: &std::path::Path) -> Ve
     dropped
 }
 
-/// Drops the beads whose worktree is some live process's working directory: a claim would
-/// put two sessions in one checkout. `/proc` is read once. Returns the ids dropped.
-fn retain_unoccupied(rows: &mut Vec<rank::ReadyRow>, proc_root: &std::path::Path, run: &std::path::Path) -> Vec<String> {
-    let cwds: Vec<std::path::PathBuf> = std::fs::read_dir(proc_root)
+fn process_cwds(proc_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(proc_root)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
         .filter_map(|e| std::fs::read_link(e.path().join("cwd")).ok())
-        .collect();
+        .collect()
+}
+
+/// The ids whose worktree under `run` is some live process's working directory: what
+/// [`retain_unoccupied`] withholds, for a caller that must notice it changing.
+pub fn occupied_worktrees(run: &std::path::Path) -> BTreeSet<String> {
+    let trees = run.join("worktree");
+    process_cwds(std::path::Path::new(system_paths::PROC))
+        .iter()
+        .filter_map(|c| c.strip_prefix(&trees).ok()?.components().next())
+        .map(|id| id.as_os_str().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Drops the beads whose worktree is some live process's working directory: a claim would
+/// put two sessions in one checkout. `/proc` is read once. Returns the ids dropped.
+fn retain_unoccupied(rows: &mut Vec<rank::ReadyRow>, proc_root: &std::path::Path, run: &std::path::Path) -> Vec<String> {
+    let cwds = process_cwds(proc_root);
     let mut dropped = Vec::new();
     rows.retain(|r| {
         let tree = run.join("worktree").join(&r.id);
@@ -1157,6 +1243,8 @@ fn taken_split<'a>(view: &'a Viewed, rune: &str) -> (Vec<&'a rank::ReadyRow>, Ve
     for r in &view.rows {
         let rule = if ready::is_deferred(r, now) {
             "deferred"
+        } else if view.leased_out.contains(&r.id) {
+            "build-folders-leased"
         } else if !view.runes.get(&r.id).is_some_and(|taking| taking.iter().any(|t| t == rune)) {
             "not-taken"
         } else {
@@ -1221,25 +1309,37 @@ fn cmd_rune_ready(a: &Args, env: &mut Env) -> Outcome {
             err: format!("spira-claim: rune_ready: no rune in the runes: {}", file.display()),
         };
     }
+    rune_ready_over(a, env, &home, &me, &|| store(a))
+}
+
+/// [`cmd_rune_ready`] past the rune's own file, over the store `open` gives.
+fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: &dyn Fn() -> Result<Store, String>) -> Outcome {
     let json = a.has("--json");
     if let Some(cache) = (env.lookup)("SPIRA_READY_CACHE") {
         if !cache.is_empty() && !json && !a.has("--express") {
             if let Ok(text) = std::fs::read_to_string(&cache) {
-                return Outcome::ok(ready_cache_lookup(&text, &me).to_string());
+                return Outcome::ok(ready_cache_lookup(&text, me).to_string());
             }
         }
     }
     // rc 3, NEVER 2 or an empty-string widen: see this function's own doc above.
-    if let Err(e) = spira_config::runes::rune_predicate(&home, &me) {
+    if let Err(e) = spira_config::runes::rune_predicate(home, me) {
         return Outcome { code: 3, out: "0".into(), err: format!("spira-claim: rune_ready: {e}") };
     }
+    let full = match full_repo_labels(env, home, me) {
+        Ok(f) => f,
+        Err(e) => return Outcome { code: 1, out: "0".into(), err: format!("spira-claim: rune_ready: {e}") },
+    };
     let store_read = std::time::Instant::now();
-    let view = match store(a).and_then(|st| claimable_over(a, env, &st)) {
-        Ok(v) => v,
+    let view = match open().and_then(|st| claimable_over(a, env, &st)) {
+        Ok(mut v) => {
+            withhold_full(&mut v, me, &full, &env.config.home_repo);
+            v
+        }
         Err(e) => return Outcome { code: 1, out: "0".into(), err: format!("spira-claim: rune_ready: {}", first_line(&e)) },
     };
     spira_otel::run::phase("store", store_read.elapsed().as_millis() as u64);
-    let (mine, dropped) = taken_split(&view, &me);
+    let (mine, dropped) = taken_split(&view, me);
     if json && a.has("--freshness") {
         return Outcome::ok(format!("{}\n", serde_json::json!({ "freshness": serde_json::Value::Null, "rows": mine, "dropped": a.has("--dropped").then_some(&dropped) })));
     }
@@ -1251,6 +1351,9 @@ fn cmd_rune_ready(a: &Args, env: &mut Env) -> Outcome {
     }
     Outcome::ok(mine.len().to_string())
 }
+
+/// What opens `bulk-ready-by-rune`'s warning when its readiness pass failed before publishing.
+pub const NOT_PUBLISHED: &str = "readiness not published";
 
 /// `bulk-ready-by-rune`'s answer.
 #[derive(Debug, Default)]
@@ -1264,14 +1367,20 @@ pub struct ReadyByRune {
 pub fn bulk_ready_by_rune() -> Result<ReadyByRune, String> {
     let config = store::load_config().map_err(|e| format!("config: {e}"))?;
     let env = Env { stdin: &mut std::io::empty(), config, lookup: &|k| std::env::var(k).ok() };
-    ready_by_rune(&Args::parse(&[])?, &env)
+    let a = Args::parse(&[])?;
+    ready_by_rune(&a, &env)
+}
+
+fn ready_by_rune(a: &Args, env: &Env) -> Result<ReadyByRune, String> {
+    ready_by_rune_over(a, env, &|| store(a))
 }
 
 /// The former ready-bucket script's bucketing ([`ready::bucket_taken`]) over the claim view.
-fn ready_by_rune(a: &Args, env: &Env) -> Result<ReadyByRune, String> {
+fn ready_by_rune_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, String>) -> Result<ReadyByRune, String> {
     let home = rune_home()?;
     let mut parts = Vec::new();
     let mut warnings = Vec::new();
+    let mut full = Vec::new();
     for f in roster(&home, &env.config.runes) {
         // sp-xsnid: a rune whose predicate would WIDEN (a bare config reference resolved
         // empty) is skipped exactly like a declared-empty one — `bulk_ready_by_rune`'s
@@ -1293,16 +1402,27 @@ fn ready_by_rune(a: &Args, env: &Env) -> Result<ReadyByRune, String> {
         // shared incl. open-children, and every other rune's `rune:<name>`) — counting with
         // the bare own list let the sentinel call builders for epics with open children
         // that no builder could claim (56 calls in 10 minutes, each "nothing ready").
-        let exc = rune_exclude_str(env, &home, &f, &predicate.exclude_labels);
+        // A rune with no line reads as "cannot tell", never as a count of nothing full.
+        match full_repo_labels(env, &home, &f) {
+            Ok(labels) => full.push((f.clone(), labels)),
+            Err(e) => {
+                warnings.push(e);
+                continue;
+            }
+        }
+        let exc = partition_exclude(env, &home, &f, &predicate.exclude_labels);
         parts.push(ready::RunePart { name: f, inc: ready::split_csv(&predicate.labels), exc: ready::split_csv(&exc) });
     }
     if parts.is_empty() {
         return Ok(ReadyByRune { lines: String::new(), warnings });
     }
-    let st = store(a).map_err(|e| first_line(&e).to_string())?;
-    let view = viewed(a, env, &st).map_err(|e| first_line(&e).to_string())?;
+    let st = open().map_err(|e| first_line(&e).to_string())?;
+    let mut view = viewed(a, env, &st).map_err(|e| first_line(&e).to_string())?;
+    for (rune, labels) in &full {
+        withhold_full(&mut view, rune, labels, &env.config.home_repo);
+    }
     if let Err(e) = machine_judged(a, env, &st, true) {
-        warnings.push(format!("readiness not published: {}", first_line(&e)));
+        warnings.push(format!("{NOT_PUBLISHED}: {}", first_line(&e)));
     }
     let counts = ready::bucket_taken(&view.rows, &view.runes, &parts);
     let lines = counts.into_iter().fold(String::new(), |mut s, (name, n)| {

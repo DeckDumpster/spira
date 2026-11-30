@@ -2,12 +2,14 @@
 //! code — ported from forge.sh's case branches. Fail-closed answers (`pending`, `UNKNOWN`,
 //! `unknown`, `unprotected`, `?`, empty) are the same word forge.sh printed for "cannot tell".
 
+use crate::finished::{Finished, Key, Witness};
 use crate::ports::{Gh, GhOut, Proc};
 use crate::time::epoch;
 use crate::zipread;
 use serde_json::Value;
 use std::path::Path;
 
+#[derive(Debug, Clone)]
 pub struct Out {
     pub code: i32,
     pub lines: Vec<String>,
@@ -518,6 +520,7 @@ pub fn check_status(
     repo: &Path,
     workflow: &str,
     branch: &str,
+    finished: &Finished,
 ) -> Out {
     if branch.is_empty() {
         // Without a branch there is no way to tell two PRs sharing a head commit apart
@@ -534,7 +537,7 @@ pub fn check_status(
             "--workflow",
             workflow,
             "--json",
-            "databaseId,status,conclusion,headSha,url",
+            "databaseId,attempt,status,conclusion,headSha,url",
             "--limit",
             "1",
         ],
@@ -547,6 +550,12 @@ pub fn check_status(
             .is_some_and(Vec::is_empty);
     let rl = listed.unwrap_or(Value::Array(vec![]));
     let first = first_elem(&rl);
+    let key = first.and_then(|r| Key::of("check-status", repo, workflow, branch, r));
+    if let Some(held) = key.as_ref().and_then(|k| finished.get(k)) {
+        return held;
+    }
+    let reads = Witness::new(gh, proc);
+    let (gh, proc): (&dyn Gh, &dyn Proc) = (&reads, &reads);
     let run_id = first
         .and_then(|r| r.get("databaseId"))
         .map(|v| v.to_string());
@@ -673,7 +682,10 @@ pub fn check_status(
     let mut artifact_out = String::new();
     if status == "red" {
         if let Some(rid) = &run_id {
-            artifact_out = zipread::red_suites_artifact(gh, proc, repo, rid);
+            artifact_out = zipread::red_suites_artifact(gh, proc, repo, rid).unwrap_or_else(|_| {
+                reads.missed();
+                String::new()
+            });
             if let Some(rest) = artifact_out.strip_prefix("artifact-truncated:") {
                 let _ = rest;
                 status = "harness_fault".to_string();
@@ -710,18 +722,18 @@ pub fn check_status(
             lines.push(format!("build-error: {l}"));
         }
     }
-    if status != "green" && status != "red" {
-        return ok(lines);
+    if (status == "green" || status == "red") && run_id.is_some() {
+        if !artifact_out.is_empty() {
+            lines.extend(artifact_out.lines().map(str::to_string));
+        } else {
+            lines.extend(zipread::red_suites_annotations(gh, proc, repo, &jobs_json));
+        }
     }
-    if run_id.is_none() {
-        return ok(lines);
+    let out = ok(lines);
+    if let Some(key) = key.filter(|_| reads.all_answered()) {
+        finished.keep(key, &out);
     }
-    if !artifact_out.is_empty() {
-        lines.extend(artifact_out.lines().map(str::to_string));
-    } else {
-        lines.extend(zipread::red_suites_annotations(gh, proc, repo, &jobs_json));
-    }
-    ok(lines)
+    out
 }
 
 /// A job named `name` exists and its conclusion is neither empty nor `success`.
@@ -1207,6 +1219,7 @@ pub fn batch_ci_status(
     repo: &Path,
     workflow: &str,
     branch: &str,
+    finished: &Finished,
 ) -> Out {
     let run_list = gh.call_merged(
         Some(repo),
@@ -1218,7 +1231,7 @@ pub fn batch_ci_status(
             "--workflow",
             workflow,
             "--json",
-            "databaseId,conclusion,status,updatedAt,headSha,url",
+            "databaseId,attempt,conclusion,status,updatedAt,headSha,url",
             "--limit",
             "1",
         ],
@@ -1235,6 +1248,12 @@ pub fn batch_ci_status(
     let Some(first) = first_elem(&rl) else {
         return ok(vec!["runs: 0".into()]);
     };
+    let key = Key::of("batch-ci-status", repo, workflow, branch, first);
+    if let Some(held) = key.as_ref().and_then(|k| finished.get(k)) {
+        return held;
+    }
+    let reads = Witness::new(gh, proc);
+    let (gh, proc): (&dyn Gh, &dyn Proc) = (&reads, &reads);
     let Some(run_id) = first.get("databaseId").map(|v| v.to_string()) else {
         return ok(vec![]);
     };
@@ -1271,7 +1290,10 @@ pub fn batch_ci_status(
         lines.push(format!("queued-since: {qs}"));
     }
     if conclusion == "failure" {
-        let mut artifact_out = zipread::red_suites_artifact(gh, proc, repo, &run_id);
+        let mut artifact_out = zipread::red_suites_artifact(gh, proc, repo, &run_id).unwrap_or_else(|_| {
+            reads.missed();
+            String::new()
+        });
         if artifact_out.starts_with("artifact-truncated:") {
             artifact_out.clear();
         }
@@ -1286,7 +1308,11 @@ pub fn batch_ci_status(
             ));
         }
     }
-    ok(lines)
+    let out = ok(lines);
+    if let Some(key) = key.filter(|_| reads.all_answered()) {
+        finished.keep(key, &out);
+    }
+    out
 }
 
 fn queued_since_of(jobs_json: &[u8]) -> Option<u64> {
@@ -1769,6 +1795,12 @@ pub fn force_cancel(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
 /// its tree, its workflow file and the harness at that commit; re-running it can only repeat
 /// the answer, so it is refused with that reason. Only a fault or an unfinished run is re-run.
 pub fn rerun_refusal(gh: &dyn Gh, repo: &Path, run_id: &str) -> Option<String> {
+    refusal(gh, repo, run_id, false)
+}
+
+/// With `flip`, a `failure` on its first attempt is admitted once: the attempt number is the
+/// input that changes, and the forge's own `run_attempt` records that it did.
+fn refusal(gh: &dyn Gh, repo: &Path, run_id: &str, flip: bool) -> Option<String> {
     let run = parse(
         &gh.call(
             Some(repo),
@@ -1785,6 +1817,15 @@ pub fn rerun_refusal(gh: &dyn Gh, repo: &Path, run_id: &str) -> Option<String> {
     let concl = jstr(&run, "conclusion").unwrap_or_default().to_lowercase();
     if concl != "success" && concl != "failure" {
         return None;
+    }
+    if flip && concl == "failure" {
+        return match run.get("run_attempt").and_then(Value::as_u64) {
+            Some(1) => None,
+            attempt => {
+                let attempt = attempt.map_or_else(|| "unreadable".to_string(), |a| a.to_string());
+                Some(format!("run {run_id} is at attempt {attempt}: the one discriminating rerun is of attempt 1"))
+            }
+        };
     }
     if concl == "failure" {
         let jobs = parse(
@@ -1815,7 +1856,12 @@ pub fn workflow_rerun(gh: &dyn Gh, repo: &Path, run_id: &str) -> Out {
 /// With `wait_cancel`, a run this call cancelled is polled until it is `completed` before the
 /// rerun is asked for: the forge refuses a rerun of a run that has not completed.
 pub fn workflow_rerun_after_cancel(gh: &dyn Gh, repo: &Path, run_id: &str, wait_cancel: Option<u64>, sleep: &dyn Fn(u64)) -> Out {
-    if let Some(why) = rerun_refusal(gh, repo, run_id) {
+    workflow_rerun_as(gh, repo, run_id, false, wait_cancel, sleep)
+}
+
+/// [`workflow_rerun_after_cancel`], with `flip` for the rerun of a red test.
+pub fn workflow_rerun_as(gh: &dyn Gh, repo: &Path, run_id: &str, flip: bool, wait_cancel: Option<u64>, sleep: &dyn Fn(u64)) -> Out {
+    if let Some(why) = refusal(gh, repo, run_id, flip) {
         warn!("forge: workflow-rerun refused: {why}");
         return Out {
             code: 3,
@@ -1858,8 +1904,9 @@ pub fn pr_close(gh: &dyn Gh, repo: &Path, pr_n: &str) -> Out {
 }
 
 pub fn pr_comment(gh: &dyn Gh, repo: &Path, pr_n: &str, body: &str) -> Out {
-    let r = gh.call(Some(repo), &["pr", "comment", pr_n, "--body", body]);
-    ok(passthrough(&r))
+    // Merged, so a refusal carries gh's own words.
+    let r = gh.call_merged(Some(repo), &["pr", "comment", pr_n, "--body", body], None);
+    Out { code: r.code, lines: passthrough(&r) }
 }
 
 pub fn dispatch(gh: &dyn Gh, repo: &Path, workflow: &str, ref_: &str, suites: &str) -> Out {
@@ -1923,15 +1970,16 @@ pub fn ami_runs(gh: &dyn Gh, repo: &Path) -> Out {
         .collect())
 }
 
-pub fn ami_dispatch(gh: &dyn Gh, repo: &Path, ref_: &str) -> Out {
+pub fn ami_dispatch(gh: &dyn Gh, repo: &Path, ref_: &str, force: &str) -> Out {
     if ref_.is_empty() {
         warn!("forge: ami-dispatch: ref required");
         return fail(vec![]);
     }
-    let r = gh.call(
-        Some(repo),
-        &["workflow", "run", ROUND_AMI_WORKFLOW, "--ref", ref_],
-    );
+    let mut argv = vec!["workflow", "run", ROUND_AMI_WORKFLOW, "--ref", ref_];
+    if force == "force" {
+        argv.extend(["-f", "force=true"]);
+    }
+    let r = gh.call(Some(repo), &argv);
     Out {
         code: r.code,
         lines: passthrough(&r),
@@ -1994,6 +2042,51 @@ pub fn ami_result(gh: &dyn Gh, repo: &Path, branch: &str) -> Out {
     ok(lines)
 }
 
+/// The Round AMI runs of `tip` on branches under `prefix`, newest first, one `<state> <id>
+/// <branch>` line each (`queued`, `running`, `success`, `failure`), or `none`; then `stale
+/// <branch>` for each branch under the prefix whose runs are finished and none at `tip`. `?`
+/// when the forge cannot be read.
+pub fn ami_at(gh: &dyn Gh, repo: &Path, prefix: &str, tip: &str) -> Out {
+    if prefix.is_empty() || tip.is_empty() {
+        warn!("forge: ami-at: branch prefix and tip required");
+        return fail(vec![]);
+    }
+    let list = |filter: [&str; 2], fields: &str| -> Option<Vec<Value>> {
+        let r = gh.call(Some(repo), &["run", "list", "--workflow", ROUND_AMI_WORKFLOW, filter[0], filter[1], "--json", fields]);
+        (r.code == 0).then(|| parse(&r.stdout)).flatten().and_then(|v| v.as_array().cloned())
+    };
+    let (Some(at), Some(recent)) = (list(["--commit", tip], "databaseId,status,conclusion,headBranch"), list(["--limit", "50"], "databaseId,status,headBranch,headSha")) else {
+        return ok(vec!["?".into()]);
+    };
+    let under = |run: &Value| jstr(run, "headBranch").filter(|b| b.starts_with(prefix));
+    let mut runs: Vec<(u64, &str, String)> = at
+        .iter()
+        .filter_map(|run| {
+            let state = match (jstr(run, "status").as_deref(), jstr(run, "conclusion").as_deref()) {
+                (Some("completed"), Some("success")) => "success",
+                (Some("completed"), _) => "failure",
+                (Some("queued" | "waiting" | "pending" | "requested"), _) => "queued",
+                // What is left of an unfinished run is the forge's in-progress.
+                _ => "running",
+            };
+            Some((run.get("databaseId").and_then(Value::as_u64)?, state, under(run)?))
+        })
+        .collect();
+    runs.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let mut lines: Vec<String> = runs.iter().map(|(id, state, branch)| format!("{state} {id} {branch}")).collect();
+    if lines.is_empty() {
+        lines.push("none".into());
+    }
+    let live: std::collections::BTreeSet<String> = recent
+        .iter()
+        .filter(|run| jstr(run, "status").as_deref() != Some("completed") || jstr(run, "headSha").is_none_or(|sha| sha.starts_with(tip)))
+        .filter_map(&under)
+        .collect();
+    let stale: std::collections::BTreeSet<String> = recent.iter().filter_map(&under).filter(|b| !live.contains(b)).collect();
+    lines.extend(stale.iter().map(|b| format!("stale {b}")));
+    ok(lines)
+}
+
 /// The last `tail` lines of a Round AMI run's failed-step log; `?` when the forge cannot be read.
 pub fn ami_log(gh: &dyn Gh, repo: &Path, run: &str, tail: usize) -> Out {
     if run.is_empty() {
@@ -2016,6 +2109,22 @@ fn passthrough(r: &GhOut) -> Vec<String> {
     } else {
         t.lines().map(str::to_string).collect()
     }
+}
+
+// ── variable-set ─────────────────────────────────────────────────────────────────────────
+
+/// Creates or replaces the repository variable `name`; `gh` reads the value from stdin.
+pub fn variable_set(gh: &dyn Gh, repo: &Path, name: &str, value: &[u8]) -> Out {
+    if name.is_empty() || value.is_empty() {
+        warn!("forge: variable-set: name and a value on stdin are required");
+        return fail(vec![]);
+    }
+    let r = gh.call_merged(Some(repo), &["variable", "set", name], Some(value));
+    if !r.ok() {
+        warn!("forge: variable-set {name}: gh exited {}: {}", r.code, r.text().trim());
+        return fail(vec![]);
+    }
+    ok(vec![])
 }
 
 // ── fail-lines ───────────────────────────────────────────────────────────────────────────

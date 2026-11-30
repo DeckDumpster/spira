@@ -83,6 +83,11 @@ macro_rules! mv {
     };
 }
 
+/// What a trial's environment names itself by; gate-diag's `test.result` records read them.
+pub const REPO_NAME_ENV: &str = "SPIRA_GATE_REPO_NAME";
+pub const BRANCH_ENV: &str = "SPIRA_GATE_BRANCH";
+pub const BEAD_ENV: &str = "SPIRA_GATE_BEAD";
+
 /// What the finish needs to know about how far the trial got.
 #[derive(Default)]
 struct State {
@@ -113,7 +118,7 @@ struct State {
     tiers_file: Option<PathBuf>,
     /// The longest declared step of the branch trial's gate command and its seconds.
     slowest_step: Option<(String, u64)>,
-    /// `<test>:<red|timeout>/<green|red|timeout|unrun>` per test the gate ran once more.
+    /// `<test>:<red|timeout>/<green|red|timeout|unrun|held|stall>` per test the gate ran once more.
     reruns: Vec<String>,
     /// The tests the branch trial saw red, as the finish publishes them.
     red_tests: Vec<crate::publish::RedTest>,
@@ -131,6 +136,10 @@ struct State {
     build_timing: Option<(crate::buildtiming::Build, String)>,
     /// The test phase's nextest timings, once a unit test phase ran.
     unit_timings: Option<spira_config::unit_tier::UnitTimings>,
+    /// The workspace members composition parsed from the merged tree; empty when it parsed none.
+    members: Vec<compose::Member>,
+    /// The sink of the test phase's `test.result` records, closed as the trial finishes.
+    test_events: Option<spira_otel::logs::LogPush>,
     op_marks: OpMarks,
     /// The unit test phase failed and its nextest run named no test and printed no summary.
     nextest_unreported: bool,
@@ -179,20 +188,21 @@ struct State {
     ran: String,
 }
 
-/// The most flips one gate records: past it the box is the problem, not the tests
-/// (law-a-detector-files-a-bounded-batch). The round's own bound is `MAX_FLIP_TESTS` in
+/// The most flips one gate acts on (law-a-detector-files-a-bounded-batch), counted separately by
+/// each filer: the rerun's rows and fix beads, and the cross-bead detector's deletion incidents.
+/// The round's own bound is `MAX_FLIP_TESTS` in
 /// `batcher/src/drive.rs`.
-const MAX_GATE_FLIPS: usize = 3;
+pub const MAX_GATE_FLIPS: usize = 3;
 
 /// The one discriminating rerun of a red unit test phase (DESIGN.md "The rerun of a red test"):
 /// the failing tests run once more on the same tree under the same nextest config. A test
 /// green on the rerun is a flip: fix bead filed, registry row written, verdict stands without
-/// it. `Ok` carries the note a FAIL appends; `Err` is a verdict that ends the trial.
-fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Result<String, Verdict> {
-    let Composition::Unit { crates, targets, .. } = at.comp else { return Ok(String::new()) };
+/// it. `Err` is a verdict that ends the trial.
+fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Result<RerunNote, Verdict> {
+    let Composition::Unit { crates, targets, .. } = at.comp else { return Ok(RerunNote::default()) };
     let failed = parse::failed_tests(at.out);
-    if parse::red_units(at.out, at.tiers) != ["phase:test"] || failed.is_empty() || parse::fence_refusal(at.out).is_some() {
-        return Ok(String::new());
+    if parse::red_units(at.out, at.tiers) != ["phase:test"] || failed.is_empty() || parse::red_fence(at.out) {
+        return Ok(RerunNote::default());
     }
     let rerunnable = |t: &&String| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
     let nextest: Vec<String> = parse::failed_nextest(at.out).into_iter().filter(|t| rerunnable(&t)).collect();
@@ -220,10 +230,12 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         }
         again = o;
     }
-    let (mut flipped, mut twice, mut unproven, mut unrecorded) = (vec![], vec![], vec![], vec![]);
+    let (mut flipped, mut killed, mut twice, mut unproven, mut unrecorded) = (vec![], vec![], vec![], vec![], vec![]);
     for t in &failed {
         let first = parse::red_kind(at.out, t);
-        let (second, bucket) = if parse::passed_test(&again, t) {
+        let (second, bucket) = if parse::passed_test(&again, t) && first == "timeout" {
+            ("green", &mut killed)
+        } else if parse::passed_test(&again, t) {
             ("green", &mut flipped)
         } else if parse::failed_tests(&again).contains(t) {
             (parse::red_kind(&again, t), &mut twice)
@@ -234,6 +246,25 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         bucket.push(t.clone());
     }
     let mut notes = String::new();
+    if !killed.is_empty() {
+        let stall = killed.len() > 1;
+        if stall {
+            for t in &killed {
+                for e in at.reruns.iter_mut().filter(|e| **e == format!("{t}:timeout/green")) {
+                    *e = format!("{t}:timeout/stall");
+                }
+            }
+        }
+        // A slow-timeout kill the rerun clears is the host's load, never the test's nondeterminism.
+        let line = if stall {
+            format!("gate: host stall — {} were killed at the slow timeout together and passed on a rerun of the same tree; a gate fault, not the tests'; no row, no bead", killed.join(" "))
+        } else {
+            format!("gate: slow-kill — {} was killed at the slow timeout and passed on a rerun of the same tree; a gate fault, not the test's; no row, no bead", killed[0])
+        };
+        w.eprint(&line);
+        notes.push_str(&line);
+        notes.push('\n');
+    }
     let bead = if at.bead.is_empty() { "an unnamed branch".to_string() } else { at.bead.to_string() };
     let mut held = Vec::new();
     for t in std::mem::take(&mut flipped) {
@@ -288,7 +319,15 @@ fn rerun_red_tests<W: World>(w: &W, at: RerunScope, name: &str, cmd: &str) -> Re
         tail.push_str(&line);
         tail.push('\n');
     }
-    Ok(format!("\n{}", tail.trim_end()))
+    Ok(RerunNote { text: format!("\n{}", tail.trim_end()), held: !held.is_empty() })
+}
+
+#[derive(Default)]
+struct RerunNote {
+    /// What a `branch-red` FAIL appends.
+    text: String,
+    /// A flip was held back by the cap: the red is the branch's whatever the base shows.
+    held: bool,
 }
 
 /// What the rerun of a red unit test phase reads: the first run and the tree it ran on.
@@ -964,10 +1003,10 @@ impl<'w, W: World> Trial<'w, W> {
                 e("TMPDIR", &tmpdir.to_string_lossy()),
                 e("TERM", "dumb"),
                 e("SPIRA_GATE_REPO", &repo.to_string_lossy()),
-                e("SPIRA_GATE_REPO_NAME", &name),
-                e("SPIRA_GATE_BRANCH", branch),
+                e(REPO_NAME_ENV, &name),
+                e(BRANCH_ENV, branch),
                 e("SPIRA_GATE_BASE", &base_rev),
-                e("SPIRA_GATE_BEAD", &self.s.bead),
+                e(BEAD_ENV, &self.s.bead),
                 e("SPIRA_GATE_SELECT_HEAD", &br),
                 e(
                     "SPIRA_GATE_FILES",
@@ -1067,6 +1106,7 @@ impl<'w, W: World> Trial<'w, W> {
         let mut mark_err: Option<String> = None;
         let tiers_file = self.s.tiers_file.clone();
         self.s.ran_testenv = build_phase.is_some() || !re.required.is_empty() || compose::gate_string(&comp, &cmd).0.contains("testenv");
+        let mut test_steps: Vec<(String, Option<f64>)> = Vec::new();
         let (rc, out, ph, tiers) = {
             let (run_dir, machine, op_marks) = (Path::new(&self.s.run), &mut self.s.machine, &mut self.s.op_marks);
             let mut mark = |to: GateState, why: &str| {
@@ -1075,6 +1115,13 @@ impl<'w, W: World> Trial<'w, W> {
                 let moved = r.enter(to, why, w.now()).and_then(|m| if m { w.machine_save(run_dir, r) } else { Ok(()) });
                 if let Err(e) = moved {
                     mark_err.get_or_insert(e);
+                }
+            };
+            let report = !w.otlp_endpoint().trim().is_empty();
+            let steps = &mut test_steps;
+            let mut tested = |o: &str| {
+                if report {
+                    steps.push((o.to_string(), w.load1()));
                 }
             };
             let mut run = |envs: Vec<(String, String)>| {
@@ -1098,6 +1145,7 @@ impl<'w, W: World> Trial<'w, W> {
                     &mut self.s.nextest_unreported,
                     &mut self.s.target_vanished,
                     build_phase,
+                    &mut tested,
                 )
             };
             let first_env = env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED"));
@@ -1117,6 +1165,12 @@ impl<'w, W: World> Trial<'w, W> {
         };
         self.s.op_marks.end = w.cgroup_mark();
         let phase_end = w.now();
+        if let Composition::Unit { targets, .. } = &comp {
+            let judged = crate::testevents::Judged { repo_name: &self.s.repo_name, bead: &self.s.bead, gate: &self.s.key, tree: &merged_tree };
+            for (step, load1) in &test_steps {
+                crate::testevents::emit(w, &repo, &self.s.members, *targets, &judged, step, *load1, &mut self.s.test_events);
+            }
+        }
         if let Some(text) = self.s.steps_file.as_ref().and_then(|f| w.read(f)) {
             let (steps, skipped) = parse::step_secs(&text, phase_end);
             if skipped > 0 {
@@ -1280,12 +1334,16 @@ impl<'w, W: World> Trial<'w, W> {
                     "gate: {name}'s suites trial did not fit its budget — phase `{phase}` was cut at its share of SPIRA_GATE_BUDGET={}s; it judged nothing.\ngate: command: {cmd}\n{out}",
                     ctx.var("SPIRA_GATE_BUDGET")));
             }
+            if parse::testenv_fault_reason(&out).as_deref() == Some("cache-wait") {
+                return v(NOVERDICT, "cache-wait", format!(
+                    "gate: {name}'s suites trial waited for the repository's warm cache, which a host round held past the wait's bound; it judged nothing and {br} was not judged.\ngate: the runner's output below names the holder.\ngate: command: {cmd}\n{out}"));
+            }
             return v(NOVERDICT, "harness-fault", format!(
                 "gate: {name}'s own gate reported a harness fault (exit {NOVERDICT}) — container or install failed.\ngate: command: {cmd}\n{out}"));
         }
 
         // THE RERUN comes before the checkout of the base: it runs on the tree the first run ran on.
-        let rerun_note = {
+        let rerun = {
             let mut rerun_env = compose::test_phase_env(&with_bins(env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED")), tree_def.as_ref(), tools.as_ref()), jobs);
             rerun_env.retain(|(k, _)| k != spira_config::unit_tier::DENY_LIST_ENV);
             rerun_env.push((spira_config::unit_tier::DENY_LIST_ENV.to_string(), tree.join(compose::DENY_LIST).to_string_lossy().into_owned()));
@@ -1372,6 +1430,7 @@ impl<'w, W: World> Trial<'w, W> {
                         &mut false,
                         &mut Vec::new(),
                         Some(false),
+                        &mut |_| {},
                     );
                     base_tiers = take_tiers(w, tiers_file.as_deref());
                     self.s.phases.extend(ph);
@@ -1435,6 +1494,7 @@ impl<'w, W: World> Trial<'w, W> {
                 &mut false,
                 &mut Vec::new(),
                 None,
+                &mut |_| {},
             );
             base_tiers = take_tiers(w, tiers_file.as_deref());
             let before_tests = r != 0 && ph.last().is_some_and(|(n, _)| n == "base-tools" || n == "base-build");
@@ -1630,7 +1690,10 @@ impl<'w, W: World> Trial<'w, W> {
                 parse::tail_bytes(&base_out, 4000)));
         }
         let spaced = |v: &[String]| v.join(" ");
-        let attribution = if testenv.is_some() && base_testenv.is_none() {
+        // A held flip passed its rerun, so no base comparison can clear it.
+        let attribution = if rerun.held {
+            Attribution::BranchRed("phase:test".into())
+        } else if testenv.is_some() && base_testenv.is_none() {
             if matches!(base_def, Ok(Resolved::Column(_))) {
                 Attribution::BranchRed(parse::red_units(&out, &tiers).into_iter().next().unwrap_or_else(|| "-".into()))
             } else {
@@ -1695,26 +1758,41 @@ impl<'w, W: World> Trial<'w, W> {
                 if base_ran && base_rc != 0 {
                     let base_reds = parse::red_units(&base_out, &base_tiers);
                     let (own, inherited): (Vec<String>, Vec<String>) = parse::red_units(&out, &tiers).into_iter().partition(|x| !base_reds.contains(x));
+                    let own = if rerun.held {
+                        format!("charged to this branch without a base comparison: {}", spaced(&own))
+                    } else {
+                        format!("red on this branch and not on {base}: {}", spaced(&own))
+                    };
                     return v(FAIL, "branch-red", format!(
-                        "gate: {name}'s own gate failed: {cmd}\n{out}\ngate: red on this branch and not on {base}: {}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}",
-                        spaced(&own), spaced(&inherited), spaced(&base_reds)));
+                        "gate: {name}'s own gate failed: {cmd}\n{out}\ngate: {own}\ngate: inherited, not judged (red on {base} too): {}\ngate: {base} is red on: {}{}",
+                        spaced(&inherited), spaced(&base_reds), rerun.text));
                 }
-                if let Some(flips) = self.shared_unit_red(&out, &tiers) {
+                if let Some(flips) = (!rerun.held).then(|| self.shared_unit_red(&out, &tiers)).flatten() {
                     let notes: String = flips.iter().map(|(t, beads)| format!(
                         "gate: not judged — {t} also failed on {} with disjoint diffs in the last 7d: a red on the base or in the gate, not this branch's\n",
                         beads.join(", "))).collect();
-                    self.file_flips(&flips, &out);
-                    return v(PASS, "pass", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{notes}"));
+                    let held = self.file_flips(&flips, &out);
+                    let held = if held.is_empty() {
+                        String::new()
+                    } else {
+                        let line = format!("gate: held back by the flip cap ({MAX_GATE_FLIPS}): {} — no deletion incident filed", held.join(" "));
+                        self.w.eprint(&line);
+                        format!("{line}\n")
+                    };
+                    return v(PASS, "pass", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{notes}{held}"));
                 }
                 let failed = parse::failed_tests(&out);
-                let closing = if matches!(comp, Composition::Unit { .. }) && failed.is_empty() {
+                let closing = if !base_ran && rerun.held {
+                    let said = if base_out.trim().is_empty() { String::new() } else { format!("\n--- {base}'s own attempt ---\n{}", parse::tail_bytes(&base_out, 4000)) };
+                    format!("gate: {base} gave no verdict; a held flip is charged to this branch without it.{said}")
+                } else if matches!(comp, Composition::Unit { .. }) && failed.is_empty() {
                     format!("gate: {base}'s fences pass, so the red is charged to this branch.")
                 } else if matches!(comp, Composition::Unit { .. }) {
                     format!("gate: {base}'s fences pass; its tests were not run (unit mode tries the base's fences only), so the red is charged to this branch: {}", spaced(&failed))
                 } else {
                     format!("gate: the same command passes against {base}, so this is the branch's own.")
                 };
-                v(FAIL, "branch-red", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{rerun_note}"))
+                v(FAIL, "branch-red", format!("gate: {name}'s own gate failed: {cmd}\n{out}\n{closing}{}", rerun.text))
             }
             Attribution::BaseTimeout(s) => {
                 self.s.suite = s;
@@ -1803,10 +1881,9 @@ impl<'w, W: World> Trial<'w, W> {
             }
         };
         let members = self.members(ctx, tree);
-        if let Err(e) = &members {
-            self.w.eprint(&format!(
-                "gate: cargo metadata failed in the gate tree: {e}"
-            ));
+        match &members {
+            Ok(m) => self.s.members = m.clone(),
+            Err(e) => self.w.eprint(&format!("gate: cargo metadata failed in the gate tree: {e}")),
         }
         let comp = compose::compose(
             mode,
@@ -1901,10 +1978,9 @@ impl<'w, W: World> Trial<'w, W> {
     }
 
     fn fences_key(&self, tree: &str, deny: &spira_config::unit_tier::DenyList) -> Option<crate::fencecache::Key> {
-        let owns_a_row = deny.test_rows().iter().any(|(_, _, owner)| *owner == self.s.bead);
-        let exempt = if owns_a_row { self.s.bead.clone() } else { String::new() };
+        let deny = crate::fencecache::deny_id(deny, &self.s.bead);
         crate::fencecache::path(&self.s.verdict_dir, &self.s.repo_name, tree)
-            .map(|path| crate::fencecache::Key { path, harness: self.s.harness_h.clone(), exempt })
+            .map(|path| crate::fencecache::Key { path, harness: self.s.harness_h.clone(), deny })
     }
 
     /// `gate_at`: through the port, which proves HEAD == want.
@@ -1954,7 +2030,7 @@ impl<'w, W: World> Trial<'w, W> {
     /// also failed on other beads with disjoint diffs; `None` on any doubt, leaving the red the branch's.
     fn shared_unit_red(&self, out: &str, tiers: &[Tier]) -> Option<Vec<(String, Vec<String>)>> {
         let tip = self.s.branch_tip.as_str();
-        if self.s.bead.is_empty() || tip.is_empty() || tip == "-" || parse::red_units(out, tiers) != ["phase:test"] || parse::failed_tests(out).is_empty() || parse::fence_refusal(out).is_some() {
+        if self.s.bead.is_empty() || tip.is_empty() || tip == "-" || parse::red_units(out, tiers) != ["phase:test"] || parse::failed_tests(out).is_empty() || parse::red_fence(out) {
             return None;
         }
         let digest = ejection::digest(tip, &self.changed_paths(), out);
@@ -1962,10 +2038,12 @@ impl<'w, W: World> Trial<'w, W> {
         ejection::flipped(&self.s.bead, &digest, &prior)
     }
 
-    /// One deletion incident per flipping test; a filing failure is reported and never changes the verdict.
-    fn file_flips(&self, flips: &[(String, Vec<String>)], out: &str) {
+    /// One deletion incident for each of the first [`MAX_GATE_FLIPS`] flipping tests; returns the
+    /// rest, held back. A filing, failed or held, never changes the verdict.
+    fn file_flips(&self, flips: &[(String, Vec<String>)], out: &str) -> Vec<String> {
         let failures = ejection::failures(out);
-        for (test, beads) in flips {
+        let (filed, held) = flips.split_at(flips.len().min(MAX_GATE_FLIPS));
+        for (test, beads) in filed {
             let at = failures.iter().find(|f| &f.test == test).and_then(|f| f.location.clone()).unwrap_or_else(|| "an unknown location".into());
             let named = match crate::ports::flip_test_id(test) {
                 Some(id) => format!("{test} [{id}]"),
@@ -1979,6 +2057,7 @@ impl<'w, W: World> Trial<'w, W> {
                 self.w.eprint(&format!("gate: could not file the deletion of flipping test {test}: {e}"));
             }
         }
+        held.iter().map(|(test, _)| test.clone()).collect()
     }
 
     /// EJECTED SUITES: the first line of `$SPIRA_RUN/ejected/<bead>` — the suites a
@@ -2250,6 +2329,13 @@ impl<'w, W: World> Trial<'w, W> {
         if let Some(t) = self.s.tmpdir.take() {
             w.remove_dir_all(&t);
         }
+        // Before the verdict line, which stays the last line the gate prints.
+        if let Some(sink) = self.s.test_events.take() {
+            let lost = sink.close(crate::testevents::FLUSH);
+            if lost > 0 {
+                w.eprint(&format!("gate: {lost} test.result record(s) not sent to the Collector (the verdict does not read them)"));
+            }
+        }
         if !vd.msg.is_empty() {
             w.eprint(&vd.msg);
         }
@@ -2389,7 +2475,7 @@ impl<'w, W: World> Trial<'w, W> {
                 } else {
                     let st = vd.status.to_string();
                     let detail = match vd.reason.as_str() {
-                        "harness-fault" => parse::fault_detail(&vd.msg),
+                        "harness-fault" | "cache-wait" => parse::fault_detail(&vd.msg),
                         "deadline" | "build-stall" => parse::tail_bytes(&vd.msg, 4000),
                         _ => String::new(),
                     };
@@ -2883,6 +2969,7 @@ pub fn run_composed<W: World>(
     unreported: &mut bool,
     vanished: &mut Vec<String>,
     build_phase: Option<bool>,
+    tested: &mut dyn FnMut(&str),
 ) -> (i32, String, Vec<(String, u64)>) {
     vanished.clear();
     let first_state = if comp.suites_off() { GateState::Fences } else { GateState::Trial };
@@ -2954,7 +3041,7 @@ pub fn run_composed<W: World>(
     let mut fences_rc = 0;
     let proved = fences
         .filter(|_| comp.suites_off())
-        .and_then(|k| w.read(&k.path).and_then(|e| crate::fencecache::fresh(&e, &k.harness, &k.exempt, &cmd)));
+        .and_then(|k| w.read(&k.path).and_then(|e| crate::fencecache::fresh(&e, &k.harness, &cmd, &k.deny)));
     let declared = build_phase.is_some();
     let share_key: String = tree
         .file_name()
@@ -2999,7 +3086,7 @@ pub fn run_composed<W: World>(
                 if fence::silent(&fence::expected(cmd), &out).is_empty() {
                     if let (Some(dir), Some(name)) = (k.path.parent(), k.path.file_name().and_then(|n| n.to_str())) {
                         w.mkdir_p(dir);
-                        w.write_atomic(dir, name, &crate::fencecache::render(&k.harness, &k.exempt, cmd, &out));
+                        w.write_atomic(dir, name, &crate::fencecache::render(&k.harness, cmd, &k.deny, &out));
                     }
                 }
             }
@@ -3018,6 +3105,7 @@ pub fn run_composed<W: World>(
     // string's budget deferred or skipped after a suites gate).
     let mut reentry_done = false;
     let mut built = false;
+    let mut built_secs = 0;
     loop {
         let (name, c) = if !steps.is_empty() {
             steps.remove(0)
@@ -3086,6 +3174,7 @@ pub fn run_composed<W: World>(
                 && r != NOVERDICT
                 && !t.summarized;
             *unit = Some(t);
+            tested(&o);
         }
         if timed {
             let this = w.read(&report).and_then(|h| Some((crate::buildtiming::parse(&h)?, h))).filter(|(_, h)| !h.is_empty());
@@ -3123,7 +3212,18 @@ pub fn run_composed<W: World>(
                     ));
                 }
             }
+            // A gate string that is not an `&&` chain prints no `gate-step` line, and this
+            // return drops `fences_rc`.
+            if fences_rc != 0 {
+                out.push_str(&format!("\n{} {fences_rc}", parse::FENCES_EXITED));
+            }
             return (r, out, phases);
+        }
+        if timed {
+            built_secs += wall;
+            if steps.first().is_none_or(|(next, _)| *next != "build") {
+                w.note_first_build(&tree.join("target").join("debug"), built_secs);
+            }
         }
         if w.signalled() {
             return (r, out, phases);

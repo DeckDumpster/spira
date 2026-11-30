@@ -48,6 +48,8 @@ struct FGit {
     stats: RefCell<BTreeMap<(String, String), Vec<(String, u32, u32)>>>,
     /// "rev:path" -> contents, for `path_exists` and `file_at`.
     files: RefCell<BTreeMap<String, String>>,
+    /// The checked reads ("read_at", "ancestry") git cannot answer.
+    cannot_say: RefCell<BTreeSet<&'static str>>,
     /// needle -> files that hold it at any rev; "rev:needle" -> files that hold it at that rev.
     greps: RefCell<BTreeMap<String, Vec<String>>>,
     calls: RefCell<Vec<String>>,
@@ -153,13 +155,32 @@ impl Git for FGit {
     fn file_at(&self, _: &Path, rev: &str, path: &str) -> Option<String> {
         self.files.borrow().get(&format!("{rev}:{path}")).cloned()
     }
-    fn grep_files(&self, _: &Path, rev: &str, needle: &str, _: &str) -> Vec<String> {
+    fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
+        if self.cannot_say.borrow().contains("read_at") {
+            return Err("git cannot read".into());
+        }
+        Ok(self.file_at(repo, rev, path))
+    }
+    fn ancestry(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
+        if self.cannot_say.borrow().contains("ancestry") {
+            return Err("git cannot walk".into());
+        }
+        Ok(self.is_ancestor(repo, a, b))
+    }
+    fn fork_point(&self, repo: &Path, a: &str, b: &str) -> Result<String, String> {
+        self.merge_base(repo, a, b).ok_or_else(|| format!("no merge base of {a} and {b}"))
+    }
+    fn grep_files(&self, _: &Path, rev: &str, needle: &str, glob: &str) -> Result<Vec<String>, String> {
+        self.calls.borrow_mut().push(format!("grep {rev} {needle} {glob}"));
+        if self.cannot_say.borrow().contains("grep") {
+            return Err("git cannot grep".into());
+        }
         let greps = self.greps.borrow();
-        greps
+        Ok(greps
             .get(&format!("{rev}:{needle}"))
             .or_else(|| greps.get(needle))
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
     fn branch_set(&self, _: &Path, name: &str, sha: &str, _force: bool) -> bool {
         self.calls.borrow_mut().push(format!("branch-set {name}"));
@@ -297,6 +318,8 @@ impl Bd for FBd {
 struct FLib {
     /// Every `notify`, as (subject, body), in order sent.
     mails: RefCell<Vec<(String, String)>>,
+    /// `notify` delivers nothing.
+    mail_down: Cell<bool>,
     s: Settings,
     r: RefCell<RepoCtx>,
     calls: RefCell<Vec<String>>,
@@ -307,9 +330,16 @@ struct FLib {
     push_ok: Cell<bool>,
     /// What `create_bug` answers (None: bd created nothing).
     bug_id: RefCell<Option<String>>,
+    /// When set, what `create_bug` fails with, whatever `bug_id` holds.
+    bug_not_filed: RefCell<Option<NotFiled>>,
     amend_ok: Cell<bool>,
+    flip_filing_down: Cell<bool>,
+    /// When set, what `amend_bug` fails with.
+    note_not_filed: RefCell<Option<NotFiled>>,
     dead_beads: RefCell<Vec<String>>,
     pf_rc: Cell<i32>,
+    /// The rows the registry is built from.
+    registry_rows: &'static str,
     /// R22's answer (step --all).
     repos: RefCell<Result<Vec<String>, String>>,
     /// Per-name contexts; a name not here resolves to `r`.
@@ -338,6 +368,10 @@ impl Lib for FLib {
     }
     fn repos(&self) -> Result<Vec<String>, String> {
         self.repos.borrow().clone()
+    }
+    fn registry(&self) -> spira_config::repos::Registry {
+        let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
+        spira_config::repos::Registry::new(Some(self.registry_rows), &env, std::path::Path::new("harness"))
     }
     fn toml_path(&self) -> Option<PathBuf> {
         self.toml.clone()
@@ -392,9 +426,10 @@ impl Lib for FLib {
     fn comment(&self, id: &str, text: &str) {
         self.log(format!("comment {id} {text}"));
     }
-    fn notify(&self, _mailbox: &str, repo: &str, subject: &str, body: &str) {
+    fn notify(&self, _mailbox: &str, repo: &str, subject: &str, body: &str) -> bool {
         self.log(format!("notify {repo} {subject}"));
         self.mails.borrow_mut().push((subject.to_string(), body.to_string()));
+        !self.mail_down.get()
     }
     fn event(&self, kind: &str, title: &str, detail: &str) {
         self.log(format!("event {kind} {title} {detail}"));
@@ -459,15 +494,29 @@ impl Lib for FLib {
         prio: &str,
         labels: &str,
         body: &str,
-    ) -> Option<String> {
+    ) -> Result<String, NotFiled> {
         self.log(format!(
             "create_bug {actor} {prio} {labels} {title}\n{body}"
         ));
-        self.bug_id.borrow().clone()
+        if let Some(why) = self.bug_not_filed.borrow().clone() {
+            return Err(why);
+        }
+        let id = self.bug_id.borrow().clone();
+        id.ok_or_else(|| NotFiled::Unknown("bd created nothing".into()))
     }
-    fn amend_bug(&self, actor: &str, id: &str, note: &str) -> bool {
+    fn file_flip_fix(&self, _: &Path, repo: &str, title: &str, body: &str) -> Result<String, String> {
+        self.log(format!("file_flip_fix {repo} {title}\n{body}"));
+        if self.flip_filing_down.get() {
+            return Err("bead.sh file exited 1: store down".into());
+        }
+        Ok("sp-flip".into())
+    }
+    fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         self.log(format!("amend_bug {actor} {id} {note}"));
-        self.amend_ok.get()
+        match self.note_not_filed.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(self.amend_ok.get()),
+        }
     }
     fn bead_live(&self, id: &str) -> bool {
         !self.dead_beads.borrow().iter().any(|d| d == id)
@@ -499,6 +548,8 @@ struct FScripts {
     caller_unit: RefCell<Option<String>>,
     /// A rolled-back activation: exits 0 and leaves `<releases>/current` where it was.
     leave_current: Cell<bool>,
+    /// A detached run whose unit state cannot be read once it has run.
+    detached_unread: Cell<bool>,
     detached_keys: RefCell<Vec<String>>,
     /// `ActiveState` answers in order (the last repeats; empty reads `active`), and the units asked about.
     unit_states: RefCell<std::collections::VecDeque<String>>,
@@ -543,6 +594,8 @@ struct FScripts {
     repo_ci_status: RefCell<Option<String>>,
     /// The entry never reached its verdict, so no `ci.result` is left.
     repo_no_ci_result: Cell<bool>,
+    /// The entry's shell began, so `ci.started` is in the results.
+    repo_ci_started: Cell<bool>,
     /// The `round-fault.out` left beside the results.
     repo_round_fault: RefCell<Option<String>>,
     /// Files every `repo_round_vm` pass leaves in its results.
@@ -814,6 +867,9 @@ impl Scripts for FScripts {
         for (name, body) in self.repo_files.borrow().iter() {
             fs::write(results.join(name), body).unwrap();
         }
+        if self.repo_ci_started.get() {
+            fs::write(results.join("ci.started"), "").unwrap();
+        }
         let status = self.repo_ci_status.borrow().clone().or_else(|| match out.rc {
             0 => Some("ok".into()),
             1 => Some("red".into()),
@@ -892,9 +948,13 @@ impl Scripts for FScripts {
     fn own_unit_restarted_by(&self, _rel: &Path) -> Option<String> {
         self.caller_unit.borrow().clone()
     }
-    fn release_detached(&self, key: &str, bin: &Path, args: &[String], db: &str, _log: &Path) -> RunOut {
+    fn release_detached(&self, key: &str, bin: &Path, args: &[String], db: &str, _log: &Path) -> Detached {
         self.detached_keys.borrow_mut().push(key.to_string());
-        self.release(bin, args, db)
+        let ran = self.release(bin, args, db);
+        if self.detached_unread.get() {
+            return Detached::Unread("cannot read the state of spira-run-release_2dactivate-x.service: systemd: LoadUnit: no reply within 5s, 24 reads in a row".into());
+        }
+        Detached::Ended(ran)
     }
     fn release(&self, bin: &Path, args: &[String], db: &str) -> RunOut {
         self.release_calls.borrow_mut().push((
@@ -974,6 +1034,8 @@ struct FForge {
     /// What `fail-lines` answers.
     fails: RefCell<String>,
     arm_fails: std::cell::Cell<bool>,
+    /// variable-set refuses with this message.
+    variable_err: RefCell<Option<String>>,
     /// ami-runs answers in order; when none is left no run is in progress. `None` is an unreadable forge.
     ami_runs: RefCell<Vec<Option<Vec<String>>>>,
     /// ami-result answers in order; the last one repeats. Empty is a run not started.
@@ -1040,6 +1102,13 @@ impl Forge for FForge {
             .borrow_mut()
             .push(format!("pr-comment {pr} {line}"));
     }
+    fn variable_set(&self, _: &Path, _: &Path, name: &str, value: &str) -> Result<(), String> {
+        self.calls.borrow_mut().push(format!("variable-set {name}\n{value}"));
+        match self.variable_err.borrow().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
     fn branch_protect(&self, _: &Path, _: &Path, b: &str) -> bool {
         self.calls.borrow_mut().push(format!("protect {b}"));
         true
@@ -1095,10 +1164,11 @@ impl Forge for FForge {
         self.calls.borrow_mut().push(format!("dispatch {ref_}"));
         !*self.dispatch_refused.borrow()
     }
-    fn workflow_rerun(&self, _: &Path, _: &Path, run: &str) -> Rerun {
+    fn workflow_rerun(&self, _: &Path, _: &Path, run: &str, flip: bool) -> Rerun {
+        let flag = if flip { " --flip" } else { "" };
         self.calls
             .borrow_mut()
-            .push(format!("workflow-rerun {run}"));
+            .push(format!("workflow-rerun {run}{flag}"));
         if let Some(why) = self.rerun_decided.borrow().clone() {
             Rerun::Decided(why)
         } else if *self.rerun_refused.borrow() {
@@ -1183,6 +1253,8 @@ struct FLc {
     activated: std::rc::Rc<Cell<bool>>,
     eject_refused: Cell<bool>,
     eject_refused_by_a_pass_starting: Cell<bool>,
+    /// `eject-member` is refused once the batch has been sent a Failed: the row has no run.
+    eject_refused_while_running: Cell<bool>,
     /// Every bead event is refused with this text (a locked lifecycle store).
     event_refused: Cell<Option<&'static str>>,
     /// A batch event whose kind names this is refused.
@@ -1247,6 +1319,7 @@ impl Default for FLc {
             batch_states: RefCell::default(),
             eject_refused: Cell::new(false),
             eject_refused_by_a_pass_starting: Cell::new(false),
+            eject_refused_while_running: Cell::new(false),
             event_refused: Cell::new(None),
             batch_event_refused: Cell::new(None),
             batch_event_times_out: Cell::new(None),
@@ -1545,6 +1618,16 @@ impl Lc for FLc {
         if self.eject_refused_by_a_pass_starting.get() {
             *self.batch_view.borrow_mut() = Some(("CI_RUNNING".into(), 5, 2, "suites".into()));
             return Err((3, "refused: Some(PassRunning)".into()));
+        }
+        let prefix = format!("event batch {id} ");
+        if self.eject_refused_while_running.get()
+            && self
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c.starts_with(&prefix) && c.contains("{\"Failed\""))
+        {
+            return Err((3, "refused: Some(PassRunning { state: \"CI_RUNNING (pass 1, phase suites)\", .. })".into()));
         }
         if self.eject_refused.get() {
             return Err((3, "IllegalTransition".into()));
@@ -1903,9 +1986,16 @@ struct FEnv {
     stdin: RefCell<String>,
     /// Config keys that do not resolve.
     unresolved: RefCell<BTreeSet<String>>,
+    /// The running release's MANIFEST; unset reads as an unreadable one.
+    manifest: RefCell<Option<ReleaseManifest>>,
+    manifest_reads: Cell<u32>,
 }
 
 impl Env for FEnv {
+    fn release_manifest(&self) -> Result<ReleaseManifest, String> {
+        self.manifest_reads.set(self.manifest_reads.get() + 1);
+        self.manifest.borrow().clone().ok_or_else(|| "MANIFEST unreadable".to_string())
+    }
     fn var(&self, k: &str) -> Option<String> {
         self.vars.borrow().get(k).cloned()
     }
@@ -1991,7 +2081,7 @@ impl T {
             git_email: "spira@spira.invalid".into(),
             mailbox: "concierge".into(),
             round_wall_secs: 900,
-            results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+            results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
             round_ami_wait_secs: 5400,
             round_spill: String::new(),
             rounds_max: 1,
@@ -2024,6 +2114,7 @@ impl T {
         git.fetch_ok.set(true);
         let lib = FLib {
             mails: RefCell::default(),
+            mail_down: Cell::new(false),
             s,
             r: RefCell::new(r),
             calls: RefCell::default(),
@@ -2033,9 +2124,13 @@ impl T {
             cannot_check: Cell::new(false),
             push_ok: Cell::new(true),
             bug_id: RefCell::new(Some("sp-fix1".into())),
+            bug_not_filed: RefCell::default(),
             amend_ok: Cell::new(true),
+            flip_filing_down: Cell::new(false),
+            note_not_filed: RefCell::default(),
             dead_beads: RefCell::new(Vec::new()),
             pf_rc: Cell::new(0),
+            registry_rows: "spira | repos/spira | queue.local\ncubby | repos/cubby | queue.local\n",
             repos: RefCell::new(Ok(vec!["spira".into()])),
             by_name: RefCell::default(),
             close_fail: Cell::new(false),
@@ -2169,6 +2264,7 @@ impl T {
             stack: Default::default(),
             ejected_red_tip: None,
             holder: None,
+            repo: None,
         };
         self.lc.rows.borrow_mut().as_mut().unwrap().push(row);
     }
@@ -3377,6 +3473,98 @@ fn open_batch_admits_a_named_submitted_bead_whose_gate_certifies_nothing() {
     assert!(cut_a_batch(&t));
 }
 
+#[test_id(tk61bv0)]
+#[test]
+fn open_batch_opens_a_certifies_nothing_member_without_its_pre_flight_gate() {
+    let t = certifies_nothing_world();
+    t.lc_row_certifies_nothing("sp-s", "ts", 1);
+    t.lib.pf_rc.set(1);
+    assert_eq!(t.run(&["open-batch", "--members", "sp-s"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(cut_a_batch(&t));
+    assert!(!t.lib.has("pf_gate"));
+    assert!(t.out().contains("pre-flight gate not run — sp-s certifies nothing"), "{}", t.out());
+    let calls = t.forge.calls.borrow();
+    let pr = calls.iter().find(|c| c.starts_with("pr-create")).unwrap();
+    assert!(pr.contains("Opened without the local pre-flight gate: sp-s certifies nothing at their tips; CI is their check."), "{pr}");
+}
+
+#[test_id(t6fdoec)]
+#[test]
+fn open_batch_records_its_provisional_members() {
+    let t = certifies_nothing_world();
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    t.git.branches.borrow_mut().push(("spira/sp-c".into(), "tc".into()));
+    t.lc_row_certifies_nothing("sp-s", "ts", 1);
+    t.lc_row("sp-c", "CERTIFIED", "tc", 2);
+    assert_eq!(t.run(&["open-batch"]), 0, "{}\n{}", t.out(), t.err());
+    let _ = t.out();
+    assert_eq!(t.run(&["batch", "show"]), 0, "{}", t.err());
+    let out = t.out();
+    assert!(out.lines().any(|l| l == "provisional=sp-s"), "{out}");
+}
+
+#[test_id(tttk1b4)]
+#[test]
+fn open_batch_refuses_an_all_certified_batch_whose_pre_flight_gate_fails() {
+    let t = certifies_nothing_world();
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    t.git.branches.borrow_mut().push(("spira/sp-c".into(), "tc".into()));
+    t.lc_row("sp-c", "CERTIFIED", "tc", 2);
+    t.lib.pf_rc.set(1);
+    assert_eq!(t.run(&["open-batch"]), 1, "{}", t.out());
+    assert!(t.err().contains("local pre-flight gate failed"), "{}", t.err());
+    assert!(t.err().contains("retry with --skip-pregate"), "{}", t.err());
+    assert!(t.lib.has("pf_gate"));
+    assert!(!cut_a_batch(&t));
+}
+
+#[test_id(ttjdt50)]
+#[test]
+fn open_batch_runs_the_pre_flight_gate_when_its_only_provisional_member_is_left_out() {
+    let t = certifies_nothing_world();
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    t.git.branches.borrow_mut().push(("spira/sp-c".into(), "tc".into()));
+    t.lc_row_certifies_nothing("sp-s", "ts", 1);
+    t.lc_row("sp-c", "CERTIFIED", "tc", 2);
+    t.git.merge_fail.borrow_mut().insert("ts".into());
+    t.lib.pf_rc.set(1);
+    assert_eq!(t.run(&["open-batch"]), 1, "{}", t.out());
+    assert!(t.lib.has("pf_gate"));
+    assert!(!cut_a_batch(&t));
+}
+
+#[test_id(t4ajwx6)]
+#[test]
+fn open_batch_at_a_given_head_records_its_provisional_member_without_the_pre_flight_gate() {
+    let t = certifies_nothing_world();
+    t.lc_row_certifies_nothing("sp-s", "ts", 1);
+    t.git.set("h1", "h1");
+    t.lib.pf_rc.set(1);
+    let body = t.s().run.join("body.md");
+    fs::create_dir_all(&t.s().run).unwrap();
+    fs::write(&body, "a body\n").unwrap();
+    let args = ["batch", "open", "--members", "sp-s", "--head", "h1", "--body-file", body.to_str().unwrap()];
+    assert_eq!(t.run(&args), 0, "{}\n{}", t.out(), t.err());
+    assert!(!t.lib.has("pf_gate"));
+    let _ = t.out();
+    assert_eq!(t.run(&["batch", "show"]), 0, "{}", t.err());
+    let out = t.out();
+    assert!(out.lines().any(|l| l == "provisional=sp-s"), "{out}");
+}
+
+#[test_id(tm6bsfq)]
+#[test]
+fn open_batch_dry_run_lists_only_its_provisional_members() {
+    let t = certifies_nothing_world();
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    t.git.branches.borrow_mut().push(("spira/sp-c".into(), "tc".into()));
+    t.lc_row_certifies_nothing("sp-s", "ts", 1);
+    t.lc_row("sp-c", "CERTIFIED", "tc", 2);
+    assert_eq!(t.run(&["open-batch", "--dry-run"]), 0, "{}\n{}", t.out(), t.err());
+    let out = t.out();
+    assert!(out.lines().any(|l| l == "  provisional=sp-s"), "{out}");
+}
+
 #[test_id(trbzc61)]
 #[test]
 fn open_batch_cuts_a_certifies_nothing_bead_from_the_pool() {
@@ -3464,6 +3652,105 @@ fn open_batch_admits_a_named_certified_bead() {
         .borrow()
         .iter()
         .any(|c| c.starts_with("pr-create")));
+}
+
+fn deny_list_reader_world() -> T {
+    let t = T::new(LandMode::Queue);
+    t.git.set("origin/main", "b0");
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    *t.git.branches.borrow_mut() = vec![("spira/sp-c".into(), "tc".into())];
+    t.lc_row("sp-c", "CERTIFIED", "tc", 1);
+    reads_the_list_at(&t, "merged-tc", "      run: echo \"${{ vars.SPIRA_TEST_DENY_LIST }}\" > deny\n");
+    t
+}
+
+/// `head`'s workflow holds `body`; no other revision mentions the list.
+fn reads_the_list_at(t: &T, head: &str, body: &str) {
+    const CI: &str = ".github/workflows/ci.yml";
+    t.git.greps.borrow_mut().insert(format!("{head}:vars.SPIRA_TEST_DENY_LIST"), vec![CI.into()]);
+    t.git.files.borrow_mut().insert(format!("{head}:{CI}"), body.into());
+}
+
+const DENY_SNAPSHOT: &str = "# test-registry deny-list at=9 rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n";
+
+fn open_sp_c(t: &T) -> i32 {
+    t.run(&["open-batch", "--members", "sp-c", "--skip-pregate"])
+}
+
+fn variable_writes(t: &T) -> Vec<String> {
+    t.forge.calls.borrow().iter().filter(|c| c.starts_with("variable-set")).cloned().collect()
+}
+
+fn assert_nothing_pushed(t: &T) {
+    assert!(!t.lib.has("push "), "{:?}", t.lib.calls.borrow());
+    assert!(!cut_a_batch(t));
+    assert!(!t.qfile("open").exists());
+    assert!(t.git.calls.borrow().iter().any(|c| c.starts_with("branch -D spira/queue/")), "{:?}", t.git.calls.borrow());
+}
+
+#[test_id(tb1q0z1)]
+#[test]
+fn open_batch_writes_the_deny_list_variable_for_a_repo_whose_workflows_read_it() {
+    let t = deny_list_reader_world();
+    *t.scripts.deny_list.borrow_mut() = Some(Ok(DENY_SNAPSHOT.into()));
+    assert_eq!(open_sp_c(&t), 0, "{}\n{}", t.out(), t.err());
+    assert_eq!(variable_writes(&t), [format!("variable-set SPIRA_TEST_DENY_LIST\n{DENY_SNAPSHOT}")]);
+    assert!(t.scripts.calls.borrow().contains(&format!("deny-list --at {}", t.clock.now())), "{:?}", t.scripts.calls.borrow());
+    assert!(cut_a_batch(&t));
+}
+
+#[test_id(tegpirh)]
+#[test]
+fn open_batch_pushes_nothing_and_names_the_variable_when_it_cannot_be_written() {
+    let t = deny_list_reader_world();
+    *t.forge.variable_err.borrow_mut() = Some("rc=1: HTTP 403".into());
+    assert_eq!(open_sp_c(&t), 1, "{}", t.out());
+    let err = t.err();
+    assert!(err.contains("SPIRA_TEST_DENY_LIST") && err.contains("HTTP 403") && err.contains("nothing pushed"), "{err}");
+    assert_nothing_pushed(&t);
+}
+
+#[test_id(t2emjkf)]
+#[test]
+fn open_batch_pushes_nothing_when_the_deny_list_cannot_be_read() {
+    let t = deny_list_reader_world();
+    *t.scripts.deny_list.borrow_mut() = Some(Err("registry busy".into()));
+    assert_eq!(open_sp_c(&t), 1, "{}", t.out());
+    let err = t.err();
+    assert!(err.contains("SPIRA_TEST_DENY_LIST") && err.contains("registry busy"), "{err}");
+    assert!(variable_writes(&t).is_empty());
+    assert_nothing_pushed(&t);
+}
+
+#[test_id(txgk5vd)]
+#[test]
+fn open_batch_pushes_nothing_when_git_cannot_say_whether_the_workflows_read_the_list() {
+    let t = deny_list_reader_world();
+    t.git.cannot_say.borrow_mut().insert("grep");
+    assert_eq!(open_sp_c(&t), 1, "{}", t.out());
+    let err = t.err();
+    assert!(err.contains("SPIRA_TEST_DENY_LIST") && err.contains("git cannot grep"), "{err}");
+    assert_nothing_pushed(&t);
+}
+
+#[test_id(tn3qvkm)]
+#[test]
+fn open_batch_leaves_the_variable_alone_when_only_a_comment_mentions_it() {
+    let t = deny_list_reader_world();
+    reads_the_list_at(&t, "merged-tc", "  # vars.SPIRA_TEST_DENY_LIST is read elsewhere\n");
+    assert_eq!(open_sp_c(&t), 0, "{}\n{}", t.out(), t.err());
+    assert!(variable_writes(&t).is_empty());
+    assert!(t.git.calls.borrow().iter().any(|c| c == "grep merged-tc vars.SPIRA_TEST_DENY_LIST .github/**/*.y*ml"), "{:?}", t.git.calls.borrow());
+}
+
+#[test_id(tlsnmpy)]
+#[test]
+fn open_batch_leaves_the_variable_alone_for_a_repo_that_does_not_read_it() {
+    let t = deny_list_reader_world();
+    t.git.greps.borrow_mut().clear();
+    assert_eq!(open_sp_c(&t), 0, "{}\n{}", t.out(), t.err());
+    assert!(variable_writes(&t).is_empty());
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("deny-list")));
 }
 
 // covers: UC-landing-merge-queue-41
@@ -4283,6 +4570,94 @@ fn publishable(t: &T) {
             subject: "spira: land sp-a".into(),
         },
     ];
+}
+
+fn deny_list_publish_world() -> T {
+    let t = T::new(LandMode::QueueLocal);
+    publishable(&t);
+    reads_the_list_at(&t, "m3", "      run: echo \"${{ vars.SPIRA_TEST_DENY_LIST }}\" > deny\n");
+    *t.scripts.deny_list.borrow_mut() = Some(Ok(DENY_SNAPSHOT.into()));
+    t
+}
+
+fn assert_publish_wrote_the_list_once(t: &T) {
+    assert_eq!(variable_writes(t), [format!("variable-set SPIRA_TEST_DENY_LIST\n{DENY_SNAPSHOT}")]);
+    assert!(t.scripts.calls.borrow().contains(&format!("deny-list --at {}", t.clock.now())), "{:?}", t.scripts.calls.borrow());
+}
+
+/// A push that fails ends the publish there, so a write seen beside it came first.
+fn assert_publish_writes_before_pushing(mode: spira_config::PublishMode, refspec: &str) {
+    let t = deny_list_publish_world();
+    t.lib.r.borrow_mut().publish_mode = mode;
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert_publish_wrote_the_list_once(&t);
+    assert!(t.lib.has(refspec), "{:?}", t.lib.calls.borrow());
+
+    let t = deny_list_publish_world();
+    t.lib.r.borrow_mut().publish_mode = mode;
+    t.lib.push_ok.set(false);
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert_publish_wrote_the_list_once(&t);
+    assert!(t.lib.has(refspec), "{:?}", t.lib.calls.borrow());
+}
+
+#[test_id(tew4tpn)]
+#[test]
+fn publish_writes_the_deny_list_variable_before_pushing_the_publish_branch() {
+    assert_publish_writes_before_pushing(spira_config::PublishMode::Pr, "push origin m3:refs/heads/spira/publish/");
+}
+
+#[test_id(t2mast9)]
+#[test]
+fn a_push_mode_publish_writes_the_deny_list_variable_before_moving_the_forge_branch() {
+    assert_publish_writes_before_pushing(spira_config::PublishMode::Push, "push origin m3:refs/heads/main");
+}
+
+fn assert_publish_pushed_nothing(t: &T, cause: &str) {
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    let err = t.err();
+    assert!(err.contains("SPIRA_TEST_DENY_LIST") && err.contains(cause) && err.contains("nothing pushed"), "{err}");
+    assert!(!t.lib.has("push "), "{:?}", t.lib.calls.borrow());
+    assert!(!t.qfile("publish").exists());
+    assert!(!t.landing_log().contains("QUEUE PUBLISH"), "{}", t.landing_log());
+}
+
+#[test_id(tdv0ys7)]
+#[test]
+fn publish_pushes_nothing_when_the_deny_list_variable_cannot_be_written() {
+    for mode in [spira_config::PublishMode::Pr, spira_config::PublishMode::Push] {
+        let t = deny_list_publish_world();
+        t.lib.r.borrow_mut().publish_mode = mode;
+        *t.forge.variable_err.borrow_mut() = Some("rc=1: HTTP 403".into());
+        assert_publish_pushed_nothing(&t, "HTTP 403");
+    }
+}
+
+#[test_id(tp9d75v)]
+#[test]
+fn publish_pushes_nothing_when_the_deny_list_cannot_be_read() {
+    for mode in [spira_config::PublishMode::Pr, spira_config::PublishMode::Push] {
+        let t = deny_list_publish_world();
+        t.lib.r.borrow_mut().publish_mode = mode;
+        *t.scripts.deny_list.borrow_mut() = Some(Err("registry busy".into()));
+        assert_publish_pushed_nothing(&t, "registry busy");
+        assert!(variable_writes(&t).is_empty());
+    }
+}
+
+#[test_id(tj5ct6n)]
+#[test]
+fn publish_leaves_the_variable_alone_unless_a_workflow_reads_it() {
+    let comment_only = deny_list_publish_world();
+    reads_the_list_at(&comment_only, "m3", "  # vars.SPIRA_TEST_DENY_LIST is read elsewhere\n");
+    let no_reader = deny_list_publish_world();
+    no_reader.git.greps.borrow_mut().clear();
+    for t in [comment_only, no_reader] {
+        assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+        assert!(variable_writes(&t).is_empty());
+        assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("deny-list")));
+        assert!(t.lib.has("push origin m3:refs/heads/spira/publish/"), "{:?}", t.lib.calls.borrow());
+    }
 }
 
 #[test_id(tjkuvh6)]
@@ -5381,6 +5756,36 @@ fn a_concierge_claim_binds_every_actor_but_the_concierge() {
     assert!(!concierge_claimed("batcher", "verdict"));
 }
 
+#[test_id(thi99dd)]
+#[test]
+fn an_eject_whose_abandon_did_not_complete_claims_no_requeue() {
+    for (record, refused, rc) in [
+        (
+            "pr=12\nmembers=sp-a:ta sp-b:tb\nbatch_id=spira-1\nversion=3\n",
+            Some("refused: IllegalTransition"),
+            1,
+        ),
+        ("pr=12\nmembers=sp-a:ta sp-b:tb\nversion=3\n", None, 0),
+    ] {
+        let t = T::new(LandMode::Queue);
+        t.open_record(record);
+        t.lc_requeues_to("sp-b", "tb", None, "CERTIFIED");
+        t.lc.abandon_refused.set(refused);
+        assert_eq!(
+            t.run(&["eject", "sp-a", "--reason", "bad"]),
+            rc,
+            "{}",
+            t.err()
+        );
+        let out = t.out();
+        assert!(out.contains("queue.sh eject: sp-b reads IN_DELIVERY (abandon-batch did not complete)"), "{out}");
+        assert!(!out.contains("returned to"), "{out}");
+        let mails = format!("{:?}", t.lib.mails.borrow());
+        assert!(mails.contains("Survivors not requeued (abandon-batch did not complete): sp-b:IN_DELIVERY"), "{mails}");
+        assert!(!mails.contains("Survivors requeued"), "{mails}");
+    }
+}
+
 // covers: UC-landing-merge-queue-29
 #[test_id(tg7dkmt)]
 #[test]
@@ -5432,6 +5837,23 @@ fn abandon_reports_each_member_in_the_state_spira_lc_requeued_it_to() {
         assert!(!text.contains("sp-c:CERTIFIED"), "{text}");
         assert!(!text.contains("sp-c: returned to CERTIFIED"), "{text}");
     }
+}
+
+#[test_id(t9xeh5w)]
+#[test]
+fn an_abandon_whose_abandon_batch_is_refused_claims_no_return() {
+    let t = T::new(LandMode::Queue);
+    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=sp-a:ta sp-b:tb sp-c:tc sp-d:td\nbatch_id=spira-1\nversion=3\nbranch=spira/queue/x\nowner=batcher\n");
+    t.lc_row("sp-a", "REWORK", "ta", 5);
+    t.lc_requeues_to("sp-b", "tb", None, "CERTIFIED");
+    t.lc.abandon_refused.set(Some("refused: IllegalTransition"));
+    t.var("SPIRA_QUEUE_ACTOR", "op");
+    assert_eq!(t.run(&["abandon", "--reason", "x"]), 0, "{}", t.err());
+    let (out, log) = (t.out(), t.landing_log());
+    assert!(out.contains("queue.sh abandon: sp-b: reads IN_DELIVERY (abandon-batch did not complete)"), "{out}");
+    assert!(out.contains("sp-a: left as REWORK"), "{out}");
+    assert!(!out.contains("returned to"), "{out}");
+    assert!(log.contains("members=sp-a:REWORK,sp-b:IN_DELIVERY"), "{log}");
 }
 
 #[test_id(tnac5da)]
@@ -5733,6 +6155,18 @@ fn publish_adopts_an_open_pr_at_the_same_head_instead_of_opening_a_second() {
         rec.starts_with("pr=1086\nhead=m3\n") && rec.contains("branch=spira/publish/1794422613"),
         "{rec}"
     );
+}
+
+#[test_id(tabn8ti)]
+#[test]
+fn an_adopted_publish_pushes_nothing_and_so_writes_no_deny_list_variable() {
+    let t = deny_list_publish_world();
+    t.git.set("refs/remotes/origin/spira/publish/1794422613", "m3");
+    *t.forge.publish_prs.borrow_mut() = vec![("1086".into(), "spira/publish/1794422613".into())];
+    assert_eq!(t.run(&["publish"]), 0, "{}", t.err());
+    assert!(t.out().contains("adopted"), "{}", t.out());
+    assert!(variable_writes(&t).is_empty());
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("deny-list")));
 }
 
 #[test_id(t2j4l4g)]

@@ -1,15 +1,22 @@
 //! The verbs: named arguments, exit 0 ok, 1 refused, 2 usage, 3 the registry cannot be opened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use rusqlite::Connection;
-use runtime::ports::Rng;
+use runtime::ports::{Rng, SeededRng};
 use serde_json::{json, Value};
+use spira_lint::rules::test_id_unstamped::in_scope;
+use spira_lint::rust_test::literal_test_ids;
+use spira_lint::Tree;
+use spira_otel::vlogs::{Logs, LogsError};
 
 use crate::store::{self, Row, Set};
 
 pub const PATH_KEY: &str = "SPIRA_TEST_REGISTRY_PATH";
 pub const HOLD_KEY: &str = "SPIRA_TEST_REGISTRY_HOLD_SECS";
+pub const LOGS_KEY: &str = "SPIRA_VICTORIALOGS_URL";
+const DEFAULT_WINDOW_HOURS: u64 = 168;
 
 pub struct Outcome {
     pub code: i32,
@@ -43,6 +50,8 @@ const VERBS: &[(&str, &[&str], &[&str])] = &[
     ("backup", &["out"], &[]),
     ("mint", &[], &[]),
     ("stamp", &["path"], &[]),
+    ("flips", &[], &["hours"]),
+    ("rates", &[], &["hours", "test"]),
 ];
 
 const REPEATABLE: &[(&str, &str)] = &[("clear-landed", "bead"), ("stamp", "path")];
@@ -197,12 +206,47 @@ pub const HELP: &str = "usage: test-registry <verb> --name value … [--json]
   activate --test T --reason R --actor A
   show --test T | history --test T | list [--at TIME] | deny-list --at TIME
   clear-landed --bead B [--bead B…] --actor A | repoint --from F --to T --actor A | backup --out FILE
+  flips [--hours N]               tests with a pass and a fail/timeout on one input hash (default 168 hours)
+  rates [--hours N] [--test ID]   each test's runs, reds and failure rate, worst first
   mint                            print a fresh test id
-  stamp --path FILE [--path FILE…]  write #[test_id(<id>)] above each unstamped test
-exit codes: 0 ok, 1 refused (stamp: a #[test] inside macro_rules!), 2 usage, 3 the registry cannot be opened
-mint and stamp never open the registry.
+  stamp --path FILE [--path FILE…]  write #[test_id(<id>)] above each unstamped test; each new id is unique in the work tree
+exit codes: 0 ok, 1 refused (stamp: a #[test] inside macro_rules!), 2 usage, 3 the registry cannot be opened or the log store cannot be read
+mint, stamp, flips and rates never open the registry; flips and rates read test.result events and run nothing.
 
 ";
+
+/// The tree holding the file named, rooted at its work tree.
+pub type Walk<'a> = &'a dyn Fn(&Path) -> Result<Tree, String>;
+
+/// The id stream's seed, as `SPIRA_SEED` declares it.
+pub fn seed(cfg: Cfg, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, String> {
+    let declared = cfg("SPIRA_SEED").map_err(|e| format!("cannot read SPIRA_SEED: {e}"))?;
+    runtime::ports::declared_seed(&declared, os)
+}
+
+/// [`Walk`] over the git work tree that holds `first`.
+pub fn git_walk(first: &Path) -> Result<Tree, String> {
+    let dir = first.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let out = spira_config::bounded::bounded("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("git rev-parse --show-toplevel: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git rev-parse --show-toplevel: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let top = String::from_utf8(out.stdout).map_err(|e| format!("the work tree's path is not UTF-8: {e}"))?;
+    Tree::from_git(Path::new(top.trim_end_matches('\n'))).map_err(|e| e.to_string())
+}
+
+/// [`run`] on the stream `SPIRA_SEED` declares; a seed that cannot be had runs no verb.
+pub fn run_seeded(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, os: &dyn Fn() -> Result<u64, String>) -> Outcome {
+    match seed(cfg, os) {
+        Ok(seed) => run(args, now, cfg, open, walk, &mut SeededRng::new(seed)),
+        Err(why) => Outcome { code: 1, stdout: String::new(), stderr: why },
+    }
+}
 
 fn mint_id(rng: &mut dyn Rng) -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -215,7 +259,26 @@ fn mint_id(rng: &mut dyn Rng) -> String {
     id
 }
 
-fn stamp(paths: &str, rng: &mut dyn Rng) -> Outcome {
+/// Every test id the lint would count in `tree`. A tracked path with no regular file holds none;
+/// a file that is there and cannot be read is an `Err`.
+fn tree_ids(tree: &Tree) -> Result<BTreeSet<String>, String> {
+    let mut ids = BTreeSet::new();
+    for e in tree.entries.iter().filter(|e| in_scope(&e.path)) {
+        if let Some(src) = tree.content(e) {
+            ids.extend(literal_test_ids(src).into_iter().map(|(_, id)| id));
+            continue;
+        }
+        match std::fs::metadata(tree.root.join(&e.path)) {
+            Ok(m) if !m.is_file() => {}
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(format!("cannot read {}", e.path)),
+            Err(why) => return Err(format!("cannot read {}: {why}", e.path)),
+        }
+    }
+    Ok(ids)
+}
+
+fn stamp(paths: &str, walk: Walk, rng: &mut dyn Rng) -> Outcome {
     let usage = |msg: String| Outcome { code: 2, stdout: String::new(), stderr: msg };
     let mut files: Vec<(String, String)> = Vec::new();
     for p in paths.split('\n') {
@@ -227,11 +290,30 @@ fn stamp(paths: &str, rng: &mut dyn Rng) -> Outcome {
             Err(e) => return usage(format!("stamp: cannot read {p}: {e}")),
         }
     }
-    let mut seen: std::collections::BTreeSet<String> = files
-        .iter()
-        .flat_map(|(_, src)| spira_lint::rust_test::test_sites(src.as_bytes()))
-        .filter_map(|s| s.id)
-        .collect();
+    let Some((first, _)) = files.first() else {
+        return usage("stamp: --path is required".into());
+    };
+    let refuse = |why: String| Outcome { code: 1, stdout: String::new(), stderr: format!("stamp: cannot list the ids of the work tree of {first}: {why}; nothing written") };
+    let tree = match walk(Path::new(first)) {
+        Ok(tree) => tree,
+        Err(e) => return refuse(e),
+    };
+    let root = match tree.root.canonicalize() {
+        Ok(root) => root,
+        Err(e) => return refuse(format!("{}: {e}", tree.root.display())),
+    };
+    for (path, _) in &files {
+        match Path::new(path).canonicalize() {
+            Ok(p) if p.starts_with(&root) => {}
+            Ok(_) => return usage(format!("stamp: {path} is outside the work tree {} of {first}; stamp one work tree at a time", root.display())),
+            Err(e) => return usage(format!("stamp: cannot resolve {path}: {e}")),
+        }
+    }
+    let mut seen = match tree_ids(&tree) {
+        Ok(ids) => ids,
+        Err(e) => return refuse(e),
+    };
+    seen.extend(files.iter().flat_map(|(_, src)| literal_test_ids(src.as_bytes())).map(|(_, id)| id));
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     for (path, src) in &files {
         let mut text = src.clone();
@@ -271,7 +353,54 @@ fn stamp(paths: &str, rng: &mut dyn Rng) -> Outcome {
     }
 }
 
-pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, rng: &mut dyn Rng) -> Outcome {
+fn table(header: &str, rows: impl Iterator<Item = String>) -> String {
+    std::iter::once(header.to_string()).chain(rows).collect::<Vec<_>>().join("\n")
+}
+
+fn events(a: &Args, cfg: Cfg) -> Outcome {
+    let (verb, j) = (a.verb.as_str(), a.json);
+    let hours = match a.named.get("hours") {
+        None => Some(DEFAULT_WINDOW_HOURS),
+        Some(h) => h.parse::<u64>().ok().filter(|h| *h > 0),
+    };
+    let Some(window) = hours.and_then(|h| h.checked_mul(3600)) else {
+        return fail(2, j, format!("{verb}: --hours must be a whole number of hours, at least 1"));
+    };
+    let url = match cfg(LOGS_KEY) {
+        Ok(u) => u,
+        Err(e) => return fail(3, j, format!("cannot read {LOGS_KEY}: {e}")),
+    };
+    let unread = |e: LogsError| fail(3, j, format!("{verb}: cannot read the log store at {url:?} ({LOGS_KEY}): {e}"));
+    let logs = match Logs::new(&url) {
+        Ok(l) => l,
+        Err(e) => return unread(e),
+    };
+    if verb == "flips" {
+        return match logs.flips(window) {
+            Ok(flips) => out(
+                0,
+                j,
+                table(
+                    "test\tname\tcrate\tinput_hash\tpasses\tfails\tfirst_seen\tlast_seen",
+                    flips.iter().map(|f| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", f.test_id, f.name, f.crate_name, f.input_hash, f.passes, f.fails, f.first_seen, f.last_seen)),
+                ),
+                flips.iter().map(|f| json!({"test": f.test_id, "name": f.name, "crate": f.crate_name, "input_hash": f.input_hash, "passes": f.passes, "fails": f.fails, "first_seen": f.first_seen, "last_seen": f.last_seen})).collect(),
+            ),
+            Err(e) => unread(e),
+        };
+    }
+    match logs.rates(window, a.named.get("test").map(String::as_str)) {
+        Ok(rates) => out(
+            0,
+            j,
+            table("test\tname\tcrate\truns\treds\tfailure_rate", rates.iter().map(|r| format!("{}\t{}\t{}\t{}\t{}\t{:.3}", r.test_id, r.name, r.crate_name, r.runs, r.reds, r.rate))),
+            rates.iter().map(|r| json!({"test": r.test_id, "name": r.name, "crate": r.crate_name, "runs": r.runs, "reds": r.reds, "failure_rate": r.rate})).collect(),
+        ),
+        Err(e) => unread(e),
+    }
+}
+
+pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, walk: Walk, rng: &mut dyn Rng) -> Outcome {
     if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
         return Outcome { code: 0, stdout: format!("{HELP}{INTENT}"), stderr: String::new() };
     }
@@ -283,7 +412,8 @@ pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, rng: &mut dyn Rng)
     let j = a.json;
     match a.verb.as_str() {
         "mint" => return out(0, j, mint_id(rng), json!({"ok": true})),
-        "stamp" => return stamp(a.named.get("path").map(String::as_str).unwrap_or(""), rng),
+        "stamp" => return stamp(a.named.get("path").map(String::as_str).unwrap_or(""), walk, rng),
+        "flips" | "rates" => return events(&a, cfg),
         _ => {}
     }
     let get = |k: &str| a.named.get(k).map(String::as_str).unwrap_or("");
@@ -430,10 +560,25 @@ pub fn run(args: &[String], now: i64, cfg: Cfg, open: Opener, rng: &mut dyn Rng)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::ports::SeededRng;
+    use spira_otel::vlogs::fake::{FakeLogs, Script};
 
     fn run(args: &[String], now: i64, cfg: Cfg, open: Opener) -> Outcome {
-        super::run(args, now, cfg, open, &mut SeededRng::new(0))
+        super::run(args, now, cfg, open, &no_walk, &mut SeededRng::new(0))
+    }
+
+    fn no_walk(first: &std::path::Path) -> Result<Tree, String> {
+        panic!("only stamp walks the tree: {first:?}")
+    }
+
+    /// The work tree is the first file's directory, holding every file in it.
+    fn dir_walk(first: &std::path::Path) -> Result<Tree, String> {
+        let dir = first.parent().ok_or("no parent")?;
+        let names = std::fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(Tree::from_paths(dir, names, std::iter::empty::<String>()))
     }
 
     fn argv(s: &str) -> Vec<String> {
@@ -452,6 +597,85 @@ mod tests {
         let c = Connection::open_in_memory().map_err(|e| e.to_string())?;
         store::init(&c)?;
         Ok(c)
+    }
+
+    fn two_runs() -> FakeLogs {
+        let row = |id: &str, hash: &str, outcome: &str| {
+            format!(r#"{{"test_id":"{id}","input_hash":"{hash}","outcome":"{outcome}","name":"a::{id}","crate":"queue","n":"1","first":"2026-11-27T01:00:00Z","last":"2026-11-27T01:00:00Z"}}"#)
+        };
+        let rows = [row("tm1a9x4", "h1", "pass"), row("tm1a9x4", "h1", "fail"), row("tm1a9x4", "h2", "pass"), row("tabc123", "h1", "fail"), row("tabc123", "h3", "pass")];
+        let fake = FakeLogs::start();
+        fake.answer("test_id:=\"tm1a9x4\"", Script { status: 200, body: rows[..3].join("\n"), hang: false });
+        fake.answer("test.result", Script { status: 200, body: rows.join("\n"), hang: false });
+        fake
+    }
+
+    /// Every key but the log store's address is unset, the registry path among them.
+    fn logs_cfg(url: String) -> impl Fn(&str) -> Result<String, String> {
+        move |k| if k == LOGS_KEY { Ok(url.clone()) } else { Err(format!("{k} unset")) }
+    }
+
+    fn never_open(p: &str) -> Result<Connection, String> {
+        panic!("the registry was opened: {p}")
+    }
+
+    fn json_of(o: &Outcome) -> Value {
+        serde_json::from_str(&o.stdout).unwrap_or_else(|e| panic!("{e}: {:?} {}", o.stdout, o.stderr))
+    }
+
+    #[test_id(tl6tges)]
+    #[test]
+    fn flips_lists_the_one_flip_without_a_registry_path_and_never_opens_the_registry() {
+        let fake = two_runs();
+        let cfg = logs_cfg(fake.url());
+        let o = run(&argv("flips --json"), 1, &cfg, &never_open);
+        assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+        assert_eq!(json_of(&o), json!([{"test": "tm1a9x4", "name": "a::tm1a9x4", "crate": "queue", "input_hash": "h1", "passes": 1, "fails": 1, "first_seen": "2026-11-27T01:00:00Z", "last_seen": "2026-11-27T01:00:00Z"}]));
+        assert!(fake.queries()[0].starts_with("_time:604800s "), "the default window is 168 hours: {:?}", fake.queries());
+        let o = run(&argv("flips --hours 24"), 1, &cfg, &never_open);
+        assert_eq!(o.stdout, "test\tname\tcrate\tinput_hash\tpasses\tfails\tfirst_seen\tlast_seen\ntm1a9x4\ta::tm1a9x4\tqueue\th1\t1\t1\t2026-11-27T01:00:00Z\t2026-11-27T01:00:00Z");
+        assert!(fake.queries()[1].starts_with("_time:86400s "));
+    }
+
+    #[test_id(t0oxpkf)]
+    #[test]
+    fn rates_prints_one_tests_runs_reds_and_failure_rate() {
+        let fake = two_runs();
+        let cfg = logs_cfg(fake.url());
+        let o = run(&argv("rates --test tm1a9x4 --json"), 1, &cfg, &never_open);
+        assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+        let got = json_of(&o);
+        assert_eq!(got.as_array().map(Vec::len), Some(1));
+        assert_eq!((&got[0]["test"], &got[0]["runs"], &got[0]["reds"]), (&json!("tm1a9x4"), &json!(3), &json!(1)));
+        assert!((got[0]["failure_rate"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9);
+        let o = run(&argv("rates --test tm1a9x4"), 1, &cfg, &never_open);
+        assert!(o.stdout.ends_with("tm1a9x4\ta::tm1a9x4\tqueue\t3\t1\t0.333"), "{}", o.stdout);
+    }
+
+    #[test_id(t9efo1k)]
+    #[test]
+    fn an_unreadable_log_store_exits_non_zero_naming_the_url() {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", gone.local_addr().unwrap());
+        drop(gone);
+        for verb in ["flips", "rates"] {
+            let o = run(&argv(verb), 1, &logs_cfg(url.clone()), &never_open);
+            assert_ne!(o.code, 0, "{verb}");
+            assert!(o.stderr.contains(&url) && o.stdout.is_empty(), "{verb}: {} {}", o.stderr, o.stdout);
+            let o = run(&argv(&format!("{verb} --json")), 1, &logs_cfg(url.clone()), &never_open);
+            assert!(o.code != 0 && json_of(&o)["error"].as_str().is_some_and(|e| e.contains(&url)), "{verb}: {}", o.stdout);
+        }
+        let o = run(&argv("flips"), 1, &logs_cfg(String::new()), &never_open);
+        assert!(o.code != 0 && o.stderr.contains(LOGS_KEY), "{}", o.stderr);
+    }
+
+    #[test_id(tgao8cp)]
+    #[test]
+    fn a_window_that_is_not_a_whole_number_of_hours_is_a_usage_error() {
+        for line in ["flips --hours 0", "rates --hours x", "flips --hours 99999999999999999999"] {
+            let o = run(&argv(line), 1, &logs_cfg("http://127.0.0.1:1".into()), &never_open);
+            assert_eq!(o.code, 2, "{line}: {}", o.stderr);
+        }
     }
 
     #[test_id(tu62qp2)]
@@ -756,7 +980,7 @@ mod tests {
     }
 
     fn id_run(line: &str, seed: u64) -> Outcome {
-        super::run(&argv(line), 1, &cfg_with(""), &no_registry, &mut SeededRng::new(seed))
+        super::run(&argv(line), 1, &cfg_with(""), &no_registry, &dir_walk, &mut SeededRng::new(seed))
     }
 
     fn is_id(s: &str) -> bool {
@@ -854,11 +1078,100 @@ mod tests {
         assert_ne!(minted, first);
     }
 
+    fn seed_cfg(value: &'static str) -> impl Fn(&str) -> Result<String, String> {
+        move |k| if k == "SPIRA_SEED" { Ok(value.into()) } else { Err(format!("{k} unset")) }
+    }
+
+    const NOW: i64 = 1_796_003_064;
+
+    fn mint_seeded(value: &'static str) -> Result<Outcome, String> {
+        let cfg = seed_cfg(value);
+        let seed = seed(&cfg, &runtime::ports::os_seed)?;
+        Ok(super::run(&argv("mint"), NOW, &cfg, &no_registry, &no_walk, &mut SeededRng::new(seed)))
+    }
+
+    #[test_id(tpgltzs)]
+    #[test]
+    fn two_unseeded_runs_at_one_instant_mint_different_ids() {
+        let (a, b) = (mint_seeded("").unwrap(), mint_seeded("").unwrap());
+        assert_eq!((a.code, b.code), (0, 0));
+        assert_ne!(a.stdout, b.stdout);
+    }
+
+    #[test_id(t49v3ty)]
+    #[test]
+    fn a_declared_seed_gives_its_own_stream_and_a_non_number_is_refused_by_name() {
+        assert_eq!(mint_seeded("7").unwrap().stdout, id_run("mint", 7).stdout);
+        let bad = mint_seeded("seven").err().expect("a non-number seed must be refused");
+        assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
+        let unread = seed(&|k| Err(format!("{k} is not declared")), &|| Ok(1)).unwrap_err();
+        assert!(unread.contains("cannot read SPIRA_SEED: SPIRA_SEED is not declared"), "{unread}");
+    }
+
+    #[test_id(tjslemh)]
+    #[test]
+    fn stamp_never_mints_an_id_held_by_another_file_of_the_tree() {
+        let first = id_run("mint", 7).stdout;
+        let (d, target) = fixture("test-registry-stamp-tree", "#[test]\nfn bare() {}\n");
+        std::fs::write(d.path().join("other.rs"), format!("#[test_id({first})]\n#[test]\nfn held() {{}}\n")).unwrap();
+        let walk = |_: &std::path::Path| Ok(Tree::from_paths(d.path(), ["other.rs", "f.rs"], std::iter::empty::<&str>()));
+        let o = crate::cli::run(&argv(&format!("stamp --path {target}")), 1, &cfg_with(""), &no_registry, &walk, &mut SeededRng::new(7));
+        assert_eq!(o.code, 0, "{}", o.stderr);
+        let after = std::fs::read_to_string(&target).unwrap();
+        assert!(after.contains("#[test_id(t") && !after.contains(&first), "{after}");
+    }
+
+    #[test_id(t1yyl6q)]
+    #[test]
+    fn a_stamp_whose_walk_fails_names_the_path_and_writes_nothing() {
+        let (_d, p) = fixture("test-registry-stamp-walk-fails", SRC);
+        let walk = |_: &std::path::Path| Err("not a git work tree".to_string());
+        let o = crate::cli::run(&argv(&format!("stamp --path {p}")), 1, &cfg_with(""), &no_registry, &walk, &mut SeededRng::new(7));
+        assert_eq!(o.code, 1, "{}", o.stdout);
+        assert!(o.stderr.contains(&p) && o.stderr.contains("not a git work tree"), "{}", o.stderr);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), SRC);
+    }
+
+    #[test_id(tthnh05)]
+    #[test]
+    fn a_path_outside_the_work_tree_of_the_first_is_usage_naming_it_and_writes_nothing() {
+        let (_d, a) = fixture("test-registry-stamp-inside", SRC);
+        let (_e, b) = fixture("test-registry-stamp-outside", SRC);
+        let o = id_run(&format!("stamp --path {a} --path {b}"), 7);
+        assert_eq!(o.code, 2, "{}", o.stdout);
+        assert!(o.stderr.contains(&b), "{}", o.stderr);
+        for p in [&a, &b] {
+            assert_eq!(std::fs::read_to_string(p).unwrap(), SRC);
+        }
+    }
+
+    #[test_id(tdqx7y6)]
+    #[test]
+    fn a_refused_seed_exits_1_before_any_verb_runs() {
+        let o = super::run_seeded(&argv("list"), 1, &seed_cfg("seven"), &no_registry, &no_walk, &|| Ok(1));
+        assert_eq!((o.code, o.stdout.as_str()), (1, ""));
+        assert!(o.stderr.contains("SPIRA_SEED"), "{}", o.stderr);
+    }
+
+    #[test_id(td2yr0v)]
+    #[test]
+    fn stamp_refuses_when_a_file_of_the_tree_cannot_be_read() {
+        let (d, p) = fixture("test-registry-stamp-unreadable", SRC);
+        std::os::unix::fs::symlink("loop.rs", d.path().join("loop.rs")).unwrap();
+        let walk = |_: &std::path::Path| Ok(Tree::from_paths(d.path(), ["f.rs", "gone.rs", "loop.rs"], std::iter::empty::<&str>()));
+        let o = crate::cli::run(&argv(&format!("stamp --path {p}")), 1, &cfg_with(""), &no_registry, &walk, &mut SeededRng::new(7));
+        assert_eq!(o.code, 1, "{}", o.stdout);
+        assert!(o.stderr.contains("loop.rs") && !o.stderr.contains("gone.rs"), "{}", o.stderr);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), SRC);
+    }
+
     #[test_id(thqw9fu)]
     #[test]
     fn stamp_across_two_files_and_a_repeated_path_mints_distinct_ids_once_per_test() {
-        let (_d, a) = fixture("test-registry-stamp-two-a", "#[test]\nfn a() {}\n");
-        let (_e, b) = fixture("test-registry-stamp-two-b", "#[test]\nfn b() {}\n");
+        let (d, a) = fixture("test-registry-stamp-two", "#[test]\nfn a() {}\n");
+        let b = d.path().join("g.rs");
+        std::fs::write(&b, "#[test]\nfn b() {}\n").unwrap();
+        let b = b.display().to_string();
         let o = id_run(&format!("stamp --path {a} --path {b} --path {a}"), 7);
         assert_eq!(o.code, 0, "{}", o.stderr);
         assert_eq!(o.stdout.lines().count(), 2, "{}", o.stdout);

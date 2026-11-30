@@ -1,24 +1,24 @@
 //! # watch.transitions — the wait at every lifecycle state
 //!
 //! Every `SPIRA_TRANSITIONS_PERIOD` seconds: read the lifecycle control store (the authority on
-//! bead state, through `spira-lc dwell`) and the release machine records, and write one line to
+//! bead state, through `spira-lc dwell`) and the release machine records, and, when what it
+//! tables has changed since the last line written, write one line to
 //! the `transitions` log (`run/transitions.log`, the `transitions` row of `spira/watchers`, read on demand with
 //! `watchd tail transitions`) that tables, for READY, WORKING, SUBMITTED, CERTIFIED, IN_DELIVERY,
 //! REWORK and ask-held work, the count, the oldest age and the p50/p90 age; and per repo the
 //! time since its last Claim, Submit, Cut (a round taking a member: the bead's `Deliver`),
-//! Delivered, and, for the release repo, release activation. The line reaches the Concierge
-//! inbox only when there is something to act on: a row that has just gone over its bound (the
-//! line is then prefixed `OVER <row> …`, once per episode) or the first readable pass after a
-//! blind stretch.
+//! Delivered, and, for the release repo, release activation. A change is a row's beads, a
+//! newer last event or activation, a clause of the line, or the set of OVER rows or stalls; ages
+//! growing and an event leaving the dwell window are not.
 //!
 //! A state that holds work and has seen no exit transition inside its bound is a STALL: a
-//! separate `P0 STALL` line, carrying its evidence, which wakes the Concierge. Once per episode
-//! per edge and scope (`law-repeating-conditions-escalate-once`); when it drains, one line says
-//! so. The edges and their keys:
+//! `P0 STALL` condition carrying its evidence, held once per episode per edge and scope
+//! (`law-repeating-conditions-escalate-once`) and cleared when it drains. The edges and their
+//! keys:
 //!
 //! - WORKING→SUBMITTED: WORKING ≥ `SPIRA_TRANSITIONS_WORKING_MIN` and no Submit inside
 //!   `SPIRA_TRANSITIONS_SUBMIT_BOUND` seconds.
-//! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, and a CERTIFIED bead the batcher refused for an unlanded `blocked_by` that is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
+//! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, and a SUBMITTED or CERTIFIED bead whose unlanded prerequisite (its row's `blocked_by`, or the batcher's refusal) is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait, and the page names it and its state)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
 //! - SUBMITTED→LANDED: a SUBMITTED or CERTIFIED bead of a repo whose land mode is `pr` is judged by its pull request (the landing task's read, `landing::PrRead`), not by a gate or a cut. Checks queued or running page nothing while the landing task is observing (inside `SPIRA_TRANSITIONS_TASK_BOUND`); red checks page at once; no pull request, an unread, green or merged one not recorded landed pages after `SPIRA_TRANSITIONS_PR_BOUND`, counted from the read's `since` (from submission without a read). A bead the landing task holds behind another branch's open pull request pages nothing while the landing task is observing and that branch's bead is live; otherwise it pages after the same bound, naming the pull request. Unowned, and not tested against Delivered.
 //! - IN_DELIVERY→LANDED: the oldest IN_DELIVERY work older than `SPIRA_TRANSITIONS_DELIVER_BOUND` and no Delivered inside it;
 //!   a bead seen to leave IN_DELIVERY for good counts as Delivered.
@@ -34,11 +34,17 @@
 //!
 //! Each edge is judged per repo, and over all repos together (scope `*`) where no one repo is
 //! stalled on it. A store or release
-//! record that cannot be read is `P0 BLIND`, paged once, and the period's table line says BLIND:
+//! record that cannot be read is held as `P0 BLIND`, and the period's table line says BLIND:
 //! never an all-clear (`law-absence-needs-a-positive-control`). An observe that fails or times
 //! out is BLIND the same way. Inside an activation's store-restart window
 //! (`SPIRA_ACTIVATION_STORE_BOUND`), judged at the observe's request or its outcome, an unreadable
-//! store, a failed observe and a timed-out one are a non-paging `WAIT BLIND` line.
+//! store, a failed observe and a timed-out one are a `WAIT BLIND` line in the log only, as is an
+//! unreadable store under a live maintenance. A BLIND or maintenance line is written when its
+//! text differs from the last line written.
+//!
+//! What stands is held on `watch/transitions/<repo>`, scope `*` and the
+//! store's own blindness as `all`: undated asks, rows over their bound, then stalls, each in the
+//! words it was first said with. A pass that cannot read keeps what it held and adds BLIND.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,10 +53,13 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
 use crate::tasks::a::landing::{PrRead, PrStatus, Waits};
+use crate::tasks::a::{batcher_local, sentinel_pass};
 use crate::tasks::d::pattern;
 use crate::watchers::dependency;
 use crate::watchers::halt::Halt;
-use crate::watchers::{answers_observe, carried, iso8601, INBOX_APPEND};
+use crate::watchers::reconciler;
+use crate::watch_topics::{self, Published, Standing};
+use crate::watchers::{answered_effect, answers_observe, carried, iso8601, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.transitions";
 pub const STREAM: &str = "watch.transitions";
@@ -58,7 +67,7 @@ pub const TICK: EventKindTag = "watch.transitions.tick";
 pub const STATE: EventKindTag = "watch.transitions.state";
 pub const OBSERVE: &str = "watch.transitions.observe";
 pub const LOG_APPEND: &str = "watch.transitions.log_append";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND, LOG_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, LOG_APPEND, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_TRANSITIONS_PERIOD",
     "SPIRA_TRANSITIONS_WORKING_MIN",
@@ -241,7 +250,7 @@ pub struct Bead {
     /// What the gate worker is doing with a SUBMITTED bead; the host reads it from the gate queue.
     #[serde(default)]
     pub gate: Option<Gating>,
-    /// The unlanded prerequisite the batcher refused this CERTIFIED bead for: it waits on that, not on a cut.
+    /// The live unlanded prerequisite of this SUBMITTED or CERTIFIED bead: it waits on that, not on a gate or a cut.
     #[serde(default)]
     pub waits_on: Option<String>,
     /// The first pass on which nothing explained this bead's wait, after a pass on which something did.
@@ -332,6 +341,9 @@ pub struct Snapshot {
     /// Seconds since the landing task last observed; `None` when it never has.
     #[serde(default)]
     pub landing_quiet_s: Option<u64>,
+    /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.
+    #[serde(default)]
+    pub blocked: BTreeMap<String, String>,
 }
 
 /// An edge owner's last sign of life, epoch seconds, and the action of its that failed, if one did.
@@ -359,16 +371,16 @@ pub fn round_owner(progress: &str) -> Option<Owner> {
 pub const MAX_BOUND_S: u64 = 7_200;
 
 /// The runtime task whose pulse (`spira_config::ticked`) is the heartbeat of an edge's owner, and
-/// the action it takes when the bound expires: the asks watcher keeps the ask in front of the
-/// operator, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
-pub const TASK_OWNERS: [(&str, &str); 3] = [("ASK→ANSWERED", "asks"), ("WORKING→SUBMITTED", "sentinel-pass"), ("LANDED→ACTIVATED", "batcher.local")];
+/// the action it takes when the bound expires: the reconciler's hold sweep raises or resurfaces the
+/// ask, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
+pub const TASK_OWNERS: [(&str, &str); 3] = [("ASK→ANSWERED", reconciler::NAME), ("WORKING→SUBMITTED", sentinel_pass::NAME), ("LANDED→ACTIVATED", batcher_local::NAME)];
 
 pub fn task_owner_of(edge: &str) -> Option<&'static str> {
     TASK_OWNERS.iter().find(|(e, _)| *e == edge).map(|(_, t)| *t)
 }
 
-/// The owner a task's pulse makes: it beat `quiet_s` seconds before `now`; a task that never
-/// stamped has not beaten.
+/// The owner a task's pulse makes: it beat `quiet_s` seconds before `now`; a task with no
+/// known observe has not beaten.
 pub fn task_owner(quiet_s: Option<u64>, now: u64) -> Owner {
     Owner { beat: quiet_s.map(|q| now.saturating_sub(q)), failed: None }
 }
@@ -401,10 +413,7 @@ fn owner_acting(snap: &Snapshot, edge: &str, scope: &str, now: u64, cfg: &Config
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub blind: bool,
-    /// The maintenance (by its start) whose orphaning was already paged.
-    pub orphan_paged: Option<u64>,
-    /// The `<edge> <scope>` stalls already paged and not yet drained.
+    /// The `<edge> <scope>` stalls standing and not yet drained.
     pub stalled: BTreeSet<String>,
     /// The repo of each bead seen IN_DELIVERY last period.
     #[serde(default)]
@@ -420,10 +429,13 @@ pub struct Carry {
     pub halted: String,
     /// The last time a halt was seen: no edge's wait counts from before it.
     pub resumed_at: u64,
-    /// The rows over their bound on the last readable pass: a row wakes the inbox only when it enters this set.
-    pub over: BTreeSet<String>,
-    /// The beads whose undatable ask was already paged BLIND and have not been dated since.
-    pub undated: BTreeSet<String>,
+    /// The conditions standing, in line order, and what is held on the broker for them.
+    pub conditions: Vec<Standing>,
+    pub published: Published,
+    /// The digest of what the last log line written tabled; empty when the next one is due anyway.
+    pub logged: String,
+    /// Per repo, the newest time seen of each last event.
+    pub events: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// One state's waiting work: count and ages, seconds.
@@ -449,14 +461,20 @@ fn row_of(mut ages: Vec<u64>) -> Row {
     Row { count: ages.len(), oldest: ages.last().copied().unwrap_or(0), p50: rank(&ages, 50), p90: rank(&ages, 90) }
 }
 
+/// The beads in `scope` under table row `name`, each with the time its age counts from.
+fn members<'a>(snap: &'a Snapshot, scope: &'a str, name: &'a str) -> impl Iterator<Item = (&'a Bead, u64)> {
+    snap.beads.iter().filter(move |b| scope == ALL || b.repo == scope).filter_map(move |b| {
+        if name == "ASK" {
+            return b.ask_since.filter(|_| b.ask_held).map(|t| (b, t));
+        }
+        let waiting = b.state == name && (!matches!(name, "SUBMITTED" | "CERTIFIED") || b.awaits_cut());
+        waiting.then_some((b, b.since))
+    })
+}
+
 /// The ages of the beads in `scope` under table row `name`, as of `now`.
 fn ages(snap: &Snapshot, scope: &str, name: &str, now: u64) -> Vec<u64> {
-    let in_scope = |b: &&Bead| scope == ALL || b.repo == scope;
-    if name == "ASK" {
-        return snap.beads.iter().filter(in_scope).filter(|b| b.ask_held).filter_map(|b| b.ask_since).map(|t| now.saturating_sub(t)).collect();
-    }
-    let waiting = |b: &&Bead| b.state == name && (!matches!(name, "SUBMITTED" | "CERTIFIED") || b.awaits_cut());
-    snap.beads.iter().filter(in_scope).filter(waiting).map(|b| now.saturating_sub(b.since)).collect()
+    members(snap, scope, name).map(|(_, t)| now.saturating_sub(t)).collect()
 }
 
 pub fn table(snap: &Snapshot, scope: &str, now: u64) -> BTreeMap<&'static str, Row> {
@@ -535,6 +553,25 @@ fn pr_wait_clause(snap: &Snapshot) -> Option<String> {
         }
     }
     (!by_pr.is_empty()).then(|| by_pr.iter().map(|(n, ids)| format!("waits behind PR #{n}: {}", ids.join(" "))).collect::<Vec<_>>().join("; "))
+}
+
+/// The newest of each event in `before` or `snap`. An event cannot unhappen, so one `snap` lacks
+/// has only left the dwell window.
+fn newest_events(before: &BTreeMap<String, BTreeMap<String, u64>>, snap: &Snapshot) -> BTreeMap<String, BTreeMap<String, u64>> {
+    let mut out = before.clone();
+    for (repo, kinds) in &snap.last {
+        for (kind, at) in kinds {
+            let slot = out.entry(repo.clone()).or_default().entry(kind.clone()).or_insert(*at);
+            *slot = (*slot).max(*at);
+        }
+    }
+    out
+}
+
+/// What a table line tables, with no age in it: a line is due when this differs.
+fn table_facts(snap: &Snapshot, events: &BTreeMap<String, BTreeMap<String, u64>>, over: &[&str], stalls: &BTreeSet<String>) -> String {
+    let rows: Vec<BTreeSet<&str>> = ROWS.iter().map(|n| members(snap, ALL, n).map(|(b, _)| b.id.as_str()).collect()).collect();
+    serde_json::json!([rows, events, snap.activated_at, dependency_clause(snap, ALL), pr_wait_clause(snap), undated(snap), over, stalls]).to_string()
 }
 
 /// One stalled edge in one scope, with its evidence.
@@ -620,12 +657,20 @@ fn uncovered(snap: &Snapshot, b: &Bead, scope: &str, now: u64, cfg: &Config) -> 
 /// The oldest uncovered bead in `scope`, and what holds it back.
 fn oldest_uncovered(snap: &Snapshot, scope: &str, now: u64, cfg: &Config) -> String {
     let Some(b) = snap.beads.iter().filter(|b| uncovered(snap, b, scope, now, cfg)).min_by_key(|b| b.wait_start()) else { return String::new() };
-    let why = match (b.state.as_str(), &b.gate) {
-        ("CERTIFIED", _) => "certified, not cut".to_string(),
-        (_, Some(Gating::Running { since })) => format!("gate running {}, past SPIRA_GATE_TIMEOUT {}", dur(now.saturating_sub(*since)), dur(cfg.gate_timeout_s)),
-        (_, Some(Gating::Queued)) => "queued, a gate slot free".to_string(),
-        (_, Some(Gating::BackingOff { until })) => format!("gate backed off until {}", iso8601(*until)),
-        _ => "no gate queued or running".to_string(),
+    let state_of = |id: &str| snap.beads.iter().find(|d| d.id == id).map(|d| dependency::prerequisite_state(&d.state, d.held));
+    let idle = dependency::blocker_of(&b.id, &snap.blocked, &state_of).filter(|(_, state)| !state.as_deref().is_some_and(|s| dependency::LIVE.contains(&s)));
+    let blocked = idle.map(|(dep, state)| dependency::blocked_by_text(&dep, state.as_deref()));
+    let gate = match (b.state.as_str(), &b.gate) {
+        ("CERTIFIED", _) | (_, None) => None,
+        (_, Some(Gating::Running { since })) => Some(format!("gate running {}, past SPIRA_GATE_TIMEOUT {}", dur(now.saturating_sub(*since)), dur(cfg.gate_timeout_s))),
+        (_, Some(Gating::Queued)) => Some("queued, a gate slot free".to_string()),
+        (_, Some(Gating::BackingOff { until })) => Some(format!("gate backed off until {}", iso8601(*until))),
+    };
+    let why = match (gate, blocked) {
+        (Some(gate), Some(blocked)) => format!("{gate}; {blocked}"),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) if b.state == "CERTIFIED" => "certified, not cut".to_string(),
+        (None, None) => "no gate queued or running".to_string(),
     };
     format!("; oldest uncovered: {} {} {} ({why})", b.id, b.state, dur(now.saturating_sub(b.wait_start())))
 }
@@ -741,6 +786,7 @@ pub fn snapshot_of(
         owners: BTreeMap::new(),
         halt: None,
         landing_quiet_s: None,
+        blocked: BTreeMap::new(),
     })
 }
 
@@ -841,12 +887,11 @@ pub fn fill_prs(snap: &mut Snapshot, reads: &BTreeMap<String, PrRead>, waits: &B
     }
 }
 
-/// Sets `waits_on` on each CERTIFIED bead the batcher refused for an unlanded prerequisite;
-/// SUBMITTED beads stay judged by their gate.
+/// Sets `waits_on` on each SUBMITTED or CERTIFIED bead whose prerequisite in `blocked` is live.
 pub fn mark_blocked(snap: &mut Snapshot, blocked: &BTreeMap<String, String>) {
-    let states: BTreeMap<String, String> = snap.beads.iter().map(|b| (b.id.clone(), b.state.clone())).collect();
+    let states: BTreeMap<String, String> = snap.beads.iter().map(|b| (b.id.clone(), dependency::prerequisite_state(&b.state, b.held))).collect();
     let state_of = |id: &str| states.get(id).cloned();
-    for b in snap.beads.iter_mut().filter(|b| b.state == "CERTIFIED") {
+    for b in snap.beads.iter_mut().filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED")) {
         b.waits_on = dependency::live_blocker(&b.id, blocked, &state_of).map(|(dep, _)| dep);
     }
 }
@@ -900,6 +945,7 @@ pub fn observe(
     lc: &dyn Fn(&[&str]) -> Result<serde_json::Value, String>,
     ancestor: Ancestor,
     window_s: u64,
+    scheduler: Option<&str>,
 ) -> Snapshot {
     let releases = match release::machine::all(&run_dir.join("release")) {
         Ok(r) => r,
@@ -958,12 +1004,27 @@ pub fn observe(
         .extend(progress.map(|o| (DELIVERY_EDGE.to_string(), o)));
     snap.owners.extend(pace_owners(run_dir));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(spira_config::ticked::quiet_secs(run_dir, task), now))));
+    snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(task_quiet_s(scheduler, task, now), now))));
     snap
 }
 
+/// Seconds since `task` observed, by a `scheduler status` reply read at `now` (seconds); no reply
+/// is a task that has not.
+pub fn task_quiet_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u64> {
+    spira_config::ticked::quiet_secs(scheduler?, task, now.saturating_mul(1000))
+}
+
 fn log_line(now_ms: u64, line: &str) -> EffectSpec {
-    EffectSpec::keyed(LOG_APPEND, format!("{NAME}:log:{now_ms}:{:016x}", fnv1a(line)), pattern::inbox_line(now_ms, TAG, line), DEADLINE_MS)
+    EffectSpec::keyed(LOG_APPEND, format!("{NAME}:log:{now_ms}:{:016x}", fnv1a(line)), pattern::stamped(now_ms, TAG, line), DEADLINE_MS)
+}
+
+/// `line`, unless the last line written had the same `facts`.
+fn log_on_change(carry: &mut Carry, acts: &mut Vec<EffectSpec>, now_ms: u64, facts: &str, line: &str) {
+    let key = runtime::rows::digest(facts);
+    if carry.logged != key {
+        carry.logged = key;
+        acts.push(log_line(now_ms, line));
+    }
 }
 
 const LOG_TRIM_OVER: usize = 4_000;
@@ -990,10 +1051,6 @@ pub fn log_append(cfg: &Config, line: &str) -> Result<String, String> {
         std::fs::rename(&tmp, &path).map_err(err)?;
     }
     Ok(path.display().to_string())
-}
-
-fn say(now_ms: u64, line: &str) -> EffectSpec {
-    EffectSpec::keyed(INBOX_APPEND, format!("{NAME}:{now_ms}:{:016x}", fnv1a(line)), pattern::inbox_line(now_ms, TAG, line), DEADLINE_MS)
 }
 
 /// Each repo's cut owner under `<run_dir>/rounds-pace/<repo>/`; a repo with no `state` has none.
@@ -1045,7 +1102,22 @@ pub fn over(snap: &Snapshot, now: u64, cfg: &Config) -> BTreeSet<&'static str> {
     over_rows(snap, now, cfg).into_iter().map(|(row, _, _)| row).collect()
 }
 
+/// A scope's topic subject: `*` is `all`.
+fn subject(scope: &str) -> String {
+    if scope == ALL { "all".into() } else { scope.into() }
+}
+
+fn blind_condition(line: String) -> Standing {
+    Standing { id: "blind".into(), subject: subject(ALL), line }
+}
+
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
+    let (mut next, mut acts) = judge(carry, snap, now_ms, cfg);
+    acts.extend(watch_topics::stand(TAG, &mut next.published, &next.conditions, now_ms));
+    (next, acts)
+}
+
+fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
     let now = now_ms / 1000;
     let mut next = carry.clone();
     let mut acts = vec![];
@@ -1056,31 +1128,28 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     }
     next.halted.clear();
     if !snap.readable {
+        let orphaned = snap.maintenance.as_ref().filter(|m| !spira_world::freeze::owner_alive(m));
+        watch_topics::drop_orphans(&mut next.conditions, orphaned.map(|m| m.since));
         if let Some(m) = &snap.maintenance {
             if spira_world::freeze::owner_alive(m) {
-                acts.push(say(now_ms, &crate::watchers::maintenance_wait(m)));
-            } else if carry.orphan_paged != Some(m.since) {
-                acts.push(say(now_ms, &crate::watchers::maintenance_orphaned(m)));
-                next.orphan_paged = Some(m.since);
+                let line = crate::watchers::maintenance_wait(m);
+                log_on_change(&mut next, &mut acts, now_ms, &line, &line);
+            } else {
+                watch_topics::lead(&mut next.conditions, watch_topics::orphan(m.since, crate::watchers::maintenance_orphaned(m)));
             }
             return (next, acts);
         }
         if let Some(a) = &snap.activation {
             let line = crate::watchers::restart_wait(a, cfg.activation_bound_s, &snap.why);
-            acts.push(log_line(now_ms, &line));
-            acts.push(say(now_ms, &line));
+            log_on_change(&mut next, &mut acts, now_ms, &line, &line);
             return (next, acts);
         }
-        if !carry.blind {
-            acts.push(say(now_ms, &format!("P0 BLIND: the lifecycle control store cannot be read ({}), so no state's wait is being watched — this is not an all-clear", snap.why)));
-        }
-        let wait = format!("WAIT BLIND: {}", snap.why);
-        acts.push(log_line(now_ms, &wait));
-        acts.push(say(now_ms, &wait));
-        next.blind = true;
+        let page = format!("P0 BLIND: the lifecycle control store cannot be read ({}), so no state's wait is being watched — this is not an all-clear", snap.why);
+        watch_topics::lead(&mut next.conditions, blind_condition(page));
+        let line = format!("WAIT BLIND: {}", snap.why);
+        log_on_change(&mut next, &mut acts, now_ms, &line, &line);
         return (next, acts);
     }
-    next.blind = false;
     next.delivered = carry.delivered.iter().filter(|(_, at)| **at >= snap.horizon).map(|(r, at)| (r.clone(), *at)).collect();
     for (id, repo) in &carry.in_delivery {
         if !snap.beads.iter().any(|b| &b.id == id) {
@@ -1105,33 +1174,23 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     }
     let snap = &amended;
     let blind_asks = undated(snap);
-    for (id, text) in &blind_asks {
-        if !carry.undated.contains(*id) {
-            acts.push(say(now_ms, &format!("P0 BLIND: {text}")));
-        }
-    }
-    next.undated = blind_asks.keys().map(|id| id.to_string()).collect();
-    let table = table_line(snap, now, cfg);
-    acts.push(log_line(now_ms, &table));
     let rows = over_rows(snap, now, cfg);
-    next.over = rows.iter().map(|(row, _, _)| row.to_string()).collect();
-    let fresh: Vec<String> = rows.iter().filter(|(row, _, _)| !carry.over.contains(*row)).map(|(row, age, bound)| format!("OVER {row} {} (bound {}){}", dur(*age), dur(*bound), if *row == "SUBMITTED" { oldest_uncovered(snap, ALL, now, cfg) } else { String::new() })).collect();
-    if !fresh.is_empty() {
-        acts.push(say(now_ms, &format!("{} — {table}", fresh.join(", "))));
-    } else if carry.blind {
-        acts.push(say(now_ms, &table));
-    }
+    let over_line = |(row, age, bound): &(&str, u64, u64)| format!("OVER {row} {} (bound {}){}", dur(*age), dur(*bound), if *row == "SUBMITTED" { oldest_uncovered(snap, ALL, now, cfg) } else { String::new() });
     let found: Vec<Stall> = stalls(snap, now, cfg).into_iter().filter(|s| carry.stalled.contains(&s.key()) || cfg.bound(s.edge).is_none_or(|b| now.saturating_sub(carry.resumed_at) >= b)).collect();
     let keys: BTreeSet<String> = found.iter().map(Stall::key).collect();
-    for s in &found {
-        if !carry.stalled.contains(&s.key()) {
-            let scope = if s.scope == ALL { "all repos".to_string() } else { s.scope.clone() };
-            acts.push(say(now_ms, &format!("P0 STALL {} ({scope}): {}", s.edge, s.evidence)));
-        }
-    }
-    for k in carry.stalled.difference(&keys) {
-        acts.push(say(now_ms, &format!("STALL CLEARED {k}")));
-    }
+    next.events = newest_events(&carry.events, snap);
+    let over_names: Vec<&str> = rows.iter().map(|r| r.0).collect();
+    let facts = table_facts(snap, &next.events, &over_names, &keys);
+    log_on_change(&mut next, &mut acts, now_ms, &facts, &table_line(snap, now, cfg));
+    let stall_line = |s: &Stall| {
+        let scope = if s.scope == ALL { "all repos" } else { &s.scope };
+        format!("P0 STALL {} ({scope}): {}", s.edge, s.evidence)
+    };
+    let repo_of = |id: &str| snap.beads.iter().find(|b| b.id == id).map_or_else(String::new, |b| b.repo.clone());
+    let mut standing: Vec<Standing> = blind_asks.iter().map(|(id, text)| Standing { id: format!("ask/{id}"), subject: repo_of(id), line: format!("P0 BLIND: {text}") }).collect();
+    standing.extend(rows.iter().map(|r| Standing { id: format!("over/{}", r.0), subject: subject(ALL), line: over_line(r) }));
+    standing.extend(found.iter().map(|s| Standing { id: format!("stall/{}", s.key()), subject: subject(&s.scope), line: stall_line(s) }));
+    next.conditions = watch_topics::keep(&carry.conditions, standing);
     next.stalled = keys;
     (next, acts)
 }
@@ -1158,7 +1217,7 @@ impl WatchTransitions {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind"), runtime::rows::Part::Field("orphan_paged"), runtime::rows::Part::Field("stalled"), runtime::rows::Part::Map { name: "in_delivery", drop: &[] }, runtime::rows::Part::Map { name: "delivered", drop: &[] }, runtime::rows::Part::Map { name: "unexplained", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Field("over"), runtime::rows::Part::Field("undated")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("stalled"), runtime::rows::Part::Map { name: "in_delivery", drop: &[] }, runtime::rows::Part::Map { name: "delivered", drop: &[] }, runtime::rows::Part::Map { name: "unexplained", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }, runtime::rows::Part::Field("logged"), runtime::rows::Part::Map { name: "events", drop: &[] }];
 
 impl Handler for WatchTransitions {
     fn interests(&self) -> &[EventKindTag] {
@@ -1180,8 +1239,18 @@ impl Handler for WatchTransitions {
             }
         };
         if ev.kind.tag == TICK {
-            let input = serde_json::json!({ "now": ev.at / 1000, "window_s": cfg.window_s(), "certify_par": cfg.certify_par, "releases": cfg.releases, "release_repo": cfg.release_repo }).to_string();
+            let input = serde_json::json!({ "now": ev.at / 1000, "window_s": cfg.window_s(), "certify_par": cfg.certify_par, "releases": cfg.releases, "release_repo": cfg.release_repo });
+            let input = watch_topics::asked_with(input, TAG, &carried::<Carry>(view, &ev.stream, STATE).published);
             return pattern::tick(ev, OBSERVE, input, DEADLINE_MS, ev.at + cfg.period_ms());
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).published) {
+            return vec![Command::Effect(again)];
+        }
+        let unwritten = matches!(ev.kind.tag.as_str(), EFFECT_FAILED | EFFECT_TIMED_OUT) && answered_effect(view, ev).as_deref() == Some(LOG_APPEND);
+        if unwritten {
+            let carry = carried::<Carry>(view, &ev.stream, STATE);
+            let next = Carry { logged: String::new(), ..carry.clone() };
+            return pattern::commands(STATE, &carry, &next, vec![]);
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
@@ -1198,7 +1267,9 @@ impl Handler for WatchTransitions {
             EFFECT_TIMED_OUT => blind_with("the observe timed out"),
             _ => return vec![],
         };
-        mark_blocked(&mut snap, &dependency::batcher_blocks(view));
+        snap.blocked.extend(dependency::batcher_blocks(view));
+        let blocked = snap.blocked.clone();
+        mark_blocked(&mut snap, &blocked);
         let landing = crate::tasks::a::kit::carry::<crate::tasks::a::landing::Carry>(&crate::tasks::a::landing::SHAPE, view);
         fill_prs(&mut snap, &landing.prs, &landing.waits);
         let carry = carried::<Carry>(view, &ev.stream, STATE);

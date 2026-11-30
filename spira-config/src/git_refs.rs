@@ -140,6 +140,17 @@ pub fn head_sha(repo: &Path) -> Option<String> {
     }
 }
 
+/// The branch checked out at `repo`, or `HEAD` when detached; `None` when the files do not say.
+pub fn head_branch(repo: &Path) -> Option<String> {
+    let head = fs::read_to_string(git_dirs(repo)?.0.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => Some(branch.to_string()),
+        None if is_sha(head) => Some("HEAD".into()),
+        None => None,
+    }
+}
+
 /// The commit a ref names when the ref files say so outright; `None` when git must be asked.
 pub fn sha_of(repo: &Path, name: &str) -> Option<String> {
     match read_ref_in(repo, name) {
@@ -148,16 +159,28 @@ pub fn sha_of(repo: &Path, name: &str) -> Option<String> {
     }
 }
 
-/// The `[remote "…"]` names in the common dir's `config`; `None` when the file cannot be read or
-/// pulls in another by `include`, which this does not follow: git answers then.
+/// The `[remote "…"]` names in the common dir's `config` and, under `extensions.worktreeConfig`,
+/// in this checkout's own `config.worktree` (which may be missing); `None` when either cannot be
+/// read or pulls in another by `include`, which this does not follow: git answers then.
 pub fn remotes(repo: &Path) -> Option<Vec<String>> {
-    let (_, common) = git_dirs(repo)?;
-    let text = fs::read_to_string(common.join("config")).ok()?;
-    if text.to_ascii_lowercase().contains("worktreeconfig") {
-        return None;
+    let (gitdir, common) = git_dirs(repo)?;
+    let shared = fs::read_to_string(common.join("config")).ok()?;
+    let mut names = remote_sections(&shared)?;
+    if shared.to_ascii_lowercase().contains("worktreeconfig") {
+        match fs::read_to_string(gitdir.join("config.worktree")) {
+            Ok(own) => names.extend(remote_sections(&own)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
     }
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
+fn remote_sections(config: &str) -> Option<Vec<String>> {
     let mut names = vec![];
-    for line in text.lines().map(str::trim).filter(|l| l.starts_with('[')) {
+    for line in config.lines().map(str::trim).filter(|l| l.starts_with('[')) {
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("[include") || lower.starts_with("[remote.") {
             return None;
@@ -171,8 +194,6 @@ pub fn remotes(repo: &Path) -> Option<Vec<String>> {
             names.push(line[start..end].to_string());
         }
     }
-    names.sort();
-    names.dedup();
     Some(names)
 }
 
@@ -207,40 +228,62 @@ pub fn remote_url(repo: &Path, remote: &str) -> Option<String> {
     url.filter(|u| !u.is_empty())
 }
 
-/// A digest of every ref the checkout has: `packed-refs`, each loose ref's path and content, and
-/// `HEAD`. It moves when any ref does; `None` when any of them cannot be read.
+/// Seconds a write stays recent: two writes inside one coarse kernel timestamp leave the same mtime.
+const RACY_SECS: u64 = 2;
+
+/// A digest of every ref the checkout has: the metadata of `packed-refs`, `HEAD` and each directory
+/// under `refs/`, and each entry's name. What changed within [`RACY_SECS`] is also read, so an
+/// untouched checkout costs no read of a ref file. It moves when git moves any ref, and may move
+/// once more as a recent write settles; `None` when what must be read cannot be.
 pub fn refs_digest(repo: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::MetadataExt;
+    let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(RACY_SECS);
     let (gitdir, common) = git_dirs(repo)?;
-    if !common.join("refs").is_dir() {
-        return None;
-    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    fn content(file: &Path, h: &mut impl Hasher) -> Option<()> {
+        match fs::read(file) {
+            Ok(b) => b.hash(h),
+            Err(e) if e.kind() == NotFound => 0u8.hash(h),
+            Err(_) => return None,
+        }
+        Some(())
+    }
     for file in [common.join("packed-refs"), gitdir.join("HEAD")] {
-        match fs::read(&file) {
-            Ok(b) => b.hash(&mut h),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0u8.hash(&mut h),
+        match fs::metadata(&file) {
+            // git replaces both by rename, so the inode moves even when length and mtime do not.
+            Ok(m) => {
+                (m.ino(), m.len(), m.mtime(), m.mtime_nsec()).hash(&mut h);
+                if m.modified().ok()? > settled {
+                    content(&file, &mut h)?;
+                }
+            }
+            Err(e) if e.kind() == NotFound => 0u8.hash(&mut h),
             Err(_) => return None,
         }
     }
-    fn loose(dir: &Path, h: &mut impl Hasher) -> Option<()> {
+    fn loose(root: &Path, dir: &Path, settled: std::time::SystemTime, h: &mut std::collections::hash_map::DefaultHasher) -> Option<()> {
+        // Stat before listing: a write landing in between moves the next digest.
+        let m = fs::metadata(dir).ok()?;
+        (dir.strip_prefix(root).ok()?, m.mtime(), m.mtime_nsec()).hash(h);
+        let recent = m.modified().ok()? > settled;
         let mut entries: Vec<_> = fs::read_dir(dir).ok()?.collect::<Result<_, _>>().ok()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             e.file_name().hash(h);
-            if e.path().is_dir() {
-                loose(&e.path(), h)?;
-            } else {
-                match fs::read(e.path()) {
-                    Ok(b) => b.hash(h),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => return None,
-                }
+            let kind = e.file_type().ok()?;
+            if kind.is_dir() || (kind.is_symlink() && e.path().is_dir()) {
+                loose(root, &e.path(), settled, h)?;
+            } else if recent || kind.is_symlink() {
+                // A symlink's target can change without touching this directory.
+                content(&e.path(), h)?;
             }
         }
         Some(())
     }
-    loose(&common.join("refs"), &mut h)?;
+    let refs = common.join("refs");
+    loose(&refs, &refs, settled, &mut h)?;
     Some(h.finish())
 }
 
@@ -281,7 +324,8 @@ pub fn worktree_digest(repo: &Path) -> Option<u64> {
 /// The commit both refs name when the ref files say they name the same one: nothing separates
 /// them, so there is nothing to fetch against or measure.
 pub fn same_tip(repo: &Path, a: &str, b: &str) -> Option<String> {
-    let (a, b) = (sha_of(repo, a)?, sha_of(repo, b)?);
+    let tip = |name: &str| if name == "HEAD" { head_sha(repo) } else { sha_of(repo, name) };
+    let (a, b) = (tip(a)?, tip(b)?);
     (a == b).then_some(a)
 }
 
@@ -493,7 +537,41 @@ mod tests {
         fs::write(git.join("config"), "[remote \"origin\"]\n[include]\n\tpath = more\n").unwrap();
         assert_eq!(remotes(d.path()), None);
         fs::write(git.join("config"), "[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n").unwrap();
-        assert_eq!(remotes(d.path()), None, "a per-worktree config holds remotes this does not read");
+        assert_eq!(remotes(d.path()), Some(vec!["origin".to_string()]));
+    }
+
+    #[test_id(tx1vbow)]
+    #[test]
+    fn a_per_worktree_config_adds_its_remotes_to_the_shared_ones_only_under_the_extension() {
+        let d = testkit::TempDir::new("refs-remotes-worktree");
+        let git = d.join("main/.git");
+        fs::create_dir_all(&git).unwrap();
+        let main = d.join("main");
+        let names = |n: &[&str]| Some(n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let extended = "[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n";
+        fs::write(git.join("config"), extended).unwrap();
+        fs::write(git.join("config.worktree"), "[core]\n\thooksPath = x\n").unwrap();
+        assert_eq!(remotes(&main), names(&["origin"]));
+        fs::write(git.join("config.worktree"), "[remote \"wt\"]\n[remote \"origin\"]\n[remote \"a\"]\n").unwrap();
+        assert_eq!(remotes(&main), names(&["a", "origin", "wt"]));
+        fs::write(git.join("config.worktree"), "[include]\n\tpath = more\n").unwrap();
+        assert_eq!(remotes(&main), None);
+
+        let wt_git = git.join("worktrees/w");
+        fs::create_dir_all(&wt_git).unwrap();
+        fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+        fs::create_dir_all(d.join("wt")).unwrap();
+        fs::write(d.join("wt/.git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+        fs::write(wt_git.join("config.worktree"), "[remote \"linked\"]\n").unwrap();
+        assert_eq!(remotes(&d.join("wt")), names(&["linked", "origin"]), "a linked worktree reads its own config.worktree");
+
+        fs::write(git.join("config"), "[remote \"origin\"]\n").unwrap();
+        assert_eq!(remotes(&main), names(&["origin"]), "without the extension config.worktree is not read");
+
+        fs::write(git.join("config"), extended).unwrap();
+        fs::remove_file(git.join("config.worktree")).unwrap();
+        fs::create_dir(git.join("config.worktree")).unwrap();
+        assert_eq!(remotes(&main), None, "a config.worktree that cannot be read is git's to answer");
     }
 
     #[test_id(t6qv35m)]
@@ -583,6 +661,119 @@ mod tests {
         fs::write(git.join("HEAD"), "ref: refs/heads/other\n").unwrap();
         assert_ne!(at(), packed, "HEAD");
         assert_eq!(refs_digest(&d.join("absent")), None);
+    }
+
+    fn set_mtime(path: &Path, to: std::time::SystemTime) {
+        fs::File::open(path).unwrap().set_times(fs::FileTimes::new().set_modified(to)).unwrap();
+    }
+
+    fn mtime(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn age(path: &Path, to: std::time::SystemTime) {
+        if path.is_dir() {
+            for e in fs::read_dir(path).unwrap() {
+                age(&e.unwrap().path(), to);
+            }
+        }
+        set_mtime(path, to);
+    }
+
+    fn aged_refs(name: &str) -> (testkit::TempDir, PathBuf) {
+        let d = testkit::TempDir::new(name);
+        let git = d.join(".git");
+        fs::create_dir_all(git.join("refs/heads")).unwrap();
+        fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(git.join("packed-refs"), format!("{} refs/heads/x\n", sha('9'))).unwrap();
+        fs::write(git.join("refs/heads/main"), format!("{}\n", sha('1'))).unwrap();
+        fs::write(git.join("refs/remotes/origin/main"), format!("{}\n", sha('2'))).unwrap();
+        age(&git, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        (d, git)
+    }
+
+    /// As git writes a ref: the lock file, renamed onto it.
+    fn update_ref(file: &Path, to: char) {
+        let lock = file.with_extension("lock");
+        fs::write(&lock, format!("{}\n", sha(to))).unwrap();
+        fs::rename(lock, file).unwrap();
+    }
+
+    #[test_id(t9z5ep2)]
+    #[test]
+    fn the_refs_digest_reads_no_file_that_has_not_been_touched_lately() {
+        let (d, git) = aged_refs("refs-digest-unread");
+        let base = refs_digest(d.path()).unwrap();
+        let overwrite_unseen = |file: &Path, content: String| {
+            let dir = file.parent().unwrap();
+            let (file_was, dir_was) = (mtime(file), mtime(dir));
+            fs::write(file, content).unwrap();
+            set_mtime(file, file_was);
+            set_mtime(dir, dir_was);
+        };
+        overwrite_unseen(&git.join("refs/remotes/origin/main"), format!("{}\n", sha('3')));
+        assert_eq!(refs_digest(d.path()), Some(base), "a loose ref file was read");
+        overwrite_unseen(&git.join("packed-refs"), format!("{} refs/heads/x\n", sha('4')));
+        assert_eq!(refs_digest(d.path()), Some(base), "packed-refs was read");
+        overwrite_unseen(&git.join("HEAD"), "ref: refs/heads/mein\n".into());
+        assert_eq!(refs_digest(d.path()), Some(base), "HEAD was read");
+    }
+
+    #[test_id(ty9wznw)]
+    #[test]
+    fn the_refs_digest_moves_when_git_updates_or_deletes_a_ref_even_within_one_timestamp() {
+        let (d, git) = aged_refs("refs-digest-git");
+        let at = || refs_digest(d.path()).unwrap();
+        let file = git.join("refs/remotes/origin/main");
+        let dir = file.parent().unwrap();
+        let base = at();
+        assert_eq!(at(), base);
+        update_ref(&file, '3');
+        let once = at();
+        assert_ne!(once, base, "an update by rename");
+        let stamp = mtime(dir);
+        update_ref(&file, '4');
+        set_mtime(dir, stamp);
+        assert_ne!(at(), once, "a second update under the same directory timestamp");
+
+        age(&git, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        let settled = at();
+        fs::remove_file(git.join("refs/heads/main")).unwrap();
+        assert_ne!(at(), settled, "a deleted ref");
+    }
+
+    #[test_id(taa7eve)]
+    #[test]
+    fn a_recent_packed_refs_or_head_is_told_apart_by_its_content() {
+        let (d, git) = aged_refs("refs-digest-recent-files");
+        for name in ["packed-refs", "HEAD"] {
+            let file = git.join(name);
+            fs::write(&file, "aaaa").unwrap();
+            let (first, stamp) = (refs_digest(d.path()).unwrap(), mtime(&file));
+            fs::write(&file, "bbbb").unwrap();
+            set_mtime(&file, stamp);
+            assert_ne!(refs_digest(d.path()), Some(first), "{name}");
+        }
+    }
+
+    #[test_id(t51jebj)]
+    #[test]
+    fn a_symlink_under_refs_is_followed_since_its_target_moves_without_its_directory() {
+        let (d, git) = aged_refs("refs-digest-symlink");
+        let (file, dir) = (d.join("outside-ref"), d.join("outside-dir"));
+        fs::write(&file, format!("{}\n", sha('1'))).unwrap();
+        fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&file, git.join("refs/heads/linked")).unwrap();
+        std::os::unix::fs::symlink(&dir, git.join("refs/linked-dir")).unwrap();
+        age(&git.join("refs/heads"), std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        let at = || refs_digest(d.path()).unwrap();
+        let base = at();
+        fs::write(&file, format!("{}\n", sha('2'))).unwrap();
+        let moved = at();
+        assert_ne!(moved, base, "a linked ref file");
+        fs::write(dir.join("new"), format!("{}\n", sha('3'))).unwrap();
+        assert_ne!(at(), moved, "a linked directory");
     }
 
     #[test_id(t76b1f4)]

@@ -7,7 +7,6 @@ use runtime::usage::whole_disk;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-
 /// `capped` is space-separated mount points or `MAJ:MIN` ids; `sysfs` is the bdi directory.
 pub fn bdi_drift(capped: &str, max_ratio: &str, sysfs: &Path) -> Probe {
     bdi_drift_with(capped, max_ratio, sysfs, Path::new(system_paths::SYS))

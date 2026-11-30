@@ -95,21 +95,16 @@ pub fn execstart_target_ok(text: &str) -> Result<(), String> {
 /// `None`. spira-env is repointed under an unchanged unit text, and activation judges only
 /// programs under the releases root.
 pub fn program_outlived(text: &str, env_bin: &Path, exe: Option<&Path>) -> Option<String> {
-    let line = release::units::exec_lines(text).into_iter().find(|l| l.starts_with("ExecStart="))?;
-    let prog = Path::new(line["ExecStart=".len()..].trim_start_matches(['-', '@', '+', '!', ':']).split_whitespace().next()?);
+    let prog = release::units::exec_start_program(text)?;
+    let prog = Path::new(&prog);
     if !prog.starts_with(env_bin) {
         return None;
     }
-    let (have, want) = match (fs::read(exe?), fs::read(prog)) {
-        (Ok(have), Ok(want)) => (have, want),
-        _ => return Some(format!("cannot compare its running executable with {}", prog.display())),
-    };
-    // A script's process runs its interpreter, so its bytes never match the script's.
-    if want.starts_with(b"#!") {
-        return None;
-    }
-    (have != want).then(|| format!("its running process's executable is not {}", prog.display()))
+    release::units::outlived(exe?, prog)
 }
+
+/// The same-user store service.
+const STORE_SERVICE: &str = "lc-serve.service";
 
 /// The manifest rows rendered from [`watchdog_files`] rather than from a template file.
 const WATCHDOG_ROWS: [&str; 2] = ["spira-watchdog.service", "spira-watchdog.timer"];
@@ -323,6 +318,13 @@ pub fn run(ctx: &Ctx) -> Report {
         let action = decide(State { changed: changed || outlived.is_some(), masked: false, suspended, disabled, halted: ctx.world_halted, active: active_all[u] });
         // A deferred unit someone started by hand reads unchanged and active, and is still not enabled.
         let action = if was_deferred && action == Action::Skip { Action::EnableNow } else { action };
+        let action = match absent_store(ctx.host, u) {
+            Some(path) if action == Action::EnableNow => {
+                println!("install: {u} enabled, not started — no control store at {path} yet (phase 4.5 starts it)");
+                Action::Enable
+            }
+            _ => action,
+        };
         if let (Action::Restart, Some(reason)) = (action, &outlived) {
             println!("restarted {u}: {reason}");
         }
@@ -340,6 +342,12 @@ pub fn run(ctx: &Ctx) -> Report {
     }
 
     r
+}
+
+/// The control store `unit` cannot start without, while it does not exist.
+fn absent_store<'a>(host: &'a HostValues, unit: &str) -> Option<&'a str> {
+    let path = host.lc_store_path.as_str();
+    (unit == STORE_SERVICE && !path.is_empty() && !Path::new(path).exists()).then_some(path)
 }
 
 /// `Err` when systemd refused to enable the unit.
@@ -685,6 +693,13 @@ pub fn split_not_active(not_active: &[String], in_testenv: bool, instance: &str)
     NotActiveSplit { warn_only: watchers, fatal: other }
 }
 
+/// A metrics unit reads ready only after podman has pulled its image and started the container,
+/// bounded by its own `TimeoutStartSec`. A crash loop reads `auto-restart`, never `start`.
+pub fn still_starting(systemctl: &dyn Systemctl, units: &[String], instance: &str) -> Vec<String> {
+    let pulls: Vec<String> = ["vm", "logs", "collector", "grafana"].iter().map(|part| inst_name(&format!("spira-metrics-{part}.service"), instance)).collect();
+    units.iter().filter(|u| pulls.contains(u) && systemctl.sub_state(u) == "start").cloned().collect()
+}
+
 #[allow(dead_code)]
 fn _unused(_: &BTreeMap<String, String>) {}
 
@@ -779,7 +794,7 @@ mod tests {
     use std::fs;
 
     fn host() -> HostValues {
-        HostValues { toml: "h/cfg.toml".into(), home: "h".into(), repo: "h".into(), run: "run".into(), db: "db".into(), cockpit: "h/cockpit".into(), dolt_data: "".into(), dolt: "usr/bin/dolt".into(), prod: "".into(), instance: "prod".into(), snap_stale_s: "600".into(), watchtower_start_timeout_s: "360".into(), path_tail: "".into(), env_bin: "h/.local/lib/spira-env/bin".into(), sccache_dav_addr: "".into(), sccache_dav_root: "run/sccache-dav".into(), repo_map: "".into(), lc_password_file: "h/lc.credential".into(), watchdog_every_s: "60".into(), unit_user: String::new(), broker_socket: "run/broker.sock".into() }
+        HostValues { toml: "h/cfg.toml".into(), home: "h".into(), repo: "h".into(), run: "run".into(), db: "db".into(), cockpit: "h/cockpit".into(), dolt_data: "".into(), dolt: "usr/bin/dolt".into(), prod: "".into(), instance: "prod".into(), snap_stale_s: "600".into(), watchtower_start_timeout_s: "360".into(), path_tail: "".into(), env_bin: "h/.local/lib/spira-env/bin".into(), sccache_dav_addr: "".into(), sccache_dav_root: "run/sccache-dav".into(), repo_map: "".into(), lc_password_file: "h/lc.credential".into(), lc_store_path: String::new(), watchdog_every_s: "60".into(), unit_user: String::new(), broker_socket: "run/broker.sock".into() }
     }
 
     #[test_id(ts0atet)]
@@ -967,6 +982,37 @@ mod tests {
             assert!(enabled.contains(&timer), "{p}: install enabled its timer; enabled: {enabled:?}");
             assert!(!enabled.contains(&service), "{p}: but not the service behind it; enabled: {enabled:?}");
         }
+    }
+
+    /// An install of lc-serve onto an empty unit directory, its control store at `store`.
+    fn lc_serve_installed_over(store: &Path) -> (FakeSystemctl, Report) {
+        let td = tempdir();
+        let (unit_dir, tmpl_dir) = (td.join("units"), td.join("templates"));
+        fs::create_dir_all(&unit_dir).unwrap();
+        fs::create_dir_all(&tmpl_dir).unwrap();
+        fs::write(tmpl_dir.join("lc-serve.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
+        let manifest = crate::manifest::Manifest { units: vec![crate::manifest::Template { name: "lc-serve.service".into(), enable: true }], ..Default::default() };
+        let h = HostValues { lc_store_path: store.display().to_string(), ..host() };
+        let (sc, no_suspend) = (FakeSystemctl::default(), |_: &str| false);
+        let r = run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false });
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        (sc, r)
+    }
+
+    #[test_id(tj5yqvo)]
+    #[test]
+    fn lc_serve_is_enabled_but_not_started_until_its_control_store_exists() {
+        let td = tempdir();
+        let store = td.join("lc-control.db");
+        let (sc, r) = lc_serve_installed_over(&store);
+        assert!(sc.enabled_now.borrow().is_empty(), "started with no store: {:?}", sc.enabled_now.borrow());
+        assert_eq!(sc.is_enabled("lc-serve.service").as_deref(), Some("enabled"));
+        assert_eq!(r.enabled_actions, [("lc-serve.service".to_string(), Action::Enable)]);
+
+        fs::write(&store, "").unwrap();
+        let (sc, r) = lc_serve_installed_over(&store);
+        assert_eq!(*sc.enabled_now.borrow(), ["lc-serve.service"]);
+        assert_eq!(r.enabled_actions, [("lc-serve.service".to_string(), Action::EnableNow)]);
     }
 
     #[test_id(t8bouvq)]
@@ -1190,7 +1236,7 @@ mod tests {
         assert_eq!(
             watchdog_files(watchdog::render::Platform::Systemd, &h).unwrap(),
             vec![
-                ("spira-watchdog-prod.service".to_string(), format!("[Unit]\nDescription=spira-watchdog-prod — one pass: restart and page when the scheduler is wedged or absent\n\n[Service]\nType=oneshot\nKillMode=process\n{env}ExecStart=rel/current/bin/spira-watchdog pass\nTimeoutStartSec=60\n")),
+                ("spira-watchdog-prod.service".to_string(), format!("[Unit]\nDescription=spira-watchdog-prod — one pass: restart and page when the scheduler is wedged or absent\n\n[Service]\nType=oneshot\n{env}ExecStart=rel/current/bin/spira-watchdog pass\nTimeoutStartSec=60\n")),
                 ("spira-watchdog-prod.timer".to_string(), "[Unit]\nDescription=spira-watchdog-prod timer\n\n[Timer]\nOnBootSec=60s\nOnUnitActiveSec=60s\nAccuracySec=1s\nUnit=spira-watchdog-prod.service\n\n[Install]\nWantedBy=timers.target\n".to_string()),
             ]
         );
@@ -1485,5 +1531,21 @@ mod tests {
     fn with_nothing_not_active_both_lists_are_empty() {
         let split = split_not_active(&[], true, "t");
         assert!(split.warn_only.is_empty() && split.fatal.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod still_starting_tests {
+    use super::*;
+
+    #[test_id(t60sggq)]
+    #[test]
+    fn only_a_metrics_unit_whose_start_is_still_running_is_excused_from_reading_active() {
+        let sc = crate::systemctl::FakeSystemctl::default();
+        let units: Vec<String> = ["spira-metrics-vm-prod.service", "spira-metrics-logs-prod.service", "spira-loom-prod.service"].map(String::from).to_vec();
+        for (u, sub) in units.iter().zip(["start", "auto-restart", "start"]) {
+            sc.sub_states.borrow_mut().insert(u.clone(), sub.into());
+        }
+        assert_eq!(still_starting(&sc, &units, "prod"), vec![units[0].clone()]);
     }
 }

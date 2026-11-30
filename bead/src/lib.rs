@@ -134,11 +134,14 @@ fn depends_raw(body: &str) -> Option<&str> {
     body.lines().find_map(|l| l.strip_prefix("Depends:"))
 }
 
+fn is_bead_token(t: &str) -> bool {
+    t.strip_prefix("sp-").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
+}
+
 fn is_depends_token(t: &str) -> bool {
     let lower = t.to_ascii_lowercase();
     let draft = lower.strip_prefix("draft ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let id = t.strip_prefix("sp-").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'));
-    lower == "none" || draft || id
+    lower == "none" || draft || is_bead_token(t)
 }
 
 /// The first token of a body's `Depends:` line that is not a bead id, `draft N` or `none`.
@@ -147,27 +150,67 @@ pub fn depends_prose(body: &str) -> Option<String> {
 }
 
 const DRAFT_HEADING: &str = "### Draft:";
+const AMEND_HEADING: &str = "### Amend ";
 
-/// The last (title, body) of each trimmed draft title in `notes`, in order of those last
-/// occurrences. A heading counts only at the start of a line.
-fn last_drafts(notes: &str) -> Vec<(String, String)> {
+/// A `### Draft: <title>` or `### Amend <survivor-id>: <title>` line.
+struct Heading {
+    survivor: Option<String>,
+    title: String,
+}
+
+fn heading(line: &str) -> Option<Heading> {
+    if let Some(title) = line.strip_prefix(DRAFT_HEADING) {
+        return Some(Heading { survivor: None, title: title.trim().to_string() });
+    }
+    let (id, title) = line.strip_prefix(AMEND_HEADING)?.split_once(':')?;
+    // A draft may carry its own `### Amend …:` subsection, so only an id makes a heading.
+    is_bead_token(id).then(|| Heading { survivor: Some(id.to_string()), title: title.trim().to_string() })
+}
+
+/// `text` line by line: where each line ends, the line as written, and its heading when it is
+/// one. The one heading search, so the readers of a request's notes cannot disagree about it.
+fn heading_lines(text: &str) -> impl Iterator<Item = (usize, &str, Option<Heading>)> {
+    let mut end = 0;
+    text.split_inclusive('\n').map(move |line| {
+        end += line.len();
+        (end, line, heading(line.trim_end()))
+    })
+}
+
+/// Each draft or amendment heading of `title`, in order: an amendment's survivor, and where its
+/// text starts, `None` without the blank line after the heading.
+fn headed<'a>(notes: &'a str, title: &'a str) -> impl Iterator<Item = (Option<String>, Option<usize>)> + 'a {
+    heading_lines(notes).filter_map(move |(end, _, h)| {
+        let h = h.filter(|h| h.title == title.trim())?;
+        Some((h.survivor, notes[end..].starts_with('\n').then_some(end + 1)))
+    })
+}
+
+/// The last (heading, body) of each trimmed title in `notes`, drafts and amendments together, in
+/// order of those last occurrences. A heading counts only at the start of a line.
+fn last_headed(notes: &str) -> Vec<(Heading, String)> {
     let notes = notes.replace("\r\n", "\n");
-    let mut drafts: Vec<(String, String)> = Vec::new();
-    for line in notes.split_inclusive('\n') {
-        if let Some(title) = line.strip_prefix(DRAFT_HEADING) {
-            drafts.push((title.trim().to_string(), String::new()));
-        } else if let Some((_, body)) = drafts.last_mut() {
+    let mut headed: Vec<(Heading, String)> = Vec::new();
+    for (_, line, found) in heading_lines(&notes) {
+        if let Some(h) = found {
+            headed.push((h, String::new()));
+        } else if let Some((_, body)) = headed.last_mut() {
             body.push_str(line);
         }
     }
-    let mut last: Vec<(String, String)> = Vec::new();
-    for (title, body) in drafts.into_iter().rev() {
-        if !last.iter().any(|(t, _)| *t == title) {
-            last.push((title, body));
+    let mut last: Vec<(Heading, String)> = Vec::new();
+    for (h, body) in headed.into_iter().rev() {
+        if !last.iter().any(|(l, _)| l.title == h.title) {
+            last.push((h, body));
         }
     }
     last.reverse();
     last
+}
+
+/// The (title, body) of each title whose last heading is a draft's.
+fn last_drafts(notes: &str) -> Vec<(String, String)> {
+    last_headed(notes).into_iter().filter(|(h, _)| h.survivor.is_none()).map(|(h, body)| (h.title, body)).collect()
 }
 
 /// One line per draft title whose last `### Draft:` note has a `Depends:` line carrying a token
@@ -379,7 +422,7 @@ pub fn parent_is_rule(cmdline: &[u8]) -> bool {
     matches!(argv0.rsplit(|b| *b == b'/').next(), Some(b"rule") | Some(b"rule.sh"))
 }
 
-/// `Ok` when `notes` holds `### Draft: <title>`, a blank line, then `body` trimmed and verbatim
+/// `Ok` when `notes` holds a draft heading for `title`, a blank line, then `body` trimmed and verbatim
 /// (ending the note, or followed by an `Open:` line, another draft, or a harness note),
 /// on a request labelled `skuld_label`; else the refusal text.
 pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, labels: &[String], notes: &str) -> Result<(), String> {
@@ -392,22 +435,68 @@ pub fn skuld_drafted(title: &str, body: &str, skuld_label: &str, request: &str, 
     if !labels.iter().any(|l| l == skuld_label) {
         return Err(format!("{request} is not a Skuld request (no `{skuld_label}` label); {how}"));
     }
-    let wanted = format!("### Draft: {}\n\n{body}", title.trim());
+    let title = title.trim();
     let notes = notes.replace("\r\n", "\n");
-    let held = notes.match_indices(&wanted).any(|(at, m)| {
-        let rest = notes[at + m.len()..].trim_start();
-        rest.is_empty() || rest.starts_with("Open:") || rest.starts_with("### Draft:") || is_harness_note(rest)
+    let drafts: Vec<Option<usize>> = headed(&notes, title).filter(|(survivor, _)| survivor.is_none()).map(|(_, start)| start).collect();
+    let after: Vec<&str> = drafts.iter().flatten().filter_map(|&at| notes[at..].strip_prefix(body)).collect();
+    let held = after.iter().any(|rest| {
+        let rest = rest.trim_start();
+        rest.is_empty() || rest.starts_with("Open:") || rest.starts_with(DRAFT_HEADING) || rest.lines().next().and_then(heading).is_some() || is_harness_note(rest)
     });
     if held {
-        Ok(())
-    } else if let Some(line) = notes.match_indices(&wanted).find_map(|(at, m)| {
-        let rest = &notes[at + m.len()..];
-        rest.starts_with('\n').then(|| rest.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)).flatten()
-    }) {
-        Err(format!("a `### Draft: {}` note on {request} holds this body, but the note continues with `{line}`; ask Skuld to resend the whole draft; {how}", title.trim()))
-    } else {
-        Err(format!("no `### Draft: {}` note on {request} holds this body verbatim; {how}", title.trim()))
+        return Ok(());
     }
+    let parts = |at: usize| {
+        let rest = &notes[at..];
+        let shared = rest.bytes().zip(body.bytes()).take_while(|(a, b)| a == b).count();
+        parting(rest[..note_end(rest, true, shared).0].trim(), body)
+    };
+    let continued = drafts.iter().flatten().find_map(|&at| {
+        let rest = notes[at..].strip_prefix(body)?.strip_prefix('\n')?;
+        Some((at, rest.lines().map(str::trim).find(|l| !l.is_empty())?))
+    });
+    if let Some((at, line)) = continued {
+        return Err(format!("a `### Draft: {title}` note on {request} holds this body, but the note continues with `{line}` ({}); ask Skuld to resend the whole draft; {how}", parts(at)));
+    }
+    Err(match drafts.iter().rev().find_map(|start| *start) {
+        Some(at) => format!("no `### Draft: {title}` note on {request} holds this body verbatim: {}; {how}", parts(at)),
+        None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", titles_held(&notes)),
+        None => format!("no `### Draft: {title}` note on {request}; {}; {how}", titles_held(&notes)),
+    })
+}
+
+/// How a held draft and a filed body that do not match differ: both lengths in bytes, then the
+/// first line where they part, or where each ends when one is a prefix of the other.
+fn parting(held: &str, filed: &str) -> String {
+    let lengths = format!("the held body is {} bytes, the filed body {} bytes", held.len(), filed.len());
+    if held == filed {
+        return format!("{lengths}; they differ only in the blank space around them");
+    }
+    if held.starts_with(filed) || filed.starts_with(held) {
+        return format!("{lengths}; one is a prefix of the other: the held body ends at line {}, the filed body at line {}", held.split('\n').count(), filed.split('\n').count());
+    }
+    let (n, (h, f)) = held.split('\n').zip(filed.split('\n')).enumerate().find(|(_, (h, f))| h != f).expect("neither is a prefix of the other, so a line differs");
+    format!("{lengths}; they first differ at line {}: held {h:?}, filed {f:?}", n + 1)
+}
+
+const TITLES_NAMED: usize = 5;
+
+fn titles_held(notes: &str) -> String {
+    let mut titles: Vec<String> = Vec::new();
+    for h in heading_lines(notes).filter_map(|(_, _, h)| h).filter(|h| h.survivor.is_none()) {
+        if !titles.contains(&h.title) {
+            titles.push(h.title);
+        }
+    }
+    if titles.is_empty() {
+        return "the notes carry no draft heading".to_string();
+    }
+    let named: Vec<String> = titles.iter().take(TITLES_NAMED).map(|t| format!("{t:?}")).collect();
+    let more = match titles.len() - named.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("the notes carry drafts titled {}{more}", named.join(", "))
 }
 
 /// A Skuld draft read from request notes: the text under its heading, and the `Open:` line that ended it.
@@ -417,34 +506,95 @@ pub struct Draft {
     pub open: Option<String>,
 }
 
-/// The last `### Draft: <title>` in `notes` (a correction is the whole draft resent): the text after
-/// the heading and a blank line, up to another draft, an `Open:` line, a harness note or the end.
-pub fn draft_body(notes: &str, title: &str) -> Option<Draft> {
-    let heading = format!("### Draft: {}\n\n", title.trim());
+/// The last draft or amendment headed `title` (a correction is the whole note resent): the text
+/// after the heading and a blank line, up to another heading, a harness note or the end; a
+/// draft's also ends at an `Open:` line. An amendment's survivor rides beside it. `None` when that
+/// last note has no blank line or no text: an earlier one never stands in for it.
+fn last_note(notes: &str, title: &str) -> Option<(Option<String>, Draft)> {
     let notes = notes.replace("\r\n", "\n");
-    let at = notes.match_indices(&heading).filter(|(i, _)| *i == 0 || notes[..*i].ends_with('\n')).last()?.0;
-    let rest = &notes[at + heading.len()..];
-    let mut end = rest.len();
-    let mut open = None;
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        let bare = line.trim_end();
-        if bare.starts_with("### Draft:") || is_harness_note(bare) {
-            end = offset;
-            break;
-        }
-        if bare.starts_with("Open:") {
-            end = offset;
-            open = Some(bare.to_string());
-            break;
-        }
-        offset += line.len();
-    }
+    let (survivor, start) = headed(&notes, title).last()?;
+    let rest = &notes[start?..];
+    let (end, open) = note_end(rest, survivor.is_none(), 0);
     let body = rest[..end].trim().to_string();
-    (!body.is_empty()).then_some(Draft { body, open })
+    (!body.is_empty()).then_some((survivor, Draft { body, open }))
 }
 
-/// One piece of a request's notes: a draft under its heading (`title` set), or other text.
+/// Where the note starting at `rest` ends, and the `Open:` line that ended it when it is a draft.
+/// A line wholly inside the first `shared` bytes, those a body compared with it also has, is text.
+fn note_end(rest: &str, draft: bool, shared: usize) -> (usize, Option<String>) {
+    for (after, line, found) in heading_lines(rest) {
+        let bare = line.trim_end();
+        let at = after - line.len();
+        if at + bare.len() <= shared {
+            continue;
+        }
+        if bare.starts_with(DRAFT_HEADING) || found.is_some() || is_harness_note(bare) {
+            return (at, None);
+        }
+        if draft && bare.starts_with("Open:") {
+            return (at, Some(bare.to_string()));
+        }
+    }
+    (rest.len(), None)
+}
+
+/// The draft headed `title`, unless an amendment of that title was written after it.
+pub fn draft_body(notes: &str, title: &str) -> Option<Draft> {
+    match last_note(notes, title)? {
+        (None, draft) => Some(draft),
+        (Some(_), _) => None,
+    }
+}
+
+/// Skuld's judgement that a waiting item, `survivor`, already has the outcome of `title`.
+#[derive(Debug, PartialEq)]
+pub struct Amend {
+    pub survivor: String,
+    pub title: String,
+    pub evidence: String,
+}
+
+/// The amendments in force: one per title whose last draft-or-amendment note is an amendment.
+pub fn amend_notes(notes: &str) -> Vec<Amend> {
+    last_headed(notes)
+        .into_iter()
+        .filter_map(|(h, _)| {
+            let (survivor, note) = last_note(notes, &h.title)?;
+            let survivor = survivor?;
+            Some(Amend { survivor, title: h.title, evidence: note.body })
+        })
+        .collect()
+}
+
+/// One line per `### Amend` note that would move no evidence: the last note of its title with no
+/// blank line or no text; or a line meant as an amendment heading that is not one, with no
+/// amendment after it.
+pub fn amend_refusals(notes: &str) -> Vec<String> {
+    let usable = amend_notes(notes);
+    let mut found: Vec<String> = last_headed(notes)
+        .into_iter()
+        .filter(|(h, _)| h.survivor.is_some() && !usable.iter().any(|a| a.title == h.title))
+        .map(|(h, _)| format!("amendment \"{}\": want `### Amend <survivor-id>: <title>`, a blank line, then the evidence", h.title))
+        .collect();
+    let drafted = last_headed(notes).into_iter().filter(|(h, _)| h.survivor.is_none()).map(|(h, _)| h.title).collect::<Vec<_>>();
+    let lines: Vec<&str> = notes.lines().collect();
+    let unread = lines.iter().rposition(|l| heading(l).is_none() && l.strip_prefix(AMEND_HEADING).is_some_and(|rest| meant_as_amendment(rest, &drafted)));
+    if let Some(at) = unread.filter(|at| amend_notes(&lines[*at + 1..].join("\n")).is_empty()) {
+        found.push(format!("`{}` names no `<survivor-id>: <title>`", lines[at]));
+    }
+    found
+}
+
+/// Whether an unread `### Amend <rest>` line is an attempt rather than a draft's own subsection:
+/// it opens with an id or the template's placeholder, repeats a draft's title, or sits in notes
+/// that hold no draft.
+fn meant_as_amendment(rest: &str, drafted: &[String]) -> bool {
+    let first = rest.split([' ', ':']).next().unwrap_or("");
+    drafted.is_empty() || first.starts_with('<') || is_bead_token(first) || rest.split_once(':').is_some_and(|(_, t)| drafted.iter().any(|d| d == t.trim()))
+}
+
+/// One piece of a request's notes: a draft or amendment under its heading (`title` set), or
+/// other text.
 struct Piece {
     title: Option<String>,
     text: String,
@@ -455,16 +605,16 @@ struct Piece {
 fn pieces(notes: &str) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut drafting = false;
-    for line in notes.replace("\r\n", "\n").split_inclusive('\n') {
+    for (_, line, found) in heading_lines(&notes.replace("\r\n", "\n")) {
         let bare = line.trim_end();
-        let heading = bare.strip_prefix(DRAFT_HEADING);
-        if heading.is_some() || is_harness_note(bare) || out.is_empty() || !drafting && out.last().is_some_and(|p| p.title.is_some()) {
-            out.push(Piece { title: heading.map(|t| t.trim().to_string()), text: String::new() });
-            drafting = heading.is_some();
+        let title = found.map(|h| h.title);
+        if title.is_some() || is_harness_note(bare) || out.is_empty() || !drafting && out.last().is_some_and(|p| p.title.is_some()) {
+            drafting = title.is_some();
+            out.push(Piece { title, text: String::new() });
         }
         let last = out.last_mut().expect("a piece was just pushed");
         last.text.push_str(line);
-        if drafting && bare.starts_with("Open:") {
+        if drafting && bare.starts_with("Open:") && last.text.starts_with(DRAFT_HEADING) {
             drafting = false;
         }
     }
@@ -506,16 +656,40 @@ pub fn with_drafts(notes: &str, text: &str) -> Option<String> {
     Some(parts.join("\n"))
 }
 
-/// The body of the Skuld request filed for a follow-up a dwarf filed: it asks for one draft headed
-/// with the follow-up's title verbatim, and carries the filer's text.
-pub fn review_request_body(followup: &str, title: &str, filer: &str, bound: &str, filer_text: &str) -> String {
+/// The body of the Skuld request filed for an item a dwarf filed with `verb`: it asks for one draft
+/// headed with the item's title verbatim, or one amendment of a waiting item with the same outcome,
+/// and carries the filer's text. `priority` is `None` when the filing named none.
+#[allow(clippy::too_many_arguments)]
+pub fn review_request_body(verb: &str, followup: &str, title: &str, repo: &str, filer: &str, bound: &str, filer_text: &str, (priority, statement): (Option<i64>, Option<&str>)) -> String {
+    let standing = match (priority, statement) {
+        (None, _) => "Priority: the store's default (the filing named none)".to_string(),
+        (Some(p), Some(s)) => format!("Priority: P{p} — {}", s.split_whitespace().collect::<Vec<_>>().join(" ")),
+        (Some(p), None) => format!("Priority: P{p} (no blocking or defect statement)"),
+    };
+    let (of, waits) = if verb == "split" { SPLIT_WORDS } else { FOLLOWUP_WORDS };
     format!(
-        "Review {followup} (\"{title}\"), a follow-up {filer} filed from {bound}. The follow-up waits on this request.\n\n\
-         Write exactly one draft with `work note -`. Its first line is the heading below, then a blank line, then the item; on `work done` it replaces {followup}'s body:\n\n\
+        "Review {followup} (\"{title}\"){of}{filer} filed from {bound}{waits}\n\n\
+         First read the items already waiting:\n\n    work open-items --repo {repo} --exclude {followup}\n\n\
+         Write exactly one note with `work note -`. Its first line is one of the headings below, then a blank line, then the text.\n\n\
+         If a listed item has the same outcome, amend it instead of drafting: name its id, and write the new evidence to add. On `work done` the evidence is noted on that item and {followup} is retired SUPERSEDED by it:\n\n\
+         ### Amend <survivor-id>: {title}\n\n\
+         Otherwise draft the item; on `work done` it replaces {followup}'s body:\n\n\
          ### Draft: {title}\n\n\
+         {standing}\n\n\
          ## The filer's text\n{}\n",
         filer_text.trim()
     )
+}
+
+/// How the request's first line names the item and says that it waits.
+const FOLLOWUP_WORDS: (&str, &str) = (", a follow-up ", ". The follow-up waits on this request.");
+const SPLIT_WORDS: (&str, &str) = (", a split piece ", ". The split piece waits on this request.");
+
+/// The (filer, bound bead) a `review_request_body` names; `None` for any other request.
+pub fn review_filed_from(description: &str) -> Option<(String, String)> {
+    let (of, line) = description.lines().filter(|l| l.starts_with("Review ")).find_map(|l| [FOLLOWUP_WORDS, SPLIT_WORDS].into_iter().find_map(|(of, waits)| Some((of, l.strip_suffix(waits)?))))?;
+    let (filer, bound) = line.rsplit_once(of)?.1.split_once(" filed from ")?;
+    Some((filer.to_string(), bound.to_string()))
 }
 
 pub const INTENT_HEADING: &str = "## Intent";
@@ -652,32 +826,7 @@ pub struct ShowRow {
     pub description: String,
     pub notes: String,
     pub parent: Option<String>,
-}
-
-/// An open idea in `bd list --json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IdeaRow {
-    pub id: String,
-    pub title: String,
-    pub created_at: String,
-}
-
-/// The open rows of a `bd list --json` array, newest first. A row bd reports as anything
-/// but open is not in the holding area.
-pub fn idea_rows(json: &str) -> Vec<IdeaRow> {
-    use spira_config::nonwork::{is_open, Kind};
-    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
-    let text = |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let mut out: Vec<IdeaRow> = rows
-        .iter()
-        .filter(|r| is_open(Kind::Idea, spira_config::nonwork::status_of(Kind::Idea, r)))
-        .map(|r| IdeaRow { id: text(r, "id"), title: text(r, "title"), created_at: text(r, "created_at") })
-        .filter(|r| !r.id.is_empty())
-        .collect();
-    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
-    out
+    pub external_ref: String,
 }
 
 /// Parses one `bd show --json` payload — an object, or a one-element array of one (both
@@ -713,7 +862,9 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .unwrap_or("")
         .to_string();
     let notes = obj.get("notes").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let external_ref = obj.get("external_ref").and_then(|s| s.as_str()).unwrap_or("").to_string();
     Some(ShowRow {
+        external_ref,
         labels,
         status,
         issue_type,
@@ -785,6 +936,24 @@ pub fn replaced_body_summary(old: &str) -> String {
 /// The old body with `addition` kept beneath a dated separator.
 pub fn appended_body(old: &str, addition: &str, date: &str) -> String {
     format!("{}\n\n--- appended {date} ---\n\n{}\n", old.trim_end(), addition.trim_end())
+}
+
+/// `sp-<alphanumeric>`, case-insensitive: the harness's bead id shape (see any `sp-XXXXX`
+/// in this repo's own history). Deliberately loose — a false positive here just means an
+/// unrelated-looking token gets refused when it didn't need to be, which is the safe
+/// direction; a false negative would let a foreign bead id slip through unchecked.
+pub fn looks_like_bead_id(s: &str) -> bool {
+    if s.get(0..3).filter(|p| p.eq_ignore_ascii_case("sp-")).is_none() {
+        return false;
+    }
+    // `sp-<alnum>` then any number of `.<digits>` child parts (sp-oqf8c.3, sp-zs04v.3.1): a
+    // child bead must be able to bind and submit like any other (the broker's own check
+    // already allows the dot; this one refused every child bead).
+    let mut parts = s[3..].split('.');
+    let head = parts.next().unwrap_or("");
+    !head.is_empty()
+        && head.chars().all(|c| c.is_ascii_alphanumeric())
+        && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A priority argument: 0..=4, optionally written `P1`.
@@ -1083,7 +1252,7 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{depends_prose, depends_refusal, draft_body, draft_depends_refusals, review_request_body, with_drafts, Draft};
+    use super::{amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body, draft_depends_refusals, review_filed_from, review_request_body, with_drafts, Amend, Draft};
 
     
     #[test_id(tmuoozk)]
@@ -1182,6 +1351,114 @@ mod tests {
         assert!(skuld_drafted("T", "body line\nmore\n\n", "draft", "sp-r", &l, notes).is_ok());
         let open = "chatter\n### Draft: T\n\nbody line\nmore\n\nOpen: which repo?\n";
         assert!(skuld_drafted("T", "body line\nmore", "draft", "sp-r", &l, open).is_ok());
+    }
+
+    fn drafted_t(body: &str, notes: &str) -> Result<(), String> {
+        skuld_drafted("T", body, "draft", "sp-r", &["draft".to_string()], notes)
+    }
+
+    #[test_id(twgnvo8)]
+    #[test]
+    fn skuld_drafted_reads_a_heading_with_any_whitespace_after_the_colon() {
+        for notes in ["### Draft:  T\n\nbody line\n", "### Draft:\tT \n\nbody line\n", "chatter\r\n### Draft:  T\r\n\r\nbody line\r\n"] {
+            assert_eq!(drafted_t("body line", notes), Ok(()), "{notes:?}");
+        }
+    }
+
+    #[test_id(tay90np)]
+    #[test]
+    fn draft_body_reads_a_heading_with_any_whitespace_after_the_colon() {
+        for notes in ["### Draft:  T\n\nbody line\n", "### Draft:\tT \n\nbody line\n"] {
+            assert_eq!(draft_body(notes, "T").map(|d| d.body), Some("body line".to_string()), "{notes:?}");
+        }
+    }
+
+    #[test_id(tpszrrf)]
+    #[test]
+    fn skuld_drafted_compares_a_titles_inner_spaces_as_written_and_only_a_heading_at_a_line_start() {
+        assert!(skuld_drafted("a b", "x", "draft", "sp-r", &["draft".to_string()], "### Draft: a  b\n\nx\n").is_err());
+        assert!(drafted_t("x", "see ### Draft: T\n\nx\n").is_err(), "a quoted heading is no draft");
+    }
+
+    fn numbered_lines(bytes: usize) -> String {
+        let mut body = String::new();
+        for n in 1.. {
+            body.push_str(&format!("line {n:05} of a long draft\n"));
+            if body.len() > bytes {
+                break;
+            }
+        }
+        body.truncate(bytes);
+        body
+    }
+
+    #[test_id(tycuqns)]
+    #[test]
+    fn a_cut_body_is_refused_naming_both_lengths_and_the_prefix() {
+        let held = numbered_lines(17_000);
+        let cut = &held[..16_384];
+        assert!(!cut.ends_with('\n') && held.as_bytes()[16_384] != b'\n', "the cut is inside a line");
+        let err = drafted_t(cut, &format!("### Draft: T\n\n{held}\n\nOpen: q\n")).unwrap_err();
+        let (held_lines, cut_lines) = (held.trim().split('\n').count(), cut.split('\n').count());
+        assert!(err.contains("the held body is 17000 bytes, the filed body 16384 bytes"), "{err}");
+        assert!(err.contains(&format!("the held body ends at line {held_lines}, the filed body at line {cut_lines}")), "{err}");
+        assert!(err.contains("--for skuld"), "{err}");
+    }
+
+    #[test_id(tgv1o03)]
+    #[test]
+    fn an_edited_line_is_refused_naming_its_number_and_both_texts() {
+        let held = numbered_lines(2_000);
+        let filed = held.replace("line 00040 of a long draft", "line 00040 edited");
+        let err = drafted_t(&filed, &format!("### Draft: T\n\n{held}\n")).unwrap_err();
+        assert!(err.contains(r#"first differ at line 40: held "line 00040 of a long draft", filed "line 00040 edited""#), "{err}");
+    }
+
+    #[test_id(t0qy69y)]
+    #[test]
+    fn a_terminator_line_inside_both_bodies_does_not_end_the_held_one() {
+        for inner in ["Open: inside the context", "### Draft: quoted", "Submitted: work committed on branch, quoted"] {
+            let held = format!("a\n{inner}\nb\nlast");
+            let filed = format!("a\n{inner}\nB\nlast");
+            let err = drafted_t(&filed, &format!("### Draft: T\n\n{held}\n\nOpen: q\n")).unwrap_err();
+            assert!(err.contains(&format!("the held body is {} bytes", held.len())) && err.contains(r#"line 3: held "b", filed "B""#), "{err}");
+        }
+        let err = drafted_t("a\n\nOther", "### Draft: T\n\na\n\nOpen: q\n").unwrap_err();
+        assert!(err.contains("the held body is 1 bytes"), "a line the two only start alike still ends the draft: {err}");
+    }
+
+    #[test_id(tt9s3wy)]
+    #[test]
+    fn a_body_cut_at_a_line_end_is_refused_naming_both_lengths_too() {
+        let err = drafted_t("a\nb", "### Draft: T\n\na\nb\nc\n\nOpen: q\n").unwrap_err();
+        assert!(err.contains("continues with `c`") && err.contains("the held body is 5 bytes, the filed body 3 bytes"), "{err}");
+        assert!(err.contains("the held body ends at line 3, the filed body at line 2"), "{err}");
+    }
+
+    #[test_id(tc60o2p)]
+    #[test]
+    fn a_mismatch_is_judged_against_the_last_draft_of_the_title() {
+        let err = drafted_t("a\nz", "### Draft: T\n\nold\n\n### Draft: T\n\na\nb\n").unwrap_err();
+        assert!(err.contains(r#"line 2: held "b", filed "z""#), "{err}");
+    }
+
+    #[test_id(td0yod2)]
+    #[test]
+    fn a_title_with_no_draft_is_refused_listing_at_most_five_titles_held() {
+        let notes: String = (1..=7).map(|n| format!("### Draft: title {n}\n\nbody\n\n")).collect();
+        let err = drafted_t("body", &notes).unwrap_err();
+        assert!(err.contains(r#""title 1", "title 2", "title 3", "title 4", "title 5" and 2 more"#), "{err}");
+        assert!(!err.contains("title 6") && err.contains("--for skuld"), "{err}");
+        let none = drafted_t("body", "chatter\n").unwrap_err();
+        assert!(none.contains("the notes carry no draft heading") && none.contains("--for skuld"), "{none}");
+    }
+
+    #[test_id(t3sj34f)]
+    #[test]
+    fn a_heading_with_no_blank_line_after_it_is_refused_saying_so() {
+        let err = drafted_t("body", "### Draft: T\nbody\n").unwrap_err();
+        assert!(err.contains("has no blank line after it") && err.contains("--for skuld"), "{err}");
+        assert!(err.contains(r#"the notes carry drafts titled "T""#), "{err}");
     }
 
     #[test_id(t8n13bm)]
@@ -1338,13 +1615,77 @@ mod tests {
         assert_eq!(draft_body("### Draft: T\n\nbody\n", "T two"), None);
     }
 
+    #[test_id(to02k0o)]
+    #[test]
+    fn an_amend_note_that_would_move_no_evidence_is_named_and_no_earlier_note_stands_in() {
+        for bad in ["### Amend sp-a: T\nno blank line", "### Amend sp-a: T\n\n", "### Amend nonsense: T\n\ne", "### Amend sp-a T\n\ne"] {
+            assert_eq!(amend_refusals(&format!("{bad}\n")).len(), 1, "{bad}");
+            assert_eq!(amend_refusals(&format!("{bad}\n### Amend sp-a: T\n\ncorrected\n")), Vec::<String>::new(), "{bad}");
+        }
+        for earlier in ["### Amend sp-z: T\n\nold", "### Draft: T\n\nold"] {
+            let notes = format!("{earlier}\n### Amend sp-a: T\nno blank line\n");
+            assert_eq!((amend_notes(&notes), draft_body(&notes, "T")), (vec![], None), "{earlier}");
+        }
+    }
+
+    #[test_id(tldhwok)]
+    #[test]
+    fn a_draft_subsection_starting_with_amend_stays_part_of_the_draft() {
+        for sub in ["### Amend the store: columns", "### Amend the replace path", "### Amend sp-a's table: columns"] {
+            let body = format!("## Build\nfirst\n\n{sub}\n\nsecond");
+            let notes = format!("### Draft: T\n\n{body}\n");
+            assert_eq!(draft_body(&notes, "T").map(|d| d.body), Some(body.clone()), "{sub}");
+            assert_eq!((amend_notes(&notes), amend_refusals(&notes)), (vec![], Vec::<String>::new()), "{sub}");
+            let labels = ["skuld".to_string()];
+            assert_eq!(skuld_drafted("T", &body, "skuld", "sp-r", &labels, &notes), Ok(()), "{sub}");
+            assert!(skuld_drafted("T", "## Build\nfirst", "skuld", "sp-r", &labels, &notes).is_err(), "a body cut short is not verbatim: {sub}");
+        }
+        assert_eq!(amend_refusals("### Draft: T\n\nd\n### Amend nonsense: T\n\ne\n").len(), 1, "a line naming a draft's title is an attempt");
+    }
+
     #[test_id(thkmwu6)]
     #[test]
     fn review_request_body_names_the_followup_and_the_verbatim_heading() {
-        let b = review_request_body("sp-f1", "Fix the thing", "builder", "sp-b0", "## Build\nx\n");
+        let b = review_request_body("file-followup", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "## Build\nx\n", (Some(3), None));
+        assert!(b.starts_with("Review sp-f1 (\"Fix the thing\"), a follow-up builder filed from sp-b0. The follow-up waits"), "{b}");
+        let piece = review_request_body("split", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (None, None));
+        assert!(piece.contains(", a split piece builder filed from sp-b0.") && !piece.contains("a follow-up"), "{piece}");
+        assert!(piece.contains("### Draft: Fix the thing\n\n"), "{piece}");
+        assert!(piece.contains("\nPriority: the store's default (the filing named none)\n\n"), "{piece}");
+        assert_eq!(review_filed_from(&piece), Some(("builder".to_string(), "sp-b0".to_string())));
+        assert!(b.contains("\nPriority: P3 (no blocking or defect statement)\n\n## The filer's text\n"), "{b}");
+        let stated = review_request_body("file-followup", "sp-f1", "Fix the thing", "deck", "builder", "sp-b0", "x", (Some(1), Some("blocks: sp-b9\nfrom landing")));
+        assert!(stated.contains("\nPriority: P1 — blocks: sp-b9 from landing\n\n## The filer's text\n"), "{stated}");
         assert!(b.contains("sp-f1") && b.contains("sp-b0") && b.contains("builder"));
         assert!(b.contains("### Draft: Fix the thing\n\n"));
         assert!(b.contains("## The filer's text\n## Build\nx"));
+        assert!(b.contains("### Amend <survivor-id>: Fix the thing\n\n"), "{b}");
+        assert!(b.contains("work open-items --repo deck --exclude sp-f1\n"), "{b}");
+        assert_eq!(review_filed_from(&format!("Statute check: law-y\n\n{b}")), Some(("builder".to_string(), "sp-b0".to_string())));
+        assert_eq!(review_filed_from("an intent for Skuld"), None);
+        assert_eq!(amend_notes(&b), [], "the template names no survivor");
+    }
+
+    #[test_id(t4gv23z)]
+    #[test]
+    fn amend_notes_takes_the_last_note_per_title_and_rejects_a_malformed_id() {
+        let amend = |survivor: &str, title: &str, evidence: &str| Amend { survivor: survivor.into(), title: title.into(), evidence: evidence.into() };
+        let notes = "### Amend sp-a: T\n\nold\n### Draft: U\n\nu draft\n### Amend sp-b.1: T\n\nnew\nlines\n\nSubmitted: work committed on branch x\n";
+        assert_eq!(amend_notes(notes), [amend("sp-b.1", "T", "new\nlines")]);
+        assert_eq!(draft_body(notes, "U").unwrap().body, "u draft", "an amendment ends the draft before it");
+        for bad in ["<survivor-id>", "x", "sp-", "sp-a b"] {
+            assert_eq!(amend_notes(&format!("### Amend {bad}: T\n\ne\n")), [], "{bad}");
+        }
+        let drafted_last = "### Amend sp-a: T\n\ne\n### Draft: T\n\nd\n";
+        assert_eq!((amend_notes(drafted_last), draft_body(drafted_last, "T").map(|d| d.body)), (vec![], Some("d".to_string())));
+        let amended_last = "### Draft: T\n\nDepends: after the other\n### Amend sp-a: T\n\ne\n";
+        assert_eq!((amend_notes(amended_last), draft_body(amended_last, "T")), (vec![amend("sp-a", "T", "e")], None));
+        assert!(draft_depends_refusals(amended_last).is_empty(), "a replaced draft is not judged");
+        let quoted = "### Amend sp-a: T\n\nthe log said:\nOpen: /x: denied\nand exited\n";
+        assert_eq!(amend_notes(quoted), [amend("sp-a", "T", "the log said:\nOpen: /x: denied\nand exited")]);
+        assert_eq!(with_drafts(quoted, "### Amend sp-a: T\n\nagain").unwrap(), "### Amend sp-a: T\n\nagain", "a resend leaves no tail behind");
+        let resent = with_drafts("### Draft: T\n\nfirst\n### Amend sp-a: T\n\ne", "### Draft: T\n\nsecond").unwrap();
+        assert_eq!(resent, "### Draft: T\n\nsecond", "a resend replaces either kind of note");
     }
 
     const DESIGN: &str = "# Agent tools\n\n## Intent\n\nLet an agent save a card.\n\n## User path\n\n1. Sign in.\n2. Save a card.\n\n## Test strategy\n\nfoo\n";
@@ -1569,20 +1910,6 @@ mod tests {
         let got = non_work_labels("testscope", None, None);
         assert_eq!(got, "testscope");
         assert!(!got.contains("plan"));
-    }
-
-    #[test_id(tn5r2ct)]
-    #[test]
-    fn idea_rows_are_open_only_newest_first() {
-        let got = idea_rows(r#"[{"id":"sp-a","title":"old","status":"open","created_at":"2026-10-01T00:00:00Z"},{"id":"sp-b","title":"new","status":"open","created_at":"2026-10-20T00:00:00Z"},{"id":"sp-c","title":"gone","status":"closed","created_at":"2026-10-25T00:00:00Z"}]"#);
-        assert_eq!(got.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["sp-b", "sp-a"]);
-        assert!(idea_rows("not json").is_empty());
-    }
-
-    #[test_id(tpr56p7)]
-    #[test]
-    fn idea_kind_carries_the_idea_label_and_no_partition() {
-        assert_eq!(non_work_labels("testscope", Some("idea"), Some("spira")), "testscope,idea,repo:spira");
     }
 
     #[test_id(tuarkk5)]
@@ -1868,7 +2195,7 @@ mod tests {
     #[test_id(t23ego9)]
     #[test]
     fn a_stack_base_must_be_live_same_repo_work() {
-        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None };
+        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None, external_ref: String::new() };
         assert_eq!(stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"), None);
         assert!(stack_after_refusal("sp-a", None, false, "r").is_some());
         assert!(stack_after_refusal("sp-a", Some(&row("epic", "open", "repo:r")), false, "r").is_some());
@@ -1902,6 +2229,7 @@ mod tests {
                 description: desc.into(),
                 notes: String::new(),
                 parent: None,
+                external_ref: String::new(),
             };
             self.beads.push((id.into(), row));
             self.lc.push((id.into(), "READY".into()));

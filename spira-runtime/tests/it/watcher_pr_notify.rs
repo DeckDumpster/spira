@@ -7,8 +7,7 @@ use spira_pub::{Options, Publisher};
 use spira_runtime::tasks::a::kit;
 use spira_runtime::watchers::pr_notify::*;
 use spira_runtime::pr_topics::PrTopics;
-use spira_runtime::watchers::INBOX_APPEND;
-use testkit::broker::Broker;
+use testkit::broker::{Broker, Subscriber};
 
 /// The effect's real runner, publishing to the broker at `socket`.
 fn topics(socket: &std::path::Path) -> Arc<PrTopics> {
@@ -40,7 +39,7 @@ fn pr_tracked_then_merged() -> TaskRig {
 fn rig_publishing_through(publish: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
     let world = Arc::new(Mutex::new(pr_seven_open()));
     let seen = world.clone();
-    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(INBOX_APPEND, |l| Ok(l.into())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, publish);
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, publish);
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
     *world.lock().unwrap() = pr_seven_merged();
     r.clock.advance(1);
@@ -110,6 +109,20 @@ fn a_restarted_notifier_republishes_every_tracked_pr_to_a_broker_that_kept_nothi
     assert_eq!(retained_state(&broker, "pr/r/7").0, "OPENED");
 }
 
+#[test_id(tqjvoha)]
+#[test]
+fn a_restarted_notifier_republishes_the_failing_checks_of_a_red_pr() {
+    let red = forge(RepoObs { open: Some(vec![OpenPr { number: 7, status: "red".into(), title: "t7".into(), fail: "build".into() }]), ..RepoObs::default() });
+    let carry = serde_json::to_string(&decide(&PrNotify { interval_ms: 1, deploy_giveup_secs: 100 }, &Carry::default(), &red, 50).0).unwrap();
+    let broker = Broker::up();
+    let restarted = topics(broker.socket());
+    restarted.track(&carry);
+    restarted.flush(FLUSH).unwrap();
+    let held = broker.retained("pr/r/7");
+    let said: serde_json::Value = serde_json::from_str(&held.first().expect("nothing retained on pr/r/7").1).unwrap();
+    assert_eq!((said["state"].as_str(), said["fail"].as_str()), (Some("FAIL RED"), Some("build")), "{said}");
+}
+
 #[test_id(t1bu1wm)]
 #[test]
 fn with_the_broker_stopped_the_notifier_asks_for_what_it_asked_for_before() {
@@ -123,6 +136,20 @@ fn with_the_broker_stopped_the_notifier_asks_for_what_it_asked_for_before() {
         r.requested().iter().map(|q| (q.name.clone(), q.input.clone(), q.at)).collect::<Vec<_>>()
     };
     let down = asked(rig_publishing_through(move |input| publisher.publish(input)));
-    assert!(down.iter().any(|(name, line, _)| name == INBOX_APPEND && line.ends_with("MERGED #7 t7 [r]")), "{down:?}");
+    assert!(down.iter().any(|(name, input, _)| name == PUBLISH && input.contains("MERGED")), "{down:?}");
     assert_eq!(down, asked(pr_tracked_then_merged()));
+}
+
+#[test_id(twxjsg0)]
+#[test]
+fn a_pr_topic_is_published_as_resident_pr_notifys() {
+    let broker = Broker::up();
+    let out = topics(broker.socket());
+    let mut watching = Subscriber::to_v5(broker.socket(), &["pr/r/7"]);
+
+    out.publish(r#"{"pr/r/7":{"state":"GREEN","sha":"","at":60}}"#).unwrap();
+
+    let mut stamp = watching.recv().user_properties;
+    stamp.sort_unstable();
+    assert_eq!(stamp, [("spira-publisher".to_string(), "pr-notify".to_string()), ("spira-resident".to_string(), "true".to_string())]);
 }

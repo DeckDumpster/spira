@@ -90,7 +90,7 @@ mod tests {
         let clock = Arc::new(VirtualClock::new(0));
         let cfg = |k: &str| -> Result<String, String> {
             Ok(match k {
-                "SPIRA_MAIL_READERS" => "concierge=inbox-append.sh".into(),
+                "SPIRA_MAIL_READERS" => "concierge=".into(),
                 "SPIRA_MAIL" => "m".into(),
                 "SPIRA_CTX_WARN" | "SPIRA_CTX_HIGH" | "SPIRA_CTX_LIMIT" | "SPIRA_ARCHIVIST_IDLE" => "1".into(),
                 _ => String::new(),

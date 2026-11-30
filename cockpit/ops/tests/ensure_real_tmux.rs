@@ -6,6 +6,22 @@ extern crate spira_test_id;
 use cockpit_ops::layout::{Conf, Layout};
 use cockpit_ops::tmux::Tmux;
 use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// Backdates the stamp, makes `change`, and waits for the hook, which tmux runs in the background.
+fn touches_the_stamp(stamp: &Path, change: impl FnOnce()) -> bool {
+    fs::File::create(stamp).and_then(|f| f.set_modified(UNIX_EPOCH)).expect("backdate the stamp");
+    change();
+    let deadline = Instant::now() + Duration::from_secs(5); // clock-safe: caps the wait for the stamp the hook touches
+    while fs::metadata(stamp).and_then(|m| m.modified()).expect("stamp") == UNIX_EPOCH {
+        if Instant::now() > deadline { // clock-safe: the same cap
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2)); // clock-safe: tmux runs the hook in the background; the stamp is its only signal
+    }
+    true
+}
 
 #[test_id(tr3a8kq)]
 #[test]
@@ -48,9 +64,18 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
     let layout = Layout { tmux: Tmux::with_bin(wrapper.to_str().unwrap()), conf };
     let me = std::env::current_exe().unwrap();
     layout.ensure(&me, &me).expect("first ensure");
+    let moved = dir.join("cockpit.moved");
+    let touch = format!("run-shell -b touch {}", moved.display());
+    let hooks = tmux.run(&["show-hooks", "-g", ";", "show-hooks", "-gw"]).expect("show-hooks").replace('"', "");
+    for name in ["session-closed", "session-renamed", "window-unlinked", "after-set-option", "window-layout-changed"] {
+        assert!(hooks.lines().any(|l| l == format!("{name}[0] {touch}")), "{name}: {hooks}");
+    }
     fs::write(&log, "").unwrap();
     layout.ensure(&me, &me).expect("second ensure");
     let calls = fs::read_to_string(&log).unwrap();
-    let _ = tmux.ok(&["kill-server"]);
     assert_eq!(calls.lines().count(), 1, "{calls}");
+    for change in [&["rename-session", "-t", "cockpit", "renamed"][..], &["set-option", "-pu", "-t", &health, "@cockpit"][..]] {
+        assert!(touches_the_stamp(&moved, || assert!(tmux.ok(change))), "{change:?} left the stamp alone");
+    }
+    let _ = tmux.ok(&["kill-server"]);
 }

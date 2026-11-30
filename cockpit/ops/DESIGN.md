@@ -72,6 +72,10 @@ derived from it.
   a tmux process, the down marker, the release's `health`/`layout` or a cockpit conf value
   moved, or the last start is older than `$COCKPIT_CLIENT_IDLE_SECS`; the task never judges
   health, this verb does.
+  It also keeps the global hooks of `spira_config::cockpit_hooks` set, each touching
+  `$SPIRA_RUN/cockpit.moved`: a change that ends no process (a linked session killed, a
+  rename, a moved pane, a `@cockpit` tag) moves nothing else the reconciler's held answer
+  watches. The reconciler reports a server lacking one as a gap.
   Refuses (exit 0, not an error) when the running binary is not the one installed at
   `$SPIRA_RELEASE/bin/layout` — a worktree copy must never adopt and respawn the operator's
   live panes with its own paths. Calls `rebuild` (bare name, by way of `$PATH`) only when
@@ -142,6 +146,12 @@ escaping (`'` → `'\''`) by `cockpit.sh`'s `write_snapshot` before the file eve
 parsed directly (`health::model::Snapshot`), never by shelling out to `bash -c 'source ...'`,
 since a repaint every 2s cannot afford a fork. First occurrence of a key wins, matching the
 writer's own dedupe.
+
+A key that carries an age holds the epoch second the age counts from (`health::ages` renders it
+at the reader's clock), so the file is written only when a value changes. Its mtime and `SP_AT`
+therefore say nothing about liveness: a reader judges that by when the `cockpit-tier-5s` task
+last fired, from `scheduler status`, and no reply reads as stale. The header's loop-task ages
+come from the same reply and are not stored.
 
 ## 4. Decisions
 

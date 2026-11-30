@@ -34,7 +34,6 @@
 #[macro_use]
 extern crate spira_test_id;
 use batcher::drive;
-use inbox_rules::Sink;
 use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
 use batcher_cut::judge::{blocks_attribution, named_suites};
@@ -1139,7 +1138,7 @@ fn stabilize_round(
     let harness_fault = runner.harness_fault();
     runner.close();
     if let (Some(b), false) = (batch, matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
-        io::keep_round_results(&env_.run, b, &runner.results, io::rounds_prune(env_, repo, b).as_ref());
+        io::keep_round_results(&env_.run, b, &runner.results, Some(&io::rounds_prune(env_, b)));
     }
     let staged = stage_bg.and_then(|bg| io::round_stage_done(repo, bg));
     let end = end.map_err(|e| {
@@ -1287,7 +1286,7 @@ fn finish_local_round(
         println!("{msg}");
         io::round_abandon(env_, repo, batch, &msg, "refused");
         let at = now();
-        pace::stop_on_repeat(&env_.run, concierge().as_ref(), &repo.name, batch, &msg, at, &utc_stamp(at));
+        pace::stop_on_repeat(&env_.run, &repo.name, batch, &msg, at);
         io::write_local_verdict(env_, &repo.name, "red", &msg);
         append_round(
             env_,
@@ -1887,11 +1886,17 @@ fn open_round_pr(
     regreen_seconds: Option<u64>,
     deny: Option<&vm::DenySnapshot>,
 ) -> Result<(), String> {
-    batcher_cut::open_round_pr(
+    // The capture sits between the refusals and the open, so a refused round captures nothing.
+    let base_sha = batcher_cut::round_pr_base(repo, merged, batch_head)?;
+    let loom = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok();
+    let shots = io::batch_shots_section(&env_.testenv_bin, &env_.run, loom.as_deref(), &repo.name, &base_sha, batch_head);
+    batcher_cut::open_round_pr_on(
         env_,
         repo,
         merged,
         batch_head,
+        &base_sha,
+        &shots,
         round_start,
         attribution_seconds,
         regreen_seconds,
@@ -1973,60 +1978,6 @@ fn drive_pass(
     failed
 }
 
-/// Every registered repo's pause that has outlived one round's wall-clock bound with work waiting
-/// is paged to the Concierge, whatever the repo's land mode.
-fn page_stale_pauses(env_: &Env, repos: &[(String, String)]) {
-    let Some(inbox) = concierge() else {
-        return;
-    };
-    let stamp = utc_stamp;
-    for (name, _) in repos {
-        let sm = pace::Seams {
-            repo: name,
-            now: now(),
-            inbox: &inbox,
-            stamp: &stamp,
-            redrive_after: env_.orphan_redrive_after,
-            pause_lift_after: env_.pause_lift_after,
-            landing_head: None,
-        };
-        let waiting = || match find_repo(env_, name).and_then(|r| io::certified_pool(env_, &r)) {
-            Ok(pool) => !pool.is_empty(),
-            Err(e) => {
-                eprintln!("batcher rounds: {name}: pool unreadable, a stale pause is not paged this pass: {e}");
-                false
-            }
-        };
-        if let Err(e) = pace::page_stale_pause(
-            &pace::Files::new(&env_.run, name),
-            &sm,
-            env_.wall_secs,
-            waiting,
-        ) {
-            eprintln!("batcher rounds: {name}: could not page a stale pause: {e}");
-        }
-    }
-}
-
-/// The Concierge inbox as the batcher writes it; a config that cannot name it is said, and
-/// costs the page rather than the pass.
-fn concierge() -> Option<Sink> {
-    Sink::configured("batcher")
-        .map_err(|e| eprintln!("batcher: the concierge inbox cannot be written: {e}"))
-        .ok()
-}
-
-fn page_held(env_: &Env, name: &str) {
-    let Ok(repo) = find_repo(env_, name) else {
-        return;
-    };
-    let Ok(pool) = io::certified_pool(env_, &repo) else {
-        return;
-    };
-    let ids: Vec<&str> = pool.iter().map(|m| m.id.as_str()).collect();
-    pace::page_held(&env_.run, concierge().as_ref(), name, &ids, &utc_stamp(now()));
-}
-
 fn settle_batch(env_: &Env, name: &str) -> Result<(), String> {
     // batch-job: the verdict waits on CI and a red batch's replay; it ends when the batch settles
     // FORK-EDGE: machine leg queue verdict
@@ -2044,34 +1995,11 @@ fn settle_batch(env_: &Env, name: &str) -> Result<(), String> {
     }
 }
 
-fn utc_stamp(at: u64) -> String {
-    let (days, rem) = ((at / 86400) as i64, at % 86400);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
 fn paced_cut(env_: &Env, name: &str, one: &Opts) -> Result<(), pace::CutError> {
     let repo = find_repo(env_, name)?;
-    let inbox = Sink::configured("batcher")?;
-    let stamp = utc_stamp;
     let sm = pace::Seams {
         repo: name,
         now: now(),
-        inbox: &inbox,
-        stamp: &stamp,
         redrive_after: env_.orphan_redrive_after,
         pause_lift_after: env_.pause_lift_after,
         landing_head: io::resolve_base_sha(&repo).ok(),
@@ -2130,12 +2058,6 @@ fn rounds(o: &Opts, pass: Pass) -> Result<(), String> {
             (n, l)
         })
         .collect();
-    if !on.forge && pass != Pass::Local {
-        for (name, _) in repos.iter().filter(|(_, l)| l == "queue") {
-            page_held(&env_, name);
-        }
-    }
-    page_stale_pauses(&env_, &repos);
     let failed = drive_pass(&repos, reg.home_repo(), pass, on, |name, step| match step {
         Step::Verdict => {
             let armed = find_repo(&env_, name).and_then(|r| io::forge_arm_queue(&r));
@@ -2406,7 +2328,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
         if let (Some(b), Some(pass)) = (o.batch.as_deref(), o.after_pass.as_deref()) {
             io::round_corpus_ended_red(env_, repo, b);
             if pass.is_dir() {
-                io::keep_attributed_pass(&env_.run, b, pass, io::rounds_prune(env_, repo, b).as_ref());
+                io::keep_attributed_pass(&env_.run, b, pass, Some(&io::rounds_prune(env_, b)));
             }
         }
         let ops = LiveOps {
@@ -2454,7 +2376,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             _ => end,
         };
         if let (Some(b), false) = (o.batch.as_deref(), matches!(end, Ok(drive::RoundEnd::Land { .. }))) {
-            io::keep_attribution_results(&env_.run, b, &runner.results, o.after_pass.is_some(), io::rounds_prune(env_, repo, b).as_ref());
+            io::keep_attribution_results(&env_.run, b, &runner.results, o.after_pass.is_some(), Some(&io::rounds_prune(env_, b)));
         }
         end
     }
@@ -2924,6 +2846,41 @@ mod tests {
         assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
     }
 
+    #[test_id(txzu9dk)]
+    #[test]
+    fn a_pass_red_only_in_workspace_build_is_a_red_the_round_can_attribute() {
+        let dir = testkit::TempDir::new("batcher-cut-red-build");
+        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
+        assert!(why.contains("no workspace-build output"), "{why}");
+        std::fs::write(dir.path().join("workspace-build.out"), "error[E0063]: x\n").unwrap();
+        assert_eq!(blocks_attribution(&[], &[], &[], Some(dir.path())), None);
+    }
+
+    #[test_id(t4l2ed1)]
+    #[test]
+    fn a_one_member_round_red_only_in_workspace_build_sends_it_back_with_the_first_error() {
+        use batcher_cut::replay_run::{bare_members, Fixture, ReplayEdge};
+        let d = testkit::TempDir::new("batcher-cut-sole-build");
+        let put = |f: &str, t: &str| std::fs::write(d.path().join(f), t).unwrap();
+        std::fs::create_dir(d.path().join("results")).unwrap();
+        put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
+        put("results/workspace-build.out", "error[E0063]: missing field `subject`\n   --> lc/src/a.rs:1:2\nerror[E0425]: second\n   --> lc/src/b.rs:1:2\n");
+        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["lc/src/a.rs"]}],"red_suites":["workspace-build"],"place":null,"round_commit_paths":[],"tree_suites":[]}"#);
+        put("expect.json", r#"{"ejected":["sp-a"],"survivors":[]}"#);
+        let scratch = testkit::TempDir::new("batcher-cut-sole-build-run");
+        let fx = Fixture::load(d.path(), scratch.path()).unwrap();
+        let pass = fx.results().display().to_string();
+        let argv: Vec<String> = ["batcher", "attribute", "r", "--after-pass", pass.as_str()].map(String::from).to_vec();
+        let o = parse(&argv).unwrap();
+        let mut edge = ReplayEdge::new(&fx, false);
+        let budget = batcher::attrib::Budget::with_default(2, None);
+        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![]), "", budget).unwrap();
+        assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Emptied(_))), "{line}");
+        let done = edge.done.borrow();
+        assert_eq!(done.ejected, ["sp-a"], "{line}");
+        assert!(done.evidence[0].1.starts_with("error[E0063] at lc/src/a.rs:1: missing field `subject` "), "{:?}", done.evidence);
+    }
+
     #[test_id(tt91g2o)]
     #[test]
     fn named_suites_narrow_the_corpus_and_drop_names_the_tree_lacks() {
@@ -2975,6 +2932,26 @@ mod tests {
         assert_eq!(testkit::git(&wt, &["rev-list", "--count", &format!("{base}..HEAD")]).trim(), "5", "a rebuild folds once from a reset tree: two members, two merges, one fold");
         g(&["-C", wt.to_str().unwrap(), "checkout", "-q", "--detach", &base]);
         assert_eq!(io::fold_config_delta(&env, &wt, &merged).unwrap(), None, "a tree with no fragments gets no commit");
+    }
+
+    #[test_id(tpxp74f)]
+    #[test]
+    fn the_round_fold_keeps_a_value_a_fragment_revives() {
+        let root = testkit::TempDir::new("batcher-cut-fold-revive");
+        let d = root.path().join("repo");
+        std::fs::create_dir_all(d.join("spira/config-delta.d")).unwrap();
+        let g = |args: &[&str]| testkit::git(&d, args);
+        g(&["init", "-q", "-b", "main"]);
+        std::fs::write(d.join("spira/config-delta.toml"), "removed = [\"spira.k\", \"spira.gone\"]\n").unwrap();
+        std::fs::write(d.join("spira/config-delta.d/sp-a.toml"), "[spira]\nk = \"v\"\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+        let env = io::lifecycle_tests_env(root.path());
+        assert!(io::fold_config_delta(&env, &d, &[]).unwrap().is_some());
+        let folded: toml::Value = g(&["show", "HEAD:spira/config-delta.toml"]).parse().unwrap();
+        assert_eq!(folded["spira"]["k"].as_str(), Some("v"), "{folded}");
+        assert_eq!(folded["removed"].as_array().unwrap(), &[toml::Value::String("spira.gone".into())], "{folded}");
+        assert!(!d.join("spira/config-delta.d/sp-a.toml").exists());
     }
 
     const ALL: Switches = Switches {
@@ -3220,14 +3197,6 @@ mod base_conflict_handling {
 #[cfg(test)]
 mod vtime_tests {
     use super::*;
-
-    #[test_id(txl9nkv)]
-    #[test]
-    fn utc_stamp_formats_epoch_seconds() {
-        assert_eq!(utc_stamp(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc_stamp(1_791_687_211), "2026-10-11T02:53:31Z");
-        assert_eq!(utc_stamp(951_782_400), "2000-02-29T00:00:00Z");
-    }
 
     #[test_id(tqgljb9)]
     #[test]

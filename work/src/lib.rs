@@ -9,6 +9,7 @@ extern crate spira_test_id;
 pub mod contract;
 pub mod help;
 pub mod image;
+pub mod reads;
 pub mod review;
 pub mod scratch;
 pub mod trusted;
@@ -21,23 +22,7 @@ use help::{refusal, R};
 pub const CANNOT_TELL: i32 = 2;
 pub const REFUSED: i32 = 3;
 
-/// `sp-<alphanumeric>`, case-insensitive: the harness's bead id shape (see any `sp-XXXXX`
-/// in this repo's own history). Deliberately loose — a false positive here just means an
-/// unrelated-looking token gets refused when it didn't need to be, which is the safe
-/// direction; a false negative would let a foreign bead id slip through unchecked.
-pub fn looks_like_bead_id(s: &str) -> bool {
-    if s.get(0..3).filter(|p| p.eq_ignore_ascii_case("sp-")).is_none() {
-        return false;
-    }
-    // `sp-<alnum>` then any number of `.<digits>` child parts (sp-oqf8c.3, sp-zs04v.3.1): a
-    // child bead must be able to bind and submit like any other (the broker's own check
-    // already allows the dot; this one refused every child bead).
-    let mut parts = s[3..].split('.');
-    let head = parts.next().unwrap_or("");
-    !head.is_empty()
-        && head.chars().all(|c| c.is_ascii_alphanumeric())
-        && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-}
+pub use ::bead::looks_like_bead_id;
 
 /// A `[[check]]` row's command, run from the worktree root with no shell.
 pub fn done_argv(run: &str) -> Vec<String> {
@@ -163,6 +148,22 @@ pub fn failing_tests(output: &str) -> Vec<String> {
 /// The value of `--unit-red-on-base` in a `submit`'s arguments.
 pub fn unit_red_on_base(args: &[String]) -> Option<&str> {
     args.iter().position(|a| a == UNIT_RED_ON_BASE).and_then(|i| args.get(i + 1)).map(String::as_str).filter(|v| looks_like_bead_id(v))
+}
+
+pub const IMAGE_REBUILD: &str = "--image-rebuild";
+
+/// `submit`'s arguments without [`IMAGE_REBUILD`] and its value; the image gate runs in this
+/// process, so neither is sent to the broker.
+pub fn take_image_rebuild(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = args.to_vec();
+    let Some(i) = rest.iter().position(|a| a == IMAGE_REBUILD) else { return Ok((rest, None)) };
+    let why = rest.get(i + 1).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && !v.starts_with('-'));
+    let Some(why) = why else { return Err(refusal(R::SubmitImageRebuild, "submit", &[])) };
+    rest.drain(i..i + 2);
+    if rest.iter().any(|a| a == IMAGE_REBUILD) {
+        return Err(refusal(R::SubmitImageRebuild, "submit", &[]));
+    }
+    Ok((rest, Some(why)))
 }
 
 pub const UNIT_RED_ON_BASE: &str = "--unit-red-on-base";
@@ -318,6 +319,9 @@ pub fn foreign_bead_reference<'a>(verb: &str, bound: &str, args: &'a [String]) -
         if i > 0 && verb == "submit" && args[i - 1] == UNIT_RED_ON_BASE {
             continue;
         }
+        if i > 0 && verb == "file-followup" && args[i - 1] == "--blocks" {
+            continue;
+        }
         if i > 0 && matches!(verb, "submit" | "done") && TARGET_EXIT_FLAGS.contains(&args[i - 1].as_str()) {
             continue;
         }
@@ -336,12 +340,12 @@ pub const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", 
 /// persona may run which is the broker's allow table (spira-lc/src/work.rs `ALLOW`), not
 /// this client's — a client-side check is one the caller could skip.
 pub const LANE_VERBS: &[&str] = &[
-    "ask", "read", "list", "search", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
+    "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
     "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender", "forge", "claim",
 ];
 
 pub const VERBS: &[&str] = &[
-    "show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check", "ask", "read", "list", "search", "note-on", "label-add",
+    "show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check", "ask", "read", "list", "search", "open-items", "note-on", "label-add",
     "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand",
     "fence", "hel", "mender", "forge", "claim",
 ];
@@ -786,6 +790,17 @@ mod tests {
         );
     }
 
+    #[test_id(tp96sr7)]
+    #[test]
+    fn image_rebuild_is_taken_from_submits_arguments_and_must_say_what_changed() {
+        let (rest, why) = super::take_image_rebuild(&v(&["--image-rebuild", "new runner", "--met", "x"])).unwrap();
+        assert_eq!((rest, why), (v(&["--met", "x"]), Some("new runner".to_string())));
+        assert_eq!(super::take_image_rebuild(&v(&["--met", "x"])).unwrap(), (v(&["--met", "x"]), None));
+        for bad in [v(&["--image-rebuild"]), v(&["--image-rebuild", " "]), v(&["--image-rebuild", "--met"]), v(&["--image-rebuild", "a", "--image-rebuild", "b"])] {
+            assert!(super::take_image_rebuild(&bad).unwrap_err().contains("--image-rebuild"), "{bad:?}");
+        }
+    }
+
     #[test_id(tgy3076)]
     #[test]
     fn a_lane_verb_runs_unbound() {
@@ -1012,6 +1027,15 @@ mod tests {
         assert_eq!(foreign_bead_reference("done", "sp-3m1p9", &args), Some("sp-other1"));
         assert_eq!(foreign_bead_reference("submit", "sp-3m1p9", &["sp-other1".to_string()]), Some("sp-other1"));
         assert_eq!(unit_red_on_base(&args), Some("sp-other1"));
+    }
+
+    #[test_id(t11r8ee)]
+    #[test]
+    fn the_work_a_followup_blocks_may_be_named_as_a_bare_foreign_id() {
+        let args = ["t".to_string(), "--blocks".into(), "sp-abc".into()];
+        assert_eq!(foreign_bead_reference("file-followup", "sp-3m1p9", &args), None);
+        assert_eq!(foreign_bead_reference("note", "sp-3m1p9", &args), Some("sp-abc"));
+        assert_eq!(foreign_bead_reference("file-followup", "sp-3m1p9", &["sp-abc".to_string()]), Some("sp-abc"));
     }
 
     #[test_id(t8wn1aq)]

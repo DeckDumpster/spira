@@ -46,6 +46,9 @@ pub struct Settings {
     /// 0 disables.
     pub suite_timeout: u64,
     pub suite_cap: u64,
+    /// How long the unit tier's compile may run before it is cut as a hang
+    /// (`SPIRA_TESTENV_BUILD_HANG_SECS`); the suite cap does not count it.
+    pub build_hang_secs: u64,
     pub gate_cap: u64,
     /// Per-core load ceiling, percent, before a capped run starts; 0 disables.
     pub load_max_pct: u64,
@@ -180,6 +183,9 @@ where
         .map_err(|e| format!("{key}={trimmed:?} does not parse: {e}"))
 }
 
+/// Names the round a run belongs to.
+pub const ROUND_BATCH_ID_ENV: &str = "SPIRA_ROUND_BATCH_ID";
+
 impl Settings {
     /// `now` names a local run (SPIRA_BATCH_RUN_ID / GITHUB_RUN_ID are not registered config
     /// — see the module doc — so this is still a plain parameter, not a `cfg` read).
@@ -198,6 +204,7 @@ impl Settings {
             repeat_reason: src.get("SPIRA_VERDICT_REPEAT_CONSIDERED"),
             suite_timeout: cfg_parse("SPIRA_SUITE_TIMEOUT")?,
             suite_cap: cfg_parse("SPIRA_TESTENV_SUITE_CAP")?,
+            build_hang_secs: cfg_parse("SPIRA_TESTENV_BUILD_HANG_SECS")?,
             gate_cap: cfg_parse("SPIRA_TESTENV_GATE_CAP")?,
             load_max_pct: cfg_parse("SPIRA_TESTENV_LOAD_MAX_PCT")?,
             load_wait: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,
@@ -235,7 +242,7 @@ impl Settings {
             mail_cmd: path("SPIRA_BATCH_MAIL_CMD"),
             incident_cmd: path("SPIRA_BATCH_INCIDENT_CMD"),
             select_head: src.get("SPIRA_GATE_SELECT_HEAD"),
-            round_batch_id: src.get("SPIRA_ROUND_BATCH_ID"),
+            round_batch_id: src.get(ROUND_BATCH_ID_ENV),
             round_members: src.num("SPIRA_ROUND_MEMBERS").unwrap_or(0),
             run_id: src
                 .get("GITHUB_RUN_ID")

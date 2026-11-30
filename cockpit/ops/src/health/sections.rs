@@ -150,13 +150,13 @@ fn snap_absent_banner(cols: i64, run_dir: &str, mismatch_alt: Option<&str>) -> V
 }
 
 /// `header_line` — the pane's banner. `hhmm` is the current local time already formatted
-/// (`date +%H:%M` in the original); `age_secs` is `now - SP_AT` when `SP_AT` is set.
+/// (`date +%H:%M` in the original); `writer_age` is [`super::frame::FrameInputs::writer_age`].
 #[allow(clippy::too_many_arguments)]
 pub fn header_line(
     snap: &Snapshot,
     cols: i64,
     hhmm: &str,
-    age_secs: Option<i64>,
+    writer_age: Option<i64>,
     snap_stale_s: i64,
     stalled_probe_names: &[String],
     snap_exists: bool,
@@ -170,14 +170,13 @@ pub fn header_line(
     let mut out = Vec::new();
 
     let mut stale = String::new();
-    if let Some(age) = age_secs {
-        if age > snap_stale_s {
-            if !stalled_probe_names.is_empty() {
-                stale = format!("  {BAD}{B}STALE{RST}");
-            } else {
-                stale = format!("  {BAD}{B}FAULT ({age}s){RST}");
-            }
-        }
+    if snap_exists && writer_age.is_none_or(|age| age > snap_stale_s) {
+        stale = if stalled_probe_names.is_empty() {
+            let why = writer_age.map_or("scheduler unanswered".to_string(), |age| format!("{age}s"));
+            format!("  {BAD}{B}FAULT ({why}){RST}")
+        } else {
+            format!("  {BAD}{B}STALE{RST}")
+        };
     }
     let pass_dur = match snap.get("SP_PASS_SECS").filter(|s| !s.is_empty()) {
         Some(p) => format!("  {DIM}pass {p}s{RST}"),
@@ -300,7 +299,7 @@ pub struct TokensExtra<'a> {
     pub tok_win_spark: &'a str,
 }
 
-const RATELIM_STALE_SECS: i64 = 900;
+pub(crate) const RATELIM_STALE_SECS: i64 = 900;
 
 pub fn tokens_section(snap: &Snapshot, cols: i64, extra: &TokensExtra) -> Vec<String> {
     let mut out = Vec::new();

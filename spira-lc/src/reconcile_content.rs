@@ -1,11 +1,12 @@
 //! The one writer of bd's status for a bead the control plane owns: a work bead follows its
 //! lifecycle record, a decision bead follows its ask, and an epic closes when every child is
-//! terminal. bd's status is never read back into the control plane here. The `Bd` port's
+//! terminal. An open ask whose work item is over is withdrawn first, so its bead follows. bd's status is never read back into the control plane here. The `Bd` port's
 //! status writes appear in this file and nowhere else in spira-lc (lifecycle-guard's
 //! `bd-status-write` rule).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lifecycle::ask::AskState;
 use lifecycle::bead::BeadState;
 use serde_json::Value;
 
@@ -74,6 +75,25 @@ fn ask_reason(state: &str, quote: &str) -> String {
     format!("ask {}: {quote}", state.to_lowercase())
 }
 
+const ACTOR: &str = "reconcile-content";
+
+/// An open ask whose work bead ended in `state`.
+struct Withdrawal {
+    ask: String,
+    work: String,
+    state: BeadState,
+}
+
+impl Withdrawal {
+    fn item(&self) -> String {
+        format!("work item {} {}", self.work, self.state.as_str())
+    }
+
+    fn quote(&self) -> String {
+        format!("work item {} is {}; this ask no longer holds anything", self.work, self.state.as_str())
+    }
+}
+
 /// What one pass would write: `(id, why it closes, reason)`.
 struct Close {
     id: String,
@@ -83,9 +103,11 @@ struct Close {
 
 /// `reconcile-content [--apply | --dry-run] [--since-seq N] [<id>...]` — close in bd every bead the control
 /// plane says is over and bd still holds open: a work bead whose record is terminal, a decision
-/// bead whose ask is closed, and an epic every one of whose children is terminal. Dry run unless
+/// bead whose ask is closed, and an epic every one of whose children is terminal. Every pass also
+/// withdraws the open asks [`moot_asks`] finds and closes their decision beads. Dry run unless
 /// `--apply`. `--since-seq N` reads only the work beads with an event after N (plus any named)
-/// and the epics above them, and prints `through-seq: M`; asks are swept on a full pass or by id.
+/// and the epics above them, and prints `through-seq: M`; closed asks are swept on a full pass or
+/// by id.
 ///
 /// Exit: 0 done (or listed) · 2 cannot tell · 3 a bd close failed.
 pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
@@ -166,6 +188,11 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     // An unreadable ask or epic half is reported after the work beads' closes are written, so
     // it never holds them back.
     let mut unread = Vec::new();
+    // Every pass, scoped or not: waiting for the full pass would make its interval the latency.
+    let withdrawals = moot_asks(m, if since.is_none() { &only } else { &[] }).unwrap_or_else(|e| {
+        unread.push(e);
+        Vec::new()
+    });
     if scope.is_none() {
         match closed_asks(m, &only, if full_pass { Some(&open_rows) } else { named_open.as_deref().ok().filter(|_| by_id) }) {
             Ok(c) => closes.extend(c),
@@ -188,7 +215,21 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
             return Answer { code, stderr: format!("spira-lc reconcile-content: {why}\n"), ..Default::default() };
         }
     }
-    let (mut lines, mut code, mut done) = (Vec::new(), APPLIED, 0usize);
+    let mut code = APPLIED;
+    let (mut lines, mut done) = if apply {
+        // A control-store write: made here even when the bd closes below are owed.
+        let w = withdraw(m, &withdrawals);
+        if w.failed {
+            code = REFUSED;
+        }
+        match beads_of(m, w.ended, None) {
+            Ok(beads) => closes.extend(beads),
+            Err(e) => unread.push(e),
+        }
+        (w.lines, w.done)
+    } else {
+        (withdrawals.iter().map(would_withdraw).collect(), withdrawals.len())
+    };
     let mut owed = Vec::new();
     let owe = apply && crate::settle::has_settler();
     for c in closes {
@@ -227,33 +268,114 @@ pub fn reconcile_content(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) 
     a
 }
 
+/// `list-asks`'s rows in `state`.
+fn asks_listed(m: &mut dyn Machine, state: &str) -> Result<Vec<Value>, String> {
+    let (rc, out) = m.call(&["list-asks".into(), "--state".into(), state.into()]);
+    if rc != 0 {
+        return Err(format!("list-asks failed: {}", out.trim()));
+    }
+    match serde_json::from_str::<Value>(out.trim()) {
+        Ok(Value::Array(asks)) => Ok(asks),
+        _ => Err("list-asks is not a JSON array".into()),
+    }
+}
+
+/// `show-ask <id>`: `None` when there is no ask.
+fn shown_ask(m: &mut dyn Machine, id: &str) -> Result<Option<Value>, String> {
+    let (rc, out) = m.call(&["show-ask".into(), id.into()]);
+    match rc {
+        0 => serde_json::from_str(out.trim()).map(Some).map_err(|e| format!("show-ask: not JSON: {e}")),
+        1 => Ok(None),
+        _ => Err(format!("show-ask failed: {}", out.trim())),
+    }
+}
+
+/// Each OPEN ask (among `only` when it names any) whose work bead is LANDED, SUPERSEDED or
+/// DROPPED. Not DONE: a design item is DONE while the ask to approve it is still unanswered.
+fn moot_asks(m: &mut dyn Machine, only: &[String]) -> Result<Vec<Withdrawal>, String> {
+    let asks = if only.is_empty() {
+        asks_listed(m, AskState::Open.as_str())?
+    } else {
+        let mut named = Vec::new();
+        for id in only {
+            named.extend(shown_ask(m, id)?.filter(|a| s(a, "state") == AskState::Open.as_str()));
+        }
+        named
+    };
+    let held: Vec<(String, String)> = asks.iter().map(|a| (s(a, "ask_id"), s(a, "work_bead"))).filter(|(_, w)| !w.is_empty()).collect();
+    let work: BTreeSet<String> = held.iter().map(|(_, w)| w.clone()).collect();
+    let recs = records_of(m, &work.into_iter().collect::<Vec<_>>())?;
+    Ok(held
+        .into_iter()
+        .filter_map(|(ask, work)| {
+            let state = BeadState::from_str(&recs.get(&work)?.0)?;
+            matches!(state, BeadState::Landed | BeadState::Superseded | BeadState::Dropped).then_some(Withdrawal { ask, work, state })
+        })
+        .collect())
+}
+
+fn would_withdraw(w: &Withdrawal) -> String {
+    format!("would withdraw ask {} ({})", w.ask, w.item())
+}
+
+#[derive(Default)]
+struct Withdrawn {
+    lines: Vec<String>,
+    done: usize,
+    failed: bool,
+    /// The asks no longer OPEN, as `ask id -> (state, quote)`.
+    ended: BTreeMap<String, (String, String)>,
+}
+
+/// Withdraws each of `asks`. A refusal because the ask closed since it was read is quiet and
+/// done; one that leaves it OPEN is a failure, so the caller tries it again.
+fn withdraw(m: &mut dyn Machine, asks: &[Withdrawal]) -> Withdrawn {
+    let mut out = Withdrawn::default();
+    for w in asks {
+        let quote = w.quote();
+        let argv = ["close-ask", &w.ask, "--exit", "withdrawn", "--quote", &quote, "--actor", ACTOR].map(String::from);
+        let (rc, why) = m.call(&argv);
+        if rc == 0 {
+            out.lines.push(format!("withdrew ask {} ({})", w.ask, w.item()));
+            out.done += 1;
+            out.ended.insert(w.ask.clone(), (AskState::Withdrawn.as_str().into(), quote));
+            continue;
+        }
+        match shown_ask(m, &w.ask) {
+            Ok(Some(now)) if s(&now, "state") != AskState::Open.as_str() => {
+                out.done += 1;
+                out.ended.insert(w.ask.clone(), (s(&now, "state"), s(&now, "quote")));
+            }
+            _ => {
+                out.lines.push(format!("failed {}: {}", w.ask, why.trim()));
+                out.failed = true;
+            }
+        }
+    }
+    out
+}
+
 /// Every ask the control plane holds closed whose decision bead bd still holds open (among
 /// `only` when it names any).
 fn closed_asks(m: &mut dyn Machine, only: &[String], open: Option<&[Value]>) -> Result<Vec<Close>, String> {
     let mut closed: BTreeMap<String, (String, String)> = BTreeMap::new();
     if only.is_empty() {
-        let (rc, out) = m.call(&["list-asks".into(), "--state".into(), "ALL".into()]);
-        if rc != 0 {
-            return Err(format!("list-asks failed: {}", out.trim()));
-        }
-        let Ok(Value::Array(asks)) = serde_json::from_str::<Value>(out.trim()) else {
-            return Err("list-asks is not a JSON array".into());
-        };
+        let asks = asks_listed(m, "ALL")?;
         closed.extend(asks.iter().filter(|a| s(a, "state") != "OPEN").map(|a| (s(a, "ask_id"), (s(a, "state"), s(a, "quote")))));
     } else {
         for id in only {
-            let (rc, out) = m.call(&["show-ask".into(), id.clone()]);
-            match rc {
-                0 => {}
-                1 => continue,
-                _ => return Err(format!("show-ask failed: {}", out.trim())),
-            }
-            let ask: Value = serde_json::from_str(out.trim()).map_err(|e| format!("show-ask: not JSON: {e}"))?;
+            let Some(ask) = shown_ask(m, id)? else { continue };
             if s(&ask, "state") != "OPEN" {
                 closed.insert(id.clone(), (s(&ask, "state"), s(&ask, "quote")));
             }
         }
     }
+    beads_of(m, closed, open)
+}
+
+/// The closes of the decision beads, among those bd still holds open, of the asks in `closed`
+/// (`ask id -> (state, quote)`).
+fn beads_of(m: &mut dyn Machine, closed: BTreeMap<String, (String, String)>, open: Option<&[Value]>) -> Result<Vec<Close>, String> {
     let ids: Vec<String> = closed.keys().cloned().collect();
     let fetched;
     let open = match open {
@@ -369,13 +491,7 @@ pub(crate) fn record_state(m: &mut dyn Machine, id: &str) -> Result<Option<Strin
 
 /// Close the decision bead of ask `id` when its ask is closed; `false` when there is no ask.
 pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str) -> Result<bool, String> {
-    let (rc, out) = m.call(&["show-ask".into(), id.into()]);
-    match rc {
-        0 => {}
-        1 => return Ok(false),
-        _ => return Err(format!("show-ask failed: {}", out.trim())),
-    }
-    let ask: Value = serde_json::from_str(out.trim()).map_err(|e| format!("show-ask: not JSON: {e}"))?;
+    let Some(ask) = shown_ask(m, id)? else { return Ok(false) };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Ok(true);
@@ -386,13 +502,7 @@ pub fn settle_ask(m: &mut dyn Machine, bd: &mut dyn Bd, id: &str) -> Result<bool
 
 /// The store close owed for ask `id` once its ask row is closed: `None` when there is no ask.
 pub fn owed_ask_close(m: &mut dyn Machine, id: &str) -> Result<Option<(String, String)>, String> {
-    let (rc, out) = m.call(&["show-ask".into(), id.into()]);
-    match rc {
-        0 => {}
-        1 => return Ok(None),
-        _ => return Err(format!("show-ask failed: {}", out.trim())),
-    }
-    let ask: Value = serde_json::from_str(out.trim()).map_err(|e| format!("show-ask: not JSON: {e}"))?;
+    let Some(ask) = shown_ask(m, id)? else { return Ok(None) };
     let state = s(&ask, "state");
     if state == "OPEN" {
         return Err("the ask is still open".into());
@@ -445,11 +555,31 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
         return usage(&format!("reconcile-asks [--apply] [<ask-id>...] (unknown flag {bad})"));
     }
     let only: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).cloned().collect();
-    let closes = match closed_asks(m, &only, None) {
-        Ok(c) => c,
-        Err(e) => return Answer { code: CANNOT_TELL, stderr: format!("spira-lc reconcile-asks: {e}\n"), ..Default::default() },
-    };
+    // One unreadable half never holds back what the other found.
+    let mut unread = Vec::new();
+    let mut or_unread = |e: String| unread.push(e);
+    let mut closes = closed_asks(m, &only, None).unwrap_or_else(|e| {
+        or_unread(e);
+        Vec::new()
+    });
+    let withdrawals = moot_asks(m, &only).unwrap_or_else(|e| {
+        or_unread(e);
+        Vec::new()
+    });
     let (mut lines, mut code) = (Vec::new(), APPLIED);
+    if apply {
+        let w = withdraw(m, &withdrawals);
+        lines = w.lines;
+        if w.failed {
+            code = CANNOT_TELL;
+        }
+        match beads_of(m, w.ended, None) {
+            Ok(beads) => closes.extend(beads),
+            Err(e) => or_unread(e),
+        }
+    } else {
+        lines.extend(withdrawals.iter().map(would_withdraw));
+    }
     for c in &closes {
         if !apply {
             lines.push(format!("would close {}", c.id));
@@ -464,5 +594,10 @@ pub fn reconcile_asks(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> 
         }
     }
     lines.push(format!("reconcile-asks: {} closed asks with an open bead{}", closes.len(), if apply { "" } else { " (dry run; --apply to write)" }));
-    Answer::out(code, lines.join("\n"))
+    let mut a = Answer::out(code, lines.join("\n"));
+    if !unread.is_empty() {
+        a.code = CANNOT_TELL;
+        a.stderr = unread.iter().map(|e| format!("spira-lc reconcile-asks: {e}\n")).collect();
+    }
+    a
 }

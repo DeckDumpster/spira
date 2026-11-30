@@ -26,6 +26,7 @@ use reconciler_engine::effect::{
     PendingEffect, PendingMap, RemedyEvent,
 };
 use reconciler_engine::holds::{self, Outcome as HoldOutcome};
+use spira_config::cockpit_hooks;
 use spira_desired_state::compose::Composite;
 use spira_desired_state::resource::{parse_resource, CockpitSpec, DiskSpec, FleetSpec, KindSpec, ReleaseSpec, UnitsSpec};
 use spira_desired_state::store::FsStore;
@@ -35,6 +36,7 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -226,7 +228,7 @@ pub struct Config {
     /// Units the Units invariant does not judge: a unit whose liveness something else owns.
     pub skip_units: Vec<String>,
     /// Answers to git questions, keyed by the shas that decide them, so a ref that did not move is not asked about twice.
-    pub memo: Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    pub memo: Arc<std::sync::Mutex<Memo>>,
     /// Seconds a job may sit queued before its runner is judged gone; also how long after CI was last in flight the one trailing sweep waits.
     pub stranded_min_age: u64,
     /// Per repo, the epoch CI was last seen in flight while a trailing sweep is still owed.
@@ -299,6 +301,10 @@ pub trait Host: Send + Sync {
     fn dwarf_count(&self, _rune: &str) -> Option<i64> {
         None
     }
+    /// A guard under which every ready read the calling thread makes answers from one claim view.
+    fn one_claim_view(&self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
     /// The runes the sentinel's last call pass left uncalled with ready work, each with its reason; `None` when this host cannot tell, `Err` when that pass cannot be read.
     fn uncalled(&self) -> Option<Result<BTreeMap<String, String>, String>> {
         None
@@ -319,8 +325,40 @@ pub trait Host: Send + Sync {
 
 pub use spira_config::git_refs::Ref;
 
-/// Answers to git questions held at most this many; past it they are dropped and asked again.
+/// Answers held at most this many; past it the older half is dropped and asked again.
 const MEMO_MAX: usize = 2048;
+
+/// What one pass keeps for the next, oldest first.
+#[derive(Default)]
+pub struct Memo {
+    held: BTreeMap<String, String>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl Memo {
+    fn get(&self, key: &str) -> Option<&String> {
+        self.held.get(key)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    fn insert(&mut self, key: String, value: String) {
+        if let Some(held) = self.held.get_mut(&key) {
+            *held = value;
+            return;
+        }
+        if self.held.len() >= MEMO_MAX {
+            for old in self.order.drain(..MEMO_MAX / 2) {
+                self.held.remove(&old);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.held.insert(key, value);
+    }
+}
 
 impl Config {
     /// Every registered key `from_lookup` reads.
@@ -424,7 +462,7 @@ impl Config {
         self
     }
 
-    pub fn with_memo(mut self, memo: Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>) -> Config {
+    pub fn with_memo(mut self, memo: Arc<std::sync::Mutex<Memo>>) -> Config {
         self.memo = memo;
         self
     }
@@ -506,9 +544,7 @@ impl Config {
     fn ref_read(&self, repo: &Path, name: &str) -> Ref {
         match self.host.as_ref().map_or(Ref::Unknown, |h| h.ref_sha(repo, name)) {
             Ref::Object(object) => {
-                let peeled = self.remembered(Some(format!("peel:{}:{object}", repo.display())), || {
-                    Some(run_cmd(&self.seams.git, &["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{object}^{{commit}}")]).trim().to_string()).filter(|sha| !sha.is_empty())
-                });
+                let peeled = self.remembered(Some(format!("peel:{}:{object}", repo.display())), || peel(&self.seams.git, repo, &object));
                 match peeled {
                     Some(sha) if !sha.is_empty() => Ref::Sha(sha),
                     _ => Ref::Unknown,
@@ -540,19 +576,36 @@ impl Config {
         }
     }
 
-    /// The answer to a git question, asked of git only when no answer is held for `key` (the shas
-    /// that decide it). Without a key every question is asked.
+    /// The commit `name` names in `repo`, or empty. Where the ref files do not say, a hosted pass
+    /// asks git once per state of the refs, and not at all where that state cannot be read.
+    fn commit_of(&self, repo: &Path, name: &str) -> String {
+        match self.ref_read(repo, name) {
+            Ref::Sha(sha) => sha,
+            Ref::Absent => String::new(),
+            _ if self.host.is_some() => spira_config::git_refs::refs_digest(repo)
+                .and_then(|refs| self.remembered(Some(format!("rev:{}:{name}:{refs}", repo.display())), || peel(&self.seams.git, repo, name)))
+                .unwrap_or_default(),
+            _ => run_cmd(&self.seams.git, &["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).trim().to_string(),
+        }
+    }
+
+    fn held_answer(&self, key: &str) -> Option<String> {
+        self.memo.lock().unwrap_or_else(|p| p.into_inner()).get(key).cloned()
+    }
+
+    fn hold(&self, key: &str, value: String) {
+        self.memo.lock().unwrap_or_else(|p| p.into_inner()).insert(key.to_string(), value);
+    }
+
+    /// The answer to a question, asked only when none is held for `key` (what decides it). Without
+    /// a key every question is asked.
     fn remembered(&self, key: Option<String>, ask: impl FnOnce() -> Option<String>) -> Option<String> {
         let Some(key) = key else { return ask() };
-        if let Some(held) = self.memo.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
-            return Some(held.clone());
+        if let Some(held) = self.held_answer(&key) {
+            return Some(held);
         }
         let answer = ask()?;
-        let mut memo = self.memo.lock().unwrap_or_else(|p| p.into_inner());
-        if memo.len() >= MEMO_MAX {
-            memo.clear();
-        }
-        memo.insert(key, answer.clone());
+        self.hold(&key, answer.clone());
         Some(answer)
     }
 
@@ -589,6 +642,21 @@ impl Config {
             Some(h) => h.send_mail(mail),
             None => send_mail_in_process(mail),
         }
+    }
+}
+
+/// The commit `object` (an id or a name) peels to, empty when git says it is none (exit 1);
+/// `None` when git did not answer, which is not an answer to hold.
+fn peel(git: &str, repo: &Path, object: &str) -> Option<String> {
+    let out = spira_config::bounded::bounded(git)
+        .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", "--quiet", &format!("{object}^{{commit}}")])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    match out.status.code() {
+        Some(0) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|sha| !sha.is_empty()),
+        Some(1) => Some(String::new()),
+        _ => None,
     }
 }
 
@@ -631,11 +699,6 @@ pub fn lc_served(argv: &[&str]) -> bool {
 
 pub fn log_print(cfg: &Config, msg: &str) {
     let line = format!("{} spira: {}\n", clock::iso_of(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)), msg);
-    {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(line.as_bytes());
-        let _ = out.flush();
-    }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&cfg.log) {
         let _ = f.write_all(line.as_bytes());
     }
@@ -721,19 +784,23 @@ fn remedy_step_deadline(args: &[&str]) -> &'static str {
     if args.contains(&WAIT_CANCEL_FLAG) { WAIT_CANCEL_STEP_SECS } else { spira_config::bounded::CALL_TIMEOUT_SECS }
 }
 
+pub fn remedy_step_failed(program: &str, args: &[&str], why: &str) -> String {
+    format!("reconciler: remedy step {program} {} failed: {why}", args.join(" "))
+}
+
 /// One remedy step, `Err` naming its program, args and how it failed.
 pub fn run_remedy_step(program: &str, args: &[&str]) -> Result<(), String> {
-    let said = |why: String| format!("reconciler: remedy step {program} {} failed: {why}", args.join(" "));
+    let said = |why: &str| remedy_step_failed(program, args, why);
     let status = spira_config::bounded::bounded_for(program, remedy_step_deadline(args))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|e| said(e.to_string()))?;
+        .map_err(|e| said(&e.to_string()))?;
     match status.code() {
         Some(0) => Ok(()),
-        Some(c) => Err(said(format!("exit {c}"))),
-        None => Err(said("killed by a signal".into())),
+        Some(c) => Err(said(&format!("exit {c}"))),
+        None => Err(said("killed by a signal")),
     }
 }
 
@@ -1236,6 +1303,8 @@ fn fleet_readings(cfg: &Config) -> FleetReadings {
     let live_reactive: i64 = reactive_runes.iter().map(|f| live_of(f)).sum();
     let live_total = live_reactive + task_runes.iter().map(|f| live_of(f)).sum::<i64>();
 
+    // Held here: the fleet invariant observes on its own thread, and the view is per thread.
+    let _one_view = cfg.host.as_ref().and_then(|h| h.one_claim_view());
     let mut rows = Vec::new();
     for line in cfg.config(&["rune", "partitions"]).lines() {
         let (labels, exclude) = line.split_once('\t').unwrap_or((line, ""));
@@ -1321,9 +1390,8 @@ fn observe_fleet(cfg: &Config) -> Vec<Check> {
 // absence of every @cockpit pane says `layout down` was run on purpose.
 // ──────────────────────────────────────────────────────────────────────────────
 
-/// A satisfied cockpit is not asked of tmux again for this long while the same server answers: nothing on disk
-/// says a session or pane changed, so a killed session is found at most this late.
-const COCKPIT_RECHECK_SECS: u64 = 600;
+/// Memo key of the server identity and change stamp the cockpit was last found satisfied under.
+const COCKPIT_HELD: &str = "cockpit-held";
 
 fn observe_cockpit(cfg: &Config) -> Check {
     // `layout down` records this: the operator dismissed the dashboards on purpose, and a
@@ -1347,10 +1415,28 @@ fn observe_cockpit(cfg: &Config) -> Check {
         };
     }
     let satisfied = Check { key: "cockpit".into(), raw: RawStatus::Satisfied, remedy: Remedy::Escalate };
-    let held = server.flatten().map(|id| format!("cockpit:{id}:{}:{}", cfg.cockpit_sessions.join(","), cfg.cockpit_mail));
-    let recently = |at: &String| at.parse::<u64>().is_ok_and(|at| cfg.now_secs.saturating_sub(at) < COCKPIT_RECHECK_SECS);
-    if held.as_ref().is_some_and(|k| cfg.memo.lock().unwrap_or_else(|p| p.into_inner()).get(k).is_some_and(recently)) {
-        return satisfied;
+    // The Composite's CockpitSpec.dashboards is the declared set; an install that
+    // has not materialised one yet falls back to health always, plus mail when COCKPIT_MAIL
+    // names an aggregator, exactly as before.
+    let want_dashboards: Vec<String> = match &cfg.desired.cockpit {
+        Some(spec) => spec.dashboards.clone(),
+        None => {
+            let mut d = vec!["health".to_string()];
+            if !cfg.cockpit_mail.is_empty() {
+                d.push("mail".to_string());
+            }
+            d
+        }
+    };
+    // The stamp is read before the look, so a change during it is asked about again.
+    let moved = std::fs::metadata(cockpit_hooks::stamp(&cfg.spira_run)).map_or_else(|_| "absent".to_string(), |m| format!("{}.{}", m.mtime(), m.mtime_nsec()));
+    let identity = server.flatten().map(|id| format!("{id}:{}:{}:{moved}", cfg.cockpit_sessions.join(","), want_dashboards.join(",")));
+    if let Some(identity) = &identity {
+        if cfg.held_answer(COCKPIT_HELD).as_ref() == Some(identity) {
+            return satisfied;
+        }
+        // Cleared before asking: an identity that comes back after a change is asked again.
+        cfg.hold(COCKPIT_HELD, String::new());
     }
 
     let dash_session = match cfg.cockpit_sessions.first() {
@@ -1376,19 +1462,6 @@ fn observe_cockpit(cfg: &Config) -> Check {
     let tags_out = run_cmd(&cfg.seams.tmux, &["list-panes", "-t", &format!("{}:0", dash_session), "-F", "#{@cockpit}"]);
     let tags: Vec<&str> = tags_out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
 
-    // The Composite's CockpitSpec.dashboards is the declared set; an install that
-    // has not materialised one yet falls back to health always, plus mail when COCKPIT_MAIL
-    // names an aggregator, exactly as before.
-    let want_dashboards: Vec<String> = match &cfg.desired.cockpit {
-        Some(spec) => spec.dashboards.clone(),
-        None => {
-            let mut d = vec!["health".to_string()];
-            if !cfg.cockpit_mail.is_empty() {
-                d.push("mail".to_string());
-            }
-            d
-        }
-    };
     let missing = want_dashboards.iter().any(|d| !tags.contains(&d.as_str()));
 
     if missing {
@@ -1403,12 +1476,18 @@ fn observe_cockpit(cfg: &Config) -> Check {
         };
     }
 
-    if let Some(k) = held {
-        let mut memo = cfg.memo.lock().unwrap_or_else(|p| p.into_inner());
-        if memo.len() >= MEMO_MAX {
-            memo.clear();
-        }
-        memo.insert(k, cfg.now_secs.to_string());
+    // Without every hook a later change could leave the held answer standing for ever.
+    let hooks = run_cmd(&cfg.seams.tmux, &cockpit_hooks::SHOW);
+    if let Some((name, _)) = cockpit_hooks::missing(&hooks, &cfg.spira_run).first() {
+        return Check {
+            key: "cockpit".into(),
+            raw: RawStatus::Gap { desired: "cockpit change hooks".into(), observed: format!("hook {name} missing"), since_hint: None },
+            remedy: ensure_remedy(cfg),
+        };
+    }
+
+    if let Some(identity) = identity {
+        cfg.hold(COCKPIT_HELD, identity);
     }
     satisfied
 }
@@ -1574,21 +1653,41 @@ fn observe_disk(cfg: &Config) -> Vec<Check> {
     checks
 }
 
-/// podman's storage root, or empty when podman is absent or did not answer. A Config
-/// remembers only a root podman named: the root is podman's configuration, not its
-/// state, while one slow or failed `podman info` is not an answer to keep.
+/// Memo key of when `podman info` last failed.
+const PODMAN_INFO_FAILED: &str = "podman-info-failed";
+
+/// podman's storage root, or empty when podman is absent or did not answer. A named root is
+/// held for good, being configuration; a failure only for the grace period.
 fn podman_graph_root(cfg: &Config) -> String {
-    cfg.remembered(Some("podman-graph-root".to_string()), || Some(run_cmd(&cfg.seams.podman, &["info", "--format", "{{.Store.GraphRoot}}"])).filter(|r| !r.trim().is_empty())).unwrap_or_default()
+    // Disk and untagged-images observe on two threads: one of them asks.
+    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ASKING.lock().unwrap_or_else(|p| p.into_inner());
+    let failed_lately = cfg.held_answer(PODMAN_INFO_FAILED).and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| cfg.now_secs.saturating_sub(at) < cfg.grace_secs);
+    if failed_lately {
+        return String::new();
+    }
+    let root = cfg.remembered(Some("podman-graph-root".to_string()), || Some(run_cmd(&cfg.seams.podman, &["info", "--format", "{{.Store.GraphRoot}}"])).filter(|r| !r.trim().is_empty()));
+    root.unwrap_or_else(|| {
+        cfg.hold(PODMAN_INFO_FAILED, cfg.now_secs.to_string());
+        String::new()
+    })
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
     let mut stamps: Vec<String> = std::fs::read_dir(graph_root.trim()).ok()?.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with("-images")).filter_map(|e| {
         let m = std::fs::metadata(e.path().join("images.json")).ok()?;
         Some(format!("{}:{}.{}:{}", e.file_name().to_string_lossy(), m.mtime(), m.mtime_nsec(), m.len()))
     }).collect();
     stamps.sort();
     (!stamps.is_empty()).then(|| stamps.join(","))
+}
+
+/// What moves when the store's images do, from stats alone: the image indexes, else the root's
+/// own mtime. A root that cannot be stat'ed is counted once per grace period.
+fn storage_stamp(cfg: &Config, graph_root: &str) -> String {
+    images_stamp(graph_root)
+        .or_else(|| std::fs::metadata(graph_root.trim()).ok().map(|m| format!("root:{}.{}", m.mtime(), m.mtime_nsec())))
+        .unwrap_or_else(|| format!("unstatable:{}", cfg.now_secs / cfg.grace_secs.max(1)))
 }
 
 /// The positive control on testenv's own image cleanup: a store holding more dangling
@@ -1600,8 +1699,8 @@ pub fn observe_untagged_images(cfg: &Config) -> Vec<Check> {
     if root.trim().is_empty() {
         return Vec::new();
     }
-    let key = images_stamp(&root).map(|stamp| format!("untagged:{root}:{stamp}"));
-    let counted = cfg.remembered(key, || {
+    let key = format!("untagged:{root}:{}", storage_stamp(cfg, &root));
+    let counted = cfg.remembered(Some(key), || {
         let o = spira_config::bounded::bounded(podman).args(["images", "--quiet", "--filter", "dangling=true"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
         Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count().to_string())
     });
@@ -2006,7 +2105,9 @@ fn observe_junk_rows(cfg: &Config) -> Vec<Check> {
         Err(e) => return unobservable(e),
     };
     let junk = junk_row_ids(&rows, &store_ids);
-    log_print(cfg, &format!("reconciler: invariant junk-row: {} READY row(s) read, {} without a bead", rows.len(), junk.len()));
+    if !junk.is_empty() {
+        log_print(cfg, &format!("reconciler: invariant junk-row: {} READY row(s) read, {} without a bead", rows.len(), junk.len()));
+    }
     junk.into_iter()
         .map(|id| Check {
             key: format!("{}{}", JUNK_ROW_PREFIX, id),
@@ -2153,11 +2254,7 @@ fn active_release(cfg: &Config) -> String {
 
 fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawStatus> {
     let git = &cfg.seams.git;
-    let release = match cfg.ref_read(Path::new(repo), &active_release(cfg)) {
-        Ref::Sha(sha) => sha,
-        Ref::Absent => return None,
-        Ref::Unknown | Ref::Object(_) => run_cmd(git, &["-C", repo, "rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", active_release(cfg))]).trim().to_string(),
-    };
+    let release = cfg.commit_of(Path::new(repo), &active_release(cfg));
     let release = release.as_str();
     if release.is_empty() {
         return None;
@@ -2191,11 +2288,7 @@ fn observe_main_health(cfg: &Config) -> Vec<Check> {
     let unobservable = |reason: String| {
         vec![Check { key: "main-health".into(), raw: RawStatus::Unobservable { reason }, remedy: Remedy::Escalate }]
     };
-    let sha = match cfg.ref_read(&repo, MAIN_REF) {
-        Ref::Sha(sha) => sha,
-        Ref::Absent => String::new(),
-        Ref::Unknown | Ref::Object(_) => run_cmd(git, &["-C", &repo_str, "rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", MAIN_REF)]).trim().to_string(),
-    };
+    let sha = cfg.commit_of(&repo, MAIN_REF);
     if sha.is_empty() {
         return unobservable(format!("{} does not resolve in {}", MAIN_REF, repo_str));
     }
@@ -2497,7 +2590,7 @@ fn describe(verdict: &Verdict) -> String {
 }
 
 // A structural gap reaches here only after a remedy already failed or none exists: judgement,
-// not a bead. It goes to the Concierge inbox as one note per gap streak — `should_alert` keys
+// not a bead. It is mailed as one note per gap streak — `should_alert` keys
 // the streak by when it began, so a gap that persists is not re-sent every pass.
 fn escalate(rules: &Rules, acts: &mut Vec<Act>, alerted: &mut AlertedSinceMap, key: &str, verdict: &Verdict, last_remedy: Option<&str>) {
     let shadowed = is_shadowed(&rules.shadow_kinds, kind_of(key));
@@ -2643,7 +2736,9 @@ pub fn judge_holds(rules: &Rules, pending: &mut PendingMap, report: &HoldsReport
             StepOutcome::Failed(e) => acts.push(Act::Log(format!("reconciler: {} → {desc} failed: {e}", t.key))),
         }
     }
-    acts.push(Act::Log(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len())));
+    if !report.taken.is_empty() {
+        acts.push(Act::Log(format!("reconciler: holds: visited {}, acted {}", report.visited, report.taken.len())));
+    }
     acts
 }
 
@@ -2690,11 +2785,20 @@ fn wall_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// New metric: one `reconciler-invariant` point per invariant per pass, labelled `invariant`,
+/// with the fields `wall_ms` and `checks`.
+const INVARIANT_FAMILY: &str = "reconciler-invariant";
+
 fn observed(cfg: &Config, name: &str, observe: impl FnOnce() -> Vec<Check>) -> Vec<Check> {
-    log_print(cfg, &format!("reconciler: invariant {name}: observing"));
-    let started = wall_secs();
+    let started = std::time::Instant::now();
     let checks = observe();
-    log_print(cfg, &format!("reconciler: invariant {name}: {} check(s), {}s", checks.len(), wall_secs().saturating_sub(started)));
+    let fields = [
+        ("invariant".to_string(), name.into()),
+        ("wall_ms".to_string(), (started.elapsed().as_millis() as u64).into()),
+        ("checks".to_string(), checks.len().into()),
+    ];
+    // A timing the store did not take is lost; the pass does not depend on it.
+    let _ = cfg.store.push(INVARIANT_FAMILY, &cfg.now_iso, &fields);
     checks
 }
 
@@ -3102,6 +3206,91 @@ mod tests {
         assert!(!quiet.asked.lock().unwrap().iter().any(|a| a.starts_with("content")));
     }
 
+    /// The running test again, alone, in a child of this test binary with `var` set. The one
+    /// spawn here: only a child's real stdout shows what bypasses the harness's capture, and
+    /// redirecting this process's would take every parallel test's with it.
+    fn stdout_of_this_test_alone(var: &str, value: &Path) -> String {
+        let name = std::thread::current().name().expect("the harness names the test thread").to_string();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(var, value)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout).into_owned();
+        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+        out
+    }
+
+    #[test_id(t4xxnxs)]
+    #[test]
+    fn a_pass_with_checks_and_nothing_to_act_on_logs_nowhere() {
+        const CHILD: &str = "RECONCILER_IDLE_PROBE";
+        if let Ok(log) = std::env::var(CHILD) {
+            let dir = scratch_dir("idle-pass-log");
+            let host: Arc<dyn Host> = Arc::new(Quiet { asked: Default::default(), server: Some(Some("7:1.0|11".into())), blank_content: false, no_ready: true });
+            let (mut cfg, _log) = tripwired(&dir, Some(host));
+            cfg.spira_run = dir.path().to_path_buf();
+            cfg.log = PathBuf::from(log);
+            let groups = observe_groups(&cfg);
+            assert!(groups.iter().any(|g| !g.checks.is_empty()), "the pass must have looked at something: {groups:?}");
+            return;
+        }
+        let dir = scratch_dir("idle-pass");
+        let log = dir.join("reconciler.log");
+        let out = stdout_of_this_test_alone(CHILD, &log);
+        assert!(!out.contains("spira:"), "{out}");
+        assert_eq!(fs::read_to_string(&log).unwrap_or_default(), "");
+    }
+
+    #[test_id(tn1ykfn)]
+    #[test]
+    fn each_invariants_wall_time_and_check_count_are_pushed_as_a_metric() {
+        let dir = scratch_dir("invariant-metric");
+        let sink = testkit::otlp::Sink::start();
+        let mut cfg = test_config();
+        cfg.log = dir.join("reconciler.log");
+        cfg.store = Arc::new(tsd::store::Pusher::new(Some(sink.addr.clone())));
+        observed(&cfg, "disk", Vec::new);
+        sink.expect(&["reconciler-invariant", "invariant", "disk", "wall_ms", "checks"], std::time::Duration::from_secs(5));
+    }
+
+    #[test_id(tfskj9p)]
+    #[test]
+    fn a_hold_sweep_that_acted_on_nothing_says_nothing_and_one_that_acted_counts_it() {
+        let lines = |report: &HoldsReport| {
+            let mut pending = PendingMap::new();
+            judge_holds(&test_config().rules(), &mut pending, report)
+                .into_iter()
+                .filter_map(|a| match a {
+                    Act::Log(line) => Some(line),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let idle = HoldsReport { ran: true, visited: 3, ..HoldsReport::default() };
+        assert!(lines(&idle).is_empty(), "{:?}", lines(&idle));
+        let acted = HoldsReport { taken: vec![StepTaken { key: "holds:sp-a".into(), desc: "lift".into(), outcome: StepOutcome::Done }], ..idle };
+        assert!(lines(&acted).contains(&"reconciler: holds: visited 3, acted 1".to_string()), "{:?}", lines(&acted));
+    }
+
+    #[test_id(tdjvxtb)]
+    #[test]
+    fn a_log_line_lands_in_the_log_file_once_and_not_on_stdout() {
+        const CHILD: &str = "RECONCILER_LOG_PROBE";
+        const MARK: &str = "probe-line-for-one-sink";
+        if let Ok(path) = std::env::var(CHILD) {
+            let mut cfg = test_config();
+            cfg.log = PathBuf::from(path);
+            log_print(&cfg, MARK);
+            return;
+        }
+        let dir = scratch_dir("one-sink");
+        let log = dir.join("reconciler.log");
+        let out = stdout_of_this_test_alone(CHILD, &log);
+        assert!(!out.contains(MARK), "{out}");
+        assert_eq!(fs::read_to_string(&log).unwrap().matches(MARK).count(), 1);
+    }
+
     #[test_id(ti46jp9)]
     #[test]
     fn reminder_due_reads_until_and_owner() {
@@ -3264,6 +3453,12 @@ mod tests {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         assert_eq!(remedy_step_deadline(&argv), "150");
         assert_eq!(remedy_step_deadline(&["workflow-rerun", "r", "7"]), spira_config::bounded::CALL_TIMEOUT_SECS);
+    }
+
+    #[test_id(tgfkd7k)]
+    #[test]
+    fn a_failed_remedy_step_names_its_program_args_and_reason() {
+        assert_eq!(remedy_step_failed("false", &["a", "--wait-cancel", "1"], "exit 1"), "reconciler: remedy step false a --wait-cancel 1 failed: exit 1");
     }
 
     #[test_id(tgi1l9l)]
@@ -3517,6 +3712,7 @@ mod tests {
         fn ref_sha(&self, _: &Path, name: &str) -> Ref {
             match name {
                 "loose-tag" => Ref::Object("a".repeat(40)),
+                MAIN_REF => Ref::Sha("d".repeat(40)),
                 _ => Ref::Unknown,
             }
         }
@@ -3528,11 +3724,15 @@ mod tests {
         let log = dir.join("launched");
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
+        let graph = dir.join("graph");
+        fs::create_dir_all(&graph).unwrap();
+        let hooks = dir.join("hooks");
+        fs::write(&hooks, hook_listing(dir, "")).unwrap();
         let log_text = log.display().to_string();
         let bin_text = bin.display().to_string();
         let seams = Seams::resolving(|name| {
             let script = format!("{bin_text}/{name}");
-            let body = format!("#!/bin/sh\necho \"{name} $*\" >> {log_text}\ncase \"$*\" in\n*list-panes*) echo health;;\n*rev-parse*) echo {SHA};;\n\"rune task\"*|\"rune for-labels\"*) echo builder;;\n\"rune reactive\"*) echo czar;;\n\"rune partitions\"*) printf 'plan\\\\tpoison\\\\n';;\nesac\nexit 0\n", SHA = "c".repeat(40));
+            let body = format!("#!/bin/sh\necho \"{name} $*\" >> {log_text}\ncase \"$*\" in\ninfo*) echo {graph};;\n*\"worktree add\"*) mkdir -p \"$6\";;\n*list-panes*) echo health;;\n*show-hooks*) cat {hooks};;\n*rev-parse*) echo {SHA};;\n\"rune task\"*|\"rune for-labels\"*) echo builder;;\n\"rune reactive\"*) echo czar;;\n\"rune partitions\"*) printf 'plan\\\\tpoison\\\\n';;\nesac\nexit 0\n", SHA = "c".repeat(40), graph = graph.display(), hooks = hooks.display());
             testkit::write_exe(&script, &body);
             Ok(script)
         })
@@ -3540,7 +3740,16 @@ mod tests {
         let mut cfg = test_config();
         cfg.seams = seams;
         cfg.host = host;
+        cfg.spira_run = dir.to_path_buf();
         (cfg, log)
+    }
+
+    /// What real tmux prints for the change hooks under `run`, all but `without` set.
+    fn hook_listing(run: &Path, without: &str) -> String {
+        ["session-closed", "session-renamed", "window-unlinked", "after-set-option", "window-layout-changed"]
+            .iter()
+            .map(|h| if *h == without { format!("{h}\n") } else { format!("{h}[0] run-shell -b \"touch {}/cockpit.moved\"\n", run.display()) })
+            .collect()
     }
 
     fn launched(log: &Path, program: &str) -> usize {
@@ -3574,8 +3783,8 @@ mod tests {
         }
         let seen = launches(&log);
         assert_eq!(launched(&log, "git"), 1, "one peel for the one tag sha, never again: {seen}");
-        assert_eq!(launched(&log, "tmux"), cfg.cockpit_sessions.len() + 2, "one look at the sessions and the panes, on the first tick only: {seen}");
-        assert_eq!(seen.lines().count(), 1 + cfg.cockpit_sessions.len() + 2, "no strand, spira-claim or bead launch: {seen}");
+        assert_eq!(launched(&log, "tmux"), cfg.cockpit_sessions.len() + 3, "one look at the sessions, the panes and the hooks, on the first tick only: {seen}");
+        assert_eq!(seen.lines().count(), 1 + cfg.cockpit_sessions.len() + 3, "no strand, spira-claim or bead launch: {seen}");
 
         let oracle_dir = scratch_dir("quiet-oracle");
         let (bare, log) = tripwired(&oracle_dir, None);
@@ -3600,21 +3809,37 @@ mod tests {
         assert_eq!(launched(&log, "git"), 1);
     }
 
-    #[test_id(t8qb575)]
+    /// A `tmux` whose `has-session` fails for the session named in `gone`.
+    fn tmux_missing(dir: &Path, log: &Path) -> (String, PathBuf) {
+        let (script, gone) = (dir.join("tmux-gone"), dir.join("gone"));
+        let body = format!("#!/bin/sh\necho \"tmux $*\" >> {}\ncase \"$*\" in\n*list-panes*) echo health;;\n*show-hooks*) cat {};;\nhas-session*) [ \"$3\" != \"=$(cat {} 2>/dev/null)\" ];;\nesac\n", log.display(), dir.join("hooks").display(), gone.display());
+        testkit::write_exe(&script, &body);
+        (script.display().to_string(), gone)
+    }
+
+    #[test_id(tzki1xx)]
     #[test]
-    fn a_healthy_cockpit_is_asked_of_tmux_once_per_window_and_a_down_server_is_never_held() {
-        let dir = scratch_dir("cockpit-window");
-        let (cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0".into())))));
+    fn a_healthy_cockpit_is_asked_of_tmux_again_only_when_the_servers_identity_moves_and_a_down_server_is_never_held() {
+        let dir = scratch_dir("cockpit-identity");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let (tmux, gone) = tmux_missing(&dir, &log);
+        cfg.seams.tmux = tmux;
         let mut cfg = cfg.with_memo(Arc::default());
-        for now in [0, 60, 599] {
-            cfg.now_secs = now;
-            let _ = observe_cockpit(&cfg);
+        let one_look = cfg.cockpit_sessions.len() + 3;
+        for tick in 0..30 {
+            cfg.now_secs = tick * 60;
+            assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
         }
-        let first = launched(&log, "tmux");
-        assert!(first >= 1, "the first sight of a server asks tmux");
-        cfg.now_secs = 601;
-        let _ = observe_cockpit(&cfg);
-        assert!(launched(&log, "tmux") > first, "a window later it asks again");
+        assert_eq!(launched(&log, "tmux"), one_look, "an unmoved server is asked once: {}", launches(&log));
+
+        cfg.host = Some(quiet(Some(Some("7:1.0|".into()))));
+        fs::write(&gone, "hunk").unwrap();
+        cfg.now_secs += 60;
+        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing"));
+
+        cfg.host = Some(quiet(Some(Some("7:1.0|11".into()))));
+        cfg.now_secs += 60;
+        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { .. }), "an identity seen healthy before a change is asked again");
 
         let down_dir = scratch_dir("cockpit-down");
         let (down, log) = tripwired(&down_dir, Some(quiet(Some(None))));
@@ -3623,6 +3848,228 @@ mod tests {
             assert!(matches!(observe_cockpit(&down).raw, RawStatus::Gap { observed, .. } if observed == "no server"));
         }
         assert_eq!(launches(&log), "", "a server the host knows is down needs no tmux to say so");
+    }
+
+    #[test_id(txpwfgd)]
+    #[test]
+    fn a_change_that_ends_no_process_is_seen_when_the_change_stamp_moves() {
+        let dir = scratch_dir("cockpit-moved");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let (tmux, gone) = tmux_missing(&dir, &log);
+        cfg.seams.tmux = tmux;
+        let cfg = cfg.with_memo(Arc::default());
+        assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
+        let held = launched(&log, "tmux");
+        assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
+        assert_eq!(launched(&log, "tmux"), held, "held under an unmoved server and stamp");
+
+        fs::write(&gone, "hunk").unwrap();
+        fs::write(dir.join("cockpit.moved"), "").unwrap();
+        let raw = observe_cockpit(&cfg).raw;
+        assert!(matches!(&raw, RawStatus::Gap { observed, .. } if observed == "session hunk missing"), "{raw:?}");
+    }
+
+    #[test_id(tuvdxmv)]
+    #[test]
+    fn a_server_without_a_change_hook_is_a_gap_for_ensure_and_is_never_held() {
+        let dir = scratch_dir("cockpit-hookless");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let (tmux, _gone) = tmux_missing(&dir, &log);
+        cfg.seams.tmux = tmux;
+        let cfg = cfg.with_memo(Arc::default());
+        fs::write(dir.join("hooks"), hook_listing(&dir, "session-closed")).unwrap();
+        for looks in 1..=2 {
+            let check = observe_cockpit(&cfg);
+            assert!(matches!(&check.raw, RawStatus::Gap { desired, observed, .. } if desired == "cockpit change hooks" && observed == "hook session-closed missing"), "{:?}", check.raw);
+            assert!(matches!(&check.remedy, Remedy::Command { program, args } if *program == cfg.seams.layout && args == &["ensure"]));
+            assert_eq!(launched(&log, "tmux"), looks * (cfg.cockpit_sessions.len() + 3), "{}", launches(&log));
+        }
+    }
+
+    #[test_id(t512kpb)]
+    #[test]
+    fn a_changed_dashboard_declaration_asks_tmux_again_under_an_unmoved_server() {
+        let dir = scratch_dir("cockpit-dashboards");
+        let (cfg, _log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let mut cfg = cfg.with_memo(Arc::default());
+        assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
+        cfg.cockpit_mail = "mutt".into();
+        assert!(matches!(observe_cockpit(&cfg).raw, RawStatus::Gap { desired, .. } if desired == "health,mail"));
+    }
+
+    #[test_id(t9s5odm)]
+    #[test]
+    fn a_whole_pass_over_a_quiet_world_launches_nothing_after_the_first() {
+        let dir = scratch_dir("quiet-pass");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(Some(Some("7:1.0|11".into())))));
+        let map = dir.join("repos");
+        fs::write(&map, format!("spira | {} | queue | local/main | | \n", dir.join("repo").display())).unwrap();
+        fs::create_dir_all(dir.join("queue/spira")).unwrap();
+        cfg.repo_map = Some(map);
+        cfg.queue_dir = dir.join("queue");
+        cfg.spira_run = dir.path().to_path_buf();
+        cfg.log = dir.join("reconciler.log");
+        let mut cfg = cfg.with_memo(Arc::default());
+        let mut first = String::new();
+        for pass in 0..15 {
+            cfg.now_secs = 100_000 + pass * 60;
+            let seen = observe(&cfg, &Default::default());
+            assert_eq!(seen.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), INVARIANTS);
+            if pass == 0 {
+                first = launches(&log);
+                for program in ["tmux", "podman", "git", "spira-lint"] {
+                    assert!(launched(&log, program) > 0, "the first pass must reach {program}: {first}");
+                }
+            } else {
+                assert_eq!(launches(&log), first, "pass {} launched a program", pass + 1);
+            }
+        }
+    }
+
+    /// The programs a second pass of `observe` launched, one grace period short of a retry.
+    fn second_pass(cfg: &mut Config, log: &Path, observe: impl Fn(&Config)) -> String {
+        observe(cfg);
+        let _ = fs::remove_file(log);
+        cfg.now_secs += 60;
+        observe(cfg);
+        launches(log)
+    }
+
+    #[test_id(t3adkn1)]
+    #[test]
+    fn dangling_images_are_counted_once_while_a_store_with_no_images_file_is_unmoved() {
+        let dir = scratch_dir("images-no-file");
+        let (cfg, log) = tripwired(&dir, Some(quiet(None)));
+        let mut cfg = cfg.with_memo(Arc::default());
+        let again = second_pass(&mut cfg, &log, |c| drop(observe_untagged_images(c)));
+        assert_eq!(launched(&log, "podman"), 0, "{again}");
+        fs::create_dir_all(dir.join("graph/new-layer")).unwrap();
+        assert_eq!(observe_untagged_images(&cfg).len(), 1);
+        assert_eq!(launched(&log, "podman"), 1, "a moved graph root is counted again: {}", launches(&log));
+    }
+
+    #[test_id(t7h8esl)]
+    #[test]
+    fn a_failed_podman_info_is_asked_again_only_after_the_grace_period() {
+        let dir = scratch_dir("podman-info-fails");
+        let (mut cfg, log) = tripwired(&dir, Some(quiet(None)));
+        let podman = dir.join("podman-down");
+        testkit::write_exe(&podman, &format!("#!/bin/sh\necho \"podman $*\" >> {}\nexit 1\n", log.display()));
+        cfg.seams.podman = podman.display().to_string();
+        let mut cfg = cfg.with_memo(Arc::default());
+        let again = second_pass(&mut cfg, &log, |c| {
+            let _ = observe_disk(c);
+            assert!(observe_untagged_images(c).is_empty());
+        });
+        assert_eq!(launched(&log, "podman"), 0, "{again}");
+        cfg.now_secs += cfg.grace_secs;
+        let _ = observe_untagged_images(&cfg);
+        assert_eq!(launched(&log, "podman"), 1, "{}", launches(&log));
+    }
+
+    /// A host that answers every ref the same way.
+    struct Refs(Ref);
+
+    impl Host for Refs {
+        fn unit_state(&self, _: &str, _: &str) -> Result<String, String> {
+            Ok("active".into())
+        }
+        fn list_enable(&self) -> String {
+            String::new()
+        }
+        fn free_pct(&self, _: &str) -> Option<i64> {
+            Some(90)
+        }
+        fn lc(&self, _: &[&str]) -> Result<String, String> {
+            Err("unexpected".into())
+        }
+        fn certified_list(&self, _: &Path) -> String {
+            String::new()
+        }
+        fn config(&self, _: &[&str]) -> String {
+            String::new()
+        }
+        fn stranded_runners(&self, _: &Path) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn send_mail(&self, _: &Mail) -> Result<(), String> {
+            Ok(())
+        }
+        fn ref_sha(&self, _: &Path, _: &str) -> Ref {
+            self.0.clone()
+        }
+    }
+
+    #[test_id(tl6dw44)]
+    #[test]
+    fn main_health_asks_git_nothing_again_about_a_ref_it_could_not_resolve() {
+        for (answer, first) in [(Ref::Object("e".repeat(40)), 1), (Ref::Unknown, 0)] {
+            let dir = scratch_dir("main-health-unresolved");
+            let (mut cfg, log) = tripwired(&dir, Some(Arc::new(Refs(answer.clone()))));
+            let git = dir.join("git-no-commit");
+            testkit::write_exe(&git, &format!("#!/bin/sh\necho \"git $*\" >> {}\nexit 1\n", log.display()));
+            cfg.seams.git = git.display().to_string();
+            let map = dir.join("repos");
+            fs::write(&map, format!("spira | {} | queue | local/main | | \n", dir.join("repo").display())).unwrap();
+            cfg.repo_map = Some(map);
+            let mut cfg = cfg.with_memo(Arc::default());
+            let unobservable = |c: &Config| {
+                let checks = observe_main_health(c);
+                assert!(matches!(&checks[0].raw, RawStatus::Unobservable { reason } if reason.contains("does not resolve")), "{checks:?}");
+                assert_eq!(lint_awaiting_activation(c, "r", &"f".repeat(40)), None);
+            };
+            unobservable(&cfg);
+            // The release name and the landing ref name the same object here: one peel per repo.
+            assert_eq!(launched(&log, "git"), 2 * first, "{answer:?}: {}", launches(&log));
+            let again = second_pass(&mut cfg, &log, unobservable);
+            assert_eq!(launched(&log, "git"), 0, "{answer:?}: {again}");
+        }
+    }
+
+    #[test_id(t3g4pnt)]
+    #[test]
+    fn a_ref_the_files_do_not_spell_out_is_still_resolved_once_per_state_of_the_refs() {
+        let dir = scratch_dir("unknown-ref-resolved");
+        let (mut cfg, log) = tripwired(&dir, Some(Arc::new(Refs(Ref::Unknown))));
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join(".git/refs/heads")).unwrap();
+        cfg.seams.git = dir.join("bin/git").display().to_string();
+        let mut cfg = cfg.with_memo(Arc::default());
+        let resolve = |c: &Config| assert_eq!(c.commit_of(&repo, MAIN_REF), "c".repeat(40));
+        let again = second_pass(&mut cfg, &log, resolve);
+        assert_eq!(launched(&log, "git"), 0, "{again}");
+        fs::write(repo.join(".git/refs/heads/moved"), "f".repeat(40)).unwrap();
+        resolve(&cfg);
+        assert_eq!(launched(&log, "git"), 1, "a moved ref is asked about: {}", launches(&log));
+    }
+
+    #[test_id(tvc8idw)]
+    #[test]
+    fn a_peel_git_did_not_answer_is_asked_again() {
+        let dir = scratch_dir("peel-unanswered");
+        let (mut cfg, log) = tripwired(&dir, Some(Arc::new(Refs(Ref::Object("e".repeat(40))))));
+        let git = dir.join("git-broken");
+        testkit::write_exe(&git, &format!("#!/bin/sh\necho \"git $*\" >> {}\nexit 128\n", log.display()));
+        cfg.seams.git = git.display().to_string();
+        let cfg = cfg.with_memo(Arc::default());
+        for _ in 0..2 {
+            assert_eq!(cfg.ref_read(Path::new("r"), "t"), Ref::Unknown);
+        }
+        assert_eq!(launched(&log, "git"), 2);
+    }
+
+    #[test_id(tvpyl97)]
+    #[test]
+    fn a_full_memo_keeps_at_least_its_newer_half() {
+        let cfg = test_config();
+        for i in 0..=MEMO_MAX {
+            cfg.remembered(Some(format!("k{i}")), || Some(i.to_string()));
+        }
+        assert!(cfg.memo.lock().unwrap().len() >= MEMO_MAX / 2, "{}", cfg.memo.lock().unwrap().len());
+        for i in MEMO_MAX / 2 + 1..=MEMO_MAX {
+            assert_eq!(cfg.remembered(Some(format!("k{i}")), || None), Some(i.to_string()), "k{i} is newer and still held");
+        }
+        assert_eq!(cfg.remembered(Some("k0".into()), || None), None, "the oldest went");
     }
 
     struct Listing {

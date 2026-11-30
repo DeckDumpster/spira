@@ -2,7 +2,7 @@
 //! pass, disk usage comes from statvfs, the store over the lc socket, the forge over HTTP, the
 //! runes and the repo map from `spira_config`. A read with no in-process form is not here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 
 use reconciler::{Host, Mail, Ref};
 use runtime::socket::lc_call;
-use spira_config::git_refs::{branch_tips, git_dirs, is_sha, read_ref_in};
+use spira_config::git_refs::{branch_tips, read_ref_in};
 use spira_config::repos::Registry;
 use spira_config::runes;
 use unit_run::dbus::{bus_path, Conn, Val};
 
 use crate::forge::{slug, Forge};
+use crate::tasks::g::cockpit_ensure::{scan_proc, Proc};
 use crate::world::World;
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -138,20 +139,44 @@ fn live_dwarves(active: &BTreeMap<String, String>, rune: &str) -> i64 {
         .count() as i64
 }
 
-/// The default tmux socket's identity (inode and change time) when the socket exists; `None`
-/// otherwise, which leaves the question to tmux itself, as a down server is tmux's to name. A stale
-/// socket is no harm: it is only an identity to hold a healthy answer under, and a held answer is
-/// only ever one tmux gave.
+/// What a healthy cockpit answer is held under; `None` leaves the question to tmux itself, as a
+/// down server is tmux's to name.
 fn tmux_server_identity() -> Option<String> {
     let dir = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).map_or_else(|| PathBuf::from(system_paths::TMP), PathBuf::from);
-    tmux_socket_identity(&dir.join(format!("tmux-{}", unsafe { libc::getuid() })))
+    tmux_identity(&dir.join(format!("tmux-{}", unsafe { libc::getuid() })), Path::new(system_paths::PROC))
 }
 
+/// The socket's identity, and each tmux server and direct child of one by pid and start time, so
+/// that a session or pane going away moves it. With no server in sight a death could not be seen,
+/// so there is no identity.
+fn tmux_identity(socket_dir: &Path, proc_root: &Path) -> Option<String> {
+    let socket = tmux_socket_identity(socket_dir)?;
+    let (servers, children, _clients) = scan_proc(proc_root).ok()?;
+    if servers.is_empty() {
+        return None;
+    }
+    let named = |procs: &[Proc]| procs.iter().map(|p| format!("{}@{}", p.pid, p.started)).collect::<Vec<_>>().join(",");
+    Some(format!("{socket}|{}|{}", named(&servers), named(&children)))
+}
+
+/// The inode and change time of the default tmux socket, when it is one.
 fn tmux_socket_identity(socket_dir: &Path) -> Option<String> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let socket = socket_dir.join("default");
     let meta = fs::metadata(&socket).ok().filter(|m| m.file_type().is_socket())?;
     Some(format!("{}:{}.{}", meta.ino(), meta.ctime(), meta.ctime_nsec()))
+}
+
+static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Each distinct line once in the life of the process, since a pass a minute would repeat it
+/// forever; true when this call wrote it.
+fn log_once(line: String) -> bool {
+    let new = SAID.lock().unwrap_or_else(|p| p.into_inner()).insert(line.clone());
+    if new {
+        eprintln!("{line}");
+    }
+    new
 }
 
 pub fn send_mail(env: Option<&mail::env::Env>, m: &Mail) -> Result<(), String> {
@@ -236,13 +261,8 @@ impl Host for RuntimeHost {
 
     fn certified_list(&self, repo: &Path) -> String {
         let Some(branches) = branch_tips(repo, "refs/heads/spira/") else {
-            return match spira_config::release_env::tool("queue-helpers") {
-                Ok(t) => reconciler::run_cmd(&t, &["certified-list", &repo.to_string_lossy()]),
-                Err(e) => {
-                    eprintln!("spira-runtime: {e}");
-                    String::new()
-                }
-            };
+            log_once(format!("spira-runtime: certified list of {}: its ref files do not say its branches; read as empty", repo.display()));
+            return String::new();
         };
         let Ok(rows) = self.lc(&["list", "--state", "CERTIFIED"]) else { return String::new() };
         let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&rows) else { return String::new() };
@@ -262,13 +282,10 @@ impl Host for RuntimeHost {
             ["rune", "partitions"] => runes::rune_partitions(&self.home, roster).into_iter().map(|(labels, exclude)| format!("{labels}\t{exclude}\n")).collect(),
             ["rune", "for-labels", labels] => runes::runes_for_labels(&self.home, labels).into_iter().map(|f| format!("{f}\n")).collect(),
             ["repo", "landref", name] => self.landref(name),
-            other => match spira_config::release_env::tool("spira-config") {
-                Ok(t) => reconciler::run_cmd(&t, other),
-                Err(e) => {
-                    eprintln!("spira-runtime: {e}");
-                    String::new()
-                }
-            },
+            other => {
+                log_once(format!("spira-runtime: no in-process config read for {other:?}; read as empty"));
+                String::new()
+            }
         }
     }
 
@@ -298,6 +315,10 @@ impl Host for RuntimeHost {
         read_ref_in(repo, name)
     }
 
+    fn one_claim_view(&self) -> Option<Box<dyn std::any::Any>> {
+        Some(Box::new(spira_claim::cli::TickView::begin()))
+    }
+
     fn dwarf_count(&self, rune: &str) -> Option<i64> {
         Some(live_dwarves(&self.units().ok()?.active, rune))
     }
@@ -320,19 +341,14 @@ impl Host for RuntimeHost {
     }
 
     fn head_branch(&self, path: &Path) -> Option<String> {
-        let head = fs::read_to_string(git_dirs(path)?.0.join("HEAD")).ok()?;
-        let head = head.trim();
-        match head.strip_prefix("ref: refs/heads/") {
-            Some(branch) => Some(branch.to_string()),
-            None if is_sha(head) => Some("HEAD".into()),
-            None => None,
-        }
+        spira_config::git_refs::head_branch(path)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::g::cockpit_ensure::tests::put;
 
     #[test_id(tn4efjk)]
     #[test]
@@ -383,6 +399,48 @@ mod tests {
         fs::remove_file(d.join("tmux-1/default")).unwrap();
         let _listener = std::os::unix::net::UnixListener::bind(d.join("tmux-1/default")).unwrap();
         assert!(tmux_socket_identity(&d.join("tmux-1")).is_some());
+    }
+
+    #[test_id(tv56sei)]
+    #[test]
+    fn the_tmux_identity_moves_when_a_pane_of_the_server_goes_and_holds_when_nothing_does() {
+        let d = testkit::TempDir::new("host-tmux-children");
+        let (sockets, procs) = (d.join("tmux-1"), d.join("proc"));
+        fs::create_dir_all(&sockets).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(sockets.join("default")).unwrap();
+        fs::create_dir_all(&procs).unwrap();
+        assert_eq!(tmux_identity(&sockets, &procs), None, "a socket with no server process in sight is tmux's to judge");
+        put(&procs, 100, "tmux: server", 1, 5000);
+        put(&procs, 101, "bash", 100, 5001);
+        put(&procs, 102, "health", 100, 5002);
+        let before = tmux_identity(&sockets, &procs).expect("an identity");
+        put(&procs, 300, "vim", 1, 7000);
+        assert_eq!(tmux_identity(&sockets, &procs), Some(before.clone()), "a process outside the server moves nothing");
+        fs::remove_dir_all(procs.join("102")).unwrap();
+        let after = tmux_identity(&sockets, &procs).expect("an identity");
+        assert_ne!(after, before);
+        put(&procs, 102, "health", 100, 9000);
+        assert_ne!(tmux_identity(&sockets, &procs), Some(before), "a reused pid is another process");
+    }
+
+    #[test_id(tnjbnyc)]
+    #[test]
+    fn a_read_the_host_does_not_serve_answers_empty_and_starts_no_program() {
+        let d = testkit::TempDir::new("host-fallbacks");
+        fs::create_dir_all(d.join("bin")).unwrap();
+        for tool in ["queue-helpers", "spira-config"] {
+            testkit::write_exe(d.join("bin").join(tool), "#!/bin/sh\necho from-a-child\n");
+        }
+        let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(d.path().to_str().unwrap()))]);
+        let host = RuntimeHost::new(World::default(), Forge::default(), None, d.path().to_path_buf(), String::new(), 0, 0, String::new(), Default::default());
+        let ((certified, config), started) = spira_config::bounded::counting(|| (host.certified_list(&d.join("not-a-checkout")), host.config(&["repo", "root", "spira"])));
+        assert_eq!(started, BTreeMap::new());
+        assert_eq!((certified.as_str(), config.as_str()), ("", ""));
+        let said: Vec<String> = SAID.lock().unwrap().iter().cloned().collect();
+        for named in ["not-a-checkout", r#"["repo", "root", "spira"]"#] {
+            let line = said.iter().find(|l| l.contains(named)).unwrap_or_else(|| panic!("{named} was not logged: {said:?}"));
+            assert!(!log_once(line.clone()), "a line already said is not said again");
+        }
     }
 
     #[test_id(t1k657y)]

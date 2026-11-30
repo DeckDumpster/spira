@@ -34,7 +34,10 @@ macro_rules! hosted {
     ($ty:ident, catch_up = $catch_up:path, failure = $failure:path) => {
         $crate::tasks::b::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $failure);
     };
-    ($ty:ident, catch_up = $catch_up:path, off_journal = $off:expr, failure = $failure:path) => {
+    ($ty:ident, extra = { $($extra:item)* }, failure = $failure:path) => {
+        $crate::tasks::b::hosted!($ty, catch_up = $crate::tasks::b::kit::no_catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
+    };
+    ($ty:ident, catch_up = $catch_up:path, off_journal = $off:expr, failure = $failure:path $(, extra = { $($extra:item)* })?) => {
         impl $crate::tasks::b::kit::Stub for $ty {
             type Snapshot = Snapshot;
             type Carry = Carry;
@@ -66,6 +69,8 @@ macro_rules! hosted {
             fn failure_body(request: &runtime::event::EffectSpec, body: &str) -> String {
                 $failure(request, body)
             }
+
+            $($($extra)*)?
         }
 
         impl $ty {
@@ -81,8 +86,8 @@ macro_rules! hosted {
 
         impl runtime::event::Handler for $ty {
             fn interests(&self) -> &[runtime::event::EventKindTag] {
-                static INTERESTS: [runtime::event::EventKindTag; 5] = $crate::tasks::b::kit::interests(TICK);
-                &INTERESTS
+                static INTERESTS: std::sync::OnceLock<Vec<runtime::event::EventKindTag>> = std::sync::OnceLock::new();
+                INTERESTS.get_or_init(|| $crate::tasks::b::kit::interests(TICK).into_iter().chain(<$ty as $crate::tasks::b::kit::Stub>::HEARS.iter().copied()).collect())
             }
 
             fn handle(&self, ctx: &runtime::event::Ctx, view: &runtime::event::Projection, ev: &runtime::event::Event) -> Vec<runtime::event::Command> {
@@ -155,11 +160,13 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
-            (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &s.input, now_ms())),
+            (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &spira_config::process::cfg("SPIRA_WIKI")?, &s.input, &e.broker, now_ms())),
             (reconcile_heimdall::RAISE, |e, _, s| reconcile_heimdall::raise(&lc(e), &s.input)),
             (reconcile_heimdall::CLEAR, |e, _, s| reconcile_heimdall::clear(&lc(e), &s.input)),
             (reconcile_heimdall::REFRESH, |e, _, s| reconcile_heimdall::raise(&lc(e), &s.input)),
             (reconcile_heimdall::FALLBACK, |e, _, s| reconcile_heimdall::fallback(&e.world.run_dir, &s.input)),
+            (reconcile_heimdall::ALARMS, |e, _, s| e.heimdall_alarms(&s.input)),
+            (reconcile_heimdall::BROKER, |e, _, s| reconcile_heimdall::broker(&lc(e), e.mail.as_deref().cloned().ok_or_else(|| "no mail environment configured".into()), &s.input)),
         ],
         keys: &[reconcile_heimdall::KEYS],
         build: build::<ReconcileHeimdall>,
@@ -180,6 +187,7 @@ pub static TASKS: &[Task] = &[
             (mail_reconcile::ANSWER, |e, _, s| mail_reconcile::run(e, s)),
             (mail_reconcile::INBOX, |e, _, s| mail_reconcile::run(e, s)),
             (mail_reconcile::MARK, |e, _, s| mail_reconcile::run(e, s)),
+            (mail_reconcile::PUBLISH, |e, _, s| mail_reconcile::run(e, s)),
         ],
         keys: &[mail_reconcile::KEYS],
         build: build::<MailReconcile>,
@@ -193,11 +201,13 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<AsksVerify>,
         effects: asks_verify::EFFECTS,
         runners: &[
-            (asks_verify::OBSERVE, |e, _, _| asks_verify::observe(e, &e.world.ask_label)),
+            (asks_verify::OBSERVE, |e, _, s| {
+                e.watch_track(&s.input);
+                asks_verify::observe(e, &e.world.ask_label)
+            }),
             (asks_verify::CHECK, |e, _, s| asks_verify::run(e, s)),
             (asks_verify::CLOSE, |e, _, s| asks_verify::run(e, s)),
             (asks_verify::WITHDRAW, |e, _, s| asks_verify::run(e, s)),
-            (asks_verify::NOTE, |e, _, s| asks_verify::run(e, s)),
         ],
         keys: &[asks_verify::KEYS],
         build: build::<AsksVerify>,
@@ -270,8 +280,21 @@ pub mod kit {
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
 
-    use crate::watchers::{answered_effect, answered_spec, carried};
+    use crate::watch_topics::{self, Published};
+    use crate::watchers::{answered_effect, answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
     use crate::{Effects, Settings};
+
+    /// An effect built elsewhere, as a journaled act.
+    impl From<EffectSpec> for Act {
+        fn from(spec: EffectSpec) -> Self {
+            Act { name: spec.name, input: spec.input, deadline_ms: spec.deadline_ms, key: spec.key, probe: false }
+        }
+    }
+
+    /// What a carry holds on the broker: the `published` of its `watch`, when it has one.
+    fn published<C: Serialize>(carry: &C) -> Published {
+        serde_json::to_value(carry).ok().and_then(|v| serde_json::from_value(v["watch"]["published"].clone()).ok()).unwrap_or_default()
+    }
 
     /// A task's configured values, by key: every key of its row, read once at build.
     pub type Cfg = BTreeMap<String, String>;
@@ -364,6 +387,9 @@ pub mod kit {
         Observed(S),
         /// The outcome of one of the task's own effects.
         Outcome { effect: String, ok: bool, body: String },
+        /// An effect in flight at a restart, as it was asked: whether it ran is unknown, so it
+        /// is neither a success nor a refusal. A probe is never lost.
+        Lost(Act),
         /// A unit the task started has ended (P2 long legs, S6).
         Ran(UnitRan),
     }
@@ -378,6 +404,17 @@ pub mod kit {
         pub key: String,
         /// A memory-only read rather than a journaled effect.
         pub probe: bool,
+    }
+
+    impl Act {
+        fn asked(spec: EffectSpec) -> Act {
+            Act { name: spec.name, key: spec.key, input: spec.input, deadline_ms: spec.deadline_ms, probe: false }
+        }
+
+        /// `decide` over the failed outcome a lost effect is to a task that does not tell the two apart.
+        pub fn as_failure<S, C>(&self, decide: fn(&Cfg, &C, &Input<S>, u64) -> Decision<C>, cfg: &Cfg, carry: &C, now_ms: u64) -> Decision<C> {
+            decide(cfg, carry, &Input::Outcome { effect: self.name.clone(), ok: false, body: runtime::engine::LOST_AT_RESTART.into() }, now_ms)
+        }
     }
 
     pub type Decision<C> = Result<(C, Vec<Act>), String>;
@@ -399,6 +436,17 @@ pub mod kit {
         /// lost a slot or a pass, or `None`. The timer that held the slot lives in memory only.
         /// A resumed pass is stamped by `Input::Fire`, as a slot's is.
         fn catch_up(carry: &Self::Carry, now_ms: u64, cadence: &Cadence) -> Option<String>;
+        /// The events beyond the kit's own that wake this task, on whatever stream they come.
+        const HEARS: &'static [EventKindTag] = &[];
+        /// What an event of [`Stub::HEARS`] asks for.
+        fn heard(&self, _view: &Projection, _ev: &Event) -> Vec<Command> {
+            vec![]
+        }
+        /// The observe probe's input.
+        fn probe_input(cfg: &Cfg, carry: &Self::Carry) -> String {
+            let held = || watch_topics::carried(Self::SPEC.name, &published(carry));
+            Self::SPEC.probe_input_key.map_or_else(held, |k| cfg.get(k).cloned().unwrap_or_default())
+        }
         /// The body `decide` is handed for a failed or timed-out effect, given what was asked.
         fn failure_body(request: &EffectSpec, body: &str) -> String {
             plain_failure(request, body)
@@ -475,6 +523,9 @@ pub mod kit {
                 None => vec![],
             };
         }
+        if T::HEARS.contains(&ev.kind.tag.as_str()) {
+            return t.heard(view, ev);
+        }
         if ev.stream != stream {
             return vec![];
         }
@@ -486,7 +537,7 @@ pub mod kit {
                 cmds.extend(run(t, ctx, view, &stream, Input::Fire, ev.at));
             }
             if !booting {
-                let input = spec.probe_input_key.and_then(|k| t.cfg().get(k)).cloned().unwrap_or_default();
+                let input = T::probe_input(t.cfg(), &carried::<T::Carry>(view, &stream, spec.state));
                 cmds.push(Command::Probe(EffectSpec::probe(spec.probe, input, spec.probe_deadline_ms)));
             } else if let Some(input) = resumed {
                 cmds.push(Command::Probe(EffectSpec::probe(spec.probe, input, spec.probe_deadline_ms)));
@@ -502,8 +553,15 @@ pub mod kit {
             let Ok(snap) = serde_json::from_str::<T::Snapshot>(&ev.kind.body) else { return vec![] };
             return run(t, ctx, view, &stream, Input::Observed(snap), ev.at);
         }
+        if asked == WATCH_PUBLISH {
+            // A topic's outcome is no input to `decide`; only a publish lost at a restart is owed.
+            return watch_topics::again(view, ev, &published(&carried::<T::Carry>(view, &stream, spec.state))).map(Command::Effect).into_iter().collect();
+        }
         if !spec.effects.contains(&asked.as_str()) {
             return vec![];
+        }
+        if let Some(request) = answered_spec(view, ev).filter(|_| lost_at_restart(ev)) {
+            return run(t, ctx, view, &stream, Input::Lost(Act::asked(request)), ev.at);
         }
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
         let body = answered_spec(view, ev).filter(|_| !ok).map_or_else(|| ev.kind.body.clone(), |request| T::failure_body(&request, &ev.kind.body));

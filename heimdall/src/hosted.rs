@@ -1,6 +1,6 @@
-//! Heimdall's in-scheduler checks, for the `reconcile.heimdall` task: the same causes `judge`
-//! reads from log tails and unit listings, read instead from what owns each fact — a sibling
-//! task's `scheduler status`, the export task's last outcome, the unit manager's restart counts.
+//! Heimdall's in-scheduler checks, for the `reconcile.heimdall` task: each cause is read from
+//! what owns the fact — a sibling task's `scheduler status`, the beads mirror file's mtime,
+//! the unit manager's restart counts.
 //! The scheduler itself is watched from outside by the watchdog, not here. Pure: `now` and the
 //! readings in, the firing set out; no clock read, no child, no file.
 
@@ -21,14 +21,29 @@ pub struct Readings {
     /// (unit, restarts in the window) for the units that remain processes.
     pub restart_alerts: Vec<(String, u64)>,
     pub mirror_age_secs: Option<u64>,
+    /// A wiki is configured and holds no mirror file.
+    pub mirror_missing: bool,
     pub world_halted: bool,
     pub world_draining: bool,
     /// Beads holding a lease with no live dwarf past the ghost threshold.
     pub strands: Vec<String>,
     /// Per repo, its newest gate-run rows first.
     pub gate_runs: Vec<(String, Vec<serde_json::Value>)>,
-    /// (bead, last command, transcript's last write) of each live builder whose commands are idle.
-    pub stills: Vec<(String, String, i64)>,
+    /// Each live builder whose command tree has stopped moving.
+    pub stills: Vec<Still>,
+}
+
+/// A builder's `<bead>.still` file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Still {
+    pub bead: String,
+    /// The command line of the tree's newest process.
+    pub command: String,
+    /// When the tree last stopped moving, epoch seconds.
+    pub since: i64,
+    /// How long `command` had run when the file was last written.
+    pub command_secs: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +82,9 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
             );
         }
     }
+    if r.mirror_missing {
+        alert("mirror-stale".into(), "The beads exporter is configured but has written no mirror".into(), "WRITTEN   never: the configured wiki holds no mirror file\n\nThe mirror is the copy of the database that reaches git, review and the phone.".into());
+    }
     if let Some(a) = r.mirror_age_secs.map(|a| a as i64).filter(|a| *a > th.mirror_stale) {
         alert("mirror-stale".into(), format!("The beads mirror has not been rewritten in {}", age(a)), format!("WRITTEN   {} ago\nTHRESHOLD {}\n\nThe mirror is the copy of the database that reaches git, review and the phone.", age(a), age(th.mirror_stale)));
     }
@@ -91,12 +109,13 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
             out.push(crate::streak::firing_noverdict(repo, &s));
         }
     }
-    for (bead, command, written) in &r.stills {
-        if r.now - written > th.still_secs {
+    for Still { bead, command, since, command_secs } in &r.stills {
+        if r.now - since > th.still_secs {
+            let (running, silent) = (age(*command_secs), age(r.now - since));
             out.push(Firing {
                 key: format!("builder-still:{bead}"),
-                title: format!("{bead}: a live builder has written nothing for {} and its commands use no CPU", age(r.now - written)),
-                evidence: format!("BEAD      {bead}\nLAST ACTION {command}\nSTILL     {} since the transcript was last written\nTHRESHOLD {}s\n\nThe lease renews while this holds, so only this alert says the session is not moving.", age(r.now - written), th.still_secs),
+                title: format!("{bead}: `{command}` has run {running} and its command tree has written nothing for {silent}"),
+                evidence: format!("BEAD      {bead}\nCOMMAND   {command}\nRUNNING   {running}\nNO OUTPUT {silent}\nTHRESHOLD {}s\n\nThe lease renews while this holds, so only this alert says the session is not moving.", th.still_secs),
             });
         }
     }
@@ -132,6 +151,7 @@ pub fn body_at(key: &str, when: &str, flaps: i64, evidence: &str) -> String {
 mod tests {
     use super::*;
 
+    // covers: UC-ops-detection-remediation-18
     #[test_id(tzteh3r)]
     #[test]
     fn a_no_verdict_streak_fires_at_the_configured_count() {
@@ -146,17 +166,35 @@ mod tests {
         assert!(keys(4).is_empty());
     }
 
+    fn still(bead: &str, command: &str, since: i64, command_secs: i64) -> Still {
+        Still { bead: bead.into(), command: command.into(), since, command_secs }
+    }
+
+    // covers: UC-ops-detection-remediation-18
     #[test_id(tcu8d3n)]
     #[test]
-    fn an_idle_builder_past_the_threshold_fires_naming_bead_and_command() {
-        let r = Readings { now: 1_000, sentinel_armed: true, stills: vec![("sp-a".into(), "cargo test".into(), 800), ("sp-b".into(), "x".into(), 900)], ..Readings::default() };
-        let f = classify(&r, &TH);
+    fn a_silent_builder_past_the_threshold_fires_naming_the_command_and_both_ages() {
+        let binary = "target/debug/deps/spira_runtime-0123456789abcdef --lib";
+        let r = Readings { now: 10_000, sentinel_armed: true, stills: vec![still("sp-a", binary, 10_000 - 960, 1_860), still("sp-b", "x", 9_900, 100)], ..Readings::default() };
+        let f = classify(&r, &Thresholds { still_secs: 900, ..TH });
         assert_eq!(f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["builder-still:sp-a"]);
-        assert!(f[0].evidence.contains("LAST ACTION cargo test") && f[0].evidence.contains("sp-a") && f[0].title.contains("3m"), "{f:?}");
+        assert_eq!(f[0].title, format!("sp-a: `{binary}` has run 31m and its command tree has written nothing for 16m"));
+        for line in ["BEAD      sp-a", &format!("COMMAND   {binary}"), "RUNNING   31m", "NO OUTPUT 16m", "THRESHOLD 900s"] {
+            assert!(f[0].evidence.lines().any(|l| l == line), "{line}: {f:?}");
+        }
+    }
+
+    // covers: UC-ops-detection-remediation-18
+    #[test_id(tl11iup)]
+    #[test]
+    fn the_threshold_measures_the_silence_not_the_commands_age() {
+        let r = Readings { now: 10_000, sentinel_armed: true, stills: vec![still("sp-a", "cargo test", 10_000 - 600, 3_000)], ..Readings::default() };
+        assert_eq!(classify(&r, &Thresholds { still_secs: 900, ..TH }), []);
     }
 
     const TH: Thresholds = Thresholds { pass_stale: 900, mirror_stale: 90_000, restart_threshold: 5, restart_window: 3600, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
 
+    // covers: UC-ops-detection-remediation-18
     #[test_id(tg86ckg)]
     #[test]
     fn a_stale_sentinel_fires_unless_the_world_is_halted() {
@@ -164,6 +202,15 @@ mod tests {
         assert_eq!(classify(&r, &TH).iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["sentinel-stale"]);
         assert!(classify(&Readings { world_halted: true, ..r.clone() }, &TH).is_empty());
         assert!(classify(&Readings { sentinel_last_fired: Some(9_500), ..r }, &TH).is_empty());
+    }
+
+    // covers: UC-ops-detection-remediation-18
+    #[test_id(ttles2m)]
+    #[test]
+    fn a_missing_mirror_fires_mirror_stale() {
+        let r = Readings { world_halted: true, mirror_missing: true, ..Readings::default() };
+        let f = classify(&r, &TH);
+        assert_eq!(f.iter().map(|f| (f.key.as_str(), f.title.as_str())).collect::<Vec<_>>(), [("mirror-stale", "The beads exporter is configured but has written no mirror")]);
     }
 
     #[test_id(tnk5fnw)]

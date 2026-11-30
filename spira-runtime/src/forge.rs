@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api_budget;
@@ -78,13 +79,6 @@ pub fn slug(repo_dir: &Path) -> Option<String> {
 /// `owner/repo` of a URL, only when it is on github.com.
 pub fn github_slug_of(url: &str) -> Option<String> {
     ["github.com", "ssh.github.com"].iter().any(|h| host_of(url).eq_ignore_ascii_case(h)).then(|| slug_of(url)).flatten()
-}
-
-/// `url` fit to show a reader: a `scheme://` URL loses its user and password.
-pub fn without_login(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    format!("{scheme}://{}{path}", authority.rsplit('@').next().unwrap_or(authority))
 }
 
 /// `owner/repo` of the named remote, only when that remote is on github.com.
@@ -171,6 +165,62 @@ pub fn current_checks(check_runs: &[Value], runs: &[Value], branch: &str) -> Vec
         .collect()
 }
 
+/// One GET of the forge's REST API, as `(caller, path)`.
+pub(crate) type Get<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
+
+pub(crate) fn deploy_run_from(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
+    let path = format!("/repos/{slug}/actions/workflows/deploy.yml/runs?head_sha={sha}&{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let runs = match get("deploy_run", &path) {
+        Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
+        other => other?,
+    };
+    let listed = runs["workflow_runs"].as_array().ok_or_else(|| format!("{path} has no workflow_runs"))?;
+    let Some(r) = listed.iter().find(|r| r["status"] == "completed") else { return Ok(DeployRun::NotYet) };
+    let at = |key: &str| r[key].as_str().and_then(epoch);
+    let secs = at("updated_at").zip(at("created_at")).map_or(0, |(u, c)| u.saturating_sub(c));
+    let id = r["id"].as_u64().ok_or_else(|| format!("{path} lists a run with no id"))?;
+    Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, ..Run::default() }))
+}
+
+pub(crate) fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+    fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
+        serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
+    }
+    let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let Jobs { total_count, jobs } = read_as(get, &path)?;
+    if total_count > jobs.len() as u64 {
+        return Err(format!("{path} is cut short at {} of {total_count} rows", jobs.len()));
+    }
+    let mut lines = vec![];
+    for job in jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
+        let path = format!("/repos/{slug}/check-runs/{}/annotations?{PAGE}", job.id); // not a path: GitHub API route or JSON pointer
+        let annotations: Vec<Annotation> = read_as(get, &path)?;
+        if annotations.len() >= PAGE_SIZE {
+            return Err(format!("{path} fills a page, so it may be cut short"));
+        }
+        lines.extend(annotations.into_iter().filter(|a| a.annotation_level.as_deref() == Some("failure")).filter_map(|a| a.message));
+    }
+    Ok(lines)
+}
+
+#[derive(Deserialize)]
+struct Jobs {
+    total_count: u64,
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize)]
+struct Job {
+    id: u64,
+    conclusion: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Annotation {
+    annotation_level: Option<String>,
+    message: Option<String>,
+}
+
 struct Reply {
     status: u16,
     etag: Option<String>,
@@ -238,7 +288,7 @@ impl Forge {
     /// One GET, conditional on the ETag of the last answer for the same URL: a 304 returns that
     /// answer and is not charged against the budget. A spent budget is reported once per reset
     /// and no request is made until it passes.
-    fn try_get(&self, caller: &str, path: &str) -> Result<Value, String> {
+    pub(crate) fn try_get(&self, caller: &str, path: &str) -> Result<Value, String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let url = format!("{}{path}", self.api.trim_end_matches('/'));
         let kept = api_budget::etag(&url).zip(api_budget::body_for(&url));
@@ -279,11 +329,6 @@ impl Forge {
         api_budget::flush(self.metrics_endpoint.as_deref());
     }
 
-    /// A list the forge may have cut short at one page reads as not answered, never as the whole.
-    fn listed(&self, caller: &str, path: &str) -> Option<Vec<Value>> {
-        self.get(caller, path)?.as_array().filter(|a| a.len() < PAGE_SIZE).cloned()
-    }
-
     /// One PR by number with its checks classified: `Some(None)` once it is no longer open, `None`
     /// when the forge could not say. Its checks are read only while it is open.
     pub fn open_pr(&self, slug: &str, n: u64) -> Option<Option<(OpenPr, String)>> {
@@ -315,16 +360,13 @@ impl Forge {
 
     /// What the deploy workflow's listing says of a commit; an `Err` is a call that did not answer.
     pub fn deploy_run(&self, slug: &str, sha: &str) -> Result<DeployRun, String> {
-        let path = format!("/repos/{slug}/actions/workflows/deploy.yml/runs?head_sha={sha}&{PAGE}"); // not a path: GitHub API route or JSON pointer
-        let runs = match self.try_get("deploy_run", &path) {
-            Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
-            other => other?,
-        };
-        let listed = runs["workflow_runs"].as_array().ok_or_else(|| format!("{path} has no workflow_runs"))?;
-        let Some(r) = listed.iter().find(|r| r["status"] == "completed") else { return Ok(DeployRun::NotYet) };
-        let at = |key: &str| r[key].as_str().and_then(epoch);
-        let secs = at("updated_at").zip(at("created_at")).map_or(0, |(u, c)| u.saturating_sub(c));
-        Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url") }))
+        deploy_run_from(&|caller, path| self.try_get(caller, path), slug, sha)
+    }
+
+    /// The messages of the `failure` annotations on a run's failed jobs, in order. A listing that
+    /// may be cut short is an error: it cannot say what failed.
+    pub fn failure_lines(&self, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+        failure_lines_from(&|caller, path| self.try_get(caller, path), slug, run_id)
     }
 
     /// One `STRANDED run=<id> job="<name>" label=<labels> queued=<n>s runner=<name> vmid=<id>` line per
@@ -384,18 +426,6 @@ impl Forge {
         Ok(lines)
     }
 
-    /// `spira/*` branches ahead of `base` that none of `open_heads` is the head of.
-    pub fn stray_branches(&self, slug: &str, base: &str, open_heads: &[String]) -> Option<Vec<String>> {
-        let branches = self.listed("stray_branches", &format!("/repos/{slug}/branches?{PAGE}"))?; // not a path: GitHub API route or JSON pointer
-        let mut out = vec![];
-        for b in branches.iter().filter_map(|b| b["name"].as_str()).filter(|b| b.starts_with("spira/")) {
-            let ahead = self.get("stray_branches", &format!("/repos/{slug}/compare/{base}...{b}"))?["ahead_by"].as_u64()?; // not a path: GitHub API route or JSON pointer
-            if ahead > 0 && !open_heads.iter().any(|h| h == b) {
-                out.push(b.to_string());
-            }
-        }
-        Some(out)
-    }
 }
 
 #[cfg(test)]
@@ -540,20 +570,6 @@ pub(crate) mod tests {
 
     pub(crate) fn forge_at(api: String) -> Forge {
         Forge { api, token: "t".into(), ..Forge::default() }
-    }
-
-    // covers: UC-operator-channel-38
-    #[test_id(tj88cmg)]
-    #[test]
-    fn a_branch_is_a_stray_only_when_it_is_a_spira_branch_ahead_of_base_with_no_open_pr() {
-        let branches = r#"[{"name":"main"},{"name":"spira/stray"},{"name":"spira/merged"},{"name":"spira/wip"},{"name":"feature/x"}]"#;
-        let ahead = |n: u64| answer("200 OK", "", &format!(r#"{{"ahead_by":{n}}}"#));
-        let (api, seen) = stub(vec![answer("200 OK", "", branches), ahead(2), ahead(0), ahead(1)]);
-        let out = forge_at(api).stray_branches("o/r", "main", &["spira/wip".to_string()]);
-        assert_eq!(out, Some(vec!["spira/stray".to_string()]));
-        let seen = seen.join().unwrap();
-        assert!(seen[1].contains("/compare/main...spira/stray"), "{}", seen[1]); // not a path: request URL path
-        assert_eq!(seen.len(), 4, "only spira/* branches are compared");
     }
 
     fn runs_of(ids: &[u64]) -> String {

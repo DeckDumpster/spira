@@ -9,7 +9,7 @@
 //! **Code vs catalogue.** `gate.sh` and `release` are not reached from `step --all`: `gate.sh` is
 //! `queue submit` only (`ops/simple.rs:63`), `release` is `land-local` (`ops/land.rs:187`). testenv
 //! is not reached. The
-//! real long legs are `batcher cut` and `batcher judgement-ci` (`real.rs:873`, called `ops/verdict.rs:2159`).
+//! real long legs are `batcher cut` and the verdict pass.
 //!
 //! ## Tick
 //!
@@ -55,20 +55,29 @@
 //! | Observing | check `pending` | Waiting | — |
 //! | Observing | check `green`, head = sealed, base unmoved | Pushing | `queue.step.push` (ff) |
 //! | Observing | check `green`, base moved | Settling | `queue.step.push` (rebased head, `:1692`) |
-//! | Observing | check `red`, batcher-owned | Judging | `queue.step.judgement` (unit.start) |
+//! | Observing | check `red`, batcher-owned | Judging | `queue.step.judgement` (unit.start of `queue verdict <repo>`) |
 //! | Observing | check `harness_fault` | Settling | `queue.step.rerun` or `queue.step.notify` |
 //! | Observing | PR `closed`/`merged` | Settling | `queue.step.reconcile` (`ops/reconcile.rs:22`) |
+//! | Observing | the flip rerun's check ([`Flip::VerdictPass`]) | Waiting | `queue.step.reconcile` (`queue verdict`), anew each tick |
 //! | Pushing | `effect.succeeded` | Landing | `queue.step.land` |
 //! | Pushing | `effect.failed` | Idle | `queue.step.notify` (ff refused, `:301-311`) |
+//! | Pushing | `effect.timed_out`, lost at a restart | Pushing | `queue.step.push`, the same input |
 //! | Landing | `effect.succeeded` | Cutting | `queue.step.close_bead`, `queue.step.cut_wanted` |
-//! | Judging | `unit.ran{ok, id=}` | Cutting | `queue.step.record` (judgement id, `:2167`) |
-//! | Judging | `unit.ran{fail}` / deadline | Idle | `queue.step.notify` |
-//! | Settling | outcome | Cutting | — |
+//! | Landing | `effect.timed_out`, lost at a restart | Landing | `queue.step.land`, the same input |
+//! | Judging | `unit.ran{ok, id=}` | Cutting | `queue.step.record` (judgement id, `:2167`); the batch is not settled |
+//! | Judging | `unit.ran{fail}` / deadline | Idle | `queue.step.notify`, once per batch; the next tick observes it again |
+//! | Judging | `queue.step.judgement` lost at a restart | Judging | — (`unit.facts` or the cap ends the leg) |
+//! | Settling | outcome of `reconcile`, `sweep` or `notify` | Cutting | — |
+//! | Settling | outcome of `queue.step.rerun` | Idle | —; the batch is not settled |
 //! | Cutting | emitted | Publishing (`queue.local`) / Idle | `queue.step.publish_wanted` |
 //! | Publishing | emitted | Idle | — |
 //! | Waiting | next tick | Observing | — |
 //!
 //! Any other (state, event) pair is refused naming the state (T3).
+//!
+//! A verdict leg or a re-run leaves its batch unsettled: later observes act on what it came to. A
+//! record carrying `judgement` is left alone in both modes. One batch's verdict legs (judgement or
+//! flip) start at least `CADENCE_MS` apart, and so do its harness-fault re-runs.
 //!
 //! ## Act
 //!
@@ -81,7 +90,7 @@
 //! | `queue.step.pr_close` | forge | 30 s | `repo/pr` (`ops/verdict.rs:313`, `:947`, `:1332`) | — |
 //! | `queue.step.cancel_runs` | forge | 30 s | `repo/branch` (`real.rs:782`) | — |
 //! | `queue.step.rerun` | forge | 30 s | `repo/run` (`ops/verdict.rs:373`, `:1956`) | run already rerun once (`classify_fault_rerun`) |
-//! | `queue.step.judgement` | unit | `unit.start`; ends on `unit.ran`, 600 s (unverified cap) | `repo/pr/head` | batcher off (`SPIRA_BATCHER_ENABLE=0`, `:2143`) |
+//! | `queue.step.judgement` | unit | `unit.start` of `queue verdict <repo>`; ends on `unit.ran`, 600 s (unverified cap) | `repo/pr/head` | — (the pass reads batcher-off itself and still ejects a setup red) |
 //! | `queue.step.eject` | store | 5 s | `batch/member/tip` (`ops/verdict.rs:849`) | concierge-owned batch (`:1052`) |
 //! | `queue.step.reconcile` | store+forge | 60 s | `batch_id` | record opening (`ops/verdict.rs:84`) |
 //! | `queue.step.sweep` | store+forge | 60 s | `repo/tick` (`ops/verdict.rs:906`) | file-era record |
@@ -218,6 +227,47 @@ pub struct OpenBatch {
     /// The batch was opened by the batcher (red goes to judgement), not by the Concierge.
     pub batcher_owned: bool,
     pub owner: String,
+    #[serde(default)]
+    pub flip: Flip,
+    /// The record carries `judgement`, in either mode.
+    #[serde(default)]
+    pub judged: bool,
+}
+
+/// What the flip rerun asks of this task for an open forge batch (queue/DESIGN-verdict.md §2.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flip {
+    #[default]
+    No,
+    /// The queue's verdict pass owns this check: it reruns, files the fix beads, judges.
+    VerdictPass,
+    /// The verdict pass already judged this red.
+    Judged,
+}
+
+/// The batch record's side of [`flip_hold`]: `flip_rerun`, `flip_tests`, `judgement`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlipRecord {
+    pub rerun: bool,
+    pub owed: bool,
+    pub judged: bool,
+}
+
+/// `check` is `check-status`'s whole answer.
+pub fn flip_hold(rec: &FlipRecord, merged: bool, check: &str) -> Flip {
+    if merged && rec.owed {
+        return Flip::VerdictPass;
+    }
+    let flipping = || rec.rerun || queue::ops::verdict::flip_candidate(check).is_some();
+    match Check::of(check) {
+        Check::Green if rec.owed => Flip::VerdictPass,
+        Check::Red if flipping() && rec.judged => Flip::Judged,
+        Check::Red if flipping() => Flip::VerdictPass,
+        // A judgement the verdict pass recorded for a flip it was refused.
+        Check::Red if rec.judged => Flip::Judged,
+        _ => Flip::No,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,11 +365,15 @@ pub enum Trigger {
     CheckRedBatcherOwned,
     CheckHarnessFault,
     PrClosedOrMerged,
+    /// The flip rerun hands this check to the queue's verdict pass.
+    FlipDue,
     EffectSucceeded,
     EffectFailed,
     JudgementRanOk,
     JudgementRanFailed,
     Outcome,
+    /// The re-run's own outcome: what it comes to is the same batch's later check.
+    RerunAnswered,
     EmittedLocal,
     EmittedForge,
     Emitted,
@@ -339,6 +393,8 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Observing, Trigger::CheckRedBatcherOwned, State::Judging),
     (State::Observing, Trigger::CheckHarnessFault, State::Settling),
     (State::Observing, Trigger::PrClosedOrMerged, State::Settling),
+    // Never settled: the batch stays open and the next tick observes it again.
+    (State::Observing, Trigger::FlipDue, State::Waiting),
     (State::Observing, Trigger::Nothing, State::Idle),
     (State::Pushing, Trigger::EffectSucceeded, State::Landing),
     (State::Pushing, Trigger::EffectFailed, State::Idle),
@@ -348,6 +404,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Judging, Trigger::JudgementRanOk, State::Cutting),
     (State::Judging, Trigger::JudgementRanFailed, State::Idle),
     (State::Settling, Trigger::Outcome, State::Cutting),
+    (State::Settling, Trigger::RerunAnswered, State::Idle),
     (State::Cutting, Trigger::EmittedLocal, State::Publishing),
     (State::Cutting, Trigger::EmittedForge, State::Idle),
     (State::Publishing, Trigger::Emitted, State::Idle),
@@ -360,13 +417,14 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 pub struct RepoCarry {
     pub state: State,
     pub lock_skips: u32,
+    /// Harness-fault re-runs asked for the batch named in `fault_batch`.
     pub fault_retries: u32,
     pub red_streak: u32,
     pub alarmed_head: Option<String>,
     /// The check last recorded, so `Waiting` records only on change.
     pub last_check: Check,
-    /// The batch this machine is acting on, as `id:version`, and the last one it settled: a
-    /// settled batch the projection still shows is not acted on twice.
+    /// The batch this machine is acting on, as `id:version`, and the last one it settled (landed,
+    /// reconciled, swept or told): a settled batch the projection still shows is not acted on twice.
     #[serde(default)]
     pub batch: Option<String>,
     #[serde(default)]
@@ -376,15 +434,26 @@ pub struct RepoCarry {
     pub leg: Option<String>,
     #[serde(default)]
     pub leg_at_ms: u64,
+    /// The batch that last leg was for, as `id:version`; kept after the leg ends to space the next.
+    #[serde(default)]
+    pub leg_batch: Option<String>,
+    /// The batch whose harness fault was last acted on, and when.
+    #[serde(default)]
+    pub fault_batch: Option<String>,
+    #[serde(default)]
+    pub fault_at_ms: u64,
     /// The base the judged batch was read on, for the cut its green judgement wants.
     #[serde(default)]
     pub base: String,
     /// The repo's mode when the judgement started (`queue.local` cuts and publishes, a forge repo cuts).
     #[serde(default)]
     pub mode: String,
-    /// The publish PR whose red was handed to the inbox, while it stays red.
+    /// The publish PR whose red was handed on, while it stays red.
     #[serde(default)]
     pub red_said: Option<u64>,
+    /// The batch whose failed judgement was told, so its re-driven legs mail no more.
+    #[serde(default)]
+    pub failed_said: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,6 +502,11 @@ impl Step {
     }
 }
 
+/// The judgement leg: the queue's verdict pass owns every kind of red.
+pub fn verdict_leg_argv(bin: String, repo: &str) -> Vec<String> {
+    vec![bin, "verdict".into(), repo.into()]
+}
+
 /// The pinned values `decide` reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -469,7 +543,7 @@ impl Machine<'_> {
         step(self.rc.state, on).map(|to| self.rc.state = to).is_ok()
     }
 
-    /// The hand-off that tells the inbox a standing publish PR went red, once while it stays red.
+    /// The hand-off that puts a standing publish PR's red on its `pr/<repo>/<n>` topic, once while it stays red.
     fn publish_red(&mut self, repo: &Repo) -> Option<Act> {
         let rec = repo.publish_rec.as_ref().filter(|_| repo.mode == "queue.local" && repo.publish_check == Check::Red);
         let Some(rec) = rec else {
@@ -484,6 +558,11 @@ impl Machine<'_> {
         Some(Act::new(crate::watchers::pr_notify::PR_RESULT, format!("{}/{}/red", self.repo, rec.pr)).with_input(serde_json::to_string(&body).unwrap_or_default()))
     }
 
+    /// Whether this batch was last driven at `at_ms` too recently: a settle wake comes far sooner than the cadence.
+    fn too_soon(&self, last: &Option<String>, at_ms: u64) -> bool {
+        *last == self.rc.batch && self.now_ms.saturating_sub(at_ms) < CADENCE_MS
+    }
+
     fn step_of(&self) -> Step {
         let (batch, version) = self.rc.batch.as_deref().and_then(|b| b.rsplit_once(':')).map_or((String::new(), 0), |(b, v)| (b.to_string(), v.parse().unwrap_or(0)));
         Step { batch, version, ..Step::on(self.repo, &self.mode) }
@@ -491,6 +570,18 @@ impl Machine<'_> {
 
     fn notify(&mut self, subject: String, body: String, head: &str) {
         self.acts.push(Step { key: format!("{}/{subject}/{head}", self.repo), subject, body, head: head.into(), ..self.step_of() }.act(NOTIFY));
+    }
+
+    /// The batch is done with: it is not acted on again.
+    fn settle(&mut self) {
+        self.rc.settled = self.rc.batch.take().or(self.rc.settled.take());
+        self.rc.leg = None;
+    }
+
+    /// The batch may still be open: the next observe reads it again.
+    fn release(&mut self) {
+        self.rc.batch = None;
+        self.rc.leg = None;
     }
 
     /// `Cutting` and on: a cut is wanted, and a local repo's publish after it.
@@ -504,16 +595,18 @@ impl Machine<'_> {
         } else {
             self.go(Trigger::EmittedForge);
         }
-        self.rc.settled = self.rc.batch.take().or(self.rc.settled.take());
-        self.rc.leg = None;
     }
 
     fn judgement_failed(&mut self, why: &str) {
         self.go(Trigger::JudgementRanFailed);
         let b = self.step_of();
-        self.notify(format!("judgement for {} failed", b.batch), why.to_string(), &b.batch);
-        self.rc.settled = self.rc.batch.take();
-        self.rc.leg = None;
+        // The engine refuses a repeated key only while the first is in flight.
+        if self.rc.failed_said != self.rc.batch {
+            self.notify(format!("judgement for {} failed", b.batch), why.to_string(), &b.batch);
+            self.rc.failed_said = self.rc.batch.clone();
+        }
+        // Never settled: a still-red batch must be driven again.
+        self.release();
         self.rc.base.clear();
         self.rc.mode.clear();
     }
@@ -528,8 +621,10 @@ impl Machine<'_> {
             let base = std::mem::take(&mut self.rc.base);
             self.rc.mode.clear();
             self.cut(&base);
+            // Never settled: the pass also exits 0 with the batch open (a re-run in flight, a busy lock).
+            self.release();
         } else {
-            self.judgement_failed("the batcher's judgement of a red batch failed; the batch waits for a hand");
+            self.judgement_failed("the queue's verdict pass on a red batch failed; the next tick drives it again");
         }
     }
 
@@ -537,7 +632,7 @@ impl Machine<'_> {
         if self.rc.state == State::Judging {
             // The leg's end arrives as its own `unit.ran` (`on_ran`); none by the cap is a failure.
             if self.now_ms.saturating_sub(self.rc.leg_at_ms) > JUDGEMENT_CAP_MS {
-                self.judgement_failed("the batcher's judgement of a red batch did not finish in time; the batch waits for a hand");
+                self.judgement_failed("the queue's verdict pass on a red batch did not finish in time; the next tick drives it again");
             }
             return;
         }
@@ -566,7 +661,28 @@ impl Machine<'_> {
         }
         self.rc.batch = Some(id);
         let at = Step { pr: b.pr, branch: b.branch.clone(), head: b.sealed_head.clone(), members: b.members.clone(), ..self.step_of() };
-        if matches!(repo.pr_state, PrState::Closed | PrState::Merged) {
+        let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
+        if b.flip == Flip::VerdictPass && (b.batcher_owned || repo.pr_state == PrState::Merged) {
+            if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+                self.rc.last_check = repo.check;
+                return;
+            }
+            self.rc.leg_at_ms = self.now_ms;
+            self.rc.leg_batch = self.rc.batch.clone();
+            self.go(Trigger::FlipDue);
+            self.acts.push(Step { key: format!("{}/flip/{}", b.id, self.now_ms), ..at }.act(RECONCILE));
+            self.rc.last_check = repo.check;
+            return;
+        }
+        if (b.judged || b.flip == Flip::Judged) && !ended {
+            self.rc.batch = None;
+            self.go(Trigger::Nothing);
+            self.rc.last_check = repo.check;
+            return;
+        }
+        if ended {
             self.go(Trigger::PrClosedOrMerged);
             self.acts.push(Step { key: b.id.clone(), ..at }.act(RECONCILE));
             return;
@@ -590,17 +706,32 @@ impl Machine<'_> {
                 self.go(Trigger::CheckGreenBaseMoved);
                 self.acts.push(Step { key: format!("{}/{}", self.repo, self.now_ms), ..at }.act(SWEEP));
             }
+            Check::Red if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) => {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
+            // The forge may not show the last re-run yet: neither spend a retry nor give up.
+            Check::HarnessFault if self.too_soon(&self.rc.fault_batch, self.rc.fault_at_ms) => {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
             Check::Red => {
                 self.go(Trigger::CheckRedBatcherOwned);
                 let unit = unit_key(self.repo, &format!("{}/{}", b.id, b.sealed_head), "judgement", 1);
                 self.rc.leg = Some(unit.clone());
                 self.rc.leg_at_ms = self.now_ms;
+                self.rc.leg_batch = self.rc.batch.clone();
                 self.rc.base = repo.base_sha.clone();
                 self.rc.mode = self.mode.clone();
                 self.acts.push(Step { key: unit.clone(), unit, ..at }.act(JUDGEMENT));
             }
             Check::HarnessFault => {
                 self.go(Trigger::CheckHarnessFault);
+                if self.rc.fault_batch != self.rc.batch {
+                    self.rc.fault_retries = 0;
+                }
+                self.rc.fault_at_ms = self.now_ms;
+                self.rc.fault_batch = self.rc.batch.clone();
                 if queue::ops::verdict::classify_fault_rerun(u64::from(self.rc.fault_retries), policy.infra_retries) {
                     self.rc.fault_retries += 1;
                     self.acts.push(Step { key: format!("{}/{}", self.repo, b.branch), ..at }.act(RERUN));
@@ -618,7 +749,11 @@ impl Machine<'_> {
     }
 
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, s: &Step) {
+        let lost = !ok && body == runtime::engine::LOST_AT_RESTART;
         match (self.rc.state, effect) {
+            // Whether it ran is unknown, so it is no refusal. Both are safe to repeat.
+            (State::Pushing, PUSH) | (State::Landing, LAND) if lost => self.acts.push(s.act(effect)),
+            (State::Judging, JUDGEMENT) if lost => {}
             (State::Pushing, PUSH) if ok => {
                 self.go(Trigger::EffectSucceeded);
                 self.acts.push(Step { key: format!("{}/{}", s.batch, s.version), ..s.clone() }.act(LAND));
@@ -634,6 +769,7 @@ impl Machine<'_> {
                     self.acts.push(Step { bead: m.clone(), key: format!("{m}/{}", s.head), ..s.clone() }.act(CLOSE_BEAD));
                 }
                 self.cut(&s.head);
+                self.settle();
             }
             (State::Landing, LAND) => {
                 self.go(Trigger::EffectFailed);
@@ -641,9 +777,14 @@ impl Machine<'_> {
                 self.rc.batch = None;
             }
             (State::Judging, JUDGEMENT) if !ok => self.judgement_failed(&format!("the judgement did not start: {}", body.trim())),
-            (State::Settling, RECONCILE | SWEEP | RERUN | NOTIFY) => {
+            (State::Settling, RERUN) => {
+                self.go(Trigger::RerunAnswered);
+                self.release();
+            }
+            (State::Settling, RECONCILE | SWEEP | NOTIFY) => {
                 self.go(Trigger::Outcome);
                 self.cut(&s.head);
+                self.settle();
             }
             _ => {}
         }
@@ -761,7 +902,7 @@ impl Handler for QueueStep {
 
 /// The runners: forge verbs through `forge::client` (gh its only child), git as a child through
 /// `runtime::ports::Proc`, the store over `spira-lc`'s socket, mail in-process, and the queue's
-/// own verbs (`verdict`, `batch sweep`, `eject`) and the batcher's judgement as unit legs.
+/// own verbs (`verdict`, `batch sweep`, `eject`) as unit legs.
 pub mod edge {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -836,6 +977,26 @@ pub mod edge {
         Some(text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect())
     }
 
+    fn flip_record_of(r: &store_view::Record) -> super::FlipRecord {
+        super::FlipRecord { rerun: r.get("flip_rerun").is_some(), owed: r.get("flip_tests").is_some(), judged: r.get("judgement").is_some() }
+    }
+
+    /// The store's round record as the snapshot carries it; `flip` is the forge's check to say.
+    pub fn open_batch_of(r: store_view::Record) -> OpenBatch {
+        OpenBatch {
+            version: r.get("version").and_then(|v| v.parse().ok()).unwrap_or_default(),
+            pr: r.get("pr").and_then(|v| v.trim_start_matches('#').parse().ok()),
+            branch: r.get("branch").unwrap_or_default().to_string(),
+            sealed_head: r.get("head").unwrap_or_default().to_string(),
+            members: r.get("members").unwrap_or_default().split([' ', ',']).filter(|m| !m.is_empty()).map(|m| m.split([':', '@']).next().unwrap_or(m).to_string()).collect(),
+            batcher_owned: r.get("owner") == Some("batcher"),
+            owner: r.get("owner").unwrap_or_default().to_string(),
+            flip: super::Flip::No,
+            judged: flip_record_of(&r).judged,
+            id: r.id,
+        }
+    }
+
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
     pub fn observe(e: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
@@ -851,18 +1012,11 @@ pub mod edge {
         for name in reg.names().into_iter().filter(|n| reg.land_queued(n)) {
             let dir = root(&reg, &name)?;
             let mode = reg.land(&name);
-            let open_batch = view.batch_view(&name).map_err(|e| e.to_string())?.value.open.map(|r| OpenBatch {
-                version: r.get("version").and_then(|v| v.parse().ok()).unwrap_or_default(),
-                pr: r.get("pr").and_then(|v| v.trim_start_matches('#').parse().ok()),
-                branch: r.get("branch").unwrap_or_default().to_string(),
-                sealed_head: r.get("head").unwrap_or_default().to_string(),
-                members: r.get("members").unwrap_or_default().split([' ', ',']).filter(|m| !m.is_empty()).map(|m| m.split([':', '@']).next().unwrap_or(m).to_string()).collect(),
-                batcher_owned: r.get("owner") == Some("batcher"),
-                owner: r.get("owner").unwrap_or_default().to_string(),
-                id: r.id,
-            });
+            let record = view.batch_view(&name).map_err(|e| e.to_string())?.value.open;
+            let flip_record = record.as_ref().map(flip_record_of).unwrap_or_default();
+            let mut open_batch = record.map(open_batch_of);
             let (mut pr_state, mut check) = (PrState::None, Check::None);
-            if let Some(b) = &open_batch {
+            if let Some(b) = &mut open_batch {
                 if let Some(pr) = b.pr.map(|p| p.to_string()) {
                     pr_state = match forge_call(&dir, "pr-state", &[&pr], None)?.stdout().unwrap_or_default().trim() {
                         "OPEN" | "open" => PrState::Open,
@@ -870,7 +1024,11 @@ pub mod edge {
                         "CLOSED" | "closed" => PrState::Closed,
                         _ => PrState::None,
                     };
-                    check = Check::of(&forge_call(&dir, "check-status", &[&pr, &b.branch], None)?.stdout().unwrap_or_default());
+                    let status = forge_call(&dir, "check-status", &[&pr, &b.branch], None)?.stdout().unwrap_or_default();
+                    check = Check::of(&status);
+                    if mode == "queue" {
+                        b.flip = super::flip_hold(&flip_record, pr_state == PrState::Merged, &status);
+                    }
                 }
             }
             let publish_rec = queue_kv(e, &name, "publish").and_then(|kv| Some(PublishRec { pr: kv.get("pr")?.trim_start_matches('#').parse().ok()?, head: kv.get("head").cloned().unwrap_or_default(), branch: kv.get("branch").cloned().unwrap_or_default() }));
@@ -905,11 +1063,19 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    /// The batch's LANDED on the store, refused unless it is GREEN at that version.
+    /// The batch's LANDED on the store, refused unless it is GREEN at that version or already
+    /// LANDED, so a land asked again succeeds.
     pub fn land(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let s = step(spec)?;
-        let lc = queue::real::RealLc { bin: None, client: Some(lc(e)) };
-        lc.land_batch(&s.batch, &s.version.to_string(), ACTOR, &s.head).map_err(|(rc, why)| format!("spira-lc land refused for {} (rc={rc}): {why}", s.batch))?;
+        land_on(&queue::real::RealLc { bin: None, client: Some(lc(e)) }, &step(spec)?)
+    }
+
+    /// [`land`] through the given store.
+    pub fn land_on(lc: &queue::real::RealLc, s: &Step) -> Result<String, String> {
+        if let Err((rc, why)) = lc.land_batch(&s.batch, &s.version.to_string(), ACTOR, &s.head) {
+            if !lc.batch_state(&s.batch).is_some_and(|(state, _)| state == "LANDED") {
+                return Err(format!("spira-lc land refused for {} (rc={rc}): {why}", s.batch));
+            }
+        }
         Ok("{}".into())
     }
 
@@ -946,25 +1112,21 @@ pub mod edge {
         r.ok().then(|| "{}".to_string()).ok_or_else(|| format!("workflow-rerun {run}: {}", r.err.trim()))
     }
 
-    /// `batcher judgement-ci`, as a unit: the CI-only judgement of a batcher-owned red.
+    /// The queue's verdict pass on a batcher-owned red, as a unit keyed so `on_ran` matches it.
     pub fn judgement(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        if cfg("SPIRA_BATCHER_ENABLE")?.trim() == "0" {
-            return Err("SPIRA_BATCHER_ENABLE=0: no judgement".into());
-        }
-        let dir = root(&registry()?, &s.repo)?;
-        let pr = s.pr.map(|p| p.to_string()).unwrap_or_default();
-        let status = forge_call(&dir, "check-status", &[&pr, &s.branch], None)?.out;
-        let suites = status.lines().filter_map(|l| l.strip_prefix("red-suite: ")).collect::<Vec<_>>().join(",");
-        let bin = spira_config::release_env::tool("batcher")?;
-        let argv = vec![bin, "judgement-ci".into(), s.repo.clone(), "--suites".into(), suites, "--members".into(), s.members.join(","), "--evidence".into(), format!("CI red on PR {pr} at {}", s.head)];
-        start_unit(e, super::NAME, &s.unit, argv, vec![], None)
+        queue_leg_with(e, &s.unit, |bin| super::verdict_leg_argv(bin, &s.repo))
     }
 
     /// `queue <args>`, as a unit: the queue's own verbs this task has no library entry for.
     fn queue_leg(e: &Effects, key: &str, args: &[&str]) -> Result<String, String> {
+        queue_leg_with(e, key, |bin| std::iter::once(bin).chain(args.iter().map(|a| a.to_string())).collect())
+    }
+
+    /// [`queue_leg`] with the whole argv built from the binary's path.
+    fn queue_leg_with(e: &Effects, key: &str, argv: impl FnOnce(String) -> Vec<String>) -> Result<String, String> {
         let bin = spira_config::release_env::tool("queue")?;
-        start_unit(e, super::NAME, key, std::iter::once(bin).chain(args.iter().map(|a| a.to_string())).collect(), vec![], None)
+        start_unit(e, super::NAME, key, argv(bin), vec![], None)
     }
 
     pub fn eject(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {

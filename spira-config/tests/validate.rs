@@ -354,6 +354,14 @@ mod retired_keys {
         }
     }
 
+    #[test_id(tc5jzqf)]
+    #[test]
+    fn a_config_written_while_stored_builds_had_a_retention_still_validates() {
+        let (_, warnings) = validate_with_warnings("[spira]\nid_prefix = \"sp\"\nsccache_dav_artifact_days = 7\n")
+            .expect("a retired key must validate, not error");
+        assert!(warnings.iter().any(|w| w.contains("sccache_dav_artifact_days is retired (sp-w0jw0v)")), "got {warnings:?}");
+    }
+
     #[test_id(t9jbu6s)]
     #[test]
     fn a_misspelt_key_warns_and_is_ignored() {

@@ -16,6 +16,7 @@ fn a_resolved_config_is_pinned_and_a_refused_one_is_not() {
     let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", Some(home.to_str().unwrap()))]);
 
     assert!(probes::Cfg::load().is_err(), "no file yet: refused");
+    assert!(probes::Cfg::pinned().is_err(), "no file yet: refused");
     assert!(io::try_run_dir().is_err(), "no file yet: refused");
 
     let written = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_WORKSPACES", dir.path().to_str().unwrap())]);
@@ -23,6 +24,9 @@ fn a_resolved_config_is_pinned_and_a_refused_one_is_not() {
     let cfg = probes::Cfg::load().expect("the refusal was not pinned");
     assert!(probes::run("now", &cfg).is_some());
     assert_eq!(io::run_dir(), run);
+
+    let once = probes::Cfg::pinned().expect("the refusal was not pinned");
+    assert!(std::ptr::eq(once, probes::Cfg::pinned().unwrap()), "a long-lived caller loads it once");
 
     std::fs::remove_file(&toml).unwrap();
     let again = probes::Cfg::load().expect("the pinned config answers without the file");

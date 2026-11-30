@@ -4,12 +4,12 @@ use runtime::event::*;
 use runtime::taskrig::TaskRig;
 use spira_runtime::sources::margin_changed::Unreachable;
 use spira_runtime::watchers::margin_comments::*;
-use spira_runtime::watchers::INBOX_APPEND;
+use spira_runtime::watchers::WATCH_PUBLISH;
 
 const MIN: u64 = 60_000;
 
 fn rig() -> TaskRig {
-    let mut r = TaskRig::new(1, MarginComments { sweep_ms: 3_600_000 }.registration()).unwrap().double(INBOX_APPEND, |l| Ok(l.into())).double(DELIVER, |_| Ok("{}".into()));
+    let mut r = TaskRig::new(1, MarginComments { sweep_ms: 3_600_000 }.registration()).unwrap().double(WATCH_PUBLISH, |l| Ok(l.into())).double(DELIVER, |_| Ok("{}".into()));
     reopened(&mut r);
     r
 }
@@ -29,7 +29,12 @@ fn up(r: &mut TaskRig, body: &str) {
 }
 
 fn lines(r: &TaskRig) -> Vec<String> {
-    r.requested().iter().filter(|q| q.name == INBOX_APPEND).map(|q| q.input.clone()).collect()
+    crate::said(r)
+}
+
+/// How many times the page has been cleared.
+fn cleared(r: &TaskRig) -> usize {
+    r.requested().iter().filter(|q| q.name == WATCH_PUBLISH && !spira_runtime::watch_topics::carries(&q.input)).map(|q| serde_json::from_str::<spira_runtime::watch_topics::Change>(&q.input).unwrap().clear.len()).sum()
 }
 
 const EMPTY: &str = r#"{"through":9,"changes":[]}"#;
@@ -45,21 +50,20 @@ fn a_sixty_second_outage_writes_no_line() {
     assert_eq!(lines(&r), Vec::<String>::new());
 }
 
-#[test_id(t05s6bz)]
+#[test_id(tuco19u)]
 #[test]
-fn a_four_minute_outage_writes_one_line_of_each_kind_and_a_second_outage_pages_again() {
+fn a_four_minute_outage_holds_one_page_until_it_ends_and_a_second_outage_pages_again() {
     let mut r = rig();
-    for _ in 0..2 {
+    for outage in 1..=2 {
         down(&mut r, "Unexpected EOF");
         r.advance(4 * MIN).unwrap();
         down(&mut r, "Unexpected EOF");
         up(&mut r, EMPTY);
+        assert_eq!(cleared(&r), outage);
     }
     let l = lines(&r);
-    assert_eq!(l.len(), 4, "{l:?}");
-    assert!(l[0].contains("margin feed unreachable since") && l[0].contains("Unexpected EOF"), "{}", l[0]);
-    assert!(l[1].contains("margin feed reachable again after 240s"), "{}", l[1]);
-    assert!(l[2].contains("unreachable since") && l[3].contains("reachable again"), "{l:?}");
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(l.iter().all(|l| l.contains("margin feed unreachable since") && l.contains("Unexpected EOF")), "{l:?}");
 }
 
 #[test_id(tva8o2l)]
@@ -75,7 +79,7 @@ fn a_comment_in_the_recovering_answer_requests_one_delivery() {
 
 #[test_id(tvwaco2)]
 #[test]
-fn after_a_restart_mid_outage_a_paged_run_is_not_said_twice_and_its_recovery_is() {
+fn after_a_restart_mid_outage_a_paged_run_is_not_paged_twice_and_its_recovery_clears_it() {
     let mut r = rig();
     down(&mut r, "x");
     r.advance(4 * MIN).unwrap();
@@ -86,6 +90,5 @@ fn after_a_restart_mid_outage_a_paged_run_is_not_said_twice_and_its_recovery_is(
     r.advance(10 * MIN).unwrap();
     assert_eq!(lines(&r).len(), 1, "{:?}", lines(&r));
     up(&mut r, EMPTY);
-    let l = lines(&r);
-    assert!(l.len() == 2 && l[1].contains("reachable again"), "{l:?}");
+    assert_eq!((lines(&r).len(), cleared(&r)), (1, 1));
 }

@@ -26,6 +26,8 @@ pub trait Beads {
     fn context(&self, id: &str, now: i64) -> String;
 }
 
+/// `RealGit` answers `spira_refs`, `branch_exists` and `rev_parse` from the ref files, starting
+/// git only when they cannot tell, and `tree_on_landing` from the ref files alone.
 pub trait Git {
     /// `for-each-ref refs/heads/spira/*` → (short name, tip).
     fn spira_refs(&self, repo: &Path) -> Vec<(String, String)>;
@@ -40,9 +42,18 @@ pub trait Git {
     /// `rev-list --count <range>`; None when it cannot be taken.
     fn count(&self, repo: &Path, range: &str) -> Option<u64>;
     fn fetch(&self, repo: &Path, remote: &str);
+    /// How many questions so far git never answered. A "no" given while this grew is a
+    /// failure, not an answer, and is not remembered.
+    fn unanswered(&self) -> u64 {
+        0
+    }
     /// A private landing worktree (push mode): exists?
     fn tree_ok(&self, tree: &Path) -> bool;
     fn tree_add_detached(&self, repo: &Path, tree: &Path, at: &str);
+    /// The landing tree has `landing` checked out at `base`. False when it cannot be told.
+    fn tree_on_landing(&self, _tree: &Path, _base: &str) -> bool {
+        false
+    }
     /// `checkout -q -B landing <base>` in the landing tree.
     fn tree_checkout_landing(&self, tree: &Path, base: &str) -> bool;
     /// `merge --no-edit -q -m <subject> <branch>`; Err(conflicted paths) after aborting.
@@ -99,6 +110,8 @@ pub trait Lib {
     /// `spira-lc content-on-base <id> <proof> landing-pass`: the bead's work is already on the
     /// base. True when the store recorded it; a refusal is logged with its exit and stderr.
     fn content_on_base(&self, id: &str, proof: &str) -> bool;
+    /// hel's `reap-landed-branch` chokepoint; `Err` is why the branch was left.
+    fn reap_landed(&self, id: &str, branch: &str, repo: &Path, why: &str) -> Result<(), String>;
     fn prune_worktrees(&self, repo: &Path);
     /// `spira_ask_refresh_loop <repo> <name> <branch> <id> <base_fq> <n>` — needs_refresh's
     /// escalation when a pull request has been refreshed `SPIRA_PR_REFRESH_MAX` times.
@@ -140,7 +153,8 @@ pub trait Tools {
     fn gate_cancel(&self, bead: &str, why: &str) -> (i32, String);
     /// confine.sh <id> <branch> <repo-path> <base> <labels> → (status, output).
     fn confine(&self, id: &str, branch: &str, repo: &Path, base: &str, labels: &str) -> (i32, String);
-    fn skew_refresh(&self, repo: &Path) -> String;
+    /// `skew refresh <repo> [flags…]` → its output.
+    fn skew_refresh(&self, repo: &Path, flags: &[&str]) -> String;
     /// An ensure program, by bare name (`unit-ensure`, `target-reap`), or a script path
     /// (systemd/ is not on PATH), when executable → its lines.
     fn ensure(&self, script: &Path) -> Vec<String>;

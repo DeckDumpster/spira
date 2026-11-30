@@ -4,8 +4,9 @@
 //! gathers, decides purely, and hands [`conditions`](crate::conditions) what stands.
 
 use crate::conditions::{Cond, Reading};
+use ports::state::{replace_if_changed, Unchanged};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use runtime::units::{Exit, UnitDetail, UnitHandle, UnitState, Units};
@@ -31,6 +32,25 @@ pub struct Cfg {
     pub psi_dir: String,
     pub psi_full_avg60: f64,
     pub psi_sustain_secs: i64,
+    pub cgroups: runtime::usage::Roots,
+    pub io_state: std::path::PathBuf,
+}
+
+/// What one pass hands the next in the process that runs them; the default is a fresh start,
+/// which seeds itself from the state files.
+#[derive(Default)]
+pub struct Carry {
+    pub disk: DiskCarry,
+    pub rowless: RowlessCarry,
+    pub io: crate::io_writers::Carry,
+}
+
+/// Writes a state file only when its bytes would change; answers whether it now holds `text`.
+fn save_state(path: &Path, text: &str) -> bool {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    replace_if_changed(path, text, Unchanged::Leave).is_ok()
 }
 
 fn sha_of(path: &str) -> &str {
@@ -39,12 +59,23 @@ fn sha_of(path: &str) -> &str {
 
 // ---- (a) units whose rendered release is not current -------------------------------
 
-pub fn units_off_current(units: &[UnitDetail], current: &str, running: &dyn Fn(u32) -> Option<String>) -> Vec<(String, String)> {
+/// A process's executable: the path `/proc/<pid>/exe` links to, which names its release, and
+/// a path its bytes can be read through, which outlasts a pruned release.
+pub struct Exe {
+    pub shown: PathBuf,
+    pub image: PathBuf,
+}
+
+pub fn units_off_current(units: &[UnitDetail], releases: &str, current: &str, running: &dyn Fn(u32) -> Option<Exe>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for u in units {
         let Some(release) = u.environment.iter().find_map(|e| e.strip_prefix("SPIRA_RELEASE=")) else { continue };
         let sha = sha_of(release);
-        let started = if sha == "current" { u.main_pid.and_then(running) } else { Some(sha.to_string()) };
+        let started = if sha == "current" {
+            u.main_pid.and_then(running).and_then(|exe| outlived_release(releases, current, &exe))
+        } else {
+            Some(sha.to_string())
+        };
         if let Some(started) = started.filter(|s| s != current) {
             out.push((u.name.clone(), started));
         }
@@ -52,11 +83,24 @@ pub fn units_off_current(units: &[UnitDetail], current: &str, running: &dyn Fn(u
     out
 }
 
-fn process_release(releases: &str, pid: u32) -> Option<String> {
-    let exe = std::fs::read_link(format!("{}/{pid}/exe", system_paths::PROC)).ok()?;
-    let canon_root = std::fs::canonicalize(releases).ok()?;
-    let rest = exe.strip_prefix(&canon_root).ok().or_else(|| exe.strip_prefix(releases).ok())?;
-    rest.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned())
+/// The release `exe` runs from, unless its bytes are still what `current` ships: activation
+/// leaves such a process running, by the same test.
+fn outlived_release(releases: &str, current: &str, exe: &Exe) -> Option<String> {
+    let shown = exe.shown.to_string_lossy();
+    let shown = Path::new(shown.strip_suffix(" (deleted)").unwrap_or(&shown));
+    let canon_root = std::fs::canonicalize(releases).ok();
+    let rest = canon_root.and_then(|c| shown.strip_prefix(c).ok()).or_else(|| shown.strip_prefix(releases).ok())?;
+    let mut parts = rest.components();
+    let started = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    if started != current {
+        release::units::outlived(&exe.image, &Path::new(releases).join(current).join(parts.as_path()))?;
+    }
+    Some(started)
+}
+
+fn process_exe(pid: u32) -> Option<Exe> {
+    let image = release::systemctl::main_pid_exe(&pid.to_string())?;
+    Some(Exe { shown: std::fs::read_link(&image).ok()?, image })
 }
 
 pub fn release_currency(cfg: &Cfg) -> Reading {
@@ -66,7 +110,7 @@ pub fn release_currency(cfg: &Cfg) -> Reading {
     };
     let Ok(listed) = cfg.units.list(&cfg.unit_glob) else { return Reading::Unknown };
     Reading::Standing(
-        units_off_current(&listed, &current, &|pid| process_release(rel, pid))
+        units_off_current(&listed, rel, &current, &process_exe)
             .into_iter()
             .map(|(unit, sha)| Cond {
                 key: unit.clone(),
@@ -163,8 +207,7 @@ pub fn failing_units(cfg: &Cfg, run_dir: &Path) -> Reading {
         }
         next.insert(unit, (inv, n));
     }
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let _ = std::fs::write(&path, render_tally(&next));
+    save_state(&path, &render_tally(&next));
     Reading::Standing(standing)
 }
 
@@ -231,8 +274,7 @@ pub fn oom_restarts(cfg: &Cfg, now: i64, run_dir: &Path) -> Reading {
         }
         next.insert(s.unit, row);
     }
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let _ = std::fs::write(&path, next.iter().fold(String::new(), |mut a, (u, r)| {
+    save_state(&path, &next.iter().fold(String::new(), |mut a, (u, r)| {
         a.push_str(&format!("{u} {} {}\n", r.restarts, r.last_oom));
         a
     }));
@@ -263,8 +305,8 @@ fn cond(key: &str, title: String, body: String, sustain: i64) -> Cond {
     Cond { key: key.into(), reference: format!("incident:pressure-{key}"), title, body, priority: 1, sustain_secs: sustain }
 }
 
-pub fn pressure(cfg: &Cfg) -> Reading {
-    pressure_with(cfg, &crate::fsstat::usage, &pid_alive)
+pub fn pressure(cfg: &Cfg, now: i64, io: &mut crate::io_writers::Carry) -> Reading {
+    pressure_with(cfg, now, io, &crate::fsstat::usage, &pid_alive)
 }
 
 fn wall_now() -> i64 {
@@ -403,8 +445,9 @@ pub fn render_tmp_classes(path: &str, classes: &[TmpClass]) -> String {
     out
 }
 
-pub fn pressure_with(cfg: &Cfg, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
+pub fn pressure_with(cfg: &Cfg, now: i64, io: &mut crate::io_writers::Carry, usage: &dyn Fn(&str) -> Option<crate::fsstat::Usage>, alive: &dyn Fn(u32) -> bool) -> Reading {
     let mut standing = Vec::new();
+    let mut held = Vec::new();
     let mut readable = false;
     if let Some(u) = usage(&cfg.tmp_path) {
         let (avail, size) = (u.avail_mib, Some(u.size_mib));
@@ -432,23 +475,33 @@ pub fn pressure_with(cfg: &Cfg, usage: &dyn Fn(&str) -> Option<crate::fsstat::Us
             ));
         }
     }
+    // Read on every pass, pressed or not, so a stall's first pass has a baseline.
+    let writers = crate::io_writers::observe(&cfg.cgroups, &cfg.io_state, io, now, cfg.psi_sustain_secs);
     for res in ["io", "memory"] {
         if let Some(v) = std::fs::read_to_string(Path::new(&cfg.psi_dir).join(res)).ok().and_then(|t| psi_full_avg60(&t)) {
             readable = true;
-            if v >= cfg.psi_full_avg60 {
+            let explained = res == "io" && writers.is_some_and(|w| w.explains_stall());
+            if v >= cfg.psi_full_avg60 && explained {
+                held.push(format!("psi-{res}"));
+            } else if v >= cfg.psi_full_avg60 {
+                let share = writers.filter(|_| res == "io").map_or(String::new(), |w| {
+                    format!("\nProgressing build, gate and landing units wrote {} of the host's {} MiB since the last pass, too little to explain it.\n", w.writers_bytes >> 20, w.host_bytes >> 20)
+                });
                 standing.push(cond(
                     &format!("psi-{res}"),
                     format!("PRESSURE: {res} full avg60 {v} for over {}s", cfg.psi_sustain_secs),
-                    format!("{res} pressure (PSI full avg60) is {v}, at or above {}, and has been for over {}s.\n\nSee what is running: `systemd-cgtop`, `cat /proc/pressure/{res}`.\n", cfg.psi_full_avg60, cfg.psi_sustain_secs),
+                    format!("{res} pressure (PSI full avg60) is {v}, at or above {}, and has been for over {}s.\n\nSee what is running: `systemd-cgtop`, `cat /proc/pressure/{res}`.\n{share}", cfg.psi_full_avg60, cfg.psi_sustain_secs),
                     cfg.psi_sustain_secs,
                 ));
             }
         }
     }
-    if readable {
+    if !readable {
+        Reading::Unknown
+    } else if held.is_empty() {
         Reading::Standing(standing)
     } else {
-        Reading::Unknown
+        Reading::Holding { standing, held }
     }
 }
 
@@ -470,13 +523,28 @@ pub fn read_fs(path: &str) -> Option<FsReading> {
     Some(FsReading { dev, avail_mib: u.avail_mib, size_mib: u.size_mib, used_pct: u.used_pct })
 }
 
-/// Seconds until `avail_mib` is gone at the rate since the window's freest sample (so a refill after a cleanup is measured from the cleanup); `None` when the
-/// disk is not filling or the samples span too little time to trust a rate.
+const MIN_SPAN_SECS: i64 = 600;
+
+/// The least-squares line of free space on time over `samples` and the current reading, as an exact
+/// `(rise, run)` fraction in MiB per second; `None` when the points span too little time to trust.
+fn trend(samples: &[(i64, i64)], now: i64, avail_mib: i64) -> Option<(i128, i128)> {
+    let points = || samples.iter().copied().chain([(now, avail_mib)]);
+    if points().map(|(t, _)| t).max()? - points().map(|(t, _)| t).min()? < MIN_SPAN_SECS {
+        return None;
+    }
+    let (mut n, mut x, mut y, mut xx, mut xy) = (0i128, 0i128, 0i128, 0i128, 0i128);
+    for (t, a) in points() {
+        let (dt, a) = (i128::from(t - now), i128::from(a));
+        (n, x, y, xx, xy) = (n + 1, x + dt, y + a, xx + dt * dt, xy + dt * a);
+    }
+    Some((n * xy - x * y, n * xx - x * x))
+}
+
+/// Seconds until `avail_mib` is gone at the window's trend, so a fall that the rest of the window
+/// makes good is not a fill; `None` when free space is not trending down.
 pub fn secs_to_empty(samples: &[(i64, i64)], now: i64, avail_mib: i64) -> Option<i64> {
-    const MIN_SPAN_SECS: i64 = 600;
-    let &(t, a) = samples.iter().filter(|(t, _)| now - t >= MIN_SPAN_SECS).max_by_key(|(t, a)| (*a, *t))?;
-    let used = a - avail_mib;
-    (used > 0).then(|| (avail_mib as i128 * (now - t) as i128 / used as i128) as i64)
+    let (rise, run) = trend(samples, now, avail_mib).filter(|(rise, _)| *rise < 0)?;
+    Some(i64::try_from(i128::from(avail_mib) * run / -rise).unwrap_or(i64::MAX))
 }
 
 fn load_samples(path: &Path) -> BTreeMap<u64, Vec<(i64, i64)>> {
@@ -492,6 +560,27 @@ fn load_samples(path: &Path) -> BTreeMap<u64, Vec<(i64, i64)>> {
     m
 }
 
+/// The seed file's longest age, so a restart loses less than this much of the trend.
+const DISK_SEED_SECS: i64 = 3600;
+
+struct DiskHistory {
+    samples: BTreeMap<u64, Vec<(i64, i64)>>,
+    saved_at: Option<i64>,
+}
+
+impl DiskHistory {
+    /// The newest sample in the seed is the pass that wrote it.
+    fn seeded(path: &Path) -> Self {
+        let samples = load_samples(path);
+        let saved_at = samples.values().flatten().map(|(t, _)| *t).max();
+        DiskHistory { samples, saved_at }
+    }
+}
+
+/// Free-space samples per device; the state file only seeds them after a start.
+#[derive(Default)]
+pub struct DiskCarry(Option<DiskHistory>);
+
 fn path_key(path: &str) -> String {
     path.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }
@@ -500,15 +589,15 @@ pub const ROOT_PATH: &str = "/";
 pub const DEFAULT_TMP_PATH: &str = system_paths::TMP;
 pub const DEFAULT_PSI_DIR: &str = system_paths::PROC_PRESSURE;
 
-/// Root, the run directory, the build pool and the roots hand builds leave targets under, then
-/// the operator's extra paths.
-pub fn watch_paths(run: &Path, extra: &str, build_base: &str, hand_roots: &str) -> Vec<String> {
-    [ROOT_PATH, &run.to_string_lossy()].into_iter().chain(build_base.split_whitespace()).chain(hand_roots.split_whitespace()).chain(extra.split_whitespace()).map(String::from).collect()
+/// Root, the run directory, the build pool, the roots hand builds leave targets under and the
+/// store's data directory (empty when the store is managed independently), then the operator's
+/// extra paths.
+pub fn watch_paths(run: &Path, extra: &str, build_base: &str, hand_roots: &str, store_data: &str) -> Vec<String> {
+    [ROOT_PATH, &run.to_string_lossy()].into_iter().chain(build_base.split_whitespace()).chain(hand_roots.split_whitespace()).chain(store_data.split_whitespace()).chain(extra.split_whitespace()).map(String::from).collect()
 }
 
-pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) -> Reading {
+pub fn disk_room(cfg: &Cfg, now: i64, carry: &mut DiskCarry, read: &dyn Fn(&str) -> Option<FsReading>) -> Reading {
     let window = cfg.disk_fill_hours.max(1) * 3600;
-    let mut history = load_samples(&cfg.disk_state);
     let mut seen = BTreeMap::new();
     for p in &cfg.disk_watch_paths {
         if let Some(r) = read(p) {
@@ -518,6 +607,7 @@ pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) 
     if seen.is_empty() {
         return Reading::Unknown;
     }
+    let held = carry.0.get_or_insert_with(|| DiskHistory::seeded(&cfg.disk_state));
     let mut standing = Vec::new();
     for (dev, (path, r)) in &seen {
         let free = 100 - r.used_pct;
@@ -530,24 +620,26 @@ pub fn disk_room(cfg: &Cfg, now: i64, read: &dyn Fn(&str) -> Option<FsReading>) 
                 0,
             ));
         }
-        let samples = history.entry(*dev).or_default();
+        let samples = held.samples.entry(*dev).or_default();
         if let Some(secs) = secs_to_empty(samples, now, r.avail_mib).filter(|s| *s <= window) {
+            let gib_per_hour = trend(samples, now, r.avail_mib).map_or(0.0, |(rise, run)| -rise as f64 / run as f64 * 3600.0 / 1024.0);
             standing.push(cond(
                 &format!("disk-fill-{key}"),
-                format!("FILLING: {path} empties in about {}h at its current rate, within the {}h bound", secs / 3600, cfg.disk_fill_hours),
-                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing it fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
+                format!("FILLING: {path} empties in about {}h at its {}h trend, within the {}h bound", secs / 3600, cfg.disk_fill_hours, cfg.disk_fill_hours),
+                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing {gib_per_hour:.1} GiB/h on trend, fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
                 0,
             ));
         }
         samples.push((now, r.avail_mib));
         samples.retain(|(t, _)| now - t <= window);
     }
-    history.retain(|d, _| seen.contains_key(d));
-    let text: String = history.iter().flat_map(|(d, v)| v.iter().map(move |(t, a)| format!("{d} {t} {a}\n"))).collect();
-    if let Some(parent) = cfg.disk_state.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    held.samples.retain(|d, _| seen.contains_key(d));
+    if held.saved_at.is_none_or(|at| !(0..DISK_SEED_SECS).contains(&(now - at))) {
+        let text: String = held.samples.iter().flat_map(|(d, v)| v.iter().map(move |(t, a)| format!("{d} {t} {a}\n"))).collect();
+        if save_state(&cfg.disk_state, &text) {
+            held.saved_at = Some(now);
+        }
     }
-    let _ = std::fs::write(&cfg.disk_state, text);
     Reading::Standing(standing)
 }
 
@@ -665,16 +757,23 @@ fn ids_of(stdout: &[u8], key: &str) -> Option<Vec<String>> {
 /// way to find one is to ask bd which beads it considers live and look for each in the
 /// machine; reading bd status here audits the machine's coverage and decides nothing about a
 /// bead the machine holds. The rule names this function; nothing else may do this.
-pub fn rowless_beads(cfg: &RowlessCfg, now: i64) -> Reading {
-    let prior = load_rowless_state(&cfg.state);
+pub fn rowless_beads(cfg: &RowlessCfg, now: i64, carry: &mut RowlessCarry) -> Reading {
+    let prior = carry.0.clone().or_else(|| load_rowless_state(&cfg.state));
     let plan = rowless_plan(prior.as_ref(), now, cfg.full_secs);
+    // Read before the rows it stamps. No bead is created without moving it, so between full
+    // sweeps an unmoved watermark leaves nothing new to read.
+    let watermark = planning_watermark(&cfg.lc);
+    let unmoved = prior.as_ref().filter(|p| plan.created_after.is_some() && watermark.is_some() && p.watermark == watermark);
     let mut args: Vec<String> = ["--status", "open,in_progress,blocked,deferred", "--exclude-type", &spira_config::nonwork::no_row_types_arg(), "--json", "--limit", "0", "--brief"]
         .iter().map(|s| s.to_string()).collect();
     if let Some(since) = plan.created_after {
-        args.extend(["--created-after".to_string(), crate::log::fmt_iso(since)]);
+        args.extend(["--created-after".to_string(), crate::log::fmt_iso(crate::lc::held_bound(since))]);
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let open = crate::lc::content_list(&cfg.lc, &args).and_then(|o| ids_of(o.as_bytes(), "id"));
+    let open = match unmoved {
+        Some(_) => Some(Vec::new()),
+        None => crate::lc::content_list(&cfg.lc, &args).and_then(|o| ids_of(o.as_bytes(), "id")),
+    };
     let Some(mut candidates) = open else { return Reading::Unknown };
     candidates.extend(plan.carried);
     candidates.sort();
@@ -685,14 +784,29 @@ pub fn rowless_beads(cfg: &RowlessCfg, now: i64) -> Reading {
         let Some(rows) = lifecycle_ids(&cfg.lc, &candidates) else { return Reading::Unknown };
         rowless(&candidates, &rows)
     };
-    save_rowless_state(&cfg.state, &RowlessState { last_full: if plan.created_after.is_none() { now } else { prior.map_or(now, |p| p.last_full) }, last_check: now, missing: missing.clone() });
+    let last_check = unmoved.map_or(now, |p| p.last_check);
+    let next = RowlessState { last_full: if plan.created_after.is_none() { now } else { prior.as_ref().map_or(now, |p| p.last_full) }, last_check, watermark, missing: missing.clone() };
+    // `last_check` alone is not written: a restart that reads an older one only looks further back.
+    if prior.is_none_or(|p| (p.last_full, p.watermark, &p.missing) != (next.last_full, next.watermark, &next.missing)) {
+        save_rowless_state(&cfg.state, &next);
+    }
+    carry.0 = Some(next);
     Reading::Standing(rowless_cond(&missing, cfg.cap, cfg.sustain_secs).into_iter().collect())
 }
 
-#[derive(Debug, PartialEq)]
+fn planning_watermark(lc: &spira_store::lc_call::LcClient) -> Option<u64> {
+    serde_json::from_str::<serde_json::Value>(&lc.answer(&["plan", "watermark"]).ok()?).ok()?["watermark"].as_u64()
+}
+
+/// The last sweep; the state file only seeds it after a start.
+#[derive(Default)]
+pub struct RowlessCarry(Option<RowlessState>);
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RowlessState {
     pub last_full: i64,
     pub last_check: i64,
+    pub watermark: Option<u64>,
     pub missing: Vec<String>,
 }
 
@@ -716,27 +830,28 @@ pub fn rowless_plan(prior: Option<&RowlessState>, now: i64, full_secs: i64) -> R
     }
 }
 
+const WATERMARK_LINE: &str = "watermark ";
+
 fn load_rowless_state(path: &Path) -> Option<RowlessState> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.lines();
     let last_full = lines.next()?.parse().ok()?;
     let last_check = lines.next()?.parse().ok()?;
-    Some(RowlessState { last_full, last_check, missing: lines.filter(|l| !l.is_empty()).map(String::from).collect() })
+    let mut lines = lines.peekable();
+    let watermark = lines.next_if(|l| l.starts_with(WATERMARK_LINE)).and_then(|l| l[WATERMARK_LINE.len()..].parse().ok());
+    Some(RowlessState { last_full, last_check, watermark, missing: lines.filter(|l| !l.is_empty()).map(String::from).collect() })
 }
 
 fn save_rowless_state(path: &Path, st: &RowlessState) {
     let mut text = format!("{}\n{}\n", st.last_full, st.last_check);
+    if let Some(w) = st.watermark {
+        text.push_str(&format!("{WATERMARK_LINE}{w}\n"));
+    }
     for id in &st.missing {
         text.push_str(id);
         text.push('\n');
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    save_state(path, &text);
 }
 
 // ---- (f) content store open beads outrun the lifecycle's live rows ---------------------
@@ -794,13 +909,7 @@ fn save_drift_state(path: &Path, read: &DriftRead) {
         text.push_str(id);
         text.push('\n');
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    save_state(path, &text);
 }
 
 /// Reads content rows only for beads with a lifecycle event since the last pass plus those
@@ -828,14 +937,15 @@ mod tests {
             ("list", 0, r#"[{"bead_id":"sp-a"}]"#),
         ]);
         let cfg = RowlessCfg { lc, cap: 5, sustain_secs: 0, state: d.join("rowless.state"), full_secs: 3600 };
-        let conds = standing(rowless_beads(&cfg, 1_700_000_000));
+        let conds = standing(rowless_beads(&cfg, 1_700_000_000, &mut RowlessCarry::default()));
         assert_eq!(conds.len(), 1);
         assert!(conds[0].body.contains("sp-b") && !conds[0].body.contains("sp-a,"), "{}", conds[0].body);
         let seen = t.seen.lock().unwrap();
-        assert_eq!(&seen[0][..3], &["content", "list", "--status"]);
+        let content = seen.iter().find(|a| a[0] == "content").expect("a content read");
+        assert_eq!(&content[..3], &["content", "list", "--status"]);
         let (_, down) = crate::lc::scripted::scripted(2, "cannot tell");
         let cfg = RowlessCfg { lc: down, cap: 5, sustain_secs: 0, state: d.join("rowless2.state"), full_secs: 3600 };
-        assert!(matches!(rowless_beads(&cfg, 1_700_000_000), Reading::Unknown), "no answer is unknown, never no rowless beads");
+        assert!(matches!(rowless_beads(&cfg, 1_700_000_000, &mut RowlessCarry::default()), Reading::Unknown), "no answer is unknown, never no rowless beads");
     }
 
     #[test_id(tlhoe7z)]
@@ -921,10 +1031,29 @@ mod tests {
         assert_eq!(tally(Some(("i1", 2)), &kill), Some(("i2".into(), 3)));
     }
 
+    #[test_id(tsk81ti)]
+    #[test]
+    fn a_pass_over_an_unmoved_planning_watermark_reads_no_content_rows_and_a_moved_one_does() {
+        let d = testkit::TempDir::new("wt-rowless-watermark");
+        let carry = std::cell::RefCell::new(RowlessCarry::default());
+        let sweep = |watermark: &str, now: i64| {
+            let (t, lc) = crate::lc::scripted::scripted_by(&[("plan watermark", 0, watermark), ("content list", 0, "[]")]);
+            let cfg = RowlessCfg { lc, cap: 5, sustain_secs: 0, state: d.join("rowless.state"), full_secs: 3600 };
+            assert!(matches!(rowless_beads(&cfg, now, &mut carry.borrow_mut()), Reading::Standing(_)));
+            let seen = t.seen.lock().unwrap().iter().filter(|a| a[0] == "content").count();
+            seen
+        };
+        let now = 1_700_000_000;
+        assert_eq!(sweep(r#"{"watermark":7}"#, now), 1, "the first sweep is full");
+        assert_eq!(sweep(r#"{"watermark":7}"#, now + 120), 0, "no bead was created since");
+        assert_eq!(sweep(r#"{"watermark":8}"#, now + 240), 1, "a planning write");
+        assert_eq!(sweep(r#"{"watermark":8}"#, now + 3600), 1, "the hourly full sweep asks its client whatever the watermark says");
+    }
+
     #[test_id(taoe892)]
     #[test]
     fn rowless_plan_is_incremental_between_full_sweeps_and_full_after() {
-        let st = RowlessState { last_full: 1000, last_check: 1500, missing: vec!["sp-m".into()] };
+        let st = RowlessState { last_full: 1000, last_check: 1500, watermark: None, missing: vec!["sp-m".into()] };
         let p = rowless_plan(Some(&st), 1600, 3600);
         assert_eq!(p.created_after, Some(1500 - ROWLESS_OVERLAP_SECS));
         assert_eq!(p.carried, vec!["sp-m".to_string()]);
@@ -938,7 +1067,7 @@ mod tests {
     fn rowless_state_round_trips() {
         let t = testkit::TempDir::new("rowless-state");
         let f = t.path().join("sub").join("rowless.state");
-        let st = RowlessState { last_full: 5, last_check: 9, missing: vec!["sp-a".into(), "sp-b".into()] };
+        let st = RowlessState { last_full: 5, last_check: 9, watermark: Some(4), missing: vec!["sp-a".into(), "sp-b".into()] };
         save_rowless_state(&f, &st);
         assert_eq!(load_rowless_state(&f), Some(st));
     }
@@ -970,15 +1099,15 @@ mod tests {
     #[test]
     fn units_off_current_names_only_units_rendering_another_release() {
         let show = [rendering("spira-a-prod.service", &["SPIRA_RELEASE=/r/aaa", "PATH=/x"], None), rendering("spira-b-prod.service", &["SPIRA_RELEASE=/r/bbb"], None), rendering("spira-c-prod.service", &[], None)];
-        assert_eq!(units_off_current(&show, "bbb", &|_| None), vec![("spira-a-prod.service".to_string(), "aaa".to_string())]);
-        assert!(units_off_current(&show, "aaa", &|_| None).iter().any(|(u, _)| u == "spira-b-prod.service"));
+        assert_eq!(units_off_current(&show, "r", "bbb", &|_| None), vec![("spira-a-prod.service".to_string(), "aaa".to_string())]);
+        assert!(units_off_current(&show, "r", "aaa", &|_| None).iter().any(|(u, _)| u == "spira-b-prod.service"));
     }
 
     #[test_id(tj646id)]
     #[test]
     fn units_rendering_the_current_symlink_are_current() {
         let show = [rendering("spira-a-prod.service", &["SPIRA_RELEASE=/r/current"], None), rendering("spira-b-prod.service", &["SPIRA_RELEASE=/r/current/"], None), rendering("spira-c-prod.service", &["SPIRA_RELEASE=/r/aaa"], None)];
-        assert_eq!(units_off_current(&show, "bbb", &|_| None), vec![("spira-c-prod.service".to_string(), "aaa".to_string())]);
+        assert_eq!(units_off_current(&show, "r", "bbb", &|_| None), vec![("spira-c-prod.service".to_string(), "aaa".to_string())]);
     }
 
     #[test_id(t12q49h)]
@@ -986,8 +1115,56 @@ mod tests {
     fn a_unit_rendering_current_is_stale_only_when_its_process_started_from_another_release() {
         let cur = ["SPIRA_RELEASE=/r/current"];
         let show = [rendering("spira-a-prod.service", &cur, Some(11)), rendering("spira-b-prod.service", &cur, Some(22)), rendering("spira-c-prod.service", &cur, None), rendering("spira-d-prod.service", &cur, Some(33))];
-        let running = |pid: u32| match pid { 11 => Some("old".to_string()), 22 => Some("new".to_string()), _ => None };
-        assert_eq!(units_off_current(&show, "new", &running), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
+        let exe = |p: &str| Some(Exe { shown: p.into(), image: p.into() });
+        let running = |pid: u32| match pid { 11 => exe("r/old/bin/x"), 22 => exe("r/new/bin/x"), _ => None };
+        assert_eq!(units_off_current(&show, "r", "new", &running), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
+    }
+
+    fn off_current_with(new_bytes: Option<&[u8]>) -> Vec<(String, String)> {
+        let d = testkit::TempDir::new("wt-stale-bytes");
+        for (r, bytes) in [("old", Some(&b"same"[..])), ("new", new_bytes)] {
+            std::fs::create_dir_all(d.join(r).join("bin")).unwrap();
+            if let Some(bytes) = bytes {
+                std::fs::write(d.join(r).join("bin/x"), bytes).unwrap();
+            }
+        }
+        let root = d.path().to_str().unwrap();
+        let env = format!("SPIRA_RELEASE={root}/current");
+        let show = [rendering("spira-a-prod.service", &[&env], Some(11))];
+        units_off_current(&show, root, "new", &|_| Some(Exe { shown: d.join("old/bin/x"), image: d.join("old/bin/x") }))
+    }
+
+    /// `old/` is pruned: only the process's own image still holds its bytes.
+    fn off_current_after_prune(running_bytes: &[u8]) -> Vec<(String, String)> {
+        let d = testkit::TempDir::new("wt-stale-pruned");
+        std::fs::create_dir_all(d.join("new/bin")).unwrap();
+        std::fs::write(d.join("new/bin/x"), b"same").unwrap();
+        std::fs::write(d.join("image"), running_bytes).unwrap();
+        let root = d.path().to_str().unwrap();
+        let env = format!("SPIRA_RELEASE={root}/current");
+        let show = [rendering("spira-a-prod.service", &[&env], Some(11))];
+        units_off_current(&show, root, "new", &|_| Some(Exe { shown: format!("{root}/old/bin/x (deleted)").into(), image: d.join("image") }))
+    }
+
+    #[test_id(tfn0uhv)]
+    #[test]
+    fn a_pruned_release_is_judged_by_the_bytes_the_process_still_runs() {
+        assert_eq!(off_current_after_prune(b"same"), vec![]);
+        assert_eq!(off_current_after_prune(b"other"), vec![("spira-a-prod.service".to_string(), "old".to_string())]);
+    }
+
+    #[test_id(td68zv9)]
+    #[test]
+    fn a_unit_on_an_older_release_whose_executable_current_ships_unchanged_is_not_stale() {
+        assert_eq!(off_current_with(Some(b"same")), vec![]);
+    }
+
+    #[test_id(tcq48n2)]
+    #[test]
+    fn a_unit_whose_executable_differs_or_cannot_be_compared_is_stale() {
+        let stale = vec![("spira-a-prod.service".to_string(), "old".to_string())];
+        assert_eq!(off_current_with(Some(b"other")), stale, "different bytes");
+        assert_eq!(off_current_with(None), stale, "no counterpart in current");
     }
 
     fn run(state: &str, inv: &str) -> Run {
@@ -1060,6 +1237,8 @@ mod tests {
             psi_dir: dir.join("psi").to_string_lossy().into_owned(),
             psi_full_avg60: 10.0,
             psi_sustain_secs: 300,
+            cgroups: runtime::usage::Roots { cgroup: dir.join("cg"), proc_dir: dir.join("proc"), sys: dir.join("sys"), run_dir: dir.to_path_buf() },
+            io_state: dir.join("io-writers.state"),
         }
     }
 
@@ -1075,18 +1254,279 @@ mod tests {
         c
     }
 
+    const MIB: u64 = 1 << 20;
+    const MANAGER: &str = "user.slice/user-1000.slice/user@1000.service";
+    const GATE: &str = "spira-run-gate.worker-0_2fgate_2f1.service";
+    const BUILDER: &str = "spira-run-sentinel_2dcall-builder_2d1762500000000_2d0.service";
+    const SESSION: &str = "tmux-spawn-abc.scope";
+    const OTHER: &str = "backup.service";
+
+    struct Host {
+        d: testkit::TempDir,
+        c: Cfg,
+        carry: std::cell::RefCell<crate::io_writers::Carry>,
+    }
+
+    impl Host {
+        fn new(name: &str) -> Host {
+            let d = testkit::TempDir::new(name);
+            let mut c = tmp_cfg(&d);
+            c.tmp_path = d.join("absent").to_string_lossy().into_owned();
+            std::fs::create_dir_all(&c.psi_dir).unwrap();
+            std::fs::create_dir_all(c.cgroups.proc_dir.join("self")).unwrap();
+            std::fs::write(c.cgroups.proc_dir.join("self/cgroup"), format!("0::/{MANAGER}/app.slice/spira-runtime-prod.service\n")).unwrap();
+            let h = Host { d, c, carry: Default::default() };
+            h.io_full(28.7);
+            h
+        }
+
+        fn io_full(&self, avg60: f64) {
+            std::fs::write(Path::new(&self.c.psi_dir).join("io"), format!("full avg10=0.00 avg60={avg60} avg300=0.00 total=1\n")).unwrap();
+        }
+
+        /// A unit running `comms`, having written `mib` over its life.
+        fn unit(&self, name: &str, comms: &[&str], mib: u64) {
+            let dir = self.c.cgroups.cgroup.join(MANAGER).join("app.slice").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("io.stat"), format!("8:32 rbytes=0 wbytes={} rios=0 wios=1\n", mib * MIB)).unwrap();
+            let mut pids = String::new();
+            for (i, comm) in comms.iter().enumerate() {
+                let pid = format!("{}{i}", name.bytes().map(u32::from).sum::<u32>());
+                std::fs::create_dir_all(self.c.cgroups.proc_dir.join(&pid)).unwrap();
+                std::fs::write(self.c.cgroups.proc_dir.join(&pid).join("comm"), format!("{comm}\n")).unwrap();
+                pids.push_str(&format!("{pid}\n"));
+            }
+            std::fs::write(dir.join("cgroup.procs"), pids).unwrap();
+        }
+
+        fn wrote(&self, mib: u64) {
+            self.wrote_bytes(mib * MIB);
+        }
+
+        fn wrote_bytes(&self, bytes: u64) {
+            std::fs::create_dir_all(&self.c.cgroups.cgroup).unwrap();
+            std::fs::write(self.c.cgroups.cgroup.join("io.stat"), format!("8:32 rbytes=0 wbytes={bytes} rios=0 wios=1\n")).unwrap();
+        }
+
+        fn unit_bytes(&self, name: &str, comms: &[&str], bytes: u64) {
+            self.unit(name, comms, 0);
+            std::fs::write(self.c.cgroups.cgroup.join(MANAGER).join("app.slice").join(name).join("io.stat"), format!("8:32 rbytes=0 wbytes={bytes} rios=0 wios=1\n")).unwrap();
+        }
+
+        fn pass(&self, now: i64) -> Vec<String> {
+            keys(pressure_with(&self.c, now, &mut self.carry.borrow_mut(), &|_| None, &|_| false))
+        }
+    }
+
+    #[test_id(tpdf9n3)]
+    #[test]
+    fn io_pressure_from_progressing_build_gate_and_landing_writers_does_not_stand() {
+        let round = format!("{}.scope", runtime::units::round_scope_unit("spira", "spira-A", "7-1"));
+        let quota = format!("{}.scope", runtime::units::gate_quota_scope_unit(4242));
+        for (unit, comms) in [
+            (GATE, &["git"][..]),
+            ("spira-run-sentinel_2dpass-landing.service", &["git"][..]),
+            ("spira-run-batcher.local-spira.49b8ff96a071.certify1.service", &["bash"][..]),
+            ("spira-sccache-server.service", &["sccache"][..]),
+            (round.as_str(), &["git"][..]),
+            (quota.as_str(), &["git"][..]),
+            (BUILDER, &["claude", "cargo"][..]),
+            (SESSION, &["rustc"][..]),
+            ("run-p13533-i29036.scope", &["rust-lld"][..]),
+        ] {
+            let h = Host::new("wt-io-explained");
+            h.unit(unit, comms, 1000);
+            h.wrote(5000);
+            h.pass(1000);
+            h.unit(unit, comms, 1900);
+            h.wrote(6000);
+            assert!(h.pass(1060).is_empty(), "{unit} wrote 900 of the host's 1000 MiB");
+        }
+    }
+
+    #[test_id(t2xoeca)]
+    #[test]
+    fn io_pressure_stands_when_no_progressing_build_writers_carry_the_host_writes() {
+        let case = |label: &str, unit: &str, comms: &[&str], unit_after: u64, host_after: u64| {
+            let h = Host::new("wt-io-unexplained");
+            h.unit(unit, comms, 1000);
+            h.wrote(5000);
+            assert_eq!(h.pass(1000), ["psi-io"], "{label}: no earlier pass, so nothing explains it");
+            h.unit(unit, comms, unit_after);
+            h.wrote(host_after);
+            assert_eq!(h.pass(1060), ["psi-io"], "{label}");
+        };
+        case("builds that stopped writing", GATE, &["cargo", "rust-lld"], 1000, 5000);
+        case("builds that stopped while another writes", GATE, &["cargo"], 1000, 6000);
+        case("another writer carries the host", GATE, &["cargo"], 1100, 7000);
+        case("a unit that is no build", OTHER, &["rsync"], 1900, 6000);
+        case("a dwarf that builds nothing", BUILDER, &["claude", "grep"], 1900, 6000);
+        let h = Host::new("wt-io-trickle");
+        h.unit_bytes(GATE, &["cargo"], 1000);
+        h.wrote_bytes(5000);
+        h.pass(1000);
+        h.unit_bytes(GATE, &["cargo"], 1000 + MIB - 1);
+        h.wrote_bytes(5000 + MIB);
+        assert_eq!(h.pass(1060), ["psi-io"], "most of the host's writes, but less than progress");
+        let h = Host::new("wt-io-blind");
+        h.unit(GATE, &["cargo"], 1000);
+        h.pass(1000);
+        h.unit(GATE, &["cargo"], 1900);
+        assert_eq!(h.pass(1060), ["psi-io"], "the host's own counter cannot be read");
+    }
+
+    #[test_id(tuc4rxe)]
+    #[test]
+    fn a_unit_born_since_the_last_pass_counts_whole_and_an_old_one_only_what_it_added() {
+        let h = Host::new("wt-io-born");
+        h.unit(SESSION, &["bash"], 50_000);
+        h.wrote(60_000);
+        h.pass(1000);
+        h.unit(SESSION, &["cargo"], 50_010);
+        h.wrote(61_000);
+        assert_eq!(h.pass(1060), ["psi-io"], "the session's earlier writes are not this interval's");
+        h.unit(GATE, &["cargo"], 900);
+        h.wrote(62_000);
+        assert!(h.pass(1120).is_empty());
+    }
+
+    #[test_id(te1syq1)]
+    #[test]
+    fn a_baseline_older_than_the_sustain_window_explains_nothing() {
+        let h = Host::new("wt-io-stale");
+        h.unit(GATE, &["cargo"], 1000);
+        h.wrote(5000);
+        h.pass(1000);
+        h.unit(GATE, &["cargo"], 1900);
+        h.wrote(6000);
+        assert_eq!(h.pass(1301), ["psi-io"]);
+    }
+
+    #[test_id(txwu8xr)]
+    #[test]
+    fn a_counter_that_reset_under_a_reused_unit_name_counts_what_the_new_run_wrote() {
+        let h = Host::new("wt-io-reset");
+        h.unit("spira-run-sentinel_2dpass-landing.service", &["git"], 5000);
+        h.wrote(9000);
+        h.pass(1000);
+        h.unit("spira-run-sentinel_2dpass-landing.service", &["git"], 900);
+        h.wrote(10_000);
+        assert!(h.pass(1060).is_empty());
+    }
+
+    #[test_id(tgwd029)]
+    #[test]
+    fn an_explained_pass_leaves_a_filed_incident_open_and_the_stall_ending_clears_it() {
+        let h = Host::new("wt-io-filed");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted_by(&[("content ref", 0, "[]"), ("list --ids", 0, "[]")]).1;
+        let alarm = |_: &str, _: &crate::incident::Finding| crate::incident::AlarmOutcome::Noted;
+        let cleared = std::cell::Cell::new(0);
+        let clear = |_: &str, _: &Path, _: &str| {
+            cleared.set(cleared.get() + 1);
+            true
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, clear: &clear, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let pass = |now| crate::conditions::reconcile(now, &ctx, "pressure", pressure_with(&h.c, now, &mut h.carry.borrow_mut(), &|_| None, &|_| false));
+        let filed = h.d.join("conditions/filed/pressure/psi-io");
+        h.unit(GATE, &["cargo"], 1000);
+        h.wrote(5000);
+        pass(0);
+        pass(300);
+        assert!(filed.exists(), "a stall nothing explains is filed");
+        h.unit(GATE, &["cargo"], 1900);
+        h.wrote(6000);
+        pass(360);
+        assert_eq!((cleared.get(), filed.exists()), (0, true), "the pressure still stands, so nothing is resolved");
+        h.io_full(0.0);
+        pass(420);
+        assert_eq!((cleared.get(), filed.exists()), (1, false));
+    }
+
+    #[test_id(t6006r6)]
+    #[test]
+    fn a_restart_onto_an_old_io_seed_files_nothing_while_builds_still_explain_the_stall() {
+        let h = Host::new("wt-io-old-seed");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted(0, "[]").1;
+        let raised = std::cell::Cell::new(0);
+        let alarm = |_: &str, _: &crate::incident::Finding| {
+            raised.set(raised.get() + 1);
+            crate::incident::AlarmOutcome::Noted
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let pass = |minute: i64| {
+            h.unit(GATE, &["cargo"], 1000 + 900 * minute as u64);
+            h.wrote(5000 + 1000 * minute as u64);
+            let reading = pressure_with(&h.c, minute * 60, &mut h.carry.borrow_mut(), &|_| None, &|_| false);
+            let standing = matches!(&reading, Reading::Standing(s) if !s.is_empty());
+            crate::conditions::reconcile(minute * 60, &ctx, "pressure", reading);
+            standing
+        };
+        for minute in 0..=10 {
+            pass(minute);
+        }
+        h.carry.take();
+        let after: Vec<bool> = (11..=20).map(pass).collect();
+        assert_eq!(after, [[true].as_slice(), &[false; 9]].concat(), "only the first pass after the restart goes unexplained");
+        assert_eq!(raised.get(), 0);
+        assert!(!h.d.join("conditions/pending/pressure/psi-io").exists());
+    }
+
+    #[test_id(tv8jpna)]
+    #[test]
+    fn progressing_builds_do_not_explain_memory_pressure() {
+        let h = Host::new("wt-io-memory");
+        std::fs::write(Path::new(&h.c.psi_dir).join("memory"), "full avg10=0.00 avg60=40.00 avg300=0.00 total=1\n").unwrap();
+        h.unit(GATE, &["cargo"], 1000);
+        h.wrote(5000);
+        h.pass(1000);
+        h.unit(GATE, &["cargo"], 1900);
+        h.wrote(6000);
+        assert_eq!(h.pass(1060), ["psi-memory"]);
+    }
+
+    #[test_id(t0xarde)]
+    #[test]
+    fn a_build_storm_files_no_incident_until_its_writers_stall_for_the_sustain_window() {
+        let h = Host::new("wt-io-reconcile");
+        let inc = h.d.join("inc.sh");
+        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
+        let lc = crate::lc::scripted::scripted(0, "[]").1;
+        let raised = std::cell::RefCell::new(Vec::new());
+        let at = std::cell::Cell::new(0);
+        let alarm = |_: &str, f: &crate::incident::Finding| {
+            raised.borrow_mut().push((at.get(), f.reference.clone().unwrap_or_default()));
+            crate::incident::AlarmOutcome::Noted
+        };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let mut written = 1000;
+        for minute in 0..=20 {
+            if minute <= 10 {
+                written += 900;
+            }
+            h.unit(GATE, &["cargo"], written);
+            h.wrote(written + 4000);
+            at.set(minute * 60);
+            crate::conditions::reconcile(minute * 60, &ctx, "pressure", pressure_with(&h.c, minute * 60, &mut h.carry.borrow_mut(), &|_| None, &|_| false));
+        }
+        assert_eq!(raised.borrow().first(), Some(&(960, "incident:pressure-psi-io".to_string())), "stalled from minute 11, filed 300s later");
+    }
+
     #[test_id(tnbxom7)]
     #[test]
     fn tmp_held_pages_above_the_share_of_memory_and_not_below() {
         let d = testkit::TempDir::new("wt-tmp-held");
         let c = tmp_cfg(&d);
         let none = |_: u32| false;
-        let at = |mib| keys(pressure_with(&c, &usage_held(mib), &none));
+        let at = |mib| keys(pressure_with(&c, 0, &mut Default::default(), &usage_held(mib), &none));
         assert!(at(150).is_empty());
         assert!(at(200).is_empty(), "exactly the share is not over it");
         assert_eq!(at(250), vec!["tmp-held"]);
         std::fs::create_dir_all(Path::new(&c.tmp_path).join("repo-check-4242-1")).unwrap();
-        let s = standing(pressure_with(&c, &usage_held(250), &none));
+        let s = standing(pressure_with(&c, 0, &mut Default::default(), &usage_held(250), &none));
         assert!(s[0].body.contains("- repo-check:") && s[0].body.contains("0 live / 1 dead"), "{}", s[0].body);
         assert!(s[0].title.starts_with("TMPFS HOLDS RAM:") && s[0].title.contains("250 MiB, 25% of 1000 MiB"), "{}", s[0].title);
     }
@@ -1097,7 +1537,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-tmp-held-nomem");
         let mut c = tmp_cfg(&d);
         c.meminfo_path = d.join("absent").to_string_lossy().into_owned();
-        assert!(keys(pressure_with(&c, &usage_held(3000), &|_| false)).is_empty());
+        assert!(keys(pressure_with(&c, 0, &mut Default::default(), &usage_held(3000), &|_| false)).is_empty());
     }
 
     #[test_id(t57tp57)]
@@ -1134,7 +1574,7 @@ mod tests {
 
     fn standing(r: Reading) -> Vec<Cond> {
         match r {
-            Reading::Standing(c) => c,
+            Reading::Standing(c) | Reading::Holding { standing: c, .. } => c,
             Reading::Unknown => panic!("probe read as unknown"),
         }
     }
@@ -1189,7 +1629,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-disk-full");
         let c = cfg(&d);
         let read = |p: &str| if p == "run-dir" { fs(1, 28, 95) } else { fs(2, 400, 20) };
-        let s = standing(disk_room(&c, 1_000, &read));
+        let s = standing(disk_room(&c, 1_000, &mut DiskCarry::default(), &read));
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].key, "disk-free-run-dir");
         assert!(s[0].title.contains("5% free"), "{}", s[0].title);
@@ -1201,20 +1641,71 @@ mod tests {
         let d = testkit::TempDir::new("wt-disk-rate");
         let c = cfg(&d);
         let t0 = 1_000_000;
-        assert!(keys(disk_room(&c, t0, &|_| fs(1, 192, 64))).is_empty(), "the first sample has no rate");
+        let mut carry = DiskCarry::default();
+        assert!(keys(disk_room(&c, t0, &mut carry, &|_| fs(1, 192, 64))).is_empty(), "the first sample has no rate");
         let five_hours = t0 + 5 * 3600;
-        let s = standing(disk_room(&c, five_hours, &|_| fs(1, 29, 95 - 10)));
+        let s = standing(disk_room(&c, five_hours, &mut carry, &|_| fs(1, 29, 95 - 10)));
         assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["disk-fill-run-dir"]);
         assert!(s[0].title.contains("FILLING"), "{}", s[0].title);
     }
 
-    #[test_id(tmjy48i)]
+    #[test_id(t88ps7z)]
     #[test]
-    fn a_refill_after_a_cleanup_is_measured_from_the_cleanup() {
+    fn a_cleanup_inside_the_window_does_not_read_as_a_fill() {
         let h = 3600;
         let samples = [(0, 20 * 1024), (h, 200 * 1024)];
-        assert_eq!(secs_to_empty(&samples, 2 * h, 100 * 1024), Some(h), "100 GiB lost in 1h leaves 1h");
+        assert_eq!(secs_to_empty(&samples, 2 * h, 100 * 1024), None, "the window as a whole gained space");
         assert_eq!(secs_to_empty(&[(0, 50), (h, 90)], 2 * h, 100), None, "a disk gaining space is not filling");
+    }
+
+    #[test_id(tnejwh1)]
+    #[test]
+    fn a_reading_below_the_first_is_not_a_fill_while_the_trend_rises() {
+        let h = 3600;
+        assert_eq!(secs_to_empty(&[(0, 100), (h, 50), (2 * h, 150)], 3 * h, 99), None);
+    }
+
+    #[test_id(th11hxh)]
+    #[test]
+    fn a_fall_is_not_trusted_until_the_samples_span_ten_minutes() {
+        assert_eq!(secs_to_empty(&[(0, 200)], 599, 100), None);
+        assert_eq!(secs_to_empty(&[(0, 200)], 600, 100), Some(600));
+    }
+
+    /// Feeds every `(time, MiB free)` point through `disk_room`, one pass each, and returns what stands on the last.
+    fn replay(c: &Cfg, series: &[(i64, i64)]) -> Vec<Cond> {
+        let mut carry = DiskCarry::default();
+        let pass = |&(t, avail_mib): &(i64, i64)| standing(disk_room(c, t, &mut carry, &|_| Some(FsReading { dev: 1, avail_mib, size_mib: 540 * 1024, used_pct: 50 })));
+        series.iter().map(pass).fold(Vec::new(), |_, standing| standing)
+    }
+
+    #[test_id(thmks8d)]
+    #[test]
+    fn a_pool_that_frees_and_refills_flat_on_average_is_not_filling() {
+        let d = testkit::TempDir::new("wt-disk-sawtooth");
+        // Trough to trough over 6h: 10 min rising 135 to 140 GiB, 10 min falling back.
+        let series: Vec<(i64, i64)> = (0..=360).map(|m: i64| (m * 60, 135 * 1024 + (10 - (m % 20 - 10).abs()) * 512)).collect();
+        let (&(now, avail), samples) = series.split_last().unwrap();
+        assert_eq!(avail, 135 * 1024, "the series ends on a trough");
+        assert_eq!(samples[samples.len() - 10], (now - 600, 140 * 1024), "right after a fall");
+        assert_eq!(secs_to_empty(samples, now, avail), None);
+        let keys: Vec<String> = replay(&cfg(&d), &series).into_iter().map(|c| c.key).collect();
+        assert!(!keys.iter().any(|k| k.starts_with("disk-fill-")), "{keys:?}");
+    }
+
+    #[test_id(tm0ro39)]
+    #[test]
+    fn a_steady_decline_pages_with_the_hours_the_trend_leaves() {
+        let d = testkit::TempDir::new("wt-disk-decline");
+        // 10 GiB/h from 50 GiB, to the nearest MiB.
+        let series: Vec<(i64, i64)> = (0..=120).map(|m: i64| (m * 60, 50 * 1024 - (m * 10 * 1024 + 30) / 60)).collect();
+        let (&(now, avail), samples) = series.split_last().unwrap();
+        assert_eq!(avail, 30 * 1024);
+        assert_eq!(secs_to_empty(samples, now, avail).map(|s| s / 3600), Some(3));
+        let s = replay(&cfg(&d), &series);
+        assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["disk-fill-run-dir"]);
+        assert!(s[0].title.contains("about 3h at its 6h trend"), "{}", s[0].title);
+        assert!(s[0].body.contains("10.0 GiB/h"), "{}", s[0].body);
     }
 
     #[test_id(tsfoypz)]
@@ -1223,8 +1714,9 @@ mod tests {
         let d = testkit::TempDir::new("wt-disk-slow");
         let c = cfg(&d);
         let t0 = 1_000_000;
-        disk_room(&c, t0, &|_| fs(1, 200, 60));
-        assert!(keys(disk_room(&c, t0 + 5 * 3600, &|_| fs(1, 190, 62))).is_empty());
+        let mut carry = DiskCarry::default();
+        disk_room(&c, t0, &mut carry, &|_| fs(1, 200, 60));
+        assert!(keys(disk_room(&c, t0 + 5 * 3600, &mut carry, &|_| fs(1, 190, 62))).is_empty());
     }
 
     #[test_id(t5x8evx)]
@@ -1236,7 +1728,7 @@ mod tests {
             "run-dir" | "nix-store" => fs(1, 10, 98),
             _ => fs(2, 10, 98),
         };
-        assert_eq!(keys(disk_room(&c, 1_000, &read)), vec!["disk-free-run-dir", "disk-free-build-pool"]);
+        assert_eq!(keys(disk_room(&c, 1_000, &mut DiskCarry::default(), &read)), vec!["disk-free-run-dir", "disk-free-build-pool"]);
     }
 
     #[test_id(tmkxny2)]
@@ -1244,25 +1736,164 @@ mod tests {
     fn a_hand_build_root_on_its_own_disk_pages_at_the_floor_and_names_it() {
         let d = testkit::TempDir::new("wt-disk-hand");
         let mut c = cfg(&d);
-        c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "srv/scratch");
+        c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "srv/scratch", "");
         let read = |p: &str| if p == "srv/scratch" { fs(3, 6, 99) } else { fs(1, 400, 20) };
-        let s = standing(disk_room(&c, 1_000, &read));
+        let s = standing(disk_room(&c, 1_000, &mut DiskCarry::default(), &read));
         assert_eq!(s.len(), 1, "{s:?}");
         assert_eq!(s[0].key, "disk-free-srv_scratch");
         assert!(s[0].title.contains("srv/scratch") && s[0].title.contains("1% free"), "{}", s[0].title);
     }
 
+    #[test_id(t787ivk)]
+    #[test]
+    fn the_store_data_directory_on_its_own_disk_pages_at_the_floor_and_names_it() {
+        let d = testkit::TempDir::new("wt-disk-store");
+        let mut c = cfg(&d);
+        c.disk_watch_paths = watch_paths(Path::new("run-dir"), "", "", "", "srv/spira-dolt");
+        let read = |p: &str| if p == "srv/spira-dolt" { fs(3, 6, 99) } else { fs(1, 400, 20) };
+        let s = standing(disk_room(&c, 1_000, &mut DiskCarry::default(), &read));
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].key, "disk-free-srv_spira-dolt");
+        assert!(s[0].title.contains("srv/spira-dolt"), "{}", s[0].title);
+    }
+
+    #[test_id(tntnmy9)]
+    #[test]
+    fn an_unmanaged_store_with_no_data_directory_adds_no_watched_path() {
+        assert_eq!(watch_paths(Path::new("r"), "", "", "", ""), ["/", "r"]);
+    }
+
     #[test_id(tzk3rip)]
     #[test]
-    fn watch_paths_always_name_root_run_build_pool_and_hand_roots_before_the_extras() {
-        assert_eq!(watch_paths(Path::new("r"), "nix/store x", "b c", "h i"), ["/", "r", "b", "c", "h", "i", "nix/store", "x"]);
+    fn watch_paths_always_name_root_run_build_pool_hand_roots_and_store_data_before_the_extras() {
+        assert_eq!(watch_paths(Path::new("r"), "nix/store x", "b c", "h i", "s/data"), ["/", "r", "b", "c", "h", "i", "s/data", "nix/store", "x"]);
     }
 
     #[test_id(tjrtv0m)]
     #[test]
     fn disk_room_is_unknown_when_nothing_reads() {
         let d = testkit::TempDir::new("wt-disk-unk");
-        assert!(matches!(disk_room(&cfg(&d), 1, &|_| None), Reading::Unknown));
+        assert!(matches!(disk_room(&cfg(&d), 1, &mut DiskCarry::default(), &|_| None), Reading::Unknown));
     }
 
+    /// The file's mtime pinned to a stamp of the test's own, so any later write shows.
+    fn pinned(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(past).unwrap();
+        (std::fs::read(path).unwrap(), past)
+    }
+
+    fn untouched(path: &Path, (bytes, mtime): &(Vec<u8>, std::time::SystemTime)) {
+        assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
+        assert_eq!(std::fs::metadata(path).unwrap().modified().unwrap(), *mtime, "{} was rewritten", path.display());
+    }
+
+    fn scripted_units(c: &mut Cfg, details: Vec<UnitDetail>) {
+        let units = runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0)));
+        details.into_iter().for_each(|d| units.install_detail(d));
+        c.units = Arc::new(units);
+    }
+
+    #[test_id(t28qn9m)]
+    #[test]
+    fn an_unchanged_failed_run_tally_is_not_rewritten() {
+        let d = testkit::TempDir::new("wt-idle-tally");
+        let c = cfg(&d);
+        let path = d.join("conditions/failed-runs.tally");
+        failing_units(&c, d.path());
+        let before = pinned(&path);
+        failing_units(&c, d.path());
+        untouched(&path, &before);
+    }
+
+    #[test_id(tcd9isu)]
+    #[test]
+    fn an_unchanged_oom_state_is_not_rewritten() {
+        let d = testkit::TempDir::new("wt-idle-oom");
+        let mut c = cfg(&d);
+        scripted_units(&mut c, vec![restarted("spira-a.service", 4, "success")]);
+        let path = d.join("conditions/oom-restarts.state");
+        oom_restarts(&c, 100, d.path());
+        let before = pinned(&path);
+        oom_restarts(&c, 160, d.path());
+        untouched(&path, &before);
+    }
+
+    #[test_id(tkiqgjl)]
+    #[test]
+    fn a_rising_restart_count_with_an_oom_kill_raises_and_is_held_across_a_restart() {
+        let d = testkit::TempDir::new("wt-oom-rising");
+        let mut c = cfg(&d);
+        scripted_units(&mut c, vec![restarted("spira-hog.service", 2, "success")]);
+        assert!(standing(oom_restarts(&c, 100, d.path())).is_empty());
+        scripted_units(&mut c, vec![restarted("spira-hog.service", 3, "oom-kill")]);
+        assert_eq!(standing(oom_restarts(&c, 160, d.path()))[0].reference, "incident:oom-killed-spira-hog.service");
+        scripted_units(&mut c, vec![restarted("spira-hog.service", 4, "success")]);
+        assert_eq!(standing(oom_restarts(&c, 220, d.path()))[0].reference, "incident:oom-killed-spira-hog.service");
+    }
+
+    #[test_id(tau1ivy)]
+    #[test]
+    fn the_disk_seed_is_not_rewritten_by_a_pass_within_the_hour() {
+        let d = testkit::TempDir::new("wt-idle-disk");
+        let c = cfg(&d);
+        let mut carry = DiskCarry::default();
+        let read = |_: &str| fs(1, 200, 60);
+        disk_room(&c, 10_000, &mut carry, &read);
+        let before = pinned(&c.disk_state);
+        disk_room(&c, 10_060, &mut carry, &read);
+        disk_room(&c, 10_000 + DISK_SEED_SECS - 1, &mut carry, &read);
+        untouched(&c.disk_state, &before);
+        disk_room(&c, 10_000 + DISK_SEED_SECS, &mut carry, &read);
+        assert_eq!(load_samples(&c.disk_state)[&1].len(), 4, "the hourly write holds every pass since");
+    }
+
+    #[test_id(trpi6u0)]
+    #[test]
+    fn a_restart_carries_the_fill_trend_on_from_the_seed_file_and_does_not_rewrite_it_early() {
+        let d = testkit::TempDir::new("wt-disk-restart");
+        let c = cfg(&d);
+        let t0 = 1_000_000;
+        std::fs::write(&c.disk_state, format!("1 {t0} {}\n", 50 * 1024)).unwrap();
+        let before = pinned(&c.disk_state);
+        let s = standing(disk_room(&c, t0 + 1800, &mut DiskCarry::default(), &|_| fs(1, 45, 50)));
+        assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["disk-fill-run-dir"]);
+        untouched(&c.disk_state, &before);
+    }
+
+    #[test_id(tllce1p)]
+    #[test]
+    fn an_unmoved_rowless_sweep_is_not_rewritten_and_a_restart_still_carries_the_flagged_bead() {
+        let d = testkit::TempDir::new("wt-idle-rowless");
+        let path = d.join("rowless.state");
+        let sweep = |carry: &mut RowlessCarry, now: i64| {
+            let (_, lc) = crate::lc::scripted::scripted_by(&[("plan watermark", 0, r#"{"watermark":7}"#), ("content list", 0, r#"[{"id":"sp-m"}]"#), ("list", 0, "[]")]);
+            let cfg = RowlessCfg { lc, cap: 5, sustain_secs: 0, state: path.clone(), full_secs: 3600 };
+            standing(rowless_beads(&cfg, now, carry))
+        };
+        let mut carry = RowlessCarry::default();
+        let now = 1_700_000_000;
+        sweep(&mut carry, now);
+        let before = pinned(&path);
+        sweep(&mut carry, now + 120);
+        sweep(&mut carry, now + 240);
+        untouched(&path, &before);
+        assert!(sweep(&mut RowlessCarry::default(), now + 360)[0].body.contains("sp-m"));
+        untouched(&path, &before);
+    }
+
+    #[test_id(tnah43g)]
+    #[test]
+    fn an_unchanged_content_drift_read_is_not_rewritten() {
+        let d = testkit::TempDir::new("wt-idle-drift");
+        let path = d.join("content-drift.state");
+        let pass = || {
+            let lc = crate::lc::scripted::scripted(0, "through-seq: 42\nreconcile-content: 0 would close\n").1;
+            assert!(matches!(content_drift(&ContentDriftCfg { lc, slack: 1, sustain_secs: 0, state: path.clone() }), Reading::Standing(_)));
+        };
+        pass();
+        let before = pinned(&path);
+        pass();
+        untouched(&path, &before);
+    }
 }

@@ -28,23 +28,28 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     }
 }
 
-/// `create-ask <id> [--work-bead W]`: an ask that exists already is left as it is.
+/// `create-ask <id> [--work-bead W] [--subject S]`: an ask that exists already is left as it is.
 fn create<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
-    let Some(id) = args.first().filter(|i| is_row_key(i)) else {
+    let prefix = match call.inputs.row_prefix() {
+        Ok(p) => p,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: create-ask: {e}")),
+    };
+    let Some(id) = args.first().filter(|i| is_row_key(&prefix, i)) else {
         return (
             CANNOT_TELL,
             "create-ask: missing or malformed <ask-id>".into(),
         );
     };
     let work = flag(args, "--work-bead").filter(|w| !w.is_empty());
-    if work.as_deref().is_some_and(|w| !is_row_key(w)) {
+    if work.as_deref().is_some_and(|w| !is_row_key(&prefix, w)) {
         return (
             CANNOT_TELL,
             "create-ask: --work-bead is not a bead id".into(),
         );
     }
+    let subject = flag(args, "--subject").filter(|s| !s.is_empty());
     let req = Request::new(call.request, "create-ask", "lc.create-ask");
-    match store.create_ask(id, work.as_deref(), call.now, &req) {
+    match store.create_ask(id, work.as_deref(), subject.as_deref(), call.now, &req) {
         Ok(()) => (0, String::new()),
         Err(e) => cannot_tell(e),
     }
@@ -55,6 +60,7 @@ fn view(a: &AskRecord) -> Value {
     json!({
         "ask_id": row.ask_id,
         "state": row.state.as_str(),
+        "subject": a.subject,
         "work_bead": row.work_bead,
         "closed_by": row.closed_by,
         "quote": row.quote,
@@ -152,7 +158,10 @@ fn close<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     let req = Request::new(call.request, &actor, "lc.close-ask");
     match store.close_ask(id, kind, &actor, &message_id, call.now, &req) {
         Ok(AskClose::Closed) => (0, String::new()),
-        Ok(AskClose::NoAsk) => (1, format!("close-ask: {id} is no ask")),
+        Ok(AskClose::NoAsk) => (
+            1,
+            format!("close-ask: {id} is no ask; a mail-only ask is closed with resolve {id} \"<reason>\""),
+        ),
         Ok(AskClose::Refused(r)) => (REFUSED, format!("refused: {:?}", Some(r))),
         Ok(AskClose::LostRace) => (REFUSED, "refused: lost the race to another writer".into()),
         Err(e) => cannot_tell(e),

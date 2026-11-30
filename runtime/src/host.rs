@@ -3,16 +3,17 @@
 //! Work the pool refuses stays undone in the journal and is re-offered with a growing backoff.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
 
-use crate::engine::{Engine, Executor, Outcome, PendingEffect};
+use crate::engine::{Engine, Executor, Outcome, PendingEffect, Spent};
 use crate::event::{EffectSpec, EventKind};
 use crate::offload::{self, Offloaded, Pool, Spill};
 use crate::pools::{ClassPools, Deferred, EffectClass, PoolCaps};
-use crate::ports::{Clock, VirtualClock};
+use crate::ports::cpu_charge::{charging, Charge};
+use crate::ports::{read_calls_since, thread_cpu_us, thread_read_calls, Clock, VirtualClock};
 use crate::sources::{self, Source, Sources};
 use crate::wide::{Fields, WideSink};
 use crate::{Result, RuntimeError};
@@ -114,7 +115,7 @@ pub type TurnHook = Arc<dyn Fn(&mut Engine) + Send + Sync>;
 enum Done {
     Started(String),
     Deferred(String, EffectClass),
-    Outcome(String, Outcome, BTreeMap<String, u64>),
+    Outcome(String, Outcome, Spent),
     Spilled(String, Spill),
 }
 
@@ -151,10 +152,10 @@ fn apply(t: &mut Turn) -> Result<()> {
     while let Some(d) = done.next() {
         match d {
             Done::Started(key) => t.engine.note_attempt(&key),
-            Done::Outcome(key, o, children) => {
-                t.engine.note_children(&key, children.clone());
+            Done::Outcome(key, o, spent) => {
+                t.engine.note_spent(&key, spent.clone());
                 if let Err(e) = t.engine.complete(&key, o.clone()) { // loop-safe: runs on the offload pool
-                    t.done = std::iter::once(Done::Outcome(key, o, children)).chain(done).collect();
+                    t.done = std::iter::once(Done::Outcome(key, o, spent)).chain(done).collect();
                     return Err(e);
                 }
             }
@@ -437,14 +438,25 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
     let deadline = Duration::from_millis(p.spec.deadline_ms);
     let permit = Arc::new(Mutex::new(Some(permit)));
     let started = spira_config::bounded::Tally::default();
+    let cpu = Arc::new(OnceLock::new());
+    let read_calls = Arc::new(OnceLock::new());
     tokio::spawn(async move {
         let outcome = async {
             let (r, k, spec, held, task) = (runner, p.key.clone(), p.spec.clone(), permit.clone(), p.task.clone());
             let (began_tx, began) = oneshot::channel::<()>();
-            let job_tally = started.clone();
+            let (job_tally, job_cpu, job_reads) = (started.clone(), cpu.clone(), read_calls.clone());
+            let carried = Charge::default();
             let job = move || {
                 let _ = began_tx.send(());
-                let out = spira_config::bounded::in_tally(Some(job_tally), || r.run_for_task(&task, &k, &spec));
+                let reads_before = thread_read_calls();
+                let before = thread_cpu_us();
+                let out = charging(carried.clone(), || spira_config::bounded::in_tally(Some(job_tally), || r.run_for_task(&task, &k, &spec)));
+                if let (Some(before), Some(after)) = (before, thread_cpu_us()) {
+                    let _ = job_cpu.set(after.saturating_sub(before) + carried.take());
+                }
+                if let Some(own) = reads_before.and_then(read_calls_since) {
+                    let _ = job_reads.set(own + carried.take_read_calls());
+                }
                 drop(held.lock().unwrap_or_else(|e| e.into_inner()).take()); // loop-safe: runs on the offload pool; the lock is held only to take the permit
                 out
             };
@@ -472,7 +484,7 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
         .await;
         if let Some(outcome) = outcome {
             let children = std::mem::take(&mut *started.lock().unwrap_or_else(|e| e.into_inner())); // loop-safe: held only to take the counts
-            let _ = tx.send(Done::Outcome(p.key, outcome, children));
+            let _ = tx.send(Done::Outcome(p.key, outcome, Spent { children, cpu_us: cpu.get().copied(), read_calls: read_calls.get().copied() }));
         }
     });
 }

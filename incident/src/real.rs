@@ -2,7 +2,8 @@
 //! in-process, and the wall clock.
 
 use crate::decide::{status_of_lc, BeadRow, BeadStatus, Scope};
-use crate::ports::{Bd, Clock, Mailer};
+use crate::ports::{Bd, Clock, Mailer, Rows};
+use spira_store::incident::{Payload, Recorded, Row};
 
 pub struct RealBd {
     /// The store client; `None` builds the configured one at each call.
@@ -50,9 +51,9 @@ impl RealBd {
         }
     }
 
-    /// One `content list --all --limit 0 --json` request, its rows as JSON.
+    /// One `content list --all --limit 0 --json --brief` request, its rows as JSON.
     pub fn list_json(&self, extra: &[&str]) -> Result<Vec<serde_json::Value>, String> {
-        let mut args = vec!["content", "list", "--all", "--limit", "0", "--json"];
+        let mut args = vec!["content", "list", "--all", "--limit", "0", "--json", "--brief"];
         args.extend_from_slice(extra);
         let (rc, out, err) = self.run_lc(&args)?;
         if rc != 0 {
@@ -86,6 +87,84 @@ impl RealBd {
             Ok((r.code, r.out, r.err))
         })
     }
+}
+
+/// The `incidents` verb over [`RealBd`]'s store client.
+pub struct RealRows<'a>(pub &'a RealBd);
+
+impl RealRows<'_> {
+    fn answer(&self, args: &[&str]) -> Result<String, String> {
+        let argv: Vec<&str> = std::iter::once("incidents").chain(args.iter().copied()).collect();
+        let (code, out, err) = self.0.run_lc(&argv)?;
+        if code == 0 {
+            return Ok(out);
+        }
+        let said = [out.trim(), err.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        Err(format!("incidents {} exited {code}: {said}", args.first().copied().unwrap_or_default()))
+    }
+
+    fn json(&self, args: &[&str]) -> Result<serde_json::Value, String> {
+        serde_json::from_str(json_only(&self.answer(args)?)).map_err(|e| format!("incidents answered something that is not JSON: {e}"))
+    }
+}
+
+fn row_of(v: &serde_json::Value) -> Result<Row, String> {
+    serde_json::from_value(v.clone()).map_err(|e| format!("incidents answered an unreadable row: {e}"))
+}
+
+impl Rows for RealRows<'_> {
+    fn raise(&self, payload: &Payload) -> Result<String, String> {
+        let body = serde_json::to_string(&payload.clone().bounded()).map_err(|e| e.to_string())?;
+        let v = self.json(&["raise", &body])?;
+        v["key"].as_str().map(str::to_string).ok_or_else(|| format!("incidents raise answered no key: {v}"))
+    }
+
+    fn claim(&self, key: &str, by: &str, for_secs: i64) -> Result<Row, String> {
+        row_of(&self.json(&["claim", key, "--by", by, "--for", &for_secs.to_string()])?)
+    }
+
+    fn record(&self, key: &str, outcome: &Recorded) -> Result<(), String> {
+        let at;
+        let mut args = vec!["record", key];
+        match outcome {
+            Recorded::Filed { bead } => {
+                args.push("filed");
+                args.extend(bead.as_deref());
+            }
+            Recorded::Refused { reason, lanes } => {
+                args.extend(["refused", "--reason", reason]);
+                if let Some(l) = lanes {
+                    args.extend(["--lanes", l]);
+                }
+            }
+            Recorded::Unread { reason, retry_at } => {
+                at = retry_at.to_string();
+                args.extend(["unread", "--reason", reason, "--retry-at", &at]);
+            }
+        }
+        self.answer(&args).map(drop)
+    }
+
+    fn retry(&self, key: Option<&str>) -> Result<usize, String> {
+        let mut args = vec!["retry"];
+        args.extend(key);
+        let v = self.json(&args)?;
+        v["retried"].as_u64().map(|n| n as usize).ok_or_else(|| format!("incidents retry answered no count: {v}"))
+    }
+
+    fn list(&self) -> Result<Vec<(String, Row)>, String> {
+        rows_listed(&self.answer(&["list"])?) // not-a-lifecycle-list: the incidents verb's own rows
+    }
+}
+
+/// `incidents list`'s answer as keyed rows.
+pub fn rows_listed(text: &str) -> Result<Vec<(String, Row)>, String> {
+    let v: serde_json::Value = serde_json::from_str(json_only(text)).map_err(|e| format!("incidents list: not JSON: {e}"))?;
+    v.as_array()
+        .ok_or_else(|| format!("incidents list: not an array: {v}"))?
+        .iter()
+        .map(|r| Ok((r["key"].as_str().unwrap_or_default().to_string(), row_of(r)?)))
+        .collect()
 }
 
 fn json_only(s: &str) -> &str {
@@ -154,11 +233,23 @@ pub fn join_lc(rows: Vec<BeadRow>, lc: &std::collections::HashMap<String, spira_
 
 impl RealBd {
     /// [`Bd::list`] with each row's bead as the door gave it (its labels and edges).
-    pub fn list_beads(&self, scope: Scope, label: Option<&str>, closed_after: Option<&str>) -> Result<Vec<(BeadRow, serde_json::Value)>, String> {
+    pub fn list_beads(
+        &self,
+        scope: Scope,
+        label: Option<&str>,
+        closed_after: Option<&str>,
+        external_ref: Option<&str>,
+    ) -> Result<Vec<(BeadRow, serde_json::Value)>, String> {
         // A machine that cannot answer is Err, never "no incident". The door refuses a list
         // of every bead, so the unfinished ones are named by id from the lifecycle.
-        let (beads, lc) = if let Some(c) = closed_after {
-            let mut extra = vec!["--closed-after", c];
+        let (beads, lc) = if closed_after.is_some() || external_ref.is_some() {
+            let mut extra = Vec::new();
+            if let Some(x) = external_ref {
+                extra.extend(["--external-ref", x]);
+            }
+            if let Some(c) = closed_after {
+                extra.extend(["--closed-after", c]);
+            }
             if let Some(l) = label {
                 extra.extend(["--label", l]);
             }
@@ -180,8 +271,12 @@ impl RealBd {
 }
 
 impl Bd for RealBd {
-    fn list(&self, _db: &str, scope: Scope, label: Option<&str>, closed_after: Option<&str>) -> Result<Vec<BeadRow>, String> {
-        Ok(self.list_beads(scope, label, closed_after)?.into_iter().map(|(r, _)| r).collect())
+    fn incident_rows(&self) -> Box<dyn Rows + '_> {
+        Box::new(RealRows(self))
+    }
+
+    fn list(&self, _db: &str, scope: Scope, label: Option<&str>, closed_after: Option<&str>, external_ref: Option<&str>) -> Result<Vec<BeadRow>, String> {
+        Ok(self.list_beads(scope, label, closed_after, external_ref)?.into_iter().map(|(r, _)| r).collect())
     }
 
     fn create(
@@ -254,7 +349,7 @@ impl Bd for RealBd {
         obj.get("created_at").or_else(|| obj.get("created")).and_then(|c| c.as_str()).map(str::to_string)
     }
     fn reachable(&self, _db: &str) -> bool {
-        self.run_lc(&["content", "list", "--limit", "1", "--json"]).map(|(rc, ..)| rc == 0).unwrap_or(false)
+        self.run_lc(&["content", "list", "--limit", "1", "--json", "--brief"]).map(|(rc, ..)| rc == 0).unwrap_or(false)
     }
     fn fact(&self, id: &str, kind: &str, cause: &str) -> bool {
         let args = ["fact", "add", id, "--kind", kind, "--actor", "incident", "--cause", cause];
@@ -413,7 +508,7 @@ mod tests {
         let rows: Vec<_> = (0..250).map(|i| serde_json::json!({"id": format!("sp-{i:03}"), "status": "open", "labels": ["incident"]})).collect();
         let fake = std::sync::Arc::new(spira_store::lc_call::fake::Content::new(rows).with_live(live));
         let bd = RealBd { lc: Some(spira_store::lc_call::LcClient::over(fake.clone(), true)) };
-        assert_eq!(bd.list("", Scope::Unfinished, Some("incident"), None).unwrap().len(), 250);
+        assert_eq!(bd.list("", Scope::Unfinished, Some("incident"), None, None).unwrap().len(), 250);
         let seen = fake.requests();
         assert_eq!(seen.len(), 1 + 3, "{seen:?}");
         assert!(seen[1..].iter().all(|r| r.iter().any(|a| a == "--id")), "{seen:?}");
@@ -427,10 +522,53 @@ mod tests {
         let live = vec![serde_json::json!({"bead_id": "sp-1", "state": "LANDED"})];
         let fake = std::sync::Arc::new(spira_store::lc_call::fake::Content::new(rows).with_live(live));
         let bd = RealBd { lc: Some(spira_store::lc_call::LcClient::over(fake.clone(), true)) };
-        bd.list("", Scope::HandedOn, Some("incident"), Some("2026-01-01")).unwrap();
+        bd.list("", Scope::HandedOn, Some("incident"), Some("2026-01-01"), None).unwrap();
         let seen = fake.requests();
         let lists: Vec<_> = seen.iter().filter(|r| r.iter().any(|a| a == "--closed-after")).collect();
         assert_eq!(lists.len(), 1, "{seen:?}");
+    }
+
+    #[test_id(tihykg4)]
+    #[test]
+    fn a_list_by_reference_asks_the_door_for_that_reference_in_both_scopes() {
+        for (scope, state, label, since) in [(Scope::Unfinished, "WORKING", None, None), (Scope::HandedOn, "LANDED", Some("incident"), Some("2026-01-01"))] {
+            let rows = vec![
+                serde_json::json!({"id": "sp-1", "external_ref": "incident:x", "labels": ["incident"], "closed_at": "2026-01-02"}),
+                serde_json::json!({"id": "sp-2", "external_ref": "incident:y", "labels": ["incident"], "closed_at": "2026-01-02"}),
+            ];
+            let live = vec![serde_json::json!({"bead_id": "sp-1", "state": state})];
+            let fake = std::sync::Arc::new(spira_store::lc_call::fake::Content::new(rows).with_live(live));
+            let bd = RealBd { lc: Some(spira_store::lc_call::LcClient::over(fake.clone(), true)) };
+            let found = bd.list("", scope, label, since, Some("incident:x")).unwrap(); // BDQ_READ_CONSIDERED="a test of the store door against its fake, not a bd read"
+            assert_eq!(found.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["sp-1"], "{scope:?}");
+            let mut want = vec!["content", "list", "--all", "--limit", "0", "--json", "--brief", "--external-ref", "incident:x"]; // BDQ_READ_CONSIDERED="the argv a test expects, not a read"
+            want.extend(since.iter().flat_map(|d| ["--closed-after", d]));
+            want.extend(label.iter().flat_map(|l| ["--label", l]));
+            assert_eq!(fake.requests(), [want, vec!["list", "--ids", "sp-1"]], "{scope:?}"); // BDQ_READ_CONSIDERED="the argv a test expects, not a read"
+        }
+    }
+
+    #[test_id(tm1j95g)]
+    #[test]
+    fn every_content_list_a_filing_sends_asks_for_brief_rows() {
+        use crate::fake::{cfg, FakeMailer, FixedClock};
+        let reference = "incident:x";
+        let ref_label = format!("ref:{}", crate::decide::ref_hash(reference));
+        let live: Vec<_> = (0..250).map(|i| serde_json::json!({"bead_id": format!("sp-{i:03}"), "state": "READY"})).collect();
+        let mut rows: Vec<_> = (0..250).map(|i| serde_json::json!({"id": format!("sp-{i:03}"), "status": "open", "labels": ["incident"]})).collect();
+        rows[7] = serde_json::json!({"id": "sp-007", "status": "open", "external_ref": reference, "labels": ["incident", ref_label]});
+        let fake = std::sync::Arc::new(spira_store::lc_call::fake::Content::new(rows).with_live(live));
+        let bd = RealBd { lc: Some(spira_store::lc_call::LcClient::over(fake.clone(), true)) };
+        let known = vec!["spira".to_string()];
+        let out = crate::run::file_one(&bd, &FakeMailer::default(), &FixedClock(1_000_000), &cfg(&known), reference, "x failed", b"payload", "spira,incident", &mut vec![]);
+        assert!(matches!(&out, crate::run::FileOutcome::Filed(id) if id == "sp-007"), "{out:?}");
+        assert!(bd.reachable(""));
+        let seen = fake.requests();
+        assert!(!seen.iter().any(|r| r.get(1).is_some_and(|v| v == "create")), "{seen:?}");
+        let lists: Vec<_> = seen.iter().filter(|r| r.starts_with(&["content".to_string(), "list".to_string()])).collect();
+        assert_eq!(lists.len(), 3 + 1, "{seen:?}");
+        let full: Vec<_> = lists.iter().filter(|r| !r.iter().any(|a| a == "--brief")).collect();
+        assert!(full.is_empty(), "{} of {} content lists lack --brief: {:?}", full.len(), lists.len(), full.first().map(|r| &r[..6]));
     }
 
     #[test_id(t6823r3)]

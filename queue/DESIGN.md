@@ -60,6 +60,7 @@ queue abandon [<repo>] (--reason T | --reason-file F|-) [--dry-run]
 queue open-batch [<repo>] [--members IDS | --members-file F|-] [--skip-pregate] [--dry-run]
 queue claim [<repo>] (--reason T | --reason-file F|-) [--force]
 queue release [<repo>]
+queue regate --bead <bead> [--repo <repo>] --by batcher|concierge|operator (--reason T | --reason-file F|-)
 queue land-local [<repo>] --head <rev> (--members LIST | --members-file F|-) [--worktree <path>]
 queue hand-land <bead> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <40-hex> --round wait|subvert [--worktree <path>] [--dry-run]
 queue publish [<repo>]
@@ -109,12 +110,13 @@ nothing changed), then effects in order.
 | `step <repo>` | any queued | none | the verdict pass in process (DESIGN-verdict.md); the flush pair; under queue.local then `publish <repo>` (its stderr folded into stdout, as `2>&1` did). Exit is the last step's. |
 | `eject <id>` | any | queue lock (non-blocking) | member of the open batch: owner check; `land_mark RED <tip> <reason|ejected>`; then **switch OFF**: `bead_reopen <id> <cause> "" <suites>`; **switch ON**: cause event (§8 D1), the spira-lc walk `Deliver` (only while the row is CERTIFIED) then `Returned{batch-ejected}` (-> REWORK), `release_claim`, spira-lc `eject-member` when the record has `batch_id` (§10); bead comment; survivors `land_mark CERTIFIED`; `forge pr-close`; remove `open`; concierge mail. Not a member but CERTIFIED: `bead_reopen <id> <cause> "" <suites>` (WITHDRAWN), the same spira-lc walk on switch ON, + comment. Otherwise refuse, naming the members. `--dry-run` prints the plan, checks the bead resolves. |
 | `abandon` | any | queue lock | `--reason` required (exit 2). No open batch: refuse. Owner check. spira-lc `abandon-batch` when `batch_id` **and the switch is ON** (§10); cancel branch runs; PR comment + close; members not RED/EJECTED → `land_mark CERTIFIED`; append `reason=`/`actor=` to the record, rename it `closed-pr<n>-<stamp>`; `QUEUE ABANDON` line; `queue.abandoned` event; mail. |
-| `open-batch` | queue | queue lock | refuse if a batch is open. Candidates from `--members`, or ranked CERTIFIED (`queue_sort_rows`) then, ranked after them, SUBMITTED rows marked as certifying nothing; admission (CERTIFIED, or so marked at the candidate tip); assemble in `$SPIRA_RUN/worktree/.open-batch-<repo>-<pid>` with `land_subject` merges; `format_batch`; branch `spira/queue/<stamp>`; pre-flight gate unless `--skip-pregate` (wall 124 → open anyway); push; `pr-create` (body on stdin); open record; **switch ON only**: spira-lc cut → `batch_id`/`version` (§10); members `BATCHED`; clear `queue-stuck-<repo>`; `QUEUE BATCH … source=open-batch`. |
+| `open-batch` | queue | queue lock | refuse if a batch is open. Candidates from `--members`, or ranked CERTIFIED (`queue_sort_rows`) then, ranked after them, SUBMITTED rows marked as certifying nothing; admission (CERTIFIED, or so marked at the candidate tip); assemble in `$SPIRA_RUN/worktree/.open-batch-<repo>-<pid>` with `land_subject` merges; `format_batch`; branch `spira/queue/<stamp>`; pre-flight gate unless `--skip-pregate` or a member certifies nothing at its tip, where the PR's CI is the check (wall 124 → open anyway); **the deny-list variable** (below); push; `pr-create` (body on stdin); open record (naming such members as `provisional=`); **switch ON only**: spira-lc cut → `batch_id`/`version` (§10); members `BATCHED`; clear `queue-stuck-<repo>`; `QUEUE BATCH … source=open-batch`. |
 | `claim` | any | queue lock | `--reason` required (exit 2); open batch required; already concierge-owned without `--force` → refuse. Rewrite record: `owner=concierge`, `pre_claim_owner=<prev>`, `claim_reason=<one line>`. Mail. |
 | `release` | any | queue lock | open batch, owned by concierge, else refuse. `owner=<pre_claim_owner>`, drop claim keys. |
+| `regate` | any | none | `--reason` required (exit 2); `--by` outside the three refuses. No `$SPIRA_RUN/gate-backoff/<branch>`: says so, exit 0. Otherwise remove it, bead comment, `QUEUE REGATE` line, `gate.backoff-cleared` event, each naming the actor and reason; the next landing walk gates the branch. |
 | `land-local` | queue.local | queue lock unless LOCK_HELD | base must be a local branch; resolve head; divergence alarm (cached forge ref, never refuses); `base` ancestor of head, else refuse; **the head's tree carries a round GREEN certificate (the full corpus on a round VM; a budgeted gate PASS does not count), else refuse (§8 D12; `SPIRA_LAND_UNGATED=<reason>` overrides, logged)**; the round's binaries when `--worktree` is named (§8 D2); for the harness repository while a release is in force, `--worktree` required (§8 D13); CAS `update-ref`; round-seq+1, `refs/archive/rounds/<n>`; per member `land_mark LANDED`, `gh_issue_closeout`, `bead_close_on_land`, a line; then the release (§8 D13): `release build <head> --bin-dir` → `release verify` → `release activate`, a failure a loud deploy fault (exit 3, distinct from a refusal's 1) that reverts nothing; mail; summary line. |
 | `hand-land` | queue.local | cut hold, then land-local's own lock | the only hand-landing path: `land-local` called directly with a round open exits 3 naming this verb. Prints the open round (phase, minutes in, members, green passes), whether the tip contains the landing ref, the `spira/conf.d` keys it adds or retires, and one consequence line; `--dry-run` stops there. Places `<queue>/<repo>/cut-hold` (the batcher's cut honours it). `--round wait` polls until the round lands or ends (bounded by the round wall plus the image wait), `--round subvert` abandons it with `cause=hand-landing by=<actor> bead=<id>` (members return as they were). Then resubmit, lift the manual hold, land, activate, and one lifecycle read plus one content read by a fresh spira-lc; a refused read or failed activation re-activates the previous release, names the read, and leaves the ref moved with the `rollback-local` command. One `HAND-LAND` line in landing.log. |
-| `publish` | queue.local | queue lock unless LOCK_HELD | local base; forge target; refuse if a `publish` record exists; fetch; divergence check refuses; equal → "nothing to publish", exit 0; members from land commits (§8 D4), none → refuse; push `spira/publish/<stamp>`; pr-create; `publish` record; `QUEUE PUBLISH` line. |
+| `publish` | queue.local | queue lock unless LOCK_HELD | local base; forge target; refuse if a `publish` record exists; fetch; divergence check refuses; equal → "nothing to publish", exit 0; members from land commits (§8 D4), none → refuse; **the deny-list variable** (below); push `spira/publish/<stamp>`; pr-create; `publish` record; `QUEUE PUBLISH` line. |
 | `to-forge` | queue.local | queue lock, whole move | agreement check (§6 R1); **in-delivery refusal** (§8 D5); local base exists, not checked out; re-read mode under lock; final publish (lock held); poll the verdict's publish settle (in process) until the record is gone (3 → refuse; deadline → refuse); fetch, forge tip == local tip; write mode `queue.forge`, base `<remote>/<branch>` (§8 D6); verify; archive `refs/archive/<local-base>`, delete local branch; mail. |
 | `to-local` | queue (forge) | queue lock | agreement check; in-delivery refusal; base remote-tracking; `local/<branch>` absent and not checked out; re-read mode; fetch; an archived `refs/archive/local/<branch>` must be an ancestor of the forge tip; create `local/<branch>` at the forge tip; write mode `queue.local`, base `local/<branch>` (branch deleted if that fails); verify; mail. |
 | `rebase-waiting [repo]` | any | none | started detached at the end of `land-local` (and so `round land`) once the landing is recorded. For every bead SUBMITTED or CERTIFIED, or REWORK with reason `no-rebase`, whose `spira/<id>` is in the repo: `rebase-stale <id> <repo>`, four at a time. Exit 0 with a tip the row does not carry: `Submit{tip}` in place (REWORK: `Claim` then `Submit`, actor `rebase-stale`). Exit 1: `GateRed{no-rebase}` if the row still waits, and a `rebase-conflict` comment naming the paths (for the mender). Exit 2/3: logged, nothing moved. One `QUEUE REBASE-WAITING` line per bead. Exit 0 always but for an unreachable spira-lc. |
@@ -122,6 +124,36 @@ nothing changed), then effects in order.
 
 The czar fence (`SPIRA_RUNE=czar` with `SPIRA_CZAR_CLASS`) runs `czar-fence.sh <class>`
 first on eject, abandon, open-batch, land-local, publish and rollback-local, as before.
+
+#### The deny-list variable
+
+A repository whose CI reads the flip deny list takes it from the repository variable
+`SPIRA_TEST_DENY_LIST`. A repository reads it when a `.yml`/`.yaml` file under `.github/` in the
+batch head holds `vars.SPIRA_TEST_DENY_LIST` on a line that is not a comment; no config names it, so the batch that introduces the
+reader is already served. Before that head is pushed (`open-batch`, and the verdict's rebuild
+of a batch on a moved base) the queue sets the variable to `test-registry deny-list --at <now>`
+through `forge variable-set`. If git cannot say whether the head reads it, the list cannot be
+read, or the forge does not write it, the queue names the cause and pushes nothing:
+`open-batch` leaves no record and no branch, and the rebuild keeps the open batch for the next
+pass, mailing the operator once per moved base with `queue abandon` as the way through. A push that fails after the write leaves the newer snapshot in the variable.
+
+The variable is one value shared by every run of the repository; a run is not pinned to the
+snapshot of its cut. GitHub's documentation does not say when `vars` is resolved, so assume any
+run, queued or re-run, may read the latest value written. For the open batch that is its own:
+a repository has one open batch, `open-batch` refuses while it is open, and only its own
+rebuild writes again, for its new head. The next batch is cut only after the earlier one has
+ended, and `abandon` (so also `--replace`) cancels its runs. A run of an ended batch that is
+still queued (a cancel that failed), or any other run of the repository (another PR, a push to
+its main branch), may see a later snapshot than the one it was started beside: tests disabled
+since are skipped, and tests cleared or expired since run again. The queue reads no verdict
+from an ended batch's run.
+
+`publish` (both modes, so also `to-forge`'s final publish) writes the variable before its push
+and pushes nothing on failure; the green fast-forward, whose head the PR run has already tested,
+does not write.
+
+The App token `gh` runs as needs write access to the repository's variables. GitHub limits one
+variable's size (48 KB); a larger list is refused by the forge and so pushes nothing.
 
 ### 2.3 Callers
 
@@ -667,6 +699,12 @@ and no bead moves, so a discarded stage returns nothing.
 
 `N` going red, being abandoned or being emptied discards the stage behind it; `round open`
 discards a stage whose round is gone.
+
+**A blocker not yet in force** (`ops/in_force.rs`). `round open` and `round stage` refuse
+(`not-in-force`) a member whose content blocker, riding with or ahead of it or LANDED outside the
+running release, changes a path the landing ref's `gate.steps` declares `own`; the exit is the
+release carrying that blocker. What cannot be read refuses too (`in-force-unread`). It is the
+twin of the cut's rule, batcher-cut/DESIGN.md "Left-out beads", which states when it applies.
 
 ## 10. Lifecycle machine
 

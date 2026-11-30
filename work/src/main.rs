@@ -38,8 +38,12 @@ fn main() {
         eprintln!("usage: work <verb> [args...] (verbs: {}, {})", work::VERBS.join(", "), work::LOCAL_VERBS.join(", "));
         { let code = CANNOT_TELL; spira_otel::run::finish(code); std::process::exit(code) };
     };
-    let verb_args = args[1..].to_vec();
+    let mut verb_args = args[1..].to_vec();
     spira_otel::run::operation(if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) { &verb } else { "unknown" });
+    if let Some(t) = work::help::help_requested(&verb, &verb_args) {
+        print!("{t}");
+        { spira_otel::run::finish(0); std::process::exit(0) };
+    }
     if verb == "prime" {
         print!("{}", work::help::prime());
         for w in unresolved_programs() {
@@ -94,6 +98,17 @@ fn main() {
     };
     let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
 
+    let mut image_rebuild = None;
+    if verb == "submit" {
+        match work::take_image_rebuild(&verb_args) {
+            Ok((rest, why)) => (verb_args, image_rebuild) = (rest, why),
+            Err(e) => {
+                eprintln!("{e}");
+                { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            }
+        }
+    }
+
     let mut red_tests = Vec::new();
     let base_red = if verb == "submit" { work::unit_red_on_base(&verb_args).is_some() } else { false };
     if verb == "submit" && !checks_passed_at_tip() && {
@@ -105,8 +120,8 @@ fn main() {
         { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
     }
     if verb == "submit" {
-        if let Err(e) = image_gate(&bound) {
-            eprintln!("work submit: refused: {e} — fix the image recipe, commit, and run `work submit` again");
+        if let Err(e) = image_gate(&bound, image_rebuild) {
+            eprintln!("work submit: refused: {e}");
             { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
         }
     }
@@ -125,6 +140,13 @@ fn main() {
             } else {
                 eprintln!("work submit: refused: the branch changes the repository's landing contract and it cannot be judged: {e}");
             }
+            { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+        }
+    }
+
+    if verb == "submit" {
+        if let Err(e) = reads_gate() {
+            eprintln!("{}", refusal(R::SubmitReads, "submit", &[("err", &e)]));
             { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
         }
     }
@@ -449,10 +471,6 @@ fn crates(args: &[String]) -> i32 {
 
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
 fn review(args: &[String]) -> i32 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{}", work::review::HELP);
-        return 0;
-    }
     let opts = match work::review::parse_args(args) {
         Ok(o) => o,
         Err(e) => {
@@ -572,6 +590,7 @@ struct ImagePorts {
     actor: String,
     started: std::time::Instant,
     transport: OwnedTransport,
+    rebuild: Option<String>,
 }
 
 impl ImagePorts {
@@ -625,8 +644,19 @@ impl work::image::Ports for ImagePorts {
     fn delete(&self, branch: &str) {
         let _ = self.forge(&["ami-delete", branch]);
     }
-    fn dispatch(&self, branch: &str) -> Result<(), String> {
-        self.forge(&["ami-dispatch", branch]).map(drop).map_err(|e| format!("the forge refused the dispatch: {e}"))
+    fn dispatch(&self, branch: &str, force: bool) -> Result<(), String> {
+        let mut args = vec!["ami-dispatch", branch];
+        if force {
+            args.push("force");
+        }
+        self.forge(&args).map(drop).map_err(|e| format!("the forge refused the dispatch: {e}"))
+    }
+    fn runs_at(&self) -> Result<Vec<work::image::Run>, String> {
+        let out = self.forge(&["ami-at", &self.tip])?;
+        work::image::read_runs(&out)
+    }
+    fn rebuild(&self) -> Option<String> {
+        self.rebuild.clone()
     }
     fn result(&self, branch: &str) -> Result<work::image::Build, String> {
         let out = self.forge(&["ami-result", branch])?;
@@ -647,7 +677,7 @@ impl work::image::Ports for ImagePorts {
 /// Refuses a submit whose branch changes the round image recipe and does not build the image.
 /// The decision is `image::gate`'s: a repository without the image workflow, or a diff against its
 /// registered landing ref that leaves the recipe alone, never reaches the forge.
-fn image_gate(bead: &str) -> Result<(), String> {
+fn image_gate(bead: &str, rebuild: Option<String>) -> Result<(), String> {
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     let tip = git_line(&["rev-parse", "HEAD"]).ok_or("cannot read HEAD")?;
     let ports = ImagePorts {
@@ -657,6 +687,7 @@ fn image_gate(bead: &str) -> Result<(), String> {
         actor: std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string()),
         started: std::time::Instant::now(),
         transport: Box::new(send),
+        rebuild,
     };
     let wait = spira_config::process::cfg_parse::<u64>("SPIRA_ROUND_AMI_WAIT_SECS")?;
     match work::image::gate(&ports, bead, &tip, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), wait)? {
@@ -675,6 +706,23 @@ fn scratch_gate() -> Result<(), String> {
     let land = spira_config::repos::landref(&reg, &checkout.to_string_lossy()).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for session scratch")?;
     let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
     work::scratch::gate(std::path::Path::new(&root), &land)
+}
+
+/// Refuses a submit to the home repository whose branch removes something the active release
+/// reads; a release or landing ref that cannot be identified refuses.
+fn reads_gate() -> Result<(), String> {
+    let root = git_line(&["rev-parse", "--show-toplevel"]).ok_or("not inside a git worktree")?;
+    let common = git_line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok_or("cannot read the git dir")?;
+    let checkout = std::path::Path::new(&common).parent().ok_or("cannot find the checkout")?;
+    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), checkout);
+    let checkout = checkout.to_string_lossy();
+    if reg.name_at(&checkout).as_deref() != Some(reg.home_repo()) {
+        return Ok(());
+    }
+    let land = spira_config::repos::landref(&reg, &checkout).ok_or("the landing ref cannot be resolved, so the branch cannot be checked for removals the active release reads")?;
+    let root = std::path::Path::new(&root);
+    let sha = work::reads::release_commit(root, std::env::var(spira_config::RELEASE_ENV).ok().as_deref())?;
+    work::reads::gate(root, &land, &sha)
 }
 
 /// Refuses a submit to a non-home repository whose diff against its landing ref edits a contract
@@ -1129,6 +1177,7 @@ mod tests {
             actor: "dwarf".into(),
             started: std::time::Instant::now(),
             transport: Box::new(transport),
+            rebuild: None,
         }
     }
 
@@ -1150,6 +1199,32 @@ mod tests {
         use work::image::{Build, Ports};
         let p = ports(recorded(0, "success 123\n"));
         assert_eq!(p.result("b").unwrap(), Build::Success("123".into()));
+    }
+
+    #[test_id(te5ezle)]
+    #[test]
+    fn runs_at_asks_for_this_tips_runs_and_reads_the_recorded_answer() {
+        use work::image::{Ports, Run, RunState};
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = log.clone();
+        let answer = recorded(0, "running 9 cand\nstale old\n");
+        let p = ports(move |req, left| {
+            seen.borrow_mut().push(req.join(" "));
+            answer(req, left)
+        });
+        let run = |state, id: &str, b: &str| Run { state, id: id.into(), branch: b.into() };
+        assert_eq!(p.runs_at().unwrap(), vec![run(RunState::Running, "9", "cand"), run(RunState::Stale, "", "old")]);
+        assert!(log.borrow()[0].contains("forge ami-at abc"), "{:?}", log.borrow());
+    }
+
+    #[test_id(t7z674r)]
+    #[test]
+    fn the_stated_rebuild_reason_is_what_the_gate_is_told() {
+        use work::image::Ports;
+        let mut p = ports(recorded(0, ""));
+        assert_eq!(p.rebuild(), None);
+        p.rebuild = Some("new runner".into());
+        assert_eq!(p.rebuild(), Some("new runner".into()));
     }
 
     #[test_id(t4kmipg)]
@@ -1202,12 +1277,31 @@ mod tests {
             }
         });
         p.push("b").unwrap();
-        let e = p.dispatch("b").unwrap_err();
+        let e = p.dispatch("b", false).unwrap_err();
         assert!(e.contains("the forge refused the dispatch") && e.contains("exited 1") && e.contains("no workflow"), "{e}");
         assert_eq!(p.log_tail("9", 5), vec!["line one".to_string(), "line two".to_string()]);
         let log = log.borrow();
         let at = |needle: &str| log.iter().position(|r| r.contains(needle)).unwrap();
         assert!(at("ami-push") < at("show wr-1") && at("show wr-1") < at("ami-dispatch"), "{log:?}");
+    }
+
+    #[test_id(t03bpsv)]
+    #[test]
+    fn only_a_forced_dispatch_sends_the_force_word_to_the_broker() {
+        use work::image::Ports;
+        for force in [true, false] {
+            let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+            let seen = log.clone();
+            let answer = recorded(0, "");
+            let p = ports(move |req, left| {
+                seen.borrow_mut().push(req.join(" "));
+                answer(req, left)
+            });
+            p.dispatch("cand", force).unwrap();
+            let sent = log.borrow()[0].clone();
+            assert!(sent.contains("ami-dispatch cand"), "{sent}");
+            assert_eq!(sent.contains("ami-dispatch cand force"), force, "{sent}");
+        }
     }
 
     #[test_id(t5zb3za)]

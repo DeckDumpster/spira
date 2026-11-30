@@ -10,6 +10,7 @@ use crate::incident::{self, Finding};
 use spira_store::lc_call::LcClient;
 use crate::log::{log, parse_iso_utc};
 use serde::Deserialize;
+use std::path::Path;
 use spira_store::lc_state;
 use std::collections::HashMap;
 
@@ -143,7 +144,7 @@ pub fn join_states(mut beads: Vec<TriggerBead>, lc: &HashMap<String, lc_state::R
 /// The label's open beads, and its beads closed since `now − lookback`, merged by id. The store
 /// refuses a label as a bound on the whole history, so the closed read carries a time window.
 fn query_bd(lc: &LcClient, label: &str, now: i64, lookback_hours: i64) -> Result<Vec<TriggerBead>, String> {
-    let since = crate::log::fmt_iso(now - lookback_hours * 3600);
+    let since = crate::log::fmt_iso(crate::lc::held_bound(now - lookback_hours * 3600));
     let reads: [&[&str]; 2] = [
         &["--label", label, "--limit", "0", "--json", "--brief"],
         &["--label", label, "--all", "--limit", "0", "--closed-after", &since, "--json", "--brief"],
@@ -161,7 +162,7 @@ fn query_bd(lc: &LcClient, label: &str, now: i64, lookback_hours: i64) -> Result
     Ok(merged)
 }
 
-pub fn run(now: i64, lc: &LcClient, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
+pub fn run(now: i64, lc: &LcClient, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
     if !incident::is_usable(incident_sh) {
         log(&format!(
             "watchtower: czar-outcome-check skipped — {} not readable",
@@ -169,18 +170,25 @@ pub fn run(now: i64, lc: &LcClient, db: &str, home_repo: &str, incident_sh: &str
         ));
         return;
     }
-    check(now, lc, db, home_repo, cfg, &mut |f| {
+    let standing = check(now, lc, db, home_repo, cfg, &mut |f| {
         incident::alarm(incident_sh, f);
     });
+    if let Some(standing) = standing {
+        incident::clear_ended(incident_sh, run_dir, |r| {
+            (r.starts_with("incident:czar-unclaimed-") || r.starts_with("incident:czar-not-cleared-")) && !standing.iter().any(|s| s == r)
+        });
+    }
 }
 
-/// The check with its raise handed in: each finding the classifier returns, as the alarm it files.
-fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &mut dyn FnMut(&Finding)) {
+/// The check with its raise handed in: each finding the classifier returns, as the alarm it
+/// files. The references raised are what stands; `None` when the beads could not be read.
+fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &mut dyn FnMut(&Finding)) -> Option<Vec<String>> {
+    let mut standing = Vec::new();
     let beads = match query_beads(lc, &cfg.label, now, cfg.lookback_hours) {
         Ok(b) => b,
         Err(e) => {
             log(&format!("watchtower: czar-outcome-check cannot read the trigger beads ({e}) — skipped"));
-            return;
+            return None;
         }
     };
     for finding in classify(now, cfg.outcome_mins, cfg.unclaimed_mins, &beads) {
@@ -199,6 +207,7 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
                 .priority(1)
                 .reference(format!("incident:czar-unclaimed-{id}"))
                 .cause("czar-unclaimed");
+                standing.extend(f.reference.clone());
                 raise(&f);
                 log(&format!(
                     "watchtower: czar-outcome-check filed unclaimed escalation for {id}"
@@ -218,6 +227,7 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
                 .priority(1)
                 .reference(format!("incident:czar-not-cleared-{id}"))
                 .cause("czar-not-cleared");
+                standing.extend(f.reference.clone());
                 raise(&f);
                 log(&format!(
                     "watchtower: czar-outcome-check filed not-cleared escalation for {id}"
@@ -225,7 +235,10 @@ fn check(now: i64, lc: &LcClient, db: &str, home_repo: &str, cfg: &Cfg, raise: &
             }
         }
     }
-    log("watchtower: czar-outcome-check complete");
+    if !standing.is_empty() {
+        log("watchtower: czar-outcome-check complete");
+    }
+    Some(standing)
 }
 
 #[cfg(test)]
@@ -241,9 +254,23 @@ mod tests {
         assert_eq!(beads.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), vec!["sp-a"], "one bead read twice is one bead");
         let seen = t.seen.lock().unwrap();
         assert_eq!(seen[0], vec!["content", "list", "--label", "czar-trigger", "--limit", "0", "--json", "--brief"]);
-        let since = crate::log::fmt_iso(NOW - 24 * 3600);
+        let since = crate::log::fmt_iso(crate::lc::held_bound(NOW - 24 * 3600));
         assert_eq!(seen[1], vec!["content", "list", "--label", "czar-trigger", "--all", "--limit", "0", "--closed-after", &since, "--json", "--brief"]);
         assert!(query_bd(&crate::lc::scripted::scripted(2, "cannot tell").1, "x", NOW, 24).is_err());
+    }
+
+    #[test_id(t1pvfx1)]
+    #[test]
+    fn the_check_logs_only_when_a_trigger_is_overdue() {
+        let (_, lc) = crate::lc::scripted::scripted(0, "[]");
+        let cfg = Cfg { outcome_mins: 30, unclaimed_mins: 10, label: "czar-trigger".into(), lookback_hours: 24 };
+        crate::log::capture::start();
+        assert_eq!(check(NOW, &lc, "db", "spira", &cfg, &mut |f| panic!("{f:?}")), Some(vec![]));
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        let rows = format!(r#"[{{"id":"sp-a","external_ref":"incident:queue-x","created_at":"{}"}}]"#, minsago(60));
+        let (_, lc) = crate::lc::scripted::scripted_by(&[("content list", 0, &rows), ("list", 0, r#"[{"bead_id":"sp-a","state":"READY"}]"#)]);
+        assert_eq!(check(NOW, &lc, "db", "spira", &cfg, &mut |_| {}).map(|s| s.len()), Some(1));
+        assert_eq!(crate::log::capture::take(), ["watchtower: czar-outcome-check filed unclaimed escalation for sp-a", "watchtower: czar-outcome-check complete"]);
     }
 
     /// The fixtures name the old bd words; each stands for the lifecycle state it meant.

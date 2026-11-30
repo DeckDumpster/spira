@@ -148,7 +148,8 @@ fn basename(p: &Path) -> String {
 }
 
 /// The whole disk `MAJ:MIN` belongs to, as (its `MAJ:MIN`, its kernel name), from sysfs: a
-/// partition is walked up to its disk; a device-mapper device is its own disk.
+/// partition is walked up to its disk; a device-mapper device is its own disk for naming only
+/// ([`mounted_disks`] counts what is under it).
 pub fn whole_disk(sys: &Path, majmin: &str) -> Option<(String, String)> {
     let dev = std::fs::canonicalize(sys.join("dev/block").join(majmin)).ok()?;
     let disk = if dev.join("partition").is_file() { dev.parent()?.to_path_buf() } else { dev };
@@ -168,6 +169,65 @@ pub fn disks(mountinfo: &str, whole: impl Fn(&str) -> Option<(String, String)>) 
         out.entry(disk).or_insert(Disk { device, mount: mount.to_string(), role });
     }
     out
+}
+
+/// Filesystems mountinfo gives an anonymous `0:N` device, which hides their disks.
+const DISK_HIDING_FS: [&str; 3] = ["btrfs", "zfs", "bcachefs"];
+
+/// The kernel names of the physical disks under `MAJ:MIN`: those under each of its disk's
+/// `slaves/` (dm, md), else that [`whole_disk`] itself.
+fn physical_disks(sys: &Path, majmin: &str) -> Result<BTreeSet<String>, String> {
+    let unreadable = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
+    let Some((disk, name)) = whole_disk(sys, majmin) else {
+        return Err(format!("cannot read the disk at {}", sys.join("dev/block").join(majmin).display()));
+    };
+    let link = sys.join("dev/block").join(disk);
+    let slaves = std::fs::canonicalize(&link).map_err(|e| unreadable(&link, e))?.join("slaves");
+    let entries = match std::fs::read_dir(&slaves) {
+        Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(|e| unreadable(&slaves, e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(unreadable(&slaves, e)),
+    };
+    if entries.is_empty() {
+        return Ok(BTreeSet::from([name]));
+    }
+    let mut out = BTreeSet::new();
+    for slave in entries {
+        let dev = slave.path().join("dev");
+        let mm = std::fs::read_to_string(&dev).map_err(|e| unreadable(&dev, e))?;
+        out.extend(physical_disks(sys, mm.trim())?);
+    }
+    Ok(out)
+}
+
+/// The kernel names of the physical disks under the filesystems the machine mounts ([`disks`],
+/// [`physical_disks`]), those under `/` among them. Err when any of them could go uncounted.
+pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String> {
+    let table = std::fs::read_to_string(mountinfo).map_err(|e| format!("cannot read {}: {e}", mountinfo.display()))?;
+    let mut under_root = None;
+    for line in table.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (Some(mm), Some(&mount)) = (f.get(2), f.get(4)) else { continue };
+        if let Some(fs) = f.iter().skip_while(|w| **w != "-").nth(1).filter(|fs| DISK_HIDING_FS.contains(fs)) {
+            return Err(format!("{} does not say which disk the {fs} mount at {mount} is on", mountinfo.display()));
+        }
+        let disk = whole_disk(sys, mm);
+        if disk.is_none() && !mm.starts_with("0:") {
+            return Err(format!("cannot read the disk of the mount at {mount} from {}", sys.join("dev/block").join(mm).display()));
+        }
+        if mount == system_paths::ROOT {
+            under_root = disk;
+        }
+    }
+    let Some((root, _)) = under_root else { return Err(format!("{} names no disk under /", mountinfo.display())) };
+    let mut out = BTreeSet::new();
+    for mm in disks(&table, |mm| whole_disk(sys, mm)).keys() {
+        out.extend(physical_disks(sys, mm)?);
+    }
+    // A mounted image (a loop device) is not a disk a root could move to.
+    out.retain(|d| !d.starts_with("loop"));
+    out.extend(physical_disks(sys, &root)?);
+    Ok(out.into_iter().collect())
 }
 
 /// The [`ENV_KEYS`] an environ (NUL-separated `K=V`) carries; every other key is dropped unread.
@@ -231,6 +291,29 @@ fn pids(dir: &Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// What a cumulative counter gained since `before`. One that went down was reset under a reused
+/// cgroup path, so all it holds is new.
+pub fn increase(now: u64, before: u64) -> u64 {
+    if now < before {
+        now
+    } else {
+        now - before
+    }
+}
+
+/// The `comm` of every process in the cgroup at `cgroup` (a path under the cgroup2 mount, as
+/// [`UnitCounters::cgroup`] names it) and in the cgroups below it.
+pub fn comms(roots: &Roots, cgroup: &str) -> Vec<String> {
+    pids(&roots.cgroup.join(cgroup)).iter().map(|pid| read(&roots.proc_dir.join(pid).join("comm")).trim().to_string()).collect()
+}
+
+/// The bytes the whole host has written to every device, from the root cgroup's `io.stat`;
+/// `None` when it names none.
+pub fn host_write_bytes(roots: &Roots) -> Option<u64> {
+    let lines = io_stat(&read(&roots.cgroup.join("io.stat")));
+    (!lines.is_empty()).then(|| lines.iter().map(|(_, _, w)| w).sum())
 }
 
 /// The cgroup's own counters, its disks named through `named`.
@@ -495,6 +578,7 @@ pub fn unit_class(name: &str) -> (String, String) {
             units::DWARF_TASK => units::dwarf_rune(name).unwrap_or(task),
             "sentinel-pass" => format!("pass-{key}"),
             "batcher" => "round".into(),
+            "batcher.local" if key.contains(".image-") => "image-build".into(),
             t if t.starts_with("batcher.") => "round".into(),
             "gate.worker" => "gate-worker".into(),
             _ => task,

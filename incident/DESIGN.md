@@ -11,9 +11,9 @@ Turn a production event — a crashed systemd unit, a suite's flake finding, a b
 a reconciler gap — into a bead Ops (or, for a code defect, the builder partition) can claim,
 with an identity that survives across recurrences. Three properties are load-bearing:
 
-1. **Write-ahead, then file.** The payload is spooled to disk *before* the database is
-   touched, and the spool entry is removed only once the bead exists. A production event
-   arrives exactly once and cannot be re-asked for.
+1. **A row, then file.** The payload is raised onto its reference's row on the control store
+   *before* the content store is touched, and the row is deleted only once the bead exists.
+   No file is written: an idle system costs nothing.
 2. **Dedupe on `external_ref`, not on wording.** A flapping unit is one incident, not one
    bead per failure. A second filing of the same ref bumps a recurrence on the existing bead
    (reopening it first if it had been handed on) rather than filing a duplicate — unless
@@ -28,14 +28,15 @@ with an identity that survives across recurrences. Three properties are load-bea
 ```
 incident systemd <unit>           file an incident for a failed systemd user unit
 incident file <title> [-|<file>]  file one from an arbitrary payload
-incident alarm <title> [-]        note a detector's condition in the Concierge inbox: one line per
-                                  reference, one reminder per day, never a bead
-incident drain                    file everything the spool is holding
-incident list                     open incidents
+incident alarm <title> [-]        hold a detector's condition on `alarm/<reference>`: due once per
+                                  reference and again after a day, never a bead
+incident alarm --clear <reference>  the condition ended: clear `alarm/<reference>`, forget it
+incident retry [<reference>]      make refused and unread rows pending again
+incident list                     open incidents, then the unfiled rows
 ```
 
 Environment (unchanged names from the bash): `SPIRA_DB` (required — refuses if unset, never
-falls through to bd's own auto-discovery), `SPIRA_RUN`, `SPIRA_SPOOL`, `SPIRA_INCIDENT_LOG`,
+falls through to bd's own auto-discovery), `SPIRA_RUN`,
 `SPIRA_FENRIR_AT` (5), `SPIRA_FENRIR_EXEMPT`, `SPIRA_INCIDENT_DEDUP_LOOKBACK` (7 days),
 `SPIRA_WATCHER_INTERVAL_S` (1800), `SPIRA_INCIDENT_CAUSE`, `SPIRA_INCIDENT_UNIT`,
 `SPIRA_INCIDENT_PATH`, `SPIRA_INCIDENT_LABELS` (default `spira,$SPIRA_INCIDENT_LABEL`),
@@ -44,12 +45,44 @@ falls through to bd's own auto-discovery), `SPIRA_RUN`, `SPIRA_SPOOL`, `SPIRA_IN
 `SPIRA_INCIDENT_REF`, `SPIRA_ASK_LABEL` (needs-ryan), `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`,
 `BD_TIMEOUT`, `SPIRA_BDQ_CONN_RETRIES`; the store is reached through `bdq`.
 
-Stdout contract unchanged: `systemd`/`file`/`drain` print the filed/bumped bead id on the
-last non-empty line (callers already grep for this — batcher-cut, sentinel, landing-pass);
-`drain` also prints `drained N, still spooled M`, always both numbers.
+`file` prints `{"id": …}`, the filed or bumped bead, or `null` for activation skew
+(callers deserialise it). Exit codes: `0` filed or deduped; `1` the event was not filed —
+stderr names the row's state and reason, or the store's error when it could not be raised.
 
-Exit codes unchanged: `0` filed or deduped; `1` the database is unreachable, the guards
-refused the filing, or (for `drain`) at least one entry is still stuck.
+## The rows
+
+One row per bounded reference, `incidents/<reference>` (`spira-lc incidents`). Its rules are
+`spira_store::incident`, which the store verb and the unit tests' fake both apply. A raise
+upserts it: the newest payload (body capped at 16 KiB) and an event count; it keeps the row's
+state, so a repeat of a refused event adds no attempt. The raiser then claims the row, files it
+and records the end on it, because its caller needs the bead id at once. A filed row is
+deleted, unless a newer event arrived under the claim: then it is pending again and files as a
+recurrence.
+
+The payload keeps what its raiser set, `labels` among them (`SPIRA_INCIDENT_LABELS`), and every
+filing of the row uses those, never the labels of the process that retries it. So a filing that
+asked for the plan lane still routes there on a later pass.
+
+A failure waits for its cause. A lane refusal records the lanes the repository admitted, and is
+tried again only when they differ. A filing the content store could not answer is tried again
+after 60 s, doubling to 1 h. `incident retry` lifts either.
+
+`file_pending` files what a raiser left: pending rows, lapsed claims, and refused or unread
+rows whose cause moved, at most `SPIRA_INCIDENT_DRAIN_BATCH` a pass, saying what it held back.
+The runtime task `incident.file` runs it when a row changes, and nothing polls. The store bridge
+holds each unfiled row as the retained topic `incident/<reference>`, with its event count, and
+clears it once the row is deleted.
+
+A raise the control store cannot take is lost to its caller, which is told on stderr; there is
+no file to fall back to. The store's own down alarm covers the outage, and a detector that
+still sees its condition raises again.
+
+`incident alarm` is a different path: it keeps
+`incident-alarms.tsv` under the incident lock (reference, last noted, first noted, first
+title). A due alarm is remembered only once the broker took it. Each call retains `{text, since, at}` on `alarm/<reference>` as publisher `incident`;
+the title and `since` are the first-noted ones, so a standing condition is one value. The
+detector calls `--clear` once it positively reads the condition ended. A clear the broker did
+not take exits 1 and keeps the row, so the detector's next pass asks again.
 
 ## Retired (rule one: retire rather than port)
 
@@ -67,8 +100,7 @@ refused the filing, or (for `drain`) at least one entry is still stuck.
   `test-counter-events-sentinel.sh` (all three `. "$HERE/incident.sh"` to call `file_one`/
   `_dedup_incident` directly) and `test-incident-migrations.sh` (drove the retired
   subcommands). A shim has nothing to source; their coverage moves to this crate's unit
-  tests (`decide::tests::dedup_scan_*`, `recur_note_body_*`, `fenrir_thresholds`, `reopen_cause_*`,
-  `invalid_repo_label_*`). Removed from `spira/config-fence-allow` and
+  tests (`decide::tests::dedup_scan_*`, `recur_note_body_*`, `fenrir_thresholds`, `reopen_cause_*`). Removed from `spira/config-fence-allow` and
   `spira/tier-budget-allowlist` in the same change (both are shrink-only lists).
 - **The bash's age-in-hours clause in the Fenrir ask** silently never fired: it grepped bd's
   `--json` for a literal `"created"` key, but real bd's schema names the field
@@ -79,29 +111,24 @@ refused the filing, or (for `drain`) at least one entry is still stuck.
 
 ## Kept and ported faithfully
 
-- **The `bd create` guards `bdq` applies underneath every filing** —
-  `_bdq_check_repo_label`, `_bdq_check_schema_delete` — are ported
-  to `decide::invalid_repo_label`/`contains_schema_delete` and enforced
-  in `run::file_new` before calling `Bd::create`. `real.rs` shells to `bd` directly (not
-  through `bdq`/lib.sh), so without this port these safety fences would silently stop
-  applying to every incident filing — a real regression, not a simplification. They are
-  small, self-contained, and change rarely; lib.sh's own rewrite wave can delete these three
-  functions here once `bdq`'s fences live in a shared crate this one can depend on instead.
+- **The schema-delete `bd create` guard `bdq` applies underneath every filing** is
+  `decide::contains_schema_delete`, enforced in `run::file_new` before `Bd::create`.
+  `real.rs` shells to `bd` directly (not through `bdq`/lib.sh), so without it the fence would
+  silently stop applying to incident filings. `decide::route` only ever names the home repo
+  or a mapped one, so filings need no repo-label guard of their own.
   (`bdq`'s remaining behaviour — the czar-fence gate, the `SPIRA_BDJSON_FIXTURE` seam, the
   connection-retry loop — is either inapplicable to this crate's writes or already
   reimplemented in `real.rs::RealBd::run`.)
-- Everything else the bash's `file_one`/`drain_one`/`spool_write`/`_dedup_incident` did:
-  the write-ahead spool (byte-identical on-disk format, so a spool directory populated by
-  the bash mid-cutover still drains under the new binary), the two-pass label-keyed-then-
+- Everything else the bash's `file_one`/`_dedup_incident` did: the two-pass label-keyed-then-
   fallback dedupe, the reopen-vs-recurrence classification, the payload-hash dedup on the
-  recurrence note body, the Fenrir escalation mail, the undeclared-repo ask, the `delivers:`
+  recurrence note body, the Fenrir escalation mail, the `delivers:`
   label decision.
 
 ## Schema / architecture
 
 - `decide.rs` — pure decision logic, no IO: ref hashing, cause sanitisation, the dedupe scan,
   reopen-cause classification, the recurrence-note payload-hash dedupe, the Fenrir threshold,
-  the three `bd create` guards, plus the small pure helpers (`home_repo`, `repo_names`,
+  the schema-delete guard, the filing route, plus the small pure helpers (`home_repo`, `repo_names`,
   `provenance`, `unit_from_cgroup_line`) `main.rs` composes at the edges. Every function is a
   table-driven unit test.
 - `ports.rs` — the `Bd`/`Mailer`/`Clock` traits: the seam between decision logic and
@@ -109,14 +136,12 @@ refused the filing, or (for `drain`) at least one entry is still stuck.
   top of `Bd::sql`.
 - `real.rs` — the host implementation: shells to `bd` (with the same connection-retry-on-
   "invalid connection" `bdq` does) and `mail.sh`.
-- `spool.rs` — the write-ahead spool file format (byte-identical to the bash's
-  `spool_write`/`spool_field`/`spool_body`).
+- `intake.rs` — raise, claim, file, record, and `file_pending`.
 - `run.rs` — orchestration (`file_one`, the four-pass dedupe scan) matching the bash's
   control flow, with a fake `Bd`/`Mailer`/`Clock` harness for its own unit tests.
 - `main.rs` — CLI dispatch: reads the environment once, builds a `run::FileConfig`, and
-  implements `systemd`/`file`/`drain`/`list` directly (the spool read/write and the
-  `SPIRA_DB`-unset refusal live here, since they are this binary's own IO, not a port any
-  fake needs to stand in for).
+  implements `retry`/`list` and the `SPIRA_DB`-unset refusal, since they are this binary's
+  own IO.
 
 ## Non-goals (out of scope for this bead)
 
@@ -137,7 +162,7 @@ refused the filing, or (for `drain`) at least one entry is still stuck.
 
 ## Parity
 
-- 38 unit tests in `decide.rs`/`run.rs`/`spool.rs` cover every decision the bash's
+- Unit tests in `decide.rs`/`run.rs` cover every decision the bash's
   `file_one`/`_dedup_incident`/`_recur_note_body`/`_reopen_cause`/the three `bdq` guards made,
   against hand-built fixtures plus the real `bd` schema fields verified in this session
   (`created_at`, `closed_at`, `external_ref`, `labels`) against a live throwaway `bd init`
@@ -154,11 +179,10 @@ refused the filing, or (for `drain`) at least one entry is still stuck.
   stays as a permanent two-line shim rather than being deleted, specifically so
   `watchtower.sh`'s `command -v incident.sh` (four call sites, owned by the concurrent
   sp-lnmbq rewrite) keeps resolving without editing a file this bead does not own.
-- **`bd create`'s three safety guards are ported, not dropped**, despite calling `bd`
-  directly instead of through `bdq` — see "Kept and ported faithfully" above. Rejected the
-  alternative (skip them, since `incident.sh` "never enforced them itself, only ever called
-  bdq") as a real regression: `bdq` applies them to every `bd create` incident.sh has ever
-  made, so a Rust port that calls `bd` directly and skips them would let an invalid `repo:` label through where the bash never did.
+- **The schema-delete guard is ported, not dropped**, despite calling `bd` directly instead
+  of through `bdq` — see "Kept and ported faithfully" above. Rejected the alternative (skip
+  it, since `incident.sh` "never enforced it itself, only ever called bdq") as a real
+  regression.
 - **The age-in-hours clause in the Fenrir ask now actually fires** (see "Retired" above) —
   reads `created_at`, the real bd field, instead of the bash's dead `"created"` grep.
 - **Delivered at P1** (bead priority).
@@ -168,8 +192,10 @@ refused the filing, or (for `drain`) at least one entry is still stuck.
   the builder) — and `real.rs` takes each bead's state from one `spira-lc list`, with bd
   supplying only content (labels, `external_ref`, and `closed_at` for the lookback window).
   A bead with no row is in neither pass. A pass that cannot read bd **or** the machine is
-  not "nothing found": the event stays spooled (law-a-control-that-cannot-check-must-refuse),
-  where the bash skipped a failed pass and filed a fresh bead.
+  not "nothing found": the event stays on its row (law-a-control-that-cannot-check-must-refuse),
+  where the bash skipped a failed pass and filed a fresh bead. The log line names the pass
+  and the store's error. The two `ref:`-less fallback passes read by `external_ref`, so no
+  pass asks for every bead closed in the lookback.
 - **A recurrence of a terminal incident files a fresh bead (sp-nmlna).** The machine has no
   move out of LANDED/DONE/SUPERSEDED/DROPPED, so the old "reopen in bd" left the row LANDED
   and every event inside the lookback reopened the bead again, piling notes under a row

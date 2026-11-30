@@ -12,9 +12,11 @@ use spira_config::nonwork::{status_args, Kind, Which};
 use serde_json::Value;
 
 use crate::forge::{self, slug, Forge};
-use crate::watchers::cr_cadence;
-use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
 use crate::watchers::asks;
+use cockpit_ops::resolve::work_beads;
+use crate::watchers::cr_cadence;
+use crate::forge::{deploy_run_from, failure_lines_from, Get};
+use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
 use crate::watchers::design_asks::{self, Page};
 use crate::hunk;
 use crate::watchers::view;
@@ -26,9 +28,7 @@ use crate::watchers::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row
 use crate::watchers::publish_backlog::{self, Read};
 use crate::watchers::reconciler_flow::{FlowSnapshot, Params, Slots, Stage, Statuses};
 use crate::watchers::halt::Halt;
-use crate::watchers::round_duty::{RoundState, Snapshot};
 
-const INBOX_WATCHER: &str = "concierge-inbox";
 const STORE_ATTEMPTS: u32 = 3;
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
@@ -45,16 +45,9 @@ pub struct World {
     pub queue_dir: PathBuf,
     pub repo_map: PathBuf,
     pub home_repo: String,
-    pub inbox: PathBuf,
-    /// `SPIRA_CONCIERGE_PUSH_WAKE`: empty, no inbox line wakes the session.
-    pub push_wake: String,
-    /// `SPIRA_CONCIERGE_PUSH_PATTERN`: an inbox line that matches it also wakes the session.
-    pub push_pattern: String,
-    /// The `inbox-triage` program whose `flush` verb delivers a pushed line; empty, the release's.
-    pub inbox_flusher: PathBuf,
-    /// Where an inbox append is announced as `concierge/inbox`.
-    pub inbox_bus: inbox_rules::Bus,
     pub lc_socket: PathBuf,
+    /// The runtime's control socket, which `scheduler status` is asked on.
+    pub control_socket: PathBuf,
     pub proc_dir: PathBuf,
     pub mail: PathBuf,
     pub ask_label: String,
@@ -84,13 +77,9 @@ pub struct World {
 #[derive(Default)]
 pub struct PrTarget {
     pub name: String,
-    /// `None`: a `queue.local` repo whose origin is not on GitHub, so no forge call is made for it.
     pub slug: Option<String>,
-    /// The origin URL, without any login, when there is no slug.
-    pub origin: String,
     pub path: PathBuf,
     pub land: String,
-    pub base: String,
     /// A `queue.local` repo's publish ref as the checkout holds it.
     pub tip: Option<String>,
     /// The harness is live by release activation, so it gets no deploy verdict.
@@ -115,7 +104,7 @@ struct Published {
     tip: Option<String>,
 }
 
-/// The mapped checkouts the forge can answer for, and every `queue.local` one whether or not it can.
+/// The mapped checkouts the forge can answer for: a `queue.local` one only when it publishes to GitHub.
 fn pr_targets(rows: Vec<MapRow>, home_repo: &str, published: &dyn Fn(&MapRow) -> Option<Published>) -> Vec<PrTarget> {
     rows.into_iter()
         .filter(|r| Path::new(&r.path).join(".git").is_dir())
@@ -124,18 +113,12 @@ fn pr_targets(rows: Vec<MapRow>, home_repo: &str, published: &dyn Fn(&MapRow) ->
             let (local, home) = (r.land == "queue.local", r.name == home_repo);
             let published = (local && !home).then(|| published(&r)).flatten();
             let url = published.as_ref().and_then(|p| forge::remote_url(&path, &p.remote)).or_else(|| forge::origin_url(&path));
-            let (slug, origin) = match url.filter(|_| local) {
-                Some(url) => match forge::github_slug_of(&url) {
-                    Some(slug) => (Some(slug), String::new()),
-                    None => (None, forge::without_login(&url)),
-                },
-                None => (slug(&path), String::new()),
-            };
-            if slug.is_none() && (home || origin.is_empty()) {
-                return None;
-            }
+            let slug = match url.filter(|_| local) {
+                Some(url) => forge::github_slug_of(&url),
+                None => slug(&path),
+            }?;
             let tip = published.and_then(|p| p.tip);
-            Some(PrTarget { name: r.name, slug, origin, path, land: r.land, base: r.base, tip, home })
+            Some(PrTarget { name: r.name, slug: Some(slug), path, land: r.land, tip, home })
         })
         .collect()
 }
@@ -170,38 +153,67 @@ fn publish_pr(queue_dir: &Path, repo: &str) -> Result<Option<u64>, String> {
 }
 
 /// The forge's word on each PR in `records` or already tracked in `carry`, asked by number.
-/// A repo's open set is `None` when its records or any answer is missing; strays are looked for
-/// only when a tracked PR left the open set.
+/// A repo's open set is `None` when its records or any answer is missing.
 pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &Forge, carry: &pr_notify::Carry, blob: &Blob) -> Result<String, String> {
     let mut repos = vec![];
     for t in targets {
         let prev = carry.repos.get(&t.name).cloned().unwrap_or_default();
         let mut obs = RepoObs { tip: t.tip.clone(), home: t.home, ..RepoObs::default() };
-        match &t.slug {
-            Some(slug) => {
-                obs.slug = slug.clone();
-                observe_prs(records, t, slug, forge, &prev, &mut obs);
-            }
-            None => obs.origin = Some(t.origin.clone()),
-        }
-        if !t.home {
-            let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
-            for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
-                if let Some(slug) = &t.slug {
-                    let Ok(run) = forge.deploy_run(slug, sha) else { continue };
+        if let Some(slug) = &t.slug {
+            obs.slug = slug.clone();
+            observe_prs(records, t, slug, forge, &prev, &mut obs);
+            if !t.home {
+                let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
+                for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
+                    let Ok(run) = judged_run(&|caller, path| forge.try_get(caller, path), slug, sha) else { continue };
                     let completed = matches!(run, DeployRun::Completed(_));
                     obs.runs.insert(sha.to_string(), run);
-                    if completed {
-                        continue;
+                    if !completed {
+                        obs.declared.extend(declared_deploy(&t.path, sha, blob).map(|text| (sha.to_string(), text)));
                     }
                 }
-                obs.declared.extend(declared_deploy(&t.path, sha, blob).map(|text| (sha.to_string(), text)));
             }
         }
         repos.push((t.name.clone(), obs));
     }
     forge.report_spend();
     serde_json::to_string(&pr_notify::Snapshot { repos }).map_err(|e| e.to_string())
+}
+
+/// The listed deploy run of a commit, with its failure lines when it did not succeed.
+fn judged_run(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
+    let mut listed = deploy_run_from(get, slug, sha)?;
+    if let DeployRun::Completed(run) = &mut listed {
+        if run.conclusion != "success" {
+            match failure_lines_from(get, slug, run.id) {
+                Ok(lines) => run.failed = fitted(lines),
+                Err(why) => run.unread = Some(why),
+            }
+        }
+    }
+    Ok(listed)
+}
+
+/// The snapshot is journaled in one bounded row, and no condition says more than one line's bytes.
+fn fitted(lines: Vec<String>) -> Vec<String> {
+    let mut room = crate::watch_topics::LINE_BYTES;
+    let cut = lines.into_iter().map_while(|mut line| {
+        (room > 0).then(|| {
+            crate::watch_topics::cut(&mut line, room);
+            room = room.saturating_sub(line.len());
+            line
+        })
+    });
+    cut.collect()
+}
+
+/// `targets`, and a target the forge is not asked about for each mapped repo that holds a failed
+/// deploy and did not resolve this pass: only leaving the map ends its condition unseen.
+fn keeping_red(mut targets: Vec<PrTarget>, mapped: &[String], carry: &pr_notify::Carry) -> Vec<PrTarget> {
+    let held = |name: &String| carry.repos.get(name).is_some_and(|rc| rc.deploy_red.is_some()) && !targets.iter().any(|t| t.name == *name);
+    let unresolved: Vec<PrTarget> = mapped.iter().filter(|name| held(name)).map(|name| PrTarget { name: name.clone(), ..PrTarget::default() }).collect();
+    targets.extend(unresolved);
+    targets
 }
 
 fn observe_prs(records: &RecordedPrs, t: &PrTarget, slug: &str, forge: &Forge, prev: &pr_notify::RepoCarry, obs: &mut RepoObs) {
@@ -222,11 +234,6 @@ fn observe_prs(records: &RecordedPrs, t: &PrTarget, slug: &str, forge: &Forge, p
     }
     for n in left.iter().filter(|n| prev.prs.contains_key(n)) {
         obs.finals.extend(forge.final_state(slug, *n).map(|f| (*n, f)));
-    }
-    if t.land == "pr" && left.iter().any(|n| prev.prs.contains_key(n)) {
-        let heads: Vec<String> = open.iter().map(|(_, h)| h.clone()).collect();
-        let base = t.base.strip_prefix("origin/").unwrap_or(&t.base);
-        obs.strays = forge.stray_branches(slug, if base.is_empty() { "main" } else { base }, &heads);
     }
     obs.open = Some(open.into_iter().map(|(p, _)| p).collect());
 }
@@ -281,7 +288,6 @@ struct MapRow {
     name: String,
     path: String,
     land: String,
-    base: String,
 }
 
 fn map_rows(text: &str) -> Vec<MapRow> {
@@ -289,7 +295,7 @@ fn map_rows(text: &str) -> Vec<MapRow> {
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
         .filter_map(|l| {
             let f: Vec<&str> = l.split('|').map(str::trim).collect();
-            (f.len() >= 3 && !f[0].is_empty()).then(|| MapRow { name: f[0].into(), path: f[1].into(), land: f[2].into(), base: f.get(3).copied().unwrap_or("").into() })
+            (f.len() >= 3 && !f[0].is_empty()).then(|| MapRow { name: f[0].into(), path: f[1].into(), land: f[2].into() })
         })
         .collect()
 }
@@ -306,11 +312,6 @@ pub fn read_halt(run_dir: &Path) -> Option<Halt> {
     Some(Halt { since, why })
 }
 
-fn lane_stopped(run_dir: &Path, repo: &str, lane: &str) -> bool {
-    let Ok(text) = fs::read_to_string(run_dir.join("scoped-stops").join(format!("repo-{repo}.json"))) else { return false };
-    serde_json::from_str::<Value>(&text).ok().and_then(|v| v["lanes"].as_array().map(|a| a.iter().any(|l| l == lane))).unwrap_or(false)
-}
-
 /// A top-level frontmatter value, unquoted; empty when the page has none.
 fn frontmatter(text: &str, key: &str) -> String {
     let mut lines = text.split('\n');
@@ -325,6 +326,40 @@ fn frontmatter(text: &str, key: &str) -> String {
     String::new()
 }
 
+/// (ask id, fact) for each ask in `rows` the store already settles: `states` is the lifecycle
+/// state of each `work-bead:` item, `read` the text of a design page named relative to the wiki.
+fn moot_facts(rows: &[Value], states: &BTreeMap<String, String>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, String)> {
+    let mut facts = vec![];
+    for row in rows {
+        let Some(ask) = row["id"].as_str() else { continue };
+        // `asks_snapshot` has already failed the probe on a row this cannot read.
+        for item in work_beads(ask, &row.to_string()).unwrap_or_default() {
+            if let Some(state) = states.get(&item).filter(|s| spira_store::lc_state::is_terminal(s)) {
+                facts.push((ask.to_string(), format!("its item {item} is {state}")));
+            }
+        }
+        for page in design_pages(row["description"].as_str().unwrap_or_default()) {
+            if read(Path::new(page)).is_some_and(|text| frontmatter(&text, "status") == "approved") {
+                facts.push((ask.to_string(), format!("its design {page} is status approved")));
+            }
+        }
+    }
+    facts
+}
+
+/// Each `wiki/projects/<project>/designs/<page>.md` that `text` names, once.
+fn design_pages(text: &str) -> BTreeSet<&str> {
+    text.match_indices("wiki/projects/")
+        .filter_map(|(at, _)| {
+            let tail = &text[at..];
+            let end = tail.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))).unwrap_or(tail.len());
+            let path = tail[..end].trim_end_matches('.');
+            let parts: Vec<&str> = path.split('/').collect();
+            matches!(parts[..], ["wiki", "projects", project, "designs", page] if project != ".." && page.ends_with(".md")).then_some(path)
+        })
+        .collect()
+}
+
 fn artifact_urls(text: &str) -> Vec<String> {
     const PREFIX: &str = "https://claude.ai/artifact/";
     text.match_indices(PREFIX)
@@ -335,16 +370,6 @@ fn artifact_urls(text: &str) -> Vec<String> {
         })
         .filter(|u| u.len() > PREFIX.len())
         .collect()
-}
-
-/// The newest Hold event of a `spira-lc history` answer: its seq and its whitespace-folded
-/// detail, capped.
-fn last_hold(history_json: &str) -> Option<(String, String)> {
-    let rows: Vec<Value> = serde_json::from_str(history_json).ok()?;
-    let r = rows.iter().rfind(|r| r["event"] == "Hold")?;
-    let seq = r["seq"].as_str().map(str::to_string).unwrap_or_else(|| r["seq"].to_string());
-    let detail = r["evidence"]["Hold"]["detail"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-    Some((seq, detail.chars().take(400).collect()))
 }
 
 /// The `items` of the `{watermark, items}` object a `spira-lc plan items` door printed, skipping
@@ -366,115 +391,8 @@ impl World {
         }
     }
 
-    /// The home repo's checkout, from the repo map.
-    pub fn home_path(&self) -> Result<PathBuf, String> {
-        let text = fs::read_to_string(&self.repo_map).map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
-        map_rows(&text).into_iter().find(|r| r.name == self.home_repo).map(|r| PathBuf::from(r.path)).ok_or_else(|| format!("repo map has no row for {}", self.home_repo))
-    }
-
-    /// Unheld beads of one repo in `state`; `Err` is the store's own refusal when it did not answer.
-    fn unheld(&self, repo: &str, state: &str) -> Result<u64, String> {
-        if let Some(views) = store_view::shared() {
-            return views.unheld(state, repo).map(|r| r.value.len() as u64).map_err(|e| e.to_string());
-        }
-        let text = lc_call(&self.lc_socket, &["list", "--state", state, "--repo", repo]).map_err(|e| e.to_string())?;
-        let rows: Value = serde_json::from_str(&text).map_err(|e| format!("cannot tell: list --state {state} --repo {repo}: not JSON: {e}"))?;
-        let held = |r: &Value| r["holds"].as_array().is_some_and(|h| !h.is_empty());
-        let rows = rows.as_array().ok_or_else(|| format!("cannot tell: list --state {state} --repo {repo}: not a list"))?;
-        Ok(rows.iter().filter(|r| r.get("bead_id").is_some() && !held(r)).count() as u64)
-    }
-
-    /// The home repo's rounds the lifecycle has not ended, the source `queue round status` reads,
-    /// and of those the ones still at phase `opened` with the epoch second they opened. `Err` is the
-    /// store's refusal: no answer is not "no round open".
-    fn open_round_facts(&self) -> Result<(u64, Vec<(String, u64)>), String> {
-        if let Some(views) = store_view::shared() {
-            let rounds: Vec<_> = views.round_view(&self.home_repo).map_err(|e| e.to_string())?.value.rounds.into_iter().filter(|r| round_unended(&r.record.state)).collect();
-            let unadvanced = rounds.iter().filter(|r| r.record.state == "OPEN").filter_map(|r| Some((r.record.id.clone(), r.record.get("opened")?.parse().ok()?))).collect();
-            return Ok((rounds.len() as u64, unadvanced));
-        }
-        let batches = self.lc_json(&["list", "--batches", "--window", "1"])?;
-        let mut live = 0;
-        let mut unadvanced = vec![];
-        for b in batches.as_array().ok_or("cannot tell: list --batches: not a list")? {
-            let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else { continue };
-            if repo != self.home_repo || !round_unended(state) {
-                continue;
-            }
-            live += 1;
-            let opened = b["opened_at"].as_str().and_then(|o| o.parse::<u64>().ok());
-            if let (true, Some(at), Some(id)) = (state == "OPEN", opened, b["batch_id"].as_str()) {
-                unadvanced.push((id.to_string(), at));
-            }
-        }
-        Ok((live, unadvanced))
-    }
-
     fn open_rounds(&self) -> Option<BTreeMap<String, u64>> {
         Some(open_rounds_by_repo(self.lc_json(&["list", "--batches"]).ok()?.as_array()?))
-    }
-
-    fn results(&self, known: &BTreeMap<String, u64>) -> (BTreeMap<String, u64>, Vec<(String, String)>) {
-        let mut lines = BTreeMap::new();
-        let mut fresh = vec![];
-        let mut files: Vec<PathBuf> = fs::read_dir(self.run_dir.join("rounds")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "result")).collect();
-        files.sort();
-        for f in files {
-            let Ok(text) = fs::read_to_string(&f) else { continue };
-            let all: Vec<&str> = text.lines().collect();
-            let name = f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            if let Some(&seen) = known.get(&name) {
-                fresh.extend(all.iter().skip(seen as usize).map(|l| (name.clone(), l.to_string())));
-            }
-            lines.insert(name, all.len() as u64);
-        }
-        (lines, fresh)
-    }
-
-    pub fn round_snapshot(&self, input: &str) -> Result<String, String> {
-        let known: BTreeMap<String, u64> = serde_json::from_str(input).unwrap_or_default();
-        let rows = fs::read_to_string(&self.repo_map).map(|t| map_rows(&t)).map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
-        let (mut certified, mut submitted, mut by_repo, mut submitted_by_repo, mut stopped) = (0, 0, vec![], vec![], vec![]);
-        for r in rows.iter().filter(|r| r.land == "queue.local") {
-            if lane_stopped(&self.run_dir, &r.name, "rounds") {
-                stopped.push(r.name.clone());
-                continue;
-            }
-            let answer = |state| self.unheld(&r.name, state).map_err(|why| format!("lifecycle did not answer for {}: {why}", r.name));
-            let (n, m) = (answer("CERTIFIED")?, answer("SUBMITTED")?);
-            if n > 0 {
-                certified += n;
-                by_repo.push(format!("{}={n}", r.name));
-            }
-            if m > 0 {
-                submitted += m;
-                submitted_by_repo.push(format!("{}={m}", r.name));
-            }
-        }
-        let open = self.open_round_facts();
-        let (lines, fresh) = self.results(&known);
-        let snap = Snapshot {
-            certified,
-            by_repo: by_repo.join(" "),
-            stopped: stopped.join(","),
-            submitted,
-            submitted_by_repo: submitted_by_repo.join(" "),
-            state: match &open {
-                Err(_) => RoundState::Unknown,
-                Ok((0, _)) => RoundState::None,
-                Ok(_) => RoundState::Open,
-            },
-            why: open.as_ref().err().cloned().unwrap_or_default(),
-            activation: crate::watchers::current_activation(&self.run_dir),
-            maintenance: spira_world::freeze::read_maintenance(&self.run_dir),
-            open: open.as_ref().map_or(0, |o| o.0),
-            unadvanced: open.map(|o| o.1).unwrap_or_default(),
-            lines,
-            fresh,
-            halt: read_halt(&self.run_dir),
-            ..Snapshot::default()
-        };
-        serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
     /// Every review and the epoch the next scheduled one is due. An unset or malformed zone or hour is an
@@ -580,8 +498,10 @@ impl World {
             None => r,
         });
         let home = reg.as_ref().map_or(self.home_repo.as_str(), |reg| reg.home_repo());
+        let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
         let targets = pr_targets(rows, home, &|r| reg.as_ref().and_then(|reg| published_to(reg, git, r)));
         let records = self.recorded_prs(&targets);
+        let targets = keeping_red(targets, &mapped, &carry);
         pr_snapshot_from(&records, &targets, forge, &carry, &|repo, spec| git_ok_with(git, repo, &["cat-file", "blob", spec]).ok().map(|out| String::from_utf8_lossy(&out).into_owned()))
     }
 
@@ -627,17 +547,6 @@ impl World {
 
     fn read_mail(p: &Path) -> Option<String> {
         fs::read_to_string(p).ok()
-    }
-
-    fn hold_line(&self, id: &str, last_mail: Option<&String>) -> String {
-        if let Some(text) = last_mail {
-            let header = |k: &str| text.lines().take_while(|l| !l.is_empty()).find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
-            return format!("NEW ASK HOLD {id}: {} | default: {} | message-id: {}", header("Subject: "), header("X-Spira-Default: "), header("Message-ID: "));
-        }
-        let last = self.lc(&["history", id, "--machine", "bead"]).and_then(|t| last_hold(&t));
-        let (seq, q) = last.unwrap_or(("?".into(), String::new()));
-        let q = if q.is_empty() { "<no text recorded>".to_string() } else { q };
-        format!("NEW ASK HOLD {id}: {q} | NO MAIL for the question; answer with spira-lc reply {id} seq:{seq}")
     }
 
     /// One spira-lc call, retried so a store restart inside the tick is not an outage; an error
@@ -686,21 +595,6 @@ impl World {
         }
     }
 
-    pub fn asks_snapshot(&self, input: &str) -> Result<String, String> {
-        let seen: BTreeSet<String> = serde_json::from_str(input).unwrap_or_default();
-        let listed = self.open_asks_json()?;
-        let rows: Vec<Value> = serde_json::from_str(&listed).map_err(|e| format!("ask list unparsed: {e}"))?;
-        let open = rows.iter().filter_map(|r| Some((r["id"].as_str()?.to_string(), r["title"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ")))).collect();
-        let unseen: Vec<String> = self.held_asks().unwrap_or_default().into_iter().filter(|id| !seen.contains(id)).collect();
-        let held = self.hold_lines(unseen, &Self::read_mail);
-        serde_json::to_string(&asks::Snapshot { open, held }).map_err(|e| e.to_string())
-    }
-
-    fn hold_lines(&self, ids: Vec<String>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, String)> {
-        let mails = self.mails_by_bead(&ids.iter().cloned().collect(), read);
-        ids.into_iter().map(|id| { let line = self.hold_line(&id, mails.get(&id).and_then(|m| m.last())); (id, line) }).collect()
-    }
-
     /// Every open ask's JSON, then the mail of every held ask.
     fn asks_text(&self) -> Result<String, String> {
         let listed = self.open_asks_json()?;
@@ -711,6 +605,26 @@ impl World {
         let mails = self.mails_by_bead(&held.iter().cloned().collect(), read);
         let joined = held.iter().flat_map(|id| mails.get(id).cloned().unwrap_or_default());
         std::iter::once(listed).chain(joined).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Every open ask, and each fact in the store or the wiki that already settles one. States
+    /// that cannot be read fail the probe: "no facts" would end nothing and say nothing.
+    pub fn asks_snapshot(&self) -> Result<String, String> {
+        let rows: Vec<Value> = serde_json::from_str(&self.open_asks_json()?).map_err(|e| format!("open asks unparsed: {e}"))?;
+        let mut items = BTreeSet::new();
+        for row in &rows {
+            items.extend(work_beads(row["id"].as_str().unwrap_or_default(), &row.to_string())?);
+        }
+        let states: BTreeMap<String, String> = if items.is_empty() {
+            BTreeMap::new()
+        } else {
+            let client = spira_store::lc_call::LcClient::socket(&self.lc_socket);
+            let ids: Vec<String> = items.into_iter().collect();
+            store_view::rows_by_ids(&client, &ids)?.into_iter().map(|r| (r.bead_id, r.state)).collect()
+        };
+        let read = |page: &Path| (!self.wiki.as_os_str().is_empty()).then(|| fs::read_to_string(self.wiki.join(page)).ok()).flatten();
+        let open = rows.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+        serde_json::to_string(&asks::Snapshot { open, moot: moot_facts(&rows, &states, &read) }).map_err(|e| e.to_string())
     }
 
     pub fn design_asks_snapshot(&self) -> Result<String, String> {
@@ -910,7 +824,7 @@ impl World {
         if self.lc(&["bd-note", &act.id, &act.note]).is_none() {
             flags.push(supersede_duty::NOTE_FAILED);
         }
-        Ok(if flags.is_empty() { "done".into() } else { flags.join(" ") })
+        Ok(if flags.is_empty() { supersede_duty::DONE.into() } else { flags.join(" ") })
     }
 
     fn lc_json(&self, argv: &[&str]) -> Result<Value, String> {
@@ -935,8 +849,7 @@ impl World {
     /// row is not terminal, the set `bd list --exclude-type epic,event --label <scope>` selected.
     /// The label is not the repository: a bead filed for another repository carries the scope
     /// label too, and a live epic has a lifecycle row, so the content store decides both.
-    fn flow_backlog(&self) -> Result<u64, String> {
-        let rows = spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))?;
+    fn flow_backlog(&self, rows: Vec<spira_store::lc_state::Row>) -> Result<u64, String> {
         let live: Vec<&str> = rows.iter().filter(|r| !r.terminal()).map(|r| r.bead_id.as_str()).collect();
         let mut ids = vec![];
         for chunk in live.chunks(FLOW_CONTENT_CHUNK) {
@@ -981,6 +894,10 @@ impl World {
         tsd_lifecycle_export::check(&lc, &metrics)
     }
 
+    fn flow_live(&self) -> Result<Vec<spira_store::lc_state::Row>, String> {
+        spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))
+    }
+
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
         use ::reconciler_flow::io as flow;
         let p: Params = serde_json::from_str(input).map_err(|e| format!("reconciler-flow params unparsed: {e}"))?;
@@ -990,20 +907,24 @@ impl World {
         let export = self.flow_export();
         let (velocity_floor, dwell_limit) = flow::flow_floors(&self.desired_dir);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
-        let backlog = self.flow_backlog();
+        let live = self.flow_live();
+        let waiting = live.as_ref().map(|rows| flow::waiting_unheld(rows)).map_err(String::clone);
+        let backlog = live.and_then(|rows| self.flow_backlog(rows));
         if let Ok(count) = &backlog {
             let _ = flow::append_backlog_sample_in_process(&self.run_dir, p.now, *count);
         }
         let endpoint = self.metrics_endpoint.as_deref();
         let stage = flow::stage_rows(endpoint).map(|rows| Stage {
-            waiting: flow::waiting_to_land(&rows),
+            waiting,
             velocity: flow::velocity_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             dwell: flow::dwell_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             round_health: flow::round_health_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             rework: flow::rework_metrics(&rows, p.now, p.rework_window_hours),
             regression: flow::dwell_regression_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
         });
-        let slots = flow::slots_samples_in_process(&self.run_dir).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
+        let cadence = spira_config::process::cfg(crate::tasks::g::cockpit_tier_60s::CADENCE_KEY)
+            .and_then(|v| v.parse::<u64>().map_err(|e| format!("the slots sampling cadence: {e}")));
+        let slots = cadence.and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c)).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
         let sentinel = flow::sentinel_pass_wall_seconds(endpoint, p.now, (p.sentinel_timer_secs * 3).max(3600));
         serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, stage, slots, sentinel }).map_err(|e| e.to_string())
     }
@@ -1256,7 +1177,11 @@ impl World {
 
     /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
     fn live_rows(&self) -> Result<Vec<Value>, String> {
-        let rows: Value = serde_json::from_str(&self.lc_listed(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])?).map_err(|e| e.to_string())?;
+        self.listed_rows(&["list", "--state", &crate::watchers::dependency::LIVE.join(",")])
+    }
+
+    fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
+        let rows: Value = serde_json::from_str(&self.lc_listed(argv)?).map_err(|e| e.to_string())?;
         Ok(rows.as_array().cloned().unwrap_or_default())
     }
 
@@ -1274,7 +1199,9 @@ impl World {
         let activated_at = crate::watchers::last_activation(&self.run_dir);
         let activation = crate::watchers::current_activation(&self.run_dir);
         let maintenance = spira_world::freeze::read_maintenance(&self.run_dir);
-        let blind = |why: String| ThroughputSnapshot { readable: false, halt: halt.clone(), activated_at, activation: activation.clone(), maintenance: maintenance.clone(), why, ..Default::default() };
+        let blind = |why: String| ThroughputSnapshot { readable: false, halt: halt.clone(), activated_at, maintenance: maintenance.clone(), why, ..Default::default() };
+        // Only a store read can fail because an activation is restarting the store.
+        let store_down = |why: String| ThroughputSnapshot { store_down: true, activation: activation.clone(), ..blind(why) };
         let prefix = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
             Ok(p) => p,
             Err(e) => return to_json(&blind(format!("SPIRA_ID_PREFIX: {e}"))),
@@ -1285,15 +1212,23 @@ impl World {
         };
         let live = match self.live_rows() {
             Ok(w) => w,
-            Err(e) => return to_json(&blind(format!("waiting rows: {e}"))),
+            Err(e) => return to_json(&store_down(format!("waiting rows: {e}"))),
         };
-        let states: BTreeMap<String, String> = live.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), r["state"].as_str()?.to_string()))).collect();
+        let mut states = prerequisite_states(&live);
+        let blocked = crate::watchers::dependency::store_blocks(&live);
         let waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING").collect();
+        let idle: BTreeSet<&str> = waiting.iter().filter_map(|r| blocked.get(r["bead_id"].as_str()?)).filter(|dep| !states.contains_key(*dep)).map(String::as_str).collect();
+        if !idle.is_empty() {
+            match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
+                Ok(rows) => states.extend(prerequisite_states(&rows)),
+                Err(e) => return to_json(&store_down(format!("prerequisite rows: {e}"))),
+            }
+        }
         let batches = match self.lc_json(&["list", "--batches", "--window", &day.to_string()]) {
             Ok(b) => b,
-            Err(e) => return to_json(&blind(format!("batches: {e}"))),
+            Err(e) => return to_json(&store_down(format!("batches: {e}"))),
         };
-        let Some(rows) = batches.as_array() else { return to_json(&blind("batches: not a list".into())) };
+        let Some(rows) = batches.as_array() else { return to_json(&store_down("batches: not a list".into())) };
         stamp_landings(&mut landings, rows);
         stamp_waiting(&mut landings, &waiting);
         let batches = batches.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -1301,7 +1236,7 @@ impl World {
         let unlanded = unlanded_rounds(batches, p.now);
         let parts = self.round_record_partition();
         let records = Records { clear: parts.clear.iter().map(|f| f.display().to_string()).collect(), held: parts.held };
-        to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, ..Default::default() })
+        to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, blocked, ..Default::default() })
     }
 
     /// Every checkout of the repo map, as the registry resolves it. An unreadable map is one
@@ -1314,7 +1249,7 @@ impl World {
         };
         let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), self.home_repo.clone())]);
         let reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
-        reg.names().into_iter().map(|name| Repo { path: reg.root(&name).unwrap_or_default(), name, error: String::new() }).collect()
+        reg.names().into_iter().map(|name| Repo { path: reg.root(&name).unwrap_or_default(), name, ..Repo::default() }).collect()
     }
 
     /// A git re-read is spent only while less than half the observe bound is gone, so the store
@@ -1426,6 +1361,8 @@ impl World {
             enter(name);
         };
         let ancestor = wt::repo_ancestor(&self.repo_map, &p.release_repo);
+        phase("scheduler");
+        let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
         phase("dwell");
         let mut snap = wt::observe(
             &self.run_dir,
@@ -1434,7 +1371,15 @@ impl World {
             &|argv| self.lc_json(argv),
             &ancestor,
             p.window_s,
+            scheduler.as_deref(),
         );
+        phase("blocked");
+        if snap.readable {
+            match self.listed_rows(&["list", "--state", "SUBMITTED,CERTIFIED"]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
+                Ok(rows) => snap.blocked = crate::watchers::dependency::store_blocks(&rows),
+                Err(why) => snap = wt::Snapshot { activated_at: snap.activated_at, activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), ..wt::blind(&format!("spira-lc list: {why}")) },
+            }
+        }
         phase("open_rounds");
         snap.open_rounds = self.open_rounds();
         snap.halt = read_halt(&self.run_dir);
@@ -1456,7 +1401,8 @@ impl World {
             let reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
             wt::mark_prs(&mut snap, &|repo| reg.land(repo) == "pr");
         }
-        snap.landing_quiet_s = spira_config::ticked::quiet_secs(&self.run_dir, "landing");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        snap.landing_quiet_s = wt::task_quiet_s(scheduler.as_deref(), "landing", now);
         progress.lock().unwrap_or_else(|e| e.into_inner()).enter("done");
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
@@ -1507,19 +1453,6 @@ impl World {
         Ok(format!("cleared {cleared} of {}; {} refused", asked.len(), parts.held.len()))
     }
 
-    /// Records each non-empty line of `input` in the Concierge inbox through the inbox's one append-and-push leg (`inbox_rules::record`),
-    /// so a line matching the push pattern wakes the session as an `inbox-triage append` does.
-    pub fn inbox_append(&self, input: &str) -> Result<String, String> {
-        let flusher = || match self.inbox_flusher.as_os_str().is_empty() {
-            true => spira_config::release_env::tool("inbox-triage").map(PathBuf::from),
-            false => Ok(self.inbox_flusher.clone()),
-        };
-        let lines: Vec<&str> = input.lines().filter(|l| !l.is_empty()).collect();
-        let cursor = watchd::paths::cursorfile(&self.run_dir.to_string_lossy(), INBOX_WATCHER);
-        let publisher = || self.inbox_bus.publisher("spira-runtime");
-        let pushed = inbox_rules::record_lines(&self.inbox, &lines, &self.push_wake, &self.push_pattern, flusher, &cursor, publisher)?;
-        Ok(if pushed { "appended, pushed" } else { "appended" }.into())
-    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1546,6 +1479,7 @@ impl Phases {
     fn enter(&mut self, next: &'static str) {
         let name = match self.current {
             "dwell" => "spira_observe_phase_seconds_dwell",
+            "blocked" => "spira_observe_phase_seconds_blocked",
             "open_rounds" => "spira_observe_phase_seconds_open_rounds",
             "mark_landed" => "spira_observe_phase_seconds_mark_landed",
             "mark_gated" => "spira_observe_phase_seconds_mark_gated",
@@ -1591,6 +1525,10 @@ use crate::tasks::e::watch_throughput::{RepoLanding, RepoRounds, Records, Snapsh
 
 fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
     serde_json::to_string(s).map_err(|e| e.to_string())
+}
+
+fn prerequisite_states(rows: &[Value]) -> BTreeMap<String, String> {
+    rows.iter().filter_map(|r| Some((r["bead_id"].as_str()?.to_string(), crate::watchers::dependency::prerequisite_state(r["state"].as_str()?, !strings(&r["holds"]).is_empty())))).collect()
 }
 
 /// The distinct bead ids (`<prefix>-<word>`) named in commit subjects.
@@ -1762,7 +1700,7 @@ mod pr_snapshot_tests {
         let dir = root.join(name);
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::write(dir.join(".git/config"), format!("[remote \"origin\"]\n\turl = {origin}\n")).unwrap();
-        MapRow { name: name.into(), path: dir.display().to_string(), land: "queue.local".into(), base: "local/main".into() }
+        MapRow { name: name.into(), path: dir.display().to_string(), land: "queue.local".into() }
     }
 
     fn published(remote: &str, tip: Option<&str>) -> Option<Published> {
@@ -1770,38 +1708,24 @@ mod pr_snapshot_tests {
     }
 
     fn at_tip(name: &str, tip: &str) -> Carry {
-        Carry { repos: BTreeMap::from([(name.to_string(), RepoCarry { tip: tip.into(), ..Default::default() })]) }
+        Carry { repos: BTreeMap::from([(name.to_string(), RepoCarry { tip: tip.into(), ..Default::default() })]), ..Default::default() }
     }
 
     fn judge(carry: &Carry, out: &str, now: u64) -> (Carry, Said) {
         decide(&PrNotify { interval_ms: 1, deploy_giveup_secs: 100 }, carry, &snapshot(out), now)
     }
 
-    #[test_id(tulzkqf)]
+    #[test_id(tvwxvwy)]
     #[test]
-    fn a_repo_whose_origin_is_not_github_is_not_live_and_quotes_its_declared_deploy() {
+    fn a_queue_local_repo_not_on_github_is_not_observed() {
         let tmp = testkit::TempDir::new("pr-gitea");
         let targets = pr_targets(vec![checkout(tmp.path(), "pipeline", GITEA)], "spira", &|_| published("origin", Some(NEW)));
         let (api, seen) = stub(vec![]);
         let carry = at_tip("pipeline", OLD);
-        let declared = "on the host, install.sh --pipeline builds it; ## probe $(x)";
-        let out = pr_snapshot_from(&RecordedPrs::new(), &targets, &forge_at(api), &carry, &|_, spec| (spec == format!("{NEW}:.spira/deploy.toml")).then(|| format!("after_landing = \"{declared}\"\n"))).unwrap();
+        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &carry).unwrap();
         assert!(seen.join().unwrap().is_empty(), "no forge is asked about a repository that is not on GitHub");
-        let (after, said) = judge(&carry, &out, 1000);
-        assert_eq!(said.notes.len(), 1);
-        assert_eq!(said.notes[0].subject, "NOT LIVE [pipeline] 70bf904e0");
-        assert_eq!(said.notes[0].body, format!("NOT LIVE [pipeline] 70bf904e0: origin {GITEA} is not a GitHub repository; no deploy run is observable\nDeclared deploy: {declared}\n"));
-        assert_eq!(said.lines, [format!("NOT LIVE [pipeline] 70bf904e0: origin {GITEA} is not a GitHub repository; no deploy run is observable")]);
-        assert_eq!(judge(&after, &out, 1090).1, Said::default());
-    }
-
-    #[test_id(tv7qebm)]
-    #[test]
-    fn a_login_in_an_origin_url_is_not_repeated_to_the_operator() {
-        let tmp = testkit::TempDir::new("pr-login");
-        let url = format!("https://{}gitea.example/acme/pipeline.git", concat!("someone:hunter2", "@"));
-        let targets = pr_targets(vec![checkout(tmp.path(), "pipeline", &url)], "spira", &|_| None);
-        assert_eq!(targets[0].origin, "https://gitea.example/acme/pipeline.git");
+        assert_eq!(judge(&carry, &out, 1000).1, Said::default());
+        assert!(targets.is_empty());
     }
 
     #[test_id(tq8jc60)]
@@ -1821,7 +1745,19 @@ mod pr_snapshot_tests {
         let config = Path::new(&row.path).join(".git/config");
         fs::write(&config, format!("{}[remote \"prod\"]\n\turl = {GITEA}\n", fs::read_to_string(&config).unwrap())).unwrap();
         let targets = pr_targets(vec![row], "spira", &|_| published("prod", Some(NEW)));
-        assert_eq!((targets[0].slug.as_deref(), targets[0].origin.as_str()), (None, GITEA));
+        assert!(targets.is_empty(), "{:?}", targets.iter().map(|t| &t.slug).collect::<Vec<_>>());
+    }
+
+    #[test_id(trdbu10)]
+    #[test]
+    fn a_github_not_live_note_quotes_the_repos_declared_deploy() {
+        let (api, _seen) = stub(vec![answer("404 Not Found", "", "{}")]);
+        let carry = at_tip("r", OLD);
+        let targets = [PrTarget { tip: Some(NEW.into()), ..target("r", "queue.local") }];
+        let declared = "on the host, install.sh builds it; ## probe $(x)";
+        let out = pr_snapshot_from(&RecordedPrs::new(), &targets, &forge_at(api), &carry, &|_, spec| (spec == format!("{NEW}:.spira/deploy.toml")).then(|| format!("after_landing = \"{declared}\"\n"))).unwrap();
+        let said = judge(&carry, &out, 1000).1;
+        assert_eq!(said.notes[0].body, format!("NOT LIVE [r] 70bf904e0: no deploy.yml on o/r\nDeclared deploy: {declared}\n"));
     }
 
     #[test_id(tmdzn8z)]
@@ -1886,13 +1822,88 @@ mod pr_snapshot_tests {
         assert!(seen.join().unwrap()[0].starts_with("get /repos/o/r/actions/workflows/deploy.yml/runs?head_sha=a"));
     }
 
+    const JOBS: &str = r#"{"total_count":3,"jobs":[{"id":11,"conclusion":"success"},{"id":12,"conclusion":"failure"},{"id":13,"conclusion":null}]}"#;
+    const ANNOTATIONS: &str = r#"[{"annotation_level":"warning","message":"node is old"},{"annotation_level":"failure","message":"apply-mcp.sh failed (exit 1)"},{"annotation_level":"notice","message":"n"},{"annotation_level":"failure","message":"Process completed with exit code 1."}]"#;
+
+    #[test_id(tqb2txi)]
+    #[test]
+    fn the_failure_lines_come_from_the_failed_jobs_annotations() {
+        let (api, seen) = stub(vec![answer("200 OK", "", JOBS), answer("200 OK", "", ANNOTATIONS)]);
+        assert_eq!(forge_at(api).failure_lines("o/r", 9), Ok(vec!["apply-mcp.sh failed (exit 1)".to_string(), "Process completed with exit code 1.".to_string()]));
+        let seen = seen.join().unwrap();
+        assert!(seen[0].starts_with("get /repos/o/r/actions/runs/9/jobs?"), "{}", seen[0]);
+        assert!(seen[1].starts_with("get /repos/o/r/check-runs/12/annotations?"), "{}", seen[1]);
+        let (api, _seen) = stub(vec![answer("200 OK", "", JOBS), answer("500 Internal Server Error", "", "{}")]);
+        assert!(forge_at(api).failure_lines("o/r", 9).is_err());
+    }
+
+    /// What `judged_run` answers over a forge that serves `jobs` and `annotations`, and the paths it asked.
+    fn judged(conclusion: &str, jobs: &str, annotations: Result<String, &str>) -> (pr_notify::Run, Vec<String>) {
+        let asked = std::cell::RefCell::new(vec![]);
+        let get = |_: &str, path: &str| {
+            asked.borrow_mut().push(path.to_string());
+            let body = if path.contains("/workflows/deploy.yml/") { // not a path: request URL path
+                format!(r#"{{"workflow_runs":[{{"id":9,"status":"completed","conclusion":"{conclusion}","html_url":"http://u"}}]}}"#)
+            } else if path.contains("/actions/runs/9/jobs?") { // not a path: request URL path
+                jobs.to_string()
+            } else {
+                annotations.clone().map_err(str::to_string)?
+            };
+            serde_json::from_str(&body).map_err(|e| e.to_string())
+        };
+        let Ok(DeployRun::Completed(run)) = judged_run(&get, "o/r", NEW) else { panic!("no completed run") };
+        (run, asked.into_inner())
+    }
+
+    #[test_id(tpep4bm)]
+    #[test]
+    fn only_a_run_that_did_not_succeed_is_read_for_failure_lines_and_they_stay_journal_sized() {
+        let (run, asked) = judged("failure", JOBS, Ok(ANNOTATIONS.into()));
+        assert_eq!((run.id, run.failed.len(), run.unread, asked.len()), (9, 2, None, 3), "{asked:?}");
+        assert!(asked[1].contains("/actions/runs/9/jobs?") && asked[2].contains("/check-runs/12/annotations?"), "{asked:?}"); // not a path: request URL path
+        let (run, _) = judged("cancelled", JOBS, Err("status code 500"));
+        assert_eq!((run.failed, run.unread.as_deref()), (vec![], Some("status code 500")));
+        assert_eq!(judged("success", JOBS, Ok(ANNOTATIONS.into())).1.len(), 1);
+        let huge = format!(r#"[{{"annotation_level":"failure","message":"{}"}},{{"annotation_level":"failure","message":"second"}}]"#, "x".repeat(100_000));
+        let (run, _) = judged("failure", JOBS, Ok(huge));
+        assert!(run.failed.iter().map(String::len).sum::<usize>() < 2 * crate::watch_topics::LINE_BYTES, "{}", run.failed.len());
+    }
+
+    #[test_id(tgjcd3a)]
+    #[test]
+    fn a_listing_that_may_be_cut_short_is_unread_and_never_no_annotation() {
+        let (run, _) = judged("failure", r#"{"total_count":101,"jobs":[]}"#, Ok("[]".into()));
+        assert!(run.unread.as_deref().is_some_and(|why| why.contains("cut short at 0 of 101")), "{run:?}");
+        let page = format!("[{}]", vec![r#"{"annotation_level":"warning","message":"w"}"#; 100].join(","));
+        let (run, _) = judged("failure", JOBS, Ok(page));
+        assert!(run.unread.as_deref().is_some_and(|why| why.contains("cut short")), "{run:?}");
+    }
+
+    #[test_id(t26pia5)]
+    #[test]
+    fn a_mapped_repo_that_did_not_resolve_keeps_its_failed_deploy_until_it_leaves_the_map() {
+        let red = pr_notify::Red { sha: OLD.into(), url: "http://u".into(), lines: vec![], at: 1 };
+        let carry = Carry { repos: BTreeMap::from([("r".to_string(), RepoCarry { deploy_red: Some(red), ..Default::default() })]), ..Default::default() };
+        let (held, _) = judge(&carry, &serde_json::to_string(&Snapshot { repos: vec![("r".into(), Default::default())] }).unwrap(), 10);
+        let pass = |mapped: &[String]| {
+            let targets = keeping_red(vec![], mapped, &held);
+            let out = snapshot_of(&RecordedPrs::new(), &targets, &Forge::default(), &held).unwrap();
+            judge(&held, &out, 20)
+        };
+        let (after, said) = pass(&["r".to_string()]);
+        assert_eq!((said.watch, &after), (None, &held));
+        let cleared = pass(&[]).1.watch.expect("a repo off the map ends its condition");
+        assert!(cleared.input.contains(r#""clear":["r"]"#), "{}", cleared.input);
+        assert_eq!(keeping_red(vec![target("r", "pr")], &["r".to_string()], &held).len(), 1);
+    }
+
     fn snapshot(out: &str) -> Snapshot {
         serde_json::from_str(out).unwrap()
     }
 
     fn tracking(n: u64) -> Carry {
         let rc = RepoCarry { prs: BTreeMap::from([(n, Tracked { status: "green".into(), title: "t".into(), ..Default::default() })]), ..Default::default() };
-        Carry { repos: BTreeMap::from([("r".to_string(), rc)]) }
+        Carry { repos: BTreeMap::from([("r".to_string(), rc)]), ..Default::default() }
     }
 
     #[test_id(th8nekc)]
@@ -1947,39 +1958,6 @@ mod pr_snapshot_tests {
         assert!(publish_pr(&dir, "bad").is_err());
     }
 
-    #[test_id(tqgb9vp)]
-    #[test]
-    fn strays_are_listed_only_on_the_tick_a_tracked_pr_leaves_the_open_set() {
-        let (api, seen) = stub(vec![]);
-        snapshot_of(&RecordedPrs::new(), &[target("r", "pr")], &forge_at(api), &Carry::default()).unwrap();
-        assert!(seen.join().unwrap().is_empty(), "a quiet tick lists no branches");
-
-        let closed = r#"{"number":12,"state":"closed","merged":false,"head":{"sha":"abc","ref":"b"}}"#;
-        let (api, seen) = stub(vec![answer("200 OK", "", closed), answer("200 OK", "", closed), answer("200 OK", "", "[]")]);
-        let out = snapshot_of(&RecordedPrs::new(), &[target("r", "pr")], &forge_at(api), &tracking(12)).unwrap();
-        let seen = seen.join().unwrap();
-        assert!(seen[2].starts_with("get /repos/o/r/branches"), "{}", seen[2]);
-        assert_eq!(snapshot(&out).repos[0].1.strays, Some(vec![]));
-    }
-
-    // covers: UC-operator-channel-38
-    #[test_id(t9ikldf)]
-    #[test]
-    fn a_push_or_hold_repo_is_never_searched_for_strays_when_a_tracked_pr_leaves() {
-        for land in ["push", "hold", "queue"] {
-            let closed = r#"{"number":12,"state":"closed","merged":false,"head":{"sha":"abc","ref":"b"}}"#;
-            let (api, seen) = stub(vec![answer("200 OK", "", closed), answer("200 OK", "", closed), answer("200 OK", "", "[]")]);
-            let addr = api.trim_start_matches("http://").to_string();
-            let out = snapshot_of(&RecordedPrs::new(), &[target("r", land)], &forge_at(api), &tracking(12)).unwrap();
-            // The stub waits for a third request: a branch listing would be it, so a probe stands in
-            // for it and is told apart by carrying no path.
-            drop(std::net::TcpStream::connect(addr));
-            let seen = seen.join().unwrap();
-            assert!(seen.iter().all(|r| !r.contains("/branches")), "{land}: {seen:?}");
-            assert_eq!(snapshot(&out).repos[0].1.strays, None, "{land}");
-        }
-    }
-
     #[test_id(tpv3fnx)]
     #[test]
     fn a_repo_whose_records_cannot_be_read_is_unobserved_and_makes_no_call() {
@@ -2022,27 +2000,6 @@ mod sweep_row_tests {
 }
 
 #[cfg(test)]
-mod last_hold_tests {
-    use super::*;
-
-    #[test_id(tefw59o)]
-    #[test]
-    fn the_newest_hold_gives_its_seq_and_the_detail_of_its_object_evidence() {
-        let h = r#"[
-          {"seq":915000,"event":"Hold","evidence":{"Hold":{"kind":"Wait","cause":"c","detail":"older"}}},
-          {"seq":916913,"event":"Hold","evidence":{"Hold":{"kind":"Ask","cause":"operator-question","detail":"4 claims ended without progress inside 180m; last: x"}}}
-        ]"#;
-        assert_eq!(last_hold(h), Some(("916913".into(), "4 claims ended without progress inside 180m; last: x".into())));
-    }
-
-    #[test_id(tq7vzhm)]
-    #[test]
-    fn a_history_with_no_hold_has_no_last_hold() {
-        assert_eq!(last_hold(r#"[{"seq":1,"event":"Claim","evidence":{}}]"#), None);
-    }
-}
-
-#[cfg(test)]
 mod publish_backlog_tests {
     use super::*;
     use runtime::ports::{ProcOutput, ProcSpec};
@@ -2061,7 +2018,7 @@ mod publish_backlog_tests {
     fn row(dir: &Path, name: &str, land: &str) -> MapRow {
         let path = dir.join(name);
         fs::create_dir_all(path.join(".git")).unwrap();
-        MapRow { name: name.into(), path: path.to_string_lossy().into(), land: land.into(), base: String::new() }
+        MapRow { name: name.into(), path: path.to_string_lossy().into(), land: land.into() }
     }
 
     fn measured(count: u64) -> Read {
@@ -2242,6 +2199,29 @@ mod bounded_store_tests {
         assert!(double.0.lock().unwrap().is_empty());
     }
 
+    #[test_id(ts3cer5)]
+    #[test]
+    fn a_throughput_store_read_that_fails_during_an_activation_names_the_store_and_the_activation() {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("throughput-store-down");
+        std::fs::write(t.path().join("map"), "").unwrap();
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        for (n, (rows, batches, cause)) in [(None, None, "waiting rows:"), (Some("[]"), None, "batches:"), (Some("[]"), Some("{}"), "batches: not a list")].into_iter().enumerate() {
+            let sock = t.path().join(format!("lc{n}.sock"));
+            let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            std::thread::spawn(move || {
+                runtime::socket::answer(&listener, &|argv| {
+                    let held = if argv.iter().any(|a| a == "--batches") { batches } else { rows };
+                    held.map(str::to_string).ok_or_else(|| runtime::RuntimeError::new("the store is restarting"))
+                })
+            });
+            let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, ..Default::default() };
+            let snap: crate::tasks::e::watch_throughput::Snapshot = serde_json::from_str(&world.throughput_snapshot(r#"{"now":1700000000,"abandon_window_s":7200}"#).unwrap()).unwrap();
+            assert!(!snap.readable && snap.why.starts_with(cause), "{cause}: {}", snap.why);
+            assert!(snap.store_down && snap.activation.is_some_and(|a| a.sha == "a".repeat(40)), "{cause}");
+        }
+    }
+
     #[test_id(t4brhmz)]
     #[test]
     fn an_observe_with_the_store_absent_past_its_bound_answers_unreadable_with_the_store_unavailable() {
@@ -2253,6 +2233,66 @@ mod bounded_store_tests {
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira" }).to_string();
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_observed(&input).unwrap()).unwrap();
         assert!(!snap.readable && snap.why.contains("store unavailable"), "{}", snap.why);
+    }
+
+    fn transitions_with_list(list: Option<&'static str>) -> crate::tasks::e::watch_transitions::Snapshot {
+        transitions_with(list, None)
+    }
+
+    fn transitions_with(list: Option<&'static str>, scheduler: Option<String>) -> crate::tasks::e::watch_transitions::Snapshot {
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("transitions-store-blocks");
+        let rel = t.path().join("releases");
+        std::fs::create_dir_all(&rel).unwrap();
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        let sock = t.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|argv| {
+                if argv.iter().any(|a| a == "dwell") {
+                    return Ok(r#"{"beads":[],"horizon":1,"last":{}}"#.to_string());
+                }
+                let held = list.filter(|_| argv.iter().any(|a| a == "SUBMITTED,CERTIFIED"));
+                held.map(str::to_string).ok_or_else(|| runtime::RuntimeError::new("the list is refused"))
+            })
+        });
+        let control_socket = t.path().join("control.sock");
+        if let Some(reply) = scheduler {
+            let control = std::os::unix::net::UnixListener::bind(&control_socket).unwrap();
+            std::thread::spawn(move || runtime::socket::answer(&control, &|_| Ok(reply.clone())));
+        }
+        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, control_socket, observe_bound: Some((std::time::Instant::now(), Duration::from_millis(600))), ..Default::default() };
+        let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira" }).to_string();
+        serde_json::from_str(&world.transitions_observed(&input).unwrap()).unwrap()
+    }
+
+    #[test_id(tj18jjp)]
+    #[test]
+    fn the_transitions_snapshot_asks_the_scheduler_when_the_owner_and_landing_tasks_observed() {
+        use crate::tasks::e::watch_transitions::TASK_OWNERS;
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let tasks: Vec<_> = TASK_OWNERS.iter().map(|(_, task)| *task).chain(["landing"]).map(|task| serde_json::json!({ "name": task, "observed_at": now_ms })).collect();
+        let snap = transitions_with(Some("[]"), Some(serde_json::json!({ "at": now_ms, "tasks": tasks }).to_string()));
+        assert!(snap.landing_quiet_s.is_some(), "{}", snap.why);
+        assert!(TASK_OWNERS.iter().all(|(edge, _)| snap.owners[*edge].beat.is_some()), "{:?}", snap.owners);
+        let silent = transitions_with(Some("[]"), None);
+        assert_eq!(silent.landing_quiet_s, None);
+        assert!(TASK_OWNERS.iter().all(|(edge, _)| silent.owners[*edge].beat.is_none()), "{:?}", silent.owners);
+    }
+
+    #[test_id(tia6jvw)]
+    #[test]
+    fn the_transitions_snapshot_carries_each_waiting_rows_first_prerequisite() {
+        let snap = transitions_with_list(Some(r#"[{"bead_id":"sp-kid","state":"SUBMITTED","blocked_by":["sp-parent"]}]"#));
+        assert!(snap.readable, "{}", snap.why);
+        assert_eq!(snap.blocked, std::collections::BTreeMap::from([("sp-kid".to_string(), "sp-parent".to_string())]));
+    }
+
+    #[test_id(taye2hv)]
+    #[test]
+    fn a_prerequisite_read_that_fails_makes_the_transitions_snapshot_blind() {
+        let snap = transitions_with_list(None);
+        assert!(!snap.readable && snap.why.contains("spira-lc list"), "{}", snap.why);
     }
 
     fn blocked_in(phase: &'static str, release: Arc<(Mutex<bool>, std::sync::Condvar)>) -> Arc<dyn Fn(&str) + Send + Sync> {
@@ -2286,6 +2326,12 @@ mod bounded_store_tests {
     #[test]
     fn a_held_read_that_blocks_past_the_bound_is_blind_naming_the_dwell_phase() {
         slow_phase_is_blind("dwell");
+    }
+
+    #[test_id(tu10i5l)]
+    #[test]
+    fn a_slow_prerequisite_read_is_blind_naming_the_blocked_phase() {
+        slow_phase_is_blind("blocked");
     }
 
     #[test_id(tnrq5te)]
@@ -2323,7 +2369,7 @@ mod bounded_store_tests {
 }
 
 /// The epoch of `hour`:00 in zone `tz`, `days_after` local days after the local day of epoch `at`.
-/// The zone conversion is the `date` program's, as in `idea-prompt`. The answer is held for the
+/// The zone conversion is the `date` program's. The answer is held for the
 /// local day `at` falls in, bounded by the epochs `date` gave for that day's start and the next's.
 pub fn cr_open_epoch(tz: &str, hour: u32, at: u64, days_after: u32) -> Result<u64, String> {
     static HELD: std::sync::OnceLock<HeldEpochs> = std::sync::OnceLock::new();
@@ -2489,24 +2535,6 @@ mod ask_mail_tests {
 
     fn world(root: &Path) -> World {
         World { mail: root.into(), lc_socket: root.join("absent.sock"), ..World::default() }
-    }
-
-    const PINNED: [&str; 4] = [
-        "NEW ASK HOLD sp-one: first | default: d1 | message-id: <m1>",
-        "NEW ASK HOLD sp-two: other | default: d3 | message-id: <m3>",
-        "NEW ASK HOLD sp-nomail: <no text recorded> | NO MAIL for the question; answer with spira-lc reply sp-nomail seq:?",
-        "NEW ASK HOLD sp-three: third | default: d4 | message-id: <m4>",
-    ];
-
-    #[test_id(tre2cna)]
-    #[test]
-    fn hold_lines_name_the_last_mail_and_a_held_ask_without_mail_gets_the_no_mail_line() {
-        let t = testkit::TempDir::new("ask-mail-lines");
-        seed(t.path());
-        let w = world(t.path());
-        let ids = ["sp-one", "sp-two", "sp-nomail", "sp-three"].map(String::from).to_vec();
-        let got: Vec<String> = w.hold_lines(ids, &World::read_mail).into_iter().map(|(_, l)| l).collect();
-        assert_eq!(got, PINNED);
     }
 
     #[test_id(tjewpgl)]
@@ -2680,5 +2708,73 @@ mod margin_deliver_tests {
         let m = &mail[0];
         assert!(m.contains("Message-ID: <margin-publish-col1-1@spira>\n") && m.contains("Subject: margin: design wiki/projects/p/designs/d.md — his pass is published\n"), "{m}");
         assert!(m.contains("His threads on version 1: 1\n") && m.contains("http://reader.test/c/col1"), "{m}");
+    }
+}
+
+#[cfg(test)]
+mod moot_facts_tests {
+    use super::*;
+
+    #[test_id(t17ap1g)]
+    #[test]
+    fn only_an_ask_with_a_finished_item_or_an_approved_page_is_moot() {
+        let wiki = testkit::TempDir::new("moot-facts");
+        let designs = wiki.path().join("wiki/projects/zed/designs");
+        fs::create_dir_all(&designs).unwrap();
+        fs::write(designs.join("yes.md"), "---\nstatus: approved\n---\nbody\n").unwrap();
+        fs::write(designs.join("no.md"), "---\nstatus: draft\n---\nstatus: approved\n").unwrap();
+        let ask = |id: &str, labels: &[&str], description: &str| serde_json::json!({"id": id, "labels": labels, "description": description});
+        let rows = [
+            ask("sp-1", &["needs-x", "work-bead:sp-w"], "why"),
+            ask("sp-2", &["work-bead:sp-r"], "why"),
+            ask("sp-3", &[], "brain: wiki/projects/zed/designs/yes.md."),
+            ask("sp-4", &[], "see (wiki/projects/zed/designs/no.md)"),
+            ask("sp-5", &[], "wiki/projects/zed/designs/gone.md"),
+        ];
+        let states = [("sp-w", "LANDED"), ("sp-r", "WORKING")].map(|(i, s)| (i.to_string(), s.to_string())).into();
+        let read = |rel: &Path| fs::read_to_string(wiki.path().join(rel)).ok();
+        let want = [("sp-1", "its item sp-w is LANDED"), ("sp-3", "its design wiki/projects/zed/designs/yes.md is status approved")];
+        assert_eq!(moot_facts(&rows, &states, &read), want.map(|(i, f)| (i.to_string(), f.to_string())));
+    }
+}
+
+#[cfg(test)]
+mod asks_snapshot_tests {
+    use super::*;
+
+    /// A world whose lifecycle socket lists two open asks and answers `list --ids` with `states`.
+    fn world(dir: &testkit::TempDir, states: Option<&'static str>) -> World {
+        let wiki = dir.path().join("brain");
+        fs::create_dir_all(wiki.join("wiki/projects/zed/designs")).unwrap();
+        fs::write(wiki.join("wiki/projects/zed/designs/yes.md"), "---\nstatus: approved\n---\n").unwrap();
+        let sock = dir.path().join(if states.is_some() { "up.sock" } else { "down.sock" });
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|argv| match (argv.first().map(String::as_str), argv.get(1).map(String::as_str), states) {
+                (Some("plan"), Some("items"), _) => Ok(r#"{"items":[{"id":"sp-1","labels":["work-bead:sp-w","work-bead:"],"description":""},{"id":"sp-3","labels":[],"description":"brain: wiki/projects/zed/designs/yes.md"}]}"#.into()),
+                (Some("list"), Some("--ids"), Some(rows)) if argv.get(2).map(String::as_str) == Some("sp-w") => Ok(rows.into()),
+                _ => Err(runtime::RuntimeError::new("the store cannot answer")),
+            })
+        });
+        World { lc_socket: sock, wiki, ask_label: "needs-x".into(), ..World::default() }
+    }
+
+    #[test_id(ttla3sp)]
+    #[test]
+    fn the_snapshot_lists_the_open_asks_and_the_facts_the_store_and_the_wiki_hold() {
+        let dir = testkit::TempDir::new("asks-snapshot");
+        let text = world(&dir, Some(r#"[{"bead_id":"sp-w","state":"DROPPED"}]"#)).asks_snapshot().unwrap();
+        let snap: asks::Snapshot = serde_json::from_str(&text).unwrap();
+        assert_eq!(snap.open.iter().collect::<Vec<_>>(), ["sp-1", "sp-3"]);
+        let want = [("sp-1", "its item sp-w is DROPPED"), ("sp-3", "its design wiki/projects/zed/designs/yes.md is status approved")];
+        assert_eq!(snap.moot, want.map(|(i, f)| (i.to_string(), f.to_string())));
+    }
+
+    #[test_id(tl2zyzm)]
+    #[test]
+    fn item_states_that_cannot_be_read_fail_the_probe() {
+        let dir = testkit::TempDir::new("asks-snapshot-down");
+        let why = world(&dir, None).asks_snapshot().expect_err("not a snapshot with no facts");
+        assert!(why.contains("list"), "{why}");
     }
 }

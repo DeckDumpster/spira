@@ -130,7 +130,7 @@ fn apply(bd: &dyn Bd, lc: &dyn Lc, mail_root: &Path, reply: &str, key: &str, don
     if para.is_empty() {
         para = format!("answered by mail <{in_reply_to}> \"{orig_subject}\" (reply body empty)");
     }
-    let tracked = matches!(orig_kind.as_str(), "question" | "decision" | "suit");
+    let tracked = tracked(&orig_kind);
 
     let mut converged = true;
     let mut abandoned: Vec<&str> = Vec::new();
@@ -201,6 +201,23 @@ pub struct Orig {
     pub subject: String,
 }
 
+impl Orig {
+    pub fn read(text: &str) -> Orig {
+        let h = |name| message::header_ci_before_blank(text, name);
+        Orig { bead: h("x-spira-bead"), kind: h("x-spira-kind"), work_bead: h("x-spira-work-bead"), subject: h("subject") }
+    }
+}
+
+/// A kind whose tracking bead a reply closes.
+pub fn tracked(kind: &str) -> bool {
+    matches!(kind, "question" | "decision" | "suit")
+}
+
+/// A revision copy carries `In-Reply-To` but answers nothing: no pass applies it.
+pub fn is_revision(text: &str) -> bool {
+    message::header_ci_before_blank(text, "x-spira-kind") == "revision"
+}
+
 /// One reply [`pass`] would apply, read from the maildir and its ledger alone: what a
 /// scheduler's observe hands its decision (the steps are the decision's, not this read's).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -230,7 +247,7 @@ pub fn pending(mail_root: &Path, state_dir: &Path, now_s: u64) -> Vec<Pending> {
                     continue;
                 }
                 let Ok(text) = fs::read_to_string(&f) else { continue };
-                if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || message::header_ci_before_blank(&text, "x-spira-kind") == "revision" {
+                if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || is_revision(&text) {
                     continue;
                 }
                 let own: String = message::header_ci_before_blank(&text, "message-id").chars().filter(|c| *c != '<' && *c != '>').collect();
@@ -243,10 +260,7 @@ pub fn pending(mail_root: &Path, state_dir: &Path, now_s: u64) -> Vec<Pending> {
                     continue;
                 }
                 let in_reply_to: String = message::header_ci_before_blank(&text, "in-reply-to").chars().filter(|c| *c != '<' && *c != '>').collect();
-                let orig = find_message_by_id(mail_root, &in_reply_to).map(|p| {
-                    let o = fs::read_to_string(p).unwrap_or_default();
-                    Orig { bead: message::header_ci_before_blank(&o, "x-spira-bead"), kind: message::header_ci_before_blank(&o, "x-spira-kind"), work_bead: message::header_ci_before_blank(&o, "x-spira-work-bead"), subject: message::header_ci_before_blank(&o, "subject") }
-                });
+                let orig = find_message_by_id(mail_root, &in_reply_to).map(|p| Orig::read(&fs::read_to_string(p).unwrap_or_default()));
                 let mut para = first_paragraph(&text);
                 if para.is_empty() {
                     para = format!("answered by mail <{in_reply_to}> \"{}\" (reply body empty)", orig.as_ref().map(|o| o.subject.as_str()).unwrap_or_default());
@@ -290,7 +304,7 @@ pub fn pass(bd: &dyn Bd, lc: &dyn Lc, db_configured: bool, mail_root: &Path, sta
                     continue;
                 }
                 let Ok(text) = fs::read_to_string(&f) else { continue };
-                if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || message::header_ci_before_blank(&text, "x-spira-kind") == "revision" {
+                if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || is_revision(&text) {
                     continue;
                 }
                 let own: String = message::header_ci_before_blank(&text, "message-id").chars().filter(|c| *c != '<' && *c != '>').collect();

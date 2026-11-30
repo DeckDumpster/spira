@@ -14,9 +14,9 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::{Reads, Task};
-use crate::watchers::{answers_observe, INBOX_APPEND};
+use crate::watchers::answers_observe;
 
-pub mod asks_ideas;
+pub mod incident_file;
 pub mod intake_filings;
 pub mod intake_gh;
 pub mod intake_gh_closeout;
@@ -61,6 +61,18 @@ pub static TASKS: &[Task] = &[
         build: |s| refuse(intake_gh_closeout::NAME, intake_gh_closeout::IntakeGhCloseout::from_settings(s)).registration(),
     },
     Task {
+        name: incident_file::NAME,
+        reads: Reads::Only(&["incidents/"]),
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: incident_file::IncidentFile::boot,
+        cadence_ms: |_| incident_file::CADENCE_MS,
+        effects: incident_file::EFFECTS,
+        runners: &[(incident_file::OBSERVE, incident_file::run_observe), (incident_file::RUN, incident_file::run_file)],
+        keys: &[incident_file::KEYS],
+        build: |s| refuse(incident_file::NAME, incident_file::IncidentFile::from_settings(s)).registration(),
+    },
+    Task {
         name: persona_ops::NAME,
         reads: Reads::None,
         plane: runtime::Plane::Work,
@@ -71,7 +83,6 @@ pub static TASKS: &[Task] = &[
         runners: &[
             (persona_ops::OBSERVE, persona_ops::run_observe),
             (persona_ops::INTAKE_INSTALL, persona_ops::run_intake_install),
-            (persona_ops::INCIDENT_DRAIN, persona_ops::run_incident_drain),
             (persona_ops::BRIEF, persona_ops::run_brief),
             (persona_ops::LEDGER, persona_ops::run_ledger),
             (persona_ops::CLEANUP, persona_ops::run_cleanup),
@@ -123,21 +134,6 @@ pub static TASKS: &[Task] = &[
         ],
         keys: &[trigger_mimir::KEYS],
         build: |s| refuse(trigger_mimir::NAME, trigger_mimir::TriggerMimir::from_settings(s)).registration(),
-    },
-    Task {
-        name: asks_ideas::NAME,
-        reads: Reads::Polled(&["lifecycle/"]),
-        plane: runtime::Plane::Work,
-        signal: &[asks_ideas::ASK],
-        boot: asks_ideas::AsksIdeas::boot,
-        cadence_ms: |s| cadence(s, asks_ideas::CADENCE_KEY),
-        effects: asks_ideas::EFFECTS,
-        runners: &[
-            (asks_ideas::OBSERVE, asks_ideas::run_observe),
-            (asks_ideas::ASK, asks_ideas::run_ask),
-        ],
-        keys: &[asks_ideas::KEYS],
-        build: |s| refuse(asks_ideas::NAME, asks_ideas::AsksIdeas::from_settings(s)).registration(),
     },
     Task {
         name: intake_filings::NAME,
@@ -194,12 +190,9 @@ pub static TASKS: &[Task] = &[
     },
 ];
 
-/// The rows of this family not yet ported, in the design's catalogue order. `inbox.append` and
-/// the `unit.*` effects both persona rows emit are served by `tasks::SHARED`.
+/// The rows of this family not yet ported, in the design's catalogue order. The `unit.*` effects
+/// both persona rows emit are served by `tasks::SHARED`.
 pub static PENDING: &[Task] = &[];
-
-/// The shared effect every family-F task that writes the Concierge inbox emits.
-pub const INBOX: &str = INBOX_APPEND;
 
 /// One legal edge of a task's state machine: in `from`, on `on`, the task moves to `to` and asks
 /// for `effects`. A task's `TRANSITIONS` is the whole table; any (state, on) pair not in it is
@@ -224,8 +217,7 @@ pub struct Bead {
     pub repo: Option<String>,
 }
 
-/// A stateless trigger's decision over one snapshot: skip with a reason (a wide-event field,
-/// never an inbox line), or file one bead.
+/// A stateless trigger's decision over one snapshot: skip with a reason (a wide-event field), or file one bead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decision {
     Skip(String),
@@ -312,15 +304,15 @@ mod tests {
     #[test]
     fn the_helpers_read_the_settings_they_are_given_not_the_process_config() {
         let mut s = crate::settings::fixture();
-        s.task_config.insert(super::super::asks_ideas::CADENCE_KEY.into(), "42".into());
-        assert_eq!(super::super::cadence(&s, super::super::asks_ideas::CADENCE_KEY), 42_000);
-        assert_eq!(super::super::asks_ideas::AsksIdeas::from_settings(&s).map(|t| t.interval_ms), Ok(42_000), "the row pins what the settings hold");
+        s.task_config.insert(super::super::intake_filings::CADENCE_KEY.into(), "42".into());
+        assert_eq!(super::super::cadence(&s, super::super::intake_filings::CADENCE_KEY), 42_000);
+        assert_eq!(super::super::intake_filings::IntakeFilings::from_settings(&s).map(|t| t.interval_ms), Ok(42_000), "the row pins what the settings hold");
         for row in super::super::TASKS.iter().chain(super::super::super::g::TASKS) {
             let _ = (row.build)(&s);
             let _ = (row.cadence_ms)(&s);
         }
         assert!(super::super::pinned(&s, &["SPIRA_PLANTED_NOT_A_KEY"]).is_err(), "a key the settings lack refuses");
-        s.task_config.insert(super::super::asks_ideas::CADENCE_KEY.into(), "0".into());
-        assert!(super::super::cadence_ms(&s, super::super::asks_ideas::CADENCE_KEY).is_err());
+        s.task_config.insert(super::super::intake_filings::CADENCE_KEY.into(), "0".into());
+        assert!(super::super::cadence_ms(&s, super::super::intake_filings::CADENCE_KEY).is_err());
     }
 }

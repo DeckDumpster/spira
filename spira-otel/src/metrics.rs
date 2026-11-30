@@ -60,7 +60,7 @@ impl MetricsSink {
 
     pub fn try_push(&self, points: &[Point], labels: &[(&str, &str)]) -> std::io::Result<()> {
         let Some(addr) = &self.endpoint else { return Ok(()) };
-        post(addr, &self.encode(points, labels, SystemTime::now()).encode_to_vec(), self.deadline)
+        post(addr, PATH, &self.encode(points, labels, SystemTime::now()).encode_to_vec(), self.deadline)
     }
 
     pub fn encode(&self, points: &[Point], labels: &[(&str, &str)], now: SystemTime) -> ExportMetricsServiceRequest {
@@ -106,7 +106,7 @@ impl MetricsSink {
     /// A failure is returned, for a caller whose record has no other copy.
     pub fn try_push_series(&self, series: &[Series]) -> std::io::Result<()> {
         let Some(addr) = &self.endpoint else { return Err(std::io::Error::other("metrics endpoint is not configured")) };
-        post(addr, &self.encode_series(series).encode_to_vec(), self.deadline)
+        post(addr, PATH, &self.encode_series(series).encode_to_vec(), self.deadline)
     }
 
     pub fn encode_series(&self, series: &[Series]) -> ExportMetricsServiceRequest {
@@ -171,13 +171,14 @@ fn kv(k: &str, v: &str) -> KeyValue {
     KeyValue { key: k.into(), value: Some(AnyValue { value: Some(Value::StringValue(v.into())) }) }
 }
 
-fn post(addr: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
+/// One protobuf POST to `path`, every phase within `deadline`, never retried.
+pub(crate) fn post(addr: &str, path: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
     let end = Instant::now() + deadline;
     let left = || end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"));
     let target = addr.to_socket_addrs()?.next().ok_or_else(|| std::io::Error::other("no address"))?;
     let mut s = TcpStream::connect_timeout(&target, left()?)?;
     s.set_write_timeout(Some(left()?))?;
-    let head = format!("POST {PATH} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let head = format!("POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     s.write_all(head.as_bytes())?;
     s.write_all(body)?;
     s.set_read_timeout(Some(left()?))?;
@@ -281,6 +282,42 @@ pub mod run {
         (addr, h)
     }
 
+    /// A one-shot sink that serves until [`SettledSink::settle`]: a push made before that is
+    /// answered however long the caller's run took, and a run that made none yields `None`.
+    pub fn fixture_sink_settled() -> (String, SettledSink) {
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (l, addr) = loopback();
+        let settled = std::sync::Arc::new(AtomicBool::new(false));
+        let done = settled.clone();
+        let handle = std::thread::spawn(move || loop {
+            // Read before polling: a push completes only once answered, so after settle nothing is pending.
+            let last = done.load(Ordering::SeqCst);
+            let mut fd = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd, and `l` keeps its descriptor open across the call.
+            match unsafe { libc::poll(&mut fd, 1, 50) } {
+                0 if last => return None,
+                0 => {}
+                n if n > 0 => return Some(answer_one(l.accept().unwrap().0)),
+                _ => assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::Interrupted, "poll failed"),
+            }
+        });
+        (addr, SettledSink { settled, handle })
+    }
+
+    pub struct SettledSink {
+        settled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: std::thread::JoinHandle<Option<String>>,
+    }
+
+    impl SettledSink {
+        /// Call once the run that would push has returned: the request it made, if any.
+        pub fn settle(self) -> Option<String> {
+            self.settled.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.handle.join().unwrap()
+        }
+    }
+
     fn loopback() -> (std::net::TcpListener, String) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
@@ -293,6 +330,9 @@ pub mod run {
         let mut chunk = [0u8; 4096];
         loop {
             let n = c.read(&mut chunk).unwrap();
+            if n == 0 {
+                return String::from_utf8_lossy(&buf).into_owned();
+            }
             buf.extend_from_slice(&chunk[..n]);
             let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
             let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
@@ -330,6 +370,28 @@ pub mod run {
             assert_eq!(operation_label(Some("--weird"), &["a", "b"]), "unknown");
             assert_eq!(operation_label(Some("b"), &["a", "b"]), "b");
             assert_eq!(operation_label(None, &["a"]), "unknown");
+        }
+
+        #[test_id(tyobx53)]
+        #[test]
+        fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
+            let (addr, sink) = fixture_sink_settled();
+            metered_code(|| Some(addr), "c", "o", || 0);
+            assert!(sink.settle().is_some_and(|b| b.contains("spira_component_invocations")));
+
+            let (_addr, sink) = fixture_sink_settled();
+            assert_eq!(sink.settle(), None);
+        }
+
+        #[test_id(tmow409)]
+        #[test]
+        fn a_push_abandoned_before_its_request_settles_instead_of_hanging() {
+            let (addr, sink) = fixture_sink_settled();
+            drop(std::net::TcpStream::connect(&addr).unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(sink.settle()).unwrap());
+            let got = rx.recv_timeout(Duration::from_secs(10)).expect("the sink hung on a connection closed before its request");
+            assert!(got.is_some_and(|b| b.is_empty()));
         }
     }
 }

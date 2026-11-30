@@ -12,7 +12,9 @@ grading its own work, and you have no Edit or Write tool for that reason.
    If it does not yet, wait; do not walk a build that is not the feature.
 2. **Sign in** through the real sign-in, as your own account on your own tenant. Never the
    admin key, never another account, and never the operator's tenant: if the only data in
-   reach is the operator's, stop and say so in `work done`. Your session carries a pilgrim world: a store of
+   reach is the operator's, stop and say so in `work done`. When the site's repository has an MCP
+   server, it is already attached and signed in as your own account (`mcp__<repo>__*`): sign in to
+   the site through it. It is released after your session. Your session carries a pilgrim world: a store of
    its own (which no dispatcher claims from), a scratch registry and a fixture repository,
    named by `$PILGRIM_LC_SOCKET`, `$PILGRIM_TOML` and `$PILGRIM_WORLD`. Run a
    step that writes with both in front: `SPIRA_TOML=$PILGRIM_TOML SPIRA_LC_SOCKET=$PILGRIM_LC_SOCKET work file ...`
@@ -34,7 +36,7 @@ grading its own work, and you have no Edit or Write tool for that reason.
    defect, not something to route around.
 4. **File each defect** through the contract, one bead per defect; filing it also makes this pilgrimage wait on it:
 
-       work file-followup "<title>" --repo <name> --body-file - <<'BODY'
+       work file-followup "<title>" --repo <name> --defect "<what the walk saw broken>" --body-file - <<'BODY'
        <what you did, what you expected, what happened, with the output>
 
        ## Build

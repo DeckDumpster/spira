@@ -24,6 +24,7 @@ pub mod status;
 pub mod store;
 pub mod tasks;
 pub mod unpublished;
+pub mod watch_topics;
 pub mod watchers;
 pub mod wiki_git;
 pub mod world;
@@ -119,6 +120,7 @@ fn boot_retry(s: &Settings, bound: Duration) -> runtime::engine::BootRetry {
 
 /// `bound` is how long the journal may stay unanswered before the open gives up.
 pub fn open_engine(s: &Settings, journal: Arc<dyn Journal>, clock: Arc<dyn runtime::ports::Clock>, marker: Arc<dyn Marker>, sink: Arc<dyn WideSink>, extra: Vec<Registration>, bound: Duration) -> runtime::Result<Engine> {
+    remove_pulse_files(&s.run_dir);
     let mut regs = registrations(s);
     regs.extend(extra);
     let mut engine = Engine::open_with(journal, clock, regs, 0, boot_retry(s, bound))?;
@@ -182,6 +184,9 @@ impl Journal for Overheard {
     fn poisoned(&self, stream: &runtime::StreamKey) -> runtime::Result<Option<runtime::journal::Poison>> {
         self.inner.poisoned(stream)
     }
+    fn poisoned_all(&self) -> runtime::Result<Vec<runtime::journal::Poison>> {
+        self.inner.poisoned_all()
+    }
     fn shipped(&self) -> Option<spira_otel::vlogs::ShipCounts> {
         self.inner.shipped()
     }
@@ -189,6 +194,16 @@ impl Journal for Overheard {
 
 /// The installed store views, the table of the revision applied to them, and the store's socket.
 pub type StoreViews = (Arc<store_view::Projection>, Arc<store::ChangeTable>, std::path::PathBuf);
+
+/// Removes the per-task pulse files an older release left; nothing writes them now.
+fn remove_pulse_files(run_dir: &std::path::Path) {
+    let dir = run_dir.join("task-ticked");
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("{}", stamped(&format!("spira-runtime: cannot remove {}: {e}", dir.display())));
+        }
+    }
+}
 
 /// Everything that must finish before the dispatch loop can start. The journal is asked for at
 /// most half of `deadline`, so a store that cannot tell is reported here with time left to print it.
@@ -218,7 +233,7 @@ pub struct Effects {
     pub reconciler: Option<watchers::reconciler::Reconciler>,
     pub landrefs: Arc<reconcile_host::Landrefs>,
     /// What the reconciler has asked git, by the shas that decided the answer.
-    pub memo: Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
     /// The programs the reconciler launches and the bus it reads, when not the installed ones.
     pub seams: Option<reconciler::Seams>,
     pub bus: Option<String>,
@@ -233,15 +248,27 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: wiki_git::Held,
+    /// sweep.export_beads' render, from its probe to its write.
+    pub export_render: tasks::c::sweep_export_beads::ExportRender,
     /// pr-notify's publisher, built at its first use; `None` when the configuration names no
     /// broker.
     pub pr_topics: OnceLock<Option<pr_topics::PrTopics>>,
+    /// The watch rows' publisher, built at its first use; `None` when the configuration names
+    /// no broker.
+    pub watch_topics: OnceLock<Option<watch_topics::WatchTopics>>,
+    /// heimdall's `alarm/<key>` publisher, built at its first use, as `pr_topics` is.
+    pub heimdall_alarms: OnceLock<Option<heimdall::alarm::Announcer>>,
+    /// The broker heimdall checks each pass: the configured one.
+    pub broker: heimdall::broker::Bus,
+    /// The sentinel's tower checks' memory from pass to pass.
+    pub tower: sentinel::tower::Carry,
 }
 
-/// The mail environment operator notes are sent under: no bd (a note needs no tracking bead, and an empty db keeps the mailer from launching one), and the repeat guard overridden because consecutive merges normalise to one subject.
+/// The mail environment operator alerts are sent under: no bd (an alert needs no tracking bead, and an empty db keeps the mailer from launching one), the operator override pr-notify's alerts are admitted by, and the repeat guard overridden because consecutive merges normalise to one subject.
 pub fn operator_mail(mut env: mail::env::Env) -> mail::env::Env {
     env.db.clear();
     env.repeat_considered = Some("pr-notify deduplicates by merge sha; subjects differ only in PR number and sha".into());
+    env.operator_considered = Some("pr-notify reports a deploy that failed or never went live".into());
     env
 }
 
@@ -265,6 +292,20 @@ impl Effects {
         self.pr_topics.get_or_init(build).as_ref()
     }
 
+    /// Puts `alarm/<key>` on the broker, answering the keys whose clear it took.
+    pub(crate) fn heimdall_alarms(&self, input: &str) -> Result<String, String> {
+        let alarms: heimdall::alarm::Alarms = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let build = || spira_pub::Publisher::new("heimdall").inspect_err(|e| eprintln!("heimdall alarm topics: {e}")).ok().map(heimdall::alarm::Announcer::new);
+        let cleared = match self.heimdall_alarms.get_or_init(build) {
+            Some(announcer) => announcer.deliver(&alarms),
+            None => {
+                eprintln!("heimdall alarm topics: not published: there is no publisher");
+                Vec::new()
+            }
+        };
+        serde_json::to_string(&cleared).map_err(|e| e.to_string())
+    }
+
     fn pr_observe(&self, input: &str) -> Result<String, String> {
         if let Some(topics) = self.pr_topics() {
             topics.track(input);
@@ -276,12 +317,31 @@ impl Effects {
         self.pr_topics().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
     }
 
+    fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {
+        let build = || spira_pub::Publisher::new("spira-runtime").inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
+        self.watch_topics.get_or_init(build).as_ref()
+    }
+
+    /// What a watch row's observe was asked with: nothing to say builds no publisher.
+    pub(crate) fn watch_track(&self, input: &str) {
+        if !watch_topics::carries(input) {
+            return;
+        }
+        if let Some(topics) = self.watch_topics() {
+            topics.track(input);
+        }
+    }
+
+    pub(crate) fn watch_publish(&self, input: &str) -> Result<String, String> {
+        self.watch_topics().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
+    }
+
     fn operator_note(&self, input: &str) -> Result<String, String> {
         let env = self.mail.as_deref().ok_or("no mail environment configured")?;
         let note: watchers::pr_notify::Note = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let args = mail::cmds::SendArgs { mailbox: "operator", from: Some("PR Notify <pr-notify@spira>"), subject: &note.subject, kind: "note", default: "", class: "", bead: "", urgent: false, digest: true, dry_run: false, requested_by: "" };
+        let args = mail::cmds::SendArgs { mailbox: "operator", from: Some("PR Notify <pr-notify@spira>"), subject: &note.subject, kind: "alert", default: "", class: "", bead: "", urgent: false, digest: true, dry_run: false, requested_by: "" };
         let bd = mail::bead::BdCli { conn_retries: 1 };
-        mail::cmds::send(&bd, env, &args, format!("## Note\n{}\n", note.body)).map(|o| o.delivered_path.display().to_string()).inspect_err(|_| eprintln!("pr-notify: operator mail failed for: {}", note.subject))
+        mail::cmds::send(&bd, env, &args, format!("## Alert\n{}\n", note.body)).map(|o| o.delivered_path.display().to_string()).inspect_err(|_| eprintln!("pr-notify: operator mail failed for: {}", note.subject))
     }
 }
 
@@ -293,9 +353,6 @@ impl Drop for Passing<'_> {
         self.0.store(false, Ordering::SeqCst);
     }
 }
-
-/// Entries older than this are dropped from the effect ledger.
-const LEDGER_KEEP_SECS: u64 = 86_400;
 
 impl Effects {
     /// One structural pass: the reads, in this process, as a serialised `Observation`.
@@ -327,22 +384,18 @@ impl Effects {
         serde_json::to_string(&observation).map_err(|e| e.to_string())
     }
 
-    /// Runs `act` once per effect key: a restart re-issues an effect that has no outcome, and a
-    /// remedy or a mail must not go twice for it.
+    /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
+    /// remedy or a mail must not go twice for it. The act does not run unless the store says it has not.
     fn once(&self, key: &str, act: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
-        let dir = self.world.run_dir.join("reconciler-effects.d");
-        let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-        if dir.join(&safe).exists() {
-            return Ok(format!("effect {key} already ran"));
+        let lc = spira_store::lc_call::LcClient::socket(&self.world.lc_socket);
+        match lc.answer(&["journal", "has-done", key]).map_err(|e| format!("effect {key}: cannot tell whether it already ran: {e}"))?.trim() {
+            "true" => return Ok(format!("effect {key} already ran")),
+            "false" => {}
+            other => return Err(format!("effect {key}: cannot tell whether it already ran: the store answered {other:?}")),
         }
         let out = act()?;
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join(&safe), "");
-        let old = std::time::SystemTime::now() - Duration::from_secs(LEDGER_KEEP_SECS);
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) {
-                let _ = std::fs::remove_file(e.path());
-            }
+        if let Err(e) = lc.answer(&["journal", "done", key]) {
+            eprintln!("spira-runtime: effect {key} ran, but the store did not record it: {e}");
         }
         Ok(out)
     }
@@ -374,20 +427,22 @@ impl Effects {
 
     fn reconcile_remedy(&self, key: &str, input: &str) -> Result<String, String> {
         let job: watchers::reconciler::RemedyJob = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        self.once(key, || {
-            let mut all_ok = true;
-            for (program, args) in &job.steps {
-                if let Err(e) = reconciler::run_remedy_step(program, &args.iter().map(String::as_str).collect::<Vec<_>>()) {
-                    self.log_line(&e);
-                    all_ok = false;
-                }
+        self.once(key, || Ok(self.remedy_steps(&job, reconciler::run_remedy_step)))
+    }
+
+    fn remedy_steps(&self, job: &watchers::reconciler::RemedyJob, step: impl Fn(&str, &[&str]) -> Result<(), String>) -> String {
+        let mut all_ok = true;
+        for (program, args) in &job.steps {
+            if let Err(e) = step(program, &args.iter().map(String::as_str).collect::<Vec<_>>()) {
+                self.log_line(&e);
+                all_ok = false;
             }
-            if let Some(note) = &job.note {
-                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                queue::ops::landing_log(&self.world.run_dir, &format!("QUEUE STRANDED_RERUN {at} {note} ok={all_ok}"));
-            }
-            Ok(format!("{}: {} step(s)", job.key, job.steps.len()))
-        })
+        }
+        if let Some(note) = &job.note {
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            queue::ops::landing_log(&self.world.run_dir, &format!("QUEUE STRANDED_RERUN {at} {note} ok={all_ok}"));
+        }
+        format!("{}: {} step(s)", job.key, job.steps.len())
     }
 
     fn reconcile_mail(&self, key: &str, input: &str) -> Result<String, String> {
@@ -419,44 +474,41 @@ impl Effects {
     }
 }
 
-/// An observe that answered is a tick; one that failed is not, so a task whose observe errors
-/// every time goes quiet to whoever reads the stamp.
-fn stamp_answered_probe(run_dir: &std::path::Path, effect: &str, answered: &Result<String, String>) {
-    if let (Ok(_), Some(task)) = (answered, spira_config::ticked::task_of_probe(effect)) {
-        spira_config::ticked::stamp(run_dir, task);
-    }
-}
-
 #[cfg(test)]
 mod remedy_note_tests {
     use super::*;
 
-    fn landing_log_after(program: &str) -> String {
+    fn effects_in(dir: &testkit::TempDir) -> Effects {
+        Effects { world: world::World { run_dir: dir.path().to_path_buf(), ..Default::default() }, ..Default::default() }
+    }
+
+    fn landing_log_after(step: impl Fn(&str, &[&str]) -> Result<(), String>) -> String {
         let dir = testkit::TempDir::new("remedy-note");
-        let fx = Effects { world: world::World { run_dir: dir.path().to_path_buf(), ..Default::default() }, ..Default::default() };
-        let job = watchers::reconciler::RemedyJob { key: "k".into(), steps: vec![(program.into(), vec![])], note: Some(r#"repo=r run=7 job="a b" label=ci-7-1 queued=400s runner=none"#.into()) };
-        fx.reconcile_remedy("k", &serde_json::to_string(&job).unwrap()).unwrap();
+        let job = watchers::reconciler::RemedyJob { key: "k".into(), steps: vec![("remedy".into(), vec![])], note: Some(r#"repo=r run=7 job="a b" label=ci-7-1 queued=400s runner=none"#.into()) };
+        effects_in(&dir).remedy_steps(&job, step);
         std::fs::read_to_string(dir.path().join("landing.log")).unwrap()
     }
 
     #[test_id(tnr0c01)]
     #[test]
     fn a_noted_remedy_leaves_its_landing_log_line_with_the_outcome_of_its_step() {
-        for (program, ok) in [("true", true), ("false", false)] {
-            let log = landing_log_after(program);
-            let line = log.trim_end();
-            assert!(line.starts_with("QUEUE STRANDED_RERUN "), "{line}");
-            assert!(line.ends_with(&format!(r#"repo=r run=7 job="a b" label=ci-7-1 queued=400s runner=none ok={ok}"#)), "{line}");
-        }
+        let ((), started) = spira_config::bounded::counting(|| {
+            for ok in [true, false] {
+                let log = landing_log_after(|p, a| if ok { Ok(()) } else { Err(reconciler::remedy_step_failed(p, a, "exit 1")) });
+                let line = log.trim_end();
+                assert!(line.starts_with("QUEUE STRANDED_RERUN "), "{line}");
+                assert!(line.ends_with(&format!(r#"repo=r run=7 job="a b" label=ci-7-1 queued=400s runner=none ok={ok}"#)), "{line}");
+            }
+        });
+        assert!(started.is_empty(), "programs started: {started:?}");
     }
 
     #[test_id(tqx3gs8)]
     #[test]
     fn a_failing_remedy_step_is_logged_with_its_program_and_args() {
         let dir = testkit::TempDir::new("remedy-step-log");
-        let fx = Effects { world: world::World { run_dir: dir.path().to_path_buf(), ..Default::default() }, ..Default::default() };
         let job = watchers::reconciler::RemedyJob { key: "k".into(), steps: vec![("false".into(), vec!["a".into(), "--wait-cancel".into(), "1".into()])], note: Some("repo=r run=7".into()) };
-        fx.reconcile_remedy("k", &serde_json::to_string(&job).unwrap()).unwrap();
+        effects_in(&dir).remedy_steps(&job, |p, a| Err(reconciler::remedy_step_failed(p, a, "exit 1")));
         let log = std::fs::read_to_string(dir.path().join("reconciler.log")).unwrap();
         assert!(log.contains("remedy step false a --wait-cancel 1 failed: exit 1"), "{log}");
         let landing = std::fs::read_to_string(dir.path().join("landing.log")).unwrap();
@@ -465,20 +517,48 @@ mod remedy_note_tests {
 }
 
 #[cfg(test)]
-mod probe_stamp_tests {
-    use super::stamp_answered_probe;
+mod operator_note_tests {
+    use super::*;
 
-    #[test_id(t1oc6ke)]
+    // covers: UC-operator-channel-38
+    #[test_id(t0f7q3u)]
     #[test]
-    fn an_observe_that_answers_stamps_its_task_and_one_that_errs_or_is_no_probe_does_not() {
-        let run = testkit::TempDir::new("probe-stamp");
-        stamp_answered_probe(&run, "batcher.local.observe", &Err("store down".into()));
-        stamp_answered_probe(&run, "batcher.local.land", &Ok("{}".into()));
-        assert_eq!(spira_config::ticked::quiet_secs(&run, "batcher.local"), None);
-        for task in ["batcher.local", "gate.worker"] {
-            stamp_answered_probe(&run, &format!("{task}.observe"), &Ok("{}".into()));
-            assert!(spira_config::ticked::path(&run, task).exists(), "{task}");
-        }
+    fn a_pr_notify_note_passes_the_lint_and_reaches_the_operator_as_a_digest_alert() {
+        let tmp = testkit::TempDir::new("operator-note");
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        let base = mail::env::Env {
+            mail_root: root.join("mail"),
+            kinds_dir: testkit::manifest_dir().join("../spira/mail/kinds"),
+            index_file: root.join("index"),
+            mute: false,
+            loom_budget_ms: 1000,
+            repeat_window_s: 0,
+            tidy_fresh_s: 0,
+            id_prefix: "sp".into(),
+            ask_label: String::new(),
+            db: String::new(),
+            bd_conn_retries: 1,
+            operator_actor: "operator".into(),
+            run_dir: root.join("run"),
+            home: root.clone(),
+            mail_from: None,
+            lint_considered: None,
+            repeat_considered: None,
+            operator_considered: None,
+            statute_guards: String::new(),
+            statute_considered: None,
+            allow_blocking: false,
+            bead_id: None,
+            lock_timeout_ms: 1000,
+            condition: None,
+        };
+        let effects = Effects { mail: Some(Arc::new(operator_mail(base))), ..Effects::default() };
+        let note = watchers::pr_notify::Note { subject: "NOT LIVE [r] 012345678".into(), body: "NOT LIVE [r] 012345678: no deploy.yml on o/r\n".into() };
+        let path = effects.operator_note(&serde_json::to_string(&note).unwrap()).unwrap();
+        assert!(std::path::Path::new(&path).starts_with(root.join("mail/operator")), "{path}");
+        let sent = std::fs::read_to_string(path).unwrap();
+        assert!(sent.contains("\nX-Spira-Kind: alert\n") && sent.contains("\nX-Spira-Digest: yes\n") && sent.contains("\n## Alert\n"), "{sent}");
     }
 }
 
@@ -492,12 +572,10 @@ fn routes() -> &'static std::collections::BTreeMap<&'static str, Runner> {
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
-        let answered = match routes().get(spec.name.as_str()) {
+        match routes().get(spec.name.as_str()) {
             Some(runner) => runner(self, key, spec),
             None => Err(format!("no runner for effect {}", spec.name)),
-        };
-        stamp_answered_probe(&self.world.run_dir, &spec.name, &answered);
-        answered
+        }
     }
 
     fn run_for_task(&self, task: &str, key: &str, spec: &EffectSpec) -> Result<String, String> {
@@ -546,6 +624,9 @@ mod own_unit_tests {
         }
         fn poisoned(&self, _: &runtime::StreamKey) -> runtime::Result<Option<runtime::journal::Poison>> {
             Ok(None)
+        }
+        fn poisoned_all(&self) -> runtime::Result<Vec<runtime::journal::Poison>> {
+            Ok(vec![])
         }
     }
 
@@ -613,5 +694,108 @@ mod own_unit_tests {
     #[test]
     fn skip_list_holds_the_installed_runtime_service_name() {
         assert_eq!(super::super::own_skip_units("prod"), vec!["spira-runtime-prod.service".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod once_tests {
+    use super::*;
+    use spira_lc::effect_ledger;
+    use spira_lc::keys;
+    use state_store::{Config, Contract, MemBackend, Object, Ports, Request, Txn};
+    use std::cell::Cell;
+
+    /// The store's `journal done|has-done` over an in-process store, behind the socket the real
+    /// client dials. `refuse` names an op it answers "cannot tell".
+    struct Store {
+        dir: testkit::TempDir,
+        raw: Contract<MemBackend>,
+    }
+
+    fn store(refuse: &'static str) -> Store {
+        let dir = testkit::TempDir::new("once-lc");
+        let backend = MemBackend::new();
+        let open = |b: MemBackend| Contract::open(b, Ports::virtual_clock(&runtime::ports::VirtualClock::new(1_000)), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let (served, raw) = (open(backend.clone()), open(backend));
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("sock")).unwrap();
+        std::thread::spawn(move || {
+            let n = std::sync::atomic::AtomicU64::new(0);
+            runtime::socket::answer(&listener, &|argv| {
+                let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+                match argv.as_slice() {
+                    ["journal", op, _] if *op == refuse => Err(runtime::RuntimeError::cannot_tell("cannot tell: deadline")),
+                    ["journal", "done", id] => {
+                        let request = Request::new(&format!("done-{}", n.fetch_add(1, Ordering::SeqCst)), "test", "journal-done");
+                        Ok(effect_ledger::done(&served, id, &request).unwrap().to_string())
+                    }
+                    ["journal", "has-done", id] => Ok(effect_ledger::has_done(&served, id).unwrap().to_string()),
+                    other => Err(runtime::RuntimeError::refused(format!("not served: {other:?}"))),
+                }
+            })
+        });
+        Store { dir, raw }
+    }
+
+    impl Store {
+        fn effects(&self) -> Effects {
+            let run_dir = self.dir.join("run");
+            std::fs::create_dir_all(&run_dir).unwrap();
+            Effects { world: world::World { run_dir, lc_socket: self.dir.join("sock"), ..Default::default() }, ..Default::default() }
+        }
+
+        fn write(&self, id: &str, txn: Txn) {
+            assert!(self.raw.txn(&txn, &Request::new(id, "test", "raw")).unwrap().succeeded);
+        }
+
+        fn open_effect(&self, id: &str) {
+            self.write("open", Txn::new().put(&keys::runtime(effect_ledger::OPEN_EFFECT, &[id]), Object::new(serde_json::json!({}))));
+        }
+
+        /// What the resolving turn does to the two keys the ledger reads.
+        fn resolve(&self, id: &str) {
+            self.write("resolve", Txn::new().delete(&keys::runtime(effect_ledger::OPEN_EFFECT, &[id])).delete(&keys::runtime(effect_ledger::DONE, &[id])));
+        }
+    }
+
+    fn run_once(e: &Effects, ran: &Cell<u32>) -> Result<String, String> {
+        e.once("r1", || {
+            ran.set(ran.get() + 1);
+            Ok("did it".into())
+        })
+    }
+
+    #[test_id(tktgwoa)]
+    #[test]
+    fn an_act_runs_once_though_the_run_directory_is_lost() {
+        let (store, ran) = (store(""), Cell::new(0));
+        store.open_effect("r1");
+        let e = store.effects();
+        assert_eq!(run_once(&e, &ran), Ok("did it".into()));
+        std::fs::remove_dir_all(&e.world.run_dir).unwrap();
+        assert_eq!(run_once(&store.effects(), &ran), Ok("effect r1 already ran".into()));
+        assert_eq!(ran.get(), 1);
+        store.resolve("r1");
+        let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket);
+        assert_eq!(lc.answer(&["journal", "done", "r1"]).unwrap(), "false");
+        assert!(!effect_ledger::has_done(&store.raw, "r1").unwrap(), "a mark written after the resolve would never be deleted");
+    }
+
+    #[test_id(t2o1w2j)]
+    #[test]
+    fn an_act_does_not_run_while_the_store_cannot_say_whether_it_already_did() {
+        let (store, ran) = (store("has-done"), Cell::new(0));
+        store.open_effect("r1");
+        let err = run_once(&store.effects(), &ran).unwrap_err();
+        assert!(err.contains("cannot tell"), "{err}");
+        assert_eq!(ran.get(), 0);
+    }
+
+    #[test_id(tttdf3t)]
+    #[test]
+    fn an_act_that_ran_keeps_its_answer_when_the_store_cannot_record_it() {
+        let (store, ran) = (store("done"), Cell::new(0));
+        store.open_effect("r1");
+        assert_eq!(run_once(&store.effects(), &ran), Ok("did it".into()));
+        assert_eq!(ran.get(), 1);
     }
 }

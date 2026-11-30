@@ -1,10 +1,10 @@
-//! Orchestration: the dedupe scan, filing a new bead or bumping a recurrence, the Fenrir
-//! escalation and the undeclared-repo ask. Pure decision-making lives in `decide.rs`; this
+//! Orchestration: the dedupe scan, filing a new bead or bumping a recurrence, and the Fenrir
+//! escalation. Pure decision-making lives in `decide.rs`; this
 //! module only sequences calls to the `Bd`/`Mailer`/`Clock` ports and never contains a
 //! judgement call `decide.rs` could have made instead — table-driven parity against the
 //! bash is easiest when every "should this fire" answer has exactly one place it is typed.
 
-use crate::decide::{self, DedupHit, Scope};
+use crate::decide::{self, DedupHit, Lane, Scope};
 use crate::ports::{self, Bd, Clock, Mailer};
 
 #[derive(Clone, Copy)]
@@ -20,6 +20,8 @@ pub struct FileConfig<'a> {
     pub dedup_lookback_days: i64,
     pub repo_declared: Option<&'a str>,
     pub delivers_pref: Option<&'a str>,
+    /// The full label set of a plan filing; `None` when the plan label is not configured.
+    pub plan_labels: Option<&'a str>,
     pub sop_ledger: &'a str,
     pub spira_run: &'a str,
     pub home_repo: &'a str,
@@ -33,16 +35,15 @@ pub struct FileConfig<'a> {
 #[derive(Debug)]
 pub enum FileOutcome {
     Filed(String),
-    /// The database could not be reached; the caller must keep the spool entry.
-    Unreachable,
+    /// A store read or `bd create` failed, so the filing could not finish; the string says
+    /// why. The caller holds the event on its row.
+    Unread(String),
     /// The database was reachable but the `bd create` guards refused the filing outright
-    /// (a schema-delete text) — also kept spooled, since
-    /// retrying an unreachable-looking failure is safer than silently dropping the event,
-    /// and the guard message is on the log for a human to fix the caller.
+    /// (a schema-delete text) — also held on the row, since keeping the event is safer than
+    /// silently dropping it, and the guard message is there for a human to fix the caller.
     Refused,
     /// `bd create` refused the filing because the repo's admitted lanes leave out `incident`.
-    /// Holds the refusal's first line, which names the repo; the caller surfaces it with the
-    /// spool path rather than leaving the entry silently spooled.
+    /// Holds the refusal's first line, which names the repo.
     LaneRefused(String),
     /// The event was activation skew on a key the running release retired: logged, nothing filed.
     Skew,
@@ -74,38 +75,40 @@ pub fn epoch_to_date(epoch: i64) -> String {
 }
 
 /// `_dedup_incident`: the four-pass scan (open label-keyed, open fallback, closed
-/// label-keyed, closed fallback). `None` means "no existing incident, and the database
-/// answered" (a real "nothing found"); `Some(Err(()))` means the database could not be
-/// reached at all — the two are distinguished by a final reachability probe, exactly as
-/// the bash does, because an empty dedup scan and an unreachable store print identically
-/// from `bd list`'s own `2>/dev/null`.
-fn dedup_incident(bd: &dyn Bd, db: &str, reference: &str, lookback_days: i64, now: i64) -> Result<Option<DedupHit>, ()> {
+/// label-keyed, closed fallback). `Ok(None)` is "no existing incident, and the store
+/// answered"; `Err` says why that could not be told. The fallbacks read by `external_ref`:
+/// an unnarrowed handed-on read outgrows the store's deadline.
+fn dedup_incident(bd: &dyn Bd, db: &str, reference: &str, lookback_days: i64, now: i64) -> Result<Option<DedupHit>, String> {
     let ref_label = format!("ref:{}", decide::ref_hash(reference));
     let since = since_date(now, lookback_days);
     // Open/closed is each bead's lifecycle row (sp-jgjvh: incident beads are work beads);
     // the closed lookback keeps bd's `closed_at` as content. A pass that could not read —
-    // bd or the machine — is not "nothing found": the event stays spooled.
+    // bd or the machine — is not "nothing found": the event stays on its row.
     let passes: [(Scope, Option<&str>, Option<&str>, bool); 4] = [
         (Scope::Unfinished, Some(ref_label.as_str()), None, false),
         (Scope::Unfinished, None, None, true),
         (Scope::HandedOn, Some(ref_label.as_str()), Some(since.as_str()), false),
         (Scope::HandedOn, None, Some(since.as_str()), true),
     ];
-    let mut blind = false;
+    let mut blind = None;
     for (scope, label, closed_after, skip_ref_labeled) in passes {
-        match bd.list(db, scope, label, closed_after) {
+        let external_ref = skip_ref_labeled.then_some(reference);
+        match bd.list(db, scope, label, closed_after, external_ref) {
             Ok(rows) => {
                 if let Some(hit) = decide::dedup_scan(&rows, scope == Scope::Unfinished, skip_ref_labeled, reference) {
                     return Ok(Some(hit));
                 }
             }
-            Err(_) => blind = true,
+            Err(e) => {
+                let kind = if skip_ref_labeled { "ref fallback" } else { "label-keyed" };
+                blind.get_or_insert(format!("{scope:?} {kind} pass: {e}"));
+            }
         }
     }
-    if !blind && bd.reachable(db) {
-        Ok(None)
-    } else {
-        Err(())
+    match blind {
+        Some(why) => Err(why),
+        None if bd.reachable(db) => Ok(None),
+        None => Err("database unreachable".into()),
     }
 }
 
@@ -134,9 +137,10 @@ pub fn file_one(
     let bounded = decide::bound_ref(reference);
     let reference = bounded.as_str();
     let hit = match dedup_incident(bd, cfg.db, reference, cfg.dedup_lookback_days, now) {
-        Err(()) => {
-            log.push(format!("database unreachable — {reference} stays spooled"));
-            return FileOutcome::Unreachable;
+        Err(why) => {
+            let why = format!("dedup could not read ({why})");
+            log.push(format!("{why} — {reference} stays unfiled"));
+            return FileOutcome::Unread(why);
         }
         Ok(h) => h,
     };
@@ -172,28 +176,17 @@ pub fn file_one(
     }
 }
 
-/// A due alarm whose reference already has a bead nobody is working (closed, landed) hands
-/// the firing to `file_one`, so the recurrence has an open owner carrying its evidence. A
-/// reference with no bead, or an open one, stays an inbox note only. Looks back past the
-/// filing window: an alarm outlives the week a bead's dedup covers.
-#[allow(clippy::too_many_arguments)]
-pub fn alarm_owner(
-    bd: &dyn Bd,
-    mailer: &dyn Mailer,
-    clock: &dyn Clock,
-    cfg: &FileConfig,
-    reference: &str,
-    title: &str,
-    payload: &[u8],
-    labels: &str,
-    log: &mut Vec<String>,
-) -> Option<FileOutcome> {
-    let wide = FileConfig { dedup_lookback_days: ALARM_LOOKBACK_DAYS.max(cfg.dedup_lookback_days), ..*cfg };
+/// Whether a due alarm's firing is filed: its reference has a bead nobody is working (closed,
+/// landed), so the recurrence needs an open owner carrying its evidence. A reference with no
+/// bead, or an open one, stays an alarm topic only, and so does one the dedup cannot read.
+pub fn alarm_wants_filing(bd: &dyn Bd, clock: &dyn Clock, cfg: &FileConfig, reference: &str) -> bool {
     let bounded = decide::bound_ref(reference);
-    match dedup_incident(bd, wide.db, &bounded, wide.dedup_lookback_days, clock.now()) {
-        Ok(Some(DedupHit::Open { .. })) | Ok(None) | Err(()) => None,
-        Ok(Some(_)) => Some(file_one(bd, mailer, clock, &wide, reference, title, payload, labels, log)),
-    }
+    !matches!(dedup_incident(bd, cfg.db, &bounded, alarm_lookback(cfg.dedup_lookback_days), clock.now()), Ok(Some(DedupHit::Open { .. })) | Ok(None) | Err(_))
+}
+
+/// How far back an alarm's owner is looked for: an alarm outlives the week a bead's dedup covers.
+pub fn alarm_lookback(configured_days: i64) -> i64 {
+    ALARM_LOOKBACK_DAYS.max(configured_days)
 }
 
 const ALARM_LOOKBACK_DAYS: i64 = 3650;
@@ -280,6 +273,19 @@ fn bump_and_note(
     FileOutcome::Filed(id.to_string())
 }
 
+/// `incident_labels` puts the scope first, so the plan label itself is the last one.
+fn plan_label<'a>(cfg: &FileConfig<'a>) -> &'a str {
+    cfg.plan_labels.and_then(|l| l.rsplit(',').next()).unwrap_or_default()
+}
+
+/// The repo and lane a new filing of `reference` goes to, which is what the door admits or refuses.
+pub(crate) fn destination(cfg: &FileConfig, reference: &str, labels: &str) -> decide::Route {
+    match labels.split(',').find_map(|l| l.trim().strip_prefix("repo:")) {
+        Some(repo) => decide::Route { repo: repo.to_string(), lane: Lane::Incident },
+        None => decide::route(reference, labels, cfg.repo_declared, cfg.home_repo, cfg.known_repos, plan_label(cfg)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn file_new(
     bd: &dyn Bd,
@@ -291,12 +297,8 @@ fn file_new(
     predecessor: Option<Predecessor>,
     log: &mut Vec<String>,
 ) -> FileOutcome {
-    if let Some(bad_repo) = cfg.repo_declared.and_then(|r| decide::invalid_repo_label(&format!("repo:{r}"), cfg.home_repo, cfg.known_repos)) {
-        log.push(format!("spira: repo:{bad_repo} is not in the repo map"));
-        // An unmapped repo files under the home repo rather than refusing the event.
-    }
     if decide::contains_schema_delete(title, "") {
-        log.push(format!("create FAILED for {reference} — contains a schema_migrations DELETE — stays spooled"));
+        log.push(format!("create FAILED for {reference} — contains a schema_migrations DELETE — stays unfiled"));
         return FileOutcome::Refused;
     }
 
@@ -311,35 +313,50 @@ fn file_new(
         None => payload_text.into_owned(),
     };
     // bd create rejects titles over 500 chars; clip (full text stays in the body) so a long
-    // dwarf-filed title does not re-spool forever (sp-nredi).
+    // dwarf-filed title does not stay unfiled forever.
     let clipped: String = title.chars().take(490).collect();
     let title = clipped.as_str();
-    let create_labels = match cfg.repo_declared {
-        Some(repo) => {
-            let effective = if repo == cfg.home_repo || cfg.known_repos.iter().any(|r| r == repo) {
-                repo.to_string()
-            } else {
-                log.push(format!("warning: SPIRA_INCIDENT_REPO={repo} has no entry in the repository map; using {}", cfg.home_repo));
-                cfg.home_repo.to_string()
-            };
-            if labels.split(',').any(|l| l.trim().starts_with("repo:")) {
-                labels.to_string()
-            } else {
-                format!("{labels},repo:{effective}")
+    let plan_label = plan_label(cfg);
+    let (create_labels, body, lane) = if labels.split(',').any(|l| l.trim().starts_with("repo:")) {
+        (labels.to_string(), body, Lane::Incident)
+    } else {
+        let route = destination(cfg, reference, labels);
+        let repo = route.repo;
+        match route.lane {
+            Lane::Plan => {
+                let Some(plan_labels) = cfg.plan_labels else {
+                    log.push(format!("SPIRA_PLAN_LABEL is not set — {reference} stays unfiled"));
+                    return FileOutcome::Refused;
+                };
+                let spec = format!(
+                    "\n{}\nMake {repo}'s landing ref green: fix the failure the evidence above names, in {repo}, in the suite(s) it names.\n",
+                    bead::BUILD_HEADING
+                );
+                (format!("{plan_labels},repo:{repo}"), body + &spec, Lane::Plan)
+            }
+            Lane::Incident => {
+                let body = match cfg.repo_declared.filter(|d| *d != repo) {
+                    Some(declared) => {
+                        let unmapped = if cfg.known_repos.iter().any(|k| k == declared) { String::new() } else { format!(" — {declared} has no entry in the repository map") };
+                        log.push(format!("{reference} concerns {declared}; filed on {repo} (harness fault){unmapped}"));
+                        format!("Concerns repository: {declared}\n\n{body}")
+                    }
+                    None => body,
+                };
+                (format!("{},repo:{repo}", decide::in_incident_lane(labels, plan_label)), body, Lane::Incident)
             }
         }
-        None => labels.to_string(),
     };
     let id = match bd.create(cfg.db, title, cfg.kind, cfg.priority, &create_labels, reference, &body, cfg.actor) {
         Ok(id) => id,
         Err(e) if e.contains("does not admit lane") => {
             let reason = e.lines().next().unwrap_or_default().to_string();
-            log.push(format!("create REFUSED for {reference} — {reason} — stays spooled"));
+            log.push(format!("create REFUSED for {reference} — {reason} — stays unfiled"));
             return FileOutcome::LaneRefused(reason);
         }
         Err(e) => {
-            log.push(format!("create FAILED for {reference} — stays spooled ({e})"));
-            return FileOutcome::Unreachable;
+            log.push(format!("create FAILED for {reference} — stays unfiled ({e})"));
+            return FileOutcome::Unread(format!("create failed ({e})"));
         }
     };
     match &predecessor {
@@ -358,6 +375,15 @@ fn file_new(
         }
     }
 
+    // A plan filing is builder work: its commit delivers it, so it takes no `delivers:` label.
+    if lane == Lane::Incident {
+        label_delivers(bd, cfg, &id, log);
+    }
+    bd.label_add(cfg.db, &id, &format!("ref:{}", decide::ref_hash(reference)));
+    FileOutcome::Filed(id)
+}
+
+fn label_delivers(bd: &dyn Bd, cfg: &FileConfig, id: &str, log: &mut Vec<String>) {
     match cfg.delivers_pref {
         Some("note") => {
             // Reachable exactly when the ledger is under $SPIRA_RUN (a session here can
@@ -372,10 +398,10 @@ fn file_new(
                     .map(|p| std::fs::create_dir_all(p).is_ok())
                     .unwrap_or(false);
             if mkdir_ok {
-                bd.label_add(cfg.db, &id, &format!("delivers:note:{}", cfg.sop_ledger));
+                bd.label_add(cfg.db, id, &format!("delivers:note:{}", cfg.sop_ledger));
                 log.push(format!("delivers: {id}: delivers:note:{} written (SPIRA_INCIDENT_DELIVERS=note)", cfg.sop_ledger));
             } else {
-                bd.label_add(cfg.db, &id, "delivers:action");
+                bd.label_add(cfg.db, id, "delivers:action");
                 if under_run {
                     log.push(format!("delivers: {id}: cannot create the ledger's directory — falling back to delivers:action"));
                 } else {
@@ -384,31 +410,17 @@ fn file_new(
             }
         }
         Some("action") => {
-            bd.label_add(cfg.db, &id, "delivers:action");
+            bd.label_add(cfg.db, id, "delivers:action");
             log.push(format!("delivers: {id}: delivers:action written (SPIRA_INCIDENT_DELIVERS set by caller)"));
         }
         Some(other) => {
             log.push(format!("delivers: {id}: unrecognised SPIRA_INCIDENT_DELIVERS='{other}' — label not written"));
         }
         None => {
-            bd.label_add(cfg.db, &id, "delivers:action");
+            bd.label_add(cfg.db, id, "delivers:action");
             log.push(format!("delivers: {id}: delivers:action written (default — close reason is the evidence)"));
         }
     }
-    bd.label_add(cfg.db, &id, &format!("ref:{}", decide::ref_hash(reference)));
-
-    if cfg.repo_declared.is_none() {
-        bd.label_add(cfg.db, &id, "needs-repo-triage");
-        bd.note(
-            cfg.db,
-            &id,
-            &format!(
-                "Repository not declared — SPIRA_INCIDENT_REPO was not set. A dwarf claiming this bead works it in the home-repo fallback, which may be the wrong checkout. Set the repo dimension with: bd set-state {id} repo=<name>."
-            ),
-        );
-        log.push(format!("{reference} labelled needs-repo-triage — repo undeclared"));
-    }
-    FileOutcome::Filed(id)
 }
 
 /// A minimal, dependency-free RFC3339/ISO-8601 UTC parser for the subset bd actually
@@ -436,7 +448,7 @@ pub fn parse_iso8601(s: &str) -> Option<i64> {
 }
 
 /// Public so `main.rs` has exactly one date formatter in the binary (used for the `ilog`
-/// timestamp and the spool filename's stamp, matching `date -u +%Y-%m-%dT%H:%M:%SZ`).
+/// timestamp, matching `date -u +%Y-%m-%dT%H:%M:%SZ`).
 pub fn iso_now_public(epoch: i64) -> String {
     let date = epoch_to_date(epoch);
     let secs_of_day = epoch.rem_euclid(86_400);
@@ -465,6 +477,13 @@ pub fn collapse(bd: &dyn Bd, db: &str, dup: &str, survivor: &str) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `intake::own_alarm` does with the predicate, without its row.
+    #[allow(clippy::too_many_arguments)]
+    fn alarm_owner(bd: &dyn Bd, mailer: &dyn Mailer, clock: &dyn Clock, cfg: &FileConfig, reference: &str, title: &str, payload: &[u8], labels: &str, log: &mut Vec<String>) -> Option<FileOutcome> {
+        let wide = FileConfig { dedup_lookback_days: alarm_lookback(cfg.dedup_lookback_days), ..*cfg };
+        alarm_wants_filing(bd, clock, cfg, reference).then(|| file_one(bd, mailer, clock, &wide, reference, title, payload, labels, log))
+    }
     use crate::decide::BeadRow;
     use crate::decide::BeadStatus;
     use crate::fake::{cfg, FakeBd, FakeMailer, FixedClock};
@@ -645,31 +664,100 @@ mod tests {
     // covers: UC-ops-detection-remediation-10
     #[test_id(tppi73a)]
     #[test]
-    fn unreachable_database_stays_spooled() {
+    fn unreachable_database_stays_unfiled() {
         let bd = FakeBd { reachable: false, next_id: RefCell::new(1), ..Default::default() };
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
         let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
-        assert!(matches!(out, FileOutcome::Unreachable));
+        assert!(matches!(out, FileOutcome::Unread(_)));
         assert_eq!(bd.created.borrow().len(), 0);
     }
 
     /// sp-jgjvh: a lifecycle machine that does not answer cannot say no incident holds the
-    /// reference — the event stays spooled, never filed as a fresh bead.
+    /// reference — the event stays unfiled, never filed as a fresh bead.
     // covers: UC-ops-detection-remediation-10
     #[test_id(t017pfj)]
     #[test]
-    fn an_unanswering_lifecycle_machine_stays_spooled() {
+    fn an_unanswering_lifecycle_machine_stays_unfiled() {
         let bd = FakeBd { reachable: true, lc_down: true, next_id: RefCell::new(1), ..Default::default() };
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
         let known = vec!["spira".to_string()];
         let mut log = vec![];
         let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
-        assert!(matches!(out, FileOutcome::Unreachable));
+        assert!(matches!(out, FileOutcome::Unread(_)));
         assert_eq!(bd.created.borrow().len(), 0);
+    }
+
+    // covers: UC-ops-detection-remediation-10
+    #[test_id(t5extjn)]
+    #[test]
+    fn a_new_reference_files_when_only_an_unfiltered_handed_on_read_would_time_out() {
+        let bd = FakeBd { unfiltered_handed_on_times_out: true, ..FakeBd::new() };
+        let mailer = FakeMailer::default();
+        let clock = FixedClock(1_000_000);
+        let known = vec!["spira".to_string()];
+        let mut log = vec![];
+        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:new", "new failed", b"payload", "spira,incident", &mut log);
+        assert!(matches!(out, FileOutcome::Filed(_)), "{log:?}");
+        assert_eq!(bd.created.borrow().len(), 1);
+    }
+
+    // covers: UC-ops-detection-remediation-10
+    #[test_id(tz1fpt2)]
+    #[test]
+    fn a_blind_dedup_logs_the_pass_and_the_stores_own_error() {
+        let bd = FakeBd { lc_down: true, ..FakeBd::new() };
+        let mailer = FakeMailer::default();
+        let clock = FixedClock(1_000_000);
+        let known = vec!["spira".to_string()];
+        let mut log = vec![];
+        file_one(&bd, &mailer, &clock, &cfg(&known), "incident:x", "x failed", b"payload", "spira,incident", &mut log);
+        assert!(log.iter().any(|l| l.contains("spira-lc: down") && l.contains("Unfinished label-keyed pass") && l.contains("incident:x stays unfiled")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("database unreachable")), "{log:?}");
+    }
+
+    // covers: UC-ops-detection-remediation-10
+    #[test_id(twlw39t)]
+    #[test]
+    fn both_ref_fallbacks_read_by_the_reference() {
+        let bd = FakeBd::new();
+        let known = vec!["spira".to_string()];
+        let mut log = vec![];
+        file_one(&bd, &FakeMailer::default(), &FixedClock(1_000_000), &cfg(&known), "incident:new", "new failed", b"payload", "spira,incident", &mut log);
+        let lists = bd.lists.borrow();
+        for want in [Scope::Unfinished, Scope::HandedOn] {
+            assert!(
+                lists.iter().any(|(s, label, _, x)| *s == want && label.is_none() && x.as_deref() == Some("incident:new")),
+                "{want:?} fallback did not read by the reference: {lists:?}"
+            );
+        }
+    }
+
+    // covers: UC-ops-detection-remediation-03
+    #[test_id(tyd1h6c)]
+    #[test]
+    fn the_ref_fallback_finds_only_the_unlabelled_closed_bead_holding_this_reference() {
+        let mailer = FakeMailer::default();
+        let clock = FixedClock(1_790_812_800); // 2026-10-01T00:00:00Z
+        let known = vec!["spira".to_string()];
+        let bd = FakeBd { unfiltered_handed_on_times_out: true, ..FakeBd::new() };
+        for (id, reference) in [("sp-other", "incident:other"), ("sp-mine", "incident:mine")] {
+            bd.rows.borrow_mut().push(BeadRow {
+                id: id.into(),
+                status: BeadStatus::Closed,
+                external_ref: Some(reference.into()),
+                labels: vec![],
+                closed_at: Some("2026-09-30T00:00:00Z".into()),
+            });
+        }
+        let mut log = vec![];
+        let out = file_one(&bd, &mailer, &clock, &cfg(&known), "incident:mine", "t", b"p", "spira,incident", &mut log);
+        assert!(matches!(out, FileOutcome::Filed(ref id) if id == "sp-mine"), "{log:?}");
+        assert_eq!(*bd.reopened.borrow(), vec!["sp-mine".to_string()]);
+        assert!(bd.created.borrow().is_empty());
     }
 
     /// sp-nmlna: a recurrence inside the lookback that matches an incident whose lifecycle
@@ -825,7 +913,7 @@ mod tests {
 
     #[test_id(tanf5d3)]
     #[test]
-    fn an_alarm_with_no_bead_history_stays_an_inbox_note() {
+    fn an_alarm_with_no_bead_history_stays_a_topic_only() {
         let bd = FakeBd::new();
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_792_800_000);
@@ -1001,7 +1089,7 @@ mod tests {
         fn close(&self, _id: &str, _reason: &str) -> Result<(), spira_store::lc_call::LcError> {
             Ok(())
         }
-        fn ensure_ask(&self, _id: &str, _work_bead: &str) -> Result<(), String> {
+        fn ensure_ask(&self, _id: &str, _work_bead: &str, _subject: &str) -> Result<(), String> {
             Ok(())
         }
     }
@@ -1068,15 +1156,16 @@ mod tests {
         let mut c = cfg(&known);
         c.repo_declared = Some("dumpstar");
         let mut log = vec![];
-        let out = file_one(&bd, &mailer, &clock, &c, "incident:r", "r failed", b"payload", "spira,incident", &mut log);
+        let out = file_one(&bd, &mailer, &clock, &c, "basefail-local:dumpstar:t:FAIL:1", "r failed", b"payload", "spira,incident", &mut log);
         let FileOutcome::Filed(id) = out else { panic!() };
         assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("dumpstar"));
+        assert!(bd.create_labels.borrow()[&id].split(',').any(|l| l == "plan"));
     }
 
     // covers: UC-ops-detection-remediation-05
     #[test_id(taeqrrn)]
     #[test]
-    fn undeclared_repo_gets_needs_repo_triage() {
+    fn an_undeclared_repo_files_against_the_home_repo_with_no_triage_label() {
         let bd = FakeBd::new();
         let mailer = FakeMailer::default();
         let clock = FixedClock(1_000_000);
@@ -1089,7 +1178,24 @@ mod tests {
             FileOutcome::Filed(id) => id,
             _ => panic!(),
         };
-        assert!(bd.label_list("db", &id).contains(&"needs-repo-triage".to_string()));
+        assert_eq!(created_repo_of(&bd, &id).as_deref(), Some("spira"));
+        assert!(!bd.label_list("db", &id).contains(&"needs-repo-triage".to_string()));
+    }
+
+    // covers: UC-ops-detection-remediation-05
+    #[test_id(tgb2qup)]
+    #[test]
+    fn a_plan_route_with_no_plan_label_stays_unfiled_naming_the_key() {
+        let bd = FakeBd::new();
+        let known = vec!["spira".to_string(), "dumpstar".to_string()];
+        let mut c = cfg(&known);
+        c.repo_declared = Some("dumpstar");
+        c.plan_labels = None;
+        let mut log = vec![];
+        let out = file_one(&bd, &FakeMailer::default(), &FixedClock(1_000_000), &c, "basefail-local:dumpstar:t:FAIL:1", "t", b"p", "spira,incident", &mut log);
+        assert!(matches!(out, FileOutcome::Refused), "{out:?}");
+        assert!(log.last().is_some_and(|l| l.contains("SPIRA_PLAN_LABEL")), "{log:?}");
+        assert!(bd.created.borrow().is_empty());
     }
 
     // covers: UC-ops-detection-remediation-08
@@ -1289,22 +1395,6 @@ mod tests {
         assert_eq!((again, legacy), (first, "sp-legacy".to_string()));
         assert_eq!(bd.created.borrow().len(), 1, "only the first filing created a bead");
         assert_eq!(*bd.shows.borrow(), 0, "no bd show on the dedup path");
-    }
-
-    // covers: UC-ops-detection-remediation-05
-    #[test_id(tpa0ij9)]
-    #[test]
-    fn an_undeclared_repo_leaves_a_note_naming_the_missing_declaration() {
-        let bd = FakeBd::new();
-        let mailer = FakeMailer::default();
-        let known = vec!["spira".to_string()];
-        let mut c = cfg(&known);
-        c.repo_declared = None;
-        let mut log = vec![];
-        let FileOutcome::Filed(id) = file_one(&bd, &mailer, &FixedClock(1_000_000), &c, "incident:nr", "t", b"p", "spira,incident", &mut log) else { panic!() };
-        let notes = bd.notes.borrow().get(&id).cloned().unwrap_or_default().join("\n");
-        assert!(notes.contains("SPIRA_INCIDENT_REPO"), "{notes}");
-        assert!(!bd.create_labels.borrow()[&id].contains("repo:"), "no repo recorded when none was declared");
     }
 
     // covers: UC-ops-detection-remediation-07

@@ -16,9 +16,8 @@ socket (`SPIRA_LC_SOCKET`; default `/run/spira-lc/sock` in system mode, `/run/us
   unreachable, or a malformed reply; retrying is safe. `3` means refused: a foreign bead, an
   unknown verb; do not retry.
 - **Callers:** only the model, and only under the dwarf's restricted environment (design
-  §3.5; `dwarf/src/restrict.rs`, formerly the `work-env.sh` wrap, retired sp-zpaq0) and the
-  `{{FINISH}}` brief, and every persona prompt in the runes plus the archivist's (sp-st0mm).
-  No harness script invokes `work`.
+  §3.5; `dwarf/src/restrict.rs`, formerly the `work-env.sh` wrap, retired sp-zpaq0), and every
+  persona prompt in the runes plus the archivist's (sp-st0mm). No harness script invokes `work`.
 
 ## 2a. Lane verbs (sp-st0mm)
 
@@ -29,8 +28,9 @@ target, and run unbound too (the archivist has no bead; it sends `-` in the boun
 
 | verb | does |
 |---|---|
-| `ask --subject S --kind question\|fyi --default D [--class C] [--bead ID] [--body-file -]` | `mail send operator`, sent as the persona |
+| `ask --subject S --kind question\|fyi --default D [--to operator\|concierge] [--class C] [--bead ID] [--body-file -]` | `mail send operator` (the default) or `mail send concierge`, which refuses `--class`; sent as the persona |
 | `read <id> [--json]`, `list [--status S] [--label L] [--title-contains T] [--limit N] [--all] [--json]`, `search <q> [--status S] [--limit N] [--json]` | reads |
+| `open-items --repo R [--exclude ID,…] [--json]` | one repository's READY and REWORK items with their `## Outcome` text, from the lifecycle state index and a read by id; held to the store-call latency limit and logged as `work:open-items` |
 | `note-on <id> <text\|->`, `label-add\|label-remove <id> <label>`, `relate <a> <b>`, `reopen <id> --evidence T` | bd writes to another bead |
 | `dep-add <id> <on> [--type T]` | `bead.sh dep add` (refuses a blocks edge onto an incident) |
 | `close-other <id> --evidence T` | `groomer close` |

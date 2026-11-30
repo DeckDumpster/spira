@@ -105,11 +105,18 @@ pub trait World {
     /// Seconds since `p`'s mtime, or None if it does not exist / cannot be read.
     fn file_age_secs(&self, p: &Path) -> Option<u64>;
 
+    /// The scheduler's `scheduler status` reply, or None when it gives none.
+    fn scheduler_status(&self) -> Option<String>;
+
     // ---- operator channel ----
 
     // ---- concierge singleton ----
     /// `bash <concierge.sh> _stray-holders` -> PIDs, one per line, empty when none.
     fn concierge_stray_holders(&self, concierge_sh: &Path) -> Vec<String>;
+
+    // ---- concierge channel plugin ----
+    /// `claude plugin list --json`'s stdout; Err names a client that is not on `PATH`, or how it failed.
+    fn claude_plugin_list(&self) -> Result<String, String>;
 
     // ---- compilation cache ----
     /// `sccache --help`'s stdout, verbatim; `None` if `sccache` could not be run at all
@@ -146,6 +153,9 @@ pub trait World {
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)>;
     /// Where `p` lands once symlinks are followed, against the root filesystem.
     fn placement_of(&self, p: &Path) -> Placement;
+    /// The kernel names of the whole disks this machine mounts filesystems from, the disk under
+    /// `/` among them; Err says which read left that uncountable.
+    fn mounted_disks(&self) -> Result<Vec<String>, String>;
 
     /// Every process holding a file open for writing, or building into a `CARGO_TARGET_DIR`,
     /// on the root filesystem right now.

@@ -22,16 +22,23 @@ pub fn lc_bin() -> Result<String, String> {
 
 /// An ask is its own lifecycle machine, never a bead row: `spira-lc create-ask` opens it
 /// (idempotent), naming the work bead whose `ask` hold its close lifts.
-pub fn create_ask_with(bin: &str, id: &str, work_bead: &str) -> Result<(), String> {
+pub fn create_ask_with(bin: &str, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+    create_ask_on(&client(bin)?, id, work_bead, subject).map_err(|e| format!("{bin} {e}"))
+}
+
+fn create_ask_on(c: &LcClient, id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
     let mut args = vec!["create-ask", id];
     if !work_bead.is_empty() {
         args.extend(["--work-bead", work_bead]);
     }
-    lc_status(bin, &args)
+    if !subject.is_empty() {
+        args.extend(["--subject", subject]);
+    }
+    status_on(c, &args)
 }
 
-pub fn create_ask(id: &str, work_bead: &str) -> Result<(), String> {
-    create_ask_with(&lc_bin()?, id, work_bead)
+pub fn create_ask(id: &str, work_bead: &str, subject: &str) -> Result<(), String> {
+    create_ask_with(&lc_bin()?, id, work_bead, subject)
 }
 
 /// How an ask closes (`spira-lc close-ask --exit`).
@@ -124,12 +131,17 @@ pub fn set_express_on(c: &LcClient, id: &str, on: bool) -> Result<(), String> {
 
 /// A caller verb is not served by the socket: read the row, then send the primitive event.
 pub fn bead_event_on(c: &LcClient, id: &str, kind: &BeadEventKind, actor: &str) -> Result<(), String> {
+    let (state, version) = markable_row(c, id)?;
+    send_bead_event(c, id, &state, &version, kind, actor)
+}
+
+/// The live row's state and version; a row that cannot be read is an error.
+fn markable_row(c: &LcClient, id: &str) -> Result<(String, String), String> {
     let shown = c.call(&["show", id])?;
     if shown.code != 0 {
         return Err(format!("{id}: no lifecycle row to mark: {}", shown.why()));
     }
-    let (state, version) = row_head(id, &shown.out)?;
-    send_bead_event(c, id, &state, &version, kind, actor)
+    row_head(id, &shown.out)
 }
 
 /// The bead row's state and version, from what `show` answered.
@@ -147,8 +159,13 @@ fn send_bead_event(c: &LcClient, id: &str, state: &str, version: &str, kind: &Be
     status_on(c, &["event", "bead", id, "--expect", state, "--version", version, "--actor", actor, "--kind", &kind])
 }
 
-pub fn content_on_base_on(c: &LcClient, id: &str, proof: &str, actor: &str) -> Result<(), String> {
-    bead_event_on(c, id, &BeadEventKind::ContentOnBase { proof: proof.into() }, actor)
+pub fn content_on_base_on(c: &LcClient, id: &str, proof: &str, actor: &str) -> Result<LandedRecord, String> {
+    let (state, version) = markable_row(c, id)?;
+    if crate::lc_state::is_terminal(&state) {
+        return Ok(LandedRecord::Nothing { state });
+    }
+    let kind = BeadEventKind::ContentOnBase { proof: proof.into() };
+    send_bead_event(c, id, &state, &version, &kind, actor).map(|()| LandedRecord::Recorded)
 }
 
 /// What [`landed_record_on`] did.
@@ -419,14 +436,6 @@ pub fn promote(id: &str) -> Result<(), String> {
     promote_with(&lc_bin()?, id)
 }
 
-fn row_on(c: &LcClient, id: &str, repo: Option<&str>, retry: &Retry) -> Result<(), String> {
-    write_idempotent(c, &create_row_args(id, repo), retry)
-}
-
-pub fn ensure_row(id: &str, repo: Option<&str>) -> Result<(), String> {
-    row_on(&client(&lc_bin()?)?, id, repo, &Retry::configured()?)
-}
-
 /// Config key: seconds an idempotent row write is retried through a store that cannot tell.
 pub const IDEMPOTENT_RETRY_KEY: &str = "SPIRA_LC_IDEMPOTENT_RETRY_SECS";
 
@@ -526,42 +535,12 @@ pub fn write_idempotent<S: AsRef<str>>(c: &LcClient, argv: &[S], retry: &Retry) 
     Err(format!("{said} exited {}: {}", r.code, r.text()))
 }
 
-/// Call after a successful `bd create` whose stdout is `created_stdout`. A failure is
-/// reported on stderr and returned; the bead exists, so the caller must not retry the create.
-pub fn after_create(who: &str, created_stdout: &str) -> Result<(), String> {
-    let Some(id) = created_id(created_stdout) else {
-        let e = format!("cannot read the created bead's id from {created_stdout:?}");
-        eprintln!("{who}: LIFECYCLE: {e}; the new bead has no lifecycle row and cannot be claimed");
-        return Err(e);
-    };
-    ensure_row(&id, None).map_err(|e| {
-        eprintln!("{who}: LIFECYCLE: {id} was created but has NO lifecycle row and cannot be claimed: {e}");
-        e
-    })
-}
-
 /// The bead a `bd close <id> ...` argv closes: the first operand, when it is one.
 pub fn closed_id(args: &[String]) -> Option<&str> {
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("close"), Some(id)) if !id.starts_with('-') => Some(id),
         _ => None,
     }
-}
-
-/// Move the bead's lifecycle row to the terminal state its bd close earned
-/// (`spira-lc reconcile-closed`), so a closed bead never stays READY and claimable.
-pub fn terminalize_closed_with(bin: &str, id: &str) -> Result<(), String> {
-    lc_status(bin, &["reconcile-closed", "--apply", id])
-}
-
-/// Call after a successful `bd close`. A failure is reported and returned; the bead is
-/// closed, so the caller must not retry the close.
-pub fn after_close(who: &str, args: &[String]) -> Result<(), String> {
-    let Some(id) = closed_id(args) else { return Ok(()) };
-    terminalize_closed_with(&lc_bin()?, id).map_err(|e| {
-        eprintln!("{who}: LIFECYCLE: {id} was closed but its lifecycle row is not terminal and may read as claimable: {e}");
-        e
-    })
 }
 
 /// Close a bead through the lifecycle machine (`spira-lc close`, sp-3fue0j): the row's end is
@@ -642,53 +621,6 @@ pub fn reopen(id: &str, cause: &str, actor: &str) -> Result<(), String> {
     reopen_with(&lc_bin()?, id, cause, actor)
 }
 
-/// `after_create` for a verb that may create many beads (`import`, `mol pour|wisp|bond`),
-/// which must have been run with `--json`. `repo` is the create's `repo:` label, if any.
-pub fn after_create_ids(who: &str, created_stdout: &str, repo: Option<&str>) -> Result<(), String> {
-    let c = client(&lc_bin()?)?;
-    after_create_ids_on(&c, who, created_stdout, repo, &Retry::configured()?)
-}
-
-/// [`after_create_ids`] through `c`, so a test can run it against an in-process service.
-pub fn after_create_ids_on(c: &LcClient, who: &str, created_stdout: &str, repo: Option<&str>, retry: &Retry) -> Result<(), String> {
-    let ids = created_ids(created_stdout);
-    if ids.is_empty() {
-        let e = format!("cannot read any created bead id from {created_stdout:?}");
-        eprintln!("{who}: LIFECYCLE: {e}; the new beads have no lifecycle row and cannot be claimed");
-        return Err(e);
-    }
-    let errs: Vec<String> = ids.iter().filter_map(|id| row_on(c, id, repo, retry).err()).collect();
-    if errs.is_empty() {
-        return Ok(());
-    }
-    let e = errs.join("; ");
-    eprintln!("{who}: LIFECYCLE: some created beads have NO lifecycle row and cannot be claimed: {e}");
-    Err(e)
-}
-
-/// Writes the claim inputs of each of `ids` onto its lifecycle record (`spira-lc
-/// sync-claim-inputs`). A failure is reported with its repair and returned; the bd write it
-/// follows stands.
-pub fn sync_claim_inputs_on(c: &LcClient, who: &str, ids: &[String], retry: &Retry) -> Result<(), String> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut argv = vec!["sync-claim-inputs"];
-    argv.extend(ids.iter().map(String::as_str));
-    write_idempotent(c, &argv, retry).inspect_err(|failed| {
-        eprintln!("{who}: LIFECYCLE: {failed}; claim inputs not written; repair: spira-lc sync-claim-inputs {}", ids.join(" "));
-    })
-}
-
-/// [`sync_claim_inputs_on`] through the configured `spira-lc`.
-pub fn sync_claim_inputs(who: &str, ids: &[String]) -> Result<(), String> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let c = client(&lc_bin()?)?;
-    sync_claim_inputs_on(&c, who, ids, &Retry::configured()?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,6 +670,18 @@ mod tests {
         t.seen.lock().unwrap().len()
     }
 
+    #[test_id(t1vp91f)]
+    #[test]
+    fn opening_an_ask_sends_its_subject_and_leaves_an_empty_one_off() {
+        let (c, t, _) = scripted(&[0], 5);
+        create_ask_on(&c, "sp-q", "sp-w", "Which way?").unwrap();
+        create_ask_on(&c, "sp-r", "", "").unwrap();
+        assert_eq!(
+            *t.seen.lock().unwrap(),
+            [vec!["create-ask", "sp-q", "--work-bead", "sp-w", "--subject", "Which way?"], vec!["create-ask", "sp-r"]]
+        );
+    }
+
     #[test_id(tsc1cfv)]
     #[test]
     fn reopen_says_could_not_tell_for_exit_2_and_refused_for_exit_3() {
@@ -780,7 +724,7 @@ mod tests {
     #[test]
     fn a_create_the_store_cannot_tell_twice_is_sent_a_third_time_and_succeeds() {
         let (c, t, retry) = scripted(&[2, 2, 0], 60);
-        assert_eq!(row_on(&c, "sp-1", None, &retry), Ok(()));
+        assert_eq!(write_idempotent(&c, &create_row_args("sp-1", None), &retry), Ok(()));
         assert_eq!(sent(&t), 3);
         assert_eq!(t.seen.lock().unwrap()[2], ["create-bead", "sp-1", "--ready"]);
     }
@@ -789,7 +733,7 @@ mod tests {
     #[test]
     fn a_store_down_for_longer_than_three_attempts_is_waited_out_within_the_bound() {
         let (c, t, retry) = scripted(&[2, 2, 2, 2, 2, 0], 60);
-        assert_eq!(row_on(&c, "sp-1", None, &retry), Ok(()));
+        assert_eq!(write_idempotent(&c, &create_row_args("sp-1", None), &retry), Ok(()));
         assert_eq!(sent(&t), 6);
     }
 
@@ -797,7 +741,7 @@ mod tests {
     #[test]
     fn a_store_that_never_answers_reports_after_the_bound_and_not_before() {
         let (c, t, retry) = scripted(&[2], 60);
-        let e = row_on(&c, "sp-1", None, &retry).unwrap_err();
+        let e = write_idempotent(&c, &create_row_args("sp-1", None), &retry).unwrap_err();
         assert!(e.contains("cannot tell"), "{e}");
         assert!(sent(&t) > 3, "{} attempts", sent(&t));
         assert!(t.pace.now() <= Duration::from_secs(60 + 5), "never runs far past the bound");
@@ -807,7 +751,7 @@ mod tests {
     #[test]
     fn a_bound_of_zero_makes_one_attempt() {
         let (c, t, retry) = scripted(&[2, 0], 0);
-        assert!(row_on(&c, "sp-1", None, &retry).is_err());
+        assert!(write_idempotent(&c, &create_row_args("sp-1", None), &retry).is_err());
         assert_eq!(sent(&t), 1);
     }
 
@@ -816,19 +760,10 @@ mod tests {
     fn a_refusal_is_final_and_sent_once() {
         for code in [1, 3] {
             let (c, t, retry) = scripted(&[code, 0], 60);
-            assert!(row_on(&c, "sp-1", None, &retry).is_err());
+            assert!(write_idempotent(&c, &create_row_args("sp-1", None), &retry).is_err());
             assert_eq!(sent(&t), 1, "exit {code}");
         }
     }
-
-    #[test_id(tu9nano)]
-    #[test]
-    fn claim_inputs_are_retried_the_same_way() {
-        let (c, t, retry) = scripted(&[2, 2, 0], 60);
-        assert_eq!(sync_claim_inputs_on(&c, "t", &["sp-1".to_string()], &retry), Ok(()));
-        assert_eq!(sent(&t), 3);
-    }
-
 
     /// The store as the real socket answers it: `deliver` is refused with usage, `show` is the row.
     struct Socket {
@@ -944,6 +879,27 @@ mod tests {
             let (r, seen) = landed_via(shown.clone(), "abc");
             assert_eq!(r, Ok(false), "{shown}");
             assert_eq!(seen, vec!["show sp-a"], "{shown}");
+        }
+    }
+
+    #[test_id(t6vb1bg)]
+    #[test]
+    fn content_on_base_records_on_a_handed_on_row_and_sends_nothing_to_a_terminal_one() {
+        for (state, want, events) in [
+            ("SUBMITTED", LandedRecord::Recorded, 1),
+            ("LANDED", LandedRecord::Nothing { state: "LANDED".into() }, 0),
+            ("SUPERSEDED", LandedRecord::Nothing { state: "SUPERSEDED".into() }, 0),
+            ("DROPPED", LandedRecord::Nothing { state: "DROPPED".into() }, 0),
+            ("DONE", LandedRecord::Nothing { state: "DONE".into() }, 0),
+        ] {
+            let t = Arc::new(Socket { row: row(state, None), event: 0, seen: Mutex::new(Vec::new()) });
+            let r = content_on_base_on(&LcClient::over(t.clone(), true), "sp-a", "p", "hel");
+            assert_eq!(r, Ok(want), "{state}");
+            let mut expect = vec!["show sp-a".to_string()];
+            if events == 1 {
+                expect.push(format!(r#"event bead sp-a --expect {state} --version 12 --actor hel --kind {{"ContentOnBase":{{"proof":"p"}}}}"#));
+            }
+            assert_eq!(*t.seen.lock().unwrap(), expect, "{state}");
         }
     }
 

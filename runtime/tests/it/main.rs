@@ -3,6 +3,8 @@
 
 #[macro_use]
 extern crate spira_test_id;
+mod effect_commit_order;
+mod effect_input_bound;
 mod effect_key;
 mod emit_to;
 mod halt;

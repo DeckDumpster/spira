@@ -28,14 +28,20 @@ DIR="$SPIRA_HOME/statutes"
     echo "      Set SPIRA_DB in ${SPIRA_CONF_FILE:-spira.conf}, or run spira-install to create the store" >&2
     exit 1; }
 
-# Every key in force, one per line. Asked once: a recall per statute is a round trip each,
-# and this runs over twenty of them.
+# Every key in force, one per line. Asked once: a recall per statute is a round trip each.
+# A read that fails refuses: taken as "nothing in force", a down store costs a write per statute.
 in_force() {
-    timeout 5 spira-lc content memories --json 2>/dev/null | sed -n '/^[[{]/,$p' | python3 -c '
+    local answer rc
+    answer="$(timeout 5 spira-lc content memories --json 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ] && sed -n '/^[[{]/,$p' <<< "$answer" | python3 -c '
 import json, sys
-try: d = json.load(sys.stdin)
-except Exception: sys.exit(0)
-for k in sorted(d): print(k)'
+d, _ = json.JSONDecoder().raw_decode(sys.stdin.read())
+for k in sorted(d): print(k)' 2>/dev/null; then
+        return 0
+    fi
+    printf 'seed: the store does not answer — %s\n' \
+        "${answer:-no output (exit $rc from spira-lc content memories on ${SPIRA_LC_SOCKET:-an unset spira.lc_socket})}" >&2
+    return 1
 }
 
 # FLAGS COMPOSE, and they are parsed in a LOOP rather than as one `case` on $1. Written as a
@@ -59,7 +65,7 @@ MODE=write
 [ "$DRY"   = 1 ] && MODE=dry      # dry wins over force: saying both means show me
 [ "$LIST"  = 1 ] && MODE=list
 
-HELD="$(in_force)"
+HELD="$(in_force)" || exit 1
 wrote=0; skipped=0; failed=0
 for f in "$DIR"/law-*.txt; do
     [ -f "$f" ] || continue
@@ -85,11 +91,12 @@ for f in "$DIR"/law-*.txt; do
     # batch-job: a one-time seed of every statute into a freshly initialised store; the first
     # writes into a new database ran past 5 s under load and failed the install (R1 acceptance,
     # 2026-10-07), so each write gets a bounded 30 s.
-    if _bd_err="$(timeout 30 spira-lc content remember --key "$key" <"$f" 2>&1 >/dev/null)"; then
+    if _bd_err="$(timeout 30 spira-lc content remember --key "$key" <"$f" 2>&1)"; then
         printf '  wrote %s\n' "$key"; wrote=$((wrote+1))
     else
         printf '  FAILED %s\n' "$key" >&2
-        printf '    %s\n' "${_bd_err:-no output (timed out after 30 s, or the write was killed)}" | head -1 >&2
+        # Both streams: the client puts a served verb's failure to reach the store on stdout.
+        printf '%s\n' "${_bd_err:-no output (timed out after 30 s, or the write was killed)}" | sed 's/^/    /' >&2
         failed=$((failed+1))
     fi
     unset _bd_err

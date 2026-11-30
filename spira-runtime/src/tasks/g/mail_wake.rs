@@ -4,8 +4,8 @@
 //!
 //! # Tick
 //!
-//! A [`mail_arrived::ARRIVED`] on `mail/<mailbox>` for a mailbox `SPIRA_MAIL_READERS` registers
-//! arms one [`DUE`] timer on that stream after the settle window — `SPIRA_MAIL_SETTLE` seconds,
+//! A [`mail_arrived::ARRIVED`] on `mail/<mailbox>` for a mailbox `SPIRA_MAIL_READERS` gives a
+//! wake command (one with an empty command is read, not woken) arms one [`DUE`] timer on that stream after the settle window — `SPIRA_MAIL_SETTLE` seconds,
 //! `SPIRA_MAIL_SETTLE_EVENT` when the newest mail is a machine `--kind event` — so a burst is one
 //! wake: arming the timer again replaces the one waiting.
 //!
@@ -16,8 +16,9 @@
 //!
 //! # Observe
 //!
-//! On [`DUE`], the memory-only probe [`OBSERVE`] reads `<SPIRA_MAIL>/<mailbox>/new`: how many
-//! messages are unread and how old the oldest is. Nothing else; reading is the ack.
+//! On [`DUE`], the memory-only probe [`OBSERVE`] reads `<SPIRA_MAIL>/<mailbox>`: how many
+//! messages are unread (`mail::maildir::is_unread`, over `new/` and `cur/`) and how old the
+//! oldest is. Nothing else; reading is the ack.
 //!
 //! # Decide
 //!
@@ -75,7 +76,7 @@ pub struct Due {
 pub struct Look {
     pub mailbox: String,
     pub attempt: usize,
-    pub new_dir: PathBuf,
+    pub mailbox_dir: PathBuf,
 }
 
 /// The probe's answer.
@@ -104,18 +105,10 @@ pub struct MailWake {
     pub backoff_ms: Vec<u64>,
 }
 
-/// `<mailbox>=<wake command>` lines, `#` comments and blanks skipped, the first line for a
-/// mailbox winning (as the source's own reading of the same key).
+/// Each mailbox with a wake command to run, by the line rules of
+/// [`mail::maildir::reader_entries`]; an empty command registers no wake.
 pub fn readers(text: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let Some((mailbox, cmd)) = line.split_once('=') else { continue };
-        let (mailbox, cmd) = (mailbox.trim(), cmd.trim());
-        if !mailbox.is_empty() && !cmd.is_empty() {
-            out.entry(mailbox.to_string()).or_insert_with(|| cmd.to_string());
-        }
-    }
-    out
+    mail::maildir::reader_entries(text).into_iter().filter(|(_, cmd)| !cmd.is_empty()).collect()
 }
 
 fn secs(key: &str, v: &str) -> Result<u64, String> {
@@ -221,7 +214,7 @@ impl Handler for MailWake {
                 if ev.stream.0 != mail_arrived::stream(&d.mailbox) || !self.readers.contains_key(&d.mailbox) || Self::wake_in_flight(view, &ev.stream) {
                     return vec![];
                 }
-                let look = Look { new_dir: self.mail_root.join(&d.mailbox).join("new"), mailbox: d.mailbox, attempt: d.attempt };
+                let look = Look { mailbox_dir: self.mail_root.join(&d.mailbox), mailbox: d.mailbox, attempt: d.attempt };
                 vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&look).unwrap_or_default(), OBSERVE_DEADLINE_MS))]
             }
             _ => match Self::answered(view, ev) {
@@ -239,32 +232,24 @@ impl Handler for MailWake {
     }
 }
 
-/// [`OBSERVE`]: the unread count and the oldest unread message's age, from the files in `new/`.
-/// A missing directory is nothing unread.
+/// [`OBSERVE`]: the unread count and the oldest unread message's age, unread by
+/// `mail::maildir::is_unread` over `new/` and `cur/`. A missing mailbox is nothing unread.
 pub fn observe(input: &str) -> Result<String, String> {
     let look: Look = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: bad input: {e}"))?;
-    let u = unread(&look.new_dir, std::time::SystemTime::now())?;
+    let u = unread(&look.mailbox_dir, std::time::SystemTime::now());
     serde_json::to_string(&u).map_err(|e| e.to_string())
 }
 
-/// [`observe`]'s reading of `new_dir` against `now`.
-pub fn unread(new_dir: &Path, now: std::time::SystemTime) -> Result<Unread, String> {
-    let rd = match std::fs::read_dir(new_dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Unread::default()),
-        Err(e) => return Err(format!("{}: {e}", new_dir.display())),
-    };
+/// [`observe`]'s reading of `mailbox_dir` against `now`.
+pub fn unread(mailbox_dir: &Path, now: std::time::SystemTime) -> Unread {
     let mut u = Unread::default();
-    for e in rd.flatten() {
-        let Ok(md) = e.metadata() else { continue };
-        if !md.is_file() {
-            continue;
-        }
+    for path in mail::maildir::unread_entries(mailbox_dir) {
+        let Ok(md) = path.metadata() else { continue };
         u.count += 1;
         let age = md.modified().ok().and_then(|m| now.duration_since(m).ok()).map_or(0, |d| d.as_secs());
         u.oldest_age_s = u.oldest_age_s.max(age);
     }
-    Ok(u)
+    u
 }
 
 /// [`WAKE`]: the reader's own wake command, run through the process port under its deadline.
@@ -315,6 +300,13 @@ mod tests {
         Event { id: EventId(id.into()), stream: StreamKey(stream.into()), kind, at, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) }
     }
 
+    #[test_id(t1a6cqx)]
+    #[test]
+    fn readers_are_the_registered_mailboxes_that_have_a_wake_command() {
+        let r = readers("# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n");
+        assert_eq!(r, BTreeMap::from([("concierge".to_string(), "echo wake".to_string()), ("ops".to_string(), "wake ops".to_string())]));
+    }
+
     #[test_id(t73z0bz)]
     #[test]
     fn readers_parse_like_the_script_first_line_wins() {
@@ -329,7 +321,7 @@ mod tests {
     #[test_id(t65939z)]
     #[test]
     fn unread_mail_is_one_wake_with_the_scripts_line_and_nothing_unread_is_silence() {
-        let look = Look { mailbox: "concierge".into(), attempt: 2, new_dir: "m/concierge/new".into() };
+        let look = Look { mailbox: "concierge".into(), attempt: 2, mailbox_dir: "m/concierge".into() };
         let w = decide(&cfg(), &look, Unread { count: 3, oldest_age_s: 42 }).unwrap();
         assert_eq!(w.argv, vec!["concierge.sh", "wake", "You have 3 unread messages in concierge, oldest 42s old — mail list concierge --unread"]);
         assert_eq!(w.attempt, 2);
@@ -369,7 +361,7 @@ mod tests {
         let [Command::Probe(spec)] = &cmds[..] else { panic!("one look") };
         assert_eq!(spec.name, OBSERVE);
         let look: Look = serde_json::from_str(&spec.input).unwrap();
-        assert_eq!(look.new_dir, PathBuf::from("m/concierge/new"));
+        assert_eq!(look.mailbox_dir, PathBuf::from("m/concierge"));
 
         let req = event(&s, "r1", 3_000, EventKind::new(EFFECT_REQUESTED, &serde_json::json!({ "spec": spec, "deadline_at": 8_000 }).to_string()), Some("d1"));
         view.push(&req);
@@ -408,6 +400,26 @@ mod tests {
         assert!(cmds.iter().any(|c| matches!(c, Command::Timer { at: 901_000, kind } if kind.tag == BOOT)), "the sweep re-arms one last step later");
     }
 
+    #[test_id(t8bmj1g)]
+    #[test]
+    fn an_empty_wake_command_wakes_nothing_and_logs_nothing() {
+        let c = MailWake { readers: readers("concierge=\n"), ..cfg() };
+        let s = mail_arrived::stream("concierge");
+        let ctx = Ctx::new(0, 0);
+        let mut view = Projection::default();
+        let arrived = event(&s, "a1", 1_000, Arrived { mailbox: "concierge".into(), kind_event: false }.event_kind(), None);
+        view.push(&arrived);
+        assert!(c.handle(&ctx, &view, &arrived).is_empty(), "no settle timer");
+        let due = event(&s, "d1", 2_000, MailWake::due("concierge", 0), None);
+        view.push(&due);
+        assert!(c.handle(&ctx, &view, &due).is_empty(), "no look and so no wake");
+        let boot = event(STREAM, "b", 3_000, EventKind::new(BOOT, ""), None);
+        view.push(&boot);
+        assert!(matches!(&c.handle(&ctx, &view, &boot)[..], [Command::Timer { .. }]), "the sweep names no mailbox");
+        let look = Look { mailbox: "concierge".into(), attempt: 0, mailbox_dir: "m/concierge".into() };
+        assert_eq!(decide(&c, &look, Unread { count: 3, oldest_age_s: 42 }), None);
+    }
+
     #[test_id(t5dhz4x)]
     #[test]
     fn an_unregistered_mailbox_is_never_woken() {
@@ -418,19 +430,21 @@ mod tests {
         assert!(cfg().handle(&Ctx::new(0, 0), &view, &arrived).is_empty());
     }
 
-    #[test_id(tcyub8e)]
+    #[test_id(tbk7hek)]
     #[test]
-    fn the_look_counts_new_files_and_the_oldest_age_and_a_missing_dir_is_nothing() {
+    fn the_look_counts_unread_mail_in_new_and_unflagged_cur_and_a_missing_mailbox_is_nothing() {
         let d = testkit::TempDir::new("mail-wake");
-        let new = d.path().join("new");
-        std::fs::create_dir_all(&new).unwrap();
-        std::fs::write(new.join("1"), "x").unwrap();
-        std::fs::write(new.join("2"), "y").unwrap();
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
-        let u = unread(&new, later).unwrap();
-        assert_eq!(u.count, 2);
-        assert!(u.oldest_age_s >= 100, "{u:?}");
-        assert_eq!(unread(&d.path().join("absent"), later).unwrap(), Unread::default());
+        for sub in ["new", "cur"] {
+            std::fs::create_dir_all(d.path().join(sub)).unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        for (name, age_s) in [("new/1", 0), ("cur/f1", 500), ("cur/e1:2,", 100), ("cur/r1:2,S", 9_000)] {
+            let f = std::fs::File::create(d.path().join(name)).unwrap();
+            f.set_modified(now - std::time::Duration::from_secs(age_s)).unwrap();
+        }
+        let u = unread(d.path(), now);
+        assert_eq!(u, Unread { count: 3, oldest_age_s: 500 });
+        assert_eq!(unread(&d.path().join("absent"), now), Unread::default());
     }
 
     struct Ran(std::sync::Mutex<Vec<runtime::ports::ProcSpec>>, i32);

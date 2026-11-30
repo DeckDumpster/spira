@@ -200,7 +200,7 @@ Reasons: PASS `syntax-only | cached | pass`; FAIL `syntax | beads-data | foreign
 branch-red`; BASE_FAIL `base-red`; NO_VERDICT `certifies-nothing | no-repo-map-file | no-repo-map | no-base |
 no-diff | conflict | merge-failed | missing-exclude | missing-skew | skew-init-fault |
 cmd-missing-file | admission-timeout | no-lockfile | lock-timeout | tree-unidentified |
-harness-fault | timeout | base-timeout | base-flake | base-untestable | lib-unavailable | died |
+harness-fault | cache-wait | timeout | base-timeout | base-flake | base-untestable | lib-unavailable | died |
 reentry-unproven | fence-silent | flip-unrecorded`, and
 `no-evidence:<reason>` when a FAIL carried no message (downgraded to NO_VERDICT).
 
@@ -300,7 +300,8 @@ on the branch and absent from the base trial's ran-set is checked in this order:
   Its output is appended to the base's output, and its wall time is metered as the
   `base-rerun` phase.
 
-Then, given the branch trial failed with an ordinary red:
+Then, given the branch trial failed with an ordinary red (a held flip skips these rules and is
+`branch-red`; see "The rerun of a red test"):
 
 * base trial not run, or it exited 124 or 75 → NO_VERDICT `base-untestable`
 * the red names no suite (a fence, a unit phase): base passed → FAIL `branch-red`, suite `-`
@@ -326,8 +327,12 @@ DESIGN.md §11, D9). Two consequences here:
 * **A budget cut is `NO_VERDICT reason=budget`.** When the gate string exits 75 and the
   runner's last line is `VERDICT FAULT … reason=deadline-<phase>` (a setup phase cut at its
   share, or `deadline-suites`: every suite deferred), the trial judged nothing. The message
-  names the phase and the budget; there is no base trial. Any other runner fault stays
-  `harness-fault`.
+  names the phase and the budget; there is no base trial. Apart from `queue` and `cache-wait`,
+  any other runner fault stays `harness-fault`.
+* **A waited-out warm cache is `NO_VERDICT reason=cache-wait`.** The runner's `reason=cache-wait`
+  means the repository's warm cache stayed held past the wait's bound (testenv DESIGN.md, the
+  foreign-cache paragraph). There is no base trial. It is not a cap (not in `is_cap_reason`),
+  and the landing pass treats it as host-wide.
 * **A red before the suites step is judged on the base's fences only.** When the branch trial
   failed and its output shows the suites step never started (no runner `VERDICT` line, no
   suite line — a fence or the selector failed first), the base trial runs as composition
@@ -487,7 +492,10 @@ and its absence is not a red. With none left the base runs its fences only.
 
 A unit trial whose only red is the test phase (`red_units == ["phase:test"]`, failing tests
 named, no red fence) runs those tests once more, on the tree the first run ran on, **before the
-base is checked out**. The rerun is phase `test-rerun`: nextest reds run again through
+base is checked out**. A red fence is a `<fence>: REFUSED` line, a red `gate-step` (which
+`red_units` reports as a unit), or the `gate: fences exited <n>` line the trial adds when fences
+that print no `gate-step` (a gate string that is not an `&&` chain) exit non-zero. A
+`<rule>: ...` note a passing fence prints does not count, here or for the cross-bead detector. The rerun is phase `test-rerun`: nextest reds run again through
 `unit_words` over the same `target/gate-unit-nextest.toml` (so the same per-test limit; no limit is
 raised and none added), libtest reds run again as `cargo test <cargo-named target> -- --exact
 <names>`. It is charged to `SPIRA_GATE_DEADLINE`; a rerun cut by the deadline or
@@ -496,7 +504,13 @@ not a retry: it is the one discriminating run `law-a-flipping-test-is-disabled-b
 prescribes, once per gate, and both results are recorded against the tree.
 
 Each failing test is judged on the rerun output: **flip** (a `PASS [` / `... ok` line for it),
-**red-twice** (named failing again), **unproven** (neither; treated as red).
+**slow-kill** (a flip whose first red was a nextest `TIMEOUT`), **red-twice** (named failing
+again), **unproven** (neither; treated as red).
+
+* A slow-kill is the host's load, not the test's nondeterminism: no fix bead, no registry row,
+  not counted against the flip cap, and the verdict stands without it. It is a gate fault
+  (`law-gate-earns-its-place`), counted as `spira_gate_test_reruns{result="slow-kill"}`; two or
+  more in one run are a host stall (`result="host-stall"`, rerun entry `<test>:timeout/stall`).
 
 * A flip with a test id (`ports::flip_test_id`) gets what the round gives one
   (`flip.rs`, shared with `batcher-cut`): a fix bead filed `--for batcher`, then a seven-day
@@ -509,12 +523,19 @@ Each failing test is judged on the rerun output: **flip** (a `PASS [` / `... ok`
   first in first-run order. Every flipped test after the third row gets no bead and no row, the
   message adds `gate: held back by the flip cap (3): <tests>`, and the item goes back as FAIL:
   that many flips is the box, not the tests. Held tests are the one exception to
-  law-a-flipping-test-is-disabled-by-a-registry-row. The FAIL and the line are the unattributed
-  `branch-red` path's: the cross-bead PASS and the base-fences-red FAIL keep their own messages.
+  law-a-flipping-test-is-disabled-by-a-registry-row. A held flip is the branch's red whatever the
+  base trial shows, a red base fence or an untried base included, because it passed its rerun and
+  no base comparison can clear it. It skips the cross-bead detector (no PASS, no deletion
+  incident), and every `branch-red` FAIL carries the held, red-twice and not-rerun lines,
+  including the base-fences-red FAIL. A base trial that ends the gate early (deadline, stall,
+  signal, a harness fault) is still NO_VERDICT.
 * Any red-twice or unproven test sends the item back as FAIL `branch-red`, the message adding
   `gate: red twice on the same tree <T>: <tests>` and/or `gate: not rerun: <tests>`. Rows for
-  flips among them are still written. A red the cross-bead detector (`shared_unit_red`) matches
-  keeps its behaviour.
+  flips among them are still written. Unless a flip was held back, a red the cross-bead detector
+  (`shared_unit_red`) matches still passes as not judged: it files at most `MAX_GATE_FLIPS`
+  deletion incidents, in first-run order and counted apart from the rerun's rows, and names the
+  rest in `gate: held back by the flip cap (3): <tests> — no deletion incident filed`. A filing,
+  made or held, never changes the verdict.
 * A fences or suites composition, a red beside a red fence or a failed build, never reruns.
 * `flip.rs` calls `bead.sh` and `test-registry` through the bounded runner (60 s each) for both the gate and the round.
 
@@ -834,10 +855,19 @@ closes the question the gate could not answer.
 ## What a trial publishes
 
 After its `gate-run` row, a trial publishes `gate/<repo>/<bead>` and `test/<id>/red` for each
-test its branch run showed red (`src/publish.rs`; fields in `spira/topics.toml`). `killed_by`
+test its branch run showed red (`src/publish.rs`; `spira-lc topics` lists the families ever published). `killed_by`
 is read from the `stopped=` field ending testenv's last `VERDICT` line, and only by a trial
 that ran testenv; that field names the sender's program and unit, not its whole command or
 cgroup path. A failed publish is logged and changes no verdict.
+
+## One record per test (`test.result`)
+
+Each nextest status line of the branch's unit test phase, both tiers, is one OTLP log record to
+the Collector at `SPIRA_OTEL_COLLECTOR_ENDPOINT` (here empty sends nothing). `spira_otel::testresult` defines
+the record; `spira_config::input_hash` defines `input_hash`, equal while nothing the test's
+crate builds from changes. The base trial and the rerun of a red send none. No verdict reads
+them: the push is queued, the finishing gate waits at most a few seconds for the queue, and
+what was not delivered is counted on stderr.
 
 ## Boundaries (ports)
 

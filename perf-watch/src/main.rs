@@ -1,4 +1,4 @@
-//! `perf-watch --probes FILE [--stats "CMD"] [--record FILE] [--slow-log FILE] [--health FILE] [--inbox FILE]`
+//! `perf-watch --probes FILE [--stats "CMD"] [--record FILE] [--slow-log FILE] [--health FILE]`
 //! Budget, interval and reminder come from config. Alarm lines go to stdout; a quiet pass
 //! prints nothing. `--health` is rewritten each pass that probes.
 
@@ -115,11 +115,11 @@ fn main() {
     }
 }
 
-const USAGE: &str = "usage: perf-watch --probes FILE [--stats \"CMD\"] [--record FILE] [--slow-log FILE] [--health FILE] [--inbox FILE]";
+const USAGE: &str = "usage: perf-watch --probes FILE [--stats \"CMD\"] [--record FILE] [--slow-log FILE] [--health FILE]";
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let (mut probes, mut stats, mut record, mut health, mut inbox, mut slow_log) = (None, "spira-lc stats".to_string(), None, None, None, None);
+    let (mut probes, mut stats, mut record, mut health, mut slow_log) = (None, "spira-lc stats".to_string(), None, None, None);
     while let Some(a) = args.next() {
         let v = args.next();
         match (a.as_str(), v) {
@@ -128,7 +128,6 @@ fn run() -> Result<(), String> {
             ("--record", Some(v)) => record = Some(v),
             ("--slow-log", Some(v)) => slow_log = Some(v),
             ("--health", Some(v)) => health = Some(v),
-            ("--inbox", Some(v)) => inbox = Some(v),
             _ => return Err(USAGE.to_string()),
         }
     }
@@ -145,11 +144,8 @@ fn run() -> Result<(), String> {
     let prior = health.as_deref().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| Health::parse(&t)).unwrap_or_default();
     let stats_argv: Vec<String> = stats.split_whitespace().map(String::from).collect();
     let Some(out) = run_pass(&cfg, &probes, &stats_argv, &prior, &Wall(Instant::now()), &mut Spawn::new()) else { return Ok(()) };
-    let sink = perf_watch::inbox_sink(inbox_rules::Sink::configured("perf-watch")?, inbox.map(std::path::PathBuf::from));
-    let now = Wall(Instant::now()).epoch_secs();
     for l in &out.lines {
         println!("{l}");
-        perf_watch::append_inbox(&sink, &perf_watch::inbox_line(now, l));
     }
     if let Some(f) = slow_log {
         for l in &out.slow {

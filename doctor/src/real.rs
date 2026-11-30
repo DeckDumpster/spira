@@ -135,6 +135,16 @@ impl World for Real {
         is_exec(Path::new(p))
     }
 
+    fn claude_plugin_list(&self) -> Result<String, String> {
+        let claude = self.which("claude").ok_or("claude is not on PATH")?;
+        let out = spira_config::bounded::bounded(claude).args(["plugin", "list", "--json"]).stdin(Stdio::null()).output();
+        let out = out.map_err(|e| format!("claude plugin list --json could not run: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("claude plugin list --json failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     fn deps_list_release(&self) -> Vec<String> {
         self.seam("spira_deps_list release", &[]).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
     }
@@ -399,6 +409,10 @@ impl World for Real {
         self.seam("spira_unit \"$1\" \"$2\"", &[kind, subkind])
     }
 
+    fn scheduler_status(&self) -> Option<String> {
+        spira_config::ticked::status().ok()
+    }
+
     fn file_age_secs(&self, p: &Path) -> Option<u64> {
         let meta = std::fs::metadata(p).ok()?;
         let modified = meta.modified().ok()?;
@@ -479,6 +493,10 @@ impl World for Real {
     fn placement_of(&self, p: &Path) -> Placement {
         let mounts = std::fs::read_to_string(Path::new(system_paths::PROC_SELF).join("mounts")).unwrap_or_default();
         judge_placement(p, Path::new(system_paths::ROOT), &mounts)
+    }
+
+    fn mounted_disks(&self) -> Result<Vec<String>, String> {
+        runtime::usage::mounted_disks(&Path::new(system_paths::PROC_SELF).join("mountinfo"), Path::new(system_paths::SYS))
     }
 
     fn root_writers(&self) -> RootScan {
@@ -807,5 +825,34 @@ mod door_tests {
         assert_eq!(real.bd_first_id().as_deref(), Some("sp-9"));
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(calls.lines().collect::<Vec<_>>(), ["content list --limit 1 --json", "content list --limit 1 --json"]);
+    }
+}
+
+// Exception to law-a-unit-test-calls-no-binary: spawning the client and reading its exit is the
+// code under test, so these spawn only the stub they write.
+#[cfg(test)]
+mod claude_plugin_list_tests {
+    use super::*;
+    use crate::ports::World;
+
+    /// A world whose `PATH` holds only `claude`, when `body` gives it one.
+    fn world(dir: &Path, body: Option<&str>) -> Real {
+        if let Some(body) = body {
+            testkit::write_exe(dir.join("claude"), body);
+        }
+        let env = BTreeMap::from([("PATH".to_string(), dir.display().to_string())]);
+        Real { home: dir.to_path_buf(), env, lc: String::new(), child_env: Vec::new() }
+    }
+
+    #[test_id(t0zgwwq)]
+    #[test]
+    fn the_clients_plugin_list_is_read_and_a_client_that_fails_or_is_absent_is_named() {
+        let td = testkit::TempDir::new("doctor-plugin-list");
+        let absent = world(td.path(), None).claude_plugin_list().unwrap_err();
+        assert!(absent.contains("claude is not on PATH"), "{absent}");
+        let said = world(td.path(), Some("#!/bin/sh\necho \"[$*]\"\n")).claude_plugin_list();
+        assert_eq!(said.as_deref(), Ok("[plugin list --json]\n"));
+        let failed = world(td.path(), Some("#!/bin/sh\necho '[]'\necho broken >&2\nexit 3\n")).claude_plugin_list().unwrap_err();
+        assert!(failed.contains('3') && failed.contains("broken"), "{failed}");
     }
 }

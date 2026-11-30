@@ -8,7 +8,7 @@
 //!
 //! - Cadence 30 s, single-flight **per queue.local repo**. A repo cuts a further round only while fewer than `SPIRA_ROUND_MAX_OPEN` are in flight (default 1): it is assembled on the newest open round's head in a tree of its own, certified beside it, and lands only after the rounds below it (`State::Certified` holds a green round until then).
 //! - Admission (today `main.rs:1299-1320`, `:1183-1206`): only `land == queue.local` repos; the home repo only while `SPIRA_BATCHER_ENABLE != 0`.
-//! - Wakes, besides the tick (proposed names, none exist today): `bead.certified` (a pool grew), `world.unpaused` for the repo's `rounds` lane, and `unit.ran` for any leg it started.
+//! - Wakes, besides the tick (proposed names, none exist today): `bead.certified` (a pool grew), `world.unpaused` for the repo's `rounds` lane, and `unit.ran` for any leg it started, an image build included.
 //!
 //! ## Observe
 //!
@@ -31,7 +31,9 @@
 //! | Idle | observe: stopped, cut-held by a hand-landing, or paused with no open round to drive (`pace.rs:77`) | Held (no write) |
 //! | Idle | observe: paused, open round not ours | as the open-round rows below (a pause stops only a new cut) |
 //! | Idle | observe: open round, driven | Idle |
-//! | Idle | observe: open round, undriven, last pass red | Attributing (`adopt_red`: attribute that pass's kept results) |
+//! | Idle | observe: open round, undriven, last pass red | Attributing (`adopt_red`: attribute that pass's kept results against the base the round's record names) |
+//! | Idle | observe: open round not ours, undriven, phase opened, past `UNDRIVEN_GRACE_S`, fit, every tip, its record's base and the landing ref known, every open round below it this task's, the repo not stopped or cut-held, no `abandon` in flight and no round of this task waiting on `assemble`, `round_open` or `promote`, not adopted before while open (a reached `SPIRA_ROUND_MAX_OPEN` or a pause does not bar it) | Certifying (adopted as one of this task's rounds, on the base its record names, at its place in the queue's order; stacked when a live round is below it, as any of this task's above it then are; nothing is cut on that tick) |
+//! | Idle | observe: open round not ours, undriven, above the repo's first open round, fit, not adopted above | Idle (left alone until it is the first) |
 //! | Idle | observe: open round, undriven | Orphan (`orphan_step`: Wait / Redrive once / then `abandon` naming why, pace Infra) |
 //! | Idle | observe: `should_cut` = None | Idle (silent) |
 //! | Idle | observe: trigger | Assembling (`fetch`, `assemble`) |
@@ -50,10 +52,12 @@
 //! | Mending | `mending.settled` or timer 900 s (`main.rs:368`) | Certifying |
 //! | Certifying | `unit.ran` green | Landing (`lc_certify`, `land`) |
 //! | Certifying | `unit.ran` red with no `red-output=`, first time (VM lost, no output and refused eject excepted) | Attributing, `after_certify` (the certify pass's own results are the prior) |
+//! | Certifying | `unit.ran` red after the attribution, one member, no `red-output=`, reds named, first time | Attributing, `after_certify`, as the first (rerun, base, member alone); the second attribution is spent |
 //! | Certifying | `unit.ran` red after the attribution, two or more members, no `red-output=`, reds named, first time | Attributing, `after_certify` and `confirmed` (suspects named from the red suites' `# covers:` and the diffs) |
-//! | Certifying | `unit.ran` red after both attributions, two or more members, no `red-output=`, a red suite no attribution of the round covered | Attributing, `after_certify` (its rerun reaches the flip handling; once per red suite) |
-//! | Certifying | `unit.ran` red / failed | Done (eject guilty, `abandon`, verdict red) |
-//! | Certifying | `unit.ran` failed naming no verdict and no suite, after the attribution | Done (output kept, round left open, pace Infra) |
+//! | Certifying | `unit.ran` red after both attributions, any member count, no `red-output=`, a red suite no attribution of the round covered | Attributing, `after_certify` (its rerun reaches the flip handling; once per red suite) |
+//! | Certifying | `unit.ran` red past the rows above, one member, `red-output=` | the member is ejected on that output, and the emptied round is forgotten |
+//! | Certifying | `unit.ran` red / failed otherwise | Done (eject those `red-output=` implicates, `abandon`, verdict red, pace Red) |
+//! | Certifying | `unit.ran` failed naming no verdict, no suite and no `red-output=`, after the attribution, any member count | Done (output kept, round left open, pace Infra) |
 //! | Corpus, Attributing, Certifying | observe: the round's open round is green on the carried head | Landing (`land`), or Certified when stacked; the carried leg is stopped in the same tick |
 //! | Attributing | observe: the round's record no longer holds a member the leg carries (ejected by another actor; the batcher's own eject is the leg's work: the leg stays carried and adopts the record's moved head) | Certifying for the record's survivors at its head, certify held until no pass runs; the attribution leg is stopped (a batcher eject: stays Attributing) |
 //! | Attributing | `unit.ran` land | Certifying, certify held until no pass of the round is running (a scope its pass has left is stopped, not waited on) |
@@ -63,9 +67,9 @@
 //! | Landing | observe: no `land` in flight (a restart) | Landing (`lc_certify`, `land` again; each walks the store's own state) |
 //! | Landing | observe: batch settled LANDED in the lifecycle | forgotten, after `supersede_reds` with the round's members (ABANDONED: forgotten, nothing asked) |
 //! | Landing | land exit 0 / 3 | Promoting if staged else Done (verdict green) |
-//! | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, page with the refusing line, no pause) |
+//! | Landing | land refused (lock busy ×N, or any other refusal) | Done (output kept, round left open, no pause) |
 //! | Promoting | promotion named | Certifying for the staged round (`main.rs:1069`) |
-//! | Done | — | Idle (`pace.advance` writes carry, pages) |
+//! | Done | — | Idle (`pace.advance` writes carry) |
 //!
 //! Corpus is entered only by a carry the previous release recorded; its rows stay so that round finishes.
 //!
@@ -86,6 +90,8 @@
 //! | `batcher.local.eject_red` | store | 30 s | batch + members | not in round |
 //! | `batcher.local.withdraw` | store | 10 s | bead + version | state ≠ CERTIFIED (`io.rs:851-887`) |
 //! | `batcher.local.rebase_stale` | unit | 600 s (unverified) | bead + base sha | not due (`io.rs:178`) |
+//! | `batcher.local.image_build` | unit (class `image-build`) | `SPIRA_BATCHER_WALL_SECS` | `<repo>:image:<tag>` | a second build of the same tag |
+//! | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running (also asked by each tick's sweep of leftover checkouts) |
 //! | `batcher.local.certify` | unit | wall secs | batch | head ≠ worktree (`io.rs:1662`) |
 //! | `batcher.local.lc_certify` | store | 10 s | bead + `round:<key>` | state ≠ SUBMITTED (`io.rs:830-849`) |
 //! | `batcher.local.land` | host | 900 s (unverified) | batch | not certified; lock busy retried ×`LAND_LOCK_ATTEMPTS` (`io.rs:2002`) |
@@ -97,17 +103,18 @@
 //! | `batcher.local.clear_landed` | store | 30 s | the registry's LANDED beads | none: a failed clear is tried again on the next tick |
 //! | `batcher.local.pause` | store | 5 s | repo + lane | — (`pace.rs:248`) |
 //! | `batcher.local.pause_ask` | store | 15 s | `<repo>:pause:<since>` | open duplicate ask (`mail`) |
-//! | `inbox.append` | store | 10 s | line | — (`pace.rs:269`, `main.rs:930`) |
+//! | `batcher.local.pause_alarm` | store | 15 s | `<repo>:pause-alarm:<tick>` | a duplicate within the reminder interval is silent (`incident alarm`); a failed raise is tried again on the next tick |
+//! | `batcher.local.pause_clear` | store | 15 s | `<repo>:pause-clear:<tick>` | none: a failed clear is tried again on the next tick |
 //!
 //! Metrics (`tsd-write --family batch-round`, `io.rs:2104-2118`) become in-process `spira-otel` pushes, not an effect.
 //!
 //! ## Silence
 //!
-//! An idle tick (no trigger, held, or driven round) emits only its probe: no Emit, no Effect, no inbox line. Today the held path prints only (`pace.rs:286`).
+//! An idle tick (no trigger, held, or driven round) emits only its probe: no Emit, no Effect. Today the held path prints only (`pace.rs:286`).
 //!
 //! ## Replaces
 //!
-//! `spira-rounds-prod.{service,timer}`; children `systemd-run` (`vm.rs:381`), `timeout round-vm run` (`vm.rs:306`), `queue round open|eject|certify|land|abandon|stage|stage-test|promote|status` (`io.rs:1531-1960`), `queue verdict` for a forge batch left by a mode switch (`main.rs:255`, `:1258`), `timeout spira-lc` (`io.rs:197`), `bash lib.sh bead_reopen` (`io.rs:144-154`), `rebase-stale` (`io.rs:180`), `round-recert` (`io.rs:1773`), `escape-classify.sh` (`io.rs:1212-1245`), `incident.sh` (`io.rs:1307`, `:1339`, `:1793`, `:2077`), `bead.sh` (`io.rs:946`, `:2146`, `:2188`), `bash plan-matrix.sh` (`io.rs:1407`), `tsd-write` (`io.rs:2110`), `date` (`io.rs:2198`). Keys pinned: `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_QUEUE_DIR`, `SPIRA_FORGE`, `SPIRA_HYPERVISOR_MEM_MIB`, `SPIRA_ROUND_VM_MEM_MIB`, `SPIRA_CI_RUNNER_MEM_MIB`, `SPIRA_BATCH_MAXPAR`, `SPIRA_BATCHER_WALL_SECS`, `SPIRA_GIT_NAME/EMAIL`, `SPIRA_LC_TIMEOUT`, `SPIRA_BATCHER_ORPHAN_REDRIVE_SECS` (`main.rs:187-223`), `SPIRA_QUEUE_LOCK_WAIT` (`main.rs:261`), `SPIRA_BATCHER_ENABLE`, `SPIRA_ROUNDS_PACING`, `SPIRA_CONCIERGE_INBOX` (`main.rs:1299`, `:1313`, `:1282`); unregistered env reads to register:
+//! `spira-rounds-prod.{service,timer}`; children `systemd-run` (`vm.rs:381`), `timeout round-vm run` (`vm.rs:306`), `queue round open|eject|certify|land|abandon|stage|stage-test|promote|status` (`io.rs:1531-1960`), `queue verdict` for a forge batch left by a mode switch (`main.rs:255`, `:1258`), `timeout spira-lc` (`io.rs:197`), `bash lib.sh bead_reopen` (`io.rs:144-154`), `rebase-stale` (`io.rs:180`), `round-recert` (`io.rs:1773`), `escape-classify.sh` (`io.rs:1212-1245`), `incident.sh` (`io.rs:1307`, `:1339`, `:1793`, `:2077`), `bead.sh` (`io.rs:946`, `:2146`, `:2188`), `bash plan-matrix.sh` (`io.rs:1407`), `tsd-write` (`io.rs:2110`), `date` (`io.rs:2198`). Keys pinned: `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_QUEUE_DIR`, `SPIRA_FORGE`, `SPIRA_HYPERVISOR_MEM_MIB`, `SPIRA_ROUND_VM_MEM_MIB`, `SPIRA_CI_RUNNER_MEM_MIB`, `SPIRA_BATCH_MAXPAR`, `SPIRA_BATCHER_WALL_SECS`, `SPIRA_GIT_NAME/EMAIL`, `SPIRA_LC_TIMEOUT`, `SPIRA_BATCHER_ORPHAN_REDRIVE_SECS` (`main.rs:187-223`), `SPIRA_QUEUE_LOCK_WAIT` (`main.rs:261`), `SPIRA_BATCHER_ENABLE`, `SPIRA_ROUNDS_PACING`; unregistered env reads to register:
 //! `SPIRA_BATCHER_ROUND_SLOTS`, `_POLL_SECS`, `_LAND_LOCK_ATTEMPTS`, `_LAND_LOCK_WAIT`, `_LAND_UNPAUSE`, `_MEND_DEADLINE_SECS`, `SPIRA_VERDICTS`, `ROUND_CPU_QUOTA` (`main.rs:203-222`, `:378`; `vm.rs:382`).
 //!
 //! ## Reverse
@@ -138,6 +145,11 @@ pub const CORPUS: &str = "batcher.local.corpus";
 pub const STAGE: &str = "batcher.local.stage";
 pub const STAGE_TEST: &str = "batcher.local.stage_test";
 pub const NOTE_LEFT_OUT: &str = "batcher.local.note_left_out";
+pub const IMAGE_BUILD: &str = "batcher.local.image_build";
+pub const IMAGE_CLEAN: &str = "batcher.local.image_clean";
+/// The `round open` refusal kind a built testenv image lifts.
+const IMAGE_ABSENT: &str = "image-absent";
+const IMAGE_KEY: &str = ".image-";
 const SOLE_KEY: &str = ":sole";
 /// Refusal kinds the observe's pool read (`batcher_cut::io::pool_rows`) already excludes while they hold; remembering them would only outlive the lifting.
 const POOL_READ_REFUSALS: [&str; 3] = ["held", "state", "no-row"];
@@ -156,8 +168,9 @@ pub const SUPERSEDE_REDS: &str = "batcher.local.supersede_reds";
 pub const CLEAR_LANDED: &str = "batcher.local.clear_landed";
 pub const PAUSE: &str = "batcher.local.pause";
 pub const PAUSE_ASK: &str = "batcher.local.pause_ask";
+pub const PAUSE_ALARM: &str = "batcher.local.pause_alarm";
+pub const PAUSE_CLEAR: &str = "batcher.local.pause_clear";
 pub const KEEP_CERTIFY_OUTPUT: &str = "batcher.local.keep_certify_output";
-pub const INBOX_APPEND: &str = crate::watchers::INBOX_APPEND;
 
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
@@ -178,6 +191,8 @@ pub const ACTS: &[(&str, u64)] = &[
     (STAGE, UNIT_START_DEADLINE_MS),
     (STAGE_TEST, UNIT_START_DEADLINE_MS),
     (NOTE_LEFT_OUT, 60_000),
+    (IMAGE_BUILD, 60_000),
+    (IMAGE_CLEAN, 60_000),
     (EJECT, 30_000),
     (EJECT_GATE_RED, 30_000),
     (WITHDRAW, 10_000),
@@ -194,13 +209,14 @@ pub const ACTS: &[(&str, u64)] = &[
     (CLEAR_LANDED, 30_000),
     (PAUSE, 5_000),
     (PAUSE_ASK, 15_000),
+    (PAUSE_ALARM, 15_000),
+    (PAUSE_CLEAR, 15_000),
     (KEEP_CERTIFY_OUTPUT, 5_000),
-    (INBOX_APPEND, 10_000),
 ];
 pub const EMITS: &[EventKindTag] = &[super::queue_step::PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, KEEP_CERTIFY_OUTPUT, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, PAUSE_ALARM, PAUSE_CLEAR, KEEP_CERTIFY_OUTPUT, IMAGE_BUILD, IMAGE_CLEAN];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -220,7 +236,6 @@ pub const KEYS: &[&str] = &[
     "SPIRA_QUEUE_LOCK_WAIT",
     "SPIRA_BATCHER_ENABLE",
     "SPIRA_ROUNDS_PACING",
-    "SPIRA_CONCIERGE_INBOX",
     "SPIRA_ROUND_MAX_OPEN",
 ];
 /// The unregistered env reads the contract says to register. The seam
@@ -303,6 +318,10 @@ pub struct Round {
     #[serde(default)]
     pub tips: Vec<String>,
     pub head: String,
+    /// The commit the queue built the round on (its record's `base`): the landing ref, or the head
+    /// of the round below a stacked one.
+    #[serde(default)]
+    pub base: String,
     pub worktree: String,
     /// A `round certify` or this task's own machine holds the round.
     pub driven: bool,
@@ -363,6 +382,12 @@ pub struct Repo {
     /// The failing test line of the round's kept results, for a red pause's page.
     #[serde(default)]
     pub pause_evidence: Option<String>,
+    /// A hold file was there and could not be read: no hold may be judged gone.
+    #[serde(default)]
+    pub holds_unread: bool,
+    /// The stop is another's than the batcher's: deliberate state its owner knows of.
+    #[serde(default)]
+    pub persons_stop: bool,
     pub declares_own_testenv: bool,
     /// Why `round certify` would refuse the open round at once (`round_certifiable`), if it would.
     #[serde(default)]
@@ -386,6 +411,12 @@ pub struct Repo {
     /// Beads the pool read kept out of the pool, with why (held, ejected red, tip moved, ...).
     #[serde(default)]
     pub left_out: Vec<batcher_cut::io::LeftOut>,
+    /// The carried image wants whose tag the host's container store holds.
+    #[serde(default)]
+    pub images_present: Vec<String>,
+    /// The image tags that have a build checkout on disk.
+    #[serde(default)]
+    pub image_trees: Vec<String>,
 }
 
 impl Repo {
@@ -436,6 +467,8 @@ pub enum Trigger {
     OpenRoundGreen,
     /// An open round no pass drives whose last pass ended red: attributed as one of this task's own.
     OpenRoundRed,
+    /// A round another actor opened and nothing drives: certified as one of this task's own.
+    OpenRoundOpened,
     /// `orphan_step` answered Wait, Redrive or Incident (not in the contract's table, which gives
     /// `Orphan` no exit).
     OrphanStepped,
@@ -465,7 +498,7 @@ pub enum Trigger {
     MendTimeout,
     CertifyGreen,
     CertifyRed,
-    /// The round's first red certify: it is attributed, once, from that pass's results.
+    /// A red certify attributed from that pass's results, every member alike.
     CertifyRedFirst,
     /// A red that survived its attribution is attributed once more, by suspect.
     CertifyRedConfirmed,
@@ -517,6 +550,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Idle, Trigger::OpenRoundUndriven, State::Orphan),
     (State::Idle, Trigger::OpenRoundGreen, State::Landing),
     (State::Idle, Trigger::OpenRoundRed, State::Attributing),
+    (State::Idle, Trigger::OpenRoundOpened, State::Certifying),
     (State::Orphan, Trigger::OrphanStepped, State::Idle),
     (State::Idle, Trigger::NoTrigger, State::Idle),
     (State::Idle, Trigger::Cut, State::Assembling),
@@ -599,25 +633,9 @@ pub struct Pace {
     /// The batch that last advanced `infra`: one round counts once.
     #[serde(default)]
     pub infra_batch: String,
-    #[serde(default)]
-    pub open_failed: u32,
-    /// The `paused_since` of the pause last paged as unattended.
+    /// The `paused_since` of the pause last asked about as unattended.
     #[serde(default)]
     pub pause_paged: u64,
-}
-
-/// The reason a failed `round_open` carries into the pace page; a timeout arrives as an empty body.
-fn open_failed_detail(ok: bool, body: &str) -> String {
-    if ok {
-        return "queue round open named no batch".into();
-    }
-    match body.trim() {
-        "" => {
-            let secs = ACTS.iter().find(|(e, _)| *e == ROUND_OPEN).map_or(0, |(_, ms)| ms / 1000);
-            format!("queue round open did not answer within {secs}s (the batcher.local.round_open deadline); a round it opened late is adopted by the next pass")
-        }
-        b => b.to_string(),
-    }
 }
 
 impl Pace {
@@ -630,7 +648,6 @@ impl Pace {
             orphan_since: self.orphan_since_ms / 1000,
             redriven: self.redriven.clone(),
             pause_lifts: self.pause_lifts,
-            open_failed: self.open_failed,
         }
     }
 
@@ -646,7 +663,6 @@ impl Pace {
             redriven: st.redriven.clone(),
             pause_lifts: st.pause_lifts,
             infra_batch: prev.infra_batch.clone(),
-            open_failed: st.open_failed,
             pause_paged: prev.pause_paged,
         }
     }
@@ -694,7 +710,7 @@ pub struct RepoCarry {
     /// This round's unnamed certify red has already been attributed.
     #[serde(default)]
     pub attributed: bool,
-    /// The red survived its attribution and was attributed once more, by suspect.
+    /// The second attribution is spent: by suspect when there are members to compare.
     #[serde(default)]
     pub confirmed: bool,
     /// Red suites an attribution of this round already covered; a red naming one outside it is attributed afresh.
@@ -751,13 +767,16 @@ pub struct RepoCarry {
     /// The base the red round was cut on, recorded when its pause is written: a landing past it lifts the pause.
     #[serde(default)]
     pub paused_on: Option<String>,
+    /// The round whose outcome last asked for a hold, until that hold is announced.
+    #[serde(default)]
+    pub pause_cause: Option<PauseCause>,
+    /// The hold announced on `alarm/round-pause:<repo>` and not yet cleared.
+    #[serde(default)]
+    pub pause_alarm: Option<PauseAlarm>,
     /// Why this repo's last pass cut nothing while members waited, named
     /// (law-a-failure-carries-its-own-explanation); logged once each time it changes.
     #[serde(default)]
     pub skip_why: Option<String>,
-    /// The members this repo's latest pass would cut; empty when it cut nothing. Round-duty reads it.
-    #[serde(default)]
-    pub admissible: Vec<String>,
     /// The assemble error of the last cut and the ticks it has now failed the same way running.
     #[serde(default)]
     pub assemble_failed: Option<(String, u32)>,
@@ -765,10 +784,16 @@ pub struct RepoCarry {
     /// until its tip or the base moves. Kinds in `POOL_READ_REFUSALS` are not kept.
     #[serde(default)]
     pub refused: BTreeMap<String, (String, String, String)>,
+    /// The testenv images refused members wait on, by tag: each is built once.
+    #[serde(default)]
+    pub images: BTreeMap<String, ImageWant>,
     /// The base the round was re-certified on after a base-moved land refusal: at most once per
     /// base change.
     #[serde(default)]
     pub recertified_on: Option<String>,
+    /// The open rounds of other actors this task has adopted: each is adopted once while it stays open.
+    #[serde(default)]
+    pub adopted: Vec<String>,
     /// The rounds stacked above this one, oldest first: each carries only its own round's fields,
     /// the rest of the repo's carry being this one's.
     #[serde(default)]
@@ -776,7 +801,8 @@ pub struct RepoCarry {
     /// The round was cut on the head of a round still open; it is gone when that one is voided.
     #[serde(default)]
     pub stacked: bool,
-    /// The landing ref the round was cut against, which `base` is not for a stacked round.
+    /// The landing ref the round was cut against, which `base` is not for a stacked round; a
+    /// base-moved re-certify moves it to the ref land reported.
     #[serde(default)]
     pub landing_base: String,
     /// Since when the round has waited, unmoved, on the outcome of an effect it issued.
@@ -788,6 +814,63 @@ pub struct RepoCarry {
     /// The batch the last reconcile dropped because the lifecycle had already settled it.
     #[serde(default)]
     pub reconciled: Option<String>,
+}
+
+/// A round and the text its hold was asked to carry: only a hold carrying it is the round's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseCause {
+    pub round: String,
+    pub why: String,
+}
+
+/// One announced hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseAlarm {
+    /// A scoped stop, which is one hold whatever the pause file beside it says.
+    pub stopped: bool,
+    pub since: u64,
+    pub round: Option<String>,
+    /// The key of the last raise, which names the one whose failure is owed a retry.
+    pub key: String,
+    pub undelivered: bool,
+}
+
+/// One testenv image refused members need.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageWant {
+    /// The member tip the image is built from.
+    pub tip: String,
+    pub members: Vec<String>,
+    /// The key of the build's unit while no result of it has come.
+    pub unit: Option<String>,
+    pub failed: bool,
+    #[serde(default)]
+    pub at_ms: u64,
+    /// Each member's refused tip: a moved base drops its refusal, and the want must outlive that.
+    #[serde(default)]
+    pub tips: BTreeMap<String, String>,
+}
+
+/// The unit key of the build of `tag`; [`image_of_key`] reads it back.
+pub fn image_unit_key(repo: &str, tag: &str) -> String {
+    format!("{repo}{IMAGE_KEY}{tag}")
+}
+
+fn image_of_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once(IMAGE_KEY)
+}
+
+/// The wanted tags `held` finds in the store; with nothing wanted it is never asked.
+pub fn images_held(rc: &RepoCarry, held: &dyn Fn(&str) -> bool) -> Vec<String> {
+    rc.images.keys().filter(|tag| held(tag)).cloned().collect()
+}
+
+fn image_leg(repo: &str, tag: &str, want: &ImageWant) -> Leg {
+    Leg { key: format!("{repo}:image:{tag}"), unit: image_unit_key(repo, tag), image: tag.to_string(), head: want.tip.clone(), ..Leg::on(repo) }
+}
+
+fn image_clean(repo: &str, tag: &str) -> Act {
+    Leg { key: format!("{repo}:image:{tag}:clean"), unit: image_unit_key(repo, tag), image: tag.to_string(), ..Leg::on(repo) }.act(IMAGE_CLEAN)
 }
 
 /// A held eject, and whether its act is out: the round is waiting on that act's outcome.
@@ -951,9 +1034,18 @@ pub struct Leg {
     pub unit: String,
     #[serde(default)]
     pub head: String,
+    /// The opened batch PR a forge `shots` comments on.
+    #[serde(default)]
+    pub pr: String,
+    /// The testenv image tag an image build or its clean is for.
+    #[serde(default)]
+    pub image: String,
     /// The head of the open round an assemble builds on, when it stacks; empty for the landing ref.
     #[serde(default)]
     pub onto: String,
+    /// A pause alarm that clears the standing one first: its retained title names the hold before.
+    #[serde(default)]
+    pub replaces: bool,
     /// How many members were ejected before this abandon, when the leg knows.
     #[serde(default)]
     pub ejected: Option<usize>,
@@ -1023,6 +1115,9 @@ pub struct Opened {
     /// The members a refused open named as not admitted, as (id, kind, why); nothing opened.
     #[serde(default)]
     pub refused: Vec<(String, String, String)>,
+    /// The testenv tag each image-absent refusal names, by member id.
+    #[serde(default)]
+    pub images: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1030,8 +1125,8 @@ pub struct Landed {
     /// The round `land` left staged behind it, to promote.
     #[serde(default)]
     pub staged: Option<String>,
-    /// `round land` refused base-moved (its exit): the base it now stands on. The round is
-    /// certified again, not landed.
+    /// `round land` refused base-moved (its exit): the `base` the queue wrote on the rebuilt
+    /// round's record. The round is certified again, not landed.
     #[serde(default)]
     pub base_moved: Option<String>,
 }
@@ -1172,12 +1267,6 @@ pub fn land_output_file(batch: &str, run: u32) -> String {
     format!("run/rounds/{batch}.land-{run}.out")
 }
 
-/// What the page for a refused landing says: the refusing line, the kept file, the next verbs.
-pub fn land_refused_detail(batch: &str, out: &str, kept: &str) -> String {
-    let said = out.trim().lines().last().unwrap_or("no output");
-    format!("round {batch} is green and left open with its members; the landing was refused: {said}; output kept at {kept}; run `queue round land {batch}` again, unchanged; only if the refusing line names a member's change, eject it with `queue round eject {batch} <member>`, then `queue round certify {batch}` and `queue round land {batch}`")
-}
-
 /// Why a certify leg that judged nothing leaves its round open: its last line and the kept file.
 pub fn certify_fault_reason(exit: Exit, out: &str, kept: &str) -> String {
     let said = out.trim().lines().last().map(|l| format!(": {l}")).unwrap_or_default();
@@ -1206,11 +1295,6 @@ pub fn pass_red_of(out: &str) -> String {
 
 pub fn green(exit: Exit) -> bool {
     exit == Exit::Code(0)
-}
-
-/// The inbox line a page is, as `pace.rs`'s `page` wrote it.
-pub fn page_line(now_ms: u64, text: &str) -> String {
-    format!("{} [watch:rounds] {text}", batcher_cut::io::utc_stamp(now_ms / 1000))
 }
 
 /// The cut `screen::cut_pool` → `refuse_blocked` → `base_fix_lane` → `select_round` →
@@ -1281,9 +1365,6 @@ pub fn left_out_note(repo: &str, noted: &mut Vec<(String, String, String)>, mut 
     Some(Leg { key: format!("{repo}:left-out:{}", digest(&why)), why, ..Leg::on(repo) })
 }
 
-/// Ticks the same assemble error must repeat before a person is paged.
-const ASSEMBLE_PAGE_AFTER: u32 = 3;
-
 fn assemble_failed_why(err: &str, n: u32) -> String {
     format!("assemble failed {n} time(s) running, so no round is cut: {err}")
 }
@@ -1291,6 +1372,28 @@ fn assemble_failed_why(err: &str, n: u32) -> String {
 /// Why the round `key` is not cut again: its last assemble merged nothing new.
 fn held_key_why(key: &str) -> String {
     format!("the round it would cut ({key}) is held: its last assemble merged nothing new")
+}
+
+fn pause_reason(text: &str) -> &str {
+    match text.trim() {
+        t if t.is_empty() || t.starts_with("red:") => "a red round",
+        t => t,
+    }
+}
+
+/// The `alarm/<reference>` of `repo`'s round hold.
+fn pause_reference(repo: &str) -> String {
+    format!("round-pause:{repo}")
+}
+
+fn pause_title(policy: &Policy, name: &str, repo: &Repo, stopped: bool, round: Option<&str>, lifts: u32) -> String {
+    let reason = if stopped { repo.stop_why.as_deref().unwrap_or("no reason recorded") } else { pause_reason(repo.paused.as_deref().unwrap_or_default()) };
+    let evidence = repo.pause_evidence.as_deref().map(|e| format!(" — {e}")).unwrap_or_default();
+    let round = round.map_or_else(|| "no round recorded".to_string(), |r| format!("round {r}"));
+    let own_lift = !stopped && lifts < pace::PAUSE_LIFTS_MAX;
+    let ends = if own_lift { format!("lifts itself once at +{}s", policy.pause_lift_s) } else { "lifts only by hand".to_string() };
+    let command = if stopped { format!("queue round start {name} --by <owner> --reason <why>") } else { format!("batcher pause-lift --repo {name} --by concierge --reason \"<why>\"") };
+    pace::one_line(&format!("ROUND PAUSE {name}: {reason}{evidence}, {round}, {} certified waiting — {ends}; lift: {command}", repo.pool.len()))
 }
 
 /// Why a held repo cuts nothing, with how the hold lifts.
@@ -1528,31 +1631,29 @@ impl Machine<'_> {
     }
 
     /// `pace::advance`, except that a batch which already advanced `infra` does not advance it again.
-    fn advance_once(&self, st: &pace::State, outcome: &pace::Outcome, detail: &str, batch: &str) -> (pace::State, pace::Effects, String) {
+    fn advance_once(&self, st: &pace::State, outcome: &pace::Outcome, batch: &str) -> (pace::State, pace::Effects, String) {
         let carried = self.rc.pace.infra_batch.clone();
         if matches!(outcome, pace::Outcome::Infra) {
             if !batch.is_empty() && batch == carried {
                 return (st.clone(), pace::Effects::default(), carried);
             }
-            let (next, fx) = pace::advance(st, outcome, self.repo, detail);
+            let (next, fx) = pace::advance(st, outcome);
             return (next, fx, batch.to_string());
         }
-        let (next, fx) = pace::advance(st, outcome, self.repo, detail);
+        let (next, fx) = pace::advance(st, outcome);
         (next, fx, carried)
     }
 
-    /// The hold an advance asks for, then its pages: a page about a stop follows the stop's write.
-    fn push_effects(&mut self, fx: &pace::Effects, detail: &str) {
+    /// The hold an advance of `round` asks for.
+    fn push_effects(&mut self, fx: &pace::Effects, detail: &str, round: &str) {
         if fx.pause || fx.stop {
+            self.rc.pause_cause = (!round.is_empty()).then(|| PauseCause { round: round.to_string(), why: detail.to_string() });
             let leg = Leg { why: detail.to_string(), key: format!("{}:rounds", self.repo), bead: if fx.stop { "stop".into() } else { "pause".into() }, ..Leg::on(self.repo) };
             self.acts.push(leg.act(PAUSE));
         }
-        for p in &fx.pages {
-            self.acts.push(Act::new(INBOX_APPEND, p.clone()).with_input(page_line(self.now_ms, p)));
-        }
     }
 
-    /// `Done`: the pace advances on the round's outcome, its pages and pause are written, and the
+    /// `Done`: the pace advances on the round's outcome, its pause is written, and the
     /// machine is Idle with the round forgotten.
     fn finish(&mut self, outcome: pace::Outcome, detail: &str) {
         let led;
@@ -1563,13 +1664,13 @@ impl Machine<'_> {
             &led
         };
         let batch = self.rc.batch.clone().unwrap_or_default();
-        let (st, fx, infra_batch) = self.advance_once(&self.rc.pace.core(), &outcome, detail, &batch);
+        let (st, fx, infra_batch) = self.advance_once(&self.rc.pace.core(), &outcome, &batch);
         self.rc.pace = Pace { infra_batch, ..Pace::of(&st, &self.rc.pace) };
         if fx.pause {
             let on = if self.rc.landing_base.is_empty() { &self.rc.base } else { &self.rc.landing_base };
             self.rc.paused_on = Some(on.clone()).filter(|b| !b.is_empty());
         }
-        self.push_effects(&fx, detail);
+        self.push_effects(&fx, detail, &batch);
         self.go(Trigger::Advanced);
         self.forget_round();
     }
@@ -1594,7 +1695,11 @@ impl Machine<'_> {
             conflict_streaks: rc.conflict_streaks,
             held_keys: rc.held_keys,
             paused_on: rc.paused_on,
+            pause_cause: rc.pause_cause,
+            pause_alarm: rc.pause_alarm,
             refused: rc.refused,
+            images: rc.images,
+            adopted: rc.adopted,
             ..RepoCarry::default()
         };
     }
@@ -1857,7 +1962,11 @@ impl Machine<'_> {
 
     fn stop_carried_leg(&mut self) {
         let Some(key) = self.rc.leg.clone() else { return };
-        let Ok(handle) = UnitHandle::of(NAME, &key) else { return };
+        self.stop_unit(&key);
+    }
+
+    fn stop_unit(&mut self, key: &str) {
+        let Ok(handle) = UnitHandle::of(NAME, key) else { return };
         self.acts.push(Act::new(runtime::units::UNIT_STOP, format!("{NAME}:stop:{key}")).with_input(serde_json::to_string(&handle).unwrap_or_default()));
     }
 
@@ -1968,7 +2077,9 @@ impl Machine<'_> {
     /// The cut: whether this repo may open a further round now, and if so which. `live` are the
     /// rounds of the repo this task already drives, lowest first.
     fn cut(&mut self, policy: &Policy, repo: &Repo, live: &[RepoCarry]) {
-        self.rc.admissible.clear();
+        if self.adopt_undriven(repo, live) {
+            return;
+        }
         if live.len() >= policy.max_open {
             return;
         }
@@ -2035,7 +2146,6 @@ impl Machine<'_> {
                 self.go(Trigger::NoTrigger);
             }
             Ok((pool, key)) => {
-                self.rc.admissible = pool.iter().map(|m| m.id.clone()).collect();
                 self.go(Trigger::Cut);
                 self.rc.round_key = Some(key.clone());
                 self.rc.stacked = !live.is_empty();
@@ -2050,6 +2160,35 @@ impl Machine<'_> {
         }
     }
 
+    /// Takes up the first open round of another actor that is ready for its first pass and drives
+    /// it as one of this task's own. Not a cut: `max_open` and a pause do not bar it. True when
+    /// one was adopted.
+    fn adopt_undriven(&mut self, repo: &Repo, live: &[RepoCarry]) -> bool {
+        self.rc.adopted.retain(|id| repo.open_rounds().any(|r| &r.id == id));
+        // An unnamed or just-promoted open round may be this task's own, and one being abandoned is over.
+        let unsettled = live.iter().any(|r| matches!(r.state, State::Assembling | State::Opened | State::Promoting)) || repo.in_flight.as_ref().is_some_and(|f| f.iter().any(|e| e == ABANDON));
+        if repo.stopped || repo.cut_hold.is_some() || repo.base_sha.is_empty() || unsettled {
+            return false;
+        }
+        // Only the first round not ours: this task can order a landing only behind rounds it carries.
+        let Some(open) = repo.open_rounds().find(|r| !live.iter().any(|l| l.batch.as_ref() == Some(&r.id))) else { return false };
+        let ready = !open.driven && open.phase == "opened" && open.age_secs >= UNDRIVEN_GRACE_S && unfit_of(open, repo).is_none() && tips_known(open) && !open.base.is_empty();
+        if !ready || self.rc.adopted.contains(&open.id) {
+            return false;
+        }
+        eprintln!("{NAME} {}: adopting open round {}, which has no pass and no driver, and certifying it", self.repo, open.id);
+        if self.rc.state == State::Held {
+            self.go(Trigger::Released);
+        }
+        self.rc.skip_why = None;
+        self.adopt(open, &self.rc.pace.core(), repo);
+        self.rc.adopted.push(open.id.clone());
+        self.rc.stacked = place_of(repo, live, &open.id) > 0;
+        self.go(Trigger::OpenRoundOpened);
+        self.certify();
+        true
+    }
+
     /// An open round this task does not drive: while it stands the repo cuts nothing. Undriven
     /// long enough it is re-driven, then a person is paged.
     fn foreign(&mut self, policy: &Policy, open: &Round, repo: &Repo, st: &pace::State) {
@@ -2062,16 +2201,19 @@ impl Machine<'_> {
         }
         if open.phase == "green" {
             if self.adoptable(open, repo) {
-                self.adopt_green(open, st);
+                self.adopt_green(open, st, repo);
             }
             return;
         }
         if open.red && open.phase == "attributing" && self.adoptable(open, repo) {
-            self.adopt_red(open, st, &repo.base_sha);
+            self.adopt_red(open, st, repo);
+            return;
+        }
+        let unfit = unfit_of(open, repo);
+        if unfit.is_none() && !is_first(open, repo) {
             return;
         }
         self.go(Trigger::OpenRoundUndriven);
-        let unfit = if repo.open_round.as_ref().is_some_and(|r| r.id == open.id) { repo.unfit.clone() } else { open.unfit.clone() };
         let fit = unfit.map_or(Ok(()), Err);
         let now_s = self.now_ms / 1000;
         let wait = if open.phase == "opened" && open.age_secs >= UNDRIVEN_GRACE_S && st.redriven != open.id { 0 } else { policy.orphan_wait_s };
@@ -2087,31 +2229,32 @@ impl Machine<'_> {
             pace::Orphan::Incident(why) => {
                 let why = format!("round {} had no driver: {why}", open.id);
                 self.acts.push(Leg { key: format!("{}:{}", self.repo, open.id), why: why.clone(), bead: NO_DRIVER.into(), ..leg }.act(ABANDON));
-                let (after, fx, batch) = self.advance_once(&next, &pace::Outcome::Infra, &why, &open.id);
+                let (after, fx, batch) = self.advance_once(&next, &pace::Outcome::Infra, &open.id);
                 next = after;
                 infra_batch = batch;
-                self.push_effects(&fx, &why);
+                self.push_effects(&fx, &why, &open.id);
             }
         }
         self.rc.pace = Pace { infra_batch, ..Pace::of(&next, &self.rc.pace) };
         self.go(Trigger::OrphanStepped);
     }
 
-    /// The round is the repo's first open one and every member's tip is known.
+    /// The round is the repo's first open one, and every member's tip, its base and the landing ref
+    /// are known: an unread landing ref would leave a pause keyed to the round's base.
     fn adoptable(&self, open: &Round, repo: &Repo) -> bool {
-        let whole = open.tips.len() == open.members.len() && open.tips.iter().all(|t| !t.is_empty());
-        whole && repo.open_round.as_ref().is_some_and(|r| r.id == open.id)
+        tips_known(open) && !open.base.is_empty() && !repo.base_sha.is_empty() && is_first(open, repo)
     }
 
     /// A round no pass drives whose last pass ended red is attributed from that pass's kept results.
-    fn adopt_red(&mut self, open: &Round, st: &pace::State, base: &str) {
-        self.adopt(open, st);
-        self.rc.base = base.to_string();
+    fn adopt_red(&mut self, open: &Round, st: &pace::State, repo: &Repo) {
+        self.adopt(open, st, repo);
         self.go(Trigger::OpenRoundRed);
         self.attribute_after(kept_results_file(&open.id));
     }
 
-    fn adopt(&mut self, open: &Round, st: &pace::State) {
+    fn adopt(&mut self, open: &Round, st: &pace::State, repo: &Repo) {
+        self.rc.base = open.base.clone();
+        self.rc.landing_base = repo.base_sha.clone();
         self.rc.pace = Pace::of(&pace::State { orphan: String::new(), orphan_since: 0, redriven: String::new(), ..st.clone() }, &self.rc.pace);
         self.rc.batch = Some(open.id.clone());
         self.rc.members = open.members.iter().enumerate().map(|(i, id)| (id.clone(), open.tips[i].clone())).collect();
@@ -2121,8 +2264,8 @@ impl Machine<'_> {
     }
 
     /// A green round no pass drives is landed on the pass that made it green, as one of this task's own.
-    fn adopt_green(&mut self, open: &Round, st: &pace::State) {
-        self.adopt(open, st);
+    fn adopt_green(&mut self, open: &Round, st: &pace::State, repo: &Repo) {
+        self.adopt(open, st, repo);
         self.go(Trigger::OpenRoundGreen);
         self.land_now();
     }
@@ -2148,8 +2291,6 @@ impl Machine<'_> {
             self.rc.paused_on = None;
             let why = format!("{} pause held {}s past its {}s bound — lifted, cutting; a second red stays paused ({})", self.repo, held_for.unwrap_or_default(), policy.pause_lift_s, text.trim());
             self.acts.push(Leg { why, key: format!("{}:rounds:lift:expired:{}", self.repo, self.now_ms / 1000), bead: "lift".into(), ..Leg::on(self.repo) }.act(PAUSE));
-            let page = format!("[watch:rounds] PAUSE LIFTED {} after {}s — cutting again; a second red stays paused", self.repo, held_for.unwrap_or_default());
-            self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
             return false;
         }
         if let Some(since) = repo.paused_since.filter(|_| held_for.is_some_and(|h| h > policy.pause_lift_s) && !repo.pool.is_empty() && self.rc.pace.pause_paged != repo.paused_since.unwrap_or_default()) {
@@ -2170,16 +2311,12 @@ impl Machine<'_> {
         }
     }
 
-    /// A red pause held past its bound with no lift left: one page and one ask for this pause.
+    /// A red pause held past its bound with no lift left: one ask for this pause.
     fn page_unattended(&mut self, repo: &Repo, text: &str, since: u64, held: u64) {
         self.rc.pace.pause_paged = since;
-        let reason = match text.trim() {
-            t if t.is_empty() || t.starts_with("red:") => "a red round",
-            t => t,
-        };
+        let reason = pause_reason(text);
         let evidence = repo.pause_evidence.as_deref().map(|e| format!(" — {e}")).unwrap_or_default();
         let page = format!("PAUSE UNATTENDED {}: {reason}, held {held}s, {} certified waiting{evidence} — attribute and eject, then batcher pause-lift --repo {} --by concierge --reason \"<why>\"", self.repo, repo.pool.len(), self.repo);
-        self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
         let key = format!("{}:pause:{since}", self.repo);
         let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n\nMOOT-WHEN: batcher pause-show --repo {} --held-since {since}\n", self.repo);
         let message = tsd::alarm::Message { mailbox: "operator".into(), subject: format!("P0 {key}: red pause held {held}s with {} certified waiting", repo.pool.len()), kind: "question".into(), class: Some("policy".into()), default: "Lift the pause once the red is attributed and its members ejected.".into(), body };
@@ -2187,10 +2324,126 @@ impl Machine<'_> {
         self.acts.push(Act::new(PAUSE_ASK, key).with_input(serde_json::to_string(&send).unwrap_or_default()));
     }
 
+    /// Raises the alarm of a hold of the batcher's own the first time it is observed, and clears
+    /// it once observed gone; a person's `hold:` or stop is theirs and is never raised. `lifts` is the
+    /// pause's self-lifts as of before this tick's cut. A pause this tick lifts holds nothing.
+    fn announce_hold(&mut self, policy: &Policy, repo: &Repo, lifts: u32) {
+        let lifting = self.acts.iter().any(|a| a.effect == PAUSE && serde_json::from_str::<Leg>(&a.input).is_ok_and(|l| l.bead == "lift"));
+        let paused = repo.paused.as_deref().filter(|p| !p.starts_with("hold:"));
+        let hold = match (repo.stopped && !repo.persons_stop, paused) {
+            (true, _) => Some((true, 0)),
+            (false, Some(_)) => Some((false, repo.paused_since.unwrap_or_default())),
+            (false, None) => None,
+        };
+        let standing = self.rc.pause_alarm.clone();
+        let Some((stopped, since)) = hold else {
+            // A clear that overtook an unanswered raise would leave its alarm standing.
+            let busy = repo.in_flight.as_ref().is_some_and(|f| f.iter().any(|e| e == PAUSE_CLEAR || e == PAUSE_ALARM));
+            if standing.is_some() && !repo.holds_unread && !busy {
+                let raised = standing.map(|a| a.key).unwrap_or_default();
+                let key = format!("{}:pause-clear:{}", self.repo, self.now_ms);
+                self.acts.push(Leg { key, bead: pause_reference(self.repo), why: raised, ..Leg::on(self.repo) }.act(PAUSE_CLEAR));
+            }
+            return;
+        };
+        let same = standing.as_ref().is_some_and(|a| (a.stopped, a.since) == (stopped, since));
+        let owed = match &standing {
+            Some(a) if same => a.undelivered,
+            Some(_) => !repo.holds_unread,
+            None => true,
+        };
+        if !owed || (lifting && !stopped) {
+            return;
+        }
+        let carries = |c: &PauseCause| match stopped {
+            true => repo.stop_why.as_deref().is_some_and(|w| w.contains(&c.why)),
+            false => paused.is_some_and(|text| text.trim() == c.why.trim()),
+        };
+        let caused = self.rc.pause_cause.take_if(|c| carries(c)).map(|c| c.round);
+        let round = caused.or_else(|| standing.as_ref().filter(|_| same).and_then(|a| a.round.clone()));
+        let why = pause_title(policy, self.repo, repo, stopped, round.as_deref(), lifts);
+        let key = format!("{}:pause-alarm:{}", self.repo, self.now_ms);
+        self.acts.push(Leg { key: key.clone(), bead: pause_reference(self.repo), why, replaces: standing.is_some(), ..Leg::on(self.repo) }.act(PAUSE_ALARM));
+        self.rc.pause_alarm = Some(PauseAlarm { stopped, since, round, key, undelivered: false });
+    }
+
+    /// Lifts the image-absent refusals of the wants whose tag is present, then forgets every want
+    /// no refusal names and whose members' tips have all moved: forgetting one over a moved base
+    /// would build its tag again.
+    fn readmit_imaged(&mut self, repo: &Repo) {
+        let (name, acts) = (self.repo, &mut self.acts);
+        let RepoCarry { refused, images, .. } = &mut self.rc;
+        images.retain(|tag, want| {
+            let built = repo.images_present.contains(tag);
+            if built {
+                refused.retain(|id, (_, _, kind)| kind != IMAGE_ABSENT || !want.members.contains(id));
+            }
+            let waited_on = want.members.iter().any(|id| refused.get(id).is_some_and(|(_, _, kind)| kind == IMAGE_ABSENT) || repo.pool.iter().any(|m| &m.id == id && want.tips.get(id) == Some(&m.tip)));
+            let keep = !built && waited_on;
+            // Its result may never be read once the want is gone; the clean spares a running build.
+            if !keep && want.unit.is_some() {
+                acts.push(image_clean(name, tag));
+            }
+            keep
+        });
+    }
+
+    /// `id`, refused for want of `tag` at `tip`, joins that tag's want; only a new want builds.
+    fn want_image(&mut self, tag: &str, id: &str, tip: &str) {
+        for (_, other) in self.rc.images.iter_mut().filter(|(t, _)| *t != tag) {
+            other.members.retain(|m| m != id);
+            other.tips.remove(id);
+        }
+        if let Some(want) = self.rc.images.get_mut(tag) {
+            want.tips.insert(id.to_string(), tip.to_string());
+            if !want.members.iter().any(|m| m == id) {
+                want.members.push(id.to_string());
+            }
+            return;
+        }
+        let want = ImageWant { tip: tip.to_string(), members: vec![id.to_string()], unit: Some(image_unit_key(self.repo, tag)), failed: false, at_ms: self.now_ms, tips: [(id.to_string(), tip.to_string())].into() };
+        self.acts.push(image_leg(self.repo, tag, &want).act(IMAGE_BUILD));
+        self.rc.images.insert(tag.to_string(), want);
+    }
+
+    /// The build of `tag` gave no image: it is not built again, and the log says how to.
+    fn image_failed(&mut self, tag: &str, how: &str) {
+        let Some(want) = self.rc.images.get_mut(tag) else { return };
+        want.unit = None;
+        want.failed = true;
+        eprintln!("{NAME} {}: testenv image build for localhost/spira-testenv:{tag} failed ({how}); {} stay(s) out of the cut — build it by hand from a checkout of {} with `{}`", self.repo, want.members.join(", "), want.tip, spira_config::recipe::HAND_BUILD);
+    }
+
+    /// A build with no result past the wall is stopped and failed, and so is a green one whose
+    /// tag the store still does not hold a wall later.
+    fn expire_image_builds(&mut self, policy: &Policy, repo: &Repo) {
+        let overdue: Vec<(String, Option<String>)> = self.rc.images.iter().filter(|(tag, w)| !w.failed && !repo.images_present.contains(tag) && self.now_ms.saturating_sub(w.at_ms) > policy.wall_ms + LEG_GRACE_MS).map(|(tag, w)| (tag.clone(), w.unit.clone())).collect();
+        for (tag, unit) in overdue {
+            let Some(unit) = unit else {
+                self.image_failed(&tag, "it passed but the host store does not hold the tag");
+                continue;
+            };
+            self.stop_unit(&unit);
+            self.acts.push(image_clean(self.repo, &tag));
+            self.image_failed(&tag, "no result within the wall");
+        }
+    }
+
+    /// Asks to clean every checkout no build in flight owns; the clean itself spares a unit
+    /// that is still running.
+    fn sweep_image_trees(&mut self, repo: &Repo) {
+        for tag in &repo.image_trees {
+            if self.rc.images.get(tag).is_none_or(|w| w.unit.is_none()) {
+                self.acts.push(image_clean(self.repo, tag));
+            }
+        }
+    }
+
     /// `repo` without the members `queue round open` refused at their current tip and base, and
     /// a line naming each; a refusal whose tip or base has moved since is forgotten.
     fn without_refused(&mut self, repo: &Repo) -> (Repo, Vec<String>, Vec<batcher_cut::io::LeftOut>) {
         self.rc.refused.retain(|id, (tip, base, _)| repo.pool.iter().any(|m| &m.id == id && &m.tip == tip) && base == &repo.base_sha);
+        self.readmit_imaged(repo);
         let refused = &self.rc.refused;
         let why = repo.pool.iter().filter_map(|m| refused.get(&m.id).map(|(_, _, kind)| format!("{}: queue round open refused it ({kind}) at this tip and base", m.id))).collect();
         let left = repo.pool.iter().filter_map(|m| refused.get(&m.id).map(|(tip, _, kind)| batcher_cut::io::LeftOut { id: m.id.clone(), tip: tip.clone(), cause: batcher_cut::io::Cause::Refused { kind: kind.clone() } })).collect();
@@ -2329,18 +2582,24 @@ impl Machine<'_> {
                 self.go(Trigger::CertifyRedFirst);
                 self.attribute_after_certify();
             }
+            (State::Certifying, false) if self.rc.attributed && !self.rc.confirmed && self.rc.members.len() == 1 && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && !certify_red_evidence(out).1.is_empty() => {
+                self.rc.confirmed = true;
+                self.record_attributed_reds(out);
+                self.go(Trigger::CertifyRedFirst);
+                self.attribute_after_certify();
+            }
             (State::Certifying, false) if self.rc.attributed && !self.rc.confirmed && self.rc.members.len() >= 2 && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && !certify_red_evidence(out).1.is_empty() => {
                 self.rc.confirmed = true;
                 self.record_attributed_reds(out);
                 self.go(Trigger::CertifyRedConfirmed);
                 self.attribute_confirmed();
             }
-            (State::Certifying, false) if self.rc.attributed && self.rc.confirmed && self.rc.members.len() >= 2 && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && self.unattributed_reds(out) => {
+            (State::Certifying, false) if self.rc.attributed && self.rc.confirmed && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) && self.unattributed_reds(out) => {
                 self.record_attributed_reds(out);
                 self.go(Trigger::CertifyRedFirst);
                 self.attribute_after_certify();
             }
-            (State::Certifying, false) if self.rc.members.len() != 1 && certify_red_evidence(out).0.is_none() && certify_red_evidence(out).1.is_empty() && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) => self.certify_faulted(exit, out),
+            (State::Certifying, false) if certify_red_evidence(out).0.is_none() && certify_red_evidence(out).1.is_empty() && !out.lines().any(|l| l.starts_with(RED_OUTPUT)) => self.certify_faulted(exit, out),
             (State::Certifying, false) => {
                 let (verdict, reds) = certify_red_evidence(out);
                 let why = match (&verdict, reds.is_empty()) {
@@ -2349,8 +2608,8 @@ impl Machine<'_> {
                     (None, true) => "queue round certify judged the round red (its output named no verdict and no suite)".into(),
                 };
                 let output = out.lines().rev().find_map(|l| l.strip_prefix(RED_OUTPUT)).map(str::trim);
-                if let [(id, tip)] = self.rc.members.clone().as_slice() {
-                    let evidence = output.map_or_else(|| why.clone(), |o| format!("{why}; output kept at {o}"));
+                if let ([(id, tip)], Some(o)) = (self.rc.members.clone().as_slice(), output) {
+                    let evidence = format!("{why}; output kept at {o}");
                     let key = format!("{}:{}{SOLE_KEY}", self.repo, self.rc.batch.clone().unwrap_or_default());
                     self.acts.push(Leg { bead: id.clone(), head: tip.clone(), why: evidence, reds, key, ..self.leg() }.act(EJECT));
                     self.rc.leg = None;
@@ -2431,19 +2690,20 @@ impl Machine<'_> {
                 self.assembled(a, leg);
             }
             (State::Opened, ROUND_OPEN) if !ok && body == runtime::engine::LOST_AT_RESTART => eprintln!("{NAME} {}: round open's outcome was lost at a restart — the next tick adopts the open round", self.repo),
+            // Whether it ran is unknown, so it is no refusal: the ticks read what it did.
+            _ if !ok && body == runtime::engine::LOST_AT_RESTART => {}
             (State::Opened, ROUND_OPEN) => {
                 let o: Opened = if ok { serde_json::from_str(body).unwrap_or_default() } else { Opened::default() };
                 if o.batch.is_empty() && !o.refused.is_empty() {
-                    self.refused_some(&o.refused, leg);
+                    self.refused_some(&o, leg);
                     return;
                 }
                 if o.batch.is_empty() {
                     self.go(Trigger::OpenFailed);
-                    self.finish(pace::Outcome::OpenFailed, &open_failed_detail(ok, body));
+                    self.finish(pace::Outcome::OpenFailed, "");
                     return;
                 }
                 self.rc.batch = Some(o.batch);
-                self.rc.pace = Pace::of(&pace::opened(&self.rc.pace.core()), &self.rc.pace);
                 self.opened(leg.why == "suites");
             }
             (State::Corpus | State::Attributing, CORPUS) | (State::Certifying, CERTIFY) if !ok && self.rc.leg.as_deref() == Some(leg.unit.as_str()) => self.leg_unstarted(&format!("it could not be started ({})", body.trim())),
@@ -2542,7 +2802,6 @@ impl Machine<'_> {
         let Some(held) = held else { return };
         eprintln!("{NAME} {}: round open's outcome did not arrive; adopting the queue's open round {} and starting its first pass", self.repo, held.id);
         self.rc.batch = Some(held.id.clone());
-        self.rc.pace = Pace::of(&pace::opened(&self.rc.pace.core()), &self.rc.pace);
         self.opened(self.rc.suites.unwrap_or(true));
     }
 
@@ -2550,11 +2809,15 @@ impl Machine<'_> {
     /// and the round's base (but not a `POOL_READ_REFUSALS` kind, which only leaves this leg), and the round is asked for again with the rest; with none left the
     /// cut is over, nothing opened and nothing abandoned. The queue has already routed them (a
     /// base conflict back to rework, a round conflict into an integration that carries it).
-    fn refused_some(&mut self, refused: &[(String, String, String)], leg: &Leg) {
+    fn refused_some(&mut self, opened: &Opened, leg: &Leg) {
+        let refused = &opened.refused;
         for (id, kind, _) in refused.iter().filter(|(_, kind, _)| !POOL_READ_REFUSALS.contains(&kind.as_str())) {
             let tip = self.rc.members.iter().find(|(m, _)| m == id).map(|(_, t)| t.clone()).unwrap_or_default();
             let landing = if self.rc.landing_base.is_empty() { &self.rc.base } else { &self.rc.landing_base };
-            self.rc.refused.insert(id.clone(), (tip, landing.clone(), kind.clone()));
+            self.rc.refused.insert(id.clone(), (tip.clone(), landing.clone(), kind.clone()));
+            if let Some(tag) = opened.images.get(id).filter(|_| kind == IMAGE_ABSENT) {
+                self.want_image(tag, id, &tip);
+            }
         }
         self.rc.members.retain(|(id, _)| !refused.iter().any(|(r, _, _)| r == id));
         if self.rc.members.is_empty() {
@@ -2572,25 +2835,27 @@ impl Machine<'_> {
     /// asks for `round certify`. The green round is certified again — once per base — and lands
     /// on its own green; base-moved again on the same base is a red.
     fn base_moved(&mut self, base: &str) {
+        self.rc.landing_base = base.to_string();
         if self.rc.recertified_on.as_deref() == Some(base) {
             self.go(Trigger::LandRefused);
             self.red(&format!("NOT LANDED: base-moved again on {base} after the round was certified on it once"));
             return;
         }
         self.rc.recertified_on = Some(base.to_string());
+        self.rc.base = base.to_string();
         self.go(Trigger::LandBaseMoved);
         self.rc.run += 1;
         self.certify();
     }
 
     /// `round land` refused a green round: the refusal may name a member's change or the host, so the round
-    /// stays open with all of them, the output is kept, and a person is paged with the refusing line.
+    /// stays open with all of them and the output is kept.
     fn land_refused(&mut self, body: &str) {
         let batch = self.rc.batch.clone().unwrap_or_default();
         let kept = land_output_file(&batch, self.rc.run);
         self.acts.push(Leg { why: body.to_string(), key: kept.clone(), ..self.leg() }.act(KEEP_CERTIFY_OUTPUT));
         self.go(Trigger::LandRefused);
-        self.finish(pace::Outcome::LandRefused, &land_refused_detail(&batch, body, &kept));
+        self.finish(pace::Outcome::LandRefused, "");
     }
 
     fn assemble_failed(&mut self, err: &str) {
@@ -2600,10 +2865,6 @@ impl Machine<'_> {
         };
         self.rc.skip_why = Some(assemble_failed_why(err, n));
         self.rc.assemble_failed = Some((err.to_string(), n));
-        if n == ASSEMBLE_PAGE_AFTER {
-            let page = format!("batcher {}: {}", self.repo, assemble_failed_why(err, n));
-            self.acts.push(Act::new(INBOX_APPEND, page.clone()).with_input(page_line(self.now_ms, &page)));
-        }
     }
 
     fn assembled(&mut self, a: Assembled, leg: &Leg) {
@@ -2635,7 +2896,6 @@ impl Machine<'_> {
         if a.merged.is_empty() || self.rc.held_keys.contains(&key) {
             hold_key(&mut self.rc, &leg.round_key);
             self.rc.skip_why = Some(held_key_why(&leg.round_key));
-            self.rc.admissible.clear();
             self.go(Trigger::AssembledEmpty);
             self.rc.round_key = None;
             return;
@@ -2651,6 +2911,25 @@ impl Machine<'_> {
         let why = if a.suites { "suites" } else { "" };
         self.acts.push(Leg { key: format!("{}:{}", self.repo, digest(&key)), why: why.into(), ..self.leg() }.act(ROUND_OPEN));
     }
+}
+
+/// Where `batch` goes among `live` (lowest first): under the first of them the queue lists above it.
+fn place_of(repo: &Repo, live: &[RepoCarry], batch: &str) -> usize {
+    let over: Vec<&str> = repo.open_rounds().map(|r| r.id.as_str()).skip_while(|id| *id != batch).skip(1).collect();
+    live.iter().position(|l| l.batch.as_deref().is_some_and(|b| over.contains(&b))).unwrap_or(live.len())
+}
+
+fn is_first(open: &Round, repo: &Repo) -> bool {
+    repo.open_round.as_ref().is_some_and(|r| r.id == open.id)
+}
+
+fn tips_known(open: &Round) -> bool {
+    open.tips.len() == open.members.len() && open.tips.iter().all(|t| !t.is_empty())
+}
+
+/// The repo's `unfit` speaks for its first open round; a round above carries its own.
+fn unfit_of(open: &Round, repo: &Repo) -> Option<String> {
+    if is_first(open, repo) { repo.unfit.clone() } else { open.unfit.clone() }
 }
 
 /// `rc` stored under `repo`, or removed when it is the default: an idle repo carries nothing.
@@ -2703,13 +2982,18 @@ fn decide_repo(policy: &Policy, name: &str, rc: &RepoCarry, repo: &Repo, now_ms:
         shared = m.rc;
     }
     let mut m = Machine { repo: name, rc: shared.holding(&RepoCarry { state: idle, ..RepoCarry::default() }), acts, now_ms, below: !live.is_empty() };
-    if ended {
-        m.rc.admissible.clear();
-    } else {
+    // Before the expiry, which cleans its own and leaves the want looking swept.
+    m.sweep_image_trees(repo);
+    m.expire_image_builds(policy, repo);
+    let lifts = m.rc.pace.pause_lifts;
+    if !ended {
         m.cut(policy, repo, &live);
     }
+    m.announce_hold(policy, repo, lifts);
     if m.rc.live() {
-        live.push(m.rc.round());
+        let at = m.rc.batch.as_deref().map_or(live.len(), |batch| place_of(repo, &live, batch));
+        live.iter_mut().skip(at).for_each(|above| above.stacked = true);
+        live.insert(at, m.rc.round());
     }
     let state = if live.is_empty() { m.rc.state } else { idle };
     let mut rc = RepoCarry::rebuilt(&m.rc, live, state);
@@ -2759,6 +3043,41 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
         }
         return (next, vec![]);
     }
+    if effect == PAUSE_ALARM || effect == PAUSE_CLEAR {
+        let Some(rc) = next.repos.get_mut(&leg.repo) else { return (next, vec![]) };
+        if !ok {
+            eprintln!("{NAME} {}: {effect} failed, tried again on the next tick: {body}", leg.repo);
+        }
+        if effect == PAUSE_ALARM && !ok {
+            if let Some(alarm) = rc.pause_alarm.as_mut().filter(|a| a.key == leg.key) {
+                alarm.undelivered = true;
+            }
+        } else if effect == PAUSE_CLEAR && ok && rc.pause_alarm.as_ref().is_some_and(|a| a.key == leg.why) {
+            rc.pause_alarm = None;
+            if *rc == RepoCarry::default() {
+                next.repos.remove(&leg.repo);
+            }
+        }
+        return (next, vec![]);
+    }
+    if effect == IMAGE_CLEAN {
+        if !ok {
+            eprintln!("{NAME} {}: the checkout of image {} was not removed; a later tick's sweep retries it: {body}", leg.repo, leg.image);
+        }
+        return (next, vec![]);
+    }
+    if effect == IMAGE_BUILD {
+        let mut m = Machine { repo: &leg.repo, rc, acts: vec![], now_ms, below: false };
+        let Some(want) = m.rc.images.get(&leg.image).filter(|w| w.unit.as_deref() == Some(leg.unit.as_str())) else { return (next, vec![]) };
+        if !ok && body == runtime::engine::LOST_AT_RESTART {
+            m.acts.push(image_leg(&leg.repo, &leg.image, want).act(IMAGE_BUILD));
+        } else if !ok {
+            m.acts.push(image_clean(&leg.repo, &leg.image));
+            m.image_failed(&leg.image, &format!("the build did not start: {body}"));
+        }
+        store(&mut next, &leg.repo, m.rc);
+        return (next, m.acts);
+    }
     let Some(at) = round_of(&rc, leg) else { return (next, vec![]) };
     let mut m = Machine { repo: &leg.repo, rc: rc.holding(&rc.rounds()[at]), acts: vec![], now_ms, below: at > 0 };
     m.outcome(effect, ok, body, leg);
@@ -2784,6 +3103,9 @@ pub fn on_ran_with(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64) -
 /// own eject moved the head, in which case the attribution's outcome is applied at the new head.
 pub fn on_ran_seeing<R: Into<Round>>(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64, round_of: &dyn Fn(&str, &str) -> Option<R>) -> Option<(Carry, Vec<Act>)> {
     let key = ran.key_for(NAME)?;
+    if let Some((repo, tag)) = image_of_key(&key) {
+        return Some(image_ran(carry, repo, tag, ran.exit, out, now_ms));
+    }
     let (repo, rc, at) = carry.repos.iter().find_map(|(repo, rc)| {
         let at = rc.rounds().iter().position(|r| r.leg.as_deref() == Some(key.as_str()) && matches!(r.state, State::Corpus | State::Attributing | State::Certifying))?;
         Some((repo, rc, at))
@@ -2805,11 +3127,33 @@ pub fn on_ran_seeing<R: Into<Round>>(carry: &Carry, ran: &UnitRan, out: &RanOutp
         m.rc.leg_head = current.clone();
         m.rc.certify_head = current;
     }
-    let said = [out.stdout_tail.as_deref(), out.stderr_tail.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    let said = said_by(out);
     m.leg_ended_with(ran.exit, &said);
     let acts = std::mem::take(&mut m.acts);
     store(&mut next, repo, replace_round(rc, at, &m));
     Some((next, acts))
+}
+
+fn said_by(out: &RanOutput) -> String {
+    [out.stdout_tail.as_deref(), out.stderr_tail.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// An image build ended: its checkout goes whether or not a refusal still waits on it.
+fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, now_ms: u64) -> (Carry, Vec<Act>) {
+    let mut next = carry.clone();
+    let mut m = Machine { repo, rc: carry.repos.get(repo).cloned().unwrap_or_default(), acts: vec![image_clean(repo, tag)], now_ms, below: false };
+    if m.rc.images.get(tag).is_some_and(|w| w.unit.is_some()) {
+        if green(exit) {
+            if let Some(want) = m.rc.images.get_mut(tag) {
+                want.unit = None;
+                want.at_ms = now_ms;
+            }
+        } else {
+            m.image_failed(tag, &format!("{exit:?}, last output: {}", said_by(out).lines().last().unwrap_or("none")));
+        }
+        store(&mut next, repo, m.rc);
+    }
+    (next, m.acts)
 }
 
 /// The fixed names a family-A P2 task's handler is driven by.
@@ -2967,7 +3311,10 @@ impl Handler for BatcherLocal {
         };
         let out = RanOutput::from_event_kind(&ev.kind).unwrap_or_default();
         let ran = |carry: &Carry, r: &UnitRan| on_ran_seeing(carry, r, &out, ev.at, &round_now);
-        let legs = |carry: &Carry| carry.repos.values().flat_map(|rc| rc.rounds()).filter(|r| matches!(r.state, State::Corpus | State::Attributing | State::Certifying)).filter_map(|r| r.leg).collect();
+        let legs = |carry: &Carry| {
+            let rounds = carry.repos.values().flat_map(|rc| rc.rounds()).filter(|r| matches!(r.state, State::Corpus | State::Attributing | State::Certifying)).filter_map(|r| r.leg);
+            rounds.chain(carry.repos.values().flat_map(|rc| rc.images.values().filter_map(|w| w.unit.clone()))).collect()
+        };
         handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
     }
 }
@@ -3175,11 +3522,79 @@ pub mod edge {
             let mut seen = observe_repo(&env, &repo, units)?;
             seen.live_legs = live_legs(e);
             seen.scoped_batches = scoped_batches(e, &name, &carried);
+            seen.images_present = carried.repos.get(&name).map(|rc| super::images_held(rc, &host_holds_image)).unwrap_or_default();
+            seen.image_trees = image_trees(&env.run, &name);
             (seen.settled, seen.landed) = carried.repos.get(&name).map(|rc| settled_batches(&env, rc, &seen)).unwrap_or_default();
             snap.repos.insert(name.clone(), seen);
         }
         snap.registry_landed = registry_landed(&env);
         json(&snap)
+    }
+
+    /// The check round-vm makes of the host store before it places a round there.
+    pub fn host_holds_image(tag: &str) -> bool {
+        spira_config::bounded::bounded("podman").args(round_vm::host::image_exists_args(tag)).output().is_ok_and(|o| o.status.success())
+    }
+
+    /// An unreadable unit is an error, never "not running": its checkout may be in use.
+    fn unit_running(e: &Effects, task: &str, key: &str) -> Result<bool, String> {
+        use runtime::units::{UnitFacts, UnitHandle, UnitState};
+        let units = e.units.as_deref().ok_or("no unit manager configured")?;
+        let handle = UnitHandle::of(task, key).map_err(|e| e.0)?;
+        let facts = runtime::units::effect(units, runtime::units::UNIT_FACTS, &json(&handle)?)?;
+        let facts: UnitFacts = serde_json::from_str(&facts).map_err(|e| format!("unit facts of {key}: {e}"))?;
+        Ok(matches!(facts.state, UnitState::Active | UnitState::Activating))
+    }
+
+    pub fn image_tree(run: &Path, repo: &str, tag: &str) -> PathBuf {
+        run.join("worktree").join(format!(".image-{repo}-{tag}"))
+    }
+
+    /// The tags of `repo`'s build checkouts under `run`.
+    pub fn image_trees(run: &Path, repo: &str) -> Vec<String> {
+        let dir = run.join("worktree");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(why) => {
+                eprintln!("{}: cannot list the image checkouts in {}: {why}", super::NAME, dir.display());
+                return vec![];
+            }
+        };
+        let prefix = format!(".image-{repo}-");
+        let is_tag = |tag: &str| tag.len() == 12 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let mut tags: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.strip_prefix(&prefix).filter(|t| is_tag(t)).map(str::to_string)).collect();
+        tags.sort();
+        tags
+    }
+
+    /// Cuts the build's checkout and starts the build as its own unit, a scope so that what it
+    /// wrote comes back on its `unit.ran`. A build of the tag already running is left alone.
+    pub fn start_image_build(e: &Effects, repo: &batcher_cut::io::Repo, run: &Path, testenv: String, vars: Vec<(String, String)>, leg: &Leg) -> Result<String, String> {
+        if unit_running(e, super::NAME, &leg.unit)? {
+            return Ok("{}".into());
+        }
+        let tree = image_tree(run, &leg.repo, &leg.image);
+        io::worktree_remove(repo, &tree)?;
+        io::worktree_reset(repo, &tree, &leg.head)?;
+        let argv = vec![testenv, "container".into(), "image".into(), "--tree".into(), tree.display().to_string()];
+        start_scope(e, super::NAME, &leg.unit, argv, vars, None)
+    }
+
+    pub fn image_build(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        let (env, leg) = (env()?, leg(spec)?);
+        start_image_build(e, &repo_of(&env, &leg)?, &env.run, spira_config::release_env::tool("testenv")?, home_vars(&env), &leg)
+    }
+
+    pub fn remove_image_tree(e: &Effects, repo: &batcher_cut::io::Repo, run: &Path, leg: &Leg) -> Result<String, String> {
+        if !unit_running(e, super::NAME, &leg.unit)? {
+            io::worktree_remove(repo, &image_tree(run, &leg.repo, &leg.image))?;
+        }
+        Ok("{}".into())
+    }
+
+    pub fn image_clean(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        let (env, leg) = (env()?, leg(spec)?);
+        remove_image_tree(e, &repo_of(&env, &leg)?, &env.run, &leg)
     }
 
     /// The batches of `rc`'s leg-driven rounds that the queue no longer holds open and the
@@ -3261,6 +3676,11 @@ pub mod edge {
         [format!("{bare}.service"), format!("{bare}-*.service")].iter().any(|glob| units.list(glob).map_or(true, |l| super::recert_live(&l)))
     }
 
+    /// The queue's open round as the task sees it, with what only the host can say about it.
+    pub fn round_of(r: io::OpenRound, driven: bool, unfit: Option<String>, gate_red: Vec<(String, String, String)>) -> Round {
+        Round { id: r.id, members: r.members, tips: r.tips, head: r.head, base: r.base, worktree: r.worktree, driven, red: r.red, red_suites: r.red_suites, ejected: r.ejected, ejected_by: r.ejected_by, age_secs: r.age_secs, unfit, phase: r.phase, gate_red }
+    }
+
     fn observe_repo(env: &Env, repo: &batcher_cut::io::Repo, units: Option<&dyn runtime::units::Units>) -> Result<Repo, String> {
         let sifted = io::sifted_tips(env)?;
         let (certified, left_out) = io::certified_pool_left_out(env, repo)?;
@@ -3272,16 +3692,16 @@ pub mod edge {
             let unfit = io::round_certifiable(env, repo, &r.id).err();
             let queue = landing_pass::gateq::GateQueue::new(&env.run);
             let gate_red = with_failing(io::gate_red_rows(env, &r.members), |id, tip| queue.failing_at(&repo.name, &format!("spira/{id}"), tip));
-            Round { id: r.id, members: r.members, tips: r.tips, head: r.head, worktree: r.worktree, driven, red: r.red, red_suites: r.red_suites, ejected: r.ejected, ejected_by: r.ejected_by, age_secs: r.age_secs, unfit, phase: r.phase, gate_red }
+            round_of(r, driven, unfit, gate_red)
         });
         let open_round = open.next();
         let open_above: Vec<Round> = open.collect();
-        let (stopped, stop_why, paused, paused_since) = holds(env, &repo.name);
+        let Holds { stopped, stop_why, paused, paused_since, unread: holds_unread, persons_stop } = holds(&env.run, &repo.name);
         let pause_evidence = paused.as_deref().filter(|p| !p.starts_with("hold:")).and_then(|_| io::red_test_line(&env.run));
         let cut_hold = cut_hold_in_force(&env.queue_dir, &repo.name);
         let unfit = open_round.as_ref().and_then(|r| r.unfit.clone());
         let base_sha = if open_round.is_some() { io::resolve_base_sha(repo).unwrap_or_default() } else { io::resolve_base_sha(repo)? };
-        Ok(Repo { pool, blockers, branch_tips, open_round, open_above, base_sha, stopped, stop_why, cut_hold, paused, paused_since, pause_evidence, unfit, left_out, ..Repo::default() })
+        Ok(Repo { pool, blockers, branch_tips, open_round, open_above, base_sha, stopped, stop_why, cut_hold, paused, paused_since, pause_evidence, holds_unread, persons_stop, unfit, left_out, ..Repo::default() })
     }
 
     pub fn refuse_if_cut_held(queue_dir: &std::path::Path, repo: &str) -> Result<(), String> {
@@ -3296,13 +3716,29 @@ pub mod edge {
         spira_config::cut_hold::held(queue_dir, repo, now).map(|h| format!("{} ({}) until {}", h.owner, h.reason, h.until))
     }
 
+    pub(super) struct Holds {
+        pub stopped: bool,
+        pub stop_why: Option<String>,
+        pub paused: Option<String>,
+        pub paused_since: Option<u64>,
+        pub unread: bool,
+        pub persons_stop: bool,
+    }
+
     /// The repo's holds: the scoped stop of its `rounds` lane (and its reason), and the pace's
     /// pause file's text — each told apart, so the hold the pass names is the one that stands.
-    fn holds(env: &Env, repo: &str) -> (bool, Option<String>, Option<String>, Option<u64>) {
-        let files = batcher_cut::pace::Files::new(&env.run, repo);
-        let stop = spira_config::scoped_stop::stop_for(&env.run, repo, "rounds").map(|s| format!("{}: {} (until: {})", s.owner, s.reason, s.until));
-        let paused = files.pause_file().exists().then(|| std::fs::read_to_string(files.pause_file()).unwrap_or_default());
-        (stop.is_some(), stop, paused, files.pause_since())
+    pub(super) fn holds(run: &Path, repo: &str) -> Holds {
+        let files = batcher_cut::pace::Files::new(run, repo);
+        let record = spira_config::scoped_stop::stop_for(run, repo, "rounds");
+        let persons_stop = record.as_ref().is_some_and(|s| s.owner != batcher_cut::pace::PACE_OWNER);
+        let stop = record.map(|s| format!("{}: {} (until: {})", s.owner, s.reason, s.until));
+        let read = std::fs::read_to_string(files.pause_file());
+        let pause_unread = read.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        let paused = files.pause_file().exists().then(|| read.unwrap_or_default());
+        // `repo_stops_strict` reads a directory it cannot list as empty.
+        let unlisted = std::fs::read_dir(spira_config::scoped_stop::dir(run)).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        let unread = pause_unread || unlisted || spira_config::scoped_stop::repo_stops_strict(run).is_err();
+        Holds { stopped: stop.is_some(), stop_why: stop, paused, paused_since: files.pause_since(), unread, persons_stop }
     }
 
     fn repo_of(env: &Env, leg: &Leg) -> Result<batcher_cut::io::Repo, String> {
@@ -3351,9 +3787,15 @@ pub mod edge {
                     eprintln!("{} {}: queue round open refused {} ({}): {} — cutting without it", super::NAME, repo.name, r.id, r.kind, r.why);
                 }
                 eprintln!("{} {}: {line}", super::NAME, repo.name);
-                json(&Opened { refused: refused.into_iter().map(|r| (r.id, r.kind, r.why)).collect(), ..Opened::default() })
+                json(&opened_refusing(refused))
             }
         }
+    }
+
+    /// What the machine is told of a refused open.
+    pub fn opened_refusing(refused: Vec<io::Refused>) -> Opened {
+        let images = refused.iter().filter_map(|r| Some((r.id.clone(), r.image.clone()?))).collect();
+        Opened { refused: refused.into_iter().map(|r| (r.id, r.kind, r.why)).collect(), images, ..Opened::default() }
     }
 
     /// The corpus leg: `round-vm run` on the round tree, as a unit; it ends on its `unit.ran`.
@@ -3484,6 +3926,26 @@ pub mod edge {
         Ok("{}".into())
     }
 
+    /// The base `batch`'s record names, which a base-moved refusal rebuilt the round on.
+    pub fn rebuilt_base(rounds: &[io::OpenRound], batch: &str) -> Result<String, String> {
+        rounds.iter().find(|r| r.id == batch).map(|r| r.base.clone()).filter(|b| !b.is_empty()).ok_or_else(|| no_rebuilt_base(batch))
+    }
+
+    fn no_rebuilt_base(batch: &str) -> String {
+        format!("round {batch} was refused base-moved and its record carries no base")
+    }
+
+    /// What [`land`] answers to a base-moved refusal: [`rebuilt_base`] of the records read now.
+    /// `views` is read afresh because a watched projection may not yet hold what `round land` has
+    /// just written, and would not refuse.
+    pub fn base_moved_landed(views: Result<store_view::Projection, String>, repo: &str, batch: &str) -> Result<Landed, String> {
+        let unread = |e: String| format!("{}: {e}", no_rebuilt_base(batch));
+        let views = views.map_err(unread)?;
+        let view = views.refresh_batches().and_then(|()| views.round_view(repo)).map_err(|e| unread(e.to_string()))?;
+        let rounds: Vec<_> = view.value.rounds.iter().map(|r| io::open_round_of(r, 0)).collect();
+        Ok(Landed { base_moved: Some(rebuilt_base(&rounds, batch)?), ..Landed::default() })
+    }
+
     /// `queue round land`, retried while another operation holds the lock; a refusal is an `Err`.
     pub fn land(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
@@ -3491,7 +3953,9 @@ pub mod edge {
         let run = io::round_land(&env, &repo, &leg.batch)?;
         if io::land_base_moved(run.code) {
             eprintln!("{} {}: queue round land refused base-moved for {} ({}) — certifying it again", super::NAME, repo.name, leg.batch, run.refusal);
-            return json(&Landed { base_moved: Some(io::resolve_base_sha(&repo)?), ..Landed::default() });
+            // A private projection: refreshing the shared watched one would drop its held bead rows.
+            let views = spira_store::lc_call::LcClient::configured().and_then(store_view::Projection::configured);
+            return json(&base_moved_landed(views, &repo.name, &leg.batch)?);
         }
         match run.outcome {
             io::LandOutcome::Refused => Err(run.refusal),
@@ -3583,6 +4047,24 @@ pub mod edge {
         crate::tasks::b::incident_alarms::send(&d, &spec.input)
     }
 
+    /// `incident alarm` on the hold's reference, as `watch.tower` raises its own.
+    pub fn pause_alarm(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        let db = spira_config::process::cfg("SPIRA_DB")?;
+        raise_pause(&db, leg(spec)?, crate::tasks::d::watch_tower::clear, crate::tasks::d::watch_tower::alarm)
+    }
+
+    fn raise_pause(db: &str, leg: Leg, clear: impl FnOnce(&str) -> Result<String, String>, alarm: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+        if leg.replaces {
+            clear(&leg.bead)?;
+        }
+        let finding = watchtower::incident::Finding { actor: "batcher".into(), ..watchtower::incident::Finding::new(db, &leg.repo, &leg.why, &leg.why) }.reference(leg.bead);
+        alarm(&serde_json::to_string(&finding).map_err(|e| e.to_string())?)
+    }
+
+    pub fn pause_clear(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        crate::tasks::d::watch_tower::clear(&leg(spec)?.bead)
+    }
+
     /// The pace's hold: the pause file on a red, the scoped stop on repeated infra faults.
     pub fn pause(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
@@ -3664,6 +4146,267 @@ pub mod edge {
             apply_pause(d.path(), &lift_leg("landed past base"), 1090).unwrap();
             assert!(p.exists());
             assert_eq!(landing(d.path()), "");
+        }
+
+        #[test_id(tput57f)]
+        #[test]
+        fn a_hold_file_that_is_there_and_cannot_be_read_is_reported_unread() {
+            let d = testkit::TempDir::new("pause-holds-unread");
+            assert!(!holds(d.path(), "spira").unread, "no hold files is a reading of no hold");
+            std::fs::create_dir_all(d.path().join("scoped-stops")).unwrap();
+            std::fs::write(d.path().join("scoped-stops/repo-spira.json"), "not a record").unwrap();
+            assert!(holds(d.path(), "spira").unread);
+            std::fs::remove_file(d.path().join("scoped-stops/repo-spira.json")).unwrap();
+            std::fs::create_dir_all(d.path().join("rounds-pace/spira/pause")).unwrap();
+            assert!(holds(d.path(), "spira").unread);
+        }
+
+        #[test_id(tpsxip5)]
+        #[test]
+        fn a_stop_directory_that_cannot_be_listed_is_reported_unread() {
+            let d = testkit::TempDir::new("pause-holds-unlisted");
+            std::fs::write(d.path().join("scoped-stops"), "not a directory").unwrap();
+            assert!(holds(d.path(), "spira").unread);
+        }
+
+        #[test_id(tjbfx6w)]
+        #[test]
+        fn only_the_batchers_own_stop_is_read_as_its_own() {
+            let d = testkit::TempDir::new("pause-holds-owner");
+            batcher_cut::pace::Files::new(d.path(), "spira").stop_rounds("two infra faults", 1000).unwrap();
+            let own = holds(d.path(), "spira");
+            assert!(own.stopped && !own.persons_stop);
+            spira_config::scoped_stop::pause_repo(d.path(), "spira", &["rounds".to_string()], "concierge", "fixes unlanded", "a person lifts it", 1001).unwrap();
+            let theirs = holds(d.path(), "spira");
+            assert!(theirs.stopped && theirs.persons_stop);
+        }
+
+        #[test_id(thmr8jt)]
+        #[test]
+        fn a_raise_asks_for_the_reference_and_repo_and_clears_first_only_when_it_replaces() {
+            for replaces in [false, true] {
+                let calls = std::cell::RefCell::new(Vec::new());
+                let leg = Leg { why: "ROUND PAUSE other: x".into(), bead: "round-pause:other".into(), replaces, ..Leg::on("other") };
+                raise_pause("a-db", leg, |r| { calls.borrow_mut().push(format!("clear {r}")); Ok(String::new()) }, |input| {
+                    let f: watchtower::incident::Finding = serde_json::from_str(input).unwrap();
+                    calls.borrow_mut().push(format!("alarm {} {} {} {}", f.reference.unwrap_or_default(), f.repo, f.db, f.title));
+                    Ok(String::new())
+                })
+                .unwrap();
+                let alarm = "alarm round-pause:other other a-db ROUND PAUSE other: x".to_string();
+                let want = if replaces { vec!["clear round-pause:other".to_string(), alarm] } else { vec![alarm] };
+                assert_eq!(calls.into_inner(), want);
+            }
+        }
+
+        #[test_id(tpebos9)]
+        #[test]
+        fn a_raise_whose_clear_failed_raises_nothing() {
+            let leg = Leg { bead: "round-pause:spira".into(), replaces: true, ..Leg::on("spira") };
+            let said = raise_pause("a-db", leg, |_| Err("broker down".into()), |_| panic!("raised over a standing title"));
+            assert_eq!(said, Err("broker down".to_string()));
+        }
+
+        mod announced {
+            use crate::tasks::a::batcher_local::{decide, decide_with, on_outcome, on_ran_with, Carry, Leg, Member, Policy, Repo, RepoCarry, Snapshot, State, PAUSE};
+            use crate::tasks::a::kit::Act;
+
+            const NOW: u64 = 1_793_000_000_000;
+            const REFERENCE: &str = "round-pause:spira";
+
+            fn held(paused: Option<&str>) -> Snapshot {
+                let pool = (0..4).map(|n| Member { id: format!("sp-{n}"), tip: format!("t{n}"), ..Member::default() }).collect();
+                let repo = Repo { pool, base_sha: "b0".into(), paused: paused.map(String::from), paused_since: paused.filter(|p| !p.starts_with("hold:")).map(|_| NOW / 1000), ..Repo::default() };
+                Snapshot { repos: [("spira".to_string(), repo)].into(), now_ms: NOW, ..Snapshot::default() }
+            }
+
+            fn stopped() -> Snapshot {
+                let mut s = held(None);
+                let r = s.repos.get_mut("spira").unwrap();
+                r.stopped = true;
+                r.stop_why = Some("batcher: two infra faults (until: the fault is fixed)".into());
+                s
+            }
+
+            /// A carry as saved, so a field this tree does not know is ignored rather than refused.
+            fn carry(mut saved: serde_json::Value) -> Carry {
+                saved["state"] = "Idle".into();
+                serde_json::from_value(serde_json::json!({ "repos": { "spira": saved } })).unwrap()
+            }
+
+            /// The acts that carry this repo's pause alarm, raise and clear alike.
+            fn alarms(acts: &[Act]) -> Vec<(&str, Leg)> {
+                acts.iter().filter(|a| a.input.contains(REFERENCE)).map(|a| (a.effect.as_str(), serde_json::from_str(&a.input).unwrap())).collect()
+            }
+
+            fn only(acts: &[Act], effect: &str) -> Leg {
+                let mut found = alarms(acts);
+                assert_eq!(found.iter().map(|(e, _)| *e).collect::<Vec<_>>(), [effect], "{acts:?}");
+                found.remove(0).1
+            }
+
+            /// A round whose attribution ends blocked, which pauses: the carry after, and the pause's text.
+            fn ended_red() -> (Carry, String) {
+                let rc = RepoCarry { state: State::Attributing, round_key: Some("k".into()), batch: Some("spira-r9".into()), members: vec![("sp-0".into(), "t0".into())], wt: "w".into(), base: "b0".into(), leg: Some("spira.a2".into()), leg_at_ms: NOW, ..RepoCarry::default() };
+                let from = Carry { repos: [("spira".to_string(), rc)].into() };
+                let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::of("batcher.local", "spira.a2").unwrap(), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+                let line = batcher_cut::attribute::Attribution::Blocked("unattributed red test-x.sh".into()).line();
+                let (next, acts) = on_ran_with(&from, &ran, &runtime::units::RanOutput::captured(line.as_bytes(), b""), NOW).expect("its own leg");
+                let pause = acts.iter().find(|a| a.effect == PAUSE).unwrap_or_else(|| panic!("no pause: {acts:?}"));
+                (next, serde_json::from_str::<Leg>(&pause.input).unwrap().why)
+            }
+
+            fn title(snap: &Snapshot, from: &Carry) -> String {
+                only(&decide(from, snap).1, "batcher.local.pause_alarm").why
+            }
+
+            #[test_id(tu6s5n9)]
+            #[test]
+            fn the_round_that_ended_red_is_named_when_its_pause_is_observed() {
+                let (after, why) = ended_red();
+                let said = title(&held(Some(&why)), &after);
+                assert!(said.contains("round spira-r9, 4 certified waiting"), "{said}");
+            }
+
+            #[test_id(t39e3ku)]
+            #[test]
+            fn a_round_whose_pause_was_never_seen_does_not_name_a_later_one() {
+                let (after, _) = ended_red();
+                let (unpaused, _) = decide(&after, &held(None));
+                let said = title(&held(Some("base:abc: the base is red")), &unpaused);
+                assert!(said.contains("no round recorded"), "{said}");
+            }
+
+            #[test_id(tksw2tj)]
+            #[test]
+            fn a_clear_waits_for_the_raise_still_unanswered() {
+                let (raised, _) = decide(&Carry::default(), &held(Some("red:1")));
+                let mut gone = held(None);
+                gone.repos.get_mut("spira").unwrap().in_flight = Some(vec!["batcher.local.pause_alarm".into()]);
+                let (still, acts) = decide(&raised, &gone);
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+                gone.repos.get_mut("spira").unwrap().in_flight = Some(vec![]);
+                only(&decide(&still, &gone).1, "batcher.local.pause_clear");
+            }
+
+            #[test_id(tbnnv0l)]
+            #[test]
+            fn a_persons_stop_is_not_raised_and_a_red_pause_under_it_is() {
+                let mut theirs = stopped();
+                theirs.repos.get_mut("spira").unwrap().persons_stop = true;
+                let (_, acts) = decide(&Carry::default(), &theirs);
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+                theirs.repos.get_mut("spira").unwrap().paused = Some("red:1".into());
+                let said = title(&theirs, &Carry::default());
+                assert!(said.contains("a red round") && said.contains("batcher pause-lift"), "{said}");
+            }
+
+            #[test_id(t57b3uz)]
+            #[test]
+            fn a_pause_first_observed_raises_one_alarm_naming_the_round_reason_pool_and_lift() {
+                let mut snap = held(Some("red:1793000000"));
+                snap.repos.get_mut("spira").unwrap().pause_evidence = Some("unit-tests failed: it::x\nthread panicked at src/x.rs:1:1".into());
+                let (_, acts) = decide(&carry(serde_json::json!({ "pause_cause": { "round": "spira-r7", "why": "red:1793000000" } })), &snap);
+                let leg = only(&acts, "batcher.local.pause_alarm");
+                assert_eq!(leg.bead, REFERENCE);
+                assert_eq!(leg.why, "ROUND PAUSE spira: a red round — unit-tests failed: it::x thread panicked at src/x.rs:1:1, round spira-r7, 4 certified waiting — lifts itself once at +900s; lift: batcher pause-lift --repo spira --by concierge --reason \"<why>\"");
+            }
+
+            #[test_id(t5wq8q7)]
+            #[test]
+            fn the_same_pause_is_not_raised_again_on_the_next_tick() {
+                let snap = held(Some("certify red in workspace-build"));
+                let (next, acts) = decide(&Carry::default(), &snap);
+                let said = only(&acts, "batcher.local.pause_alarm").why;
+                assert!(said.contains("certify red in workspace-build, no round recorded"), "{said}");
+                let (_, acts) = decide(&next, &snap);
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+            }
+
+            #[test_id(todd9va)]
+            #[test]
+            fn a_pause_observed_gone_is_cleared_until_the_clear_succeeds() {
+                let (raised, _) = decide(&Carry::default(), &held(Some("red:1")));
+                let (next, acts) = decide(&raised, &held(None));
+                let leg = only(&acts, "batcher.local.pause_clear");
+                let (failed, _) = on_outcome(&next, "batcher.local.pause_clear", false, "broker down", &leg, NOW);
+                let (_, again) = decide(&failed, &held(None));
+                let retry = only(&again, "batcher.local.pause_clear");
+                let (done, _) = on_outcome(&failed, "batcher.local.pause_clear", true, "", &retry, NOW);
+                let (_, after) = decide(&done, &held(None));
+                assert!(alarms(&after).is_empty(), "{after:?}");
+            }
+
+            #[test_id(tdsmwjz)]
+            #[test]
+            fn an_alarm_that_was_not_delivered_is_raised_again_with_its_round() {
+                let snap = held(Some("red:1"));
+                let (next, acts) = decide(&carry(serde_json::json!({ "pause_cause": { "round": "spira-r7", "why": "red:1" } })), &snap);
+                let leg = only(&acts, "batcher.local.pause_alarm");
+                let (failed, _) = on_outcome(&next, "batcher.local.pause_alarm", false, "broker down", &leg, NOW);
+                let later = Snapshot { now_ms: NOW + 30_000, ..snap };
+                let (_, again) = decide(&failed, &later);
+                let retry = only(&again, "batcher.local.pause_alarm");
+                assert!(retry.why.contains("round spira-r7"), "{}", retry.why);
+                assert_ne!(retry.key, leg.key, "a retry is a new effect");
+            }
+
+            #[test_id(t8jaymh)]
+            #[test]
+            fn a_new_hold_never_seen_gone_replaces_the_standing_alarm() {
+                let (raised, _) = decide(&Carry::default(), &held(Some("red:1")));
+                let (_, acts) = decide(&raised, &stopped());
+                assert!(only(&acts, "batcher.local.pause_alarm").replaces, "the retained title is the first pause's");
+            }
+
+            #[test_id(toa2643)]
+            #[test]
+            fn a_persons_hold_is_not_raised_and_ends_a_standing_alarm() {
+                let snap = held(Some("hold: operator maintenance"));
+                let (_, acts) = decide(&Carry::default(), &snap);
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+                let (raised, _) = decide(&Carry::default(), &held(Some("red:1")));
+                only(&decide(&raised, &snap).1, "batcher.local.pause_clear");
+            }
+
+            #[test_id(tde7h36)]
+            #[test]
+            fn a_scoped_stop_is_raised_naming_its_reason_and_the_queue_start_command() {
+                let said = title(&stopped(), &Carry::default());
+                assert!(said.contains("two infra faults"), "{said}");
+                assert!(said.ends_with("lifts only by hand; lift: queue round start spira --by <owner> --reason <why>"), "{said}");
+            }
+
+            #[test_id(tavmecz)]
+            #[test]
+            fn the_alarm_says_whether_the_pause_still_has_its_own_lift() {
+                let spent = carry(serde_json::json!({ "pace": { "infra": 0, "paged": [], "orphan": [], "refusals": [], "pause_lifts": batcher_cut::pace::PAUSE_LIFTS_MAX } }));
+                let said = title(&held(Some("red:1")), &spent);
+                assert!(said.contains("lifts only by hand"), "{said}");
+                let pinned = Policy { pause_lift_s: 77, ..Policy::default() };
+                let (_, acts) = decide_with(&pinned, &Carry::default(), &held(Some("red:1")));
+                let said = only(&acts, "batcher.local.pause_alarm").why;
+                assert!(said.contains("lifts itself once at +77s"), "{said}");
+            }
+
+            #[test_id(taws7nk)]
+            #[test]
+            fn a_pause_lifted_on_the_tick_it_is_first_seen_is_not_raised() {
+                let (_, acts) = decide(&carry(serde_json::json!({ "paused_on": "a0" })), &held(Some("red:1")));
+                assert!(acts.iter().any(|a| a.input.contains("\"bead\":\"lift\"")), "the control: this tick lifts: {acts:?}");
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+            }
+
+            #[test_id(tmdaq74)]
+            #[test]
+            fn a_snapshot_that_could_not_read_the_holds_clears_nothing() {
+                let (raised, acts) = decide(&Carry::default(), &held(Some("red:1")));
+                only(&acts, "batcher.local.pause_alarm");
+                let mut unread: serde_json::Value = serde_json::to_value(held(None)).unwrap();
+                unread["repos"]["spira"]["holds_unread"] = true.into();
+                let (_, acts) = decide(&raised, &serde_json::from_value(unread).unwrap());
+                assert!(alarms(&acts).is_empty(), "{acts:?}");
+            }
         }
     }
 
@@ -3851,6 +4594,25 @@ pub mod edge {
         fn a_saved_round_whose_lint_named_members_ejects_every_one_it_named() {
             replay("spira-20261122T065604Z");
         }
+
+        #[test_id(t491v84)]
+        #[test]
+        fn a_saved_round_red_only_in_workspace_build_holds_the_caller_behind_the_member_it_lacks_and_certifies_the_rest() {
+            replay("spira-20261128T204827Z");
+            let scratch = testkit::TempDir::new("saved-round");
+            let fx = fixture("spira-20261128T204827Z", &scratch);
+            let (_, _, edge) = attribute(&fx);
+            let done = edge.done.borrow();
+            let [(id, why)] = &done.evidence[..] else { panic!("{:?}", done.evidence) };
+            assert_eq!(id, "sp-9miclf");
+            assert!(why.starts_with("held behind sp-2yw3uq: error[E0063] at spira-lc/src/control/bridge.rs:419:"), "{why}");
+        }
+
+        #[test_id(t2k6pms)]
+        #[test]
+        fn a_saved_build_red_whose_error_names_no_member_ejects_the_one_bisection_names() {
+            replay("spira-20261128T204827Z-unmapped");
+        }
     }
 
     #[cfg(test)]
@@ -3905,7 +4667,7 @@ pub mod edge {
         use crate::tasks::a::batcher_local::{decide, Carry, Repo, Round, Snapshot, LAND};
 
         fn lands(driven: bool) -> bool {
-            let open = Round { id: "b1".into(), members: vec!["m1".into()], tips: vec!["t1".into()], head: "h1".into(), phase: "green".into(), driven, ..Round::default() };
+            let open = Round { id: "b1".into(), members: vec!["m1".into()], tips: vec!["t1".into()], head: "h1".into(), base: "base".into(), phase: "green".into(), driven, ..Round::default() };
             let repo = Repo { open_round: Some(open), base_sha: "base".into(), ..Repo::default() };
             let snap = Snapshot { repos: [("r".to_string(), repo)].into(), now_ms: 1_000_000, ..Default::default() };
             decide(&Carry::default(), &snap).1.iter().any(|a| a.effect == LAND)

@@ -12,7 +12,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "release"
 path = "src/main.rs"
-test = false
 
 [[bin]]
 name = "round-recert"
@@ -27,6 +26,21 @@ required-features = ["integration"]
 [[test]]
 name = "pre_activate_store"
 path = "tests/pre_activate_store.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "activate_registry"
+path = "tests/activate_registry.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "verify_handover"
+path = "tests/verify_handover.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "git_errors"
+path = "tests/git_errors.rs"
 required-features = ["integration"]
 
 [features]

@@ -215,8 +215,8 @@ New (sp-ivfu3); no bash fence precedes it.
 resolving `spira.run` through `spira_config`: right under a systemd unit, which always
 sets `SPIRA_RUN` itself, and silently wrong — reading and writing the wrong run
 directory — from a bare operator shell. This is the fourth copy of
-law-a-binary-resolves-the-config-it-reads in one day (target-reap, inbox-triage, doctor,
-now these), so per the harness's own escalation ladder it gets a MECHANISM instead of
+law-a-binary-resolves-the-config-it-reads in one day (target-reap, doctor,
+and these among them), so per the harness's own escalation ladder it gets a MECHANISM instead of
 another one-off fix.
 
 **Scope.** Every `*.rs` in the walk except `target/`.
@@ -1420,6 +1420,8 @@ header or body. `while true`/`while :` ticks are not waits. Rust: a `sleep(…)`
 `loop`/`while`/`for`/`(0..n)` body, other than a `sleep(d)` pass-through or a function named
 `sleep*`/`wait`. Both: an `expires` stamp written into a string, or a `*drain|gate|hold|pause|
 stamp*_ttl` name. A line marked `# waits-on: <object>; cap <bound>` (on it or the line above) is exempt.
+A shell loop opens at its `do` (on the head line, its `\` continuations or the next code line), so loop
+keywords in embedded programs and prose open nothing.
 
 **Allow list.** `spira-lint/time-only-wait-allow`, `<count> <path> <converting-bead>`, shrink-only;
 a count above the file's findings is itself a finding. Inventory: `docs/time-only-waits.md`.
@@ -1490,6 +1492,20 @@ finding per literal; comments and test code are ignored. The allow file
 (`spira-lint/bare-unit-name-allow`, exact paths) lists files that carried one when the rule
 landed and only shrinks. System units that are not instance-suffixed are the legitimate
 remainder in it.
+
+## Rule `bin-tests-skipped`
+
+**Intent.** cargo test and the round's unit tier leave out a `[[bin]]` declared `test = false`,
+so a test added to one later never runs and nothing reports it.
+
+**Scope.** Every `[[bin]]` with `test = false` in a `[workspace] members` manifest: its `path`
+(default `src/main.rs`) and every file that loads through `mod name;`, transitively,
+test-gated modules included. A crate root resolves its modules beside itself.
+
+**Violation.** Any of those files holds a test fn: one finding per bin, at the manifest's
+`test = false` line, naming the bin and the first test fn and file. No allow list. The rule
+is base-relative, because the usual offender adds a test without touching the manifest.
+A root with no workspace members, or a bin source outside the walk, is refused.
 
 ## Rule `ffx-vocabulary`
 

@@ -5,9 +5,12 @@ use spira_pub::topics;
 use spira_world::clock::format_age;
 
 use crate::core::Core;
+use crate::protocol::ReadingState;
 
 /// The `list` screen's width: a phone held upright.
 const WIDTH: usize = 40;
+
+const BATCH_HEAD: &str = "[batch] n=";
 
 /// A line is one line whatever a publisher put in it.
 fn flat(text: &str) -> String {
@@ -21,13 +24,10 @@ fn word(value: &Value) -> String {
     }
 }
 
-/// `k=v` per field, the family's declared fields first; a null field is left out.
-fn fields(topic: &str, value: &Value) -> String {
+/// `k=v` per field in the payload's key order; a null field is left out.
+fn fields(value: &Value) -> String {
     let Value::Object(map) = value else { return word(value) };
-    let declared: &[String] = topics::family_of(topic).map_or(&[], |f| &f.fields);
-    let first = declared.iter().filter_map(|k| map.get_key_value(k));
-    let rest = map.iter().filter(|(k, _)| !declared.contains(k));
-    first.chain(rest).filter(|(_, v)| !v.is_null()).map(|(k, v)| format!("{k}={}", word(v))).collect::<Vec<_>>().join(" ")
+    map.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| format!("{k}={}", word(v))).collect::<Vec<_>>().join(" ")
 }
 
 fn tagged(id: &str, what: &str, note: &str) -> String {
@@ -35,10 +35,18 @@ fn tagged(id: &str, what: &str, note: &str) -> String {
     flat(&format!("[sub:{id}] {what}{note}"))
 }
 
+fn said(topic: &str, value: &Value) -> String {
+    let fields = fields(value);
+    if fields.is_empty() { topic.to_string() } else { format!("{topic} {fields}") }
+}
+
 pub(crate) fn line(id: &str, topic: &str, value: &Value, note: &str) -> String {
-    let fields = fields(topic, value);
-    let what = if fields.is_empty() { topic.to_string() } else { format!("{topic} {fields}") };
-    tagged(id, &what, note)
+    tagged(id, &said(topic, value), note)
+}
+
+/// A publisher's going or return, which is news of no one subscription: it takes no note.
+pub(crate) fn presence_line(topic: &str, value: &Value, blinds: &[&str]) -> String {
+    flat(&format!("[publisher] {} — blinds {}", said(topic, value), blinds.join(" ")))
 }
 
 fn instant(ms: u64) -> String {
@@ -47,6 +55,28 @@ fn instant(ms: u64) -> String {
 
 pub(crate) fn at_line(id: &str, at_ms: u64, note: &str) -> String {
     tagged(id, &format!("at {}", instant(at_ms)), note)
+}
+
+pub(crate) fn attached(subscriber: &str) -> String {
+    flat(&format!("[spira-sub] channel attached to {subscriber}"))
+}
+
+pub(crate) fn batch_line(lines: usize, since_ms: u64) -> String {
+    format!("{BATCH_HEAD}{lines} since {}", instant(since_ms))
+}
+
+/// How many lines follow `line`, when it heads a batch.
+pub(crate) fn batch_size(line: &str) -> Option<usize> {
+    line.strip_prefix(BATCH_HEAD)?.split_whitespace().next()?.parse().ok()
+}
+
+/// The interval as `--batch` takes it.
+fn span(secs: u64) -> String {
+    match secs {
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
 }
 
 /// `text` under `lead`, continued on indented lines, none wider than the screen.
@@ -64,10 +94,16 @@ fn wrap(out: &mut String, lead: &str, text: &str) {
     out.push('\n');
 }
 
-pub(crate) fn list(core: &Core, name: &str, connected: bool, readers: usize) -> String {
+pub(crate) fn list(core: &Core, name: &str, connected: bool, readers: usize, reading: ReadingState) -> String {
     let mut out = String::new();
     let broker = if connected { "up" } else { "DOWN" };
-    wrap(&mut out, "", &format!("{name}: broker {broker}, readers {readers}"));
+    let undelivered = |n: usize| if n == 0 { String::new() } else { format!(", {n} undelivered") };
+    let waiting = match core.unacked() {
+        0 => String::new(),
+        n => format!(", undelivered {n}"),
+    };
+    wrap(&mut out, "", &format!("{name}: broker {broker}, readers {readers}{waiting}"));
+    wrap(&mut out, "", &format!("reading: {}", reading.name()));
     if core.is_empty() {
         out.push_str("no subscriptions\n");
         return out;
@@ -81,13 +117,16 @@ pub(crate) fn list(core: &Core, name: &str, connected: bool, readers: usize) -> 
         wrap(&mut out, "", &format!("{} {what}", sub.entry.id));
         let fired = sub.last_fired_ms.map_or("never".to_string(), |t| format!("{} ago", format_age(i64::try_from(now.saturating_sub(t) / 1000).unwrap_or(i64::MAX))));
         let once = if sub.entry.once && sub.entry.filter.is_some() { ", once" } else { "" };
-        wrap(&mut out, "  ", &format!("fired {fired}{once}"));
+        let batch = sub.entry.batch_s.map_or(String::new(), |s| format!(", batch {}", span(s)));
+        let pending = if sub.pending.is_empty() { String::new() } else { format!(", {} pending", sub.pending.len()) };
+        let unacked = undelivered(core.unacked_of(&sub.entry.id));
+        wrap(&mut out, "  ", &format!("fired {fired}{once}{batch}{pending}{unacked}"));
         if !sub.entry.note.is_empty() {
             wrap(&mut out, "  ", &sub.entry.note);
         }
     }
     let filters = core.filters();
-    let watched: Vec<_> = topics::families().iter().filter(|f| filters.iter().any(|x| topics::families_matching(x).any(|m| m.family == f.family))).collect();
+    let watched: Vec<_> = core.topics.iter().filter(|row| filters.iter().any(|f| topics::filter_meets_family(f, &row.family))).collect();
     if !watched.is_empty() {
         out.push_str("publishers\n");
     }

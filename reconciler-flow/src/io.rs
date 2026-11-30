@@ -9,7 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::core::{BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_PERCENTILE, DWELL_REGRESSION_STATES};
 
 /// One duckdb -json -c invocation, parsed. Empty stdout (a `SELECT` with no matching rows in
 /// an old duckdb, or a query that legitimately returns nothing) is `Ok(vec![])`, not an
@@ -50,16 +53,6 @@ pub fn backlog_of(ids: &[String], lc: &std::collections::HashMap<String, spira_s
     ids.iter().filter(|id| lc.get(*id).is_some_and(|r| !r.terminal())).count() as u64
 }
 
-/// The bead-machine states a bead is still in flight in — after these, it has either landed
-/// or left the pipeline some other terminal way. CERTIFIED and the terminal states are
-/// deliberately excluded (design reconciler-time-series-2026-09-27 §3: the dwell invariant
-/// names exactly READY, WORKING, SUBMITTED, IN_DELIVERY, REWORK).
-const BEAD_DWELL_STATES: [&str; 5] = ["READY", "WORKING", "SUBMITTED", "IN_DELIVERY", "REWORK"];
-
-/// The batch-machine states a round is still in flight in — LANDED, SETTLED and ABANDONED are
-/// terminal, so nothing dwells in them.
-const BATCH_DWELL_STATES: [&str; 5] = ["OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING"];
-
 /// Every `bead-stage` row the store holds, once per pass, shared by the stage queries below. The
 /// whole retention is read: [`rework_metrics`] reports how much history exists. A store that
 /// cannot be reached, or holds no row, is the `Err` every one of them then returns by name.
@@ -92,18 +85,10 @@ fn cutoff(now: u64, hours: f64) -> f64 {
     now as f64 - hours * 3600.0
 }
 
-/// How many beads are in a state that still needs to land — submitted, certified or already
-/// handed to delivery, but not there yet — read from each bead's latest applied `bead-stage` row.
-pub fn waiting_to_land(rows: &[Value]) -> u64 {
-    let mut latest: std::collections::HashMap<&str, (f64, &str)> = std::collections::HashMap::new();
-    for r in rows.iter().filter(|r| machine(r) == "bead" && applied(r)) {
-        let Some(key) = tsd::query::text(r, "key") else { continue };
-        let q = seq(r);
-        if latest.get(key).is_none_or(|(s, _)| q > *s) {
-            latest.insert(key, (q, to_state(r)));
-        }
-    }
-    latest.values().filter(|(_, st)| ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(st)).count() as u64
+/// How many beads still need to land and are not held on purpose. A `wait` hold lifts itself and
+/// a poisoned bead that does not move is a fault, so both still count.
+pub fn waiting_unheld(rows: &[spira_store::lc_state::Row]) -> u64 {
+    rows.iter().filter(|r| ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(&r.state.as_str()) && !r.held("manual") && !r.held("ask")).count() as u64
 }
 
 /// Current-window and trailing-baseline land rate (events/hour) — a bead reaching LANDED, the
@@ -132,29 +117,93 @@ fn transitions(rows: &[Value], part: impl Fn(&Value) -> String, keep: impl Fn(&V
     out
 }
 
-/// p95 dwell (seconds) across every in-flight bead state (READY, WORKING, SUBMITTED,
-/// IN_DELIVERY, REWORK) and every in-flight batch state (OPEN, CI_RUNNING, GREEN,
-/// ATTRIBUTING, REBUILDING), pooled into one series — for the current window and the
-/// trailing baseline, plus how many transitions each is drawn from. `bead` and `batch` rows
-/// share one `bead-stage` family, so dwell is taken per (machine, key) to keep a bead's own
-/// timeline from a batch's.
-pub fn dwell_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64) -> (f64, u64, f64, u64) {
-    let states: Vec<&str> = [BEAD_DWELL_STATES.as_slice(), BATCH_DWELL_STATES.as_slice()].concat();
-    let dwells: Vec<(f64, f64)> = transitions(rows, |r| format!("{}\u{0}{}", machine(r), tsd::query::text(r, "key").unwrap_or("")), |_| true)
-        .into_iter()
-        .filter_map(|(r, before)| {
-            let (prev_state, prev_ts) = before?;
-            let t = ts_secs(r)?;
-            states.contains(&prev_state).then_some((t, t - prev_ts))
-        })
-        .collect();
-    let p95 = |hours: f64| {
-        let v: Vec<f64> = dwells.iter().filter(|(t, _)| *t >= cutoff(now, hours)).map(|(_, d)| *d).collect();
-        (tsd::query::quantile(&v, 0.95).unwrap_or(0.0), v.len() as u64)
-    };
-    let (cur, cur_n) = p95(window_hours);
-    let (base, base_n) = p95(baseline_hours);
-    (cur, cur_n, base, base_n)
+/// One `machine`'s completed stays in `states`, bucketed by state, each as (left at, seconds, key).
+/// A stay is entering a state to leaving it for a different one; a row re-recording the state continues it.
+fn stays<'a>(rows: &'a [Value], of: &str, states: &[&str]) -> std::collections::BTreeMap<&'a str, Vec<(f64, f64, String)>> {
+    let key = |r: &Value| tsd::query::text(r, "key").unwrap_or("").to_string();
+    let mut out: std::collections::BTreeMap<&str, Vec<(f64, f64, String)>> = Default::default();
+    let mut entered: Option<(&str, Option<f64>)> = None;
+    for (r, before) in transitions(rows, key, |r| machine(r) == of) {
+        if before.is_none() {
+            entered = None;
+        }
+        let state = to_state(r);
+        if entered.is_some_and(|(held, _)| held == state) {
+            continue;
+        }
+        if let (Some((held, Some(since))), Some(left)) = (entered, ts_secs(r)) {
+            if states.contains(&held) {
+                out.entry(held).or_default().push((left, left - since, key(r)));
+            }
+        }
+        entered = Some((state, ts_secs(r)));
+    }
+    out
+}
+
+type Dwells = Vec<(String, f64)>;
+
+/// (key, seconds) of the stays that ended since `window_start`, and of those that ended in
+/// `[baseline_start, window_start)`.
+fn window_and_baseline(stays: impl IntoIterator<Item = (f64, f64, String)>, window_start: f64, baseline_start: f64) -> (Dwells, Dwells) {
+    let (mut current, mut baseline) = (Vec::new(), Vec::new());
+    for (left, secs, key) in stays {
+        if left >= window_start {
+            current.push((key, secs));
+        } else if left >= baseline_start {
+            baseline.push((key, secs));
+        }
+    }
+    (current, baseline)
+}
+
+fn longest_first(mut dwells: Vec<(String, f64)>) -> Vec<(String, f64)> {
+    dwells.sort_by(|a, b| b.1.total_cmp(&a.1));
+    dwells.truncate(SLOWEST_NAMED);
+    dwells
+}
+
+fn percentile_of(dwells: &[(String, f64)], percentile: f64) -> f64 {
+    let v: Vec<f64> = dwells.iter().map(|(_, d)| *d).collect();
+    tsd::query::quantile(&v, percentile).unwrap_or(0.0)
+}
+
+/// One (machine, state)'s dwell reading, as [`crate::core::DwellObserved`] takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DwellReading {
+    pub machine: String,
+    pub state: String,
+    pub p95_seconds: f64,
+    pub n: u64,
+    pub baseline_p95_seconds: f64,
+    pub baseline_n: u64,
+    /// (key, stay seconds) from the current window, slowest first.
+    pub slowest: Vec<(String, f64)>,
+}
+
+/// The p95 whole stay of every bead and batch dwell state: those that ended in the current window,
+/// against those that ended in the `baseline_hours` before it, so a slow window cannot raise its
+/// own baseline. Every state has a reading, with `n == 0` where nothing left it.
+pub fn dwell_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64) -> Vec<DwellReading> {
+    let window_start = cutoff(now, window_hours);
+    let baseline_start = cutoff(now, window_hours + baseline_hours);
+    let mut out = Vec::new();
+    for (of, states) in [("bead", BEAD_DWELL_STATES), ("batch", BATCH_DWELL_STATES)] {
+        let mut by_state = stays(rows, of, &states);
+        for state in states {
+            let (current, baseline) = window_and_baseline(by_state.remove(state).unwrap_or_default(), window_start, baseline_start);
+            out.push(DwellReading {
+                machine: of.to_string(),
+                state: state.to_string(),
+                p95_seconds: percentile_of(&current, 0.95),
+                n: current.len() as u64,
+                baseline_p95_seconds: percentile_of(&baseline, 0.95),
+                baseline_n: baseline.len() as u64,
+                slowest: longest_first(current),
+            });
+        }
+    }
+    out
 }
 
 /// Flips (a round reaching ATTRIBUTING — the batch machine's own Red transition, legal only
@@ -232,7 +281,11 @@ pub fn append_backlog_sample_in_process(root: &Path, now: u64, count: u64) -> Re
 }
 
 /// [`slots_samples`] read in-process.
-pub fn slots_samples_in_process(root: &Path) -> Result<(crate::core::SlotsSample, crate::core::SlotsSample), String> {
+///
+/// A row is written only when a field changes. One that has stood two of the sampling tier's
+/// `cadence_s` at `now` is both samples: the next pass lands a cadence plus its probe time
+/// after it, so by then the row was read the same at both ends of a pass.
+pub fn slots_samples_in_process(root: &Path, now: u64, cadence_s: u64) -> Result<(crate::core::SlotsSample, crate::core::SlotsSample), String> {
     let path = family_path(root, "slots");
     let rows = match (tsd::query::Source { reader: None, root }).rows("slots", 0) {
         Ok(rows) => rows,
@@ -241,7 +294,9 @@ pub fn slots_samples_in_process(root: &Path) -> Result<(crate::core::SlotsSample
     };
     let mut stamped: Vec<(u64, usize, &Value)> = rows.iter().enumerate().filter_map(|(i, r)| Some((tsd::query::ts_of(r)?, i, r))).collect();
     stamped.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
-    if stamped.len() < 2 {
+    let held = stamped.first().is_some_and(|newest| now.saturating_sub(newest.0) >= cadence_s.saturating_mul(2));
+    let previous = usize::from(!held);
+    if stamped.len() <= previous {
         return Err(format!("{}: fewer than two samples yet", path.display()));
     }
     let sample = |row: &Value| -> Result<crate::core::SlotsSample, String> {
@@ -251,7 +306,7 @@ pub fn slots_samples_in_process(root: &Path) -> Result<(crate::core::SlotsSample
         let ready = int("ready").ok_or_else(|| "slots: unreadable ready field".to_string())?;
         Ok(crate::core::SlotsSample { live, ceiling, ready, capacity_paused: tsd::query::flag(row, "capacity_paused") || int("capacity_paused").unwrap_or(0) != 0 })
     };
-    Ok((sample(stamped[1].2)?, sample(stamped[0].2)?))
+    Ok((sample(stamped[previous].2)?, sample(stamped[0].2)?))
 }
 
 /// The last two `slots` samples, most recent second — "two samples a pass apart" (design §3).
@@ -315,40 +370,48 @@ pub fn rework_metrics(rows: &[Value], now: u64, window_hours: f64) -> (u64, u64,
     (reopens, landed, (now as f64 - oldest).max(0.0) / 3600.0)
 }
 
-/// Per lifecycle state, the p90 dwell (seconds) for the current window and the trailing
-/// baseline, plus how many completed transitions (a bead entering the state, then leaving it
-/// for any next state) each is drawn from. A state with no completed transition in either
-/// window is simply absent from the result — the caller (main.rs) evaluates every state in
-/// [`crate::core::DWELL_REGRESSION_STATES`] regardless, defaulting an absent one to "no
-/// history", the same as a fresh install.
-pub fn dwell_regression_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64) -> Vec<(String, f64, u64, f64, u64)> {
-    // Bucketed by when a dwell COMPLETED (the row leaving the state), not when it started —
-    // the same convention `dwell_metrics` uses for CERTIFIED->LANDED: a dwell is only knowable
-    // once it is over, so "the current window" means "finished recently", and a dwell that
-    // started long ago but only just ended still counts as current.
-    let mut by_state: std::collections::BTreeMap<&str, Vec<(f64, f64)>> = Default::default();
-    for (r, before) in transitions(rows, |r| tsd::query::text(r, "key").unwrap_or("").to_string(), |_| true) {
-        let Some((prev_state, prev_ts)) = before else { continue };
-        let Some(t) = ts_secs(r) else { continue };
-        by_state.entry(prev_state).or_default().push((t, t - prev_ts));
-    }
-    let p90 = |dwells: &[(f64, f64)], hours: f64| {
-        let v: Vec<f64> = dwells.iter().filter(|(t, _)| *t >= cutoff(now, hours)).map(|(_, d)| *d).collect();
-        (tsd::query::quantile(&v, 0.9).unwrap_or(0.0), v.len() as u64)
-    };
-    by_state
+/// How many of the current window's longest dwells a reading names.
+const SLOWEST_NAMED: usize = 3;
+
+/// One lifecycle state's dwell reading, as [`crate::core::DwellRegressionObserved`] takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StateDwell {
+    pub state: String,
+    pub p90_seconds: f64,
+    pub n: u64,
+    pub baseline_p90_seconds: f64,
+    pub baseline_n: u64,
+    /// (bead id, dwell seconds) from the current window, slowest first.
+    pub slowest: Vec<(String, f64)>,
+}
+
+/// The p90 whole bead stay per lifecycle state: stays that ended in the current window, against
+/// those that ended in the `baseline_hours` before it. A state no bead has ever left is absent;
+/// the caller reads it as "no history".
+pub fn dwell_regression_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64) -> Vec<StateDwell> {
+    let window_start = cutoff(now, window_hours);
+    let baseline_start = cutoff(now, window_hours + baseline_hours);
+    let percentile = |dwells: &[(String, f64)]| percentile_of(dwells, DWELL_REGRESSION_PERCENTILE as f64 / 100.0);
+    stays(rows, "bead", &DWELL_REGRESSION_STATES)
         .into_iter()
         .map(|(state, dwells)| {
-            let (cur, cur_n) = p90(&dwells, window_hours);
-            let (base, base_n) = p90(&dwells, baseline_hours);
-            (state.to_string(), cur, cur_n, base, base_n)
+            let ended = dwells.into_iter().filter(|(left, ..)| *left <= now as f64);
+            let (current, baseline) = window_and_baseline(ended, window_start, baseline_start);
+            StateDwell {
+                state: state.to_string(),
+                p90_seconds: percentile(&current),
+                n: current.len() as u64,
+                baseline_p90_seconds: percentile(&baseline),
+                baseline_n: baseline.len() as u64,
+                slowest: longest_first(current),
+            }
         })
         .collect()
 }
 
 /// The optional per-stage overrides from the desired-state document (sp-xqhog): a velocity
 /// floor for the "queue" stage (events/hour) and a dwell limit for the "review" stage
-/// (seconds) — the same stage names the document's own shipped example fragment uses. Any
+/// (seconds, judged against bead SUBMITTED) — the same stage names the document's own shipped example fragment uses. Any
 /// failure to read or parse the document falls back to `(None, None)`: these are optional
 /// overrides layered on top of a baseline comparison that works without them, not a required
 /// observation, so an absent or malformed document narrows coverage rather than blinding the
@@ -398,6 +461,63 @@ mod backlog_tests {
 }
 
 #[cfg(test)]
+mod waiting_tests {
+    use super::*;
+    use spira_store::lc_state::Row;
+
+    #[test_id(tvcp224)]
+    #[test]
+    fn only_unlanded_work_with_no_manual_or_ask_hold_is_waiting() {
+        let rows: Vec<Row> = [("CERTIFIED", Some("manual")), ("SUBMITTED", Some("ask")), ("CERTIFIED", None), ("IN_DELIVERY", None), ("REWORK", None), ("LANDED", None)]
+            .iter()
+            .map(|(state, hold)| Row { state: state.to_string(), holds: hold.iter().map(|h| h.to_string()).collect(), ..Default::default() })
+            .collect();
+        assert_eq!(waiting_unheld(&rows), 2);
+    }
+}
+
+#[cfg(test)]
+mod held_slots_tests {
+    use super::*;
+
+    const AT: u64 = 1_800_000_000;
+
+    fn samples(rows: &[(u64, u64)], now: u64) -> Result<(u64, u64), String> {
+        samples_every(60, rows, now)
+    }
+
+    fn samples_every(cadence_s: u64, rows: &[(u64, u64)], now: u64) -> Result<(u64, u64), String> {
+        let t = testkit::TempDir::new("flow-held-slots");
+        for (ts, live) in rows {
+            let fields: Vec<_> = [format!("live={live}"), "ceiling=4".into(), "ready=2".into(), "capacity_paused=0".into()].iter().map(|f| tsd::parse_field(f).unwrap()).collect();
+            let line = tsd::build_row(&tsd::iso_utc(*ts), "host", "slots", &fields).unwrap();
+            tsd::append_line(&family_path(t.path(), "slots"), &line).unwrap();
+        }
+        slots_samples_in_process(t.path(), now, cadence_s).map(|(prev, current)| (prev.live, current.live))
+    }
+
+    /// A pass lands one cadence plus its probe time after the last, so a row is only known to
+    /// have held once a second cadence has gone by with no newer one.
+    #[test_id(t0whrux)]
+    #[test]
+    fn a_row_is_both_samples_only_once_it_has_stood_past_the_next_pass() {
+        let rows = [(AT - 600, 4), (AT, 1)];
+        assert_eq!(samples(&rows, AT + 90), Ok((4, 1)), "one blip must not be counted twice");
+        assert_eq!(samples(&rows, AT + 120), Ok((1, 1)));
+        assert!(samples(&[(AT, 1)], AT + 90).is_err(), "a single new row is one sample");
+        assert_eq!(samples(&[(AT, 1)], AT + 120), Ok((1, 1)));
+    }
+
+    #[test_id(ty8zip9)]
+    #[test]
+    fn the_wait_follows_the_sampling_cadence() {
+        let rows = [(AT - 900, 4), (AT, 1)];
+        assert_eq!(samples_every(300, &rows, AT + 599), Ok((4, 1)));
+        assert_eq!(samples_every(300, &rows, AT + 600), Ok((1, 1)));
+    }
+}
+
+#[cfg(test)]
 mod backlog_sample_tests {
     use super::*;
 
@@ -412,5 +532,214 @@ mod backlog_sample_tests {
         let text = std::fs::read_to_string(tsd::family_path(t.path(), "backlog")).unwrap();
         assert_eq!(text.lines().count(), 2, "{text}");
         assert_eq!(backlog_baseline_in_process(t.path(), 1_000_100, 1.0).unwrap(), 8.0);
+    }
+}
+
+#[cfg(test)]
+mod recorded_slice {
+    use serde_json::Value;
+    use std::sync::OnceLock;
+
+    /// The instant of the recorded page; provenance in `tests/fixtures/MANIFEST.md`.
+    pub const PAGE: u64 = 1_795_794_263;
+
+    pub fn recorded() -> &'static [Value] {
+        static ROWS: OnceLock<Vec<Value>> = OnceLock::new();
+        ROWS.get_or_init(|| include_str!("../tests/fixtures/bead-stage-20261127.ndjson").lines().map(|l| serde_json::from_str(l).unwrap()).collect())
+    }
+}
+
+#[cfg(test)]
+mod dwell_regression_tests {
+    use super::recorded_slice::{recorded, PAGE};
+    use super::*;
+    use serde_json::json;
+
+    #[test_id(t1i7oi6)]
+    #[test]
+    fn the_ready_reading_names_the_three_slowest_beads_that_left_inside_the_window() {
+        const NOW: u64 = 1_000_000;
+        let row = |key: &str, to: &str, seq: u64, ts: u64| json!({"machine": "bead", "key": key, "to_state": to, "seq": seq, "applied": true, "ts": tsd::iso_utc(ts)});
+        let mut rows = Vec::new();
+        for k in 0..12u64 {
+            let (left, dwell) = (NOW - 100, 100 + (k * 5 % 12) * 10);
+            rows.push(row(&format!("sp-{k}"), "READY", 2 * k, left - dwell));
+            rows.push(row(&format!("sp-{k}"), "WORKING", 2 * k + 1, left));
+        }
+        let before_window = NOW - 2 * 3600;
+        rows.push(row("sp-old", "READY", 100, before_window - 50_000));
+        rows.push(row("sp-old", "WORKING", 101, before_window));
+
+        let got = dwell_regression_metrics(&rows, NOW, 1.0, 24.0);
+        let ready = got.iter().find(|s| s.state == "READY").expect("a READY reading");
+        assert_eq!(ready.n, 12);
+        assert_eq!(ready.baseline_n, 1);
+        assert!((ready.p90_seconds - 199.0).abs() < 1e-9, "{ready:?}");
+        assert!((ready.baseline_p90_seconds - 50_000.0).abs() < 1e-9, "{ready:?}");
+        assert_eq!(ready.slowest, [("sp-7".to_string(), 210.0), ("sp-2".to_string(), 200.0), ("sp-9".to_string(), 190.0)]);
+    }
+
+    fn row(machine: &str, to: &str, seq: u64, ts: u64) -> Value {
+        json!({"machine": machine, "key": "b-1", "to_state": to, "seq": seq, "applied": true, "ts": tsd::iso_utc(ts)})
+    }
+
+    fn reading<'a>(got: &'a [StateDwell], state: &str) -> &'a StateDwell {
+        got.iter().find(|s| s.state == state).unwrap()
+    }
+
+    #[test_id(th9t869)]
+    #[test]
+    fn heartbeats_extend_a_working_stay() {
+        let states = ["READY", "WORKING", "WORKING", "WORKING", "WORKING", "SUBMITTED"];
+        let rows: Vec<Value> = states.iter().zip(0u64..).map(|(to, i)| row("bead", to, i, 100 + 30 * i)).collect();
+        let got = dwell_regression_metrics(&rows, 250, 1.0, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!(working.n, 1, "{working:?}");
+        assert_eq!(working.slowest, [("b-1".to_string(), 120.0)]);
+    }
+
+    #[test_id(tmaq65o)]
+    #[test]
+    fn delivery_rows_sharing_the_key_do_not_cut_a_bead_stay() {
+        let rows = [
+            row("bead", "SUBMITTED", 1, 100),
+            row("bead", "IN_DELIVERY", 2, 200),
+            row("delivery", "QUEUED", 3, 300),
+            row("delivery", "BATCHED", 4, 400),
+            row("bead", "LANDED", 5, 900),
+        ];
+        let got = dwell_regression_metrics(&rows, 900, 1.0, 24.0);
+        let delivery = reading(&got, "IN_DELIVERY");
+        assert_eq!(delivery.n, 1, "{delivery:?}");
+        assert_eq!(delivery.slowest, [("b-1".to_string(), 700.0)]);
+        assert!(got.iter().all(|s| s.state != "QUEUED" && s.state != "BATCHED"), "{got:?}");
+    }
+
+    #[test_id(tm4ocix)]
+    #[test]
+    fn a_stay_that_ends_after_now_is_in_neither_sample() {
+        let rows = [row("bead", "WORKING", 1, 100), row("bead", "SUBMITTED", 2, 500)];
+        let got = dwell_regression_metrics(&rows, 400, 1.0, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!((working.n, working.baseline_n), (0, 0), "{working:?}");
+    }
+
+    #[test_id(t08aul2)]
+    #[test]
+    fn the_recorded_slice_reads_whole_working_stays() {
+        let got = dwell_regression_metrics(recorded(), PAGE, 0.5, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!((working.baseline_n, working.baseline_p90_seconds.round()), (324, 3376.0), "{working:?}");
+    }
+}
+
+#[cfg(test)]
+mod dwell_tests {
+    use super::recorded_slice::{recorded, PAGE};
+    use super::*;
+    use crate::core::{dwell_key, dwell_raw, DwellObserved};
+    use reconciler_engine::core::RawStatus;
+    use serde_json::json;
+
+    fn judged(rows: &[Value]) -> Vec<(DwellReading, RawStatus)> {
+        dwell_metrics(rows, PAGE, 0.5, 24.0)
+            .into_iter()
+            .map(|d| {
+                let observed = DwellObserved { p95_seconds: d.p95_seconds, n: d.n, slowest: d.slowest.clone() };
+                let raw = dwell_raw(&observed, None, (d.baseline_n > 0).then_some(d.baseline_p95_seconds));
+                (d, raw)
+            })
+            .collect()
+    }
+
+    fn gaps(judged: &[(DwellReading, RawStatus)]) -> Vec<&(DwellReading, RawStatus)> {
+        judged.iter().filter(|(_, raw)| *raw != RawStatus::Satisfied).collect()
+    }
+
+    /// The recording with every SUBMITTED stay that ended in the window made `factor` times as long,
+    /// each bead's later rows moving with it.
+    fn with_a_slowed_gate(factor: u64) -> Vec<Value> {
+        let mut rows = recorded().to_vec();
+        let mut beads: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+        for (i, r) in recorded().iter().enumerate().filter(|(_, r)| machine(r) == "bead") {
+            beads.entry(tsd::query::text(r, "key").unwrap()).or_default().push(i);
+        }
+        for mut ix in beads.into_values() {
+            ix.sort_by(|a, b| seq(&recorded()[*a]).total_cmp(&seq(&recorded()[*b])));
+            let (mut held, mut since, mut shift) = ("", 0.0, 0.0);
+            for i in ix {
+                let r = &recorded()[i];
+                let t = ts_secs(r).unwrap();
+                if applied(r) && to_state(r) != held {
+                    if held == "SUBMITTED" && t >= cutoff(PAGE, 0.5) {
+                        shift += (factor - 1) as f64 * (t - since);
+                    }
+                    (held, since) = (to_state(r), t);
+                }
+                if shift > 0.0 {
+                    rows[i]["ts"] = tsd::iso_utc((t + shift) as u64).into();
+                }
+            }
+        }
+        rows
+    }
+
+    #[test_id(ttsirn3)]
+    #[test]
+    fn the_recorded_morning_reads_no_dwell_gap_in_any_state() {
+        let got = judged(recorded());
+        assert_eq!(got.len(), 10);
+        assert!(gaps(&got).is_empty(), "{:?}", gaps(&got));
+        let submitted = got.iter().find(|(d, _)| d.machine == "bead" && d.state == "SUBMITTED").unwrap();
+        assert_eq!(submitted.0.n, 5, "positive control: the window holds gate stays");
+    }
+
+    fn row(key: &str, to: &str, seq: u64, ts: u64) -> Value {
+        json!({"machine": "bead", "key": key, "to_state": to, "seq": seq, "applied": true, "ts": tsd::iso_utc(ts)})
+    }
+
+    fn reading<'a>(got: &'a [DwellReading], state: &str) -> &'a DwellReading {
+        got.iter().find(|d| d.machine == "bead" && d.state == state).unwrap()
+    }
+
+    #[test_id(tz3z8sl)]
+    #[test]
+    fn a_slowed_gate_gaps_on_bead_submitted_and_on_nothing_else() {
+        let slowed = judged(&with_a_slowed_gate(4));
+        let found = gaps(&slowed);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (d, RawStatus::Gap { desired, .. }) = found[0] else { panic!("expected a gap, got {found:?}") };
+        assert_eq!(dwell_key(&d.machine, &d.state), "flow:dwell:bead:submitted");
+        assert!((975.0..985.0).contains(&d.baseline_p95_seconds), "{d:?}");
+        assert!(desired.contains(&format!("2x the trailing baseline p95 {:.0}s", d.baseline_p95_seconds)), "{desired}");
+        let doubled = judged(&with_a_slowed_gate(2));
+        assert!(gaps(&doubled).is_empty(), "{:?}", gaps(&doubled));
+    }
+
+    #[test_id(tzu52nz)]
+    #[test]
+    fn a_heartbeat_continues_a_stay() {
+        let rows = [row("b-1", "WORKING", 1, 100), row("b-1", "WORKING", 2, 200), row("b-1", "WORKING", 3, 300), row("b-1", "SUBMITTED", 4, 400)];
+        let got = dwell_metrics(&rows, 400, 1.0, 24.0);
+        let working = reading(&got, "WORKING");
+        assert_eq!((working.n, working.p95_seconds), (1, 300.0));
+        assert_eq!(working.slowest, [("b-1".to_string(), 300.0)]);
+    }
+
+    #[test_id(ta36u36)]
+    #[test]
+    fn the_baseline_excludes_the_window_it_judges() {
+        const NOW: u64 = 1_000_000;
+        let mut rows = Vec::new();
+        let older_than_the_baseline = (NOW - 25 * 3600, 5000);
+        for (k, (left, secs)) in [older_than_the_baseline, (NOW - 7200, 100), (NOW - 7000, 100), (NOW - 600, 1000), (NOW - 500, 1000)].into_iter().enumerate() {
+            rows.push(row(&format!("b-{k}"), "SUBMITTED", 2 * k as u64, left - secs));
+            rows.push(row(&format!("b-{k}"), "CERTIFIED", 2 * k as u64 + 1, left));
+        }
+        let got = dwell_metrics(&rows, NOW, 0.5, 24.0);
+        let d = reading(&got, "SUBMITTED");
+        assert_eq!((d.n, d.baseline_n, d.baseline_p95_seconds), (2, 2, 100.0));
+        let raw = dwell_raw(&DwellObserved { p95_seconds: d.p95_seconds, n: d.n, slowest: d.slowest.clone() }, None, Some(d.baseline_p95_seconds));
+        assert!(matches!(raw, RawStatus::Gap { .. }), "{raw:?}");
     }
 }

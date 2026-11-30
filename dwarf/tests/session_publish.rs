@@ -208,6 +208,7 @@ fn run(socket: &Path, store: &Store, clock: &AtomicI64, during: impl Fn() + Send
         pid: std::process::id(),
         own_unit: String::new(),
         t0: NOW,
+        bus: spira_pub::report::Bus::Off,
         claim_bin: "spira-claim".into(),
         stop: Arc::new(Stop::default()),
         hb_shutdown: Arc::new(AtomicBool::new(false)),
@@ -242,7 +243,7 @@ fn a_run_publishes_its_session_started_then_ended_and_runs_the_same_with_the_bro
     let started = seen.lock().unwrap().pop().unwrap_or_else(|| panic!("no session ran:\n{}", up.log));
     assert_eq!(started, json!({"state": "started", "bead": "sp-x", "rune": "builder", "started_at": NOW, "sessions": 4}), "{}", up.log);
     assert_eq!(next(&mut watching), json!({"state": "ended", "rc": SESSION_RC, "wall_s": 0, "at": NOW}));
-    assert_eq!(retained_state(broker.socket())["state"], "ended", "the last state is retained");
+    assert_eq!(broker.retained("session/sp-x/#"), [], "a later subscriber is handed nothing");
     assert_eq!(up.session_rc, SESSION_RC, "positive control: the session ran\n{}", up.log);
 
     broker.stop();
@@ -297,6 +298,26 @@ fn a_runs_heartbeat_publishes_its_age_and_lingering_the_configured_time_after_th
     assert_eq!(seen[2], json!({"state": "lingering", "at": NOW + left + linger, "sessions": 4}));
 }
 
+#[test_id(tgx0nj9)]
+#[test]
+fn a_subscriber_arriving_after_an_aged_session_ended_is_handed_nothing_for_it() {
+    let _one = ONE_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let broker = Broker::up();
+    let socket = broker.socket().to_path_buf();
+    let clock = AtomicI64::new(NOW);
+    let during = Mutex::new(Vec::new());
+    let outcome = run(&socket, &Store::default(), &clock, || {
+        let mut age = Subscriber::to(&socket, &["session/sp-x/age/15m"]);
+        clock.store(NOW + 900, Ordering::SeqCst);
+        next(&mut age);
+        *during.lock().unwrap() = broker.retained("session/sp-x/#");
+    });
+    let mut during: Vec<String> = during.into_inner().unwrap().into_iter().map(|(topic, _)| topic).collect();
+    during.sort();
+    assert_eq!(during, ["session/sp-x/age/15m", STATE], "positive control\n{}", outcome.log);
+    assert_eq!(broker.retained("session/#"), [], "{}", outcome.log);
+}
+
 #[test_id(twonu66)]
 #[test]
 fn a_broker_restarted_during_a_session_is_told_the_session_state_again() {
@@ -313,4 +334,126 @@ fn a_broker_restarted_during_a_session_is_told_the_session_state_again() {
     let (before, after) = told.lock().unwrap().take().unwrap_or_else(|| panic!("no session ran:\n{}", outcome.log));
     assert_eq!(before["state"], "started");
     assert_eq!(after, before);
+}
+
+const REFUSED: &str = "The work is finished and checked, but work submit refuses: spira-lc content: cannot tell\nmore";
+
+/// A dwarf over the run directory `dir` at `NOW + at`, publishing on `socket`.
+fn dwarf_at(dir: &Path, socket: &Path, at: i64, act: impl FnOnce(&mut Run)) {
+    let doc = spira_config::validate(&spira_config::process::complete_fixture_text()).unwrap();
+    let mut vars: BTreeMap<String, String> = spira_config::spira_string_map(&doc).into_iter().map(|(k, v)| (format!("SPIRA_{k}"), v)).collect();
+    vars.insert("SPIRA_RUN".into(), dir.display().to_string());
+    let conf = Conf::new(&Snapshot { vars, ..Default::default() }, Path::new("h/spira"));
+    let (store, sink) = (Store::default(), Lines::default());
+    let env = Env::new(BTreeMap::new(), BTreeMap::new());
+    let git_port = RealGit { env: &env };
+    let session = Session { during: Box::new(|| {}), panicked: Mutex::new(None) };
+    let now = move || NOW + at;
+    let mut r = Run {
+        d: Deps { bd: &Beads, seam: &store, git: &git_port, exec: &store, launcher: &session, sink: &sink, env: &env, clock: &now, sleep: &|_| {} },
+        ledger: Ledger { path: dir.join("dwarf-ledger.log"), dry: true },
+        conf,
+        rune: Rune::from_vars("builder", &BTreeMap::new()),
+        snap: Snapshot::default(),
+        mode: Mode::DryRun,
+        pid: std::process::id(),
+        own_unit: String::new(),
+        t0: NOW,
+        bus: spira_pub::report::Bus::At(socket.to_path_buf()),
+        claim_bin: String::new(),
+        stop: Arc::new(Stop::default()),
+        hb_shutdown: Arc::new(AtomicBool::new(false)),
+        hb_done: Arc::new(AtomicBool::new(true)),
+        rune_file: PathBuf::new(),
+        s: State::default(),
+    };
+    act(&mut r);
+}
+
+/// `report_refused_submit` for `bead` at `NOW`.
+fn refuse(dir: &Path, socket: &Path, bead: &str) {
+    refuse_at(dir, socket, 0, bead);
+}
+
+fn refuse_at(dir: &Path, socket: &Path, at: i64, bead: &str) {
+    dwarf_at(dir, socket, at, |r| r.report_refused_submit(bead, REFUSED));
+}
+
+/// A whole teardown, with no refusal of its own, at `NOW + at`.
+fn teardown(dir: &Path, socket: &Path, at: i64) {
+    dwarf_at(dir, socket, at, |r| {
+        r.teardown(0);
+    });
+}
+
+const BLOCKED: &str = "watch/dwarf/submit-blocked";
+
+/// What a subscriber arriving now is handed for the dwarf's conditions.
+fn standing(broker: &Broker) -> Vec<(String, Value)> {
+    broker.retained("watch/dwarf/#").into_iter().map(|(t, v)| (t, serde_json::from_str(&v).unwrap())).collect()
+}
+
+/// What `watch/dwarf/event` carries while `act` runs, closed off by a report of the test's own.
+fn reported(broker: &Broker, act: impl FnOnce()) -> Vec<String> {
+    let mut watching = Subscriber::to(broker.socket(), &["watch/dwarf/event"]);
+    act();
+    let end = spira_pub::report::Reporter { bus: spira_pub::report::Bus::At(broker.socket().to_path_buf()), name: "dwarf".into() };
+    end.report("end", 1).unwrap();
+    std::iter::from_fn(|| next(&mut watching)["text"].as_str().map(str::to_string)).take_while(|t| t != "end").collect()
+}
+
+fn logged(dir: &Path, bead: &str, ago: i64) {
+    let line = format!("{} SUBMIT REFUSED {bead}: work submit refuses\n", dwarf::util::iso_utc(NOW - ago));
+    std::fs::write(dir.join("dwarf-submit-refused.log"), line).unwrap();
+}
+
+#[test_id(txjv53k)]
+#[test]
+fn the_same_bead_or_an_old_line_is_not_a_second_bead() {
+    for (bead, ago) in [("sp-a", 300), ("sp-b", 700)] {
+        let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-one"));
+        logged(dir.path(), bead, ago);
+        let said = reported(&broker, || refuse(dir.path(), broker.socket(), "sp-a"));
+        assert_eq!(said.len(), 1, "{bead}: {said:?}");
+    }
+}
+
+#[test_id(t0iob5k)]
+#[test]
+fn a_page_the_broker_missed_is_retained_by_a_later_teardown_with_no_refusal() {
+    let (mut broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-owed"));
+    broker.stop();
+    refuse(dir.path(), broker.socket(), "sp-a");
+    refuse(dir.path(), broker.socket(), "sp-b");
+    broker.restart();
+    assert_eq!(standing(&broker), vec![]);
+    teardown(dir.path(), broker.socket(), 60);
+    let held = standing(&broker);
+    assert!(matches!(held.as_slice(), [(t, v)] if t == BLOCKED && v["since"] == NOW), "{held:?}");
+}
+
+#[test_id(t4a7jrs)]
+#[test]
+fn a_teardown_after_the_window_clears_the_page() {
+    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-past"));
+    refuse(dir.path(), broker.socket(), "sp-a");
+    refuse(dir.path(), broker.socket(), "sp-b");
+    teardown(dir.path(), broker.socket(), 600);
+    assert_eq!(standing(&broker).len(), 1, "the window's last second still holds it");
+    teardown(dir.path(), broker.socket(), 601);
+    assert_eq!(standing(&broker), vec![]);
+}
+
+#[test_id(thh59mi)]
+#[test]
+fn a_page_that_outlives_its_own_stamp_keeps_its_first_words_and_since() {
+    let (broker, dir) = (Broker::up(), testkit::TempDir::new("dwarf-refused-long"));
+    refuse_at(dir.path(), broker.socket(), 0, "sp-a");
+    refuse_at(dir.path(), broker.socket(), 100, "sp-b");
+    let first = standing(&broker);
+    assert_eq!(first.len(), 1, "{first:?}");
+    refuse_at(dir.path(), broker.socket(), 500, "sp-c");
+    refuse_at(dir.path(), broker.socket(), 750, "sp-d");
+    teardown(dir.path(), broker.socket(), 760);
+    assert_eq!(standing(&broker), first);
 }

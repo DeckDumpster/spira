@@ -20,6 +20,10 @@ on:
       - round-vm/ami-setup.sh
       - round-vm/src/template.sh
       - round-vm/src/recipe.rs
+      - round-vm/setup-attempt.sh
+      - round-vm/wait-setup.sh
+      - round-vm/wait-image.sh
+      - round-vm/ssm-commands.jq
       - rust-toolchain.toml
       - flake.nix
       - flake.lock
@@ -46,9 +50,22 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spira-round-candidate/')
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Both setup attempts (55 each) and the image (60), then 20 for the rest.
+    timeout-minutes: 190
     env:
       AWS_REGION: ${{ vars.ROUND_AMI_REGION }}
+      RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+      BASE_PARAM: ${{ vars.ROUND_AMI_BASE_PARAM }}
+      INSTANCE_TYPE: ${{ vars.ROUND_AMI_INSTANCE_TYPE }}
+      SUBNET: ${{ vars.ROUND_AMI_SUBNET }}
+      SECURITY_GROUP: ${{ vars.ROUND_AMI_SECURITY_GROUP }}
+      INSTANCE_PROFILE: ${{ vars.ROUND_AMI_INSTANCE_PROFILE }}
+      STAGING_BUCKET: ${{ vars.ROUND_AMI_STAGING_BUCKET }}
+      # Longest measured launch+setup about 22 min (2026-11-28; the other reading was 1048s).
+      # Not x 3: the 600s instance-status waiter and this must fit one 1 h role session, so
+      # about x 1.8.
+      ROUND_AMI_SETUP_MAX: 2400
+      ROUND_AMI_SETUP_INTERVAL: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -76,7 +93,7 @@ jobs:
           if [ "$fresh" != 0 ] && [ "${{ github.event_name }}" = schedule ]; then echo "fresh=1" >> "$GITHUB_OUTPUT"; fi
           if [ "$any" != 0 ] && [ "${{ github.event_name }}" = push ]; then echo "fresh=1" >> "$GITHUB_OUTPUT"; fi
           if [ "$any" != 0 ] && [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.force }}" != true ]; then echo "fresh=1" >> "$GITHUB_OUTPUT"; fi
-          if [ "$any" != 0 ] && [ "$GITHUB_REF" != refs/heads/main ]; then echo "fresh=1" >> "$GITHUB_OUTPUT"; fi
+          if [ "$any" != 0 ] && [ "$GITHUB_REF" != refs/heads/main ] && [ "${{ inputs.force }}" != true ]; then echo "fresh=1" >> "$GITHUB_OUTPUT"; fi
 
       - name: Stage the tree
         if: steps.have.outputs.fresh != '1'
@@ -85,49 +102,163 @@ jobs:
           git archive --format=tar.gz -o "$RUNNER_TEMP/tree.tgz" HEAD
           aws s3 cp "$RUNNER_TEMP/tree.tgz" "s3://${{ vars.ROUND_AMI_STAGING_BUCKET }}/round-ami/${{ github.run_id }}.tgz"
 
-      - name: Build, image and tag
+      # The setup deadline needs most of a session, so none of it may be spent beforehand.
+      - name: Refresh the role session for setup
         if: steps.have.outputs.fresh != '1'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      # Each build step is shorter than a role session, and the job leaves the cleanup its time.
+      - name: Launch and set up the build instance
+        id: setup
+        if: steps.have.outputs.fresh != '1'
+        timeout-minutes: 55
+        run: bash round-vm/setup-attempt.sh
+
+      # A hung attempt spends most of a role session, so the retry takes a new one.
+      - name: Refresh the role session for the retry
+        if: steps.setup.outputs.hung != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      - name: Set up again on a new instance
+        id: retry
+        if: steps.setup.outputs.hung != ''
+        timeout-minutes: 55
+        env:
+          FIRST_HUNG: ${{ steps.setup.outputs.hung }}
+        run: bash round-vm/setup-attempt.sh
+
+      # Setup and the image together outlast one role session.
+      - name: Refresh the role session for the image
+        if: steps.have.outputs.fresh != '1'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      - name: Image and tag
+        id: build
+        if: steps.have.outputs.fresh != '1'
+        timeout-minutes: 60
         env:
           SHA: ${{ steps.recipe.outputs.sha }}
+          # Image creation measured about 45 min (2026-11-28). Not x 3: the wait must fit one
+          # 1 h role session. It counts sleeps only, so the polls' own calls need room too.
+          ROUND_AMI_WAIT_MAX: 3000
         run: |
           set -euo pipefail
-          base="$(aws ssm get-parameter --name "${{ vars.ROUND_AMI_BASE_PARAM }}" --query Parameter.Value --output text)"
-          id="$(aws ec2 run-instances --image-id "$base" \
-            --instance-type "${{ vars.ROUND_AMI_INSTANCE_TYPE }}" \
-            --subnet-id "${{ vars.ROUND_AMI_SUBNET }}" \
-            --security-group-ids "${{ vars.ROUND_AMI_SECURITY_GROUP }}" \
-            --iam-instance-profile "Name=${{ vars.ROUND_AMI_INSTANCE_PROFILE }}" \
-            --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=100,VolumeType=gp3}' \
-            --instance-initiated-shutdown-behavior terminate \
-            --tag-specifications "ResourceType=instance,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round-build}]" \
-            --query 'Instances[0].InstanceId' --output text)"
-          trap 'aws ec2 terminate-instances --instance-ids "$id" >/dev/null || true' EXIT
-          aws ec2 wait instance-status-ok --instance-ids "$id"
-
-          toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-          url="$(aws s3 presign "s3://${{ vars.ROUND_AMI_STAGING_BUCKET }}/round-ami/${{ github.run_id }}.tgz" --expires-in 14400)"
-          cmds="$(jq -nc --arg u "$url" --arg t "$toolchain" \
-            -f round-vm/ssm-commands.jq)"
-          cid="$(aws ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
-            --timeout-seconds 3600 --parameters "$cmds" --query Command.CommandId --output text)"
-          for _ in $(seq 1 240); do
-            st="$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query Status --output text 2>/dev/null || echo Pending)"
-            case "$st" in
-              Success) break ;;
-              Pending|InProgress|Delayed) sleep 30 ;;
-              *) aws ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query '[StandardOutputContent,StandardErrorContent]' --output text | tail -n 100 >&2
-                 echo "round image setup ended $st" >&2; exit 1 ;;
-            esac
-          done
-          [ "$st" = Success ] || { echo "round image setup did not finish" >&2; exit 1; }
-
-          ami="$(aws ec2 create-image --instance-id "$id" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
+          ami="$(aws ec2 create-image --instance-id "${{ steps.retry.outputs.id || steps.setup.outputs.id }}" --name "spira-round-$SHA-$(date -u +%Y%m%d%H%M%S)" \
             --tag-specifications \
-              "ResourceType=image,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round},{Key=recipe-sha,Value=$SHA}]" \
-              "ResourceType=snapshot,Tags=[{Key=spill:owner,Value=round}]" \
+              "ResourceType=image,Tags=[{Key=spill:owner,Value=round},{Key=Name,Value=spira-round},{Key=recipe-sha,Value=$SHA},{Key=spira:round-build-run,Value=$RUN_TAG}]" \
+              "ResourceType=snapshot,Tags=[{Key=spill:owner,Value=round},{Key=spira:round-build-run,Value=$RUN_TAG}]" \
             --query ImageId --output text)"
           bash round-vm/wait-image.sh "$ami"
+          echo "ami=$ami" >> "$GITHUB_OUTPUT"
           echo "built $ami recipe-sha=$SHA"
+
+      # The build can outlast its role session, so cleanup takes a new one.
+      - name: Refresh the role session
+        if: always() && steps.have.outputs.fresh != '1'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROUND_AMI_ROLE_ARN }}
+          aws-region: ${{ vars.ROUND_AMI_REGION }}
+
+      # The one owner of termination. It finds instances by the run's tag, not by a shell
+      # variable, so it covers every instance the run launched however the build ended.
+      - name: Remove the build instances
+        if: always() && steps.have.outputs.fresh != '1'
+        run: |
+          set -euo pipefail
+          found="$(aws ec2 describe-instances --filters "Name=tag:spira:round-build-run,Values=$RUN_TAG" \
+            --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text)" \
+            || { echo "cannot list the build instances tagged spira:round-build-run=$RUN_TAG; any may still be running" >&2; exit 1; }
+          doomed=()
+          unfinished=()
+          while read -r id state; do
+            [ -n "$id" ] || continue
+            echo "found build instance $id ($state)"
+            case "$state" in
+              pending|running|stopping|stopped) doomed+=("$id"); unfinished+=("$id") ;;
+              terminated) ;;
+              *) unfinished+=("$id") ;;
+            esac
+          done <<<"$found"
+          if [ "${#doomed[@]}" != 0 ]; then
+            aws ec2 terminate-instances --instance-ids "${doomed[@]}" \
+              --query 'TerminatingInstances[].[InstanceId,CurrentState.Name]' --output text \
+              || { echo "cannot terminate build instances: ${doomed[*]}" >&2; exit 1; }
+          fi
+          if [ "${#unfinished[@]}" != 0 ]; then
+            aws ec2 wait instance-terminated --instance-ids "${unfinished[@]}" \
+              || { echo "build instances not confirmed terminated: ${unfinished[*]}" >&2; exit 1; }
+          fi
+          echo "no build instance left for run $RUN_TAG"
+
+      # Only an image the build reported survives the run. Found by tag, so every attempt's is covered.
+      - name: Remove the run's unkept images
+        if: always() && steps.have.outputs.fresh != '1'
+        env:
+          KEPT: ${{ steps.build.outputs.ami }}
+        run: |
+          set -euo pipefail
+          images="$(aws ec2 describe-images --owners self --filters "Name=tag:spira:round-build-run,Values=$RUN_TAG" \
+            --query 'Images[].[ImageId,State,join(`","`, not_null(BlockDeviceMappings[].Ebs.SnapshotId, `[]`))]' --output text)" \
+            || { echo "cannot list the images tagged spira:round-build-run=$RUN_TAG; any may be left, with its snapshots" >&2; exit 1; }
+          snapshots="$(aws ec2 describe-snapshots --owner-ids self --filters "Name=tag:spira:round-build-run,Values=$RUN_TAG" \
+            --query 'Snapshots[].[SnapshotId,State]' --output text)" \
+            || { echo "cannot list the snapshots tagged spira:round-build-run=$RUN_TAG; any may be left, as may these images: ${images:-none}" >&2; exit 1; }
+          doomed_images=()
+          kept_snaps=()
+          candidates=()
+          kept_seen=
+          while read -r id state snaps; do
+            [ -n "$id" ] || continue
+            echo "found image $id ($state) snapshots ${snaps:-none}"
+            if [ -n "$KEPT" ] && [ "$id" = "$KEPT" ]; then
+              kept_seen=1
+              kept_snaps+=(${snaps//,/ })
+            else
+              doomed_images+=("$id")
+              candidates+=(${snaps//,/ })
+            fi
+          done <<<"$images"
+          while read -r id state; do
+            [ -n "$id" ] || continue
+            echo "found snapshot $id ($state)"
+            candidates+=("$id")
+          done <<<"$snapshots"
+          # Without the kept image's mappings its snapshots cannot be told from leftovers.
+          [ -z "$KEPT" ] || [ -n "$kept_seen" ] \
+            || { echo "the reported image $KEPT is not among the run's images; nothing removed: ${doomed_images[*]} ${candidates[*]}" >&2; exit 1; }
+          doomed_snaps=()
+          for id in "${candidates[@]}"; do
+            case " ${kept_snaps[*]} " in *" $id "*) continue ;; esac
+            case " ${doomed_snaps[*]} " in *" $id "*) continue ;; esac
+            doomed_snaps+=("$id")
+          done
+          for id in "${doomed_images[@]}"; do
+            aws ec2 deregister-image --image-id "$id" >/dev/null \
+              || { echo "cannot deregister image $id; the run's unkept images: ${doomed_images[*]}; snapshots: ${doomed_snaps[*]}" >&2; exit 1; }
+            echo "removed image $id"
+          done
+          # A pending snapshot, or one just deregistered, may refuse deletion for a while: retried
+          # for at most 300 s across all of them, inside the time the job leaves its cleanup.
+          deadline=$((SECONDS + 300))
+          for id in "${doomed_snaps[@]}"; do
+            until aws ec2 delete-snapshot --snapshot-id "$id"; do
+              [ "$SECONDS" -lt "$deadline" ] \
+                || { echo "cannot delete snapshot $id; the run's unkept snapshots: ${doomed_snaps[*]}" >&2; exit 1; }
+              sleep 15
+            done
+            echo "removed snapshot $id"
+          done
+          echo "no unkept image left for run $RUN_TAG"
 
       - name: Remove the staged tree
         if: always() && steps.have.outputs.fresh != '1'

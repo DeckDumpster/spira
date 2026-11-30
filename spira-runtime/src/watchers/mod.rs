@@ -1,6 +1,6 @@
 //! The watchers that used to poll as scripts, now handlers that subscribe to events. A handler
 //! here is pure: what the world looks like arrives as the outcome of an observe effect, and
-//! what it has to say leaves as an `inbox.append` effect.
+//! what it has to say, and the conditions it holds, leave as `watch.publish`.
 
 pub mod asks;
 pub mod cr_cadence;
@@ -17,7 +17,6 @@ pub mod publish_backlog;
 pub mod readiness_dependents;
 pub mod reconciler_flow;
 pub mod reconciler;
-pub mod round_duty;
 pub mod supersede_duty;
 pub mod view;
 pub mod wake_audit;
@@ -26,7 +25,7 @@ pub mod writer_grants;
 use runtime::event::*;
 use serde::de::DeserializeOwned;
 
-pub const INBOX_APPEND: &str = "inbox.append";
+pub const WATCH_PUBLISH: &str = "watch.publish";
 
 /// The body of the latest `tag` event on `stream`, or the default before the first.
 pub fn carried<T: DeserializeOwned + Default>(view: &Projection, stream: &StreamKey, tag: EventKindTag) -> T {
@@ -61,12 +60,17 @@ pub fn current_activation(run_dir: &std::path::Path) -> Option<Activation> {
     activation_window(run_dir, now, bound)
 }
 
-/// The non-paging line a watcher writes for an unreadable store inside an activation's window.
+/// The non-paging line a watcher logs for an unreadable store inside an activation's window.
 pub fn restart_wait(a: &Activation, bound_s: u64, why: &str) -> String {
     format!("WAIT BLIND: store restarting for activation of {} since {} (bound {bound_s}s): {why}", a.sha.chars().take(12).collect::<String>(), iso8601(a.since))
 }
 
-/// The non-paging line a watcher writes for an unreadable store held stopped by a live maintenance.
+/// The page for an unreadable store whose activation restart has outrun its bound.
+pub fn restart_overrun(a: &Activation, bound_s: u64, why: &str) -> String {
+    format!("P0 BLIND: the store restart for activation {} since {} outran its bound {bound_s}s ({why}), so landing stalls are not being checked", a.sha.chars().take(12).collect::<String>(), iso8601(a.since))
+}
+
+/// The line the transitions log keeps for an unreadable store held stopped by a live maintenance.
 pub fn maintenance_wait(m: &spira_world::freeze::Maintenance) -> String {
     format!("WAIT BLIND: store stopped for maintenance by {} since {}: {}", m.owner, iso8601(m.since), m.why)
 }
@@ -76,10 +80,20 @@ pub fn maintenance_orphaned(m: &spira_world::freeze::Maintenance) -> String {
     format!("P0 BLIND: store maintenance by {} since {} is orphaned (pid {} gone); run world thaw-store", m.owner, iso8601(m.since), m.pid)
 }
 
+/// Whether `ev` ends an effect the process that asked did not live to hear: whether it ran is unknown.
+pub fn lost_at_restart(ev: &Event) -> bool {
+    ev.kind.tag == runtime::EFFECT_TIMED_OUT && ev.kind.body == runtime::engine::LOST_AT_RESTART
+}
+
 /// The name of the effect that `ev` is the outcome of, when its stream requested one.
 pub fn answered_effect(view: &Projection, ev: &Event) -> Option<String> {
     let cause = ev.cause.as_ref()?;
     let requested = view.events(&ev.stream).iter().rev().find(|e| &e.id == cause && e.kind.tag == EFFECT_REQUESTED)?;
+    requested_name(requested)
+}
+
+/// The effect name an `effect.requested` event asked for.
+pub fn requested_name(requested: &Event) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(&requested.kind.body).ok()?["spec"]["name"].as_str().map(str::to_string)
 }
 

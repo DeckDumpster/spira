@@ -31,6 +31,8 @@ pub struct Config {
     pub limit: i64,
     pub projects: PathBuf,
     pub run: PathBuf,
+    /// The scheduler's control socket, which says when the cockpit's writer last ran.
+    pub scheduler_socket: PathBuf,
     /// The directory the status line's session records live under; empty names none.
     pub status: PathBuf,
     /// Seconds before a session record counts as gone.
@@ -48,6 +50,7 @@ impl Config {
             limit: num("SPIRA_CTX_LIMIT")?,
             projects: get("SPIRA_TOKEN_PROJECTS")?.into(),
             run: get("SPIRA_RUN")?.into(),
+            scheduler_socket: get("SPIRA_RUNTIME_SOCKET")?.into(),
             status: PathBuf::new(),
             idle: num("SPIRA_ARCHIVIST_IDLE")?,
             hhmm: fmt::local_hhmm,
@@ -59,12 +62,12 @@ impl Config {
     }
 }
 
-pub(crate) struct Archivist {
-    name: String,
-    behind: i64,
-    filed: String,
-    retry_at: i64,
-    sweep_skipped: bool,
+pub struct Archivist {
+    pub name: String,
+    pub behind: i64,
+    pub filed: String,
+    pub retry_at: i64,
+    pub sweep_skipped: bool,
 }
 
 fn int_of(v: Option<&String>) -> Result<i64, ()> {
@@ -75,7 +78,7 @@ fn int_of(v: Option<&String>) -> Result<i64, ()> {
 }
 
 /// The archivist's state for one session. No file is a real state (`none`), an unreadable one is `?`.
-pub(crate) fn archivist(run: &Path, key: &str, turns: i64) -> Archivist {
+pub fn archivist(run: &Path, key: &str, turns: i64) -> Archivist {
     let mut a = Archivist { name: String::new(), behind: 0, filed: "0".into(), retry_at: 0, sweep_skipped: false };
     match read_kv(&run.join("archivist").join(format!("{key}.state")), true) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => a.name = "none".into(),

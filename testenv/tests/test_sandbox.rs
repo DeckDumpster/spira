@@ -100,6 +100,18 @@ fn around_applies_the_environment_allow_list_once_keeping_rust_build_flags() {
     assert!(!env.contains("SPIRA_RELEASE"), "{env}");
 }
 
+#[test_id(tqpbgk8)]
+#[test]
+fn a_test_in_the_sandbox_never_runs_as_uid_0() {
+    let status = fs::read_to_string(Path::new(system_paths::PROC_SELF).join("status")).expect("the process's own status");
+    for key in ["Uid:", "Gid:"] {
+        let line = status.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_else(|| panic!("no {key} line in {status}"));
+        // The kernel's order: real, effective, saved, filesystem.
+        let ids: Vec<u32> = line.split_whitespace().map(|v| v.parse().unwrap()).collect();
+        assert!(ids[0] != 0 && ids[1] != 0, "{key} a test runs with real {} and effective {}", ids[0], ids[1]);
+    }
+}
+
 /// The repository's own git directory, which both sandboxes bind back read-only so a test can
 /// run git against its checkout: a worktree's `.git` names `<common>/worktrees/<name>`.
 fn git_common_dir() -> Option<PathBuf> {
@@ -417,28 +429,25 @@ fn around_without_the_command_on_path_is_no_verdict_and_names_the_path() {
 #[test]
 fn a_held_run_keeps_the_identity_an_enclosing_sandbox_handed_in_when_run_is_unwritable() {
     let tmp = testkit::TempDir::new("held-identity");
-    let base = fs::canonicalize(tmp.path()).unwrap();
-    let home = base.join("home");
-    fs::create_dir_all(&home).unwrap();
-    let identity = base.join("handed.gitconfig");
+    let identity = fs::canonicalize(tmp.path()).unwrap().join("handed.gitconfig");
     fs::write(&identity, "[user]\n\tname = handed\n\temail = handed@localhost\n").unwrap();
-    let mut cmd = std::process::Command::new("bwrap");
-    cmd.args(["--ro-bind", system_paths::ROOT, system_paths::ROOT, "--dev", system_paths::DEV, "--proc", system_paths::PROC, "--tmpfs"])
-        .arg(&home)
-        .args(["--tmpfs", system_paths::RUN, "--remount-ro", system_paths::RUN, "--unshare-net"])
-        .arg(workspace().join("tools/test-sandbox/runner"))
-        .args(["--around", system_paths::USR_BIN_ENV])
-        .env("HOME", &home)
-        .env("GIT_CONFIG_SYSTEM", &identity);
-    let out = cmd.output().expect("bwrap spawns");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.contains("bwrap:") {
-        eprintln!("skipped: no nested sandbox to hold the runner in: {stderr}");
-        return;
-    }
-    assert!(out.status.success(), "{stderr}");
-    let seen = format!("GIT_CONFIG_SYSTEM={}", identity.display());
-    assert!(String::from_utf8_lossy(&out.stdout).lines().any(|l| l == seen), "{}", String::from_utf8_lossy(&out.stdout));
+    let held_env = |handed: Option<&Path>| {
+        let mut cmd = std::process::Command::new(workspace().join("tools/test-sandbox/runner"));
+        cmd.args(["--around", system_paths::USR_BIN_ENV]);
+        match handed {
+            Some(path) => cmd.env("GIT_CONFIG_SYSTEM", path),
+            None => cmd.env_remove("GIT_CONFIG_SYSTEM"),
+        };
+        let out = cmd.output().expect("the runner spawns");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let kept = held_env(Some(&identity));
+    let want = format!("GIT_CONFIG_SYSTEM={}", identity.display());
+    assert!(kept.lines().any(|l| l == want), "{kept}");
+    // The control: with nothing handed in, the same held spawn names the sandbox's own file.
+    let own = held_env(None);
+    assert!(own.lines().any(|l| l == "GIT_CONFIG_SYSTEM=/run/test-sandbox/gitconfig"), "{own}");
 }
 
 /// A test already runs inside the sandbox, so the runner it spawns finds itself held; the shared
@@ -459,10 +468,9 @@ fn a_held_run_sees_an_empty_rustc_wrapper_whatever_wrapper_its_caller_names() {
 }
 
 fn conf_default(key: &str) -> u64 {
-    let text = fs::read_to_string(workspace().join("spira/conf.d.defaults.generated.sh")).unwrap();
-    let marker = format!("${{{key}:=");
-    let at = text.find(&marker).unwrap_or_else(|| panic!("{key} has a default")) + marker.len();
-    text[at..].split('}').next().unwrap().parse().unwrap()
+    let registry = spira_config::registry::Registry::from_dirs(&workspace().join("spira")).unwrap();
+    let expr = registry.get(key).and_then(|k| k.default_expr()).unwrap_or_else(|| panic!("{key} has a default"));
+    expr.trim_matches('"').parse().unwrap()
 }
 
 #[test_id(tpzzf50)]

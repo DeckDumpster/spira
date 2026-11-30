@@ -6,7 +6,6 @@
 extern crate spira_test_id;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
 
 fn root() -> PathBuf {
     testkit::manifest_dir().join("..").canonicalize().unwrap()
@@ -59,12 +58,6 @@ impl Fixture {
     }
 }
 
-fn gone(pid: &str) -> bool {
-    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-    let stat = String::from_utf8(out.stdout).unwrap();
-    stat.trim().is_empty() || stat.trim_start().starts_with('Z')
-}
-
 // covers: UC-ops-detection-remediation-34
 #[test_id(tui3vkf)]
 #[test]
@@ -78,7 +71,8 @@ fn hold_writes_pidfile_and_heartbeat_refuses_a_double_hold_and_unhold_removes_bo
     assert_eq!(held.status.code(), Some(0), "{}", String::from_utf8_lossy(&held.stderr));
     assert_eq!(std::fs::read_to_string(&pidfile).unwrap().trim(), me);
     let hb = std::fs::read_to_string(&hbfile).unwrap().trim().to_string();
-    assert!(!gone(&hb), "the heartbeat is alive while held");
+    let hb: u32 = hb.parse().expect("the heartbeat file holds a pid");
+    assert!(testkit::alive(hb), "the heartbeat is alive while held");
     assert_eq!(fx.lc_calls(), [format!("hold sp-h1 manual manual hold via hold.sh (pid {me}) hold-sp-h1 --purpose sequence")]);
 
     let again = fx.script("hold.sh", &["sp-h1", "--pid", &me]);
@@ -89,11 +83,5 @@ fn hold_writes_pidfile_and_heartbeat_refuses_a_double_hold_and_unhold_removes_bo
     assert_eq!(freed.status.code(), Some(0), "{}", String::from_utf8_lossy(&freed.stderr));
     assert!(!pidfile.exists() && !hbfile.exists());
     assert_eq!(fx.lc_calls().last().unwrap(), "unhold sp-h1 manual hold-sp-h1");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    // clock-safe: caps the wait for the heartbeat's exit, which no handle signals (it is not our child)
-    while !gone(&hb) && Instant::now() < deadline {
-        // clock-safe: the poll interval of that same capped wait
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(gone(&hb), "unhold kills the heartbeat");
+    assert!(testkit::gone(hb), "unhold kills the heartbeat");
 }

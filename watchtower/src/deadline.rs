@@ -2,7 +2,8 @@
 //! one `?` field, never the pass itself: systemd kills a pass that outruns its start timeout
 //! and the detector is gone exactly when the box is loaded.
 
-use std::io::{self, Read};
+use ports::Keep;
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
@@ -82,18 +83,19 @@ pub fn output_within(label: &str, cmd: &mut Command, within: Duration) -> io::Re
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let t_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = out.read_to_end(&mut b);
-        b
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = err.read_to_end(&mut b);
-        b
-    });
+    let out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    let drains = ports::drain("watchtower-stdout", out, Keep::All)
+        .and_then(|o| Ok((o, ports::drain("watchtower-stderr", err, Keep::All)?)));
+    let (t_out, t_err) = match drains {
+        Ok(d) => d,
+        Err(e) => {
+            kill_group(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
     let end = Instant::now() + within;
     let status = loop {
         if let Some(st) = child.try_wait()? {
@@ -105,7 +107,7 @@ pub fn output_within(label: &str, cmd: &mut Command, within: Duration) -> io::Re
         std::thread::sleep(Duration::from_millis(20));
     };
     match status {
-        Some(status) => Ok(Output { status, stdout: t_out.join().unwrap_or_default(), stderr: t_err.join().unwrap_or_default() }),
+        Some(status) => Ok(Output { status, stdout: t_out.join(), stderr: t_err.join() }),
         None => {
             kill_group(child.id());
             let _ = child.kill();
@@ -141,15 +143,7 @@ mod tests {
         let r = output_within("test", Command::new("sh").arg("-c").arg(&script), Duration::from_secs(3));
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
         let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
-        let gone = (0..1500).any(|_| {
-            let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).unwrap_or_default();
-            let dead = stat.is_empty() || stat.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z'));
-            if !dead {
-                // clock-safe: a 30 s cap (1500 x 20 ms) on the wait for the named signal, the grandchild's exit
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            dead
-        });
+        let gone = testkit::gone(pid.parse::<u32>().unwrap());
         assert!(gone, "the grandchild {pid} outlived its probe");
     }
 }

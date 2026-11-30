@@ -150,8 +150,15 @@ about which release they name.
    the installers call too), before `unit-ensure` can. A rewrite restarts the broker in step 7
    with "its config changed", whatever its `Exec*=` lines say; a refusal to render, like any
    later failure, puts the old file back. `rollback` does the same for its target.
-7. Restart each **service whose `Exec*=` lines changed, that is active, and is not a
-   oneshot**. An active oneshot finishes its run from the old release, which is still on
+7. Restart each **service that is active, is not a oneshot, and whose inputs changed**: its
+   unit text with the release root collapsed; the bytes of a program an `Exec*=` line runs;
+   for a script, anything under `spira/`; or the config registry (`spira/conf.d`,
+   `spira/conf.toml.d`). An `Environment=` line naming a release by sha makes `spira/` an
+   input too. `spira/conf.d.index` is left out of every comparison: it is derived from the
+   registry and its stamp differs on every build. No previous tree to compare is a change.
+   A process also restarts when it started under another release or still executes a binary
+   whose bytes differ. A unit left running has its new file on disk for its next start. An
+   active oneshot finishes its run from the old release, which is still on
    disk and still immutable, and its next start reads the new unit file. Inactive units are
    not started: that is their timer's job.
 8. Check each restarted unit came up (after `--settle` seconds, default 3): `ActiveState`
@@ -187,7 +194,9 @@ string. **`SPIRA_PATH_TAIL`** is the one exception to that refusal (sp-c7b85): t
 tool-directory tail (`spira.path`, or its `SPIRA_PATH` environment override), appended after
 `Environment=PATH=`'s system directories — empty when nothing is configured, which is the
 ordinary case, not a refusal. `host_values` itself refuses (naming the entry) before
-rendering anything when a tail segment resolves inside a release or a checkout.
+rendering anything when a tail segment resolves inside a release or a checkout. The other
+keys an empty value fills are listed in `units.rs` `OPTIONAL_EMPTY`; `SPIRA_LC_STORE_PATH`
+is one, and empty leaves `lc-serve.service` with no `ConditionPathExists=`.
 
 **Live dwarves.** `activate.sh` refused while dwarves ran. Activation here never restarts an
 dwarf (they are transient units with no file in the unit directory) and never restarts a
@@ -223,6 +232,13 @@ value over the base line, keeping its position and trailing comment. A `[replace
 for values that must overwrite a live config at every activation; an ordinary key changed this
 way is written only where the config lacks it.
 
+A fragment may also set a key the base file lists under `removed`: the key is revived. The
+merged delta adds it without removing it, and the fold writes the value and deletes the base's
+`removed` entry. A key that any fragment removes stays removed. The round folds with the running
+release's `batcher-cut`, so a branch relying on a revival lands only once a release with this
+rule is running. A revived key, or one the activated release's registry declares, that an
+earlier activation left to be removed is no longer removed.
+
 A release that stops registering a scheduler task declares it `removed_tasks = ["name"]`: activation
 drops that entry from the host's `spira.task_modes` before `current` moves. A host entry naming a task
 the release's `SPIRA_TASK_MODES` default lacks and `removed_tasks` does not name refuses the
@@ -249,13 +265,41 @@ Edits are made on the TOML value, not the typed schema this binary links, which 
 the other release's keys. No instant satisfies both schemas when a release both adds and drops
 a key; the exposure is the flip, not the deploy.
 
-The binary running `verify` or `activate` is the new release's, so it resolves its own config
+`activate` and `verify` hand over to the target release's own `bin/release` (same argv) when
+another binary runs them and the target's files pass the manifest check; a target that fails it
+is refused, and a release carrying no `bin/release` is handled by the caller's binary. A release
+is therefore judged by its own code against its own registry. So `activate` resolves its own config
 from the layers with the whole delta already applied (a scratch copy; the files in force are
 untouched until step 2) — otherwise its registry refuses the keys `activate` is about to write.
+It also reads its own registry, `<releases>/<sha>/spira`, with or without a delta: after a rollback
+the caller's inherited `SPIRA_HOME` names an older registry, which refuses the keys added since.
+A release with no `spira/conf.d` is refused.
 
 After a successful flip `activate` runs the new release's own `bin/unit-ensure`, which installs
 and enables the units the release adds (`switch` only rewrites units already on disk). Its
 failure is an activation error, never a silent miss; the release stays active.
+
+Once restarts have settled, a release that ships
+`spira/claude-plugins/.claude-plugin/marketplace.json` has its own
+`bin/spira-install --channel-plugin` run, which installs the `spira-sub` channel plugin into the
+coding agent client (`spira-install` is run rather than linked: `install` depends on `release`).
+It runs only when `spira/claude-plugins` differs in bytes from the release `current` named before
+the switch, or there was none, or the two cannot be compared; otherwise the activation reports
+the plugin unchanged. So a step that failed earlier is not retried by a later activation of the
+same tree. Nor does `rollback` run the step: after rolling back across a plugin change, a later
+activation can match the release rolled back to while the last install ran for another. In both
+cases run `spira-install --channel-plugin` by hand.
+A failure is a `release: WARN:` line and never undoes the activation; `doctor` fails until the
+client lists the plugin. `install-tarball` does not run it.
+
+Then, on an activation but not a rollback, the new release's own
+`bin/spira-lc admin-ensure-indexes` runs under a 120 s bound, creating whichever window index
+(`issues.updated_at`, `issues.closed_at`) the beads database lacks, and its answer is printed as
+a `release:` line. Only an operator-ordered act changes what is installed: serve reports a
+missing index and never creates one. It is skipped, with a line saying why, in system mode and
+when `SPIRA_INSTALL_LC_STORE_CONSIDERED` is set, as install's phase 4.4 is. A failure is a
+`release: WARN:` line and never undoes the activation: the content door serves without them.
+`install-tarball` does not run it.
 
 ### Retiring a key or a task
 
@@ -266,12 +310,16 @@ make every change below; its `--help` points here.
 | --- | --- | --- |
 | The registry no longer declares the key | `config-delta` lint | deletes `spira/conf.d/<KEY>` (or `conf.toml.d`) |
 | The delta names it | `config-delta` lint, activation | adds it to `removed` in `spira/config-delta.d/<bead>.toml` (`--bead <id>`) |
-| The landing ref still requires the fixture line | `gate fixture-config --base` | leaves the line in `spira/testlib/complete.toml`; delete it in a follow-up once the retirement has landed |
+| The active release still registers the key | `gate fixture-config --base`, `work submit` | leaves the line in `spira/testlib/complete.toml`; a later branch deletes it |
 | A retired task is named | activation | drops it from the `SPIRA_TASK_MODES` default and adds it to `removed_tasks` in `spira/config-delta.d/<bead>.toml` |
 
 What retire cannot do is delete the code that reads the key or registers the task; it prints
-that as left to the builder. Fixture lines are removed only after the landing ref no longer
-registers the key, never in the same change.
+that as left to the builder. That code, the registry file, the delta entry and the task drop land
+in the one change. The fixture line is the only part that waits: while the active release
+registers the key, every key is required (`spira-config/src/resolve.rs`), and `work submit`'s
+reads gate refuses an early drop. No follow-up item is filed for it. The first later branch that
+edits `spira/testlib/complete.toml` after the key has left the active release deletes the line as
+a small fix-up.
 
 ### Hotfix: activate an unlanded commit
 
@@ -306,7 +354,9 @@ are the only mutable state, and both live in `$SPIRA_RUN`.
 
 Keep the newest `--keep` releases (else `$SPIRA_RELEASES_KEEP`, else
 `spira.releases_keep`, else 5 (the shipped conf default is 10); about 120 MB each) by the MANIFEST's `built` time. Never
-removed, whatever their age: what `current` names, the rollback target, a standing hotfix.
+removed, whatever their age: what `current` names, the rollback target, a standing hotfix,
+and any release named by a worktree git hook or by a live process's command line or
+environment (a server left running may read its registry from a release by sha).
 Stage directories whose builder process is gone are removed too. A release is made writable
 before removal; one that still cannot be removed is reported, and prune exits 1.
 `activate` runs the same prune after a successful switch; a prune failure warns and never
@@ -408,7 +458,7 @@ the tag's checkout, which was the same commit by another route.
 
 ```
 release acceptance <tag> --scratch-repo <path> [--prev-tag <tag>] [--record]
-                   [--notes-repo <path>] [--file-defects]
+                   [--notes-repo <path>]
                    [--agent <path>] [--waive-upgrade] [--tarball <path>]
                    [--prev-tarball <path>]
 ```
@@ -475,8 +525,6 @@ predecessor must have the content writer: acceptance accepts the previous releas
 - The installed instance's `db` is `$HOME/.local/share/spira/db`.
 - The installer's answers include `metrics_flush_minutes` and `gate_target_cap_mib`: typed keys with
   no registered default.
-- The `--file-defects` bead carries no `repo:` label: the instance's repo map holds only the
-  scratch repositories.
 
 **Structure, where the script had text.** The `acceptance-run` spira-lint rule held the
 script to about 55 textual invariants, because the script ran for real only on a clean
@@ -803,26 +851,3 @@ program must be a bare name in the release's `bin/`) and also `release round-rec
    it carries certify's last `queue.sh …:` line.
 
 It does not clear the rounds loop's pause after a landing; that stays the loop's own. The certify lock is the guard against a second certify of the same batch, whoever started it.
-
-## artifacts
-
-The round artifact store (`src/artifacts.rs`): one tree's release executables, built once and
-fetched by every later consumer instead of rebuilt. Stored on the box's shared WebDAV store
-(sccache-dav) as `artifacts/<key>/bin.tar` and, written last, `artifacts/<key>/MANIFEST`.
-
-`key = sha256("<tree id> <toolchain> release-workspace\n")`, where the toolchain is `rustc -vV`'s
-commit-hash and release. The manifest carries the tarball's size and sha256 and every member's
-sha256. An artifact is used only on an exact key match and only when the manifest is present and
-every checksum is met; a missing, partial or damaged one is a miss and the build runs as before.
-
-`release build` without `--bin-dir`, when a store is configured, fetches by the commit's tree
-(`release: artifacts: hit <key>`) and otherwise builds and stores. The round VM runs the same
-protocol from bash before its own cargo build (round-vm DESIGN.md); the key vector is pinned in
-both test suites. Retention is the store's (sccache-dav DESIGN.md "Artifact retention").
-
-The publish CI's build job runs the same bash (`round-vm/artifact-store.sh`, which the round VM's
-script includes) when the repository variable `ARTIFACT_STORE_URL` names a store that answers from
-the runner; a hosted runner that cannot reach the box builds as before and says why. `CurlDav` is
-tested over the real wire against an in-process `sccache-dav` (`release/tests/curl_dav.rs`), the
-VM's build section against a fake cargo that fails when it runs on a hit, and the workflow's
-steps by the gate-stored-build suite.

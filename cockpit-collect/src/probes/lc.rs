@@ -2,8 +2,10 @@
 //! is missing, timed out or answered unparseably — kept apart from `Some(empty)`, a real zero.
 
 use crate::io;
+use ports::state::{write_if_changed, Unchanged};
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
+use spira_store::lc_call::LcError;
 pub use spira_store::lc_state::{self, Row};
 use std::collections::HashMap;
 
@@ -56,7 +58,7 @@ fn last_good(dir: &std::path::Path, key: &str, now: i64, fetch: impl FnOnce() ->
     let (good, fails, stale, gone) = (dir.join(format!("{key}.json")), dir.join(format!("{key}.fails")), dir.join(format!("{key}.stale")), dir.join(format!("{key}.not-running")));
     let why = match fetch() {
         Ok(raw) => {
-            let _ = io::write_if_changed(&good, &raw);
+            let _ = write_if_changed(&good, &raw, Unchanged::Touch);
             let _ = std::fs::remove_file(&fails);
             let _ = std::fs::remove_file(&stale);
             let _ = std::fs::remove_file(&gone);
@@ -72,40 +74,64 @@ fn last_good(dir: &std::path::Path, key: &str, now: i64, fetch: impl FnOnce() ->
         })
         .unwrap_or((0, now));
     let (n, since) = (n + 1, since);
-    let _ = io::write_if_changed(&fails, format!("{n} {since}"));
+    let _ = write_if_changed(&fails, format!("{n} {since}"), Unchanged::Touch);
     let within_limit = why == Gone::NotRunning || (n < FAIL_LIMIT && now - since < FAIL_WINDOW_SECS);
     let raw = std::fs::read_to_string(&good).ok().filter(|_| within_limit);
     if raw.is_some() && why == Gone::NotRunning {
-        let _ = io::write_if_changed(&gone, "1");
+        let _ = write_if_changed(&gone, "1", Unchanged::Touch);
     } else {
         let _ = std::fs::remove_file(&gone);
     }
     let raw = raw?;
     let taken = std::fs::metadata(&good).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(now, |d| d.as_secs() as i64);
-    let _ = io::write_if_changed(&stale, (now - taken).max(0).to_string());
+    let _ = write_if_changed(&stale, (now - taken).max(0).to_string(), Unchanged::Touch);
     Some(raw)
 }
 
 fn cache_dir() -> std::path::PathBuf {
-    io::run_dir().join("lc-snapshot")
+    cache_dir_in(&io::run_dir())
 }
 
-/// Age in seconds of the stalest lifecycle snapshot a probe served in place of a failed read;
-/// 0 when every read was live.
-pub fn stale_age() -> i64 {
-    std::fs::read_dir(cache_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "stale"))
-        .filter_map(|e| std::fs::read_to_string(e.path()).ok()?.trim().parse::<i64>().ok())
-        .max()
-        .unwrap_or(0)
+/// The directory the lifecycle snapshots and their stale markers are kept in, under `run`.
+pub(super) fn cache_dir_in(run: &std::path::Path) -> std::path::PathBuf {
+    run.join("lc-snapshot")
 }
 
-/// Whether any lifecycle read was served from its cache because no store was running.
-pub fn not_running() -> bool {
-    std::fs::read_dir(cache_dir()).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "not-running"))
+/// What the markers in the snapshot directory say: it changes only when the directory's entries do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Markers {
+    /// When the oldest snapshot served in place of a failed read was taken.
+    pub stale_since: Option<i64>,
+    /// Whether a read was served from its cache because no store was running.
+    pub not_running: bool,
+    /// A marker was caught between its creation and its content, so this listing is not to be kept.
+    pub unsettled: bool,
+}
+
+fn mtime_secs(path: &std::path::Path) -> Option<i64> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+/// One listing of `dir`. A stale snapshot's age runs from the last good read's own file, since the
+/// marker is rewritten in place; with that file gone, from the age the marker recorded.
+pub(super) fn markers(dir: &std::path::Path) -> Markers {
+    let mut found = Markers::default();
+    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        match path.extension().and_then(|x| x.to_str()) {
+            Some("not-running") => found.not_running = true,
+            Some("stale") => {
+                let Some(age) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<i64>().ok()) else {
+                    found.unsettled = true;
+                    continue;
+                };
+                let Some(since) = mtime_secs(&path.with_extension("json")).or_else(|| Some(mtime_secs(&path)? - age)) else { continue };
+                found.stale_since = Some(found.stale_since.map_or(since, |s| s.min(since)));
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 const FUNNEL_STATES: &str = "SUBMITTED,CERTIFIED,REWORK,IN_DELIVERY";
@@ -127,16 +153,32 @@ fn funnel_rows() -> Option<Vec<LcRow>> {
     parse_rows(&funnel_raw()?)
 }
 
-/// One lifecycle read per `SPIRA_PANE_READ_TTL` across every probe process.
+/// One lifecycle read per `SPIRA_PANE_READ_TTL` across every probe process; a watched process
+/// shares nothing, its views being newer than any copy.
 pub fn shared_live(key: &str, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+    if store_view::watched() {
+        return fetch();
+    }
     let ttl = io::ttl_from_env("SPIRA_PANE_READ_TTL", io::PANE_TTL_SECS);
     io::shared_read(&cache_dir().join("live"), key, ttl, io::now(), fetch)
 }
 
+pub(crate) fn gone_of(e: &LcError) -> Gone {
+    if matches!(e, LcError::NotRunning(_)) {
+        Gone::NotRunning
+    } else {
+        Gone::Failed
+    }
+}
+
 fn list_live(states: &str) -> Result<String, Gone> {
+    list_live_in(store_view::shared().as_deref(), states)
+}
+
+fn list_live_in(held: Option<&store_view::Projection>, states: &str) -> Result<String, Gone> {
     let names: Vec<&str> = states.split(',').collect();
-    let raw = match store_view::shared().and_then(|held| held.rows(&store_view::RowQuery { states: &names, ..Default::default() })) {
-        Some(rows) => serde_json::Value::Array(rows.map_err(|_| Gone::Failed)?.value).to_string(),
+    let raw = match held.and_then(|p| p.rows(&store_view::RowQuery { states: &names, ..Default::default() })) {
+        Some(rows) => serde_json::Value::Array(rows.map_err(|e| gone_of(&e))?.value).to_string(),
         None => verb_read(&["list", "--state", states])?,
     };
     parse_rows(&raw).map(|_| raw).ok_or(Gone::Failed)
@@ -153,13 +195,8 @@ pub fn verb_read(args: &[&str]) -> Result<String, Gone> {
     verb_read_on(&crate::store::client().ok_or(Gone::Failed)?, args)
 }
 
-/// A watching projection's held answer when this process keeps one (a stale view refuses, never
-/// falls back), else `client`'s.
 fn verb_read_on(client: &spira_store::lc_call::LcClient, args: &[&str]) -> Result<String, Gone> {
-    match store_view::shared().filter(|p| p.watching()).and_then(|_| store_view::held_read(args)) {
-        Some(held) => held.map_err(|e| if matches!(e, spira_store::lc_call::LcError::NotRunning(_)) { Gone::NotRunning } else { Gone::Failed }),
-        None => crate::store::answer_kind(client, args),
-    }
+    crate::store::answer_kind(&store_view::through_views(client.clone()), args)
 }
 
 /// Ids per `list --ids` read: keeps each answer far under the 64 KiB a probe may draw.
@@ -191,7 +228,8 @@ fn forget_old_reads(prefix: &str) {
 }
 
 fn read_rows(key: &str, args: &[&str]) -> Option<HashMap<String, Row>> {
-    if let Some(held) = store_view::held_list(args) {
+    let held = if store_view::watched() { store_view::held_read(args) } else { store_view::held_list(args) };
+    if let Some(held) = held {
         return lc_state::parse_rows(&held.ok()?).ok().map(lc_state::index);
     }
     let why = std::cell::Cell::new(Gone::Failed);
@@ -262,12 +300,22 @@ mod tests {
         seen.lock().unwrap().iter().filter(|v| *v == verb).count()
     }
 
+    struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     #[test_id(t0qp6d0)]
     #[test]
     fn the_condition_list_is_asked_of_the_store_each_time_until_a_watch_holds_it_and_then_once() {
         let (fallback, fallback_seen) = counting();
         let (views, views_seen) = counting();
-        let p = store_view::install(Arc::new(store_view::Projection::new(views, Duration::from_secs(10), Arc::new(std::time::Instant::now))));
+        let own = Arc::new(store_view::Projection::new(views, Duration::from_secs(10), Arc::new(std::time::Instant::now)));
+        let p = store_view::install(Arc::clone(&own));
+        assert!(Arc::ptr_eq(&p, &own), "another test in this binary installed the global store view first");
         p.poll().unwrap();
         let args = ["condition", "list", "--owner", "heimdall"];
         verb_read_on(&fallback, &args).unwrap();
@@ -276,6 +324,8 @@ mod tests {
 
         let stop = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|sc| {
+            // A panic below must still end `p.run`, or the scope never joins.
+            let _stop = StopOnDrop(&stop);
             sc.spawn(|| p.run(&stop, &mut |_| {}));
             // clock-safe: a cap on the wait for the watch to start
             while !p.watching() {
@@ -286,8 +336,53 @@ mod tests {
             verb_read_on(&fallback, &args).unwrap();
             assert_eq!(asked(&views_seen, "condition"), 1, "a watching view asks the store once");
             assert_eq!(asked(&fallback_seen, "condition"), 2, "and the fallback client no more");
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
+    }
+
+    /// Answers the load and one watch; from the second watch on, nothing is listening.
+    #[derive(Default)]
+    struct Stopping {
+        watches: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Transport for Stopping {
+        fn exchange(&self, _: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            Err("exchange_kind only".into())
+        }
+        fn exchange_kind(&self, argv: &[String], _: Option<&str>, _: Duration, _: Duration) -> Result<Reply, LcError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let ok = |out: &str| Ok(Reply { code: 0, out: out.into(), err: String::new(), read_ended: false });
+            let watches = if argv[0] == "watch" { self.watches.fetch_add(1, SeqCst) + 1 } else { self.watches.load(SeqCst) };
+            match argv[0].as_str() {
+                _ if watches > 1 => Err(LcError::NotRunning("store not running".into())),
+                "rc" => ok(r#"{"ok":{"items":[],"list_rev":4}}"#),
+                "list" => ok(r#"[{"bead_id":"sp-a","state":"SUBMITTED"}]"#),
+                "watch" => ok(r#"{"progress_rev":5}"#),
+                other => panic!("unscripted {other}"),
+            }
+        }
+    }
+
+    #[test_id(tv7a2uj)]
+    #[test]
+    fn a_stale_held_funnel_whose_store_stopped_keeps_serving_its_rows_marked_not_running() {
+        let t = testkit::TempDir::new("lc-held-not-running");
+        let d = t.join("snap");
+        let now = Arc::new(Mutex::new(std::time::Instant::now()));
+        let clock = Arc::clone(&now);
+        let views = LcClient::over(Arc::new(Stopping::default()), true);
+        let p = store_view::Projection::new(views, Duration::from_secs(1), Arc::new(move || *clock.lock().unwrap()));
+        p.poll().unwrap();
+        p.poll().unwrap();
+        let read = |at| last_good(&d, "list-funnel", at, || list_live_in(Some(&p), FUNNEL_STATES));
+        let first = read(0);
+        assert!(first.as_deref().is_some_and(|r| r.contains("sp-a")), "{first:?}");
+        assert!(p.poll().is_err(), "the store stopped");
+        *now.lock().unwrap() += Duration::from_secs(120);
+        for at in [31, 63] {
+            assert_eq!(read(at), first, "at {at}s");
+            assert!(d.join("list-funnel.stale").exists() && d.join("list-funnel.not-running").exists(), "at {at}s");
+        }
     }
 
     #[test_id(tcqzon1)]
@@ -339,13 +434,13 @@ mod tests {
         last_good(&d, "k", 100, || Ok("[1]".into()));
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::OpenOptions::new().write(true).open(d.join("k.json")).unwrap().set_modified(past).unwrap();
-        let before = io::data_writes();
+        let before = ports::state::data_writes();
         last_good(&d, "k", 101, || Ok("[1]".into()));
-        assert_eq!(io::data_writes(), before, "same content writes no data");
+        assert_eq!(ports::state::data_writes(), before, "same content writes no data");
         // clock-safe: compares file mtimes against a stamp this test set; no duration is measured
         assert!(std::fs::metadata(d.join("k.json")).unwrap().modified().unwrap() > past, "mtime still marks the last good read");
         last_good(&d, "k", 102, || Ok("[2]".into()));
-        assert_eq!(io::data_writes(), before + 1, "changed content is written");
+        assert_eq!(ports::state::data_writes(), before + 1, "changed content is written");
     }
 
     #[test_id(tzxdihw)]

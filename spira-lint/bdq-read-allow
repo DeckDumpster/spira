@@ -3,7 +3,7 @@
 #
 # SHRINK-ONLY. A count goes down as reads move to `spira-lc content <verb>`; nothing is
 # raised for a NEW read.
-2 bead/src/door.rs
+1 bead/src/door.rs
 17 bead/src/main.rs
 2 cockpit-collect/src/io.rs
 1 cockpit-collect/src/probes/core_detail.rs
@@ -26,7 +26,6 @@
 2 groomer/src/bd.rs
 1 groomer/src/section.rs
 6 incident/src/stub_bd.rs
-1 kit-bump/src/real.rs
 1 lifecycle-guard/src/bd_read.rs
 1 lifecycle-guard/src/bd_status.rs
 1 lifecycle-guard/src/rules.rs
@@ -44,7 +43,7 @@
 1 spira-runtime/src/tasks/c/asks_moot.rs
 1 spira-runtime/src/tasks/d/watch_runtime.rs
 1 spira-runtime/src/tasks/e/watch_ci_spill.rs
-11 spira-runtime/src/world.rs
+9 spira-runtime/src/world.rs
 1 spira-world/src/bin/slay.rs
 2 spira-world/src/bin/world.rs
 1 spira-world/src/checkpoint.rs

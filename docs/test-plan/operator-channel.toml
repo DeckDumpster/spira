@@ -264,7 +264,7 @@ statement = "Watcher and notifier units (spira-watch@, -notify, -refresh, -pr-no
 [[use_case]]
 id = "UC-operator-channel-38"
 tier = "T1"
-statement = "pr-notify classifies each PR in a pr-mode repo as GREEN, RED or skipped (pending, null or empty checks) and ignores push/hold repos. It reports a spira/*…"
+statement = "pr-notify classifies each PR in a pr-mode repo as GREEN, RED or skipped (pending, null or empty checks) and ignores push/hold repos. It publishes each change of a PR it tracks to pr/<repo>/<n> and says nothing of a PR unchanged since the last tick."
 
 [[use_case]]
 id = "UC-operator-channel-39"
@@ -338,4 +338,10 @@ launcher = { site = "release/src/session_hook.rs", needle = "hook_command" }
 id = "UC-operator-channel-49"
 tier = "T1"
 statement = "The Concierge session is given no Stop hook: its settings carry the two Bash PreToolUse hooks, and its liveness is the subscriber/concierge last will."
+launcher = { site = "concierge.sh", needle = "session_settings" }
+
+[[use_case]]
+id = "UC-operator-channel-50"
+tier = "T1"
+statement = "The Concierge session's status line is off: its settings carry an empty status-line command with a daily refresh, overriding the user and project entries."
 launcher = { site = "concierge.sh", needle = "session_settings" }

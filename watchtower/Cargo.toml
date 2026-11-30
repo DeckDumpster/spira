@@ -26,6 +26,11 @@ path = "tests/conditions_on_store.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "alarm_in_process"
+path = "tests/alarm_in_process.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "pressure_topic"
 path = "tests/pressure_topic.rs"
 required-features = ["integration"]
@@ -34,8 +39,9 @@ required-features = ["integration"]
 test-bins = ["spira-lc", "spira-config", "testenv"]
 
 [features]
-integration = ["install/integration", "system-paths/integration", "spira-claim/integration", "forge/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "testkit/integration", "cockpit-ops/integration", "spira-test-id/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration"]
+integration = ["ports/integration", "install/integration", "system-paths/integration", "spira-claim/integration", "forge/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "testkit/integration", "cockpit-ops/integration", "spira-test-id/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration"]
 [dependencies]
+ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 install = { path = "../install" }
 serde = { version = "1", features = ["derive"] }

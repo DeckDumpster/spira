@@ -289,11 +289,18 @@ pub fn in_force(toc: &[Part], pointers: &Pointers, book: &BTreeMap<String, Strin
     Ok((toc, pointers))
 }
 
-/// Problems with `pointers` against `toc`: every slug a pointer leads to must be in the toc.
-/// The slug a retirement or merge leaves behind need not be.
+/// Problems with `pointers` against `toc`: the chain from each slug a pointer leads to must end in
+/// the toc or at a retirement with no successor. The slug a pointer leaves behind need not.
 pub fn check_pointers(toc: &[Part], pointers: &Pointers) -> Vec<String> {
     let named = pointers.moved.iter().map(|m| &m.slug).chain(pointers.merged.iter().map(|m| &m.into)).chain(pointers.retired.iter().filter_map(|r| r.replaced_by.as_ref()));
-    let mut out: Vec<String> = named.filter(|s| section_of(toc, s).is_none()).map(|s| format!("{POINTERS_FILE}: names {s}, which is not in toc.toml")).collect();
+    let dangling = |s: &String| format!("{POINTERS_FILE}: names {s}, which is not in toc.toml");
+    let mut out: Vec<String> = named
+        .filter_map(|s| match follow(toc, pointers, s.clone(), Vec::new()) {
+            Ok(r) if r.retired.is_some() || !r.section.is_empty() => None,
+            Ok(_) => Some(dangling(s)),
+            Err(cycle) => Some(format!("{POINTERS_FILE}: {cycle}")),
+        })
+        .collect();
     out.sort();
     out.dedup();
     out
@@ -322,6 +329,10 @@ impl std::fmt::Display for Miss {
     }
 }
 
+fn now_of(toc: &[Part], slug: &str) -> String {
+    section_of(toc, slug).map_or_else(|| "?".to_string(), |n| format!("§{n}"))
+}
+
 pub fn is_section(s: &str) -> bool {
     s.split_once('.').is_some_and(|(a, b)| [a, b].iter().all(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit())))
 }
@@ -330,14 +341,13 @@ pub fn is_section(s: &str) -> bool {
 /// replacement pointers to the statute now in force, or to a retired one with no successor.
 pub fn resolve(toc: &[Part], pointers: &Pointers, arg: &str) -> Result<Resolution, Miss> {
     let arg = arg.strip_prefix('§').unwrap_or(arg);
-    let now_of = |s: &str| section_of(toc, s).map_or_else(|| "?".to_string(), |n| format!("§{n}"));
     let mut hops = Vec::new();
-    let mut slug = if is_section(arg) {
+    let slug = if is_section(arg) {
         match slug_at(toc, arg) {
             Some(s) => s.to_string(),
             None => {
                 let m = pointers.moved.iter().rev().find(|m| m.section == arg).ok_or(Miss::Unknown)?;
-                hops.push(format!("§{arg} moved: {} is now {}", m.slug, now_of(&m.slug)));
+                hops.push(format!("§{arg} moved: {} is now {}", m.slug, now_of(toc, &m.slug)));
                 m.slug.clone()
             }
         }
@@ -349,16 +359,21 @@ pub fn resolve(toc: &[Part], pointers: &Pointers, arg: &str) -> Result<Resolutio
         }
         s
     };
+    follow(toc, pointers, slug, hops)
+}
+
+/// Walks the pointers from exactly `slug`; the only `Miss` is a cycle.
+fn follow(toc: &[Part], pointers: &Pointers, mut slug: String, mut hops: Vec<String>) -> Result<Resolution, Miss> {
     let mut seen = vec![slug.clone()];
     loop {
         let next = if let Some(m) = pointers.merged.iter().rev().find(|m| m.from == slug) {
-            hops.push(format!("{} merged into {} ({}): {}", m.from, m.into, now_of(&m.into), m.reason));
+            hops.push(format!("{} merged into {} ({}): {}", m.from, m.into, now_of(toc, &m.into), m.reason));
             m.into.clone()
         } else if let Some(r) = pointers.retired.iter().rev().find(|r| r.slug == slug) {
             let Some(rep) = &r.replaced_by else {
                 return Ok(Resolution { hops, section: section_of(toc, &slug).unwrap_or_default(), slug, retired: Some(r.clone()) });
             };
-            hops.push(format!("{} retired: {}; replaced by {} ({})", r.slug, r.reason, rep, now_of(rep)));
+            hops.push(format!("{} retired: {}; replaced by {} ({})", r.slug, r.reason, rep, now_of(toc, rep)));
             rep.clone()
         } else {
             return Ok(Resolution { hops, section: section_of(toc, &slug).unwrap_or_default(), slug, retired: None });
@@ -665,7 +680,9 @@ pub fn book_dir() -> Result<std::path::PathBuf, String> {
 
 /// Paths, relative to `wiki`, under `rel` that git sees as added, modified or deleted.
 pub fn changed_paths(wiki: &Path, rel: &str) -> Result<Vec<String>, String> {
+    // A status killed at its deadline while refreshing the index would orphan index.lock.
     let out = spira_config::bounded::bounded("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(wiki)
         .args(["status", "--porcelain", "-z", "--untracked-files=all", "--"])

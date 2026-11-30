@@ -77,9 +77,8 @@ pub fn mail_deliver(dir: &Path, msgid: &str, mute: bool) -> std::io::Result<Path
     Ok(to)
 }
 
-/// `_is_unread`: `new/` messages are always unread. `cur/` messages carry the Seen flag
-/// (`:2,...S...`) when read; everything else in `cur/` (e.g. a message `done` or `read`
-/// moved there — `read` itself does not set S) still reads as unread by this rule.
+/// The single unread rule, shared by every reader: anything in `new/`, and anything in `cur/`
+/// whose flags after `:2,` hold no Seen flag `S` (an IMAP sync files an unopened message so).
 pub fn is_unread(path: &Path) -> bool {
     let s = path.to_string_lossy();
     if s.contains("/new/") {
@@ -90,6 +89,14 @@ pub fn is_unread(path: &Path) -> bool {
         Some((_, flags)) => !flags.contains('S'),
         None => true,
     }
+}
+
+/// A mailbox's unread messages, `new/` then `cur/`, each sorted by filename.
+pub fn unread_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut v = sorted_entries(&dir.join("new"));
+    v.extend(sorted_entries(&dir.join("cur")));
+    v.retain(|p| is_unread(p));
+    v
 }
 
 pub fn mtime_secs(path: &Path) -> u64 {
@@ -119,6 +126,54 @@ pub fn add_flag(filename: &str, flag: char) -> Option<String> {
         }
         None => Some(format!("{filename}:2,{flag}")),
     }
+}
+
+/// Moves `path` into `cur/` carrying the maildir `S` flag, so `is_unread`, `count` and
+/// `unread-age` agree it was read. Returns the new path.
+pub fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
+    let Some(name) = path.file_name().and_then(|f| f.to_str()) else { return Ok(path.to_path_buf()) };
+    let new_name = add_flag(name, 'S').unwrap_or_else(|| name.to_string());
+    let dest = dir.join("cur").join(new_name);
+    if dest == path {
+        return Ok(dest);
+    }
+    fs::rename(path, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// The message `msgid` where it now lies: `new/<id>`, `cur/<id>` or `cur/<id>:2,*`.
+pub fn find_message(dir: &Path, msgid: &str) -> Option<PathBuf> {
+    [dir.join("new").join(msgid), dir.join("cur").join(msgid)].into_iter().find(|c| c.is_file()).or_else(|| find_in_cur(dir, msgid))
+}
+
+fn find_in_cur(dir: &Path, msgid: &str) -> Option<PathBuf> {
+    let prefix = format!("{msgid}:");
+    sorted_entries(&dir.join("cur")).into_iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&prefix)))
+}
+
+/// [`mark_seen`] on the message `msgid`; `None` when the mailbox does not hold it.
+pub fn mark_seen_by_id(dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    find_message(dir, id).map(|path| mark_seen(dir, &path)).transpose()
+}
+
+/// The mailboxes registered in `readers` (`SPIRA_MAIL_READERS`: `<mailbox>=<wake command>`, one
+/// per line, `#` comments), each with its trimmed command, in the order given; the first line
+/// for a mailbox wins.
+pub fn reader_entries(readers: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for line in readers.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let Some((mailbox, command)) = line.split_once('=') else { continue };
+        let mailbox = mailbox.trim();
+        if !mailbox.is_empty() && !out.iter().any(|(m, _)| m == mailbox) {
+            out.push((mailbox.to_string(), command.trim().to_string()));
+        }
+    }
+    out
+}
+
+/// The names of [`reader_entries`].
+pub fn reader_mailboxes(readers: &str) -> Vec<String> {
+    reader_entries(readers).into_iter().map(|(mailbox, _)| mailbox).collect()
 }
 
 /// Directory entries, sorted by filename — the ordering a bash glob (`for f in "$d"/*`)
@@ -217,6 +272,48 @@ mod tests {
         assert!(is_unread(Path::new("m/box/cur/123:2,R"))); // R but no S
         assert!(!is_unread(Path::new("m/box/cur/123:2,S")));
         assert!(!is_unread(Path::new("m/box/cur/123:2,RS")));
+    }
+
+    #[test_id(t6b8zvv)]
+    #[test]
+    fn mark_seen_by_id_files_the_message_wherever_it_lies() {
+        let d = testkit::TempDir::new("mail-seen-by-id");
+        for (at, want) in [("new/m", "cur/m:2,S"), ("cur/m", "cur/m:2,S"), ("cur/m:2,R", "cur/m:2,RS"), ("cur/m:2,S", "cur/m:2,S")] {
+            let dir = d.path().join(at.replace('/', "-"));
+            mail_ensure(&dir).unwrap();
+            fs::write(dir.join(at), "msg").unwrap();
+            assert_eq!(mark_seen_by_id(&dir, "m"), Ok(Some(dir.join(want))), "{at}");
+            assert!(dir.join(want).is_file(), "{at}");
+            assert_eq!(dir.join(at).exists(), at == want, "{at}");
+        }
+    }
+
+    #[test_id(t4r58wx)]
+    #[test]
+    fn mark_seen_by_id_answers_none_for_a_message_the_mailbox_does_not_hold() {
+        let d = testkit::TempDir::new("mail-seen-missing");
+        let dir = d.path().join("box");
+        mail_ensure(&dir).unwrap();
+        fs::write(dir.join("new/other"), "msg").unwrap();
+        fs::write(dir.join("new/m"), "msg").unwrap();
+        assert!(matches!(mark_seen_by_id(&dir, "m"), Ok(Some(_))), "positive control");
+        assert_eq!(mark_seen_by_id(&dir, "gone"), Ok(None));
+        assert!(dir.join("new/other").is_file());
+    }
+
+    #[test_id(t9983yl)]
+    #[test]
+    fn reader_mailboxes_are_the_registered_names_in_order_once_each() {
+        assert_eq!(reader_mailboxes("# readers\nconcierge=\n\nops = wake ops\nconcierge=again\nbroken\n =blank\n"), ["concierge", "ops"]);
+    }
+
+    #[test_id(ty2o0gm)]
+    #[test]
+    fn reader_entries_pair_each_registered_name_with_its_trimmed_command() {
+        let v = "# readers\nconcierge=echo wake\nbroken\nops = wake ops\nconcierge=again\nquiet=\n";
+        let entries = reader_entries(v);
+        assert_eq!(entries, [("concierge", "echo wake"), ("ops", "wake ops"), ("quiet", "")].map(|(m, c)| (m.to_string(), c.to_string())));
+        assert_eq!(entries.into_iter().map(|(m, _)| m).collect::<Vec<_>>(), reader_mailboxes(v));
     }
 
     #[test_id(txpr0qy)]

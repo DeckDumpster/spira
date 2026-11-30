@@ -7,7 +7,7 @@
 
 use super::{push, Cfg, Kv};
 use crate::io;
-use crate::quoting::{parse_iso8601, rel_age, sanitize};
+use crate::quoting::{parse_iso8601, sanitize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -107,16 +107,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
     push(out, "SP_BATCHED_TOO_LONG", t.batched_too_long.to_string());
     super::push(out, "SP_BATCHED_TOO_LONG_NAMES", t.batched_too_long_names.join(" "));
     push(out, "SP_AWAITING_ROUND", t.awaiting_round.to_string());
-    push(out, "SP_CLOSED_STRANDED", t.closed_stranded.to_string());
-    if t.closed_stranded > 0 {
-        if let Some(o) = t.closed_stranded_oldest {
-            push(out, "SP_CLOSED_STRANDED_OLDEST_H", ((now - o) / 3600).to_string());
-        } else {
-            push(out, "SP_CLOSED_STRANDED_OLDEST_H", "0");
-        }
-    } else {
-        push(out, "SP_CLOSED_STRANDED_OLDEST_H", "0");
-    }
+    push_closed_stranded(out, &t);
     if fail {
         push(out, "SP_UNSENT", "?");
         push(out, "SP_UNSENT_OLDEST_H", "?");
@@ -124,7 +115,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
         push(out, "SP_UNSENT", t.n.to_string());
         if t.n > 0 {
             if let Some(o) = t.oldest {
-                push(out, "SP_UNSENT_OLDEST_H", ((now - o) / 3600).to_string());
+                push(out, "SP_UNSENT_OLDEST_H", o.to_string());
                 return;
             }
         }
@@ -132,6 +123,11 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
     }
 }
 
+fn push_closed_stranded(out: &mut Kv, t: &Tally) {
+    push(out, "SP_CLOSED_STRANDED", t.closed_stranded.to_string());
+    push(out, "SP_CLOSED_STRANDED_NAMES", t.closed_stranded_names.join(" "));
+    push(out, "SP_CLOSED_STRANDED_OLDEST_H", t.closed_stranded_oldest.unwrap_or(0).to_string());
+}
 
 struct Ctx<'a> {
     now: i64,
@@ -162,6 +158,7 @@ struct Tally {
     batched_too_long: usize,
     batched_too_long_names: Vec<String>,
     closed_stranded: usize,
+    closed_stranded_names: Vec<String>,
     closed_stranded_oldest: Option<i64>,
     awaiting_round: usize,
 }
@@ -205,18 +202,15 @@ impl Tally {
                     }
                     continue;
                 }
-                BeadStatus::Closed { submitted } => {
+                BeadStatus::Closed { submitted, since } => {
                     self.done += 1;
                     match closed_branch_class(land, submitted, b.starts_with("spira/queue/"), in_delivery.contains_key(id)) {
                         ClosedClass::AwaitingRound => self.awaiting_round += 1,
                         ClosedClass::Delivering | ClosedClass::BatchBranch => {}
                         ClosedClass::Stranded => {
                             self.closed_stranded += 1;
-                            if let Some(ts) = ts {
-                                if self.closed_stranded_oldest.map(|o| ts < o).unwrap_or(true) {
-                                    self.closed_stranded_oldest = Some(ts);
-                                }
-                            }
+                            self.closed_stranded_names.push(id.to_string());
+                            self.closed_stranded_oldest = self.closed_stranded_oldest.into_iter().chain(since).min();
                         }
                     }
                 }
@@ -232,7 +226,7 @@ impl Tally {
             }
             if batched_check_applies(&status, in_delivery.contains_key(id)) {
                 if let Some(row) = in_delivery.get(id) {
-                    let stranded_for = stranded_for(row.updated_at, now, grace);
+                    let stranded_since = stranded_since(row.updated_at, now, grace);
                     match (forge_batch, round_members) {
                         (Some(None), _) | (_, None) => {
                             self.probe_fail += 1;
@@ -240,10 +234,10 @@ impl Tally {
                         }
                         (told, Some(round_members)) => {
                             let in_batch = told.is_some_and(|b| b.as_ref().is_some_and(|b| b.members.contains(id))) || round_members.contains(id);
-                            if let (false, Some(secs)) = (in_batch, stranded_for) {
+                            if let (false, Some(since)) = (in_batch, stranded_since) {
                                 self.batched_stranded += 1;
                                 self.batched_stranded_names.push(id.to_string());
-                                self.batched_stranded_ages.push(format!("{id}={secs}"));
+                                self.batched_stranded_ages.push(format!("{id}={since}"));
                             }
                         }
                     }
@@ -259,10 +253,10 @@ impl Tally {
     }
 }
 
-/// Seconds an IN_DELIVERY bead outside every open batch has been so, once past `grace`; a
+/// Since when an IN_DELIVERY bead outside every open batch has been so, once past `grace`; a
 /// bead with no state time cannot be told stranded.
-fn stranded_for(state_at: Option<i64>, now: i64, grace: i64) -> Option<i64> {
-    state_at.map(|ep| now - ep).filter(|age| *age >= grace)
+fn stranded_since(state_at: Option<i64>, now: i64, grace: i64) -> Option<i64> {
+    state_at.filter(|ep| now - ep >= grace)
 }
 
 /// A forge repo's open batch, as `queue batch show` gives it: its members and its branch.
@@ -341,7 +335,7 @@ fn batched_check_applies(_status: &BeadStatus, delivering: bool) -> bool {
 enum BeadStatus {
     ProbeFailed,
     NoBead,
-    Closed { submitted: bool },
+    Closed { submitted: bool, since: Option<i64> },
     Open,
 }
 
@@ -374,7 +368,7 @@ fn bead_status(id: &str, lc: Option<&HashMap<String, super::lc::Row>>) -> BeadSt
 /// The lifecycle half of [`bead_status`]; `None` when the machine has no row.
 fn status_of_row(row: Option<&super::lc::Row>) -> Option<BeadStatus> {
     let row = row?;
-    Some(if row.past_builder() { BeadStatus::Closed { submitted: !row.terminal() } } else { BeadStatus::Open })
+    Some(if row.past_builder() { BeadStatus::Closed { submitted: !row.terminal(), since: row.since } } else { BeadStatus::Open })
 }
 
 /// `BD_TIMEOUT=2 contentjson show <id>` — deliberately short: this runs once per rowless branch
@@ -401,7 +395,7 @@ fn bead_exists_at(id: &str, timeout: &str) -> BeadStatus {
     match io::json_rows(raw) {
         None => BeadStatus::ProbeFailed,
         Some(rows) => match rows.first().and_then(|r| r.get("id")).and_then(Value::as_str) {
-            Some(_) => BeadStatus::Closed { submitted: false },
+            Some(_) => BeadStatus::Closed { submitted: false, since: None },
             None => BeadStatus::NoBead,
         },
     }
@@ -559,7 +553,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     push(out, "SP_UNLANDED_N", anomaly.to_string());
     push(out, "SP_STRANDED_N", stranded.to_string());
     push(out, "SP_CERT_N", awaiting.to_string());
-    push(out, "SP_FUNNEL_DONE_AGE", done_oldest.map(|d| rel_age(now - d)).unwrap_or_default());
+    push(out, "SP_FUNNEL_DONE_AGE", done_oldest.map(|d| d.to_string()).unwrap_or_default());
 }
 
 /// The funnel's counts over the closed beads `(id, repo, closed_at)` of the last 24 h.
@@ -816,9 +810,11 @@ mod tests {
     #[test_id(tk03ad1)]
     #[test]
     fn a_branch_bead_is_done_by_its_lifecycle_row() {
-        assert_eq!(status_of_row(Some(&row("SUBMITTED"))), Some(BeadStatus::Closed { submitted: true }));
-        assert_eq!(status_of_row(Some(&row("IN_DELIVERY"))), Some(BeadStatus::Closed { submitted: true }));
-        assert_eq!(status_of_row(Some(&row("LANDED"))), Some(BeadStatus::Closed { submitted: false }));
+        assert_eq!(status_of_row(Some(&row("SUBMITTED"))), Some(BeadStatus::Closed { submitted: true, since: None }));
+        assert_eq!(status_of_row(Some(&row("IN_DELIVERY"))), Some(BeadStatus::Closed { submitted: true, since: None }));
+        assert_eq!(status_of_row(Some(&row("LANDED"))), Some(BeadStatus::Closed { submitted: false, since: None }));
+        let timed = crate::probes::lc::Row { since: Some(42), ..row("LANDED") };
+        assert_eq!(status_of_row(Some(&timed)), Some(BeadStatus::Closed { submitted: false, since: Some(42) }));
         assert_eq!(status_of_row(Some(&row("REWORK"))), Some(BeadStatus::Open));
         assert_eq!(status_of_row(None), None);
         assert_eq!(bead_status("sp-a", None), BeadStatus::ProbeFailed);
@@ -859,7 +855,7 @@ mod tests {
         assert_eq!(closed_branch_class("push", true, false, false), ClosedClass::Stranded);
         assert_eq!(closed_branch_class("queue.local", true, false, false), ClosedClass::AwaitingRound);
         assert_eq!(closed_branch_class("push", false, true, false), ClosedClass::BatchBranch);
-        assert!(batched_check_applies(&BeadStatus::Closed { submitted: true }, true));
+        assert!(batched_check_applies(&BeadStatus::Closed { submitted: true, since: None }, true));
         assert!(batched_check_applies(&BeadStatus::Open, true));
         assert!(!batched_check_applies(&BeadStatus::Open, false));
     }
@@ -868,19 +864,35 @@ mod tests {
     #[test]
     fn a_bead_between_two_rounds_is_not_stranded_until_the_grace_has_passed() {
         let now = 1_000_000;
-        assert_eq!(stranded_for(Some(now - 40), now, 300), None, "left a batch 40s ago");
-        assert_eq!(stranded_for(Some(now - 360), now, 300), Some(360), "six minutes outside every batch");
-        assert_eq!(stranded_for(None, now, 300), None, "no state time: cannot tell");
+        assert_eq!(stranded_since(Some(now - 40), now, 300), None, "left a batch 40s ago");
+        assert_eq!(stranded_since(Some(now - 360), now, 300), Some(now - 360), "six minutes outside every batch");
+        assert_eq!(stranded_since(None, now, 300), None, "no state time: cannot tell");
     }
 
-    #[test_id(t68n838)]
+    #[test_id(t3xj7kx)]
     #[test]
-    fn a_stranded_bead_is_reported_with_its_age() {
+    fn a_stranded_bead_is_reported_with_the_time_it_is_aged_from() {
         let no_batch: Option<ForgeBatch> = Some(ForgeBatch::default());
         let t = tally_of("spira/sp-bat 90000\n", &[("sp-bat", 100_000 - 360)], Some(&no_batch), 1800);
-        assert_eq!(t.batched_stranded_ages, ["sp-bat=360"]);
+        assert_eq!(t.batched_stranded_ages, ["sp-bat=99640"]);
         let t = tally_of("spira/sp-bat 90000\n", &[("sp-bat", 100_000 - 40)], Some(&no_batch), 1800);
         assert_eq!(t.batched_stranded, 0, "between two rounds for 40s");
+    }
+
+    #[test_id(tf8vkzs)]
+    #[test]
+    fn a_stranded_closed_branch_is_aged_from_when_its_row_went_terminal_and_is_named() {
+        let four_days_old = 100_000 - 4 * 86_400;
+        let t = tally_of(&format!("spira/sp-done {four_days_old}\n"), &[], None, 1800);
+        assert_eq!((t.closed_stranded, t.closed_stranded_oldest), (1, Some(100_000 - 60)));
+        assert_eq!(t.closed_stranded_names, ["sp-done"]);
+        let mut out = Kv::new();
+        push_closed_stranded(&mut out, &t);
+        let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("SP_CLOSED_STRANDED_OLDEST_H"), Some("99940"), "the time it is aged from");
+        assert_eq!(get("SP_CLOSED_STRANDED_NAMES"), Some("sp-done"));
+        let t = tally_of(&format!("spira/sp-undated {four_days_old}\n"), &[], None, 1800);
+        assert_eq!((t.closed_stranded, t.closed_stranded_oldest), (1, None), "no state time: counted, not aged");
     }
 
     #[test_id(ti5c4v7)]
@@ -922,7 +934,8 @@ mod tests {
         let ctx = Ctx { now: 100_000, batch_wait: wait, grace: TEST_GRACE, land: "push", in_delivery: &in_delivery, round_members: rounds, forge_batch: batch };
         let status = |id: &str| match id {
             "sp-open" | "sp-bat" => BeadStatus::Open,
-            "sp-done" => BeadStatus::Closed { submitted: false },
+            "sp-done" => BeadStatus::Closed { submitted: false, since: Some(100_000 - 60) },
+            "sp-undated" => BeadStatus::Closed { submitted: false, since: None },
             "sp-lookup" => BeadStatus::ProbeFailed,
             _ => BeadStatus::NoBead,
         };

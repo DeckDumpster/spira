@@ -1,93 +1,226 @@
-//! `tsd_keys` — the ops pane's flow headlines, read in-process through `tsd::query` (`where`, `rework`) and `tsd::testrun`.
+//! `tsd_keys` — the ops pane's flow headlines, read in-process through `tsd::query` (`where`, `rework`), and
+//! the tests headline from the `test.result` events.
 //! A query that fails, prints nothing parseable or names no known fields is `?`, never `0`.
 
 use super::{push, Kv};
 use crate::io;
 use serde_json::Value;
-use std::sync::Mutex;
+use spira_otel::query::QueryError;
+use spira_otel::testresult::Summary;
+use spira_otel::vlogs::Logs;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use tsd::query::{ts_of, Failure, LiveStage, Source, StageRow, STAGE};
 
 pub fn tsd_keys() -> Kv {
+    let logs = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL").ok();
     match io::try_run_dir() {
-        Ok(root) => tsd_keys_in(&root, spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), io::now()),
-        Err(_) => tsd_keys_with(|_| None),
+        Ok(root) => tsd_keys_in(&root, spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), logs.as_deref(), io::now()),
+        Err(_) => {
+            let now = io::now().max(0) as u64;
+            tsd_keys_with(|_| None, test_summary(logs.as_deref(), now), now)
+        }
     }
 }
 
-/// The headlines from the run directory's family files and the metrics store at `endpoint`,
-/// read in-process the way `tsd-read` reads them.
-fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, now: i64) -> Kv {
-    static HELD: Mutex<TestsHeld> = Mutex::new(TestsHeld { entry: None, reads: 0 });
-    tsd_keys_held(&mut HELD.lock().unwrap_or_else(|e| e.into_inner()), root, endpoint, now)
-}
-
-/// The inventory text last computed, and what it was computed from.
-struct TestsHeld {
-    entry: Option<(TestsKey, String)>,
-    reads: usize,
-}
-
-/// A file's identity and extent, and the hour: the inventory changes only when one of them does.
-#[derive(PartialEq)]
-struct TestsKey {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: (i64, i64),
-    hour: u64,
-}
-
-fn tests_key(path: &std::path::Path, now: u64) -> Option<TestsKey> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path).ok()?;
-    Some(TestsKey { dev: m.dev(), ino: m.ino(), len: m.len(), mtime: (m.mtime(), m.mtime_nsec()), hour: now / 3600 })
-}
-
-fn tsd_keys_held(held: &mut TestsHeld, root: &std::path::Path, endpoint: Option<&str>, now: i64) -> Kv {
+/// The flow headlines from the run directory's family files and the metrics store at `endpoint`,
+/// read in-process the way `tsd-read` reads them; the tests headline from the log store at `logs`.
+fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, logs: Option<&str>, now: i64) -> Kv {
     let reader = tsd::store::Reader::new(endpoint).ok();
-    let src = tsd::query::Source { reader: reader.as_ref(), root };
+    let src = Source { reader: reader.as_ref(), root };
     let now = now.max(0) as u64;
-    let held = std::cell::RefCell::new(held);
-    let stage = std::cell::OnceCell::new();
-    let stage_rows = || stage.get_or_init(|| src.rows(tsd::query::STAGE, tsd::query::since(now, QUERY_HOURS)).ok()).as_ref();
-    tsd_keys_with(|q| match q {
-        "where" => stage_rows().map(|r| tsd::query::wip_of(r, now).to_string()),
-        "rework" => stage_rows().map(|r| tsd::query::rework_of(r).to_string()),
-        _ => {
-            let path = tsd::family_path(root, tsd::testrun::FAMILY);
-            let mut held = held.borrow_mut();
-            let Some(key) = tests_key(&path, now) else {
-                held.entry = None;
-                return None;
-            };
-            if let Some((k, text)) = &held.entry {
-                if *k == key {
-                    return Some(text.clone());
-                }
-            }
-            held.entry = None;
-            held.reads += 1;
-            let since = now.saturating_sub(TESTS_WINDOW_HOURS * 3600);
-            let rows = src.rows(tsd::testrun::FAMILY, since).ok()?;
-            let text = tsd::testrun::inventory(&rows, 10).to_string();
-            held.entry = Some((key, text.clone()));
-            Some(text)
-        }
+    let tests = test_summary(logs, now);
+    STAGE_CACHE.with_borrow_mut(|caches| {
+        let cache = caches.entry(endpoint.unwrap_or_default().to_string()).or_default();
+        flow_keys(cache.refresh(now, |from| fetch_stage(&src, now, from)), now, tests)
     })
 }
 
-fn tsd_keys_with(run: impl Fn(&str) -> Option<String>) -> Kv {
+fn flow_keys(stage: Option<&Aggregates>, now: u64, tests: Option<Summary>) -> Kv {
+    tsd_keys_with(
+        |q| {
+            stage.map(|a| match q {
+                "where" => tsd::query::wip_at(&a.live, now),
+                _ => a.rework.clone(),
+            })
+        },
+        tests,
+        now,
+    )
+}
+
+thread_local! {
+    static STAGE_CACHE: RefCell<HashMap<String, StageRows>> = RefCell::default();
+}
+
+/// How far behind the last refresh a slice reaches. Rows carry their event time, so this must
+/// exceed the lag at which the exporter's check fails (`tsd_lifecycle_export::LAG_LIMIT_SECS`,
+/// 600). That does not bound lateness: a row arriving further back than this is not read until
+/// the next full read.
+const LOOKBACK_SECS: u64 = 3600;
+
+/// The applied bead moves of the query window, kept between refreshes. A window with no row of
+/// any kind means the next refresh reads the whole of it.
+#[derive(Default)]
+struct StageRows {
+    /// Oldest first, so ageing out looks only at the front.
+    rows: VecDeque<StageRow>,
+    /// Fingerprint and `ts` of each row, used or not, that a later slice can bring again.
+    recent: HashMap<u64, u64>,
+    aggregates: Aggregates,
+    /// `ts` of the newest row fetched, used or not: the window is empty once it falls below it.
+    newest: Option<u64>,
+    last_now: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    converted: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    recomputes: u64,
+}
+
+/// What the headlines need from the held rows; `where`'s dwell is left to the time of rendering.
+#[derive(Default)]
+struct Aggregates {
+    live: Vec<LiveStage>,
+    rework: Value,
+}
+
+impl StageRows {
+    /// The window's aggregates at `now`; `fetch(from)` reads the store from `from` on.
+    /// A failed read or an empty window is `None`; a failed read also drops what was held.
+    fn refresh(&mut self, now: u64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&Aggregates> {
+        let floor = tsd::query::since(now, QUERY_HOURS);
+        let behind = self.last_now.saturating_sub(LOOKBACK_SECS);
+        let full = self.newest.is_none_or(|ts| ts < floor) || behind <= floor;
+        if full {
+            self.drop_held();
+        }
+        let Ok(fresh) = fetch(if full { floor } else { behind }) else {
+            self.drop_held();
+            return None;
+        };
+        let mut changed = full;
+        while self.rows.front().is_some_and(|r| r.ts < floor) {
+            self.rows.pop_front();
+            changed = true;
+        }
+        let horizon = now.saturating_sub(LOOKBACK_SECS);
+        for row in &fresh {
+            changed |= self.admit(row, full, horizon);
+        }
+        self.recent.retain(|_, ts| *ts >= horizon);
+        if changed {
+            self.aggregates = Aggregates { live: tsd::query::live_stages(&self.rows), rework: tsd::query::rework_of_typed(&self.rows) };
+            self.recomputes += 1;
+        }
+        self.last_now = now;
+        self.newest.is_some_and(|ts| ts >= floor).then_some(&self.aggregates)
+    }
+
+    /// Takes one fetched row, converting it only if no earlier fetch brought it; true when the
+    /// held rows grew. A full read starts from nothing, so none of its rows can be a repeat.
+    fn admit(&mut self, row: &Value, full: bool, horizon: u64) -> bool {
+        let print = (!full).then(|| fingerprint(row));
+        if print.is_some_and(|p| self.recent.contains_key(&p)) {
+            return false;
+        }
+        self.converted += 1;
+        let stage = StageRow::from_value(row);
+        let ts = stage.as_ref().map(|s| s.ts).or_else(|| ts_of(row));
+        self.newest = self.newest.max(ts);
+        if let Some(ts) = ts.filter(|ts| *ts >= horizon) {
+            self.recent.insert(print.unwrap_or_else(|| fingerprint(row)), ts);
+        }
+        let Some(stage) = stage else { return false };
+        let at = self.rows.partition_point(|held| held.ts <= stage.ts);
+        self.rows.insert(at, stage);
+        true
+    }
+
+    fn drop_held(&mut self) {
+        self.rows.clear();
+        self.recent.clear();
+        self.aggregates = Aggregates::default();
+        self.newest = None;
+    }
+}
+
+/// A hash of the whole row that looks no key up and does not depend on the order of the fields.
+fn fingerprint(row: &Value) -> u64 {
+    let Value::Object(fields) = row else { return 0 };
+    fields.iter().fold(0, |sum: u64, (key, value)| {
+        let mut h = DefaultHasher::new();
+        key.hash(&mut h);
+        match value {
+            Value::String(s) => s.hash(&mut h),
+            other => {
+                std::mem::discriminant(other).hash(&mut h);
+                other.to_string().hash(&mut h);
+            }
+        }
+        sum.wrapping_add(h.finish())
+    })
+}
+
+/// The whole window must hold a row; a trailing slice may hold none.
+fn fetch_stage(src: &Source, now: u64, from: u64) -> Result<Vec<Value>, Failure> {
+    if from == tsd::query::since(now, QUERY_HOURS) {
+        return src.rows(STAGE, from);
+    }
+    let failed = |message: String| Failure { code: 1, message };
+    let reader = src.reader.ok_or_else(|| failed(QueryError::NotConfigured.to_string()))?;
+    reader.rows_or_empty(STAGE, from).map_err(|e| failed(e.to_string()))
+}
+
+thread_local! {
+    static TESTS_CACHE: RefCell<HashMap<String, HeldTests>> = RefCell::default();
+}
+
+/// Bounds how long a test that has left the window stays counted.
+const TESTS_REREAD_SECS: u64 = 3600;
+
+struct HeldTests {
+    summary: Summary,
+    read_at: u64,
+}
+
+/// The held summary while it is fresh and no result has arrived since its read, else a new one.
+/// "Arrived" goes by event time: a record searchable only after a read that is later than its
+/// stamp waits for a newer one, or for the hourly read.
+/// The entry leaves the cache first, so a failed read of either kind holds nothing.
+fn test_summary(logs: Option<&str>, now: u64) -> Option<Summary> {
+    let url = logs?;
+    let store = Logs::new(url).ok()?;
+    TESTS_CACHE.with_borrow_mut(|cache| {
+        let fresh = cache.remove(url).and_then(|held| {
+            let age = now.checked_sub(held.read_at).filter(|age| *age < TESTS_REREAD_SECS)?;
+            Some((held, age))
+        });
+        if let Some((held, age)) = fresh {
+            if !store.has_test_result(age.max(1)).ok()? {
+                return Some(cache.entry(url.to_string()).or_insert(held).summary.clone());
+            }
+        }
+        let summary = store.test_summary(TESTS_WINDOW_HOURS * 3600).ok()?;
+        cache.insert(url.to_string(), HeldTests { summary: summary.clone(), read_at: now });
+        Some(summary)
+    })
+}
+
+/// `now` is the time `run`'s dwells were measured at.
+fn tsd_keys_with(run: impl Fn(&str) -> Option<Value>, tests: Option<Summary>, now: u64) -> Kv {
     let mut out = Kv::new();
-    push(&mut out, "SP_TSD_WHERE", rows(run("where")).and_then(|r| where_line(&r)).unwrap_or_else(unread));
+    push(&mut out, "SP_TSD_WHERE", rows(run("where")).and_then(|r| where_line(&r, now)).unwrap_or_else(unread));
     push(&mut out, "SP_TSD_REWORK", rows(run("rework")).and_then(|r| rework_line(&r)).unwrap_or_else(unread));
-    let tests = run("tests").and_then(|raw| serde_json::from_str::<Value>(raw.trim()).ok()).and_then(|v| tests_line(&v));
-    push(&mut out, "SP_TSD_TESTS", tests.unwrap_or_else(unread));
+    push(&mut out, "SP_TSD_TESTS", tests.and_then(|s| tests_line(&s)).unwrap_or_else(unread));
     out
 }
 
 const TESTS_WINDOW_HOURS: u64 = 72;
 const QUERY_HOURS: u64 = 720;
 
-fn thousands(n: i64) -> String {
+fn thousands(n: u64) -> String {
     let d = n.to_string();
     let mut out = String::new();
     for (i, c) in d.chars().enumerate() {
@@ -99,17 +232,14 @@ fn thousands(n: i64) -> String {
     out
 }
 
-/// `10,914 tests  +12/-3 on 2026-11-06  4 red  slowest a.sh::x 4.2s` from `tsd::testrun::inventory`. The count is
-/// the latest round's own; no suite count is ever added to it.
-fn tests_line(inv: &Value) -> Option<String> {
-    let total = inv.get("total")?.as_i64().filter(|t| *t > 0)?;
-    let mut line = format!("{} tests", thousands(total));
-    if let Some(d) = inv.get("days")?.as_array()?.last() {
-        line.push_str(&format!("  +{}/-{} on {}", d.get("added")?.as_i64()?, d.get("removed")?.as_i64()?, d.get("day")?.as_str()?));
+/// `10,914 tests  4 red  slowest a.sh::x 4.2s`. No events at all is unread, not zero tests.
+fn tests_line(s: &Summary) -> Option<String> {
+    if s.tests == 0 {
+        return None;
     }
-    line.push_str(&format!("  {} red", inv.get("red")?.as_i64()?));
-    if let Some(s) = inv.get("slowest")?.as_array()?.first() {
-        line.push_str(&format!("  slowest {} {:.1}s", s.get("test")?.as_str()?, s.get("seconds")?.as_f64()?));
+    let mut line = format!("{} tests  {} red", thousands(s.tests), s.red);
+    if let Some((test, ms)) = &s.slowest {
+        line.push_str(&format!("  slowest {test} {:.1}s", *ms as f64 / 1000.0));
     }
     Some(line)
 }
@@ -118,24 +248,21 @@ fn unread() -> String {
     "?".to_string()
 }
 
-fn rows(raw: Option<String>) -> Option<Vec<Value>> {
-    match serde_json::from_str::<Value>(raw?.trim()).ok()? {
+fn rows(rendered: Option<Value>) -> Option<Vec<Value>> {
+    match rendered? {
         Value::Array(a) => Some(a),
         _ => None,
     }
 }
 
-fn mins(secs: i64) -> String {
-    if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) }
-}
-
-fn where_line(rows: &[Value]) -> Option<String> {
+/// `STATE n (@t)` per live stage, `t` the time the median dwell counts from.
+fn where_line(rows: &[Value], now: u64) -> Option<String> {
     let mut parts = Vec::new();
     for r in rows {
         let state = r.get("state")?.as_str()?;
         let wip = r.get("wip")?.as_i64()?;
         let dwell = r.get("dwell_p50_s")?.as_i64()?;
-        parts.push(format!("{state} {wip} ({})", mins(dwell)));
+        parts.push(format!("{state} {wip} (@{})", now as i64 - dwell));
     }
     Some(if parts.is_empty() { "nothing in flight".to_string() } else { parts.join(" \u{b7} ") })
 }
@@ -160,9 +287,24 @@ fn rework_line(rows: &[Value]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use spira_otel::vlogs::fake::{FakeLogs, Script};
 
     fn get<'a>(kv: &'a Kv, k: &str) -> &'a str {
         &kv.iter().find(|(key, _)| key == k).unwrap().1
+    }
+
+    /// `where` as the pane shows it at `now` (`cockpit_ops::health::ages`).
+    fn shown(where_: &str, now: i64) -> String {
+        let mut parts = where_.split("(@");
+        let mut out = parts.next().unwrap().to_string();
+        for part in parts {
+            let (at, rest) = part.split_once(')').unwrap();
+            let secs = now - at.parse::<i64>().unwrap();
+            let dwell = if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) };
+            out.push_str(&format!("({dwell}){rest}"));
+        }
+        out
     }
 
     #[test_id(tr0wdw8)]
@@ -170,33 +312,143 @@ mod tests {
     fn known_rows_render_the_headlines() {
         let kv = tsd_keys_with(|q| {
             Some(match q {
-                "where" => r#"[{"state":"WORKING","wip":3,"dwell_p50_s":720,"dwell_max_s":900},{"state":"REWORK","wip":1,"dwell_p50_s":7300,"dwell_max_s":7300}]"#,
-                _ => r#"[{"reason":"*","reopens":3,"landed":9},{"reason":"gate-red","reopens":2,"landed":9},{"reason":"ejected","reopens":1,"landed":9}]"#,
-            }
-            .to_string())
-        });
-        assert_eq!(get(&kv, "SP_TSD_WHERE"), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
+                "where" => json!([{"state":"WORKING","wip":3,"dwell_p50_s":720,"dwell_max_s":900},{"state":"REWORK","wip":1,"dwell_p50_s":7300,"dwell_max_s":7300}]),
+                _ => json!([{"reason":"*","reopens":3,"landed":9},{"reason":"gate-red","reopens":2,"landed":9},{"reason":"ejected","reopens":1,"landed":9}]),
+            })
+        }, None, 1_800_000_000);
+        assert_eq!(shown(get(&kv, "SP_TSD_WHERE"), 1_800_000_000), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "3 reopened / 9 landed  gate-red 2, ejected 1");
     }
 
-    #[test_id(tucgoil)]
+    fn scripted(counts: &str, slowest: &str) -> FakeLogs {
+        let fake = FakeLogs::start();
+        fake.answer("count_uniq", Script { status: 200, body: counts.into(), hang: false });
+        fake.answer("max(duration_ms)", Script { status: 200, body: slowest.into(), hang: false });
+        fake
+    }
+
+    fn tests_row(url: Option<&str>) -> String {
+        tests_row_at(url, NOW)
+    }
+
+    fn tests_row_at(url: Option<&str>, now: i64) -> String {
+        let root = testkit::TempDir::new("cockpit-collect-tsd-tests");
+        get(&tsd_keys_in(root.path(), None, url, now), "SP_TSD_TESTS").to_string()
+    }
+
+    const COUNTS: &str = "{\"tests\":\"10914\",\"red\":\"4\"}\n";
+    const SLOWEST: &str = "{\"test_id\":\"a.sh::x\",\"ms\":\"4250\"}\n";
+
+    /// The queries of two passes `gap` seconds apart, split at the first pass's last one.
+    fn second_pass(fake: &FakeLogs, gap: i64) -> Vec<String> {
+        let url = fake.url();
+        let first = tests_row_at(Some(&url), NOW);
+        assert_eq!(first, "10,914 tests  4 red  slowest a.sh::x 4.2s");
+        let sent = fake.queries().len();
+        assert_eq!(tests_row_at(Some(&url), NOW + gap), first);
+        fake.queries().split_off(sent)
+    }
+
+    fn full_queries(queries: &[String]) -> (usize, usize) {
+        let with = |part: &str| queries.iter().filter(|q| q.contains(part)).count();
+        (with("count_uniq"), with("max(duration_ms)"))
+    }
+
+    #[test_id(tps79hq)]
     #[test]
-    fn the_tests_headline_is_the_latest_rounds_test_count_alone() {
-        let kv = tsd_keys_with(|q| {
-            Some(if q == "tests" {
-                r#"{"total":10914,"red":4,"days":[{"day":"2026-11-05","total":10900,"added":5,"removed":0},{"day":"2026-11-06","total":10914,"added":12,"removed":3}],"slowest":[{"test":"a.sh::x","seconds":4.25}],"flakiest":[]}"#.to_string()
-            } else {
-                "[]".to_string()
-            })
-        });
-        assert_eq!(get(&kv, "SP_TSD_TESTS"), "10,914 tests  +12/-3 on 2026-11-06  4 red  slowest a.sh::x 4.2s");
-        assert_eq!(get(&tsd_keys_with(|_| None), "SP_TSD_TESTS"), "?");
+    fn a_pass_with_no_new_test_result_reuses_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let second = second_pass(&fake, 60);
+        assert_eq!(full_queries(&second), (0, 0), "{second:?}");
+        assert_eq!(second, ["_time:60s _msg:\"test.result\" | limit 1"]);
+    }
+
+    #[test_id(tomm82u)]
+    #[test]
+    fn a_new_test_result_makes_the_next_pass_read_the_summary_again() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 200, body: "{\"_msg\":\"test.result\"}\n".into(), hang: false });
+        let second = second_pass(&fake, 60);
+        assert_eq!(full_queries(&second), (1, 1), "{second:?}");
+    }
+
+    #[test_id(tzu180p)]
+    #[test]
+    fn a_summary_an_hour_old_is_read_again_without_asking_for_new_results() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let second = second_pass(&fake, 3601);
+        assert_eq!(full_queries(&second), (1, 1), "{second:?}");
+        assert_eq!(second.len(), 2, "{second:?}");
+    }
+
+    #[test_id(trdc047)]
+    #[test]
+    fn reused_passes_do_not_postpone_the_hourly_read() {
+        let fake = scripted(COUNTS, SLOWEST);
+        let url = fake.url();
+        for now in [NOW, NOW + 1800, NOW + 3599] {
+            tests_row_at(Some(&url), now);
+        }
+        assert_eq!(full_queries(&fake.queries()), (1, 1));
+        assert!(fake.queries().last().unwrap().starts_with("_time:3599s "), "since the full read, not the last pass");
+        tests_row_at(Some(&url), NOW + 3600);
+        assert_eq!(full_queries(&fake.queries()), (2, 2));
+    }
+
+    #[test_id(twv1x1o)]
+    #[test]
+    fn a_refused_existence_read_is_a_question_mark_and_drops_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 500, body: "down".into(), hang: false });
+        let url = fake.url();
+        assert_ne!(tests_row_at(Some(&url), NOW), "?");
+        assert_eq!(tests_row_at(Some(&url), NOW + 60), "?");
+        let sent = fake.queries().len();
+        assert_ne!(tests_row_at(Some(&url), NOW + 120), "?");
+        let third = fake.queries().split_off(sent);
+        assert_eq!((full_queries(&third), third.len()), ((1, 1), 2), "{third:?}");
+    }
+
+    #[test_id(t4ayxr7)]
+    #[test]
+    fn a_refused_full_read_is_a_question_mark_and_drops_the_held_summary() {
+        let fake = scripted(COUNTS, SLOWEST);
+        fake.answer("| limit 1", Script { status: 200, body: "{\"_msg\":\"test.result\"}\n".into(), hang: false });
+        let url = fake.url();
+        assert_ne!(tests_row_at(Some(&url), NOW), "?");
+        fake.reanswer("count_uniq", Script { status: 500, body: "down".into(), hang: false });
+        assert_eq!(tests_row_at(Some(&url), NOW + 60), "?");
+        fake.reanswer("count_uniq", Script { status: 200, body: COUNTS.into(), hang: false });
+        let sent = fake.queries().len();
+        assert_ne!(tests_row_at(Some(&url), NOW + 120), "?");
+        let third = fake.queries().split_off(sent);
+        assert_eq!((full_queries(&third), third.len()), ((1, 1), 2), "{third:?}");
+    }
+
+    #[test_id(t22qdz0)]
+    #[test]
+    fn the_tests_headline_is_built_from_the_test_result_events_of_the_last_72_hours() {
+        let fake = scripted("{\"tests\":\"10914\",\"red\":\"4\"}\n", "{\"test_id\":\"a.sh::x\",\"ms\":\"4250\"}\n");
+        assert_eq!(tests_row(Some(&fake.url())), "10,914 tests  4 red  slowest a.sh::x 4.2s");
+        let queries = fake.queries();
+        assert!(!queries.is_empty() && queries.iter().all(|q| q.starts_with("_time:259200s _msg:\"test.result\" ")), "{queries:?}");
+    }
+
+    #[test_id(tuom063)]
+    #[test]
+    fn the_tests_headline_is_a_question_mark_when_the_events_cannot_be_read() {
+        assert_eq!(tests_row(None), "?", "no address");
+        let down = FakeLogs::start();
+        down.answer(spira_otel::testresult::EVENT, Script { status: 500, body: "down".into(), hang: false });
+        assert_eq!(tests_row(Some(&down.url())), "?", "a refused read");
+        let none = scripted("{\"tests\":\"0\",\"red\":\"0\"}\n", "");
+        assert_eq!(tests_row(Some(&none.url())), "?", "no events is not a green zero");
     }
 
     #[test_id(tcbhzrw)]
     #[test]
     fn a_failed_query_is_a_question_mark_never_zero() {
-        let kv = tsd_keys_with(|_| None);
+        let kv = tsd_keys_with(|_| None, None, 0);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "?");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -204,7 +456,7 @@ mod tests {
     #[test_id(t7vdn3h)]
     #[test]
     fn unparseable_or_foreign_output_is_a_question_mark() {
-        let kv = tsd_keys_with(|q| Some(if q == "where" { "Conversion Error: nope".into() } else { r#"[{"x":1}]"#.into() }));
+        let kv = tsd_keys_with(|q| Some(if q == "where" { json!("Conversion Error: nope") } else { json!([{"x":1}]) }), None, 0);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "?");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
@@ -212,58 +464,30 @@ mod tests {
     #[test_id(t3ttwpy)]
     #[test]
     fn an_empty_pipeline_says_so() {
-        let kv = tsd_keys_with(|_| Some("[]".to_string()));
+        let kv = tsd_keys_with(|_| Some(json!([])), None, 0);
         assert_eq!(get(&kv, "SP_TSD_WHERE"), "nothing in flight");
         assert_eq!(get(&kv, "SP_TSD_REWORK"), "?");
     }
 
     fn push_stage(store: &spira_otel::fixture::FakeStore, ts: &str) {
-        let pusher = tsd::store::Pusher::new(Some(store.addr().to_string()));
-        let fields = vec![("machine".to_string(), "bead".into()), ("applied".to_string(), true.into()), ("key".to_string(), "sp-a".into()), ("seq".to_string(), 1.into()), ("to_state".to_string(), "WORKING".into())];
-        pusher.push("bead-stage", ts, &fields).unwrap();
+        push_move(store, tsd::parse_ts(ts).unwrap() as i64, "sp-a", 1, "WORKING");
     }
 
-    fn run_row(ts: &str, round: &str) -> String {
-        let f = |k: &str, v: Value| (k.to_string(), v);
-        tsd::build_row(ts, "h", tsd::testrun::FAMILY, &[f("round", round.into()), f("test", "a.sh::x".into()), f("suite", "a.sh".into()), f("status", "pass".into()), f("seconds", 1.5.into())]).unwrap()
-    }
-
-    #[test_id(tr0wcnt)]
+    #[test_id(tekb7ql)]
     #[test]
-    fn the_tests_file_is_reread_only_when_it_or_the_hour_changes_and_the_stage_is_fetched_once_a_pass() {
-        let root = testkit::TempDir::new("cockpit-collect-tsd-held");
+    fn the_stage_rows_are_fetched_once_a_pass() {
+        let root = testkit::TempDir::new("cockpit-collect-tsd-stage");
         let store = spira_otel::fixture::FakeStore::start();
         let now = 1_700_000_000_i64;
-        let ts = tsd::iso_utc(now as u64 - 600);
-        push_stage(&store, &ts);
-        let path = tsd::family_path(root.path(), tsd::testrun::FAMILY);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut held = TestsHeld { entry: None, reads: 0 };
-        let pass = |held: &mut TestsHeld, now: i64| tsd_keys_held(held, root.path(), Some(store.addr()), now);
-
-        assert_eq!(get(&pass(&mut held, now), "SP_TSD_TESTS"), "?", "a missing file is unread");
-        std::fs::write(&path, format!("{}\n", run_row(&ts, "r1"))).unwrap();
+        push_stage(&store, &tsd::iso_utc(now as u64 - 600));
         let before = store.export_requests();
-        let first = pass(&mut held, now);
-        assert_eq!(store.export_requests() - before, 1, "one bead-stage request a pass");
-        let reads = held.reads;
-        let again = pass(&mut held, now + 60);
-        assert_eq!(held.reads, reads, "an unchanged file is not read again");
-        assert_eq!(get(&first, "SP_TSD_TESTS"), get(&again, "SP_TSD_TESTS"));
-
-        std::fs::write(&path, format!("{}\n{}\n", run_row(&ts, "r1"), run_row(&ts, "r2"))).unwrap();
-        pass(&mut held, now + 60);
-        assert_eq!(held.reads, reads + 1, "an appended row is read");
-        pass(&mut held, now + 3600 + 60);
-        assert_eq!(held.reads, reads + 2, "a later hour is read");
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(get(&pass(&mut held, now + 3700), "SP_TSD_TESTS"), "?");
-        assert!(held.entry.is_none(), "a missing file is never held");
+        tsd_keys_in(root.path(), Some(store.addr()), None, now);
+        assert_eq!(store.export_requests() - before, 1, "one bead-stage request answers both headlines");
     }
 
     #[test_id(tfnxf1h)]
     #[test]
-    fn the_headlines_are_read_in_process_from_the_store_and_the_family_files() {
+    fn the_headlines_are_read_in_process_from_the_metrics_and_log_stores() {
         let root = testkit::TempDir::new("cockpit-collect-tsd-keys");
         let store = spira_otel::fixture::FakeStore::start();
         let now = 1_700_000_000_i64;
@@ -279,15 +503,217 @@ mod tests {
         pusher
             .push("bead-stage", &ts, &fields(&[("machine", "bead".into()), ("applied", true.into()), ("key", "sp-a".into()), ("seq", 2.into()), ("to_state", "REWORK".into()), ("reason", "gate".into())]))
             .unwrap();
-        let row = tsd::build_row(&ts, "h", tsd::testrun::FAMILY, &fields(&[("round", "r1".into()), ("test", "a.sh::x".into()), ("suite", "a.sh".into()), ("status", "pass".into()), ("seconds", 1.5.into())])).unwrap();
-        std::fs::create_dir_all(root.path().join("tsd")).unwrap();
-        std::fs::write(tsd::family_path(root.path(), tsd::testrun::FAMILY), format!("{row}\n")).unwrap();
-
-        let kv = tsd_keys_in(root.path(), Some(store.addr()), now);
-        assert_eq!(get(&kv, "SP_TSD_WHERE"), "REWORK 1 (10m)");
+        let logs = scripted("{\"tests\":\"1\",\"red\":\"0\"}\n", "{\"test_id\":\"a.sh::x\",\"ms\":\"1500\"}\n");
+        let kv = tsd_keys_in(root.path(), Some(store.addr()), Some(&logs.url()), now);
+        assert_eq!(shown(get(&kv, "SP_TSD_WHERE"), now), "REWORK 1 (10m)");
         assert!(get(&kv, "SP_TSD_REWORK").contains("landed"), "{}", get(&kv, "SP_TSD_REWORK"));
         assert!(get(&kv, "SP_TSD_TESTS").starts_with("1 tests"), "{}", get(&kv, "SP_TSD_TESTS"));
-        let unread = tsd_keys_in(root.path(), None, now);
+        let unread = tsd_keys_in(root.path(), None, Some(&logs.url()), now);
         assert_eq!(get(&unread, "SP_TSD_WHERE"), "?", "a moved family with no store is unread, not empty");
+    }
+
+    fn push_move(store: &spira_otel::fixture::FakeStore, at: i64, key: &str, seq: i64, to: &str) {
+        let pusher = tsd::store::Pusher::new(Some(store.addr().to_string()));
+        let mut fields: Vec<(String, Value)> = vec![("machine".into(), "bead".into()), ("applied".into(), true.into()), ("key".into(), key.into()), ("seq".into(), seq.into()), ("to_state".into(), to.into())];
+        if to == "REWORK" {
+            fields.push(("reason".into(), "gate".into()));
+        }
+        pusher.push("bead-stage", &tsd::iso_utc(at as u64), &fields).unwrap();
+    }
+
+    fn flow(endpoint: Option<&str>, now: i64) -> (String, String) {
+        let root = testkit::TempDir::new("cockpit-collect-tsd-flow");
+        let kv = tsd_keys_in(root.path(), endpoint, None, now);
+        (shown(get(&kv, "SP_TSD_WHERE"), now), get(&kv, "SP_TSD_REWORK").to_string())
+    }
+
+    /// A new thread holds no cached rows, so its refresh is a full read.
+    fn full_read(addr: &str, now: i64) -> (String, String) {
+        let addr = addr.to_string();
+        std::thread::spawn(move || flow(Some(&addr), now)).join().unwrap()
+    }
+
+    const NOW: i64 = 1_700_000_000;
+    const HOUR: i64 = 3600;
+    const WINDOW: i64 = 720 * HOUR;
+
+    #[test_id(tov728p)]
+    #[test]
+    fn a_second_refresh_reads_only_the_trailing_slice() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        flow(Some(store.addr()), NOW);
+        let idle = flow(Some(store.addr()), NOW + 60);
+        flow(Some(store.addr()), NOW + 120);
+        assert_eq!(store.export_starts(), vec![NOW - WINDOW, NOW - 3600, NOW + 60 - 3600], "an empty slice keeps the cache");
+        assert_eq!(idle, full_read(store.addr(), NOW + 60));
+        assert_eq!(idle.0, "WORKING 1 (120h)");
+    }
+
+    #[test_id(tqpl2j0)]
+    #[test]
+    fn the_headlines_after_a_slice_equal_a_full_read() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 240 * HOUR, "sp-a", 1, "WORKING");
+        push_move(&store, NOW - 240 * HOUR, "sp-b", 1, "LANDED");
+        flow(Some(store.addr()), NOW);
+        push_move(&store, NOW + 30, "sp-a", 2, "REWORK");
+        push_move(&store, NOW - 1200, "sp-c", 1, "SUBMITTED");
+        let cached = flow(Some(store.addr()), NOW + 60);
+        assert_eq!(cached, full_read(store.addr(), NOW + 60));
+        assert_eq!(cached, ("SUBMITTED 1 (21m) \u{b7} REWORK 1 (0m)".to_string(), "1 reopened / 1 landed  gate 1".to_string()));
+    }
+
+    #[test_id(tphtbcj)]
+    #[test]
+    fn a_cached_row_leaves_the_window_when_it_ages_out() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 719 * HOUR, "sp-a", 1, "REWORK");
+        push_move(&store, NOW - HOUR, "sp-b", 1, "LANDED");
+        assert_eq!(flow(Some(store.addr()), NOW).1, "1 reopened / 1 landed  gate 1");
+        let later = flow(Some(store.addr()), NOW + 2 * HOUR);
+        assert_eq!(later.1, "0 reopened / 1 landed");
+        assert_eq!(later, full_read(store.addr(), NOW + 2 * HOUR));
+    }
+
+    fn stage_value(at: i64, key: &str, seq: i64, to: &str) -> Value {
+        json!({"ts": tsd::iso_utc(at as u64), "machine": "bead", "applied": true, "key": key, "seq": seq, "to_state": to, "reason": "gate"})
+    }
+
+    /// What a store holding `stored` answers a read from any `from` on.
+    fn from_on(stored: &[Value]) -> impl Fn(u64) -> Result<Vec<Value>, Failure> + '_ {
+        |from| Ok(stored.iter().filter(|r| ts_of(r).unwrap() >= from).cloned().collect())
+    }
+
+    fn headlines(cache: &mut StageRows, now: i64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> (String, String) {
+        let kv = flow_keys(cache.refresh(now as u64, fetch), now as u64, None);
+        (shown(get(&kv, "SP_TSD_WHERE"), now), get(&kv, "SP_TSD_REWORK").to_string())
+    }
+
+    #[test_id(tf7f8op)]
+    #[test]
+    fn two_passes_a_minute_apart_over_the_same_live_beads_give_identical_bytes() {
+        let stored = [stage_value(NOW - 300, "sp-a", 1, "WORKING"), stage_value(NOW - 7300, "sp-b", 1, "READY"), stage_value(NOW - 400, "sp-c", 1, "READY")];
+        let mut cache = StageRows::default();
+        let first = flow_keys(cache.refresh(NOW as u64, from_on(&stored)), NOW as u64, None);
+        let later = flow_keys(cache.refresh(NOW as u64 + 61, |_| Ok(vec![])), NOW as u64 + 61, None);
+        assert!(get(&first, "SP_TSD_WHERE").contains("WORKING 1"), "{first:?}");
+        assert_eq!(first, later);
+    }
+
+    #[test_id(t8r0ipu)]
+    #[test]
+    fn a_pass_that_brings_nothing_new_converts_no_row_and_recomputes_nothing() {
+        let mut unused = stage_value(NOW - 300, "b-1", 1, "OPEN");
+        unused["machine"] = json!("batch");
+        let stored = [stage_value(NOW - 120 * HOUR, "sp-a", 1, "WORKING"), stage_value(NOW - 600, "sp-b", 1, "LANDED"), unused];
+        let mut cache = StageRows::default();
+        assert_eq!(headlines(&mut cache, NOW, from_on(&stored)).0, "WORKING 1 (120h)");
+        let first = (cache.converted, cache.recomputes);
+        assert_eq!(first, (3, 1));
+
+        assert_eq!(headlines(&mut cache, NOW + HOUR, |_| Ok(vec![])).0, "WORKING 1 (121h)");
+        assert_eq!((cache.converted, cache.recomputes), first, "an empty slice");
+
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        headlines(&mut cache, NOW + 60, |_| Ok(vec![]));
+        let repeated = headlines(&mut cache, NOW + 120, from_on(&stored[1..]));
+        assert_eq!((cache.converted, cache.recomputes), first, "a slice of held rows");
+        assert_eq!(repeated, ("WORKING 1 (120h)".to_string(), "0 reopened / 1 landed".to_string()));
+        assert_eq!(headlines(&mut cache, NOW + HOUR, from_on(&stored[1..])).0, "WORKING 1 (121h)");
+        assert_eq!((cache.converted, cache.recomputes), first, "dwell advances without either");
+    }
+
+    #[test_id(tg6yzrk)]
+    #[test]
+    fn a_new_row_and_an_aged_out_row_each_recompute_once_and_match_a_full_read() {
+        let mut stored = vec![stage_value(NOW - 719 * HOUR, "sp-a", 1, "REWORK"), stage_value(NOW - 600, "sp-b", 1, "WORKING")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        assert_eq!(cache.recomputes, 1);
+
+        stored.push(stage_value(NOW - 1200, "sp-c", 1, "LANDED"));
+        let grown = headlines(&mut cache, NOW + 60, from_on(&stored));
+        assert_eq!((cache.converted, cache.recomputes), (3, 2));
+        assert_eq!(grown, headlines(&mut StageRows::default(), NOW + 60, from_on(&stored)));
+
+        let aged = headlines(&mut cache, NOW + 2 * HOUR, from_on(&stored));
+        assert_eq!((cache.converted, cache.recomputes), (3, 3));
+        assert_eq!(aged, headlines(&mut StageRows::default(), NOW + 2 * HOUR, from_on(&stored)));
+        assert_eq!(aged, ("WORKING 1 (2h)".to_string(), "0 reopened / 1 landed".to_string()));
+
+        // sp-c arrived late and is older than sp-b: it must still be the first of the two to age out.
+        let late = NOW - 1200 + WINDOW + 1;
+        assert_eq!(headlines(&mut cache, late, from_on(&stored)).1, "0 reopened / 0 landed");
+    }
+
+    #[test_id(tn37w6q)]
+    #[test]
+    fn a_window_of_unused_rows_is_read_once_and_renders_as_empty_not_unread() {
+        let mut unused = stage_value(NOW - 600, "b-1", 1, "OPEN");
+        unused["machine"] = json!("batch");
+        let stored = [unused];
+        let mut cache = StageRows::default();
+        let empty = ("nothing in flight".to_string(), "0 reopened / 0 landed".to_string());
+        assert_eq!(headlines(&mut cache, NOW, from_on(&stored)), empty);
+        let from = std::cell::Cell::new(0);
+        let idle = headlines(&mut cache, NOW + 60, |f| {
+            from.set(f);
+            from_on(&stored)(f)
+        });
+        assert_eq!(idle, empty);
+        assert_eq!(from.get(), (NOW - HOUR) as u64, "only the trailing slice");
+        assert_eq!((cache.converted, cache.recomputes), (1, 1));
+    }
+
+    #[test_id(tqfcvyp)]
+    #[test]
+    fn a_distinct_row_with_the_same_move_is_counted_as_a_full_read_counts_it() {
+        let mut stored = vec![stage_value(NOW - 600, "sp-a", 1, "REWORK")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW, from_on(&stored));
+        let mut twin = stored[0].clone();
+        twin["host"] = json!("h2");
+        stored.push(twin);
+        let sliced = headlines(&mut cache, NOW + 60, from_on(&stored));
+        assert_eq!(sliced, headlines(&mut StageRows::default(), NOW + 60, from_on(&stored)));
+        assert_eq!(sliced.1, "2 reopened / 0 landed  gate 2");
+    }
+
+    #[test_id(tadkr6j)]
+    #[test]
+    fn a_gap_longer_than_the_window_reads_it_whole_and_holds_each_row_once() {
+        let stored = [stage_value(NOW + WINDOW, "sp-a", 1, "REWORK")];
+        let mut cache = StageRows::default();
+        headlines(&mut cache, NOW + WINDOW, from_on(&stored));
+        let after = headlines(&mut cache, NOW + 2 * WINDOW - 60, from_on(&stored));
+        assert_eq!(after.1, "1 reopened / 0 landed  gate 1");
+    }
+
+    #[test_id(t00fdbi)]
+    #[test]
+    fn a_window_whose_cached_rows_all_aged_out_is_a_question_mark() {
+        let store = spira_otel::fixture::FakeStore::start();
+        push_move(&store, NOW - 719 * HOUR, "sp-a", 1, "WORKING");
+        assert_eq!(flow(Some(store.addr()), NOW).0, "WORKING 1 (719h)");
+        assert_eq!(flow(Some(store.addr()), NOW + 2 * HOUR), ("?".to_string(), "?".to_string()));
+    }
+
+    #[test_id(t3vns3u)]
+    #[test]
+    fn a_failed_read_is_a_question_mark_and_the_next_one_reads_the_whole_window() {
+        let unread = ("?".to_string(), "?".to_string());
+        let store = spira_otel::fixture::FakeStore::start();
+        let addr = store.addr().to_string();
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        assert_ne!(flow(Some(&addr), NOW), unread);
+        drop(store);
+        assert_eq!(flow(Some(&addr), NOW + 60), unread, "cached rows do not stand in for a store that cannot be read");
+        assert_eq!(flow(None, NOW + 60), unread);
+        let store = spira_otel::fixture::FakeStore::start_on(&addr);
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        assert_ne!(flow(Some(&addr), NOW + 120), unread);
+        assert_eq!(store.export_starts(), vec![NOW + 120 - WINDOW]);
     }
 }

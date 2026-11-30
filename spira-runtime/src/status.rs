@@ -30,6 +30,7 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
                 "last_due_at": t.last_due_at,
                 "lag_ms": t.lag_ms,
                 "next_due_at": t.next_due_at,
+                "observed_at": t.observed_at,
                 "last_outcome": t.last_outcome.map(|o| match o {
                     LastOutcome::Succeeded => "succeeded",
                     LastOutcome::Failed => "failed",
@@ -43,7 +44,7 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
         })
         .collect();
     let classes: Vec<_> = s.classes.iter().map(|c| serde_json::json!({ "class": c.class, "depth": c.depth, "refusals": c.refusals })).collect();
-    serde_json::json!({ "schema": SCHEMA, "at": s.at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
+    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
 }
 
 pub struct Control {
@@ -79,7 +80,8 @@ impl Control {
             ["scheduler", "repin", key] => {
                 let r = self.repin.as_ref().ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
                 let answer = r.request(key).map_err(RuntimeError::refused)?;
-                if answer["state"] == "pending" {
+                // A pinned key told unchanged needs its turn too: the tasks that read it are woken.
+                if answer["state"] == "pending" || (answer["state"] == "unchanged" && r.held(key).is_some()) {
                     let id = format!("{}/{}/{}/{key}", crate::repin::WANTED, self.clock.now_ms(), self.seq.fetch_add(1, Ordering::SeqCst));
                     (self.submit)(&id, crate::repin::STREAM, EventKind::new(crate::repin::WANTED, key)).map_err(RuntimeError::new)?;
                 }

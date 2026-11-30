@@ -28,6 +28,31 @@ const INPUTS_KEPT: usize = 8;
 pub trait Backend: Send + Sync {
     fn get_all(&self, prefix: &str) -> Option<HashMap<String, String>>;
     fn put(&self, key: &str, value: &str);
+    /// Cuts `repo`'s records to the newest `keep` trees and the newest `keep` environments of
+    /// its inputs records, sparing `tree` and `env_key`; answers how many it removed.
+    fn prune(&self, _repo: &str, _tree: &str, _env_key: &str, _keep: usize) -> usize {
+        0
+    }
+}
+
+/// Removes every child directory of `dir` but the `keep` newest by mtime and those `spared`.
+fn prune_dirs(dir: &Path, keep: usize, spared: &[&str]) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let mut others: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| !spared.iter().any(|s| e.file_name() == *s))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    others.sort_by(|a, b| b.cmp(a));
+    let mut removed = 0;
+    for (_, path) in others.into_iter().skip(keep) {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(e) => report_once(&format!("resume: cannot remove {}: {e}", path.display())),
+        }
+    }
+    removed
 }
 
 fn read_records(dir: &Path) -> Option<HashMap<String, String>> {
@@ -61,6 +86,20 @@ impl Backend for DirBackend {
             report_once(&format!("resume: cannot write {}: {e}", path.display()));
         }
     }
+
+    fn prune(&self, repo: &str, tree: &str, env_key: &str, keep: usize) -> usize {
+        if ![repo, tree, env_key].iter().all(|s| safe(s)) {
+            return 0;
+        }
+        let repo = self.root.join(repo);
+        prune_dirs(&repo, keep, &[tree, "inputs"]) + prune_dirs(&repo.join("inputs"), keep, &[env_key])
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every `aws` call is built by [`S3Backend::cmd`]; this counts them on the test's thread.
+    static S3_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// An S3 prefix reached through the `aws` CLI with the machine's own credentials (an
@@ -72,6 +111,8 @@ pub struct S3Backend {
 
 impl S3Backend {
     fn cmd(&self, args: &[&str]) -> Command {
+        #[cfg(test)]
+        S3_COMMANDS.with(|n| n.set(n.get() + 1));
         let mut c = Command::new(&self.aws);
         c.args(["s3", "cp", "--only-show-errors", "--cli-connect-timeout", "5", "--cli-read-timeout", "15"]);
         c.args(args);
@@ -219,6 +260,11 @@ impl Store {
     pub fn with_inputs(mut self, inputs: HashMap<String, String>) -> Store {
         self.inputs = Arc::new(inputs.into_iter().filter(|(s, d)| safe(s) && safe(d)).collect::<HashMap<_, _>>());
         self
+    }
+
+    /// [`Backend::prune`], sparing this run's own tree and environment.
+    pub fn prune(&self, keep: usize) -> usize {
+        self.backend.prune(&self.repo, &self.tree, &self.env_key, keep)
     }
 
     fn inputs_prefix(&self) -> String {
@@ -444,6 +490,121 @@ mod tests {
         // Another environment never answers.
         let s = b.store(&inputs("t5", "img2", &["a"]), "14/1").with_inputs([("a".to_string(), "da".to_string())].into());
         assert_eq!(s.passed("a"), None, "another image is another environment");
+    }
+
+    fn dir_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// `names` under `dir`, each with one record, oldest first.
+    fn aged_dirs(dir: &Path, names: &[&str]) {
+        for (age, name) in names.iter().enumerate() {
+            let d = dir.join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("record"), "x").unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + age as u64);
+            fs::File::open(&d).unwrap().set_modified(at).unwrap();
+        }
+    }
+
+    #[test_id(t929jnz)]
+    #[test]
+    fn a_dir_store_keeps_the_newest_trees_and_the_runs_own_however_old() {
+        let d = testkit::TempDir::new("resume-prune-trees");
+        let repo = d.path().join("r");
+        aged_dirs(&repo, &["current", "old", "newer", "newest"]);
+        let backend = DirBackend { root: d.path().to_path_buf() };
+        assert_eq!(backend.prune("r", "current", "env", 2), 1);
+        assert_eq!(dir_names(&repo), ["current", "newer", "newest"]);
+    }
+
+    #[test_id(t9l14o3)]
+    #[test]
+    fn a_dir_store_keeps_the_newest_environments_and_the_runs_own_however_old() {
+        let d = testkit::TempDir::new("resume-prune-envs");
+        let envs = d.path().join("r").join("inputs");
+        aged_dirs(&envs, &["current", "old", "newer", "newest"]);
+        let backend = DirBackend { root: d.path().to_path_buf() };
+        assert_eq!(backend.prune("r", "tree", "current", 2), 1);
+        assert_eq!(dir_names(&envs), ["current", "newer", "newest"]);
+    }
+
+    #[test_id(tzky0ge)]
+    #[test]
+    fn pruning_never_takes_the_inputs_directory_for_a_tree() {
+        let d = testkit::TempDir::new("resume-prune-inputs");
+        let repo = d.path().join("r");
+        aged_dirs(&repo, &["inputs", "old", "new"]);
+        let backend = DirBackend { root: d.path().to_path_buf() };
+        assert_eq!(backend.prune("r", "tree", "env", 1), 1);
+        assert_eq!(dir_names(&repo), ["inputs", "new"]);
+    }
+
+    #[test_id(ta374g9)]
+    #[test]
+    fn an_s3_store_prune_makes_no_call() {
+        let backend = S3Backend { aws: PathBuf::from("aws"), base: "s3://b/resume".into() };
+        assert_eq!(backend.prune("r", "tree", "env", 0), 0);
+        assert_eq!(S3_COMMANDS.with(|n| n.get()), 0);
+        backend.cmd(&[]);
+        assert_eq!(S3_COMMANDS.with(|n| n.get()), 1, "positive control: a call is counted");
+    }
+
+    #[test_id(tfbca5n)]
+    #[test]
+    fn a_pruned_store_still_resumes_the_runs_own_oldest_tree_and_environment() {
+        let b = Shipped::dir("prune-own");
+        let i = inputs("t1", "img", &["a"]);
+        let keys = || HashMap::from([("a".to_string(), "da".to_string())]);
+        let s = b.store(&i, "10/1").with_inputs(keys());
+        s.record("a");
+        s.flush();
+        let repo = PathBuf::from(b.spec.strip_prefix("dir:").unwrap()).join("r");
+        for own in [repo.join("t1"), repo.join("inputs").join(i.resume_env_key())] {
+            fs::File::open(own).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        }
+        aged_dirs(&repo, &["x", "y"]);
+        aged_dirs(&repo.join("inputs"), &["x", "y"]);
+        let s = b.store(&i, "10/2").with_inputs(keys());
+        assert_eq!(s.prune(1), 2);
+        assert_eq!(s.passed("a").as_deref(), Some("10/1"));
+        assert_eq!(dir_names(&repo), ["inputs", "t1", "y"]);
+        let mut envs = vec![i.resume_env_key(), "y".to_string()];
+        envs.sort();
+        assert_eq!(dir_names(&repo.join("inputs")), envs);
+    }
+
+    #[test_id(t38gvn5)]
+    #[test]
+    fn a_prune_with_an_unsafe_segment_removes_nothing() {
+        let d = testkit::TempDir::new("resume-prune-unsafe");
+        let root = d.path().join("store");
+        fs::create_dir_all(&root).unwrap();
+        aged_dirs(&d.path().join("outside"), &["old", "new"]);
+        aged_dirs(&root.join("r"), &["old", "new"]);
+        let backend = DirBackend { root: root.clone() };
+        for (repo, tree, env) in [("../outside", "t", "e"), ("..", "t", "e"), ("r", "a/b", "e"), ("r", "t", "")] {
+            assert_eq!(backend.prune(repo, tree, env, 0), 0, "{repo:?} {tree:?} {env:?}");
+        }
+        assert_eq!(dir_names(&d.path().join("outside")), ["new", "old"]);
+        assert_eq!(dir_names(&root.join("r")), ["new", "old"]);
+        assert_eq!(backend.prune("r", "t", "e", 0), 2, "positive control: safe segments prune");
+    }
+
+    #[test_id(tr9ysdr)]
+    #[test]
+    fn a_directory_that_cannot_be_removed_is_skipped_and_not_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = testkit::TempDir::new("resume-prune-stuck");
+        let repo = d.path().join("r");
+        aged_dirs(&repo, &["stuck", "old"]);
+        let mode = |m| fs::set_permissions(repo.join("stuck"), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let removed = DirBackend { root: d.path().to_path_buf() }.prune("r", "t", "e", 0);
+        mode(0o700);
+        assert_eq!((removed, dir_names(&repo)), (1, vec!["stuck".to_string()]));
     }
 
     #[test_id(t8c7bzz)]

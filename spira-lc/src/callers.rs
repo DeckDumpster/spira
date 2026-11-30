@@ -43,6 +43,9 @@ pub struct Answer {
     /// `(bead, reason)` store closes still owed once the answer is sent; the caller settles each
     /// through `reconcile_content::settle_owed`, and reconcile-content redrives any that fail.
     pub owed: Box<[(String, String)]>,
+    /// A refusal that wrote nothing and may not hold next time: the request ledger answers one
+    /// send with it, then frees the id so a later send is judged again.
+    pub rejudge: bool,
 }
 
 impl Answer {
@@ -1178,7 +1181,7 @@ pub fn drop_bead(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answe
             return Answer { code: if rc == REFUSED { REFUSED } else { CANNOT_TELL }, stderr: format!("spira-lc drop-bead: {id}: could not leave batch {batch} ({state}): {} — nothing dropped\n", out.trim()), ..Default::default() };
         }
     }
-    let close_args = vec![id.clone(), "--reason".into(), format!("dropped: {reason}"), "--dropped".into(), "--actor".into(), actor];
+    let close_args = vec![id.clone(), "--reason".into(), reason, "--dropped".into(), "--actor".into(), actor];
     close(&close_args, m, bd, &mut |_| Err("no reason file".into()))
 }
 
@@ -1207,7 +1210,7 @@ pub fn drop_row(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer
 /// `reopen <id> [cause] [actor]` — the one door for handing a bead back (sp-swh8b8), the mirror of
 /// [`close`]: the row records the transition its state implies FIRST (see the caller verb's
 /// table), and only then is the store reopened, so bd never says open while the row says done.
-/// A bead with no row and no other owner (an insight, an idea: bd is its only state) is reopened in the
+/// A bead with no row and no other owner (an insight: bd is its only state) is reopened in the
 /// store alone. Terminal, refused or unreadable: nothing is written to the store.
 pub fn reopen_cmd(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
     let Some(id) = args.first().filter(|s| !s.is_empty()) else {

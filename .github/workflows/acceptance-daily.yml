@@ -132,6 +132,15 @@ jobs:
           _env="$(nix --extra-experimental-features 'nix-command flakes' build "path:$PWD#spira-env" --no-link --print-out-paths)"
           sudo install -m 0755 "$_env/bin/dolt" /usr/local/bin/dolt
 
+      - name: Give the installer a client and the settings that admit its channel
+        # The installer registers the channel plugin through `claude`, and doctor wants the
+        # root-owned managed settings.
+        run: |
+          sudo install -D -m 0644 spira/claude-plugins/managed-settings.json /etc/claude-code/managed-settings.json
+          if ! command -v claude >/dev/null 2>&1; then
+            sudo install -m 0755 spira/acceptance-claude-stub.sh /usr/local/bin/claude
+          fi
+
       - uses: ./.github/actions/release-toolchain
 
       - name: Build the candidate tarball

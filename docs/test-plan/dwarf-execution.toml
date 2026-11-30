@@ -216,3 +216,13 @@ bead = "sp-ugnv1x"
 id = "UC-dwarf-execution-26"
 tier = "T1"
 statement = "`slay.sh` writes the `slain` disposition first; its default/`--close`/`--keep-work` modes and argument refusals are exact"
+
+[[use_case]]
+id = "UC-dwarf-execution-27"
+tier = "T2"
+statement = "a P0 submit-blocked page is retained with exactly level, text, since and at, and is not also said as a `watch/dwarf/event` report"
+
+[use_case.uncovered]
+reason = "its broker test flipped under host load (a publish past its one-second deadline is never retried) and was deleted; the page's wording is held at T1 by taqz5tw, its since and the page staying in its first words by t0iob5k and thh59mi"
+date = "2026-11-28"
+bead = "sp-4oahof"

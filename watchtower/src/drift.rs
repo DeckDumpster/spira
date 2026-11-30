@@ -53,7 +53,26 @@ impl BdiCfg {
     }
 }
 
+/// The retired checkout already named by this process: a standing fact is said once, and
+/// again only when it changes.
+static RETIRED_SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Records `retired` as the standing fact; true when it differs from the one last named.
+fn newly_retired(retired: Option<&str>) -> bool {
+    let mut said = RETIRED_SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said.as_deref() == retired {
+        return false;
+    }
+    *said = retired.map(str::to_string);
+    retired.is_some()
+}
+
 pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg) {
+    let units = || probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir()));
+    pass(now, repo, db, home_repo, incident_sh, run_dir, bdi, &units);
+}
+
+fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg, units: &dyn Fn() -> Probe) {
     if !incident::is_usable(incident_sh) {
         log("watchtower: drift-check skipped — incident.sh not readable");
         return;
@@ -71,20 +90,33 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
         ),
         ("bdi-drift", "bdi", "BDI DRIFT: a declared bulk disk is missing its per-device dirty cap".to_string()),
     ];
+    let mut found = false;
     for (cause, what, title) in classes {
         let state = run_dir.join("conditions").join(format!("drift-unreadable-{what}.count"));
         if what == "checkout" && !repo.is_empty() && is_retired_release(repo) {
             bump(&state, false);
-            log(&format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout"));
+            let retired = [format!("incident:{cause}"), format!("incident:drift-unreadable-{what}")];
+            incident::clear_ended(incident_sh, run_dir, |r| retired.iter().any(|x| x == r));
+            if newly_retired(Some(repo)) {
+                log(&format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout"));
+            }
             continue;
         }
+        if what == "checkout" {
+            newly_retired(None);
+        }
         let probe = match what {
-            "units" => probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir())),
+            "units" => units(),
             "bdi" => install::bdi_drift::bdi_drift(&bdi.capped, &bdi.max_ratio, &bdi.sysfs),
             _ if repo.is_empty() => Probe::Unreadable,
             _ => checkout(repo),
         };
-        let n = bump(&state, matches!(probe, Probe::Unreadable));
+        let blind = matches!(probe, Probe::Unreadable | Probe::NoAnswer);
+        let n = bump(&state, blind);
+        if !blind {
+            incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:drift-unreadable-{what}"));
+        }
+        found |= !matches!(probe, Probe::Clean);
         match probe {
             Probe::Drift(out) => {
                 let mut f = Finding::new(db, home_repo, &title, &out)
@@ -94,7 +126,7 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
                 incident::alarm_if_due(incident_sh, run_dir, now, &f);
                 log(&format!("watchtower: drift-check filed {cause} escalation"));
             }
-            Probe::Unreadable => {
+            Probe::Unreadable | Probe::NoAnswer => {
                 log(&format!("watchtower: drift-check: {what} check could not run ({n} consecutive)"));
                 if n >= UNREADABLE_LIMIT {
                     let title = format!("DRIFT CHECK BLIND: the {what} drift check could not run {n} times in a row");
@@ -106,10 +138,14 @@ pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, r
                     log(&format!("watchtower: drift-check filed {what} unreadable escalation"));
                 }
             }
-            Probe::Clean => {}
+            Probe::Clean => {
+                incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:{cause}"));
+            }
         }
     }
-    log("watchtower: drift-check complete");
+    if found {
+        log("watchtower: drift-check complete");
+    }
 }
 
 #[cfg(test)]
@@ -132,23 +168,34 @@ mod tests {
         std::fs::create_dir_all(&disk).unwrap();
         std::fs::write(disk.join("strict_limit"), "0\n").unwrap();
         std::fs::write(disk.join("max_ratio"), "100\n").unwrap();
-        let (inc, calls) = (d.join("inc.sh"), d.join("calls"));
-        std::fs::write(&inc, format!("echo \"ref=$SPIRA_INCIDENT_REF|$2\" >> {0}\ncat >> {0}\n", calls.display())).unwrap();
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
         let sysfs = d.join("sysfs").display().to_string();
         let toml = spira_config::process::fixture_toml(&d, &[("SPIRA_BDI_CAPPED", "8:32"), ("SPIRA_BDI_MAX_RATIO", "7"), ("SPIRA_BDI_SYSFS", &sysfs)]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let user = d.join("home");
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str()), ("HOME", user.to_str())]);
+        incident::recorder::start();
         spira_config::process::with_fresh(|| {
             let cfg = BdiCfg::read(spira_config::process::cfg).unwrap();
-            run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg);
+            super::pass(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg, &|| Probe::Clean);
         })
         .unwrap();
-        let got = std::fs::read_to_string(&calls).unwrap_or_default();
-        let refs: Vec<&str> = got.lines().filter(|l| l.starts_with("ref=")).collect();
-        assert_eq!(refs, ["ref=incident:bdi-drift|BDI DRIFT: a declared bulk disk is missing its per-device dirty cap"], "{got}");
-        assert!(got.contains("UNCAPPED 8:32 (bdi 8:32: strict_limit=0 max_ratio=100, want 1 and 7)"), "{got}");
+        let raised: Vec<Finding> = incident::recorder::calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                incident::recorder::Call::Raised(f) => Some(f),
+                incident::recorder::Call::Cleared(_) => None,
+            })
+            .collect();
+        let refs: Vec<_> = raised.iter().map(|f| (f.reference.as_deref(), f.title.as_str())).collect();
+        assert_eq!(refs, [(Some("incident:bdi-drift"), "BDI DRIFT: a declared bulk disk is missing its per-device dirty cap")]);
+        assert!(raised[0].body.contains("UNCAPPED 8:32 (bdi 8:32: strict_limit=0 max_ratio=100, want 1 and 7)"), "{}", raised[0].body);
+    }
+
+    fn no_disks() -> BdiCfg {
+        BdiCfg { capped: String::new(), max_ratio: "5".into(), sysfs: "unread".into() }
     }
 
     use install::unit_drift::units_drift_with;
@@ -227,5 +274,54 @@ mod tests {
         let local = "[[unit]]\n  path = \"foo.service\"  # why\n[[unit]]\npath = \"ok.service\" # x\npermanent = true # y\n";
         let want = format!("UNSHIPPED {}/foo.service (declared but names no bead and is not permanent = true)", d.path().display());
         assert!(matches!(probe(&d, shipped(), local), Probe::Drift(t) if t.lines().next() == Some(want.as_str()) && !t.contains("ok.service")));
+    }
+
+    #[test_id(t3dzum5)]
+    #[test]
+    fn the_retired_checkout_half_is_said_once_however_many_passes_see_it() {
+        let d = testkit::TempDir::new("wt-drift-retired");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        incident::recorder::start();
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
+        let repo = d.join("a-release");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = repo.to_string_lossy().into_owned();
+        crate::log::capture::start();
+        let said = |units: &dyn Fn() -> Probe| {
+            super::pass(0, &repo, "db", "spira", inc.to_str().unwrap(), &d, &no_disks(), units);
+            crate::log::capture::take()
+        };
+        let want = format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout");
+        assert_eq!(said(&|| Probe::Clean), [want]);
+        assert_eq!(said(&|| Probe::Clean), Vec::<String>::new(), "a clean pass over an unchanged release says nothing");
+        assert_eq!(said(&|| Probe::Drift("UNSHIPPED x\n".into())), ["watchtower: drift-check filed unit-drift escalation", "watchtower: drift-check complete"]);
+    }
+
+    #[test_id(t9z6wri)]
+    #[test]
+    fn a_probe_git_never_answered_counts_as_blind_until_the_escalation_is_filed() {
+        let d = testkit::TempDir::new("wt-drift-no-answer");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        incident::recorder::start();
+        let inc = d.join("inc.sh");
+        std::fs::write(&inc, "").unwrap();
+        let repo = d.join("a-release");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::log::capture::start();
+        let mut said = Vec::new();
+        for _ in 0..UNREADABLE_LIMIT {
+            super::pass(0, repo.to_str().unwrap(), "db", "spira", inc.to_str().unwrap(), &d, &no_disks(), &|| Probe::NoAnswer);
+            said.extend(crate::log::capture::take());
+        }
+        let want = format!("watchtower: drift-check: units check could not run ({UNREADABLE_LIMIT} consecutive)");
+        assert!(said.contains(&want), "{said:?}");
+        assert!(said.contains(&"watchtower: drift-check filed units unreadable escalation".to_string()), "{said:?}");
     }
 }

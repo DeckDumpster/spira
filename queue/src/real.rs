@@ -20,6 +20,7 @@ use crate::ports::*;
 use crate::records::Kv;
 use crate::seam::{self, Op};
 use spira_store::lc_call::LcClient;
+use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
 
 /// Close every fd >= 3 in the child before it execs. This process's own fds are already
 /// close-on-exec (Rust's std opens them that way), but a caller's lock fd this process
@@ -116,6 +117,14 @@ fn stdout_of(cmd: &mut Command) -> Option<String> {
 }
 
 // ------------------------------------------------------------------------------------ git
+
+/// (exit code, trimmed stdout, or stderr when it did not exit 0); Err when git cannot run.
+fn answered(cmd: &mut Command) -> Result<(Option<i32>, String), String> {
+    close_inherited_fds(cmd);
+    let o = cmd.stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    let said = if o.status.success() { &o.stdout } else { &o.stderr };
+    Ok((o.status.code(), String::from_utf8_lossy(said).trim().to_string()))
+}
 
 fn parse_image_check(out: &str) -> ImageCheck {
     match out.trim().split_once(' ') {
@@ -259,21 +268,41 @@ impl Git for RealGit {
     fn file_at(&self, repo: &Path, rev: &str, path: &str) -> Option<String> {
         stdout_of(git(repo).args(["show", &format!("{rev}:{path}")]))
     }
-    fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Vec<String> {
-        stdout_of(git(repo).args([
-            "grep",
-            "-l",
-            "-F",
-            "-e",
-            needle,
-            rev,
-            "--",
-            &format!(":(glob){glob}"),
-        ]))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.strip_prefix(&format!("{rev}:")).map(String::from))
-        .collect()
+    fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
+        let (code, listed) = answered(git(repo).args(["ls-tree", "--name-only", rev, "--", path]))?;
+        if code != Some(0) {
+            return Err(format!("git ls-tree {rev} -- {path}: {listed}"));
+        }
+        if listed.is_empty() {
+            return Ok(None);
+        }
+        self.file_at(repo, rev, path).map(Some).ok_or_else(|| format!("{path} on {rev} could not be read"))
+    }
+    fn ancestry(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String> {
+        match answered(git(repo).args(["merge-base", "--is-ancestor", a, b]))? {
+            (Some(0), _) => Ok(true),
+            (Some(1), _) => Ok(false),
+            (_, why) => Err(format!("git merge-base --is-ancestor {a} {b}: {why}")),
+        }
+    }
+    fn fork_point(&self, repo: &Path, a: &str, b: &str) -> Result<String, String> {
+        match answered(git(repo).args(["merge-base", a, b]))? {
+            (Some(0), base) => Ok(base),
+            (_, why) => Err(format!("git merge-base {a} {b}: no merge base {why}")),
+        }
+    }
+    fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Result<Vec<String>, String> {
+        let out = git(repo)
+            .args(["grep", "-l", "-F", "-e", needle, rev, "--", &format!(":(glob){glob}")])
+            .output()
+            .map_err(|e| format!("git grep at {rev}: {e}"))?;
+        match out.status.code() {
+            Some(0 | 1) => Ok(String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.strip_prefix(&format!("{rev}:")).map(String::from))
+                .collect()),
+            _ => Err(format!("git grep at {rev}: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        }
     }
     fn branch_set(&self, repo: &Path, name: &str, sha: &str, force: bool) -> bool {
         let mut c = git(repo);
@@ -479,6 +508,8 @@ pub struct RealLib {
     pub store: RealLc,
     /// Where a store write that did not apply says why.
     pub warn: Arc<dyn Fn(&str) + Send + Sync>,
+    /// How long a filing the store could not answer is resent.
+    pub retry: Arc<dyn Fn() -> Result<Retry, String> + Send + Sync>,
 }
 
 impl RealLib {
@@ -545,6 +576,21 @@ impl RealLib {
             return Err(format!("exit {}: {}", r.code, r.why()));
         }
         Ok(r.out)
+    }
+
+    /// A write the filing contract judges, resent under one request id while the store cannot
+    /// tell, so a reply lost at its deadline neither files twice nor reads as a refusal.
+    fn file(&self, actor: &str, args: &[&str], body: &str) -> Result<String, NotFiled> {
+        let client = self.store.client().map_err(NotFiled::Unknown)?;
+        let retry = (self.retry)().map_err(NotFiled::Unknown)?;
+        let argv: Vec<String> = std::iter::once("content").chain(args.iter().copied()).map(str::to_string).collect();
+        let request = bead::filing::create_request_id(actor, &argv, Some(body));
+        let r = spira_store::lc_call::as_request(&request, || call_idempotent_noting(&client, &argv, Some(body), &retry, &mut || {}))
+            .map_err(NotFiled::Unknown)?;
+        match r.code {
+            0 => Ok(r.out),
+            _ => Err(NotFiled::Refused(r.text())),
+        }
     }
 
     fn answer(&self, op: Op, vals: &[&str]) -> (i32, String) {
@@ -813,6 +859,9 @@ impl Lib for RealLib {
         // first.
         Ok(self.repo_registry().all())
     }
+    fn registry(&self) -> spira_config::repos::Registry {
+        self.repo_registry()
+    }
     fn toml_path(&self) -> Option<PathBuf> {
         toml_path_of(spira_config::process::spec().ok().as_deref())
     }
@@ -893,10 +942,10 @@ impl Lib for RealLib {
             (self.warn)(&format!("queue: comment on {id} not recorded: {why}"));
         }
     }
-    fn notify(&self, mailbox: &str, repo: &str, subject: &str, body: &str) {
+    fn notify(&self, mailbox: &str, repo: &str, subject: &str, body: &str) -> bool {
         // In-process (sp-hwjsq, "wave 4.32"): queue owns this family now, so its own seam
         // call onto queue_notify_concierge is gone — lib.sh's copy is retired outright.
-        crate::ops::helpers::notify(mailbox, repo, subject, body);
+        crate::ops::helpers::notify(mailbox, repo, subject, body)
     }
     fn event(&self, kind: &str, title: &str, detail: &str) {
         self.call(Op::Event, &[kind, title, detail], false);
@@ -989,33 +1038,36 @@ impl Lib for RealLib {
         priority: &str,
         labels: &str,
         body: &str,
-    ) -> Option<String> {
+    ) -> Result<String, NotFiled> {
         // The store's writer is spira-lc whoever calls, so the actor is recorded in the text.
         let body = format!("Filed by {actor}.\n\n{body}");
-        let filed = self.content(
+        let filed = self.file(
+            actor,
             &["create", title, "--type", "bug", "--priority", priority, "--labels", labels, "--body-file", "-", "--silent"],
-            Some(&body),
+            &body,
         );
-        match filed.map(|out| out.trim().to_string()) {
-            Ok(id) if !id.is_empty() => Some(id),
-            Ok(_) => {
-                (self.warn)(&format!("queue: bug {title:?} not filed: the store named no id"));
-                None
-            }
-            Err(why) => {
-                (self.warn)(&format!("queue: bug {title:?} not filed: {why}"));
-                None
-            }
+        let filed = filed.and_then(|out| match out.trim() {
+            "" => Err(NotFiled::Unknown("the store named no id".into())),
+            id => Ok(id.to_string()),
+        });
+        if let Err(NotFiled::Refused(why) | NotFiled::Unknown(why)) = &filed {
+            (self.warn)(&format!("queue: bug {title:?} not filed: {why}"));
         }
+        filed
     }
-    fn amend_bug(&self, actor: &str, id: &str, note: &str) -> bool {
+    fn file_flip_fix(&self, run: &Path, repo: &str, title: &str, body: &str) -> Result<String, String> {
+        gate::flip::file_bead(&run.join("tmp"), repo, "batcher", "flip", title, body)
+    }
+    fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled> {
         if !self.bead_live(id) {
-            return false;
+            return Ok(false);
         }
         let note = format!("Noted by {actor}.\n\n{note}");
-        self.content(&["note", id, "--stdin"], Some(&note))
-            .map_err(|why| (self.warn)(&format!("queue: note on {id} not recorded: {why}")))
-            .is_ok()
+        let noted = self.file(actor, &["note", id, "--stdin"], &note);
+        if let Err(NotFiled::Refused(why) | NotFiled::Unknown(why)) = &noted {
+            (self.warn)(&format!("queue: note on {id} not recorded: {why}"));
+        }
+        noted.map(|_| true)
     }
     fn bead_live(&self, id: &str) -> bool {
         let shown = self.store.client().and_then(|c| spira_store::lc_state::row_on(&c, id));
@@ -1269,6 +1321,7 @@ impl Scripts for RealScripts {
         if let Err(e) = cleaned {
             return Err(format!("selective clean of {} failed ({e}) — emptied, nothing was built", dir.display()));
         }
+        let build_from = std::time::Instant::now();
         // FORK-EDGE: machine leg cargo (release build)
         let (rc, out) = run_combined(
             Command::new("cargo")
@@ -1278,10 +1331,12 @@ impl Scripts for RealScripts {
                 .current_dir(wt)
                 .env("CARGO_TARGET_DIR", &dir),
         );
+        let took = build_from.elapsed();
         if rc != 0 {
             let tail: Vec<&str> = out.lines().rev().take(40).collect();
             return Err(format!("cargo build --profile release failed (rc={rc}): {}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
         }
+        bd::note_first_build(&dir.join("release"), took);
         let target = wt.join("target");
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         std::os::unix::fs::symlink(dir.join("release"), target.join("release")).map_err(|e| e.to_string())?;
@@ -1318,9 +1373,9 @@ impl Scripts for RealScripts {
     }
     /// A unit that is `Absent` was collected on exit: its exit is unknown, so rc is 0 and the log
     /// is `err`; `deploy::activate_once` decides from `<releases>/current`.
-    fn release_detached(&self, key: &str, bin: &Path, args: &[String], db: &str, log: &Path) -> RunOut {
-        use runtime::units::{Exit, UnitHandle, UnitProps, UnitSpec, UnitState, Units};
-        let fail = |why: String| RunOut { rc: 127, out: String::new(), err: why };
+    fn release_detached(&self, key: &str, bin: &Path, args: &[String], db: &str, log: &Path) -> Detached {
+        use runtime::units::{UnitHandle, UnitProps, UnitSpec, Units};
+        let fail = |why: String| Detached::Ended(cannot_run(why));
         let units = match runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)) {
             Ok(u) => u,
             Err(e) => return fail(format!("cannot reach systemd to start the release in a unit of its own: {}", e.0)),
@@ -1337,26 +1392,8 @@ impl Scripts for RealScripts {
             Ok(h) => h,
             Err(e) => return fail(format!("cannot start release in a unit of its own: {}", e.0)),
         };
-        let rc = loop {
-            match units.facts(&handle) {
-                Ok(f) => match f.state {
-                    UnitState::Absent if fs::metadata(log).is_ok_and(|m| m.len() > 0) => break 0,
-                    UnitState::Absent => return fail(format!("{} ended without a trace in {}", handle.name, log.display())),
-                    UnitState::Failed | UnitState::Inactive => {
-                        let _ = units.reset_failed(&handle);
-                        break match f.exit {
-                            Some(Exit::Code(c)) => c,
-                            _ => 1,
-                        };
-                    }
-                    _ => {}
-                },
-                Err(e) => return fail(format!("cannot read the state of {}: {}", handle.name, e.0)),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        };
-        let err = fs::read_to_string(log).unwrap_or_default();
-        RunOut { rc, out: String::new(), err }
+        let started = std::time::Instant::now();
+        await_detached(&units, &handle, log, &|| started.elapsed().as_secs(), &std::thread::sleep)
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
         let units =
@@ -1894,6 +1931,13 @@ impl Forge for RealForge {
         )))
         .ok()
     }
+    fn variable_set(&self, forge: &Path, repo: &Path, name: &str, value: &str) -> Result<(), String> {
+        let r = forge_call(forge, "variable-set", repo, &[name], Some(value.as_bytes()));
+        if r.ok() {
+            return Ok(());
+        }
+        Err(forge_refusal(&r, true))
+    }
     fn pr_state(&self, forge: &Path, repo: &Path, pr: &str) -> Option<String> {
         forge_call(forge, "pr-state", repo, &[pr], None)
             .stdout()
@@ -1949,12 +1993,13 @@ impl Forge for RealForge {
         )))
         .ok()
     }
-    fn workflow_rerun(&self, forge: &Path, repo: &Path, run: &str) -> Rerun {
+    fn workflow_rerun(&self, forge: &Path, repo: &Path, run: &str, flip: bool) -> Rerun {
+        let args: &[&str] = if flip { &[run, "--flip"] } else { &[run] };
         rerun_of(said(&forge_call(
             forge,
             "workflow-rerun",
             repo,
-            &[run],
+            args,
             None,
         )))
     }
@@ -2795,6 +2840,15 @@ pub fn utc_stamp(t: u64) -> String {
 pub struct SysEnv;
 
 impl Env for SysEnv {
+    fn release_manifest(&self) -> Result<ReleaseManifest, String> {
+        let root = spira_config::release_env::release_root_for_process()?;
+        let field = |f: &str| {
+            spira_config::resolve::read_manifest_field(&root, f)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("{}/MANIFEST has no `{f}`", root.display()))
+        };
+        Ok(ReleaseManifest { commit: field("commit")?, repo: field("repo")? })
+    }
     fn var(&self, k: &str) -> Option<String> {
         std::env::var(k).ok()
     }
@@ -2912,9 +2966,8 @@ mod tests {
         crate_tree(&wt, "pub fn f() { let _ = 1; }\n");
         let held = RealScripts { home: home.clone() }.build_release(&wt, "hand-1", "spira").expect("builds");
         let lines: Vec<String> = fs::read_to_string(&log).unwrap().lines().map(String::from).collect();
-        let clean = lines.iter().position(|l| l == "clean -p crate-a").unwrap_or_else(|| panic!("no clean of crate-a: {lines:?}"));
-        let build = lines.iter().position(|l| l.starts_with("build -q --profile release")).expect("built");
-        assert!(clean < build, "clean runs before the build: {lines:?}");
+        assert!(!lines.iter().any(|l| l.starts_with("clean -p")), "a changed crate loses its fingerprints, not its outputs: no cargo clean: {lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("build -q --profile release")), "built: {lines:?}");
         assert!(wt.join("target/release").is_symlink(), "the release symlink is made");
         drop(held);
         fs::write(d.path().join("bin/fail"), "").unwrap();
@@ -2923,6 +2976,9 @@ mod tests {
         fs::remove_file(d.path().join("bin/fail")).unwrap();
         fs::write(d.path().join("bin/failclean"), "").unwrap();
         fs::write(wt.join("a/src/lib.rs"), "pub fn f() { let _ = 2; }\n").unwrap();
+        // A cargo config change is what still runs cargo clean, so it is what can fail.
+        fs::create_dir_all(wt.join(".cargo")).unwrap();
+        fs::write(wt.join(".cargo/config.toml"), "# changed\n").unwrap();
         let builds = fs::read_to_string(&log).unwrap().matches("build -q").count();
         let err = RealScripts { home }.build_release(&wt, "hand-3", "spira").expect_err("a failing clean fails");
         assert!(err.contains("selective clean") && err.contains("emptied"), "{err}");
@@ -2947,6 +3003,34 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(waiting(), 0);
+    }
+
+    #[test_id(t7r78p6)]
+    // Spawns the real clean script and a stub cargo: build_release is their order, and has no seam.
+    #[test]
+    fn a_successful_release_build_records_its_seconds_and_a_failed_one_records_none() {
+        let (d, env, base, _log, home) = release_world("rbuild-timed", "d=\"$(dirname \"$0\")\"; [ ! -e \"$d/fail\" ] || [ \"$1\" != build ] || exit 3\n");
+        let _env = with_env(&env);
+        let wt = d.path().join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        crate_tree(&wt, "pub fn f() {}\n");
+        // All read fresh, the lease's release included, so this test pins no config for the others.
+        spira_config::process::with_fresh(|| {
+            let held = RealScripts { home: home.clone() }.build_release(&wt, "hand-1", "spira").expect("builds");
+            let slot = base.join("spira/1");
+            assert!(slot.join("release/.lease-first-build-secs").is_file(), "the build's seconds are recorded");
+            let of_held = held.downcast_ref::<HeldBuild>().and_then(|h| h.0.as_ref()).map(|(l, _)| l.report("hand-1").first_build_secs);
+            assert!(matches!(of_held, Some(Some(_))), "{of_held:?}");
+            drop(held);
+            fs::write(d.path().join("bin/fail"), "").unwrap();
+            fs::remove_file(wt.join("target/release")).unwrap();
+            RealScripts { home: home.clone() }.build_release(&wt, "hand-2", "spira").expect_err("a failing build fails");
+            // The failed lease is gone; these two files are all its report could have read.
+            for profile in ["debug", "release"] {
+                assert!(!slot.join(profile).join(".lease-first-build-secs").exists(), "a failed build records nothing in {profile}/");
+            }
+        })
+        .unwrap();
     }
 
     #[test_id(ten83xd)]
@@ -3052,6 +3136,48 @@ mod tests {
         assert_eq!(of_pre["commits"], serde_json::json!([prereq]));
         assert!(sent[..verb_at("cut")].iter().filter(|a| a[0] == "git-fact").count() == 2, "the ranges go before the cut: {sent:?}");
         assert!(sent[..verb_at("stage")].iter().filter(|a| a[0] == "git-fact").count() == 4, "and before the stage: {sent:?}");
+    }
+
+    #[test_id(tpygliw)]
+    #[test]
+    fn the_checked_reads_tell_a_git_that_cannot_say_from_a_no() {
+        let dir = testkit::TempDir::new("queue-checked-reads");
+        let repo = dir.path();
+        testkit::git(repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("held"), "x\n").unwrap();
+        testkit::git(repo, &["add", "held"]);
+        testkit::git(repo, &["commit", "-q", "-m", "base"]);
+        let base = testkit::git(repo, &["rev-parse", "HEAD"]);
+        testkit::git(repo, &["commit", "-q", "--allow-empty", "-m", "next"]);
+        let next = testkit::git(repo, &["rev-parse", "HEAD"]);
+        let git = RealGit;
+        let missing = "0".repeat(40);
+        assert_eq!(git.read_at(repo, &base, "absent"), Ok(None));
+        assert_eq!(git.read_at(repo, &base, "held"), Ok(Some("x\n".into())));
+        assert!(git.read_at(repo, &missing, "held").is_err());
+        assert_eq!(git.ancestry(repo, &base, &next), Ok(true));
+        assert_eq!(git.ancestry(repo, &next, &base), Ok(false));
+        assert!(git.ancestry(repo, &missing, &base).is_err());
+        assert_eq!(git.fork_point(repo, &base, &next), Ok(base.clone()));
+        assert!(git.fork_point(repo, &missing, &base).is_err());
+    }
+
+    #[test_id(thmcx0z)]
+    #[test]
+    fn a_grep_under_github_tells_a_match_from_no_match_from_a_git_that_cannot_say() {
+        let dir = testkit::TempDir::new("queue-grep-files");
+        let repo = dir.path();
+        testkit::git(repo, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+        std::fs::write(repo.join(".github/workflows/ci.yml"), "v: ${{ vars.WANTED }}\n").unwrap();
+        std::fs::write(repo.join("README"), "vars.ELSEWHERE\n").unwrap();
+        testkit::git(repo, &["add", "."]);
+        testkit::git(repo, &["commit", "-q", "-m", "base"]);
+        let base = testkit::git(repo, &["rev-parse", "HEAD"]);
+        let git = RealGit;
+        assert_eq!(git.grep_files(repo, &base, "vars.WANTED", ".github/**"), Ok(vec![".github/workflows/ci.yml".to_string()]));
+        assert_eq!(git.grep_files(repo, &base, "vars.ELSEWHERE", ".github/**"), Ok(vec![]));
+        assert!(git.grep_files(repo, &"0".repeat(40), "vars.WANTED", ".github/**").is_err());
     }
 
     #[test_id(tu0q60g)]
@@ -3194,6 +3320,181 @@ mod tests {
     // format_batch/base_conflict/pf_gate used to source batch.sh (deleted); these run the
     // inlined bodies against a real git repo and real bash, not the FLib fakes ops.rs tests
     // use elsewhere — parity proof that the inlining kept batch.sh's own behaviour.
+
+    fn unit_facts(state: runtime::units::UnitState, exit: Option<runtime::units::Exit>) -> runtime::units::UnitFacts {
+        runtime::units::UnitFacts { state, exit, ..runtime::units::UnitFacts::absent() }
+    }
+
+    /// A [`ScriptedUnits`] whose reads fail where `fails` says so, by read number. Each other
+    /// read answers the next of `polls` (the last repeats), writing the log when a poll says
+    /// it has text, or with no polls what the scripted manager itself says.
+    struct FlakyUnits {
+        scripted: runtime::units::ScriptedUnits,
+        fails: fn(u32) -> bool,
+        answered: std::sync::atomic::AtomicUsize,
+        polls: Vec<(runtime::units::UnitFacts, bool)>,
+        log: PathBuf,
+        reads: std::sync::atomic::AtomicU32,
+        collected: std::sync::atomic::AtomicBool,
+    }
+
+    impl FlakyUnits {
+        fn new(log: &Path, fails: fn(u32) -> bool, polls: &[(runtime::units::UnitFacts, bool)]) -> FlakyUnits {
+            FlakyUnits {
+                scripted: runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::VirtualClock::new(0))),
+                fails,
+                answered: Default::default(),
+                polls: polls.to_vec(),
+                log: log.to_path_buf(),
+                reads: Default::default(),
+                collected: Default::default(),
+            }
+        }
+        fn reads(&self) -> u32 {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl runtime::units::Units for FlakyUnits {
+        fn start(&self, spec: &runtime::units::UnitSpec) -> runtime::Result<runtime::units::UnitHandle> {
+            self.scripted.start(spec)
+        }
+        fn stop(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
+            self.scripted.stop(h)
+        }
+        fn restart(&self, h: &runtime::units::UnitHandle) -> runtime::Result<()> {
+            self.scripted.restart(h)
+        }
+        fn facts(&self, h: &runtime::units::UnitHandle) -> runtime::Result<runtime::units::UnitFacts> {
+            let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(read < 1000, "the waiter never ended");
+            if (self.fails)(read) {
+                return Err(runtime::RuntimeError::refused("systemd: LoadUnit: no reply within 5s"));
+            }
+            let Some(last) = self.polls.len().checked_sub(1) else {
+                return self.scripted.facts(h);
+            };
+            let answered = self.answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (facts, has_text) = &self.polls[answered.min(last)];
+            if *has_text {
+                fs::write(&self.log, "release: said\n").unwrap();
+            }
+            Ok(facts.clone())
+        }
+        fn reset_failed(&self, _h: &runtime::units::UnitHandle) -> runtime::Result<()> {
+            self.collected.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// Drive the waiter over `units`, one second per pause.
+    fn await_on(units: &FlakyUnits, handle: &runtime::units::UnitHandle) -> (Detached, u64) {
+        let secs = std::cell::Cell::new(0);
+        let end = await_detached(units, handle, &units.log, &|| secs.get(), &|_| secs.set(secs.get() + 1));
+        (end, secs.get())
+    }
+
+    /// The waiter over `polls`: its end, the seconds it paused, and whether it collected the unit.
+    fn waited_on(polls: &[(runtime::units::UnitFacts, bool)]) -> (Detached, u64, bool) {
+        let d = testkit::TempDir::new("real-await-detached");
+        let units = FlakyUnits::new(&d.join("act.log"), |_| false, polls);
+        let (end, secs) = await_on(&units, &runtime::units::UnitHandle::named("u.service"));
+        let end = match end {
+            Detached::Ended(mut r) => {
+                r.err = r.err.replace(&d.path().display().to_string(), "<dir>");
+                Detached::Ended(r)
+            }
+            unread => unread,
+        };
+        (end, secs, units.collected.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn ended(rc: i32, err: &str) -> Detached {
+        Detached::Ended(RunOut { rc, out: String::new(), err: err.into() })
+    }
+
+    #[test_id(tawx6tg)]
+    #[test]
+    fn a_unit_whose_start_job_has_not_run_is_waited_on_until_it_runs_and_is_collected() {
+        use runtime::units::UnitState::*;
+        let queued = unit_facts(Inactive, None);
+        assert_eq!(detached_poll(&queued, false, false), DetachedPoll::Wait);
+        let (end, _, collected) = waited_on(&[(queued, false), (unit_facts(Active, None), false), (unit_facts(Absent, None), true)]);
+        assert_eq!((end, collected), (ended(0, "release: said\n"), false));
+    }
+
+    #[test_id(tcphvkn)]
+    #[test]
+    fn a_units_own_exit_ends_the_wait_and_a_failed_ones_log_reaches_the_fault_reason() {
+        use runtime::units::{Exit, UnitState::*};
+        let failed = unit_facts(Failed, Some(Exit::Code(1)));
+        assert_eq!(detached_poll(&failed, false, true), DetachedPoll::Ended(1));
+        assert_eq!(detached_poll(&unit_facts(Inactive, Some(Exit::Code(0))), false, true), DetachedPoll::Ended(0));
+        assert_eq!(detached_poll(&unit_facts(Failed, Some(Exit::Signal(9))), true, true), DetachedPoll::Ended(1));
+        assert_eq!(detached_poll(&unit_facts(Inactive, None), true, true), DetachedPoll::Ended(1));
+        let (end, _, collected) = waited_on(&[(failed, true)]);
+        assert_eq!((end, collected), (ended(1, "release: said\n"), true));
+        let reason = crate::ops::deploy::step_failure("activate", 1, "release: restarting x.service\nx.service: restart failed: boom\n");
+        assert!(reason.contains("x.service: restart failed: boom"), "{reason}");
+    }
+
+    #[test_id(ter0ip1)]
+    #[test]
+    fn a_unit_that_leaves_no_trace_or_never_starts_is_refused_by_name() {
+        use runtime::units::UnitState::*;
+        let gone = unit_facts(Absent, None);
+        assert!(matches!(detached_poll(&gone, true, false), DetachedPoll::Lost(_)));
+        assert_eq!(waited_on(&[(gone, false)]).0, ended(127, "u.service ended without a trace in <dir>/act.log"));
+        let (end, secs, _) = waited_on(&[(unit_facts(Inactive, None), false)]);
+        assert_eq!(end, ended(127, &format!("u.service never started within {DETACHED_START_WAIT_SECS}s")));
+        assert_eq!(secs, DETACHED_START_WAIT_SECS);
+    }
+
+    #[test_id(tjubcg1)]
+    #[test]
+    fn the_start_bound_does_not_cut_off_a_unit_that_has_been_seen_to_run() {
+        use runtime::units::UnitState::*;
+        let mut polls = vec![(unit_facts(Active, None), true); 2 * DETACHED_START_WAIT_SECS as usize];
+        polls.push((unit_facts(Absent, None), true));
+        assert_eq!(waited_on(&polls).0, ended(0, "release: said\n"));
+    }
+
+    #[test_id(tgg1vm2)]
+    #[test]
+    fn a_few_failed_reads_of_a_unit_are_retried_until_its_own_end_is_read() {
+        let d = testkit::TempDir::new("real-await-flaky");
+        let log = d.join("act.log");
+        let units = FlakyUnits::new(&log, |read| read < 3, &[]);
+        units.scripted.script("release-activate", 0, runtime::units::Exit::Code(0));
+        let spec = runtime::units::UnitSpec { task: "release-activate".into(), key: "abc".into(), argv: vec!["release".into()], env: Vec::new(), cwd: None };
+        let handle = runtime::units::Units::start(&units, &spec).unwrap();
+        fs::write(&log, "release: abc active\n").unwrap();
+        assert_eq!(await_on(&units, &handle).0, ended(0, "release: abc active\n"));
+    }
+
+    #[test_id(tl1cpf9)]
+    #[test]
+    fn a_unit_whose_state_never_reads_is_given_up_as_unread_after_the_bounded_retries() {
+        let d = testkit::TempDir::new("real-await-unread");
+        let units = FlakyUnits::new(&d.join("act.log"), |_| true, &[]);
+        let (end, _) = await_on(&units, &runtime::units::UnitHandle::named("u.service"));
+        let Detached::Unread(why) = end else { panic!("{end:?}") };
+        assert_eq!(units.reads(), DETACHED_READ_RETRIES);
+        assert_eq!(why, format!("cannot read the state of u.service: systemd: LoadUnit: no reply within 5s, {DETACHED_READ_RETRIES} reads in a row"));
+    }
+
+    #[test_id(ta9m43w)]
+    #[test]
+    fn a_read_that_succeeds_starts_the_count_of_failed_reads_again() {
+        use runtime::units::UnitState::*;
+        let d = testkit::TempDir::new("real-await-reset");
+        // Three runs of one fewer than the bound, a good read after each.
+        let alive = (unit_facts(Active, None), false);
+        let polls = [alive.clone(), alive.clone(), alive, (unit_facts(Absent, None), true)];
+        let fails = |read| read < 3 * DETACHED_READ_RETRIES && (read + 1) % DETACHED_READ_RETRIES != 0;
+        let units = FlakyUnits::new(&d.join("act.log"), fails, &polls);
+        assert_eq!(await_on(&units, &runtime::units::UnitHandle::named("u.service")).0, ended(0, "release: said\n"));
+    }
 }
 
 #[cfg(test)]
@@ -3246,6 +3547,87 @@ mod vtime_tests {
         assert_eq!(RealGit.branches(d.path(), "refs/heads/spira/"), want);
         fs::write(g.join("refs/heads/spira/sp-loose"), format!("{}\n", sha('6'))).unwrap();
         assert_eq!(RealGit.branches(d.path(), "refs/heads/spira/")[1].1, sha('6'), "nothing is cached between reads");
+    }
+}
+
+/// How long a started unit may go without being seen to run.
+const DETACHED_START_WAIT_SECS: u64 = 60;
+
+#[derive(Debug, PartialEq, Eq)]
+enum DetachedPoll {
+    Wait,
+    Ended(i32),
+    Lost(String),
+}
+
+/// `ran` is whether an earlier poll saw the unit live or exited. Until then, `inactive` with no
+/// exit is a start job that has not been dispatched, not an end.
+fn detached_poll(f: &runtime::units::UnitFacts, ran: bool, log_has_text: bool) -> DetachedPoll {
+    use runtime::units::{Exit, UnitState};
+    match f.state {
+        UnitState::Absent if log_has_text => DetachedPoll::Ended(0),
+        UnitState::Absent => DetachedPoll::Lost("ended without a trace".into()),
+        UnitState::Failed | UnitState::Inactive => match f.exit {
+            Some(Exit::Code(c)) => DetachedPoll::Ended(c),
+            Some(_) => DetachedPoll::Ended(1),
+            None if ran => DetachedPoll::Ended(1),
+            None => DetachedPoll::Wait,
+        },
+        UnitState::Activating | UnitState::Active | UnitState::Deactivating => DetachedPoll::Wait,
+    }
+}
+
+/// Consecutive failed reads of a detached unit's state before it is given up as unread.
+const DETACHED_READ_RETRIES: u32 = 24;
+
+/// Between two reads of a detached unit's state.
+const DETACHED_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn cannot_run(why: String) -> RunOut {
+    RunOut { rc: 127, out: String::new(), err: why }
+}
+
+/// Poll the unit until its own end, collecting it if the manager still holds it. A failed read
+/// says nothing about the unit, which may still be switching, so it is read again.
+fn await_detached(
+    units: &dyn runtime::units::Units,
+    handle: &runtime::units::UnitHandle,
+    log: &Path,
+    waited_secs: &dyn Fn() -> u64,
+    sleep: &dyn Fn(std::time::Duration),
+) -> Detached {
+    use runtime::units::UnitState;
+    let unit = &handle.name;
+    let mut ran = false;
+    let mut unread = 0;
+    loop {
+        let f = match units.facts(handle) {
+            Ok(f) => f,
+            Err(e) => {
+                unread += 1;
+                if unread >= DETACHED_READ_RETRIES {
+                    return Detached::Unread(format!("cannot read the state of {unit}: {}, {unread} reads in a row", e.0));
+                }
+                sleep(DETACHED_POLL);
+                continue;
+            }
+        };
+        unread = 0;
+        ran |= f.exit.is_some() || matches!(f.state, UnitState::Activating | UnitState::Active | UnitState::Deactivating);
+        match detached_poll(&f, ran, fs::metadata(log).is_ok_and(|m| m.len() > 0)) {
+            DetachedPoll::Wait if !ran && waited_secs() >= DETACHED_START_WAIT_SECS => {
+                return Detached::Ended(cannot_run(format!("{unit} never started within {DETACHED_START_WAIT_SECS}s")));
+            }
+            DetachedPoll::Wait => sleep(DETACHED_POLL),
+            DetachedPoll::Ended(rc) => {
+                if f.state != UnitState::Absent {
+                    let _ = units.reset_failed(handle);
+                }
+                let err = fs::read_to_string(log).unwrap_or_default();
+                return Detached::Ended(RunOut { rc, out: String::new(), err });
+            }
+            DetachedPoll::Lost(why) => return Detached::Ended(cannot_run(format!("{unit} {why} in {}", log.display()))),
+        }
     }
 }
 

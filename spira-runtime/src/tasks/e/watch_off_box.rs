@@ -26,9 +26,11 @@
 //!   never red; neither is no destination. A failed or timed-out observe makes and clears no RED:
 //!   a standing RED stays; blind for longer than `SPIRA_LC_SHIP_MAX_AGE_SECS` it says `CANNOT TELL:`
 //!   once, and the next answer says `CLEAR:` for the blindness and decides the rest afresh.
-//! - **Act:** each crossing is one `inbox.append`, `RED: ...`, `CANNOT TELL: ...` or `CLEAR: ...`,
+//! - **Act:** each standing RED or CANNOT TELL is held on `watch/off-box/all` until it clears,
 //!   keyed by the crossing's time. The RED line carries the wait, the newest uploaded revision,
 //!   when it left the box, and the last upload's own error.
+//! - **Topic:** a condition, retained on `watch/off-box/all` while any RED or CANNOT TELL stands;
+//!   a CLEAR ends it.
 
 use std::path::Path;
 
@@ -40,21 +42,21 @@ use state_store_sqlite::durability::ship;
 
 use crate::tasks::c::lc_ship::{LastDrain, LAST_DRAIN, PUT_DEADLINE};
 use crate::tasks::d::pattern;
-use crate::watchers::{answers_observe, carried, iso8601, INBOX_APPEND};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::{answers_observe, carried, iso8601, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.off_box";
 pub const STREAM: &str = "watch.off_box";
 pub const TICK: EventKindTag = "watch.off_box.tick";
 pub const STATE: EventKindTag = "watch.off_box.state";
 pub const OBSERVE: &str = "watch.off_box.observe";
-pub const EFFECTS: &[&str] = &[OBSERVE, INBOX_APPEND];
+pub const EFFECTS: &[&str] = &[OBSERVE, WATCH_PUBLISH];
 pub const URL_KEY: &str = "SPIRA_LC_BACKUP_URL";
 pub const DIR_KEY: &str = "SPIRA_LC_SHIP_DIR";
-pub const KEYS: &[&str] = &[URL_KEY, DIR_KEY, "SPIRA_LC_SHIP_MAX_AGE_SECS", "SPIRA_LC_SHIP_SNAPSHOT_SECS", "SPIRA_LC_SHIP_SECS", "SPIRA_CONCIERGE_INBOX", "SPIRA_RUN"];
-pub const INBOX_TAG: &str = "off-box";
+pub const KEYS: &[&str] = &[URL_KEY, DIR_KEY, "SPIRA_LC_SHIP_MAX_AGE_SECS", "SPIRA_LC_SHIP_SNAPSHOT_SECS", "SPIRA_LC_SHIP_SECS", "SPIRA_RUN"];
+pub const ROW: &str = "off-box";
 pub const CADENCE_MS: u64 = 15_000;
 const OBSERVE_DEADLINE_MS: u64 = 10_000;
-const INBOX_DEADLINE_MS: u64 = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -100,6 +102,7 @@ pub struct Carry {
     pub red: bool,
     pub snapshot_red: bool,
     pub blind_red: bool,
+    pub watch: Watched,
 }
 
 fn mtime_ms(path: &Path) -> Result<u64, String> {
@@ -145,21 +148,16 @@ fn short(why: &str) -> String {
     why.chars().take(200).collect()
 }
 
-/// The crossings `seen` makes against `carry` at `now_ms`, as the carry that records them and one
-/// inbox line each.
-pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
+/// The REDs `seen` opens against `carry` at `now_ms`, as the carry that records them and each
+/// one's topic id with the line it opened with.
+pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: &Config) -> (Carry, Vec<(&'static str, String)>) {
     let mut next = carry.clone();
-    let mut acts = vec![];
-    let say = |acts: &mut Vec<EffectSpec>, key: &str, line: String| acts.push(EffectSpec::keyed(INBOX_APPEND, format!("{NAME}/{key}{now_ms}"), pattern::inbox_line(now_ms, INBOX_TAG, &line), INBOX_DEADLINE_MS));
-    let snapshot_clear = "CLEAR: no staged control-store snapshot is past its bound";
+    let mut opened = vec![];
     // `None`: the observe could not answer, so the standing RED is neither made nor cleared.
-    let verdict: Option<(Option<String>, String)> = match seen {
+    let verdict: Option<Option<String>> = match seen {
         Ok(Snapshot::NoDestination) => {
-            if carry.snapshot_red {
-                say(&mut acts, "snapshot/", snapshot_clear.into());
-            }
             next = Carry::default();
-            Some((None, "no destination is configured".to_string()))
+            Some(None)
         }
         Ok(Snapshot::Seen { head, shipped, shipped_at_ms, last_error, oldest_snapshot_ms }) => {
             next.blind_since_ms = None;
@@ -170,10 +168,8 @@ pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: 
             }
             let snapshot_bound = cfg.snapshot_s.saturating_mul(1_000);
             let stale = oldest_snapshot_ms.filter(|at| now_ms.saturating_sub(*at) > snapshot_bound);
-            match (stale, carry.snapshot_red) {
-                (Some(at), false) => say(&mut acts, "snapshot/", format!("RED: the oldest staged control-store snapshot has waited {}s without upload, past {}s", secs(now_ms.saturating_sub(at)), cfg.snapshot_s)),
-                (None, true) => say(&mut acts, "snapshot/", snapshot_clear.into()),
-                _ => {}
+            if let (Some(at), false) = (stale, carry.snapshot_red) {
+                opened.push(("snapshot", format!("RED: the oldest staged control-store snapshot has waited {}s without upload, past {}s", secs(now_ms.saturating_sub(at)), cfg.snapshot_s)));
             }
             next.snapshot_red = stale.is_some();
             let limit_s = if last_error.is_some() { cfg.max_age_s } else { cfg.cycle_s };
@@ -183,32 +179,41 @@ pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: 
                 let why = last_error.as_deref().map_or("none".to_string(), short);
                 format!("RED: control-store revisions up to {head} have waited {wait}s without upload, past {limit_s}s; the newest uploaded revision is {shipped}, which left the box at {left}; the last upload's error: {why}")
             });
-            Some((red, format!("the newest uploaded revision is {shipped}")))
+            Some(red)
         }
         Err(e) => {
             let since = *next.blind_since_ms.get_or_insert(now_ms);
             let blind = now_ms.saturating_sub(since);
             if blind > cfg.max_age_s.saturating_mul(1_000) && !carry.blind_red {
                 let standing = if carry.red { "; the RED already open stands" } else { "" };
-                say(&mut acts, "blind/", format!("CANNOT TELL: the off-box copy cannot be measured, for {}s, past {}s: {}{standing}", secs(blind), cfg.max_age_s, short(e)));
+                opened.push(("blind", format!("CANNOT TELL: the off-box copy cannot be measured, for {}s, past {}s: {}{standing}", secs(blind), cfg.max_age_s, short(e))));
                 next.blind_red = true;
             }
             None
         }
     };
-    if let Some((red, current)) = verdict {
-        if carry.blind_red {
-            say(&mut acts, "blind/", "CLEAR: the off-box copy is measured again".into());
-            next.blind_red = false;
-        }
-        match (&red, carry.red) {
-            (Some(line), false) => say(&mut acts, "", line.clone()),
-            (None, true) => say(&mut acts, "", format!("CLEAR: the off-box copy is current again: {current}")),
-            _ => {}
+    if let Some(red) = verdict {
+        next.blind_red = false;
+        if let (Some(line), false) = (&red, carry.red) {
+            opened.push(("red", line.clone()));
         }
         next.red = red.is_some();
     }
-    (next, acts)
+    (next, opened)
+}
+
+/// What the topic holds: each RED the carry stands in, with the line that opened it.
+fn standing(watch: &Watched, next: &Carry, opened: &[(&'static str, String)]) -> Vec<Standing> {
+    let reds = [
+        (next.red, "red", "RED: control-store revisions are waiting without upload"),
+        (next.snapshot_red, "snapshot", "RED: a staged control-store snapshot is waiting without upload"),
+        (next.blind_red, "blind", "CANNOT TELL: the off-box copy cannot be measured"),
+    ];
+    let held = reds.into_iter().filter(|(open, ..)| *open).map(|(_, id, unsaid)| {
+        // A RED opened before the topics were carried has no line to take.
+        watch.kept(id, "all", || opened.iter().find(|(o, _)| *o == id).map_or_else(|| unsaid.to_string(), |(_, line)| line.clone()))
+    });
+    held.collect()
 }
 
 pub struct WatchOffBox {
@@ -233,7 +238,7 @@ impl WatchOffBox {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("waiting"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("snapshot_red"), runtime::rows::Part::Field("blind_red")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("waiting"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("snapshot_red"), runtime::rows::Part::Field("blind_red"), runtime::rows::Part::Field("watch")];
 
 impl Handler for WatchOffBox {
     fn interests(&self) -> &[EventKindTag] {
@@ -245,7 +250,10 @@ impl Handler for WatchOffBox {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return pattern::tick(ev, OBSERVE, carried::<Carry>(view, &ev.stream, STATE).watch.input(ROW), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+        }
+        if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
+            return vec![Command::Effect(again)];
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
@@ -263,7 +271,40 @@ impl Handler for WatchOffBox {
             _ => Err("the observe timed out".to_string()),
         };
         let carry = carried::<Carry>(view, &ev.stream, STATE);
-        let (next, acts) = decide(&carry, &seen, ev.at, cfg);
+        let (mut next, opened) = decide(&carry, &seen, ev.at, cfg);
+        // `decide` starts afresh with no destination; the topics are still to be cleared.
+        next.watch = carry.watch.clone();
+        let held = standing(&carry.watch, &next, &opened);
+        let acts = next.watch.pass(ROW, held, ev.at).into_iter().collect();
         pattern::commands(STATE, &carry, &next, acts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(twg0irq)]
+    #[test]
+    fn a_stale_snapshot_publishes_the_condition_on_its_topic() {
+        let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 10, cycle_s: 60 });
+        let snap = Snapshot::Seen { head: 1, shipped: 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
+        let world = serde_json::to_string(&snap).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        rig.clock.advance_to(100_000);
+        let (_, stream, kind) = WatchOffBox::boot();
+        rig.tick(stream, kind).unwrap();
+        let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{ROW}"), vec!["all"]));
+        assert!(change.set["all"].text.starts_with("RED: the oldest staged control-store snapshot"), "{change:?}");
+        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
+    }
+
+    #[test_id(tme90g8)]
+    #[test]
+    fn a_red_paged_before_the_topics_is_still_published() {
+        let next = Carry { red: true, ..Carry::default() };
+        let held = standing(&Watched::default(), &next, &[]);
+        assert_eq!(held.iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["RED: control-store revisions are waiting without upload"]);
     }
 }

@@ -42,7 +42,6 @@ fn main() {
         "label" => cmd_label(&home, &rest),
         "drop" => cmd_drop(&rest),
         "contract" => cmd_contract(&home),
-        "ideas" => cmd_ideas(&rest),
         "lint" => cmd_lint(&home, &rest),
         "judge-create" => cmd_judge_create(&home, &rest),
         "event" => cmd_event(&rest),
@@ -67,7 +66,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh ideas [--json]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -425,8 +424,12 @@ fn is_concierge() -> bool {
     env::var("SPIRA_CONCIERGE").as_deref() == Ok("1")
 }
 
-/// Refuses (exit 2) a Concierge body no Skuld request holds verbatim; `Ok` carries the request id.
-fn skuld_gate(op: &str, title: &str, body: &str, drafted_by: Option<&str>) -> Result<String, i32> {
+/// A request filed from a GitHub issue: its drafts carry the ref, so landing one closes the issue out.
+const GITHUB_REF_PREFIX: &str = "github:";
+
+/// Refuses (exit 2) a Concierge body no Skuld request holds verbatim; `Ok` carries the request id
+/// and its row.
+fn skuld_gate(op: &str, title: &str, body: &str, drafted_by: Option<&str>) -> Result<(String, bead::ShowRow), i32> {
     let refuse = |why: String| {
         spira_otel::oneshot::event("spira_skuld_refusals", 1, &[("op", op)]);
         eprintln!("bead: refusing: {why}");
@@ -440,7 +443,7 @@ fn skuld_gate(op: &str, title: &str, body: &str, drafted_by: Option<&str>) -> Re
         return refuse(format!("--drafted-by {id}: no such bead; get a draft or review: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <intent or draft>"));
     };
     match bead::skuld_drafted(title, body, &cfg_label("SPIRA_SKULD_LABEL"), id, &row.labels, &row.notes) {
-        Ok(()) => Ok(id.to_string()),
+        Ok(()) => Ok((id.to_string(), row)),
         Err(why) => refuse(why),
     }
 }
@@ -735,13 +738,15 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
 
     let parent_cmdline = std::fs::read(format!("{}/{}/cmdline", system_paths::PROC, std::os::unix::process::parent_id())).unwrap_or_default();
     let mut request_id: Option<String> = None;
+    let mut github_ref: Option<String> = None;
     if bead::skuld_fence_binds(is_concierge(), for_rune.as_deref().is_some_and(|r| requires_skuld(home, r)), &parent_cmdline) {
         let body = body_file.as_deref().map(|f| std::fs::read_to_string(f).unwrap_or_default()).unwrap_or_default();
-        let id = match skuld_gate("file", &title, &body, drafted_by.as_deref()) {
-            Ok(id) => id,
+        let (id, request) = match skuld_gate("file", &title, &body, drafted_by.as_deref()) {
+            Ok(drafted) => drafted,
             Err(rc) => return rc,
         };
         request_id = Some(id.clone());
+        github_ref = Some(request.external_ref).filter(|r| r.starts_with(GITHUB_REF_PREFIX));
         if let Some(why) = bead::depends_refusal(&body, &depends_on) {
             eprintln!("bead: refusing: {why}");
             return 2;
@@ -985,6 +990,10 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         bd_args.push(title);
         bd_args.push("-l".into());
         bd_args.push(labels);
+        if let Some(r) = github_ref {
+            bd_args.push("--external-ref".into());
+            bd_args.push(r);
+        }
         if let Some(p) = &priority {
             bd_args.push("-p".into());
             bd_args.push(p.clone());
@@ -1021,7 +1030,7 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
             return 2;
         }
         let scope_label = schema_name(home, "scope");
-        let insight_label = if kind == "insight" || kind == "idea" {
+        let insight_label = if kind == "insight" {
             Some(schema_name(home, &kind))
         } else {
             None
@@ -1611,44 +1620,6 @@ fn amend_enforce(aid: &str) -> i32 {
         eprintln!("bead: amend: slay --bead {id} failed ({slay}); the amendment is merged and marked enforced");
     }
     rc | slay
-}
-
-// =========================================================================================
-// ideas
-// =========================================================================================
-
-fn cmd_ideas(args: &[String]) -> i32 {
-    let json = match args {
-        [] => false,
-        [a] if a == "--json" => true,
-        _ => {
-            eprintln!("usage: bead.sh ideas [--json]");
-            return 2;
-        }
-    };
-    let label = bead::door::IDEA_LABEL;
-    let client = match spira_store::lc_call::LcClient::configured() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("bead: {e}");
-            return DOOR_UNREACHABLE;
-        }
-    };
-    let rows = match bead::door::ideas(&client, label) {
-        Ok(rows) => rows,
-        Err(code) => {
-            eprintln!("bead: ideas: content list exited {code}");
-            return 1;
-        }
-    };
-    if json {
-        println!("{}", serde_json::Value::Array(rows.iter().map(|r| serde_json::json!({"id": r.id, "title": r.title, "created_at": r.created_at})).collect()));
-    } else {
-        for r in &rows {
-            println!("{}\t{}", r.id, r.title);
-        }
-    }
-    0
 }
 
 // =========================================================================================
@@ -2553,17 +2524,36 @@ mod tests {
     }
 
     fn file_through_the_command(dir: &std::path::Path, extra: &[&str]) -> i32 {
+        file_as(dir, None, extra)
+    }
+
+    fn file_as(dir: &std::path::Path, concierge: Option<&str>, extra: &[&str]) -> i32 {
         let map = dir.join("fixture.repos");
         std::fs::write(&map, format!("home|{}|push\n", dir.join("home").display())).unwrap();
         let toml = spira_config::process::fixture_toml(dir, &[("SPIRA_REPO_MAP", &map.to_string_lossy()), ("SPIRA_HOME_REPO", "home")]);
         let spira_home = testkit::manifest_dir().join("../spira").to_string_lossy().into_owned();
-        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml.to_string_lossy())), ("SPIRA_HOME", Some(&spira_home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("SPIRA_REPO", None), ("SPIRA_REPO_DERIVED", None), ("SPIRA_CONCIERGE", None), ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes")))]);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml.to_string_lossy())), ("SPIRA_HOME", Some(&spira_home)), ("SPIRA_RELEASE", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("SPIRA_REPO", None), ("SPIRA_REPO_DERIVED", None), ("SPIRA_CONCIERGE", concierge), ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes")))]);
         let body = dir.join("body.md");
         std::fs::write(&body, "## Build\nthe thing").unwrap();
         TEST_SCHEMA_TYPE.with(|t| t.set(Some("task")));
         let mut args = argv(&["T", "--for", "builder", "--repo", "home", "--body-file", &body.to_string_lossy()]);
         args.extend(argv(extra));
         spira_config::process::with_fresh(|| cmd_file(&spira_home, &args)).expect("the fixture resolves")
+    }
+
+    #[test_id(tt60o34)]
+    #[test]
+    fn a_drafted_filing_carries_its_requests_github_ref_and_no_other_ref() {
+        for (held, carried) in [(r#""external_ref":"github:o/r#7","#, Some("github:o/r#7")), ("", None), (r#""external_ref":"github-untrusted:o/r#7","#, None)] {
+            let dir = testkit::TempDir::new("bead-file-drafted-ref");
+            let request: &'static str = Box::leak(format!(r####"[{{"id":"sp-req",{held}"labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}}]"####).into_boxed_str());
+            let d = install(vec![("content show sp-req", 0, request), ("content create", 0, "sp-new\n")]);
+            assert_eq!(file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]), 0, "{held}");
+            let sent = sent(&d);
+            let create = sent.iter().find(|a| a[1] == "create").unwrap_or_else(|| panic!("{sent:?}"));
+            let flag = create.iter().position(|a| a == "--external-ref").map(|i| create[i + 1].as_str());
+            assert_eq!(flag, carried, "{held}: {create:?}");
+        }
     }
 
     #[test_id(t8xk4h4)]

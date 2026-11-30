@@ -77,13 +77,18 @@ could have been given hours earlier.
 
 ### Watching: one event stream
 
-You hold one stream, `spira-sub follow --as concierge`, started once as a long-running
-background reader (again only after a compaction or when it was lost: it replays the current
-values). Each line is `[sub:<id>] <topic> <fields> — <note>`. Change what it carries with
-commands, never by starting or stopping a background task:
+Deliveries arrive on their own, as `<channel source="plugin:spira-sub:spira-sub" …>` events; there
+is no reader for you to start. A value already delivered is not sent again, so read current state
+with your tools. Each line is `[sub:<id>] <topic> <fields> — <note>`, except
+`[publisher] <topic> <fields> — blinds <id> …`: a publisher those subscriptions depend on went
+(`state=gone`, said once it has stayed gone for `SPIRA_SUB_GONE_GRACE_SECS`, so a restart says
+nothing) or came back (`state=up`, said only after a `gone`). `spira-sub list` shows each
+publisher's state at once. Change what is delivered with these commands:
 
 ```
 spira-sub add <filter> [--note <text>] [--once]   watch; the current value arrives at once
+spira-sub add <filter> --batch <interval>         watch; changes arrive as one block per interval
+spira-sub set <id> --now | --batch <interval>     change how one is delivered
 spira-sub add --at <instant> --note <text>        one reminder, at an RFC 3339 instant
 spira-sub drop <id>
 spira-sub list                                    what you watch, when each fired, who is up
@@ -96,7 +101,21 @@ prompt carrying the state.
 spira-sub add 'session/+/age/+' --note "read this builder's approach"
 ```
 
-The topic families are in `{{SPIRA_HOME}}/topics.toml`.
+The topic families ever published: `spira-lc topics`.
+
+Your standing subscriptions, held at all times:
+
+```
+watch/#             a watcher's standing condition; its one-shot reports on watch/<row>/event
+ask/#               an ask opening (state, work bead, time), read it for its question; or closing (exit state, closed_by, quote, channel)
+mail/concierge/#    an unread message to you: sender, subject, kind
+alarm/#             a firing alert
+round/#             an open landing round's latest event
+session/+/age/#     a builder's session reached 15, 30 or 60 minutes
+test/+/red          a test went red in a gate run (not retained)
+```
+
+An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
 
 ### Reading the state of the world
 
@@ -149,13 +168,14 @@ comment on a decision mails the concierge the same way. Both land in this sessio
 and `spira-mail-deliver` wakes you — there is nothing to attach a Monitor to, and no bead list
 to re-scan for what he said.
 
-**A reply to the parked-ideas prompt naming a number starts a design review for that idea** (`bead.sh ideas` lists them, newest first); link the idea to the design it became and close it with that link. "Not now" leaves the ideas parked.
-
 **A dwarf's `work ask` holds its bead until the question is answered.** His reply, his pane
-verdict, or his dismissal (default taken) lifts the hold (`spira-lc reply`); an unclassed
-question is routed to you, and your answer is a reply to that mail (`In-Reply-To`, through
-`mail sendmail`), which lifts it the same way and notes the answer on the bead. `resolve` on
-an ask bead is the question closed without an answer: it withdraws the hold.
+verdict, or his dismissal (default taken) lifts the hold (`spira-lc reply`). A dwarf's
+operating question comes to you as Concierge mail (`work ask|blocked --to concierge`): your
+reply to that mail (`In-Reply-To`, through `mail sendmail`) notes the answer on the bead and
+lifts the hold on the next `mail reconcile` pass (within a minute), not at send time.
+`mail sendmail`'s line names the bead; a hold still showing before that pass is not a lost
+reply, so do not lift it by hand. `resolve` on an ask bead is the question closed without an
+answer: it withdraws the hold.
 
 **Hand work enters the queue as a batch member, never as a raw forge PR.** Put the branch on
 a bead (`work submit` from its worktree), then `queue open-batch <repo> --members <id>`. The

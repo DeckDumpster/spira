@@ -12,7 +12,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "world"
 path = "src/bin/world.rs"
-test = false
 
 [[bin]]
 name = "dwarves"
@@ -22,11 +21,15 @@ test = false
 [[bin]]
 name = "slay"
 path = "src/bin/slay.rs"
-test = false
 
 [[test]]
 name = "no_fork_edges"
 path = "tests/no_fork_edges.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "dwarves_config_lock"
+path = "tests/dwarves_config_lock.rs"
 required-features = ["integration"]
 
 [[test]]

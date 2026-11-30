@@ -5,20 +5,27 @@
 //! but `now`, which the caller passes in.
 
 use crate::lcview::{
-    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, DwellRow, EdgeRow, GraphEdge, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, TAIL_BYTES,
+    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, ConciergeArchive, DwellRow, EdgeRow, GraphEdge, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
 };
+use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// What one gather reads through: the store's served reads, the unit manager, the VM pool.
+/// What one gather reads through: the store's served reads, the unit manager, the VM pool, and the
+/// config, release and repositories of the world it describes.
 pub struct Env<'a> {
     pub run_dir: &'a Path,
     pub lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>,
     pub units: Option<&'a dyn runtime::units::Units>,
     pub vm_status: Option<&'a dyn Fn() -> Result<String, String>>,
+    pub cfg: &'a dyn Fn(&str) -> Result<String, String>,
+    /// The release root the document names; `None` shows `?`.
+    pub release: Option<&'a Path>,
+    /// The registry whose home repository's base the document names.
+    pub repos: &'a Registry,
 }
 
 #[derive(Default, Clone)]
@@ -57,6 +64,29 @@ impl Held {
     }
 }
 
+/// Writes the document the two groups make into `view_dir` when it shows something other than what
+/// the file does, else touches it so its age is the age of the last pass. Nothing is written until
+/// both groups have read.
+pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), String> {
+    let Some(doc) = Held::document(fast, slow) else { return Ok(()) };
+    let path = crate::lcview::document_path(view_dir);
+    let old = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
+    if old.as_ref().is_some_and(|o| same_but_clock(o, &doc)) {
+        ctx_meter::status::touch(&path);
+    } else {
+        ctx_meter::status::put(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
+    }
+    Ok(())
+}
+
+/// Both groups read once at `now` and written to `view_dir`, for a caller with no tiers of its own.
+pub fn publish_once(env: &Env, now: i64, view_dir: &Path) -> Result<(), String> {
+    let mut held = Held::default();
+    gather_fast(env, now, &mut held);
+    gather_slow(env, now, &mut held);
+    write_document(view_dir, &held, &held)
+}
+
 /// Whether `new` shows what `old` shows, the clock fields aside.
 pub fn same_but_clock(old: &Snapshot, new: &Snapshot) -> bool {
     let mut o = old.clone();
@@ -82,10 +112,10 @@ fn plan_items(env: &Env, args: &[&str]) -> Result<Vec<serde_json::Value>, LcErro
     v["items"].as_array().cloned().ok_or_else(|| LcError::Fault(format!("{name}: no items in the answer")))
 }
 
-fn world_plane() -> Result<String, String> {
-    let stamp = spira_world::halt_stamp()?;
+fn world_plane(run_dir: &Path) -> String {
+    let stamp = spira_world::halt_stamp_in(run_dir);
     let text = stamp.is_file().then(|| std::fs::read_to_string(&stamp).unwrap_or_default());
-    Ok(crate::lcview::world_line(text.as_deref()))
+    crate::lcview::world_line(text.as_deref())
 }
 
 fn read_tail(path: &Path) -> Option<Tail> {
@@ -99,18 +129,16 @@ fn read_tail(path: &Path) -> Option<Tail> {
     Some(Tail { lines: tail_lines(&buf, start > 0, 2), mtime })
 }
 
-fn repo_root_and_base(name: &str) -> Result<(String, String), String> {
-    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let reg = spira_config::repos::Registry::from_env_checkout(env, &home);
+fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {
+    let name = reg.home_repo();
     let root = reg.root(name).ok_or_else(|| format!("spira-config repo root {name}: exit 1 "))?;
     let base = reg.base(name).ok_or_else(|| format!("spira-config repo base {name}: exit 1 "))?;
     Ok((root, base))
 }
 
 /// The base's name and the commits that name their own beads, re-read only when the base moves.
-fn base_commits() -> Result<(String, HashMap<String, String>), String> {
-    let (root, base) = repo_root_and_base("spira")?;
+fn base_commits(env: &Env) -> Result<(String, HashMap<String, String>), String> {
+    let (root, base) = home_root_and_base(env.repos)?;
     let (root, base) = (root.trim().to_string(), base.trim().to_string());
     let repo = Path::new(&root);
     let log = || -> Result<HashMap<String, String>, String> {
@@ -318,7 +346,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
 fn gather_asks(env: &Env, s: &mut Snapshot) {
     match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault)) {
         Ok(asks) => {
-            let label = spira_config::process::cfg("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
+            let label = (env.cfg)("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
             if !label.is_empty() {
                 for a in &asks {
                     s.meta.entry(a.id.clone()).or_default().labels.push(label.clone());
@@ -340,22 +368,53 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
-fn gather_config(s: &mut Snapshot) {
-    s.release = spira_config::release_env::release_root_for_process()
-        .ok()
+fn gather_config(env: &Env, s: &mut Snapshot) {
+    let cfg = |key: &str| (env.cfg)(key).map(|v| v.trim().to_string());
+    s.release = env
+        .release
         .and_then(|p| std::fs::canonicalize(p).ok())
         .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "?".into());
-    s.ask_label = spira_config::process::cfg("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
-    s.forge_base = spira_config::process::cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.trim().split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default();
-    s.loom_base = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1)));
-    let file_ceiling = spira_config::process::cfg("SPIRA_MAX_LIVE_DWARVES").ok().map(|v| v.trim().to_string());
-    let limit = spira_config::scheduler_link::Limit::read("SPIRA_MAX_LIVE_DWARVES", file_ceiling.as_deref());
+    s.ask_label = cfg("SPIRA_ASK_LABEL").unwrap_or_default();
+    s.forge_base = cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default();
+    s.loom_base = cfg("SPIRA_LOOM_ADDR").ok().filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1)));
+    let file_ceiling = cfg("SPIRA_MAX_LIVE_DWARVES").ok();
+    let limit = spira_config::scheduler_link::Limit::read_at("SPIRA_MAX_LIVE_DWARVES", file_ceiling.as_deref(), (env.cfg)("SPIRA_RUNTIME_SOCKET"));
     s.ceiling = limit.shown().and_then(|v| v.parse().ok()).unwrap_or(0);
     if let Some(p) = limit.pending() {
         s.ceiling_pending = p.config.clone();
         s.ceiling_waits = p.waits.clone();
     }
+}
+
+fn mtime_secs(path: &Path) -> Option<i64> {
+    let m = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+fn gather_cockpit_env(run: &Path, s: &mut Snapshot) {
+    let path = run.join("cockpit.env");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let kv = crate::health::model::Snapshot::parse(&text);
+    s.inflight = crate::lcview::Inflight::from_cockpit_env(&kv);
+    s.week = Week::from_cockpit_env(&kv);
+}
+
+fn concierge_archive(run: &Path) -> Option<ConciergeArchive> {
+    let record = std::fs::read_to_string(run.join("concierge-session")).ok()?;
+    let session = record.lines().next()?.trim();
+    if !ctx_meter::status::valid_session(session) {
+        return None;
+    }
+    let a = ctx_meter::archivist(run, session, 0);
+    Some(ConciergeArchive {
+        session: session.into(),
+        state: a.name,
+        items_filed: a.filed,
+        retry_at: a.retry_at,
+        state_mtime: mtime_secs(&run.join("archivist").join(format!("{session}.state"))),
+        sweep_skipped: a.sweep_skipped,
+    })
 }
 
 fn finish(s: &mut Snapshot, started: std::time::Instant) {
@@ -368,12 +427,12 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     let started = std::time::Instant::now();
     let last = held.fast.take();
     let mut s = Snapshot { now, ..Default::default() };
-    gather_config(&mut s);
+    gather_config(env, &mut s);
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
-    match base_commits() {
+    match base_commits(env) {
         Ok((base, m)) => (s.base, s.on_base) = (base, m),
         Err(e) => {
             s.errors.push(e);
@@ -382,10 +441,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             }
         }
     }
-    s.world = world_plane().unwrap_or_else(|e| {
-        s.errors.push(e);
-        "?".into()
-    });
+    s.world = world_plane(env.run_dir);
     s.live = match live_dwarves(env) {
         Ok(mut l) => {
             for a in l.iter_mut() {
@@ -404,7 +460,8 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
             s.tails.insert(r.id.clone(), t);
         }
     }
-    s.inflight = std::fs::read_to_string(env.run_dir.join("cockpit.env")).map(|t| crate::lcview::Inflight::from_cockpit_env(&t)).unwrap_or_default();
+    gather_cockpit_env(env.run_dir, &mut s);
+    s.concierge = concierge_archive(env.run_dir);
     gather_vm_runs(env, &mut s, last.as_ref());
     gather_gate_runs(env, &mut s, &mut held.gate, last.as_ref());
     if let Some(l) = &last {
@@ -436,7 +493,7 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
         Ok(rows) => s.dwell = rows.iter().map(|d| DwellRow { bead_id: text(&d["bead_id"]), state: text(&d["state"]), entered_at: num(&d["entered_at"]).unwrap_or(0), p95_s: num(&d["p95_s"]) }).collect(),
         Err(e) => store_failed(&mut s, e),
     }
-    let closed = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL")
+    let closed = (env.cfg)("SPIRA_VICTORIALOGS_URL")
         .and_then(|url| spira_otel::vlogs::Logs::new(&url).map_err(|e| e.to_string()))
         .and_then(|logs| Ok((crate::lcview::closed_24h(&logs)?, crate::lcview::applied_edges_1h(&logs)?)));
     match closed {
@@ -462,7 +519,7 @@ mod tests {
     use super::*;
     use runtime::units::{ScriptedUnits, UnitDetail, UnitState};
     use spira_store::lc_call::{LcClient, Reply, Transport};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
 
     fn answered(_: &[&str]) -> Result<String, LcError> {
@@ -470,7 +527,30 @@ mod tests {
     }
 
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
-        Env { run_dir, lc, units: None, vm_status: None }
+        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repos: &UNMAPPED }
+    }
+
+    fn undeclared(key: &str) -> Result<String, String> {
+        Err(format!("{key} is not declared"))
+    }
+
+    static UNMAPPED: LazyLock<Registry> = LazyLock::new(|| Registry::new(None, &Default::default(), Path::new("")));
+
+    fn registry(dir: &Path, home_repo: &str, map: &str) -> Registry {
+        let env = [("SPIRA_HOME_REPO".to_string(), home_repo.to_string())].into();
+        Registry::new(Some(map), &env, dir)
+    }
+
+    #[test_id(thgryfl)]
+    #[test]
+    fn the_base_is_read_for_the_registrys_home_repository_never_one_named_in_the_code() {
+        let dir = testkit::TempDir::new("lcgather-home");
+        let sim = "sim|w/sim|queue.local|local/main|||plan\n";
+        let both = format!("spira|w/spira|push|origin/main|||plan\n{sim}");
+        let at = |root: &str, base: &str| Ok((root.to_string(), base.to_string()));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "sim", sim)), at("w/sim", "local/main"));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "spira", &both)), at("w/spira", "origin/main"));
+        assert_eq!(home_root_and_base(&registry(dir.path(), "elsewhere", &both)), Err("spira-config repo root elsewhere: exit 1 ".to_string()));
     }
 
     #[test_id(ta6v4al)]
@@ -500,6 +580,60 @@ mod tests {
         assert_eq!(live.iter().map(|d| (d.unit.as_str(), d.pid)).collect::<Vec<_>>(), [("spira-dwarf-builder-1794000000.service", 9), (own, 4242)], "the live dwarves of either name, never a pass or a failed one");
         assert_eq!(live[1].started, 1_794_000_000);
         assert!(live_dwarves(&env(dir.path(), &lc)).is_err(), "no unit manager is an error, not no dwarves");
+    }
+
+    #[test_id(tqen8ui)]
+    #[test]
+    fn one_gather_writes_a_document_that_counts_the_stores_ready_bead_as_claimable() {
+        let dir = testkit::TempDir::new("lcgather-once");
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list", "--live"] => r#"[{"bead_id":"sp-seed","state":"READY","repo":"spira","title":"standing","claim_view":{"verdict":"claimable","blocker":null,"runes":["builder"]}}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
+        let view = dir.path().join("xdg/spira-cockpit");
+        publish_once(&env(dir.path(), &lc), 1_000, &view).unwrap();
+        let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
+        assert_eq!(doc.claimable, Some(vec!["sp-seed".to_string()]), "{:?}", doc.failed);
+    }
+
+    #[test_id(tnxvcrf)]
+    #[test]
+    fn the_fields_the_store_does_not_serve_come_from_the_environment_the_gather_was_handed() {
+        let dir = testkit::TempDir::new("lcgather-world");
+        let release = dir.path().join("rel-world");
+        std::fs::create_dir_all(&release).unwrap();
+        let stamp = "2026-11-20T00:00:00Z world stop";
+        std::fs::write(dir.path().join("world.halted"), stamp).unwrap();
+        let cfg = |key: &str| match key {
+            "SPIRA_ASK_LABEL" => Ok("world-asks".to_string()),
+            "SPIRA_FORGE_REPO" => Ok("world-org/spira".to_string()),
+            "SPIRA_LOOM_ADDR" => Ok("0.0.0.0:7777".to_string()),
+            "SPIRA_MAX_LIVE_DWARVES" => Ok("3".to_string()),
+            other => Err(format!("{other} is not in the world's config")),
+        };
+        let repos = registry(dir.path(), "world-repo", "sim|w/sim|queue.local|local/main|||plan\n");
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["list-asks"] => r#"[{"ask_id":"sp-ask","title":"which world?"}]"#.into(),
+                _ => "[]".into(),
+            })
+        };
+        let e = Env { cfg: &cfg, release: Some(&release), repos: &repos, ..env(dir.path(), &lc) };
+        let view = dir.path().join("xdg/spira-cockpit");
+        publish_once(&e, 1_000, &view).unwrap();
+        let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();
+        assert_eq!(
+            (doc.release.as_str(), doc.ask_label.as_str(), doc.forge_base.as_str(), doc.loom_base.as_deref(), doc.ceiling),
+            ("rel-world", "world-asks", "https://github.com/world-org", Some("http://localhost:7777"), 3)
+        );
+        assert_eq!(doc.meta["sp-ask"].labels, ["world-asks"], "an ask row carries the world's label");
+        assert_eq!(doc.world, crate::lcview::world_line(Some(stamp)));
+        for want in ["spira-config repo root world-repo", "SPIRA_VICTORIALOGS_URL is not in the world's config"] {
+            assert!(doc.failed.iter().any(|f| f.contains(want)), "{want}: {:?}", doc.failed);
+        }
+        assert!(doc.closed.is_none(), "{:?}", doc.closed);
     }
 
     struct Counting(Mutex<Vec<String>>);
@@ -546,6 +680,59 @@ mod tests {
         let sent = store.0.lock().unwrap().clone();
         assert!(!sent[loaded..].iter().any(|a| a.starts_with("list --live") || a.starts_with("list --batches")), "{sent:?}");
         assert!(sent.iter().any(|a| a.starts_with("watch ") && a.contains("--wait-ms 30000")), "{sent:?}");
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(tg318ce)]
+    #[test]
+    fn one_gather_fills_the_week_and_the_concierge_archive_from_the_files_the_runtime_keeps() {
+        let dir = testkit::TempDir::new("lcgather-week");
+        let sid = "9b7aad88-226b-438c-ad5f-30931fe977ca";
+        let lc = answered;
+        let read = |dir: &Path| {
+            let mut held = Held::default();
+            gather_fast(&env(dir, &lc), 2_000_000_000, &mut held);
+            held.fast.unwrap()
+        };
+        let none = read(dir.path());
+        assert_eq!((none.week, none.concierge), (Week::default(), None));
+
+        let write = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_999_999_000)).unwrap();
+        };
+        write("cockpit.env", &format!("SP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='2000000000'\n", 2_000_000_000 + 8_970 * 60));
+        write("concierge-session", &format!("{sid}\n/brain\n"));
+        write(&format!("archivist/{sid}.state"), "state=safe\nitems_filed=3\nat_turn=4\n");
+        let both = read(dir.path());
+        let (now, written) = (2_000_000_000, 1_999_999_000);
+        assert_eq!(both.week, Week { pct: Some(13), full: crate::lcview::FullAt::At(now + 100_630), resets_at: Some(now + 8_970 * 60), observed_at: Some(now) });
+        let want = ConciergeArchive { session: sid.into(), state: "safe".into(), items_filed: "3".into(), retry_at: 0, state_mtime: Some(written), sweep_skipped: false };
+        assert_eq!(both.concierge, Some(want));
+
+        std::fs::remove_file(dir.path().join(format!("archivist/{sid}.state"))).unwrap();
+        let unarchived = read(dir.path()).concierge.unwrap();
+        assert_eq!((unarchived.state.as_str(), unarchived.state_mtime), ("none", None));
+    }
+
+    // covers: UC-cockpit-observability-52
+    #[test_id(teevrvf)]
+    #[test]
+    fn another_tiers_publish_neither_moves_the_week_nor_keeps_a_stopped_probe_fresh() {
+        let dir = testkit::TempDir::new("lcgather-week-republish");
+        let lc = answered;
+        let (e, mut held) = (env(dir.path(), &lc), Held::default());
+        let mut at = |now: i64| {
+            let body = format!("SP_AT='{now}'\nSP_RATELIM_7D_PCT='13'\nSP_RATELIM_7D_ETA='100630'\nSP_RATELIM_7D_MIN='{}'\nSP_RATELIM_AGE='993'\n", 1_000 + 8_970 * 60);
+            std::fs::write(dir.path().join("cockpit.env"), body).unwrap();
+            gather_fast(&e, now, &mut held);
+            held.fast.clone().unwrap().week
+        };
+        let first = at(1_005);
+        assert_eq!(first, Week { pct: Some(13), full: crate::lcview::FullAt::At(101_623), resets_at: Some(1_000 + 8_970 * 60), observed_at: Some(993) });
+        assert_eq!(at(5_000), first, "the file was rewritten and the probe did not run");
     }
 
     #[test_id(t3z239u)]

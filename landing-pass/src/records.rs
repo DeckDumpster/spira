@@ -1,10 +1,170 @@
 //! The pass's own files under $SPIRA_RUN (DESIGN.md §2.4).
 
 use crate::model::{RunRecord, StatusFile};
+use crate::ports::Git;
 use crate::util::atomic_write;
 use spira_config::branch_key::branch_key;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// What is asked of a tip against one base commit; each answer is fixed for that pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Question {
+    Ancestor,
+    Content,
+}
+
+impl Question {
+    fn word(self) -> &'static str {
+        match self {
+            Question::Ancestor => "ancestor",
+            Question::Content => "content",
+        }
+    }
+    fn parse(word: &str) -> Option<Question> {
+        [Question::Ancestor, Question::Content].into_iter().find(|q| q.word() == word)
+    }
+}
+
+/// One repository's answers against `base`; only those consulted are written back.
+#[derive(Debug)]
+struct RepoGraph {
+    base: String,
+    /// (answer, consulted this pass)
+    known: BTreeMap<(String, Question), (bool, bool)>,
+}
+
+impl RepoGraph {
+    /// A missing or unreadable file, or one for another base commit, is empty.
+    fn load(file: &Path, base: &str) -> RepoGraph {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        let mut lines = text.lines();
+        let mut known = BTreeMap::new();
+        if lines.next() == Some(base) {
+            for l in lines {
+                let mut f = l.split(' ');
+                let (Some(tip), Some(q), Some(a @ ("0" | "1")), None) = (f.next(), f.next().and_then(Question::parse), f.next(), f.next())
+                else {
+                    continue;
+                };
+                known.insert((tip.to_string(), q), (a == "1", false));
+            }
+        }
+        RepoGraph { base: base.to_string(), known }
+    }
+
+    fn render(&self) -> String {
+        let mut out = format!("{}\n", self.base);
+        for ((tip, q), (a, _)) in self.known.iter().filter(|(_, (_, consulted))| *consulted) {
+            out.push_str(&format!("{tip} {} {}\n", q.word(), u8::from(*a)));
+        }
+        out
+    }
+}
+
+/// The graph answers remembered across passes, one file per repository under
+/// `$SPIRA_RUN/landing-graph/`, each loaded once a pass.
+#[derive(Debug, Default)]
+pub struct Graphs(RefCell<HashMap<String, RepoGraph>>);
+
+/// The repository and base ref a graph question is asked against.
+#[derive(Clone, Copy)]
+pub struct Against<'a> {
+    pub files: &'a Files,
+    pub git: &'a dyn Git,
+    pub name: &'a str,
+    pub path: &'a Path,
+    pub base_fq: &'a str,
+}
+
+impl Against<'_> {
+    fn base_sha(&self) -> Option<String> {
+        self.git.rev_parse(self.path, self.base_fq)
+    }
+}
+
+impl Graphs {
+    fn file(files: &Files, name: &str) -> PathBuf {
+        files.graph_dir().join(name)
+    }
+
+    /// Run `f` on the repository's answers for `base`; a base that moved mid-pass starts empty.
+    fn with<T>(&self, at: Against, base: &str, f: impl FnOnce(&mut RepoGraph) -> T) -> T {
+        let mut all = self.0.borrow_mut();
+        let g = all.entry(at.name.to_string()).or_insert_with(|| RepoGraph::load(&Graphs::file(at.files, at.name), base));
+        if g.base != base {
+            *g = RepoGraph { base: base.to_string(), known: BTreeMap::new() };
+        }
+        f(g)
+    }
+
+    fn get(&self, at: Against, base: &str, tip: &str, q: Question) -> Option<bool> {
+        self.with(at, base, |g| {
+            g.known.get_mut(&(tip.to_string(), q)).map(|(a, consulted)| {
+                *consulted = true;
+                *a
+            })
+        })
+    }
+
+    fn put(&self, at: Against, base: &str, tip: &str, q: Question, answer: bool) {
+        self.with(at, base, |g| g.known.insert((tip.to_string(), q), (answer, true)));
+    }
+
+    /// The remembered answer for `tip`, else `ask`'s. It is kept only if git answered and the
+    /// base and, per `still`, the thing asked about did not move meanwhile.
+    pub fn answer(&self, at: Against, tip: &str, q: Question, still: impl FnOnce() -> bool, ask: impl FnOnce() -> bool) -> bool {
+        let Some(base) = at.base_sha() else { return ask() };
+        if let Some(a) = self.get(at, &base, tip, q) {
+            return a;
+        }
+        let faults = at.git.unanswered();
+        let a = ask();
+        if at.git.unanswered() == faults && still() && at.base_sha().as_ref() == Some(&base) {
+            self.put(at, &base, tip, q, a);
+        }
+        a
+    }
+
+    /// `br`'s content answer, remembered under `tip` only while `br` is still at it.
+    pub fn content_on_base(&self, at: Against, br: &str, tip: &str) -> bool {
+        let still = || at.git.rev_parse(at.path, br).as_deref() == Some(tip);
+        self.answer(at, tip, Question::Content, still, || at.git.content_on_base(at.path, br, at.base_fq))
+    }
+
+    /// The branches of `refs` merged into the base: from memory when it answers for every
+    /// tip, else from one `merged_spira_refs`.
+    pub fn merged(&self, at: Against, refs: &[(String, String)]) -> HashSet<String> {
+        if refs.is_empty() {
+            return HashSet::new();
+        }
+        let Some(base) = at.base_sha() else { return at.git.merged_spira_refs(at.path, at.base_fq) };
+        let known: Vec<Option<bool>> = refs.iter().map(|(_, tip)| self.get(at, &base, tip, Question::Ancestor)).collect();
+        if known.iter().all(Option::is_some) {
+            return refs.iter().zip(known).filter(|(_, a)| *a == Some(true)).map(|((br, _), _)| br.clone()).collect();
+        }
+        let faults = at.git.unanswered();
+        let merged = at.git.merged_spira_refs(at.path, at.base_fq);
+        let now = at.git.spira_refs(at.path);
+        if at.git.unanswered() == faults && at.base_sha().as_ref() == Some(&base) {
+            for r in refs.iter().filter(|r| now.contains(r)) {
+                self.put(at, &base, &r.1, Question::Ancestor, merged.contains(&r.0));
+            }
+        }
+        merged
+    }
+
+    /// Write the repository's consulted answers; with none asked this pass, drop its file.
+    pub fn write(&self, files: &Files, name: &str) {
+        let file = Graphs::file(files, name);
+        match self.0.borrow().get(name) {
+            Some(g) => drop(atomic_write(&file, &g.render())),
+            None => drop(fs::remove_file(file)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeferredRecord {
@@ -47,11 +207,27 @@ impl DeferredRecord {
 
 pub struct Files {
     pub run: PathBuf,
+    release: String,
 }
 
 impl Files {
     pub fn new(run: &Path) -> Files {
-        Files { run: run.to_path_buf() }
+        Files::with_release(run, &crate::gateq::release_id())
+    }
+    pub fn with_release(run: &Path, release: &str) -> Files {
+        Files { run: run.to_path_buf(), release: release.to_string() }
+    }
+    pub fn graph_dir(&self) -> PathBuf {
+        self.run.join("landing-graph")
+    }
+    /// Remove the graph file of every repository not in `keep`.
+    pub fn prune_graphs(&self, keep: &[&str]) {
+        let Ok(rd) = fs::read_dir(self.graph_dir()) else { return };
+        for e in rd.flatten() {
+            if !e.file_name().to_str().is_some_and(|n| keep.contains(&n)) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
     }
     pub fn status(&self) -> PathBuf {
         self.run.join("landing.status")
@@ -117,7 +293,7 @@ impl Files {
     /// Note that the gate could not judge `branch` at `tip` for want of the host's room.
     pub fn back_off(&self, branch: &str, tip: &str, until: u64) {
         let _ = fs::create_dir_all(self.run.join("gate-backoff"));
-        let _ = atomic_write(&self.backoff_file(branch), &format!("{tip}\n{until}\n"));
+        let _ = atomic_write(&self.backoff_file(branch), &format!("{tip}\n{until}\nrelease={}\n", self.release));
     }
 
     fn marked_file(&self, branch: &str) -> PathBuf {
@@ -304,10 +480,32 @@ impl Files {
         let _ = fs::remove_file(self.dead_file(branch));
     }
 
-    /// True while `now` is before the `until` that [`Files::back_off`] recorded for this very tip.
+    pub fn backoff(&self, branch: &str) -> Option<(String, u64)> {
+        parse_backoff(&fs::read_to_string(self.backoff_file(branch)).ok()?)
+    }
+
+    /// True while `now` is before the `until` that [`Files::back_off`] recorded for this very tip,
+    /// and this release wrote it: another release's verdict does not bind this one.
     pub fn backing_off(&self, branch: &str, tip: &str, now: u64) -> bool {
-        let Ok(t) = fs::read_to_string(self.backoff_file(branch)) else { return false };
-        parse_backoff(&t).is_some_and(|(was, until)| was == tip && now < until)
+        self.unexpired_backoff(branch, tip, now).is_some_and(|t| self.wrote(&t))
+    }
+
+    /// Removes a back-off that only its release keeps [`Files::backing_off`] from honouring; true if one was there.
+    pub fn take_foreign_backoff(&self, branch: &str, tip: &str, now: u64) -> bool {
+        let foreign = self.unexpired_backoff(branch, tip, now).is_some_and(|t| !self.wrote(&t));
+        if foreign {
+            self.clear_backoff(branch);
+        }
+        foreign
+    }
+
+    fn unexpired_backoff(&self, branch: &str, tip: &str, now: u64) -> Option<String> {
+        let t = fs::read_to_string(self.backoff_file(branch)).ok()?;
+        parse_backoff(&t).is_some_and(|(was, until)| was == tip && now < until).then_some(t)
+    }
+
+    fn wrote(&self, backoff: &str) -> bool {
+        backoff.lines().nth(2).and_then(|l| l.strip_prefix("release=")) == Some(self.release.as_str())
     }
 
     pub fn write_status(&self, st: &StatusFile) {
@@ -447,6 +645,30 @@ mod tests {
         assert!(!f.backing_off("spira/sp-a", "t2", 150));
         f.clear_noverdict("spira/sp-a");
         assert!(!f.backing_off("spira/sp-a", "t1", 150));
+    }
+
+    #[test_id(t8o0wpt)]
+    #[test]
+    fn a_back_off_holds_only_for_the_release_that_wrote_it() {
+        let d = crate::testutil::tmpdir("backoff-release");
+        let a = Files::with_release(&d, "r/a");
+        let b = Files::with_release(&d, "r/b");
+        a.back_off("spira/sp-a", "t1", 400);
+        assert!(a.backing_off("spira/sp-a", "t1", 100));
+        assert!(!b.backing_off("spira/sp-a", "t1", 100));
+        fs::write(d.join("gate-backoff").join(branch_key("spira/sp-a")), "t1\n400\n").unwrap();
+        assert!(!a.backing_off("spira/sp-a", "t1", 100), "a back-off naming no release is nobody's");
+    }
+
+    #[test_id(t253qz3)]
+    #[test]
+    fn the_readers_of_a_back_off_tolerate_the_release_line() {
+        let d = crate::testutil::tmpdir("backoff-readers");
+        let f = Files::with_release(&d, "r/a");
+        assert_eq!(f.backoff("spira/sp-a"), None);
+        f.back_off("spira/sp-a", "t1", 400);
+        assert_eq!(gate_backoffs(&d), vec![("t1".to_string(), 400)]);
+        assert_eq!(f.backoff("spira/sp-a"), Some(("t1".to_string(), 400)));
     }
 
     #[test_id(tajlzqy)]

@@ -49,6 +49,9 @@ pub enum Abort {
     /// The harness cannot start the session (config it needs is absent): the work is not at
     /// fault, so the teardown records a harness red and charges no attempt.
     Harness(String),
+    /// Every build folder of the bead's repository is leased: nothing is wrong with the work or
+    /// the harness, so the teardown releases the bead and parks nothing.
+    LeaseRefused(String),
 }
 
 pub struct Deps<'a> {
@@ -92,6 +95,7 @@ pub struct State {
     pub fixture_lib: Option<PathBuf>,
     pub session_started: bool,
     pub harness_red: Option<String>,
+    pub lease_refused: Option<String>,
     /// The claude session id this run launched or resumed (empty before launch).
     pub session_id: String,
     pub session_rc: i32,
@@ -156,6 +160,8 @@ pub struct Run<'a> {
     pub t0: i64,
     /// `spira-claim`, by name on the launcher's PATH; a field so a test can point it at a fixture.
     pub claim_bin: String,
+    /// Where reports are published; a field so a test can keep them off any broker.
+    pub bus: spira_pub::report::Bus,
     pub stop: Arc<Stop>,
     pub hb_shutdown: Arc<AtomicBool>,
     pub hb_done: Arc<AtomicBool>,
@@ -203,6 +209,13 @@ impl<'a> Run<'a> {
 
     pub fn release(&self) {
         self.sdo("release_own_claim", &s(&[&self.s.bead]));
+    }
+
+    /// Hands back a claim no session ran on. The `unjudged-` cause keeps the attempt fold
+    /// from charging the `claimed` fact the claim wrote.
+    fn release_unjudged(&self, status: &str) {
+        self.release();
+        self.bump_requeue(&format!("unjudged-{status}"));
     }
 
     /// Record this run's next phase on the bead's lifecycle row. Best-effort: a refusal (the
@@ -319,11 +332,12 @@ impl<'a> Run<'a> {
         spira_otel::run::seconds("dwarf_after_submit_seconds", (self.now() - exited).max(0) as f64, &labels("teardown"));
     }
 
-    /// The last `n` `done` lines this bead has in the ledger, a held worktree excluded.
+    /// The last `n` `done` lines this bead has in the ledger, a held worktree and a refused
+    /// build folder lease excluded: neither says anything about the bead.
     pub(crate) fn recent_done_lines(&self, id: &str, n: usize) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(self.conf.ledger()) else { return vec![] };
         let needle = regex::Regex::new(&format!(r" done \S+ {} ", regex::escape(id))).unwrap();
-        let matches: Vec<&str> = text.lines().filter(|l| needle.is_match(l) && !l.contains(" status=worktree-held ")).collect();
+        let matches: Vec<&str> = text.lines().filter(|l| needle.is_match(l) && ![" status=worktree-held ", " status=lease-refused "].iter().any(|s| l.contains(s))).collect();
         matches[matches.len().saturating_sub(n)..].iter().map(|l| l.to_string()).collect()
     }
 
@@ -371,13 +385,13 @@ impl<'a> Run<'a> {
 
     /// A persona that requires a build spec stops at once on a bead without one: the bead is
     /// held with an ask for the Concierge, and no session starts to invent a mechanism.
-    fn build_spec_gate(&mut self, c: &claim::Claimed) -> Option<i32> {
+    pub(crate) fn build_spec_gate(&mut self, c: &claim::Claimed) -> Option<i32> {
         if !self.rune.requires_build_spec || bead::has_build_spec(c.row.description.as_deref().unwrap_or("")) {
             return None;
         }
         let id = &c.id;
         let reason = format!("no build spec: {id} has no `{}` section naming what to build. Choosing a mechanism is design work: file the outcome --for spike for a proposed spec, or add the section.", bead::BUILD_HEADING);
-        self.release();
+        self.release_unjudged("no-build-spec");
         let _ = self.hold_unless_terminal(id, "ask", &reason, self.f(), &[]);
         self.note(&reason);
         self.log(&format!("{}: {id} {reason}", self.f()));
@@ -408,7 +422,7 @@ impl<'a> Run<'a> {
             }
             Tier::Hold => {
                 spira_otel::run::event("held", &[("rune", self.f())]);
-                self.release();
+                self.release_unjudged("escalation-hold");
                 let reason = escalation::hold_reason(st.stronger_rejections);
                 self.record_fact(escalation::ESCALATED, &format!("hold rejections={}", st.stronger_rejections));
                 let _ = self.hold_unless_terminal(id, "manual", &reason, escalation::HOLD_ACTOR, &["--purpose", "sequence"]);
@@ -505,20 +519,8 @@ impl<'a> Run<'a> {
         spira_otel::run::event("call", &[("rune", self.f())]);
         // ---- armed: every exit from here runs the teardown ----
         let rc = std::thread::scope(|sc| {
-            let rc = match self.work(sc) {
-                Ok(()) => 0,
-                Err(Abort::Die(m)) => {
-                    self.die_line(&m);
-                    1
-                }
-                Err(Abort::Harness(m)) => {
-                    self.die_line(&m);
-                    self.s.harness_red = Some(m);
-                    1
-                }
-                Err(Abort::Exit(n)) => n,
-                Err(Abort::Signal(sig)) => 128 + sig,
-            };
+            let done = self.work(sc);
+            let rc = self.work_ended(done);
             let rc = self.teardown(rc);
             self.release_build_dir();
             rc
@@ -527,6 +529,28 @@ impl<'a> Run<'a> {
         // before the process exits.
         self.s.feed = None;
         rc
+    }
+
+    /// How the work phase ended, as the rc and state the teardown reads.
+    pub(crate) fn work_ended(&mut self, done: Result<(), Abort>) -> i32 {
+        match done {
+            Ok(()) => 0,
+            Err(Abort::Die(m)) => {
+                self.die_line(&m);
+                1
+            }
+            Err(Abort::Harness(m)) => {
+                self.die_line(&m);
+                self.s.harness_red = Some(m);
+                1
+            }
+            Err(Abort::LeaseRefused(m)) => {
+                self.s.lease_refused = Some(m);
+                0
+            }
+            Err(Abort::Exit(n)) => n,
+            Err(Abort::Signal(sig)) => 128 + sig,
+        }
     }
 
     /// The capacity / halted / draining / paused declines: Some(exit code) to stop.
@@ -685,6 +709,13 @@ impl<'a> Run<'a> {
             o.stderr.lines().for_each(|l| self.d.sink.err(l));
             stacks.insert(id.to_string(), p.stack);
             let rc = claim::settle_claim(o.code, self.d.exec, id, &holder, tries, delay, self.d.sleep);
+            // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
+            if o.code == 2 && rc == claim::LC_APPLIED {
+                let w = self.d.exec.exec(&self.claim_bin, &s(&["write-event", id, "claimed", &holder]), None, None);
+                if w.code != 0 {
+                    self.log(&format!("{who}: {id} claimed, but its claimed fact was not written ({})", w.first_err_line()));
+                }
+            }
             claim::Attempt { rc, reason: o.stderr }
         });
         self.s.refused.extend(stack_refusals);
@@ -706,7 +737,7 @@ impl<'a> Run<'a> {
             self.ledger.awake(self.now(), self.f(), &format!("claim-error row not held for {id}"));
             self.s.bead = id.clone();
             self.note(&format!("claim-error {why}"));
-            self.release();
+            self.release_unjudged("claim-error");
             return Err(1);
         }
         let mut raw = String::new();
@@ -728,7 +759,7 @@ impl<'a> Run<'a> {
             }
             _ => {
                 self.s.bead = id.clone();
-                self.release();
+                self.release_unjudged("claim-error");
                 self.log(&format!("{who}: claimed {id}, but bd returned no record of it — released"));
                 self.ledger.awake(self.now(), self.f(), &format!("claim-error no bd record for {id}"));
                 Err(1)
@@ -830,7 +861,7 @@ impl<'a> Run<'a> {
                 }
             }
             claim::Holds::Known(held) if !held.is_empty() => {
-                self.release();
+                self.release_unjudged("hold-raced");
                 self.log(&format!("{who}: {} carries a {} hold — released immediately after claim (race with the hold)", c.id, held.join(",")));
                 self.ledger_done(0, "hold-raced");
                 return Err(0);
@@ -851,7 +882,7 @@ impl<'a> Run<'a> {
 
         let occupants = worktree::live_occupants(std::path::Path::new(system_paths::PROC), &self.run_dir().join("worktree").join(&c.id), self.pid);
         if !occupants.is_empty() {
-            self.release();
+            self.release_unjudged("worktree-held");
             let pids = occupants.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
             self.log(&format!("{who}: {} worktree is held by live process(es) {pids} — released, one dwarf per worktree", c.id));
             self.note(&format!("Released by dwarf: live process(es) {pids} have their working directory in this bead's worktree. Claiming it would put two sessions in one checkout; it is claimable again once they exit."));
@@ -866,7 +897,7 @@ impl<'a> Run<'a> {
         let skip = self.conf.set_nonempty("SPIRA_WORLD_STOP_SKIP");
         match decide::world_stop(has, &live, skip) {
             WorldStop::Refuse => {
-                self.release();
+                self.release_unjudged("world-stop-fence"); // literal-ok: ledger status name, not a label
                 self.log(&format!("{who}: {} carries {label} — live dwarves present ({live}) — released. Set SPIRA_WORLD_STOP_SKIP=1 to override.", c.id));
                 self.note(&format!("Released by dwarf.sh: this bead carries {label} and requires the world halted while it runs. Live dwarves are present ({live}) and the world was not stopped. Wait for them to finish, or set SPIRA_WORLD_STOP_SKIP=1 to proceed with live dwarves."));
                 self.ledger_done(0, "world-stop-fence"); // literal-ok: ledger status name, not a label
@@ -893,6 +924,7 @@ impl<'a> Run<'a> {
         if root.is_none() || !repo.join(".git").exists() {
             self.log(&format!("{}: {} names repo:{}, which repo-map does not resolve to a checkout", self.f(), c.id, self.s.repo_name));
             self.sdo("park_unmapped", &s(&[&c.id, &self.s.repo_name]));
+            self.bump_requeue("unjudged-unmapped-repo");
             self.ledger_done(1, "unmapped-repo");
             // DESIGN.md §8.2: the world stopped for this bead is started again even here.
             self.restore_world();
@@ -1277,7 +1309,6 @@ impl<'a> Run<'a> {
         let db = self.conf.db();
         let landing = brief::landing_brief(&self.s.repo_land, &self.s.branch, &self.s.base_branch, &self.s.repo_name, &self.s.base);
         let park = brief::park_brief(&self.s.repo_land, &self.s.branch, &self.s.repo_name, &self.s.base_branch);
-        let finish = brief::finish_brief(&bead);
         let fixture = brief::fixture_brief(self.s.fixture.as_ref(), &self.conf.s("SPIRA_TESTDB_LIB"), fixture_ms);
         let deadline_at = brief::call_deadline(self.rune.timeout_seconds, self.now());
         self.s.wall_deadline = deadline_at;
@@ -1289,7 +1320,7 @@ impl<'a> Run<'a> {
             self.log(&format!("{}: {bead} {l}", self.f()));
         }
         let mut blocks = Vec::new();
-        for (name, text) in [("PARK", park), ("FIXTURE", fixture), ("DEADLINE", deadline), ("FINISH", finish)] {
+        for (name, text) in [("PARK", park), ("FIXTURE", fixture), ("DEADLINE", deadline)] {
             let (t, l) = brief::block_overlay(&overlay, name, text);
             if let Some(l) = l {
                 self.log(&format!("{}: {bead} {l}", self.f()));
@@ -1374,7 +1405,6 @@ impl<'a> Run<'a> {
             park: blocks[0].clone(),
             fixture: blocks[1].clone(),
             deadline: blocks[2].clone(),
-            finish: blocks[3].clone(),
         };
         let prompt = brief::render_prompt(&runes, &tokens, banner.as_deref());
         let statutes = self.statutes().map_err(Abort::Die)?;
@@ -1393,7 +1423,7 @@ impl<'a> Run<'a> {
     /// `render_memories "${RUNE_MEMORY_PREFIXES:-law-}" "" "${RUNE_STATUTE_CORE:-}"`, with
     /// this installation's own `SPIRA_STATUTE_CORE_LOCAL` slugs appended to whatever core the
     /// persona resolves (`brief::with_local_core`). Err when a declared core slug — local or
-    /// not — names no memory: the brief would be silently thinned.
+    /// not — names no memory (the brief would be silently thinned) or `SPIRA_RELEASE` is undeclared.
     pub fn statutes(&self) -> Result<String, String> {
         let cache = self.conf.s("SPIRA_MEMORIES_CACHE");
         let age = self.conf.i("SPIRA_MEMORIES_CACHE_AGE");
@@ -1421,12 +1451,12 @@ impl<'a> Run<'a> {
         }
         let core = if self.rune.statute_core.is_empty() { self.conf.s("SPIRA_STATUTE_CORE") } else { self.rune.statute_core.clone() };
         let core = brief::with_local_core(&core, &self.conf.s("SPIRA_STATUTE_CORE_LOCAL"));
-        let harness = self.conf.or("SPIRA_REPO", "<harness>");
+        let release = spira_config::release_env::release_root(self.d.env.seam_var(spira_config::RELEASE_ENV).as_deref())?;
         let missing = brief::missing_core(&json, &self.rune.memory_prefixes, &core);
         if !missing.is_empty() {
             return Err(format!("{}: core statute(s) declared but not found: {} — refusing to start with a thinned brief", self.f(), missing.join(", ")));
         }
-        Ok(brief::render_memories(&json, &self.rune.memory_prefixes, 120_000, &core, &harness))
+        Ok(brief::render_memories(&json, &self.rune.memory_prefixes, 120_000, &core, &release.display().to_string()))
     }
 
     /// `dwarf_claude_argv <flag> <file>`.
@@ -1550,7 +1580,14 @@ impl<'a> Run<'a> {
         self.s.session_started = true;
         let agent = self.agent_bin();
         let child = env.child();
+        let site = (self.rune.name == pilgrim_world::RUNE)
+            .then(|| pilgrim_world::mcp_server(&self.conf.s(pilgrim_world::MCP_SERVERS_KEY), &self.s.repo_name))
+            .flatten();
+        if let Some((name, _)) = &site {
+            pilgrim_world::allow_server(&mut argv, name);
+        }
         let mut pilgrim: Option<(String, PathBuf)> = None;
+        let mut login = String::new();
         let (prog, args, spec_env) = {
             // The model runs bound to this bead under the restricted environment (design
             // §3.5; replaces the work-env.sh wrapper process, sp-zpaq0): same allow-list,
@@ -1567,16 +1604,26 @@ impl<'a> Run<'a> {
             if self.rune.name == pilgrim_world::RUNE {
                 let world = pilgrim_world::world_dir(self.run_dir(), &bead);
                 let sim = spira_config::release_env::tool("sim").map_err(|e| Abort::Harness(format!("pilgrim world: {e}")))?;
-                let named = pilgrim_world::up(self.d.exec, &sim, &world).map_err(Abort::Harness)?;
+                if site.is_some() {
+                    login = spira_config::release_env::tool("pilgrim-login").map_err(|e| Abort::Harness(format!("pilgrim sign-in: {e}")))?;
+                } else {
+                    self.log(&format!("{}: {} names no pilgrim MCP server — this walk has no site sign-in", self.f(), self.s.repo_name));
+                }
+                let signin = site_sign_in(&site, &agent, &login, &bead, work);
+                let (named, said) = pilgrim_world::open(self.d.exec, &sim, &world, signin.as_ref(), &|k| self.conf.s(k)).map_err(Abort::Harness)?;
+                for l in said.lines().filter(|l| !l.trim().is_empty()) {
+                    self.log(&format!("{}: {l}", self.f()));
+                }
                 model_env.extend(named);
                 pilgrim = Some((sim, world));
             }
-            (agent, argv, model_env)
+            (agent.clone(), argv, model_env)
         };
+        let signin = site_sign_in(&site, &agent, &login, &bead, work);
         let spec = SessionSpec { prog, args, stdin_file: task_file, log: logf, cwd: work.to_path_buf(), env: spec_env, timeout: self.rune.timeout_seconds, halted: Some(self.run_dir().join("world.halted")) };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
             if let Some((sim, world)) = &pilgrim {
-                pilgrim_world::down(self.d.exec, sim, world);
+                pilgrim_world::close(self.d.exec, sim, world, signin.as_ref());
             }
             return Err(Abort::Die(format!("{}: {bead}: {why}", self.f())));
         }
@@ -1593,7 +1640,7 @@ impl<'a> Run<'a> {
             feed.ended(exited, rc, (exited - launched).max(0));
         }
         if let Some((sim, world)) = &pilgrim {
-            pilgrim_world::down(self.d.exec, sim, world);
+            pilgrim_world::close(self.d.exec, sim, world, signin.as_ref());
         }
         self.s.session_exited_at = Some(exited);
         self.s.session_wall_s = Some((exited - launched).max(0));
@@ -1618,7 +1665,13 @@ impl<'a> Run<'a> {
                 return Err(Abort::Harness(format!("{} is not set — a building dwarf has no build directory; set dwarf_build_base in the config document", bd::BASE_ENV)));
             }
             let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?;
-            let mut lease = bd::lease_for(&bases, &self.s.bead, &self.s.repo_name, ceiling).map_err(|e| Abort::Harness(format!("cannot lease a build directory under {}: {e}", self.conf.s(bd::BASE_ENV))))?;
+            let mut lease = bd::lease_for(&bases, &self.s.bead, &self.s.repo_name, ceiling).map_err(|e| {
+                let why = format!("cannot lease a build directory under {}: {e}", self.conf.s(bd::BASE_ENV));
+                match e {
+                    bd::LeaseError::Ceiling { .. } => Abort::LeaseRefused(why),
+                    bd::LeaseError::BadRepository(_) | bd::LeaseError::Io(_) => Abort::Harness(why),
+                }
+            })?;
             for note in &lease.notes {
                 self.log(&format!("{f}: {note}"));
             }
@@ -1848,6 +1901,9 @@ impl Beat for RealBeat<'_> {
     fn trace_mtime(&self) -> i64 {
         session::mtime(&self.logf)
     }
+    fn trace_progress(&self) -> u64 {
+        crate::checkpoint::trace_progress(&self.logf)
+    }
     fn fuse(&self) -> String {
         // `base` (family W, base refs): spira_config::repos in-process (sp-o88bx, "wave
         // 4.12"), not the spira_landref seam.
@@ -1926,6 +1982,10 @@ TESTDB_SHARED=0
 . "$__lib" && testdb_drop
 "#;
 
+fn site_sign_in<'a>(site: &'a Option<(String, String)>, agent: &'a str, login: &'a str, bead: &'a str, work: &'a Path) -> Option<pilgrim_world::SignIn<'a>> {
+    site.as_ref().map(|(name, url)| pilgrim_world::SignIn { name, url, agent, login, bead, work })
+}
+
 pub fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
@@ -2000,13 +2060,18 @@ pub fn dwarf_settings(home: &Path, run: &Path, prod: Option<&Path>, habits: bool
         }
     }
     let dwarf_bin = home.parent().unwrap_or(home).join("bin").join("dwarf");
+    let mut bash_group = None;
     if is_executable(&dwarf_bin) {
         let scope = search.map(|(run, work)| format!(" --run {} --worktree {}", sh_quote(run), sh_quote(work))).unwrap_or_default();
         let cmd = format!("{} search-fence{scope}", sh_quote(&dwarf_bin));
         pre.push(format!("{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}", serde_json::to_string(&cmd).unwrap()));
+        let cmd = format!("{} bash-stdin", sh_quote(&dwarf_bin));
+        bash_group = Some(format!("{{\"matcher\": \"Bash\", \"hooks\": [{{\"type\": \"command\", \"command\": {}, \"timeout\": 5}}]}}", serde_json::to_string(&cmd).unwrap()));
     }
     if !pre.is_empty() {
-        hooks.push_str(&format!(", \"PreToolUse\": [{{\"hooks\": [{}]}}]", pre.join(", ")));
+        let mut groups = vec![format!("{{\"hooks\": [{}]}}", pre.join(", "))];
+        groups.extend(bash_group);
+        hooks.push_str(&format!(", \"PreToolUse\": [{}]", groups.join(", ")));
     }
     format!(
         "{{\"hooks\": {{{hooks}}}, \"env\": {{\"BASH_DEFAULT_TIMEOUT_MS\": \"1800000\", \"BASH_MAX_TIMEOUT_MS\": \"3600000\", \"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS\": \"1\"}}}}"
@@ -2110,5 +2175,20 @@ mod tests {
         assert_eq!(on.len(), 1);
         assert!(on[0].contains("search-fence") && on[0].contains("--run 'r/run'") && on[0].contains("--worktree 'r/run/worktree/sp-a'"), "{on:?}");
         assert!(on[0].starts_with(&format!("'{}'", bin.display())));
+    }
+
+    #[test_id(tsw9q7s)]
+    #[test]
+    fn a_bash_matched_group_runs_the_bash_stdin_hook_once_the_dwarf_binary_is_executable() {
+        let d = testkit::TempDir::new("dwarf-settings-bash-stdin");
+        let home = d.path().join("spira");
+        std::fs::create_dir_all(&home).unwrap();
+        let bin = d.path().join("bin").join("dwarf");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        testkit::write_exe(&bin, "#!/bin/sh\n");
+        let v: serde_json::Value = serde_json::from_str(&dwarf_settings(&home, Path::new("r/run"), None, false, None)).unwrap();
+        let groups = v["hooks"]["PreToolUse"].as_array().unwrap();
+        let bash = groups.iter().find(|g| g["matcher"] == "Bash").unwrap_or_else(|| panic!("no Bash group: {groups:?}"));
+        assert_eq!(bash["hooks"][0]["command"], format!("'{}' bash-stdin", bin.display()).as_str());
     }
 }

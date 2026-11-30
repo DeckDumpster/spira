@@ -20,6 +20,8 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use lifecycle::bead::{certifies_nothing, BeadState};
+use spira_config::results_retention::RoundsScope;
+use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
 /// to `Forge`; `queue.local` is `Local`. Carried on `Repo` so a caller never has to re-derive
@@ -115,7 +117,7 @@ pub struct Env {
     pub pause_lift_after: u64,
     /// The Concierge's cut-pause file; a landing clears it unless it starts with `hold:`. `None` is off.
     pub land_unpause: Option<PathBuf>,
-    /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX`: how a write of results prunes its folder.
+    /// `SPIRA_RESULTS_KEEP_DAYS` / `SPIRA_RESULTS_PRUNE_MAX` / `SPIRA_ROUNDS_KEEP`: how a write of results prunes its folder.
     pub results_retention: spira_config::results_retention::Retention,
     /// The running release's `commit` and `repo` (its MANIFEST); an unreadable release is an `Err`, never a default.
     pub commit: Result<String, String>,
@@ -178,7 +180,7 @@ where
         .arg(env.home.join("lib.sh"))
         .args(args);
     // law-a-binary-resolves-the-config-it-reads (sp-kgzql): this binary's own release's
-    // bin/+spira/ on the CHILD's PATH, never only inherited — see inbox-triage's scar.
+    // bin/+spira/ on the CHILD's PATH, never only inherited.
     cmd.envs(spira_config::release_env::child_path_env_for_process()?);
     run(&mut cmd, &format!("lib.sh {func}"))
 }
@@ -502,7 +504,11 @@ impl LeftOut {
             ),
             Cause::Refused { kind } => (
                 format!("queue round open refused it ({kind}) at this tip and base"),
-                "a new tip, or the base moving, readmits it".into(),
+                if kind == "image-absent" {
+                    "the host's store holding its testenv image, a new tip, or the base moving, readmits it".into()
+                } else {
+                    "a new tip, or the base moving, readmits it".into()
+                },
             ),
             Cause::NoSift => (
                 format!("its tip {tip} has no sift pass"),
@@ -1631,6 +1637,28 @@ fn clear_unregistered(repo: &Repo, wt: &Path) -> Result<Option<String>, String> 
     )))
 }
 
+/// Removes the worktree at `wt` with whatever stands in it; nothing there is not an error.
+pub fn worktree_remove(repo: &Repo, wt: &Path) -> Result<(), String> {
+    if wt.join(".git").exists() {
+        run(
+            Command::new("git")
+                .arg("-C")
+                .arg(&repo.path)
+                .args(["worktree", "remove", "--force"])
+                .arg(wt),
+            "git worktree remove",
+        )?;
+    }
+    let _ = run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["worktree", "prune"]),
+        "git worktree prune",
+    );
+    clear_unregistered(repo, wt).map(|_| ())
+}
+
 /// Is `tip` already an ancestor of the worktree's current HEAD? True for a member reset to
 /// an old base, or with no commits of its own — `git merge` on such a tip succeeds as a
 /// no-op ("Already up to date") even with `--no-ff`, which is indistinguishable from a real
@@ -2131,13 +2159,12 @@ pub fn deleted_suites(repo: &Repo, member_tip: &str, base_sha: &str) -> Vec<Stri
 }
 
 const CONF_REGISTRY: &str = "spira/conf.d/";
-const FIXTURE_CONFIG: &str = "spira/testlib/complete.toml";
 
 fn fixture_keys(text: &str) -> std::collections::BTreeSet<String> {
     let doc = match text.parse::<toml::Table>() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("batcher: {FIXTURE_CONFIG} does not parse, its keys are not compared: {}", e.message());
+            eprintln!("batcher: {} does not parse, its keys are not compared: {}", round_reads::FIXTURE, e.message());
             return Default::default();
         }
     };
@@ -2163,7 +2190,7 @@ pub fn config_key_changes(repo: &Repo, base_sha: &str, tip: &str) -> (Vec<String
         }
     }
     let fork = git(&["merge-base", base_sha, tip]).map(|m| m.trim().to_string()).unwrap_or_else(|_| base_sha.to_string());
-    let show = |rev: &str| fixture_keys(&say(git(&["show", &format!("{rev}:{FIXTURE_CONFIG}")])));
+    let show = |rev: &str| fixture_keys(&say(git(&["show", &format!("{rev}:{}", round_reads::FIXTURE)])));
     let (before, after) = (show(&fork), show(tip));
     added.extend(after.difference(&before).cloned());
     retired.extend(before.difference(&after).cloned());
@@ -2823,7 +2850,7 @@ pub fn suite_first_fail(results_dir: &Path, pass: Option<&Path>, suite: &str) ->
 /// attribution step read them. Returns that directory.
 pub fn keep_round_results(run: &Path, batch: &str, from: &Path, prune: Option<&RoundsPrune>) -> PathBuf {
     if let Some(p) = prune {
-        p.retention.prune("batcher", &run.join("rounds"), spira_config::vtime::now_epoch(), &spira_config::results_retention::rounds_keep(&p.repo, &p.open));
+        p.retention.prune_rounds("batcher", &run.join("rounds"), &p.scope, spira_config::vtime::now_epoch());
     }
     let _ = fs::remove_dir_all(round_results_dir(run, batch));
     overlay_round_results(run, batch, from)
@@ -2839,25 +2866,23 @@ pub fn keep_attributed_pass(run: &Path, batch: &str, pass: &Path, prune: Option<
     }
 }
 
-/// What a write of a round's kept results may prune from `<run>/rounds`: `repo`'s own
-/// `*.results` outside `open`, the open rounds' ids.
+/// What a write of a round's kept results may prune from `<run>/rounds`.
 pub struct RoundsPrune {
-    pub repo: String,
-    pub open: Vec<String>,
+    pub scope: RoundsScope,
     pub retention: spira_config::results_retention::Retention,
 }
 
-/// The prune for a write of `batch`'s results; None, with the reason on stderr, when the
-/// open rounds cannot be listed: a control that cannot check removes nothing.
-pub fn rounds_prune(env: &Env, repo: &Repo, batch: &str) -> Option<RoundsPrune> {
-    let mut open: Vec<String> = open_rounds(env, repo)
-        .map_err(|e| eprintln!("batcher: round results not pruned: the open rounds of {} cannot be listed: {e}", repo.name))
-        .ok()?
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    open.push(batch.to_string());
-    Some(RoundsPrune { repo: repo.name.clone(), open, retention: env.results_retention })
+/// The prune for a write of `batch`'s results, over every registered repository.
+pub fn rounds_prune(env: &Env, batch: &str) -> RoundsPrune {
+    rounds_prune_over(env, &registry(env), batch)
+}
+
+fn rounds_prune_over(env: &Env, registry: &spira_config::repos::Registry, batch: &str) -> RoundsPrune {
+    let mut scope = RoundsScope::read(registry, &mut |repo| {
+        Ok(open_rounds_named(env, repo)?.into_iter().map(|r| r.id).collect())
+    });
+    scope.writing.push(batch.to_string());
+    RoundsPrune { scope, retention: env.results_retention }
 }
 
 /// Copies `from` into the round's kept results without removing what is already there; a file
@@ -3314,12 +3339,12 @@ pub fn integration_fix(
         }
     }
 
-    if wt.join("spira/plan-matrix.sh").is_file() {
+    if wt.join(round_reads::PLAN_MATRIX).is_file() {
         // batch-job: runs a gate, build or forge script that takes as long as its work
         // FORK-EDGE: the round tree's own plan-matrix.sh (that tree's version, not the release's)
         run(
             Command::new("bash")
-                .arg(wt.join("spira/plan-matrix.sh"))
+                .arg(wt.join(round_reads::PLAN_MATRIX))
                 .current_dir(wt),
             "plan-matrix.sh",
         )?;
@@ -3470,6 +3495,15 @@ fn forge_run(repo: &Repo, verb: &str, args: &[&str]) -> Result<forge::client::Re
     }
 }
 
+pub fn forge_pr_comment(repo: &Repo, pr: &str, body: &str) -> Result<(), String> {
+    let r = forge_run(repo, "pr-comment", &[pr, body])?;
+    if r.ok() {
+        Ok(())
+    } else {
+        Err(format!("forge pr-comment {pr} exited {}: {}", r.code, format!("{}{}", r.out, r.err).trim()))
+    }
+}
+
 /// The reconciler: arms every open batch PR found without auto-merge.
 pub fn forge_arm_queue(repo: &Repo) -> Result<(), String> {
     armed(&repo.name, forge_run(repo, "pr-arm-queue", &["merge"])?)
@@ -3610,11 +3644,13 @@ pub fn round_open(env: &Env, repo: &Repo, wt: &Path, members: &[Member]) -> Resu
 }
 
 /// One member a refused `queue round open` named as not admitted, from its typed stdout record
-/// (`refused=<id> kind=<kind> why=<line>`, `queue::ops::round::refused_record`).
+/// (`refused=<id> kind=<kind> [image=<tag>] why=<line>`, `queue::ops::round::refused_record`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub id: String,
     pub kind: String,
+    /// The testenv tag an `image-absent` refusal needs.
+    pub image: Option<String>,
     pub why: String,
 }
 
@@ -3625,7 +3661,11 @@ pub fn parse_refused(out: &str) -> Vec<Refused> {
             let rest = l.strip_prefix("refused=")?;
             let (id, rest) = rest.split_once(" kind=")?;
             let (kind, why) = rest.split_once(" why=").unwrap_or((rest, ""));
+            let (kind, image) = kind
+                .split_once(" image=")
+                .map_or((kind, None), |(k, tag)| (k, Some(tag.trim().to_string())));
             Some(Refused {
+                image,
                 id: id.trim().to_string(),
                 kind: kind.trim().to_string(),
                 why: why.trim().to_string(),
@@ -4106,6 +4146,8 @@ pub struct OpenRound {
     /// Each member's tip, in `members` order.
     pub tips: Vec<String>,
     pub head: String,
+    /// The commit the queue built the round on, from the record's `base` key.
+    pub base: String,
     pub worktree: String,
     pub phase: String,
     pub red: bool,
@@ -4136,14 +4178,18 @@ fn split_members(members: &str) -> (Vec<String>, Vec<String>) {
 /// Every open round of the repo, as `queue round status` lists them: the first is unprefixed,
 /// the rest are `round<n>_`.
 pub fn open_rounds(env: &Env, repo: &Repo) -> Result<Vec<OpenRound>, String> {
+    open_rounds_named(env, &repo.name)
+}
+
+fn open_rounds_named(env: &Env, repo: &str) -> Result<Vec<OpenRound>, String> {
     if let Some(views) = store_view::shared() {
         let now = spira_config::vtime::now_epoch();
         return views
-            .round_view(&repo.name)
+            .round_view(repo)
             .map_err(|e| format!("could not say: {e}"))
             .map(|v| v.value.rounds.iter().map(|r| open_round_of(r, now)).collect());
     }
-    let run = round_verb(env, &["status", &repo.name], "")?;
+    let run = round_verb(env, &["status", repo], "")?;
     if run.code != Some(0) {
         return Err(verb_failed("queue round status", &run));
     }
@@ -4159,6 +4205,7 @@ pub fn open_round_of(r: &store_view::Round, now: u64) -> OpenRound {
         members,
         tips,
         head: get("head").to_string(),
+        base: get("base").to_string(),
         worktree: get("worktree").to_string(),
         phase: r.phase.clone(),
         red: !get("red").is_empty(),
@@ -4181,6 +4228,7 @@ fn open_rounds_of(out: &str) -> Vec<OpenRound> {
                 members,
                 tips,
                 head: get("head"),
+                base: get("base"),
                 worktree: get("worktree"),
                 phase: if p.is_empty() {
                     verb_value(out, "phase").unwrap_or_default()
@@ -5667,6 +5715,7 @@ mod pool_parity_tests {
     fn each_cut_cause_line_names_what_readmits_the_bead() {
         let causes = [
             (Cause::Refused { kind: "integration".into() }, "refused-integration", "(integration)", "a new tip"),
+            (Cause::Refused { kind: "image-absent".into() }, "refused-image-absent", "(image-absent)", "the host's store holding its testenv image"),
             (Cause::NoSift, "no-sift", "no sift pass", "a sift pass at t1"),
             (Cause::RoundFull { cap: 7 }, "round-full", "full at 7", "a later round"),
             (Cause::OutsideFeature { root: "sp-f".into() }, "outside-feature", "feature sp-f", "the next cut"),
@@ -5987,7 +6036,7 @@ mod fail_line_tests {
 
     #[test_id(tbucgnt)]
     #[test]
-    fn keeping_a_rounds_results_prunes_only_its_repos_old_closed_rounds() {
+    fn keeping_a_rounds_results_prunes_every_registered_repos_old_closed_rounds() {
         let run = testkit::TempDir::new("batcher-cut-prune-results");
         let rounds = run.path().join("rounds");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
@@ -5995,18 +6044,24 @@ mod fail_line_tests {
             fs::create_dir_all(rounds.join(n)).unwrap();
             fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
         }
+        fs::write(rounds.join("spira-old.result"), "x").unwrap();
+        fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
         let corpus = run.path().join("corpus");
         fs::create_dir_all(&corpus).unwrap();
         fs::write(corpus.join("test-red.sh.out"), "FAIL\n").unwrap();
         let prune = RoundsPrune {
-            repo: "spira".into(),
-            open: vec!["spira-open".into(), "spira-b9".into()],
-            retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+            scope: RoundsScope {
+                home: "spira".into(),
+                repos: [("spira".to_string(), Ok(vec!["spira-open".to_string()])), ("cubby".to_string(), Ok(Vec::new()))].into(),
+                writing: vec!["spira-b9".into()],
+            },
+            retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         };
         let kept = keep_round_results(run.path(), "spira-b9", &corpus, Some(&prune));
         assert!(!rounds.join("spira-old.results").exists());
+        assert!(!rounds.join("spira-old.result").exists());
         assert!(rounds.join("spira-open.results").exists());
-        assert!(rounds.join("cubby-old.results").exists());
+        assert!(!rounds.join("cubby-old.results").exists());
         assert!(kept.join("test-red.sh.out").exists());
     }
 
@@ -6270,6 +6325,12 @@ mod land_exit_tests {
             ]
         );
         assert!(r[1].why.ends_with("paths: a.rs"), "{r:?}");
+        assert!(r.iter().all(|r| r.image.is_none()), "{r:?}");
+        let r = parse_refused("refused=sp-a kind=image-absent image=53aa why=sp-a: build it image=prose\n");
+        assert_eq!(
+            (r[0].kind.as_str(), r[0].image.as_deref(), r[0].why.as_str()),
+            ("image-absent", Some("53aa"), "sp-a: build it image=prose")
+        );
         assert!(parse_refused("batch=x\nmembers=sp-a:t\n").is_empty());
     }
 
@@ -6484,19 +6545,19 @@ mod land_exit_tests {
         let record = store_view::Record {
             id: "r2".into(),
             state: "CI_RUNNING".into(),
-            fields: [("head", "bbb"), ("members", "sp-c:tc sp-d:td"), ("worktree", "w2"), ("opened", "1000"), ("red", "test-x.sh"), ("ejected", "sp-a sp-b "), ("ejected_by", "batcher concierge ")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
+            fields: [("head", "bbb"), ("base", "aaa"), ("members", "sp-c:tc sp-d:td"), ("worktree", "w2"), ("opened", "1000"), ("red", "test-x.sh"), ("ejected", "sp-a sp-b "), ("ejected_by", "batcher concierge ")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
         };
         let round = store_view::Round { phase: "certifying".into(), record };
         assert_eq!(
             open_round_of(&round, 1090),
-            OpenRound { id: "r2".into(), members: vec!["sp-c".into(), "sp-d".into()], tips: vec!["tc".into(), "td".into()], head: "bbb".into(), worktree: "w2".into(), phase: "certifying".into(), red: true, red_suites: vec!["test-x.sh".into()], ejected: vec!["sp-a".into(), "sp-b".into()], ejected_by: vec!["batcher".into(), "concierge".into()], age_secs: 90 }
+            OpenRound { id: "r2".into(), members: vec!["sp-c".into(), "sp-d".into()], tips: vec!["tc".into(), "td".into()], head: "bbb".into(), base: "aaa".into(), worktree: "w2".into(), phase: "certifying".into(), red: true, red_suites: vec!["test-x.sh".into()], ejected: vec!["sp-a".into(), "sp-b".into()], ejected_by: vec!["batcher".into(), "concierge".into()], age_secs: 90 }
         );
     }
 
     #[test_id(tu9esdp)]
     #[test]
     fn status_lists_every_open_round_with_its_head_and_age() {
-        let out = "rounds=2\nround=open\nbatch_id=r1\nhead=h1\nmembers=sp-a:ta sp-b:tb\nworktree=/w/1\nwall_secs=90\nround2=open\nround2_batch_id=r2\nround2_head=h2\nround2_members=sp-c:tc\nround2_worktree=/w/2\nround2_red=test-x.sh\nround2_wall_secs=30\nstaged_members=sp-z\n";
+        let out = "rounds=2\nround=open\nbatch_id=r1\nhead=h1\nbase=b0\nmembers=sp-a:ta sp-b:tb\nworktree=/w/1\nwall_secs=90\nround2=open\nround2_batch_id=r2\nround2_head=h2\nround2_base=h1\nround2_members=sp-c:tc\nround2_worktree=/w/2\nround2_red=test-x.sh\nround2_wall_secs=30\nstaged_members=sp-z\n";
         let rounds = open_rounds_of(out);
         assert_eq!(
             rounds
@@ -6505,6 +6566,7 @@ mod land_exit_tests {
                 .collect::<Vec<_>>(),
             [("r1", "h1", false, 90), ("r2", "h2", true, 30)]
         );
+        assert_eq!(rounds.iter().map(|r| r.base.as_str()).collect::<Vec<_>>(), ["b0", "h1"]);
         assert_eq!(rounds[0].members, ["sp-a", "sp-b"]);
         assert_eq!(rounds[0].tips, ["ta", "tb"]);
         assert_eq!(split_members("sp-a:ta sp-b"), (vec!["sp-a".to_string(), "sp-b".to_string()], vec!["ta".to_string(), String::new()]));
@@ -6626,7 +6688,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         orphan_redrive_after: 600,
         pause_lift_after: 900,
         land_unpause: None,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         commit: Err("no release".into()),
         repo: Err("no release".into()),
     }
@@ -6937,6 +6999,30 @@ mod abandon_hold_tests {
             forge: PathBuf::new(),
             land: Land::Local,
         }
+    }
+
+    #[test_id(tzj7ykz)]
+    #[test]
+    fn a_batcher_prune_keeps_each_registered_repos_open_round_and_the_one_being_written() {
+        let d = testkit::TempDir::new("batcher-prune-scope");
+        testkit::write_exe(
+            d.path().join("queue"),
+            "#!/bin/sh\ncase \"$3\" in beta) printf 'round=open\\nbatch_id=hand-beta\\n';; *) echo 'round=none';; esac\n",
+        );
+        let rounds = d.path().join("rounds");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+        for n in ["hand-beta.results", "hand-writing.results", "beta-old.results", "alpha-old.results"] {
+            fs::create_dir_all(rounds.join(n)).unwrap();
+            fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        let home = [("SPIRA_HOME_REPO".to_string(), "alpha".to_string())].into();
+        let registry = spira_config::repos::Registry::new(Some("alpha | a | queue.local\nbeta | b | queue.local\n"), &home, Path::new("harness"));
+        let prune = rounds_prune_over(&lifecycle_tests_env(d.path()), &registry, "hand-writing");
+        prune.retention.prune_rounds("batcher", &rounds, &prune.scope, spira_config::vtime::now_epoch());
+        assert!(rounds.join("hand-beta.results").exists());
+        assert!(rounds.join("hand-writing.results").exists());
+        assert!(!rounds.join("beta-old.results").exists());
+        assert!(!rounds.join("alpha-old.results").exists());
     }
 
     #[test_id(t50nz1o)]

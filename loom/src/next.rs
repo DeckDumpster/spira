@@ -59,6 +59,8 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("menders", "rounds › menders"),
     ("epics", "more › epics"),
     ("inflight", "rounds › in flight"),
+    ("week", "header (week line)"),
+    ("concierge", "header (week line)"),
 ];
 
 pub struct Page<'a> {
@@ -77,6 +79,7 @@ a{color:inherit;text-decoration:none}.id{font-weight:600;font-variant-numeric:ta
 header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:.1rem .6rem;align-items:center;padding:.35rem .75rem;background:var(--row);border-bottom:1px solid var(--line);font-size:.82rem}\
 nav.tabs{display:flex;gap:.9rem;padding:.3rem .75rem;font-size:.8rem;color:var(--dim);border-bottom:1px solid var(--line)}nav.tabs a.on{color:var(--fg);font-weight:600}\
 .chip{display:inline-block;padding:0 .4rem;border-radius:999px;font-size:.75rem;font-weight:600;background:var(--bar)}\
+.week{flex-basis:100%}.week .grn{color:var(--green)}.week .yel{color:var(--amber)}.week .d{color:var(--dim)}\
 .chip.ok{color:var(--green)}.chip.warn{color:var(--amber)}.chip.bad{color:var(--red);background:var(--redbg)}\
 main{padding:0}\
 h2{margin:0;padding:.45rem .75rem .2rem;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);font-weight:600}\
@@ -171,8 +174,9 @@ pub fn header(p: &Page) -> String {
     if let Some(l) = lcview::failing_label(v, 48) {
         chips.push_str(&format!("<span class=\"chip bad\" title=\"{}\">{}</span>", esc(&v.failures.join("\n")), esc(&l)));
     }
+    let week: String = cockpit_ops::lctui::week_lines(v).iter().map(|l| format!("<div class=week>{}</div>", cockpit_ops::lctui::ansi_html(l))).collect();
     format!(
-        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}</span><span class=dim>{} · {} ms</span>{chips}</header>",
+        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}</span><span class=dim>{} · {} ms</span>{chips}{week}</header>",
         world_chip(v),
         esc(&v.release),
         esc(short(&v.release)),
@@ -411,6 +415,9 @@ fn below(p: &Page) -> String {
         b.push_str(&fold("p95", false, &format!("<span class=\"n red\">{}</span><span class=k>past p95</span><a class=\"small dim\" href=\"/stuck\">stuck ›</a>", past.len()), &rows));
     }
     if let UnitsState::Held { snap: u, age_s, stale } = p.units {
+        if let Some(why) = u.errors.iter().find(|e| e.starts_with(units::NOT_FOLLOWING)) {
+            b.push_str(&plain(&format!("<span class=\"n dim\">?</span><span class=k>units</span><span class=\"small red\">{}</span>", esc(why))));
+        }
         let mut bad: Vec<&units::Row> = u.rows.iter().filter(|r| r.kind != "system" && matches!(r.verdict, units::Verdict::Failing | units::Verdict::Late)).collect();
         bad.sort_by(|a, b| (a.verdict as u8, &a.unit).cmp(&(b.verdict as u8, &b.unit)));
         if !bad.is_empty() {

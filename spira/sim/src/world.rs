@@ -1,7 +1,10 @@
 use std::io::Read;
+use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use spira_config::repos::Registry;
 
 pub const PRODUCTION_LOCATORS: &[&str] = &["SPIRA_LC_PASSWORD_FILE", "SPIRA_LC_SOCKET", "SPIRA_RUN", "SPIRA_DB", "SPIRA_TOML"];
 pub const MARKER: &str = spira_store::lc_call::SIM_WORLD_MARKER;
@@ -59,6 +62,12 @@ const LC_LOG: &str = "lc-serve.log";
 const SUN_PATH_MAX: usize = 107;
 const LC_READY_DEADLINE: Duration = Duration::from_secs(30); // batch-job: serve bind + first DB round trip
 const LC_STOP_DEADLINE: Duration = Duration::from_secs(5); // batch-job: serve exit after SIGTERM
+/// The PID world up recorded for the world's mosquitto; world down signals only it.
+const BROKER_PID: &str = "broker.pid";
+const BROKER_LOG: &str = "broker.log";
+/// The program world up started the broker with.
+const BROKER_PROGRAM: &str = "broker.program";
+const BROKER_READY_DEADLINE: Duration = Duration::from_secs(30); // batch-job: mosquitto start to its READY=1
 /// Every key declared: a process resolves its config only from a file that declares them all
 /// (spira-config/src/process.rs), so the world's config starts from the complete fixture, read
 /// from the harness tree the world is built from, and overrides each locator a world must own.
@@ -198,24 +207,6 @@ pub fn refuse_production(env: &dyn Fn(&str) -> Option<String>) -> Result<(), Str
     }
 }
 
-pub const BD_ENV: &str = "TESTDB_BD";
-
-/// The absolute path of a store tool: the declared one, else `name` on `path`. A pilgrim's PATH
-/// carries neither `bd` nor `dolt`, so a bare name there is a refusal that names the key.
-pub fn store_tool(name: &str, declared: Option<String>, path: &str, key: &str) -> Result<PathBuf, String> {
-    match declared.filter(|v| !v.is_empty()) {
-        Some(p) => Ok(PathBuf::from(p)),
-        None => on_path(name, path).ok_or_else(|| format!("{name} is not on PATH and {key} is not set: a world's store is built and read through it")),
-    }
-}
-
-/// `dolt`: on `path`, else beside `bd`.
-pub fn dolt_for(bd: &Path, path: &str) -> Result<PathBuf, String> {
-    on_path("dolt", path)
-        .or_else(|| bd.parent().map(|d| d.join("dolt")).filter(|p| p.is_file()))
-        .ok_or_else(|| format!("dolt is not on PATH nor beside {}", bd.display()))
-}
-
 /// What `sim world up --pilgrim` does to its own environment before building: name the release
 /// and set aside the production locators a pilgrim session always carries.
 pub fn pilgrim_session_env(env: &dyn Fn(&str) -> Option<String>) -> (Vec<(&'static str, String)>, Vec<&'static str>) {
@@ -228,32 +219,14 @@ pub fn pilgrim_session_env(env: &dyn Fn(&str) -> Option<String>) -> (Vec<(&'stat
 /// The beads store's schema, which `testdb up --schema` loads with dolt alone.
 const BEADS_SCHEMA: &str = include_str!("../../../spira-lc/beads-schema.sql");
 
-/// How a world's beads store is made. A pilgrim walks on the production box, which has no bd;
-/// a `sim run` scenario's own steps drive bd, so its store is bd's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BeadStore {
-    Schema,
-    Bd,
-}
-
-/// The `testenv` argv that brings up `world`'s Dolt fixture.
-pub fn db_up_argv(store: BeadStore, world: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
+/// The `testenv` argv that brings up `world`'s Dolt fixture, its beads store built from the schema.
+pub fn db_up_argv(world: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
     let path = env("PATH").unwrap_or_default();
-    let mut argv: Vec<String> = ["testdb", "up", "--tag", "simworld"].map(String::from).to_vec();
-    let dolt = match store {
-        BeadStore::Schema => {
-            let schema = world.join("beads-schema.sql");
-            std::fs::write(&schema, BEADS_SCHEMA).map_err(|e| format!("{}: {e}", schema.display()))?;
-            argv.extend(["--schema".to_string(), schema.display().to_string()]);
-            on_path("dolt", &path).ok_or("dolt is not on PATH: a world's store is built on it")?
-        }
-        BeadStore::Bd => {
-            let bd = store_tool("bd", env(BD_ENV), &path, BD_ENV)?;
-            argv.extend(["--bd".to_string(), bd.display().to_string()]);
-            dolt_for(&bd, &path)?
-        }
-    };
-    argv.extend(["--dolt".to_string(), dolt.display().to_string(), "--root".to_string(), db_root(world, env).display().to_string()]);
+    let schema = world.join("beads-schema.sql");
+    std::fs::write(&schema, BEADS_SCHEMA).map_err(|e| format!("{}: {e}", schema.display()))?;
+    let dolt = on_path("dolt", &path).ok_or("dolt is not on PATH: a world's store is built on it")?;
+    let mut argv: Vec<String> = ["testdb", "up", "--tag", "simworld", "--schema"].map(String::from).to_vec();
+    argv.extend([schema.display().to_string(), "--dolt".to_string(), dolt.display().to_string(), "--root".to_string(), db_root(world, env).display().to_string()]);
     Ok(argv)
 }
 
@@ -277,6 +250,12 @@ pub trait Steps {
     /// Stop the serve world up recorded as `pid`, only if `/proc/<pid>/cmdline` is that
     /// world's serve ([`is_world_serve`]); a PID that is gone or now another process is left alone.
     fn lc_stop(&self, world: &Path, pid: u32) -> Result<(), String>;
+    /// Start the world's mosquitto on [`broker_socket`], write its PID to [`broker_pid_file`]
+    /// as soon as it exists, and return once it reports ready.
+    fn broker_up(&self, world: &Path) -> Result<(), String>;
+    /// Stop the broker world up recorded as `pid`, only if `/proc/<pid>/cmdline` is that
+    /// world's broker ([`is_world_broker`]); a PID that is gone or now another process is left alone.
+    fn broker_stop(&self, world: &Path, pid: u32) -> Result<(), String>;
 }
 
 /// The world's declared environment: what every process run inside it inherits.
@@ -286,7 +265,7 @@ pub fn sim_env_text(dir: &Path, sim_exe: &Path, port: &str, fixture: &str) -> St
     let gh_state = dir.join("gh");
     let bin = dir.join("bin");
     format!(
-        "SPIRA_RUN={}\nSPIRA_HOME={}\nSPIRA_SIM_GATE_RUNNER={}\nSIM_GH_DIR={}\nSIM_BIN={}\nSIM_PROBE={}\n{}={}\nSPIRA_RELEASE={}\nSPIRA_LC_SOCKET={}\nSPIRA_LC_HOST=127.0.0.1\nSPIRA_LC_PORT={}\nSPIRA_LC_USER=root\nSIM_BEADS_DB={}\n{}={}\n{}={}\nSPIRA_BATCHER_POLL_SECS={}\nSPIRA_CALL={}\nSPIRA_LAUNCH={}\nSPIRA_LAUNCH_CTL={}\n{}={}\n{}",
+        "SPIRA_RUN={}\nSPIRA_HOME={}\nSPIRA_SIM_GATE_RUNNER={}\nSIM_GH_DIR={}\nSIM_BIN={}\nSIM_PROBE={}\n{}={}\nSPIRA_RELEASE={}\nSPIRA_LC_SOCKET={}\nSPIRA_LC_HOST=127.0.0.1\nSPIRA_LC_PORT={}\nSPIRA_LC_USER=root\nSIM_BEADS_DB={}\n{}={}\n{}={}\nSPIRA_BATCHER_POLL_SECS={}\nSPIRA_CALL={}\nSPIRA_LAUNCH={}\nSPIRA_LAUNCH_CTL={}\nXDG_RUNTIME_DIR={}\n{}={}\n",
         run_dir.display(),
         dir.join("release/spira").display(),
         runner.display(),
@@ -307,9 +286,9 @@ pub fn sim_env_text(dir: &Path, sim_exe: &Path, port: &str, fixture: &str) -> St
         bin.join(CALL_TOOL).display(),
         bin.join(LAUNCH_TOOL).display(),
         bin.join(LAUNCH_TOOL).display(),
+        runtime_dir(dir).display(),
         spira_config::process::TOML_ENV,
-        dir.join("config/sim.toml").display(),
-        GO_RUNTIME_ENV
+        dir.join("config/sim.toml").display()
     )
 }
 
@@ -349,17 +328,55 @@ pub fn serve_argv(world: &Path) -> Vec<String> {
 
 /// Whether a `/proc/<pid>/cmdline` (NUL-separated) is exactly this world's serve.
 pub fn is_world_serve(cmdline: &[u8], world: &Path) -> bool {
+    is_argv(cmdline, &serve_argv(world))
+}
+
+fn is_argv(cmdline: &[u8], want: &[String]) -> bool {
     let args: Vec<&[u8]> = cmdline.strip_suffix(&[0]).unwrap_or(cmdline).split(|b| *b == 0).collect();
-    let want = serve_argv(world);
-    args.len() == want.len() && args.iter().zip(&want).all(|(a, w)| *a == w.as_bytes())
+    args.len() == want.len() && args.iter().zip(want).all(|(a, w)| *a == w.as_bytes())
+}
+
+/// The world's own MQTT broker socket.
+pub fn broker_socket(world: &Path) -> PathBuf {
+    world.join("run/broker.sock")
+}
+
+/// Where world up records the PID of the world's mosquitto.
+pub fn broker_pid_file(world: &Path) -> PathBuf {
+    world.join(BROKER_PID)
+}
+
+/// The broker a world runs: the pinned environment's `mosquitto` under `home`, never one found
+/// on PATH. Refused, naming the path, when it is not there.
+fn broker_program(home: &str) -> Result<String, String> {
+    let program = format!("{}/mosquitto", spira_config::spira_env_bin(home));
+    if !Path::new(&program).is_file() {
+        return Err(format!("the world's broker needs {program}, which is not there"));
+    }
+    Ok(program)
+}
+
+/// The argv the world's broker is started with: `program` on a config inside the world.
+pub fn broker_argv(program: &str, world: &Path) -> Vec<String> {
+    vec![
+        program.to_string(),
+        "-c".to_string(),
+        world.join("run").join(release::broker::CONF_FILE).display().to_string(),
+    ]
+}
+
+/// Whether a `/proc/<pid>/cmdline` (NUL-separated) is exactly this world's broker.
+pub fn is_world_broker(cmdline: &[u8], program: &str, world: &Path) -> bool {
+    is_argv(cmdline, &broker_argv(program, world))
 }
 
 /// A world's socket path must fit `sun_path`; refused before anything is built.
 pub fn check_socket_path(world: &Path) -> Result<(), String> {
-    let s = lc_socket(world);
-    let n = s.as_os_str().len();
-    if n > SUN_PATH_MAX {
-        return Err(format!("the world's lifecycle socket {} is {n} bytes, over the {SUN_PATH_MAX}-byte unix socket limit: use a shorter world dir", s.display()));
+    for (what, s) in [("lifecycle", lc_socket(world)), ("broker", broker_socket(world))] {
+        let n = s.as_os_str().len();
+        if n > SUN_PATH_MAX {
+            return Err(format!("the world's {what} socket {} is {n} bytes, over the {SUN_PATH_MAX}-byte unix socket limit: use a shorter world dir", s.display()));
+        }
     }
     Ok(())
 }
@@ -384,7 +401,7 @@ fn alive(pid: u32) -> bool {
 }
 
 fn signal(pid: u32, sig: i32) {
-    // SAFETY: kill(2) on one PID that was just checked to be this world's serve.
+    // SAFETY: kill(2) on one PID that was just checked to be this world's own process.
     unsafe { kill(pid as i32, sig) };
 }
 
@@ -433,18 +450,8 @@ pub fn ask_body(socket: &Path, argv: &[&str]) -> Option<(i32, String)> {
     Some((code, String::from_utf8(body).ok()?))
 }
 
-pub struct ProcessSteps {
-    pub store: BeadStore,
-}
-
-/// The real steps of a `sim run` world, and of a pilgrim's.
-pub const RUN_STEPS: ProcessSteps = ProcessSteps { store: BeadStore::Bd };
-pub const PILGRIM_STEPS: ProcessSteps = ProcessSteps { store: BeadStore::Schema };
-
-/// The steps `sim world up` brings a world up with, by whether `--pilgrim` was given.
-pub fn up_steps(pilgrim: bool) -> &'static ProcessSteps {
-    if pilgrim { &PILGRIM_STEPS } else { &RUN_STEPS }
-}
+/// The real steps of a world.
+pub struct ProcessSteps;
 
 pub fn run(cmd: &mut Command, deadline: Duration) -> Result<String, String> {
     let name = format!("{:?}", cmd.get_program());
@@ -523,7 +530,8 @@ impl Steps for ProcessSteps {
     fn release(&self, repo: &Path, tree: &str, cache: &Path) -> Result<PathBuf, String> {
         let hash = git(repo, &["rev-parse", &format!("{tree}^{{tree}}")])?.trim().to_string();
         let out = cache.join(&hash);
-        if out.join(".complete").is_file() {
+        // A cached release with no `systemd/` has no broker config to render.
+        if out.join(".complete").is_file() && out.join("systemd").is_dir() {
             return Ok(out);
         }
         let src = cache.join(format!("{hash}.src"));
@@ -539,13 +547,14 @@ impl Steps for ProcessSteps {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         run(Command::new("cp").arg("-r").arg(src.join("target/release")).arg(out.join("bin")), CALL_DEADLINE)?;
+        run(Command::new("cp").arg("-r").arg(src.join("systemd")).arg(out.join("systemd")), CALL_DEADLINE)?;
         std::fs::write(out.join(".complete"), "").map_err(|e| e.to_string())?;
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_file(&tarball);
         Ok(out)
     }
     fn db_up(&self, world: &Path) -> Result<String, String> {
-        let argv = db_up_argv(self.store, world, &|k| std::env::var(k).ok())?;
+        let argv = db_up_argv(world, &|k| std::env::var(k).ok())?;
         let out = run(Command::new(spira_config::release_env::tool("testenv")?).args(argv), CALL_DEADLINE)?;
         out.lines()
             .find_map(|l| l.strip_prefix("TESTDB_FIXTURE="))
@@ -649,18 +658,108 @@ impl Steps for ProcessSteps {
             eprintln!("sim: lifecycle serve pid {pid} is gone or is no longer this world's serve; nothing signalled");
             return Ok(());
         }
-        for (sig, wait) in [(SIGTERM, LC_STOP_DEADLINE), (SIGKILL, LC_STOP_DEADLINE)] {
-            signal(pid, sig);
-            let start = Instant::now();
-            while start.elapsed() < wait {
-                if !alive(pid) {
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_millis(50));
+        terminate(pid, "spira-lc serve")
+    }
+
+    fn broker_up(&self, world: &Path) -> Result<(), String> {
+        start_broker(world, &broker_program(&invoking_home()?)?)
+    }
+
+    fn broker_stop(&self, world: &Path, pid: u32) -> Result<(), String> {
+        // What up started, not what this caller would: a `down` under another HOME still stops it.
+        let recorded = world.join(BROKER_PROGRAM);
+        let program = std::fs::read_to_string(&recorded).map_err(at(&recorded))?;
+        let cmdline = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).unwrap_or_default();
+        if !alive(pid) || !is_world_broker(&cmdline, &program, world) {
+            eprintln!("sim: broker pid {pid} is gone or is no longer this world's broker; nothing signalled");
+            return Ok(());
+        }
+        terminate(pid, "mosquitto")
+    }
+}
+
+/// [`Steps::broker_up`] with the broker `program` named by the caller.
+pub fn start_broker(world: &Path, program: &str) -> Result<(), String> {
+    let argv = broker_argv(program, world);
+    let run_dir = world.join("run");
+    let socket = broker_socket(world);
+    let socket = socket.to_str().ok_or_else(|| format!("{} is not UTF-8", socket.display()))?;
+    release::broker::place_conf(&world.join("release/systemd"), socket, &run_dir)?;
+    let notify = Readiness::bind(run_dir.join(BROKER_NOTIFY))?;
+    let log_path = world.join(BROKER_LOG);
+    let log = std::fs::File::create(&log_path).map_err(at(&log_path))?;
+    let mut child = Command::new(&argv[0]) // batch-job: the world's broker lives as long as the world, and down stops it
+        .args(&argv[1..])
+        .env_clear()
+        .env("NOTIFY_SOCKET", &notify.path)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    std::fs::write(broker_pid_file(world), child.id().to_string()).map_err(at(world))?;
+    std::fs::write(world.join(BROKER_PROGRAM), program).map_err(at(world))?;
+    notify.wait(&mut child, "mosquitto", BROKER_READY_DEADLINE, &log_path)
+}
+
+/// The `sd_notify` socket a world process reports `READY=1` on.
+struct Readiness {
+    path: PathBuf,
+    socket: UnixDatagram,
+}
+
+impl Readiness {
+    fn bind(path: PathBuf) -> Result<Readiness, String> {
+        let _ = std::fs::remove_file(&path);
+        let socket = UnixDatagram::bind(&path).map_err(at(&path))?;
+        socket.set_read_timeout(Some(Duration::from_millis(20))).map_err(at(&path))?;
+        Ok(Readiness { path, socket })
+    }
+
+    /// Returns on `READY=1`; refuses, quoting `log`, when `child` exits first or says nothing in time.
+    fn wait(self, child: &mut std::process::Child, what: &str, within: Duration, log: &Path) -> Result<(), String> {
+        let said = |why: String| format!("the world's {what} {why}: {}", std::fs::read_to_string(log).unwrap_or_default().trim());
+        let start = Instant::now();
+        let mut buf = [0u8; 64];
+        loop {
+            if self.socket.recv(&mut buf).is_ok_and(|n| &buf[..n] == b"READY=1") {
+                let _ = std::fs::remove_file(&self.path);
+                return Ok(());
+            }
+            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                return Err(said(format!("exited before it was ready: {st}")));
+            }
+            if start.elapsed() > within {
+                return Err(said(format!("was not ready within {}s", within.as_secs())));
             }
         }
-        Err(format!("the world's spira-lc serve (pid {pid}) survived SIGTERM and SIGKILL"))
     }
+}
+
+/// The readiness socket under the world's run dir: a name no longer than the broker socket's,
+/// so [`check_socket_path`] covers it.
+const BROKER_NOTIFY: &str = "ready.sock";
+
+/// The caller's HOME, where the pinned environment's `mosquitto` is; the world's processes
+/// get a HOME of their own.
+fn invoking_home() -> Result<String, String> {
+    std::env::var("HOME").ok().filter(|h| !h.is_empty()).ok_or_else(|| "HOME is not set: the world's broker is found under it".to_string())
+}
+
+/// SIGTERM, then SIGKILL. Each is repeated until the process exits: mosquitto can lose a
+/// SIGTERM that arrives before its main loop starts.
+fn terminate(pid: u32, what: &str) -> Result<(), String> {
+    for sig in [SIGTERM, SIGKILL] {
+        let start = Instant::now();
+        while start.elapsed() < LC_STOP_DEADLINE {
+            signal(pid, sig);
+            std::thread::sleep(Duration::from_millis(50));
+            if !alive(pid) {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("the world's {what} (pid {pid}) survived SIGTERM and SIGKILL"))
 }
 
 const RUNNER_PID: &str = "lc-run.pid";
@@ -695,6 +794,117 @@ fn stop_runner(world: &Path) {
     }
 }
 
+const RUNTIME_PID: &str = "runtime.pid";
+const RUNTIME_LOG: &str = "runtime.log";
+const RUNTIME_READY_DEADLINE: Duration = Duration::from_secs(30); // batch-job: serve boot to its READY=1, past its own 20s boot deadline
+/// Under the run dir, and no longer than the broker socket's name.
+const RUNTIME_NOTIFY: &str = "rt.ready";
+/// The world runtime's unit backend: child processes, so no unit reaches the host's systemd.
+pub const RUNTIME_UNITS: &str = "process";
+
+pub fn runtime_pid_file(world: &Path) -> PathBuf {
+    world.join(RUNTIME_PID)
+}
+
+/// The runtime's control socket: no longer than the broker's, so [`check_socket_path`] covers it.
+pub fn runtime_socket(world: &Path) -> PathBuf {
+    world.join("run/rt.sock")
+}
+
+/// The one `XDG_RUNTIME_DIR` of a world, for its runtime and its commands, so neither reads or
+/// writes the caller's.
+pub fn runtime_dir(world: &Path) -> PathBuf {
+    world.join("run/xdg")
+}
+
+fn create_runtime_dir(world: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let xdg = runtime_dir(world);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&xdg).map_err(at(&xdg))
+}
+
+/// Writes the cockpit document `lc-view` and Loom draw, gathered from the world's own lifecycle
+/// socket: a world's runtime only observes the tiers that would write it.
+pub fn publish_view(world: &Path) -> Result<(), String> {
+    use cockpit_ops::lcgather;
+    let client = spira_store::lc_call::LcClient::socket(lc_socket(world));
+    let read = |args: &[&str]| cockpit_ops::lcio::answer(&client, args);
+    let run_dir = world.join("run");
+    let release = world.join("release");
+    let vars: std::collections::BTreeMap<String, String> = runtime_env(world, &std::env::var("PATH").unwrap_or_default()).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let home = spira_config::resolve::locate_home(&vars, Path::new(""))?;
+    let config = spira_config::resolve::resolve_for_process(&home, &spira_config::resolve::derive_home_repo(&home, &vars), &vars)?;
+    let cfg = |key: &str| config.values.get(key).cloned().ok_or_else(|| format!("{key} is not in the config of the world {}", world.display()));
+    let repos = world_registry(world);
+    let env = lcgather::Env { run_dir: &run_dir, lc: &read, units: None, vm_status: None, cfg: &cfg, release: Some(&release), repos: &repos };
+    let now = spira_config::vtime::now_epoch() as i64;
+    lcgather::publish_once(&env, now, &spira_config::cockpit_view_dir(&runtime_dir(world)))
+}
+
+/// The registry the world's own config names, whatever the calling process's environment says.
+pub fn world_registry(world: &Path) -> Registry {
+    let env = [(spira_config::process::TOML_ENV.to_string(), world.join("config/sim.toml").display().to_string())].into();
+    Registry::from_env(env, &world.join(HOME))
+}
+
+fn runtime_argv(world: &Path) -> Vec<String> {
+    vec![world.join("release/bin/spira-runtime").display().to_string(), "serve".to_string()]
+}
+
+/// The whole environment of the world's runtime. `serve` takes its backend from `sim.toml`;
+/// `SPIRA_UNITS` here is for the host probes it runs in-process (`runtime::units::host`).
+fn runtime_env(world: &Path, caller_path: &str) -> Vec<(&'static str, String)> {
+    let at = |sub: &str| world.join(sub).display().to_string();
+    vec![
+        ("PATH", world_path(world, caller_path)),
+        ("SPIRA_TOML", at("config/sim.toml")),
+        ("SPIRA_RELEASE", at("release")),
+        ("HOME", at(HOME)),
+        ("XDG_RUNTIME_DIR", runtime_dir(world).display().to_string()),
+        ("SPIRA_UNITS", RUNTIME_UNITS.to_string()),
+    ]
+}
+
+/// Checks the runtime's config, then starts the world's `spira-runtime serve`, records its PID
+/// and returns once it reports ready: its unit manager and control socket come after the check.
+pub fn start_runtime(world: &Path) -> Result<(), String> {
+    create_runtime_dir(world)?;
+    let argv = runtime_argv(world);
+    let env = runtime_env(world, &std::env::var("PATH").unwrap_or_default());
+    run(Command::new(&argv[0]).arg("check-config").env_clear().envs(env.iter().map(|(k, v)| (*k, v))), CALL_DEADLINE)?;
+    let notify = Readiness::bind(world.join("run").join(RUNTIME_NOTIFY))?;
+    let log_path = world.join(RUNTIME_LOG);
+    let log = std::fs::File::create(&log_path).map_err(at(&log_path))?;
+    let mut child = Command::new(&argv[0]) // batch-job: the world's runtime lives as long as the world, and down stops it
+        .args(&argv[1..])
+        .env_clear()
+        .envs(env)
+        .env("NOTIFY_SOCKET", &notify.path)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    std::fs::write(runtime_pid_file(world), child.id().to_string()).map_err(at(world))?;
+    notify.wait(&mut child, "spira-runtime", RUNTIME_READY_DEADLINE, &log_path)
+}
+
+/// Stops the recorded PID only while it is still this world's runtime; a plain world records none.
+fn stop_runtime(world: &Path) -> Result<(), String> {
+    let Some(pid) = std::fs::read_to_string(runtime_pid_file(world)).ok().and_then(|p| p.trim().parse::<u32>().ok()) else { return Ok(()) };
+    let cmdline = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).unwrap_or_default();
+    if !alive(pid) || !is_argv(&cmdline, &runtime_argv(world)) {
+        eprintln!("sim: runtime pid {pid} is gone or is no longer this world's runtime; nothing signalled");
+        return Ok(());
+    }
+    terminate(pid, "spira-runtime")
+}
+
+/// `PATH` inside a world: its stand-ins, then its release, then the caller's.
+pub fn world_path(world: &Path, caller_path: &str) -> String {
+    format!("{}:{}:{}:{caller_path}", world.join("bin").display(), world.join("release/bin").display(), world.join("release/spira").display())
+}
+
 /// `spira-lc` against the world's own lifecycle store and nothing else: a cleared environment
 /// but for the world's release (where spira-lc locates its config registry), the world's
 /// `config/lc.toml` (complete, direct mode), and its private Dolt server's port.
@@ -713,10 +923,6 @@ pub fn lc_command(release: &Path, config: &Path, port: &str) -> Command {
 
 /// How often the batcher polls a round's jobs inside a world: they finish in milliseconds.
 const BATCHER_POLL_SECS: &str = "0.1";
-
-/// A world's `bd` is a Go binary started dozens of times for one short call each: its collector
-/// and extra threads are most of the CPU a call spends beyond the work.
-const GO_RUNTIME_ENV: &str = "GOGC=off\nGOMAXPROCS=2\n";
 
 pub const PROFILE: &str = "profile.tsv";
 
@@ -776,7 +982,14 @@ fn build(dir: &Path, repo: &Path, tree: &str, source: &ReleaseSource, steps: &dy
             steps.release(repo, tree, &cache)?
         }
     };
-    world_release(&release, &dir.join("release"), &std::env::current_exe().map_err(|e| e.to_string())?)?;
+    // Held until the copy below is done, so no other world's prune removes it mid-copy.
+    let held = ensure_seed(repo, tree)?;
+    let seed = held.path.clone();
+    // Named for a commit of the world's repository: `work submit` refuses any other release name.
+    let sha = git(&seed.join("work"), &["rev-parse", "main"])?;
+    let named = dir.join("releases").join(sha.trim());
+    world_release(&release, &named, &std::env::current_exe().map_err(|e| e.to_string())?)?;
+    link(&named, &dir.join("release"))?;
 
     let origin = dir.join("origin.git");
     let work = dir.join("work");
@@ -784,10 +997,8 @@ fn build(dir: &Path, repo: &Path, tree: &str, source: &ReleaseSource, steps: &dy
     let run_dir = dir.join("run");
     let config = dir.join("config");
     std::fs::create_dir_all(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
+    create_runtime_dir(dir)?;
     std::fs::create_dir_all(&config).map_err(|e| format!("{}: {e}", config.display()))?;
-    // Held until the copy below is done, so no other world's prune removes it mid-copy.
-    let held = ensure_seed(repo, tree)?;
-    let seed = held.path.clone();
     let write_files = |fixture: &str| -> Result<(), String> {
         let runner = config.join("suite-runner");
         std::fs::write(&runner, SUITE_RUNNER).map_err(at(&runner))?;
@@ -860,6 +1071,9 @@ fn build(dir: &Path, repo: &Path, tree: &str, source: &ReleaseSource, steps: &dy
     let t = Instant::now();
     steps.control_store(&release, dir)?;
     mark(dir, "up.control-store", t);
+    let t = Instant::now();
+    steps.broker_up(dir)?;
+    mark(dir, "up.broker", t);
     let t = Instant::now();
     let served = steps.lc_serve(dir, &fixture);
     mark(dir, "up.lc-serve", t);
@@ -1216,7 +1430,7 @@ pub fn base_config(harness: &Path, home: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-/// The workspace of a testdb fixture: where `bd` finds the bead store.
+/// The workspace of a testdb fixture: where the beads store is.
 pub fn bead_db(fixture: &str) -> PathBuf {
     Path::new(fixture.trim()).join("ws")
 }
@@ -1254,6 +1468,7 @@ pub fn lc_settings(world: &Path) -> Vec<(String, String)> {
         ("spira.lc_password_file".to_string(), world.join("config/lc-credential").display().to_string()),
         ("spira.beads_sql_writer_password_file".to_string(), world.join("config/lc-credential").display().to_string()),
         ("spira.run".to_string(), world.join("run").display().to_string()),
+        ("spira.broker_socket".to_string(), broker_socket(world).display().to_string()),
         ("spira.lc_store_path".to_string(), control_store(world).display().to_string()),
         ("spira.lc_lifecycle_on_store".to_string(), "1".to_string()),
         ("spira.test_registry_path".to_string(), world.join("run/test-registry.sqlite").display().to_string()),
@@ -1278,8 +1493,9 @@ pub fn probe_command(sim: &Path, world: &Path) -> String {
 /// The world's config settings, as `spira-config set` pairs. `spira-config set`
 /// validates the whole document after every write, so the repository section goes in as
 /// one JSON table: set field by field, `repo.sim.path` alone is refused (no `mode` yet).
+/// The write regenerates [`registry_rows`]' file from the section, so both name one lane list.
 pub fn config_settings(world: &Path, repos: &[RepoSpec], gh: &Path) -> Vec<(String, String)> {
-    let section = |r: &RepoSpec| (format!("repo.{}", r.name), serde_json::json!({ "path": r.work(world).display().to_string(), "mode": r.mode, "base": r.base() }).to_string());
+    let section = |r: &RepoSpec| (format!("repo.{}", r.name), serde_json::json!({ "path": r.work(world).display().to_string(), "mode": r.mode, "base": r.base(), "lanes": ["plan"] }).to_string());
     repos
         .iter()
         .map(section)
@@ -1295,7 +1511,7 @@ pub fn mail_root(world: &Path) -> PathBuf {
 /// Where the world's Dolt fixture lives. Nested inside testenv, `TESTDB_ROOT` is the
 /// container's tmpfs root holding the template setup already built, and `testenv testdb`
 /// there refuses (TESTDB_REQUIRE_TMPFS=1) any root not on a tmpfs; so a world uses that root
-/// and a fixture costs a copy, not a fresh `bd init`. Elsewhere the world keeps its own.
+/// and a fixture costs a copy, not a fresh store. Elsewhere the world keeps its own.
 pub fn db_root(world: &Path, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     match env("TESTDB_ROOT").filter(|v| !v.is_empty()) {
         Some(root) => PathBuf::from(root),
@@ -1351,10 +1567,18 @@ pub fn down(dir: &Path, steps: &dyn Steps) -> Result<(), String> {
     if !is_world(dir) {
         return Err(format!("{} is not a sim world", dir.display()));
     }
-    // The serve goes first: it holds a connection to the fixture db_down removes.
+    // Each process is recognised by its argv, which names the world by its canonical path.
+    let dir = &dir.canonicalize().map_err(at(dir))?;
+    // The runtime goes before the serve it reads through.
+    stop_runtime(dir)?;
+    // The serve goes before db_down: it holds a connection to the fixture that removes.
     if let Ok(pid) = std::fs::read_to_string(lc_pid_file(dir)) {
         let pid: u32 = pid.trim().parse().map_err(|e| format!("{}: {e}", lc_pid_file(dir).display()))?;
         steps.lc_stop(dir, pid)?;
+    }
+    if let Ok(pid) = std::fs::read_to_string(broker_pid_file(dir)) {
+        let pid: u32 = pid.trim().parse().map_err(|e| format!("{}: {e}", broker_pid_file(dir).display()))?;
+        steps.broker_stop(dir, pid)?;
     }
     if let Ok(fixture) = std::fs::read_to_string(dir.join("db.fixture")) {
         steps.db_down(fixture.trim())?;
@@ -1389,6 +1613,7 @@ mod locator_tests {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("PILGRIM_TOML"), Some("w/config/sim.toml".to_string()));
         assert_eq!(get("PILGRIM_LC_SOCKET"), Some(lc_socket(Path::new("w")).display().to_string()));
+        assert!(text.lines().any(|l| l == "XDG_RUNTIME_DIR=w/run/xdg"), "a world's commands read their own cockpit document: {text}");
     }
 
     #[test_id(tc0u75o)]
@@ -1403,6 +1628,67 @@ mod locator_tests {
     fn a_worlds_test_registry_is_a_file_under_its_own_run_dir() {
         let s = lc_settings(Path::new("w"));
         assert!(s.contains(&("spira.test_registry_path".to_string(), "w/run/test-registry.sqlite".to_string())));
+    }
+
+    #[test_id(tzkx3ki)]
+    #[test]
+    fn a_world_names_a_broker_socket_of_its_own_under_its_run_dir() {
+        let s = lc_settings(Path::new("w"));
+        assert!(s.contains(&("spira.broker_socket".to_string(), "w/run/broker.sock".to_string())), "{s:?}");
+    }
+
+    #[test_id(th0w152)]
+    #[test]
+    fn only_this_worlds_broker_command_line_matches() {
+        let w = Path::new("tmp/w1");
+        let line = |args: &[&str]| args.iter().flat_map(|a| a.bytes().chain([0])).collect::<Vec<u8>>();
+        let ours = "h/.local/lib/spira-env/bin/mosquitto";
+        assert!(is_world_broker(&line(&[ours, "-c", "tmp/w1/run/mosquitto.conf"]), ours, w));
+        assert_eq!(broker_argv(ours, w), vec![ours, "-c", "tmp/w1/run/mosquitto.conf"]);
+        for other in [
+            line(&[ours, "-c", "tmp/w2/run/mosquitto.conf"]), // another world
+            line(&["mosquitto", "-c", "tmp/w1/run/mosquitto.conf"]), // one found on PATH
+            line(&[ours, "-c", "tmp/w1/run/mosquitto.conf", "x"]),
+            line(&["sleep", "30"]),
+            Vec::new(), // a zombie's cmdline
+        ] {
+            assert!(!is_world_broker(&other, ours, w), "{other:?}");
+        }
+    }
+
+    #[test_id(tcn1jbg)]
+    #[test]
+    fn a_worlds_broker_is_the_pinned_environments_and_its_absence_is_refused_naming_it() {
+        let t = testkit::TempDir::new("simbp");
+        let home = t.join("home").display().to_string();
+        let want = format!("{}/mosquitto", spira_config::spira_env_bin(&home));
+        assert!(broker_program(&home).unwrap_err().contains(&want));
+        std::fs::create_dir_all(spira_config::spira_env_bin(&home)).unwrap();
+        std::fs::write(&want, "").unwrap();
+        assert_eq!(broker_program(&home).unwrap(), want);
+    }
+
+    #[test_id(t4qwhtr)]
+    #[test]
+    fn a_worlds_runtime_serves_the_worlds_config_with_its_runtime_dir_inside_it() {
+        let w = Path::new("tmp/pw");
+        assert_eq!(runtime_argv(w), ["tmp/pw/release/bin/spira-runtime", "serve"]);
+        let env = runtime_env(w, "usr/bin");
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str()).unwrap_or_else(|| panic!("{k} unset: {env:?}"));
+        assert_eq!(get("SPIRA_TOML"), "tmp/pw/config/sim.toml");
+        assert_eq!(get("SPIRA_RELEASE"), "tmp/pw/release");
+        assert_eq!(get("HOME"), "tmp/pw/home");
+        assert_eq!(get("XDG_RUNTIME_DIR"), "tmp/pw/run/xdg");
+        assert_eq!(get("SPIRA_UNITS"), "process", "the in-process host probes read the unit backend from the environment");
+        assert_eq!(get("PATH"), "tmp/pw/bin:tmp/pw/release/bin:tmp/pw/release/spira:usr/bin");
+    }
+
+    #[test_id(tm3eksw)]
+    #[test]
+    fn a_world_dir_too_long_for_the_broker_socket_is_refused_naming_it() {
+        let fits_lc_only = "w".repeat(SUN_PATH_MAX - LC_SOCKET.len() - 1);
+        let e = check_socket_path(Path::new(&fits_lc_only)).unwrap_err();
+        assert!(e.contains("broker.sock"), "{e}");
     }
 
     #[test_id(tbczw37)]
@@ -1431,25 +1717,18 @@ mod locator_tests {
         assert_eq!(removes, vec!["SPIRA_LC_SOCKET", "SPIRA_TOML"]);
     }
 
-    #[test_id(tso5vgz)]
+    #[test_id(trsuwh5)]
     #[test]
-    fn a_pilgrim_worlds_store_is_built_from_the_schema_with_no_bd_on_path() {
-        let t = testkit::TempDir::new("pilgrim-store");
+    fn a_worlds_store_is_built_from_the_schema_with_only_dolt_on_path() {
+        let t = testkit::TempDir::new("world-store");
         let d = t.path().to_path_buf();
         std::fs::write(d.join("dolt"), "").unwrap();
         let env = |k: &str| (k == "PATH").then(|| d.display().to_string());
-        let argv = db_up_argv(BeadStore::Schema, &d, &env).unwrap();
+        let argv = db_up_argv(&d, &env).unwrap();
         assert!(argv.iter().any(|a| a == "--schema") && !argv.iter().any(|a| a == "--bd"), "{argv:?}");
         assert!(std::fs::read_to_string(d.join("beads-schema.sql")).unwrap().contains("'issue_prefix'"));
-        let refused = db_up_argv(BeadStore::Bd, &d, &env).unwrap_err();
-        assert!(refused.contains("bd is not on PATH"), "positive control: this PATH holds no bd: {refused}");
-    }
-
-    #[test_id(t93fcjy)]
-    #[test]
-    fn only_world_up_with_the_pilgrim_flag_builds_its_store_without_bd() {
-        assert_eq!(up_steps(true).store, BeadStore::Schema);
-        assert_eq!(up_steps(false).store, BeadStore::Bd);
+        let refused = db_up_argv(&d, &|_| None).unwrap_err();
+        assert!(refused.contains("dolt is not on PATH"), "{refused}");
     }
 
     #[test_id(tdjuyn8)]
@@ -1481,12 +1760,35 @@ mod locator_tests {
         let linked = git(&dst, &["ls-tree", "HEAD", "lifecycle/keep"]).unwrap();
         assert!(linked.starts_with("100644 blob"), "a link to a file is the file, which a world can write: {linked}");
     }
+}
 
-    #[test_id(tmu6le3)]
+#[cfg(test)]
+mod world_registry_tests {
+    use super::*;
+
+    #[test_id(tlojdqx)]
     #[test]
-    fn a_store_tool_missing_from_path_and_undeclared_is_refused_naming_its_key() {
-        let e = store_tool("bd", None, system_paths::NONEXISTENT, BD_ENV).unwrap_err();
-        assert!(e.contains("TESTDB_BD is not set"), "{e}");
+    fn a_worlds_registry_names_its_own_home_repository_at_its_own_checkout() {
+        let t = testkit::TempDir::new("world-registry");
+        let w = t.path();
+        let spec = repo_set(&[]).unwrap().remove(0);
+        std::fs::create_dir_all(w.join(HOME)).unwrap();
+        std::fs::write(w.join(HOME).join(REGISTRY_ROWS), registry_rows(w, std::slice::from_ref(&spec))).unwrap();
+        let named: Vec<(String, String)> = home_settings(w, "fx")
+            .into_iter()
+            .filter(|(k, _)| k == "spira.repo_map" || k == "spira.home_repo")
+            .map(|(k, v)| (k.replace("spira.", "SPIRA_").to_uppercase(), v))
+            .chain([("SPIRA_WORKSPACES".to_string(), w.display().to_string())])
+            .collect();
+        let declare: Vec<(&str, &str)> = named.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let config = w.join("config/sim.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::rename(spira_config::process::fixture_toml(w, &declare), &config).unwrap();
+
+        let reg = world_registry(w);
+
+        assert_eq!(reg.home_repo(), REPO_NAME);
+        assert_eq!(reg.root(REPO_NAME), Some(spec.work(w).display().to_string()));
     }
 }
 

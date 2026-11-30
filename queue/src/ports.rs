@@ -179,8 +179,15 @@ pub trait Git {
     fn path_exists(&self, repo: &Path, rev: &str, path: &str) -> bool;
     /// `path` as it is in the tree at `rev`; None when absent.
     fn file_at(&self, repo: &Path, rev: &str, path: &str) -> Option<String>;
+    /// [`Git::file_at`] that keeps `Ok(None)` for a path the tree lacks; Err when git cannot say.
+    fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String>;
+    /// [`Git::is_ancestor`] that is Err, not false, when git cannot say.
+    fn ancestry(&self, repo: &Path, a: &str, b: &str) -> Result<bool, String>;
+    /// [`Git::merge_base`] that says why there is none.
+    fn fork_point(&self, repo: &Path, a: &str, b: &str) -> Result<String, String>;
     /// `grep -l -F <needle>` at `rev`, limited to the files matching the glob pathspec.
-    fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Vec<String>;
+    /// Err when git cannot say; a caller for which that is no match says so.
+    fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Result<Vec<String>, String>;
     /// `branch [-f] <name> <sha>`.
     fn branch_set(&self, repo: &Path, name: &str, sha: &str, force: bool) -> bool;
     /// `branch -D <name>`.
@@ -230,6 +237,15 @@ pub trait Bd {
     fn show(&self, ids: &[String]) -> Result<Vec<BeadRow>, String>;
 }
 
+/// Why the content door filed or noted nothing, in the door's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotFiled {
+    /// The door judged the write and refused it: sending it again changes nothing.
+    Refused(String),
+    /// No answer to act on: the write may have committed.
+    Unknown(String),
+}
+
 /// The lib.sh seam (DESIGN.md §6). Every value travels on the child's stdin.
 pub trait Lib {
     /// R1: settings and, when `repo` is Some (or the home repo), that repository.
@@ -237,6 +253,8 @@ pub trait Lib {
     /// R22: `spira_repos` — the home repository first, then every other registered name.
     /// Err when the seam fails or answers nothing.
     fn repos(&self) -> Result<Vec<String>, String>;
+    /// The repo registry as its map has it: unlike [`Lib::repos`], it adds no home repository.
+    fn registry(&self) -> spira_config::repos::Registry;
     /// `spira_toml_resolve` (only the transitions ask).
     fn toml_path(&self) -> Option<PathBuf>;
     /// R20: `repo_land` and `spira_landref` read back after a transition's write.
@@ -261,7 +279,8 @@ pub trait Lib {
     fn gh_issue_closeout(&self, id: &str, sha: &str, repo: &Path);
     fn comment(&self, id: &str, text: &str);
     /// `mailbox`: `Settings::mailbox` (`SPIRA_MAIL_SESSION_MAILBOX`'s declared value).
-    fn notify(&self, mailbox: &str, repo: &str, subject: &str, body: &str);
+    /// False when nothing was delivered.
+    fn notify(&self, mailbox: &str, repo: &str, subject: &str, body: &str) -> bool;
     fn event(&self, kind: &str, title: &str, detail: &str);
     /// R11: is forge an ancestor of local (alarms once per foreign tip if not). `mailbox`:
     /// `Settings::mailbox`.
@@ -292,7 +311,7 @@ pub trait Lib {
     /// `_pf_gate` under a wall of `wall_secs`: (rc, output); 124 = wall hit.
     fn pf_gate(&self, branch: &str, name: &str, stamp: &str, wall_secs: u64) -> (i32, String);
     /// R23: `content create <title> --type bug`, `actor` on the body's first line → the new
-    /// id (None, with the reason logged, when nothing was created).
+    /// id, or why there is none (logged too).
     fn create_bug(
         &self,
         actor: &str,
@@ -300,10 +319,12 @@ pub trait Lib {
         priority: &str,
         labels: &str,
         body: &str,
-    ) -> Option<String>;
-    /// Append `note` to bead `id` when it is still open; false when it is closed, unknown
-    /// or the note did not land — the caller then files a new bead.
-    fn amend_bug(&self, actor: &str, id: &str, note: &str) -> bool;
+    ) -> Result<String, NotFiled>;
+    /// The fix bead of a test that flipped (`gate::flip::file_bead`) → its id.
+    fn file_flip_fix(&self, run: &Path, repo: &str, title: &str, body: &str) -> Result<String, String>;
+    /// Append `note` to bead `id` when it is still open: `Ok(false)` when it is closed or
+    /// unknown, `Err` when the note did not land — either way the caller then files a new bead.
+    fn amend_bug(&self, actor: &str, id: &str, note: &str) -> Result<bool, NotFiled>;
     /// True when bead `id` has a lifecycle row that is not terminal (a fix in flight).
     fn bead_live(&self, id: &str) -> bool;
 }
@@ -351,8 +372,8 @@ pub trait Scripts {
     /// [`Scripts::release`] started in a transient unit of its own named for `key`, so a restart
     /// of the caller's unit cannot take it down. Waits for the unit to end; its output is read
     /// back from `log`, stdout and stderr together, and its exit is the exit code.
-    fn release_detached(&self, _key: &str, bin: &Path, args: &[String], db: &str, _log: &Path) -> RunOut {
-        self.release(bin, args, db)
+    fn release_detached(&self, _key: &str, bin: &Path, args: &[String], db: &str, _log: &Path) -> Detached {
+        Detached::Ended(self.release(bin, args, db))
     }
     /// The declared release's own `release` binary (`$SPIRA_RELEASE/bin/release`), for a step with
     /// no round bin-dir; a refusal naming `SPIRA_RELEASE` when it is not declared.
@@ -437,6 +458,14 @@ pub struct RunOut {
     pub err: String,
 }
 
+/// How a [`Scripts::release_detached`] wait ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detached {
+    Ended(RunOut),
+    /// The unit's state could not be read, so how it ended is unknown.
+    Unread(String),
+}
+
 /// What the forge said to a `workflow-rerun`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rerun {
@@ -469,6 +498,9 @@ pub trait Forge {
     /// One bounded line (DESIGN.md §5).
     fn pr_comment(&self, forge: &Path, repo: &Path, pr: &str, line: &str);
     fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str) -> bool;
+    /// `variable-set <repo> <name>`, value on stdin: creates or replaces the repository
+    /// variable, or the forge's own error.
+    fn variable_set(&self, forge: &Path, repo: &Path, name: &str, value: &str) -> Result<(), String>;
     /// `pr-state <repo> <pr>` → `open`, `closed`, `merged` or `unknown`; None when the call failed.
     fn pr_state(&self, forge: &Path, repo: &Path, pr: &str) -> Option<String>;
     /// `check-status <repo> <pr> <branch>` → stdout, or None when the call failed.
@@ -487,8 +519,8 @@ pub trait Forge {
     fn run_cancel(&self, forge: &Path, repo: &Path, run: &str);
     /// `dispatch <repo> <ref> <suites>`: whether the forge accepted a new gate run on `ref_`.
     fn workflow_dispatch(&self, forge: &Path, repo: &Path, ref_: &str, suites: &str) -> bool;
-    /// `workflow-rerun <repo> <run>`.
-    fn workflow_rerun(&self, forge: &Path, repo: &Path, run: &str) -> Rerun;
+    /// `workflow-rerun <repo> <run>`, with `--flip` for the one discriminating rerun of a red test.
+    fn workflow_rerun(&self, forge: &Path, repo: &Path, run: &str, flip: bool) -> Rerun;
     /// `ami-runs <repo>`: the Round AMI runs not yet completed; None when the forge cannot be read.
     fn ami_runs(&self, forge: &Path, repo: &Path) -> Option<Vec<String>>;
     /// `ami-dispatch <repo> <ref>`: whether the forge accepted a new Round AMI run.
@@ -805,11 +837,20 @@ pub trait Clock {
     fn sleep(&self, secs: u64);
 }
 
+/// What a release was built from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseManifest {
+    pub commit: String,
+    pub repo: String,
+}
+
 pub trait Env {
     fn var(&self, k: &str) -> Option<String>;
     fn pid(&self) -> u32;
     fn read_stdin(&self) -> Result<String, String>;
     fn read_file(&self, p: &Path) -> Result<String, String>;
+    /// The running release's MANIFEST.
+    fn release_manifest(&self) -> Result<ReleaseManifest, String>;
     /// A registered config key's resolved value; a fake that declares none resolves empty.
     fn config(&self, k: &str) -> Result<String, String> {
         Ok(self.var(k).unwrap_or_default())

@@ -140,6 +140,7 @@ pub(crate) mod verdict_run {
             pid: 1,
             own_unit: String::new(),
             t0: 0,
+            bus: spira_pub::report::Bus::Off,
             claim_bin: String::new(),
             stop,
             hb_shutdown: Arc::new(AtomicBool::new(false)),
@@ -162,6 +163,10 @@ pub(crate) mod verdict_run {
         stuck_streak: Option<&'static str>,
         /// The row's state once it leaves WORKING, and when its ask hold was last raised.
         left: Mutex<Option<&'static str>>,
+        /// What the `lc_claim_bead` seam call exits with.
+        claim_rc: i32,
+        /// The stderr `spira-claim write-event` fails with.
+        write_event_error: Option<&'static str>,
         ask_since: Mutex<i64>,
         calls: Mutex<Vec<Vec<String>>>,
     }
@@ -178,7 +183,9 @@ pub(crate) mod verdict_run {
             self.record(prog, args);
             match (prog, args.first().map(String::as_str)) {
                 ("spira-claim", Some("stack")) => Out::ok(self.proposal),
+                ("spira-claim", Some("write-event")) if self.write_event_error.is_some() => Out { code: 1, stderr: self.write_event_error.unwrap_or_default().into(), ..Default::default() },
                 ("spira-claim", Some("rejections")) => Out::ok(self.rejections),
+                ("spira-claim", Some("select")) => Out::ok("-\t-\t-\t-\t-\tsp-x\n"),
                 ("spira-lc", Some("list")) => Out::ok("[]"),
                 ("spira-lc", Some("show")) => Out::ok(serde_json::json!({"bead": {"bead_id": "sp-x", "state": self.left.lock().unwrap().unwrap_or("WORKING"), "holder": *self.holder.lock().unwrap(), "holds": self.holds, "ask_since": self.ask_since.lock().unwrap().to_string()}}).to_string()),
                 _ => Out::ok(""),
@@ -190,6 +197,7 @@ pub(crate) mod verdict_run {
             self.record(f, a);
             if f == "lc_claim_bead" {
                 *self.holder.lock().unwrap() = a[1].clone();
+                return Out { code: self.claim_rc, ..Default::default() };
             }
             match (self.stuck_streak, f) {
                 (Some(_), "lc_bead_verified") => return Out { code: 1, ..Default::default() },
@@ -210,14 +218,19 @@ pub(crate) mod verdict_run {
 
     fn directed_claim_then(store: &Claimable, then: impl FnOnce(&mut Run)) -> (Vec<String>, String) {
         let dir = testkit::TempDir::new("dwarf-directed-claim");
+        let mode = Mode::Directed(crate::direct::Direct { bead: "sp-x".into(), by: "concierge".into(), reason: "loop fix".into(), replaced: None });
+        claim_in(store, &CountingBd(Default::default()), dir.path(), mode, then)
+    }
+
+    /// `Run::claim()` in `mode` with `run` as SPIRA_RUN.
+    fn claim_in(store: &Claimable, bd: &dyn Bd, run: &Path, mode: Mode, then: impl FnOnce(&mut Run)) -> (Vec<String>, String) {
         let mut vars = super::complete_vars();
-        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_RUN".into(), run.display().to_string());
         vars.insert("SPIRA_REPO".into(), "shared".into());
-        let ledger = dir.path().join("dwarf-ledger.log");
-        let bd = CountingBd(Default::default());
+        let ledger = run.join("dwarf-ledger.log");
         let sink = Mute::default();
-        with_run_sink(vars, &bd, Dirty(vec![]), store, &|| 0, store, &sink, "", |r| {
-            r.mode = Mode::Directed(crate::direct::Direct { bead: "sp-x".into(), by: "concierge".into(), reason: "loop fix".into(), replaced: None });
+        with_run_sink(vars, bd, Dirty(vec![]), store, &|| 0, store, &sink, "", |r| {
+            r.mode = mode;
             r.claim_bin = "spira-claim".into();
             r.ledger = Ledger { path: ledger.clone(), dry: false };
             let _ = r.claim();
@@ -232,6 +245,84 @@ pub(crate) mod verdict_run {
         assert!(ledger.contains("unmapped-repo"), "positive control: the claim reached the repository lookup\n{ledger}");
     }
 
+    fn assert_requeued_unjudged(store: &Claimable, status: &str) {
+        assert_eq!(store.called(&["bump_requeue"]), vec![vec!["bump_requeue".to_string(), "sp-x".into(), format!("unjudged-{status}")]], "{:?}", store.calls.lock().unwrap());
+    }
+
+    fn assert_released_unjudged(store: &Claimable, status: &str) {
+        assert!(!store.called(&["release_own_claim"]).is_empty(), "{:?}", store.calls.lock().unwrap());
+        assert_requeued_unjudged(store, status);
+    }
+
+    #[test_id(t67v9b4)]
+    #[test]
+    fn a_claim_that_raced_a_hold_is_released_as_unjudged() {
+        let store = Claimable { proposal: UNSTACKED, holds: &["manual"], ..Default::default() };
+        let dir = testkit::TempDir::new("dwarf-hold-raced");
+        let (_, ledger) = claim_in(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |_| {});
+        assert!(ledger.contains("status=hold-raced"), "{ledger}");
+        assert_released_unjudged(&store, "hold-raced");
+    }
+
+    #[test_id(tgap7wh)]
+    #[test]
+    fn a_claim_whose_worktree_is_occupied_is_released_as_unjudged() {
+        let store = Claimable { proposal: UNSTACKED, ..Default::default() };
+        let dir = testkit::TempDir::new("dwarf-worktree-held");
+        let work = dir.path().join("worktree").join("sp-x");
+        std::fs::create_dir_all(&work).unwrap();
+        let mut occupant = std::process::Command::new("sleep").arg("60").current_dir(&work).spawn().unwrap();
+        let (_, ledger) = claim_in(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |_| {});
+        occupant.kill().unwrap();
+        occupant.wait().unwrap();
+        assert!(ledger.contains("status=worktree-held"), "{ledger}");
+        assert_released_unjudged(&store, "worktree-held");
+    }
+
+    #[test_id(twq9om3)]
+    #[test]
+    fn a_claim_whose_row_does_not_read_held_is_released_as_unjudged() {
+        let store = Claimable { proposal: UNSTACKED, left: Mutex::new(Some("REWORK")), ..Default::default() };
+        let (lines, _) = directed_claim(&store);
+        assert!(lines.iter().any(|l| l.contains("claim-error") && l.contains("not starting a session")), "{lines:?}");
+        assert_released_unjudged(&store, "claim-error");
+    }
+
+    #[test_id(tf145fu)]
+    #[test]
+    fn a_claim_bd_has_no_record_of_is_released_as_unjudged() {
+        let store = Claimable { proposal: UNSTACKED, ..Default::default() };
+        let dir = testkit::TempDir::new("dwarf-no-record");
+        let (lines, _) = claim_in(&store, &NoBd, dir.path(), Mode::Claim, |_| {});
+        assert!(lines.iter().any(|l| l.contains("bd returned no record")), "{lines:?}");
+        assert_released_unjudged(&store, "claim-error");
+    }
+
+    #[test_id(tozbg1k)]
+    #[test]
+    fn a_claim_without_a_required_build_spec_is_released_as_unjudged() {
+        let store = Claimable::default();
+        with_run_sink(crate::tests::complete_vars(), &CountingBd(Default::default()), Dirty(vec![]), &store, &|| 0, &store, &Mute::default(), "", |r| {
+            r.ledger = Ledger { path: PathBuf::from("nonexistent/ledger"), dry: true };
+            r.rune.requires_build_spec = true;
+            let row = crate::bd::first_row(r#"{"id":"sp-x","description":"no section"}"#).unwrap();
+            let claimed = crate::claim::Claimed { id: "sp-x".into(), repo: String::new(), row, raw: String::new() };
+            assert_eq!(r.build_spec_gate(&claimed), Some(0));
+        });
+        assert_released_unjudged(&store, "no-build-spec");
+    }
+
+    /// `park_unmapped` releases inside lib.sh, so only the requeue is visible here.
+    #[test_id(tj60tjd)]
+    #[test]
+    fn a_claim_naming_an_unmapped_repository_is_requeued_as_unjudged() {
+        let store = Claimable { proposal: UNSTACKED, ..Default::default() };
+        let (_, ledger) = directed_claim(&store);
+        assert_claim_kept(&store, &ledger);
+        assert_eq!(store.called(&["park_unmapped"]).len(), 1);
+        assert_requeued_unjudged(&store, "unmapped-repo");
+    }
+
     #[test_id(tf9lqjz)]
     #[test]
     fn a_directed_claim_is_sent_unstacked_past_a_blocked_stack_proposal() {
@@ -242,6 +333,30 @@ pub(crate) mod verdict_run {
         assert_eq!((sent[0][1].as_str(), sent[0][4].as_str()), ("sp-x", "{}"));
         assert!(sent[0].last().is_some_and(|d| d.contains("concierge")), "{sent:?}");
         assert_claim_kept(&store, &ledger);
+    }
+
+    #[test_id(t4pqsut)]
+    #[test]
+    fn only_a_claim_confirmed_after_a_lost_reply_has_its_claimed_fact_written_by_the_dwarf() {
+        let lost = Claimable { proposal: UNSTACKED, claim_rc: 2, write_event_error: Some("store down\nmore"), ..Default::default() };
+        let (lines, ledger) = directed_claim(&lost);
+        assert_claim_kept(&lost, &ledger);
+        assert_eq!(lines.iter().filter(|l| l.contains("sp-x") && l.contains("claimed fact was not written (store down)")).count(), 1, "{lines:?}");
+        let holder = lost.holder.lock().unwrap().clone();
+        assert_eq!(
+            lost.called(&["spira-claim", "write-event"]),
+            vec![["spira-claim", "write-event", "sp-x", "claimed", holder.as_str()].map(String::from).to_vec()]
+        );
+
+        let answered = Claimable { proposal: UNSTACKED, ..Default::default() };
+        let (_, ledger) = directed_claim(&answered);
+        assert_claim_kept(&answered, &ledger);
+        assert!(answered.called(&["spira-claim", "write-event"]).is_empty(), "lc_claim_bead has already written this claim's fact");
+
+        let unheld = Claimable { proposal: UNSTACKED, claim_rc: 2, left: Mutex::new(Some("REWORK")), ..Default::default() };
+        directed_claim(&unheld);
+        assert_eq!(unheld.called(&["lc_claim_bead"]).len(), 1, "positive control: the claim was sent");
+        assert!(unheld.called(&["spira-claim", "write-event"]).is_empty(), "a claim that was never won has no fact");
     }
 
     #[test_id(tbvnrsy)]
@@ -279,6 +394,17 @@ pub(crate) mod verdict_run {
             assert_eq!(r.escalation_gate("sp-x"), Some(0));
         });
         assert!(manual_hold_argv(&store).windows(2).any(|w| w == ["--purpose", "sequence"]));
+    }
+
+    #[test_id(t1rp4pw)]
+    #[test]
+    fn a_claim_past_the_escalation_ceiling_is_released_as_unjudged() {
+        let store = Claimable { proposal: UNSTACKED, rejections: r#"{"rejections":9,"stronger_rejections":9,"history":[]}"#, ..Default::default() };
+        with_run_sink(crate::tests::complete_vars(), &CountingBd(Default::default()), Dirty(vec![]), &store, &|| 0, &store, &Mute::default(), "", |r| {
+            r.ledger = Ledger { path: PathBuf::from("nonexistent/ledger"), dry: true };
+            assert_eq!(r.escalation_gate("sp-x"), Some(0));
+        });
+        assert_released_unjudged(&store, "escalation-hold");
     }
 
     #[test_id(tj7jc2h)]
@@ -348,28 +474,23 @@ pub(crate) mod verdict_run {
         assert_eq!(ready_set_call(Some("1")), crate::seam::ready_set_argv("builder", true));
     }
 
-    struct Appends(Mutex<Vec<String>>);
-    impl Exec for Appends {
-        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
-            if prog == "inbox-triage" {
-                self.0.lock().unwrap().push(args[1..].join(" "));
-            }
+    struct Quiet;
+    impl Exec for Quiet {
+        fn exec(&self, _: &str, _: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
             Out::ok("")
         }
     }
 
-    /// The inbox lines `report_refused_submit` appends for `bead` at `now`, over an inbox file
-    /// already holding `inbox`.
-    fn refused_submit(bead: &str, now: i64, inbox: &str, reason: &str) -> Vec<String> {
-        let dir = testkit::TempDir::new("dwarf-inbox");
-        let log = dir.path().join("inbox.log");
-        std::fs::write(&log, inbox).unwrap();
+    /// The lines `report_refused_submit` reports for `bead` at `now`, over a refused-submit log
+    /// already holding `logged`: what it adds to that log.
+    fn refused_submit(bead: &str, now: i64, logged: &str, reason: &str) -> Vec<String> {
+        let dir = testkit::TempDir::new("dwarf-refused");
+        let log = dir.path().join("dwarf-submit-refused.log");
+        std::fs::write(&log, logged).unwrap();
         let mut vars = super::complete_vars();
-        vars.insert("SPIRA_CONCIERGE_INBOX".into(), log.display().to_string());
-        let exec = Appends(Default::default());
-        with_run_over(vars, &NoBd, Dirty(vec![]), &exec, &move || now, &Seams(Default::default()), "", |r| r.report_refused_submit(bead, reason));
-        let got = exec.0.lock().unwrap().clone();
-        got
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        with_run_over(vars, &NoBd, Dirty(vec![]), &Quiet, &move || now, &Seams(Default::default()), "", |r| r.report_refused_submit(bead, reason));
+        std::fs::read_to_string(&log).unwrap().lines().filter(|l| !logged.lines().any(|was| was == *l)).map(str::to_string).collect()
     }
 
     #[test_id(ttzu41x)]
@@ -465,6 +586,43 @@ pub(crate) mod verdict_run {
         let want = Run::session_tmpdir(work.path()).display().to_string();
         assert_eq!(envs.len(), 1);
         assert_eq!(envs[0].get("TMPDIR"), Some(&want));
+    }
+
+    struct OneStatute;
+    impl Bd for OneStatute {
+        fn bd(&self, _: &[String]) -> Out {
+            Out::ok(r#"{"law-b":"B text"}"#)
+        }
+    }
+
+    fn statutes_with_release(release: Option<&str>) -> Result<String, String> {
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "r/0123abc".into());
+        for k in ["SPIRA_MEMORIES_CACHE", "SPIRA_STATUTE_CORE", "SPIRA_STATUTE_CORE_LOCAL"] {
+            vars.insert(k.into(), String::new());
+        }
+        match release {
+            Some(r) => vars.insert(spira_config::RELEASE_ENV.into(), r.into()),
+            None => vars.remove(spira_config::RELEASE_ENV),
+        };
+        with_run_over(vars, &OneStatute, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), "", |r| r.statutes())
+    }
+
+    #[test_id(tyupble)]
+    #[test]
+    fn a_dwarfs_statute_index_names_rule_sh_through_the_declared_release_not_its_checkout() {
+        let brief = statutes_with_release(Some("r/current")).unwrap();
+        assert!(brief.contains("r/current/rule.sh show <slug-without-law-prefix>"), "{brief}");
+        assert!(!brief.contains("r/0123abc") && !brief.contains("<harness>"), "{brief}");
+    }
+
+    #[test_id(toqpyxi)]
+    #[test]
+    fn a_dwarf_with_an_unset_or_empty_release_refuses_to_render_its_statutes() {
+        for release in [None, Some("")] {
+            let e = statutes_with_release(release).unwrap_err();
+            assert!(e.contains("SPIRA_RELEASE is not set"), "{release:?}: {e}");
+        }
     }
 
     fn gate_reservation_after_release(submitted: Option<i64>) -> Option<String> {
@@ -685,6 +843,7 @@ pub(crate) mod verdict_run {
         fn publish(&self, _: &str, payload: &serde_json::Value) {
             self.0.lock().unwrap().push(payload["state"].as_str().unwrap_or_default().to_string());
         }
+        fn clear(&self, _: &str) {}
     }
 
     /// What the feed had said by the time the world was taken down.
@@ -731,6 +890,89 @@ pub(crate) mod verdict_run {
         assert_eq!(*exec.1.lock().unwrap(), ["started", "ended"]);
     }
 
+    /// One ordered record of what a pilgrim launch ran: the world and sign-in calls, and the session.
+    #[derive(Default)]
+    struct Walk(Mutex<Vec<String>>);
+    impl Exec for Walk {
+        fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, cwd: Option<&Path>) -> Out {
+            let line = args.join(" ");
+            if line.starts_with("world ") {
+                self.0.lock().unwrap().push(args[..2].join(" "));
+            } else if line.starts_with("mcp ") {
+                self.0.lock().unwrap().push(format!("{prog} {}", args[..2].join(" ")));
+            } else if prog == "env" {
+                self.0.lock().unwrap().push("sign-in".into());
+            }
+            WorldUp("SPIRA_LC_SOCKET=w/lc.sock\nSPIRA_TOML=w/config/sim.toml\n").exec(prog, args, stdin, cwd)
+        }
+    }
+    impl Launcher for Walk {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            let tools = spec.args.iter().position(|a| a == "--allowedTools").map(|i| spec.args[i + 1].clone()).unwrap_or_default();
+            self.0.lock().unwrap().push(format!("launch {tools}"));
+            0
+        }
+    }
+
+    fn walk_of_a_site(account: &str) -> (Result<(), String>, Vec<String>) {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let work = testkit::TempDir::new("dwarf-pilgrim-signin");
+        let w = work.path().to_path_buf();
+        let release = w.join("release");
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        testkit::write_exe(release.join("bin/sim"), "#!/bin/sh\n");
+        testkit::write_exe(release.join("bin/pilgrim-login"), "#!/bin/sh\n");
+        let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(release.to_str().unwrap()))]);
+        let walk = Walk::default();
+        let mut vars = super::complete_vars();
+        for (k, v) in [
+            ("SPIRA_REPO", "shared"),
+            ("SPIRA_AGENT", "agent-x"),
+            ("SPIRA_PILGRIM_MCP_SERVERS", "shop=https://shop.test/mcp"),
+            ("SPIRA_PILGRIM_ACCOUNT", account),
+            ("SPIRA_IDENTITY_LOGIN_HOST", "h.test"),
+            ("SPIRA_IDENTITY_LOGIN_CMD", "mint"),
+            ("SPIRA_IDENTITY_LOGIN_URL", "https://id.test/lc/"),
+        ] {
+            vars.insert(k.into(), v.into());
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &walk, &|| 0, &Seams(Default::default()), &Mute::default(), &walk, "", |r| {
+            r.rune = Rune::from_vars("pilgrim", &Default::default());
+            r.conf.run = w.join("run");
+            r.s.repo_name = "shop".into();
+            r.s.logf = Some(w.join("log"));
+            let bin = w.join("model-bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+            r.d.env.set(spira_config::release_env::MODEL_BIN_OVERRIDE_ENV, &bin.display().to_string());
+            r.session(&w).map_err(|a| format!("{a:?}"))
+        });
+        std::env::set_current_dir(cwd).unwrap();
+        let calls = walk.0.lock().unwrap().clone();
+        (res, calls)
+    }
+
+    #[test_id(tooepee)]
+    #[test]
+    fn a_pilgrim_walking_a_site_launches_signed_in_with_its_tools_and_is_released() {
+        let (res, calls) = walk_of_a_site("walker@test");
+        res.unwrap();
+        let launch = calls.iter().find(|c| c.starts_with("launch ")).expect("launched");
+        assert!(launch.ends_with(",mcp__shop"), "{launch}");
+        let order: Vec<&str> = calls.iter().map(|c| if c.starts_with("launch ") { "launch" } else { c }).collect();
+        assert_eq!(order, ["world up", "agent-x mcp add", "sign-in", "launch", "agent-x mcp remove", "world down"]);
+    }
+
+    #[test_id(ta75kgd)]
+    #[test]
+    fn a_pilgrim_with_unset_sign_in_config_is_a_harness_red_and_launches_nothing() {
+        let (res, calls) = walk_of_a_site("");
+        let e = res.unwrap_err();
+        assert!(e.starts_with("Harness(") && e.contains("spira.pilgrim_account"), "{e}");
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
     #[test_id(tpl1fti)]
     #[test]
     fn the_env_the_session_port_receives_carries_the_forge_fences_and_no_token() {
@@ -767,7 +1009,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(tkuu7yj)]
     #[test]
-    fn a_no_progress_end_on_a_refused_submit_says_so_in_the_inbox() {
+    fn a_no_progress_end_on_a_refused_submit_is_reported() {
         let lines = refused_submit("sp-a", T0, "", REFUSED);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("SUBMIT REFUSED sp-a: The work is finished and checked, but work submit refuses: spira-lc content: cannot tell"), "{lines:?}");
@@ -780,24 +1022,15 @@ pub(crate) mod verdict_run {
         assert!(refused_submit("sp-a", T0, "", "I could not decide how to split this").is_empty());
     }
 
-    #[test_id(tpdv1wr)]
+    #[test_id(tk1klkf)]
     #[test]
-    fn two_beads_refused_inside_ten_minutes_are_one_p0_page() {
-        let first = format!("{} [dwarf] SUBMIT REFUSED sp-b: work submit refuses\n", crate::util::iso_utc(T0 - 300));
-        let lines = refused_submit("sp-a", T0, &first, REFUSED);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[1].contains("P0 SUBMIT BLOCKED") && lines[1].contains("sp-a") && lines[1].contains("sp-b"), "{lines:?}");
-        let paged = format!("{first}{} [dwarf] P0 SUBMIT BLOCKED: x\n", crate::util::iso_utc(T0 - 100));
-        assert_eq!(refused_submit("sp-c", T0, &paged, REFUSED).len(), 1, "one page for the stall");
-    }
-
-    #[test_id(txjv53k)]
-    #[test]
-    fn the_same_bead_or_an_old_line_is_not_a_second_bead() {
-        let same = format!("{} [dwarf] SUBMIT REFUSED sp-a: work submit refuses\n", crate::util::iso_utc(T0 - 300));
-        assert_eq!(refused_submit("sp-a", T0, &same, REFUSED).len(), 1);
-        let old = format!("{} [dwarf] SUBMIT REFUSED sp-b: work submit refuses\n", crate::util::iso_utc(T0 - 700));
-        assert_eq!(refused_submit("sp-a", T0, &old, REFUSED).len(), 1);
+    fn the_refused_submit_log_keeps_only_the_lines_inside_the_window() {
+        let dir = testkit::TempDir::new("dwarf-refused-window");
+        let log = dir.path().join("log");
+        std::fs::write(&log, "2026-01-01T00:00:00Z old\n2026-01-01T00:10:00Z held\n").unwrap();
+        let kept = crate::teardown::remember_within(&log, "2026-01-01T00:05:00Z", "2026-01-01T00:12:00Z new").unwrap();
+        assert_eq!(kept, "2026-01-01T00:10:00Z held\n2026-01-01T00:12:00Z new\n");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), kept);
     }
 
     struct CountingBd(Mutex<Vec<String>>);
@@ -1012,6 +1245,126 @@ pub(crate) mod verdict_run {
         let (mails, holds, note) = red_start_after(1);
         assert!(mails.is_empty() && holds.is_empty(), "{mails:?} {holds:?}");
         assert!(note.contains("this repeats until the harness config is fixed"), "{note}");
+    }
+
+    const REFUSED_LINE: &str = "2026-11-18T09:38:46Z done builder sp-a rc=0 status=lease-refused wall_s=3 api_s=? turns=? in_tok=? cache_read_tok=? out_tok=? think_tok=? cost_usd=?\n";
+
+    #[derive(Debug)]
+    struct Refused {
+        mails: usize,
+        holds: Vec<Vec<String>>,
+        bd: Vec<Vec<String>>,
+        seam: Vec<(String, Vec<String>)>,
+        log: Vec<String>,
+        ledger: Vec<String>,
+        rcs: Vec<i32>,
+    }
+
+    /// `runs` builder starts of sp-a, each ending at the build folder lease while a gate holds
+    /// repo:spira's one allowed folder, over a ledger that begins as `prior`.
+    fn lease_refused_runs(prior: &str, runs: usize) -> Refused {
+        let dir = testkit::TempDir::new("dwarf-lease-refused");
+        let base = dir.path().join("builds");
+        let _gate = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "gate sp-g.1", "spira", 1).unwrap();
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")]);
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_TOML".into(), toml.display().to_string());
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_DWARF_BUILD_BASE".into(), base.display().to_string());
+        vars.insert("SPIRA_RAPID_RECUR_THRESHOLD".into(), "3".into());
+        let ledger = dir.path().join("dwarf-ledger.log");
+        std::fs::write(&ledger, prior).unwrap();
+        let (seam, exec) = (Seams(Default::default()), Calls(Default::default()));
+        let (bd, sink) = (Notes(Default::default()), Mute::default());
+        let mut rcs = Vec::new();
+        let _env = testkit::env(&[(spira_config::process::TOML_ENV, Some(toml.to_str().unwrap()))]);
+        spira_config::process::with_fresh(|| {
+            for _ in 0..runs {
+                rcs.push(with_run_sink(vars.clone(), &bd, Dirty(vec![]), &exec, &|| 0, &seam, &sink, "", |r| {
+                    r.ledger = Ledger { path: ledger.clone(), dry: false };
+                    r.s.bead = "sp-a".into();
+                    r.s.repo_name = "spira".into();
+                    r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let refused = r.lease_build_dir(dir.path());
+                    let rc = r.work_ended(refused);
+                    r.teardown(rc)
+                }));
+            }
+        })
+        .unwrap();
+        let calls = exec.0.lock().unwrap();
+        let lc = |verb: &str| calls.iter().filter(|(p, a, _)| p == "spira-lc" && a.first().map(String::as_str) == Some(verb)).map(|(_, a, _)| a.clone()).collect::<Vec<_>>();
+        let mails = calls.iter().filter(|(p, a, _)| p == "env" && a.contains(&"mail".to_string())).count();
+        let holds = lc("hold");
+        let bd = bd.0.lock().unwrap().clone();
+        let seam = seam.0.lock().unwrap().clone();
+        let log = sink.0.lock().unwrap().clone();
+        let ledger = std::fs::read_to_string(&ledger).unwrap().lines().map(String::from).collect();
+        Refused { mails, holds, bd, seam, log, ledger, rcs }
+    }
+
+    fn assert_nothing_parked(got: &Refused) {
+        assert!(got.holds.is_empty() && got.mails == 0, "{got:?}");
+        assert!(!got.bd.iter().any(|a| a.iter().any(|w| w == "overseer") || a.iter().any(|w| w.contains("RAPID-RECUR"))), "{:?}", got.bd);
+    }
+
+    #[test_id(tlsxhy7)]
+    #[test]
+    fn a_start_refused_at_the_build_folder_lease_releases_the_bead_and_charges_and_parks_nothing() {
+        let got = lease_refused_runs(&REFUSED_LINE.repeat(2), 1);
+        assert_eq!(got.rcs, [0], "{got:?}");
+        let last = got.ledger.last().unwrap();
+        assert!(last.contains(" sp-a rc=0 status=lease-refused "), "{last}");
+        assert_nothing_parked(&got);
+        let seam = |f: &str| got.seam.iter().filter(|(g, _)| g == f).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+        assert_eq!(seam("release_own_claim"), [["sp-a"]], "{:?}", got.seam);
+        // Without this the claim it made is charged at the next one.
+        assert_eq!(seam("bump_requeue"), [["sp-a", "unjudged-lease-refused"]], "{:?}", got.seam);
+        let why = "repo:spira already has 1 build folders leased, the most builds that can run at once (SPIRA_DWARF_BUILD_FOLDERS_PER_REPO)";
+        assert!(got.log.iter().any(|l| l.contains("cannot lease a build directory under") && l.contains(why)), "{:?}", got.log);
+        let notes: Vec<&str> = got.bd.iter().filter(|a| a[0] == "note").map(|a| a[2].as_str()).collect();
+        assert!(notes.len() == 1 && notes[0].contains("build folders were all leased") && notes[0].contains("No attempt was charged"), "{notes:?}");
+    }
+
+    #[test_id(ttpf6wy)]
+    #[test]
+    fn three_lease_refusals_in_a_row_hold_nothing_and_mail_nobody() {
+        let got = lease_refused_runs("", 3);
+        assert_eq!(got.ledger.iter().filter(|l| l.contains(" status=lease-refused ")).count(), 3, "{:?}", got.ledger);
+        assert_nothing_parked(&got);
+    }
+
+    #[test_id(tbnxohv)]
+    #[test]
+    fn a_lease_refusal_between_harness_reds_neither_counts_toward_a_streak_nor_ends_it() {
+        let dir = testkit::TempDir::new("dwarf-refused-streak");
+        let red = REFUSED_LINE.replace("status=lease-refused", "status=harness-red");
+        let ledger = dir.path().join("dwarf-ledger.log");
+        std::fs::write(&ledger, format!("{red}{REFUSED_LINE}{red}{REFUSED_LINE}")).unwrap();
+        let lines = with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
+            r.conf = Conf::new(&Snapshot { vars: { let mut v = crate::tests::complete_vars(); v.insert("SPIRA_RUN".into(), dir.path().display().to_string()); v }, ..Default::default() }, Path::new("h/spira"));
+            r.recent_done_lines("sp-a", 3)
+        });
+        assert_eq!(lines, [red.trim_end(), red.trim_end()]);
+    }
+
+    #[test_id(tvg4ex4)]
+    #[test]
+    fn a_lease_refused_for_any_reason_but_the_ceiling_is_still_a_harness_red() {
+        let dir = testkit::TempDir::new("dwarf-lease-bad-repo");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_DWARF_BUILD_BASE".into(), dir.path().join("builds").display().to_string());
+        let _env = testkit::env(&[(spira_config::process::TOML_ENV, Some(toml.to_str().unwrap()))]);
+        let got = spira_config::process::with_fresh(|| {
+            with_run_sink(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &Mute::default(), "", |r| {
+                r.s.bead = "sp-a".into();
+                r.s.repo_name = ".hidden".into();
+                r.lease_build_dir(dir.path())
+            })
+        })
+        .unwrap();
+        assert!(matches!(&got, Err(crate::run::Abort::Harness(m)) if m.contains("cannot name a repository")), "{got:?}");
     }
 
     struct Row(&'static str);
@@ -1258,6 +1611,7 @@ pub(crate) mod verdict_run {
             pid: 1,
             own_unit: String::new(),
             t0: 0,
+            bus: spira_pub::report::Bus::Off,
             claim_bin: String::new(),
             stop: Arc::new(Stop::default()),
             hb_shutdown: Arc::new(AtomicBool::new(false)),

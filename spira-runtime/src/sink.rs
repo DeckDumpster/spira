@@ -10,6 +10,12 @@ pub const SPILLED_TOTAL: &str = "spira_runtime_offload_spilled_total";
 pub const SWEEP_FOUND_TOTAL: &str = "spira_runtime_sweep_found_total";
 /// A count of the programs an effect started, by task, effect and program.
 pub const CHILDREN_STARTED: &str = "spira_runtime_children_started";
+/// The thread CPU an effect used on its offload thread, in seconds, by task and effect.
+pub const EFFECT_CPU_SECONDS: &str = "spira_runtime_effect_cpu_seconds";
+const CPU_US: &str = "effect.cpu_us";
+/// A count of the read calls an effect made, by task and effect.
+pub const EFFECT_READ_CALLS: &str = "spira_runtime_effect_read_calls";
+const READ_CALLS: &str = "effect.read_calls";
 const CHILDREN_PREFIX: &str = "effect.children.";
 const EFFECT_UNIT: &str = "effect";
 const SPILL_UNIT: &str = "offload.spill";
@@ -17,11 +23,13 @@ const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 
 pub struct OtlpSink {
     queue: LogQueue,
+    /// Pushes metrics on a thread of its own: a store that stalls costs samples, never log records.
+    meter: Option<LogQueue>,
     debug: bool,
 }
 
 /// Units the engine writes for every successful turn of the loop. Failures, overruns and
-/// quarantines are never among them.
+/// quarantines are never among them, nor is a journaled effect: its record is all that is kept of it.
 pub fn is_routine(fields: &Fields) -> bool {
     let text = |k: &str| match fields.get(k) {
         Some(Value::Str(s)) => s.as_str(),
@@ -29,7 +37,7 @@ pub fn is_routine(fields: &Fields) -> bool {
     };
     match text("unit") {
         "dispatch" => text("outcome") == "ok",
-        "effect" => text("effect.outcome") == "succeeded" && !fields.keys().any(|k| k.starts_with(CHILDREN_PREFIX)),
+        "effect" => text("effect.outcome") == "succeeded" && fields.get("effect.journaled") == Some(&Value::Bool(false)) && !fields.keys().any(|k| k.starts_with(CHILDREN_PREFIX)),
         "effect.deferred" => true,
         _ => false,
     }
@@ -37,17 +45,22 @@ pub fn is_routine(fields: &Fields) -> bool {
 
 impl OtlpSink {
     pub fn new(sink: LogSink, cap: usize, debug: bool) -> OtlpSink {
-        OtlpSink { queue: sink.queue(cap), debug }
+        OtlpSink { queue: sink.queue(cap), meter: None, debug }
     }
 
-    /// Each offload spill record also pushes its running total as a metric, from the writer thread.
-    /// Returns once every record taken so far is written.
+    /// Each record that carries a measurement also pushes it, from a second queue of `cap` records.
+    pub fn with_metrics(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
+        // Fed by `pass_on` alone, so this queue's own log sink is never written.
+        let meter = LogSink::new(std::path::PathBuf::new(), "").queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs));
+        OtlpSink { meter: Some(meter), ..OtlpSink::new(sink, cap, debug) }
+    }
+
+    /// Returns once every record taken so far is written and its metrics pushed.
     pub fn close(self) {
         self.queue.close();
-    }
-
-    pub fn with_metrics(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
-        OtlpSink { queue: sink.queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs)), debug }
+        if let Some(meter) = self.meter {
+            meter.close();
+        }
     }
 }
 
@@ -55,6 +68,16 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
     let find = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     if body == EFFECT_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
+            let mut cost = Vec::new();
+            if let Some(Attr::Int(us)) = find(CPU_US) {
+                cost.push(Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 });
+            }
+            if let Some(Attr::Int(n)) = find(READ_CALLS) {
+                cost.push(Point::Count { name: EFFECT_READ_CALLS, value: *n as u64 });
+            }
+            if !cost.is_empty() {
+                metrics.push(&cost, &[("task", task), ("effect", effect)]);
+            }
             for (k, v) in attrs {
                 if let (Some(program), Attr::Int(n)) = (k.strip_prefix(CHILDREN_PREFIX), v) {
                     metrics.push(&[Point::Count { name: CHILDREN_STARTED, value: *n as u64 }], &[("task", task), ("effect", effect), ("program", program)]);
@@ -92,7 +115,9 @@ fn attr(v: &Value) -> Attr {
 
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
-        if !self.debug && is_routine(fields) {
+        let unwritten = !self.debug && is_routine(fields);
+        // An idle task's cost is mostly in routine effects: they are measured, never logged.
+        if unwritten && !fields.contains_key(CPU_US) && !fields.contains_key(READ_CALLS) {
             return;
         }
         let unit = match fields.get("unit") {
@@ -100,7 +125,12 @@ impl WideSink for OtlpSink {
             _ => "unit",
         };
         let attrs: Vec<(String, Attr)> = fields.iter().map(|(k, v)| (k.clone(), attr(v))).collect();
-        self.queue.emit(unit, &attrs);
+        if !unwritten {
+            self.queue.emit(unit, &attrs);
+        }
+        if let Some(meter) = &self.meter {
+            meter.pass_on(unit, &attrs);
+        }
     }
 }
 
@@ -112,12 +142,18 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect()
     }
 
+    fn effect_succeeded(journaled: bool) -> Fields {
+        let mut f = rec(&[("unit", "effect"), ("effect.outcome", "succeeded")]);
+        f.insert("effect.journaled".into(), Value::Bool(journaled));
+        f
+    }
+
     #[test_id(txvl7rl)]
     #[test]
     fn successful_turns_are_routine_and_failures_and_anomalies_are_not() {
         for routine in [
             rec(&[("unit", "dispatch"), ("outcome", "ok")]),
-            rec(&[("unit", "effect"), ("effect.outcome", "succeeded")]),
+            effect_succeeded(false),
             rec(&[("unit", "effect.deferred")]),
         ] {
             assert!(is_routine(&routine), "{routine:?}");
@@ -137,10 +173,17 @@ mod tests {
         }
     }
 
+    #[test_id(t7xusbh)]
+    #[test]
+    fn a_succeeded_journaled_effect_is_kept_and_a_succeeded_probe_is_routine() {
+        assert!(!is_routine(&effect_succeeded(true)));
+        assert!(is_routine(&effect_succeeded(false)));
+    }
+
     #[test_id(t2xhurx)]
     #[test]
     fn a_succeeded_effect_that_started_programs_is_kept_and_counts_each_program() {
-        let mut started = rec(&[("unit", "effect"), ("effect.outcome", "succeeded")]);
+        let mut started = effect_succeeded(false);
         assert!(is_routine(&started), "no children: still routine");
         started.insert("effect.children.git".into(), Value::Int(2));
         assert!(!is_routine(&started));
@@ -153,6 +196,78 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
         assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect"), g.label("program")), (CHILDREN_STARTED, 2.0, Some("hel.reap_terminal"), Some("reap"), Some("git")));
+    }
+
+    #[test_id(tg8k7lf)]
+    #[test]
+    fn an_effects_cpu_is_pushed_in_seconds_by_task_and_effect_and_leaves_it_routine() {
+        let mut spent = effect_succeeded(false);
+        spent.insert(CPU_US.into(), Value::Int(2_500_000));
+        assert!(is_routine(&spent));
+        let attrs = vec![
+            ("task".to_string(), Attr::Str("watch.perf".into())),
+            ("effect.kind".to_string(), Attr::Str("probe".into())),
+            (CPU_US.to_string(), Attr::Int(2_500_000)),
+        ];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let g = &got[0];
+        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), (EFFECT_CPU_SECONDS, 2.5, Some("watch.perf"), Some("probe")));
+    }
+
+    #[test_id(tb0zch0)]
+    #[test]
+    fn an_effects_read_calls_are_pushed_as_a_count_by_task_and_effect() {
+        let attrs = vec![
+            ("task".to_string(), Attr::Str("watch.perf".into())),
+            ("effect.kind".to_string(), Attr::Str("probe".into())),
+            ("effect.read_calls".to_string(), Attr::Int(7)),
+        ];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let g = &got[0];
+        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), ("spira_runtime_effect_read_calls", 7.0, Some("watch.perf"), Some("probe")));
+    }
+
+    #[test_id(tzcvou9)]
+    #[test]
+    fn a_routine_effects_cpu_is_pushed_though_its_record_is_not_written() {
+        let d = testkit::TempDir::new("sink-routine-cpu");
+        let mut spent = effect_succeeded(false);
+        for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+            spent.insert(k.into(), Value::Str(v.into()));
+        }
+        spent.insert(CPU_US.into(), Value::Int(2_500_000));
+        let cap = spira_otel::metrics::fixture::Capture::start();
+        let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
+        let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 8, metrics, false);
+        s.emit(&spent);
+        s.close();
+        let got = cap.settled();
+        assert_eq!(got.iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), [(EFFECT_CPU_SECONDS, 2.5)]);
+        assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+    }
+
+    #[test_id(tz2oygb)]
+    #[test]
+    fn a_routine_effects_read_calls_are_pushed_alone_or_beside_its_cpu_and_its_record_is_not_written() {
+        for (attrs, want) in [(vec![READ_CALLS], vec![(EFFECT_READ_CALLS, 7.0)]), (vec![CPU_US, READ_CALLS], vec![(EFFECT_CPU_SECONDS, 0.000007), (EFFECT_READ_CALLS, 7.0)])] {
+            let d = testkit::TempDir::new("sink-routine-reads");
+            let mut spent = effect_succeeded(false);
+            for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+                spent.insert(k.into(), Value::Str(v.into()));
+            }
+            for k in attrs {
+                spent.insert(k.into(), Value::Int(7));
+            }
+            let cap = spira_otel::metrics::fixture::Capture::start();
+            let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
+            let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 8, metrics, false);
+            s.emit(&spent);
+            s.close();
+            assert_eq!(cap.settled().iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), want);
+            assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+        }
     }
 
     #[test_id(tl9y8i6)]
@@ -193,6 +308,41 @@ mod tests {
         let exprs: Vec<String> = panels.iter().filter(|p| p["type"] != "row").flat_map(|p| p["targets"].as_array().into_iter().flatten().map(|t| t["expr"].as_str().unwrap_or_default().to_string())).collect();
         assert_eq!(exprs.iter().filter(|e| e.contains(SWEEP_FOUND_TOTAL)).count(), 1);
         assert_eq!(exprs.iter().filter(|e| e.contains("spira_lc_requests") && e.contains(r#"caller="spira-runtime""#) && e.contains(r#"verb!="watch""#)).count(), 2);
+        let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
+        assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+    }
+
+    #[test_id(te20smz)]
+    #[test]
+    fn a_metrics_store_that_never_answers_costs_no_log_record() {
+        let stalled = spira_otel::fixture::Collector::hanging();
+        let d = testkit::TempDir::new("sink-stalled-metrics");
+        // Each push waits out this deadline, far longer than the emits below take.
+        let metrics = MetricsSink::new(Some(stalled.addr()), "svc", std::time::Duration::from_millis(50));
+        let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 4, metrics, false);
+        let mut spent = effect_succeeded(false);
+        for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+            spent.insert(k.into(), Value::Str(v.into()));
+        }
+        spent.insert(CPU_US.into(), Value::Int(1));
+        for _ in 0..64 {
+            s.emit(&spent);
+        }
+        s.emit(&rec(&[("unit", "dispatch"), ("outcome", "error")]));
+        s.close();
+        assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 1);
+    }
+
+    // The store holds one gauge sample per event, so a window is summed: `increase` and `rate` read these as counters.
+    #[test_id(t3tcmsx)]
+    #[test]
+    fn the_proc_starts_dashboard_sums_the_scheduler_child_starts_and_offload_cpu_by_task() {
+        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/proc-starts.json")).unwrap();
+        let panels = board["panels"].as_array().unwrap();
+        for (title, by, series) in [("scheduler child starts by task, program", "sum by (task, program) (", CHILDREN_STARTED), ("scheduler offload CPU by task (cores)", "sum by (task) (", EFFECT_CPU_SECONDS), ("scheduler read calls/s by task, effect", "sum by (task, effect) (", "spira_runtime_effect_read_calls")] {
+            let expr = panels.iter().find(|p| p["title"] == title).and_then(|p| p["targets"][0]["expr"].as_str()).unwrap_or_else(|| panic!("no panel {title}"));
+            assert!(expr.starts_with(&format!("{by}sum_over_time({series}[$__interval]))")), "{expr}");
+        }
         let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
         assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
     }

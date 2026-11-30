@@ -44,6 +44,10 @@ impl World {
     // A starved process can be ended at the 100 ms limit whatever it reads; what a verb answers is
     // under test here, not the host's scheduling.
     fn run_once(&self, args: &[&str]) -> (i32, String) {
+        self.run_with(args, &[])
+    }
+
+    fn run_with(&self, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (i32, String) {
         let out = Command::new(testkit::bin_exe("spira-lc"))
             .args(args)
             .env_clear()
@@ -52,6 +56,7 @@ impl World {
             .env("SPIRA_HOME", &self.home)
             .env("SPIRA_RELEASE", self.release())
             .env("HOME", self._dir.join("home"))
+            .envs(env.iter().copied())
             .output()
             .expect("spira-lc runs");
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).trim_end().to_string(), String::from_utf8_lossy(&out.stderr).to_string());
@@ -83,6 +88,27 @@ fn an_edge_verb_typed_at_the_command_line_exits_refused_and_writes_nothing() {
         assert!(rc == 3 && out.contains("bead.sh dep add") && out.contains("bead.sh dep remove"), "{verb}: {rc} {out}");
         assert_eq!(w.ok(&["show", "sp-a"]), before, "{verb}");
     }
+}
+
+#[test_id(tutuxcy)]
+#[test]
+fn a_blocked_question_for_the_concierge_is_mailed_unclassed_and_holds_the_bead() {
+    let w = World::new();
+    w.ok(&["admin-create-store"]);
+    w.ok(&["create-bead", "sp-a", "--ready", "--repo", "harness"]);
+    let (sent, mail) = (w._dir.join("sent"), w._dir.join("mail"));
+    testkit::write_exe(&mail, &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > /dev/null\n", sent.display()));
+
+    let args = ["work", "sp-a", "blocked", "Dispatch the acceptance run?", "--default", "wait", "--to", "concierge", "--actor", "builder"];
+    let (rc, out) = w.run_with(&args, &[("SPIRA_MAIL_SH", mail.as_os_str())]);
+    assert_eq!(rc, 0, "{out}");
+
+    let argv: Vec<String> = std::fs::read_to_string(&sent).unwrap().lines().map(str::to_string).collect();
+    assert_eq!(argv[..2], ["send", "concierge"], "{argv:?}");
+    assert!(argv.windows(2).any(|p| p == ["--kind", "question"]) && argv.windows(2).any(|p| p == ["--bead", "sp-a"]), "{argv:?}");
+    assert!(!argv.iter().any(|a| a == "--class"), "{argv:?}");
+    let shown = w.json(&["show", "sp-a"]);
+    assert_eq!(shown["bead"]["holds"], r#"["ask"]"#, "{shown}");
 }
 
 #[test_id(tplmupn)]

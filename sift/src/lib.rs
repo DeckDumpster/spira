@@ -73,7 +73,8 @@ pub trait Acts {
     fn supersede(&mut self, id: &str, keeper: &str) -> Result<(), String>;
     /// Records that `tip` passed, on the lifecycle store.
     fn pass(&mut self, id: &str, tip: &str) -> Result<(), String>;
-    fn tell(&mut self, msg: &str);
+    /// Says what the screen did, for a caller that has a place to say it.
+    fn tell(&mut self, _msg: &str) {}
     /// Runs rebase-stale on `id`'s branch and returns its exit code: 0 rebased and re-certified,
     /// 1 or 2 sent back by rebase-stale itself with the hunks or gate output quoted, 3 not attempted.
     fn rebase(&mut self, _id: &str, _tip: &str) -> i32 {

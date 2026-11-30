@@ -34,6 +34,7 @@ pub fn cockpit_view_dir(runtime_dir: &std::path::Path) -> std::path::PathBuf {
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -47,6 +48,8 @@ pub mod bounded;
 pub mod branch_key;
 pub mod broker;
 pub mod cite;
+pub mod cockpit_hooks;
+pub mod claude_channel;
 pub mod build;
 pub mod build_dir;
 pub mod runes;
@@ -54,6 +57,7 @@ pub mod containment;
 pub mod convert;
 pub mod cut_hold;
 pub mod host_disk;
+pub mod input_hash;
 pub mod delta;
 pub mod deps;
 pub mod edges;
@@ -83,6 +87,7 @@ pub mod results_retention;
 pub mod rebase_check;
 pub mod recipe;
 pub mod round_ended;
+pub mod round_reads;
 pub mod rename;
 pub mod registry;
 pub mod release_env;
@@ -275,6 +280,9 @@ pub fn documents_validated() -> usize {
 /// file must exist. Callers never see layers — they get one [`SpiraToml`].
 fn load_layered(spec: &str) -> Result<(SpiraToml, Vec<String>), String> {
     let layers = read_layers(spec)?;
+    // Before LAST_VALIDATED: a test's first load waits on the environment lock, and a test
+    // holding that lock may be waiting on this one.
+    let registry = registry::for_process();
     // Keyed on the bytes, so a rewrite is always seen; a refusal is never kept. The other input,
     // the registry, is pinned for the life of the process.
     let mut last = LAST_VALIDATED.lock().unwrap_or_else(|e| e.into_inner());
@@ -283,7 +291,7 @@ fn load_layered(spec: &str) -> Result<(SpiraToml, Vec<String>), String> {
     }
     let merged = merge_texts(&layers)?;
     DOCUMENTS_VALIDATED.fetch_add(1, Ordering::Relaxed);
-    let valid = validate_value(toml::Value::Table(merged), registry::for_process()?).map_err(|e| format!("{spec}: {e}"))?;
+    let valid = validate_value(toml::Value::Table(merged), registry?).map_err(|e| format!("{spec}: {e}"))?;
     *last = Some((layers, valid.clone()));
     Ok(valid)
 }
@@ -1002,6 +1010,13 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "reclaim_podman", bead: "sp-2x0czr" },
     RetiredKey { key: "reclaim_podman_dir", bead: "sp-2x0czr" },
     RetiredKey { key: "reclaim_podman_cap_gib", bead: "sp-2x0czr" },
+    RetiredKey { key: "runtime_asks_ideas_secs", bead: "sp-w0qece" },
+    RetiredKey { key: "ideas_idle_secs", bead: "sp-w0qece" },
+    RetiredKey { key: "ideas_wake_from", bead: "sp-w0qece" },
+    RetiredKey { key: "ideas_wake_until", bead: "sp-w0qece" },
+    RetiredKey { key: "ideas_tz", bead: "sp-w0qece" },
+    RetiredKey { key: "ideas_min_gap_secs", bead: "sp-w0qece" },
+    RetiredKey { key: "sccache_dav_artifact_days", bead: "sp-w0jw0v" },
 ];
 
 /// A retired `batcher_bin` value that is not the batcher itself (e.g. "/bin/true", the old
@@ -1161,21 +1176,25 @@ pub fn migrate_goal_to_id_prefix(text: &str) -> Result<Option<(String, String)>,
 /// migrate` is meant to run unconditionally, ahead of every `validate`, same as this crate's
 /// other idempotent seams (`spira_toml_resolve`'s auto-convert).
 pub fn migrate_goal_to_id_prefix_in_file(file: &std::path::Path) -> Result<Option<String>, String> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
+    let pending = || {
+        let text = match std::fs::read_to_string(file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        migrate_goal_to_id_prefix(&text)
     };
-    if text.trim().is_empty() {
+    // A no-op needs only read access.
+    if pending()?.is_none() {
         return Ok(None);
     }
-    match migrate_goal_to_id_prefix(&text)? {
-        Some((out, msg)) => {
-            write_atomic(file, &out).map_err(|e| format!("{}: {e}", file.display()))?;
-            Ok(Some(msg))
-        }
-        None => Ok(None),
-    }
+    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let Some((out, msg)) = pending()? else { return Ok(None) };
+    write_locked(&lock, file, &out)?;
+    Ok(Some(msg))
 }
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name
@@ -1406,7 +1425,7 @@ pub struct PendingWrite {
 
 /// Cleans up the temp file when a `PendingWrite` is dropped without being committed — a
 /// validation failure between `atomic_write_start` and `atomic_write_commit` should not
-/// leave a stray `.tmp.<pid>` file beside the destination. A no-op once committed: the
+/// leave a stray `.tmp.` file beside the destination. A no-op once committed: the
 /// rename has already moved the temp file away, so removing its old path finds nothing.
 impl Drop for PendingWrite {
     fn drop(&mut self) {
@@ -1426,12 +1445,20 @@ pub fn atomic_write_start(path: &std::path::Path, contents: &str) -> std::io::Re
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("spira-config-out");
-    let tmp = dir.join(format!(".{name}.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, contents)?;
-    Ok(PendingWrite {
-        tmp,
-        dest: path.to_path_buf(),
-    })
+    // Two pending writes sharing a temp file publish one's text with the other's tail.
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let tmp = dir.join(format!(".{name}.tmp.{}.{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+            Ok(mut file) => {
+                let pending = PendingWrite { tmp, dest: path.to_path_buf() };
+                file.write_all(contents.as_bytes())?;
+                return Ok(pending);
+            }
+        }
+    }
 }
 
 /// The one step that makes a [`PendingWrite`] visible at its destination.
@@ -1445,6 +1472,26 @@ pub fn atomic_write_commit(pending: PendingWrite) -> std::io::Result<()> {
 /// file that was never actually invalid.
 pub fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
     atomic_write_commit(atomic_write_start(path, contents)?)
+}
+
+/// An exclusive claim on rewriting one config file, held from reading the old text through
+/// the last rename. Not re-entrant: a second claim in the same thread waits forever.
+pub struct ConfigLock(#[allow(dead_code)] admission::Mutex);
+
+/// Waits for the [`ConfigLock`] on `path`. The lock is a sibling file because every write
+/// replaces `path` itself.
+pub fn lock_config(path: &std::path::Path) -> std::io::Result<ConfigLock> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    // `Mutex` creates a missing directory; a config write into one is refused.
+    std::fs::metadata(dir)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("spira-config-out");
+    admission::Mutex::lock(dir, &format!(".{name}.lock")).map(ConfigLock)
+}
+
+/// [`write_atomic`] for a read-modify-write: it takes the claim, so the claim cannot have
+/// been dropped before the write.
+fn write_locked(_held: &ConfigLock, file: &std::path::Path, text: &str) -> Result<(), String> {
+    write_atomic(file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Copies `path` to a sibling `.bak.<unix-seconds>.<pid>` file before a writer replaces it —
@@ -1806,51 +1853,59 @@ pub fn is_retired_path(path: &str) -> bool {
 /// together (queue's land-mode transition writes `mode` and `base` as one fact), so the
 /// document is never observed with one written and not the other.
 pub fn set_paths_in_file(file: &std::path::Path, pairs: &[(&str, &str)]) -> Result<(), String> {
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let before = if text.trim().is_empty() { SpiraToml::default() } else { validate(&text)? };
-    let mut doc = before.clone();
-    for (path, value) in pairs {
-        doc = set_path(&doc, path, value)?;
-    }
-    let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
-    validate(&out)?;
-    write_atomic(file, &out).map_err(|e| format!("{}: {e}", file.display()))
+    edit_paths_in_file(file, pairs, &[])
 }
 
 /// [`set_paths_in_file`]'s sibling for clearing: each dotted path's value is removed, siblings kept.
 pub fn unset_paths_in_file(file: &std::path::Path, paths: &[&str]) -> Result<(), String> {
+    edit_paths_in_file(file, &[], paths)
+}
+
+/// Sets and clears in one write.
+pub(crate) fn edit_paths_in_file(file: &std::path::Path, sets: &[(&str, &str)], unsets: &[&str]) -> Result<(), String> {
+    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before = if text.trim().is_empty() { SpiraToml::default() } else { validate(&text)? };
     let mut doc = before.clone();
-    for path in paths {
+    for (path, value) in sets {
+        doc = set_path(&doc, path, value)?;
+    }
+    for path in unsets {
         doc = unset_path(&doc, path)?;
     }
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
-    validate(&out)?;
-    write_atomic(file, &out).map_err(|e| format!("{}: {e}", file.display()))
+    commit_edit(&lock, file, &text, &out)
 }
 
-/// Removes the whole `[<table>.<name>]` table (`publish.<name>`) from `file`; other tables stay
-/// as written. Returns whether one was there.
-pub fn remove_named_table_in_file(file: &std::path::Path, table: &str, name: &str) -> Result<bool, String> {
+/// The last step of every library write: validate, stage the repo-map mirror (whose refusal
+/// refuses the whole write), then replace the config and the map.
+fn commit_edit(lock: &ConfigLock, file: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+    validate(new)?;
+    let mirror = repos::stage_mirror(file, old, new, None)?;
+    write_locked(lock, file, new)?;
+    mirror.map_or(Ok(()), |m| m.commit_or_restore(file, old))
+}
+
+/// Removes each `[<table>.<name>]` table (`publish.<name>`) from `file` in one write; other
+/// tables stay as written. Returns whether any was there.
+pub fn remove_named_tables_in_file(file: &std::path::Path, tables: &[&str], name: &str) -> Result<bool, String> {
+    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if text.trim().is_empty() {
         return Ok(false);
     }
     let before = validate(&text)?;
     let mut json = serde_json::to_value(&before).map_err(|e| e.to_string())?;
-    let removed = json
-        .get_mut(table)
-        .and_then(|t| t.as_object_mut())
-        .map(|t| t.remove(name).is_some())
-        .unwrap_or(false);
+    let mut removed = false;
+    for table in tables {
+        removed |= json.get_mut(table).and_then(|t| t.as_object_mut()).is_some_and(|t| t.remove(name).is_some());
+    }
     if !removed {
         return Ok(false);
     }
     let doc: SpiraToml = serde_json::from_value(json).map_err(|e| e.to_string())?;
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
-    validate(&out)?;
-    write_atomic(file, &out).map_err(|e| format!("{}: {e}", file.display()))?;
+    commit_edit(&lock, file, &text, &out)?;
     Ok(true)
 }
 

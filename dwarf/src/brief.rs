@@ -95,8 +95,14 @@ pub fn no_bd_brief() -> String {
 /// parent the child for the model and never copy its `branch:` label (sp-o4co5).
 pub fn followup_brief(bead_id: &str) -> String {
     format!(
-        "**File it as a bead** — `work file-followup \"<title>\" --repo <name>` for work that follows
-  from this one, `work split \"<title>\" --repo <name>` for a piece of this bead's own scope.
+        "A small fix-up you find while working this bead is not filed: do it now, in its own commit that
+  says what it is, and name it in your `work note` before you submit. Small means it stays in the
+  crates or files the bead already touches (or their tests and fixtures), needs no round or design
+  of its own, and leaves the acceptance unchanged. A second, unrelated defect still gets its own
+  bead (`law-a-second-defect-gets-its-own-bead`); a small fix-up in the same area does not.
+  **Work that cannot ride this branch is filed as a bead** — `work file-followup \"<title>\" --repo <name>`
+  for work that follows from this one. It files at P3 unless you pass `--blocks \"<the work it blocks>\"`
+  or `--defect \"<what is broken for a user now>\"`. Use `work split \"<title>\" --repo <name>` for a piece of this bead's own scope.
   Both are parented to `{bead_id}` for you. For a piece that must land before this bead can,
   use `work split … --prerequisite`: it is filed beside this bead, not under it, and this bead
   waits on it. None carries this bead's `branch:` label. `--repo` is required and is the repo
@@ -104,57 +110,6 @@ pub fn followup_brief(bead_id: &str) -> String {
   A bead for a builder needs a body (`--body-file -`, text on stdin) with a `## Build` section
   naming the artifact, component or change to make, and where. A problem with no named
   deliverable is not builder work: say so in your submission instead of filing it."
-    )
-}
-
-/// `{{FINISH}}`: the `work` verbs, the model's only way to act on its bead.
-pub fn finish_brief(bead_id: &str) -> String {
-    format!(
-        "**You have no `bd`.** `bd` is not on your PATH and no database credential is in your
-environment (design §3.5) — the only way you act on your bead is `work`, bound to exactly
-this one: `{bead_id}`. Naming any other bead to `work` is refused.
-
-When the work is committed on your branch:
-
-    work submit
-
-The tip is read from your own worktree's `HEAD` — you never pass one. This moves the bead to
-SUBMITTED; the landing pass carries it from there and lands it once it certifies.
-
-When the deliverable is not code on this branch — child beads, a document, a mail message:
-
-    work done --delivers \"<what you produced, or where it lives>\"
-
-When you are blocked on a question only the operator can answer:
-
-    work blocked \"<the question>\" --default \"<what you would do by default>\" --class <permissions|policy|destructive|design> --class-basis \"<why it is that class>\"
-
-This both holds the bead and files the ask; you do not also send mail yourself. The question is
-the human topic and must not start with a bead id: the bound bead is attached automatically.
-
-When you discover other work rather than doing it:
-
-    work file-followup \"<title>\" --repo <name>
-    work split \"<title>\" --repo <name>
-
-Both file through `bead.sh`'s own contract, and both are parented to `{bead_id}` unless you add
-a flag — you never name the parent yourself. For a piece that must land first, use
-`work split … --prerequisite`: it is filed beside this bead, not under it, and this bead waits on it.
-
-When you believe this bead's work already landed under another id:
-
-    work superseded-by <successor-id>
-
-This is a *request* — it holds the bead pending confirmation; it does not close it.
-
-To leave a plain note on `{bead_id}` (no lifecycle effect):
-
-    work note \"<text>\"
-
-If you genuinely cannot finish and none of the above fits — leave a note with `work note`
-saying precisely what is blocked and what you would do by default, and exit non-zero. An
-honest failure is cheap. A bead whose lifecycle event doesn't match what actually happened
-is expensive, because everything downstream of it acts on that record."
     )
 }
 
@@ -385,14 +340,15 @@ A merge conflict is not an escalation — do not close the bead and do not ask a
 
 pub fn already_done_brief(base: &str, bead_id: &str, work: &str) -> String {
     // The model has no `bd` (sp-st0mm): the record is the supersede *request* `work
-    // superseded-by` files, confirmed by the groomer or operator.
+    // superseded-by` files.
     let record = "2. Once confirmed on the base, **request the supersede**:
 
        work superseded-by <successor-id>
 
-That holds the bead and asks for confirmation; once confirmed, the sentinel, landing pass and
-cleanup checks all recognise this bead as retired and skip it correctly. A close reason alone
-is not read by any of them.";
+That holds the bead; the supersede duty confirms it once the successor is LANDED (if it is not,
+the operator is asked). Once confirmed, the sentinel, landing pass and cleanup checks all
+recognise this bead as retired and skip it correctly. A close reason alone is not read by any
+of them.";
     format!(
         "## If you find the work is already done
 
@@ -709,18 +665,17 @@ pub struct Tokens {
     pub park: String,
     pub fixture: String,
     pub deadline: String,
-    pub finish: String,
 }
 
 /// The substitution, in dwarf.sh's order: the single-line tokens everywhere, then each
-/// multi-line block into its FIRST occurrence, in the order BEAD, PARK, FIXTURE, DEADLINE,
-/// FINISH; then the thrash banner just after the first `<!-- task -->` (or at the top).
+/// multi-line block into its FIRST occurrence, in the order BEAD, PARK, FIXTURE, DEADLINE;
+/// then the thrash banner just after the first `<!-- task -->` (or at the top).
 pub fn render_prompt(runes: &str, t: &Tokens, banner: Option<&str>) -> String {
     let mut p = runes.to_string();
     for (k, v) in &t.single {
         p = p.replace(&format!("{{{{{k}}}}}"), v);
     }
-    for (k, v) in [("BEAD", &t.bead), ("PARK", &t.park), ("FIXTURE", &t.fixture), ("DEADLINE", &t.deadline), ("FINISH", &t.finish)] {
+    for (k, v) in [("BEAD", &t.bead), ("PARK", &t.park), ("FIXTURE", &t.fixture), ("DEADLINE", &t.deadline)] {
         p = p.replacen(&format!("{{{{{k}}}}}"), v, 1);
     }
     if let Some(b) = banner.filter(|b| !b.is_empty()) {
@@ -854,7 +809,9 @@ mod tests {
         assert!(on.contains("work file-followup"));
         assert!(on.contains("work split"));
         assert!(on.contains("work split … --prerequisite"));
-        assert!(finish_brief("sp-a").contains("work split … --prerequisite"));
+        for said in ["small fix-up", "its own commit", "work note", "cannot ride", "P3", "--blocks", "--defect", "law-a-second-defect-gets-its-own-bead"] {
+            assert!(on.contains(said), "no {said:?} in {on}");
+        }
         assert!(!on.contains("bead.sh file"));
     }
 
@@ -970,15 +927,19 @@ mod tests {
         assert!(!p.contains("exactly what the landing"));
     }
 
-    // {{FINISH}} is the `work` verbs (sp-wmcvb).
-    #[test_id(tef2apb)]
+    // The prompt names the verb and the allow-list admits it; either alone is a denied or unmade call.
+    #[test_id(tpmj8d4)]
     #[test]
-    fn finish_is_the_work_verbs() {
-        let on = finish_brief("sp-a");
-        assert!(on.contains("**You have no `bd`.**"));
-        assert!(on.contains("this one: `sp-a`"));
-        assert!(on.contains("    work submit\n"));
-        assert!(!on.contains("bd -C"));
+    fn skuld_reads_what_is_waiting_before_it_drafts() {
+        let runes = include_str!("../../spira/runes/skuld.md");
+        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let p = render_prompt(runes, &t, None);
+        assert!(p.contains("\n    work open-items --repo spira --exclude sp-a\n"), "{p}");
+        assert!(p.contains("\n    ### Amend <survivor-id>: <title>\n"), "{p}");
+        assert!(!p.contains("{{"), "{p}");
+        let rune = include_str!("../../spira/runes/skuld.rune");
+        let tools = rune.lines().find(|l| l.starts_with("RUNE_TOOLS=")).unwrap_or_default();
+        assert!(tools.contains("Bash(work open-items*)"), "{tools}");
     }
 
     #[test_id(thxeezy)]
@@ -1043,15 +1004,15 @@ mod tests {
             bead: "the bead".into(),
             park: park_brief("local/main", "spira/sp-a", "spira", "main"),
             fixture: String::new(),
-            deadline: deadline_brief(Some(1_000_600), 1_000_000, None),
-            finish: format!(
-                "{}\n{}\n{}",
+            deadline: format!(
+                "{}\n{}\n{}\n{}",
+                deadline_brief(Some(1_000_600), 1_000_000, None),
                 resume_brief("spira/sp-a", "w", "2", "abc one"),
                 slain_brief("sp-a: wip — salvaged at slay (stop)", "3", "origin/main", "", "", "l"),
                 already_done_brief("origin/main", "sp-a", "w")
             ),
         };
-        let p = render_prompt("work {{BEAD_ID}} on {{BRANCH}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{DEADLINE}}\n{{FINISH}}", &t, None);
+        let p = render_prompt("work {{BEAD_ID}} on {{BRANCH}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{DEADLINE}}", &t, None);
         assert!(!p.contains("{{"), "{p}");
         for part in ["Prior work on this branch", "slain at", "killed at epoch 1000600", "work superseded-by"] {
             assert!(p.contains(part), "{part} missing from {p}");
@@ -1191,17 +1152,17 @@ mod tests {
     fn overlays_whole_section_append_and_absent() {
         let d = tmpdir("ov");
         let runes = d.join("builder.md");
-        std::fs::write(&runes, "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{FINISH}}\n\n").unwrap();
+        std::fs::write(&runes, "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{DEADLINE}}\n\n").unwrap();
         let ov = d.join("overlay");
         std::fs::create_dir_all(ov.join("blocks")).unwrap();
         let (c, logs) = runes_with_overlays("builder", &runes, &ov);
-        assert_eq!(c, "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{FINISH}}");
+        assert_eq!(c, "# Builder\n## Tests\nrelease tests\nmore\n## Finishing\n{{DEADLINE}}");
         assert!(logs.is_empty());
         std::fs::write(ov.join("builder.Tests.md"), "## Tests\nmine\n").unwrap();
         std::fs::write(ov.join("builder.No_Such.md"), "## No Such\nx\n").unwrap();
         std::fs::write(ov.join("builder.append.md"), "APPENDED\n").unwrap();
         let (c, logs) = runes_with_overlays("builder", &runes, &ov);
-        assert_eq!(c, "# Builder\n## Tests\nmine\n## Finishing\n{{FINISH}}\n\nAPPENDED");
+        assert_eq!(c, "# Builder\n## Tests\nmine\n## Finishing\n{{DEADLINE}}\n\nAPPENDED");
         assert!(logs.iter().any(|l| l.contains("names a section (## No Such) absent from") && l.ends_with("— ignored")));
         assert!(logs.iter().any(|l| l.starts_with("runes section '## Tests' overlaid by")));
         std::fs::write(ov.join("builder.md"), "WHOLE\n").unwrap();
@@ -1211,7 +1172,7 @@ mod tests {
         std::fs::write(ov.join("blocks/PARK.md"), "my park\n").unwrap();
         let (p, l) = block_overlay(&ov, "PARK", "builtin".into());
         assert_eq!((p.as_str(), l.is_some()), ("my park", true));
-        let (f, l) = block_overlay(&ov, "FINISH", "builtin\n".into());
+        let (f, l) = block_overlay(&ov, "DEADLINE", "builtin\n".into());
         assert_eq!((f.as_str(), l), ("builtin", None));
     }
 
@@ -1224,11 +1185,10 @@ mod tests {
             park: "PARK!".into(),
             fixture: "FX".into(),
             deadline: "DL".into(),
-            finish: "FIN".into(),
         };
-        let p = render_prompt("id {{BEAD_ID}} db {{DB}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{FIXTURE}}\n{{DEADLINE}}{{FINISH}}{{UNKNOWN}}", &t, None);
+        let p = render_prompt("id {{BEAD_ID}} db {{DB}}\n{{BEAD}}\n{{PARK}}\n{{FIXTURE}}{{FIXTURE}}\n{{DEADLINE}}{{DEADLINE}}{{UNKNOWN}}", &t, None);
         // BEAD first, so a {{PARK}} inside the bead body is the first occurrence (as before).
-        assert_eq!(p, "id sp-a db d&b|x\\y\nbody with PARK! & more\n{{PARK}}\nFX{{FIXTURE}}\nDLFIN{{UNKNOWN}}");
+        assert_eq!(p, "id sp-a db d&b|x\\y\nbody with PARK! & more\n{{PARK}}\nFX{{FIXTURE}}\nDL{{DEADLINE}}{{UNKNOWN}}");
     }
 
     #[test_id(t7jvmzx)]

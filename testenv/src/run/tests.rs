@@ -207,6 +207,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         suite_timeout: num!("SPIRA_SUITE_TIMEOUT").unwrap_or(600),
         suite_cap: num!("SPIRA_TESTENV_SUITE_CAP").unwrap_or(900),
         gate_cap: num!("SPIRA_TESTENV_GATE_CAP").unwrap_or(300),
+        build_hang_secs: num!("SPIRA_TESTENV_BUILD_HANG_SECS").unwrap_or(1800),
         load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
         load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
         slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
@@ -239,9 +240,9 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         max_runs: num!("SPIRA_TESTENV_MAX_RUNS"),
         scratch_root: run.join("scratch"),
         unit_runner: crate::sandbox::Runner::Container,
-        sandbox_target_root: String::new(),
+        sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
         sandbox_target_keep: 24,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: num!("SPIRA_ROUNDS_KEEP").unwrap_or(100) },
         pids_limit: 32768,
         foreign_target_max_gib: 40,
         foreign_target_idle_hours: 48,
@@ -284,7 +285,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     }
 
     /// As above with the run's own flags; `shell_only` makes the branch touch a script, not crate `c`.
-    fn run_flags(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str) -> (String, Vec<String>, usize, Vec<String>) {
         run_flags_env(pool, suite, deny, state, flags, shell_only, &[])
     }
 
@@ -296,7 +297,13 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     /// As above; `setup` adds the fake container's answers, given the run's scratch root, and
     /// `after` looks at that root once the run is over, before it is removed.
     #[allow(clippy::too_many_arguments)]
-    fn run_flags_rt(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn()) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags_rt(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn()) -> (String, Vec<String>, usize, Vec<String>) {
+        run_flags_built(pool, suite, deny, state, flags, shell_only, more_env, setup, after, &NoBuild)
+    }
+
+    /// As above with the run's own host builder.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_flags_built(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)], setup: &dyn Fn(&FakeRuntime, &Path), after: &dyn Fn(), builder: &dyn Builder) -> (String, Vec<String>, usize, Vec<String>) {
         let root = testkit::TempDir::new("testenv-admission-cancel");
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join("spira"), &harness.join("spira"), &owner] {
@@ -372,7 +379,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
             rt: &rt,
-            builder: &NoBuild,
+            builder,
             harness: Harness { root: harness.clone() },
             env: &envf,
             config: None,
@@ -402,7 +409,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         (last, left, sleeps.load(Ordering::SeqCst), all)
     }
 
-    fn find_file(dir: &Path, rel: &str) -> Option<PathBuf> {
+    pub(super) fn find_file(dir: &Path, rel: &str) -> Option<PathBuf> {
         let here = dir.join(rel);
         if here.is_file() {
             return Some(here);
@@ -439,6 +446,122 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let (_, mode, len) = seen.lock().unwrap().clone().unwrap_or_else(|| panic!("the script ran and found the copy: {lines:?}"));
         assert_eq!((mode, len), (0o666, 0), "empty, and the container's uid can rewrite it");
         assert_eq!(left.get(), Some((false, true)), "the copy is removed once read, from a tree still there: {lines:?}");
+    }
+
+    /// Runs two suites, `test-a.sh` and `test-b.sh`, with `b_rc` the second's exit code; the
+    /// run's last line and the `results.jsonl` it left, if any.
+    fn two_suite_run(b_rc: i32, deny: Option<&str>) -> (String, Option<String>) {
+        let root_seen = std::sync::Mutex::new(PathBuf::new());
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            *root_seen.lock().unwrap() = root.to_path_buf();
+            rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+            rt.suite("test-b.sh", b_rc, "TAP version 14\n1..2\nok 1 - two\nok 2 - three\n");
+        };
+        let left = std::cell::RefCell::new(None);
+        let after = || *left.borrow_mut() = find_file(&root_seen.lock().unwrap().join("run"), "results.jsonl").map(|p| fs::read_to_string(p).unwrap());
+        let csv = "test-a.sh,test-b.sh";
+        let (last, ..) = run_flags_rt("none", csv, deny, None, &["--suites", csv], "", &[], &setup, &after);
+        (last, left.into_inner())
+    }
+
+    /// Whether a run of one green suite, marked as a round's, left a `round` row; `prebuilt`
+    /// hands it `--artifacts`.
+    fn round_run_leaves_a_round_row(prebuilt: bool) -> bool {
+        let bins = testkit::TempDir::new("testenv-prebuilt");
+        for name in crate::prebuilt::FLOOR {
+            testkit::write_exe(bins.join(name), "#!/bin/sh\n");
+        }
+        let dir = bins.path().display().to_string();
+        let mut flags = vec!["--suites", "test-a.sh"];
+        if prebuilt {
+            flags.extend(["--artifacts", dir.as_str()]);
+        }
+        let root_seen = std::sync::Mutex::new(PathBuf::new());
+        let setup = |rt: &FakeRuntime, root: &Path| {
+            *root_seen.lock().unwrap() = root.to_path_buf();
+            rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        };
+        let row = std::cell::Cell::new(false);
+        let after = || row.set(find_file(&root_seen.lock().unwrap().join("run"), "round.jsonl").is_some());
+        let (last, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &flags, "", &[("SPIRA_ROUND_BATCH_ID", "round-9")], &setup, &after);
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        row.get()
+    }
+
+    #[test_id(th5bhz5)]
+    #[test]
+    fn a_rounds_prebuilt_run_records_no_build_phase() {
+        assert!(round_run_leaves_a_round_row(false), "positive control: a round's run that builds records its build");
+        assert!(!round_run_leaves_a_round_row(true));
+    }
+
+    #[test_id(taqqm5l)]
+    #[test]
+    fn a_green_run_leaves_results_jsonl_with_every_suites_cases() {
+        let (last, jsonl) = two_suite_run(0, None);
+        assert!(last.starts_with("VERDICT GREEN ran=2"), "{last}");
+        let jsonl = jsonl.expect("a green run leaves results.jsonl");
+        let rows: Vec<(String, String, String)> = jsonl
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                let f = |k: &str| v[k].as_str().unwrap().to_string();
+                (f("suite"), f("case"), f("status"))
+            })
+            .collect();
+        let want = [("test-a.sh", "one"), ("test-b.sh", "two"), ("test-b.sh", "three")];
+        assert_eq!(rows, want.map(|(s, c)| (s.to_string(), c.to_string(), "pass".to_string())), "{jsonl}");
+    }
+
+    #[test_id(t3gtvv8)]
+    #[test]
+    fn a_green_run_leaves_a_disabled_suite_a_skip_row_never_a_fail() {
+        let (last, jsonl) = two_suite_run(0, Some("disabled\tsuite:test-b.sh\tsp-1\t-\n"));
+        assert!(last.starts_with("VERDICT GREEN"), "{last}");
+        let jsonl = jsonl.expect("a green run leaves results.jsonl");
+        let rows: Vec<serde_json::Value> = jsonl.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert!(rows.iter().all(|r| r["status"] != "fail"), "{jsonl}");
+        let b: Vec<(&str, &str)> = rows
+            .iter()
+            .filter(|r| r["suite"] == "test-b.sh")
+            .map(|r| (r["case"].as_str().unwrap(), r["status"].as_str().unwrap()))
+            .collect();
+        assert_eq!(b, [("(suite)", "skip")], "{jsonl}");
+    }
+
+    #[test_id(te8ok4z)]
+    #[test]
+    fn a_run_cuts_its_directory_resume_store_to_rounds_keep_trees_and_its_own() {
+        let store = testkit::TempDir::new("testenv-resume-bound");
+        let repo = store.path().join("repo");
+        for n in 0..5 {
+            let d = repo.join(format!("stale{n}"));
+            fs::create_dir_all(&d).unwrap();
+            let at = std::time::UNIX_EPOCH + Duration::from_secs(1000 + n);
+            fs::File::open(&d).unwrap().set_modified(at).unwrap();
+        }
+        let spec = format!("dir:{}", store.path().display());
+        let setup = |rt: &FakeRuntime, _: &Path| rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        let keys = [("SPIRA_TESTENV_RESUME", spec.as_str()), ("SPIRA_ROUNDS_KEEP", "2")];
+        let (last, _, _, lines) = run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &keys, &setup, &|| {});
+        assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:#?}");
+        let (mut stale, own): (Vec<String>, Vec<String>) = fs::read_dir(&repo)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "inputs")
+            .partition(|n| n.starts_with("stale"));
+        stale.sort();
+        assert_eq!(stale, ["stale3", "stale4"], "{lines:#?}");
+        assert_eq!(own.len(), 1, "the run's own tree: {own:?} {lines:#?}");
+    }
+
+    #[test_id(timr1qi)]
+    #[test]
+    fn a_red_run_leaves_results_jsonl_to_gate_diag() {
+        let (last, jsonl) = two_suite_run(1, None);
+        assert!(last.starts_with("VERDICT RED"), "{last}");
+        assert_eq!(jsonl, None, "no gate-diag runs here, so testenv itself wrote none");
     }
 
     fn deadline_run(bead: &str, flags: &[&str]) -> (Vec<String>, Vec<String>) {
@@ -988,6 +1111,304 @@ fn a_sandbox_run_stopped_from_outside_names_its_sender_in_the_red_verdict_and_a_
     let plain = crate::sandbox::Ran { stopped: None, ..ran };
     assert_eq!(sandbox_metrics(&plain, 320), "sandbox-metrics runner=sandbox secs=424 compiled=320 rc=143 timed_out=false");
     assert_eq!(sandbox_red("unit-tests.sh", &plain).verdict_line(), "VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143");
+}
+
+/// A unit run whose stub script compiles for `compile`, writes the built marker if testenv left
+/// one, then tests for `tests`. Either step ends early when this run's cap trips. The run's
+/// output, the unit result record it left, and the per-suite timeout the script was run under.
+fn timed_unit_run(keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
+    timed_unit_run_flags(&[], keys, compile, tests)
+}
+
+fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Duration, tests: Duration) -> (Vec<String>, Option<String>, Option<Option<Duration>>) {
+    use crate::fixture::fake::FakeRuntime;
+    let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
+    let timeout = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (seen, timed) = (at.clone(), timeout.clone());
+    let setup = move |rt: &FakeRuntime, root: &Path| {
+        *seen.lock().unwrap() = root.to_path_buf();
+        let (root, timed) = (root.to_path_buf(), timed.clone());
+        rt.on(
+            |r| r.argv.get(1).is_some_and(|a| a.ends_with("spira/unit-tests.sh")),
+            move |req| {
+                *timed.lock().unwrap() = Some(req.timeout);
+                // Serial mode: the script runs on the thread the run's cap is armed on.
+                crate::cap::OBSERVE_CAP.with(|o| o.set(true));
+                // clock-safe: the exec deadline the run under test set; the stub plays run_bounded, which reads the real clock
+                let past_deadline = || req.live_deadline().is_some_and(|d| Instant::now() >= d);
+                let cut_within = |step: Duration| {
+                    let began = Instant::now();
+                    while began.elapsed() < step && !crate::cap::tripped() && !past_deadline() { // clock-safe: the stub step's length, cut short by the cap's trip signal or the exec's deadline; neither has an injectable clock
+                        std::thread::yield_now();
+                    }
+                    crate::cap::tripped() || past_deadline()
+                };
+                let killed = || crate::runtime::ExecOutcome { rc: if past_deadline() { crate::runtime::RC_DEADLINE } else { crate::runtime::RC_CANCELLED }, ..Default::default() };
+                if cut_within(compile) {
+                    return killed();
+                }
+                if let Some(marker) = admission_wait::find_file(&root, "target/unit-tests.built") {
+                    fs::write(marker, "built\n").unwrap();
+                }
+                if cut_within(tests) {
+                    return killed();
+                }
+                Default::default()
+            },
+        );
+    };
+    let record = std::cell::RefCell::new(None);
+    let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
+    let flags: Vec<&str> = more_flags.iter().copied().chain(["--mode", "serial", "--suites", "unit-tests.sh"]).collect();
+    let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", keys, &setup, &after);
+    crate::cap::OBSERVE_CAP.with(|o| o.set(false));
+    let timeout = *timeout.lock().unwrap();
+    (lines, record.into_inner(), timeout)
+}
+
+fn unit_result(root: &Path) -> Option<String> {
+    admission_wait::find_file(&root.join("run/batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap())
+}
+
+/// A unit run in the sandbox runner, with `stub` standing in for bwrap and all it runs: `$tree`
+/// is the run's worktree. The run's output and the unit result record it left.
+fn sandboxed_unit_run(keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option<String>) {
+    sandboxed_unit_run_flags(&[], keys, stub)
+}
+
+fn sandboxed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], stub: &str) -> (Vec<String>, Option<String>) {
+    let tools = testkit::TempDir::new("testenv-bwrap-stand-in");
+    let bwrap = tools.path().join("bwrap");
+    testkit::write_exe(
+        &bwrap,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\"-- true\") exit 0 ;; esac\n\
+             while [ $# -gt 0 ]; do if [ \"$1\" = --bind ] && [ -f \"$2/spira/unit-tests.sh\" ]; then tree=$2; fi; shift; done\n{stub}\n"
+        ),
+    );
+    BWRAP_STAND_IN.with(|b| *b.borrow_mut() = Some(bwrap.display().to_string()));
+    crate::cap::OBSERVE_CAP.with(|o| o.set(true));
+    let at = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
+    let seen = at.clone();
+    let setup = move |_: &crate::fixture::fake::FakeRuntime, root: &Path| *seen.lock().unwrap() = root.to_path_buf();
+    let record = std::cell::RefCell::new(None);
+    let after = || *record.borrow_mut() = unit_result(&at.lock().unwrap());
+    let target = tools.path().join("targets").display().to_string();
+    let keys: Vec<(&str, &str)> = keys.iter().copied().chain([("SPIRA_TESTENV_SANDBOX_TARGET_ROOT", target.as_str())]).collect();
+    let flags: Vec<&str> = more_flags.iter().copied().chain(["--runner", "sandbox", "--suites", "unit-tests.sh"]).collect();
+    let (.., lines) = admission_wait::run_flags_rt("none", "unit-tests.sh", None, None, &flags, "", &keys, &setup, &after);
+    crate::cap::OBSERVE_CAP.with(|o| o.set(false));
+    BWRAP_STAND_IN.with(|b| *b.borrow_mut() = None);
+    (lines, record.into_inner())
+}
+
+fn assert_build_hang(lines: &[String]) {
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT FAULT rc=2 ") && last.contains(" reason=build-hang "), "{lines:?}");
+    let want = "unit-tests: compile still running at the 1s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ";
+    assert!(lines.iter().any(|l| l.contains(want) && l.ends_with("s — a hang, not a test verdict")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("over-cap")), "{lines:?}");
+}
+
+#[test_id(t8vl4hd)]
+#[test]
+fn a_compile_longer_than_the_suite_cap_does_not_spend_it_and_the_tests_verdict_stands() {
+    let (lines, _, timeout) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::from_secs(6), Duration::ZERO);
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    assert!(last.contains(" slot_wait=0s "), "a compile is not queueing: {lines:?}");
+    assert_eq!(timeout, Some(None), "the per-suite timeout bounds no compile");
+}
+
+#[test_id(txa9gwx)]
+#[test]
+fn a_compile_still_running_at_the_hang_guard_is_a_build_hang_and_no_test_verdict() {
+    let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
+    let (lines, record, _) = timed_unit_run(&keys, Duration::from_secs(15), Duration::ZERO);
+    assert_build_hang(&lines);
+    assert!(record.as_deref().is_none_or(|r| r.starts_with("unreached ")), "{record:?}");
+}
+
+#[test_id(t15699s)]
+#[test]
+fn tests_that_outlive_the_suite_cap_after_the_compile_are_still_over_cap() {
+    let (lines, ..) = timed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], Duration::ZERO, Duration::from_secs(20));
+    assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("was still running at the 5s cap (suite cap)")), "{lines:?}");
+}
+
+#[test_id(tc60liy)]
+#[test]
+fn a_sandboxed_compile_longer_than_the_suite_cap_does_not_spend_it() {
+    let stub = "sleep 6; echo built > \"$tree/target/unit-tests.built\"";
+    let (lines, record) = sandboxed_unit_run(&[("SPIRA_TESTENV_SUITE_CAP", "5")], stub);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 slot_wait=0s "), "{lines:?}");
+    assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
+}
+
+#[test_id(tm48ky5)]
+#[test]
+fn a_sandboxed_compile_at_the_hang_guard_is_a_build_hang_that_leaves_no_result_record() {
+    // Ends with its supervisor, which the cut kills.
+    let stub = "n=0; while kill -0 $PPID 2>/dev/null && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done";
+    let keys = [("SPIRA_TESTENV_SUITE_CAP", "600"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "1")];
+    let (lines, record) = sandboxed_unit_run(&keys, stub);
+    assert_build_hang(&lines);
+    assert_eq!(record, None);
+}
+
+#[test_id(txiqru4)]
+#[test]
+fn under_a_deadline_the_unit_tiers_compile_does_not_spend_it() {
+    let (lines, ..) = timed_unit_run_flags(&["--deadline", "6"], &[], Duration::from_secs(7), Duration::ZERO);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+}
+
+#[test_id(tv2ntut)]
+#[test]
+fn under_a_deadline_unit_tests_that_outlive_it_after_the_compile_are_still_deferred() {
+    let (lines, ..) = timed_unit_run_flags(&["--deadline", "4"], &[], Duration::ZERO, Duration::from_secs(20));
+    assert!(lines.last().unwrap().contains(" reason=deadline-suites "), "{lines:?}");
+}
+
+#[test_id(tg72d3f)]
+#[test]
+fn under_a_deadline_a_sandboxed_compile_does_not_spend_it() {
+    let stub = "sleep 6; echo built > \"$tree/target/unit-tests.built\"";
+    let (lines, record) = sandboxed_unit_run_flags(&["--deadline", "5"], &[], stub);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    assert!(record.as_deref().is_some_and(|r| r.starts_with("ok ")), "{record:?}");
+}
+
+// ---- the host build is outside the deadline and the cap, under the hang guard ------------
+
+/// A host build that takes `takes` of wall time and is killed at its cutoff, as cargo is.
+struct SlowBuild {
+    takes: Duration,
+    cap_counted: std::sync::atomic::AtomicBool,
+}
+
+impl SlowBuild {
+    fn taking(secs: u64) -> Self {
+        SlowBuild { takes: Duration::from_secs(secs), cap_counted: Default::default() }
+    }
+}
+
+impl Builder for SlowBuild {
+    fn build(&self, _: &Path, _: &str, cutoff: Option<Instant>) -> Result<Duration, BuildError> {
+        self.cap_counted.store(crate::cap::armed_here(), std::sync::atomic::Ordering::SeqCst);
+        let began = Instant::now();
+        // clock-safe: the stub build's length; the Builder seam takes no clock
+        while began.elapsed() < self.takes {
+            // clock-safe: the real cutoff the run under test hands its builder, as cargo is killed at it
+            if cutoff.is_some_and(|c| Instant::now() >= c) {
+                return Err(BuildError::Deadline);
+            }
+            std::thread::sleep(Duration::from_millis(20)); // clock-safe: the stub build's length against the real cutoff it is handed; neither has an injectable clock
+        }
+        Ok(began.elapsed())
+    }
+}
+
+fn assert_host_build_hang(lines: &[String], guard: u64) {
+    let want = format!("batch: cargo was still building at the {guard}s hang guard (SPIRA_TESTENV_BUILD_HANG_SECS) after ");
+    assert!(lines.iter().any(|l| l.contains(&want) && l.ends_with("s — a hang, not the candidate's build failure")), "{lines:?}");
+}
+
+/// One green suite behind `builder`'s host build. The output, the `__batch__` timing row and
+/// `runner.meta`.
+fn built_run(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild) -> (Vec<String>, Option<serde_json::Value>, String) {
+    built_run_on(flags, keys, builder, &|_| {})
+}
+
+/// [`built_run`] with `script` adding to the fake container's answers.
+fn built_run_on(flags: &[&str], keys: &[(&str, &str)], builder: &SlowBuild, script: &dyn Fn(&crate::fixture::fake::FakeRuntime)) -> (Vec<String>, Option<serde_json::Value>, String) {
+    let at = std::sync::Mutex::new(PathBuf::new());
+    let setup = |rt: &crate::fixture::fake::FakeRuntime, root: &Path| {
+        *at.lock().unwrap() = root.to_path_buf();
+        rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+        script(rt);
+    };
+    let left = std::cell::RefCell::new((None, String::new()));
+    let after = || {
+        let run = at.lock().unwrap().join("run");
+        let rows = admission_wait::find_file(&run, "suite-timing.jsonl").map(|p| fs::read_to_string(p).unwrap()).unwrap_or_default();
+        let batch = rows.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|v| v["suite"] == "__batch__");
+        let meta = admission_wait::find_file(&run.join("batch-results"), "runner.meta").map(|p| fs::read_to_string(p).unwrap()).unwrap_or_default();
+        *left.borrow_mut() = (batch, meta);
+    };
+    let flags: Vec<&str> = flags.iter().copied().chain(["--suites", "test-a.sh"]).collect();
+    let (.., lines) = admission_wait::run_flags_built("none", "test-a.sh", None, None, &flags, "", keys, &setup, &after, builder);
+    let (batch, meta) = left.into_inner();
+    (lines, batch, meta)
+}
+
+#[test_id(t5wgzty)]
+#[test]
+fn a_build_longer_than_the_setup_share_and_the_gate_cap_spends_neither_and_the_suites_verdict_stands() {
+    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "40"), ("SPIRA_TESTENV_GATE_CAP", "2")];
+    let build = SlowBuild::taking(5);
+    let (lines, ..) = built_run(&["--deadline", "10"], &keys, &build);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 deferred=0 (deadline 10s) slot_wait=0s "), "{lines:?}");
+    assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the run's cap counted during the build");
+}
+
+#[test_id(tapu8lh)]
+#[test]
+fn a_build_still_running_at_the_hang_guard_is_a_build_hang_named_with_its_seconds() {
+    let keys = [("SPIRA_TESTENV_SETUP_SHARE", "20"), ("SPIRA_TESTENV_BUILD_HANG_SECS", "3")];
+    let (lines, ..) = built_run(&["--deadline", "10"], &keys, &SlowBuild::taking(60));
+    let last = lines.last().unwrap();
+    assert!(last.starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
+    assert_host_build_hang(&lines, 3);
+}
+
+#[test_id(tl9cxs1)]
+#[test]
+fn the_batch_rows_setup_seconds_leave_out_the_build_which_runner_meta_records() {
+    let (lines, row, meta) = built_run(&["--deadline", "600"], &[], &SlowBuild::taking(4));
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1"), "{lines:?}");
+    let field = |k: &str| row.as_ref().and_then(|r| r[k].as_u64()).unwrap_or_else(|| panic!("no {k}: {row:?}"));
+    let (setup, wall) = (field("setup_secs"), field("wall_secs"));
+    // However loaded the host, a run's wall holds its setup and, apart from it, its build.
+    assert!(setup + 4 <= wall, "setup_secs {setup} of {wall}s wall counts the 4s build");
+    let excused = field("excused_secs");
+    assert!(excused >= 4, "excused_secs {excused} leaves out part of the 4s build");
+    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
+    assert!(meta.lines().any(|l| l == "build_wall_s=4"), "{meta}");
+}
+
+#[test_id(toaicv5)]
+#[test]
+fn a_trial_cut_at_its_setup_share_still_records_the_seconds_it_excused() {
+    let cut_at_up = |rt: &crate::fixture::fake::FakeRuntime| {
+        rt.testenv_rc.lock().unwrap().insert("up".into(), crate::runtime::RC_DEADLINE);
+    };
+    let (lines, row, _) = built_run_on(&["--deadline", "600"], &[], &SlowBuild::taking(2), &cut_at_up);
+    let field = |k: &str| row.as_ref().and_then(|r| r[k].as_u64()).unwrap_or_else(|| panic!("no {k}: {row:?} {lines:?}"));
+    assert_eq!(field("rc"), 2, "{row:?}");
+    let (setup, excused, wall) = (field("setup_secs"), field("excused_secs"), field("wall_secs"));
+    assert!(excused >= 2, "excused_secs {excused} leaves out part of the 2s build");
+    assert!(setup + excused <= wall, "setup_secs {setup} + excused_secs {excused} exceed {wall}s wall");
+}
+
+#[test_id(ta5k0j2)]
+#[test]
+fn without_a_deadline_the_host_build_is_outside_the_suite_cap_and_under_the_same_hang_guard() {
+    let build = SlowBuild::taking(3);
+    let (lines, ..) = built_run(&[], &[("SPIRA_TESTENV_SUITE_CAP", "600")], &build);
+    assert!(lines.last().unwrap().starts_with("VERDICT GREEN ran=1 slot_wait=0s "), "{lines:?}");
+    assert!(!build.cap_counted.load(std::sync::atomic::Ordering::SeqCst), "the suite cap counted during the build");
+    let (lines, ..) = built_run(&[], &[("SPIRA_TESTENV_BUILD_HANG_SECS", "1")], &SlowBuild::taking(60));
+    assert!(lines.last().unwrap().starts_with("VERDICT FAULT rc=2 ran=0 reason=build-hang"), "{lines:?}");
+    assert_host_build_hang(&lines, 1);
+}
+
+#[test_id(t11y1jt)]
+#[test]
+fn in_a_mixed_selection_the_unit_script_runs_with_no_suite_beside_it() {
+    let (.., lines) = admission_wait::run_flags("none", "unit-tests.sh,test-a.sh", None, None, &["--suites", "test-a.sh,unit-tests.sh"], "");
+    assert!(lines.iter().any(|l| l.contains("draining for exclusive suite unit-tests.sh (the suite cap stands still while it compiles)")), "{lines:?}");
 }
 
 #[test_id(tbvge1g)]

@@ -10,15 +10,18 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ports::{Clock, Rng, SeededRng, VirtualClock, WallClock};
-use rumqttc::{Client, Connection, Event, Outgoing, Packet, QoS};
+use rumqttc::v5::mqttbytes::v5::{Packet, PublishProperties};
+use rumqttc::v5::mqttbytes::QoS;
+use rumqttc::v5::{Client, Connection, Event};
+use rumqttc::Outgoing;
 use serde_json::{json, Value};
 use spira_otel::metrics::MetricsSink;
 
 use crate::link::{gone, sleep_until_readable, Dial};
 use crate::socket_watch::SocketWatch;
 use crate::telemetry::{Sample, Telemetry};
-use crate::topics::{self, Class};
-use crate::PubError;
+use crate::topics::Class;
+use crate::{PubError, PUBLISHER_PROPERTY, RESIDENT_PROPERTY};
 
 /// The most a publish waits for a connection.
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(1);
@@ -56,13 +59,29 @@ struct Message {
     payload: Vec<u8>,
 }
 
-fn message(topic: &str, class: Option<Class>, payload: &Value) -> Result<Message, PubError> {
-    let family = topics::check(topic, class)?;
-    let payload = payload.to_string().into_bytes();
+/// Whether `topic` names one topic a broker will take: a filter, or nothing at all, does not.
+pub fn check_topic(topic: &str) -> Result<(), PubError> {
+    if topic.is_empty() || topic.contains(['+', '#', '\0']) {
+        return Err(PubError::BadTopic(topic.to_string()));
+    }
+    Ok(())
+}
+
+fn message(topic: &str, class: Class, payload: &Value) -> Result<Message, PubError> {
+    built(topic, class, payload.to_string().into_bytes())
+}
+
+/// The zero-byte message that makes the broker forget a topic's retained value.
+fn clearing(topic: &str) -> Result<Message, PubError> {
+    built(topic, Class::State, Vec::new())
+}
+
+fn built(topic: &str, class: Class, payload: Vec<u8>) -> Result<Message, PubError> {
+    check_topic(topic)?;
     if payload.len() > MAX_PAYLOAD {
         return Err(PubError::TooLarge { topic: topic.to_string(), bytes: payload.len() });
     }
-    Ok(Message { topic: topic.to_string(), class: family.class, payload })
+    Ok(Message { topic: topic.to_string(), class, payload })
 }
 
 /// What an `on_connect` hook publishes: sent right after `publisher/<name>` = up, ahead of
@@ -71,8 +90,14 @@ fn message(topic: &str, class: Option<Class>, payload: &Value) -> Result<Message
 pub struct Republish(Vec<Message>);
 
 impl Republish {
-    pub fn publish(&mut self, topic: &str, payload: &Value) -> Result<(), PubError> {
-        self.0.push(message(topic, None, payload)?);
+    pub fn publish(&mut self, class: Class, topic: &str, payload: &Value) -> Result<(), PubError> {
+        self.0.push(message(topic, class, payload)?);
+        Ok(())
+    }
+
+    /// [`Publisher::clear`], said on this connect.
+    pub fn clear(&mut self, topic: &str) -> Result<(), PubError> {
+        self.0.push(clearing(topic)?);
         Ok(())
     }
 }
@@ -85,6 +110,7 @@ enum Phase {
 
 struct Shared {
     phase: Phase,
+    resident: bool,
     /// A connection has been asked for, so a broker that comes back is connected to.
     wanted: bool,
     requested: bool,
@@ -125,7 +151,7 @@ pub struct Publisher {
 }
 
 /// `SPIRA_BROKER_SOCKET` as `cfg` declares it; refused, naming the key, when it does not.
-fn configured_socket(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<String, PubError> {
+pub fn configured_socket(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<String, PubError> {
     use spira_config::broker::{socket_path, SOCKET_KEY};
     let refuse = |why: String| PubError::Config(format!("cannot find the broker ({SOCKET_KEY}): {why}"));
     cfg(SOCKET_KEY).map_err(refuse)?;
@@ -133,13 +159,10 @@ fn configured_socket(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Str
     socket_path(&run, cfg).map_err(refuse)
 }
 
-/// `SPIRA_SEED` as `cfg` declares it; declared empty draws from the clock.
-fn configured_seed(cfg: &dyn Fn(&str) -> Result<String, String>, now_ms: u64) -> Result<u64, PubError> {
+/// `SPIRA_SEED` as `cfg` declares it; declared empty asks `os`.
+pub fn configured_seed(cfg: &dyn Fn(&str) -> Result<String, String>, os: &dyn Fn() -> Result<u64, String>) -> Result<u64, PubError> {
     let value = cfg("SPIRA_SEED").map_err(|why| PubError::Config(format!("cannot read SPIRA_SEED: {why}")))?;
-    match value.trim() {
-        "" => Ok(now_ms),
-        seed => seed.parse().map_err(|e| PubError::Config(format!("SPIRA_SEED {seed:?} is not a number: {e}"))),
-    }
+    ports::declared_seed(&value, os).map_err(PubError::Config)
 }
 
 impl Publisher {
@@ -156,7 +179,7 @@ impl Publisher {
             Some(secs) => Arc::new(VirtualClock::new(secs.saturating_mul(1000))),
             None => Arc::new(WallClock),
         };
-        let seed = configured_seed(cfg, clock.now_ms())?;
+        let seed = configured_seed(cfg, &ports::os_seed)?;
         let mut options = Options::new(socket, clock, Box::new(SeededRng::new(seed)));
         // Metrics are not worth refusing a publish over: an unreadable endpoint is logged.
         let endpoint = cfg("SPIRA_METRICS_ENDPOINT")
@@ -183,6 +206,7 @@ impl Publisher {
             log: options.log,
             shared: Mutex::new(Shared {
                 phase: Phase::Down,
+                resident: false,
                 wanted: false,
                 requested: false,
                 closing: false,
@@ -205,6 +229,13 @@ impl Publisher {
         Ok(Publisher { inner, wake, worker: Some(worker) })
     }
 
+    /// Declares that this publisher lives as long as what it publishes, and says so on every
+    /// later message. Call it before the first publish: a connection's last will is fixed
+    /// when it is made.
+    pub fn resident(&self) {
+        lock(&self.inner.shared).resident = true;
+    }
+
     /// Runs `hook` on every connect, so this publisher's current state survives a broker that
     /// keeps nothing. Set it before the first publish. It runs on the client thread while
     /// publishers wait: it must not take a lock a caller holds across a publish.
@@ -219,25 +250,25 @@ impl Publisher {
         connected.inspect_err(|e| self.inner.failed(e, "connect"))
     }
 
-    /// Queues `payload` for `topic`, retained when its family is state. `Err` means it will
-    /// not arrive; it is already logged.
-    pub fn publish(&self, topic: &str, payload: &Value) -> Result<(), PubError> {
-        self.send(topic, None, payload)
+    /// Queues `payload` for `topic`, retained when `class` is state. `Err` means it will not
+    /// arrive; it is already logged.
+    pub fn publish(&self, class: Class, topic: &str, payload: &Value) -> Result<(), PubError> {
+        self.send(topic, message(topic, class, payload))
     }
 
-    /// [`publish`](Publisher::publish) for a caller that states the class it means: refused
-    /// unless the topic's family declares it.
-    pub fn publish_as_class(&self, class: Class, topic: &str, payload: &Value) -> Result<(), PubError> {
-        self.send(topic, Some(class), payload)
+    /// Queues the removal of `topic`'s retained value: a later subscriber is handed nothing
+    /// for it. Fails and is logged as [`publish`](Publisher::publish) does.
+    pub fn clear(&self, topic: &str) -> Result<(), PubError> {
+        self.send(topic, clearing(topic))
     }
 
-    fn send(&self, topic: &str, class: Option<Class>, payload: &Value) -> Result<(), PubError> {
-        let sent = message(topic, class, payload).and_then(|m| {
+    fn send(&self, topic: &str, built: Result<Message, PubError>) -> Result<(), PubError> {
+        let sent = built.and_then(|m| {
             let mut shared = self.connected()?;
             if shared.pending >= self.inner.queue {
                 return Err(PubError::QueueFull { topic: m.topic });
             }
-            enqueue(&mut shared, m)?;
+            self.inner.enqueue(&mut shared, m)?;
             Ok(shared.pending)
         });
         match sent {
@@ -304,7 +335,7 @@ impl Drop for Publisher {
         let goodbye = {
             let mut shared = lock(&self.inner.shared);
             // A clean DISCONNECT discards the will, so this says what it would have.
-            shared.up().then(|| message(&topic, None, &gone()).and_then(|m| enqueue(&mut shared, m)))
+            shared.up().then(|| message(&topic, Class::State, &gone()).and_then(|m| self.inner.enqueue(&mut shared, m)))
         };
         if goodbye.is_some() {
             if let Err(e) = self.flush(FLUSH_DEADLINE) {
@@ -333,17 +364,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Hands `m` to the client without blocking. The lock is held, so the order of these calls is
-/// the order the broker sees.
-fn enqueue(shared: &mut Shared, m: Message) -> Result<(), PubError> {
-    let Phase::Up(client) = &shared.phase else {
-        return Err(PubError::Unreachable { why: shared.failure.clone() });
-    };
-    let (qos, retain) = delivery(m.class);
-    let topic = m.topic.clone();
-    client.try_publish(m.topic, qos, retain, m.payload).map_err(|_| PubError::QueueFull { topic })?;
-    shared.pending += 1;
-    Ok(())
+/// The user properties every message and the last will carry.
+fn stamp(name: &str, resident: bool) -> Vec<(String, String)> {
+    vec![(PUBLISHER_PROPERTY.to_string(), name.to_string()), (RESIDENT_PROPERTY.to_string(), resident.to_string())]
 }
 
 /// A state message is acknowledged by the broker; chatter is sent once and forgotten.
@@ -357,6 +380,20 @@ fn delivery(class: Class) -> (QoS, bool) {
 impl Inner {
     fn wait<'a>(&self, shared: MutexGuard<'a, Shared>, deadline: Duration, mut still: impl FnMut(&Shared) -> bool) -> MutexGuard<'a, Shared> {
         self.changed.wait_timeout_while(shared, deadline, |s| still(s)).unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// Hands `m` to the client without blocking. The lock is held, so the order of these calls
+    /// is the order the broker sees.
+    fn enqueue(&self, shared: &mut Shared, m: Message) -> Result<(), PubError> {
+        let Phase::Up(client) = &shared.phase else {
+            return Err(PubError::Unreachable { why: shared.failure.clone() });
+        };
+        let (qos, retain) = delivery(m.class);
+        let topic = m.topic.clone();
+        let properties = PublishProperties { user_properties: stamp(&self.name, shared.resident), ..PublishProperties::default() };
+        client.try_publish_with_properties(m.topic, qos, retain, m.payload, properties).map_err(|_| PubError::QueueFull { topic })?;
+        shared.pending += 1;
+        Ok(())
     }
 
     fn say(&self, line: &str) {
@@ -403,7 +440,8 @@ impl Inner {
         }
         watch.drain();
         let dial = Dial { client_id: &self.client_id, socket: &self.socket, will_topic: format!("publisher/{}", self.name), capacity: CHANNEL };
-        let (client, mut connection) = match dial.connect(announced) {
+        let will_properties = stamp(&self.name, lock(&self.shared).resident);
+        let (client, mut connection) = match dial.connect_v5(announced, &will_properties) {
             Ok(open) => open,
             Err(lost) => {
                 if announced {
@@ -427,7 +465,7 @@ impl Inner {
             }
             s.phase = Phase::Up(client);
             for m in greeting {
-                if let Err(e) = enqueue(&mut s, m) {
+                if let Err(e) = self.enqueue(&mut s, m) {
                     self.failed(&e, "on connect");
                 }
             }
@@ -454,7 +492,7 @@ impl Inner {
     fn greeting(&self) -> Vec<Message> {
         let mut out = Republish::default();
         let up = json!({"state": "up", "since_ms": self.clock.now_ms()});
-        if let Err(e) = out.publish(&format!("publisher/{}", self.name), &up) {
+        if let Err(e) = out.publish(Class::State, &format!("publisher/{}", self.name), &up) {
             self.failed(&e, "on connect");
         }
         let hook = lock(&self.hook).clone();
@@ -504,14 +542,22 @@ mod tests {
 
     #[test_id(tmq7ost)]
     #[test]
-    fn only_a_declared_empty_seed_is_the_clocks_and_a_bad_one_is_refused_by_name() {
-        let seed = |v: &'static str| configured_seed(&|_| Ok(v.to_string()), 99);
-        assert_eq!(seed("").unwrap(), 99);
+    fn only_a_declared_empty_seed_asks_the_os_and_a_bad_one_is_refused_by_name() {
+        let seed = |v: &'static str| configured_seed(&|_| Ok(v.to_string()), &|| Ok(4242));
+        assert_eq!(seed("").unwrap(), 4242);
         assert_eq!(seed("7").unwrap(), 7);
         let bad = seed("seven").unwrap_err().to_string();
         assert!(bad.contains("SPIRA_SEED") && bad.contains("seven"), "{bad}");
-        let refused = configured_seed(&|k| Err(format!("{k} is not declared")), 99).unwrap_err().to_string();
+        let refused = configured_seed(&|k| Err(format!("{k} is not declared")), &|| Ok(4242)).unwrap_err().to_string();
         assert!(refused.contains("SPIRA_SEED is not declared"), "{refused}");
+    }
+
+    #[test_id(txvn0d0)]
+    #[test]
+    fn two_publishers_of_one_name_on_a_named_socket_never_share_a_client_id() {
+        let bus = crate::report::Bus::At("no-such-broker.sock".into());
+        let (a, b) = (bus.publisher("twin").unwrap(), bus.publisher("twin").unwrap());
+        assert_ne!(a.inner.client_id, b.inner.client_id);
     }
 
     #[test_id(tqbh325)]

@@ -57,6 +57,7 @@ pub struct Status {
     pub delivered_24h: Option<Numeric>,
     pub failed_24h: Option<Numeric>,
     pub pages_sent_24h: Option<Numeric>,
+    /// No longer written (sp-mdxi3g.1); accepted so a stored or predecessor status decodes.
     pub pass_age_secs: Option<Numeric>,
     pub heartbeat_last: Option<String>,
     pub deadman: Option<String>,

@@ -184,6 +184,51 @@ fn eviction_under_the_cap_deletes_nothing() {
     assert!(d.path().join("a/f").exists());
 }
 
+/// A real start, because the refusal lives in `main`'s config reads. The over-cap sparse file
+/// makes the first sweep print a line: the signal that every startup read passed.
+#[test_id(t8d8qhg)]
+#[test]
+fn starts_and_sweeps_to_the_cap_with_no_artifact_retention_key() {
+    let t = scratch();
+    let toml = spira_config::process::fixture_toml(
+        t.path(),
+        &[("SPIRA_SCCACHE_DAV_MAX_GB", "1"), ("SPIRA_SCCACHE_DAV_TAILNET_ADDR", ""), ("SPIRA_METRICS_ENDPOINT", "")],
+    );
+    let declared = std::fs::read_to_string(&toml).unwrap();
+    let kept: String = declared.lines().filter(|l| !l.starts_with("sccache_dav_artifact_days")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&toml, kept).unwrap();
+    let root = t.path().join("store");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::File::create(root.join("oversize")).unwrap().set_len((1 << 30) + 1).unwrap();
+
+    let mut child = std::process::Command::new(testkit::bin_exe("sccache-dav"))
+        .env_clear()
+        .env("SPIRA_TOML", &toml)
+        .env("SPIRA_HOME", spira_config::process::fixture_home())
+        .env("SCCACHE_DAV_ADDR", "127.0.0.1:0")
+        .env("SCCACHE_DAV_ROOT", &root)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let (tx, lines) = std::sync::mpsc::channel();
+    let stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    std::thread::spawn(move || std::io::BufRead::lines(stderr).map_while(Result::ok).try_for_each(|l| tx.send(l)));
+    let mut said = String::new();
+    let mut swept = false;
+    // The cap only bounds a failure: a service that serves but never sweeps keeps stderr open.
+    while let Ok(line) = lines.recv_timeout(std::time::Duration::from_secs(60)) {
+        swept = line.starts_with("sccache-dav: evicted 1 files");
+        said.push_str(&line);
+        said.push('\n');
+        if swept {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(swept, "the service did not reach its first sweep:\n{said}");
+}
+
 #[test_id(tlst0ji)]
 #[tokio::test]
 async fn served_requests_are_tallied_and_flushed_as_hits_and_misses() {

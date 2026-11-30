@@ -1,10 +1,12 @@
 //! The content door's reads: plain SQL against the beads database, never a `bd` process.
-//! Every read verb is one query (or the few that fill a row's labels and edges); filters are
-//! WHERE clauses and nothing is selected or filtered here.
+//! A read verb is one query, plus the few that fill a row's labels and edges or name the ids a
+//! list selects by. Filters are WHERE clauses and nothing is filtered here; only a list read in
+//! chunks is ordered and limited again, over its merged rows.
 //!
 //! The rows are this server's own shape, [`Bead`]: one typed row per bead, labels and
 //! dependency edges as arrays. It is not `bd`'s JSON and is not kept equal to it.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
@@ -146,12 +148,19 @@ pub struct List {
     pub labels_any: Vec<String>,
     pub labels_none: Vec<String>,
     pub parent: Option<String>,
+    /// `parent`'s children, read from the edges before the list: what its WHERE selects by.
+    pub children: Option<Vec<String>>,
     pub no_parent: bool,
     pub external_ref: Option<String>,
     pub external_contains: Option<String>,
     pub title_contains: Option<String>,
     pub priority: Option<i64>,
     pub times: Vec<(&'static str, &'static str, String)>,
+    /// The row was rewritten, or an event or comment filed, after this: a label change moves only
+    /// an event, a comment only itself.
+    pub changed_after: Option<String>,
+    /// The ids that changed after `changed_after`, read before the list: what its WHERE selects by.
+    pub changed: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -176,6 +185,7 @@ impl Read {
     /// The tables this read selects from: the layout it needs, and no more.
     pub fn tables(&self) -> &'static [&'static str] {
         match self {
+            Read::List(l) if l.changed_after.is_some() => &["issues", "labels", "dependencies", "comments", "events"],
             Read::List(_) | Read::Show(_) | Read::Search { .. } => &["issues", "labels", "dependencies", "comments"],
             Read::Ref(_) => &["issues", "labels"],
             Read::Comments(_) => &["comments"],
@@ -269,6 +279,7 @@ fn parse_list(a: &[String]) -> Result<List, String> {
                     "--updated-before" => l.times.push(("updated_at", "<", instant(f, &v)?)),
                     "--created-after" => l.times.push(("created_at", ">", instant(f, &v)?)),
                     "--created-before" => l.times.push(("created_at", "<", instant(f, &v)?)),
+                    "--changed-after" => l.changed_after = Some(instant(f, &v)?),
                     other => return Err(format!("list takes no `{other}`: the content door reads the filters it serves as SQL")),
                 }
             }
@@ -422,7 +433,8 @@ impl List {
         }
         if !self.types.is_empty() {
             w.push(format!("issue_type IN ({})", quoted(&self.types)));
-        } else if self.ids.is_empty() {
+        } else if self.ids.is_empty() && self.changed_after.is_none() {
+            // A change feed names every changed bead, as a read by id does.
             let hidden: Vec<String> = HIDDEN_TYPES.iter().map(|t| t.to_string()).collect();
             w.push(format!("issue_type NOT IN ({})", quoted(&hidden)));
         }
@@ -439,8 +451,10 @@ impl List {
         if !self.labels_none.is_empty() {
             w.push(format!("id NOT IN (SELECT issue_id FROM {db}.labels WHERE label IN ({}))", quoted(&self.labels_none)));
         }
-        if let Some(p) = &self.parent {
-            w.push(format!("id IN (SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = '{}')", escape(p)));
+        match (&self.parent, &self.children) {
+            (_, Some(children)) => w.push(format!("id IN ({})", quoted(children))),
+            (Some(_), None) => w.push("FALSE".into()),
+            (None, None) => {}
         }
         if self.no_parent {
             w.push(format!("id NOT IN (SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child')"));
@@ -459,6 +473,11 @@ impl List {
         }
         for (col, op, at) in &self.times {
             w.push(format!("{col} {op} '{}'", escape(at)));
+        }
+        match (&self.changed_after, &self.changed) {
+            (_, Some(changed)) => w.push(format!("id IN ({})", quoted(changed))),
+            (Some(_), None) => w.push("FALSE".into()),
+            (None, None) => {}
         }
         w.join(" AND ")
     }
@@ -480,6 +499,10 @@ fn present(row: &Value, col: &str) -> Option<String> {
     cell(row, col).filter(|v| !v.is_empty()).map(str::to_string)
 }
 
+fn priority_of(row: &Value) -> i64 {
+    cell(row, "priority").and_then(|p| p.parse().ok()).unwrap_or(2)
+}
+
 fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
     let id = present(row, "id")?;
     let mut text = BTreeMap::new();
@@ -492,7 +515,7 @@ fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
         id,
         title: cell(row, "title").unwrap_or("").to_string(),
         status: cell(row, "status").unwrap_or("").to_string(),
-        priority: cell(row, "priority").and_then(|p| p.parse().ok()).unwrap_or(2),
+        priority: priority_of(row),
         issue_type: cell(row, "issue_type").unwrap_or("").to_string(),
         created_at: cell(row, "created_at").unwrap_or("").to_string(),
         updated_at: cell(row, "updated_at").unwrap_or("").to_string(),
@@ -509,6 +532,29 @@ fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
         metadata: if brief { None } else { cell(row, "metadata").and_then(|m| serde_json::from_str::<Value>(m).ok()).filter(|m| m.as_object().is_some_and(|o| !o.is_empty())) },
         ..Bead::default()
     })
+}
+
+/// A UNION, not an OR across the tables, so each arm reads through its own index.
+fn changed_ids_sql(db: &str, at: &str) -> String {
+    let at = escape(at);
+    format!("SELECT id FROM {db}.issues WHERE updated_at > '{at}' UNION SELECT issue_id FROM {db}.events WHERE created_at > '{at}' UNION SELECT issue_id FROM {db}.comments WHERE created_at > '{at}'")
+}
+
+/// The `issues` rows `l` selects. A change set is read a chunk at a time: the first `limit` of
+/// all of it are among the first `limit` of each chunk, so the merge only re-applies the order.
+fn list_rows(sql: &dyn Sql, db: &str, mut l: List) -> Res<Vec<Value>> {
+    let Some(changed) = l.changed.take_if(|c| c.len() > ID_CHUNK) else { return sql.rows(&l.issues_sql(db)) };
+    let mut rows = Vec::new();
+    for chunk in changed.chunks(ID_CHUNK) {
+        l.changed = Some(chunk.to_vec());
+        rows.extend(sql.rows(&l.issues_sql(db))?);
+    }
+    // The key of `List::order`.
+    rows.sort_by_cached_key(|r| (priority_of(r), Reverse(cell(r, "created_at").unwrap_or("").to_string()), cell(r, "id").unwrap_or("").to_string()));
+    if let Some(n) = l.limit {
+        rows.truncate(usize::try_from(n).unwrap_or(usize::MAX));
+    }
+    Ok(rows)
 }
 
 /// The beads of `issues` rows with their labels and edges, in the rows' order.
@@ -552,9 +598,28 @@ fn array(beads: Vec<Bead>) -> String {
 /// Answers one content read from `sql`.
 pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
     match parse(args).map_err(Failure::Request)? {
-        Read::List(l) => {
-            let issues = sql.rows(&l.issues_sql(db))?;
-            Ok(array(fill(sql, db, &issues, l.brief)?))
+        Read::List(mut l) => {
+            if let Some(parent) = &l.parent {
+                // A subquery here is planned as a walk of every issue once no status narrows it.
+                let edges = sql.rows(&format!("SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = '{}'", escape(parent)))?;
+                let children: Vec<String> = edges.iter().filter_map(|r| present(r, "issue_id")).collect();
+                if children.is_empty() {
+                    return Ok("[]".to_string());
+                }
+                l.children = Some(children);
+            }
+            if let Some(at) = &l.changed_after {
+                // Read first for the same reason as the children.
+                let rows = sql.rows(&changed_ids_sql(db, at))?;
+                let changed: Vec<String> = rows.iter().filter_map(|r| present(r, "id")).collect();
+                if changed.is_empty() {
+                    return Ok("[]".to_string());
+                }
+                l.changed = Some(changed);
+            }
+            let brief = l.brief;
+            let issues = list_rows(sql, db, *l)?;
+            Ok(array(fill(sql, db, &issues, brief)?))
         }
         Read::Show(ids) => {
             let issues = sql.rows(&format!("SELECT {} FROM {db}.issues WHERE id IN ({}) ORDER BY id", issue_columns(false), quoted(&ids)))?;

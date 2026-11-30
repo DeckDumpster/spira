@@ -12,7 +12,7 @@
 //! `Git` port, so this module has no process-spawning dependency and the same function
 //! serves dwarf, cockpit-collect and sentinel without each reimplementing a git adapter.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
 use crate::ledger::{self, SessionFields};
@@ -41,11 +41,19 @@ fn obj_str<'a>(v: &'a serde_json::Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(|x| x.as_str())
 }
 
-/// One pass over a trace segment, gathering everything trace_last/trace_stats ever asked
-/// for in bash — one read, one pass, matching the original's own "ONE READ, ONE PASS, ONE
-/// FORK" constraint (the collector calls this once per dwarf per pass).
+/// `trace_tail` renders from at most this many trailing bytes of a segment.
+const TAIL_WINDOW: u64 = 200_000;
+
+enum Moment {
+    Line(String),
+    /// A `result` event, by its index among all the segment's; rendered relative to the window.
+    TurnEnd(u64, String),
+}
+
+/// A trace segment folded a line at a time: everything trace_last, trace_stats and trace_tail
+/// render. Fed a segment whole or as it grows, it renders the same.
 #[derive(Default)]
-struct Scan {
+pub struct Scan {
     model: Option<String>,
     seen_assistant: bool,
     turn_ids: BTreeSet<String>,
@@ -57,77 +65,195 @@ struct Scan {
     act: String,
     /// The last non-empty assistant TEXT block specifically (trace_stats' SAID).
     said: String,
+    /// Bytes of the segment fed so far.
+    bytes: u64,
+    /// The last `tail_len` tail moments, each with the offset of its line.
+    tail: VecDeque<(u64, Moment)>,
+    tail_len: usize,
+    last_moment_at: Option<u64>,
+    /// Offsets of the `result` events still inside the tail window, and how many have left it.
+    results: VecDeque<u64>,
+    results_before_window: u64,
 }
 
-fn scan(seg: &str) -> Scan {
-    let mut s = Scan::default();
-    for line in seg.lines() {
+impl Scan {
+    /// An empty fold whose [`Scan::render_tail`] shows the last `tail_len` moments.
+    pub fn new(tail_len: usize) -> Scan {
+        Scan { tail_len, ..Scan::default() }
+    }
+
+    fn of_segment(seg: &[u8], tail_len: usize) -> Scan {
+        let mut s = Scan::new(tail_len);
+        for line in seg.split_inclusive(|&b| b == b'\n') {
+            s.feed_bytes(line);
+        }
+        s
+    }
+
+    /// Takes in the segment's next line, newline included.
+    pub fn feed(&mut self, line: &str) {
+        self.take(line, line.len());
+    }
+
+    /// [`Scan::feed`] for a line as it lies in the file, which need not be UTF-8.
+    pub fn feed_bytes(&mut self, line: &[u8]) {
+        self.take(&String::from_utf8_lossy(line), line.len());
+    }
+
+    fn take(&mut self, line: &str, len: usize) {
+        let at = self.bytes;
+        self.bytes += len as u64;
+        let window = self.window_start();
+        while self.results.front().is_some_and(|&r| r < window) {
+            self.results.pop_front();
+            self.results_before_window += 1;
+        }
         let line = line.trim();
         if !line.starts_with('{') {
-            continue;
+            return;
         }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        // The init event carries the model once, at the top of the attempt — checked on
-        // every line, before the assistant-only filter below, the same order bash used.
-        if e.get("type").and_then(|t| t.as_str()) == Some("system") && e.get("subtype").and_then(|t| t.as_str()) == Some("init") {
-            let m = obj_str(&e, "model").or_else(|| e.get("message").and_then(|m| obj_str(m, "model")));
-            if let Some(m) = m {
-                s.model = Some(m.to_string());
-            }
-        }
-        if e.get("type").and_then(|t| t.as_str()) != Some("assistant") {
-            continue;
-        }
-        s.seen_assistant = true;
-        let msg = e.get("message").cloned().unwrap_or_default();
-        if let Some(id) = msg.get("id").and_then(|v| v.as_str()) {
-            if !id.is_empty() {
-                s.turn_ids.insert(id.to_string());
-            }
-        }
-        if let Some(u) = msg.get("usage").filter(|u| u.is_object()) {
-            let n = |k: &str| u.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            s.ctx = Some((n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens")) as i64);
-        }
-        let content: Vec<serde_json::Value> = msg.get("content").and_then(|c| c.as_array()).cloned().unwrap_or_default();
-        for c in &content {
-            match c.get("type").and_then(|t| t.as_str()) {
-                Some("tool_use") => {
-                    s.tools += 1;
-                    let input = c.get("input").cloned().unwrap_or_default();
-                    let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                    if EDITS.contains(&name) {
-                        if let Some(fp) = obj_str(&input, "file_path").or_else(|| obj_str(&input, "notebook_path")) {
-                            s.files.insert(fp.to_string());
-                        }
-                    }
-                    let arg = obj_str(&input, "command").or_else(|| obj_str(&input, "file_path")).unwrap_or("");
-                    let arg: String = arg.chars().take(200).collect();
-                    s.act = format!("{name} {arg}");
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { return };
+        let content = || e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).map(Vec::as_slice).unwrap_or_default();
+        match e.get("type").and_then(|t| t.as_str()) {
+            // The init event carries the model once, at the top of the attempt.
+            Some("system") if obj_str(&e, "subtype") == Some("init") => {
+                let m = obj_str(&e, "model").or_else(|| e.get("message").and_then(|m| obj_str(m, "model")));
+                if let Some(m) = m {
+                    self.model = Some(m.to_string());
                 }
-                Some("text") => {
-                    if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
-                        let t = t.trim();
-                        if !t.is_empty() {
-                            let t: String = t.replace('\n', " ").chars().take(200).collect();
-                            s.said = t.clone();
-                            s.act = t;
-                        }
+            }
+            Some("assistant") => {
+                self.seen_assistant = true;
+                let msg = e.get("message");
+                if let Some(id) = msg.and_then(|m| obj_str(m, "id")) {
+                    if !id.is_empty() {
+                        self.turn_ids.insert(id.to_string());
                     }
                 }
-                _ => {}
+                if let Some(u) = msg.and_then(|m| m.get("usage")).filter(|u| u.is_object()) {
+                    let n = |k: &str| u.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    self.ctx = Some((n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens")) as i64);
+                }
+                for c in content() {
+                    match obj_str(c, "type") {
+                        Some("tool_use") => self.tool_use(at, c),
+                        Some("text") => self.text(at, c),
+                        _ => {}
+                    }
+                }
             }
+            Some("user") => {
+                for c in content() {
+                    if obj_str(c, "type") == Some("tool_result") {
+                        self.tool_result(at, c);
+                    }
+                }
+            }
+            Some("result") => {
+                self.results.push_back(at);
+                let index = self.results_before_window + self.results.len() as u64;
+                let subtype = obj_str(&e, "subtype").unwrap_or("?").to_string();
+                self.moment(at, Moment::TurnEnd(index, subtype));
+            }
+            _ => {}
         }
     }
-    s
+
+    fn tool_use(&mut self, at: u64, c: &serde_json::Value) {
+        self.tools += 1;
+        let input = c.get("input").unwrap_or(&serde_json::Value::Null);
+        let name = obj_str(c, "name").unwrap_or("?");
+        if EDITS.contains(&name) {
+            if let Some(fp) = obj_str(input, "file_path").or_else(|| obj_str(input, "notebook_path")) {
+                self.files.insert(fp.to_string());
+            }
+        }
+        let arg = obj_str(input, "command").or_else(|| obj_str(input, "file_path"));
+        let short: String = arg.unwrap_or("").chars().take(200).collect();
+        self.act = format!("{name} {short}");
+        let shown: String = arg.or_else(|| obj_str(input, "pattern")).unwrap_or("").chars().take(150).collect();
+        self.moment(at, Moment::Line(format!("  $ {name} {shown}")));
+    }
+
+    fn text(&mut self, at: u64, c: &serde_json::Value) {
+        let Some(t) = obj_str(c, "text").map(str::trim).filter(|t| !t.is_empty()) else { return };
+        let t: String = t.replace('\n', " ").chars().take(200).collect();
+        self.said = t.clone();
+        self.moment(at, Moment::Line(format!("  {t}")));
+        self.act = t;
+    }
+
+    fn tool_result(&mut self, at: u64, c: &serde_json::Value) {
+        let body = match c.get("content") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|x| obj_str(x, "text")).collect::<Vec<_>>().join(" "),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        };
+        let body = body.trim().replace('\n', " ");
+        if !body.is_empty() {
+            let body: String = body.chars().take(160).collect();
+            self.moment(at, Moment::Line(format!("    -> {body}")));
+        }
+    }
+
+    fn moment(&mut self, at: u64, m: Moment) {
+        self.last_moment_at = Some(at);
+        self.tail.push_back((at, m));
+        if self.tail.len() > self.tail_len {
+            self.tail.pop_front();
+        }
+    }
+
+    fn window_start(&self) -> u64 {
+        self.bytes.saturating_sub(TAIL_WINDOW)
+    }
+
+    /// [`trace_stats`]' text for a readable log last written at `mtime`.
+    pub fn render_stats(&self, mtime: i64, now: i64) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("QUIET={}\n", now - mtime));
+        out.push_str(&format!("MODEL={}\n", self.model.as_deref().map(|m| clean(m, 32)).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".to_string())));
+        if !self.seen_assistant {
+            for k in ["TURNS", "CTX", "TOOLS", "FILES", "ACT", "SAID"] {
+                out.push_str(&format!("{k}=-\n"));
+            }
+        } else {
+            out.push_str(&format!("TURNS={}\n", self.turn_ids.len()));
+            out.push_str(&format!("CTX={}\n", self.ctx.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string())));
+            out.push_str(&format!("TOOLS={}\n", self.tools));
+            out.push_str(&format!("FILES={}\n", self.files.len()));
+            let act = clean(&self.act, 96);
+            out.push_str(&format!("ACT={}\n", if act.is_empty() { "-".to_string() } else { act }));
+            let said = clean(&self.said, 96);
+            out.push_str(&format!("SAID={}\n", if said.is_empty() { "-".to_string() } else { said }));
+        }
+        out
+    }
+
+    /// [`trace_tail`]'s text for a readable log.
+    pub fn render_tail(&self) -> String {
+        let window = self.window_start();
+        if self.last_moment_at.is_none_or(|at| at < window) {
+            return "(trace had no readable events)".to_string();
+        }
+        let shown: Vec<String> = self
+            .tail
+            .iter()
+            .filter(|(at, _)| *at >= window)
+            .map(|(_, m)| match m {
+                Moment::Line(l) => l.clone(),
+                Moment::TurnEnd(index, subtype) => format!("  [turn {}: {subtype}]", index - self.results_before_window),
+            })
+            .collect();
+        shown.join("\n")
+    }
 }
 
 /// `trace_last <logfile>` -> the last tool call or text the session produced, sanitized
 /// and clamped to 96 chars, the same allowlist/length `trace_stats`' ACT applies.
 pub fn trace_last(path: &Path, mark: &str) -> String {
-    let seg = ledger::attempt_trace(path, 100_000, mark);
-    let seg = String::from_utf8_lossy(&seg);
-    clean(&scan(&seg).act, 96)
+    clean(&Scan::of_segment(&ledger::attempt_trace(path, 100_000, mark), 0).act, 96)
 }
 
 /// `trace_stats <logfile>` -> `KEY=value` lines describing the session writing it (TURNS,
@@ -146,111 +272,25 @@ pub fn trace_stats(path: &Path, mark: &str, now: i64) -> String {
         use std::os::unix::fs::MetadataExt;
         meta.mtime()
     };
-    let seg = ledger::attempt_trace(path, 0, mark);
-    let seg = String::from_utf8_lossy(&seg);
-    let s = scan(&seg);
-    let mut out = String::new();
-    out.push_str(&format!("QUIET={}\n", now - mtime));
-    out.push_str(&format!("MODEL={}\n", s.model.map(|m| clean(&m, 32)).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".to_string())));
-    if !s.seen_assistant {
-        for k in ["TURNS", "CTX", "TOOLS", "FILES", "ACT", "SAID"] {
-            out.push_str(&format!("{k}=-\n"));
-        }
-    } else {
-        out.push_str(&format!("TURNS={}\n", s.turn_ids.len()));
-        out.push_str(&format!("CTX={}\n", s.ctx.map(|c| c.to_string()).unwrap_or_else(|| "-".to_string())));
-        out.push_str(&format!("TOOLS={}\n", s.tools));
-        out.push_str(&format!("FILES={}\n", s.files.len()));
-        let act = clean(&s.act, 96);
-        out.push_str(&format!("ACT={}\n", if act.is_empty() { "-".to_string() } else { act }));
-        let said = clean(&s.said, 96);
-        out.push_str(&format!("SAID={}\n", if said.is_empty() { "-".to_string() } else { said }));
-    }
-    out
+    Scan::of_segment(&ledger::attempt_trace(path, 0, mark), 0).render_stats(mtime, now)
 }
 
-fn unreadable_stats() -> String {
+/// [`trace_stats`]' text for a log that cannot be read.
+pub fn unreadable_stats() -> String {
     "TURNS=?\nCTX=?\nTOOLS=?\nFILES=?\nQUIET=?\nACT=?\nSAID=?\nMODEL=?\n".to_string()
 }
+
+/// [`trace_tail`]'s text for a log that cannot be opened.
+pub const NO_SESSION_LOG: &str = "(no session log)";
 
 /// `trace_tail <logfile> [n]` -> the last `n` human-readable moments of a session: what
 /// the agent said, ran, and got back, plus a turn boundary on every `result` event (never
 /// rendered as "session ended" — the session continues on the same session_id).
 pub fn trace_tail(path: &Path, mark: &str, n: usize) -> String {
     if std::fs::File::open(path).is_err() {
-        return "(no session log)".to_string();
+        return NO_SESSION_LOG.to_string();
     }
-    let seg = ledger::attempt_trace(path, 200_000, mark);
-    let seg = String::from_utf8_lossy(&seg);
-    let mut out: Vec<String> = Vec::new();
-    let mut turn_n = 0i64;
-    for line in seg.lines() {
-        let line = line.trim();
-        if !line.starts_with('{') {
-            continue;
-        }
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        match e.get("type").and_then(|t| t.as_str()) {
-            Some("assistant") => {
-                let content: Vec<serde_json::Value> = e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).cloned().unwrap_or_default();
-                for c in &content {
-                    match c.get("type").and_then(|t| t.as_str()) {
-                        Some("text") => {
-                            if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
-                                let t = t.trim();
-                                if !t.is_empty() {
-                                    let t: String = t.replace('\n', " ").chars().take(200).collect();
-                                    out.push(format!("  {t}"));
-                                }
-                            }
-                        }
-                        Some("tool_use") => {
-                            let input = c.get("input").cloned().unwrap_or_default();
-                            let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                            let arg = obj_str(&input, "command").or_else(|| obj_str(&input, "file_path")).or_else(|| obj_str(&input, "pattern")).unwrap_or("");
-                            let arg: String = arg.chars().take(150).collect();
-                            out.push(format!("  $ {name} {arg}"));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Some("user") => {
-                let content: Vec<serde_json::Value> = e.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()).cloned().unwrap_or_default();
-                for c in &content {
-                    if c.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
-                        continue;
-                    }
-                    let body = match c.get("content") {
-                        Some(serde_json::Value::String(s)) => s.clone(),
-                        Some(serde_json::Value::Array(a)) => a
-                            .iter()
-                            .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                        Some(v) => v.to_string(),
-                        None => String::new(),
-                    };
-                    let body = body.trim().replace('\n', " ");
-                    if !body.is_empty() {
-                        let body: String = body.chars().take(160).collect();
-                        out.push(format!("    -> {body}"));
-                    }
-                }
-            }
-            Some("result") => {
-                turn_n += 1;
-                let subtype = e.get("subtype").and_then(|t| t.as_str()).unwrap_or("?");
-                out.push(format!("  [turn {turn_n}: {subtype}]"));
-            }
-            _ => {}
-        }
-    }
-    if out.is_empty() {
-        return "(trace had no readable events)".to_string();
-    }
-    let start = out.len().saturating_sub(n);
-    out[start..].join("\n")
+    Scan::of_segment(&ledger::attempt_trace(path, TAIL_WINDOW, mark), n).render_tail()
 }
 
 /// `wiki_write_paths <logfile> <wiki-dir>` -> paths under `wiki` (one per line in the
@@ -453,7 +493,7 @@ fn gate_run_dirs(gate_run: &Path, bead: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-fn pid_cmdline_names_gate(pid: &str) -> bool {
+pub fn pid_cmdline_names_gate(pid: &str) -> bool {
     let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).unwrap_or_default();
     cmdline_names_gate(&raw)
 }
@@ -481,7 +521,7 @@ fn live_gate_running(gate_run: &Path, bead: &str, is_gate: &dyn Fn(&str) -> bool
 /// itself or anything under it, excluding any path containing `/.git` as a substring — the
 /// same broad exclusion `find -not -path '*/.git*'` applies (it also drops `.github`,
 /// `.gitignore`, `.gitmodules`; harmless, since none of those is the deliverable either).
-fn newest_mtime(root: &Path) -> Option<i64> {
+pub fn newest_mtime(root: &Path) -> Option<i64> {
     use std::os::unix::fs::MetadataExt;
     let mut best: Option<i64> = None;
     let mut stack = vec![root.to_path_buf()];
@@ -527,6 +567,21 @@ fn dwarf_fuse_minutes_with(
     now: i64,
     is_gate: &dyn Fn(&str) -> bool,
 ) -> String {
+    let since = dwarf_fuse_since_walking(bead, wt, run, commit_ahead_ts, is_gate, newest_mtime);
+    since.parse::<i64>().map_or(since, |t| ((now - t) / 60).to_string())
+}
+
+/// The time [`dwarf_fuse_minutes`] counts from, in epoch seconds, or its `"gate"`/`"?"`. The
+/// worktree reading is supplied by `newest`, so a caller may hold a [`newest_mtime`] result;
+/// the gate directory is read on every call.
+pub fn dwarf_fuse_since_walking(
+    bead: &str,
+    wt: &Path,
+    run: &Path,
+    commit_ahead_ts: Option<i64>,
+    is_gate: &dyn Fn(&str) -> bool,
+    newest: impl FnOnce(&Path) -> Option<i64>,
+) -> String {
     let gate_run = run.join("gate-run");
     if live_gate_running(&gate_run, bead, is_gate) {
         return "gate".to_string();
@@ -535,7 +590,7 @@ fn dwarf_fuse_minutes_with(
         return "?".to_string();
     }
     let mut last_t = commit_ahead_ts.unwrap_or(0);
-    if let Some(mt) = newest_mtime(wt) {
+    if let Some(mt) = newest(wt) {
         if mt > last_t {
             last_t = mt;
         }
@@ -552,7 +607,7 @@ fn dwarf_fuse_minutes_with(
         }
     }
     if last_t > 0 {
-        ((now - last_t) / 60).to_string()
+        last_t.to_string()
     } else {
         "?".to_string()
     }
@@ -561,17 +616,15 @@ fn dwarf_fuse_minutes_with(
 /// `dwarf_lease_minutes <bead>` -> minutes left in the liveness lease file, or `"?"` if it
 /// cannot be read — never 0 for "unreadable", which would read as an all-clear.
 pub fn dwarf_lease_minutes(bead: &str, run: &Path, now: i64) -> String {
+    dwarf_lease_deadline(bead, run).map_or("?".to_string(), |deadline| ((deadline - now) / 60).to_string())
+}
+
+/// The deadline, in epoch seconds, in `bead`'s liveness lease file.
+pub fn dwarf_lease_deadline(bead: &str, run: &Path) -> Option<i64> {
     if bead.is_empty() {
-        return "?".to_string();
+        return None;
     }
-    let lease_file = run.join("dwarf").join(format!("{bead}.lease"));
-    let Ok(raw) = std::fs::read_to_string(&lease_file) else { return "?".to_string() };
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return "?".to_string();
-    }
-    let Ok(deadline) = raw.parse::<i64>() else { return "?".to_string() };
-    ((deadline - now) / 60).to_string()
+    std::fs::read_to_string(run.join("dwarf").join(format!("{bead}.lease"))).ok()?.trim().parse().ok()
 }
 
 // ---- the dwarf-session tsd row (family AC's dwarf half) -------------------------------------
@@ -714,6 +767,68 @@ mod tests {
     fn trace_tail_missing_file_renders_no_session_log() {
         let d = tmp("tail-missing");
         assert_eq!(trace_tail(&d.join("missing"), MARK, 10), "(no session log)");
+    }
+
+    #[test_id(t860u6h)]
+    #[test]
+    fn a_fold_fed_chunk_by_chunk_renders_what_a_whole_read_of_the_log_renders() {
+        let d = tmp("fold");
+        let p = d.join("sp-a.log");
+        let said = |id: &str, text: &str, input: i64| {
+            format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"usage\":{{\"input_tokens\":{input}}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n")
+        };
+        let ran = |id: &str, name: &str, path: &str| {
+            format!("{{\"type\":\"assistant\",\"message\":{{\"id\":\"{id}\",\"content\":[{{\"type\":\"tool_use\",\"name\":\"{name}\",\"input\":{{\"file_path\":\"{path}\"}}}}]}}}}\n")
+        };
+        let got = |body: &str| format!("{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{body}\"}}]}}}}\n");
+        let turn_end = "{\"type\":\"result\",\"subtype\":\"success\"}\n";
+        // Wider than trace_tail's window, so what precedes it no longer counts toward a turn index.
+        let wide = got(&"w".repeat(150)).repeat(1500);
+        let chunks = [
+            format!("{MARK} 1\n{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-one\"}}\n{}", said("a1", "first attempt", 5)),
+            format!("{}{turn_end}", ran("a2", "Edit", "old.rs")),
+            format!("{MARK} 2\n"),
+            format!("{}{}{}{turn_end}", said("b1", "second attempt", 7), ran("b2", "Write", "new.rs"), got("ok")),
+            format!("{wide}{turn_end}{}{turn_end}", said("b3", "after the wide part", 9)),
+        ];
+        let (n, now) = (6, 5_000);
+        let mut fold = Scan::new(n);
+        let mut log = String::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            log.push_str(chunk);
+            std::fs::write(&p, &log).unwrap();
+            for line in chunk.split_inclusive('\n') {
+                if line.starts_with(MARK) {
+                    fold = Scan::new(n);
+                }
+                fold.feed(line);
+            }
+            use std::os::unix::fs::MetadataExt;
+            let mtime = std::fs::metadata(&p).unwrap().mtime();
+            assert_eq!(fold.render_stats(mtime, now), trace_stats(&p, MARK, now), "stats after chunk {i}");
+            assert_eq!(fold.render_tail(), trace_tail(&p, MARK, n), "tail after chunk {i}");
+        }
+        assert!(fold.render_tail().ends_with("[turn 2: success]"), "{}", fold.render_tail());
+    }
+
+    #[test_id(t665mgw)]
+    #[test]
+    fn trace_tail_renders_tool_results_and_a_pattern_argument() {
+        let d = tmp("tail-results");
+        let p = d.join("sp-a.log");
+        let long = "r".repeat(200);
+        std::fs::write(
+            &p,
+            format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Grep\",\"input\":{{\"pattern\":\"needle\"}}}}]}}}}\n\
+                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\" two\\nlines \"}}]}}}}\n\
+                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":[{{\"text\":\"a\"}},{{\"text\":\"b\"}}]}}]}}}}\n\
+                 {{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"content\":\"{long}\"}}]}}}}\n"
+            ),
+        )
+        .unwrap();
+        let want = format!("  $ Grep needle\n    -> two lines\n    -> a b\n    -> {}", "r".repeat(160));
+        assert_eq!(trace_tail(&p, MARK, 10), want);
     }
 
     // ---- wiki_write_paths / wiki_commit_paths ----
