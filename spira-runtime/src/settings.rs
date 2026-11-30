@@ -561,6 +561,7 @@ mod tests {
         let modes: Vec<(String, runtime::Mode)> = crate::registrations(&s).into_iter().map(|r| (r.name, r.mode)).filter(|(_, m)| *m == runtime::Mode::Observe).collect();
         assert_eq!(modes, [("design-asks".to_string(), runtime::Mode::Observe), ("view".to_string(), runtime::Mode::Observe)]);
         assert_eq!(s.control_socket, PathBuf::from("d/control.sock"));
+        assert_eq!(s.world.control_socket, s.control_socket);
         let base = lookup("7");
         let short = move |k: &str| if k == crate::modes::KEY { Ok("heartbeat=act".to_string()) } else { base(k) };
         let e = Settings::from_lookup(&short).unwrap_err();

@@ -29,6 +29,8 @@ pub struct Classified {
     pub live: Vec<String>,
     /// Whether this run looked for unrostered beads: where it did not, an absent row ends nothing.
     pub unrostered_judged: bool,
+    /// This pass's one `scheduler status` reply; `None` when there was none.
+    pub scheduler: Option<String>,
 }
 
 /// Rows from a saved classifier TSV (`--from <f|->`), attributed to SPIRA_LABELS or `-`.
@@ -39,7 +41,7 @@ pub fn from_tsv(cfg: &Config, text: &str) -> Classified {
         .filter_map(Row::from_tsv)
         .map(|row| PartRow { part: part.clone(), row })
         .collect();
-    Classified { rows, watching: vec![part], live: Vec::new(), unrostered_judged: false }
+    Classified { rows, watching: vec![part], live: Vec::new(), unrostered_judged: false, scheduler: None }
 }
 
 fn world_state(run_dir: &std::path::Path) -> Option<&'static str> {
@@ -170,7 +172,7 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         .collect();
     if parts.is_empty() {
         warn("WARN no persona in the runes declares a partition — no work is being watched for strands");
-        return Ok(Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false });
+        return Ok(Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: false, scheduler: spira_config::ticked::status().ok() });
     }
 
     let store = Store::new(probe::load_store(&spira_store::lc_call::LcClient::configured()?)?);
@@ -261,7 +263,7 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             Err(e) => warn(&format!("WARN the persona runes could not be read ({e}) — unrostered READY beads are not checked")),
         }
     }
-    Ok(Classified { rows, watching, live, unrostered_judged })
+    Ok(Classified { rows, watching, live, unrostered_judged, scheduler: status })
 }
 
 // ------------------------------------------------------------------------------------------
@@ -373,7 +375,7 @@ pub fn render_json(live: &[String], age: i64, rows: &[AgedRow]) -> String {
 pub fn report(cfg: &Config, c: &Classified, json: bool) {
     let st = cfg.state_path().map(|p| state::load(&p)).unwrap_or_default();
     let (aged, _) = state::apply(&st, &c.rows, timefmt::now());
-    let age = probe::last_pass_age(spira_config::ticked::status().ok().as_deref(), timefmt::now().max(0) as u64 * 1000);
+    let age = probe::last_pass_age(c.scheduler.as_deref(), timefmt::now().max(0) as u64 * 1000);
     if json {
         print!("{}", render_json(&c.live, age, &aged));
     } else {
@@ -887,7 +889,7 @@ mod tests {
     fn an_ended_alarm_still_to_be_cleared_is_work_for_a_pass_with_nothing_stranded() {
         let run = testkit::TempDir::new("strand-check-ended");
         let cfg = Config { run: Some(run.to_path_buf()), ..Config::test_fixture() };
-        let quiet = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: true };
+        let quiet = Classified { rows: Vec::new(), watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None };
         assert!(observed(&cfg, &quiet).is_empty());
         std::fs::write(run.join(ALARMS_FILE), r#"{"unrostered:unrostered:sp-x":"the line"}"#).unwrap();
         let said = observed(&cfg, &quiet);
@@ -930,7 +932,7 @@ mod tests {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stale-blocked", "sp-x", Disposition::Act, "d".into(), "a".into()) }];
         let door = std::sync::Arc::new(Content::new(vec![]));
-        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true }, false, &mut |_, _, _, _, _| true);
+        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None }, false, &mut |_, _, _, _, _| true);
         assert_eq!(rc, 0);
         assert_eq!(door.requests(), vec![vec!["content".to_string(), "recompute-blocked".to_string()]]);
     }
@@ -938,7 +940,7 @@ mod tests {
     fn escalating_fixture(run: &Path, disp: Disposition) -> (Config, Classified) {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stuck", "sp-x", disp, "d".into(), "a".into()) }];
-        (cfg, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true })
+        (cfg, Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None })
     }
 
     // covers: UC-ops-detection-remediation-21
