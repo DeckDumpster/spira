@@ -13,6 +13,9 @@ pub const CHILDREN_STARTED: &str = "spira_runtime_children_started";
 /// The thread CPU an effect used on its offload thread, in seconds, by task and effect.
 pub const EFFECT_CPU_SECONDS: &str = "spira_runtime_effect_cpu_seconds";
 const CPU_US: &str = "effect.cpu_us";
+/// A count of the read calls an effect made, by task and effect.
+pub const EFFECT_READ_CALLS: &str = "spira_runtime_effect_read_calls";
+const READ_CALLS: &str = "effect.read_calls";
 const CHILDREN_PREFIX: &str = "effect.children.";
 const EFFECT_UNIT: &str = "effect";
 const SPILL_UNIT: &str = "offload.spill";
@@ -65,8 +68,15 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
     let find = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     if body == EFFECT_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
+            let mut cost = Vec::new();
             if let Some(Attr::Int(us)) = find(CPU_US) {
-                metrics.push(&[Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 }], &[("task", task), ("effect", effect)]);
+                cost.push(Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 });
+            }
+            if let Some(Attr::Int(n)) = find(READ_CALLS) {
+                cost.push(Point::Count { name: EFFECT_READ_CALLS, value: *n as u64 });
+            }
+            if !cost.is_empty() {
+                metrics.push(&cost, &[("task", task), ("effect", effect)]);
             }
             for (k, v) in attrs {
                 if let (Some(program), Attr::Int(n)) = (k.strip_prefix(CHILDREN_PREFIX), v) {
@@ -106,8 +116,8 @@ fn attr(v: &Value) -> Attr {
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
         let unwritten = !self.debug && is_routine(fields);
-        // An idle task's CPU is mostly in routine effects: they are measured, never logged.
-        if unwritten && !fields.contains_key(CPU_US) {
+        // An idle task's cost is mostly in routine effects: they are measured, never logged.
+        if unwritten && !fields.contains_key(CPU_US) && !fields.contains_key(READ_CALLS) {
             return;
         }
         let unit = match fields.get("unit") {
@@ -205,6 +215,20 @@ mod tests {
         assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), (EFFECT_CPU_SECONDS, 2.5, Some("watch.perf"), Some("probe")));
     }
 
+    #[test_id(tb0zch0)]
+    #[test]
+    fn an_effects_read_calls_are_pushed_as_a_count_by_task_and_effect() {
+        let attrs = vec![
+            ("task".to_string(), Attr::Str("watch.perf".into())),
+            ("effect.kind".to_string(), Attr::Str("probe".into())),
+            ("effect.read_calls".to_string(), Attr::Int(7)),
+        ];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "effect", &attrs));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let g = &got[0];
+        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), ("spira_runtime_effect_read_calls", 7.0, Some("watch.perf"), Some("probe")));
+    }
+
     #[test_id(tzcvou9)]
     #[test]
     fn a_routine_effects_cpu_is_pushed_though_its_record_is_not_written() {
@@ -222,6 +246,28 @@ mod tests {
         let got = cap.settled();
         assert_eq!(got.iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), [(EFFECT_CPU_SECONDS, 2.5)]);
         assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+    }
+
+    #[test_id(tz2oygb)]
+    #[test]
+    fn a_routine_effects_read_calls_are_pushed_alone_or_beside_its_cpu_and_its_record_is_not_written() {
+        for (attrs, want) in [(vec![READ_CALLS], vec![(EFFECT_READ_CALLS, 7.0)]), (vec![CPU_US, READ_CALLS], vec![(EFFECT_CPU_SECONDS, 0.000007), (EFFECT_READ_CALLS, 7.0)])] {
+            let d = testkit::TempDir::new("sink-routine-reads");
+            let mut spent = effect_succeeded(false);
+            for (k, v) in [("task", "watch.perf"), ("effect.kind", "probe")] {
+                spent.insert(k.into(), Value::Str(v.into()));
+            }
+            for k in attrs {
+                spent.insert(k.into(), Value::Int(7));
+            }
+            let cap = spira_otel::metrics::fixture::Capture::start();
+            let metrics = MetricsSink::new(Some(&cap.addr), "svc", std::time::Duration::from_secs(30));
+            let s = OtlpSink::with_metrics(LogSink::new(d.path(), "svc"), 8, metrics, false);
+            s.emit(&spent);
+            s.close();
+            assert_eq!(cap.settled().iter().map(|g| (g.name.as_str(), g.value)).collect::<Vec<_>>(), want);
+            assert!(spira_otel::logs::read_all(d.path(), "svc").is_empty(), "a routine record stays out of the log");
+        }
     }
 
     #[test_id(tl9y8i6)]
@@ -293,7 +339,7 @@ mod tests {
     fn the_proc_starts_dashboard_sums_the_scheduler_child_starts_and_offload_cpu_by_task() {
         let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/proc-starts.json")).unwrap();
         let panels = board["panels"].as_array().unwrap();
-        for (title, by, series) in [("scheduler child starts by task, program", "sum by (task, program) (", CHILDREN_STARTED), ("scheduler offload CPU by task (cores)", "sum by (task) (", EFFECT_CPU_SECONDS)] {
+        for (title, by, series) in [("scheduler child starts by task, program", "sum by (task, program) (", CHILDREN_STARTED), ("scheduler offload CPU by task (cores)", "sum by (task) (", EFFECT_CPU_SECONDS), ("scheduler read calls/s by task, effect", "sum by (task, effect) (", "spira_runtime_effect_read_calls")] {
             let expr = panels.iter().find(|p| p["title"] == title).and_then(|p| p["targets"][0]["expr"].as_str()).unwrap_or_else(|| panic!("no panel {title}"));
             assert!(expr.starts_with(&format!("{by}sum_over_time({series}[$__interval]))")), "{expr}");
         }

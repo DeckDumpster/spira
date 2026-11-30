@@ -6,10 +6,11 @@ publish = false
 description = "ports — the Clock, Proc, Rng and Fs ports, each with its real and its simulated implementation."
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration"]
+integration = ["spira-test-id/integration", "system-paths/integration", "testkit/integration"]
 
 [dependencies]
 libc = "0.2"
+system-paths = { path = "../system-paths" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
