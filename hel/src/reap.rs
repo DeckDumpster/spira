@@ -145,6 +145,24 @@ pub fn holder_alive(run: &Path, id: &str) -> bool {
     })
 }
 
+/// What [`holder_alive`] can read under `run`: each holder pidfile's name, mtime and whether it
+/// holds, so a holder that dies or lets its lease run out moves this with no file written.
+pub fn holders_stamp(run: &Path) -> Option<String> {
+    let mut held = Vec::new();
+    for e in std::fs::read_dir(run).ok()? {
+        let e = e.ok()?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let hold = name.starts_with("hold-");
+        if !(name.ends_with(".pid") && (hold || name.starts_with("dwarf-"))) {
+            continue;
+        }
+        let alive = if hold { hold_alive(&e.path()) } else { dwarf_alive(&e.path()) };
+        held.push(format!("{name}:{:?}:{alive}", e.metadata().and_then(|m| m.modified()).ok()));
+    }
+    held.sort();
+    Some(held.join(","))
+}
+
 /// What this module still cannot answer itself: who holds the bead's claim, which is the
 /// lifecycle row's (design §3.4: bd status is inert for work beads — sp-mve9i retired the bd
 /// `in_progress` witness this probe used to carry). `Ok(None)`: the machine answered and has

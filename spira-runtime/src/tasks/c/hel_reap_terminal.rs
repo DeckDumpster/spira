@@ -64,8 +64,10 @@
 //!
 //! ## Silence
 //!
-//! On an idle tick (everything KEEP, a halted world, or a refused list), the only output is the
-//! observe probe. The `KEEP` lines (`terminal.rs:145`) become wide-event counts.
+//! On an idle tick (everything KEEP, a halted world, or a standing refused list), the only output is
+//! the observe probe: `Input::Fire` changes nothing, so no row is written and no turn committed.
+//! The `KEEP` lines (`terminal.rs:145`) become wide-event counts. The git facts of an entry the
+//! cheap rules leave undecided are held until a ref or a worktree registration moves.
 //!
 //! ## Replaces
 //!
@@ -140,7 +142,7 @@ pub struct Snapshot {
     pub entries: Vec<Entry>,
 }
 
-/// The pass machine (T3).
+/// The pass machine (T3). `Observing` is read from older journals and never entered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -152,7 +154,7 @@ pub enum Phase {
 }
 
 /// `state × event → state`. A tick while `reaping` is refused, naming `reaping`.
-pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Idle, "tick", Phase::Observing), (Phase::Observing, "observed:work", Phase::Reaping), (Phase::Observing, "observed:idle", Phase::Idle), (Phase::Observing, "rows:empty", Phase::Refused), (Phase::Refused, "tick", Phase::Observing), (Phase::Reaping, "outcome", Phase::Reaping), (Phase::Reaping, "done", Phase::Idle)];
+pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Idle, "tick", Phase::Idle), (Phase::Idle, "observed:work", Phase::Reaping), (Phase::Idle, "observed:idle", Phase::Idle), (Phase::Idle, "rows:empty", Phase::Refused), (Phase::Refused, "tick", Phase::Refused), (Phase::Refused, "observed:idle", Phase::Idle), (Phase::Reaping, "outcome", Phase::Reaping), (Phase::Reaping, "done", Phase::Idle)];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -220,7 +222,7 @@ fn answered(carry: &Carry, body: &str, ok: bool) -> (Carry, Vec<Act>) {
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     match input {
         Input::Fire if carry.phase == Phase::Reaping => Err(format!("{NAME}: a tick in state reaping: {} removal(s) have not answered", carry.open.len())),
-        Input::Fire => Ok((Carry { phase: Phase::Observing, ..carry.clone() }, vec![])),
+        Input::Fire => Ok((carry.clone(), vec![])),
         // A pass whose removals never all answered ends here: the next tick decides afresh.
         Input::Observed(_) if carry.phase == Phase::Reaping => Ok((Carry { last_fired: carry.last_fired, ..Carry::default() }, vec![])),
         Input::Observed(s) if s.halted => Ok((carry.clone(), vec![])),

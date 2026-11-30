@@ -401,10 +401,12 @@ fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided()
     assert_eq!((first_at.1, second_at.1, third_at.1), (1, 2, 3), "one pass ends at each mark: {at:?}");
     let first = &all[..first_at.0];
     let second = &all[first_at.0..second_at.0];
-    let variant = &all[direct.1..third_at.0];
+    // The observe taken by hand after the trees moved; the pass after it finds nothing moved.
+    let variant = &all[direct.0..direct.1];
+    let after_variant = &all[direct.1..third_at.0];
     let report = |lines: &[String]| format!("{}\n{}", argv_counts(lines), lines.join("\n"));
     assert!(!first.iter().any(|l| l.contains("merge-base")), "the pass asked merge-base: {}", report(first));
-    assert_eq!(second.len(), first.len(), "a pass with nothing moved starts as many git processes as the first:\n{}\n---\n{}", report(first), report(second));
+    assert!(second.is_empty(), "a pass with nothing moved starts no git process:\n{}", report(second));
     let landrefs = ["local/main", "main"];
     let local = f.local.display().to_string();
     let list = |repo: &str| format!("-C {repo} worktree list --porcelain");
@@ -415,11 +417,11 @@ fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided()
     }
     let repos = [local.clone(), f.pr.display().to_string()];
     assert!(first.iter().all(|l| repos.iter().any(|r| l.ends_with(&list(r))) || landrefs.iter().any(|b| l.ends_with(&merge_read(b)))), "{}", report(first));
-    assert_eq!(variant.len(), repos.len(), "with no undecided tree: {}", report(variant));
+    assert_eq!(variant.len(), 1, "with no undecided tree, one list of the repository whose registrations moved: {}", report(variant));
+    assert!(variant[0].ends_with(&list(&local)), "{}", report(variant));
+    assert!(after_variant.is_empty(), "{}", report(after_variant));
     for r in &repos {
-        for lines in [first, variant] {
-            assert_eq!(lines.iter().filter(|l| l.ends_with(&list(r))).count(), 1, "one worktree list of {r}: {}", report(lines));
-        }
+        assert_eq!(first.iter().filter(|l| l.ends_with(&list(r))).count(), 1, "one worktree list of {r}: {}", report(first));
     }
 
     let snap: task::Snapshot = serde_json::from_str(&snapshot).unwrap();
@@ -444,6 +446,82 @@ fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided()
     }).collect();
     destroyed.sort();
     assert_eq!(destroyed, [("sp-done01".to_string(), "reaper: bead is LANDED".to_string()), ("sp-merged01".to_string(), "reaper: branch is merged into local/main".to_string())]);
+    })
+    .unwrap();
+}
+
+/// A commit whose change the base does not hold, so the sweep keeps its branch.
+fn commit_a_change(repo: &std::path::Path, id: &str) {
+    std::fs::write(repo.join(id), "unlanded").unwrap();
+    git(repo, &["add", id], 1);
+    commit(repo, &format!("{id} work"), LANDED_S + 5);
+}
+
+#[test_id(t7v05b5)]
+#[test]
+fn the_hel_sweeps_over_an_unmoved_world_start_only_the_fetch_and_commit_nothing() {
+    let f = fixture(testkit::env);
+    spira_config::process::with_fresh(|| {
+    let (local, remote) = (f.local.clone(), f.pr.clone());
+    let kept = f.dir_path().join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    git(&kept, &["init", "-q", "-b", "main"], 1);
+    commit(&kept, "base", LANDED_S);
+    let map = &f.effects.world.repo_map;
+    let mut rows = std::fs::read_to_string(map).unwrap();
+    rows.push_str(&format!("keptrepo|{}|queue.local|main||\n", kept.display()));
+    std::fs::write(map, rows).unwrap();
+    let root = f.effects.world.run_dir.join("worktree");
+    std::fs::create_dir_all(&root).unwrap();
+    // The remote repository has an unlanded `spira/*` branch.
+    git(&remote, &["checkout", "-q", "-b", "spira/sp-remote1"], 1);
+    commit_a_change(&remote, "sp-remote1");
+    git(&remote, &["checkout", "-q", "main"], 1);
+    // The kept repository keeps a bead's worktree, and a rowless one with a commit no ref holds.
+    let (bead_tree, loose_tree) = (root.join("sp-kept01"), root.join("sp-loose01"));
+    git(&kept, &["worktree", "add", "-q", "-b", "spira/sp-kept01", bead_tree.to_str().unwrap()], 1);
+    commit_a_change(&bead_tree, "sp-kept01");
+    git(&kept, &["worktree", "add", "-q", "--detach", loose_tree.to_str().unwrap()], 1);
+    commit(&loose_tree, "held by no ref", LANDED_S + 6);
+    for tree in [&bead_tree, &loose_tree] {
+        git(tree, &["rev-parse", "-q", "--verify", "HEAD"], 1);
+    }
+    *f.checkout_rows.lock().unwrap() = [("sp-kept01", "READY"), ("sp-remote1", "READY")].map(|(i, s)| (i.to_string(), s.to_string())).to_vec();
+
+    let names = ["hel.sweep.observe", "hel.reap_stale.observe", "hel.reap_terminal.observe"];
+    let warm = START + 70 * MINUTE;
+    let idle = warm + 3 * HOUR;
+    let moved = idle + 2 * HOUR;
+    let ran = |f: &Fixture| names.map(|n| f.seen.lock().unwrap().iter().filter(|(seen, _)| seen == n).count());
+    let (mut at, mut commits, mut passes) = (Vec::new(), Vec::new(), Vec::new());
+    run_hours_seeing(&f, &names, (&[], 0), &[warm, idle, moved], &mut |t, turns| {
+        at.push(logged(&f).len());
+        commits.push(turns);
+        passes.push(ran(&f));
+        if t == idle {
+            commit(&bead_tree, "sp-kept01 more", LANDED_S + 10);
+            // The commit moved a ref of the common dir, whose files `git` settles from its checkout.
+            git(&kept, &["rev-parse", "-q", "--verify", "spira/sp-kept01"], 1);
+        }
+    });
+    let all = logged(&f);
+    let report = |lines: &[String]| format!("{}\n{}", argv_counts(lines), lines.join("\n"));
+    let warmed = &all[..at[0]];
+    for repo in [&local, &remote, &kept] {
+        assert!(warmed.iter().any(|l| l.contains(&format!("-C {} ", repo.display()))), "positive control, {} was read at first: {}", repo.display(), report(warmed));
+    }
+    for (i, name) in names.iter().enumerate() {
+        assert!(passes[1][i] - passes[0][i] >= 2, "{name} ran {:?} times by each mark", passes);
+    }
+    let quiet = &all[at[0]..at[1]];
+    let fetch = format!("-C {} fetch -q origin", remote.display());
+    assert!(quiet.iter().any(|l| l.ends_with(&fetch)), "the remote repository is fetched: {}", report(quiet));
+    let other: Vec<String> = quiet.iter().filter(|l| !l.ends_with(&fetch)).cloned().collect();
+    assert!(other.is_empty(), "an idle hour started git beyond the fetch: {}", report(&other));
+    assert_eq!(commits[1][commits[0].len()..].to_vec(), vec![], "an idle hour committed");
+    let after: Vec<String> = all[at[1]..].iter().filter(|l| !l.ends_with(&fetch)).cloned().collect();
+    assert!(!after.is_empty(), "a moved ref is read again");
+    assert!(after.iter().all(|l| l.contains(&kept.display().to_string()) || l.contains("sp-kept01") || l.contains("sp-loose01")), "only the moved repository is read: {}", report(&after));
     })
     .unwrap();
 }

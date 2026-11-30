@@ -47,7 +47,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: cadence_ms::<HelSweep>,
         effects: hel_sweep::EFFECTS,
         runners: &[
-            (hel_sweep::OBSERVE, |e, _, s| hel_sweep::observe(&sweep_world(e)?, &crate::tasks::b::lc(e), &hel_sweep::Pinned::read(&pinned)?, &s.input)),
+            (hel_sweep::OBSERVE, |e, _, s| hel_sweep::observe(&sweep_world(e)?, &crate::tasks::b::lc(e), &hel_sweep::Pinned::read(&pinned)?, &s.input, store_view::shared().and_then(|v| v.claim_rev()))),
             (hel_sweep::PR_TIP, |e, _, s| hel_sweep::pr_tip(&sweep_world(e)?, &s.input)),
             (hel_sweep::SEND, |e, _, s| hel_sweep::send(&sweep_world(e)?, &crate::tasks::b::lc(e), e.units.as_deref(), &hel_sweep::Pinned::read(&pinned)?, &pinned("SPIRA_RELEASE")?, &s.input)),
             (hel_sweep::CONTENT_ON_BASE, |e, _, s| hel_sweep::content_on_base(&sweep_world(e)?, &crate::tasks::b::lc(e), &s.input)),

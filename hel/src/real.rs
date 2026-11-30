@@ -5,7 +5,7 @@
 //! the one forge question.
 
 use spira_config::bounded::Counted as _;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -48,6 +48,8 @@ pub struct Real {
     /// The sweep's one `spira-lc list`, keyed by bead id: the claim witness for every bead
     /// the pass judges (sp-mve9i).
     claims: RefCell<Option<std::collections::HashMap<String, spira_store::lc_state::Row>>>,
+    /// Set when the forge or the store gave no answer and a fact was read as its negative.
+    unanswered: Cell<bool>,
     /// The store client; `None` resolves the configured one per call.
     lc: Option<LcClient>,
 }
@@ -86,6 +88,7 @@ impl Real {
             gh: String::new(),
             beads: RefCell::new(None),
             claims: RefCell::new(None),
+            unanswered: Cell::new(false),
             lc: None,
         }
     }
@@ -113,7 +116,11 @@ impl Real {
         spawn: &dyn Fn(&[&str], &Path) -> std::io::Result<std::process::Output>,
     ) -> Option<String> {
         let argv = ["pr", "view", br, "--json", "state,headRefOid", "-q", r#"select(.state=="MERGED") | .headRefOid"#];
-        let o = forge::spend::counted_output(sink, "hel:pr-view", &argv, || spawn(&argv, repo)).ok()?;
+        let o = forge::spend::counted_output(sink, "hel:pr-view", &argv, || spawn(&argv, repo));
+        // gh exits 1 both for a branch with no pull request and for a failure; only its words tell.
+        let answered = o.as_ref().is_ok_and(|o| o.status.success() || String::from_utf8_lossy(&o.stderr).contains("no pull requests found"));
+        self.unanswered.set(self.unanswered.get() || !answered);
+        let o = o.ok()?;
         let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
         (!s.is_empty()).then_some(s)
     }
@@ -162,6 +169,19 @@ impl Real {
                 Repo { name, root, forge_queued }
             })
             .collect()
+    }
+
+    /// Whether, since the last [`Real::forget`], a "no" was only the lack of an answer: it must not
+    /// be held as the repository's state.
+    pub fn unanswered(&self) -> bool {
+        self.unanswered.get()
+    }
+
+    /// Drops the prefetched records, so one repository's are never read for the next.
+    pub fn forget(&self) {
+        self.unanswered.set(false);
+        *self.beads.borrow_mut() = None;
+        *self.claims.borrow_mut() = None;
     }
 
     /// `SPIRA_RUN`, through [`run_dir`] — not through the context seam, so this works
@@ -324,8 +344,13 @@ impl World for Real {
         row.is_some_and(|r| r.terminal())
     }
     fn lc_landed(&self, id: &str) -> bool {
+        if let Some(m) = self.claims.borrow().as_ref() {
+            return m.get(id).is_some_and(|r| r.state == "LANDED");
+        }
         // Bounded: a hung record answers "not landed".
-        self.lc().ok().and_then(|c| c.within(Duration::from_secs(5)).answer(&["state", id]).ok()).is_some_and(|s| s.trim() == "LANDED")
+        let state = self.lc().and_then(|c| c.within(Duration::from_secs(5)).answer(&["state", id]).map_err(|e| e.to_string()));
+        self.unanswered.set(self.unanswered.get() || state.is_err());
+        state.is_ok_and(|s| s.trim() == "LANDED")
     }
     fn content_on_base(&self, id: &str, proof: &str) {
         if let Ok(c) = self.lc() {
@@ -343,7 +368,6 @@ impl World for Real {
                 .args(argv)
                 .current_dir(dir)
                 .stdin(Stdio::null())
-                .stderr(Stdio::null())
                 .counted().output()
         })
     }
@@ -414,6 +438,25 @@ mod tests {
         let series: Vec<_> = got.iter().filter(|s| s.name == forge::spend::CALLS).collect();
         assert_eq!(series.len(), 1, "{got:?}");
         assert_eq!((series[0].label("caller"), series[0].label("outcome"), series[0].value as u64), (Some("hel:pr-view"), Some("fresh"), 1));
+    }
+
+    #[test_id(tfyenyn)]
+    #[test]
+    fn a_forge_or_store_read_with_no_answer_is_told_apart_from_a_no() {
+        use std::os::unix::process::ExitStatusExt;
+        let (_s, r, dir) = over(|a| if a[1] == "sp-silent" { (2, "cannot tell".into()) } else { (0, "SUBMITTED\n".into()) });
+        let gh = |code: i32, err: &'static str| move |_: &[&str], _: &Path| Ok(std::process::Output { status: std::process::ExitStatus::from_raw(code << 8), stdout: vec![], stderr: err.as_bytes().to_vec() });
+        let sink = spira_otel::metrics::MetricsSink::new(None, "hel", Duration::from_secs(1));
+        r.pr_merged_tip_via(&sink, dir.path(), "spira/sp-x", &gh(0, ""));
+        r.pr_merged_tip_via(&sink, dir.path(), "spira/sp-x", &gh(1, "no pull requests found for branch"));
+        assert!(!r.lc_landed("sp-a") && !r.unanswered());
+        for (code, err) in [(124, ""), (1, "error connecting to api.github.com")] {
+            r.forget();
+            r.pr_merged_tip_via(&sink, dir.path(), "spira/sp-x", &gh(code, err));
+            assert!(r.unanswered(), "gh exit {code} {err:?}");
+        }
+        r.forget();
+        assert!(!r.lc_landed("sp-silent") && r.unanswered());
     }
 
     #[test_id(tsqwuc8)]

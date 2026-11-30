@@ -53,29 +53,50 @@ impl Git<'_> {
         self.ok(&["-c", &format!("attr.tree={base}"), "merge-tree", "--write-tree", base, br])
     }
 
+    /// `read`, held under [`spira_config::git_refs::repository_key`] so it starts no git until a
+    /// ref or a worktree registration moves. `None` is a read git did not answer, and is not held.
+    pub fn held<T: Clone + Send + 'static>(&self, question: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
+        match spira_config::git_refs::repository_key(self.0) {
+            Some(key) => spira_config::git_refs::held(self.0, question, &key, || read().ok_or_else(String::new)).ok(),
+            None => read(),
+        }
+    }
+
     /// `(branch, tip)` of every `refs/heads/spira/*`, in git's own order, in one call.
     pub fn spira_branch_tips(&self) -> Vec<(String, String)> {
+        self.try_spira_branch_tips().unwrap_or_default()
+    }
+
+    pub fn try_spira_branch_tips(&self) -> Option<Vec<(String, String)>> {
         self.out(&["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/spira/*"])
             .map(|s| s.lines().filter_map(|l| l.split_once(' ')).map(|(b, t)| (b.to_string(), t.to_string())).collect())
-            .unwrap_or_default()
+    }
+
+    /// [`Git::branch_exists`], telling a branch that is absent (show-ref's exit 1) from no answer.
+    pub fn try_branch_exists(&self, br: &str) -> Option<bool> {
+        let o = self.cmd(&["show-ref", "--verify", "-q", &format!("refs/heads/{br}")]).output().ok()?;
+        match o.status.code()? {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
     }
 
     /// The `spira/*` branches whose tip is an ancestor of <base>, in one call. A failed read is
     /// the empty set, never "all of them": nothing is then judged landed without proof.
     pub fn spira_merged_into(&self, base: &str) -> std::collections::BTreeSet<String> {
-        self.merged_under(base, "refs/heads/spira/*")
+        self.try_merged_under(base, "refs/heads/spira/*").unwrap_or_default()
     }
 
     /// [`Git::spira_merged_into`] over every local branch.
     pub fn branches_merged_into(&self, base: &str) -> std::collections::BTreeSet<String> {
-        self.merged_under(base, "refs/heads")
+        self.try_merged_under(base, "refs/heads").unwrap_or_default()
     }
 
-    fn merged_under(&self, base: &str, pattern: &str) -> std::collections::BTreeSet<String> {
+    pub fn try_merged_under(&self, base: &str, pattern: &str) -> Option<std::collections::BTreeSet<String>> {
         let merged = format!("--merged={base}");
         self.out(&["for-each-ref", merged.as_str(), "--format=%(refname:short)", pattern])
             .map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
-            .unwrap_or_default()
     }
 
     /// The tree `merge-tree` writes for merging <br> into <base>; None when the merge conflicts or fails.
@@ -256,7 +277,11 @@ impl Git<'_> {
 
     /// `worktree list --porcelain` as (path, branch-if-any) pairs.
     pub fn worktrees(&self) -> Vec<(PathBuf, Option<String>)> {
-        let Some(out) = self.out(&["worktree", "list", "--porcelain"]) else { return Vec::new() };
+        self.try_worktrees().unwrap_or_default()
+    }
+
+    pub fn try_worktrees(&self) -> Option<Vec<(PathBuf, Option<String>)>> {
+        let out = self.out(&["worktree", "list", "--porcelain"])?;
         let mut v: Vec<(PathBuf, Option<String>)> = Vec::new();
         for line in out.lines() {
             if let Some(p) = line.strip_prefix("worktree ") {
@@ -267,7 +292,7 @@ impl Git<'_> {
                 }
             }
         }
-        v
+        Some(v)
     }
     /// lib.sh worktree_of: the registered worktree holding <br>.
     pub fn worktree_of(&self, br: &str) -> Option<PathBuf> {

@@ -211,7 +211,7 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
             }
             Some("plan") if argv.get(1).map(String::as_str) == Some("items") => Ok(format!("{{\"items\":[{}]}}", bead.lock().unwrap().as_deref().map_or(String::new(), plan_row))),
             Some("plan") => Ok("{\"watermark\":1,\"items\":[]}".into()),
-            Some("content") => Ok(answering_labelled.lock().unwrap().as_ref().filter(|(label, _)| argv.windows(2).any(|w| w[0] == "--label" && w[1] == *label)).map_or_else(|| "[]".into(), |(_, rows)| rows.clone())),
+            Some("content") => Ok(answering_labelled.lock().unwrap().as_ref().filter(|(label, _)| argv.windows(2).any(|w| (w[0] == "--label" || w[0] == "--id") && w[1] == *label)).map_or_else(|| "[]".into(), |(_, rows)| rows.clone())),
             Some("list-asks") => Ok("[]".into()),
             Some("section") if argv.get(1).map(String::as_str) == Some("publish-status") => {
                 served.lock().unwrap().push(argv.last().cloned().unwrap_or_default());
@@ -471,6 +471,11 @@ pub fn doubles(f: &Fixture, names: &[&'static str]) -> Arc<sim::doubles::Doubles
 }
 
 pub fn run_hours(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], between: &mut dyn FnMut(u64)) {
+    run_hours_seeing(f, names, late, until, &mut |t, _| between(t));
+}
+
+/// [`run_hours`], handing `between` the turns the journal has committed so far.
+pub fn run_hours_seeing(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], between: &mut dyn FnMut(u64, Vec<runtime::journal::Turn>)) {
     let mut sim = Sim::new(1);
     for r in registrations(&spira_runtime::Settings::load().expect("settings")) {
         sim.add_workflow(r);
@@ -484,7 +489,7 @@ pub fn run_hours(f: &Fixture, names: &[&'static str], late: (&[&'static str], u6
     }
     for t in until {
         sim.run_until(*t);
-        between(*t);
+        between(*t, sim.workflow_commits());
     }
 }
 

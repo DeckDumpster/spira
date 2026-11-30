@@ -165,9 +165,10 @@ pub fn scan(w: &dyn World, states: &HashMap<String, String>) -> Result<Vec<Entry
                 return kept(None, Duration::ZERO);
             }
             let age = age_of(&path);
-            let repo = if is_dir && is_git { repo_of(&path) } else { None };
+            let g = Git(&path);
+            let repo = if is_dir && is_git { g.held("repository", || repo_of(&path)) } else { None };
             let uns = match &repo {
-                Some(r) => w.base(r).map_or(Unsaved::Unknown, |b| unsaved(&path, &b.landrefs)),
+                Some(r) => w.base(r).map_or(Unsaved::Unknown, |b| g.held(&format!("unsaved {}", b.landrefs.join(" ")), || Some(unsaved(&path, &b.landrefs)).filter(|u| *u != Unsaved::Unknown)).unwrap_or(Unsaved::Unknown)),
                 None => Unsaved::Unknown,
             };
             let unsaved = if is_git { uns } else { Unsaved::No };

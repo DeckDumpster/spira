@@ -106,3 +106,15 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 fn a_boot_repeats_no_side_effect_and_misses_none() {
     kit::assert_boot_matches_an_unstopped_run(after_a_refused_removal, || t::handler::<H>(SET).registration(), task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE));
 }
+
+#[test_id(tpeg62y)]
+#[test]
+fn a_tick_on_an_idle_world_commits_nothing() {
+    let mut r = t::rig::<H>(1, SET, &json(&idle()));
+    let before = r.journal.commits().len();
+    for _ in 0..2 {
+        r.tick(task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+    }
+    assert!(r.requested().iter().any(|q| q.name == task::OBSERVE), "the ticks observed");
+    assert_eq!(r.journal.commits()[before..].to_vec(), vec![]);
+}

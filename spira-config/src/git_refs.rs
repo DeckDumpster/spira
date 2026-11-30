@@ -287,6 +287,75 @@ pub fn refs_digest(repo: &Path) -> Option<u64> {
     Some(h.finish())
 }
 
+/// A digest of every worktree registration: each name under `worktrees/` in the common dir with its
+/// `gitdir`, `HEAD` and `locked` files, by content. `None` when any of it cannot be read.
+pub fn registrations_digest(repo: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    use std::io::ErrorKind::NotFound;
+    let dir = git_dirs(repo)?.1.join("worktrees");
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut entries: Vec<_> = match fs::read_dir(&dir) {
+        Ok(e) => e.collect::<Result<_, _>>().ok()?,
+        Err(e) if e.kind() == NotFound => vec![],
+        Err(_) => return None,
+    };
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        e.file_name().hash(&mut h);
+        for file in ["gitdir", "HEAD", "locked"] {
+            match fs::read(e.path().join(file)) {
+                Ok(b) => Some(b).hash(&mut h),
+                Err(e) if e.kind() == NotFound => None::<Vec<u8>>.hash(&mut h),
+                Err(_) => return None,
+            }
+        }
+    }
+    Some(h.finish())
+}
+
+/// A digest of what every ref says: `packed-refs`, `HEAD` and each ref file under `refs/`, by name
+/// and content. A fetch that moves nothing still rewrites directory mtimes, which [`refs_digest`]
+/// sees and this does not. The files are read only when [`refs_digest`] has moved.
+pub fn ref_values_digest(repo: &Path) -> Option<u64> {
+    let moved = refs_digest(repo)?.to_string();
+    held(repo, "ref values", &moved, || read_ref_values(repo).ok_or_else(String::new)).ok()
+}
+
+fn read_ref_values(repo: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let (gitdir, common) = git_dirs(repo)?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for file in [common.join("packed-refs"), gitdir.join("HEAD")] {
+        match fs::read(&file) {
+            Ok(b) => Some(b).hash(&mut h),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None::<Vec<u8>>.hash(&mut h),
+            Err(_) => return None,
+        }
+    }
+    fn loose(dir: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> Option<()> {
+        let mut entries: Vec<_> = fs::read_dir(dir).ok()?.collect::<Result<_, _>>().ok()?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries.iter().filter(|e| !e.file_name().to_string_lossy().ends_with(".lock")) {
+            if e.path().is_dir() {
+                // An empty directory names no ref.
+                loose(&e.path(), h)?;
+            } else {
+                e.path().hash(h);
+                fs::read(e.path()).ok()?.hash(h);
+            }
+        }
+        Some(())
+    }
+    loose(&common.join("refs"), &mut h)?;
+    Some(h.finish())
+}
+
+/// What git's repository-wide reads (refs, ancestry, `worktree list`) depend on:
+/// [`ref_values_digest`] and [`registrations_digest`].
+pub fn repository_key(repo: &Path) -> Option<String> {
+    Some(format!("{:x}:{:x}", ref_values_digest(repo)?, registrations_digest(repo)?))
+}
+
 /// A digest of what `git status` reads: every ref, the index's and `info/exclude`'s size and mtime, and the
 /// path, size and mtime of every file outside `.git`. `None` when any of it cannot be read.
 pub fn worktree_digest(repo: &Path) -> Option<u64> {
@@ -411,6 +480,32 @@ mod tests {
 
     fn sha(c: char) -> String {
         c.to_string().repeat(40)
+    }
+
+    #[test_id(tdi8uq7)]
+    #[test]
+    fn the_repository_key_moves_with_a_ref_or_a_registration_and_not_with_a_directory_rewritten_unchanged() {
+        let d = testkit::TempDir::new("refs-key");
+        let heads = d.join(".git/refs/heads");
+        fs::create_dir_all(&heads).unwrap();
+        fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(heads.join("main"), format!("{}\n", sha('1'))).unwrap();
+        let first = repository_key(d.path()).unwrap();
+        let mtimes = refs_digest(d.path()).unwrap();
+        fs::write(heads.join("main.lock"), "").unwrap();
+        fs::remove_file(heads.join("main.lock")).unwrap();
+        fs::File::open(&heads).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(7)).unwrap();
+        assert_ne!(refs_digest(d.path()).unwrap(), mtimes, "the cheap digest sees the rewrite");
+        assert_eq!(repository_key(d.path()).unwrap(), first);
+        // git replaces a ref by rename, which is what moves the directory.
+        fs::write(d.join("next"), format!("{}\n", sha('2'))).unwrap();
+        fs::rename(d.join("next"), heads.join("main")).unwrap();
+        let moved = repository_key(d.path()).unwrap();
+        assert_ne!(moved, first);
+        let registration = d.join(".git/worktrees/w");
+        fs::create_dir_all(&registration).unwrap();
+        fs::write(registration.join("HEAD"), format!("{}\n", sha('2'))).unwrap();
+        assert_ne!(repository_key(d.path()).unwrap(), moved);
     }
 
     #[test_id(tmxzvci)]

@@ -68,7 +68,8 @@
 //! ## Silence
 //!
 //! An idle tick, where every worktree is kept or the world is halted, issues the probe and
-//! nothing more. The summary line `reap-stale: N removed, K kept, F failed` (`hel/src/main.rs:195`)
+//! nothing more. Its git reads (`worktree list`, the merged reads) are held until a ref or a
+//! worktree registration moves, so a pass with neither moved starts no git. The summary line `reap-stale: N removed, K kept, F failed` (`hel/src/main.rs:195`)
 //! becomes wide-event fields, not a journal line.
 //!
 //! **Gap:** today `prune` runs every pass, even when nothing was removed (`stale.rs:136-138`).

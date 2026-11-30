@@ -34,6 +34,9 @@ macro_rules! hosted {
     ($ty:ident, catch_up = $catch_up:path, failure = $failure:path) => {
         $crate::tasks::b::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $failure);
     };
+    ($ty:ident, catch_up = $catch_up:path, failure = $failure:path, extra = { $($extra:item)* }) => {
+        $crate::tasks::b::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
+    };
     ($ty:ident, extra = { $($extra:item)* }, failure = $failure:path) => {
         $crate::tasks::b::hosted!($ty, catch_up = $crate::tasks::b::kit::no_catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
     };
@@ -436,6 +439,11 @@ pub mod kit {
         /// lost a slot or a pass, or `None`. The timer that held the slot lives in memory only.
         /// A resumed pass is stamped by `Input::Fire`, as a slot's is.
         fn catch_up(carry: &Self::Carry, now_ms: u64, cadence: &Cadence) -> Option<String>;
+        /// The part of a carry a restart keeps. A change outside it is noted in memory, writing no
+        /// row and committing nothing.
+        fn persisted(carry: &Self::Carry) -> Self::Carry {
+            carry.clone()
+        }
         /// The events beyond the kit's own that wake this task, on whatever stream they come.
         const HEARS: &'static [EventKindTag] = &[];
         /// What an event of [`Stub::HEARS`] asks for.
@@ -575,7 +583,7 @@ pub mod kit {
                 let mut cmds = vec![];
                 if next != carry {
                     let state = EventKind::new(T::SPEC.state, &serde_json::to_string(&next).unwrap_or_default());
-                    cmds.push(if T::OFF_JOURNAL { Command::Note(state) } else { Command::Emit(state) });
+                    cmds.push(if T::OFF_JOURNAL || T::persisted(&next) == T::persisted(&carry) { Command::Note(state) } else { Command::Emit(state) });
                 }
                 for a in acts {
                     let spec = EffectSpec::keyed(a.name, a.key, a.input, a.deadline_ms);

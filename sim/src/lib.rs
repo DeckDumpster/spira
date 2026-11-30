@@ -215,6 +215,11 @@ impl Sim {
         runtime::conformance::trace(&*self.wf.journal)
     }
 
+    /// Every turn the workflow journal committed, in order.
+    pub fn workflow_commits(&self) -> Vec<runtime::journal::Turn> {
+        self.wf.journal.commits()
+    }
+
     /// Effects and probes the runner answered.
     pub fn effects_run(&self) -> u64 {
         self.wf.driver.as_ref().map_or(0, VirtualDriver::effects_run)
