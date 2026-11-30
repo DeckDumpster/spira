@@ -31,7 +31,7 @@ path = "tests/victoria.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-otel/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["spira-otel/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration", "ports/integration"]
 [dependencies]
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }

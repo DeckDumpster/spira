@@ -7,7 +7,6 @@
 //! that runs the fixture suites on this box instead of a VM (only the VM is faked). It shows
 //! attribution settling before the corpus ends and the right member ejected, with timings.
 
-use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,7 +94,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .counted().output()
+        .output()
         .unwrap();
     assert!(
         o.status.success(),
