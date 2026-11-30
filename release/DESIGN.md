@@ -152,10 +152,20 @@ about which release they name.
    later failure, puts the old file back. `rollback` does the same for its target.
 7. Restart each **service that is active, is not a oneshot, and whose inputs changed**: its
    unit text with the release root collapsed; the bytes of a program an `Exec*=` line runs;
-   for a script, anything under `spira/`; or the config registry (`spira/conf.d`,
+   for a script, its inputs (below); or the config registry (`spira/conf.d`,
    `spira/conf.toml.d`). An `Environment=` line naming a release by sha makes `spira/` an
-   input too. `spira/conf.d.index` is left out of every comparison: it is derived from the
-   registry and its stamp differs on every build. No previous tree to compare is a change.
+   input too. `spira/conf.d.index` and the two `spira/conf.d.*.generated.sh` files are left out
+   of every comparison: they are derived from the registry. No previous tree to compare is a
+   change.
+   A script's inputs (`release::script_inputs`), taken from both releases, are the script,
+   every file a `.`/`source` statement names, and every path written `<anchor>/<literal>`,
+   followed through sourced files and named files that start with `#!`. An anchor is the
+   file's own directory (`$(dirname "$0")`, `$(dirname "${BASH_SOURCE[0]}")`, either inside
+   `$(cd "…" && pwd [-P])` with an optional literal suffix, or a variable that file assigns
+   one of those) or `$SPIRA_HOME`. A directory is taken whole, and so is the one before an
+   expansion or glob that cuts a literal short. A computed source name resolves only through a
+   `# shellcheck source=<path>` line directly above it; otherwise all of `spira/` is compared
+   and the reason names the line that could not be resolved.
    A process also restarts when it started under another release or still executes a binary
    whose bytes differ. A unit left running has its new file on disk for its next start. An
    active oneshot finishes its run from the old release, which is still on

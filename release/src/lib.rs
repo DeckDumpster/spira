@@ -22,6 +22,7 @@ pub mod machine;
 pub mod manifest;
 pub mod prune;
 pub mod repo;
+pub mod script_inputs;
 pub mod session_hook;
 pub mod spira_env;
 pub mod symbols;

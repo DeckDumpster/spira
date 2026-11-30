@@ -2,6 +2,7 @@
 //! (DESIGN.md "activate", "Hotfix", "rollback").
 
 use spira_config::bounded::Counted as _;
+use crate::script_inputs::script_inputs;
 use crate::broker;
 use crate::config::Config;
 use crate::config_delta::{self, Txn};
@@ -1111,12 +1112,14 @@ const KILL_RESTARTED: &str = "dolt-beads.service";
 const COMPILER_CACHE_BACKEND: &str = "sccache-dav.service";
 const BACKEND_CRATE_DIR: &str = "sccache-dav";
 
-/// Every file a Spira script sources is in here, some by a name computed at run time.
+/// What [`script_tree_changed`] compares whole: for a script whose inputs
+/// [`script_inputs`] cannot resolve, and for [`live_reason`]'s environment that pins a release.
 const SCRIPT_TREE: &str = "spira";
 /// Every service reads the config registry from its release.
 const REGISTRY: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
-/// Derived from [`REGISTRY`], with a stat-derived stamp that differs on every build.
-const REGISTRY_INDEX: &str = "spira/conf.d.index";
+/// Derived from [`REGISTRY`], which is judged on its own; the index also carries a
+/// stat-derived stamp that differs on every build.
+const REGISTRY_DERIVED: [&str; 3] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh", "spira/conf.d.defaults.generated.sh"];
 
 /// The two release roots a unit's paths resolve under (sp-m9rruh): the one `current` named
 /// before this switch, which the running process started from, and the one it switches to.
@@ -1213,7 +1216,7 @@ fn backend_source(root: &Path) -> Option<std::collections::BTreeMap<PathBuf, Vec
     Some(files)
 }
 
-fn lexical_join(base: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn lexical_join(base: &Path, rel: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
     for part in Path::new(rel).components() {
         match part {
@@ -1252,8 +1255,10 @@ fn first_change<'a>(paths: &[&'a str], roots: &Roots) -> Option<Result<(&'a str,
         let (Some(mut o), Some(mut n)) = (tree_of(old, Path::new(p)), tree_of(roots.new, Path::new(p))) else {
             return Some(Err(format!("cannot compare {p} between releases")));
         };
-        o.remove(Path::new(REGISTRY_INDEX));
-        n.remove(Path::new(REGISTRY_INDEX));
+        for derived in REGISTRY_DERIVED {
+            o.remove(Path::new(derived));
+            n.remove(Path::new(derived));
+        }
         if let Some(file) = first_difference(&o, &n) {
             return Some(Ok((p, file.clone())));
         }
@@ -1281,13 +1286,35 @@ fn script_tree_changed(roots: &Roots) -> Option<String> {
     inputs_changed(&[SCRIPT_TREE], roots)
 }
 
+/// Why a script with identical bytes at `script` in the new release reads something else
+/// there: one of its [`script_inputs`] in either release changed. When they cannot be
+/// resolved, why not, and what changed in the whole [`SCRIPT_TREE`].
+fn read_inputs_changed(script: &Path, roots: &Roots) -> Option<String> {
+    let Some(old) = roots.old else { return script_tree_changed(roots) };
+    let inputs = script
+        .strip_prefix(roots.new)
+        .map_err(|_| format!("cannot resolve the inputs of a script outside {}", roots.new.display()))
+        .and_then(|rel| {
+            let mut inputs = script_inputs(old, rel)?;
+            inputs.extend(script_inputs(roots.new, rel)?);
+            Ok(inputs)
+        });
+    match inputs {
+        Ok(inputs) => {
+            let inputs: Vec<String> = inputs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            inputs_changed(&inputs.iter().map(String::as_str).collect::<Vec<_>>(), roots)
+        }
+        Err(unresolved) => script_tree_changed(roots).map(|why| format!("{unresolved}; {why}")),
+    }
+}
+
 fn first_difference<'a>(o: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>, n: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>) -> Option<&'a PathBuf> {
     o.keys().chain(n.keys()).filter(|p| o.get(*p) != n.get(*p)).min()
 }
 
 /// The first program an `Exec*=` line runs whose content differs between the two roots (or
 /// cannot be shown to match), as a reason; `None` when every one matches. A script also reads
-/// files its bytes do not show, so it matches only when the whole `spira/` tree does too. A
+/// files its bytes do not show, so it matches only when [`read_inputs_changed`] finds nothing. A
 /// binary it goes on to exec is [`stale_executables`]'s to compare.
 fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
     let path_of = |w: &str| w.find('/').map(|i| w[i..].trim_end_matches(['"', '\'', ';']).to_string());
@@ -1308,7 +1335,7 @@ fn program_changed(old: &str, new: &str, roots: &Roots) -> Option<String> {
             }
             match (std::fs::read(&or), std::fs::read(&nr)) {
                 (Ok(a), Ok(b)) if a == b => {
-                    if let Some(why) = b.starts_with(b"#!").then(|| script_tree_changed(roots)).flatten() {
+                    if let Some(why) = b.starts_with(b"#!").then(|| read_inputs_changed(&nr, roots)).flatten() {
                         return Some(format!("{} is a script and {why}", nr.display()));
                     }
                 }
@@ -1676,11 +1703,13 @@ mod restart_tests {
     fn a_service_restarts_only_when_its_program_bytes_or_unit_text_changed() {
         let t = testkit::TempDir::new("release-restart-needed");
         let rel = t.path().join("releases");
-        for (sha, loom, other, script) in [("a1", "LOOM1", "X1", "#!/bin/sh\n"), ("b2", "LOOM1", "X2", "#!/bin/sh\n"), ("c3", "LOOM2", "X2", "#!/bin/sh\n")] {
+        let script = "#!/bin/sh\n. \"$(dirname \"$0\")/sibling.sh\"\n";
+        for (sha, loom, other) in [("a1", "LOOM1", "X1"), ("b2", "LOOM1", "X2"), ("c3", "LOOM2", "X2")] {
             fs::create_dir_all(rel.join(sha).join("bin")).unwrap();
             fs::write(rel.join(sha).join("bin/loom"), loom).unwrap();
             fs::write(rel.join(sha).join("bin/other"), other).unwrap();
             fs::write(rel.join(sha).join("job.sh"), script).unwrap();
+            fs::write(rel.join(sha).join("sibling.sh"), format!("V={other}\n")).unwrap();
         }
         let unit = |sha: &str, extra: &str| {
             let r = rel.join(sha).display().to_string();

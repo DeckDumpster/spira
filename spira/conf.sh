@@ -95,6 +95,7 @@ _spira_conf_gen_ensure() {   # _spira_conf_gen_ensure <keys|defaults> -> sources
             || { echo "spira: conf-gen.sh failed to regenerate conf.d.*.generated.sh — refusing to run with a stale or missing generated file" >&2; return 1; }
     fi
     # shellcheck disable=SC1090
+    # shellcheck source=conf.d.keys.generated.sh
     . "$_gen"
 }
 _spira_conf_gen_ensure keys || return 1
