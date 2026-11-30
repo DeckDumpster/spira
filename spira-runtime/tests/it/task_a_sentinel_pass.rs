@@ -385,6 +385,22 @@ fn t3_a_failed_pilgrimage_close_is_retried() {
     assert_eq!(r.requested().iter().filter(|q| q.name == PILGRIMAGE_CLOSE).count(), 2, "retried on the next pass");
 }
 
+/// T3: an incident the effect did not deliver is forgotten, so the next pass asks again.
+#[test_id(t2npq04)]
+#[test]
+fn t3_a_failed_incident_event_is_asked_again() {
+    let held = |id: &str| Row { holds: vec!["ask".into()], updated_at_ms: Some(NOW), ..row(id, "READY") };
+    let snap = Snapshot { beads: Some(vec![]), rows: Some((0..4).map(|i| held(&format!("sp-{i}"))).collect()), reclaim_grace_secs: 999_999_999, ..idle() };
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&snap).unwrap())).double(INCIDENT_EVENT, |_| Err("no config".into()));
+    for e in EFFECTS.iter().filter(|e| ![OBSERVE, INCIDENT_EVENT].contains(e)) {
+        r = r.double(e, |_| Ok("{}".into()));
+    }
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.advance(CADENCE_MS).unwrap();
+    kit::assert_unpoisoned(&r, STREAM);
+    assert_eq!(r.requested().iter().filter(|q| q.name == INCIDENT_EVENT).count(), 2, "asked again on the next pass");
+}
+
 fn at_work() -> TaskRig {
     let mut r = rig(1, busy());
     r.advance(CADENCE_MS).unwrap();
