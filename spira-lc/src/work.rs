@@ -1659,8 +1659,8 @@ fn cmd_superseded_by(bead_id: &str, args: &[String]) -> (i32, String) {
     if let Err(e) = crate::bd::ask_operator_classed(&format!("{actor} <{actor}@spira>"), &subject, &default, Some(SUPERSEDE_CLASS), bead_id, &body) {
         return (REFUSED, format!("refused: work superseded-by: the confirmation ask could not be delivered, so no hold was applied: {e}"));
     }
-    // Not BeadEventKind::Supersede: that terminal transition is the groomer's or operator's
-    // confirmation; the dwarf's request is a hold plus the ask.
+    // Not BeadEventKind::Supersede: that terminal transition is the confirmation, never the
+    // dwarf's request.
     let hold = BeadEventKind::Hold { kind: HoldKind::Manual, cause: HoldCause::SupersedeRequest, detail: Some(successor.clone()) };
     let (code, out) = crate::plane::apply(bead_id, &actor, hold);
     let recorded = matches!(crate::plane::bead(bead_id), Ok(Some(r)) if r.holds.contains(&HoldKind::Manual) && r.reason.as_deref() == Some(successor.as_str()));

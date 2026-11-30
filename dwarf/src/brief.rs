@@ -340,7 +340,7 @@ A merge conflict is not an escalation — do not close the bead and do not ask a
 
 pub fn already_done_brief(base: &str, bead_id: &str, work: &str) -> String {
     // The model has no `bd` (sp-st0mm): the record is the supersede *request* `work
-    // superseded-by` files, confirmed by the groomer or operator.
+    // superseded-by` files.
     let record = "2. Once confirmed on the base, **request the supersede**:
 
        work superseded-by <successor-id>
