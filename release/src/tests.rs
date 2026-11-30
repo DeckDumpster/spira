@@ -2470,6 +2470,9 @@ fn reason_in(template: &str, world: impl Fn(&str) -> World) -> String {
 fn world_sharing(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)]) -> World {
     let w = world_activating_over_unchanged(template, "current", &[]);
     for name in ["p".repeat(40).as_str(), A] {
+        // Activation refuses a release with a registry unless it can run that release's own
+        // `bin/spira-config`, and has no port to fake the run through.
+        exe(&w.cfg.releases.join(name).join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
         for (path, body) in shared {
             file(&w.cfg.releases.join(name).join(path), body);
         }
@@ -2482,16 +2485,24 @@ fn world_sharing(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &st
 }
 
 fn assert_script_unit_restarts_naming(shared: &[(&str, &str)], incoming: &[(&str, &str)], named: &[&str]) {
-    let (_, restarts) = activate_unchanged(&world_sharing(SCRIPT_UNIT, shared, incoming));
+    assert_restarts_naming(SCRIPT_UNIT, shared, incoming, named);
+}
+
+fn assert_restarts_naming(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)], named: &[&str]) {
+    let (_, restarts) = activate_unchanged(&world_sharing(template, shared, incoming));
     assert_eq!(restarts, ["lc-serve.service"], "{incoming:?}");
-    let why = reason_in(SCRIPT_UNIT, |t| world_sharing(t, shared, incoming));
+    let why = reason_in(template, |t| world_sharing(t, shared, incoming));
     for part in named {
         assert!(why.contains(part), "{incoming:?}: no {part:?} in {why}");
     }
 }
 
 fn assert_script_unit_left_running(shared: &[(&str, &str)], incoming: &[(&str, &str)]) {
-    let (out, restarts) = activate_unchanged(&world_sharing(SCRIPT_UNIT, shared, incoming));
+    assert_left_running(SCRIPT_UNIT, shared, incoming);
+}
+
+fn assert_left_running(template: &str, shared: &[(&str, &str)], incoming: &[(&str, &str)]) {
+    let (out, restarts) = activate_unchanged(&world_sharing(template, shared, incoming));
     assert!(restarts.is_empty(), "{incoming:?}: {restarts:?}");
     assert_eq!(out.left_running, ["lc-serve.service"], "{incoming:?}: {out:?}");
 }
@@ -2612,7 +2623,7 @@ fn a_sourced_file_generated_from_the_registry_is_judged_by_the_registry_alone() 
 #[test]
 fn the_shipped_metrics_script_reads_its_config_and_mounts_and_nothing_under_sim_or_an_alias() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let inputs = crate::script_inputs::script_inputs(&root, Path::new("spira/metrics-stack.sh")).unwrap();
+    let inputs = crate::script_inputs::script_inputs(&root, Path::new("spira/metrics-stack.sh")).unwrap().paths;
     for want in ["metrics-stack.sh", "conf.sh", "conf.d.keys.generated.sh", "metrics/stack.env", "metrics/collector.yaml", "metrics/grafana/provisioning", "metrics/grafana/dashboards"] {
         assert!(inputs.contains(&Path::new("spira").join(want)), "{want}: {inputs:?}");
     }
@@ -2624,7 +2635,7 @@ fn the_shipped_metrics_script_reads_its_config_and_mounts_and_nothing_under_sim_
 fn every_script_a_shipped_service_runs_has_inputs_that_resolve() {
     let root = spira_config::resolve::checkout_root_for_process().unwrap();
     for script in ["spira/loom.sh", "spira/lc-backup.sh", "concierge.sh"] {
-        let inputs = crate::script_inputs::script_inputs(&root, Path::new(script)).unwrap_or_else(|e| panic!("{script}: {e}"));
+        let inputs = crate::script_inputs::script_inputs(&root, Path::new(script)).unwrap_or_else(|e| panic!("{script}: {e}")).paths;
         assert!(inputs.contains(Path::new("spira/conf.sh")), "{script}: {inputs:?}");
         assert_names_no_sim_path_or_alias(&root, &inputs);
     }
@@ -2737,13 +2748,233 @@ fn a_script_unit_with_identical_inputs_restarts_only_when_the_binary_it_execd_di
 #[test_id(tqzhzbk)]
 #[test]
 fn a_registry_change_restarts_a_service_whose_binary_is_identical() {
-    for path in ["spira/conf.d/SPIRA_NEW_KEY", "spira/conf.toml.d/new.toml"] {
-        let changed = [(path, "TYPE=string\n")];
-        let (_, restarts) = activate_unchanged(&world_activating_over_unchanged(LC_UNIT, "current", &changed));
-        assert_eq!(restarts, ["lc-serve.service"], "{path}");
-        let why = reason_for_restart(LC_UNIT, "current", &changed);
-        assert!(why.contains(path), "{path}: {why}");
+    for dir in ["spira/conf.d", "spira/conf.toml.d"] {
+        let path = format!("{dir}/SPIRA_READ");
+        let (before, after) = (key("SPIRA_READ", "one"), key("SPIRA_READ", "two"));
+        let shared = [(path.as_str(), before.as_str())];
+        let added = format!("{dir}/SPIRA_NEW_KEY");
+        let (new_key, changed) = (key("SPIRA_NEW_KEY", "one"), [(path.as_str(), after.as_str())]);
+        assert_left_running(LC_UNIT, &shared, &[(added.as_str(), new_key.as_str())]);
+        assert_restarts_naming(LC_UNIT, &shared, &changed, &[&format!("{path}'s default changed")]);
     }
+}
+
+/// A registry file declaring `name` with the default `value`.
+fn key(name: &str, value: &str) -> String {
+    format!("TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n: \"${{{name}:={value}}}\"\nSPIRA_CONF_DEFAULT_EOF\n")
+}
+
+/// The keys `P` and `A` both declare. `SPIRA_DERIVED`'s default names `SPIRA_BASE`.
+fn base_registry() -> Vec<(&'static str, String)> {
+    vec![
+        ("spira/conf.d/SPIRA_BASE", key("SPIRA_BASE", "one")),
+        ("spira/conf.d/SPIRA_DERIVED", key("SPIRA_DERIVED", "$SPIRA_BASE/sub")),
+        ("spira/conf.d/SPIRA_READ", key("SPIRA_READ", "one")),
+        ("spira/conf.toml.d/SPIRA_UNREAD", key("SPIRA_UNREAD", "one")),
+    ]
+}
+
+/// `P` and `A` share the base registry and the script `x`; `A` then takes `incoming`.
+fn reading_script<'a>(registry: &'a [(&'static str, String)], x: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut shared: Vec<(&str, &str)> = registry.iter().map(|(p, b)| (*p, b.as_str())).collect();
+    shared.push(("spira/x.sh", x));
+    shared
+}
+
+const SOURCES_CONF: &str = "#!/bin/sh\n. \"$(dirname \"$0\")/conf.sh\"\n";
+
+#[test_id(tei05vo)]
+#[test]
+fn a_registry_edit_to_keys_a_script_unit_does_not_read_leaves_it_running() {
+    let registry = base_registry();
+    let shared = reading_script(&registry, SOURCES_CONF);
+    let added = key("SPIRA_ROUNDS_KEEP", "5");
+    let redocumented = key("SPIRA_READ", "one").replace("DOC=d", "DOC=longer").replace("GROUP=g", "GROUP=h").replace("TYPE=string", "TYPE=u32\nMAX=9");
+    let unread = key("SPIRA_UNREAD", "two");
+    for incoming in [
+        ("spira/conf.d/SPIRA_ROUNDS_KEEP", added.as_str()),
+        ("spira/conf.d/SPIRA_READ", redocumented.as_str()),
+        ("spira/conf.toml.d/SPIRA_UNREAD", unread.as_str()),
+    ] {
+        assert_script_unit_left_running(&shared, &[incoming]);
+    }
+}
+
+#[test_id(t4o90xc)]
+#[test]
+fn a_removed_registry_key_leaves_a_unit_that_reads_every_key_running() {
+    let w = world_sharing(LC_UNIT, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[]);
+    fs::remove_file(w.cfg.releases.join(A).join("spira/conf.d/SPIRA_READ")).unwrap();
+    release_gains(&w, A, &[]);
+    assert!(activate_unchanged(&w).1.is_empty());
+}
+
+#[test_id(tullobj)]
+#[test]
+fn a_changed_default_of_a_key_a_script_unit_names_restarts_it_and_names_the_key() {
+    let registry = base_registry();
+    let x = format!("{SOURCES_CONF}echo \"$SPIRA_READ\" \"${{SPIRA_DERIVED}}\"\n");
+    let shared = reading_script(&registry, &x);
+    let (read, base) = (key("SPIRA_READ", "two"), key("SPIRA_BASE", "two"));
+    assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/SPIRA_READ", &read)], &["spira/conf.d/SPIRA_READ's default changed"]);
+    assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/SPIRA_BASE", &base)], &["spira/conf.d/SPIRA_DERIVED's default changed"]);
+}
+
+#[test_id(tdxusnm)]
+#[test]
+fn a_key_that_gains_or_loses_its_default_restarts_the_unit() {
+    let (defaulted, bare) = (key("SPIRA_READ", "one"), "TYPE=string\n".to_string());
+    for (before, after) in [(&bare, &defaulted), (&defaulted, &bare)] {
+        assert_restarts_naming(LC_UNIT, &[("spira/conf.d/SPIRA_READ", before)], &[("spira/conf.d/SPIRA_READ", after)], &["spira/conf.d/SPIRA_READ's default changed"]);
+    }
+}
+
+#[test_id(tgrlp8b)]
+#[test]
+fn a_changed_default_is_followed_through_the_defaults_that_name_it_as_a_whole_key() {
+    let mut registry = base_registry();
+    registry.push(("spira/conf.d/SPIRA_TWICE", key("SPIRA_TWICE", "${SPIRA_DERIVED}/leaf")));
+    registry.push(("spira/conf.d/SPIRA_LONGER", key("SPIRA_LONGER", "$SPIRA_BASE_DIR/sub")));
+    let base = key("SPIRA_BASE", "two");
+    let changed = [("spira/conf.d/SPIRA_BASE", base.as_str())];
+    let twice = format!("{SOURCES_CONF}echo $SPIRA_TWICE\n");
+    assert_script_unit_restarts_naming(&reading_script(&registry, &twice), &changed, &["spira/conf.d/SPIRA_TWICE's default changed"]);
+    let longer = format!("{SOURCES_CONF}echo $SPIRA_LONGER\n");
+    assert_script_unit_left_running(&reading_script(&registry, &longer), &changed);
+}
+
+#[test_id(tiz427c)]
+#[test]
+fn a_registry_directory_in_only_one_release_restarts_the_unit_and_says_why() {
+    let world = |template: &str| {
+        let w = world_sharing(template, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[]);
+        fs::remove_dir_all(w.cfg.releases.join(A).join("spira/conf.d")).unwrap();
+        release_gains(&w, A, &[]);
+        w
+    };
+    assert_eq!(activate_unchanged(&world(LC_UNIT)).1, ["lc-serve.service"]);
+    let why = reason_in(LC_UNIT, world);
+    assert!(why.contains("spira/conf.d is in only one of the releases"), "{why}");
+}
+
+#[test_id(tga88av)]
+#[test]
+fn an_environment_naming_a_release_by_sha_is_left_running_when_only_a_registry_key_was_added() {
+    let w = world_sharing(PINNED_UNIT, &[("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[("spira/conf.d/SPIRA_NEW_KEY", &key("SPIRA_NEW_KEY", "one"))]);
+    let prev = w.cfg.releases.join("p".repeat(40));
+    file(&w.cfg.unit_dir.join("lc-serve.service"), &rendered_at(PINNED_UNIT, &prev));
+    let (out, restarts) = activate_unchanged(&w);
+    assert!(restarts.is_empty(), "{restarts:?}");
+    assert_eq!(out.left_running, ["lc-serve.service"], "{out:?}");
+}
+
+#[test_id(ty9mng5)]
+#[test]
+fn a_key_named_by_a_sourced_file_is_read_whatever_its_prefix() {
+    let before = key("COCKPIT_PANE", "one");
+    let shared = [("spira/conf.d/COCKPIT_PANE", before.as_str()), ("spira/conf.sh", "echo \"$COCKPIT_PANE\"\n")];
+    let after = key("COCKPIT_PANE", "two");
+    assert_script_unit_restarts_naming(&shared, &[("spira/conf.d/COCKPIT_PANE", &after)], &["spira/conf.d/COCKPIT_PANE's default changed"]);
+}
+
+#[test_id(t6zae3d)]
+#[test]
+fn a_key_a_script_names_only_in_a_comment_or_as_part_of_a_longer_name_is_not_read() {
+    let registry = base_registry();
+    for line in ["# $SPIRA_READ", "true # SPIRA_READ", "echo \"$SPIRA_READ_DIR\" \"$MY_SPIRA_READ\""] {
+        let x = format!("{SOURCES_CONF}{line}\n");
+        let read = key("SPIRA_READ", "two");
+        assert_script_unit_left_running(&reading_script(&registry, &x), &[("spira/conf.d/SPIRA_READ", &read)]);
+    }
+}
+
+#[test_id(t293n3u)]
+#[test]
+fn a_script_unit_that_execs_a_release_binary_restarts_on_any_changed_default() {
+    let registry = base_registry();
+    let unread = key("SPIRA_UNREAD", "two");
+    for line in ["exec loom \"$@\"", "exec -a name loom", "exec env A=1 loom", "exec \"$SPIRA_HOME/../bin/loom\"", "exec flock \"$lock\" loom", "exec ./next.sh", "exec /opt/tool/run", "T=./next.sh\nexec $T", "exec \"$(command -v loom)\"", "exec \"$@\"", "L=loom; L=\"$1\"; exec $L"] {
+        let x = format!("{SOURCES_CONF}{line}\n");
+        let mut shared = reading_script(&registry, &x);
+        shared.push(("bin/loom", "loom v1"));
+        assert_script_unit_restarts_naming(&shared, &[("spira/conf.toml.d/SPIRA_UNREAD", &unread)], &["spira/conf.toml.d/SPIRA_UNREAD's default changed"]);
+    }
+}
+
+#[test_id(tt84mke)]
+#[test]
+fn an_exec_that_runs_no_release_binary_does_not_make_a_script_unit_read_every_key() {
+    let registry = base_registry();
+    let unread = key("SPIRA_UNREAD", "two");
+    for line in ["exec 8>\"$lock\" && flock -n 8", "exec podman run --name box image", "TM=\"tmux -L $SOCKET\"\nexec $TM attach", "exec \"$(dirname \"$0\")/next.sh\""] {
+        let x = format!("{SOURCES_CONF}{line}\n");
+        let mut shared = reading_script(&registry, &x);
+        shared.extend([("bin/loom", "loom v1"), ("spira/next.sh", "#!/bin/sh\n")]);
+        assert_script_unit_left_running(&shared, &[("spira/conf.toml.d/SPIRA_UNREAD", &unread)]);
+    }
+}
+
+#[test_id(txt85q8)]
+#[test]
+fn a_registry_that_cannot_be_loaded_restarts_the_unit_and_says_why() {
+    let registry = base_registry();
+    let shared = reading_script(&registry, SOURCES_CONF);
+    // With a config named, activation refuses such a release before any restart is judged.
+    let world = |template: &str| {
+        let mut w = world_sharing(template, &shared, &[("spira/conf.d/SPIRA_READ", "TYPE=nonsense\n")]);
+        without_a_named_config(&mut w);
+        w
+    };
+    assert_eq!(activate_unchanged(&world(SCRIPT_UNIT)).1, ["lc-serve.service"]);
+    let why = reason_in(SCRIPT_UNIT, world);
+    assert!(why.contains("cannot load the config registry: SPIRA_READ: TYPE="), "{why}");
+}
+
+fn without_a_named_config(w: &mut World) {
+    let p = w._sb.p();
+    let mut env = Env::new();
+    env.insert("HOME".into(), p.join("home").display().to_string());
+    env.insert("SPIRA_UNIT_DIR".into(), p.join("units").display().to_string());
+    let reg = Registered { instance: "prod".into(), ..Registered::default() };
+    let flags = Flags { releases: Some(p.join("rel")), run: Some(p.join("run")), keep: Some(2) };
+    w.cfg = Config::resolve_with(&flags, &env, None, &reg).unwrap();
+}
+
+#[test_id(tlih6k3)]
+#[test]
+fn an_unresolved_scripts_whole_tree_comparison_leaves_the_registry_to_its_own_check() {
+    let added = key("SPIRA_NEW_KEY", "one");
+    let script = "#!/bin/sh\nLIB=named.sh\n. \"$LIB\"\n";
+    assert_script_unit_left_running(&[("spira/x.sh", script), ("spira/conf.d/SPIRA_READ", &key("SPIRA_READ", "one"))], &[("spira/conf.d/SPIRA_NEW_KEY", &added)]);
+}
+
+/// The shipped scripts in a release whose `bin/` holds every binary the workspace declares.
+fn shipped_release() -> testkit::TempDir {
+    let checkout = spira_config::resolve::checkout_root_for_process().unwrap();
+    let t = testkit::TempDir::new("release-shipped-scripts");
+    for path in ["spira", "cockpit", "concierge.sh"] {
+        std::os::unix::fs::symlink(checkout.join(path), t.path().join(path)).unwrap();
+    }
+    for bin in crate::workspace::expected_bins(&checkout).unwrap() {
+        file(&t.path().join("bin").join(bin), "ELF");
+    }
+    t
+}
+
+#[test_id(tyl2n4z)]
+#[test]
+fn the_shipped_metrics_backup_and_concierge_scripts_read_only_the_keys_they_name() {
+    let t = shipped_release();
+    let read = |script: &str| crate::script_inputs::script_inputs(t.path(), Path::new(script)).unwrap();
+    for script in ["spira/metrics-stack.sh", "spira/lc-backup.sh", "concierge.sh"] {
+        let r = read(script);
+        assert!(!r.execs_binary, "{script}");
+        for unread in ["SPIRA_ROUNDS_KEEP", "SPIRA_TASK_MODES", "SPIRA_SEED"] {
+            assert!(!r.names.contains(unread), "{script}: {unread}");
+        }
+    }
+    assert!(read("spira/metrics-stack.sh").names.contains("SPIRA_METRICS_FLUSH_MINUTES"));
+    assert!(read("spira/loom.sh").execs_binary);
 }
 
 const DRILL_UNIT: &str = "[Unit]\nX-Spira-StartWhenChanged=spira/lc-backup.sh state-store-sqlite/src/durability/\n[Service]\nType=oneshot\nExecStart=@SPIRA_PROD@/lc-backup.sh drill\n";

@@ -485,7 +485,7 @@ pub fn scratch_dir() -> Result<PathBuf, String> {
     Ok(d)
 }
 
-fn registry_keys(rel: &Path) -> Result<Vec<spira_config::registry::RegistryKey>, String> {
+pub(crate) fn registry_keys(rel: &Path) -> Result<Vec<spira_config::registry::RegistryKey>, String> {
     let mut keys = Vec::new();
     for dir in REGISTRY_DIRS {
         let dir = rel.join(dir);
