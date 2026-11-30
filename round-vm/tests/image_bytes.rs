@@ -7,7 +7,6 @@ const TEMPLATE: &str = include_str!("../src/template.sh");
 const AMI_SETUP: &str = include_str!("../ami-setup.sh");
 const GUEST: &str = include_str!("../../spira/round-image-preflight-guest.sh");
 const SSM: &str = include_str!("../ssm-commands.jq");
-const WORKFLOW: &str = include_str!("../../.github/workflows/round-ami-build.yml");
 const ATTEMPT: &str = include_str!("../setup-attempt.sh");
 const WAIT_SETUP: &str = include_str!("../wait-setup.sh");
 
@@ -67,8 +66,7 @@ fn a_successful_setup_prints_its_byte_report_to_the_ssm_output() {
 
 #[test_id(ts4p8rc)]
 #[test]
-fn the_workflow_prints_the_report_when_the_setup_succeeds() {
-    line_with(&code(WORKFLOW), "run: bash round-vm/setup-attempt.sh");
+fn the_setup_attempt_prints_the_report_when_the_setup_succeeds() {
     line_with(&code(ATTEMPT), r#"bash round-vm/wait-setup.sh "$cid" "$id""#);
     let w = code(WAIT_SETUP);
     let success = line_with(&w, "Success)");

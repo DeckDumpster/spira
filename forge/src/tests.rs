@@ -2052,97 +2052,28 @@ fn ami_result_names_the_failing_step_of_a_failed_candidate_build() {
     );
 }
 
-#[test_id(thq2emc)]
+#[test_id(th6opvc)]
 #[test]
-fn ami_at_lists_the_prefixs_runs_of_a_tip_newest_first_and_names_stale_branches() {
-    let at = ["run", "list", "--workflow", "round-ami-build.yml", "--commit", "aaaaaaa", "--json", "databaseId,status,conclusion,headBranch"];
-    let recent = ["run", "list", "--workflow", "round-ami-build.yml", "--limit", "50", "--json", "databaseId,status,headBranch,headSha"];
-    let gh = FakeGh::default();
-    let mut rows: Vec<String> = [
-        (1, "completed", "success"),
-        (2, "completed", "failure"),
-        (3, "completed", "cancelled"),
-        (4, "in_progress", ""),
-        (5, "queued", ""),
-        (6, "waiting", ""),
-        (7, "pending", ""),
-        (8, "requested", ""),
-    ]
-    .iter()
-    .map(|(id, status, c)| format!(r#"{{"databaseId":{id},"status":"{status}","conclusion":"{c}","headBranch":"cand/sp-x-{id}"}}"#))
-    .collect();
-    rows.push(r#"{"databaseId":9,"status":"queued","conclusion":"","headBranch":"cand/sp-xother-9"}"#.into());
-    gh.on(&at, 0, &format!("[{}]", rows.join(",")));
-    let other = |id: u32, status: &str, branch: &str, sha: &str| format!(r#"{{"databaseId":{id},"status":"{status}","headBranch":"{branch}","headSha":"{sha}"}}"#);
-    let seen = [
-        other(10, "completed", "cand/sp-x-old", "bbbbbbbbbb"),
-        other(11, "completed", "cand/sp-x-old", "bbbbbbbbbb"),
-        other(12, "in_progress", "cand/sp-x-busy", "bbbbbbbbbb"),
-        other(13, "completed", "cand/sp-x-1", "aaaaaaaaaa"),
-        other(14, "completed", "cand/sp-y-old", "bbbbbbbbbb"),
-        other(15, "completed", "main", "bbbbbbbbbb"),
-    ];
-    gh.on(&recent, 0, &format!("[{}]", seen.join(",")));
-    assert_eq!(
-        ami_at(&gh, repo(), "cand/sp-x-", "aaaaaaa").lines,
-        [
-            "queued 8 cand/sp-x-8",
-            "queued 7 cand/sp-x-7",
-            "queued 6 cand/sp-x-6",
-            "queued 5 cand/sp-x-5",
-            "running 4 cand/sp-x-4",
-            "failure 3 cand/sp-x-3",
-            "failure 2 cand/sp-x-2",
-            "success 1 cand/sp-x-1",
-            "stale cand/sp-x-old",
-        ]
-    );
-
-    let gh = FakeGh::default();
-    gh.on(&at, 0, "[]");
-    gh.on(&recent, 0, "[]");
-    assert_eq!(ami_at(&gh, repo(), "cand/sp-x-", "aaaaaaa").lines, ["none"]);
-
-    for readable in [&at, &recent] {
-        let gh = FakeGh::default();
-        gh.on(readable, 0, "[]");
-        assert_eq!(ami_at(&gh, repo(), "cand/sp-x-", "aaaaaaa").lines, ["?"], "{readable:?}");
-    }
-}
-
-#[test_id(tlxqbat)]
-#[test]
-fn the_verb_table_routes_ami_at_with_its_prefix_then_its_tip() {
-    let dir = testkit::TempDir::new("forge-ami-at-dispatch");
+fn the_verb_table_knows_the_round_ami_verbs_the_queue_asks_and_no_others() {
+    let dir = testkit::TempDir::new("forge-ami-verbs");
     let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
     env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
     let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
     let _env = testkit::env(&edits);
-    let gh = FakeGh::default();
-    gh.on(&["run", "list", "--workflow", "round-ami-build.yml", "--commit", "aaaaaaa", "--json", "databaseId,status,conclusion,headBranch"], 0, r#"[{"databaseId":4,"status":"in_progress","headBranch":"cand/sp-x-4"}]"#);
-    gh.on(&["run", "list", "--workflow", "round-ami-build.yml", "--limit", "50", "--json", "databaseId,status,headBranch,headSha"], 0, "[]");
-    let args = ["cand/sp-x-".to_string(), "aaaaaaa".to_string()];
-    let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "ami-at", repo(), &args, None);
-    assert_eq!(out.lines, ["running 4 cand/sp-x-4"], "{:?}", crate::diag::take());
-}
-
-#[test_id(tu13oah)]
-#[test]
-fn ami_log_is_the_tail_of_the_failed_steps_log() {
-    let gh = FakeGh::default();
-    gh.on(
-        &["run", "view", "9", "--log-failed"],
-        0,
-        "build\tBuild, image and tag\tone\nbuild\tBuild, image and tag\ttwo\nbuild\tBuild, image and tag\tthree\n",
-    );
-    assert_eq!(
-        ami_log(&gh, repo(), "9", 2).lines,
-        vec![
-            "build\tBuild, image and tag\ttwo".to_string(),
-            "build\tBuild, image and tag\tthree".to_string()
-        ]
-    );
-    assert_eq!(ami_log(&FakeGh::default(), repo(), "9", 2).lines, vec!["?".to_string()]);
+    let said = |verb: &str| {
+        let _ = crate::diag::take();
+        let args = ["x".to_string(), "aaaaaaa".to_string()];
+        crate::client::dispatch(&FakeGh::default(), &NoProc, &Finished::new(), verb, repo(), &args, None);
+        crate::diag::take().join("\n")
+    };
+    for gone in ["ami-at", "ami-log"] {
+        assert!(said(gone).contains(&format!("unknown command: {gone}")), "{gone}");
+        assert!(!crate::telemetry::OPERATIONS.contains(&gone), "{gone}");
+    }
+    for kept in ["ami-runs", "ami-dispatch", "ami-result"] {
+        assert!(!said(kept).contains("unknown command"), "{kept}");
+        assert!(crate::telemetry::OPERATIONS.contains(&kept), "{kept}");
+    }
 }
 
 // ── the library seam ─────────────────────────────────────────────────────────────────────
