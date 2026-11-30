@@ -3,6 +3,7 @@
 //! named scripts.
 
 use crate::activate::lexical_join;
+use spira_lint::lex::shell::{parse_script, Command, Word};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,10 @@ pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, St
         }
         let bytes = std::fs::read(&full).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let text = String::from_utf8_lossy(&bytes);
-        let script = Lexed::of(&text).map_err(|(line, why)| format!("cannot resolve what {} reads at line {line} ({why})", file.display()))?;
+        let script = parse_script(&bytes);
+        if let Some((line, what)) = script.unterminated {
+            return Err(format!("cannot resolve what {} reads at line {line} ({what} is never closed)", file.display()));
+        }
         let reader = Reader { dir: file.parent().unwrap_or(Path::new("")), vars: anchor_variables(&script.commands) };
         for (i, _) in script.code.match_indices('$') {
             if belongs_to_a_directory_substitution(&script.code, i) {
@@ -35,8 +39,7 @@ pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, St
             }
             inputs.insert(named);
         }
-        for command in &script.commands {
-            let Some((line, verb, name)) = command.source() else { continue };
+        for (line, verb, name) in script.commands.iter().filter_map(source_statement) {
             let target = reader.sourced(name).or_else(|| reader.directive(&text, line)).ok_or_else(|| {
                 format!("cannot resolve what {} sources at line {line} ({verb} {name})", file.display())
             })?;
@@ -51,7 +54,32 @@ pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, St
 /// with that anchor's offset from the directory (`""`, `"/.."`).
 struct Reader<'a> {
     dir: &'a Path,
-    vars: BTreeMap<String, String>,
+    vars: BTreeMap<String, Assigned>,
+}
+
+/// What a file's assignments to one variable say it holds.
+#[derive(Default)]
+struct Assigned {
+    /// The offsets of the anchors it is assigned.
+    anchors: BTreeSet<String>,
+    /// It is also assigned something that is not an anchor.
+    otherwise: bool,
+}
+
+impl Assigned {
+    /// The one directory it can hold; `None` leaves a source through it unresolved.
+    fn only(&self) -> Option<&String> {
+        self.anchors.first().filter(|_| self.anchors.len() == 1 && !self.otherwise)
+    }
+}
+
+/// Whether an anchor must be the only thing a variable can hold.
+#[derive(Clone, Copy, PartialEq)]
+enum Certainty {
+    /// A source statement's name: a guess would hide the file really read.
+    Required,
+    /// A path: naming one anchor's file too many only restarts more.
+    AnyAnchor,
 }
 
 struct Anchored<'t> {
@@ -62,7 +90,7 @@ struct Anchored<'t> {
 }
 
 impl Reader<'_> {
-    fn anchored<'t>(&self, text: &'t str) -> Option<Anchored<'t>> {
+    fn anchored<'t>(&self, text: &'t str, certainty: Certainty) -> Option<Anchored<'t>> {
         let harness = HARNESS_ANCHORS.iter().find_map(|a| {
             text.strip_prefix(a).filter(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
         });
@@ -72,15 +100,21 @@ impl Reader<'_> {
             (self.dir.to_path_buf(), offset, rest)
         } else {
             let (name, rest) = variable(text)?;
-            (self.dir.to_path_buf(), self.vars.get(name)?.clone(), rest)
+            let held = self.vars.get(name)?;
+            let offset = match certainty {
+                Certainty::Required => held.only()?,
+                Certainty::AnyAnchor => held.anchors.first()?,
+            };
+            (self.dir.to_path_buf(), offset.clone(), rest)
         };
         Some(Anchored { base, offset, rest: rest.strip_prefix('"').unwrap_or(rest) })
     }
 
     /// The path `text` starts with, when it is `<anchor>/<literal>`. A literal cut short by an
-    /// expansion or a glob names the directory before the cut.
+    /// expansion or a glob names the directory before the cut, and nothing when no directory
+    /// comes before it: the anchor's own directory is not taken whole.
     fn named_path(&self, text: &str) -> Option<PathBuf> {
-        let a = self.anchored(text)?;
+        let a = self.anchored(text, Certainty::AnyAnchor)?;
         let tail = a.rest.strip_prefix('/')?;
         let end = tail.find(|c: char| !is_literal(c)).unwrap_or(tail.len());
         let mut literal = &tail[..end];
@@ -92,7 +126,7 @@ impl Reader<'_> {
 
     /// A source statement's name, when the whole word is `<anchor>/<literal>`.
     fn sourced(&self, word: &str) -> Option<PathBuf> {
-        let a = self.anchored(word.strip_prefix('"').unwrap_or(word))?;
+        let a = self.anchored(word.strip_prefix('"').unwrap_or(word), Certainty::Required)?;
         let tail = a.rest.strip_prefix('/')?;
         let literal = tail.strip_suffix('"').unwrap_or(tail);
         literal.chars().all(is_literal).then(|| resolve(&a, literal)).flatten()
@@ -160,342 +194,33 @@ fn variable(text: &str) -> Option<(&str, &str)> {
     (!name.is_empty()).then_some((name, rest))
 }
 
-fn assignment(word: &str) -> Option<(&str, &str)> {
-    let (name, value) = word.split_once('=')?;
-    let valid = !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    valid.then_some((name, value))
+/// The line, verb and file name of a `.` or `source` statement.
+fn source_statement(command: &Command) -> Option<(usize, &str, &str)> {
+    let mut words = command.split_env().1.iter().skip_while(|w| matches!(w.raw.as_str(), "command" | "builtin"));
+    let verb = words.next().filter(|w| w.raw == "." || w.raw == "source")?;
+    Some((verb.line, &verb.raw, &words.next()?.raw))
 }
 
-fn anchor_variables(commands: &[Command]) -> BTreeMap<String, String> {
-    let mut vars = BTreeMap::new();
-    for (name, value) in commands.iter().flat_map(|c| &c.words).filter_map(|w| assignment(w)) {
-        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
-        if let Some((offset, "")) = directory_substitution(value) {
-            vars.entry(name.to_string()).or_insert(offset);
+/// The words of `command` that assign a variable: its prefix, or a declaration's operands.
+fn assignments(command: &Command) -> impl Iterator<Item = &Word> {
+    let (prefix, argv) = command.split_env();
+    let declares = argv.first().is_some_and(|w| matches!(w.raw.as_str(), "local" | "export" | "readonly" | "declare" | "typeset"));
+    prefix.iter().chain(argv.iter().filter(move |w| declares && w.assignment_name().is_some()))
+}
+
+fn anchor_variables(commands: &[Command]) -> BTreeMap<String, Assigned> {
+    let mut vars: BTreeMap<String, Assigned> = BTreeMap::new();
+    for word in commands.iter().flat_map(assignments) {
+        let Some(name) = word.assignment_name() else { continue };
+        let value = word.raw[name.len()..].strip_prefix('=');
+        let value = value.map(|v| v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v));
+        let held = vars.entry(name.to_string()).or_default();
+        match value.and_then(directory_substitution) {
+            Some((offset, "")) => {
+                held.anchors.insert(offset);
+            }
+            _ => held.otherwise = true,
         }
     }
     vars
-}
-
-struct Command {
-    /// The line its first word starts on, from 1.
-    line: usize,
-    words: Vec<String>,
-}
-
-impl Command {
-    /// The line, verb and file name of a `.` or `source` statement.
-    fn source(&self) -> Option<(usize, &str, &str)> {
-        const LEADING: [&str; 11] = ["then", "do", "else", "if", "elif", "while", "until", "!", "{", "command", "builtin"];
-        let mut words = self.words.iter().skip_while(|w| LEADING.contains(&w.as_str()) || assignment(w).is_some());
-        let verb = words.next().filter(|w| *w == "." || *w == "source")?;
-        Some((self.line, verb, words.next()?))
-    }
-}
-
-/// A script with its comments removed and continued lines folded, and its simple commands,
-/// those inside substitutions included. Here-document bodies stay in `code` and hold no
-/// command.
-struct Lexed {
-    code: String,
-    commands: Vec<Command>,
-}
-
-impl Lexed {
-    /// `Err` is the line and what never closed: a file read wrongly past that point would
-    /// hide a source statement.
-    fn of(text: &str) -> Result<Lexed, (usize, &'static str)> {
-        let mut lexer = Lexer { chars: text.chars().collect(), at: 0, line: 1, out: String::new(), commands: Vec::new(), heredocs: Vec::new() };
-        lexer.code(None).map_err(|why| (lexer.line, why))?;
-        Ok(Lexed { code: lexer.out, commands: lexer.commands })
-    }
-}
-
-struct Lexer {
-    chars: Vec<char>,
-    at: usize,
-    line: usize,
-    out: String,
-    commands: Vec<Command>,
-    /// Delimiters awaiting their bodies, each with whether leading tabs are stripped.
-    heredocs: Vec<(String, bool)>,
-}
-
-#[derive(Default)]
-struct Words {
-    start: Option<(usize, usize)>,
-    line: usize,
-    words: Vec<String>,
-    /// Open `case` statements, whose patterns end in a `)` that closes nothing.
-    cases: usize,
-}
-
-impl Lexer {
-    fn peek(&self, ahead: usize) -> Option<char> {
-        self.chars.get(self.at + ahead).copied()
-    }
-
-    fn take(&mut self) -> Option<char> {
-        let c = self.peek(0)?;
-        self.at += 1;
-        if c == '\n' {
-            self.line += 1;
-        }
-        self.out.push(c);
-        Some(c)
-    }
-
-    fn continuation(&mut self) -> bool {
-        let folded = self.peek(0) == Some('\\') && self.peek(1) == Some('\n');
-        if folded {
-            self.at += 2;
-            self.line += 1;
-        }
-        folded
-    }
-
-    fn end_word(&mut self, w: &mut Words) {
-        let Some((start, line)) = w.start.take() else { return };
-        let word = self.out[start..].to_string();
-        if w.words.is_empty() {
-            w.line = line;
-            match word.as_str() {
-                "case" => w.cases += 1,
-                "esac" => w.cases = w.cases.saturating_sub(1),
-                _ => {}
-            }
-        }
-        w.words.push(word);
-    }
-
-    fn end_command(&mut self, w: &mut Words) {
-        self.end_word(w);
-        if !w.words.is_empty() {
-            self.commands.push(Command { line: w.line, words: std::mem::take(&mut w.words) });
-        }
-    }
-
-    /// Reads commands until `close` (the `)` or backtick ending a substitution), or the end.
-    fn code(&mut self, close: Option<char>) -> Result<(), &'static str> {
-        let mut w = Words::default();
-        let mut parens = 0usize;
-        while let Some(c) = self.peek(0) {
-            if self.continuation() {
-                continue;
-            }
-            match c {
-                ' ' | '\t' | '<' | '>' => {
-                    self.end_word(&mut w);
-                    if c == '<' {
-                        self.redirect_in();
-                    } else {
-                        self.take();
-                    }
-                }
-                '\n' => {
-                    self.end_command(&mut w);
-                    self.take();
-                    self.heredoc_bodies()?;
-                }
-                '#' if w.start.is_none() => {
-                    while self.peek(0).is_some_and(|c| c != '\n') {
-                        self.at += 1;
-                    }
-                }
-                ';' | '&' | '|' | '(' => {
-                    self.end_command(&mut w);
-                    parens += usize::from(c == '(');
-                    self.take();
-                }
-                ')' => {
-                    self.end_command(&mut w);
-                    self.take();
-                    if parens > 0 {
-                        parens -= 1;
-                    } else if close == Some(')') && w.cases == 0 {
-                        return Ok(());
-                    }
-                }
-                '`' if close == Some('`') => {
-                    self.end_command(&mut w);
-                    self.take();
-                    return Ok(());
-                }
-                _ => {
-                    w.start.get_or_insert((self.out.len(), self.line));
-                    match c {
-                        '\'' => self.single_quoted(false)?,
-                        '"' => self.double_quoted()?,
-                        '$' => self.dollar(false)?,
-                        '`' => {
-                            self.take();
-                            self.code(Some('`'))?;
-                        }
-                        '\\' => {
-                            self.take();
-                            self.take();
-                        }
-                        _ => {
-                            self.take();
-                        }
-                    }
-                }
-            }
-        }
-        self.end_command(&mut w);
-        match close {
-            None => Ok(()),
-            Some(_) => Err("a substitution is never closed"),
-        }
-    }
-
-    /// From the opening quote through the closing one; `escapes` for `$'…'`.
-    fn single_quoted(&mut self, escapes: bool) -> Result<(), &'static str> {
-        self.take();
-        while let Some(c) = self.take() {
-            match c {
-                '\'' => return Ok(()),
-                '\\' if escapes => {
-                    self.take();
-                }
-                _ => {}
-            }
-        }
-        Err("a single quote is never closed")
-    }
-
-    fn double_quoted(&mut self) -> Result<(), &'static str> {
-        self.take();
-        while let Some(c) = self.peek(0) {
-            if self.continuation() {
-                continue;
-            }
-            match c {
-                '"' => {
-                    self.take();
-                    return Ok(());
-                }
-                '$' => self.dollar(true)?,
-                '`' => {
-                    self.take();
-                    self.code(Some('`'))?;
-                }
-                '\\' => {
-                    self.take();
-                    self.take();
-                }
-                _ => {
-                    self.take();
-                }
-            }
-        }
-        Err("a double quote is never closed")
-    }
-
-    fn dollar(&mut self, quoted: bool) -> Result<(), &'static str> {
-        self.take();
-        match (self.peek(0), self.peek(1)) {
-            (Some('('), Some('(')) => self.arithmetic(),
-            (Some('('), _) => {
-                self.take();
-                self.code(Some(')'))
-            }
-            (Some('{'), _) => self.expansion(quoted),
-            (Some('\''), _) if !quoted => self.single_quoted(true),
-            (Some('#' | '$'), _) => {
-                self.take();
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// `((…))`, where `<<` shifts and `#` is a base.
-    fn arithmetic(&mut self) -> Result<(), &'static str> {
-        let mut depth = 0usize;
-        while let Some(c) = self.take() {
-            match c {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                }
-                _ => {}
-            }
-        }
-        Err("an arithmetic expression is never closed")
-    }
-
-    /// `${…}`, from its brace.
-    fn expansion(&mut self, quoted: bool) -> Result<(), &'static str> {
-        self.take();
-        while let Some(c) = self.peek(0) {
-            match c {
-                '}' => {
-                    self.take();
-                    return Ok(());
-                }
-                '"' => self.double_quoted()?,
-                '\'' if !quoted => self.single_quoted(false)?,
-                '$' => self.dollar(quoted)?,
-                '\\' => {
-                    self.take();
-                    self.take();
-                }
-                _ => {
-                    self.take();
-                }
-            }
-        }
-        Err("a parameter expansion is never closed")
-    }
-
-    /// `<`, `<<<`, or `<<[-] DELIM`, whose body starts after the line it is on.
-    fn redirect_in(&mut self) {
-        self.take();
-        if self.peek(0) != Some('<') {
-            return;
-        }
-        self.take();
-        if self.peek(0) == Some('<') {
-            self.take();
-            return;
-        }
-        let tabs = self.peek(0) == Some('-');
-        if tabs {
-            self.take();
-        }
-        while matches!(self.peek(0), Some(' ' | '\t')) {
-            self.take();
-        }
-        let mut delimiter = String::new();
-        while let Some(c) = self.peek(0).filter(|c| !" \t\n;&|<>()".contains(*c)) {
-            self.take();
-            if !matches!(c, '\'' | '"' | '\\') {
-                delimiter.push(c);
-            }
-        }
-        if delimiter.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-            self.heredocs.push((delimiter, tabs));
-        }
-    }
-
-    fn heredoc_bodies(&mut self) -> Result<(), &'static str> {
-        for (delimiter, tabs) in std::mem::take(&mut self.heredocs) {
-            loop {
-                if self.peek(0).is_none() {
-                    return Err("a here-document is never closed");
-                }
-                let start = self.out.len();
-                while self.take().is_some_and(|c| c != '\n') {}
-                let line = self.out[start..].trim_end_matches('\n');
-                if delimiter == if tabs { line.trim_start_matches('\t') } else { line } {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
 }

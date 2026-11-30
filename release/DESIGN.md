@@ -163,9 +163,12 @@ about which release they name.
    file's own directory (`$(dirname "$0")`, `$(dirname "${BASH_SOURCE[0]}")`, either inside
    `$(cd "…" && pwd [-P])` with an optional literal suffix, or a variable that file assigns
    one of those) or `$SPIRA_HOME`. A directory is taken whole, and so is the one before an
-   expansion or glob that cuts a literal short. A computed source name resolves only through a
-   `# shellcheck source=<path>` line directly above it; otherwise all of `spira/` is compared
-   and the reason names the line that could not be resolved.
+   expansion or glob that cuts a literal short, except the anchor's own: `$HERE/$tool` names
+   nothing. A computed source name, which includes one through a variable the file also assigns
+   anything else, resolves only through a `# shellcheck source=<path>` line directly above it.
+   Otherwise, or when a script cannot be lexed to its end, all of `spira/` is compared and the
+   reason names the line that could not be resolved. Scripts are lexed by
+   `spira_lint::lex::shell`.
    A process also restarts when it started under another release or still executes a binary
    whose bytes differ. A unit left running has its new file on disk for its next start. An
    active oneshot finishes its run from the old release, which is still on

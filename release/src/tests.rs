@@ -2643,6 +2643,48 @@ fn assert_names_no_sim_path_or_alias(root: &Path, inputs: &BTreeSet<PathBuf>) {
     }
 }
 
+#[test_id(t7fnp9h)]
+#[test]
+fn a_file_named_through_the_harness_directory_is_an_input_wherever_the_script_sits() {
+    let shared = [("spira/x.sh", "#!/bin/sh\n. \"$(dirname \"$0\")/sub/lib.sh\"\n"), ("spira/sub/lib.sh", "cat \"$SPIRA_HOME/a.map\" \"${SPIRA_HOME}/b.map\"\n")];
+    for path in ["spira/a.map", "spira/b.map"] {
+        assert_script_unit_restarts_naming(&shared, &[(path, "changed\n")], &[&format!("{path} changed")]);
+    }
+    assert_script_unit_left_running(&shared, &[("spira/sub/a.map", "changed\n")]);
+}
+
+#[test_id(tlozvro)]
+#[test]
+fn a_script_that_cannot_be_read_to_its_end_compares_the_whole_tree_and_says_where() {
+    for open in ["echo 'never closed\n", "echo \"never closed\n", "x=$(never closed\n", "x=${never closed\n", "cat <<EOF\nnever closed\n"] {
+        let script = format!("#!/bin/sh\n{open}");
+        assert_script_unit_restarts_naming(&[("spira/x.sh", &script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh reads at line", "spira/foo.sh changed"]);
+    }
+}
+
+#[test_id(t23zw79)]
+#[test]
+fn a_source_after_a_case_inside_a_substitution_is_still_an_input() {
+    let script = "#!/bin/sh\nx=$(if true; then case $1 in a) echo \"it\";; esac; . \"$LIB\"; fi)\n";
+    assert_script_unit_restarts_naming(&[("spira/x.sh", script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 2 (. \"$LIB\")", "spira/foo.sh changed"]);
+}
+
+#[test_id(t8br5jh)]
+#[test]
+fn a_source_through_a_variable_assigned_two_ways_is_unresolved() {
+    for again in ["D=\"$OTHER\"", "D=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"", "D+=/sub", "local D=elsewhere"] {
+        let script = format!("#!/bin/sh\nD=\"$(dirname \"$0\")\"\n{again}\n. \"$D/named.sh\"\n");
+        assert_script_unit_restarts_naming(&[("spira/x.sh", &script)], &[("spira/foo.sh", "B=2\n")], &["cannot resolve what spira/x.sh sources at line 4"]);
+    }
+}
+
+#[test_id(t8mvrac)]
+#[test]
+fn a_path_computed_directly_under_the_anchor_names_no_input() {
+    let script = "#!/bin/sh\nHERE=\"$(dirname \"$0\")\"\n\"$HERE/$tool\"\nls \"$HERE\"/*.sh\ncd \"$HERE/..\"\n";
+    assert_script_unit_left_running(&[("spira/x.sh", script)], &[("spira/foo.sh", "B=2\n")]);
+}
+
 #[test_id(txl9dgb)]
 #[test]
 fn a_registry_index_differing_only_in_its_build_stamp_leaves_the_script_unit_running() {
