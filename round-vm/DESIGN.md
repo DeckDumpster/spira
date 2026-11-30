@@ -134,6 +134,15 @@ destroys the VM and exits 77. `queue round certify` passes 77 through, counts it
 head and holds it against no member; `round-recert` certifies once more, on a fresh VM, and a second
 77 parks the round and pages. A repository CI entry (`--ci-entry`) is not watched.
 
+#### The round script's logs
+
+No VM script runs an external log copier. A line of the script's own is appended to each file it
+belongs in (`log_line`); a stream copied while it runs goes through the shell function
+`round_copy`, which reads to EOF and exits 0 whatever its outputs do, so a pipeline's status is
+the producer's. A script-wide copier gone before the script ends adds
+`copier=dead:<stdout|stderr>` to `round-phase`, and a panic that the launcher's stderr holds and
+`round-script.log` lacks is quoted in the `ROUND-FAULT:` line.
+
 #### The pass record
 
 A `run` with `--round-batch` appends exactly one row to `$SPIRA_RUN/tsd/cert-pass.jsonl` however

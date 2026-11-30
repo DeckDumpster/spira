@@ -1,12 +1,14 @@
 //! A round whose VM script ended with no verdict is named from what the script left behind:
 //! its phase marker ([`PHASE_FILE`], written by its EXIT trap on every exit) and its own
-//! stdout and stderr ([`SCRIPT_LOG_FILE`]). The named fault goes to [`ROUND_FAULT_FILE`] in
+//! stdout and stderr ([`SCRIPT_LOG_FILE`]). A helper of the script that died is named too: a
+//! copier the marker reports gone, or a panic only the launcher's stderr holds. The named fault goes to [`ROUND_FAULT_FILE`] in
 //! the results, where certify reads it.
 
 use std::fs;
 use std::path::Path;
 
-/// `phase=<name> rc=<n>`: the first phase that failed, else the one the script exited in.
+/// `phase=<name> rc=<n>`: the first phase that failed, else the one the script exited in;
+/// `copier=dead:<stdout|stderr>` follows when a script-wide log copier was gone at the exit.
 pub const PHASE_FILE: &str = "round-phase";
 /// Everything the VM script wrote, stdout and stderr, in order.
 pub const SCRIPT_LOG_FILE: &str = "round-script.log";
@@ -63,13 +65,17 @@ pub fn name(results: &Path) -> RoundFault {
         Some((phase, rc, at)) => format!("phase={phase} rc={rc}{at}"),
         None => format!("with no phase marker (the VM script never reached its EXIT trap, or {PHASE_FILE} did not come back)"),
     };
+    let launcher = fs::read_to_string(results.join(LAUNCHER_ERR_FILE)).ok();
     // The trap's log holds stdout and stderr in order; without it the launcher's stderr is the
     // evidence there is, and the cause says which one it read.
-    let (log, from) = match fs::read_to_string(results.join(SCRIPT_LOG_FILE)) {
-        Ok(l) => (l, ""),
-        Err(_) => match fs::read_to_string(results.join(LAUNCHER_ERR_FILE)) {
-            Ok(l) => (l, " (read from the launcher's stderr: the script left no log)"),
-            Err(_) => return RoundFault { cause: format!("FAULT {at}: neither the VM script's log nor the launcher's stderr came back"), settings_key: None, tail: String::new() },
+    let (log, from, panic) = match fs::read_to_string(results.join(SCRIPT_LOG_FILE)) {
+        Ok(l) => {
+            let panic = launcher.as_deref().and_then(|e| helper_panic(e, &l));
+            (l, "", panic)
+        }
+        Err(_) => match launcher {
+            Some(l) => (l, " (read from the launcher's stderr: the script left no log)", None),
+            None => return RoundFault { cause: format!("FAULT {at}: neither the VM script's log nor the launcher's stderr came back"), settings_key: None, tail: String::new() },
         },
     };
     let lines: Vec<&str> = log.lines().collect();
@@ -84,10 +90,13 @@ pub fn name(results: &Path) -> RoundFault {
         .find(|l| !l.is_empty() && !l.contains(VERDICT_FAULT) && !l.starts_with(PHASE_FAILED.trim_end()) && !l.starts_with(PHASE_MARK))
         .unwrap_or("the script wrote nothing");
     let settings_key = (reason == Some(SETTINGS_REFUSED)).then(|| refused_key(&window[..verdict.unwrap_or(0)])).flatten();
-    let cause = match reason {
+    let mut cause = match reason {
         Some(r) => format!("FAULT {r} {at}{from}: {detail}"),
         None => format!("FAULT {at}{from}: {detail}"),
     };
+    if let Some(p) = panic {
+        cause.push_str(&format!("; a helper panicked (launcher's stderr): {p}"));
+    }
     RoundFault { cause, settings_key, tail: window[end.saturating_sub(FAULT_TAIL)..].join("\n") }
 }
 
@@ -96,13 +105,22 @@ pub fn no_output(waited_secs: u64) -> RoundFault {
     RoundFault { cause: format!("FAULT vm-no-output: {NO_OUTPUT} within {waited_secs}s of ssh being up"), settings_key: None, tail: String::new() }
 }
 
+/// The first panic, with the line after it, in `launcher`'s lines that `log` lacks.
+fn helper_panic(launcher: &str, log: &str) -> Option<String> {
+    let mut lines = launcher.lines();
+    let at = lines.by_ref().find(|l| l.contains(" panicked at ") && !log.contains(l.trim()))?;
+    Some([Some(at), lines.next()].into_iter().flatten().map(str::trim).collect::<Vec<_>>().join(" "))
+}
+
 fn parse_marker(text: &str) -> Option<(String, String, String)> {
     let line = text.lines().rev().find(|l| !l.trim().is_empty())?;
-    let field = |k: &str| line.split_whitespace().find_map(|w| w.strip_prefix(k)).map(str::to_string);
-    let at = match (field("line="), line.split_once(" cmd=")) {
-        (Some(n), Some((_, cmd))) => format!(" line={n} cmd={}", cmd.trim()),
-        _ => String::new(),
-    };
+    // The command is free text: no field is read from it.
+    let fields = line.split(" cmd=").next().unwrap_or(line);
+    let field = |k: &str| fields.split_whitespace().find_map(|w| w.strip_prefix(k)).map(str::to_string);
+    let mut at = field("copier=").map(|c| format!(" copier={c}")).unwrap_or_default();
+    if let (Some(n), Some((_, cmd))) = (field("line="), line.split_once(" cmd=")) {
+        at.push_str(&format!(" line={n} cmd={}", cmd.trim()));
+    }
     Some((field("phase=")?, field("rc=")?, at))
 }
 
@@ -194,6 +212,30 @@ mod tests {
         let d = results(Some("phase=checkout rc=128\n"), None);
         assert_eq!(name(d.path()).cause, "FAULT phase=checkout rc=128: neither the VM script's log nor the launcher's stderr came back");
         assert!(name(results(None, None).path()).cause.starts_with("FAULT with no phase marker"));
+    }
+
+    #[test_id(tzg0bxz)]
+    #[test]
+    fn a_helpers_panic_that_only_the_launchers_stderr_holds_is_named_with_the_dead_copier() {
+        let disk = "round-vm: DISK build fs-home 304019238912 /home/u/spira/run/host-round";
+        let d = results(Some("phase=start rc=0 copier=dead:stderr\n"), Some(&format!("{disk}\n")));
+        fs::write(
+            d.path().join(LAUNCHER_ERR_FILE),
+            format!("{disk}\nthread 'main' (3212034) panicked at src/uu/tee/src/tee.rs:188:21:\nassertion `left == right` failed: 2nd pipe should have enough spare\n  left: Ok(144)\n right: Ok(228)\n"),
+        )
+        .unwrap();
+        let cause = name(d.path()).cause;
+        assert!(cause.contains("phase=start rc=0 copier=dead:stderr"), "{cause}");
+        assert!(cause.contains("; a helper panicked (launcher's stderr): thread 'main' (3212034) panicked at src/uu/tee/src/tee.rs:188:21: assertion `left == right` failed: 2nd pipe should have enough spare"), "{cause}");
+    }
+
+    #[test_id(t5xptsa)]
+    #[test]
+    fn a_panic_the_script_log_also_holds_is_not_a_helpers() {
+        let log = "thread 't' panicked at src/lib.rs:1:1:\nboom\n";
+        let d = results(Some("phase=suites rc=2 line=7 cmd=echo copier=x\n"), Some(log));
+        fs::write(d.path().join(LAUNCHER_ERR_FILE), log).unwrap();
+        assert_eq!(name(d.path()).cause, "FAULT phase=suites rc=2 line=7 cmd=echo copier=x: boom");
     }
 
     #[test_id(t00fsdb)]

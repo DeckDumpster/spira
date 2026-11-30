@@ -349,7 +349,9 @@ _lcb_drill_db_locked() {
     if [ "$rc" = 0 ]; then
         local note="identical at $head"
         [ "$live_head" = "$head" ] || note="$note; restored head $live_head is newer than the stamped head $head"
-        echo "lc-backup: drill ok — $db: $(printf '%s\n' "$tables" | wc -l) table(s) $note$(_lcb_phases_note)" | tee "$verdict"
+        local line="lc-backup: drill ok — $db: $(printf '%s\n' "$tables" | wc -l) table(s) $note$(_lcb_phases_note)"
+        printf '%s\n' "$line" > "$verdict"
+        printf '%s\n' "$line"
         [ -n "$named" ] || date +%s > "$(dirname "$verdict")/drill.ok"
     fi
     return "$rc"
@@ -392,7 +394,7 @@ _lcb_drill_control() {
     local verdict="$SPIRA_RUN/lc-backup/control/drill.verdict" scratch out rc line t0
     mkdir -p "$(dirname "$verdict")" "$SPIRA_LC_BACKUP_DRILL_DIR" || return 1
     scratch="$(mktemp -d "$SPIRA_LC_BACKUP_DRILL_DIR/control.XXXXXX")" \
-        || { echo "lc-backup: drill: control: cannot make a scratch dir under $SPIRA_LC_BACKUP_DRILL_DIR" | tee "$verdict" >&2; return 1; }
+        || { line="lc-backup: drill: control: cannot make a scratch dir under $SPIRA_LC_BACKUP_DRILL_DIR"; printf '%s\n' "$line" > "$verdict"; printf '%s\n' "$line" >&2; return 1; }
     # batch-job: a restore and a full fold of the control store's local copy
     t0="$(_lcb_now_ns)"
     out="$(spira-lc admin-drill --scratch "$scratch/restore" 2>&1)"; rc=$?
