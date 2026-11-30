@@ -1,6 +1,7 @@
 //! The outage alarm (G6). Deciding WHEN to alarm (once per outage) is the pool's job; this
 //! only delivers one.
 
+use spira_config::bounded::Counted as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -38,7 +39,7 @@ impl Alarm for MailAlarm {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
+            .counted().spawn();
         match child {
             Ok(mut c) => {
                 if let Some(mut si) = c.stdin.take() {

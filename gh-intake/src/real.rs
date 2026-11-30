@@ -1,3 +1,4 @@
+use spira_config::bounded::Counted as _;
 use crate::ports::{Bd, Closeouts, Gh, Git, Http, LcBead, Lifecycle, Mail, Pending, Repo, Seen, Stamp};
 use std::io::Write;
 use std::path::Path;
@@ -343,10 +344,10 @@ impl Repo for RealRepo {
                 return crate::model::github_slug(&url);
             }
         }
-        let remotes = Command::new("timeout").args(["5", "git", "-C", &root, "remote"]).stdin(Stdio::null()).output().ok()?;
+        let remotes = Command::new("timeout").args(["5", "git", "-C", &root, "remote"]).stdin(Stdio::null()).counted().output().ok()?;
         let remotes = String::from_utf8_lossy(&remotes.stdout).to_string();
         let remote = if remotes.lines().any(|r| r == "origin") { "origin" } else { remotes.lines().next()? };
-        let url = Command::new("timeout").args(["5", "git", "-C", &root, "remote", "get-url", remote]).stdin(Stdio::null()).output().ok()?;
+        let url = Command::new("timeout").args(["5", "git", "-C", &root, "remote", "get-url", remote]).stdin(Stdio::null()).counted().output().ok()?;
         crate::model::github_slug(&String::from_utf8_lossy(&url.stdout))
     }
 
@@ -475,7 +476,7 @@ impl Gh for RealGh {
             .args(["issue", "view", issue_n, "--repo", repo, "--json", "state", "-q", ".state"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output();
+            .counted().output();
         match out {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
             _ => String::new(),
@@ -488,7 +489,7 @@ impl Gh for RealGh {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .counted().status();
         matches!(status, Ok(s) if s.success())
     }
     fn issue_close(&self, repo: &str, issue_n: &str) -> bool {
@@ -498,7 +499,7 @@ impl Gh for RealGh {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .counted().status();
         matches!(status, Ok(s) if s.success())
     }
 }
@@ -516,7 +517,7 @@ impl RealGit {
 
 impl Git for RealGit {
     fn rev_parse_short(&self, repo: &Path, sha: &str) -> Option<String> {
-        let o = Self::cmd(repo).args(["rev-parse", "--short", sha]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let o = Self::cmd(repo).args(["rev-parse", "--short", sha]).stdin(Stdio::null()).stderr(Stdio::null()).counted().output().ok()?;
         if !o.status.success() {
             return None;
         }
@@ -525,7 +526,7 @@ impl Git for RealGit {
     }
 
     fn subject_of(&self, repo: &Path, sha: &str) -> Option<String> {
-        let o = Self::cmd(repo).args(["log", "--format=%s", "-1", sha]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let o = Self::cmd(repo).args(["log", "--format=%s", "-1", sha]).stdin(Stdio::null()).stderr(Stdio::null()).counted().output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
     }
 

@@ -12,6 +12,7 @@
 //! active `spira-*.service` unit is restarted rather than only the ones whose `ExecStart`
 //! changed, because a tarball install has no prior release's rendered units to diff against.
 
+use spira_config::bounded::Counted as _;
 use crate::config::Config;
 use crate::fsutil;
 use crate::systemctl::Systemctl;
@@ -31,7 +32,7 @@ pub struct RealUnpack;
 impl Unpack for RealUnpack {
     fn extract(&self, tarball: &Path, into: &Path) -> Result<(), String> {
         // batch-job: tar runs for as long as its work does
-        let st = Command::new("tar").arg("-xzf").arg(tarball).arg("-C").arg(into).status().map_err(|e| format!("cannot run tar: {e}"))?;
+        let st = Command::new("tar").arg("-xzf").arg(tarball).arg("-C").arg(into).counted().status().map_err(|e| format!("cannot run tar: {e}"))?;
         if !st.success() {
             return Err(format!("tar -xzf {} failed ({st})", tarball.display()));
         }
@@ -59,7 +60,7 @@ pub fn tarball_home(tarball: &Path) -> Result<(Scratch, PathBuf), String> {
         .arg("-C")
         .arg(&scratch.0)
         .args(["--wildcards", "*/spira/conf.d/*", "*/spira/conf.toml.d/*", "*/spira/runes/*"])
-        .status()
+        .counted().status()
         .map_err(|e| format!("cannot run tar: {e}"))?;
     if !st.success() {
         return Err(format!("{} carries no spira/conf.d, spira/conf.toml.d or spira/runes ({st})", tarball.display()));

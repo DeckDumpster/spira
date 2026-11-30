@@ -1,5 +1,6 @@
 //! Small host readers: UTC timestamps, /proc/meminfo, /proc/stat, memory PSI, git.
 
+use spira_config::bounded::Counted as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -92,7 +93,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null())
-        .output()
+        .counted().output()
         .map_err(|e| format!("git: {e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim_end().to_string())

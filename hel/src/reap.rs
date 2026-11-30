@@ -22,6 +22,7 @@
 //! bd status witness), and the base through an explicit `base`/`remote` parameter the caller
 //! resolves however it already does.
 
+use spira_config::bounded::Counted as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -267,7 +268,7 @@ fn tar_create(repo: &Path, nul_list: &[u8], out_tar: &Path) -> bool {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .counted().spawn();
     let Ok(mut child) = child else { return false };
     if let Some(mut si) = child.stdin.take() {
         let _ = si.write_all(nul_list);

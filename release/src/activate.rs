@@ -1,6 +1,7 @@
 //! `release activate`, `release rollback`, `release status`, and the hotfix rule
 //! (DESIGN.md "activate", "Hotfix", "rollback").
 
+use spira_config::bounded::Counted as _;
 use crate::broker;
 use crate::config::Config;
 use crate::config_delta::{self, Txn};
@@ -52,7 +53,7 @@ impl Reads for RealReads<'_> {
         for (k, v) in verify::pre_activate_env(self.0, rel)? {
             cmd.env(k, v);
         }
-        let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+        let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
         let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
         if out.status.success() {
             return Ok(text(&out.stdout));
@@ -1092,7 +1093,7 @@ fn run_new_release(cfg: &Config, rel: &Path, tool: &str, arg: &str) -> Result<st
     for (k, v) in verify::pre_activate_env(cfg, rel)? {
         cmd.env(k, v);
     }
-    let out = cmd.output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+    let out = cmd.counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
     for l in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
         eprintln!("release: {l}");
     }

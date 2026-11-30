@@ -4,6 +4,7 @@
 //! The images are evidence for a reviewer, never a gate: nothing here opens or compares one.
 //! The only failure is a capture that produced no file.
 
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -93,7 +94,7 @@ pub fn capture(
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(args).output().ok()?;
+    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(args).counted().output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -189,14 +190,14 @@ fn worktree_add(repo: &Path, tree: &Path, sha: &str) -> bool {
     // batch-job: a checkout takes as long as the tree is large
     let mut c = Command::new("git");
     c.arg("-C").arg(repo).args(["worktree", "add", "-q", "--detach"]).arg(tree).arg(sha);
-    c.status().is_ok_and(|s| s.success())
+    c.counted().status().is_ok_and(|s| s.success())
 }
 
 fn worktree_remove(repo: &Path, tree: &Path) {
     // batch-job: removal takes as long as the tree is large
     let mut c = Command::new("git");
     c.arg("-C").arg(repo).args(["worktree", "remove", "-f"]).arg(tree);
-    let _ = c.status();
+    let _ = c.counted().status();
 }
 
 fn batch(repo: &Path, run: &Path, base: &str, head: &str, rt: Option<&dyn ContainerRuntime>, harness: Option<&Path>) -> (i32, String) {

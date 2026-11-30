@@ -2,6 +2,7 @@
 //! shown), look a program up on `PATH`, read the clock, sleep. The real host does these for
 //! real; the unit tests script a fake one with a fake clock (DESIGN.md "acceptance").
 
+use spira_config::bounded::Counted as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -94,8 +95,8 @@ fn command(c: &Cmd) -> Command {
 
 fn output(c: &Cmd) -> std::io::Result<std::process::Output> {
     let mut cmd = command(c);
-    let Some(body) = &c.stdin else { return cmd.stdin(Stdio::null()).output() };
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let Some(body) = &c.stdin else { return cmd.stdin(Stdio::null()).counted().output() };
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).counted().spawn()?;
     let pipe = child.stdin.take();
     // Fed from its own thread: a program that writes before it reads would otherwise deadlock.
     std::thread::scope(|s| {
@@ -124,7 +125,7 @@ impl Host for RealHost {
 
     fn show(&self, c: &Cmd) -> i32 {
         let _ = std::io::stdout().flush();
-        match command(c).stdin(Stdio::null()).status() {
+        match command(c).stdin(Stdio::null()).counted().status() {
             Ok(s) => code(s),
             Err(e) => {
                 println!("{}: {e}", c.prog);

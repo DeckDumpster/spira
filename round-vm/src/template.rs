@@ -4,6 +4,7 @@
 //! (`template.json`) and `pve.env` repointed at it by both verbs, so no person types a VMID.
 //! Placement is decided by the `round-vm` that runs the pass, so a stale record is detected there.
 
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -244,7 +245,7 @@ impl Guest for SshRemote {
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .status()
+            .counted().status()
             .map(|st| st.success())
             .unwrap_or(false)
     }
@@ -254,7 +255,7 @@ impl Guest for SshRemote {
             .args(["-C", &tree.to_string_lossy(), "archive", "--format=tar", commit])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .spawn()
+            .counted().spawn()
             .map_err(|e| format!("git archive: {e}"))?;
         let out = archive.stdout.take().ok_or("git archive: no stdout")?;
         let q = shell_quote(dir);
@@ -263,7 +264,7 @@ impl Guest for SshRemote {
             .arg(format!("{}@{addr}", self.user))
             .arg(format!("rm -rf {q} && mkdir -p {q} && tar -x -C {q}"))
             .stdin(out)
-            .status()
+            .counted().status()
             .map_err(|e| format!("ssh: {e}"))?;
         let ast = archive.wait().map_err(|e| format!("git archive: {e}"))?;
         if !ast.success() {
@@ -282,7 +283,7 @@ impl Guest for SshRemote {
             .arg(setup_command(dir, host_addr, toolchain, cache_home, recipe_sha))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .spawn()
+            .counted().spawn()
             .map_err(|e| format!("ssh: {e}"))?;
         let out = child.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
         Ok((out.status.code().unwrap_or(255), String::from_utf8_lossy(&out.stdout).into_owned()))

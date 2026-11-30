@@ -1,6 +1,7 @@
 //! `release vm-repro <bead>` (DESIGN.md "vm-repro"): the round VM's build-then-test sequence
 //! for one member, run on the host from a detached worktree, with its verdict and logs kept.
 
+use spira_config::bounded::Counted as _;
 use crate::git::{Git, RealGit};
 use std::fs::{self, File};
 use std::io::Write;
@@ -118,7 +119,7 @@ pub fn round_red(lc: &Path, env: &[(String, String)], bead: &str) -> Result<Vec<
         .env_clear()
         .envs(env.iter().cloned())
         .stdin(Stdio::null())
-        .output()
+        .counted().output()
         .map_err(|e| format!("cannot run {}: {e}", lc.display()))?;
     if !out.status.success() {
         return Err(format!("{} list --batches failed ({}): {}", lc.display(), out.status, String::from_utf8_lossy(&out.stderr).trim()));
@@ -242,7 +243,7 @@ fn step(program: &Path, args: &[String], cwd: &Path, env: &[(String, String)], l
     let _ = writeln!(f, "vm-repro: {} {}", program.display(), args.join(" "));
     let err = f.try_clone().map_err(|e| e.to_string())?;
     // batch-job: the build and the suites are bounded by the admission pool and testenv's own --deadline
-    let st = Command::new(program).args(args).current_dir(cwd).env_clear().envs(env.iter().cloned()).stdin(Stdio::null()).stdout(f).stderr(err).status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    let st = Command::new(program).args(args).current_dir(cwd).env_clear().envs(env.iter().cloned()).stdin(Stdio::null()).stdout(f).stderr(err).counted().status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
     Ok(st.code())
 }
 

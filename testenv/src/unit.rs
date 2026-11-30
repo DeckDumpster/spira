@@ -2,6 +2,7 @@
 //! affects, run in the fixture container by `spira/unit-tests.sh`. The host computes the crate
 //! list (the container has no history) and leaves it in the tree for the script.
 
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -355,7 +356,7 @@ pub fn tree_test_bins(tree: &Path, packages: &[String]) -> Result<Vec<String>, S
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>, String> {
     // batch-job: part of a testenv trial, bounded by the trial deadline
-    let o = cmd.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let o = cmd.stdin(Stdio::null()).counted().output().map_err(|e| e.to_string())?;
     if o.status.success() {
         Ok(o.stdout)
     } else {

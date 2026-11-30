@@ -15,6 +15,7 @@
 //! [`from_env`] picks the backend by [`UNITS_KEY`], so another crate's tests run on the
 //! scripted one.
 
+use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -1020,7 +1021,7 @@ impl ProcessUnits {
         if let Some(d) = &spec.cwd {
             c.current_dir(d);
         }
-        let mut child = c.spawn().map_err(|e| RuntimeError::new(format!("spawn {prog}: {e}")))?;
+        let mut child = c.counted().spawn().map_err(|e| RuntimeError::new(format!("spawn {prog}: {e}")))?;
         if !capture {
             return Ok((child, None));
         }
@@ -1062,7 +1063,7 @@ impl ProcessUnits {
             if let Some(d) = &r.spec.cwd {
                 c.current_dir(d);
             }
-            if let Ok(mut child) = c.spawn() {
+            if let Ok(mut child) = c.counted().spawn() {
                 let _ = std::thread::Builder::new().name(format!("unit-post-{name}")).spawn(move || child.wait());
             }
         }

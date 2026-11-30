@@ -6,6 +6,7 @@
 //! spool; round-vm runs it on the same VM and answers in `res/`. The survivors' verification
 //! is a `build=round` request whose binaries are installed into the round worktree.
 
+use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1309,7 +1310,7 @@ impl<'a> VmRunner<'a> {
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
             .arg(&wt)
-            .status();
+            .counted().status();
         result?;
         io::set_branch(self.repo, &branch, &head?)?;
         Ok(branch)
@@ -1417,7 +1418,7 @@ impl<'a> VmRunner<'a> {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .status();
+                    .counted().status();
                 status
                     .ok()
                     .and_then(|st| st.code())
@@ -1430,7 +1431,7 @@ impl<'a> VmRunner<'a> {
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
             .arg(&wt)
-            .status();
+            .counted().status();
         result
     }
 
@@ -1533,7 +1534,7 @@ impl VmRunner<'_> {
         cmd.env("SPIRA_HOME", &self.env.home)
             .env("SPIRA_RUN", &self.env.run);
         cmd.stdin(Stdio::null()).stderr(Stdio::from(err));
-        self.child = Some(cmd.spawn().map_err(|e| format!("round-vm: {e}"))?);
+        self.child = Some(cmd.counted().spawn().map_err(|e| format!("round-vm: {e}"))?);
         Ok(())
     }
 

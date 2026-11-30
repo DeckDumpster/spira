@@ -2,6 +2,7 @@
 //! password file derived from the IMAP users file, and the firewall rule. Every effect on the
 //! host goes through [`Host`], so the decisions here are testable without tailscale or root.
 
+use spira_config::bounded::Counted as _;
 use crate::clock;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ impl Host for RealHost {
     fn run(&self, argv: &[&str]) -> Result<String, String> {
         let (prog, args) = argv.split_first().ok_or("empty command")?;
         // batch-job: tailscale cert blocks on certificate issuance
-        let out = Command::new(prog).args(args).stdin(Stdio::null()).output().map_err(|e| format!("{prog}: {e}"))?;
+        let out = Command::new(prog).args(args).stdin(Stdio::null()).counted().output().map_err(|e| format!("{prog}: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {

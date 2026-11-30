@@ -2,6 +2,7 @@
 //! and the `lib.sh` repository-map seam (the same one-shot context call `gate`/`gate-run`
 //! use).
 
+use spira_config::bounded::Counted as _;
 use crate::ports::World;
 use std::cell::OnceCell;
 use std::io::Write;
@@ -68,7 +69,7 @@ impl Real {
             .envs(envs)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output();
+            .counted().output();
         out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()).unwrap_or_default()
     }
 }
@@ -148,7 +149,7 @@ impl World for Real {
         let mut c = spira_config::bounded::bounded("bead.sh");
         c.arg("file").arg(title).arg("--for").arg("builder").arg("--repo").arg(repo).arg("-p").arg(priority.to_string()).arg("--body-file").arg("-");
         c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-        if let Ok(mut child) = c.spawn() {
+        if let Ok(mut child) = c.counted().spawn() {
             if let Some(mut w) = child.stdin.take() {
                 let _ = w.write_all(format!("{body}\n\n## Build\n\nFix the gate failure described above in this repository and land the fix.\n").as_bytes());
             }

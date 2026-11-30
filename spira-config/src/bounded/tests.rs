@@ -203,3 +203,12 @@ fn counting_names_each_program_started_on_this_thread_and_on_carried_threads() {
     });
     assert_eq!(got, BTreeMap::from([("true".to_string(), 3)]));
 }
+
+    #[test_id(tmycjad)]
+    #[test]
+    fn the_git_remotes_fallback_is_counted_in_the_callers_tally() {
+        let d = testkit::TempDir::new("bounded-remotes");
+        assert!(crate::git_refs::remotes(d.path()).is_none(), "the fallback is what runs");
+        let (_, got) = counting(|| crate::repos::git_remotes(&d.path().to_string_lossy()));
+        assert_eq!(got, BTreeMap::from([("git".to_string(), 1)]));
+    }

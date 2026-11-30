@@ -2,6 +2,7 @@
 //! it to have passed, one per line. A repository declares them as `paths` on a tier in
 //! `.spira/testenv.toml`; one that declares none owes nothing.
 
+use spira_config::bounded::Counted as _;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -19,7 +20,7 @@ pub fn owed_for(decl_text: Option<&str>, changed: &str) -> Result<Vec<String>, S
 }
 
 fn git(repo: &std::path::Path, args: &[&str]) -> Option<String> {
-    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(args).output().ok()?;
+    let o = Command::new("timeout").arg("5").arg("git").arg("-C").arg(repo).args(args).counted().output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 

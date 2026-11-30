@@ -1,6 +1,7 @@
 //! Command dispatch and the real wiring: config from the environment and the operator config file, the
 //! Proxmox provider, mail alarms, ssh/rsync, git.
 
+use spira_config::bounded::Counted as _;
 use std::fs::OpenOptions;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -142,7 +143,7 @@ impl Spawner for SelfSpawner {
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log)
-            .spawn()
+            .counted().spawn()
             .map_err(|e| e.to_string())?;
         let id = ProcId::of(child.id()).unwrap_or(ProcId { pid: child.id(), start: 0 });
         // Reap it whenever it finishes, so a long-lived caller holds no zombie.
@@ -403,7 +404,7 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
     };
     let git = |extra: &[&str], paths: &[&str]| -> Option<String> {
         // batch-job: a local diff of the gate's own tree, run once per preflight
-        let out = std::process::Command::new("git").args(["-C", tree, "diff"]).args(extra).arg(format!("{base}...{head}")).args(paths).output().ok()?;
+        let out = std::process::Command::new("git").args(["-C", tree, "diff"]).args(extra).arg(format!("{base}...{head}")).args(paths).counted().output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let (Some(names), Some(diff)) = (git(&["--name-only"], &[]), git(&["-U0"], &["--", "round-vm/ami-setup.sh"])) else {
@@ -412,10 +413,10 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
     };
     let diff: String = diff.lines().filter(|l| !l.starts_with("--- ") && !l.starts_with("+++ ")).map(|l| format!("{l}\n")).collect();
     // batch-job: one merge-base lookup in the gate's own tree
-    let from = std::process::Command::new("git").args(["-C", tree, "merge-base", base, head]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let from = std::process::Command::new("git").args(["-C", tree, "merge-base", base, head]).counted().output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let show = |rev: &str, path: &str| -> Option<String> {
         // batch-job: reads one recipe input at a rev of the gate's own tree
-        let out = std::process::Command::new("git").args(["-C", tree, "show", &format!("{rev}:{path}")]).output().ok()?;
+        let out = std::process::Command::new("git").args(["-C", tree, "show", &format!("{rev}:{path}")]).counted().output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let touched = spira_config::recipe::drop_same_image(names.lines().collect::<Vec<&str>>(), |p| (from.as_deref().and_then(|f| show(f, p)), show(head, p)));

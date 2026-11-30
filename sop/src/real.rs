@@ -1,3 +1,4 @@
+use spira_config::bounded::Counted as _;
 use crate::ports::{Bd, Clock, Proc};
 use std::io::Write;
 use spira_store::lc_call::{LcClient, Reply};
@@ -114,7 +115,7 @@ impl Proc for RealProc {
             // formerly bare `cockpit.sh <subcmd>` off PATH).
             cmd.arg(bin).arg("probe").arg(subcmd);
         }
-        let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).counted().output().ok()?;
         if !out.status.success() {
             return None;
         }

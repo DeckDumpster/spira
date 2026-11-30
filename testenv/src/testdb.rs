@@ -5,6 +5,7 @@
 //! moved out of `testdb.sh`'s bash so the script becomes a call-site shim (DESIGN-testdb.md
 //! §6, sp-k2oyn).
 
+use spira_config::bounded::Counted as _;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
@@ -409,7 +410,7 @@ fn start_server(dolt: &Path, data: &Path, port: u16, log: &Path) -> Result<u32, 
         .stderr(err);
     detach(&mut cmd);
     let child = cmd
-        .spawn()
+        .counted().spawn()
         .map_err(|e| format!("spawn {}: {e}", dolt.display()))?;
     let pid = child.id();
     drop(child); // never waited here: the server outlives this process
@@ -780,7 +781,7 @@ fn dolt_sql(dolt: &Path, port: u16, db: Option<&str>, arg: [&str; 2]) -> Result<
     if let Some(db) = db {
         c.args(["--use-db", db]);
     }
-    let out = c.arg("sql").args(arg).stdin(Stdio::null()).output().map_err(|e| format!("spawn {}: {e}", dolt.display()))?;
+    let out = c.arg("sql").args(arg).stdin(Stdio::null()).counted().output().map_err(|e| format!("spawn {}: {e}", dolt.display()))?;
     if out.status.success() {
         return Ok(());
     }
@@ -838,7 +839,7 @@ fn build_template(tmp: &Path, tools: &Tools) -> Result<(), String> {
         .args(BD_INIT_TAIL)
         .current_dir(&ws)
         .stdin(Stdio::null())
-        .output();
+        .counted().output();
     stop_server(pid, &cfg);
     let out = out.map_err(|e| format!("spawn {}: {e}", bd.display()))?;
     if !out.status.success() {
@@ -925,7 +926,7 @@ pub fn up(
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             detach(&mut cmd);
-            if let Err(e) = cmd.spawn() {
+            if let Err(e) = cmd.counted().spawn() {
                 let _ = down(&fx);
                 return Err(format!("spawn reaper: {e}"));
             }
@@ -1072,7 +1073,7 @@ fn embedded_bd_init(bd: &str, cwd: &Path) -> Result<(), String> {
         ])
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .output()
+        .counted().output()
         .map_err(|e| format!("spawn {bd}: {e}"))?;
     if out.status.success() {
         Ok(())

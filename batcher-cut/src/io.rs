@@ -7,6 +7,7 @@
 //! reopen, the priority sort), this seam shells out to lib.sh rather than re-deriving the
 //! same bd/event-log side effects a second time in Rust.
 
+use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
@@ -212,7 +213,7 @@ pub fn rebase_stale(env: &Env, repo_name: &str, id: &str) -> i32 {
     // rebase-stale finds lib.sh through SPIRA_HOME and refuses without it; this pass may have
     // been given --home rather than an exported SPIRA_HOME (conf.sh sets it unexported).
     cmd.arg(id).arg(repo_name).env("SPIRA_HOME", &env.home);
-    match cmd.status().ok().and_then(|s| s.code()) {
+    match cmd.counted().status().ok().and_then(|s| s.code()) {
         Some(0) => 0,
         Some(1) => 1,
         Some(2) => 2,
@@ -3556,7 +3557,7 @@ fn queue_verb(
         "queue {}",
         args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
     );
-    let mut child = cmd.spawn().map_err(|e| format!("{what}: {e}"))?;
+    let mut child = cmd.counted().spawn().map_err(|e| format!("{what}: {e}"))?;
     if let Some(mut si) = child.stdin.take() {
         match si.write_all(stdin.as_bytes()) {
             Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
@@ -4495,7 +4496,7 @@ fn round_verb_bg(env: &Env, args: &[&str], stdin: &str) -> Result<BgVerb, String
     cmd.stdin(Stdio::piped())
         .stdout(file(&out)?)
         .stderr(file(&err)?);
-    let mut child = cmd.spawn().map_err(|e| format!("{what}: {e}"))?;
+    let mut child = cmd.counted().spawn().map_err(|e| format!("{what}: {e}"))?;
     if let Some(mut si) = child.stdin.take() {
         si.write_all(stdin.as_bytes())
             .map_err(|e| format!("{what}: stdin: {e}"))?;
@@ -4867,7 +4868,7 @@ pub fn deny_list_from(bin: &str, env: &Env, at: u64) -> Result<String, String> {
         .args(["deny-list", "--at", &at.to_string()])
         .env("SPIRA_HOME", &env.home)
         .stdin(Stdio::null())
-        .output()
+        .counted().output()
         .map_err(|e| format!("{bin} deny-list: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -5079,7 +5080,7 @@ pub fn registry_activate(bin: &str, env: &Env, test: &str, reason: &str) -> Resu
         .args(["activate", "--test", test, "--reason", reason, "--actor", "batcher"])
         .env("SPIRA_HOME", &env.home)
         .stdin(Stdio::null())
-        .output()
+        .counted().output()
         .map_err(|e| format!("{bin} activate: {e}"))?;
     if out.status.success() {
         return Ok(());

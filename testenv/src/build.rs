@@ -1,6 +1,7 @@
 //! One build tool: `cargo build --profile <p> --workspace` in the worktree under test,
 //! cargo's default `target/` (DESIGN.md §1, §6). The result is `target/<profile-dir>/`.
 
+use spira_config::bounded::Counted as _;
 use crate::runtime::cancelled;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -241,7 +242,7 @@ fn run_build(
     crate::util::close_inherited_fds(&mut cargo_cmd);
     cargo_cmd.stderr(Stdio::piped());
     let oom_before = cgroup_oom_kills();
-    let child = cargo_cmd.spawn();
+    let child = cargo_cmd.counted().spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(_) => return Err(BuildError::NoCargo),

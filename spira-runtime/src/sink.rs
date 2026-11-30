@@ -8,7 +8,7 @@ use spira_otel::metrics::{MetricsSink, Point};
 pub const SPILLED_TOTAL: &str = "spira_runtime_offload_spilled_total";
 /// A gauge of the runs of a task that found work on the sweep alone: each is a missed wake-up.
 pub const SWEEP_FOUND_TOTAL: &str = "spira_runtime_sweep_found_total";
-/// A count of the programs an effect started, by task, effect and program.
+/// A count of the programs started, by task, effect and program; outside any effect, by thread name.
 pub const CHILDREN_STARTED: &str = "spira_runtime_children_started";
 /// The thread CPU an effect used on its offload thread, in seconds, by task and effect.
 pub const EFFECT_CPU_SECONDS: &str = "spira_runtime_effect_cpu_seconds";
@@ -17,11 +17,17 @@ const CHILDREN_PREFIX: &str = "effect.children.";
 const EFFECT_UNIT: &str = "effect";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
+/// Metrics only, never logged: what threads outside any effect started.
+const UNTALLIED_UNIT: &str = "children.untallied";
+
+/// Where the starts no effect is charged with are taken from.
+pub type UntalliedSource = fn() -> spira_config::bounded::Untallied;
 
 pub struct OtlpSink {
     queue: LogQueue,
     /// Pushes metrics on a thread of its own: a store that stalls costs samples, never log records.
     meter: Option<LogQueue>,
+    untallied: Option<UntalliedSource>,
     debug: bool,
 }
 
@@ -42,7 +48,7 @@ pub fn is_routine(fields: &Fields) -> bool {
 
 impl OtlpSink {
     pub fn new(sink: LogSink, cap: usize, debug: bool) -> OtlpSink {
-        OtlpSink { queue: sink.queue(cap), meter: None, debug }
+        OtlpSink { queue: sink.queue(cap), meter: None, untallied: None, debug }
     }
 
     /// Each record that carries a measurement also pushes it, from a second queue of `cap` records.
@@ -52,8 +58,23 @@ impl OtlpSink {
         OtlpSink { meter: Some(meter), ..OtlpSink::new(sink, cap, debug) }
     }
 
+    /// Every record taken, and the close, pushes what `source` has gathered since the last.
+    pub fn pushing_untallied(mut self, source: UntalliedSource) -> OtlpSink {
+        self.untallied = Some(source);
+        self
+    }
+
+    fn drain_untallied(&self) {
+        let (Some(source), Some(meter)) = (self.untallied, &self.meter) else { return };
+        for ((thread, program), n) in source() {
+            let attrs = [("task".to_string(), Attr::Str(thread)), (format!("{CHILDREN_PREFIX}{program}"), Attr::Int(n as i64))];
+            meter.pass_on(UNTALLIED_UNIT, &attrs);
+        }
+    }
+
     /// Returns once every record taken so far is written and its metrics pushed.
     pub fn close(self) {
+        self.drain_untallied();
         self.queue.close();
         if let Some(meter) = self.meter {
             meter.close();
@@ -63,16 +84,25 @@ impl OtlpSink {
 
 fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
     let find = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    let push_children = |task: &str, effect: &str| {
+        for (k, v) in attrs {
+            if let (Some(program), Attr::Int(n)) = (k.strip_prefix(CHILDREN_PREFIX), v) {
+                metrics.push(&[Point::Count { name: CHILDREN_STARTED, value: *n as u64 }], &[("task", task), ("effect", effect), ("program", program)]);
+            }
+        }
+    };
+    if body == UNTALLIED_UNIT {
+        if let Some(Attr::Str(thread)) = find("task") {
+            push_children(thread, "");
+        }
+        return;
+    }
     if body == EFFECT_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Str(effect))) = (find("task"), find("effect.kind")) {
             if let Some(Attr::Int(us)) = find(CPU_US) {
                 metrics.push(&[Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 }], &[("task", task), ("effect", effect)]);
             }
-            for (k, v) in attrs {
-                if let (Some(program), Attr::Int(n)) = (k.strip_prefix(CHILDREN_PREFIX), v) {
-                    metrics.push(&[Point::Count { name: CHILDREN_STARTED, value: *n as u64 }], &[("task", task), ("effect", effect), ("program", program)]);
-                }
-            }
+            push_children(task, effect);
         }
         return;
     }
@@ -105,6 +135,7 @@ fn attr(v: &Value) -> Attr {
 
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
+        self.drain_untallied();
         let unwritten = !self.debug && is_routine(fields);
         // An idle task's CPU is mostly in routine effects: they are measured, never logged.
         if unwritten && !fields.contains_key(CPU_US) {

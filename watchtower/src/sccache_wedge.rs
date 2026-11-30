@@ -3,6 +3,7 @@
 //! pair (clients older than the bound, zero rustc); the remedy is `sccache --stop-server`,
 //! after which the next client starts a fresh server.
 
+use spira_config::bounded::Counted as _;
 use crate::incident::{self, Finding};
 use crate::log::log;
 use std::fs;
@@ -73,7 +74,7 @@ pub fn wedged(s: &Scan, stale_secs: i64) -> bool {
 }
 
 fn sccache(cfg: &Cfg, arg: &str) -> String {
-    let out = Command::new("timeout").arg(cfg.cmd_timeout_secs.to_string()).arg(&cfg.sccache).arg(arg).output();
+    let out = Command::new("timeout").arg(cfg.cmd_timeout_secs.to_string()).arg(&cfg.sccache).arg(arg).counted().output();
     match out {
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout).into_owned();

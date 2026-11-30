@@ -1,5 +1,6 @@
 //! The production [`World`]: git, the helper scripts, lib.sh, flock, the filesystem.
 
+use spira_config::bounded::Counted as _;
 use crate::compose::{self, Changed};
 use crate::ports::{Ctx, Merge, TargetOutcome, World};
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
@@ -222,7 +223,7 @@ impl Real {
         // holding that fd (and the lock it names) forever (sp-ohwg7). close_inherited_fds
         // drops every fd ≥ 3 right before exec so none of them reach the trial at all.
         close_inherited_fds(&mut c);
-        let mut child = match c.spawn() {
+        let mut child = match c.counted().spawn() {
             Ok(ch) => ch,
             Err(e) => return (127, format!("gate: cannot run the gate command: {e}")),
         };
@@ -369,7 +370,7 @@ impl Real {
 
     /// Ok(stdout) on 0, Err((status, stdout+stderr)) otherwise.
     fn out(c: &mut Command) -> Result<String, (i32, String)> {
-        match c.output() {
+        match c.counted().output() {
             Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
             Ok(o) => Err((
                 o.status.code().unwrap_or(-1),
@@ -400,7 +401,7 @@ impl Real {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .counted().status();
     }
 
     fn flock_nb(f: &File) -> bool {
@@ -437,7 +438,7 @@ impl World for Real {
             .envs(spira_config::release_env::child_path_env_for_process()?)
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
-            .output()
+            .counted().output()
             .map_err(|e| format!("bash: {e}"))?;
         if !o.status.success() {
             return Err(format!(
@@ -594,7 +595,7 @@ impl World for Real {
                 base,
                 rev,
             ])
-            .output()
+            .counted().output()
             .map_err(|e| format!("git: {e}"))?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).into_owned());
@@ -630,7 +631,7 @@ impl World for Real {
             .env("PATH", path)
             .env("HOME", home)
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .map_err(|e| format!("cargo: {e}"))?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).into_owned());
@@ -650,7 +651,7 @@ impl World for Real {
                 base,
                 branch,
             ])
-            .output();
+            .counted().output();
         let Ok(o) = o else {
             return Merge::Failed("git merge-tree could not run".into());
         };
@@ -679,7 +680,7 @@ impl World for Real {
             .args(["merge-base", "--is-ancestor", a, b])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false)
     }
@@ -717,7 +718,7 @@ impl World for Real {
             .git(repo)
             .args(["show", &format!("{rev}:{path}")])
             .stderr(Stdio::null())
-            .output()
+            .counted().output()
             .ok()?;
         o.status.success().then_some(o.stdout)
     }
@@ -788,7 +789,7 @@ impl World for Real {
             .arg(branch)
             .env("SPIRA_HOME", &self.home)
             .stdin(Stdio::null())
-            .output();
+            .counted().output();
         match o {
             Ok(o) => (
                 o.status.code().unwrap_or(-1),
@@ -817,7 +818,7 @@ impl World for Real {
             .arg(branch)
             .env("SPIRA_HOME", &self.home)
             .stdin(Stdio::null())
-            .output();
+            .counted().output();
         match o {
             Ok(o) => (
                 o.status.code().unwrap_or(-1),
@@ -838,7 +839,7 @@ impl World for Real {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .counted().status();
     }
     fn push_metrics(&self, run: &crate::telemetry::GateRun) {
         crate::telemetry::push_metrics(&crate::telemetry::metrics_sink(), run);
@@ -870,7 +871,7 @@ impl World for Real {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .counted().status();
     }
     fn lc_certify(&self, bead: &str, tip: &str, outcome: &str, detail: &str, step: &str, message: &str) -> String {
         // spira-lc's caller verb: it reads the switch itself and answers "cannot tell" having
@@ -1048,14 +1049,14 @@ impl World for Real {
                 .arg(rev)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
+                .counted().status()
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
         let quiet = |c: &mut Command| {
             c.stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
+                .counted().status()
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
@@ -1203,7 +1204,7 @@ impl World for Real {
             .arg(tree)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .counted().status();
     }
 
     fn run_gate(

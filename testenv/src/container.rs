@@ -2,6 +2,7 @@
 //! driver (DESIGN.md §12, sp-s0e1k; replaces spira/testenv.sh). Everything that touches the
 //! host goes through [`Host`], so the orchestration is unit-tested against a fake.
 
+use spira_config::bounded::Counted as _;
 use crate::prune::Landing;
 use spira_config::recipe::HAND_BUILD;
 use crate::settings::Source;
@@ -1299,7 +1300,7 @@ fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
     let mut archive = std::process::Command::new("git")
         .args(["-C", repo, "archive", "--format=tar", rev, "spira/testenv/Containerfile", "spira/deps.toml", "rust-toolchain.toml"])
         .stdout(std::process::Stdio::piped())
-        .spawn()
+        .counted().spawn()
         .map_err(|e| format!("git archive: {e}"))?;
     let out = archive.stdout.take().ok_or("git archive: no stdout")?;
     // batch-job: unpacks that archive
@@ -1308,7 +1309,7 @@ fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
         .arg("-C")
         .arg(into)
         .stdin(out)
-        .status()
+        .counted().status()
         .map_err(|e| format!("tar: {e}"))?;
     if !archive.wait().map_err(|e| e.to_string())?.success() || !st.success() {
         return Err(format!("cannot read the image closure of {rev} in {repo}"));
@@ -1376,7 +1377,7 @@ impl Host for RealHost {
         match io {
             Io::Quiet => {
                 c.stderr(Stdio::null());
-                match c.output() {
+                match c.counted().output() {
                     Ok(o) => (
                         o.status.code().unwrap_or(1),
                         String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -1387,7 +1388,7 @@ impl Host for RealHost {
             Io::Loud => {
                 c.stdout(Stdio::null());
                 (
-                    c.status().map(|s| s.code().unwrap_or(1)).unwrap_or(127),
+                    c.counted().status().map(|s| s.code().unwrap_or(1)).unwrap_or(127),
                     String::new(),
                 )
             }
@@ -1398,7 +1399,7 @@ impl Host for RealHost {
                     .map(Stdio::from);
                 c.stdout(err.unwrap_or(Stdio::null()));
                 (
-                    c.status().map(|s| s.code().unwrap_or(1)).unwrap_or(127),
+                    c.counted().status().map(|s| s.code().unwrap_or(1)).unwrap_or(127),
                     String::new(),
                 )
             }
@@ -1417,7 +1418,7 @@ impl Host for RealHost {
         let mut c = Command::new("podman");
         c.args(args).stdin(Stdio::null()).stdout(f).stderr(g);
         crate::util::close_inherited_fds(&mut c);
-        match c.spawn() {
+        match c.counted().spawn() {
             Ok(c) => Box::new(RealBuild(c)),
             Err(_) => Box::new(FailedBuild),
         }
@@ -1474,7 +1475,7 @@ impl Host for RealHost {
             .current_dir(repo_root)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit())
-            .output()
+            .counted().output()
             .ok()?;
         if !out.status.success() {
             return None;
@@ -1512,7 +1513,7 @@ impl Host for RealHost {
             .arg("--no-preserve=mode,ownership")
             .arg(src.join("."))
             .arg(&dest)
-            .status();
+            .counted().status();
         if !matches!(copied, Ok(st) if st.success()) {
             self.remove_tree(&dest);
             return Err(format!("copy {} -> {}", src.display(), dest.display()));

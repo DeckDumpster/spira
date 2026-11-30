@@ -5,6 +5,7 @@
 /// unbounded rest (pulls, post-processing).
 pub(crate) const ROUND_HANG_GUARD_FACTOR: u64 = 2;
 
+use spira_config::bounded::Counted as _;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -65,7 +66,7 @@ fn run_combined(cmd: &mut Command) -> (i32, String) {
         .stdin(Stdio::null())
         .stdout(f)
         .stderr(f2)
-        .status()
+        .counted().status()
         .ok()
         .and_then(|s| s.code())
         .unwrap_or(127);
@@ -83,7 +84,7 @@ fn unique() -> u64 {
 fn ok(cmd: &mut Command) -> bool {
     close_inherited_fds(cmd);
     cmd.stdin(Stdio::null())
-        .status()
+        .counted().status()
         .map(|s| s.success())
         .unwrap_or(false)
 }
@@ -93,7 +94,7 @@ fn git_checked(cmd: &mut Command) -> Result<(), String> {
     let o = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .output()
+        .counted().output()
         .map_err(|e| format!("git: {e}"))?;
     if o.status.success() {
         return Ok(());
@@ -109,7 +110,7 @@ fn stdout_of(cmd: &mut Command) -> Option<String> {
     let o = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .counted().output()
         .ok()?;
     o.status
         .success()
@@ -121,7 +122,7 @@ fn stdout_of(cmd: &mut Command) -> Option<String> {
 /// (exit code, trimmed stdout, or stderr when it did not exit 0); Err when git cannot run.
 fn answered(cmd: &mut Command) -> Result<(Option<i32>, String), String> {
     close_inherited_fds(cmd);
-    let o = cmd.stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    let o = cmd.stdin(Stdio::null()).counted().output().map_err(|e| format!("git: {e}"))?;
     let said = if o.status.success() { &o.stdout } else { &o.stderr };
     Ok((o.status.code(), String::from_utf8_lossy(said).trim().to_string()))
 }
@@ -184,7 +185,7 @@ impl Git for RealGit {
             ])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .counted().output()
             .ok()?;
         let so = String::from_utf8_lossy(&o.stdout);
         let tree = so.lines().next().unwrap_or("");
@@ -224,7 +225,7 @@ impl Git for RealGit {
         let o = git(repo)
             .args(["log", "-z", "--format=%H%x1f%P%x1f%s", range])
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
@@ -242,7 +243,7 @@ impl Git for RealGit {
         let o = git(repo)
             .args(["diff", "--numstat", "--no-renames", a, b])
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
             .map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
@@ -294,7 +295,7 @@ impl Git for RealGit {
     fn grep_files(&self, repo: &Path, rev: &str, needle: &str, glob: &str) -> Result<Vec<String>, String> {
         let out = git(repo)
             .args(["grep", "-l", "-F", "-e", needle, rev, "--", &format!(":(glob){glob}")])
-            .output()
+            .counted().output()
             .map_err(|e| format!("git grep at {rev}: {e}"))?;
         match out.status.code() {
             Some(0 | 1) => Ok(String::from_utf8_lossy(&out.stdout)
@@ -547,7 +548,7 @@ impl RealLib {
             Ok(e) => cmd.envs(e),
             Err(e) => return (127, e),
         };
-        let Ok(mut child) = cmd.spawn() else {
+        let Ok(mut child) = cmd.counted().spawn() else {
             return (127, String::new());
         };
         if let Some(mut si) = child.stdin.take() {
@@ -616,7 +617,7 @@ fn git_remotes(repo: &str) -> Vec<String> {
         .arg("-C")
         .arg(repo)
         .arg("remote")
-        .output()
+        .counted().output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| {
@@ -914,7 +915,7 @@ impl Lib for RealLib {
         c.args([id, branch, &root, why])
             .stdin(Stdio::null())
             .stderr(Stdio::null());
-        match c.output() {
+        match c.counted().output() {
             Ok(o) if o.status.success() => Ok(true),
             Ok(o) => {
                 let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -1261,7 +1262,7 @@ impl Scripts for RealScripts {
             c.env("SPIRA_QUEUE_BATCH_WAIT", "0");
         }
         c.stdin(Stdio::null())
-            .status()
+            .counted().status()
             .ok()
             .and_then(|s| s.code())
             .unwrap_or(127)
@@ -1275,7 +1276,7 @@ impl Scripts for RealScripts {
             .args(["--members", members, "--reds"])
             .arg(reds)
             .stdin(Stdio::null())
-            .output();
+            .counted().output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
     }
@@ -1346,7 +1347,7 @@ impl Scripts for RealScripts {
             .args(args)
             .env("SPIRA_DB", db)
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
         {
             Ok(o) => RunOut {
                 rc: o.status.code().unwrap_or(127),
@@ -1535,7 +1536,7 @@ impl Scripts for RealScripts {
         match Command::new("timeout")
             .args(["60", round_vm.as_str(), "ami-for", sha])
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
         {
             Ok(o) if o.status.code() == Some(0) => {
                 AmiLookup::Found(String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -1557,7 +1558,7 @@ impl Scripts for RealScripts {
             .arg(tree)
             .args(["--rev", rev])
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
         {
             Ok(o) if o.status.code() == Some(0) => {
                 parse_image_check(&String::from_utf8_lossy(&o.stdout))
@@ -1634,7 +1635,7 @@ impl Scripts for RealScripts {
                         .arg(id)
                         .arg(repo)
                         .stdin(Stdio::null())
-                        .output()
+                        .counted().output()
                     {
                         Ok(o) => RunOut {
                             rc: o.status.code().unwrap_or(127),
@@ -1667,7 +1668,7 @@ impl Scripts for RealScripts {
             .arg(tree.join("spira").join("boundary.sh"))
             .arg("sync")
             .stdin(Stdio::null())
-            .output()
+            .counted().output()
         {
             Ok(o) => RunOut {
                 rc: o.status.code().unwrap_or(127),
@@ -1693,7 +1694,7 @@ impl Scripts for RealScripts {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn()
+            .counted().spawn()
             .is_ok()
     }
 }
@@ -1741,7 +1742,7 @@ fn run_round_vm(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
+        .counted().spawn();
     let child = match spawned {
         Ok(c) => c,
         Err(e) => {

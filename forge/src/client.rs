@@ -3,6 +3,7 @@
 //! child. A caller holding a configured forge that is not the default (`forge`, by name) holds a
 //! fixture's stand-in, and runs that program instead, so a suite's fake never reaches GitHub.
 
+use spira_config::bounded::Counted as _;
 use crate::cmds::Out;
 use crate::finished::Finished;
 use crate::ports::{Gh, Proc};
@@ -106,7 +107,7 @@ fn program(bin: &Path, cmd: &str, repo: &Path, args: &[&str], input: Option<&[u8
     let mut c = Command::new(bin);
     c.arg(cmd).arg(repo).args(args);
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match c.spawn() {
+    let mut child = match c.counted().spawn() {
         Ok(c) => c,
         Err(e) => return Reply { code: 127, out: String::new(), err: format!("could not run the forge {}: {e}\n", bin.display()) },
     };

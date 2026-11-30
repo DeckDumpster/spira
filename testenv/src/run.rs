@@ -2,6 +2,7 @@
 //! cache, build, stand up the container, install, run, record, judge, tear down. Every exit
 //! goes through [`Finish`], which is printed as the final `VERDICT` line.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use spira_config::admission;
 use crate::batch::{self, now_epoch, BatchCfg, Hooks};
@@ -670,7 +671,7 @@ fn helper(
         Stdio::null()
     })
     .stdout(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.counted().spawn().ok()?;
     if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) {
         let _ = w.write_all(text.as_bytes());
     }
@@ -694,7 +695,7 @@ fn helper_bin(bin: &Path, args: &[&str], extra_env: &[(&str, String)]) -> Option
         cmd.env(k, v);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped());
-    let child = cmd.spawn().ok()?;
+    let child = cmd.counted().spawn().ok()?;
     let o = child.wait_with_output().ok()?;
     Some((o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stdout).into_owned()))
 }
@@ -854,7 +855,7 @@ fn parse_started_at(s: &str) -> Option<u64> {
     let o = Command::new("date")
         .args(["-d", s, "+%s"])
         .stderr(Stdio::null())
-        .output()
+        .counted().output()
         .ok()?;
     String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
@@ -3211,7 +3212,7 @@ fn warm_conf_gen(wt: &Path) -> Option<Finish> {
         match std::process::Command::new("bash").envs(envs)
             .arg(&conf_gen)
             .current_dir(wt)
-            .output()
+            .counted().output()
         {
             Ok(o) if o.status.success() => {}
             Ok(o) => {

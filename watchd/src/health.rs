@@ -8,6 +8,7 @@
 //! exit with a deadline, kill past it) rather than by depending on an external `timeout`
 //! binary — so there is no "not on PATH" fallback to unbounded execution to warn about.
 
+use spira_config::bounded::Counted as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,7 @@ pub fn probe(command: &str, timeout: Duration) -> Health {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
+        .counted().spawn()
     {
         Ok(c) => c,
         Err(e) => return Health::Degraded(format!("could not run the probe: {e} (exit -1)")),

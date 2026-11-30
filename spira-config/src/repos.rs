@@ -18,6 +18,7 @@
 //! explicit lanes column), and reading a fixed position is how a format change fails
 //! silently in both directions at once — see [`parse_row`].
 
+use crate::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -636,12 +637,12 @@ fn git_stdout(repo: &str, args: &[&str]) -> Option<String> {
 /// `git -C <repo> remote` — every configured remote, one per line. A command failure reads
 /// as "no remotes," exactly as bash's own `$(git remote 2>/dev/null)` does (a failed
 /// substitution is just an empty string, and nothing downstream distinguishes the two).
-fn git_remotes(repo: &str) -> Vec<String> {
+pub(crate) fn git_remotes(repo: &str) -> Vec<String> {
     if let Some(names) = crate::git_refs::remotes(Path::new(repo)) {
         return names;
     }
     // batch-job: git history or network operation, as long as the repository is large
-    match Command::new("git").arg("-C").arg(repo).arg("remote").output() {
+    match Command::new("git").arg("-C").arg(repo).arg("remote").counted().output() {
         Ok(o) if o.status.success() => {
             String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
         }

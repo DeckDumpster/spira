@@ -13,6 +13,7 @@
 //! never steers which server a bare `tmux` call reaches — the same reason both scripts
 //! `unset TMUX` before their first call.
 
+use spira_config::bounded::Counted as _;
 use std::io;
 use std::process::{Command, Output, Stdio};
 
@@ -237,7 +238,7 @@ impl Tmux {
     }
 
     fn output(&self, args: &[&str]) -> io::Result<Output> {
-        self.cmd().args(args).stdin(Stdio::null()).output()
+        self.cmd().args(args).stdin(Stdio::null()).counted().output()
     }
 
     /// Runs `tmux <args>`, true iff it exited 0.

@@ -10,6 +10,7 @@
 //! environment cleared to an allow-list, no network, its own PID/IPC/UTS namespaces, killed with
 //! testenv.
 
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::io::{BufRead, Read};
 use std::os::unix::process::CommandExt;
@@ -425,7 +426,7 @@ pub fn supervise(argv: &[String]) -> i32 {
             Ok(())
         });
     }
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.counted().spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("testenv: cannot start {program}: {e}");
@@ -518,7 +519,7 @@ pub fn run(bwrap: &str, profile: &Profile, script: &Path, out: &Path, deadline: 
             Ok(())
         });
     }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start {bwrap}: {e}"))?;
+    let mut child = cmd.counted().spawn().map_err(|e| format!("cannot start {bwrap}: {e}"))?;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             let stopped = if status.code() == Some(0) { None } else { stopped_in(&record) };
@@ -547,7 +548,7 @@ pub fn usable(bwrap: &str) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
+        .counted().spawn()
         .map_err(|e| format!("cannot start {bwrap}: {e}"))?;
     let mut msg = String::new();
     if let Some(mut e) = c.stderr.take() {

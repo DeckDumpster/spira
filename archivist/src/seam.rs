@@ -5,6 +5,7 @@
 //! itself. Production shells out for real (except capacity, in-process now); every test
 //! in this crate runs against a recording `FakeSeam`.
 
+use spira_config::bounded::Counted as _;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -102,7 +103,7 @@ impl RealSeam {
             .envs(spira_config::release_env::child_path_env_for_process()?)
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
-            .output()
+            .counted().output()
             .map_err(|e| format!("lib.sh: {e}"))?;
         Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()))
     }
@@ -170,7 +171,7 @@ impl Seam for RealSeam {
             .envs(envs)
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
-            .output();
+            .counted().output();
         let mut m = HashMap::new();
         if let Ok(o) = o {
             for entry in o.stdout.split(|b| *b == 0) {
@@ -236,7 +237,7 @@ impl Seam for RealSeam {
             .stdin(Stdio::piped())
             .stdout(log)
             .stderr(log_err);
-        let mut child = match c.spawn() {
+        let mut child = match c.counted().spawn() {
             Ok(c) => c,
             Err(_) => return 1,
         };

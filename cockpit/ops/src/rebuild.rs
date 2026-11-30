@@ -26,6 +26,7 @@
 //! `/proc/net/unix` (`procfs::listening_socket_holder`), which cannot match this program's
 //! own argv or an unrelated client the way a pattern match can.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
@@ -276,7 +277,7 @@ impl Rebuild {
         // in-process `Layout::up` call lands with the catalogue phase.
         let layout_ok = Command::new(&self.layout_bin)
             .args(["up", "--window", "brain:0"])
-            .status()
+            .counted().status()
             .map(|s| s.success())
             .unwrap_or(false);
         if !layout_ok {
@@ -313,7 +314,7 @@ impl Rebuild {
             for sub in ["build", "sync"] {
                 // batch-job: this runs whatever its caller names, as long as that takes
                 // FORK-EDGE: cockpit-remote is 358 lines of shell (past the ~100-line port bound).
-                if let Ok(o) = Command::new(&self.view).arg(sub).output() {
+                if let Ok(o) = Command::new(&self.view).arg(sub).counted().output() {
                     for line in String::from_utf8_lossy(&o.stdout).lines() {
                         out.push(format!("  {line}"));
                     }

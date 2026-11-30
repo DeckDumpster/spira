@@ -17,6 +17,28 @@ pub fn started() -> u64 {
 /// Programs started per file name, shared by the thread that opened it and any thread it was carried to.
 pub type Tally = Arc<Mutex<BTreeMap<String, u64>>>;
 
+/// Starts per (thread name, program).
+pub type Untallied = BTreeMap<(String, String), u64>;
+
+static UNTALLIED: Mutex<Untallied> = Mutex::new(BTreeMap::new());
+
+/// Takes the starts made so far on threads that held no tally.
+pub fn take_untallied() -> Untallied {
+    std::mem::take(&mut *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// For a spawn path of its own: counts the command's program. Call it where the program starts.
+pub trait Counted {
+    fn counted(&mut self) -> &mut Self;
+}
+
+impl Counted for std::process::Command {
+    fn counted(&mut self) -> &mut Self {
+        count_start(self.get_program());
+        self
+    }
+}
+
 thread_local! {
     static TALLY: RefCell<Option<Tally>> = const { RefCell::new(None) };
 }
@@ -51,9 +73,12 @@ pub fn in_tally<T>(t: Option<Tally>, f: impl FnOnce() -> T) -> T {
 /// Every spawn path calls this once per program it starts.
 pub fn count_start(program: &OsStr) {
     STARTED.fetch_add(1, Ordering::Relaxed);
+    let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
     if let Some(t) = tally() {
-        let name = Path::new(program).file_name().unwrap_or(program).to_string_lossy().into_owned();
         *t.lock().unwrap_or_else(|e| e.into_inner()).entry(name).or_insert(0) += 1;
+    } else {
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        *UNTALLIED.lock().unwrap_or_else(|e| e.into_inner()).entry((thread, name)).or_insert(0) += 1;
     }
 }
 

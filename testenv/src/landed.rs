@@ -6,6 +6,7 @@
 //! worktree is WORKING on the record, so its tip trivially equalling the base it was cut
 //! from (round 198's reaped dwarves) can no longer read as landed.
 
+use spira_config::bounded::Counted as _;
 use std::process::{Command, Stdio};
 
 /// spira-lc's own exit for "the record holds no row" (callers.rs NO_ROW).
@@ -30,7 +31,7 @@ pub fn lc_landed(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<boo
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .counted().output()
         .ok()?;
     answer(o.status.code(), &String::from_utf8_lossy(&o.stdout))
 }
@@ -43,7 +44,7 @@ pub fn lc_state(lc_bin: &str, env: &[(String, String)], id: &str) -> Option<Stri
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .counted().output()
         .ok()?;
     match o.status.code() {
         Some(0) => Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),

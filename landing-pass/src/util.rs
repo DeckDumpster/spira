@@ -1,6 +1,7 @@
 //! Small shared pieces: the UTC timestamp lib.sh's `log` prints, atomic writes, the text
 //! helpers the notes are built from, and the one way this binary starts a child process.
 
+use spira_config::bounded::Counted as _;
 use std::fs;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -236,7 +237,7 @@ pub fn run_capture(mut c: Command) -> (i32, Vec<u8>, Vec<u8>) {
     if c.get_program().is_empty() {
         return (-1, Vec::new(), b"empty program".to_vec());
     }
-    let child = match c.spawn() {
+    let child = match c.counted().spawn() {
         Ok(ch) => ch,
         Err(e) => return (-1, Vec::new(), e.to_string().into_bytes()),
     };

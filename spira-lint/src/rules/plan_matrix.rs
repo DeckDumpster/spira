@@ -6,6 +6,7 @@
 //! the bash fence was skipped at every gate because its caller compared `SPIRA_GATE_REPO`
 //! (the repository) with the tree it sat in (the gate's worktree), and they never matched.
 
+use spira_config::bounded::Counted as _;
 use crate::SyncCell as Cell;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -114,7 +115,7 @@ fn suites_at(tree: &Tree, rev: &str) -> Result<Vec<SuiteCoverage>, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .counted().spawn()
         .map_err(|e| format!("git cat-file: {e}"))?;
     let req = paths
         .iter()

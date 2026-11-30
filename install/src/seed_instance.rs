@@ -9,6 +9,7 @@
 //! `spira_config::toml_path_at`/`convert_command` (config-fence: only
 //! spira-config may name the typed config file or the repo map).
 
+use spira_config::bounded::Counted as _;
 use std::path::{Path, PathBuf};
 
 /// The write target a writer at `conf`/`toml` should target (conf.sh's own cross-root
@@ -23,7 +24,7 @@ fn write_target_for(conf: &Path, toml: &Path, home: &Path, repo_map: Option<&Pat
     if !conf.is_file() {
         return Some(toml.to_path_buf());
     }
-    match spira_config::convert_command(conf, home, toml, repo_map, rune).and_then(|mut c| c.output().map_err(|e| e.to_string())) {
+    match spira_config::convert_command(conf, home, toml, repo_map, rune).and_then(|mut c| c.counted().output().map_err(|e| e.to_string())) {
         Ok(o) if o.status.success() => Some(toml.to_path_buf()),
         Ok(o) => {
             eprintln!("install: auto-convert to the typed config failed: {}", String::from_utf8_lossy(&o.stderr).trim());

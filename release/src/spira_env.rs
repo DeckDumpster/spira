@@ -1,6 +1,7 @@
 //! The release's pinned tool environment: `flake.nix`'s `spira-env`, linked at
 //! `~/.local/lib/spira-env`, through which every unit's PATH resolves its tools.
 
+use spira_config::bounded::Counted as _;
 use crate::fsutil;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -43,7 +44,7 @@ impl Nix for RealNix {
 fn run_from_profile(prog: &str, args: &[&str]) -> Result<(), String> {
     let bin = spira_config::process::nix_profile_program(prog)?;
     // batch-job: nix build of the release's tool env
-    let out = Command::new(&bin).args(args).output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+    let out = Command::new(&bin).args(args).counted().output().map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
     verdict(&bin, &out)
 }
 

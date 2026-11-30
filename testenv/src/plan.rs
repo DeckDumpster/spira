@@ -13,6 +13,7 @@
 //! mounts ([`stage_runner`]), so the host and the runner always speak the same protocol —
 //! never the candidate's binary, which may predate it.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -186,7 +187,7 @@ fn run_step(step: &Step) -> (i32, String) {
         .stdin(Stdio::null())
         .stdout(file)
         .stderr(err)
-        .status();
+        .counted().status();
     let mut buf = Vec::new();
     if let Ok(mut f) = fs::File::open(&tmp) {
         let _ = f.read_to_end(&mut buf);

@@ -9,6 +9,7 @@
 //! call): "when the repo registry moves to spira-config, the check must move into resolve, so
 //! that it still fires for every process" (wave4-decomposition.md (c) #5).
 
+use crate::bounded::Counted as _;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -70,7 +71,7 @@ fn fetch_remotes(path: &str) -> Vec<String> {
     // batch-job: git history or network operation, as long as the repository is large
     let out = std::process::Command::new("git")
         .args(["-C", path, "remote", "-v"])
-        .output();
+        .counted().output();
     let Ok(out) = out else { return Vec::new() };
     out.stdout
         .split(|&b| b == b'\n')

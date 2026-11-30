@@ -18,6 +18,7 @@
 //! is exactly what the acceptance criteria ask for: name what `status` can see, and give an
 //! operator a way to wait for it.
 
+use spira_config::bounded::Counted as _;
 use std::process::Command;
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ pub fn in_flight_description(s: &RoundVmStatus) -> Option<String> {
 pub fn read() -> Option<RoundVmStatus> {
     // FORK-EDGE: sibling binary round-vm (its pool state is not a library this crate links).
     // batch-job: round-vm runs for as long as its work does
-    let out = Command::new(spira_config::release_env::tool("round-vm").ok()?).arg("status").output().ok()?;
+    let out = Command::new(spira_config::release_env::tool("round-vm").ok()?).arg("status").counted().output().ok()?;
     if !out.status.success() {
         return None;
     }

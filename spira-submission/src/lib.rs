@@ -9,6 +9,7 @@ pub mod credential;
 pub mod provision;
 pub mod smtp;
 
+use spira_config::bounded::Counted as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
@@ -122,7 +123,7 @@ impl Sink for SendmailSink {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .spawn()
+            .counted().spawn()
             .map_err(|e| format!("cannot run {prog}: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("no stdin")?;
         let msg = message.to_vec();

@@ -6,6 +6,7 @@
 //! whole-workspace build on the VM, just before the unit tier, only competes with it. A runner takes this list (law-a-runner-takes-a-list); nothing else decides
 //! which fences a round runs.
 
+use spira_config::bounded::Counted as _;
 use crate::def::{Bin, Def};
 
 /// The package whose step the round runs as its own lint, never as a listed fence.
@@ -202,7 +203,7 @@ fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, Strin
         .envs(envs.iter().map(|(k, v)| (k, v)))
         .env_remove("RUSTC_WRAPPER")
         .stdin(std::process::Stdio::null())
-        .status();
+        .counted().status();
     match status {
         Ok(s) if s.success() => 0,
         Ok(s) if s.code() == Some(crate::engine::NOVERDICT) => {

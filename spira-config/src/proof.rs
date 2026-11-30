@@ -6,6 +6,7 @@
 //! only), `failing-tests/<check>` (the registry ids of the tests that check failed, one per
 //! line) and `pass/<tip>/<check>` (the tool's exit code and summary line).
 
+use crate::bounded::Counted as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -144,7 +145,7 @@ fn is_step(check: &str) -> bool {
 
 fn git_out(root: &str, args: &[&str]) -> Result<String, String> {
     // batch-job: one git read of the landing ref
-    let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("git: {e}"))?;
+    let out = std::process::Command::new("git").arg("-C").arg(root).args(args).counted().output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
