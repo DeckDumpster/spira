@@ -296,7 +296,7 @@ pub fn retrying<T>(argv: &[String], target: &Path, budget: Duration, not_running
     }
 }
 
-const BOUNDING: &[&str] = &["--id", "--external-ref", "--parent", "--updated-after", "--closed-after", "--created-after"];
+const BOUNDING: &[&str] = &["--id", "--external-ref", "--parent", "--updated-after", "--closed-after", "--created-after", "--changed-after"];
 
 /// Whether `argv` is a `content list` of every bead there is: `--all --limit 0` with nothing
 /// that bounds it to ids, one external reference, a parent or a time window (a label can match every bead). The store
@@ -1037,7 +1037,7 @@ mod tests {
         assert!(whole(&["--all", "--limit", "0", "--json"]));
         assert!(whole(&["--all", "-n", "0"]));
         assert!(whole(&["--all", "--limit=0", "--label-any", "x"]), "a label can match every bead");
-        for bounded in [&["--all", "--limit", "0", "--id=sp-a"][..], &["--all", "--limit", "0", "--id", "sp-a"], &["--all", "--limit", "0", "--external-ref", "incident:x"], &["--all", "--limit", "0", "--parent", "e"], &["--all", "--limit=0", "--updated-after=2026-01-01"], &["--limit", "0"], &["--all"], &["--all", "--limit", "50"]] {
+        for bounded in [&["--all", "--limit", "0", "--id=sp-a"][..], &["--all", "--limit", "0", "--id", "sp-a"], &["--all", "--limit", "0", "--external-ref", "incident:x"], &["--all", "--limit", "0", "--parent", "e"], &["--all", "--limit=0", "--updated-after=2026-01-01"], &["--all", "--limit", "0", "--changed-after", "2026-01-01T00:00:00Z"], &["--all", "--limit", "0", "--changed-after=2026-01-01T00:00:00Z"], &["--limit", "0"], &["--all"], &["--all", "--limit", "50"]] {
             assert!(!whole(bounded), "{bounded:?}");
         }
         assert!(!reads_whole_history(&["list", "--all", "--limit", "0"]) && !reads_whole_history(&["content", "show", "--all", "--limit", "0"]));
