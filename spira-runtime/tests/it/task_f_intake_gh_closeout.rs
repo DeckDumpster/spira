@@ -35,6 +35,13 @@ fn the_task_is_registered_and_arms_its_cadence() {
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
 }
 
+#[test_id(tfapwjf)]
+#[test]
+fn the_drain_has_the_request_label_in_its_pinned_config() {
+    let row = tasks::all().find(|t| t.name == NAME).expect("the row is in tasks::all()");
+    assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == "SPIRA_SKULD_LABEL"));
+}
+
 #[test_id(tnuq4kt)]
 #[test]
 fn a_tick_with_nothing_pending_asks_only_for_its_probe() {

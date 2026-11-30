@@ -253,13 +253,17 @@ fn said_nothing(code: i32) -> String {
 }
 
 impl RealBd {
+    fn client(&self) -> Result<spira_store::lc_call::LcClient, String> {
+        match &self.lc {
+            Some(lc) => Ok(lc.clone()),
+            None => spira_store::lc_call::LcClient::configured(),
+        }
+    }
+
     /// One call through the store's content door, which writes a create's lifecycle row
     /// itself: its stdout when it applied; `Err` the store's stderr, else why no answer came.
     fn content<S: AsRef<str>>(&self, argv: &[S], body: Option<&str>) -> Result<String, String> {
-        let lc = match &self.lc {
-            Some(lc) => lc.clone(),
-            None => spira_store::lc_call::LcClient::configured()?,
-        };
+        let lc = self.client()?;
         let r = match body {
             Some(b) => lc.call_stdin(argv, b),
             None => lc.call(argv),
@@ -275,7 +279,7 @@ impl RealBd {
 
 impl Bd for RealBd {
     fn by_ref(&self, external_ref: &str) -> Result<Vec<crate::store::KnownRef>, String> {
-        by_ref_on(&spira_store::lc_call::LcClient::configured()?, external_ref)
+        by_ref_on(&self.client()?, external_ref)
     }
 
     fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Result<String, String> {
@@ -628,6 +632,15 @@ mod transport_tests {
         assert_eq!(got[0].id, "sp-1");
         assert_eq!(t.0.lock().unwrap()[0], ["content", "ref", "github:o/r#1", "--json"]);
         assert!(by_ref_on(&LcClient::over(Arc::new(Content(Mutex::default(), 1)), true), "github:o/r#1").is_err(), "a failed read is not none");
+    }
+
+    #[test_id(tc2m48s)]
+    #[test]
+    fn a_reference_lookup_through_the_store_port_uses_its_client() {
+        let t = Arc::new(Content(Mutex::default(), 0));
+        let bd = RealBd { lc: Some(LcClient::over(t.clone(), true)) };
+        assert_eq!(bd.by_ref("github:o/r#1").unwrap()[0].id, "sp-1");
+        assert_eq!(*t.0.lock().unwrap(), [["content", "ref", "github:o/r#1", "--json"]]);
     }
 
     #[test_id(tbwzddw)]

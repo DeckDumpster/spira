@@ -7,8 +7,8 @@
 //! Every `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`. `intake.gh_closeout.observe` counts the pending
 //! closeouts (`spira-lc gh-closeout pending`); none, or a halted world, ends the tick. Otherwise
 //! `intake.gh_closeout.drain` runs `gh_intake::closeout::drain`, which reads the pending rows
-//! and points by id, comments and closes the issue, and removes the row; a failed GitHub call
-//! leaves the row for the next tick.
+//! and points by id, comments on the issue (closing it once no other item on it is in flight),
+//! and removes the row; a failed GitHub call leaves the row for the next tick.
 //!
 //! # Act
 //!
@@ -39,7 +39,7 @@ pub const DRAIN: &str = "intake.gh_closeout.drain";
 pub const EFFECTS: &[&str] = &[OBSERVE, DRAIN];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_GH_CLOSEOUT_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_MAIL_BIN"];
+pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_MAIL_BIN", "SPIRA_SKULD_LABEL"];
 
 const OBSERVE_DEADLINE_MS: u64 = 30_000;
 const DRAIN_DEADLINE_MS: u64 = 600_000;
@@ -86,7 +86,8 @@ pub fn run_drain(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Strin
     let lc = RealLifecycle::over(LcClient::socket(&e.world.lc_socket));
     let co = RealCloseouts::over(LcClient::socket(&e.world.lc_socket));
     let d = Deps { bd: &bd, gh: &gh, git: &RealGit, repo: &repo, mail: &mail, lc: &lc, co: &co };
-    Ok(closeout::drain(&d, &closeout::Ctx { run: e.world.run_dir.clone() }).join("\n"))
+    let skuld_label = config.get("SPIRA_SKULD_LABEL").cloned().ok_or("SPIRA_SKULD_LABEL is not in the pinned config — refusing")?;
+    Ok(closeout::drain(&d, &closeout::Ctx { run: e.world.run_dir.clone(), skuld_label }).join("\n"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

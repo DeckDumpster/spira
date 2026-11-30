@@ -188,7 +188,8 @@ not empty.
 
 ### 7.2 The drain (`closeout::drain`)
 
-Per row: LANDED comments on and closes the issue with the delivery's sha. SUPERSEDED and
+Per row: LANDED comments on the issue with the delivery's sha, and closes it unless another
+item on the same reference is in flight (§7.2.1). SUPERSEDED and
 DROPPED follow `provenance::trace` over point reads: a settled non-landing outcome is
 reported on the issue; a landed successor closes it with the successor's sha; a successor
 still in flight leaves the row untouched; anything else asks the operator once, and the ask's
@@ -198,16 +199,30 @@ answered. A failed GitHub call leaves the row and bumps `attempts` (`gh-closeout
 next drain retries it. The comment is posted once however often the close is retried
 (`$SPIRA_RUN/gh-reported/<id>`); `gh-closed/<id>` marks a settled issue.
 
+#### 7.2.1 One issue, several items
+
+One intake request may be drafted into several items, each carrying the request's `github:`
+reference. Before a landing closes an issue (`gh_issue_closeout`, so both the drain and the
+hand run), `Bd::by_ref` reads every bead on the reference; the siblings are all of them but
+the landing bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by
+another on the reference is not counted beside it. A lookup that fails, or does not
+list the landing bead, closes nothing and counts an attempt. While any sibling's trail is
+pending, the comment names this commit and how many items have landed, the issue stays open,
+and `$SPIRA_RUN/gh-left-open/<id>` finishes the row. Otherwise the issue closes with one
+comment naming every landed commit; for a bead with no sibling that is its own commit alone.
+
 ### 7.3 Ports
 
 `Closeouts` (pending, done, asked, failed), `Lifecycle` (`bead` by id only), `Bd`
-(`show_json` by id, `close`, `dep_remove`/`dep_relate`), `Gh`, `Git`, `Repo`, `Mail`.
+(`by_ref`, `show_json` by id, `close`, `dep_remove`/`dep_relate`), `Gh`, `Git`, `Repo`, `Mail`.
 `Mail::send_question` returns the ask bead's id. `$SPIRA_RUN`'s markers are plain `std::fs`.
 
 ### 7.4 Tests
 
 `closeout::tests`: a drain over a LANDED, a won't-fix DROPPED and a SUPERSEDED-then-LANDED row
-records only `pending`, `bead`, `show_json` and `done`, comments once per issue, and a second
+records only `pending`, `bead`, `show_json`, `by_ref` and `done`, comments once per issue, and a second
 drain does nothing; a failed close keeps the row with `attempts` bumped and the next drain
 closes once; a successor in flight leaves the row; an unnamed drop asks once; an ask whose
-issue closed on GitHub is closed by id. All against fakes.
+issue closed on GitHub is closed by id. With two drafted items the first landing comments and
+leaves the issue open and the second closes it naming both commits; an unreadable sibling
+lookup closes nothing. All against fakes.
