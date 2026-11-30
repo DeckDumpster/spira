@@ -38,7 +38,7 @@ fn content(ids: &[&str]) -> Result<Vec<Value>, String> {
 /// `work open-items <args>` as the service runs it, over the rig's store.
 fn ask<B: Backend>(r: &Rig<B>, args: &[&str]) -> (i32, String) {
     let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Step::OpenItems { repo, exclude, json } = plan("open-items", "-", &split_reserved(&argv)).unwrap().remove(0) else { panic!("not open-items") };
+    let Step::OpenItems { repo, exclude, json } = plan("sp", "open-items", "-", &split_reserved(&argv)).unwrap().remove(0) else { panic!("not open-items") };
     let store = Plane(&r.s);
     open_items(&|a| store.read(a), &content, &repo, &exclude, json)
 }

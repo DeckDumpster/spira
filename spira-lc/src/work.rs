@@ -43,7 +43,10 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "blocked" => cmd_blocked(bead_id, rest),
         "file-followup" => cmd_file(bead_id, rest, "file-followup"),
         "split" => cmd_file(bead_id, rest, "split"),
-        "superseded-by" => cmd_superseded_by(bead_id, rest),
+        "superseded-by" => match crate::cutover::row_prefix() {
+            Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
+            Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
+        },
         "ack" => cmd_ack(bead_id, rest),
         "logs" => cmd_logs(bead_id, rest),
         "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)),
@@ -1376,9 +1379,9 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     if prerequisite && after_landing {
         return (REFUSED, format!("refused: work {verb}: --prerequisite and --after-landing contradict each other: --after-landing makes the new bead wait, --prerequisite makes your bead wait; pass one"));
     }
-    let rank = match followup_rank(verb, &split_reserved(args).args) {
+    let rank = match followup_rank(verb, &split_reserved(args).args, crate::cutover::row_prefix) {
         Ok(r) => r,
-        Err(why) => return (REFUSED, why),
+        Err(why) => return why,
     };
     let Some(filer) = flag(args, "--for") else {
         return (CANNOT_TELL, format!("work {verb}: --for <persona> is required"));
@@ -1437,21 +1440,22 @@ const FOLLOWUP_PRIORITY: i64 = 3;
 const STATED_PRIORITY: i64 = 2;
 
 /// `None` for any other verb: a `split` files at the store's default.
-fn followup_rank(verb: &str, args: &[String]) -> Result<Option<Rank>, String> {
+fn followup_rank(verb: &str, args: &[String], prefix: impl FnOnce() -> Result<String, String>) -> Result<Option<Rank>, (i32, String)> {
     if verb != "file-followup" {
         return Ok(None);
     }
-    let refuse = |why: String| Err(format!("refused: work file-followup: {why}; nothing was filed"));
+    let refuse = |why: String| Err((REFUSED, format!("refused: work file-followup: {why}; nothing was filed")));
     let value = |name: &str| match args.iter().position(|a| a == name) {
         None => Ok(None),
         Some(i) => match args.get(i + 1).map(|v| v.trim()) {
             Some(v) if !v.is_empty() && !v.starts_with("--") => Ok(Some(v.to_string())),
-            _ => Err(format!("refused: work file-followup: {name} needs a value; nothing was filed")),
+            _ => Err((REFUSED, format!("refused: work file-followup: {name} needs a value; nothing was filed"))),
         },
     };
     let (blocks, defect) = (value("--blocks")?, value("--defect")?);
     if let Some(b) = &blocks {
-        let names_a_bead = b.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).any(|w| ::bead::looks_like_bead_id(w.trim_end_matches('.')));
+        let prefix = prefix().map_err(|e| (CANNOT_TELL, format!("cannot tell: work file-followup: {e}; nothing was filed")))?;
+        let names_a_bead = b.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).any(|w| is_bead_id(&prefix, w.trim_end_matches('.')));
         if !names_a_bead {
             return refuse(format!("--blocks {b:?} names no bead id; name the work it blocks"));
         }
@@ -1639,13 +1643,13 @@ fn filed_as(verb: &str, filer: &str) -> Result<String, String> {
     spira_config::runes::followup_persona_in(&spira_config::runes::runes_dir(&home), filer)
 }
 
-fn cmd_superseded_by(bead_id: &str, args: &[String]) -> (i32, String) {
+fn cmd_superseded_by(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
         Err(e) => return e,
     };
     let successor = match args.first() {
-        Some(id) if is_bead_id(id) && id != bead_id => id.clone(),
+        Some(id) if is_bead_id(prefix, id) && id != bead_id => id.clone(),
         Some(other) => return (REFUSED, format!("refused: work superseded-by: {other:?} is not another bead's id; nothing was held or asked. Usage: work superseded-by <successor-id>")),
         None => return (CANNOT_TELL, "work superseded-by: missing <successor-id>".into()),
     };
@@ -2171,13 +2175,14 @@ fn usage(verb: &str, msg: &str) -> (i32, String) {
     (CANNOT_TELL, format!("work {verb}: {msg}"))
 }
 
-pub(crate) fn is_bead_id(x: &str) -> bool {
-    x.len() > 3 && x[..3].eq_ignore_ascii_case("sp-") && x[3..].chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+pub(crate) fn is_bead_id(prefix: &str, x: &str) -> bool {
+    let tail = x.split_at_checked(prefix.len()).filter(|(head, _)| head.eq_ignore_ascii_case(prefix)).and_then(|(_, rest)| rest.strip_prefix('-'));
+    !prefix.is_empty() && tail.is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'))
 }
 
-fn bead_arg(verb: &str, args: &[String], i: usize, what: &str) -> Result<String, (i32, String)> {
+fn bead_arg(prefix: &str, verb: &str, args: &[String], i: usize, what: &str) -> Result<String, (i32, String)> {
     match args.get(i) {
-        Some(id) if is_bead_id(id) => Ok(id.clone()),
+        Some(id) if is_bead_id(prefix, id) => Ok(id.clone()),
         Some(other) => Err(usage(verb, &format!("{what} must be a bead id, not {other:?}"))),
         None => Err(usage(verb, &format!("missing {what}"))),
     }
@@ -2231,13 +2236,13 @@ const POISON_LABEL: &str = "spira-poison";
 
 /// What a lane verb does, decided from its arguments alone — no I/O, so every rule below is
 /// covered without a fixture. `bound` is the client's called bead (`-` when unbound).
-pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, String)> {
+pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, String)> {
     let a = &call.args;
     let actor = call.actor.as_deref().unwrap_or("dwarf");
     let bd = |args: Vec<String>| Step::Bd { args, stdin: None };
     match verb {
         "read" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             let f = parse_flags(verb, a, 1, &[], &["--json"])?;
             Ok(vec![Step::Read { id, json: f.iter().any(|(k, _)| k == "--json") }])
         }
@@ -2281,13 +2286,13 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
                 return Err(refuse("--repo <name> is required".into()));
             };
             let exclude: Vec<String> = get(&f, "--exclude").into_iter().flat_map(|v| v.split(',')).filter(|x| !x.is_empty()).map(str::to_string).collect();
-            if let Some(bad) = exclude.iter().find(|x| !is_bead_id(x)) {
+            if let Some(bad) = exclude.iter().find(|x| !is_bead_id(prefix, x)) {
                 return Err(refuse(format!("--exclude {bad:?} is not a bead id")));
             }
             Ok(vec![Step::OpenItems { repo: repo.to_string(), exclude, json: f.iter().any(|(k, _)| k == "--json") }])
         }
         "note-on" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             match (a.get(1).map(String::as_str), a.len()) {
                 (Some("-"), 2) => match &call.stdin {
                     Some(text) => Ok(vec![Step::Bd { args: vec![s("note"), id, s("--stdin")], stdin: Some(text.clone()) }]),
@@ -2298,7 +2303,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             }
         }
         "label-add" | "label-remove" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             let Some(label) = a.get(1).filter(|_| a.len() == 2) else {
                 return Err(usage(verb, "want <bead-id> <label>"));
             };
@@ -2312,8 +2317,8 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             Ok(vec![bd(vec![s("label"), s(op), id, label.clone()])])
         }
         "dep-add" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
-            let on = bead_arg(verb, a, 1, "<depends-on-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
+            let on = bead_arg(prefix, verb, a, 1, "<depends-on-id>")?;
             let f = parse_flags(verb, a, 2, &["--type"], &[])?;
             if let Some(t) = get(&f, "--type") {
                 if !["blocks", "related", "parent-child", "discovered-from"].contains(&t) {
@@ -2325,15 +2330,15 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             Ok(vec![Step::Tool { program: "bead.sh", args: [vec![s("dep"), s("add"), id, on], flatten(&f)].concat(), stdin: None }])
         }
         "relate" => {
-            let x = bead_arg(verb, a, 0, "<bead-id>")?;
-            let y = bead_arg(verb, a, 1, "<other-bead-id>")?;
+            let x = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
+            let y = bead_arg(prefix, verb, a, 1, "<other-bead-id>")?;
             if a.len() != 2 {
                 return Err(usage(verb, "want <bead-id> <other-bead-id>"));
             }
             Ok(vec![bd(vec![s("dep"), s("relate"), x, y])])
         }
         "reopen" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             let f = parse_flags(verb, a, 1, &["--evidence"], &[])?;
             let Some(ev) = get(&f, "--evidence").filter(|e| !e.trim().is_empty()) else {
                 return Err(usage(verb, "--evidence <text> is required: a reopen with no evidence hands the next session nothing"));
@@ -2344,12 +2349,12 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             ])
         }
         "claim" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             parse_flags(verb, a, 1, &[], &[])?;
             Ok(vec![Step::Claim { bead: id }])
         }
         "close-other" => {
-            let id = bead_arg(verb, a, 0, "<bead-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
             let f = parse_flags(verb, a, 1, &["--evidence"], &[])?;
             let Some(ev) = get(&f, "--evidence").filter(|e| !e.trim().is_empty()) else {
                 return Err(usage(verb, "--evidence <text> is required"));
@@ -2357,7 +2362,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             Ok(vec![Step::Tool { program: "groomer", args: vec![s("close"), id, s("--evidence"), ev.to_string()], stdin: None }])
         }
         "close-ask" => {
-            let id = bead_arg(verb, a, 0, "<ask-id>")?;
+            let id = bead_arg(prefix, verb, a, 0, "<ask-id>")?;
             let f = parse_flags(verb, a, 1, &["--exit", "--source", "--body-file"], &[])?;
             let quote = match (get(&f, "--body-file"), &call.stdin) {
                 (Some("-"), Some(text)) if !text.trim().is_empty() => text.trim().to_string(),
@@ -2395,7 +2400,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
                 return Err(usage(verb, "--for needs --repo <name>"));
             }
             if let Some(p) = get(&f, "--parent") {
-                if !is_bead_id(p) {
+                if !is_bead_id(prefix, p) {
                     return Err(usage(verb, &format!("--parent {p:?} is not a bead id")));
                 }
             }
@@ -2427,9 +2432,9 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
                 return Err(usage(verb, &format!("--kind {kind:?} (want one of {})", MAIL_KINDS.join(", "))));
             }
             let cited = match get(&f, "--bead") {
-                Some(b) if is_bead_id(b) => Some(b.to_string()),
+                Some(b) if is_bead_id(prefix, b) => Some(b.to_string()),
                 Some(b) => return Err(usage(verb, &format!("--bead {b:?} is not a bead id"))),
-                None if is_bead_id(bound) => Some(bound.to_string()),
+                None if is_bead_id(prefix, bound) => Some(bound.to_string()),
                 None => None,
             };
             let body = match (get(&f, "--body-file"), &call.stdin) {
@@ -2457,7 +2462,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
             if let Some(c) = get(&f, "--class") {
                 args.extend([s("--class"), c.to_string()]);
             }
-            let own = cited.as_deref() == Some(bound) && is_bead_id(bound);
+            let own = cited.as_deref() == Some(bound) && is_bead_id(prefix, bound);
             // mail reads BEAD_ID only as "a dwarf is asking"; a caller bound to nothing and
             // citing nothing is still a persona asking, so it is classified too.
             let classify_as = cited.clone().unwrap_or_else(|| bound.to_string());
@@ -2489,7 +2494,7 @@ pub fn plan(verb: &str, bound: &str, call: &Call) -> Result<Vec<Step>, (i32, Str
                 return Err(usage(tool, "takes only --dry-run [--no-fetch]"));
             }
             if tool == "groom" && a.first().map(String::as_str) == Some("split-piece") {
-                split_piece_args(&a[1..])?;
+                split_piece_args(prefix, &a[1..])?;
             }
             Ok(vec![Step::Tool { program, args: a.clone(), stdin: call.stdin.clone() }])
         }
@@ -2648,9 +2653,9 @@ fn append_refusal(run: &std::path::Path, line: &str) {
 
 /// `groom split-piece <original-id> "<title>" [flags]`: the tail reaches `bd create`, so it
 /// is held to the create flags a piece needs — never `-C`/`--db` or anything else bd takes.
-fn split_piece_args(a: &[String]) -> Result<(), (i32, String)> {
+fn split_piece_args(prefix: &str, a: &[String]) -> Result<(), (i32, String)> {
     let verb = "groom split-piece";
-    bead_arg(verb, a, 0, "<original-id>")?;
+    bead_arg(prefix, verb, a, 0, "<original-id>")?;
     const VALUES: &[&str] = &["--title", "-d", "--description", "-p", "--priority", "-t", "--type", "-l", "--labels"];
     let (mut i, mut positional) = (1, 0);
     while i < a.len() {
@@ -2907,7 +2912,11 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
             return refusal;
         }
     }
-    let steps = match plan(verb, bound, &call) {
+    let prefix = match crate::cutover::row_prefix() {
+        Ok(p) => p,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
+    };
+    let steps = match plan(&prefix, verb, bound, &call) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -2978,7 +2987,7 @@ mod tests {
     /// The priority the injected filer receives when `args` are filed, and the note recorded after.
     fn filed_with(verb: &'static str, args: &[&str]) -> Result<(Option<i64>, Vec<String>), String> {
         let args: Vec<String> = args.iter().map(|x| x.to_string()).collect();
-        let rank = super::followup_rank(verb, &args)?;
+        let rank = super::followup_rank(verb, &args, || Ok("sp".into())).map_err(|(_, why)| why)?;
         let f = super::Filing { verb, priority: rank.as_ref().map(|r| r.priority), statement: rank.as_ref().and_then(|r| r.statement.as_deref()), ..filing() };
         let seen = std::cell::Cell::new(None);
         let mut notes = vec![];
@@ -3023,6 +3032,21 @@ mod tests {
             assert!(filed_with("file-followup", &args).unwrap_err().contains("needs a value"), "{args:?}");
         }
         assert!(filed_with("file-followup", &["t", "--priority", "9"]).is_err());
+    }
+
+    #[test_id(tlz7vqj)]
+    #[test]
+    fn a_blocks_statement_is_judged_by_the_configured_prefix_which_only_it_reads() {
+        let rank = |args: &[&str], prefix: Result<&str, &str>| {
+            let args: Vec<String> = args.iter().map(|x| x.to_string()).collect();
+            super::followup_rank("file-followup", &args, || prefix.map(str::to_string).map_err(str::to_string))
+        };
+        assert!(rank(&["t", "--blocks", "blocks zz-b9."], Ok("zz")).is_ok());
+        let (code, why) = rank(&["t", "--blocks", "blocks sp-b9"], Ok("zz")).unwrap_err();
+        assert!(code == super::REFUSED && why.contains("names no bead id"), "({code}) {why}");
+        let (code, why) = rank(&["t", "--blocks", "blocks zz-b9"], Err("spira.id_prefix is unreadable")).unwrap_err();
+        assert!(code == super::CANNOT_TELL && why.contains("spira.id_prefix"), "({code}) {why}");
+        assert!(rank(&["t", "--defect", "login fails"], Err("spira.id_prefix is unreadable")).is_ok());
     }
 
     #[test_id(tlxnxhu)]
@@ -3811,11 +3835,33 @@ mod tests {
     #[test]
     fn a_line_of_prose_or_a_truncated_prefix_is_not_a_bead_id() {
         for bad in ["SPIRA_BEAD_LANE_OVERRIDE=1", "bead:", "override:", "sp-", "sp", "", "sp-a b", "sp-x/y", "x-abc"] {
-            assert!(!is_bead_id(bad), "{bad:?}");
+            assert!(!is_bead_id("sp", bad), "{bad:?}");
         }
         for ok in ["sp-b411iv", "sp-b411iv.1"] {
-            assert!(is_bead_id(ok), "{ok}");
+            assert!(is_bead_id("sp", ok), "{ok}");
         }
+    }
+
+    #[test_id(t4dm530)]
+    #[test]
+    fn a_lane_verb_judges_bead_ids_by_the_configured_prefix() {
+        assert_eq!(plan("zz", "dep-add", "-", &call(&["zz-a1", "zz-b2"], "pilgrim")).unwrap(), vec![tool("bead.sh", &["dep", "add", "zz-a1", "zz-b2"])]);
+        assert!(plan("zz", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).is_err());
+        assert_eq!(plan("zz", "claim", "-", &call(&["zz-a1"], "pilgrim")).unwrap(), vec![Step::Claim { bead: s("zz-a1") }]);
+        let asked = plan("zz", "ask", "zz-q1", &call(&["--subject", "May I?", "--kind", "question", "--default", "no"], "builder")).unwrap();
+        let Step::Ask { args, classify_as, .. } = &asked[0] else { panic!("not an ask: {asked:?}") };
+        assert!(args.windows(2).any(|w| w == ["--bead", "zz-q1"]), "{args:?}");
+        assert_eq!(classify_as, "zz-q1");
+        assert_eq!(asked[1], Step::AskHold { bead: s("zz-q1"), question: s("May I?") });
+    }
+
+    #[test_id(tsay6eg)]
+    #[test]
+    fn an_empty_prefix_matches_nothing_and_the_prefix_ignores_case() {
+        for bad in ["sp-a1", "-a1"] {
+            assert!(!is_bead_id("", bad), "{bad:?}");
+        }
+        assert!(is_bead_id("ZZ", "zz-a.1"));
     }
 
     /// mail's lint: a body line naming a bead must say, in at least four other words, what the work is.
@@ -3954,7 +4000,7 @@ mod tests {
     #[test]
     fn a_flag_is_never_taken_as_a_successor() {
         for bad in ["--help", "-h", "--", ""] {
-            assert!(!is_bead_id(bad), "{bad:?}");
+            assert!(!is_bead_id("sp", bad), "{bad:?}");
         }
     }
 
@@ -4412,7 +4458,7 @@ mod tests {
         }
         assert_eq!(gate("mender", &v(&["delete", "s", "--actor", "mender"])).unwrap_err().0, REFUSED, "an operation the table does not name is refused");
         assert_eq!(
-            plan("mender", "-", &call(&["outcome", "s", "return", "--checks", "x"], "mender")).unwrap(),
+            plan("sp", "mender", "-", &call(&["outcome", "s", "return", "--checks", "x"], "mender")).unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
         );
     }
@@ -4441,30 +4487,30 @@ mod tests {
         let mut c = call(&["a defect", "--for", "builder", "--repo", "spira", "--body-file", "-"], "pilgrim");
         c.stdin = Some("body".into());
         assert_eq!(
-            plan("file", "-", &c).unwrap(),
+            plan("sp", "file", "-", &c).unwrap(),
             vec![
                 Step::Tool { program: "bead.sh", args: v(&["file", "a defect", "--for", "builder", "--repo", "spira", "--body-file", "-"]), stdin: Some("body".into()) },
                 Step::CreateRow { repo: s("spira") },
             ]
         );
-        assert!(plan("file", "-", &call(&["a defect", "--for", "builder"], "pilgrim")).is_err(), "--for needs --repo");
+        assert!(plan("sp", "file", "-", &call(&["a defect", "--for", "builder"], "pilgrim")).is_err(), "--for needs --repo");
     }
 
     #[test_id(tgugcxd)]
     #[test]
     fn the_pilgrims_dep_add_links_a_blocks_edge_through_bead_sh() {
-        assert_eq!(plan("dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).unwrap(), vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]);
-        assert!(plan("dep-add", "-", &call(&["sp-a1"], "pilgrim")).is_err(), "a second bead is required");
+        assert_eq!(plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).unwrap(), vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]);
+        assert!(plan("sp", "dep-add", "-", &call(&["sp-a1"], "pilgrim")).is_err(), "a second bead is required");
     }
 
     #[test_id(t0b5x6c)]
     #[test]
     fn the_pilgrims_close_other_closes_through_the_groomer_with_its_evidence() {
         assert_eq!(
-            plan("close-other", "-", &call(&["sp-b2", "--evidence", "walked"], "pilgrim")).unwrap(),
+            plan("sp", "close-other", "-", &call(&["sp-b2", "--evidence", "walked"], "pilgrim")).unwrap(),
             vec![tool("groomer", &["close", "sp-b2", "--evidence", "walked"])]
         );
-        assert!(plan("close-other", "-", &call(&["sp-b2"], "pilgrim")).is_err(), "evidence is required");
+        assert!(plan("sp", "close-other", "-", &call(&["sp-b2"], "pilgrim")).is_err(), "evidence is required");
     }
 
     #[test_id(t06fgcc)]
@@ -4489,8 +4535,8 @@ mod tests {
         assert_eq!(gate_in("claim", &args, || false).unwrap_err().0, REFUSED, "claim on a production store");
         assert!(gate_in("claim", &args, || true).is_ok());
         assert_eq!(gate_in("claim", &v(&["sp-a1", "--actor", "builder"]), || true).unwrap_err().0, REFUSED, "a persona's own claim comes from the dispatcher");
-        assert_eq!(plan("claim", "-", &call(&["sp-a1"], "pilgrim")).unwrap(), vec![Step::Claim { bead: s("sp-a1") }]);
-        assert!(plan("claim", "-", &call(&[], "pilgrim")).is_err(), "a bead is required");
+        assert_eq!(plan("sp", "claim", "-", &call(&["sp-a1"], "pilgrim")).unwrap(), vec![Step::Claim { bead: s("sp-a1") }]);
+        assert!(plan("sp", "claim", "-", &call(&[], "pilgrim")).is_err(), "a bead is required");
         assert!(!exec_verb("claim") && brokers_tool("claim"));
     }
 
@@ -4529,7 +4575,7 @@ mod tests {
     #[test_id(t5zv3nl)]
     #[test]
     fn hel_is_a_read_only_dry_run_for_ops_alone() {
-        let ok = |xs: &[&str], who: &str| plan("hel", "-", &call(xs, who));
+        let ok = |xs: &[&str], who: &str| plan("sp", "hel", "-", &call(xs, who));
         assert_eq!(ok(&["--dry-run"], "ops").unwrap(), vec![tool("hel", &["--dry-run"])]);
         assert!(ok(&["--dry-run", "--no-fetch"], "ops").is_ok());
         for bad in [&["--all"][..], &[][..], &["sp-x1"][..], &["--dry-run", "--all"][..], &["reap-stale"][..]] {
@@ -4566,10 +4612,10 @@ mod tests {
     #[test_id(t8s63l8)]
     #[test]
     fn read_shows_another_bead() {
-        assert_eq!(plan("read", "sp-me", &call(&["sp-x1", "--json"], "spike")).unwrap(), vec![Step::Read { id: s("sp-x1"), json: true }]);
-        assert_eq!(plan("read", "sp-me", &call(&["sp-x1"], "spike")).unwrap(), vec![Step::Read { id: s("sp-x1"), json: false }]);
-        assert!(plan("read", "sp-me", &call(&["not-an-id"], "spike")).is_err());
-        assert!(plan("read", "sp-me", &call(&["sp-x1", "-C", "elsewhere"], "spike")).is_err());
+        assert_eq!(plan("sp", "read", "sp-me", &call(&["sp-x1", "--json"], "spike")).unwrap(), vec![Step::Read { id: s("sp-x1"), json: true }]);
+        assert_eq!(plan("sp", "read", "sp-me", &call(&["sp-x1"], "spike")).unwrap(), vec![Step::Read { id: s("sp-x1"), json: false }]);
+        assert!(plan("sp", "read", "sp-me", &call(&["not-an-id"], "spike")).is_err());
+        assert!(plan("sp", "read", "sp-me", &call(&["sp-x1", "-C", "elsewhere"], "spike")).is_err());
     }
 
     #[test_id(tbaq31l)]
@@ -4584,18 +4630,18 @@ mod tests {
     #[test]
     fn list_filters_by_lifecycle_state_and_content() {
         assert_eq!(
-            plan("list", "-", &call(&["--state", "ready,rework", "--label", "plan", "--json"], "warden")).unwrap(),
+            plan("sp", "list", "-", &call(&["--state", "ready,rework", "--label", "plan", "--json"], "warden")).unwrap(),
             vec![Step::LcList { states: v(&["READY", "REWORK"]), all: false, filters: v(&["--label", "plan"]), json: true, full: false, limit: None }]
         );
-        assert!(plan("list", "-", &call(&["--db", "x"], "warden")).is_err());
-        assert!(plan("list", "-", &call(&["--state", "closed"], "warden")).is_err(), "a bd status word is not a lifecycle state");
-        assert!(plan("list", "-", &call(&["--limit", "many"], "warden")).is_err());
+        assert!(plan("sp", "list", "-", &call(&["--db", "x"], "warden")).is_err());
+        assert!(plan("sp", "list", "-", &call(&["--state", "closed"], "warden")).is_err(), "a bd status word is not a lifecycle state");
+        assert!(plan("sp", "list", "-", &call(&["--limit", "many"], "warden")).is_err());
     }
 
     #[test_id(tq54smt)]
     #[test]
     fn list_json_projects_unless_full() {
-        let Ok(Step::LcList { full, .. }) = plan("list", "-", &call(&["--json", "--full"], "groomer")).map(|mut p| p.remove(0)) else { panic!("not a list") };
+        let Ok(Step::LcList { full, .. }) = plan("sp", "list", "-", &call(&["--json", "--full"], "groomer")).map(|mut p| p.remove(0)) else { panic!("not a list") };
         assert!(full);
         let row = serde_json::json!({"id": "sp-a", "title": "t", "description": "d".repeat(5000), "notes": "n", "labels": ["x"], "lifecycle_state": "READY", "lifecycle_holds": []});
         let p = project_row(&row);
@@ -4610,7 +4656,7 @@ mod tests {
     #[test_id(t9brk7a)]
     #[test]
     fn list_refuses_bds_status_and_names_the_lifecycle_flag() {
-        let e = plan("list", "-", &call(&["--status", "open"], "warden")).unwrap_err();
+        let e = plan("sp", "list", "-", &call(&["--status", "open"], "warden")).unwrap_err();
         assert!(e.1.contains("--state"), "{}", e.1);
     }
 
@@ -4802,31 +4848,31 @@ mod tests {
     #[test_id(tvxk8ky)]
     #[test]
     fn search_needs_a_query() {
-        assert_eq!(plan("search", "-", &call(&["merge queue"], "groomer")).unwrap(), vec![Step::Search { query: s("merge queue"), limit: None, json: false }]);
+        assert_eq!(plan("sp", "search", "-", &call(&["merge queue"], "groomer")).unwrap(), vec![Step::Search { query: s("merge queue"), limit: None, json: false }]);
         assert_eq!(
-            plan("search", "-", &call(&["merge queue", "--limit", "5", "--json"], "groomer")).unwrap(),
+            plan("sp", "search", "-", &call(&["merge queue", "--limit", "5", "--json"], "groomer")).unwrap(),
             vec![Step::Search { query: s("merge queue"), limit: Some(s("5")), json: true }]
         );
-        assert!(plan("search", "-", &call(&["--status", "open"], "groomer")).is_err());
+        assert!(plan("sp", "search", "-", &call(&["--status", "open"], "groomer")).is_err());
     }
 
     #[test_id(t6d91g4)]
     #[test]
     fn open_items_names_its_repo_and_refuses_without_one_with_the_usage_line() {
         assert_eq!(
-            plan("open-items", "-", &call(&["--repo", "spira", "--exclude", "sp-a"], "skuld")).unwrap(),
+            plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "sp-a"], "skuld")).unwrap(),
             vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a"]), json: false }]
         );
         assert_eq!(
-            plan("open-items", "-", &call(&["--json", "--exclude", "sp-a1,sp-b2", "--repo", "spira"], "skuld")).unwrap(),
+            plan("sp", "open-items", "-", &call(&["--json", "--exclude", "sp-a1,sp-b2", "--repo", "spira"], "skuld")).unwrap(),
             vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a1", "sp-b2"]), json: true }]
         );
         for args in [&[][..], &["--exclude", "sp-a"], &["--repo", ""], &["--repo", "--json"]] {
-            let (code, out) = plan("open-items", "-", &call(args, "skuld")).unwrap_err();
+            let (code, out) = plan("sp", "open-items", "-", &call(args, "skuld")).unwrap_err();
             assert_eq!(code, CANNOT_TELL, "{args:?}");
             assert!(out.contains("work open-items --repo <name> [--exclude <id,…>] [--json]"), "{args:?}: {out}");
         }
-        assert!(plan("open-items", "-", &call(&["--repo", "spira", "--exclude", "nope"], "skuld")).is_err());
+        assert!(plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "nope"], "skuld")).is_err());
     }
 
     // ---- writes ----
@@ -4834,53 +4880,53 @@ mod tests {
     #[test_id(tysrdp8)]
     #[test]
     fn note_on_takes_text_or_stdin() {
-        assert_eq!(plan("note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(), vec![Step::Bd { args: v(&["note", "sp-x1", "hi"]), stdin: None }]);
+        assert_eq!(plan("sp", "note-on", "-", &call(&["sp-x1", "hi"], "czar")).unwrap(), vec![Step::Bd { args: v(&["note", "sp-x1", "hi"]), stdin: None }]);
         let c = split_reserved(&v(&["sp-x1", "-", "--stdin", "long `prose`", "--actor", "czar"]));
-        assert_eq!(plan("note-on", "-", &c).unwrap(), vec![Step::Bd { args: v(&["note", "sp-x1", "--stdin"]), stdin: Some("long `prose`".into()) }]);
-        assert!(plan("note-on", "-", &call(&["sp-x1", "-"], "czar")).is_err(), "- with nothing on stdin");
-        assert!(plan("note-on", "-", &call(&["sp-x1"], "czar")).is_err());
+        assert_eq!(plan("sp", "note-on", "-", &c).unwrap(), vec![Step::Bd { args: v(&["note", "sp-x1", "--stdin"]), stdin: Some("long `prose`".into()) }]);
+        assert!(plan("sp", "note-on", "-", &call(&["sp-x1", "-"], "czar")).is_err(), "- with nothing on stdin");
+        assert!(plan("sp", "note-on", "-", &call(&["sp-x1"], "czar")).is_err());
     }
 
     #[test_id(tq950mj)]
     #[test]
     fn labels_are_one_label_and_never_poison() {
-        assert_eq!(plan("label-add", "-", &call(&["sp-x1", "overseer"], "groomer")).unwrap(), vec![Step::Bd { args: v(&["label", "add", "sp-x1", "overseer"]), stdin: None }]);
+        assert_eq!(plan("sp", "label-add", "-", &call(&["sp-x1", "overseer"], "groomer")).unwrap(), vec![Step::Bd { args: v(&["label", "add", "sp-x1", "overseer"]), stdin: None }]);
         assert_eq!(
-            plan("label-remove", "-", &call(&["sp-x1", "lane:foo"], "groomer")).unwrap(),
+            plan("sp", "label-remove", "-", &call(&["sp-x1", "lane:foo"], "groomer")).unwrap(),
             vec![Step::Bd { args: v(&["label", "remove", "sp-x1", "lane:foo"]), stdin: None }]
         );
-        assert!(plan("label-add", "-", &call(&["sp-x1", "a,b"], "groomer")).is_err());
-        assert_eq!(plan("label-remove", "-", &call(&["sp-x1", POISON_LABEL], "groomer")).unwrap_err().0, REFUSED);
+        assert!(plan("sp", "label-add", "-", &call(&["sp-x1", "a,b"], "groomer")).is_err());
+        assert_eq!(plan("sp", "label-remove", "-", &call(&["sp-x1", POISON_LABEL], "groomer")).unwrap_err().0, REFUSED);
     }
 
     #[test_id(tbp8xhr)]
     #[test]
     fn dep_add_goes_through_bead_sh_and_checks_the_type() {
-        assert_eq!(plan("dep-add", "-", &call(&["sp-a1", "sp-b2"], "ops")).unwrap(), vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]);
-        assert!(plan("dep-add", "-", &call(&["sp-a1", "sp-b2", "--type", "weird"], "ops")).is_err());
-        assert!(plan("dep-add", "-", &call(&["sp-a1"], "ops")).is_err());
+        assert_eq!(plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "ops")).unwrap(), vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]);
+        assert!(plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2", "--type", "weird"], "ops")).is_err());
+        assert!(plan("sp", "dep-add", "-", &call(&["sp-a1"], "ops")).is_err());
     }
 
     #[test_id(tz7vej0)]
     #[test]
     fn relate_is_a_relates_edge() {
-        assert_eq!(plan("relate", "-", &call(&["sp-a1", "sp-b2"], "archivist")).unwrap(), vec![Step::Bd { args: v(&["dep", "relate", "sp-a1", "sp-b2"]), stdin: None }]);
+        assert_eq!(plan("sp", "relate", "-", &call(&["sp-a1", "sp-b2"], "archivist")).unwrap(), vec![Step::Bd { args: v(&["dep", "relate", "sp-a1", "sp-b2"]), stdin: None }]);
     }
 
     #[test_id(tyxocpp)]
     #[test]
     fn reopen_and_close_other_need_evidence() {
-        assert!(plan("reopen", "-", &call(&["sp-a1"], "czar")).is_err());
+        assert!(plan("sp", "reopen", "-", &call(&["sp-a1"], "czar")).is_err());
         assert_eq!(
-            plan("reopen", "-", &call(&["sp-a1", "--evidence", "red on main"], "czar")).unwrap(),
+            plan("sp", "reopen", "-", &call(&["sp-a1", "--evidence", "red on main"], "czar")).unwrap(),
             vec![
                 Step::Tool { program: "spira-lc", args: v(&["reopen", "sp-a1", "operator-reopen", "czar"]), stdin: None },
                 Step::Bd { args: v(&["note", "sp-a1", "--stdin"]), stdin: Some("reopened by czar: red on main".into()) },
             ]
         );
-        assert!(plan("close-other", "-", &call(&["sp-a1"], "czar")).is_err());
+        assert!(plan("sp", "close-other", "-", &call(&["sp-a1"], "czar")).is_err());
         assert_eq!(
-            plan("close-other", "-", &call(&["sp-a1", "--evidence", "duplicate of sp-b2"], "czar")).unwrap(),
+            plan("sp", "close-other", "-", &call(&["sp-a1", "--evidence", "duplicate of sp-b2"], "czar")).unwrap(),
             vec![tool("groomer", &["close", "sp-a1", "--evidence", "duplicate of sp-b2"])]
         );
     }
@@ -4892,20 +4938,20 @@ mod tests {
         let mut ok = ok;
         ok.stdin = Some("delete them\n".into());
         assert_eq!(
-            plan("close-ask", "-", &ok).unwrap(),
+            plan("sp", "close-ask", "-", &ok).unwrap(),
             vec![tool("spira-lc", &["close-ask", "sp-ask1", "--exit", "answered", "--quote", "delete them", "--actor", "archivist", "--channel", "transcript", "--message-id", "t41"])]
         );
         let mut no_source = call(&["sp-ask1", "--exit", "answered", "--body-file", "-"], "archivist");
         no_source.stdin = Some("yes".into());
-        assert!(plan("close-ask", "-", &no_source).is_err());
-        assert!(plan("close-ask", "-", &call(&["sp-ask1", "--exit", "answered", "--source", "t1", "--body-file", "-"], "archivist")).is_err());
+        assert!(plan("sp", "close-ask", "-", &no_source).is_err());
+        assert!(plan("sp", "close-ask", "-", &call(&["sp-ask1", "--exit", "answered", "--source", "t1", "--body-file", "-"], "archivist")).is_err());
         let mut dflt = call(&["sp-ask1", "--exit", "default", "--body-file", "-"], "archivist");
         dflt.stdin = Some("x".into());
-        assert!(plan("close-ask", "-", &dflt).is_err());
+        assert!(plan("sp", "close-ask", "-", &dflt).is_err());
         let mut gone = call(&["sp-ask1", "--exit", "withdrawn", "--body-file", "-"], "archivist");
         gone.stdin = Some("decided by law-x".into());
         assert_eq!(
-            plan("close-ask", "-", &gone).unwrap(),
+            plan("sp", "close-ask", "-", &gone).unwrap(),
             vec![tool("spira-lc", &["close-ask", "sp-ask1", "--exit", "withdrawn", "--quote", "decided by law-x", "--actor", "archivist"])]
         );
     }
@@ -4915,13 +4961,13 @@ mod tests {
     fn file_for_a_persona_also_creates_the_lifecycle_row() {
         let c = split_reserved(&v(&["a title", "--for", "builder", "--repo", "spira", "--body-file", "-", "--stdin", "body", "--actor", "warden"]));
         assert_eq!(
-            plan("file", "-", &c).unwrap(),
+            plan("sp", "file", "-", &c).unwrap(),
             vec![
                 Step::Tool { program: "bead.sh", args: v(&["file", "a title", "--for", "builder", "--repo", "spira", "--body-file", "-"]), stdin: Some("body".into()) },
                 Step::CreateRow { repo: "spira".into() }
             ]
         );
-        let rec = plan("file", "-", &call(&["a finding", "--kind", "insight", "--repo", "spira"], "archivist")).unwrap();
+        let rec = plan("sp", "file", "-", &call(&["a finding", "--kind", "insight", "--repo", "spira"], "archivist")).unwrap();
         assert_eq!(rec.len(), 1, "a record is no work: no lifecycle row");
     }
 
@@ -4945,17 +4991,17 @@ mod tests {
     #[test_id(t9ya7lu)]
     #[test]
     fn file_refuses_a_bad_shape() {
-        assert!(plan("file", "-", &call(&["t"], "ops")).is_err(), "neither --for nor --kind");
-        assert!(plan("file", "-", &call(&["t", "--for", "builder", "--kind", "insight", "--repo", "r"], "ops")).is_err());
-        assert!(plan("file", "-", &call(&["t", "--for", "builder"], "ops")).is_err(), "no repo");
-        assert!(plan("file", "-", &call(&["t", "--for", "builder", "--repo", "r", "--body-file", system_paths::ETC_PASSWD], "ops")).is_err());
-        assert!(plan("file", "-", &call(&["t", "--for", "builder", "--repo", "r", "-l", "x"], "ops")).is_err());
+        assert!(plan("sp", "file", "-", &call(&["t"], "ops")).is_err(), "neither --for nor --kind");
+        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder", "--kind", "insight", "--repo", "r"], "ops")).is_err());
+        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder"], "ops")).is_err(), "no repo");
+        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder", "--repo", "r", "--body-file", system_paths::ETC_PASSWD], "ops")).is_err());
+        assert!(plan("sp", "file", "-", &call(&["t", "--for", "builder", "--repo", "r", "-l", "x"], "ops")).is_err());
     }
 
     #[test_id(tkq5m9f)]
     #[test]
     fn a_dry_run_ask_forwards_the_flag_and_places_no_hold() {
-        let p = plan("ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--dry-run"], "builder")).unwrap();
+        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--dry-run"], "builder")).unwrap();
         assert_eq!(p.len(), 1, "no AskHold: {p:?}");
         let Step::Ask { args, .. } = &p[0] else { panic!() };
         assert!(args.contains(&s("--dry-run")), "{args:?}");
@@ -4964,13 +5010,13 @@ mod tests {
     #[test_id(tym9jwa)]
     #[test]
     fn a_concierge_ask_takes_no_class_and_holds_the_bound_bead() {
-        let p = plan("ask", "sp-me1", &call(&["--subject", "May I submit?", "--kind", "question", "--default", "d", "--to", "concierge"], "builder")).unwrap();
+        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I submit?", "--kind", "question", "--default", "d", "--to", "concierge"], "builder")).unwrap();
         let Step::Ask { args, .. } = &p[0] else { panic!("{p:?}") };
         assert_eq!(args[..2], v(&["send", "concierge"])[..], "{args:?}");
         assert!(!args.contains(&s("--class")) && !args.contains(&s("--to")), "{args:?}");
         assert_eq!(p[1..], [Step::AskHold { bead: s("sp-me1"), question: s("May I submit?") }]);
-        let named = plan("ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d", "--to", "operator"], "builder")).unwrap();
-        let unnamed = plan("ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d"], "builder")).unwrap();
+        let named = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d", "--to", "operator"], "builder")).unwrap();
+        let unnamed = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "d"], "builder")).unwrap();
         assert_eq!(named, unnamed);
     }
 
@@ -4979,7 +5025,7 @@ mod tests {
     fn a_concierge_ask_with_a_class_or_an_unknown_recipient_is_refused() {
         let ask = |extra: &[&str]| {
             let args = [&["--subject", "May I?", "--kind", "question", "--default", "d"][..], extra].concat();
-            plan("ask", "sp-me1", &call(&args, "builder")).unwrap_err().1
+            plan("sp", "ask", "sp-me1", &call(&args, "builder")).unwrap_err().1
         };
         let classed = ask(&["--to", "concierge", "--class", "policy"]);
         assert!(classed.contains("--class is the operator's; a Concierge question has no class"), "{classed}");
@@ -4991,10 +5037,10 @@ mod tests {
     #[test]
     fn an_ask_whose_question_is_a_flag_name_is_refused_with_the_usage() {
         for subject in ["--default", "", "  "] {
-            let e = plan("ask", "sp-me1", &call(&["--subject", subject, "--kind", "question", "--default", "x"], "mender")).unwrap_err();
+            let e = plan("sp", "ask", "sp-me1", &call(&["--subject", subject, "--kind", "question", "--default", "x"], "mender")).unwrap_err();
             assert!(e.1.contains("usage: work ask --subject"), "{e:?}");
         }
-        assert!(plan("ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "x"], "mender")).is_ok());
+        assert!(plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "x"], "mender")).is_ok());
     }
 
     #[test_id(tmrko1u)]
@@ -5009,15 +5055,15 @@ mod tests {
     #[test_id(tucck2n)]
     #[test]
     fn ask_builds_the_mail_with_the_persona_as_sender() {
-        let p = plan("ask", "sp-me1", &call(&["--subject", "Close sp-a1?", "--kind", "question", "--default", "yes"], "groomer")).unwrap();
+        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "Close sp-a1?", "--kind", "question", "--default", "yes"], "groomer")).unwrap();
         let Step::Ask { args, stdin, classify_as } = &p[0] else { panic!() };
         assert_eq!(args[..4], v(&["send", "operator", "--from", "Groomer <groomer@spira>"])[..]);
         assert!(args.ends_with(&v(&["--bead", "sp-me1"])), "cites the bound bead by default: {args:?}");
         assert!(stdin.contains("## Question\nClose sp-a1?") && stdin.contains("## Default\nyes"));
         assert_eq!(classify_as, "sp-me1");
-        assert!(plan("ask", "-", &call(&["--subject", "q", "--kind", "question"], "ops")).is_err(), "no default");
-        assert!(plan("ask", "-", &call(&["--subject", "q", "--kind", "bogus", "--default", "d"], "ops")).is_err());
-        assert!(plan("ask", "-", &call(&["--subject", "q", "--kind", "fyi", "--default", "d", "--from", "Ryan"], "ops")).is_err(), "the sender is the broker's");
+        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "question"], "ops")).is_err(), "no default");
+        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "bogus", "--default", "d"], "ops")).is_err());
+        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "fyi", "--default", "d", "--from", "Ryan"], "ops")).is_err(), "the sender is the broker's");
         assert_eq!(display_name("batcher"), "Judge");
     }
 
@@ -5027,19 +5073,19 @@ mod tests {
     #[test_id(t9gxrmw)]
     #[test]
     fn a_bound_question_holds_the_bound_bead_after_the_mail() {
-        let p = plan("ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "no"], "builder")).unwrap();
+        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "May I?", "--kind", "question", "--default", "no"], "builder")).unwrap();
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(matches!(&p[0], Step::Ask { .. }), "the question is delivered first: {p:?}");
         assert_eq!(p[1], Step::AskHold { bead: s("sp-me1"), question: s("May I?") });
-        let p = plan("ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--bead", "sp-me1"], "builder")).unwrap();
+        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--bead", "sp-me1"], "builder")).unwrap();
         assert_eq!(p.last(), Some(&Step::AskHold { bead: s("sp-me1"), question: s("q") }), "citing its own bead explicitly");
         // No hold for a question about another bead (the groomer's "Close <id>?"), for an
         // fyi, nor for an unbound caller (nothing of its own to wait on).
-        let other = plan("ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--bead", "sp-other"], "groomer")).unwrap();
+        let other = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--bead", "sp-other"], "groomer")).unwrap();
         assert!(!other.iter().any(|x| matches!(x, Step::AskHold { .. })), "{other:?}");
-        let fyi = plan("ask", "sp-me1", &call(&["--subject", "q", "--kind", "note", "--default", "d"], "builder")).unwrap();
+        let fyi = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "note", "--default", "d"], "builder")).unwrap();
         assert!(!fyi.iter().any(|x| matches!(x, Step::AskHold { .. })), "{fyi:?}");
-        let unbound = plan("ask", "-", &call(&["--subject", "q", "--kind", "question", "--default", "d"], "archivist")).unwrap();
+        let unbound = plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "question", "--default", "d"], "archivist")).unwrap();
         assert!(!unbound.iter().any(|x| matches!(x, Step::AskHold { .. })), "{unbound:?}");
     }
 
@@ -5052,7 +5098,7 @@ mod tests {
     fn every_ask_is_sent_for_classification() {
         let classify = |bound: &str, extra: &[&str]| {
             let args = [&["--subject", "q", "--kind", "question", "--default", "d"][..], extra].concat();
-            match &plan("ask", bound, &call(&args, "builder")).unwrap()[0] {
+            match &plan("sp", "ask", bound, &call(&args, "builder")).unwrap()[0] {
                 Step::Ask { classify_as, .. } => classify_as.clone(),
                 other => panic!("{other:?}"),
             }
@@ -5061,7 +5107,7 @@ mod tests {
         assert_eq!(classify("sp-me1", &["--bead", "sp-other"]), "sp-other");
         assert_eq!(classify("-", &[]), "-", "an unbound caller is a persona asking too");
         // and --class rides through for mail to judge, never decided here
-        let p = plan("ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--class", "policy"], "builder")).unwrap();
+        let p = plan("sp", "ask", "sp-me1", &call(&["--subject", "q", "--kind", "question", "--default", "d", "--class", "policy"], "builder")).unwrap();
         let Step::Ask { args, .. } = &p[0] else { panic!() };
         assert!(args.windows(2).any(|w| w == v(&["--class", "policy"])), "{args:?}");
     }
@@ -5077,7 +5123,7 @@ mod tests {
             .collect();
         on_disk.sort();
         assert_eq!(on_disk, MAIL_KINDS);
-        assert!(plan("ask", "-", &call(&["--subject", "q", "--kind", "fyi", "--default", "d"], "ops")).is_err(), "fyi has no template");
+        assert!(plan("sp", "ask", "-", &call(&["--subject", "q", "--kind", "fyi", "--default", "d"], "ops")).is_err(), "fyi has no template");
     }
 
     // ---- tools ----
@@ -5086,11 +5132,11 @@ mod tests {
     #[test]
     fn tools_forward_their_subcommand_and_stdin() {
         let c = split_reserved(&v(&["file", "a finding", "-", "--stdin", "payload", "--actor", "ops"]));
-        assert_eq!(plan("incident", "-", &c).unwrap(), vec![Step::Tool { program: "incident.sh", args: v(&["file", "a finding", "-"]), stdin: Some("payload".into()) }]);
-        assert_eq!(plan("groom", "-", &call(&["sweep"], "groomer")).unwrap(), vec![tool("groomer", &["sweep"])]);
-        assert_eq!(plan("queue", "-", &call(&["eject", "sp-a1", "--red"], "czar")).unwrap(), vec![tool("queue", &["eject", "sp-a1", "--red"])]);
-        assert_eq!(plan("strand", "-", &call(&["detect-livelocked"], "groomer")).unwrap(), vec![tool("strand", &["detect-livelocked"])]);
-        assert_eq!(plan("sop", "-", &call(&["show", "x"], "ops")).unwrap(), vec![tool("sop", &["show", "x"])]);
+        assert_eq!(plan("sp", "incident", "-", &c).unwrap(), vec![Step::Tool { program: "incident.sh", args: v(&["file", "a finding", "-"]), stdin: Some("payload".into()) }]);
+        assert_eq!(plan("sp", "groom", "-", &call(&["sweep"], "groomer")).unwrap(), vec![tool("groomer", &["sweep"])]);
+        assert_eq!(plan("sp", "queue", "-", &call(&["eject", "sp-a1", "--red"], "czar")).unwrap(), vec![tool("queue", &["eject", "sp-a1", "--red"])]);
+        assert_eq!(plan("sp", "strand", "-", &call(&["detect-livelocked"], "groomer")).unwrap(), vec![tool("strand", &["detect-livelocked"])]);
+        assert_eq!(plan("sp", "sop", "-", &call(&["show", "x"], "ops")).unwrap(), vec![tool("sop", &["show", "x"])]);
     }
 
     #[test_id(tob6541)]
@@ -5099,7 +5145,7 @@ mod tests {
         assert!(permitted(&op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])), Some("ops"), false).is_ok());
         assert!(permitted("incident collapse", Some("builder"), false).is_err());
         assert_eq!(
-            plan("incident", "-", &call(&["collapse", "sp-a1", "--of", "sp-b2"], "ops")).unwrap(),
+            plan("sp", "incident", "-", &call(&["collapse", "sp-a1", "--of", "sp-b2"], "ops")).unwrap(),
             vec![Step::Tool { program: "incident.sh", args: v(&["collapse", "sp-a1", "--of", "sp-b2"]), stdin: None }]
         );
     }
@@ -5120,16 +5166,16 @@ mod tests {
     #[test_id(tyn5jnu)]
     #[test]
     fn census_takes_only_its_one_flag() {
-        assert_eq!(plan("census", "-", &call(&["--with-suppressed"], "mimir")).unwrap(), vec![tool("census", &["--with-suppressed"])]);
-        assert!(plan("census", "-", &call(&["run-events"], "mimir")).is_err());
+        assert_eq!(plan("sp", "census", "-", &call(&["--with-suppressed"], "mimir")).unwrap(), vec![tool("census", &["--with-suppressed"])]);
+        assert!(plan("sp", "census", "-", &call(&["run-events"], "mimir")).is_err());
     }
 
     #[test_id(t0d0nx4)]
     #[test]
     fn split_piece_never_reaches_bd_with_a_foreign_flag() {
-        assert!(plan("groom", "-", &call(&["split-piece", "sp-a1", "piece one", "-p", "2", "-t", "task"], "groomer")).is_ok());
-        assert!(plan("groom", "-", &call(&["split-piece", "sp-a1", "piece", "-C", "other/db"], "groomer")).is_err());
-        assert!(plan("groom", "-", &call(&["split-piece", "sp-a1", "a", "b"], "groomer")).is_err());
-        assert!(plan("groom", "-", &call(&["split-piece", "nope"], "groomer")).is_err());
+        assert!(plan("sp", "groom", "-", &call(&["split-piece", "sp-a1", "piece one", "-p", "2", "-t", "task"], "groomer")).is_ok());
+        assert!(plan("sp", "groom", "-", &call(&["split-piece", "sp-a1", "piece", "-C", "other/db"], "groomer")).is_err());
+        assert!(plan("sp", "groom", "-", &call(&["split-piece", "sp-a1", "a", "b"], "groomer")).is_err());
+        assert!(plan("sp", "groom", "-", &call(&["split-piece", "nope"], "groomer")).is_err());
     }
 }
