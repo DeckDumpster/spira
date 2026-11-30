@@ -1133,13 +1133,13 @@ fn publish_readiness(st: &Store, entries: &[verdicts::Entry], only: Option<&BTre
     if let Some(only) = only {
         lc.retain(|id, _| only.contains(id));
     }
-    let ids: Vec<String> = lc.keys().cloned().collect();
-    let bd = rank::index_rows(st.items_by_ids(&ids)?);
+    let mut live: Vec<String> = lc.keys().cloned().collect();
+    // The held view keys an answer by its argv: ids in map order would never ask it twice alike.
+    live.sort();
+    let bd = rank::index_rows(st.items_by_ids(&live)?);
     let blockers: Vec<String> = rank::all_blockers(&bd.values().cloned().collect::<Vec<_>>()).into_iter().filter(|b| !lc.contains_key(b)).collect();
-    let live: Vec<String> = lc.keys().cloned().collect();
     lc.extend(st.lifecycle_of(&blockers)?);
-    let mut records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
-    records.sort_by(|a, b| a.bead_id.cmp(&b.bead_id));
+    let records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
     let body = readiness::payload(&records, &lc, &bd, entries, &verdicts::stamp(ready::now_epoch()), Some(&watermark));
     st.lc_publish_readiness(&body)
 }
