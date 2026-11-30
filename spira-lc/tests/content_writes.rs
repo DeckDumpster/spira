@@ -1859,3 +1859,69 @@ fn a_second_filing_of_a_waiting_outcome_is_folded_into_the_first_and_leaves_no_n
     let waiting = waiting_now();
     assert!(waiting.contains(&f4) && half.iter().all(|(_, followup, _)| !waiting.contains(followup)), "{waiting:?}");
 }
+
+const LONG_BODY_BYTES: usize = 17_000;
+
+/// A body of exactly [`LONG_BODY_BYTES`] bytes ending `Depends: none`, with the characters a SQL
+/// literal must escape.
+fn long_body(mark: &str) -> String {
+    const END: &str = "\nDepends: none";
+    let mut body = format!("## Outcome\n{mark}\n");
+    for n in 0.. {
+        let line = format!("line {n}: it's a \\ \"quoted\" – value; %s\n");
+        if body.len() + line.len() + END.len() > LONG_BODY_BYTES {
+            break;
+        }
+        body.push_str(&line);
+    }
+    body.push_str(&"x".repeat(LONG_BODY_BYTES - body.len() - END.len()));
+    body.push_str(END);
+    body
+}
+
+fn long_draft(body: &str) -> String {
+    format!("### Draft: T\n\n{body}\n\nOpen: x; default: y")
+}
+
+/// Writes `text` as a note and requires the request to read back as exactly `held`, from which
+/// `body` files as draft `T`.
+fn note_reads_back(lc: &Lc, request: &str, text: &str, held: &str, body: &str) {
+    let (rc, out) = lc.settled(&["content", "note", request, "--stdin"], Some(text));
+    assert_eq!(rc, 0, "{out}");
+    let row = bead::parse_show_row(&lc.shows(request)).expect("content show --json is a row");
+    assert!(row.notes == held, "the notes came back as {} bytes, wrote {}: {:?}", row.notes.len(), held.len(), row.notes.lines().zip(held.lines()).find(|(a, b)| a != b));
+    assert_eq!(bead::skuld_drafted("T", body, "scribe-request", request, &row.labels, &row.notes), Ok(()));
+}
+
+fn skuld_request(lc: &Lc) -> String {
+    let (rc, out) = lc.settled(&["content", "create", "review the follow-up", "--silent", "--labels", "scribe-request"], None);
+    assert_eq!(rc, 0, "{out}");
+    first_line(&out)
+}
+
+#[test_id(t51s16v)]
+#[test]
+fn a_17_kb_draft_note_reads_back_byte_for_byte_and_files() {
+    let Some(store) = Store::up() else { return };
+    let lc = writer_lc_with(&store, "long", &[("SPIRA_SKULD_LABEL", "scribe-request")]);
+    let request = skuld_request(&lc);
+    let body = long_body("first");
+    assert_eq!(body.len(), LONG_BODY_BYTES);
+    note_reads_back(&lc, &request, &long_draft(&body), &long_draft(&body), &body);
+}
+
+#[test_id(t0cr7b7)]
+#[test]
+fn a_17_kb_draft_note_over_a_prior_draft_reads_back_byte_for_byte_and_files() {
+    let Some(store) = Store::up() else { return };
+    let lc = writer_lc_with(&store, "prior", &[("SPIRA_SKULD_LABEL", "scribe-request")]);
+    let request = skuld_request(&lc);
+    let prior = "### Draft: P\n\nprior body\n\nOpen: z; default: w";
+    let (rc, out) = lc.settled(&["content", "note", &request, "--stdin"], Some(prior));
+    assert_eq!(rc, 0, "{out}");
+    let body = long_body("first");
+    note_reads_back(&lc, &request, &long_draft(&body), &format!("{prior}\n{}", long_draft(&body)), &body);
+    // A resend replaces only when the CASE matched the long value read: CONCAT would keep both.
+    let again = long_body("second");
+    note_reads_back(&lc, &request, &long_draft(&again), &format!("{prior}\n{}", long_draft(&again)), &again);
+}
