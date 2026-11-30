@@ -7805,9 +7805,10 @@ fn prune_world_certified(own_testenv: bool, certify_args: &[&str]) -> (T, PathBu
         fs::write(wt.join(".spira").join("testenv.toml"), format!("ci_entry = \"deploy/ci.sh all\"\nimage = \"{OWN_IMAGE}\"\n")).unwrap();
     }
     store.put_round("spira", "spira-open", "OPEN", &[("sp-c", "tc")], 10);
+    store.put_round("cubby", "hand-cubby", "OPEN", &[("sp-d", "td")], 10);
     let rounds = t.s().run.join("rounds");
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
-    for n in ["spira-old.results", "spira-open.results", "cubby-old.results"] {
+    for n in ["spira-old.results", "spira-open.results", "cubby-old.results", "hand-cubby.results"] {
         fs::create_dir_all(rounds.join(n)).unwrap();
         fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
     }
@@ -7827,6 +7828,7 @@ fn a_round_pass_prunes_the_repos_old_closed_round_results_and_keeps_open_ones() 
     assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
     assert!(!rounds.join("cubby-old.results").exists());
+    assert!(rounds.join("hand-cubby.results").exists());
 }
 
 #[test_id(t11zjk0)]
@@ -7837,6 +7839,7 @@ fn an_own_testenv_round_pass_prunes_the_repos_old_closed_round_results_and_keeps
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
     assert!(!rounds.join("cubby-old.results").exists());
+    assert!(rounds.join("hand-cubby.results").exists());
 }
 
 #[test_id(tva7e0f)]
@@ -7848,6 +7851,20 @@ fn an_attested_certify_prunes_old_closed_round_results_too() {
     assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
     assert!(!rounds.join("cubby-old.results").exists(), "{}", t.err());
+    assert!(rounds.join("hand-cubby.results").exists(), "{}", t.err());
+}
+
+#[test_id(tsfzpxe)]
+#[test]
+fn a_recertify_of_a_green_round_still_prunes() {
+    let (t, rounds) = prune_world_certified(false, &["--attest", "merged-tb", "--ran", "3"]);
+    let batch = batch_of(&t);
+    assert_eq!(t.lc.batch_state(&batch).unwrap().0, "GREEN", "{}", t.err());
+    fs::create_dir_all(rounds.join("cubby-later.results")).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    fs::File::open(rounds.join("cubby-later.results")).unwrap().set_modified(old).unwrap();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert!(!rounds.join("cubby-later.results").exists(), "{}", t.err());
 }
 
 #[test_id(tnjdq6r)]

@@ -788,7 +788,7 @@ pub(super) fn retire_menders(w: &World, c: &Ctx, batch: &str, why: &str) {
     sweep_menders(w, c);
 }
 
-/// Before a round's results directory is recreated, sweeps `rounds` for every repository.
+/// Sweeps `rounds` for every repository, before the certified round's results are recreated.
 fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
     let mut scope = RoundsScope::read(&w.lib.registry(), &mut |repo| {
         Ok(w.lc.open_batches(repo)?.into_iter().map(|b| b.id).collect())
@@ -3911,6 +3911,7 @@ pub(super) fn certify(
             return FAIL;
         }
     };
+    prune_round_results(w, &c, batch);
     let mut over = None;
     let mut rc = certify_pass(
         w,
@@ -4201,7 +4202,6 @@ fn certify_pass(
         suites_s: 0,
         build_s: 0,
     };
-    prune_round_results(w, c, batch);
     if attest.is_none() && gate::own::declares_own_testenv(&wt) {
         let results = rounds_dir(c).join(format!("{batch}.results"));
         let _ = fs::remove_dir_all(&results);

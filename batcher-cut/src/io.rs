@@ -2874,7 +2874,11 @@ pub struct RoundsPrune {
 
 /// The prune for a write of `batch`'s results, over every registered repository.
 pub fn rounds_prune(env: &Env, batch: &str) -> RoundsPrune {
-    let mut scope = RoundsScope::read(&registry(env), &mut |repo| {
+    rounds_prune_over(env, &registry(env), batch)
+}
+
+fn rounds_prune_over(env: &Env, registry: &spira_config::repos::Registry, batch: &str) -> RoundsPrune {
+    let mut scope = RoundsScope::read(registry, &mut |repo| {
         Ok(open_rounds_named(env, repo)?.into_iter().map(|r| r.id).collect())
     });
     scope.writing.push(batch.to_string());
@@ -6995,6 +6999,30 @@ mod abandon_hold_tests {
             forge: PathBuf::new(),
             land: Land::Local,
         }
+    }
+
+    #[test_id(tzj7ykz)]
+    #[test]
+    fn a_batcher_prune_keeps_each_registered_repos_open_round_and_the_one_being_written() {
+        let d = testkit::TempDir::new("batcher-prune-scope");
+        testkit::write_exe(
+            d.path().join("queue"),
+            "#!/bin/sh\ncase \"$3\" in beta) printf 'round=open\\nbatch_id=hand-beta\\n';; *) echo 'round=none';; esac\n",
+        );
+        let rounds = d.path().join("rounds");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+        for n in ["hand-beta.results", "hand-writing.results", "beta-old.results", "alpha-old.results"] {
+            fs::create_dir_all(rounds.join(n)).unwrap();
+            fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        let home = [("SPIRA_HOME_REPO".to_string(), "alpha".to_string())].into();
+        let registry = spira_config::repos::Registry::new(Some("alpha | a | queue.local\nbeta | b | queue.local\n"), &home, Path::new("harness"));
+        let prune = rounds_prune_over(&lifecycle_tests_env(d.path()), &registry, "hand-writing");
+        prune.retention.prune_rounds("batcher", &rounds, &prune.scope, spira_config::vtime::now_epoch());
+        assert!(rounds.join("hand-beta.results").exists());
+        assert!(rounds.join("hand-writing.results").exists());
+        assert!(!rounds.join("beta-old.results").exists());
+        assert!(!rounds.join("alpha-old.results").exists());
     }
 
     #[test_id(t50nz1o)]
