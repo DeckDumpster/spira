@@ -384,6 +384,11 @@ pub mod fake {
             self.answers.lock().unwrap().push((fragment.into(), script));
         }
 
+        /// Like [`Self::answer`], but ahead of every script given so far.
+        pub fn reanswer(&self, fragment: &str, script: Script) {
+            self.answers.lock().unwrap().insert(0, (fragment.into(), script));
+        }
+
         /// Every JSON line inserted so far, parsed.
         pub fn records(&self) -> Vec<Value> {
             self.inserts.lock().unwrap().iter().flat_map(|(_, b)| b.lines().filter_map(|l| serde_json::from_str(l).ok())).collect()
