@@ -5,7 +5,9 @@
 use crate::convert::{repo_sections, ConvertWarnings};
 use crate::repos::{self, Registry};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub const DEPLOY_WORKFLOW: &str = ".github/workflows/deploy.yml";
 const TESTENV_DECL: &str = ".spira/testenv.toml";
@@ -14,6 +16,9 @@ const UNITS_DECL: &str = ".spira/units";
 const TESTENV_TEMPLATE: &str = "# Placeholder entry point: replace argv with the repository's own checks.\nimage = \"docker.io/library/debian:stable-slim\"\ndefault = [\"unit\"]\n\n[tier.unit]\nargv = [\"true\"]\n";
 const UNITS_TEMPLATE: &str =
     "# Globs of the systemd units this repository's own deploy installs, one per line.\n";
+const SEED_SUBJECT: &str = "spira: seed .spira plumbing";
+/// The bound the publish-backlog watcher puts on its own fetch of the forge tip.
+const PUBLISH_FETCH_SECS: &str = "20";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Queue {
@@ -37,7 +42,7 @@ impl Queue {
         }
     }
 
-    fn default_land_ref(self) -> &'static str {
+    fn fallback_land_ref(self) -> &'static str {
         match self {
             Queue::Local => "local/main",
             Queue::Forge => "origin/main",
@@ -97,14 +102,17 @@ fn set_in_another_layer(spec: &Path, target: &Path, name: &str, key: &str) -> bo
     })
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = crate::bounded::bounded("git")
-        .arg("-C")
+fn git_command(secs: &str, repo: &Path, args: &[&str]) -> crate::bounded::Bounded {
+    let mut cmd = crate::bounded::bounded_for("git", secs);
+    cmd.arg("-C")
         .arg(repo)
         .args(["-c", "user.name=spira", "-c", "user.email=spira@localhost"])
-        .args(args)
-        .output()
-        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+        .args(args);
+    cmd
+}
+
+fn git_result(args: &[&str], out: std::io::Result<std::process::Output>) -> Result<String, String> {
+    let out = out.map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -114,6 +122,28 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    git_result(args, git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args).output())
+}
+
+fn git_stdin(repo: &Path, args: &[&str], input: &str) -> Result<String, String> {
+    let mut cmd = git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = cmd.spawn().and_then(|mut child| {
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(input.as_bytes())?;
+        }
+        child.wait_with_output()
+    });
+    git_result(args, out)
+}
+
+fn git_indexed(repo: &Path, index: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = git_command(crate::bounded::CALL_TIMEOUT_SECS, repo, args);
+    cmd.env("GIT_INDEX_FILE", index);
+    git_result(args, cmd.output())
 }
 
 fn git_ok(repo: &Path, args: &[&str]) -> bool {
@@ -240,10 +270,7 @@ pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
     if map_only(&a.name, t) {
         return Err(not_imported("add", &a.name, t));
     }
-    let land_ref = a
-        .land_ref
-        .clone()
-        .unwrap_or_else(|| a.queue.default_land_ref().to_string());
+    let land_ref = a.land_ref.clone().unwrap_or_else(|| default_land_ref(a, t));
     if a.queue == Queue::Forge && repos::ref_remote(&land_ref, None).is_none() {
         return Err(format!(
             "repo add: queue.forge lands on a remote ref such as origin/main, not {land_ref}"
@@ -311,42 +338,147 @@ pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
         for (k, v) in &publish_pairs {
             did.push(format!("wrote {k} = {v:?}"));
         }
+        fetch_publish_target(a, t, &mut did)?;
     }
 
-    let mut seeded = Vec::new();
-    for (rel, body) in [
-        (TESTENV_DECL, TESTENV_TEMPLATE),
-        (UNITS_DECL, UNITS_TEMPLATE),
-    ] {
-        let f = a.path.join(rel);
-        if !f.exists() {
-            if let Some(dir) = f.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            std::fs::write(&f, body).map_err(|e| format!("{}: {e}", f.display()))?;
-            seeded.push(rel);
-        }
-    }
-    if !seeded.is_empty() {
-        did.push(format!("seeded {}", seeded.join(", ")));
-        let on_land = git(&a.path, &["symbolic-ref", "-q", "--short", "HEAD"])
-            .map(|h| h == branch || h == land_ref)
-            .unwrap_or(false);
-        if on_land {
-            let mut args = vec!["add", "--"];
-            args.extend(seeded.iter().copied());
-            git(&a.path, &args)?;
-            let mut args = vec!["commit", "-q", "-m", "spira: seed .spira plumbing", "--"];
-            args.extend(seeded.iter().copied());
-            git(&a.path, &args)?;
-            did.push("committed the seeded files".to_string());
-        } else {
-            did.push(format!(
-                "left the seeded files uncommitted (HEAD is not {land_ref})"
-            ));
-        }
-    }
+    seed(a, &land_ref, &mut did)?;
     Ok(did)
+}
+
+/// A registered queue.local repository keeps its stored ref, so a rerun does not depend on what
+/// is checked out by then.
+fn default_land_ref(a: &AddArgs, t: &Targets) -> String {
+    let fallback = || a.queue.fallback_land_ref().to_string();
+    if a.queue != Queue::Local {
+        return fallback();
+    }
+    let registered = t
+        .toml
+        .as_ref()
+        .and_then(|f| crate::load(f).ok())
+        .and_then(|d| row_of(&d, &a.name))
+        .filter(|r| r.land == a.queue.mode() && !r.base.is_empty());
+    if let Some(row) = registered {
+        return row.base;
+    }
+    if !a.path.join(".git").exists() {
+        return fallback();
+    }
+    match git(&a.path, &["symbolic-ref", "-q", "--short", "HEAD"]) {
+        Ok(head) if head.starts_with("local/") => head,
+        Ok(head) => format!("local/{head}"),
+        Err(_) => fallback(),
+    }
+}
+
+/// Leaves the `FETCH_HEAD` the publish-backlog watcher ages the forge tip from. A failed fetch
+/// is reported and never fails the add.
+fn fetch_publish_target(a: &AddArgs, t: &Targets, did: &mut Vec<String>) -> Result<(), String> {
+    let Some(remote) = a.publish.as_deref().filter(|r| *r != repos::NO_PUBLISH) else {
+        return Ok(());
+    };
+    let toml = t.toml.as_ref().expect("preflight_publish required it");
+    let doc = crate::load(toml)?;
+    let row = row_of(&doc, &a.name).ok_or_else(|| format!("repo add: {} is not registered", a.name))?;
+    let reg = Registry::new(Some(&repos::row_line(&row)), &BTreeMap::new(), &a.path).with_publish(doc.publish);
+    let Some(branch) = a
+        .publish_branch
+        .clone()
+        .or_else(|| repos::publish_forge(&reg, &a.name, &BTreeMap::new()).map(|(_, b)| b))
+    else {
+        return Ok(());
+    };
+    let args = ["fetch", "--quiet", remote, branch.as_str()];
+    let why = match git_command(PUBLISH_FETCH_SECS, &a.path, &args).output() {
+        Ok(out) if out.status.success() => return Ok(()),
+        Ok(out) => match String::from_utf8_lossy(&out.stderr).trim() {
+            "" => out.status.to_string(),
+            stderr => stderr.to_string(),
+        },
+        Err(e) => e.to_string(),
+    };
+    did.push(format!(
+        "could not fetch {remote} {branch}: {why}; the backlog watcher reads {} BLIND until a fetch succeeds",
+        a.name
+    ));
+    Ok(())
+}
+
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new() -> Result<ScratchDir, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("spira-seed-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(ScratchDir(dir))
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Commits the templates the landing ref lacks onto it through a private index, so what is
+/// checked out has no say in where the commit goes.
+fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String> {
+    let repo = a.path.as_path();
+    let mut missing: Vec<(&str, &str)> = [(TESTENV_DECL, TESTENV_TEMPLATE), (UNITS_DECL, UNITS_TEMPLATE)]
+        .into_iter()
+        .filter(|(rel, _)| !in_tree(repo, land_ref, rel))
+        .collect();
+    // A queue.forge landing ref is remote-tracking: its local branch takes the commit.
+    let branch = match a.queue {
+        Queue::Local => land_ref.to_string(),
+        Queue::Forge => repos::ref_branch(land_ref),
+    };
+    let tip = format!("refs/heads/{branch}");
+    missing.retain(|(rel, _)| !in_tree(repo, &tip, rel));
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let names = missing.iter().map(|(rel, _)| *rel).collect::<Vec<_>>().join(", ");
+    let Ok(old) = git(repo, &["rev-parse", "--verify", "-q", &tip]) else {
+        did.push(format!("did not seed {names}: there is no local branch {branch}"));
+        return Ok(());
+    };
+    let scratch = ScratchDir::new()?;
+    let index = scratch.0.join("index");
+    git_indexed(repo, &index, &["read-tree", &old])?;
+    for (rel, body) in &missing {
+        let blob = git_stdin(repo, &["hash-object", "-w", "--stdin"], body)?;
+        git_indexed(repo, &index, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{rel}")])?;
+    }
+    let tree = git_indexed(repo, &index, &["write-tree"])?;
+    let new = git(repo, &["commit-tree", &tree, "-p", &old, "-m", SEED_SUBJECT])?;
+    git(repo, &["update-ref", &tip, &new, &old])?;
+    did.push(format!("seeded {names}"));
+    did.push(format!("committed the seeded files on {branch}"));
+    if git(repo, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|head| head == tip) {
+        for (rel, _) in &missing {
+            follow_head(repo, rel)?;
+        }
+    }
+    Ok(())
+}
+
+/// The seeded branch is the checked-out one, so its index would read the new file as a staged
+/// deletion. A file already in the working tree is the user's and keeps its content.
+fn follow_head(repo: &Path, rel: &str) -> Result<(), String> {
+    if git_ok(repo, &["ls-files", "--error-unmatch", "--", rel]) {
+        return Ok(());
+    }
+    if repo.join(rel).symlink_metadata().is_ok() {
+        git(repo, &["reset", "-q", "HEAD", "--", rel])?;
+    } else {
+        git(repo, &["checkout", "-q", "HEAD", "--", rel])?;
+    }
+    Ok(())
 }
 
 fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> Result<(), String> {
@@ -1391,7 +1523,8 @@ mod tests {
         let repo = repo_with_commit(d);
         git(&repo, &["branch", "local/main"]).unwrap();
         if with_origin {
-            git(&repo, &["remote", "add", "origin", "https://example.invalid/x.git"]).unwrap();
+            let nowhere = d.join("no-such-origin.git").display().to_string();
+            git(&repo, &["remote", "add", "origin", &nowhere]).unwrap();
         }
         repo
     }
@@ -1464,6 +1597,121 @@ mod tests {
         assert_eq!(snapshot(&f, &repo), before);
     }
 
+    fn with_bare_origin(d: &Path, repo: &Path, branch: &str) -> PathBuf {
+        let origin = d.join("origin.git");
+        git(d, &["init", "-q", "--bare", &origin.display().to_string()]).unwrap();
+        git(repo, &["remote", "add", "origin", &origin.display().to_string()]).unwrap();
+        git(repo, &["push", "-q", "origin", branch]).unwrap();
+        origin
+    }
+
+    fn sha(repo: &Path, r: &str) -> String {
+        git(repo, &["rev-parse", r]).unwrap()
+    }
+
+    fn status(repo: &Path) -> String {
+        git(repo, &["status", "--porcelain", "-uall"]).unwrap()
+    }
+
+    fn assert_seed_commit_on(repo: &Path, land: &str, parent: &str) {
+        assert_eq!(git(repo, &["log", "--format=%s", &format!("{parent}..{land}")]).unwrap(), "spira: seed .spira plumbing");
+        assert_eq!(
+            git(repo, &["diff", "--name-only", parent, land]).unwrap(),
+            format!("{TESTENV_DECL}\n{UNITS_DECL}")
+        );
+    }
+
+    #[test_id(tis4sj7)]
+    #[test]
+    fn a_main_checkout_gets_its_seed_on_the_landing_ref_and_head_is_untouched() {
+        let f = fx();
+        let repo = repo_with_commit(f._d.path());
+        let main = sha(&repo, "main");
+        let did = add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
+        assert_seed_commit_on(&repo, "local/main", &main);
+        assert_eq!(sha(&repo, "main"), main);
+        assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(), "main");
+        assert_eq!(status(&repo), "");
+        assert!(did.iter().any(|d| d == "committed the seeded files on local/main"), "{did:?}");
+    }
+
+    #[test_id(t5n8aqz)]
+    #[test]
+    fn a_master_checkout_gets_local_master_with_the_seed() {
+        let f = fx();
+        let repo = repo_with_commit(f._d.path());
+        git(&repo, &["branch", "-m", "master"]).unwrap();
+        let master = sha(&repo, "master");
+        add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
+        assert_seed_commit_on(&repo, "local/master", &master);
+        assert_eq!(crate::load(&f.toml).unwrap().repo["fixture"].base.as_deref(), Some("local/master"));
+        assert_eq!(sha(&repo, "master"), master);
+        assert_eq!(status(&repo), "");
+    }
+
+    #[test_id(tj0wqxo)]
+    #[test]
+    fn a_checked_out_landing_ref_stays_clean_through_its_seed_and_a_rerun() {
+        let f = fx();
+        let repo = f._d.path().join("fresh");
+        let a = add_args(&repo, Some("none"));
+        add(&a, &both(&f)).unwrap();
+        assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]).unwrap(), "local/main");
+        assert_eq!(status(&repo), "");
+        assert!(repo.join(TESTENV_DECL).is_file() && repo.join(UNITS_DECL).is_file());
+        assert_eq!(add(&a, &both(&f)).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(t7g92qk)]
+    #[test]
+    fn a_checked_out_landing_ref_keeps_an_untracked_file_of_the_users() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        git(&repo, &["checkout", "-q", "local/main"]).unwrap();
+        std::fs::create_dir_all(repo.join(".spira")).unwrap();
+        std::fs::write(repo.join(TESTENV_DECL), "mine\n").unwrap();
+        let mut a = add_args(&repo, Some("none"));
+        a.land_ref = Some("local/main".into());
+        add(&a, &both(&f)).unwrap();
+        assert_eq!(std::fs::read_to_string(repo.join(TESTENV_DECL)).unwrap(), "mine\n");
+        assert_eq!(status(&repo), format!("M {TESTENV_DECL}"));
+    }
+
+    #[test_id(tr7biup)]
+    #[test]
+    fn a_rerun_from_another_branch_keeps_the_registered_landing_ref() {
+        let f = fx();
+        let repo = repo_with_commit(f._d.path());
+        let a = add_args(&repo, Some("none"));
+        add(&a, &both(&f)).unwrap();
+        git(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+        let before = snapshot(&f, &repo);
+        assert_eq!(add(&a, &both(&f)).unwrap(), Vec::<String>::new());
+        assert_eq!(snapshot(&f, &repo), before);
+    }
+
+    #[test_id(tgn8pi7)]
+    #[test]
+    fn add_fetches_the_publish_remote_once() {
+        let f = fx();
+        let repo = repo_with_commit(f._d.path());
+        let origin = with_bare_origin(f._d.path(), &repo, "main");
+        let fetch_head = repo.join(".git/FETCH_HEAD");
+        assert!(!fetch_head.exists());
+        let a = add_args(&repo, Some("origin"));
+        let did = add(&a, &both(&f)).unwrap();
+        assert!(fetch_head.is_file(), "{did:?}");
+        assert!(!did.iter().any(|d| d.starts_with("could not fetch")), "{did:?}");
+        std::fs::remove_file(&fetch_head).unwrap();
+        assert_eq!(add(&a, &both(&f)).unwrap(), Vec::<String>::new());
+        assert!(!fetch_head.exists(), "a rerun fetched again");
+        std::fs::remove_dir_all(&origin).unwrap();
+        let g = fx();
+        let did = add(&a, &both(&g)).unwrap();
+        let line = did.iter().find(|d| d.starts_with("could not fetch origin main: ")).unwrap_or_else(|| panic!("{did:?}"));
+        assert!(line.ends_with("; the backlog watcher reads fixture BLIND until a fetch succeeds"), "{line}");
+    }
+
     #[test_id(tl3p0ac)]
     #[test]
     fn a_second_add_without_remote_leaves_a_hand_set_publish_remote_alone() {
@@ -1482,6 +1730,7 @@ mod tests {
         let repo = local_checkout(f._d.path(), false);
         add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
         assert_eq!(stored(&f).remote.as_deref(), Some("none"));
+        assert!(!repo.join(".git/FETCH_HEAD").exists());
         let g = fx();
         let repo = local_checkout(g._d.path(), false);
         let e = add(&add_args(&repo, Some("nosuch")), &both(&g)).unwrap_err();

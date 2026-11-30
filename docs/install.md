@@ -144,7 +144,10 @@ of an existing map into the tables. A hand-edited row is reported on stderr.
 Register one with `spira-config repo add <name> --path P --queue local|forge [--remote URL]
 [--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B]
 [--publish-mode pr|push]]` (`--publish` is required with `--queue local`, and refused with `forge`) and audit with `spira-config repo check
-<name>|--all`. Change a field with `spira-config repo set <name> path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode
+<name>|--all`. With `--queue local` and no `--land-ref`, the landing ref is `local/<the checkout's
+branch>` (`local/main` for a repository `add` initialises), created if missing. `add` commits any
+missing `.spira/` plumbing to the landing ref without switching branches, and fetches the publish
+remote once; a failed fetch is reported and does not fail the add. Change a field with `spira-config repo set <name> path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode
 <value>` (prints old and new; `queue` is the mode, `land` the landing ref; an empty
 `publish-branch` or `publish-mode` clears it), read the publish target with `spira-config repo
 publish <name>|--all` (JSON, an unset key `null`) and unregister, publish table included, with
