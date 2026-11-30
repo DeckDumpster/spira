@@ -48,11 +48,11 @@ item or one command away from it.
      store;
    - a claim about a tool: read its source on the landing ref;
    - a claim about a release tool's flags or verbs: run its `--help` once. It answers for the
-     installed release, so the landing ref's source wins where they differ. `work`,
-     `test-registry`, `spira-lint` and `release` also take `<tool> <verb> --help`. `testenv`,
-     `spira-config`, `landing-pass`, `queue`, `round-vm` and `rule` take only `<tool> --help`:
-     some of their verbs act before reading the flag. `gate` and `doctor` act even on
-     `--help`: read their source.
+     installed release, so the landing ref's source wins where they differ. For `testenv`,
+     `spira-config`, `test-registry`, `spira-lint`, `release`, `landing-pass`, `queue`,
+     `round-vm` and `rule`, run only `<tool> --help`: after other words, some of them act
+     before reading the flag. For `work`, run `work <verb> --help`. `gate` and `doctor` act
+     even on `--help`: read their source.
 
    Drafting never starts a build or a test run. Per the operator: "drafting beads CANNOT start
    to consume significant clock time or system resources".
