@@ -1,0 +1,330 @@
+# spira-lc
+
+`spira-lc` is the one program allowed to move lifecycle state. The state machines in the `lifecycle` crate say
+which moves are legal; this program holds the store those rows live in, applies each event in one transaction,
+and keeps an audit entry for every attempt. It is both a command-line client and a long-running service: in a
+running harness every invocation is a thin client that sends its arguments over a Unix socket to
+`spira-lc serve`, which is the only process that opens the store. Scripts, the scheduler (`spira-runtime`), the
+round driver, the gate, the cockpit and the dwarf-facing `work` client all reach lifecycle state through it.
+Beneath it are two stores: the control store (a key-value store with revisions, on SQLite, through the
+`state-store` contract) and the planning store (a Dolt SQL server holding each bead's content: title, text,
+labels, dependencies).
+
+## Interface
+
+### Programs and units
+
+The crate builds the program `spira-lc` and a library `spira_lc` (the modules `keys`, `sections`, `rc`,
+`goodput` and `effect_ledger`, used by the simulator and the scheduler).
+
+| Unit | What it runs |
+|---|---|
+| `systemd/lc-serve.service` | `spira-lc serve <socket>` as the operator, a user unit of type `notify`; skipped while the control store file does not exist |
+| `systemd/spira-lc.service` | `spira-lc serve` as its own system user, for installs that split privileges |
+| `systemd/dolt-store-gc.service` | `spira-lc admin-store-gc` |
+| `systemd/lc-backup-drill.service` | The restore drill, through `spira/lc-backup.sh` |
+
+### Exit codes
+
+Every verb uses the same four codes, and callers branch on them.
+
+| Code | Meaning |
+|---|---|
+| 0 | Applied, or the answer is on standard output |
+| 1 | No such row |
+| 2 | Cannot tell: the store did not answer, the deadline passed, or the command was malformed. Nothing is known about the state. |
+| 3 | Refused: the state machine or a guard said no. Standard error names the refusal. |
+
+### Verb families
+
+Primitive verbs read or write one row. Everything else is built from them.
+
+| Family | Verbs | What they do |
+|---|---|---|
+| Primitive | `show <id>`, `list`, `history <key> [--machine bead\|delivery\|batch]`, `event <machine> <key> --expect S --version N --actor A --kind <json>` | Read a row, list rows, read a row's transitions, apply one event. A bare `list` is refused; ask for `--live`, `--state`, `--ids` or a cursor with `--after ID --limit N`. Filters: `--delivery`, `--repo`, `--hold`, `--bare`. |
+| Bead creation | `create-bead <id> [--repo R] [--ready]`, `promote-filed`, `set-repo`, `set-claim-inputs`, `set-carrier`, `dep-add`, `dep-remove`, `delete-bead-row`, `drop-row` | Create the row for a new bead, promote it from `OPEN` to `READY` once filing is complete, and keep the fields the claim decision reads |
+| Caller verbs | `hold`, `unhold`, `reply`, `withdraw-ask`, `release`, `holder-dead`, `drop`, `returned`, `content-on-base`, `supersede`, `deliver`, `certify`, `resubmit`, `resubmit-submitted`, `retip`, `absolve`, `renew`, `phase`, `disposition`, `express`, `unexpress`, `takeover`, `takeover-end` | Each reads the row with `show`, then sends one `event` under the state and version it read |
+| Caller reads | `state`, `holds`, `held`, `list-held`, `list-state` | One-word and one-line answers for scripts |
+| Composed | `close`, `close-epic`, `reopen`, `drop-bead`, `unclaim`, `bd-supersede`, `bd-note`, `close-on-land` | Do a lifecycle move and the matching planning-store write in the right order |
+| Reconcilers | `reconcile-closed`, `reconcile-asks`, `reconcile-epics`, `reconcile-content`, `reconcile-landed`, `requeue-orphans`, `drop-orphans`, `sync-claim-inputs`, `backfill-repo`, `backfill-claim-inputs`, `backfill-history-audits` | Bring one record into line with another; most are dry runs unless given `--apply` |
+| Asks | `create-ask`, `show-ask`, `list-asks`, `close-ask --exit answered\|default\|withdrawn --quote Q --actor A [--channel C]` | The ask records |
+| Rounds | `cut`, `stack`, `stage`, `promote`, `land`, `settle`, `abandon-batch`, `eject-member`, `show-batch`, `batches-of`, `batch-progress`, `rc get\|list\|txn\|lock\|renew\|release` | The batch and delivery rows of a round, and the round driver's own records |
+| Mending | `mending pickup\|event\|mend\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
+| Readiness and claims | `claimable`, `publish-readiness`, `expire-claims`, `sweep-open`, `mark-rejudge` | What may be claimed now, and the sweeps that return lapsed claims |
+| Conditions and incidents | `condition set\|clear\|ack\|silence\|list`, `incidents raise\|claim\|record\|retry\|list`, `gh-closeout pending\|show\|done\|asked\|failed` | Standing conditions each watcher keeps, incidents awaiting filing, and the closing of external issues |
+| Desired state | `section get\|list\|snapshot\|apply-spec\|publish-status`, `intent get\|put\|ack\|judge\|apply\|knob-init`, `lock show\|acquire\|renew\|release`, `pass record\|standby\|history`, `publish-section lifecycle` | Spec and status sections, operator intents and their locks; JSON answers |
+| Content door | `content list\|show\|search\|dep ...\|label ...\|comments ...\|note\|close\|update\|create\|set-state\|kv ...\|remember\|forget\|recall ...`, `plan items\|edges\|children\|inflow\|repo-labels\|watermark\|stamp\|schema` | Reads and an allow-listed set of narrow writes on the planning store, as SQL |
+| Work layer | `work <bead> <verb> ...`, `work-request`, `work-exec <id>`, `work-run` | What a dwarf may do, checked against its persona |
+| Runtime records | `journal turn\|state\|open-effects\|due\|done\|has-done\|poison\|poisoned\|sweep`, `fact add\|list`, `git-fact put\|get`, `unpublished <repo>`, `watch <prefix> --from-rev N [--wait-ms M]`, `event-seq`, `topics` | The scheduler's journal, per-bead facts, cached git answers, and a change feed |
+| Read models | `ops-view <view>`, `ops-refusals`, `ops-transitions`, `ops-bead`, `ops-graph`, `audits`, `dwell`, `stats`, `store-usage`, `ship-status`, `writer-grants`, `plane-bead`, `plane-ejected`, `plane-gate-red`, `planning-watermark`, `skew-check`, `plane-watermarks` | Answers for the cockpit and for watchers |
+| Local checks | `check-config`, `cite-check`, `content-landed <repo> <branch> <base>`, `deadline-check`, `deadline lower`, `serve-bench` | Run in the calling process; no store write |
+| Administration | `admin-create-store`, `admin-create-beads`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-store-compact`, `admin-store-relayout`, `admin-drop-lifecycle`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put` | Create, maintain, back up and restore the stores; never forwarded to the service |
+
+An unknown verb exits 2 and prints the usage line, which lists every verb with its arguments.
+
+### The work layer
+
+`work <bead> <verb>` is the only way a dwarf touches a bead. The `work` client program binds the bead id and
+appends the caller's persona as a trailing `--actor`; the service checks the verb against one table (`ALLOW` in
+`work.rs`) that maps each operation to the personas allowed to run it. An operation absent from the table is
+refused for everyone.
+
+| Kind | Verbs |
+|---|---|
+| Bound to the called bead, any persona | `show`, `note`, `submit`, `done`, `blocked`, `file-followup`, `split`, `superseded-by`, `ack`, `logs`, `cite-check` |
+| Reads and the operator mailbox, any persona | `ask`, `read`, `list`, `search`, `open-items` |
+| Writes to other beads, named personas only | `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`, `reopen`, `close-other`, `close-ask`, `file`, `claim` |
+| Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
+
+### Configuration
+
+Keys are read through `spira-config`. The ones that shape behaviour:
+
+| Key | Use |
+|---|---|
+| `SPIRA_LC_SOCKET` | The service socket. Non-empty: clients use the service only. Empty: direct mode (see below). |
+| `SPIRA_LC_STORE_PATH` | The control store file; must lie inside the instance's workspaces |
+| `SPIRA_LC_REQUEST_DEADLINE_MS` | Default deadline of a served request, 1 to 3000 ms |
+| `SPIRA_LC_ANSWER_MS`, `SPIRA_LC_WAITING_VERBS` | The answer-time limit, and the verbs exempt from it because they wait by design |
+| `SPIRA_LC_MAX_READ_MS`, `SPIRA_LC_LOCK_TTL_MIN_MS`, `SPIRA_LC_HISTORY_RING_BYTES`, `SPIRA_LC_WAL_LINE_BYTES` | Store limits: longest read, shortest lock lease, history size, write-ahead-log size that raises an alarm |
+| `SPIRA_LC_REQUEST_LEDGER_SECS` | How long a write's recorded answer is kept for a resend |
+| `SPIRA_SLOW_QUERY_MS`, `SPIRA_SLOW_QUERY_LOG` | Threshold and file of the slow-query log |
+| `SPIRA_LC_BACKUP_URL`, `SPIRA_LC_SHIP_DIR`, `SPIRA_LC_SHIP_SECS`, `SPIRA_LC_SHIP_SNAPSHOT_SECS`, `SPIRA_LC_SHIP_MAX_AGE_SECS` | Off-box shipping of the control store |
+| `SPIRA_BEADS_SQL_HOST`, `_PORT`, `_USER`, `_PASSWORD_FILE`, `_WRITER_PASSWORD_FILE`, `SPIRA_DB` | The planning store's SQL server and the reader and writer accounts |
+| `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT`, `SPIRA_OTEL_COLLECTOR_ENDPOINT` | Where transitions, counters and request spans are sent |
+| `SPIRA_STACK_MAX_DEPTH`, `SPIRA_PLANE_SKEW_MAX`, `SPIRA_ASK_LABEL`, `SPIRA_INCIDENT_LABEL`, `SPIRA_REPO_MAP`, `SPIRA_HOME_REPO`, `SPIRA_ID_PREFIX` | Claim depth limit, skew guard limit, label names, repository names, bead id prefix |
+
+### Topics
+
+The service publishes four families of retained MQTT topics from the control store and republishes them on
+every connect: `bead/<id>/state`, `bead/<id>/sessions`, `incident/<ref>` and `ask/<id>`. It also subscribes to
+every topic and records the last message per family under `topics/<family>`, which the `topics` verb reads.
+
+## State it owns
+
+`spira-lc serve` is the only writer of the control store file at `SPIRA_LC_STORE_PATH`. Values are JSON; each
+key has a revision, and a write names the revision it expects.
+
+| Key prefix | Holds |
+|---|---|
+| `lifecycle/<id>` | The bead row |
+| `locks/lifecycle/<id>` | The claim lock. The lock's creation revision is the claim's fencing token, and the row's `lease_until` is read from the lock. |
+| `deliveries/<id>`, `batches/<repo>/<id>` (and `/progress`), `batch-ids/<id>`, `batch-members/<bead>/<round>` | Delivery and batch rows and their indexes |
+| `asks/<id>`, `mendings/<batch#pass#suite>`, `mends/<bead>/...` | Ask and mending rows |
+| `gates/<id>`, `readiness/<id>` | The gate verdict per bead and the published claim decision |
+| `events/<rev>` | The audit log: one entry per attempted transition, refusals included |
+| `history/<id>/...`, `facts/<bead>/<request>` | Per-bead history entries and facts (attempts, poison, kept logs) |
+| `stays/`, `edges/`, `refusals/`, `landed/at/` (each with a cursor) | Tallies folded from the audit log, which answer the `ops-*` views without reading the log |
+| `conditions/<owner>/<key>`, `incidents/...`, `gh-closeout/<bead>` | Watcher conditions, incidents, external-issue closings |
+| `runtime/...` | The scheduler's journal: state, effects, schedule, done and poison marks |
+| `work-requests/<id>` and its index | Recorded work verbs waiting for the scheduler to run them |
+| `git-facts/<kind>/...`, `topics/<family>`, `knobs/`, `planning/watermark`, `planning-closed` | Cached git answers, the topic tap, operator knobs, and the planning store's high-water mark |
+
+It also writes: the socket and, beside it, reads `<socket>.personas`; `<run>/lifecycle-cert.log`, one line per
+`certify`; the slow-query log; and the shipping directory (`SPIRA_LC_SHIP_DIR`, default `<run>/lc-ship`), where
+snapshots and revision-log runs are staged for upload. In the planning store it is the only writer of each
+bead's `status` column (`reconcile_content.rs`), derived from the lifecycle row.
+
+## How it works
+
+### Client and service
+
+`main.rs` first handles the verbs that must run in the calling process: `serve`, the administration verbs, the
+local checks, and the two caller verbs that need the caller's git checkout (`deliver` and `content-on-base`
+gather their proof from git, then send plain events). Everything else goes to `client::try_socket`.
+
+When `SPIRA_LC_SOCKET` is set the client sends the request to the service and has no fallback: a service that is
+down is exit 2 with a message naming the socket. When the key is empty the program runs in direct mode and
+dispatches in its own process, opening the store itself; test fixtures use this. A configuration that cannot be
+read is exit 2.
+
+The wire format is one JSON line in (the argument vector, optionally with a byte count followed by that many
+bytes of standard input, a request id and the caller's task name), and one JSON line out carrying the exit code
+and the lengths of the standard output and standard error that follow. A body may be at most 16 MiB. The client
+waits 5 seconds for an ordinary verb and 12 for the reconciling sweeps.
+
+### The service
+
+`spira-lc serve [<socket>] [--loop-socket <path>]` opens the control store once, binds the socket with mode
+0660 (removing a stale file first), tells systemd it is ready, and serves until `SIGTERM`, after which it drains
+running requests for up to 60 seconds and removes the socket.
+
+Each connection gets a thread; the kernel's word on the peer (process id and user id) is read from the socket.
+If `<socket>.personas` lists the peer's user id against a persona, a `work` request from that user is that
+persona: a different `--actor` is refused and a missing one is filled in. The file holds `<uid> <persona>`
+lines. Nothing in the harness writes it: the installer, the units and the scripts never create it, so it exists
+only where an operator has put it, and where it is absent the persona is whatever the client sent.
+
+Background threads do the rest: a sweep every 5 seconds (alarms, mending expiry, folding the audit log into the
+tallies 1000 revisions at a tick), a settler that makes follow-on writes a request owes, a mirror of planning
+reads, a committer for content writes, the snapshot and shipping threads, a metrics push every 60 seconds, store
+garbage collection, and the MQTT bridge and tap. With `--loop-socket`, a second socket answers only `show` and
+`list --live` from a single event loop.
+
+The service starts no child process for a request. A work verb that needs to run a program (a brokered tool, or
+`submit`, which runs proofs) is recorded as a work request and answered with `queued <id>`; the scheduler takes
+it, runs `spira-lc work-exec <id>` under a time bound, and records the exit code and output, which the client
+waits for.
+
+### Applying an event
+
+`event` loads the row, calls the machine's `apply`, and commits the new row together with its audit entry in
+one transaction that compares the row's store revision. A refusal is also committed, as an audit entry only. A
+lost compare is reported as refused ("lost the race to another writer"); the caller reads again.
+
+A caller verb is the same thing with the bookkeeping done: `with_row` reads the row, the verb builds the event
+kind from its arguments, and the event goes in under the state and version just read. The actor must be one
+word of at most 128 characters; each verb has a default (`sentinel` for holds and releases, `lifecycle-cert`
+for `certify`, `groomer` for `supersede`, `hel` for `content-on-base`).
+
+### Holds, asks and replies
+
+`hold <id> <poison|ask|wait|manual> [cause] [actor] [--reason R] [--review-by ISO] [--purpose sequence|verify]`
+adds a hold. A manual hold must state its purpose and a reason. A wait hold may carry a snooze time.
+`unhold <id> <kind>` removes one, and needs `--reason`, `--evidence` and `--evidence-tip` where the machine
+demands break-glass.
+
+An ask hold is different: it cannot be removed with `unhold`. An ask is a record of its own (`create-ask`),
+tied to the bead it blocks. `close-ask` closes the record and lifts the ask hold on the bead in the same
+transaction; `reply <id> <message-id>` and `withdraw-ask` do the same from the bead's side. `reconcile-asks`
+repairs any bead whose ask closed without its hold lifting.
+
+### Certification and delivery
+
+`certify <id> <tip> <pass|red|infra|nothing> [detail]` records a gate verdict. `pass` moves `SUBMITTED` to
+`CERTIFIED` with the detail as the gate key and is idempotent on a row already certified at that tip; `red`
+sends the bead to `REWORK` with a reason from the closed gate-red vocabulary; `infra` and `nothing` record that
+the gate could not judge. `resubmit`, `retip` and `absolve` are the ways a tip is replaced or a red verdict
+overridden.
+
+`deliver` has one form per delivery mode (`pr-merged`, `pr-closed`, `push-delivered`, `push-requeued`,
+`push-returned`). The round verbs do the same for queue and local mode in bulk, each as one store transaction
+that compares every key it read.
+
+`cut <batch-id> --repo R --head H --base B --members id:tip,... --actor A [--parent P] [--round <json>]` first
+admits the members: each must have a bead row in `SUBMITTED` or `CERTIFIED` at exactly the named tip, be named
+once, and have no delivery that is still `BATCHED` elsewhere or past cutting. It also requires that no batch of
+that id exists in any repository. Then, in one transaction, it writes:
+
+- the batch record, born `OPEN` with head, base, optional parent and the member list, and one `MemberAdded`
+  audit entry per member;
+- the batch-id index and one membership index entry per member;
+- for each member, `Deliver` on the bead row (so it is `IN_DELIVERY`), a delivery row started at `QUEUED` (a new
+  one, or a fresh one over a row that had `EXITED`), and `Cut` on that delivery row (so it is `BATCHED`);
+- an audit entry for every one of those steps.
+
+If any member is not admitted the whole verb is refused and nothing is written. An unexpected refusal of a step
+inside the plan is exit 2.
+
+`land <batch-id> --expect S --version V --actor A --sha SHA` applies `FastForward` to the batch row. If the
+batch machine refuses, only the refusal's audit entry is written. Otherwise the same transaction also applies,
+for every member whose delivery row is still `BATCHED` in this batch, `Delivered` on the delivery row and
+`Delivered` on the bead row, both carrying the landed commit and the proof `queue-fast-forward:<member tip>`.
+Members that already left the batch are skipped. From `GREEN` the batch ends `LANDED` and each member's bead row
+`LANDED`.
+
+`abandon-batch` and `eject-member` work the same way: one batch event plus `Returned` or `Requeued` on each
+affected delivery and bead row, so members go back to `CERTIFIED`, `SUBMITTED` or `REWORK` as the bead machine
+decides.
+
+### Landed state
+
+A bead is `LANDED` only on proof. `reconcile-landed` accepts a commit when it is an ancestor of the base and
+either its message names the bead or it is the row's tip; the client reads git and the service judges.
+`close-on-land <id> [sha]` acts on rows in `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY` or `LANDED`, sends
+`ContentOnBase` with the proof, and removes the bead's branch; it always exits 0. `content-landed` answers
+whether a branch's content is already on the base (0 yes, 1 no). The `landed/at/` tally lists landings by time.
+
+### Closing and reopening
+
+`close <id> --reason R [--superseded-by ID]` writes the row's terminal event first and the planning store
+second, so the store never says closed while the row is live. `reopen <id>` is the mirror: the row takes the
+transition its state implies (`SUBMITTED` goes red, `IN_DELIVERY` is returned, `WORKING` is released) and only
+then is the store reopened. `drop-bead` refuses while an open bead depends on the target, takes it out of every
+unfinished batch, then closes it as `DROPPED`.
+
+### Deadlines and the request ledger
+
+Every served request has a deadline: the configured default, `watch`'s own wait plus 500 ms, 10 seconds for
+sweeps and `work`, and 305 seconds for work verbs that broker a tool. At the deadline the client gets exit 2
+with a deadline message. The worker thread is not killed; it runs on, and the store refuses any write begun
+after the deadline, so a late request cannot change state after its caller was told "cannot tell".
+
+A write that carries a request id is answered once. If the same id arrives again within
+`SPIRA_LC_REQUEST_LEDGER_SECS`, the recorded answer is returned and nothing is applied twice. Reads are not
+recorded.
+
+### Latency accounting
+
+`slow.rs` measures the wall time of every served request and every planning-store query. Each is counted under
+its verb, its caller and its task. The caller is found from the peer process: the `spira-lc` client names
+nobody, so its `SPIRA_CALLER` variable or its parent process stands in, skipping wrappers and bare
+interpreters. Counters are pushed as metrics each minute and returned as JSON by `stats`.
+
+Anything at or over `SPIRA_SLOW_QUERY_MS` is appended to the slow-query log as
+`<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`. For a query the shape is the SQL with literals replaced by `?`;
+for other events it is a marker: `REQUEST`, `REQUEST-CUT` (the deadline cut it), `WRITER-HOLD` (the store's
+writer was held that long), `WAL-RESET-ENDED` and `WAL-OVER-LINE`. A verb whose calls go over
+`SPIRA_LC_ANSWER_MS` within a five-minute window logs one line when it goes over and one when it comes back.
+`deadline lower` reduces the configured request deadline only if no call in the log window took longer than the
+new value.
+
+### Backup and shipping
+
+The service does not upload. A snapshot thread and a shipper thread stage the control store into the shipping
+directory: periodic full snapshots and, between them, runs of the revision log. The scheduler's `lc.ship` task
+uploads what is staged to `SPIRA_LC_BACKUP_URL`. With that key empty nothing is staged. A gauge reports the age
+of the oldest unshipped revision.
+
+`admin-restore --snapshot F --revlog D --out P` rebuilds a store from a snapshot and the runs after it, and
+refuses a gap, a damaged run or an existing output. `admin-drill` restores the uploaded copies into a scratch
+directory and compares the result with a fold of the same log. `admin-dolt-ship` and `admin-dolt-assemble` do
+the equivalent for the planning store's backup directory, and `admin-archive-put` uploads one file once.
+
+### The planning store
+
+`db.rs` and `wire.rs` are a small client for the SQL server's wire protocol with a 12-second socket limit and a
+10-second query deadline. Reads use a read-only account. Writes go through the content door (`content.rs`),
+which accepts only the command shapes in its allow-list and turns each into one transaction under a separate
+writer account. The skew guard (`skew.rs`) protects the repair sweeps. Every planning write stamps a sequence number, the
+planning watermark, in both stores; a sweep such as `drop-orphans` runs only while the two copies agree to
+within `SPIRA_PLANE_SKEW_MAX`, so that a store restored from an older backup is not "repaired" against a newer
+one.
+
+## How it fails
+
+| What the caller sees | Trigger | What clears it |
+|---|---|---|
+| Exit 2, "store not running", naming the socket | The service is down and `SPIRA_LC_SOCKET` is set | Start `lc-serve.service`; there is no fallback |
+| Exit 2 at `serve` start | The control store file is missing or outside the instance's workspaces, a required key is unset, or the store is already open elsewhere | `admin-create-store`, fix the key, or stop the other opener |
+| Exit 2 with the deadline message | The request outlived its deadline | Retry. A write with a request id is safe to resend. Repeats show in the slow-query log as `REQUEST-CUT`. |
+| Exit 3, `refused: <Refusal>` | The state machine refused the event | See the refusal table in [lifecycle](../lifecycle/README.md) |
+| Exit 3, "lost the race to another writer" | The row changed between read and write | Read again and resend |
+| Exit 3 on a bare `list` | It would read every row | Use `--live`, `--state`, `--ids` or `--after ID --limit N` |
+| Exit 3 on `dep-add` or `dep-remove` typed by hand | These are internal verbs | Use the bead tool's dependency command |
+| Exit 3 on a `work` verb | The persona is not allowed the operation, or `--actor` does not match the peer's user id | Run it as a persona the allow table names |
+| Exit 3 on a claim: "judged not claimable", "another claim's lock is live", "the holder's claim lock has lapsed" | The readiness record, a live lock, or a lapsed lease | Wait for the holder to finish, or for the scheduler's sentinel task to send `HolderDead` for a dead holder |
+| Exit 3 on `close`, `drop` | An ask hold stands, an open bead depends on it, or an externally filed bead has no named outcome | Answer the ask, close the dependents, or give a recognised close reason |
+| Content write refused naming a key | No writer account is provisioned | `admin-provision-writer` |
+| "the row is handed back but the store reopen failed" | The lifecycle half of `reopen` succeeded and the planning-store half did not | `reconcile-content` brings the store into line |
+
+A request cut at its deadline leaves a log line when the worker finally finishes. A planning-store outage makes
+content verbs answer exit 2 while lifecycle verbs keep working, since they need only the control store.
+
+## How it is tested
+
+Unit tests are in every module. The caller and composed verbs run against an in-memory world (`world.rs`) that
+implements the three traits the verbs are written against (`Machine` for the primitives, `Bd` for planning
+reads, `Content` for content writes), so their ordering and refusals are tested without a store. Store code
+runs against the in-memory backend of `state-store` and a counting backend that asserts how many transactions a
+verb makes. The serve path has tests for the wire format, deadlines, the request ledger and peer binding, and
+the loop server has tests on a simulated network. A golden replay keeps the store-backed rows equal to a fold
+of the machine. Log shipping and metrics use the fakes in `spira-otel`.
+
+Integration tests (feature `integration`) spawn the real binary: every store verb against a real control store
+file, the loop socket against the main socket, resident memory after a burst of connections, compaction after
+a stop, the MQTT bridge and tap, content writes against a real Dolt server, writer retry, the backup drill
+script against stubs, and a 20-day comparison of landings with git history that runs only in rounds.
+
+Not covered by this crate's own tests: the units' start and stop ordering, and the upload half of shipping,
+which belongs to the scheduler's task.

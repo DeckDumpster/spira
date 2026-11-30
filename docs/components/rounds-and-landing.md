@@ -1,0 +1,169 @@
+# Rounds and landing
+
+This group takes a finished branch and gets it onto its repository's landing ref, the branch that counts as
+the repository's current state. A dwarf ends its work on a bead by handing on a branch named
+`spira/<bead-id>`. From that moment no dwarf is watching the branch, and the crates here own it: they screen
+it, gate it, batch it with others into a round, test the merged tree, land it, rebase the branches left
+behind, and remove what is finished. The group also holds the one seam onto the forge, the code-hosting
+service, because landing is where the harness most often has to ask it something.
+
+The rule the group exists to keep is that nothing reaches a landing ref without a verdict on the exact tree
+that lands. A gate judges one branch alone. A round judges several branches merged together, which is the
+tree that will actually exist after they land.
+
+## Land modes
+
+Each repository in the registry carries a land mode, a word that says how its work reaches the landing ref.
+The word decides which crates touch the repository at all.
+
+| Mode | How a branch lands | Who does it |
+|---|---|---|
+| `push` (or empty) | gated alone, then its commits are merged into the landing ref and pushed | `landing-pass land`, or `queue submit` |
+| `pr` | one pull request per branch with squash auto-merge armed; the pull request's CI is the gate | `landing-pass --pass` |
+| `hold` | gated alone and recorded as "gated and held"; the landing ref is not touched | `landing-pass land`; an operator lands |
+| `queue.local` | certified, batched into a round judged on this machine; a green round fast-forwards the local landing ref, and a publish pull request carries it to the forge later | `batcher-cut`, `queue`, `round-vm` |
+| `queue.forge` | certified, batched into a round opened as one batch pull request; the forge's CI judges it and the merge lands it | `batcher-cut`, `queue`, `forge` |
+| `queue` | the same as `queue.forge` | as above |
+
+The queue's parser reads `queue` and `queue.forge` as one variant and writes it back as `queue.forge`. The
+configuration registry in `spira-config` keeps them as two named values. `landing-pass` treats a word it
+does not know as `push` without the checkout refresh. `queue.local` and `queue.forge` are together called
+the queued modes.
+
+## The main flow, for a queued repository
+
+1. **Hand-on.** A dwarf pushes `spira/<id>` and its bead is recorded as submitted on the lifecycle store.
+
+2. **Gate.** [`landing-pass`](../../landing-pass/README.md), started by the scheduler, finds the branch,
+   screens it (is the bead really handed on, is the content already on the base, does a live dwarf still
+   hold it) and puts a gate request in its gate queue. A green gate records the tip as certified. The same
+   can be done directly with `queue submit`. The set of certified tips for a repository is its pool.
+
+3. **Screen.** [`sift`](../../sift/README.md) judges each pooled tip once per tip and base: does it still
+   merge, is it a duplicate of another tip, is it stacked on something in rework, does it break a
+   repository policy. A tip that only fails to merge is first handed to
+   [`rebase-stale`](../../rebase-stale/README.md), which rebases it in a scratch worktree, resolves
+   mechanical conflicts by rule and gates the result. What cannot be fixed is sent back to its dwarf with
+   the evidence.
+
+4. **Cut.** [`batcher-cut`](../../batcher-cut/README.md) takes the screened pool and asks the
+   [`batcher`](../../batcher/README.md) library which beads form the next round and in what order. It merges
+   them into the round worktree and calls `queue round open`.
+
+5. **Certify.** For `queue.local`, `batcher-cut` runs the test corpus on the merged tree through
+   [`round-vm`](../../round-vm/README.md), which places the pass on the host or in a virtual machine on the
+   local hypervisor, and whose builds share a compiler cache served by
+   [`sccache-dav`](../../sccache-dav/README.md). For `queue.forge`, [`queue`](../../queue/README.md) opens a
+   batch pull request through [`forge`](../../forge/README.md) and the forge's CI runs the corpus.
+
+6. **Attribute.** If the pass is red, the round is not sent back whole. The `batcher` library's attribution
+   loop finds which member owns each red, by the paths the failure names, by the compiler's errors, or by
+   rerunning the suite without each suspect. Each owner is ejected through `queue round eject` and returned
+   to its dwarf; the survivors are judged again on only the suites that were red.
+
+7. **Land.** `queue round land` requires a certificate for exactly the head's tree, then fast-forwards the
+   local landing ref. For the harness repository it builds a release from the binaries the round itself
+   built and activates it. For `queue.forge`, the merge of the batch pull request is the landing, and
+   `queue verdict` records it.
+
+8. **Publish.** For `queue.local`, `queue publish` opens a pull request that carries the local landings to
+   the forge, and `queue publish-settle` follows it to merged.
+
+9. **Catch up.** After a landing the queue starts `rebase-waiting`, which runs `rebase-stale` on each
+   certified bead the landing left behind.
+
+10. **Clean up.** [`hel`](../../hel/README.md) removes the landed beads' branches and worktrees. Every
+    deletion goes through its chokepoint, which refuses while anyone holds the worktree and salvages
+    uncommitted work first.
+
+For `push`, `pr` and `hold` repositories only steps 1, 2 and 10 apply: `landing-pass` gates and lands, or
+opens the pull request, itself.
+
+## A round's states
+
+A round is a record on the control store at `batches/<repo>/<id>`. Its state belongs to the batch machine
+in the [`lifecycle`](../../lifecycle/README.md) crate; the crates here send events and the machine accepts
+or refuses each one.
+
+| State | Meaning | Leaves by |
+|---|---|---|
+| `STAGED` | prepared behind a running round | promote to `OPEN`; discard to `DISCARDED` |
+| `OPEN` | open, no pass running | a pass starts: `CI_RUNNING` |
+| `CI_RUNNING` | a pass is running | green: `GREEN`; red, incomplete or preempted: `ATTRIBUTING` |
+| `GREEN` | the last pass was green on the current head | land: `LANDING` or `LANDED`; base moved: `REBUILDING`; eject: `OPEN` |
+| `REBUILDING` | the base moved; the tree is being rebuilt | a pass starts: `CI_RUNNING` |
+| `ATTRIBUTING` | the cause of a red or missing verdict is being found | tree rebuilt: `OPEN`; a pass starts: `CI_RUNNING`; settle: `SETTLED` |
+| `LANDING` | the landing ref is being moved | fast-forward: `DEPLOYING`; abort: `GREEN` |
+| `DEPLOYING` | the release is being activated | deployed or deploy faulted: `LANDED` |
+| `LANDED`, `SETTLED`, `ABANDONED`, `DISCARDED` | terminal | nothing |
+
+A round can be abandoned from any state that is not terminal, `STAGED`, `LANDING` or `DEPLOYING`.
+
+## A pass's phases and verdicts
+
+A pass is one run of the corpus on the round's current head. Passes are numbered, and each must be exactly
+one more than the last.
+
+| Phase | Starts when | What runs |
+|---|---|---|
+| `build` | the pass starts | clone, toolchain, image check, workspace build, lint, fences, unit and integration tests, release staging |
+| `suites` | the suites boundary is recorded | the suite corpus, against the staged release; the test wall clock starts here |
+
+A suite failure can be recorded only in the `suites` phase; each one opens a row for a mender, a dwarf
+assigned to that one failure.
+
+| Verdict | Meaning | Result |
+|---|---|---|
+| `green` | every step and suite passed | `GREEN`, and a certificate for the head's tree |
+| `red` | a step or suite failed and the run was sound | `ATTRIBUTING`; owners are found and ejected |
+| `incomplete` | no usable verdict: the machine was lost, gave no output, or hit the wall clock | `ATTRIBUTING`, nobody blamed; the pass is run again within limits |
+
+Within a pass, each suite or step leaves a result whose first word is passing (`ok`, `skip`, `disabled`,
+`skip-req`, `quarantined-red`) or blocking (`red`, `timeout`, `unreached`, `deferred`, `fault`).
+
+## Members
+
+| Crate | What it is | Document |
+|---|---|---|
+| `queue` | the merge queue: submit, the round verbs, landing, publishing | [README](../../queue/README.md) |
+| `batcher` | pure decisions: round membership and attribution of reds | [README](../../batcher/README.md) |
+| `batcher-cut` | the round scheduler: cuts, drives and finishes rounds | [README](../../batcher-cut/README.md) |
+| `landing-pass` | the pass that gates handed-on branches and lands `push`, `pr` and `hold` work | [README](../../landing-pass/README.md) |
+| `sift` | the screen applied to certified tips before a round takes them | [README](../../sift/README.md) |
+| `rebase-stale` | rebases an unattended branch, resolving mechanical conflicts, and gates it | [README](../../rebase-stale/README.md) |
+| `round-vm` | runs one pass on the host or in a local hypervisor machine and returns its results | [README](../../round-vm/README.md) |
+| `sccache-dav` | the shared compiler cache store | [README](../../sccache-dav/README.md) |
+| `hel` | the chokepoint for destroying worktrees and branches, and the sweep that uses it | [README](../../hel/README.md) |
+| `forge` | the single seam onto the forge | [README](../../forge/README.md) |
+| `broker` | narrow, audited access to forge data and short-lived credentials | [README](../../broker/README.md) |
+
+## Contracts with other groups
+
+What this group needs:
+
+- **[Lifecycle](lifecycle.md).** The bead states (submitted, certified, in delivery, landed) and the batch
+  machine. Every state change here is an event sent through `spira-lc`; a refusal is an answer the caller
+  must handle, not an error to retry blindly. An unreachable store stops cuts and makes `hel` refuse.
+- **[Gates and tests](gates-and-tests.md).** The gate that judges one branch, the test container and its
+  result files, the certificate record, the test registry's deny list, and the fences a round runs.
+- **[Configuration and releases](configuration-and-releases.md).** The repository registry with each land
+  mode, every `SPIRA_*` key, and `release build`, `verify` and `activate` for landing the harness itself.
+- **[Runtime](runtime.md) and [runtime tasks](runtime-tasks.md).** The scheduler starts everything here:
+  the landing passes, the batcher's local and forge passes, the sift pass, the queue step, the `hel` sweep
+  and the pool drain. No crate in this group has a timer of its own.
+- **[Stores](stores.md).** The control store that holds round records and leases.
+- **[Messaging and law](messaging-and-law.md).** Mail for landing notices, pages and outage alarms.
+
+What this group offers:
+
+- **To [dwarves and work](dwarves-and-work.md).** A returned bead always carries evidence: the conflicting
+  hunks, the gate's output, or the suites that implicated it. `broker` gives a dwarf a CI run's failures
+  without giving it a credential.
+- **To [detection and repair](detection-and-repair.md).** `<run>/landing.log`, the per-round result and
+  event files, the retained topic `round/<repo>/<batch>`, `<run>/round-progress.json` and the reap log are
+  the records watchers read. Menders are opened by suite failures recorded on a round.
+- **To [the cockpit](cockpit.md).** `round-vm status --json`, the pool's status section, `queue round
+  status` and `batcher pause-show`.
+- **To [intake](intake.md).** `broker token`, and the `forge` library as the only way to call the forge.
+- **To every crate.** `forge::fork_scan`, the test helper that asserts a crate starts no process it has not
+  declared, and `hel`'s chokepoint as the only permitted way to delete a worktree or branch.

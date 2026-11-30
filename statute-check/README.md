@@ -1,0 +1,118 @@
+# statute-check
+
+A *statute* is a standing rule of the harness, one short paragraph under a slug such as `law-<name>`, that
+every session is bound by. `statute-check` answers one question: which statutes in force govern this piece
+of text? It exists because an agent session cannot keep hundreds of rules in mind, so the rules that matter
+are put in front of it at the moment it is about to decide something. The crate is a ranking library, a
+program that prints the governing statutes for a description or command, and a hook that runs before a
+session's shell commands. It reads the statute shelf that [`rule`](../rule/README.md) maintains and is
+started by the Concierge's and the dwarves' session settings.
+
+## Interface
+
+**Program `statute-check`.**
+
+| Form | Purpose |
+|---|---|
+| `statute-check [opts] <description…>` | rank the statutes against free text |
+| `statute-check [opts] --command <cmdline> [--context <text>]` | rank against a command and its context |
+| `statute-check hook [opts]` | the hook: a tool-use payload on standard input, a decision on standard output |
+
+Options: `--dir <shelf>`, `--vocab <file>`, `--max <n>` (default 5), and for the hook `--state <dir>`,
+`--log <file>`, `--doors <file>`, `--doors-log <file>`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | statutes printed, each as its slug then its full text |
+| 1 | no statute governs the text |
+| 2 | usage error, or the shelf cannot be read |
+
+The hook always exits 0; its answer is the JSON it prints.
+
+**Library.** `load_shelf`, `Vocab`, `rank`, `render`; `hook::{find, classify, decide, response, Inputs,
+Outcome}`; `doors::{Registry, Resource, parse, glob}`.
+
+**Config keys.** `SPIRA_STATUTE_DIR` (the shelf) and `SPIRA_RUN`. Environment: `STATUTE_CHECK_CONSIDERED`
+(the override reason) and `SPIRA_RUNE` (the persona, for the log).
+
+**Files it reads.** `spira/statute-vocab` (synonym sets) and `spira/doors.toml` (the doors registry).
+
+**Hook.** `spira/hooks/statute-check-hook.sh` finds the program in the release and runs `statute-check
+hook`. The Concierge's launcher and the dwarf's session settings register it before every shell command.
+
+## State it owns
+
+| What | Format |
+|---|---|
+| `<run>/statute-check/<session>/<class>` | one file per session and decision class holding the time it was last shown |
+| `<run>/statute-check/overrides.log` | tab-separated: time, session, classes, reason, command |
+| `<run>/doors.log` | tab-separated: time, persona, resource, tool, event (`blocked`, `retried`, `override`, `used-door`), reason |
+
+## How it works
+
+**The shelf.** `load_shelf` reads every `law-*.txt` file in the shelf directory; the file name is the slug
+and the content is the text. No statute is named in the code. An empty or unreadable shelf is an error.
+
+**Ranking.** The query and each statute are split into words of three or more letters, common words are
+dropped, and simple suffixes are stripped. Each query word has weight 1. The vocabulary file lists sets of
+synonyms, one set per line; a word related to a query word through a set adds 0.6, capped at 2. A statute's
+score sums, over the weighted words, an inverse-document-frequency term times the logarithm of how often the
+word occurs in its text, plus three times that term when the word is in its slug. Statutes scoring under 40%
+of the best are dropped, and at most `--max` are returned, best first.
+
+**The hook's decision classes.** The hook looks only at shell commands. It splits the command line into
+segments at `;`, `|`, `&` and newlines, strips leading variable assignments and wrappers such as `env` or
+`sudo`, and looks inside `bash -c`. A segment belongs to a *decision class* when it is one of the verbs that
+change the course of work:
+
+| Class | Matches |
+|---|---|
+| `queue rework`, `queue resubmit`, `queue absolve` | those queue verbs |
+| `queue round-<verb>` | `queue round open`, `certify`, `land`, `eject`, `abandon` |
+| `spira-lc close`, `hold`, `unhold`, `reply` | lifecycle writes |
+| `bead file`, `bead amend` | filing or amending a bead |
+| `dwarf direct`, `mail send`, `spira-config set`, `batcher cut` | as named |
+| `systemctl restart`, `stop`, `start` | with `--user` |
+| `reply`, `resolve` | the cockpit's answer tools |
+| `pause file` | writing a round pause file by redirection, `sed -i` or a file-writing tool |
+
+**Doors.** `doors.toml` lists resources that have a sanctioned tool, called the resource's *door*: for
+example the landing branch, whose door is the queue's hand-landing verb. Each entry says how a command is
+recognised as touching the resource (command words, path globs, git refs, systemd units, raw client
+programs, or a tracer attached to a named program) and whether only writes count. A segment that touches a
+resource without using its door gets the class `door:<name>`. A segment that uses the door passes silently.
+
+**Show once, then pass.** For each class in a command the hook checks whether it was shown in this session
+within the last 600 seconds.
+
+- A class not yet shown: the command is blocked. The reply contains, for a door, a pointer to the tool and
+  its usage, and for a decision verb the up to four statutes that rank highest against the command and its
+  description, in full. The time is recorded.
+- All classes already shown: the command passes, with the same statutes attached as context.
+- No statute ranks and no door is touched: the command passes untouched.
+
+The retry of the same command therefore goes through. The hook is a prompt to read, not a lock.
+
+**Override.** A reason given as `STATUTE_CHECK_CONSIDERED="<slugs read, and why this complies>"`, either as
+a prefix on the command or in the environment, passes the command at once and is written to the overrides
+log, and to the doors log for a door class.
+
+## How it fails
+
+| Trigger | What is seen | What clears it |
+|---|---|---|
+| shelf missing or empty, command is a decision verb | block: the law cannot be shown, so the decision is not made unread | restore the shelf, or override with a reason |
+| shelf missing, command only touches a door | the door pointer is still shown | — |
+| `SPIRA_RUN` unresolvable | block: the window cannot be kept | fix the configuration |
+| vocabulary unreadable | a note on standard error; ranking proceeds without synonyms | restore the file |
+| doors registry unreadable | a note on standard error; resources are not matched | restore the file |
+| payload is not JSON or not a shell command | pass, silently | — |
+| program absent from the release | the wrapper script prints that decisions are not being checked and exits 0 | install the release's programs |
+
+## How it is tested
+
+Unit tests cover command splitting and classification, the window, the override and the doors registry
+(`doors/tests.rs`), including that each door's usage text appears verbatim in the file `usage_in` names.
+`tests/cli.rs` (feature `integration`) runs the built program against the shipped shelf and vocabulary:
+ranking of a known case, the empty-shelf refusal, block then pass for a decision verb, and a hand move of
+the landing branch being stopped once and logged. Ranking quality beyond those cases is not measured.

@@ -1,0 +1,70 @@
+# mender
+
+`mender` is the tool a mender dwarf uses to judge one failing suite of a round (the batch gate run before
+landing). When a round goes red, the lifecycle machine opens a mending row for the failing suite; the
+mender persona must decide whether the failure is the work's fault, the environment's, or a flake, and
+optionally repair it. This program gives that session its evidence and its only ways to answer. The
+session reaches it as `work mender <verb>`, which the broker runs; `mender` calls `spira-lc` for the row
+and git for diffs.
+
+## Interface
+
+One program, `mender <verb> <spec> […]`. The spec is a JSON document describing the failure: batch, pass,
+suite, repository, base, the suite's output, the built tree and the member beads.
+
+| Verb | What it does |
+|---|---|
+| `start <spec>` | Picks up the mending row for this suite with a deadline. |
+| `pack <spec>` | Prints the evidence pack: the tail of the suite output, members whose diff touches files the suite covers, and environment-signature hits. |
+| `diff <spec> <bead>` | Prints one member's diff against the base. |
+| `bead <id>` | Prints a bead's text, comments, history and any design it names in the wiki. |
+| `members`, `failures`, `passes`, `verdicts`, `landing` | Read-only views: round members, open mending rows, earlier passes, recorded verdicts, the base's recent commits. |
+| `triaged <spec>` | Stamps the end of triage. |
+| `diagnose <spec>` | Stores a diagnosis from stdin, kept in case the deadline returns the row. |
+| `outcome <spec> <kind> [--checks …] [--ask …] [--member <id>]…` | Records the verdict; the diagnosis is read from stdin. |
+
+Outcome kinds: `mended`, `environment`, `flaky`, `unsure`, `return`.
+
+Config keys: `SPIRA_MENDER_DEADLINE_SECS`, `SPIRA_WIKI`, `SPIRA_METRICS_ENDPOINT`. Exit 0 on success, 2 on
+any error, printed as `mender: <reason>`.
+
+## State it owns
+
+None. Every write is an event on the lifecycle machine's mending row.
+
+## How it works
+
+`start` calls `spira-lc mending pickup` with the batch, pass, suite and deadline. From then the row is
+MENDING and the session has until the deadline.
+
+`pack` assembles evidence without judgement. It tails the suite output, lists which members changed files
+the suite's package covers, and scans the output for three fixed signatures of an environment fault:
+resource exhaustion (`EAGAIN`), a fixture server that never started, and a full disk.
+
+`outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if
+`triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky` and `unsure` are terminal events
+carrying the diagnosis. `return` names the members at fault and requires the diagnosis to cite at least
+one `<file>:<line>`; the named ids must be members of the round. `mended` means the session committed a
+repair on a member's branch: it requires `--checks` naming what was re-run, each member's branch head must
+descend from the tip the round certified, and the lifecycle machine decides whether to accept the new
+tips.
+
+## How it fails
+
+| Trigger | Printed | Clears with |
+|---|---|---|
+| Empty diagnosis | `an outcome carries its diagnosis on stdin: …` | Supply text on stdin. |
+| `--checks` or `--ask` with a kind other than `mended` | `--checks and --ask belong to mended alone` | Drop the flag. |
+| `--member` with a kind other than `return` | `--member belongs to return alone` | Drop the flag. |
+| `return` without a `<file>:<line>` citation, or naming a non-member | refusal naming the rule | Cite the line; name members. |
+| Unknown outcome kind | `… is not an outcome: mended \| environment \| flaky \| return \| unsure` | Use a listed kind. |
+| Row already settled | `no-op: … is already <state>; no event sent`, exit 0 | Nothing; the row was settled or returned. |
+| `mended` branch head does not descend from the certified tip | refusal naming the member | Rebuild the repair on the certified tip. |
+
+## How it is tested
+
+Unit tests in each module run against a recording `World` trait object that stands in for `spira-lc` and
+git: they pin the argv of every lifecycle call, each refusal, the signature scanner and the pack's member
+selection. There is no integration test; the mending row's transitions are tested in the lifecycle crates.
+
+See also [the group document](../docs/components/dwarves-and-work.md).
