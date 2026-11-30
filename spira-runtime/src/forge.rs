@@ -165,8 +165,47 @@ pub fn current_checks(check_runs: &[Value], runs: &[Value], branch: &str) -> Vec
         .collect()
 }
 
+/// One GET of the forge's REST API, as `(caller, path)`.
+pub(crate) type Get<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
+
+pub(crate) fn deploy_run_from(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
+    let path = format!("/repos/{slug}/actions/workflows/deploy.yml/runs?head_sha={sha}&{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let runs = match get("deploy_run", &path) {
+        Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
+        other => other?,
+    };
+    let listed = runs["workflow_runs"].as_array().ok_or_else(|| format!("{path} has no workflow_runs"))?;
+    let Some(r) = listed.iter().find(|r| r["status"] == "completed") else { return Ok(DeployRun::NotYet) };
+    let at = |key: &str| r[key].as_str().and_then(epoch);
+    let secs = at("updated_at").zip(at("created_at")).map_or(0, |(u, c)| u.saturating_sub(c));
+    let id = r["id"].as_u64().ok_or_else(|| format!("{path} lists a run with no id"))?;
+    Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, ..Run::default() }))
+}
+
+pub(crate) fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+    fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
+        serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
+    }
+    let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let Jobs { total_count, jobs } = read_as(get, &path)?;
+    if total_count > jobs.len() as u64 {
+        return Err(format!("{path} is cut short at {} of {total_count} rows", jobs.len()));
+    }
+    let mut lines = vec![];
+    for job in jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
+        let path = format!("/repos/{slug}/check-runs/{}/annotations?{PAGE}", job.id); // not a path: GitHub API route or JSON pointer
+        let annotations: Vec<Annotation> = read_as(get, &path)?;
+        if annotations.len() >= PAGE_SIZE {
+            return Err(format!("{path} fills a page, so it may be cut short"));
+        }
+        lines.extend(annotations.into_iter().filter(|a| a.annotation_level.as_deref() == Some("failure")).filter_map(|a| a.message));
+    }
+    Ok(lines)
+}
+
 #[derive(Deserialize)]
 struct Jobs {
+    total_count: u64,
     jobs: Vec<Job>,
 }
 
@@ -249,7 +288,7 @@ impl Forge {
     /// One GET, conditional on the ETag of the last answer for the same URL: a 304 returns that
     /// answer and is not charged against the budget. A spent budget is reported once per reset
     /// and no request is made until it passes.
-    fn try_get(&self, caller: &str, path: &str) -> Result<Value, String> {
+    pub(crate) fn try_get(&self, caller: &str, path: &str) -> Result<Value, String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let url = format!("{}{path}", self.api.trim_end_matches('/'));
         let kept = api_budget::etag(&url).zip(api_budget::body_for(&url));
@@ -321,34 +360,13 @@ impl Forge {
 
     /// What the deploy workflow's listing says of a commit; an `Err` is a call that did not answer.
     pub fn deploy_run(&self, slug: &str, sha: &str) -> Result<DeployRun, String> {
-        let path = format!("/repos/{slug}/actions/workflows/deploy.yml/runs?head_sha={sha}&{PAGE}"); // not a path: GitHub API route or JSON pointer
-        let runs = match self.try_get("deploy_run", &path) {
-            Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
-            other => other?,
-        };
-        let listed = runs["workflow_runs"].as_array().ok_or_else(|| format!("{path} has no workflow_runs"))?;
-        let Some(r) = listed.iter().find(|r| r["status"] == "completed") else { return Ok(DeployRun::NotYet) };
-        let at = |key: &str| r[key].as_str().and_then(epoch);
-        let secs = at("updated_at").zip(at("created_at")).map_or(0, |(u, c)| u.saturating_sub(c));
-        let id = r["id"].as_u64().unwrap_or_default();
-        Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, ..Run::default() }))
+        deploy_run_from(&|caller, path| self.try_get(caller, path), slug, sha)
     }
 
-    /// The messages of the `failure` annotations on a run's failed jobs, in order.
+    /// The messages of the `failure` annotations on a run's failed jobs, in order. A listing that
+    /// may be cut short is an error: it cannot say what failed.
     pub fn failure_lines(&self, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
-        let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
-        let jobs: Jobs = self.read_as("failure_lines", &path)?;
-        let mut lines = vec![];
-        for job in jobs.jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
-            let path = format!("/repos/{slug}/check-runs/{}/annotations?{PAGE}", job.id); // not a path: GitHub API route or JSON pointer
-            let annotations: Vec<Annotation> = self.read_as("failure_lines", &path)?;
-            lines.extend(annotations.into_iter().filter(|a| a.annotation_level.as_deref() == Some("failure")).filter_map(|a| a.message));
-        }
-        Ok(lines)
-    }
-
-    fn read_as<T: serde::de::DeserializeOwned>(&self, caller: &str, path: &str) -> Result<T, String> {
-        serde_json::from_value(self.try_get(caller, path)?).map_err(|e| format!("{path}: {e}"))
+        failure_lines_from(&|caller, path| self.try_get(caller, path), slug, run_id)
     }
 
     /// One `STRANDED run=<id> job="<name>" label=<labels> queued=<n>s runner=<name> vmid=<id>` line per

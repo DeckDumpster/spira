@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::forge::{self, slug, Forge};
 use crate::watchers::cr_cadence;
+use crate::forge::{deploy_run_from, failure_lines_from, Get};
 use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
 use crate::watchers::design_asks::{self, Page};
 use crate::hunk;
@@ -162,8 +163,7 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
             if !t.home {
                 let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
                 for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
-                    let Ok(mut run) = forge.deploy_run(slug, sha) else { continue };
-                    read_failure(&mut run, |id| forge.failure_lines(slug, id));
+                    let Ok(run) = judged_run(&|caller, path| forge.try_get(caller, path), slug, sha) else { continue };
                     let completed = matches!(run, DeployRun::Completed(_));
                     obs.runs.insert(sha.to_string(), run);
                     if !completed {
@@ -178,15 +178,18 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
     serde_json::to_string(&pr_notify::Snapshot { repos }).map_err(|e| e.to_string())
 }
 
-fn read_failure(listed: &mut DeployRun, lines_of: impl FnOnce(u64) -> Result<Vec<String>, String>) {
-    let DeployRun::Completed(run) = listed else { return };
-    if run.conclusion == "success" {
-        return;
+/// The listed deploy run of a commit, with its failure lines when it did not succeed.
+fn judged_run(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
+    let mut listed = deploy_run_from(get, slug, sha)?;
+    if let DeployRun::Completed(run) = &mut listed {
+        if run.conclusion != "success" {
+            match failure_lines_from(get, slug, run.id) {
+                Ok(lines) => run.failed = fitted(lines),
+                Err(why) => run.unread = Some(why),
+            }
+        }
     }
-    match lines_of(run.id) {
-        Ok(lines) => run.failed = fitted(lines),
-        Err(why) => run.unread = Some(why),
-    }
+    Ok(listed)
 }
 
 /// The snapshot is journaled in one bounded row, and no condition says more than one line's bytes.
@@ -200,6 +203,15 @@ fn fitted(lines: Vec<String>) -> Vec<String> {
         })
     });
     cut.collect()
+}
+
+/// `targets`, and a target the forge is not asked about for each mapped repo that holds a failed
+/// deploy and did not resolve this pass: only leaving the map ends its condition unseen.
+fn keeping_red(mut targets: Vec<PrTarget>, mapped: &[String], carry: &pr_notify::Carry) -> Vec<PrTarget> {
+    let held = |name: &String| carry.repos.get(name).is_some_and(|rc| rc.deploy_red.is_some()) && !targets.iter().any(|t| t.name == *name);
+    let unresolved: Vec<PrTarget> = mapped.iter().filter(|name| held(name)).map(|name| PrTarget { name: name.clone(), ..PrTarget::default() }).collect();
+    targets.extend(unresolved);
+    targets
 }
 
 fn observe_prs(records: &RecordedPrs, t: &PrTarget, slug: &str, forge: &Forge, prev: &pr_notify::RepoCarry, obs: &mut RepoObs) {
@@ -450,8 +462,10 @@ impl World {
             None => r,
         });
         let home = reg.as_ref().map_or(self.home_repo.as_str(), |reg| reg.home_repo());
+        let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
         let targets = pr_targets(rows, home, &|r| reg.as_ref().and_then(|reg| published_to(reg, git, r)));
         let records = self.recorded_prs(&targets);
+        let targets = keeping_red(targets, &mapped, &carry);
         pr_snapshot_from(&records, &targets, forge, &carry, &|repo, spec| git_ok_with(git, repo, &["cat-file", "blob", spec]).ok().map(|out| String::from_utf8_lossy(&out).into_owned()))
     }
 
@@ -1610,7 +1624,7 @@ fn sweep_bead(b: &Value) -> Option<Bead> {
 mod pr_snapshot_tests {
     use super::*;
     use crate::forge::tests::{answer, forge_at, stub};
-    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Run, Said, Snapshot, Tracked};
+    use crate::watchers::pr_notify::{decide, Carry, Deploy, DeployRun, PrNotify, RepoCarry, Said, Snapshot, Tracked};
 
     fn target(name: &str, land: &str) -> PrTarget {
         PrTarget { name: name.into(), slug: Some("o/r".into()), land: land.into(), ..PrTarget::default() }
@@ -1765,26 +1779,64 @@ mod pr_snapshot_tests {
         assert!(forge_at(api).failure_lines("o/r", 9).is_err());
     }
 
-    #[test_id(tqumqkt)]
+    /// What `judged_run` answers over a forge that serves `jobs` and `annotations`, and the paths it asked.
+    fn judged(conclusion: &str, jobs: &str, annotations: Result<String, &str>) -> (pr_notify::Run, Vec<String>) {
+        let asked = std::cell::RefCell::new(vec![]);
+        let get = |_: &str, path: &str| {
+            asked.borrow_mut().push(path.to_string());
+            let body = if path.contains("/workflows/deploy.yml/") {
+                format!(r#"{{"workflow_runs":[{{"id":9,"status":"completed","conclusion":"{conclusion}","html_url":"http://u"}}]}}"#)
+            } else if path.contains("/actions/runs/9/jobs?") {
+                jobs.to_string()
+            } else {
+                annotations.clone().map_err(str::to_string)?
+            };
+            serde_json::from_str(&body).map_err(|e| e.to_string())
+        };
+        let Ok(DeployRun::Completed(run)) = judged_run(&get, "o/r", NEW) else { panic!("no completed run") };
+        (run, asked.into_inner())
+    }
+
+    #[test_id(tpep4bm)]
     #[test]
     fn only_a_run_that_did_not_succeed_is_read_for_failure_lines_and_they_stay_journal_sized() {
-        let read = |conclusion: &str, answer: Result<Vec<String>, String>| {
-            let mut listed = DeployRun::Completed(Run { conclusion: conclusion.into(), id: 9, ..Run::default() });
-            let mut asked = vec![];
-            read_failure(&mut listed, |id| {
-                asked.push(id);
-                answer
-            });
-            let DeployRun::Completed(run) = listed else { panic!("{listed:?}") };
-            (run.failed, run.unread, asked)
+        let (run, asked) = judged("failure", JOBS, Ok(ANNOTATIONS.into()));
+        assert_eq!((run.id, run.failed.len(), run.unread, asked.len()), (9, 2, None, 3), "{asked:?}");
+        assert!(asked[1].contains("/actions/runs/9/jobs?") && asked[2].contains("/check-runs/12/annotations?"), "{asked:?}"); // not a path: request URL path
+        let (run, _) = judged("cancelled", JOBS, Err("status code 500"));
+        assert_eq!((run.failed, run.unread.as_deref()), (vec![], Some("status code 500")));
+        assert_eq!(judged("success", JOBS, Ok(ANNOTATIONS.into())).1.len(), 1);
+        let huge = format!(r#"[{{"annotation_level":"failure","message":"{}"}},{{"annotation_level":"failure","message":"second"}}]"#, "x".repeat(100_000));
+        let (run, _) = judged("failure", JOBS, Ok(huge));
+        assert!(run.failed.iter().map(String::len).sum::<usize>() < 2 * crate::watch_topics::LINE_BYTES, "{}", run.failed.len());
+    }
+
+    #[test_id(tgjcd3a)]
+    #[test]
+    fn a_listing_that_may_be_cut_short_is_unread_and_never_no_annotation() {
+        let (run, _) = judged("failure", r#"{"total_count":101,"jobs":[]}"#, Ok("[]".into()));
+        assert!(run.unread.as_deref().is_some_and(|why| why.contains("cut short at 0 of 101")), "{run:?}");
+        let page = format!("[{}]", vec![r#"{"annotation_level":"warning","message":"w"}"#; 100].join(","));
+        let (run, _) = judged("failure", JOBS, Ok(page));
+        assert!(run.unread.as_deref().is_some_and(|why| why.contains("cut short")), "{run:?}");
+    }
+
+    #[test_id(t26pia5)]
+    #[test]
+    fn a_mapped_repo_that_did_not_resolve_keeps_its_failed_deploy_until_it_leaves_the_map() {
+        let red = pr_notify::Red { sha: OLD.into(), url: "http://u".into(), lines: vec![], at: 1 };
+        let carry = Carry { repos: BTreeMap::from([("r".to_string(), RepoCarry { deploy_red: Some(red), ..Default::default() })]), ..Default::default() };
+        let (held, _) = judge(&carry, &serde_json::to_string(&Snapshot { repos: vec![("r".into(), Default::default())] }).unwrap(), 10);
+        let pass = |mapped: &[String]| {
+            let targets = keeping_red(vec![], mapped, &held);
+            let out = snapshot_of(&RecordedPrs::new(), &targets, &Forge::default(), &held).unwrap();
+            judge(&held, &out, 20)
         };
-        assert_eq!(read("failure", Ok(vec!["boom".into()])), (vec!["boom".to_string()], None, vec![9]));
-        assert_eq!(read("cancelled", Err("status code 500".into())), (vec![], Some("status code 500".to_string()), vec![9]));
-        assert_eq!(read("success", Ok(vec!["boom".into()])).2, Vec::<u64>::new());
-        let (failed, ..) = read("failure", Ok(vec!["x".repeat(100_000), "second".into()]));
-        assert!(failed.iter().map(String::len).sum::<usize>() < 2 * crate::watch_topics::LINE_BYTES, "{}", failed.len());
-        let mut waiting = DeployRun::NotYet;
-        read_failure(&mut waiting, |_| panic!("no run to read"));
+        let (after, said) = pass(&["r".to_string()]);
+        assert_eq!((said.watch, &after), (None, &held));
+        let cleared = pass(&[]).1.watch.expect("a repo off the map ends its condition");
+        assert!(cleared.input.contains(r#""clear":["r"]"#), "{}", cleared.input);
+        assert_eq!(keeping_red(vec![target("r", "pr")], &["r".to_string()], &held).len(), 1);
     }
 
     fn snapshot(out: &str) -> Snapshot {

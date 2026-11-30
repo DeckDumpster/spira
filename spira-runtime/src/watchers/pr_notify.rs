@@ -102,10 +102,13 @@ pub struct RepoCarry {
     /// The failed deploy no later one has replaced.
     #[serde(default)]
     pub deploy_red: Option<Red>,
+    /// The newest deploy run given a verdict, green or red.
+    #[serde(default)]
+    pub deploy_run_judged: u64,
 }
 
-/// `at` is when its commit was queued, which orders it against other deploys. `lines` are the
-/// run's failure annotations, or the one saying why they could not be read.
+/// `at` is when its commit was queued. `lines` are the run's failure annotations, or the one
+/// saying why they could not be read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Red {
     pub sha: String,
@@ -441,8 +444,9 @@ fn deploys(repo: &str, obs: &RepoObs, now: u64, giveup: u64, rc: &mut RepoCarry,
 
 fn completed(repo: &str, d: &Deploy, run: &Run, rc: &mut RepoCarry, say: &mut Said) {
     let verdict = if run.conclusion == "success" { "DEPLOYED" } else { "DEPLOY FAILED" };
-    // Runs can finish out of order: an earlier commit's says nothing of a later one's failure.
-    if rc.deploy_red.as_ref().is_none_or(|red| d.at >= red.at) {
+    // Runs finish out of order, and queue order is not landing order; run ids grow as commits land.
+    if run.id >= rc.deploy_run_judged {
+        rc.deploy_run_judged = run.id;
         rc.deploy_red = (verdict == "DEPLOY FAILED").then(|| {
             let lines = match &run.unread {
                 Some(why) => vec![format!("the run's failure lines could not be read: {why}")],
@@ -752,11 +756,50 @@ mod tests {
     #[test_id(tnhh7eq)]
     #[test]
     fn a_green_deploy_of_an_earlier_commit_leaves_a_later_failure_standing() {
-        let queued = |sha: &str, at| Deploy { sha: sha.into(), at, ..Deploy::default() };
-        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD, 1000), queued(NEW, 1090)], ..RepoCarry::default() })]), ..Carry::default() };
-        let (c, _) = decide(&cfg(), &carry, &one(answered(NEW, failed_run(&["x"]))), 1100);
-        let (c, say) = decide(&cfg(), &c, &one(answered(OLD, completed("success", 1))), 1110);
-        assert_eq!((say.watch, c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str())), (None, Some(NEW)));
+        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000, ..Deploy::default() };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD), queued(NEW)], ..RepoCarry::default() })]), ..Carry::default() };
+        let both = RepoObs { runs: BTreeMap::from([(OLD.to_string(), ran(20, "failure")), (NEW.to_string(), ran(10, "success"))]), ..open(vec![]) };
+        let (c, _) = decide(&cfg(), &carry, &one(both), 1100);
+        assert_eq!(c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str()), Some(OLD), "queued first, landed last");
+        let (c, _) = decide(&cfg(), &carry, &one(answered(OLD, ran(20, "failure"))), 1100);
+        let (c, say) = decide(&cfg(), &c, &one(answered(NEW, ran(10, "success"))), 1110);
+        assert_eq!((say.watch, c.repos["r"].deploy_red.as_ref().map(|r| r.sha.as_str())), (None, Some(OLD)));
+    }
+
+    #[test_id(tkr0rsi)]
+    #[test]
+    fn an_earlier_commits_failure_that_finishes_after_a_later_green_holds_nothing() {
+        let queued = |sha: &str| Deploy { sha: sha.into(), at: 1000, ..Deploy::default() };
+        let carry = Carry { repos: BTreeMap::from([("r".into(), RepoCarry { deploys: vec![queued(OLD), queued(NEW)], ..RepoCarry::default() })]), ..Carry::default() };
+        let (c, _) = decide(&cfg(), &carry, &one(answered(NEW, ran(20, "success"))), 1100);
+        let (c, say) = decide(&cfg(), &c, &one(answered(OLD, ran(10, "failure"))), 1110);
+        assert_eq!((say.watch, c.repos["r"].deploy_red.clone(), say.notes.len()), (None, None, 1), "the note is still sent");
+    }
+
+    fn ran(id: u64, conclusion: &str) -> DeployRun {
+        DeployRun::Completed(Run { id, conclusion: conclusion.into(), url: "http://u".into(), ..Run::default() })
+    }
+
+    #[test_id(t7kpkdt)]
+    #[test]
+    fn a_clear_lost_with_a_stopping_process_is_asked_for_again() {
+        let world = std::sync::Arc::new(std::sync::Mutex::new(one(open(vec![pr(7, "green", "")]))));
+        let seen = world.clone();
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(OPERATOR_NOTE, |n| Ok(n.into())).double(PUBLISH, |_| Ok(String::new())).hanging(WATCH_PUBLISH);
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let landed = |tip: &str, mut obs: RepoObs| {
+            obs.tip = Some(tip.into());
+            one(obs)
+        };
+        for next in [one(merged_at(SHA)), one(answered(SHA, failed_run(&["boom"]))), landed(OLD, open(vec![])), landed(NEW, open(vec![])), landed(NEW, answered(NEW, completed("success", 1)))] {
+            *world.lock().unwrap() = next;
+            rig.advance(cfg().interval_ms).unwrap();
+        }
+        let clears = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH && !crate::watch_topics::carries(&q.input)).filter(|q| !serde_json::from_str::<crate::watch_topics::Change>(&q.input).unwrap().clear.is_empty()).count();
+        assert_eq!(clears(&rig), 1);
+        rig.reopen(cfg().registration()).unwrap();
+        rig.run_until_idle().unwrap();
+        assert_eq!(clears(&rig), 2);
     }
 
     #[test_id(ta1tztv)]
@@ -788,10 +831,10 @@ mod tests {
             *world.lock().unwrap() = next;
             rig.advance(cfg().interval_ms).unwrap();
         }
-        let asked: Vec<_> = rig.requested().into_iter().filter(|q| q.name == WATCH_PUBLISH).collect();
+        let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH).collect();
         let (again, changes): (Vec<_>, Vec<_>) = asked.iter().partition(|q| crate::watch_topics::carries(&q.input));
         assert_eq!(changes.len(), 1, "{asked:?}");
-        assert!(!again.is_empty() && again.iter().all(|q: &&runtime::taskrig::Requested| q.input.contains("boom")), "{asked:?}");
+        assert!(!again.is_empty() && again.iter().all(|q: &&&runtime::taskrig::Requested| q.input.contains("boom")), "{asked:?}");
     }
 
     #[test_id(t6zkgsb)]
