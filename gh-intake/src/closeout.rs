@@ -9,6 +9,7 @@
 
 use crate::ports::{Bd, Closeouts, Gh, Git, Lifecycle, Mail, Pending, Repo};
 use lifecycle::provenance::{self, ExternalOutcome, Trail, TrailRow};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub struct Ctx {
@@ -197,9 +198,13 @@ pub fn drain(d: &Deps, ctx: &Ctx) -> Vec<String> {
         Err(e) => return vec![format!("gh-closeout: could not read the pending closeouts ({e})")],
     };
     let mut log = Vec::new();
+    let mut asked: BTreeSet<String> = rows.iter().filter(|p| p.ask_id.as_deref().is_some_and(|a| !a.is_empty())).map(|p| p.external_ref.clone()).collect();
     for p in rows {
-        let (verdict, lines) = settle(d, ctx, &p);
+        let (verdict, lines) = settle(d, ctx, &p, &asked);
         log.extend(lines);
+        if matches!(verdict, Verdict::Asked(_)) {
+            asked.insert(p.external_ref.clone());
+        }
         let recorded = match verdict {
             Verdict::Done => d.co.done(&p.bead_id),
             Verdict::Failed => d.co.failed(&p.bead_id),
@@ -213,7 +218,8 @@ pub fn drain(d: &Deps, ctx: &Ctx) -> Vec<String> {
     log
 }
 
-fn settle(d: &Deps, ctx: &Ctx, p: &Pending) -> (Verdict, Vec<String>) {
+/// `asked` is every reference a pending row already has an ask out for.
+fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdict, Vec<String>) {
     let id = &p.bead_id;
     if parse_gh_ref(&p.external_ref).is_none() {
         return (Verdict::Done, vec![format!("gh-closeout {id}: malformed external_ref {} — dropped", p.external_ref)]);
@@ -242,7 +248,7 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending) -> (Verdict, Vec<String>) {
             let (done, log) = report_outcome(d, ctx, id, &p.external_ref, &outcome, &via);
             (if done { Verdict::Done } else { Verdict::Failed }, log)
         }
-        Ok(Trail::Broken(_)) => settle_broken(d, ctx, id, &p.external_ref),
+        Ok(Trail::Broken(_)) => settle_broken(d, ctx, id, &p.external_ref, asked),
     }
 }
 
@@ -304,18 +310,22 @@ fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOu
 }
 
 /// A broken trail says nothing public of its own: it waits for its siblings, closes the issue
-/// if one of them does, and otherwise asks the operator.
-fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str) -> (Verdict, Vec<String>) {
+/// if one of them does, and otherwise asks the operator, once for the issue.
+fn settle_broken(d: &Deps, ctx: &Ctx, id: &str, ext: &str, asked: &BTreeSet<String>) -> (Verdict, Vec<String>) {
     let Some((gh_repo, issue_n)) = parse_gh_ref(ext) else { return (Verdict::Done, Vec::new()) };
-    let (commits, sibling_closes) = match siblings_of(d, ctx, id, ext, None) {
+    let (commits, sibling_closes, shared) = match siblings_of(d, ctx, id, ext, None) {
         Err(why) => return (Verdict::Failed, vec![unreadable(id, ext, &why)]),
         Ok(Siblings::InFlight { settled, items, .. }) => {
             run_state::left_open_write(&ctx.run, id);
             return (Verdict::Done, vec![format!("gh-closeout {id}: left {ext} open ({settled} of {items} items settled)")]);
         }
-        Ok(Siblings::Settled { commits, sibling_closes, .. }) => (commits, sibling_closes),
+        Ok(Siblings::Settled { commits, sibling_closes, shared }) => (commits, sibling_closes, shared),
     };
     if !sibling_closes {
+        if shared && asked.contains(ext) {
+            run_state::left_open_write(&ctx.run, id);
+            return (Verdict::Done, vec![format!("gh-closeout {id}: the operator is already asked about {ext}")]);
+        }
         return ask_unlanded(d, ctx, id, ext);
     }
     if d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED" {
@@ -1014,19 +1024,27 @@ mod tests {
         assert_eq!(bodies(&gh), [block("bbbbbbb", "bbbbbbb2222")]);
     }
 
-    #[test_id(t1q8fkw)]
+    fn assert_unreadable_siblings_say_and_ask_nothing(close_reason: &str) {
+        let tmp = testkit::TempDir::new("gh-intake-settle-unreadable");
+        let (w, gh, mail) = (dropped_world(close_reason), FakeGh::default(), FakeMail::default());
+        *w.by_ref_answer.borrow_mut() = Some(Err("store down".to_string()));
+        let log = drain_over(&w, &gh, &mail, tmp.path());
+        assert!(gh.closes.borrow().is_empty() && gh.comments.borrow().is_empty(), "{:?} {:?}", gh.closes.borrow(), bodies(&gh));
+        assert!(mail.sent.borrow().is_empty(), "{:?}", mail.sent.borrow());
+        assert_eq!(w.rows.borrow()["sp-a"].attempts, 1);
+        assert!(log.iter().any(|l| l.starts_with(&format!("gh-closeout sp-a: siblings of {SHARED} unreadable ("))), "{log:?}");
+    }
+
+    #[test_id(topfq2b)]
     #[test]
-    fn an_unreadable_sibling_lookup_on_a_non_landing_settlement_says_and_asks_nothing() {
-        for close_reason in ["moot: the importer was removed", "residue"] {
-            let tmp = testkit::TempDir::new("gh-intake-settle-unreadable");
-            let (w, gh, mail) = (dropped_world(close_reason), FakeGh::default(), FakeMail::default());
-            *w.by_ref_answer.borrow_mut() = Some(Err("store down".to_string()));
-            let log = drain_over(&w, &gh, &mail, tmp.path());
-            assert!(gh.closes.borrow().is_empty() && gh.comments.borrow().is_empty(), "{close_reason}");
-            assert!(mail.sent.borrow().is_empty(), "{close_reason}");
-            assert_eq!(w.rows.borrow()["sp-a"].attempts, 1, "{close_reason}");
-            assert!(log.iter().any(|l| l.starts_with(&format!("gh-closeout sp-a: siblings of {SHARED} unreadable ("))), "{log:?}");
-        }
+    fn an_unreadable_sibling_lookup_on_a_moot_row_says_nothing() {
+        assert_unreadable_siblings_say_and_ask_nothing("moot: the importer was removed");
+    }
+
+    #[test_id(tbjds9b)]
+    #[test]
+    fn an_unreadable_sibling_lookup_on_an_unnamed_drop_asks_nothing() {
+        assert_unreadable_siblings_say_and_ask_nothing("residue");
     }
 
     #[test_id(t7cfj6q)]
@@ -1070,5 +1088,40 @@ mod tests {
         drain_over(&w, &gh, &mail, tmp.path());
         let bodies = bodies(&gh);
         assert!(bodies[0].ends_with("\n\n1 of 2 items settled; this issue closes when the rest settle."), "{bodies:?}");
+    }
+
+    #[test_id(thbti1p)]
+    #[test]
+    fn a_failed_close_of_a_last_unnamed_drop_is_retried_without_a_second_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-broken-retry");
+        let (w, gh, mail) = (drafted_world(), FakeGh::default(), FakeMail::default());
+        drain_over(&w, &gh, &mail, tmp.path());
+        w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "residue");
+        *gh.fail_close.borrow_mut() = true;
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(w.rows.borrow()["sp-b"].attempts, 1);
+        *gh.fail_close.borrow_mut() = false;
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(w.rows.borrow().is_empty() && mail.sent.borrow().is_empty());
+        assert_eq!(gh.closes.borrow().len(), 1);
+        assert_eq!(gh.comments.borrow().len(), 2, "one per settlement: {:?}", bodies(&gh));
+    }
+
+    #[test_id(t0j0p4o)]
+    #[test]
+    fn unnamed_drops_sharing_an_issue_that_nothing_closes_ask_the_operator_once() {
+        for superseded in [false, true] {
+            let tmp = testkit::TempDir::new("gh-intake-settle-two-broken");
+            let (w, gh, mail) = (dropped_world("residue"), FakeGh::default(), FakeMail::default());
+            w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "residue");
+            if superseded {
+                w.bead("sp-a", SHARED, "SUPERSEDED", "sp-b", "", "");
+            }
+            drain_over(&w, &gh, &mail, tmp.path());
+            drain_over(&w, &gh, &mail, tmp.path());
+            assert_eq!(mail.sent.borrow().len(), 1, "superseded {superseded}: {:?}", mail.sent.borrow());
+            let rows: Vec<Option<String>> = w.rows.borrow().values().map(|r| r.ask_id.clone()).collect();
+            assert_eq!(rows, [Some("sp-ask1".to_string())], "superseded {superseded}");
+        }
     }
 }

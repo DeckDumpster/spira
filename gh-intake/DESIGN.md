@@ -222,7 +222,8 @@ an issue (`ExternalOutcome::closes_issue`):
 - A settled outcome comments itself followed by every landed commit. When no item closes the
   issue, it comments itself and leaves the issue open.
 - A broken trail comments every landed commit (nothing, when no item landed) and closes,
-  with no ask. When no item closes the issue, it asks the operator.
+  with no ask. When no item closes the issue, it asks the operator, once for the issue: a
+  row on a reference that another pending row already has an ask out for is finished.
 
 Items settling in one drain are each "last". One that finds a shared issue already CLOSED
 does not close it again; a settled outcome then comments only itself, and a landing or a
@@ -247,4 +248,5 @@ won't-fix or unnamed drop closes it naming the earlier landing, with no ask; an 
 that settles first is silent and the later landing closes; a last unnamed drop beside only a
 moot item closes with no empty comment; an unreadable lookup on a moot or unnamed-drop row
 says and asks nothing; items settling in one drain close once; a superseded pair is counted
-once. All against fakes.
+once; a failed close of a last unnamed drop is retried without a second comment; unnamed
+drops that nothing closes ask once. All against fakes.
