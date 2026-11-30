@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::forge::{self, slug, Forge};
 use crate::watchers::asks;
+use cockpit_ops::resolve::work_beads;
 use crate::watchers::cr_cadence;
 use crate::forge::{deploy_run_from, failure_lines_from, Get};
 use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
@@ -331,8 +332,9 @@ fn moot_facts(rows: &[Value], states: &BTreeMap<String, String>, read: &dyn Fn(&
     let mut facts = vec![];
     for row in rows {
         let Some(ask) = row["id"].as_str() else { continue };
-        for item in work_beads(row) {
-            if let Some(state) = states.get(item).filter(|s| spira_store::lc_state::is_terminal(s)) {
+        // `asks_snapshot` has already failed the probe on a row this cannot read.
+        for item in work_beads(ask, &row.to_string()).unwrap_or_default() {
+            if let Some(state) = states.get(&item).filter(|s| spira_store::lc_state::is_terminal(s)) {
                 facts.push((ask.to_string(), format!("its item {item} is {state}")));
             }
         }
@@ -343,10 +345,6 @@ fn moot_facts(rows: &[Value], states: &BTreeMap<String, String>, read: &dyn Fn(&
         }
     }
     facts
-}
-
-fn work_beads(row: &Value) -> impl Iterator<Item = &str> {
-    row["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()?.strip_prefix("work-bead:"))
 }
 
 /// Each `wiki/projects/<project>/designs/<page>.md` that `text` names, once.
@@ -613,7 +611,10 @@ impl World {
     /// that cannot be read fail the probe: "no facts" would end nothing and say nothing.
     pub fn asks_snapshot(&self) -> Result<String, String> {
         let rows: Vec<Value> = serde_json::from_str(&self.open_asks_json()?).map_err(|e| format!("open asks unparsed: {e}"))?;
-        let items: BTreeSet<String> = rows.iter().flat_map(work_beads).map(str::to_string).collect();
+        let mut items = BTreeSet::new();
+        for row in &rows {
+            items.extend(work_beads(row["id"].as_str().unwrap_or_default(), &row.to_string())?);
+        }
         let states: BTreeMap<String, String> = if items.is_empty() {
             BTreeMap::new()
         } else {
@@ -2734,5 +2735,46 @@ mod moot_facts_tests {
         let read = |rel: &Path| fs::read_to_string(wiki.path().join(rel)).ok();
         let want = [("sp-1", "its item sp-w is LANDED"), ("sp-3", "its design wiki/projects/zed/designs/yes.md is status approved")];
         assert_eq!(moot_facts(&rows, &states, &read), want.map(|(i, f)| (i.to_string(), f.to_string())));
+    }
+}
+
+#[cfg(test)]
+mod asks_snapshot_tests {
+    use super::*;
+
+    /// A world whose lifecycle socket lists two open asks and answers `list --ids` with `states`.
+    fn world(dir: &testkit::TempDir, states: Option<&'static str>) -> World {
+        let wiki = dir.path().join("brain");
+        fs::create_dir_all(wiki.join("wiki/projects/zed/designs")).unwrap();
+        fs::write(wiki.join("wiki/projects/zed/designs/yes.md"), "---\nstatus: approved\n---\n").unwrap();
+        let sock = dir.path().join(if states.is_some() { "up.sock" } else { "down.sock" });
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            runtime::socket::answer(&listener, &|argv| match (argv.first().map(String::as_str), argv.get(1).map(String::as_str), states) {
+                (Some("plan"), Some("items"), _) => Ok(r#"{"items":[{"id":"sp-1","labels":["work-bead:sp-w","work-bead:"],"description":""},{"id":"sp-3","labels":[],"description":"brain: wiki/projects/zed/designs/yes.md"}]}"#.into()),
+                (Some("list"), Some("--ids"), Some(rows)) if argv.get(2).map(String::as_str) == Some("sp-w") => Ok(rows.into()),
+                _ => Err(runtime::RuntimeError::new("the store cannot answer")),
+            })
+        });
+        World { lc_socket: sock, wiki, ask_label: "needs-x".into(), ..World::default() }
+    }
+
+    #[test_id(ttla3sp)]
+    #[test]
+    fn the_snapshot_lists_the_open_asks_and_the_facts_the_store_and_the_wiki_hold() {
+        let dir = testkit::TempDir::new("asks-snapshot");
+        let text = world(&dir, Some(r#"[{"bead_id":"sp-w","state":"DROPPED"}]"#)).asks_snapshot().unwrap();
+        let snap: asks::Snapshot = serde_json::from_str(&text).unwrap();
+        assert_eq!(snap.open.iter().collect::<Vec<_>>(), ["sp-1", "sp-3"]);
+        let want = [("sp-1", "its item sp-w is DROPPED"), ("sp-3", "its design wiki/projects/zed/designs/yes.md is status approved")];
+        assert_eq!(snap.moot, want.map(|(i, f)| (i.to_string(), f.to_string())));
+    }
+
+    #[test_id(tl2zyzm)]
+    #[test]
+    fn item_states_that_cannot_be_read_fail_the_probe() {
+        let dir = testkit::TempDir::new("asks-snapshot-down");
+        let why = world(&dir, None).asks_snapshot().expect_err("not a snapshot with no facts");
+        assert!(why.contains("list"), "{why}");
     }
 }

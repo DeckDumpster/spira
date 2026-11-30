@@ -2,7 +2,9 @@
 //! is over or a design page it names is approved. Closes nothing: whoever reads the line
 //! writes the close and quotes what decided it.
 //! Topic: a condition per (ask, fact), retained on `watch/asks/<ask id>-<hash of the fact>`
-//! from the pass that first reads the fact until the ask is no longer open.
+//! from the pass that first reads the fact until the ask is no longer open. A row holds what
+//! fits one store column (`watch_topics::bounded`): pairs past that are counted as "and N more"
+//! and each is named once closing earlier asks makes room.
 
 use std::collections::BTreeSet;
 
@@ -182,6 +184,31 @@ mod tests {
         let fact = "é".repeat(300);
         let said = pass(&mut Watched::default(), &snap(&["sp-a"], &[("sp-a", &fact)]));
         assert_eq!(said[0].chars().count(), 170);
+    }
+
+    #[test_id(tajg2eh)]
+    #[test]
+    fn pairs_past_the_rows_bound_are_counted_and_each_named_once_there_is_room() {
+        let ids: Vec<String> = (0..80).map(|n| format!("sp-{n:02}")).collect();
+        let all = |open: &[String]| {
+            let moot: Vec<(&str, &str)> = open.iter().map(|i| (i.as_str(), ITEM)).collect();
+            snap(&open.iter().map(String::as_str).collect::<Vec<_>>(), &moot)
+        };
+        let mut watch = Watched::default();
+        let mut open = ids.clone();
+        let mut said = pass(&mut watch, &all(&open));
+        let named = said.iter().filter(|l| l.starts_with("MOOT ASK")).count();
+        assert!(named > 0 && named < ids.len(), "control: the pairs pass the bound: {named}");
+        assert!(said.iter().any(|l| *l == format!("and {} more", ids.len() - named)), "{said:?}");
+        while !open.is_empty() {
+            let held: BTreeSet<String> = watch.held.iter().filter_map(|h| h.id.split_once(' ').map(|(ask, _)| ask.to_string())).collect();
+            open.retain(|i| !held.contains(i));
+            said.extend(pass(&mut watch, &all(&open)));
+        }
+        for id in &ids {
+            assert_eq!(said.iter().filter(|l| **l == line(id, ITEM)).count(), 1, "{id}");
+        }
+        assert!(watch.held.is_empty());
     }
 
     mod on_the_rig {
