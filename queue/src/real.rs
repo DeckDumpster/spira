@@ -655,7 +655,6 @@ pub const CONFIG_KEYS: &[&str] = &[
     "SPIRA_GIT_EMAIL",
     "SPIRA_MAIL_SESSION_MAILBOX",
     "SPIRA_ROUND_CERTIFY_WALL_SECS",
-    "SPIRA_ROUND_AMI_WAIT_SECS",
     "SPIRA_QUEUE_ROUNDS_MAX",
     "SPIRA_QUEUE_TEXT_ONLY",
     "SPIRA_PUBLISH_RED_PRIORITY",
@@ -763,8 +762,6 @@ impl Lib for RealLib {
         let round_wall_secs =
             spira_config::process::cfg_parse::<u64>("SPIRA_ROUND_CERTIFY_WALL_SECS")?;
         let results_retention = spira_config::results_retention::Retention::from_config()?;
-        let round_ami_wait_secs =
-            spira_config::process::cfg_parse::<u64>("SPIRA_ROUND_AMI_WAIT_SECS")?;
         let rounds_max = spira_config::process::cfg_parse::<usize>("SPIRA_QUEUE_ROUNDS_MAX")?;
         let text_only =
             crate::text_only::parse_allow(&spira_config::process::cfg("SPIRA_QUEUE_TEXT_ONLY")?);
@@ -813,8 +810,6 @@ impl Lib for RealLib {
             mailbox,
             round_wall_secs,
             results_retention,
-            round_ami_wait_secs,
-            round_spill: spira_config::process::cfg("SPIRA_ROUND_VM_SPILL").unwrap_or_default(),
             rounds_max,
             text_only,
             publish_red_priority,
@@ -1452,8 +1447,6 @@ impl Scripts for RealScripts {
         round: (&str, &str),
         wall_secs: u64,
         handle: &Path,
-        ami: Option<&str>,
-        candidate_recipe: Option<&str>,
         deny_list: Option<&Path>,
         host_only: bool,
         only: Option<&str>,
@@ -1465,8 +1458,6 @@ impl Scripts for RealScripts {
             round,
             wall_secs,
             handle,
-            ami,
-            candidate_recipe,
             deny_list,
             host_only,
             only,
@@ -1529,26 +1520,6 @@ impl Scripts for RealScripts {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
     }
-    fn ami_for(&self, sha: &str) -> AmiLookup {
-        let round_vm = match spira_config::release_env::tool("round-vm") {
-            Ok(r) => r,
-            Err(e) => return AmiLookup::Unreadable(e),
-        };
-        // batch-job: one AWS describe-images read, hang-guarded at 60 s
-        // FORK-EDGE: machine leg round-vm (ami-for)
-        match Command::new("timeout")
-            .args(["60", round_vm.as_str(), "ami-for", sha])
-            .stdin(Stdio::null())
-            .counted().output()
-        {
-            Ok(o) if o.status.code() == Some(0) => {
-                AmiLookup::Found(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            }
-            Ok(o) if o.status.code() == Some(1) => AmiLookup::Missing,
-            Ok(o) => AmiLookup::Unreadable(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-            Err(e) => AmiLookup::Unreadable(format!("cannot run round-vm: {e}")),
-        }
-    }
     fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
             Ok(r) => r,
@@ -1595,8 +1566,6 @@ impl Scripts for RealScripts {
             round,
             wall_secs,
             handle,
-            None,
-            None,
             Some(deny_list),
             false,
             None,
@@ -1713,8 +1682,6 @@ fn run_round_vm(
     round: (&str, &str),
     wall_secs: u64,
     handle: &Path,
-    ami: Option<&str>,
-    candidate_recipe: Option<&str>,
     deny_list: Option<&Path>,
     host_only: bool,
     only: Option<&str>,
@@ -1722,9 +1689,6 @@ fn run_round_vm(
     // batch-job: round-vm enforces the cap itself, on the suites alone; this is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
     let mut cmd = Command::new("timeout");
-    if let Some(ami) = ami {
-        cmd.env("SPIRA_ROUND_VM_EC2_AMI", ami);
-    }
     let spawned = cmd
         .args([
             "-k",
@@ -1741,7 +1705,6 @@ fn run_round_vm(
         .args(judged_by)
         .args(["--round-batch", round.0, "--round-repo", round.1])
         .args(on_red_hook(round.0, round.1))
-        .args(candidate_recipe.iter().flat_map(|r| ["--candidate-recipe", *r]))
         .args(deny_list.iter().flat_map(|d| [OsStr::new("--deny-list"), d.as_os_str()]))
         .args(host_only.then_some(["--place", "host"]).into_iter().flatten())
         .args(only.iter().flat_map(|o| ["--only", *o]))
@@ -2006,31 +1969,6 @@ impl Forge for RealForge {
             args,
             None,
         )))
-    }
-    fn ami_runs(&self, forge: &Path, repo: &Path) -> Option<Vec<String>> {
-        let text = forge_call(forge, "ami-runs", repo, &[], None).stdout()?;
-        if text.lines().any(|l| l.trim() == "?") {
-            return None;
-        }
-        Some(
-            text.lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect(),
-        )
-    }
-    fn ami_dispatch(&self, forge: &Path, repo: &Path, ref_: &str) -> bool {
-        said(&shown(forge_call(
-            forge,
-            "ami-dispatch",
-            repo,
-            &[ref_],
-            None,
-        )))
-        .ok()
-    }
-    fn ami_result(&self, forge: &Path, repo: &Path, branch: &str) -> Option<AmiBuild> {
-        AmiBuild::parse(&forge_call(forge, "ami-result", repo, &[branch], None).stdout()?)
     }
 }
 

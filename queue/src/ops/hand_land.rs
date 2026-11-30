@@ -350,7 +350,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
             return FAIL;
         }
     }
-    let wait_bound = c.s.round_wall_secs + c.s.round_ami_wait_secs;
+    let wait_bound = c.s.round_wall_secs;
     let now = w.clock.now();
     let hold = spira_config::cut_hold::CutHold {
         owner: format!("hand-land {} by {}", a.bead, a.by),
@@ -433,8 +433,8 @@ fn wait_out(w: &World, c: &Ctx, path: &Path, rounds: &[OpenRound], bound: u64) -
         return Ok(());
     }
     w.out(format!(
-        "queue.sh hand-land: cut held; waiting for round {} to land or end — at most {bound}s (the round wall {}s plus the image wait {}s); a round that lands moves {}, and a tip that does not contain it is then refused",
-        names(rounds), c.s.round_wall_secs, c.s.round_ami_wait_secs, c.r.landref.as_deref().unwrap_or("the landing ref")
+        "queue.sh hand-land: cut held; waiting for round {} to land or end — at most {bound}s (the round wall); a round that lands moves {}, and a tip that does not contain it is then refused",
+        names(rounds), c.r.landref.as_deref().unwrap_or("the landing ref")
     ));
     let deadline = w.clock.now() + bound;
     loop {
