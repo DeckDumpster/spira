@@ -61,6 +61,7 @@ mail = { path = "../mail" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 serde_json = "1"
+libc = "0.2"
 watchdog = { path = "../watchdog" }
 runtime = { path = "../runtime" }
 

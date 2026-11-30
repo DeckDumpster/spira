@@ -6,11 +6,10 @@
 //! spool; round-vm runs it on the same VM and answers in `res/`. The survivors' verification
 //! is a `build=round` request whose binaries are installed into the round worktree.
 
-use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use batcher::attrib::{Job, JobResult};
 use batcher::core::{Id, Member, MergeResult};
@@ -503,7 +502,7 @@ pub struct VmRunner<'a> {
     round: String,
     pub spool: PathBuf,
     pub results: PathBuf,
-    child: Option<Child>,
+    child: Option<crate::gitport::Child>,
     /// `child` was started by a probe, with no corpus.
     serving: bool,
     /// Every round-vm this runner starts from here on is pinned to the host (`--place host`).
@@ -608,11 +607,10 @@ fn holds_path(changed: &[String], path: &str) -> bool {
 pub fn own_commit_paths(repo: &Path, own_commits: &[String]) -> Vec<String> {
     let mut paths = vec![];
     for sha in own_commits {
-        let out = spira_config::bounded::bounded("git")
+        let out = crate::gitport::output(spira_config::bounded::bounded("git")
             .arg("-C")
             .arg(repo)
-            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", sha])
-            .output();
+            .args(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", sha]));
         if let Some(o) = out.ok().filter(|o| o.status.success()) {
             paths.extend(String::from_utf8_lossy(&o.stdout).lines().map(str::to_string));
         }
@@ -1068,12 +1066,11 @@ impl<'a> VmRunner<'a> {
             }
         };
         // FORK-EDGE: machine leg gate (fence-run: one fence of the subset tree, seconds, no build)
-        let out = spira_config::bounded::bounded_for(&self.env.gate_bin, FENCE_PROBE_DEADLINE)
+        let out = crate::gitport::output(spira_config::bounded::bounded_for(&self.env.gate_bin, FENCE_PROBE_DEADLINE)
             .args(["fence-run", fence, "--repo"])
             .arg(&self.repo.path)
             .args(["--tip", &branch, "--base", &self.base_sha])
-            .stdin(Stdio::null())
-            .output();
+            .stdin(Stdio::null()));
         let out = match out {
             Ok(o) => o,
             Err(e) => {
@@ -1305,12 +1302,11 @@ impl<'a> VmRunner<'a> {
         }
         let head = io::head_of(&wt);
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = Command::new("git")
+        let _ = crate::gitport::status(Command::new("git")
             .arg("-C")
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
-            .arg(&wt)
-            .counted().status();
+            .arg(&wt));
         result?;
         io::set_branch(self.repo, &branch, &head?)?;
         Ok(branch)
@@ -1324,11 +1320,10 @@ impl<'a> VmRunner<'a> {
             return Ok(());
         };
         let want = String::from_utf8_lossy(
-            &spira_config::bounded::bounded("git")
+            &crate::gitport::output(spira_config::bounded::bounded("git")
                 .arg("-C")
                 .arg(&self.wt)
-                .args(["rev-parse", "HEAD^{tree}"])
-                .output()
+                .args(["rev-parse", "HEAD^{tree}"]))
                 .map_err(|e| e.to_string())?
                 .stdout,
         )
@@ -1400,7 +1395,7 @@ impl<'a> VmRunner<'a> {
                 let results = wt.join(".install-probe-results");
                 // batch-job: the install probe is a VM wall-clock job
                 // FORK-EDGE: machine leg round-vm (install probe run)
-                let status = Command::new("timeout")
+                let status = crate::gitport::status(Command::new("timeout")
                     .arg("-k")
                     .arg("10")
                     .arg(self.env.wall_secs.to_string())
@@ -1417,8 +1412,7 @@ impl<'a> VmRunner<'a> {
                     .env("SPIRA_RUN", &self.env.run)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .counted().status();
+                    .stderr(Stdio::null()));
                 status
                     .ok()
                     .and_then(|st| st.code())
@@ -1426,12 +1420,11 @@ impl<'a> VmRunner<'a> {
             }
         };
         // batch-job: git history or network operation, as long as the repository is large
-        let _ = Command::new("git")
+        let _ = crate::gitport::status(Command::new("git")
             .arg("-C")
             .arg(&self.repo.path)
             .args(["worktree", "remove", "-f"])
-            .arg(&wt)
-            .counted().status();
+            .arg(&wt));
         result
     }
 
@@ -1534,7 +1527,7 @@ impl VmRunner<'_> {
         cmd.env("SPIRA_HOME", &self.env.home)
             .env("SPIRA_RUN", &self.env.run);
         cmd.stdin(Stdio::null()).stderr(Stdio::from(err));
-        self.child = Some(cmd.counted().spawn().map_err(|e| format!("round-vm: {e}"))?);
+        self.child = Some(crate::gitport::start(&mut cmd).map_err(|e| format!("round-vm: {e}"))?);
         Ok(())
     }
 
@@ -1742,8 +1735,7 @@ impl RoundRunner for VmRunner<'_> {
             .map_err(|e| format!("round-vm: {e}"))?
             .is_none()
         {
-            // SAFETY: kill(2) on our own child's pid, which we have not reaped yet.
-            let _ = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            child.terminate();
             let mut waited = 0;
             while child
                 .try_wait()
@@ -2724,95 +2716,20 @@ mod abandon_tests {
         Repo { name: "fx".into(), path: d.join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
     }
 
-    #[test_id(tp3axt3)]
-    #[test]
-    fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_together_and_pass_it_alone() {
-        let d = testkit::TempDir::new("vm-config-applies");
-        let env = lifecycle_tests_env(d.path());
-        let repo = repo(d.path());
-        let r = &repo.path;
-        fs::create_dir_all(r.join("spira")).unwrap();
-        testkit::git(r, &["init", "-q", "-b", "main"]);
-        let delta = r.join(io::CONFIG_DELTA);
-        let write = |head: &str, tail: &str| fs::write(&delta, format!("# head\n{head}\n\n\n\n\n\n# tail\n{tail}\n[spira]\nk = 1\n")).unwrap();
-        let commit = |msg: &str| {
-            testkit::git(r, &["add", "-A"]);
-            testkit::git(r, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg]);
-            testkit::git(r, &["rev-parse", "HEAD"]).trim().to_string()
-        };
-        write("", "");
-        let base = commit("base");
-        testkit::git(r, &["checkout", "-q", "-b", "a"]);
-        write("removed = [\"x\"]", "");
-        let a = commit("a");
-        testkit::git(r, &["checkout", "-q", "main"]);
-        testkit::git(r, &["checkout", "-q", "-b", "b"]);
-        write("", "removed = [\"y\"]");
-        let b = commit("b");
-        testkit::git(r, &["checkout", "-q", "main"]);
-        let member = |id: &str, tip: &str| Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
-        let (ma, mb) = (member("sp-a", &a), member("sp-b", &b));
-        let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
-        run.set_members(&[ma.clone(), mb.clone()]);
-        assert_eq!(run.config_applies(std::slice::from_ref(&ma)), Some(true));
-        assert_eq!(run.config_applies(std::slice::from_ref(&mb)), Some(true));
-        assert_eq!(run.config_applies(&[ma, mb]), Some(false));
-    }
-
-    #[test_id(tbxq0w1)]
-    #[test]
-    fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_together() {
-        let d = testkit::TempDir::new("vm-config-fragments");
-        let env = lifecycle_tests_env(d.path());
-        let repo = repo(d.path());
-        let r = &repo.path;
-        fs::create_dir_all(r.join("spira/config-delta.d")).unwrap();
-        testkit::git(r, &["init", "-q", "-b", "main"]);
-        fs::write(r.join(io::CONFIG_DELTA), "[spira]\nk = 1\n").unwrap();
-        let commit = |msg: &str| {
-            testkit::git(r, &["add", "-A"]);
-            testkit::git(r, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg]);
-            testkit::git(r, &["rev-parse", "HEAD"]).trim().to_string()
-        };
-        let base = commit("base");
-        let branch = |name: &str, key: &str| {
-            testkit::git(r, &["checkout", "-q", "-b", name, "main"]);
-            fs::create_dir_all(r.join("spira/config-delta.d")).unwrap();
-            fs::write(r.join(format!("spira/config-delta.d/{name}.toml")), format!("removed = [\"{key}\"]\n")).unwrap();
-            commit(name)
-        };
-        let (a, b) = (branch("sp-a", "spira.x"), branch("sp-b", "spira.y"));
-        testkit::git(r, &["checkout", "-q", "main"]);
-        let member = |id: &str, tip: &str| Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
-        let (ma, mb) = (member("sp-a", &a), member("sp-b", &b));
-        let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
-        run.set_members(&[ma.clone(), mb.clone()]);
-        assert_eq!(run.config_applies(&[ma, mb]), Some(true));
-        testkit::git(r, &["checkout", "-q", "-b", "merged", &a]);
-        testkit::git(r, &["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", &b]);
-        let merged = io::config_delta_at(&repo, "merged").unwrap().unwrap();
-        assert!(merged.contains("spira.x") && merged.contains("spira.y"), "{merged}");
-    }
-
     #[test_id(tpxfba7)]
     #[test]
     fn an_attribution_runner_given_the_pass_s_round_commits_sets_a_lint_red_on_them_aside() {
         let d = testkit::TempDir::new("vm-prior-red-round-commits");
         let repo_dir = d.path().join("repo");
         fs::create_dir_all(&repo_dir).unwrap();
-        testkit::git(&repo_dir, &["init", "-q", "-b", "main"]);
-        fs::write(repo_dir.join("seed"), "").unwrap();
-        testkit::git(&repo_dir, &["add", "-A"]);
-        testkit::git(&repo_dir, &["commit", "-q", "-m", "base"]);
-        fs::write(repo_dir.join("fold.toml"), "x\n").unwrap();
-        testkit::git(&repo_dir, &["add", "-A"]);
-        testkit::git(&repo_dir, &["commit", "-q", "-m", "round: fold"]);
-        let fold = testkit::git(&repo_dir, &["rev-parse", "HEAD"]);
+        let _git = crate::gitport::FakeGit::install(|c| {
+            (c.line() == "diff-tree --no-commit-id --name-only -r -m --root fold").then(|| Ok("fold.toml\n".into()))
+        });
         let pass = d.path().join("pass");
         fs::create_dir_all(&pass).unwrap();
         tests::write_lint_red(&pass, &[tests::lint_record("config-delta-folded", "fold.toml", "spira-lint/src/rules/c.rs")]);
         let cut: RoundCommits = Default::default();
-        cut.borrow_mut().push(fold);
+        cut.borrow_mut().push("fold".to_string());
         keep_round_commits(&pass, &cut).unwrap();
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
@@ -3036,8 +2953,10 @@ mod abandon_tests {
         let kept = r.probes_dir.join("b1");
         assert_eq!(RoundRunner::probe_kept(&r), kept.display().to_string());
         assert_eq!(RoundRunner::probe_output(&mut r), "test x ... FAILED\n");
-        r.child = Some(Command::new("sleep").arg("5").spawn().unwrap());
+        let port = crate::gitport::Fake::install(|c| (c.program == "systemd-run").then(|| Ok(String::new())));
+        r.start_serving().unwrap();
         RoundRunner::stop_main(&mut r).unwrap();
+        assert_eq!(port.children()[0].exit_code(), Some(128 + libc::SIGTERM), "a running round-vm is told to stop");
         assert!(kept.join("integration-tests.out").exists() && !r.spool.join("res/b1").exists());
         r.keep_probe_output("b2", "workspace");
         assert!(RoundRunner::probe_kept(&r).is_empty());
@@ -3098,12 +3017,20 @@ mod abandon_tests {
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
         let job = Job { id: 1, suite: "a.sh".into(), removal: vec![], purpose: batcher::attrib::Purpose::Plain };
+        let port = crate::gitport::Fake::install(|c| match c.program.as_str() {
+            "systemd-run" => Some(Ok(String::new())),
+            "git" if c.line() == "rev-parse HEAD" => Some(Ok("head0\n".into())),
+            "git" if c.args[0] == "branch" => Some(Ok(String::new())),
+            _ => None,
+        });
         assert!(r.child.is_none());
         let _ = r.launch(&job);
         let first = r.child.as_ref().map(|c| c.id()).expect("launch started a round-vm");
         assert!(r.serving);
         let _ = r.launch(&job);
         assert_eq!(r.child.as_ref().map(|c| c.id()), Some(first), "a running round-vm is reused");
+        assert_eq!(port.calls_to("systemd-run").len(), 1, "{:?}", port.calls());
+        assert!(port.calls_to("systemd-run")[0].args.contains(&"--no-corpus".to_string()));
         let _ = r.stop_main();
     }
 
@@ -3127,74 +3054,68 @@ mod abandon_tests {
     #[test]
     fn a_driver_finding_its_round_ended_calls_queue_for_no_second_abandon() {
         let d = testkit::TempDir::new("vm-no-second-abandon");
-        let mut env = lifecycle_tests_env(d.path());
-        let calls = d.path().join("queue-calls");
-        env.queue_bin = d.path().join("queue-stub");
-        testkit::write_exe(&env.queue_bin, &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()));
+        let env = lifecycle_tests_env(d.path());
+        let port = crate::gitport::Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
         let repo = repo(d.path());
         crate::io::round_abandon(&env, &repo, "b1", "x", "error");
-        assert!(calls.exists(), "an open round is abandoned through queue");
-        std::fs::remove_file(&calls).unwrap();
+        let open = port.calls().len();
+        assert!(open > 0, "an open round is abandoned through queue");
         spira_config::round_ended::mark_abandoned(d.path(), "b1");
         crate::io::round_abandon(&env, &repo, "b1", "x", "error");
-        assert!(!calls.exists(), "an ended round is never abandoned again");
+        assert_eq!(port.calls().len(), open, "an ended round is never abandoned again: {:?}", port.calls());
     }
     #[test_id(t5g4kfz)]
     #[test]
     fn a_later_corpus_run_of_a_batch_records_its_pass_start() {
         let d = testkit::TempDir::new("vm-pass-start");
-        let mut env = lifecycle_tests_env(d.path());
-        let calls = d.path().join("queue-calls");
-        env.queue_bin = d.path().join("queue-stub");
-        testkit::write_exe(&env.queue_bin, &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()));
+        let env = lifecycle_tests_env(d.path());
+        let port = crate::gitport::Fake::install(|c| matches!(c.program.as_str(), "queue" | "systemd-run").then(|| Ok(String::new())));
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new())
             .unwrap()
             .in_batch(Some("b1"));
         r.corpus_runs = 1;
         let _ = r.start_main(MainKind::Corpus, &["a.sh".to_string()]);
-        let seen = fs::read_to_string(&calls).unwrap_or_default();
-        assert_eq!(
-            seen.lines().collect::<Vec<_>>(),
-            ["round pass-start --resume b1 fx", "round suites-started b1 fx"],
-            "{seen}"
-        );
+        let seen: Vec<String> = port.calls_to("queue").iter().map(|c| c.line()).collect();
+        assert_eq!(seen, ["round pass-start --resume b1 fx", "round suites-started b1 fx"]);
     }
 
     #[test_id(t7995qo)]
     #[test]
     fn an_attribution_corpus_rerun_that_ends_records_an_incomplete_verdict_before_any_probe() {
         let d = testkit::TempDir::new("vm-rerun-verdict");
-        let mut env = lifecycle_tests_env(d.path());
-        let calls = d.path().join("queue-calls");
-        env.queue_bin = d.path().join("queue-stub");
+        let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new())
             .unwrap()
             .in_batch(Some("b1"))
             .attribution();
         fs::create_dir_all(&r.spool).unwrap();
-        testkit::write_exe(
-            &env.queue_bin,
-            &format!("#!/bin/sh\necho \"$@ reqs=$(ls {} | grep -c '[.]req$')\" >> {}\n", r.spool.display(), calls.display()),
-        );
+        // Each queue call, with how many probe requests the spool held when it was made.
+        let seen: std::rc::Rc<std::cell::RefCell<Vec<(String, usize)>>> = Default::default();
+        let (log, spool) = (seen.clone(), r.spool.clone());
+        let _port = crate::gitport::Fake::install(move |c| match c.program.as_str() {
+            "queue" => {
+                let reqs = fs::read_dir(&spool).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".req")).count();
+                log.borrow_mut().push((c.line(), reqs));
+                Some(Ok(String::new()))
+            }
+            "systemd-run" => Some(Ok(String::new())),
+            _ => None,
+        });
         let _ = r.start_main(MainKind::Corpus, &["a.sh".to_string()]);
         r.main = Main::Corpus { suites: vec!["a.sh".into()], seen: BTreeSet::new() };
         fs::write(r.spool.join("corpus.done"), "rc=1\n").unwrap();
         let _ = r.poll_main();
-        let after_run = fs::read_to_string(&calls).unwrap_or_default();
-        let last = after_run.lines().last().unwrap_or("");
+        let after_run = seen.borrow().clone();
+        let (last, reqs) = after_run.last().cloned().unwrap_or_default();
         assert!(
-            last.starts_with("round pass-verdict --verdict incomplete") && last.ends_with("b1 fx reqs=0"),
-            "the verdict lands before any probe request is written: {after_run}"
+            last.starts_with("round pass-verdict --verdict incomplete") && last.ends_with("b1 fx") && reqs == 0,
+            "the verdict lands before any probe request is written: {after_run:?}"
         );
-        r.child = Some(Command::new("sleep").arg("5").spawn().unwrap());
         r.request("p1", "br", &["a.sh".to_string()], "artifacts").unwrap();
         let _ = r.poll_main();
-        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), after_run.lines().count(), "one verdict per run");
-        if let Some(c) = r.child.as_mut() {
-            let _ = c.kill();
-        }
+        assert_eq!(seen.borrow().len(), after_run.len(), "one verdict per run");
     }
 
     #[test_id(t3fahxe)]

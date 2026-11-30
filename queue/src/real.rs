@@ -1570,6 +1570,7 @@ impl Scripts for RealScripts {
             Err(e) => ImageCheck::Unreadable(format!("cannot run round-vm: {e}")),
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn repo_round_vm(
         &self,
         tree: &Path,
@@ -1578,6 +1579,7 @@ impl Scripts for RealScripts {
         round: (&str, &str),
         wall_secs: u64,
         handle: &Path,
+        deny_list: &Path,
     ) -> RunOut {
         run_round_vm(
             tree,
@@ -1595,7 +1597,7 @@ impl Scripts for RealScripts {
             handle,
             None,
             None,
-            None,
+            Some(deny_list),
             false,
             None,
         )

@@ -938,18 +938,13 @@ pub fn appended_body(old: &str, addition: &str, date: &str) -> String {
     format!("{}\n\n--- appended {date} ---\n\n{}\n", old.trim_end(), addition.trim_end())
 }
 
-/// `sp-<alphanumeric>`, case-insensitive: the harness's bead id shape (see any `sp-XXXXX`
-/// in this repo's own history). Deliberately loose — a false positive here just means an
-/// unrelated-looking token gets refused when it didn't need to be, which is the safe
-/// direction; a false negative would let a foreign bead id slip through unchecked.
-pub fn looks_like_bead_id(s: &str) -> bool {
-    if s.get(0..3).filter(|p| p.eq_ignore_ascii_case("sp-")).is_none() {
-        return false;
-    }
-    // `sp-<alnum>` then any number of `.<digits>` child parts (sp-oqf8c.3, sp-zs04v.3.1): a
-    // child bead must be able to bind and submit like any other (the broker's own check
-    // already allows the dot; this one refused every child bead).
-    let mut parts = s[3..].split('.');
+/// The bead id shape under `spira.id_prefix` (case-insensitive); an empty prefix matches nothing.
+/// Loose on purpose: refusing a look-alike is safe, passing a foreign bead id is not.
+pub fn looks_like_bead_id(prefix: &str, s: &str) -> bool {
+    let tail = s.split_at_checked(prefix.len()).filter(|(head, _)| !prefix.is_empty() && head.eq_ignore_ascii_case(prefix)).and_then(|(_, rest)| rest.strip_prefix('-'));
+    let Some(tail) = tail else { return false };
+    // `<prefix>-<alnum>`, then any number of `.<digits>` child parts.
+    let mut parts = tail.split('.');
     let head = parts.next().unwrap_or("");
     !head.is_empty()
         && head.chars().all(|c| c.is_ascii_alphanumeric())
@@ -2574,5 +2569,14 @@ mod tests {
         let (rc, out) = run(&rows, &[]);
         assert_eq!(rc, 1);
         assert_eq!(out.matches("lifecycle state unreadable").count(), 1, "{out}");
+    }
+
+    #[test_id(tyqpije)]
+    #[test]
+    fn a_bead_id_is_the_given_prefix_then_the_tail_and_an_empty_prefix_matches_nothing() {
+        assert!(!looks_like_bead_id("", "sp-a1") && !looks_like_bead_id("", "-a1"));
+        assert!(looks_like_bead_id("ZZ", "zz-a1.2"));
+        assert!(!looks_like_bead_id("zz", "zz-a1.") && !looks_like_bead_id("zz", "zz-"));
+        assert!(!looks_like_bead_id("zz", "sp-a1") && !looks_like_bead_id("zz", "zzz-a1"));
     }
 }

@@ -180,6 +180,10 @@ impl Bounded {
         self.cmd.get_args()
     }
 
+    pub fn get_envs(&self) -> std::process::CommandEnvs<'_> {
+        self.cmd.get_envs()
+    }
+
     pub fn spawn(&mut self) -> io::Result<BoundedChild> {
         self.start(false)
     }

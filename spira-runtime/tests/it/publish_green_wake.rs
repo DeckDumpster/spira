@@ -26,7 +26,7 @@ impl EffectRunner for Runner {
         if spec.name == queue_step::OBSERVE {
             let rec = queue_step::PublishRec { pr: 1123, head: "f89d".into(), branch: "spira/publish/1".into() };
             let repo = queue_step::Repo { mode: "queue.local".into(), lc_ok: true, publish_rec: Some(rec), publish_check: queue_step::Check::Green, base_sha: "b1".into(), ..queue_step::Repo::default() };
-            return Ok(serde_json::to_string(&queue_step::Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true }).unwrap());
+            return Ok(serde_json::to_string(&queue_step::Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true, ..queue_step::Snapshot::default() }).unwrap());
         }
         if spec.name == publish::OBSERVE {
             let rec = publish::PublishRec { pr: 1123, head: "f89d".into(), branch: "spira/publish/1".into(), ..publish::PublishRec::default() };

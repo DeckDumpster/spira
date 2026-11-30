@@ -1401,17 +1401,16 @@ pub(crate) fn cycle_cache_server(sc: &dyn Systemctl) -> Option<String> {
     cycled.err().map(|e| format!("release: {unit} did not restart: {}", one_line(&e)))
 }
 
-/// The binary that must perform `release activate <sha>`: the target release's own, so an
-/// older activator never renders templates it predates. `None` when `me` already is that
-/// binary or the release carries none; an error when its files fail the manifest check.
-pub fn delegate_target(cfg: &Config, sha: &str, me: &Path) -> Result<Option<PathBuf>, String> {
-    delegate_target_in(&cfg.releases, sha, me)
-}
-
-/// [`delegate_target`] from the releases directory alone: deciding whether to hand over must not
-/// resolve config, because the process-wide config resolves once and a resolution before the
-/// release's delta is staged caches its refusal of every key the delta adds.
-pub fn delegate_target_in(releases: &Path, sha: &str, me: &Path) -> Result<Option<PathBuf>, String> {
+/// The binary that must perform `release <cmd> <sha>`, for the verbs that judge the target
+/// release: its own, so another release's code never judges it. `None` when `me` already is that
+/// binary, the release carries none, or `cmd` is another verb; an error when its files fail the
+/// manifest check.
+///
+/// Takes the releases directory alone: deciding whether to hand over must not resolve config,
+/// because the process-wide config resolves once and a resolution before the release's delta is
+/// staged caches its refusal of every key the delta adds.
+pub fn handover_target(cmd: &str, rest: &[String], releases: &Path, me: &Path) -> Result<Option<PathBuf>, String> {
+    let ("verify" | "activate", Some(sha)) = (cmd, rest.first()) else { return Ok(None) };
     if !crate::is_sha(sha) {
         return Err(format!("{sha:?} is not a full commit sha (40 hex digits); releases are named by exactly that"));
     }
@@ -1428,7 +1427,7 @@ pub fn delegate_target_in(releases: &Path, sha: &str, me: &Path) -> Result<Optio
     }
     let problems = verify::check_files(&rel, sha);
     if !problems.is_empty() {
-        return Err(format!("release {sha} fails verify; not handing activation to its binary:\n  {}", problems.join("\n  ")));
+        return Err(format!("release {sha} fails verify; not handing {cmd} to its binary:\n  {}", problems.join("\n  ")));
     }
     Ok(Some(bin))
 }
@@ -1595,6 +1594,66 @@ pub fn status(cfg: &Config) -> Result<String, String> {
         }
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A releases dir holding one release, with `bin/release` when `with_bin`, and a MANIFEST
+    /// that `check_files` accepts; and another file standing for the caller's binary.
+    fn releases(with_bin: bool) -> (testkit::TempDir, PathBuf, PathBuf) {
+        let dir = testkit::TempDir::new("handover");
+        let releases = dir.join("releases");
+        let rel = releases.join(SHA);
+        fs::create_dir_all(rel.join("bin")).unwrap();
+        if with_bin {
+            fs::write(rel.join("bin/release"), "").unwrap();
+        }
+        let m = crate::manifest::Manifest { commit: SHA.into(), built: None, repo: None, entries: crate::manifest::Manifest::scan(&rel).unwrap() };
+        fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+        assert_eq!(verify::check_files(&rel, SHA), Vec::<String>::new());
+        let me = dir.join("caller");
+        fs::write(&me, "").unwrap();
+        (dir, releases, me)
+    }
+
+    fn decide(cmd: &str, releases: &Path, me: &Path) -> Result<Option<PathBuf>, String> {
+        handover_target(cmd, &[SHA.to_string()], releases, me)
+    }
+
+    #[test_id(t1n3fay)]
+    #[test]
+    fn verify_and_activate_by_another_binary_go_to_the_targets_own() {
+        let (_dir, releases, me) = releases(true);
+        let own = releases.join(SHA).join("bin/release");
+        for cmd in ["verify", "activate"] {
+            assert_eq!(decide(cmd, &releases, &me), Ok(Some(own.clone())), "{cmd}");
+            assert_eq!(decide(cmd, &releases, &own), Ok(None), "{cmd} by the target's binary");
+        }
+        assert_eq!(decide("status", &releases, &me), Ok(None), "no other verb is handed over");
+    }
+
+    #[test_id(tjaytzl)]
+    #[test]
+    fn a_release_without_a_release_binary_is_left_to_the_caller() {
+        let (_dir, releases, me) = releases(false);
+        for cmd in ["verify", "activate"] {
+            assert_eq!(decide(cmd, &releases, &me), Ok(None), "{cmd}");
+        }
+    }
+
+    #[test_id(tb6yevj)]
+    #[test]
+    fn a_target_failing_its_manifest_is_refused_naming_the_verb_and_the_problem() {
+        let (_dir, releases, me) = releases(true);
+        fs::write(releases.join(SHA).join("stray"), "").unwrap();
+        let e = decide("verify", &releases, &me).expect_err("an unverifiable target is refused");
+        assert!(e.contains("not handing verify to its binary"), "{e}");
+        assert!(e.contains("stray"), "{e}");
+    }
 }
 
 #[cfg(test)]

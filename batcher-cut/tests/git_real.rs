@@ -1,0 +1,289 @@
+//! What only a real git can say: merge results, pathspec and diff filters, ref globs, and a
+//! round tree a live process holds. The decisions made from git's answers are unit tests on
+//! `gitport::FakeGit`.
+
+#[macro_use]
+extern crate spira_test_id;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use batcher::core::Member;
+use batcher::drive::RoundRunner;
+use batcher_cut::io::{self, lifecycle_tests_env, Land, Repo};
+use batcher_cut::vm::VmRunner;
+
+const CONFIG_DELTA_DIR: &str = "spira/config-delta.d";
+
+fn init(d: &Path) {
+    fs::create_dir_all(d).unwrap();
+    testkit::git(d, &["init", "-q", "-b", "main"]);
+}
+
+fn commit(d: &Path, msg: &str) -> String {
+    testkit::git(d, &["add", "-A"]);
+    testkit::git(d, &["commit", "-q", "--allow-empty", "-m", msg]);
+    testkit::git(d, &["rev-parse", "HEAD"])
+}
+
+/// A branch off `main` holding `files`, left checked out on `main`.
+fn branch(d: &Path, name: &str, files: &[(&str, &str)]) -> String {
+    testkit::git(d, &["checkout", "-q", "-b", name, "main"]);
+    for (path, text) in files {
+        fs::create_dir_all(d.join(path).parent().unwrap()).unwrap();
+        fs::write(d.join(path), text).unwrap();
+    }
+    let tip = commit(d, name);
+    testkit::git(d, &["checkout", "-q", "main"]);
+    tip
+}
+
+fn repo(d: &Path) -> Repo {
+    Repo { name: "alpha".into(), path: d.to_path_buf(), base: "main".into(), forge: PathBuf::new(), land: Land::Local }
+}
+
+fn member(id: &str, tip: &str) -> Member {
+    Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false }
+}
+
+fn fragment(id: &str, key: &str) -> (String, String) {
+    (format!("{CONFIG_DELTA_DIR}/{id}.toml"), format!("removed = [\"{key}\"]\n"))
+}
+
+/// A base delta file and one branch per `(id, key)`, each retiring its key in its own fragment.
+fn fragment_branches(d: &Path, keys: &[(&str, &str)]) -> (String, Vec<String>) {
+    init(d);
+    fs::create_dir_all(d.join("spira")).unwrap();
+    fs::write(d.join(io::CONFIG_DELTA), "[spira]\nk = 1\n").unwrap();
+    let base = commit(d, "base");
+    let tips = keys.iter().map(|(id, key)| { let (path, text) = fragment(id, key); branch(d, id, &[(&path, &text)]) }).collect();
+    (base, tips)
+}
+
+/// A base delta file whose two members each add a `removed` line far enough apart to merge clean.
+fn removed_line_branches(d: &Path) -> (String, String, String) {
+    init(d);
+    fs::create_dir_all(d.join("spira")).unwrap();
+    let delta = |head: &str, tail: &str| format!("# head\n{head}\n\n\n\n\n\n# tail\n{tail}\n[spira]\nk = 1\n");
+    fs::write(d.join(io::CONFIG_DELTA), delta("", "")).unwrap();
+    let base = commit(d, "base");
+    let a = branch(d, "a", &[(io::CONFIG_DELTA, &delta("removed = [\"x\"]", ""))]);
+    let b = branch(d, "b", &[(io::CONFIG_DELTA, &delta("", "removed = [\"y\"]"))]);
+    (base, a, b)
+}
+
+#[test_id(tr6rj5n)]
+#[test]
+fn two_clean_merged_removed_lines_are_a_delta_that_does_not_parse_and_one_alone_is_not() {
+    let root = testkit::TempDir::new("config-delta-merge");
+    let d = root.path();
+    let (_, a, b) = removed_line_branches(d);
+    let repo = repo(d);
+    let parses = |rev: &str| io::file_at(&repo, rev, io::CONFIG_DELTA).is_none_or(|t| spira_config::delta_added(&t).is_ok());
+    assert!(parses(&a) && parses(&b), "each member alone parses");
+    testkit::git(d, &["checkout", "-q", "a"]);
+    testkit::git(d, &["merge", "-q", "--no-edit", &b]);
+    assert!(!parses("HEAD"), "git merged both lines without a conflict, and the result is not TOML");
+}
+
+#[test_id(twj1x9f)]
+#[test]
+fn two_merged_fragments_are_a_delta_that_parses_with_both_retirements() {
+    let root = testkit::TempDir::new("config-delta-fragments");
+    let d = root.path();
+    let (_, tips) = fragment_branches(d, &[("a", "spira.x"), ("b", "spira.y")]);
+    let repo = repo(d);
+    testkit::git(d, &["checkout", "-q", "a"]);
+    testkit::git(d, &["merge", "-q", "--no-edit", &tips[1]]);
+    let text = io::config_delta_at(&repo, "HEAD").unwrap().unwrap();
+    assert!(spira_config::delta_added(&text).is_ok() && text.contains("spira.x") && text.contains("spira.y"), "{text}");
+    assert!(io::config_delta_at(&repo, &tips[0]).unwrap().unwrap().contains("spira.x"));
+}
+
+#[test_id(tp3axt3)]
+#[test]
+fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_together_and_pass_it_alone() {
+    let d = testkit::TempDir::new("vm-config-applies");
+    let env = lifecycle_tests_env(d.path());
+    let repo = repo(&d.path().join("repo"));
+    let (base, a, b) = removed_line_branches(&repo.path);
+    let (ma, mb) = (member("sp-a", &a), member("sp-b", &b));
+    let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
+    run.set_members(&[ma.clone(), mb.clone()]);
+    assert_eq!(run.config_applies(std::slice::from_ref(&ma)), Some(true));
+    assert_eq!(run.config_applies(std::slice::from_ref(&mb)), Some(true));
+    assert_eq!(run.config_applies(&[ma, mb]), Some(false));
+}
+
+#[test_id(tbxq0w1)]
+#[test]
+fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_together() {
+    let d = testkit::TempDir::new("vm-config-fragments");
+    let env = lifecycle_tests_env(d.path());
+    let repo = repo(&d.path().join("repo"));
+    let (base, tips) = fragment_branches(&repo.path, &[("sp-a", "spira.x"), ("sp-b", "spira.y")]);
+    let (ma, mb) = (member("sp-a", &tips[0]), member("sp-b", &tips[1]));
+    let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
+    run.set_members(&[ma.clone(), mb.clone()]);
+    assert_eq!(run.config_applies(&[ma, mb]), Some(true));
+    testkit::git(&repo.path, &["checkout", "-q", "-b", "merged", &tips[0]]);
+    testkit::git(&repo.path, &["merge", "-q", "--no-edit", &tips[1]]);
+    let merged = io::config_delta_at(&repo, "merged").unwrap().unwrap();
+    assert!(merged.contains("spira.x") && merged.contains("spira.y"), "{merged}");
+}
+
+#[test_id(tg3tlix)]
+#[test]
+fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
+    let t = testkit::TempDir::new("batcher-cut-last-touching");
+    let d = t.path();
+    init(d);
+    fs::create_dir_all(d.join("a/tests")).unwrap();
+    fs::write(d.join("a/lib.rs"), "1").unwrap();
+    commit(d, "touch a");
+    fs::write(d.join("test-x.sh"), "1").unwrap();
+    commit(d, "touch x");
+    let repo = repo(d);
+    let got = io::last_touching(&repo, "HEAD", &["a".to_string()]).unwrap();
+    assert!(got.ends_with(" touch a"), "{got}");
+    let got = io::last_touching(&repo, "HEAD", &[":(glob)**/test-x.sh".to_string()]).unwrap();
+    assert!(got.ends_with(" touch x"), "{got}");
+    assert_eq!(io::last_touching(&repo, "HEAD", &["nope".to_string()]), None);
+    assert_eq!(io::last_touching(&repo, "HEAD", &[]), None);
+}
+
+#[test_id(t88iwrx)]
+#[test]
+fn a_tip_adds_only_the_file_it_creates_not_one_it_edits() {
+    let root = testkit::TempDir::new("adds-path");
+    let d = root.path();
+    init(d);
+    fs::create_dir_all(d.join("spira")).unwrap();
+    fs::write(d.join("spira/test-old.sh"), "a\n").unwrap();
+    let base = commit(d, "base");
+    fs::write(d.join("spira/test-new.sh"), "b\n").unwrap();
+    fs::write(d.join("spira/test-old.sh"), "c\n").unwrap();
+    let tip = commit(d, "tip");
+    assert!(io::adds_path(d, &base, &tip, "spira/test-new.sh"));
+    assert!(!io::adds_path(d, &base, &tip, "spira/test-old.sh"));
+    assert!(!io::adds_path(d, &base, "no-such-ref", "spira/test-new.sh"));
+}
+
+#[test_id(tnjh7bv)]
+#[test]
+fn a_moved_file_lists_its_old_path_among_the_checked_changes() {
+    let root = testkit::TempDir::new("batcher-cut-moved-path");
+    let d = root.path();
+    init(d);
+    fs::create_dir_all(d.join("spira")).unwrap();
+    fs::write(d.join("spira/fence.sh"), "echo fence\n".repeat(20)).unwrap();
+    let base = commit(d, "base");
+    testkit::git(d, &["mv", "spira/fence.sh", "elsewhere.sh"]);
+    let tip = commit(d, "move");
+    let repo = repo(d);
+    assert_eq!(io::changed_paths_checked(&repo, &base, &tip).unwrap(), ["elsewhere.sh", "spira/fence.sh"]);
+    assert_eq!(io::changed_paths(&repo, &base, &tip), ["elsewhere.sh"], "positive control: git does see a rename here");
+}
+
+#[test_id(t8fjfud)]
+#[test]
+fn reaping_takes_only_this_repositorys_attribution_branches() {
+    let t = testkit::TempDir::new("batcher-cut-reap-attr");
+    let d = t.path();
+    init(d);
+    commit(d, "base");
+    for b in ["spira/batcher-attr/r-1-b1", "spira/batcher-attr/r-1", "spira/batcher-attr/other-1"] {
+        testkit::git(d, &["branch", b]);
+    }
+    let repo = Repo { name: "r".into(), ..repo(d) };
+    io::reap_attribution_branches("batcher", &repo);
+    assert_eq!(testkit::git(d, &["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/"]), "spira/batcher-attr/other-1");
+}
+
+#[test_id(tikfwbz)]
+#[test]
+fn a_leftover_directory_a_process_works_in_is_refused_naming_the_process() {
+    let root = testkit::TempDir::new("leftover-held");
+    let r = root.path().join("r");
+    init(&r);
+    let sha = commit(&r, "base");
+    let wt = root.path().join("wt/.batcher-alpha");
+    fs::create_dir_all(wt.join("target/release")).unwrap();
+    fs::write(wt.join("target/release/spira-supervise"), "x").unwrap();
+    // `spawn` returns once the child has exec'd, in its working directory.
+    let mut holder = Command::new("sleep").arg("30").current_dir(wt.join("target")).spawn().unwrap();
+    let out = io::worktree_reset(&repo(&r), &wt, &sha);
+    holder.kill().unwrap();
+    let _ = holder.wait();
+    let err = out.unwrap_err();
+    assert!(err.contains("sleep") && err.contains(&holder.id().to_string()), "{err}");
+    assert!(wt.join("target/release/spira-supervise").exists(), "nothing was removed");
+}
+
+/// The round tree as a cut builds it: reset, one merge per member, the fragments folded.
+#[test_id(t2aasbj)]
+#[test]
+fn a_rebuilt_round_tree_folds_the_members_fragments_once_into_a_clean_commit() {
+    let root = testkit::TempDir::new("batcher-cut-fold-real");
+    let r = root.path().join("repo");
+    let (base, tips) = fragment_branches(&r, &[("sp-a", "spira.x"), ("sp-b", "spira.y")]);
+    let env = lifecycle_tests_env(root.path());
+    let repo = repo(&r);
+    let members = [member("sp-a", &tips[0]), member("sp-b", &tips[1])];
+    let wt = root.path().join("wt");
+    for _ in 0..2 {
+        io::worktree_reset(&repo, &wt, &base).unwrap();
+        for m in &members {
+            assert_eq!(io::merge_member(&env, &wt, &m.id, &m.tip), batcher::core::MergeResult::Ok);
+        }
+        let head = io::fold_config_delta(&env, &wt, &members).unwrap().expect("a fold commit");
+        assert_eq!(io::head_of(&wt).unwrap(), head);
+    }
+    assert_eq!(testkit::git(&wt, &["status", "--porcelain"]), "", "the fold is committed, not left dirty");
+    assert!(testkit::git(&wt, &["log", "-1", "--format=%B"]).contains("Members: sp-a sp-b"));
+    assert_eq!(testkit::git(&wt, &["rev-list", "--count", &format!("{base}..HEAD")]), "5", "two members, two merges, one fold");
+    let text = fs::read_to_string(wt.join(io::CONFIG_DELTA)).unwrap();
+    assert!(text.contains("spira.x") && text.contains("spira.y"), "{text}");
+}
+
+#[test_id(td85qow)]
+#[test]
+fn a_member_whose_branch_only_rebased_has_not_moved_and_one_with_a_new_patch_has() {
+    let root = testkit::TempDir::new("moved-members");
+    let d = root.path();
+    init(d);
+    commit(d, "base");
+    let rebased = branch(d, "spira/sp-a", &[("a.txt", "a\n")]);
+    let changed = branch(d, "spira/sp-b", &[("b.txt", "b\n")]);
+    fs::write(d.join("main.txt"), "moved\n").unwrap();
+    let base = commit(d, "main moves");
+    testkit::git(d, &["checkout", "-q", "spira/sp-a"]);
+    testkit::git(d, &["rebase", "-q", "main"]);
+    testkit::git(d, &["checkout", "-q", "spira/sp-b"]);
+    fs::write(d.join("b.txt"), "b, amended\n").unwrap();
+    commit(d, "amend");
+    testkit::git(d, &["checkout", "-q", "main"]);
+    let members = [member("sp-a", &rebased), member("sp-b", &changed)];
+    assert_eq!(io::moved_members(&repo(d), &base, &members), ["sp-b"]);
+}
+
+#[test_id(thujrtx)]
+#[test]
+fn the_integration_fix_commit_takes_its_message_from_stdin() {
+    let root = testkit::TempDir::new("integration-fix-message");
+    let d = root.path();
+    init(d);
+    testkit::git(d, &["config", "core.filemode", "true"]);
+    let base = commit(d, "base");
+    fs::create_dir_all(d.join("spira")).unwrap();
+    fs::write(d.join("spira/new.sh"), "true\n").unwrap();
+    commit(d, "add a script");
+    let env = lifecycle_tests_env(d);
+    let (fixes, sha) = io::integration_fix(&env, d, &base, &[member("sp-a", &base)]).unwrap();
+    assert_eq!(fixes, ["chmod +x new scripts"]);
+    assert_eq!(sha, Some(testkit::git(d, &["rev-parse", "HEAD"])));
+    let want = batcher::core::integration_fix_message(&fixes, &["sp-a".to_string()]);
+    assert_eq!(testkit::git(d, &["log", "-1", "--format=%B"]).trim(), want.trim());
+}

@@ -670,18 +670,32 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         assert!(again.contains("not found: nothing to publish"), "{again}");
     }
 
-    #[test_id(tjnhyc9)]
-    #[test]
-    fn a_foreign_tier_run_records_each_tier_status_beside_its_results_and_in_the_file_the_caller_named() {
-        let root = testkit::TempDir::new("testenv-tier-events");
+    struct ForeignRun {
+        root: testkit::TempDir,
+        seen: String,
+        calls: Vec<crate::runtime::RunRequest>,
+        deny_file: PathBuf,
+    }
+
+    impl ForeignRun {
+        fn results(&self) -> PathBuf {
+            fs::read_dir(self.root.join("run/batch-results")).unwrap().flatten().next().expect("a results dir").path()
+        }
+    }
+
+    /// A run of tier `gate`, declared with `tier_extra` lines, over a foreign repository, handed
+    /// `deny` as its deny-list file. Real git: `execute` resolves and checks out the tree itself.
+    fn foreign_run(name: &str, tier_extra: &str, deny: Option<&str>) -> ForeignRun {
+        let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(repo.join(".spira/testenv.toml"), "image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n").unwrap();
+        fs::write(repo.join(".spira/testenv.toml"), format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}")).unwrap();
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
-        let env: HashMap<String, String> = [
+        let deny_file = root.join("deny-list");
+        let mut env: HashMap<String, String> = [
             ("SPIRA_RUN", root.join("run").display().to_string()),
             ("SPIRA_TESTENV_WARM_SLOTS", "0".into()),
             ("SPIRA_TESTENV_SCRATCH_MIN_FREE_MIB", "0".into()),
@@ -693,6 +707,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        if let Some(text) = deny {
+            fs::write(&deny_file, text).unwrap();
+            env.insert("SPIRA_TEST_DENY_LIST".into(), deny_file.display().to_string());
+        }
         let lines = std::sync::Mutex::new(vec![]);
         let envf = |k: &str| env.get(k).cloned();
         let out = |l: &str| lines.lock().unwrap().push(l.to_string());
@@ -722,11 +740,55 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         let argv: Vec<String> = ["--suites", "gate", "topic"].iter().map(|s| s.to_string()).chain([repo.display().to_string()]).collect();
         execute(parse(&argv).unwrap(), &deps);
         let seen = lines.lock().unwrap().join("\n");
-        let handed = fs::read_to_string(root.join("handed.events")).unwrap_or_default();
+        let calls = rt.once_calls.lock().unwrap().clone();
+        ForeignRun { root, seen, calls, deny_file }
+    }
+
+    #[test_id(tjnhyc9)]
+    #[test]
+    fn a_foreign_tier_run_records_each_tier_status_beside_its_results_and_in_the_file_the_caller_named() {
+        let run = foreign_run("testenv-tier-events", "", None);
+        let seen = &run.seen;
+        let handed = fs::read_to_string(run.root.join("handed.events")).unwrap_or_default();
         assert_eq!(gate::tier::read(&handed), [gate::tier::Tier { name: "gate".into(), status: gate::tier::Status::Ok }], "{seen}");
-        let results = fs::read_dir(root.join("run/batch-results")).unwrap().flatten().next().expect("a results dir").path();
-        let kept = crate::phase::RunLog::in_dir(&results).load().unwrap();
+        let kept = crate::phase::RunLog::in_dir(&run.results()).load().unwrap();
         assert_eq!(kept.suites().get("gate").map(String::as_str), Some("ok"), "{seen}");
+    }
+
+    const DECLARED_DENY: &str = "env = { SPIRA_TEST_DENY_LIST = \"declared\" }\n";
+    const ONE_DENIED: &str = "disabled\ttest:t0aaaaa\tsp-1\t-\n";
+
+    #[test_id(tpwja6m)]
+    #[test]
+    fn a_foreign_tier_gets_the_handed_deny_list_as_a_file_and_only_when_one_is_handed() {
+        use system_paths::guest::FOREIGN_DENY_LIST;
+        let handed = |r: &ForeignRun| r.calls[0].env.iter().filter(|(k, _)| k == "SPIRA_TEST_DENY_LIST").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        let with = foreign_run("testenv-tier-deny", DECLARED_DENY, Some(ONE_DENIED));
+        assert!(with.calls[0].mounts.contains(&(with.deny_file.clone(), FOREIGN_DENY_LIST.to_string())), "{:?}\n{}", with.calls[0].mounts, with.seen);
+        assert_eq!(handed(&with), [FOREIGN_DENY_LIST], "{}", with.seen);
+        let without = foreign_run("testenv-tier-no-deny", DECLARED_DENY, None);
+        assert!(without.calls[0].mounts.iter().all(|(_, at)| at != FOREIGN_DENY_LIST), "{:?}\n{}", without.calls[0].mounts, without.seen);
+        assert_eq!(handed(&without), ["declared"], "{}", without.seen);
+    }
+
+    #[test_id(t9lo8sh)]
+    #[test]
+    fn a_foreign_run_handed_a_malformed_deny_list_faults_before_any_container() {
+        let run = foreign_run("testenv-tier-bad-deny", "", Some("disabled\tsuite:x\n"));
+        let last = run.seen.lines().last().unwrap_or_default();
+        assert!(last.starts_with("VERDICT FAULT") && last.contains("reason=deny-list"), "{}", run.seen);
+        assert!(run.calls.is_empty(), "{} containers started", run.calls.len());
+    }
+
+    #[test_id(tpth8tu)]
+    #[test]
+    fn a_foreign_verdict_is_filed_under_the_deny_list_it_was_reached_under() {
+        let key = |name: &str, deny: Option<&str>| foreign_run(name, "", deny).results().file_name().unwrap().to_owned();
+        let none = key("testenv-key-none", None);
+        assert_eq!(key("testenv-key-none-again", None), none, "positive control: the same tree and tiers share a key");
+        let one = key("testenv-key-one", Some(ONE_DENIED));
+        let other = key("testenv-key-other", Some("disabled\ttest:t0bbbbb\tsp-1\t-\n"));
+        assert!(one != none && other != none && one != other, "{none:?} {one:?} {other:?}");
     }
 
     #[test_id(txd1ajj)]

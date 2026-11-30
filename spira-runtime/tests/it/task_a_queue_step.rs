@@ -26,7 +26,7 @@ fn batch() -> OpenBatch {
 }
 
 fn with(repo: Repo) -> Snapshot {
-    Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true }
+    Snapshot { repos: [("spira".to_string(), repo)].into(), world_running: true, batches_on_store: true }
 }
 
 /// The contract's idle fixture: one `queue.local` repo, no batch, no publish record, check unchanged.
@@ -344,6 +344,43 @@ fn the_flip_speaks_for_a_named_test_red_and_for_the_green_or_merge_that_owes_a_f
     assert_eq!(hold(false, false, false, false, "red\nred-suite: test-a.sh\n"), Flip::No);
 }
 
+/// A `batch open` cut short: the record is in the store and no PR was ever recorded on it.
+fn opening(owner: &str, on_store: bool) -> Snapshot {
+    let batch = OpenBatch { pr: None, owner: owner.into(), batcher_owned: owner == "batcher", ..batch() };
+    let snap = with(Repo { mode: "queue".into(), open_batch: Some(batch), pr_state: PrState::None, check: Check::None, ..busy().repos["spira"].clone() });
+    Snapshot { batches_on_store: on_store, ..snap }
+}
+
+#[test_id(twj6356)]
+#[test]
+fn a_batcher_record_with_no_pr_is_swept_on_every_tick_and_never_settled() {
+    let snap = opening("batcher", true);
+    let (carry, first) = decide(&Carry::default(), &snap);
+    assert_eq!(effects(&first), [SWEEP], "{first:?}");
+    assert_eq!(carry.repos["spira"].state, State::Waiting);
+    assert_ne!(carry.repos["spira"].settled.as_deref(), Some("batch-7:3"));
+    let (_, again) = decide(&carry, &snap);
+    assert_eq!(effects(&again), [SWEEP], "{again:?}");
+}
+
+#[test_id(tt5t01y)]
+#[test]
+fn the_task_asks_to_sweep_a_record_with_no_pr_two_ticks_running() {
+    let mut r = rig(1, opening("batcher", true));
+    assert_eq!(inputs(&r, SWEEP).len(), 1, "{:?}", r.requested());
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(inputs(&r, SWEEP).len(), 2, "{:?}", r.requested());
+}
+
+#[test_id(t2lgzfa)]
+#[test]
+fn a_record_with_no_pr_is_not_swept_off_the_store_or_when_the_batcher_does_not_own_it() {
+    for (owner, on_store) in [("batcher", false), ("operator", true), ("concierge", true)] {
+        let (_, acts) = decide(&Carry::default(), &opening(owner, on_store));
+        assert_eq!(acts, Vec::<Act>::new(), "{owner}, on_store={on_store}");
+    }
+}
+
 /// `classify_fault_rerun`: a harness fault reruns once.
 #[test_id(tjp6f18)]
 #[test]
@@ -452,7 +489,7 @@ fn t3_the_judgement_unit_ran_moves_the_machine_at_once() {
 fn the_carry_stays_under_the_journal_column_for_the_longest_repo_names_and_the_rest_wait() {
     let one = busy().repos["spira"].clone();
     let name = |i: usize| format!("{i:04}-{}", "r".repeat(250));
-    let snap = Snapshot { repos: (0..600).map(|i| (name(i), one.clone())).collect(), world_running: true };
+    let snap = Snapshot { repos: (0..600).map(|i| (name(i), one.clone())).collect(), world_running: true, ..Snapshot::default() };
     let (carry, _) = decide(&Carry::default(), &snap);
     let bytes = serde_json::to_string(&carry).unwrap().len();
     assert!(bytes < 65_535 && !carry.repos.is_empty() && carry.repos.len() < 600, "{} repos, {bytes} bytes", carry.repos.len());

@@ -345,10 +345,10 @@ pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 /// is the repository's warm cache on this host ([`spira_config::foreign_cache`]). `ci.out` opens with
 /// the container's own `pids.max`, as observed, not as asked for.
 pub const FOREIGN_SCRIPT: &str = concat!(r#"set -euo pipefail
-host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}"
+host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
-rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/"#, crate::entry_cid_file!(), r#"
+rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list ~/"#, crate::entry_cid_file!(), r#"
 "#, round_copy_fn!(), r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
 res="$HOME/round-work/.runtime/spira/batch-results"
@@ -380,11 +380,16 @@ if [ -n "$cache_home" ]; then
     cache=(-v "$cache_home/target:"#, system_paths::foreign_cache_target!(), r#"" -v "$cache_home/cargo:"#, system_paths::foreign_cache_cargo!(), r#""
         -e CARGO_TARGET_DIR="#, system_paths::foreign_cache_target!(), r#" -e CARGO_HOME="#, system_paths::foreign_cache_cargo!(), r#" -e CARGO_INCREMENTAL=0)
 fi
+deny=()
+if [ -n "$deny_list" ]; then
+    printf '%s' "$deny_list" > ~/round-deny-list
+    deny=(-v "$HOME/round-deny-list:"#, system_paths::foreign_deny_list!(), r#":z" -e SPIRA_TEST_DENY_LIST="#, system_paths::foreign_deny_list!(), r#")
+fi
 phase entry
 t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
-timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
+timeout -k 5 "$9" podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
@@ -5557,9 +5562,11 @@ mod tests {
             ci_entry: Some("entry-sentinel".into()),
             ci_image: Some("registry.example/rust:1".into()),
             ci_workdir: Some("work".into()),
+            deny_list: "disabled\ttest:t0aaaaa\tsp-1\t-\n".into(),
             ..sample_job()
         };
         assert_reads_match(FOREIGN_SCRIPT, &job, &[
+            ("deny_list", job.deny_list.clone()),
             ("cache_home", "opt/spira/cargo".into()),
             ("image", "registry.example/rust:1".into()),
             ("workdir", "work".into()),
@@ -5643,7 +5650,7 @@ mod tests {
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_only_inside_the_declared_image() {
-        assert!(FOREIGN_SCRIPT.contains(concat!(r#"podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
+        assert!(FOREIGN_SCRIPT.contains(concat!(r#"podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
         let marker = format!("bash -c ': > {}{CI_STARTED_FILE}; ", REMOTE_RESULTS.trim_start_matches("round-work/"));
         let at = FOREIGN_SCRIPT.find(&marker).expect("the container's shell writes the marker where the host pulls it from");
         assert!(at < FOREIGN_SCRIPT.find(r#"exec bash -c "$1""#).unwrap(), "the marker precedes the entry");

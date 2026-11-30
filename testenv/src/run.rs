@@ -448,6 +448,21 @@ fn resolve_repo(arg: Option<&str>, deps: &Deps) -> Result<RepoRef, String> {
     Ok(RepoRef { path, name })
 }
 
+/// The deny list this run was handed: its file, absolute so it can be mounted, and its rows.
+fn handed_deny_list(deps: &Deps) -> Result<Option<(PathBuf, spira_config::unit_tier::DenyList)>, Finish> {
+    use spira_config::unit_tier::{DenyList, DENY_LIST_ENV};
+    let Some(path) = (deps.env)(DENY_LIST_ENV).filter(|v| !v.is_empty()) else { return Ok(None) };
+    fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| DenyList::parse(&t))
+        .and_then(|list| Ok((std::path::absolute(&path).map_err(|e| e.to_string())?, list)))
+        .map(Some)
+        .map_err(|e| {
+            stderr(&format!("batch: {DENY_LIST_ENV} {path}: {e}"));
+            Finish::fault(2, "deny-list", 0)
+        })
+}
+
 fn run_foreign(
     args: &RunArgs,
     deps: &Deps,
@@ -487,7 +502,15 @@ fn run_foreign(
         deps.log("no suites selected — nothing to do");
         return Finish::nothing();
     }
-    let key = verdict::sha256_hex(format!("foreign\n{tree}\n{text}\n{}", tiers.join(",")).as_bytes());
+    let deny = match handed_deny_list(deps) {
+        Ok(d) => d,
+        Err(fault) => return fault,
+    };
+    let mut keyed = format!("foreign\n{tree}\n{text}\n{}", tiers.join(","));
+    if let Some((_, list)) = &deny {
+        keyed = format!("{keyed}\n{}", list.render());
+    }
+    let key = verdict::sha256_hex(keyed.as_bytes());
     let results = s.results_root.join(&key);
     prune_results(s, &key);
     if let Err(e) = fs::create_dir_all(&results) {
@@ -517,6 +540,7 @@ fn run_foreign(
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
         concurrent: if args.share.is_some() { 1 } else { tiers.len() },
         pids_limit: s.pids_limit,
+        deny_list: deny.as_ref().map(|(path, _)| path.as_path()),
     };
     let outcomes = runner.run_all(&tiers);
     for m in pending.lock().unwrap().drain(..) {
@@ -1581,15 +1605,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         crate::sandbox::Route::Container { because } => (false, because, Vec::new()),
     };
     // The deny list is the only source of lifecycle state.
-    let deny = match (deps.env)(spira_config::unit_tier::DENY_LIST_ENV).filter(|v| !v.is_empty()) {
-        None => spira_config::unit_tier::DenyList::default(),
-        Some(path) => match fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| spira_config::unit_tier::DenyList::parse(&t)) {
-            Ok(d) => d,
-            Err(e) => {
-                stderr(&format!("batch: {} {path}: {e}", spira_config::unit_tier::DENY_LIST_ENV));
-                return Finish::fault(2, "deny-list", 0);
-            }
-        },
+    let deny = match handed_deny_list(deps) {
+        Ok(d) => d.map(|(_, list)| list).unwrap_or_default(),
+        Err(fault) => return fault,
     };
     let mut denied_tests: Vec<String> = Vec::new();
     if unit_only {

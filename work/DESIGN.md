@@ -10,10 +10,12 @@ socket (`SPIRA_LC_SOCKET`; default `/run/spira-lc/sock` in system mode, `/run/us
 ## 2. Contract
 
 - **In:** `SPIRA_WORK_BEAD_ID` (the bound bead; any other bead id in the arguments is
-  refused), `SPIRA_RUNE`/`SPIRA_WORK_ACTOR` (the actor), and git `HEAD` of the worktree for
-  `submit`.
-- **Exit:** the machine's own exit code on a reply. `2` means cannot tell: unbound, socket
-  unreachable, or a malformed reply; retrying is safe. `3` means refused: a foreign bead, an
+  refused), `spira.id_prefix` (`SPIRA_ID_PREFIX`: what counts as a bead id; read only for a
+  request about the bound bead, never for a lane verb, with no default),
+  `SPIRA_RUNE`/`SPIRA_WORK_ACTOR` (the actor), and git `HEAD` of the worktree for `submit`.
+- **Exit:** the machine's own exit code on a reply. `2` means cannot tell: unbound, an
+  unreadable or empty `spira.id_prefix`, socket unreachable, or a malformed reply; retrying is
+  safe. `3` means refused: a foreign bead, an
   unknown verb; do not retry.
 - **Callers:** only the model, and only under the dwarf's restricted environment (design
   §3.5; `dwarf/src/restrict.rs`, formerly the `work-env.sh` wrap, retired sp-zpaq0), and every

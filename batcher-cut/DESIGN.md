@@ -13,6 +13,16 @@ Carrying it out means merges, the round's suites, the PR, the open-batch record 
 - **In:** `SPIRA_HOME` (lib.sh, forge.sh), `SPIRA_RUN` (landstate, queue dir), `SPIRA_DB`,
   and the repo map through lib.sh (`repo_land`, `repo_root`, `spira_landref`), never
   spira.toml.
+- **Process port:** every child the crate's own code starts goes through `gitport`
+  (`replay::RepoGit` and `gate::flip`'s registry write and bead filing included). A start fed on
+  stdin hands the port the payload; a child left running is a `gitport::Child`. A library the
+  crate calls starts its own children, which the port never sees: `spira_config` reading a repo's
+  landref (it may run git) and `spira_store`'s lifecycle client and row close. A unit test
+  installs `gitport::Fake` (or `FakeGit`, for git alone) and keeps those library paths
+  unconfigured, so it spawns nothing; what only a real program can answer is asserted
+  under `tests/` (git's merges, pathspecs, diff filters and ref globs in `tests/git_real.rs`, the
+  port's real side in `tests/program_real.rs`). The round's unit tier builds `--lib --bins` with
+  `integration` on, so a feature gate in `src/` does not take a test out of it.
 - **Out:** a pushed `spira/queue/<stamp>` branch and a PR (or a force-pushed stack onto the
   open one). Also the open-batch record `$SPIRA_QUEUE_DIR/<repo>/open` (key=value, read by
   verdict.sh and queue-watch), `land_mark BATCHED|RED`, and the local verdict. Events go to

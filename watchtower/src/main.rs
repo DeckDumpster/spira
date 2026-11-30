@@ -410,6 +410,10 @@ fn main() {
                 &reg("SPIRA_HOME_REPO"),
                 &resolved_incident_sh(),
                 &run,
+                &drift::BdiCfg::read(|k| Ok(reg(k))).unwrap_or_else(|e| {
+                    eprintln!("watchtower: FATAL: {e}");
+                    std::process::exit(1);
+                }),
             );
         }
         Some(other) => {
