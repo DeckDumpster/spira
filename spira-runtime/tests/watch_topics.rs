@@ -1,4 +1,4 @@
-// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_ami_stale.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
+// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
 //! The watch rows' topics on a real broker: each row's handler on the task rig, its
 //! `watch.publish` run by the service's own effect runner.
 #[macro_use]
@@ -14,7 +14,6 @@ use runtime::taskrig::TaskRig;
 use serde_json::{json, Value};
 use spira_pub::{Options, Publisher};
 use spira_runtime::tasks::d::watch_perf as perf;
-use spira_runtime::tasks::e::watch_ami_stale as ami;
 use spira_runtime::tasks::e::watch_throughput as throughput;
 use spira_runtime::tasks::e::watch_transitions as transitions;
 use spira_runtime::watch_topics::WatchTopics;
@@ -87,21 +86,6 @@ impl Row {
     fn filter(&self) -> String {
         format!("watch/{}/#", self.name)
     }
-}
-
-fn ami_world(verdict: ami::Verdict) -> String {
-    serde_json::to_string(&ami::Snapshot { spill: "ec2".into(), verdict }).unwrap()
-}
-
-fn stale() -> String {
-    ami_world(ami::Verdict::Stale { line: "round AMI ami-0abc is stale".into() })
-}
-
-/// The row's boot reads the world before the test has said anything: it reads stale, the one
-/// verdict that arms the next pass.
-fn ami_row(fx: Arc<Effects>) -> Row {
-    let config = ami::Config { spill: "ec2".into() };
-    Row::boot(ami::ROW, ami::OBSERVE, ami::CADENCE_MS, ami::WatchAmiStale::new(config).registration(), ami::WatchAmiStale::boot(), stale(), fx)
 }
 
 fn claim_world(rows: &[(&str, u32)]) -> String {
@@ -223,16 +207,6 @@ fn holds_once_then_clears(mut row: Row, broker: &Broker, mut watching: Subscribe
     let next = watching.recv();
     assert!(is_clear(&next, topic), "{next:?}");
     assert_eq!(broker.retained(&row.filter()), vec![]);
-}
-
-#[test_id(tcr36vf)]
-#[test]
-fn a_stale_image_is_one_retained_value_while_it_holds_and_none_once_it_reads_fresh() {
-    let _env = testkit::env_read();
-    let broker = Broker::up();
-    let watching = Subscriber::to(broker.socket(), &["watch/#"]);
-    let row = ami_row(service(&broker));
-    holds_once_then_clears(row, &broker, watching, &stale(), &ami_world(ami::Verdict::Fresh), Said { topic: "watch/round-ami-stale/all", level: "P2", text_has: "ami-0abc is stale; EC2 rounds refuse" });
 }
 
 #[test_id(tdcpf0f)]
@@ -474,19 +448,9 @@ fn the_watch_publisher_says_it_is_resident() {
     let _env = testkit::env_read();
     let broker = Broker::up();
     let mut watching = Subscriber::to_v5(broker.socket(), &["watch/#"]);
-    ami_row(service(&broker)).pass(&stale());
+    claim_row(service(&broker)).pass(&claim_world(&[("sp-a", 5)]));
     let said = watching.recv().user_properties;
     assert!(said.contains(&("spira-resident".to_string(), "true".to_string())), "{said:?}");
-}
-
-#[test_id(tlhr7s6)]
-#[test]
-fn a_restarted_broker_is_given_the_stale_image_again() {
-    let _env = testkit::env_read();
-    let mut broker = Broker::up();
-    let mut row = ami_row(service(&broker));
-    row.pass(&stale());
-    comes_back_after_a_broker_restart(&row, &mut broker, 1);
 }
 
 #[test_id(t6ojzvn)]
@@ -531,34 +495,6 @@ fn a_restarted_runtime_says_its_carried_claims_again_to_a_broker_that_kept_nothi
     let asked = row.rig.requested()[mark..].iter().find(|q| q.name == claims::OBSERVE).expect("the boot observes").input.clone();
     // The observe's own answer needs a store; what it was asked with is published either way.
     let _ = fx.run("o", &EffectSpec::probe(claims::OBSERVE, asked, 1000));
-    flush(&fx);
-
-    let d = watching.recv();
-    assert_eq!(vec![(d.topic, String::from_utf8_lossy(&d.payload).into_owned())], before);
-}
-
-/// The same, for the image row's own observe runner. Spill is not on EC2 in its configuration,
-/// so the observe behind the tracking asks AWS nothing.
-#[test_id(tfirjgp)]
-#[test]
-fn a_restarted_runtime_says_the_carried_stale_image_again_to_a_broker_that_kept_nothing() {
-    let dir = testkit::TempDir::new("watch-ami-spill");
-    let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_ROUND_VM_SPILL", "local")]);
-    let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
-    let mut broker = Broker::up();
-    let mut row = ami_row(service(&broker));
-    row.pass(&stale());
-    let before = broker.retained(&row.filter());
-    assert_eq!(before.len(), 1, "{before:?}");
-
-    let fx = replace_the_process(&row, &broker, World::default());
-    broker.restart();
-    let mut watching = Subscriber::to(broker.socket(), &["watch/#"]);
-    let mark = row.rig.requested().len();
-    row.rig.advance(ami::CADENCE_MS).unwrap();
-    let asked = row.rig.requested()[mark..].iter().find(|q| q.name == ami::OBSERVE).expect("a stale image is asked about again").input.clone();
-    let answered = fx.run("o", &EffectSpec::probe(ami::OBSERVE, asked, 1000)).expect("the observe answers");
-    assert!(answered.contains("local"), "{answered}");
     flush(&fx);
 
     let d = watching.recv();

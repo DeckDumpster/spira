@@ -87,7 +87,6 @@
 #   writer-grants  spira-runtime handlers (spira-runtime/src/watchers)
 #   lc-backup                          task watch.backup_age (lc-backup.timer still runs the backup)
 #   lc-ship                            task watch.off_box
-#   round-ami-stale                    task watch.ami_stale
 #   ci-spill-guard                     task watch.ci_spill
 #   pass-rate                          task watch.pass_rate
 #   testenv-cap                        task watch.testenv_cap
