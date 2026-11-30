@@ -160,6 +160,7 @@ runtime_socket = "/fixture/userhome/spira/run/runtime-control.sock"
 task_modes = """
 asks.moot=act
 asks.verify=act
+asks=act
 batcher.forge=act
 batcher.local=act
 bead-sweep=act

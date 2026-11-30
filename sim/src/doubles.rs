@@ -53,6 +53,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("margin-comments", &["margin.deliver", "margin.publish", "watch.publish"]),
     ("pr-notify", &["pr-notify.observe", "operator.note", "pr-notify.publish", "watch.publish"]),
     ("cr-cadence", &["cr-cadence.observe", "cr-cadence.open", "watch.publish"]),
+    ("asks", &["asks.observe", "watch.publish"]),
     ("design-asks", &["design-asks.observe", "watch.publish"]),
     ("brain-dirty", &["brain-dirty.observe", "watch.publish"]),
     ("claim-count", &["claim-count.observe", "watch.publish"]),

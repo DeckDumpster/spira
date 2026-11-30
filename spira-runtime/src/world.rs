@@ -12,6 +12,7 @@ use spira_config::nonwork::{status_args, Kind, Which};
 use serde_json::Value;
 
 use crate::forge::{self, slug, Forge};
+use crate::watchers::asks;
 use crate::watchers::cr_cadence;
 use crate::forge::{deploy_run_from, failure_lines_from, Get};
 use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
@@ -324,6 +325,43 @@ fn frontmatter(text: &str, key: &str) -> String {
     String::new()
 }
 
+/// (ask id, fact) for each ask in `rows` the store already settles: `states` is the lifecycle
+/// state of each `work-bead:` item, `read` the text of a design page named relative to the wiki.
+fn moot_facts(rows: &[Value], states: &BTreeMap<String, String>, read: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, String)> {
+    let mut facts = vec![];
+    for row in rows {
+        let Some(ask) = row["id"].as_str() else { continue };
+        for item in work_beads(row) {
+            if let Some(state) = states.get(item).filter(|s| spira_store::lc_state::is_terminal(s)) {
+                facts.push((ask.to_string(), format!("its item {item} is {state}")));
+            }
+        }
+        for page in design_pages(row["description"].as_str().unwrap_or_default()) {
+            if read(Path::new(page)).is_some_and(|text| frontmatter(&text, "status") == "approved") {
+                facts.push((ask.to_string(), format!("its design {page} is status approved")));
+            }
+        }
+    }
+    facts
+}
+
+fn work_beads(row: &Value) -> impl Iterator<Item = &str> {
+    row["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()?.strip_prefix("work-bead:"))
+}
+
+/// Each `wiki/projects/<project>/designs/<page>.md` that `text` names, once.
+fn design_pages(text: &str) -> BTreeSet<&str> {
+    text.match_indices("wiki/projects/")
+        .filter_map(|(at, _)| {
+            let tail = &text[at..];
+            let end = tail.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))).unwrap_or(tail.len());
+            let path = tail[..end].trim_end_matches('.');
+            let parts: Vec<&str> = path.split('/').collect();
+            matches!(parts[..], ["wiki", "projects", project, "designs", page] if project != ".." && page.ends_with(".md")).then_some(path)
+        })
+        .collect()
+}
+
 fn artifact_urls(text: &str) -> Vec<String> {
     const PREFIX: &str = "https://claude.ai/artifact/";
     text.match_indices(PREFIX)
@@ -569,6 +607,23 @@ impl World {
         let mails = self.mails_by_bead(&held.iter().cloned().collect(), read);
         let joined = held.iter().flat_map(|id| mails.get(id).cloned().unwrap_or_default());
         std::iter::once(listed).chain(joined).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Every open ask, and each fact in the store or the wiki that already settles one. States
+    /// that cannot be read fail the probe: "no facts" would end nothing and say nothing.
+    pub fn asks_snapshot(&self) -> Result<String, String> {
+        let rows: Vec<Value> = serde_json::from_str(&self.open_asks_json()?).map_err(|e| format!("open asks unparsed: {e}"))?;
+        let items: BTreeSet<String> = rows.iter().flat_map(work_beads).map(str::to_string).collect();
+        let states: BTreeMap<String, String> = if items.is_empty() {
+            BTreeMap::new()
+        } else {
+            let client = spira_store::lc_call::LcClient::socket(&self.lc_socket);
+            let ids: Vec<String> = items.into_iter().collect();
+            store_view::rows_by_ids(&client, &ids)?.into_iter().map(|r| (r.bead_id, r.state)).collect()
+        };
+        let read = |page: &Path| (!self.wiki.as_os_str().is_empty()).then(|| fs::read_to_string(self.wiki.join(page)).ok()).flatten();
+        let open = rows.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+        serde_json::to_string(&asks::Snapshot { open, moot: moot_facts(&rows, &states, &read) }).map_err(|e| e.to_string())
     }
 
     pub fn design_asks_snapshot(&self) -> Result<String, String> {
@@ -2652,5 +2707,32 @@ mod margin_deliver_tests {
         let m = &mail[0];
         assert!(m.contains("Message-ID: <margin-publish-col1-1@spira>\n") && m.contains("Subject: margin: design wiki/projects/p/designs/d.md — his pass is published\n"), "{m}");
         assert!(m.contains("His threads on version 1: 1\n") && m.contains("http://reader.test/c/col1"), "{m}");
+    }
+}
+
+#[cfg(test)]
+mod moot_facts_tests {
+    use super::*;
+
+    #[test_id(t17ap1g)]
+    #[test]
+    fn only_an_ask_with_a_finished_item_or_an_approved_page_is_moot() {
+        let wiki = testkit::TempDir::new("moot-facts");
+        let designs = wiki.path().join("wiki/projects/zed/designs");
+        fs::create_dir_all(&designs).unwrap();
+        fs::write(designs.join("yes.md"), "---\nstatus: approved\n---\nbody\n").unwrap();
+        fs::write(designs.join("no.md"), "---\nstatus: draft\n---\nstatus: approved\n").unwrap();
+        let ask = |id: &str, labels: &[&str], description: &str| serde_json::json!({"id": id, "labels": labels, "description": description});
+        let rows = [
+            ask("sp-1", &["needs-x", "work-bead:sp-w"], "why"),
+            ask("sp-2", &["work-bead:sp-r"], "why"),
+            ask("sp-3", &[], "brain: wiki/projects/zed/designs/yes.md."),
+            ask("sp-4", &[], "see (wiki/projects/zed/designs/no.md)"),
+            ask("sp-5", &[], "wiki/projects/zed/designs/gone.md"),
+        ];
+        let states = [("sp-w", "LANDED"), ("sp-r", "WORKING")].map(|(i, s)| (i.to_string(), s.to_string())).into();
+        let read = |rel: &Path| fs::read_to_string(wiki.path().join(rel)).ok();
+        let want = [("sp-1", "its item sp-w is LANDED"), ("sp-3", "its design wiki/projects/zed/designs/yes.md is status approved")];
+        assert_eq!(moot_facts(&rows, &states, &read), want.map(|(i, f)| (i.to_string(), f.to_string())));
     }
 }
