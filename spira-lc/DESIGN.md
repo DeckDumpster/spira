@@ -29,7 +29,10 @@ the MQTT 5 user properties `spira-publisher` and `spira-resident: true` (sorted,
 each). Only the topic tap in `serve` writes it, at `topics/<family>`, at most once per flush
 interval, so a listing can trail the broker by that long; a publish made while the tap is not
 subscribed is not recorded, and neither is a retained value the broker already held then. There
-is no verb that creates, changes or deletes a record. 0 done · 2 cannot tell.
+is no verb that creates, changes or deletes a record. A record is written again only when something
+in it other than `last_seen` changes, or `last_seen` is at least an hour (`LAST_SEEN_RESOLUTION`)
+newer than the one last written, so a listed `last_seen` can trail the last publish by up to that
+long. 0 done · 2 cannot tell.
 
 **`admin-create-beads --prefix P --host H --port N --database D`** creates the beads store on
 that server from `beads-schema.sql`, the schema's source: the database, its tables and views,
