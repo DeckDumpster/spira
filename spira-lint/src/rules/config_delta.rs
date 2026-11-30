@@ -325,6 +325,7 @@ mod tests {
         t.write(DELTA, "removed = []\n");
         t.write("spira/testlib/complete.toml", "[spira]\n");
         t.write("spira/conf.toml.d/SPIRA_TOML_ONLY", "TYPE=string\nDOC=d\n");
+        t.write("spira-config/src/retired_keys.rs", "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n];\n");
         for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]] {
             assert!(std::process::Command::new("git").arg("-C").arg(t.path()).args(args).status().unwrap().success());
         }

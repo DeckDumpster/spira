@@ -355,6 +355,8 @@ mod tests {
     fn a_retired_key_passes_the_fence_against_the_landing_ref_that_still_registers_it() {
         let t = copy_tree();
         std::fs::copy(spira_config::resolve::locate_home_for_process().unwrap().join("config-delta.toml"), t.path().join("spira/config-delta.toml")).unwrap();
+        std::fs::create_dir_all(t.path().join("spira-config/src")).unwrap();
+        std::fs::write(t.path().join("spira-config/src/retired_keys.rs"), "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n];\n").unwrap();
         testkit::git(t.path(), &["init", "-q", "-b", "main"]);
         testkit::git(t.path(), &["add", "-A"]);
         testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "landing ref"]);
