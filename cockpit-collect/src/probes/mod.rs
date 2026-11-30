@@ -29,7 +29,7 @@ use crate::quoting::{sanitize, sanitize_title};
 use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -2201,9 +2201,9 @@ fn czar_held(held: &mut windowed::Windowed<Option<CzarInput>>, raw: Option<Strin
 
 struct CzarInput {
     /// `updated_at`, `closed_at` and `status` of each row, by id.
-    rows: HashMap<String, [Option<String>; 3]>,
+    rows: BTreeMap<String, [Option<String>; 3]>,
     /// The lifecycle state of each class's newest bead, `None` for one with no row.
-    states: HashMap<String, Option<String>>,
+    states: BTreeMap<String, Option<String>>,
 }
 
 fn czar_input(rows: &[Value], lc: &HashMap<String, lc::Row>) -> CzarInput {
@@ -2221,8 +2221,8 @@ fn czar_moved(was: &Option<CzarInput>, is: &Option<CzarInput>) -> bool {
     is.rows.iter().any(|(id, fields)| was.rows.get(id) != Some(fields)) || is.states.iter().any(|(id, state)| was.states.get(id).is_some_and(|held| held != state))
 }
 
-fn czar_by_class(rows: &[Value]) -> HashMap<&str, Vec<&Value>> {
-    let mut by_ref: HashMap<&str, Vec<&Value>> = HashMap::new();
+fn czar_by_class(rows: &[Value]) -> BTreeMap<&str, Vec<&Value>> {
+    let mut by_ref: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for b in rows {
         by_ref.entry(b.get("external_ref").and_then(Value::as_str).unwrap_or("")).or_default().push(b);
     }
