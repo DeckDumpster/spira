@@ -17,6 +17,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("asks.moot.observe", Store),
     ("asks.moot.resolve", Store),
     ("asks.moot.withdraw", Store),
+    ("asks.observe", Store),
     ("asks.verify.check", Host),
     ("asks.verify.close", Store),
     ("asks.verify.observe", Store),
