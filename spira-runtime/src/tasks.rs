@@ -879,6 +879,33 @@ mod tests {
         }
     }
 
+    #[test_id(tvrskln)]
+    #[test]
+    fn a_readiness_cursor_behind_the_head_looks_again_at_its_interval_with_the_store_quiet() {
+        use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
+        use runtime::event::{StoreChanged, STORE_STREAM};
+        use runtime::Executor;
+        let interval = crate::settings::fixture().readiness_dependents.interval_ms;
+        let full = 5 + EVENT_SEQ_SPAN;
+        for (through, keys, again) in [(full, "[]", true), (full, r#"["sp-a"]"#, true), (full - 1, "[]", false), (full - 1, r#"["sp-a"]"#, false)] {
+            let (mut e, clock, _) = readiness_rig();
+            answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(r#"{"through":5,"keys":[]}"#.into()));
+            clock.advance(10_000);
+            let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false };
+            e.submit("c1", STORE_STREAM, c.kind()).unwrap();
+            e.run_until_idle().unwrap();
+            answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(format!(r#"{{"through":{through},"keys":{keys}}}"#)));
+            if keys != "[]" {
+                answer(&mut e, readiness_dependents::RUN, runtime::Outcome::Succeeded(format!(r#"{{"through":{through},"changed":1}}"#)));
+            }
+            clock.advance(interval);
+            e.run_until_idle().unwrap();
+            let looks: Vec<String> = e.pending_effects().into_iter().filter(|p| p.spec.name == readiness_dependents::LOOK).map(|p| p.spec.input).collect();
+            let expected = if again { vec![format!(r#"{{"through":{through},"changed":0,"keys":[]}}"#)] } else { vec![] };
+            assert_eq!(looks, expected, "through {through}, keys {keys}");
+        }
+    }
+
     #[test_id(tk1y6bo)]
     #[test]
     fn a_lifecycle_change_wakes_readiness_dependents_with_no_sweep_tick() {
