@@ -7790,6 +7790,10 @@ fn a_repo_that_declares_its_own_testenv_certifies_and_lands_from_its_verdict() {
 }
 
 fn prune_world(own_testenv: bool) -> (T, PathBuf) {
+    prune_world_certified(own_testenv, &[])
+}
+
+fn prune_world_certified(own_testenv: bool, certify_args: &[&str]) -> (T, PathBuf) {
     let t = round_world();
     let store = t.lc.store.get_or_init(crate::batches::mem::MemDoor::default);
     assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}", t.err());
@@ -7809,7 +7813,9 @@ fn prune_world(own_testenv: bool) -> (T, PathBuf) {
     }
     fs::write(rounds.join("spira-old.result"), "x").unwrap();
     fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
-    t.run(&["round", "certify", &batch]);
+    let mut certify = vec!["round", "certify", &batch];
+    certify.extend_from_slice(certify_args);
+    t.run(&certify);
     (t, rounds)
 }
 
@@ -7820,7 +7826,7 @@ fn a_round_pass_prunes_the_repos_old_closed_round_results_and_keeps_open_ones() 
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
     assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
-    assert!(rounds.join("cubby-old.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists());
 }
 
 #[test_id(t11zjk0)]
@@ -7830,7 +7836,18 @@ fn an_own_testenv_round_pass_prunes_the_repos_old_closed_round_results_and_keeps
     assert!(t.scripts.calls.borrow().iter().any(|c| c.starts_with("repo-round-vm ")), "{}", t.err());
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
-    assert!(rounds.join("cubby-old.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists());
+}
+
+#[test_id(tva7e0f)]
+#[test]
+fn an_attested_certify_prunes_old_closed_round_results_too() {
+    let (t, rounds) = prune_world_certified(false, &["--attest", "merged-tb", "--ran", "3"]);
+    assert!(certified_tree_exists(&t), "{}", t.err());
+    assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
+    assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
+    assert!(rounds.join("spira-open.results").exists());
+    assert!(!rounds.join("cubby-old.results").exists(), "{}", t.err());
 }
 
 #[test_id(tnjdq6r)]

@@ -253,6 +253,8 @@ pub trait Lib {
     /// R22: `spira_repos` — the home repository first, then every other registered name.
     /// Err when the seam fails or answers nothing.
     fn repos(&self) -> Result<Vec<String>, String>;
+    /// The repo registry as its map has it: unlike [`Lib::repos`], it adds no home repository.
+    fn registry(&self) -> spira_config::repos::Registry;
     /// `spira_toml_resolve` (only the transitions ask).
     fn toml_path(&self) -> Option<PathBuf>;
     /// R20: `repo_land` and `spira_landref` read back after a transition's write.

@@ -338,6 +338,8 @@ struct FLib {
     note_not_filed: RefCell<Option<NotFiled>>,
     dead_beads: RefCell<Vec<String>>,
     pf_rc: Cell<i32>,
+    /// The rows the registry is built from.
+    registry_rows: &'static str,
     /// R22's answer (step --all).
     repos: RefCell<Result<Vec<String>, String>>,
     /// Per-name contexts; a name not here resolves to `r`.
@@ -366,6 +368,10 @@ impl Lib for FLib {
     }
     fn repos(&self) -> Result<Vec<String>, String> {
         self.repos.borrow().clone()
+    }
+    fn registry(&self) -> spira_config::repos::Registry {
+        let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
+        spira_config::repos::Registry::new(Some(self.registry_rows), &env, std::path::Path::new("/nonexistent"))
     }
     fn toml_path(&self) -> Option<PathBuf> {
         self.toml.clone()
@@ -2124,6 +2130,7 @@ impl T {
             note_not_filed: RefCell::default(),
             dead_beads: RefCell::new(Vec::new()),
             pf_rc: Cell::new(0),
+            registry_rows: "spira | /nonexistent/spira | queue.local\ncubby | /nonexistent/cubby | queue.local\n",
             repos: RefCell::new(Ok(vec!["spira".into()])),
             by_name: RefCell::default(),
             close_fail: Cell::new(false),
