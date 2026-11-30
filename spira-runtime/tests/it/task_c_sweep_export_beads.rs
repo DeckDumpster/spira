@@ -50,7 +50,7 @@ fn t2_a_render_identical_to_the_mirror_touches_and_commits_nothing() {
 #[test]
 fn t3_rendered_written_committed_published_and_publish_before_committed_is_refused() {
     let h = t::handler::<H>(SET);
-    let at = |phase| Carry { phase, sha: Some("s1".into()), refused: None };
+    let at = |phase| Carry { phase, sha: Some("s1".into()), ..Carry::default() };
     let ok = |e: &str| Input::Outcome { effect: e.into(), ok: true, body: "s1".into() };
     let (c, acts) = task::decide(&h.cfg, &at(Phase::Rendered), &ok(task::WRITE), TICK).unwrap();
     assert_eq!((c.phase, names(&acts)), (Phase::Written, vec![task::COMMIT]));
@@ -87,22 +87,59 @@ fn t5_a_changed_dump_writes_sorted_by_id_and_a_half_shrink_refuses() {
     assert_eq!((c.refused.as_deref(), acts.len()), (Some("shrink"), 0));
 }
 
-struct Store(std::sync::Mutex<Vec<Vec<String>>>, usize);
+/// A store of `beads` lifecycle rows, each with content. `retitled` is what `--changed-after`
+/// names (with the new title) and `moved` what `event-seq --since` names (with the new state).
+#[derive(Default)]
+struct Store {
+    calls: std::sync::Mutex<Vec<Vec<String>>>,
+    beads: usize,
+    retitled: Vec<(String, String)>,
+    moved: Vec<(String, String)>,
+    /// Ids with no content row, and ids with no lifecycle row: a read by id leaves them out.
+    gone: Vec<String>,
+    stateless: Vec<String>,
+    head: u64,
+}
+
+impl Store {
+    fn new(beads: usize) -> Self {
+        Store { beads, head: 7, ..Store::default() }
+    }
+
+    fn calls(&self) -> Vec<Vec<String>> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn row(&self, id: &str) -> String {
+        let title = self.retitled.iter().find(|(i, _)| i == id).map_or_else(|| format!("bead {id}"), |(_, t)| t.clone());
+        // Keys out of order, a float and non-ASCII text: the mirror must give each back as it was.
+        serde_json::json!({"id": id, "title": title, "metadata": {"z": 0.1, "a": "\u{e9}\u{1f600}"}, "comment_count": 0}).to_string()
+    }
+
+    fn state(&self, id: &str) -> String {
+        let state = self.moved.iter().find(|(i, _)| i == id).map_or("OPEN", |(_, s)| s.as_str());
+        format!("{{\"bead_id\":\"{id}\",\"state\":\"{state}\"}}")
+    }
+}
 
 impl spira_store::lc_call::Transport for Store {
     fn exchange(&self, argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
-        self.0.lock().unwrap().push(argv.to_vec());
+        self.calls.lock().unwrap().push(argv.to_vec());
         let out = match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["list", "--bare", "--ids", ids] => format!("[{}]", ids.split(',').filter(|i| !self.stateless.iter().any(|s| s == i)).map(|i| self.state(i)).collect::<Vec<_>>().join(",")),
             ["list", "--bare", rest @ ..] => {
                 let (after, limit) = match rest {
                     ["--after", a, "--limit", l] => (Some(*a), l.parse::<usize>().unwrap()),
                     ["--limit", l] => (None, l.parse::<usize>().unwrap()),
                     other => panic!("unexpected list args {other:?}"),
                 };
-                let rows: Vec<String> = (0..self.1).map(|n| format!("sp-{n:05}")).filter(|id| after.is_none_or(|a| id.as_str() > a)).take(limit).map(|id| format!("{{\"bead_id\":\"{id}\",\"state\":\"OPEN\"}}")).collect();
+                let rows: Vec<String> = (0..self.beads).map(|n| format!("sp-{n:05}")).filter(|id| after.is_none_or(|a| id.as_str() > a) && !self.stateless.contains(id)).take(limit).map(|id| self.state(&id)).collect();
                 format!("[{}]", rows.join(","))
             }
-            ["content", "list", "--id", ids, ..] => format!("[{}]", ids.split(',').map(|i| format!("{{\"id\":\"{i}\"}}")).collect::<Vec<_>>().join(",")),
+            ["event-seq", "--head"] => format!("{{\"seq\":{},\"keys\":[]}}", self.head),
+            ["event-seq", "--since", _] => serde_json::json!({"seq": self.head, "keys": self.moved.iter().map(|(i, _)| i).collect::<Vec<_>>()}).to_string(),
+            ["content", "list", "--changed-after", _, "--brief", "--all", "--limit", "0", "--json"] => format!("[{}]", self.retitled.iter().map(|(i, _)| self.row(i)).collect::<Vec<_>>().join(",")),
+            ["content", "list", "--id", ids, "--all", "--limit", "0", "--json"] => format!("[{}]", ids.split(',').filter(|i| !self.gone.iter().any(|g| g == i)).map(|i| self.row(i)).collect::<Vec<_>>().join(",")),
             ["content", "memories", ..] => "{}".into(),
             _ => String::new(),
         };
@@ -110,16 +147,22 @@ impl spira_store::lc_call::Transport for Store {
     }
 }
 
+/// One probe of `store` against `wiki`, from the cursors in `input`.
+fn probe_of(store: &std::sync::Arc<Store>, wiki: &testkit::TempDir, held: &ExportRender, input: &str) -> Snapshot {
+    let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
+    serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), held, input).unwrap()).unwrap()
+}
+
 #[test_id(t8lv1ej)]
 #[test]
 fn the_probe_reads_content_in_bounded_id_chunks_never_one_whole_store_dump() {
     let wiki = testkit::TempDir::new("export-beads-chunks");
-    let store = std::sync::Arc::new(Store(Default::default(), 2 * task::CONTENT_CHUNK + 1));
+    let store = std::sync::Arc::new(Store::new(2 * task::CONTENT_CHUNK + 1));
     let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
     let held = ExportRender::default();
-    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held).unwrap()).unwrap();
+    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held, "").unwrap()).unwrap();
     assert_eq!(snap.render_beads, 2 * task::CONTENT_CHUNK + 1, "every bead is still read");
-    let content_lists: Vec<Vec<String>> = store.0.lock().unwrap().iter().filter(|a| a.starts_with(&["content".into(), "list".into()])).cloned().collect();
+    let content_lists: Vec<Vec<String>> = store.calls.lock().unwrap().iter().filter(|a| a.starts_with(&["content".into(), "list".into()])).cloned().collect();
     assert_eq!(content_lists.len(), 3);
     for call in &content_lists {
         assert_eq!(call[2], "--id", "{call:?}");
@@ -144,14 +187,14 @@ fn bead_line(id: &str) -> String {
 fn a_mirrored_bead_without_a_lifecycle_row_is_still_read() {
     let memory = r#"{"_type":"memory","key":"k","value":"v"}"#.to_string();
     let wiki = mirrored_wiki("export-beads-union", &[bead_line("sp-zz001"), bead_line("sp-zz002"), memory]);
-    let store = std::sync::Arc::new(Store(Default::default(), 3));
+    let store = std::sync::Arc::new(Store::new(3));
     let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
     let held = ExportRender::default();
-    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held).unwrap()).unwrap();
+    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held, "").unwrap()).unwrap();
     let ids: Vec<String> = held.get(&snap.render_sha).unwrap().text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["id"].as_str().unwrap().to_string()).collect();
     assert_eq!(ids, ["sp-00000", "sp-00001", "sp-00002", "sp-zz001", "sp-zz002"]);
     assert_eq!(snap.mirrored_count, 2);
-    let calls = store.0.lock().unwrap().clone();
+    let calls = store.calls.lock().unwrap().clone();
     assert!(calls.iter().filter(|a| a.starts_with(&["content".into(), "list".into()])).all(|a| a[3].split(',').count() <= task::CONTENT_CHUNK), "{calls:?}");
 }
 
@@ -161,15 +204,15 @@ fn a_mirror_over_twice_the_lifecycle_store_is_rewritten_not_refused_as_a_shrink(
     let n = task::CONTENT_CHUNK;
     let lines: Vec<String> = (0..2 * n + 1).map(|i| bead_line(&format!("sp-{i:05}"))).collect();
     let wiki = mirrored_wiki("export-beads-outgrown", &lines);
-    let store = std::sync::Arc::new(Store(Default::default(), n));
+    let store = std::sync::Arc::new(Store::new(n));
     let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
     let held = ExportRender::default();
-    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held).unwrap()).unwrap();
+    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held, "").unwrap()).unwrap();
     let h = t::handler::<H>(SET);
     let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap.clone()), TICK).unwrap();
     assert_eq!((c.refused.as_deref(), names(&acts)), (None, vec![task::WRITE]));
     assert_eq!(snap.render_beads, 2 * n + 1, "a bead in both sources is read once");
-    let calls = store.0.lock().unwrap().clone();
+    let calls = store.calls.lock().unwrap().clone();
     assert!(calls.iter().filter(|a| a.starts_with(&["content".into(), "list".into()])).all(|a| a[3].split(',').count() <= n), "{calls:?}");
 }
 
@@ -178,8 +221,8 @@ fn a_mirror_over_twice_the_lifecycle_store_is_rewritten_not_refused_as_a_shrink(
 fn an_unreadable_mirror_fails_the_probe_instead_of_reading_as_empty() {
     let wiki = testkit::TempDir::new("export-beads-unreadable");
     std::fs::create_dir_all(wiki.path().join(task::REL)).unwrap();
-    let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Store(Default::default(), 3)), true);
-    let err = task::observe(&lc, wiki.path().to_str().unwrap(), &ExportRender::default()).unwrap_err();
+    let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Store::new(3)), true);
+    let err = task::observe(&lc, wiki.path().to_str().unwrap(), &ExportRender::default(), "").unwrap_err();
     assert!(err.contains(task::REL), "{err}");
 }
 
@@ -187,12 +230,12 @@ fn an_unreadable_mirror_fails_the_probe_instead_of_reading_as_empty() {
 #[test]
 fn the_lifecycle_store_is_read_as_cursor_pages_never_as_list_all() {
     let wiki = testkit::TempDir::new("export-beads-pages");
-    let store = std::sync::Arc::new(Store(Default::default(), 2 * 1000 + 1));
+    let store = std::sync::Arc::new(Store::new(2 * 1000 + 1));
     let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
     let held = ExportRender::default();
-    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held).unwrap()).unwrap();
+    let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held, "").unwrap()).unwrap();
     assert_eq!(snap.lifecycle.len(), 2001);
-    let calls = store.0.lock().unwrap().clone();
+    let calls = store.calls.lock().unwrap().clone();
     assert!(calls.iter().all(|a| a[0] != "list-all"), "{calls:?}");
     let lists: Vec<&Vec<String>> = calls.iter().filter(|a| a[0] == "list").collect();
     assert_eq!(lists.len(), 3, "{lists:?}");
@@ -223,7 +266,7 @@ fn written_but_uncommitted() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&written_but_uncommitted(), task::NAME);
-    for key in ["phase", "sha", "refused"] {
+    for key in ["phase", "sha", "refused", "seq", "changed_after", "mirror_sha", "next_seq", "next_changed_after"] {
         assert!(rows.iter().any(|k| k == key), "{key} in {rows:?}");
     }
 }
@@ -235,7 +278,7 @@ fn a_boot_repeats_no_side_effect_and_misses_none() {
 }
 
 fn lc_double() -> spira_store::lc_call::LcClient {
-    spira_store::lc_call::LcClient::over(std::sync::Arc::new(Store(Default::default(), 0)), true)
+    spira_store::lc_call::LcClient::over(std::sync::Arc::new(Store::new(0)), true)
 }
 
 const WRITE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -411,4 +454,231 @@ fn a_refused_render_and_an_unchanged_passs_touch_each_drop_the_held_render() {
     assert!(mirror.held.get(&sha).is_some());
     task::touch(&mirror.root(), &mirror.held).unwrap();
     assert!(mirror.held.get(&sha).is_none(), "touch drops it");
+}
+
+/// A wiki whose mirror the full read of `store` wrote.
+fn fully_mirrored(tag: &str, store: Store) -> testkit::TempDir {
+    let wiki = testkit::TempDir::new(tag);
+    remirror(&wiki, store);
+    wiki
+}
+
+fn remirror(wiki: &testkit::TempDir, store: Store) {
+    let held = ExportRender::default();
+    let snap = probe_of(&std::sync::Arc::new(store), wiki, &held, "");
+    task::write(&lc_double(), wiki.path().to_str().unwrap(), &held, &snap.render_sha, 0).unwrap();
+}
+
+const CURSOR: &str = r#"{"seq":5,"changed_after":"2026-01-02T03:04:05Z"}"#;
+
+fn asked<'a>(calls: &'a [Vec<String>], head: &[&str]) -> Vec<&'a Vec<String>> {
+    calls.iter().filter(|a| a.len() >= head.len() && a.iter().zip(head).all(|(x, y)| x == y)).collect()
+}
+
+fn mirror_of(wiki: &testkit::TempDir) -> String {
+    std::fs::read_to_string(wiki.path().join(task::REL)).unwrap()
+}
+
+/// The lines of `render` that differ from `mirror`'s, both of the same length.
+fn changed_lines(mirror: &str, render: &str) -> Vec<String> {
+    assert_eq!(mirror.lines().count(), render.lines().count(), "{render}");
+    mirror.lines().zip(render.lines()).filter(|(a, b)| a != b).map(|(_, b)| b.to_string()).collect()
+}
+
+#[test_id(t5ft7fk)]
+#[test]
+fn a_pass_after_no_change_hydrates_nothing_and_only_touches() {
+    let wiki = fully_mirrored("export-beads-quiet", Store::new(3));
+    let store = std::sync::Arc::new(Store::new(3));
+    let snap = probe_of(&store, &wiki, &ExportRender::default(), CURSOR);
+    let calls = store.calls();
+    assert!(asked(&calls, &["content", "list", "--id"]).is_empty() && asked(&calls, &["list"]).is_empty(), "{calls:?}");
+    assert_eq!(asked(&calls, &["content", "list", "--changed-after"])[0][3], "2026-01-02T03:04:05Z");
+    assert_eq!(asked(&calls, &["event-seq"]), [&["event-seq", "--since", "5"].map(String::from).to_vec()]);
+    assert_eq!(snap.render_sha, snap.mirror_bytes_sha);
+    assert_eq!((snap.content_read, snap.lifecycle_read, snap.seq), (0, 0, Some(7)));
+    let h = t::handler::<H>(SET);
+    let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap.clone()), TICK).unwrap();
+    assert_eq!(names(&acts), [task::TOUCH]);
+    assert_eq!((c.seq, c.changed_after), (snap.seq, snap.changed_after), "the mirror holds this render");
+}
+
+#[test_id(tqbjp52)]
+#[test]
+fn a_pass_after_one_content_change_hydrates_that_one_bead() {
+    let wiki = fully_mirrored("export-beads-retitled", Store::new(3));
+    let store = std::sync::Arc::new(Store { retitled: vec![("sp-00001".into(), "renamed".into())], ..Store::new(3) });
+    let held = ExportRender::default();
+    let snap = probe_of(&store, &wiki, &held, CURSOR);
+    let calls = store.calls();
+    let hydrated = asked(&calls, &["content", "list", "--id"]);
+    assert_eq!(hydrated.len(), 1, "{calls:?}");
+    assert_eq!(hydrated[0][3], "sp-00001");
+    assert!(asked(&calls, &["list"]).is_empty(), "{calls:?}");
+    let lines = changed_lines(&mirror_of(&wiki), &held.get(&snap.render_sha).unwrap().text);
+    assert!(lines.len() == 1 && lines[0].contains("\"renamed\"") && lines[0].contains("\"sp-00001\""), "{lines:?}");
+    let (_, acts) = task::decide(&t::handler::<H>(SET).cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+    assert_eq!(names(&acts), [task::WRITE]);
+}
+
+#[test_id(t41q5gk)]
+#[test]
+fn a_pass_after_one_state_change_reads_that_one_lifecycle_row() {
+    let wiki = fully_mirrored("export-beads-moved", Store::new(3));
+    let store = std::sync::Arc::new(Store { moved: vec![("sp-00002".into(), "WORKING".into())], ..Store::new(3) });
+    let held = ExportRender::default();
+    let snap = probe_of(&store, &wiki, &held, CURSOR);
+    let calls = store.calls();
+    assert_eq!(asked(&calls, &["list"]), [&["list", "--bare", "--ids", "sp-00002"].map(String::from).to_vec()]);
+    assert!(asked(&calls, &["content", "list", "--id"]).is_empty(), "{calls:?}");
+    let mirror = mirror_of(&wiki);
+    let lines = changed_lines(&mirror, &held.get(&snap.render_sha).unwrap().text);
+    let was = mirror.lines().find(|l| l.contains("sp-00002")).unwrap();
+    assert_eq!(lines, [was.replace("\"lifecycle_state\":\"OPEN\"", "\"lifecycle_state\":\"WORKING\"")]);
+}
+
+#[test_id(t800xxa)]
+#[test]
+fn a_bead_new_to_the_mirror_gets_both_its_content_and_its_state_whichever_feed_names_it() {
+    for (retitled, moved) in [(vec![("sp-00003".to_string(), "bead sp-00003".to_string())], vec![]), (vec![], vec![("sp-00003".to_string(), "OPEN".to_string())])] {
+        let wiki = fully_mirrored("export-beads-new", Store::new(3));
+        let store = std::sync::Arc::new(Store { retitled, moved, ..Store::new(4) });
+        let held = ExportRender::default();
+        let snap = probe_of(&store, &wiki, &held, CURSOR);
+        let full = probe_of(&std::sync::Arc::new(Store::new(4)), &wiki, &ExportRender::default(), "");
+        assert_eq!(snap.render_sha, full.render_sha, "{:?}", store.calls());
+        assert_eq!((snap.content_read, snap.lifecycle_read), (1, 1));
+    }
+}
+
+#[test_id(tmfmj0h)]
+#[test]
+fn an_incremental_pass_over_an_unchanged_store_renders_the_full_reads_bytes() {
+    let n = task::CONTENT_CHUNK + 1;
+    let wiki = fully_mirrored("export-beads-identical", Store::new(n));
+    let store = std::sync::Arc::new(Store::new(n));
+    let full = probe_of(&store, &wiki, &ExportRender::default(), "");
+    let incremental = probe_of(&store, &wiki, &ExportRender::default(), CURSOR);
+    assert_eq!(incremental.render_sha, full.render_sha);
+}
+
+#[test_id(ttwa14s)]
+#[test]
+fn a_cursor_over_a_mirror_that_cannot_carry_it_reads_everything() {
+    let held = ExportRender::default();
+    let torn = mirrored_wiki("export-beads-torn", &[bead_line("sp-00000"), "{\"id\":\"sp-00001\",\"ti".to_string()]);
+    let behind = fully_mirrored("export-beads-reset", Store::new(3));
+    for (wiki, head) in [(testkit::TempDir::new("export-beads-gone"), 7), (torn, 7), (behind, 4)] {
+        let store = std::sync::Arc::new(Store { head, ..Store::new(3) });
+        let snap = probe_of(&store, &wiki, &held, CURSOR);
+        assert_eq!((snap.render_beads, snap.seq), (3, Some(head)), "{:?}", store.calls());
+        assert!(snap.full_read.is_some(), "the answer says why it read everything");
+        assert!(!asked(&store.calls(), &["list", "--bare", "--limit"]).is_empty(), "{:?}", store.calls());
+    }
+}
+
+#[test_id(tdeo6ui)]
+#[test]
+fn a_pass_with_no_cursor_answers_the_cursors_the_next_one_starts_from() {
+    let wiki = testkit::TempDir::new("export-beads-cold");
+    let store = std::sync::Arc::new(Store::new(3));
+    let before = spira_runtime::tasks::c::mail_tidy::wall_secs();
+    let snap = probe_of(&store, &wiki, &ExportRender::default(), "");
+    let after = spira_runtime::tasks::c::mail_tidy::wall_secs();
+    assert_eq!(store.calls()[0], ["event-seq", "--head"], "the head is read before the rows it covers");
+    assert_eq!((snap.seq, snap.content_read, snap.lifecycle_read), (Some(7), 3, 3));
+    let stamp = |secs: u64| spira_runtime::tasks::c::sweep_archive::archive::fmt_ts((secs - task::CHANGED_OVERLAP_SECS) as i64);
+    let since = snap.changed_after.unwrap();
+    assert!(stamp(before) <= since && since <= stamp(after), "{since}");
+}
+
+#[test_id(t0uvmgi)]
+#[test]
+fn the_cursors_advance_only_once_the_mirror_holds_their_render() {
+    let h = t::handler::<H>(SET);
+    let old = Carry { seq: Some(5), changed_after: Some("2026-01-01T00:00:00Z".into()), ..Carry::default() };
+    let cursors = |c: &Carry| (c.seq, c.changed_after.clone());
+    let snap = Snapshot { seq: Some(9), changed_after: Some("2026-01-02T00:00:00Z".into()), ..seen(&["sp-a"], 1, "stale") };
+    let sha = snap.render_sha.clone();
+    let (asked, acts) = task::decide(&h.cfg, &old, &Input::Observed(snap.clone()), TICK).unwrap();
+    assert_eq!((names(&acts), cursors(&asked)), (vec![task::WRITE], cursors(&old)));
+    let outcome = |ok, body: &str| Input::Outcome { effect: task::WRITE.into(), ok, body: body.into() };
+    let (failed, _) = task::decide(&h.cfg, &asked, &outcome(false, "disk full"), TICK).unwrap();
+    assert_eq!(cursors(&failed), cursors(&old));
+    let (written, _) = task::decide(&h.cfg, &asked, &outcome(true, &sha), TICK).unwrap();
+    assert_eq!(cursors(&written), (snap.seq, snap.changed_after.clone()));
+    let refused = Snapshot { refused: Some("shrink".into()), ..snap };
+    let (kept, _) = task::decide(&h.cfg, &old, &Input::Observed(refused), TICK).unwrap();
+    assert_eq!(cursors(&kept), cursors(&old));
+}
+
+#[test_id(tvkes25)]
+#[test]
+fn the_next_probe_is_sent_the_committed_cursors_and_a_failed_probe_keeps_them() {
+    let first = Snapshot { seq: Some(9), changed_after: Some("2026-01-02T00:00:00Z".into()), ..current(&["sp-a"], 1) };
+    let (answers, sent) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let (heard, answer) = (sent.clone(), json(&first));
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration())
+        .unwrap()
+        .double(task::OBSERVE, move |input| {
+            heard.lock().unwrap().push(input.to_string());
+            match answers.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Ok(answer.clone()),
+                _ => Err("content list failed: REQUEST-CUT".into()),
+            }
+        })
+        .double(task::TOUCH, |_| Ok("touched".into()));
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+    r.advance(TICK).unwrap();
+    r.advance(TICK).unwrap();
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[0], "");
+    let parsed: serde_json::Value = serde_json::from_str(&sent[1]).unwrap();
+    assert_eq!(parsed, serde_json::json!({"seq": 9, "changed_after": "2026-01-02T00:00:00Z", "mirrors": [first.render_sha]}));
+    assert_eq!(sent[2], sent[1]);
+    let carry = t::recorded::<H>(&r).unwrap();
+    assert_eq!((carry.seq, carry.changed_after), (first.seq, first.changed_after));
+}
+
+#[test_id(t2brh8l)]
+#[test]
+fn a_cursor_is_used_only_over_the_mirror_it_was_committed_with() {
+    let wiki = fully_mirrored("export-beads-restored", Store::new(3));
+    let on_disk = task::sha_hex(mirror_of(&wiki).as_bytes());
+    for (mirrors, why) in [(vec![on_disk.clone()], None), (vec!["another".to_string(), on_disk], None), (vec!["a newer render".to_string()], Some("mirror-moved"))] {
+        let store = std::sync::Arc::new(Store::new(3));
+        let input = serde_json::json!({"seq": 5, "changed_after": "2026-01-02T03:04:05Z", "mirrors": mirrors}).to_string();
+        let snap = probe_of(&store, &wiki, &ExportRender::default(), &input);
+        assert_eq!(snap.full_read.as_deref(), why, "{:?}", store.calls());
+    }
+}
+
+#[test_id(tmmrmfq)]
+#[test]
+fn a_bead_or_a_row_asked_for_and_not_answered_leaves_the_mirror_as_a_full_read_would() {
+    let id = || vec!["sp-00001".to_string()];
+    let moved = || vec![("sp-00001".to_string(), "OPEN".to_string())];
+    for (gone, stateless) in [(id(), vec![]), (vec![], id())] {
+        let wiki = fully_mirrored("export-beads-unanswered", Store::new(3));
+        let store = |moved| std::sync::Arc::new(Store { moved, gone: gone.clone(), stateless: stateless.clone(), retitled: vec![("sp-00001".into(), "bead sp-00001".into())], ..Store::new(3) });
+        let incremental = probe_of(&store(moved()), &wiki, &ExportRender::default(), CURSOR);
+        // The full read still finds a row-less bead through its mirrored id.
+        let full = probe_of(&store(vec![]), &wiki, &ExportRender::default(), "");
+        assert_eq!(incremental.render_sha, full.render_sha);
+        assert_ne!(incremental.render_sha, incremental.mirror_bytes_sha);
+    }
+}
+
+#[test_id(t46667v)]
+#[test]
+fn a_changed_bead_mirrored_before_its_row_was_born_gets_its_state_though_no_event_names_it() {
+    let wiki = fully_mirrored("export-beads-born-late", Store::new(3));
+    remirror(&wiki, Store { stateless: vec!["sp-00001".into()], ..Store::new(3) });
+    assert!(mirror_of(&wiki).lines().any(|l| l.contains("sp-00001") && l.contains("\"lifecycle_state\":\"\"")));
+    let store = std::sync::Arc::new(Store { retitled: vec![("sp-00001".into(), "bead sp-00001".into())], ..Store::new(3) });
+    let snap = probe_of(&store, &wiki, &ExportRender::default(), CURSOR);
+    let full = probe_of(&std::sync::Arc::new(Store::new(3)), &wiki, &ExportRender::default(), "");
+    assert_eq!((snap.render_sha, snap.lifecycle_read), (full.render_sha, 1), "{:?}", store.calls());
 }

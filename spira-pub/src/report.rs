@@ -26,7 +26,10 @@ impl Bus {
     pub fn publisher(&self, name: &str) -> Result<Publisher, PubError> {
         match self {
             Bus::Configured => Publisher::new(name),
-            Bus::At(socket) => Publisher::with(name, Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(u64::from(std::process::id()))))),
+            Bus::At(socket) => {
+                let seed = ports::os_seed().map_err(PubError::Config)?;
+                Publisher::with(name, Options::new(socket, Arc::new(WallClock), Box::new(SeededRng::new(seed))))
+            }
             Bus::Off => Err(PubError::Config("this writer publishes on no broker".into())),
         }
     }

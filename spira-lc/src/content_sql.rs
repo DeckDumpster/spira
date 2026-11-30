@@ -154,7 +154,8 @@ pub struct List {
     pub title_contains: Option<String>,
     pub priority: Option<i64>,
     pub times: Vec<(&'static str, &'static str, String)>,
-    /// The row was rewritten or an event was filed after this: a label change moves only the latter.
+    /// The row was rewritten, or an event or comment filed, after this: a label change moves only
+    /// an event, a comment only itself.
     pub changed_after: Option<String>,
 }
 
@@ -428,7 +429,8 @@ impl List {
         }
         if !self.types.is_empty() {
             w.push(format!("issue_type IN ({})", quoted(&self.types)));
-        } else if self.ids.is_empty() {
+        } else if self.ids.is_empty() && self.changed_after.is_none() {
+            // A change feed names every changed bead, as a read by id does.
             let hidden: Vec<String> = HIDDEN_TYPES.iter().map(|t| t.to_string()).collect();
             w.push(format!("issue_type NOT IN ({})", quoted(&hidden)));
         }
@@ -471,7 +473,7 @@ impl List {
         // A UNION, not an OR across the tables, so each arm reads through its own index.
         if let Some(at) = &self.changed_after {
             let at = escape(at);
-            w.push(format!("id IN (SELECT id FROM {db}.issues WHERE updated_at > '{at}' UNION SELECT issue_id FROM {db}.events WHERE created_at > '{at}')"));
+            w.push(format!("id IN (SELECT id FROM {db}.issues WHERE updated_at > '{at}' UNION SELECT issue_id FROM {db}.events WHERE created_at > '{at}' UNION SELECT issue_id FROM {db}.comments WHERE created_at > '{at}')"));
         }
         w.join(" AND ")
     }

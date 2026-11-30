@@ -1,7 +1,8 @@
 //! Age-bounded pruning of a results folder, run by the tools that write into it.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// What one prune call did: entries removed, and over-age entries still waiting for a later call.
@@ -11,18 +12,26 @@ pub struct Pruned {
     pub left: usize,
 }
 
-/// `SPIRA_RESULTS_KEEP_DAYS` and `SPIRA_RESULTS_PRUNE_MAX`, as declared.
+/// `SPIRA_RESULTS_KEEP_DAYS`, `SPIRA_RESULTS_PRUNE_MAX` and `SPIRA_ROUNDS_KEEP`, as declared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retention {
     pub keep_days: u32,
     pub max: usize,
+    /// A repository's closed rounds kept in `<run>/rounds`.
+    pub rounds_keep: usize,
 }
 
 impl Retention {
     pub fn from_config() -> Result<Retention, String> {
+        Retention::read(&crate::process::cfg)
+    }
+
+    fn read(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Retention, String> {
+        let number = |key: &str| crate::process::parse_declared::<u32>(key, &cfg(key)?);
         Ok(Retention {
-            keep_days: crate::process::cfg_parse::<u32>("SPIRA_RESULTS_KEEP_DAYS")?,
-            max: crate::process::cfg_parse::<u32>("SPIRA_RESULTS_PRUNE_MAX")? as usize,
+            keep_days: number("SPIRA_RESULTS_KEEP_DAYS")?,
+            max: number("SPIRA_RESULTS_PRUNE_MAX")? as usize,
+            rounds_keep: number("SPIRA_ROUNDS_KEEP")? as usize,
         })
     }
 
@@ -40,23 +49,26 @@ impl Retention {
         }
         p
     }
+
+    /// [`prune_rounds`] under this retention, with the one stderr line when something went.
+    pub fn prune_rounds(&self, tool: &str, dir: &Path, repo: &str, open: &[String], now: u64) -> Pruned {
+        let p = prune_rounds(dir, repo, open, self, now);
+        if p.removed > 0 {
+            eprintln!(
+                "{tool}: pruned {} rounds older than {}d or beyond the newest {} from {} ({} left)",
+                p.removed,
+                self.keep_days,
+                self.rounds_keep,
+                dir.display(),
+                p.left
+            );
+        }
+        p
+    }
 }
 
 fn mtime(p: &Path) -> Option<u64> {
     fs::symlink_metadata(p).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
-}
-
-/// What a write into `<run>/rounds` keeps: anything that is not a `*.results` directory of
-/// `repo`'s own batches, and the results of every batch in `open`.
-pub fn rounds_keep<'a>(repo: &'a str, open: &'a [String]) -> impl Fn(&str) -> bool + 'a {
-    move |name| {
-        let Some(batch) = name.strip_suffix(".results") else {
-            return true;
-        };
-        let batch = batch.replace("%2F", "/");
-        let own = batch.starts_with(&format!("{repo}-")) || batch.starts_with(&format!("{repo}/"));
-        !own || open.contains(&batch)
-    }
 }
 
 /// The newest mtime of the entry and of its direct children.
@@ -83,8 +95,69 @@ pub fn prune(dir: &Path, keep_days: u32, max: usize, now: u64, keep: &dyn Fn(&st
     old.sort();
     let mut out = Pruned::default();
     for (_, p) in old {
-        let gone = out.removed < max && if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(&p).is_ok() } else { fs::remove_file(&p).is_ok() };
+        let gone = out.removed < max && remove(&p);
         if gone {
+            out.removed += 1;
+        } else {
+            out.left += 1;
+        }
+    }
+    out
+}
+
+fn remove(p: &Path) -> bool {
+    if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(p).is_ok() } else { fs::remove_file(p).is_ok() }
+}
+
+/// Each entry's name and path.
+type Members = Vec<(String, PathBuf)>;
+
+/// Whether a round's files still have a reader: a leg to reap, or a mender bead to retire.
+fn held(members: &[(String, PathBuf)]) -> bool {
+    let has = |wanted: &str| members.iter().any(|(n, _)| n == wanted);
+    members.iter().any(|(name, _)| {
+        let Some(tail) = name.find('.').map(|dot| &name[dot..]) else {
+            return false;
+        };
+        tail == ".running" || (tail.starts_with(".mender-") && !tail.ends_with(".retired") && !has(&format!("{name}.retired")))
+    })
+}
+
+/// Removes `repo`'s closed rounds from `dir`: every entry named `<batch>.<suffix>`, together,
+/// for each batch beyond the newest `rounds_keep` or older than `keep_days`; at most `max`
+/// rounds, oldest first. A batch in `open` or [`held`] is neither removed nor counted.
+pub fn prune_rounds(dir: &Path, repo: &str, open: &[String], retention: &Retention, now: u64) -> Pruned {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Pruned::default();
+    };
+    let owned = [format!("{repo}-"), format!("{repo}/")];
+    let mut rounds: BTreeMap<String, Members> = BTreeMap::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((prefix, _)) = name.split_once('.') else {
+            continue;
+        };
+        let batch = prefix.replace("%2F", "/");
+        if owned.iter().any(|o| batch.starts_with(o)) && !open.contains(&batch) {
+            rounds.entry(batch).or_default().push((name, e.path()));
+        }
+    }
+    let mut closed: Vec<(u64, String, Members)> = rounds
+        .into_iter()
+        .filter(|(_, members)| !held(members))
+        .filter_map(|(batch, members)| members.iter().filter_map(|(_, p)| age_stamp(p)).max().map(|t| (t, batch, members)))
+        .collect();
+    closed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let cutoff = now.saturating_sub(u64::from(retention.keep_days) * 86400);
+    let surplus = closed.len().saturating_sub(retention.rounds_keep);
+    let mut out = Pruned::default();
+    for (i, (stamp, _, mut members)) in closed.into_iter().enumerate() {
+        if i >= surplus && stamp >= cutoff {
+            continue;
+        }
+        // `.retired` goes last, and only once the rest went: a marker left alone holds its round.
+        members.sort_by_key(|(name, _)| name.ends_with(".retired"));
+        if out.removed < retention.max && members.iter().all(|(_, p)| remove(p)) {
             out.removed += 1;
         } else {
             out.left += 1;
@@ -169,14 +242,160 @@ mod tests {
         assert!(t.path().join("e1").exists());
     }
 
-    #[test_id(tgieqm2)]
+    fn dir(root: &Path, name: &str, days: u64) {
+        let p = root.join(name);
+        fs::create_dir(&p).unwrap();
+        stamp(&p, days);
+    }
+
+    fn rounds(keep_days: u32, max: usize, rounds_keep: usize) -> Retention {
+        Retention { keep_days, max, rounds_keep }
+    }
+
+    fn names(d: &Path) -> Vec<String> {
+        let mut n: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    }
+
+    #[test_id(t947rdk)]
     #[test]
-    fn rounds_keep_claims_only_own_repo_results_outside_the_open_set() {
+    fn a_rounds_prune_claims_only_own_repo_rounds_outside_the_open_set() {
+        let t = testkit::TempDir::new("retention-own");
+        for n in ["spira-old.results", "spira%2Fold.results", "spira-open.results", "spira%2Fb2.results"] {
+            dir(t.path(), n, 8);
+        }
+        for n in ["spira-old.result", "spira-open.result"] {
+            file(t.path(), n, 8);
+        }
         let open = vec!["spira-open".to_string(), "spira/b2".to_string()];
-        let keep = rounds_keep("spira", &open);
-        assert!(!keep("spira-old.results") && !keep("spira%2Fold.results"));
-        assert!(keep("spira-open.results") && keep("spira%2Fb2.results"));
-        assert!(keep("cubby-old.results") && keep("spira-old.result") && keep("spira-old.mender-x"));
+        let p = prune_rounds(t.path(), "spira", &open, &rounds(7, 50, 100), NOW);
+        assert_eq!(p, Pruned { removed: 2, left: 0 });
+        assert_eq!(names(t.path()), ["spira%2Fb2.results", "spira-open.result", "spira-open.results"]);
+    }
+
+    #[test_id(tkdempe)]
+    #[test]
+    fn only_the_newest_rounds_stay_loose_files_included() {
+        let t = testkit::TempDir::new("retention-count");
+        for (i, d) in [5u64, 1, 4, 2, 3].iter().enumerate() {
+            dir(t.path(), &format!("spira-r{i}.results"), *d);
+            file(t.path(), &format!("spira-r{i}.result"), *d);
+            file(t.path(), &format!("spira-r{i}.abandoned"), *d);
+        }
+        let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 2), NOW);
+        assert_eq!(p, Pruned { removed: 3, left: 0 });
+        assert_eq!(
+            names(t.path()),
+            ["spira-r1.abandoned", "spira-r1.result", "spira-r1.results", "spira-r3.abandoned", "spira-r3.result", "spira-r3.results"]
+        );
+    }
+
+    #[test_id(t6njcob)]
+    #[test]
+    fn a_rounds_age_is_its_newest_member() {
+        let t = testkit::TempDir::new("retention-newest-member");
+        dir(t.path(), "spira-a.results", 9);
+        file(t.path(), "spira-a.result", 1);
+        file(t.path(), "spira-b.result", 2);
+        let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 1), NOW);
+        assert_eq!(p, Pruned { removed: 1, left: 0 });
+        assert_eq!(names(t.path()), ["spira-a.result", "spira-a.results"]);
+    }
+
+    #[test_id(toezbwd)]
+    #[test]
+    fn an_over_age_round_goes_though_the_count_has_room() {
+        let t = testkit::TempDir::new("retention-round-age");
+        file(t.path(), "spira-old.result", 8);
+        file(t.path(), "spira-new.result", 6);
+        let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 100), NOW);
+        assert_eq!(p, Pruned { removed: 1, left: 0 });
+        assert_eq!(names(t.path()), ["spira-new.result"]);
+    }
+
+    #[test_id(tcaycow)]
+    #[test]
+    fn open_running_and_unretired_mender_rounds_stay_until_released() {
+        let t = testkit::TempDir::new("retention-holds");
+        for b in ["spira-open", "spira-run", "spira-mend"] {
+            dir(t.path(), &format!("{b}.results"), 30);
+        }
+        file(t.path(), "spira-run.running", 30);
+        file(t.path(), "spira-mend.mender-x", 30);
+        let open = vec!["spira-open".to_string()];
+        let r = rounds(7, 50, 0);
+        let before = names(t.path());
+        assert_eq!(prune_rounds(t.path(), "spira", &open, &r, NOW), Pruned::default());
+        assert_eq!(names(t.path()), before);
+
+        file(t.path(), "spira-mend.mender-x.retired", 30);
+        assert_eq!(prune_rounds(t.path(), "spira", &open, &r, NOW), Pruned { removed: 1, left: 0 });
+        assert_eq!(names(t.path()), ["spira-open.results", "spira-run.results", "spira-run.running"]);
+    }
+
+    #[test_id(tpxjrog)]
+    #[test]
+    fn repository_files_and_other_repos_rounds_stay() {
+        let t = testkit::TempDir::new("retention-repo-files");
+        file(t.path(), "spira.unnamed-red", 30);
+        file(t.path(), "pass-ledger-spira", 30);
+        dir(t.path(), "cubby-old.results", 30);
+        let before = names(t.path());
+        assert_eq!(prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW), Pruned::default());
+        assert_eq!(names(t.path()), before);
+    }
+
+    #[test_id(tpp3oq5)]
+    #[test]
+    fn one_rounds_prune_removes_at_most_max_rounds_oldest_first() {
+        let t = testkit::TempDir::new("retention-round-max");
+        for (i, d) in [20u64, 10, 12, 9, 15].iter().enumerate() {
+            dir(t.path(), &format!("spira-e{i}.results"), *d);
+            file(t.path(), &format!("spira-e{i}.result"), *d);
+        }
+        let p = prune_rounds(t.path(), "spira", &[], &rounds(7, 2, 100), NOW);
+        assert_eq!(p, Pruned { removed: 2, left: 3 });
+        assert_eq!(names(t.path()).len(), 6);
+        assert!(!t.path().join("spira-e0.result").exists() && !t.path().join("spira-e4.result").exists());
+    }
+
+    #[test_id(ttm7s8o)]
+    #[test]
+    fn each_retention_field_is_read_from_its_own_key() {
+        let declared = [("SPIRA_RESULTS_KEEP_DAYS", "3"), ("SPIRA_RESULTS_PRUNE_MAX", "4"), ("SPIRA_ROUNDS_KEEP", "5")];
+        let cfg = |key: &str| declared.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()).ok_or_else(|| format!("{key} undeclared"));
+        assert_eq!(Retention::read(&cfg), Ok(rounds(3, 4, 5)));
+        let without = |key: &str| if key == "SPIRA_ROUNDS_KEEP" { Err(format!("{key} undeclared")) } else { cfg(key) };
+        assert_eq!(Retention::read(&without), Err("SPIRA_ROUNDS_KEEP undeclared".to_string()));
+    }
+
+    #[test_id(t3hv5p0)]
+    #[test]
+    fn a_round_that_cannot_be_fully_removed_keeps_its_retired_sibling_and_goes_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = testkit::TempDir::new("retention-partial");
+        let stuck = t.path().join("spira-a.results").join("sealed");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("out"), "x").unwrap();
+        file(t.path(), "spira-a.mender-x.retired", 30);
+        file(t.path(), "spira-a.mender-x", 30);
+        let mode = |m| fs::set_permissions(&stuck, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let first = prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW);
+        let retired_kept = t.path().join("spira-a.mender-x.retired").exists();
+        mode(0o700);
+        assert_eq!(first, Pruned { removed: 0, left: 1 });
+        assert!(retired_kept);
+        assert_eq!(prune_rounds(t.path(), "spira", &[], &rounds(7, 50, 0), NOW), Pruned { removed: 1, left: 0 });
+        assert!(names(t.path()).is_empty());
+    }
+
+    #[test_id(ta6zo58)]
+    #[test]
+    fn a_missing_rounds_dir_returns_zeros() {
+        let t = testkit::TempDir::new("retention-rounds-missing");
+        assert_eq!(prune_rounds(&t.path().join("nope"), "spira", &[], &rounds(7, 50, 100), NOW), Pruned::default());
     }
 
     #[test_id(t7ck0ar)]

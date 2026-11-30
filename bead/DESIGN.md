@@ -203,21 +203,15 @@ test) and wrong only under a clock-seam test that neither suite ever asserted th
 column's value, so it was never caught; `strand`'s copy now has its own `wall_clock_now()`
 too.
 
-**`strand`'s own duplicate is NOT collapsed onto this crate — a dependency cycle, found at
-merge time, not before.** `strand/src/check.rs` carries a complete, independently-tested
-native port of `spira_event` (`pub fn spira_event(cfg, kind, target, title, detail)`, using
-its own `src/timefmt.rs`) to emit `branch.reclaimed`, predating this family's assignment to
-an owning crate. The first draft of this bead had `strand` depend on `bead` and delegate to
-`bead::event::emit` — until merging `local/main` landed a concurrent bead that added
-`bead -> strand` (`bead/src/main.rs`'s `cmd_amend`'s liveness check now calls
-`strand::probe::dwarf_alive` instead of its own copy). `strand -> bead` the other way would
-make a cycle Cargo refuses to build, and this bead has no mandate to re-architect that
-landed dependency to make room for its own. Reverted to two independent copies, each with
-its own `wall_clock_now()` fix. **Follow-up, not done here:** break the cycle with a third,
-lower crate (or move `dwarf_alive` out of `strand` into something both can depend on) before
-actually collapsing `spira_event` onto one writer; until then, the call site `strand/src/
-check.rs:299`, `spira_event(cfg, "branch.reclaimed", id, ...)` — also spira-lint's
-`event-taxonomy` WIRED needle for that kind — is untouched by this bead either way.
+**`strand`'s own writer is not collapsed onto this crate, and carries no cooldown.**
+`strand::check::spira_event` writes the sentinel-pass incident line, its only caller. The
+pass asks once per finding (sp-xn852m), so a cooldown there could only drop lines: a
+`queue.starved` finding whose held count changed, or that went and came back inside the
+window. It also returns an error when the line cannot be written, so the effect fails and the
+pass asks again. `bead::event::emit` stays the cooled-down writer, with the contract above.
+The two cannot share a crate as things stand: `bead` depends on `strand` (for
+`strand::probe::dwarf_alive`), so `strand` -> `bead` would be a cycle Cargo refuses to build;
+consolidating them needs a third, lower crate.
 
 **A second, small `civil_from_days`/`utc_stamp`/`utc_hhmm` copy, not a shared crate.**
 `strand/src/timefmt.rs` already has these (plus RFC 3339 parsing and a local-time variant

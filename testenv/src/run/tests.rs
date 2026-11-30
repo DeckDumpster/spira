@@ -242,7 +242,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         unit_runner: crate::sandbox::Runner::Container,
         sandbox_target_root: get("SPIRA_TESTENV_SANDBOX_TARGET_ROOT").unwrap_or_default(),
         sandbox_target_keep: 24,
-        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50 },
+        results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
         pids_limit: 32768,
         foreign_target_max_gib: 40,
         foreign_target_idle_hours: 48,

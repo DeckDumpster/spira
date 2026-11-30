@@ -1,7 +1,7 @@
 TYPE=string
 GROUP=runtime
-DOC=Seed for randomised choices (cr pick); empty means the clock decides. An explicit --seed wins.
-SCHEMA=Seed for randomised choices; empty draws from the clock.
+DOC=Seed for randomised choices (cr pick, test ids, spira-pub client ids); empty means test-registry and spira-pub draw from the kernel's random source and cr draws from the clock. An explicit --seed wins.
+SCHEMA=Seed for randomised choices; empty draws from the kernel's random source (test-registry, spira-pub) or the clock (cr).
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_SEED:=}"
 SPIRA_CONF_DEFAULT_EOF
