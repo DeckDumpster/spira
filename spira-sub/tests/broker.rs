@@ -34,11 +34,16 @@ impl World {
         World::pushing_to("", broker)
     }
 
+    /// A `run` that tells a going at once, so no other test waits out a grace.
     fn pushing_to(metrics: &str, broker: &Path) -> World {
+        World::configured(metrics, broker, "0")
+    }
+
+    fn configured(metrics: &str, broker: &Path, gone_grace_secs: &str) -> World {
         let dir = TempDir::new("sub");
         let control = dir.join("c").display().to_string();
         let (state, projects) = (dir.join("run").display().to_string(), dir.join("projects").display().to_string());
-        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str()), ("SPIRA_RUN", state.as_str()), ("SPIRA_TOKEN_PROJECTS", projects.as_str()), ("SPIRA_SUB_GONE_GRACE_SECS", "0")];
+        let declare = [("SPIRA_BROKER_SOCKET", broker.to_str().unwrap()), ("SPIRA_SUB_CONTROL_DIR", control.as_str()), ("SPIRA_RUN", state.as_str()), ("SPIRA_TOKEN_PROJECTS", projects.as_str()), ("SPIRA_SUB_GONE_GRACE_SECS", gone_grace_secs)];
         let mut env = spira_config::process::fixture_metrics_env(&dir, metrics, &declare);
         env.push(("SPIRA_LC_BIN", stand_in_store(&dir)));
         World { dir, env }
@@ -618,6 +623,27 @@ fn a_resident_publisher_going_reaches_its_familys_subscriptions() {
     drop(bridge);
 
     assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
+}
+
+#[test_id(twykrrf)]
+#[test]
+fn a_resident_publisher_going_is_told_only_after_the_configured_seconds() {
+    let broker = Broker::up();
+    let world = World::configured("", broker.socket(), "1");
+    let _run = world.run(broker.socket());
+    let bridge = publisher("lc-serve", broker.socket());
+    up(&bridge);
+    let follow = world.follow();
+    world.ok(&["add", "bead/+/state"]);
+    publish(&bridge, "bead/sp-a/state", json!({"state": "WORKING"}));
+    assert_eq!(follow.next(), "[sub:s1] bead/sp-a/state state=WORKING");
+
+    // A lower bound only: a loaded host makes the line later, never earlier.
+    let dropped = std::time::Instant::now();
+    drop(bridge);
+
+    assert_eq!(follow.next(), "[publisher] publisher/lc-serve state=gone — blinds s1");
+    assert!(dropped.elapsed() >= Duration::from_secs(1), "told after {:?}", dropped.elapsed());
 }
 
 #[test_id(ta6cqp8)]

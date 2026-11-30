@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ports::{Clock, VirtualClock, WallClock};
-use spira_config::process::cfg;
+use spira_config::process::{cfg, cfg_parse};
 use spira_otel::metrics::MetricsSink;
 use spira_pub::topics;
 use spira_sub::cli::{self, Command, Parsed};
@@ -127,9 +127,7 @@ fn seen() -> Result<run::Seen, String> {
 
 fn gone_grace() -> Result<Duration, String> {
     const KEY: &str = "SPIRA_SUB_GONE_GRACE_SECS";
-    let refused = |why: String| format!("cannot resolve {KEY}: {why}");
-    let said = cfg(KEY).map_err(refused)?;
-    said.parse().map(Duration::from_secs).map_err(|e| refused(format!("{said:?} is not a number of seconds: {e}")))
+    cfg_parse(KEY).map(Duration::from_secs).map_err(|why| format!("cannot resolve {KEY}: {why}"))
 }
 
 fn serve(name: String, control_dir: PathBuf) -> u8 {
