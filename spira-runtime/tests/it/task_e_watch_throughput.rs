@@ -950,6 +950,131 @@ fn the_snapshot_reads_a_held_prerequisite_as_held_whatever_its_state() {
     assert_eq!(snap.states.get("sp-parent").map(String::as_str), Some("held"));
 }
 
+const HELD_NOW: u64 = 1_700_000_000;
+
+/// The snapshot of a repo that last landed 14 h ago, whose live rows are `rows` and whose bead
+/// histories are `histories`; and every `history` call the observe made.
+fn snapshot_of_rows(name: &str, rows: Vec<serde_json::Value>, histories: &[(&str, Option<serde_json::Value>)]) -> (Snapshot, Vec<String>) {
+    acc::pinned_settings(&[]).expect("settings from the complete fixture");
+    let t = testkit::TempDir::new(name);
+    let repo = t.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    testkit::git(&repo, &["init", "-q", "-b", "other"]);
+    commit_at(&repo, "sp-aaaaaa landed", HELD_NOW - 14 * 3600);
+    testkit::git(&repo, &["branch", "local/main"]);
+    let map = t.path().join("map");
+    std::fs::write(&map, format!("spira|{}|queue.local|local/main||\n", repo.display())).unwrap();
+    let sock = t.path().join("lc.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let histories: std::collections::BTreeMap<String, Option<String>> = histories.iter().map(|(b, h)| (b.to_string(), h.as_ref().map(|h| h.to_string()))).collect();
+    let rows = serde_json::Value::Array(rows).to_string();
+    let asked = Arc::new(Mutex::new(vec![]));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| {
+            if argv.iter().any(|a| a == "--batches") {
+                return Ok("[]".to_string());
+            }
+            if argv.first().is_some_and(|a| a == "history") {
+                let id = argv[1].to_string();
+                log.lock().unwrap().push(id.clone());
+                return match histories.get(&id) {
+                    Some(Some(h)) => Ok(h.clone()),
+                    Some(None) => Err(runtime::RuntimeError::new("history: cannot tell")),
+                    None => Ok("[]".to_string()),
+                };
+            }
+            Ok(rows.clone())
+        })
+    });
+    let w = spira_runtime::world::World { run_dir: t.path().into(), repo_map: map, home_repo: "spira".into(), lc_socket: sock, ..Default::default() };
+    let snap = serde_json::from_str(&w.throughput_snapshot(&format!(r#"{{"now":{HELD_NOW},"abandon_window_s":7200,"stall_s":600}}"#)).unwrap()).unwrap();
+    let asked = asked.lock().unwrap().clone();
+    (snap, asked)
+}
+
+fn submitted(bead: &str, waited: u64, holds: &str) -> serde_json::Value {
+    serde_json::json!({ "bead_id": bead, "repo": "spira", "state": "SUBMITTED", "holds": holds, "since": (HELD_NOW - waited).to_string() })
+}
+
+fn change(event: &str, ago: u64, applied: bool) -> serde_json::Value {
+    serde_json::json!({ "event": event, "applied": applied, "at": HELD_NOW - ago })
+}
+
+fn filings(snap: &Snapshot) -> Vec<Filing> {
+    assert!(snap.readable, "{}", snap.why);
+    decide(&Carry::default(), snap, HELD_NOW * 1000, &config()).acts.iter().filter(|a| a.name == FILE).map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+}
+
+#[test_id(tfkirjb)]
+#[test]
+fn a_held_submitted_bead_past_the_stall_bound_is_not_waiting_and_files_nothing() {
+    let (snap, _) = snapshot_of_rows("throughput-held", vec![submitted("sp-held", 7_200, r#"["ask"]"#)], &[]);
+    assert!(filings(&snap).is_empty(), "{:?}", filings(&snap));
+    let l = &snap.landings[0];
+    assert_eq!((l.waiting, l.oldest.clone(), l.beads.len()), (0, None, 0));
+    assert_eq!(snap.states.get("sp-held").map(String::as_str), Some("held"), "it still counts as a held prerequisite");
+}
+
+#[test_id(trfo7rw)]
+#[test]
+fn an_unheld_bead_beside_an_older_held_one_files_and_is_named_oldest() {
+    let (snap, _) = snapshot_of_rows("throughput-held-beside", vec![submitted("sp-held", 9_000, r#"["ask"]"#), submitted("sp-free", 7_200, "[]")], &[]);
+    let filed = filings(&snap);
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].title.contains("1 beads waiting, oldest sp-free waiting 7200s"), "{}", filed[0].title);
+}
+
+#[test_id(tfwxdey)]
+#[test]
+fn a_held_row_with_a_null_since_is_no_data_defect() {
+    let mut row = submitted("sp-held", 0, r#"["manual"]"#);
+    row["since"] = serde_json::Value::Null;
+    let (snap, _) = snapshot_of_rows("throughput-held-undated", vec![row], &[]);
+    assert_eq!(snap.landings[0].undated, None);
+}
+
+#[test_id(tjs6mxt)]
+#[test]
+fn a_bead_whose_hold_was_just_lifted_waits_from_the_release_and_files_nothing() {
+    for lift in ["Unhold", "Reply", "AskWithdrawn"] {
+        let history = serde_json::json!([change("Hold", 7_000, true), change(lift, 60, true)]);
+        let (snap, _) = snapshot_of_rows("throughput-released", vec![submitted("sp-freed", 7_200, "[]")], &[("sp-freed", Some(history))]);
+        assert!(filings(&snap).is_empty(), "{lift}");
+        assert_eq!(snap.landings[0].oldest, Some(Waiting { bead: "sp-freed".into(), since: Some(HELD_NOW - 60) }), "{lift}");
+    }
+}
+
+#[test_id(t86hhxf)]
+#[test]
+fn the_next_oldest_is_named_with_its_wait_from_release_once_a_just_released_bead_drops_back() {
+    let just = serde_json::json!([change("Reply", 60, true)]);
+    let earlier = serde_json::json!([change("Unhold", 900, true), change("Unhold", 30, false)]);
+    let rows = vec![submitted("sp-just", 9_000, "[]"), submitted("sp-earlier", 7_200, "[]")];
+    let (snap, _) = snapshot_of_rows("throughput-release-order", rows, &[("sp-just", Some(just)), ("sp-earlier", Some(earlier))]);
+    let filed = filings(&snap);
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].title.contains("oldest sp-earlier waiting 900s"), "a refused unhold lifts nothing: {}", filed[0].title);
+}
+
+#[test_id(tregbte)]
+#[test]
+fn history_is_read_only_for_a_bead_that_would_otherwise_stall() {
+    let rows = vec![submitted("sp-fresh", 60, "[]"), submitted("sp-held", 7_200, r#"["wait"]"#)];
+    let (_, asked) = snapshot_of_rows("throughput-history-fresh", rows, &[]);
+    assert!(asked.is_empty(), "{asked:?}");
+    let rows = vec![submitted("sp-old", 7_200, "[]"), submitted("sp-older", 9_000, "[]")];
+    let (_, asked) = snapshot_of_rows("throughput-history-stalled", rows, &[]);
+    assert_eq!(asked, ["sp-older"], "the oldest settles the stall");
+}
+
+#[test_id(t02nvgs)]
+#[test]
+fn a_history_that_cannot_be_read_makes_the_snapshot_unreadable_and_files_nothing() {
+    let (snap, _) = snapshot_of_rows("throughput-history-down", vec![submitted("sp-old", 7_200, "[]")], &[("sp-old", None)]);
+    assert!(!snap.readable && snap.store_down && snap.why.starts_with("hold releases:"), "{}", snap.why);
+}
+
 #[test_id(tcabs6n)]
 #[test]
 fn a_blocker_that_goes_idle_inside_one_episode_files_that_episode_then() {

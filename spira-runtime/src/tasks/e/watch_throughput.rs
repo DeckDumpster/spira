@@ -1,8 +1,8 @@
 //! # watch.throughput — the landing stall
 //!
-//! Every minute, per registered repo: a bead SUBMITTED, CERTIFIED or IN_DELIVERY there that has
-//! waited `SPIRA_THROUGHPUT_STALL_SECS` with nothing landing (counted from the later of its entering
-//! that state and the last landing) is a stall, named by its oldest bead. A stall files one express P0 incident
+//! Every minute, per registered repo: an unheld bead SUBMITTED, CERTIFIED or IN_DELIVERY there that
+//! has waited `SPIRA_THROUGHPUT_STALL_SECS` with nothing landing (counted from the latest of its
+//! entering that state, its last hold being lifted and the last landing) is a stall, named by its oldest bead. A stall files one express P0 incident
 //! (hourly landings, the repo's rounds, the last landing) for the ops lane to root-cause and
 //! repair; once the filing succeeded the stall is held on its topic. The episode is cleared by the
 //! next landing; a stall older than the 24 h landing window is one episode. A low trailing-day rate alone triggers nothing, and nothing here halts the world.
@@ -28,6 +28,12 @@
 //! A waiting bead's entry time is the `since` column of its lifecycle row, as `spira-lc list
 //! --state WORKING,SUBMITTED,CERTIFIED,IN_DELIVERY` (its WORKING rows are only blockers' states) prints it (a string of digits); the bead machine stamps
 //! it on every state change. A null `since` is a P2 data defect, held per repo while it lasts.
+//!
+//! A row with any hold is a deliberate state no batcher can cut: it is not waiting (not counted,
+//! named or judged for a null `since`), and counts only as a `held` prerequisite. Lifting a hold
+//! restamps no `since`, and the row keeps no release time, so it is read from `spira-lc history`
+//! (the newest applied `Unhold`, `Reply` or `AskWithdrawn`), only for a bead that would otherwise
+//! stall its repo.
 //!
 //! A landing is a commit naming a bead on a repo's landing ref (resolved as `spira_landref` does,
 //! never the lane name): the ref is the authority on what landed. A count that cannot be read
@@ -124,7 +130,7 @@ pub struct RepoLanding {
     pub hourly: Vec<u64>,
     /// Epoch seconds of the last landing inside the day; 0 when the day holds none.
     pub last_landing: u64,
-    /// Beads SUBMITTED, CERTIFIED or IN_DELIVERY for this repo.
+    /// Unheld beads SUBMITTED, CERTIFIED or IN_DELIVERY for this repo.
     pub waiting: u64,
     /// The waiting bead that entered its state first.
     #[serde(default)]
@@ -145,7 +151,7 @@ pub struct Waiting {
     pub since: Option<u64>,
 }
 
-fn waited_s(l: &RepoLanding, now_ms: u64) -> Option<u64> {
+pub(crate) fn waited_s(l: &RepoLanding, now_ms: u64) -> Option<u64> {
     l.oldest.as_ref().and_then(|o| o.since).map(|since| (now_ms / 1000).saturating_sub(since.max(l.last_landing)))
 }
 
@@ -245,7 +251,7 @@ fn stall_filing(l: &RepoLanding, snap: &Snapshot, now_ms: u64, cfg: &Config) -> 
         format!("oldest {} waiting {}s{held}", o.bead, waited_s(l, now_ms).unwrap_or(0))
     });
     let title = format!("landing stalled on {}: {} beads waiting, {oldest}", l.repo, l.waiting);
-    let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
+    let body = format!("## Problem\nNo bead has landed on {} for at least {}s while {} sit unheld in SUBMITTED, CERTIFIED or IN_DELIVERY there.\n\n## Evidence\n- {oldest}\n- {since}\n- landings per hour over 24h, oldest first: {}\n- rounds over 24h: {rounds}\n\n## Ask\nRoot-cause why landing stopped and repair it. Nothing was halted.\n", l.repo, cfg.stall_s, l.waiting, hourly.join(" "));
     let line = format!("P0 {}: landing stalled — {} beads waiting, {oldest}, {since}; incident filed for the ops lane", l.repo, l.waiting);
     Filing { repo: l.repo.clone(), last_landing: l.last_landing, title, body, line }
 }
@@ -428,7 +434,7 @@ impl Handler for WatchThroughput {
         }
         if ev.kind.tag == TICK {
             let input = match &self.config {
-                Ok(c) => watch_topics::asked_with(serde_json::json!({ "now": ev.at / 1000, "abandon_window_s": c.abandon_window_s }), TAG, &carried::<Carry>(view, &ev.stream, STATE).published),
+                Ok(c) => watch_topics::asked_with(serde_json::json!({ "now": ev.at / 1000, "abandon_window_s": c.abandon_window_s, "stall_s": c.stall_s }), TAG, &carried::<Carry>(view, &ev.stream, STATE).published),
                 Err(_) => String::new(),
             };
             return pattern::tick(ev, OBSERVE, input, DEADLINE_MS, ev.at + CADENCE_MS);
