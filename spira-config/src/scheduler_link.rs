@@ -51,11 +51,16 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
 /// The task whose last fire says the cockpit tiers are running.
 pub const COCKPIT_WRITER_TASK: &str = "cockpit-tier-5s";
 
-/// When `task` last fired, in epoch seconds, as a `scheduler status` reply states it.
-pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
+/// `task`'s `last_fired_at` (ms) in a `scheduler status` reply: `None` when it has not fired,
+/// is not registered, or the reply does not parse.
+pub fn last_fired_ms(reply: &str, task: &str) -> Option<u64> {
     let doc: serde_json::Value = serde_json::from_str(reply).ok()?;
-    let ms = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?["last_fired_at"].as_u64()?;
-    i64::try_from(ms / 1000).ok()
+    doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?["last_fired_at"].as_u64()
+}
+
+/// [`last_fired_ms`] in epoch seconds.
+pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
+    i64::try_from(last_fired_ms(reply, task)? / 1000).ok()
 }
 
 /// Seconds at `now` since [`COCKPIT_WRITER_TASK`] last fired. `None` (no reply, or no such

@@ -280,8 +280,14 @@ pub fn append_backlog_sample_in_process(root: &Path, now: u64, count: u64) -> Re
     tsd::append_line(&family_path(root, "backlog"), &line)
 }
 
+/// The cadence of the tier that samples slots.
+const SLOTS_PASS_SECS: u64 = 60;
+
 /// [`slots_samples`] read in-process.
-pub fn slots_samples_in_process(root: &Path) -> Result<(crate::core::SlotsSample, crate::core::SlotsSample), String> {
+///
+/// A row is written only when a field changes. One that has stood a whole pass at `now` is both
+/// samples: it was read the same at both ends of that pass.
+pub fn slots_samples_in_process(root: &Path, now: u64) -> Result<(crate::core::SlotsSample, crate::core::SlotsSample), String> {
     let path = family_path(root, "slots");
     let rows = match (tsd::query::Source { reader: None, root }).rows("slots", 0) {
         Ok(rows) => rows,
@@ -290,7 +296,9 @@ pub fn slots_samples_in_process(root: &Path) -> Result<(crate::core::SlotsSample
     };
     let mut stamped: Vec<(u64, usize, &Value)> = rows.iter().enumerate().filter_map(|(i, r)| Some((tsd::query::ts_of(r)?, i, r))).collect();
     stamped.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
-    if stamped.len() < 2 {
+    let held = stamped.first().is_some_and(|newest| now.saturating_sub(newest.0) >= SLOTS_PASS_SECS);
+    let previous = usize::from(!held);
+    if stamped.len() <= previous {
         return Err(format!("{}: fewer than two samples yet", path.display()));
     }
     let sample = |row: &Value| -> Result<crate::core::SlotsSample, String> {
@@ -300,7 +308,7 @@ pub fn slots_samples_in_process(root: &Path) -> Result<(crate::core::SlotsSample
         let ready = int("ready").ok_or_else(|| "slots: unreadable ready field".to_string())?;
         Ok(crate::core::SlotsSample { live, ceiling, ready, capacity_paused: tsd::query::flag(row, "capacity_paused") || int("capacity_paused").unwrap_or(0) != 0 })
     };
-    Ok((sample(stamped[1].2)?, sample(stamped[0].2)?))
+    Ok((sample(stamped[previous].2)?, sample(stamped[0].2)?))
 }
 
 /// The last two `slots` samples, most recent second — "two samples a pass apart" (design §3).

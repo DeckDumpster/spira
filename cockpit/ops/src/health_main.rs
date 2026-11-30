@@ -118,8 +118,7 @@ fn build_inputs(run: &str) -> (FrameInputs<'static>, String) {
     let (content, exists) = read_snapshot(&snap_path);
     let now = now_epoch();
     let scheduler = spira_config::scheduler_link::status().ok();
-    let writer_age = spira_config::scheduler_link::cockpit_writer_age(scheduler.as_deref(), now);
-    let content = cockpit_ops::health::ages::with_loop_pulse(&content, scheduler.as_deref());
+    let (content, writer_age) = cockpit_ops::health::ages::with_scheduler(&content, scheduler.as_deref(), now);
     let snap = Snapshot::parse(&content);
     let hhmm = cockpit_ops::layout::local_time(now).map(|t| t.hhmm()).unwrap_or_default();
     let snap_stale_s = spira_config::process::cfg_parse::<i64>("SPIRA_SNAP_STALE_S").unwrap_or(60);

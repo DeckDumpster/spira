@@ -376,14 +376,11 @@ else
              "Check: systemctl --user status $_ckp_unit"
     else
         # The snapshot is written only when a value changes, so its mtime says nothing: the
-        # writer is alive by its task's last fire. No reply is stale.
-        _rdy_snap_age="$(timeout 5 world scheduler-status --json 2>/dev/null | python3 -c 'import json, sys, time
-for t in json.load(sys.stdin)["tasks"]:
-    if t["name"] == "cockpit-tier-5s" and t["last_fired_at"]:
-        print(max(0, int(time.time()) - t["last_fired_at"] // 1000))' 2>/dev/null)"
+        # writer is alive by its task's last fire. No answer is stale.
+        _rdy_snap_age="$(timeout 5 world cockpit-age 2>/dev/null)"
         if [ -z "$_rdy_snap_age" ]; then
             FAIL "cockpit snapshot stale — the scheduler gave no last fire of cockpit-tier-5s" \
-                 "Check: world scheduler-status"
+                 "Check: world cockpit-age"
         elif [ "$_rdy_snap_age" -gt "$_rdy_stale_s" ]; then
             FAIL "cockpit snapshot stale — last written ${_rdy_snap_age}s ago (limit ${_rdy_stale_s}s)" \
                  "The collector is not writing. Check: systemctl --user status $_ckp_unit"

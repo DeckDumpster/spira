@@ -99,7 +99,7 @@ fn rig(name: &str) -> Rig {
     let state = dir.join("vm");
     std::fs::create_dir_all(&state).unwrap();
     let pool = round_vm::pool::Pool { state_dir: state, retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::from_millis(10), acquire_deadline: Duration::ZERO };
-    let world = World { run_dir: run.clone(), lc_socket: socket, cockpit_view_dir: dir.join("runtime/spira-cockpit"), ..World::default() };
+    let world = World { run_dir: run.clone(), lc_socket: socket, cockpit_view_dir: dir.join("runtime/spira-cockpit"), ctx_status_dir: dir.join("runtime/ctx"), ..World::default() };
     let fx = Effects { world, units: Some(units), vm_pool: Some(Arc::new(pool)), ..Effects::default() };
     Rig { _dir: dir, _env: env, store, views, run, fx }
 }
@@ -180,9 +180,14 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
     }
     let files = [r.run.join("cockpit.env"), r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"), r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"), r.run.join("cockpit-history.csv")];
     let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
+    let status = r.fx.world.ctx_status_dir.join("status").join("s1.json");
+    std::fs::create_dir_all(status.parent().unwrap()).unwrap();
+    ctx_meter::status::put_status(&status, &Default::default());
     for f in &files {
         std::fs::File::open(f).unwrap().set_modified(long_ago).unwrap();
     }
+    observe(tiers[0]);
+    std::fs::File::open(&status).unwrap().set_modified(long_ago).unwrap();
     for minutes in 1..=2 {
         for (t, carry) in tiers.into_iter().zip(carried.iter_mut()) {
             let (next, acts) = (t.decide)(carry, &later(observe(t), minutes * 60)).unwrap();
@@ -194,6 +199,19 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
     }
     for f in &files {
         assert_eq!(std::fs::metadata(f).unwrap().modified().unwrap(), long_ago, "an idle pass wrote {}: {}", f.display(), std::fs::read_to_string(f).unwrap());
+    }
+
+    // The pass that publishes nothing still touches the status line files.
+    let status = r.fx.world.ctx_status_dir.join("status").join("s1.json");
+    assert!(std::fs::metadata(&status).unwrap().modified().unwrap() > long_ago, "an unchanged 5 s pass left the status file to age out");
+
+    // A published file that is gone is published again by the next pass, though no value moved.
+    for gone in &files[..2] {
+        std::fs::remove_file(gone).unwrap();
+        let (_, acts) = (tiers[0].decide)(&carried[0], &observe(tiers[0])).unwrap();
+        let publish = acts.iter().find(|a| a.name == tiers[0].publish).unwrap_or_else(|| panic!("{} is gone and no publish was asked", gone.display()));
+        r.publish(tiers[0].publish, &publish.input);
+        assert!(gone.is_file());
     }
 }
 

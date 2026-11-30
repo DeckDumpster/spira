@@ -90,7 +90,7 @@ impl Config {
             cache: Duration::from_secs(cfg_parse::<u64>("SPIRA_LOOM_CACHE_S").map_err(|e| format!("loom: {e}"))?),
             addr: cfg("SPIRA_LOOM_ADDR").map_err(|e| format!("loom: {e}"))?,
             run: cfg("SPIRA_RUN").map_err(|e| format!("loom: {e}"))?,
-            scheduler_socket: cfg("SPIRA_RUNTIME_SOCKET").unwrap_or_default(),
+            scheduler_socket: cfg("SPIRA_RUNTIME_SOCKET").map_err(|e| format!("loom: {e}"))?,
             runtime_dir: env.get("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).cloned().ok_or("loom: XDG_RUNTIME_DIR is unset; refusing to start without the runtime directory the cockpit document is read from")?,
             instance: spira_config::resolve::resolve_instance(&env, &home).map_err(|e| format!("loom: {e}"))?,
             // SPIRA_SYSTEMCTL is not a registered config key — test-only override, left as env.
@@ -294,7 +294,8 @@ impl Loom {
             .map(|s| s.taken.elapsed() < OPS_CACHE)
             .unwrap_or(false);
         if !fresh {
-            let snap = OpsSnapshot::take(&self.cfg.run, &self.cfg.instance, host_units()).await;
+            let reply = scheduler_reply(&self.cfg).await;
+            let snap = OpsSnapshot::take(&self.cfg.run, &self.cfg.instance, host_units(), reply.as_deref()).await;
             *held = Some(Arc::new(snap));
         }
         let s = held.as_ref().expect("a snapshot was just stored");
@@ -325,13 +326,22 @@ fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64
     Ok((snap, age))
 }
 
+/// The scheduler's `scheduler status` reply, asked off the async workers: the socket call
+/// blocks for as long as its deadline. `None` is no answer.
+async fn scheduler_reply(cfg: &Config) -> Option<String> {
+    let socket = cfg.scheduler_socket.trim().to_string();
+    if socket.is_empty() {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).await.ok().flatten()
+}
+
 /// Work in flight, read from the collector's `cockpit.env` through the same `Flight` the pane
 /// uses. A missing or unparsable file is the unreadable view (`?`), never an idle one.
-fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
+async fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
     use cockpit_ops::health::{inflight::Flight, model::Snapshot};
     let text = std::fs::read_to_string(std::path::Path::new(&loom.config().run).join("cockpit.env")).unwrap_or_default();
-    let socket = loom.config().scheduler_socket.trim();
-    let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::call(std::path::Path::new(socket), &["scheduler", "status"]).ok()).flatten();
+    let reply = scheduler_reply(loom.config()).await;
     let writer_age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now_s());
     Flight::from_snapshot(&Snapshot::parse(&text), writer_age, LIFECYCLE_STALE_S)
 }
@@ -386,7 +396,7 @@ async fn lifecycle_api_route(State(loom): State<Arc<Loom>>) -> Response {
     let (status, body) = match lifecycle_snapshot(&loom) {
         Ok((snap, age)) => {
             let v = cockpit_ops::lcview::view(&snap);
-            (StatusCode::OK, serde_json::json!({ "age_s": age, "stale": age > LIFECYCLE_STALE_S, "view": v, "inflight": inflight(&loom) }).to_string())
+            (StatusCode::OK, serde_json::json!({ "age_s": age, "stale": age > LIFECYCLE_STALE_S, "view": v, "inflight": inflight(&loom).await }).to_string())
         }
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({ "error": e }).to_string()),
     };
@@ -948,7 +958,7 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
     }
     snap.loom_base = Some(String::new());
     let view = cockpit_ops::lcview::view(&snap);
-    let flight = inflight(&loom);
+    let flight = inflight(&loom).await;
     let held = loom.units_held();
     let units = match held.as_deref() {
         None => now::UnitsState::Pending,
@@ -1414,6 +1424,36 @@ mod in_process_tests {
         let ((_, api), (_, page)) = goodput_routes(Some(&snap), 900).await;
         assert_eq!(serde_json::from_str::<Value>(&api).unwrap()["stale"], json!(false), "the same pass is current against a 900s deadman");
         assert!(page.contains("GOODPUT 3.2/day of 5"), "{page}");
+    }
+
+    /// A control socket answering every request with `reply`, as the scheduler frames it.
+    fn scheduler_saying(path: &std::path::Path, reply: String) {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::io::BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+                write!(stream, "{{\"exit_code\":0,\"len\":{}}}\n{reply}", reply.len()).unwrap();
+            }
+        });
+    }
+
+    #[test_id(tkv8c9t)]
+    #[tokio::test]
+    async fn work_in_flight_is_fresh_by_the_writers_last_fire_and_the_dwarves_page_reads_ages() {
+        let run = testkit::TempDir::new("loom-writer");
+        let now = now_s();
+        std::fs::write(run.join("cockpit.env"), format!("SP_AT='1000000000'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='1 dwarf'\nSP_DWARF_N='1'\nSP_DWARF0_BEAD='sp-a'\nSP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
+        let socket = run.join("c.sock");
+        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (now - 3) * 1000));
+        let with = |scheduler_socket: String| Loom::new(Config { run: run.path().to_string_lossy().into_owned(), scheduler_socket, ..test_config() });
+
+        let live = with(socket.display().to_string());
+        assert!(inflight(&live).await.readable, "an old SP_AT says nothing");
+        let (snap, _, _) = dwarves_data(&live).await.unwrap();
+        assert_eq!(snap.get("SP_DWARF0_MIN"), Some("10"));
+        assert!(!inflight(&with(run.join("absent.sock").display().to_string())).await.readable, "no reply is stale");
     }
 
     #[test_id(t1z734n)]

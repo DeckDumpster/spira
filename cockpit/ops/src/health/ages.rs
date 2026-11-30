@@ -23,6 +23,12 @@ pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
     out
 }
 
+/// What a live view takes from one `scheduler status` reply (`None`: no answer) over a
+/// `cockpit.env` body: the body with the loop times, and the cockpit writer's age at `now`.
+pub fn with_scheduler(content: &str, reply: Option<&str>, now: i64) -> (String, Option<i64>) {
+    (with_loop_pulse(content, reply), spira_config::scheduler_link::cockpit_writer_age(reply, now))
+}
+
 #[derive(Clone, Copy)]
 enum Shape {
     /// Seconds since the time.
@@ -192,5 +198,15 @@ mod tests {
         let out = with_loop_pulse("SP_SENTINEL_AGE='7'\nSP_X='1'\n", Some(reply));
         assert_eq!(out, "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\nSP_OPS_AGE='?'\nSP_HEIMDALL_AGE='?'\n");
         assert!(with_loop_pulse("", None).contains("SP_SENTINEL_AGE='?'"));
+    }
+
+    #[test_id(t8dqjn2)]
+    #[test]
+    fn a_live_view_takes_the_writers_age_and_the_loop_times_from_one_reply() {
+        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (NOW - 3) * 1000, (NOW - 40) * 1000);
+        let (content, age) = with_scheduler("SP_AT='1000000000'\n", Some(&reply), NOW);
+        assert_eq!(age, Some(3));
+        assert_eq!(crate::health::model::Snapshot::parse_at(&content, NOW).get("SP_SENTINEL_AGE"), Some("40"));
+        assert_eq!(with_scheduler("", None, NOW).1, None);
     }
 }

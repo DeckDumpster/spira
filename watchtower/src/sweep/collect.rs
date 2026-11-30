@@ -541,9 +541,9 @@ fn idle_while_ready_hits(
 fn read_snapshot(env: &mut Env, file: Option<&std::path::Path>, scheduler_socket: &std::path::Path, now: i64) -> (Option<i64>, bool) {
     let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else { return (None, false) };
     let reply = (!scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(scheduler_socket, &["scheduler", "status"]).ok()).flatten();
-    env.merge_lines(&cockpit_ops::health::ages::with_loop_pulse(&text, reply.as_deref()), "SP_");
+    let (content, age) = cockpit_ops::health::ages::with_scheduler(&text, reply.as_deref(), now);
+    env.merge_lines(&content, "SP_");
     env.age_forms(now);
-    let age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now);
     (age, age.is_none())
 }
 

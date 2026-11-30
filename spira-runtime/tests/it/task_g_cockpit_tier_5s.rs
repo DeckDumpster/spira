@@ -86,6 +86,21 @@ fn a_tick_where_only_the_pass_clock_and_read_times_moved_asks_for_no_publish() {
     running(&r);
 }
 
+#[test_id(t80lj8i)]
+#[test]
+fn a_publish_that_failed_is_asked_for_again_by_the_next_pass_over_the_same_values() {
+    for outcome_of_first in [Err("disk full".to_string()), Ok(String::new())] {
+        let failed = outcome_of_first.is_err();
+        let calls = std::sync::atomic::AtomicU64::new(0);
+        let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(true, "r1")).unwrap())).double(PUBLISH, move |_| if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { outcome_of_first.clone() } else { Ok(String::new()) });
+        let (_, stream, kind) = CockpitTier5s::boot();
+        r.tick(stream, kind).unwrap();
+        r.advance(3 * CADENCE_MS).unwrap();
+        let asked = r.requested().iter().filter(|q| q.name == PUBLISH).count();
+        assert_eq!(asked, if failed { 2 } else { 1 }, "publish failed: {failed}");
+    }
+}
+
 #[test_id(twn0ape)]
 #[test]
 fn t3_never_ok_stale_error_timeout_ok_is_legal_and_stale_before_ok_is_refused_naming_the_state() {
