@@ -3,7 +3,7 @@
 
 use runtime::units::{Exit, UnitHandle, UnitRan};
 use spira_runtime::tasks::b::kit::{names, testing as t, Act, Input};
-use spira_runtime::tasks::c::hel_sweep::{self as task, Base, Bead, Branch, Carry, HelSweep as H, Pass, Phase, Snapshot};
+use spira_runtime::tasks::c::hel_sweep::{self as task, Base, Bead, Branch, Carry, HelSweep as H, Pass, Phase, Snapshot, Walk};
 
 const SPEC: &str = "*-*-* *:35:00";
 const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, SPEC), (task::JITTER_KEY, "300"), (task::BUDGET_KEY, "900")];
@@ -40,7 +40,7 @@ fn t2_a_keep_unlanded_branch_and_a_halted_world_are_the_probe_alone() {
 fn t3_a_pass_observes_acts_and_ends_and_a_tick_while_acting_is_refused() {
     let h = t::handler::<H>(SET);
     let (c, _) = task::decide(&h.cfg, &Carry::default(), &Input::Fire, AT_35).unwrap();
-    assert_eq!(c.phase, Phase::Observing);
+    assert_eq!(c, Carry::default(), "a tick changes nothing: only what is observed does");
     let (c, acts) = task::decide(&h.cfg, &c, &Input::Observed(Snapshot { branches: vec![branch("sp-a", true)], ..keep() }), AT_35).unwrap();
     assert_eq!((c.phase, names(&acts)), (Phase::Acting, vec![task::SEND]));
     let refused = task::decide(&h.cfg, &c, &Input::Fire, AT_35 + 3_600_000).unwrap_err();
@@ -49,7 +49,7 @@ fn t3_a_pass_observes_acts_and_ends_and_a_tick_while_acting_is_refused() {
     assert!(ran.key_for(task::NAME).is_some());
     let (c, _) = task::decide(&h.cfg, &c, &Input::Ran(ran), AT_35 + 30_000).unwrap();
     assert_eq!(c.phase, Phase::Idle, "the last leg ended, the pass is done");
-    let spent = Carry { phase: Phase::Acting, pass: Some(Pass { started: AT_35, repos_left: vec!["spira".into()], cursor: 0, ..Pass::default() }), ..Carry::default() };
+    let spent = Carry { phase: Phase::Acting, pass: Some(Pass { started: AT_35 }), walk: Walk { repos_left: vec!["spira".into()], live: true }, ..Carry::default() };
     let (c, acts) = task::decide(&h.cfg, &spent, &Input::Outcome { effect: task::SEND.into(), ok: true, body: "sent".into() }, AT_35 + 901_000).unwrap();
     assert_eq!(c.phase, Phase::BudgetSpent);
     assert!(acts.is_empty(), "past the 900 s budget nothing more is issued: {acts:?}");
@@ -275,15 +275,82 @@ fn a_slot_missed_across_a_restart_runs_when_the_scheduler_comes_back() {
     assert!(r.requested().iter().any(|q| q.name == task::SEND && q.input.contains("sp-b")), "the sweep due while the scheduler was down runs at its boot: {:?}", r.requested().iter().map(|q| (&q.name, &q.input)).collect::<Vec<_>>());
 }
 
-#[test_id(t07xjuz)]
+#[test_id(tc44xa5)]
 #[test]
-fn a_restart_that_lost_the_probe_of_a_pass_between_repositories_observes_that_repository_again() {
+fn a_restart_that_lost_the_walk_of_a_pass_between_repositories_walks_again_from_the_first() {
     let cadence = runtime::calendar::Calendar::parse(SPEC).map(|c| spira_runtime::tasks::b::kit::Cadence::Calendar(c, 0)).unwrap();
-    let between = Carry { phase: Phase::Observing, pass: Some(Pass { started: AT_35, repos_left: vec![], cursor: 1, observing: "second".into() }), ..Carry::default() };
-    assert_eq!(task::catch_up(&between, AT_35 + 60_000, &cadence), Some("second".to_string()));
+    let between = Carry { phase: Phase::Acting, pass: Some(Pass { started: AT_35 }), ..Carry::default() };
+    assert_eq!(task::catch_up(&between, AT_35 + 60_000, &cadence), Some(String::new()));
     let idle_and_current = Carry { last_fired: Some(AT_35), ..Carry::default() };
     assert_eq!(task::catch_up(&idle_and_current, AT_35 + 60_000, &cadence), None, "the next slot has not passed");
     assert_eq!(task::catch_up(&Carry::default(), AT_35 + 7_200_000, &cadence), None, "a fresh journal only arms");
+}
+
+#[test_id(t5aqvhz)]
+#[test]
+fn a_leg_in_flight_across_a_restart_ends_by_walking_again_from_the_first_repository() {
+    let mut r = acting_on_a_started_leg();
+    r.reopen(t::handler::<H>(SET).registration()).unwrap();
+    let before = r.requested().len();
+    r.deliver(task::STREAM, leg_ran(0).event_kind()).unwrap();
+    let asked: Vec<(&str, &str)> = r.requested()[before..].iter().map(|q| (q.name.as_str(), q.input.as_str())).collect();
+    assert!(asked.contains(&(task::OBSERVE, "")), "{asked:?}");
+}
+
+/// The turns that wrote the row `key`.
+fn commits_of(r: &TaskRig, key: &str) -> usize {
+    r.journal.commits().iter().filter(|turn| turn.state.iter().any(|row| row.skey == key)).count()
+}
+
+#[test_id(t16p76n)]
+#[test]
+fn a_tick_on_an_idle_world_commits_nothing() {
+    let refused = Snapshot { holders: Default::default(), ..same() };
+    for world in [keep(), Snapshot { repo: "spira".into(), halted: true, ..Snapshot::default() }] {
+        let mut r = t::rig::<H>(1, SET, &json(&world));
+        let before = r.journal.commits().len();
+        for _ in 0..2 {
+            r.tick(task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+        }
+        assert_eq!(r.journal.commits()[before..].to_vec(), vec![], "{world:?}");
+    }
+    // A refused branch is held back on every tick, and counting that writes nothing either.
+    let world = json(&refused);
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::SEND, |_| Err("refused".into())).double(task::PRUNE, |_| Ok(String::new()));
+    let (_, stream, boot) = H::boot();
+    r.tick(stream, boot).unwrap();
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+    let before = r.journal.commits().len();
+    let asked = r.requested().len();
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+    assert_eq!(r.requested()[asked..].iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [task::OBSERVE], "the refused branch is held back");
+    assert_eq!(r.journal.commits()[before..].to_vec(), vec![]);
+}
+
+#[test_id(thb3plf)]
+#[test]
+fn a_pass_over_three_repositories_writes_its_pass_row_when_it_opens_and_when_it_closes() {
+    let repo = |name: &str, landed: bool, after: &[&str]| {
+        let rows = [("sp-a".to_string(), "SUBMITTED".to_string())].into();
+        json(&Snapshot { repo: name.into(), branches: vec![branch("sp-a", landed)], rows, repos: after.iter().map(|r| r.to_string()).collect(), ..Snapshot::default() })
+    };
+    let worlds = [repo("one", true, &["two", "three"]), repo("two", false, &["three"]), repo("three", false, &[])];
+    let observe = move |input: &str| Ok(worlds[match input {
+        "two" => 1,
+        "three" => 2,
+        _ => 0,
+    }].clone());
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::SEND, |_| Ok("started".into())).double(task::CLOSE_ON_LAND, |_| Ok(String::new())).double(task::PRUNE, |_| Ok(String::new()));
+    let (_, stream, boot) = H::boot();
+    r.tick(stream, boot).unwrap();
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+    let ran = UnitRan { handle: UnitHandle::of(task::NAME, "one:spira/sp-a:abc123").unwrap(), exit: Exit::Code(0), duration_ms: 1 };
+    r.deliver(task::STREAM, ran.event_kind()).unwrap();
+    let observed: Vec<&str> = r.requested().iter().filter(|q| q.name == task::OBSERVE).map(|q| q.input.as_str()).collect();
+    assert_eq!(observed, ["", "two", "three"], "the pass reached every repository");
+    assert_eq!(r.requested().iter().filter(|q| q.name == task::PRUNE).count(), 1, "only the repository an act ran in is pruned");
+    assert_eq!(t::recorded::<H>(&r).unwrap().pass, None, "the pass closed");
+    assert_eq!(commits_of(&r, "pass"), 2);
 }
 
 fn real_in(run: &std::path::Path) -> hel::real::Real {
@@ -483,7 +550,7 @@ fn a_leg_that_answers_after_the_tick_following_a_spent_budget_issues_nothing() {
         let (c, _) = step(&c, Input::Fire);
         let (c, acts) = step(&c, Input::Ran(leg_ran(code)));
         assert!(acts.is_empty(), "{code}: {acts:?}");
-        assert_eq!((c.phase, c.refused.contains_key("spira:spira/sp-a")), (Phase::Observing, recorded), "{code}: {c:?}");
+        assert_eq!((c.phase, c.refused.contains_key("spira:spira/sp-a")), (Phase::BudgetSpent, recorded), "{code}: {c:?}");
     }
 }
 

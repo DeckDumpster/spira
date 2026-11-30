@@ -344,6 +344,8 @@ struct Scanned<'a, 'b> {
     cherry: std::cell::OnceCell<bool>,
     by_subject: std::cell::OnceCell<bool>,
     pr: std::cell::OnceCell<Option<String>>,
+    /// Set when git did not answer a fact.
+    unanswered: std::cell::Cell<bool>,
     /// Read once, so the memo key names the same answer `judge` saw.
     landed: std::cell::OnceCell<bool>,
 }
@@ -358,6 +360,7 @@ impl Scanned<'_, '_> {
             return Some(v);
         }
         let v = read(self.g());
+        self.unanswered.set(self.unanswered.get() || v.is_none());
         slot(&mut self.held.borrow_mut()).clone_from(&v);
         v
     }
@@ -412,6 +415,8 @@ pub struct Scan {
     pub orphans: Vec<OrphanScan>,
     /// The time slice ran out before every branch past `after` was judged.
     pub cut: bool,
+    /// Git answered every question asked of it.
+    pub complete: bool,
 }
 
 /// One repository's reads for a pass: its base, the facts of each `spira/*` branch after
@@ -421,20 +426,38 @@ pub struct Scan {
 /// [`MemoKey`], and none is started once `slice` has passed (`Scan::cut`).
 /// `Err` names why the repository is skipped, or that the store did not answer.
 pub fn scan_repo(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, after: Option<&str>, slice: Duration) -> Result<Scan, ScanError> {
+    scan_with(w, root, submitted_label, fetch, after, slice, false)
+}
+
+/// [`scan_repo`] with the repository-wide git reads held ([`Git::held`]): a rescan with no ref,
+/// worktree registration or branch fact moved starts no git beyond the fetch.
+pub fn scan_repo_held(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, after: Option<&str>, slice: Duration) -> Result<Scan, ScanError> {
+    scan_with(w, root, submitted_label, fetch, after, slice, true)
+}
+
+/// `read` of `root`, through the hold when `hold`; an unanswered read marks `complete` false.
+fn asked<T: Clone + Send + Default + 'static>(g: &Git, hold: bool, complete: &mut bool, question: &str, read: impl FnOnce() -> Option<T>) -> T {
+    let got = if hold { g.held(question, read) } else { read() };
+    *complete &= got.is_some();
+    got.unwrap_or_default()
+}
+
+fn scan_with(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool, after: Option<&str>, slice: Duration, hold: bool) -> Result<Scan, ScanError> {
     let began = w.now();
     if !root.join(".git").exists() {
         return Err(ScanError::Skip(format!("{} is not a git checkout", root.display())));
     }
     let g = Git(root);
-    let tips = g.spira_branch_tips();
-    memo().retain(|(r, br), _| r != root || tips.iter().any(|(b, _)| b == br));
     let base = w.base(root).ok_or_else(|| ScanError::Skip("cannot resolve the ref it lands on — configure its `base`".into()))?;
+    let mut complete = true;
+    let tips = asked(&g, hold, &mut complete, "spira tips", || g.try_spira_branch_tips());
+    memo().retain(|(r, br), _| r != root || tips.iter().any(|(b, _)| b == br));
     if let Some(rem) = base.remote.as_deref() {
         if fetch && !tips.is_empty() {
             g.fetch(rem);
         }
     }
-    let worktrees = g.worktrees();
+    let worktrees = asked(&g, hold, &mut complete, "worktree list", || g.try_worktrees());
     let pending: Vec<&(String, String)> = tips.iter().filter(|(b, _)| after.is_none_or(|c| b.as_str() > c)).collect();
     if !pending.is_empty() {
         let names: Vec<String> = pending.iter().map(|(b, _)| b.clone()).collect();
@@ -442,9 +465,10 @@ pub fn scan_repo(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool,
     }
     let lr = base.landref.as_str();
     let land_sha = spira_config::git_refs::sha_of(root, lr).or_else(|| g.rev_parse(lr));
-    let merged = g.spira_merged_into(lr);
+    let merged = asked(&g, hold, &mut complete, &format!("spira merged {lr}"), || g.try_merged_under(lr, "refs/heads/spira/*"));
     let by_branch: std::collections::BTreeMap<&str, &Path> = worktrees.iter().filter_map(|(p, b)| Some((b.as_deref()?, p.as_path()))).collect();
-    let base_tree = g.rev_parse(&format!("{lr}^{{tree}}"));
+    let tree = format!("{lr}^{{tree}}");
+    let base_tree = Some(asked(&g, hold, &mut complete, &tree, || g.rev_parse(&tree))).filter(|t| !t.is_empty());
     let ctx = Ctx { w, repo: root, name: "", base: &base, submitted_label };
     let mut branches = vec![];
     let mut cut = false;
@@ -458,7 +482,7 @@ pub fn scan_repo(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool,
         let bead = w.bead(&id);
         let labels_ = bead.as_ref().map(labels).unwrap_or_default();
         let superseded_ = bead.as_ref().is_some_and(superseded);
-        let facts = Scanned { c: &ctx, id: &id, br, tip, merged: merged.contains(br.as_str()), base_tree: base_tree.as_deref(), bead, held: Default::default(), merge: Default::default(), ahead: Default::default(), cherry: Default::default(), by_subject: Default::default(), pr: Default::default(), landed: Default::default() };
+        let facts = Scanned { c: &ctx, id: &id, br, tip, merged: merged.contains(br.as_str()), base_tree: base_tree.as_deref(), bead, held: Default::default(), merge: Default::default(), ahead: Default::default(), cherry: Default::default(), by_subject: Default::default(), pr: Default::default(), unanswered: Default::default(), landed: Default::default() };
         // A merged branch asks git nothing, so it needs no key and none of the key's store reads.
         let key = land_sha.as_ref().filter(|_| !facts.merged).map(|land| MemoKey {
             tip: tip.clone(),
@@ -511,6 +535,7 @@ pub fn scan_repo(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool,
             br: br.clone(),
             id: id.clone(),
         };
+        complete &= !facts.unanswered.get();
         // The answers were read by name: a ref that moved since the key was taken may have answered them.
         let still = |name: &str, sha: &str| spira_config::git_refs::sha_of(root, name).is_none_or(|now| now == sha);
         if let Some(key) = key.filter(|k| still(br, &k.tip) && still(lr, &k.land)) {
@@ -529,13 +554,19 @@ pub fn scan_repo(w: &dyn World, root: &Path, submitted_label: &str, fetch: bool,
             continue;
         }
         let Some(br) = br else { continue };
-        if tips.iter().any(|(b, _)| *b == br) || g.branch_exists(&br) {
+        if tips.iter().any(|(b, _)| *b == br) {
+            continue;
+        }
+        // No answer keeps the tree: it is no orphan until git says its branch is gone.
+        let exists = if hold { g.held(&format!("branch {br}"), || g.try_branch_exists(&br)) } else { g.try_branch_exists(&br) };
+        complete &= exists.is_some();
+        if exists != Some(false) {
             continue;
         }
         let held = w.witness(&id);
         orphans.push(OrphanScan { id, path, br, held });
     }
-    Ok(Scan { base, branches, orphans, cut })
+    Ok(Scan { base, branches, orphans, cut, complete })
 }
 
 /// send_orphan's first half: park `br`'s tip at refs/archive/<br> and read it back. `Ok` is

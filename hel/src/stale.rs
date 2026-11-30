@@ -120,7 +120,8 @@ pub fn scan(w: &dyn World, repos: &[Repo], proc_root: &Path, state_of: &dyn Fn(&
         let Some(root) = r.root.as_deref() else { continue };
         let g = Git(root);
         let mine: Vec<(String, PathBuf, Option<String>)> = g
-            .worktrees()
+            .held("worktree list", || g.try_worktrees())
+            .unwrap_or_default()
             .into_iter()
             .filter(|(path, _)| path.starts_with(&root_dir) && *path != root_dir)
             .filter_map(|(path, branch)| Some((path.file_name()?.to_string_lossy().into_owned(), path, branch)))
@@ -158,7 +159,7 @@ fn merged_reads(w: &dyn World, g: &Git, root: &Path, trees: &mut [TreeScan]) -> 
         return vec![];
     }
     let landrefs = w.base(root).map(|b| b.landrefs).unwrap_or_default();
-    let merged: Vec<_> = landrefs.iter().map(|lr| (lr, g.branches_merged_into(lr))).collect();
+    let merged: Vec<_> = landrefs.iter().map(|lr| (lr, g.held(&format!("merged {lr}"), || g.try_merged_under(lr, "refs/heads")).unwrap_or_default())).collect();
     for t in trees.iter_mut().filter(|t| undecided(t)) {
         t.merged_into = t.branch.as_ref().and_then(|b| merged.iter().find(|(_, set)| set.contains(b))).map(|(lr, _)| (*lr).clone());
     }

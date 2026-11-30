@@ -164,6 +164,12 @@ impl Real {
             .collect()
     }
 
+    /// Drops the prefetched records, so one repository's are never read for the next.
+    pub fn forget(&self) {
+        *self.beads.borrow_mut() = None;
+        *self.claims.borrow_mut() = None;
+    }
+
     /// `SPIRA_RUN`, through [`run_dir`] — not through the context seam, so this works
     /// whether or not that seam ran.
     pub fn run(&self) -> PathBuf {

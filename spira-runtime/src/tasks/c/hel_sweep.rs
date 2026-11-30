@@ -56,7 +56,8 @@
 //!
 //! `hel::sweep::disposition` (`sweep.rs:89-144`) and `act` (`sweep.rs:298-372`), refactored to read
 //! the snapshot rather than call `World`. Pure: `(Carry, Snapshot) -> (Carry, Vec<Effect>)`.
-//! - **Carry:** `{last_fired, pass: Option<{started, repos_left, cursor}>, tally:{sent, failed, refused}, refused}`.
+//! - **Carry:** `{last_fired, pass: Option<{started}>, walk:{repos_left, live}, tally:{sent, failed, refused}, refused}`;
+//!   `walk` and `tally` are memory only.
 //! - **Refused:** a failed send, archive or free is not planned again while the branch's tip, row
 //!   state and land ref sha stand; each skip counts in `tally.refused`. Orphans are not held back.
 //! - **Dispositions:** SendContentLanded, SendOtherPr, ReapSupersededSafe, ReapSquashMerged,
@@ -82,10 +83,21 @@
 //!
 //! ## Silence
 //!
-//! An idle tick produces one `observe` probe per repository and nothing else. That covers a halted
-//! world, a repository with no branches, and branches that are all KEEP, SKIP or HELD. Today's
-//! `KEEP`/`SKIP` lines (`sweep.rs:199`) go to the wide event as counts, not to the journal. No
-//! `hel.sweep.state` is emitted unless the carry changed.
+//! An idle tick writes no row and commits no turn: it is `observe` probes (memory-only) and
+//! nothing else. That covers a halted world, a repository with no branches, and branches that are
+//! all KEEP, SKIP, HELD or refused. `Input::Fire` changes nothing. Today's `KEEP`/`SKIP` lines
+//! go to the wide event as counts, not to the journal. `hel.sweep.state` is emitted only when
+//! what a restart keeps ([`persisted`]) changed; the walk through the repositories and the tally
+//! are noted in memory.
+//!
+//! One observe walks past, in the same run, every repository whose [`skip_key`] is the one under
+//! which it last planned nothing: no ref, worktree registration, store row, holder, registry
+//! entry or resume cursor moved. A repository with `spira/*` branches and a remote is fetched
+//! first and the key taken after. Without a store revision to key on, nothing is skipped; the
+//! repository-wide git reads are held all the same ([`hel::sweep::scan_repo_held`]).
+//!
+//! A pass writes its `pass` row when it opens and when it closes. A restart mid-pass walks again
+//! from the first repository.
 //!
 //! ## Replaces
 //!
@@ -251,7 +263,8 @@ pub enum Disposition {
     ArchiveTerminal,
 }
 
-/// The P2 pass machine (T3).
+/// The P2 pass machine (T3). `Observing` is read from older journals and never entered: a pass
+/// walking between repositories is `Acting` with no job.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -265,9 +278,9 @@ pub enum Phase {
 /// `state × event → state`, as data. A tick while `acting` is refused, naming `acting`. A long
 /// leg run as a transient unit ends on its `unit.ran` (`UnitRan::key_for(NAME)`).
 pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
-    (Phase::Idle, "tick", Phase::Observing),
-    (Phase::Observing, "observed:work", Phase::Acting),
-    (Phase::Observing, "observed:idle", Phase::Idle),
+    (Phase::Idle, "tick", Phase::Idle),
+    (Phase::Idle, "observed:work", Phase::Acting),
+    (Phase::Idle, "observed:idle", Phase::Idle),
     (Phase::Acting, "outcome", Phase::Acting),
     (Phase::Acting, "unit.ran", Phase::Acting),
     (Phase::Acting, "done", Phase::Idle),
@@ -279,10 +292,15 @@ pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
 #[serde(default)]
 pub struct Pass {
     pub started: u64,
+}
+
+/// Where a pass is among the repositories. Memory only: after a restart `live` is false, and the
+/// pass walks again from the first repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Walk {
     pub repos_left: Vec<String>,
-    pub cursor: usize,
-    /// The repository whose observe is in flight: a restart loses the probe, and the boot asks it again.
-    pub observing: String,
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +317,7 @@ pub struct Carry {
     pub phase: Phase,
     pub last_fired: Option<u64>,
     pub pass: Option<Pass>,
+    pub walk: Walk,
     pub tally: Tally,
     /// The pass's acts still without an answer, by key: a send leg by `repo:br:tip` (answered
     /// by its unit's `unit.ran`), every other act by `<kind>:<repo>:<id>` (answered by its outcome).
@@ -521,18 +540,16 @@ fn settle(mut next: Carry, repo: &str, mut acts: Vec<Act>) -> Result<(Carry, Vec
     if !repo.is_empty() {
         acts.push(effect(PRUNE, format!("{repo}:prune"), &Target { repo: repo.into(), ..Target::default() }, 30_000)?);
     }
-    match next.pass.as_mut().filter(|p| !p.repos_left.is_empty()) {
-        Some(p) => {
-            let r = p.repos_left.remove(0);
-            p.cursor += 1;
-            p.observing = r.clone();
-            next.phase = Phase::Observing;
-            acts.push(observe_next(&r));
-        }
-        None => {
-            next.phase = Phase::Idle;
-            next.pass = None;
-        }
+    if next.pass.is_some() && !next.walk.live {
+        next.walk.live = true;
+        acts.push(observe_next(""));
+    } else if next.pass.is_some() && !next.walk.repos_left.is_empty() {
+        let r = next.walk.repos_left.remove(0);
+        acts.push(observe_next(&r));
+    } else {
+        next.phase = Phase::Idle;
+        next.pass = None;
+        next.walk = Walk::default();
     }
     Ok((next, acts))
 }
@@ -582,7 +599,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         let budget = budget_ms(cfg)?;
         if now_ms >= started + budget {
             // A pass far past its budget whose answers never came is forgotten, not waited on.
-            let mut spent = Carry { phase: Phase::BudgetSpent, pass: None, ..carry.clone() };
+            let mut spent = Carry { phase: Phase::BudgetSpent, pass: None, walk: Walk::default(), ..carry.clone() };
             drain(&mut spent, input);
             let next = if now_ms >= started + 2 * budget { Carry { phase: Phase::Idle, ..spent } } else { spent };
             if matches!(input, Input::Observed(_)) && next.phase == Phase::Idle {
@@ -600,17 +617,17 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         }
     }
     match input {
-        Input::Fire if carry.phase == Phase::Acting => Err(format!("{NAME}: a tick in state acting: {} act(s) of the pass have not answered", carry.jobs.len())),
-        Input::Fire => Ok((Carry { phase: Phase::Observing, ..carry.clone() }, vec![])),
+        Input::Fire if carry.phase == Phase::Acting && !carry.jobs.is_empty() => Err(format!("{NAME}: a tick in state acting: {} act(s) of the pass have not answered", carry.jobs.len())),
+        Input::Fire => Ok((carry.clone(), vec![])),
         // Single-flight: the tick's observation while a pass acts changes nothing.
-        Input::Observed(_) if carry.phase == Phase::Acting => Ok((carry.clone(), vec![])),
+        Input::Observed(_) if carry.phase == Phase::Acting && !carry.jobs.is_empty() => Ok((carry.clone(), vec![])),
         Input::Observed(s) if s.halted => Ok((carry.clone(), vec![])),
         Input::Observed(s) => {
             let mut next = carry.clone();
             if carry.phase == Phase::BudgetSpent {
                 next.phase = Phase::Idle;
             }
-            let continuing = next.phase == Phase::Observing && next.pass.is_some();
+            let continuing = matches!(next.phase, Phase::Acting | Phase::Observing) && next.pass.is_some();
             if !continuing {
                 next.jobs.clear();
             }
@@ -621,6 +638,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             let mut jobs = BTreeMap::new();
             let (acts, held_back) = plan_labelled(cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str), s, &next.refused, &mut jobs)?;
             next.tally.refused += held_back;
+            if continuing {
+                next.walk = Walk { repos_left: s.repos.clone(), live: true };
+            }
             if acts.is_empty() {
                 if continuing {
                     return settle(next, "", vec![]);
@@ -632,7 +652,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 });
             }
             if !continuing {
-                next.pass = Some(Pass { started: now_ms, repos_left: s.repos.clone(), cursor: 0, observing: s.repo.clone() });
+                next.pass = Some(Pass { started: now_ms });
+                next.walk = Walk { repos_left: s.repos.clone(), live: true };
                 next.last_fired = Some(now_ms);
             }
             next.phase = Phase::Acting;
@@ -715,13 +736,19 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// A restart loses the timer holding the slot and the probe of a pass between repositories: the
-/// boot observes at once when the slot after the last pass has gone by, or a repository's observe was in flight.
+/// A restart loses the timer holding the slot and the walk of a pass between repositories: the
+/// boot observes the first repository at once when the slot after the last pass has gone by, or a
+/// pass stood with no act in flight.
 pub fn catch_up(carry: &Carry, now_ms: u64, cadence: &Cadence) -> Option<String> {
-    if let (Phase::Observing, Some(p)) = (carry.phase, &carry.pass) {
-        return Some(p.observing.clone());
+    if carry.pass.is_some() && carry.jobs.is_empty() {
+        return Some(String::new());
     }
     carry.last_fired.filter(|last| cadence.next(*last) <= now_ms).map(|_| String::new())
+}
+
+/// What of a carry a restart keeps: a change outside it is noted in memory and writes nothing.
+pub fn persisted(carry: &Carry) -> Carry {
+    Carry { walk: Walk::default(), tally: Tally::default(), ..carry.clone() }
 }
 
 /// The failure of a pass whose repository's bead read the store did not answer.
@@ -754,35 +781,73 @@ pub fn world(run: &std::path::Path, release: &str, lc: &spira_store::lc_call::Lc
     Ok(super::hel_reap_stale::world(run, release, lc)?.with_gh(&p.gh, &p.gh_timeout))
 }
 
-/// The runner of [`OBSERVE`]: one repository's reads (`hel::sweep::scan_repo`, git and the
-/// fetch in-process through hel; the store over the socket), the first registered one when
-/// `repo` is empty, and the names of the repositories after it.
-pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, repo: &str) -> Result<String, String> {
+/// Every input of a repository's observe: git's ([`spira_config::git_refs::repository_key`]), the
+/// store's lifecycle, readiness and planning revision, the holder pidfiles, the registry entry, its
+/// base and the resume cursor. `None` when one cannot be told, and the repository is observed.
+fn skip_key(real: &hel::real::Real, r: &hel::ports::Repo, root: &std::path::Path, base: Option<&hel::ports::Base>, label: &str, store_rev: Option<u64>) -> Option<String> {
     use hel::ports::World;
-    let mut snap = Snapshot::default();
+    let git = spira_config::git_refs::repository_key(root)?;
+    let holders = hel::reap::holders_stamp(&real.run())?;
+    Some(format!("{git}|{}|{holders}|{r:?}|{base:?}|{label}|{:?}", store_rev?, real.resume_after(&r.name)))
+}
+
+const IDLE_QUESTION: &str = "hel.sweep planned nothing";
+
+/// The runner of [`OBSERVE`]: the reads of one repository (`hel::sweep::scan_repo_held`, git and
+/// the fetch in-process through hel; the store over the socket), starting at `repo`, the first
+/// registered one when it is empty, and the names of the repositories after the one answered.
+/// Repositories unmoved since they planned nothing are walked past; when every one left is, or the
+/// walk has used half its slice, the answer is a snapshot naming no repository. `store_rev` is the
+/// revision the store's rows last changed at, `None` when it cannot be told.
+pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, repo: &str, store_rev: Option<u64>) -> Result<String, String> {
+    use hel::ports::World;
+    let json = |s: &Snapshot| serde_json::to_string(s).map_err(|e| e.to_string());
     if real.run().join("world.halted").exists() {
-        snap.halted = true;
-        return serde_json::to_string(&snap).map_err(|e| e.to_string());
+        return json(&Snapshot { halted: true, ..Snapshot::default() });
     }
     let names: Vec<hel::ports::Repo> = real.repos();
     let at = if repo.trim().is_empty() { 0 } else { names.iter().position(|r| r.name == repo.trim()).ok_or_else(|| format!("repository {repo:?} is not registered — refusing"))? };
-    let Some(r) = names.get(at) else { return serde_json::to_string(&snap).map_err(|e| e.to_string()) };
-    snap.repo = r.name.clone();
-    snap.repos = names.iter().skip(at + 1).map(|r| r.name.clone()).collect();
-    let Some(root) = r.root.as_deref() else {
-        snap.unread = true;
-        return serde_json::to_string(&snap).map_err(|e| e.to_string());
-    };
-    // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
-    let cursor = real.resume_after(&r.name);
-    let hel::sweep::Scan { base, branches, orphans, cut } = match hel::sweep::scan_repo(real, root, &p.submitted_label, true, cursor.as_deref(), OBSERVE_SLICE) {
-        Ok(scan) => scan,
-        Err(hel::sweep::ScanError::Skip(_)) => {
-            snap.unread = true;
-            return serde_json::to_string(&snap).map_err(|e| e.to_string());
+    let after = |i: usize| names.iter().skip(i).map(|r| r.name.clone()).collect::<Vec<_>>();
+    let began = real.now();
+    for (i, r) in names.iter().enumerate().skip(at) {
+        if i > at && real.now().saturating_duration_since(began) >= OBSERVE_SLICE / 2 {
+            return json(&Snapshot { unread: true, repos: after(i), ..Snapshot::default() });
         }
+        real.forget();
+        if let Some(mut snap) = observe_repo(real, lc, p, r, store_rev)? {
+            snap.repos = after(i + 1);
+            return json(&snap);
+        }
+    }
+    json(&Snapshot { unread: true, ..Snapshot::default() })
+}
+
+/// One repository's snapshot, or `None` when it is walked past.
+fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, r: &hel::ports::Repo, store_rev: Option<u64>) -> Result<Option<Snapshot>, String> {
+    use hel::ports::World;
+    // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
+    let unread = || Snapshot { repo: r.name.clone(), unread: true, ..Snapshot::default() };
+    let Some(root) = r.root.as_deref() else { return Ok(Some(unread())) };
+    // Told from the ref files; where they cannot say, the scan lists and fetches itself.
+    let tips = spira_config::git_refs::spira_tips(root);
+    let base = real.base(root);
+    if let Some(remote) = base.as_ref().and_then(|b| b.remote.as_deref()) {
+        if tips.as_ref().is_some_and(|t| !t.is_empty()) {
+            hel::git::Git(root).fetch(remote);
+        }
+    }
+    // Taken before the reads, so a change that lands during them is read again.
+    let key = skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
+    if key.as_ref().is_some_and(|k| spira_config::git_refs::held::<()>(root, IDLE_QUESTION, k, || Err(String::new())).is_ok()) {
+        return Ok(None);
+    }
+    let cursor = real.resume_after(&r.name);
+    let hel::sweep::Scan { base, branches, orphans, cut, complete } = match hel::sweep::scan_repo_held(real, root, &p.submitted_label, tips.is_none(), cursor.as_deref(), OBSERVE_SLICE) {
+        Ok(scan) => scan,
+        Err(hel::sweep::ScanError::Skip(_)) => return Ok(Some(unread())),
         Err(hel::sweep::ScanError::Store(e)) => return Err(store_failure(&r.name, &e)),
     };
+    let mut snap = Snapshot { repo: r.name.clone(), ..Snapshot::default() };
     park_cursor(real, &r.name, cut, branches.last().map(|b| b.br.as_str()));
     let ids: Vec<String> = branches.iter().map(|b| b.id.clone()).chain(orphans.iter().map(|o| o.id.clone())).collect();
     let rows = spira_store::lc_state::list_ids_on(lc, &ids).map(|rs| rs.into_iter().map(|r| (r.bead_id, r.state)).collect()).map_err(|e| e.to_string());
@@ -819,7 +884,13 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &
     if cursor.is_some() && !cut {
         clear_cursor_when_idle(real, &p.submitted_label, &snap)?;
     }
-    serde_json::to_string(&snap).map_err(|e| e.to_string())
+    // Only a whole, answered read of the whole repository can say there is nothing to do.
+    if complete && !cut && cursor.is_none() && !snap.inputs_unread && plan_labelled(&p.submitted_label, &snap, &BTreeMap::new(), &mut BTreeMap::new())?.0.is_empty() {
+        if let Some(k) = &key {
+            let _ = spira_config::git_refs::held(root, IDLE_QUESTION, k, || Ok(()));
+        }
+    }
+    Ok(Some(snap))
 }
 
 /// An observe cut by its time slice resumes after the last branch it judged. One that walked to
@@ -989,7 +1060,7 @@ pub fn prune(real: &hel::real::Real, input: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last_fired"), runtime::rows::Part::Field("pass"), runtime::rows::Part::Field("tally"), runtime::rows::Part::Map { name: "jobs", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }];
 
-crate::tasks::b::hosted!(HelSweep, catch_up = catch_up, failure = name_job);
+crate::tasks::b::hosted!(HelSweep, catch_up = catch_up, failure = name_job, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } });
 
 #[cfg(test)]
 mod tests {

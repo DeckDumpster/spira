@@ -315,3 +315,52 @@ fn answers_read_after_a_branch_moved_mid_scan_are_not_held_for_the_tip_it_left()
     git(&root, &["update-ref", "refs/heads/spira/sp-u0", &listed]);
     assert_eq!(rescan(t.path(), &w, &root, "back"), ["spira/sp-u0"]);
 }
+
+/// `refs_digest` moves once more as a recent write settles in real time: what git just wrote is
+/// made settled, so the count does not depend on how long the steps took.
+fn settle(path: &Path) {
+    if path.is_dir() {
+        for e in std::fs::read_dir(path).unwrap() {
+            settle(&e.unwrap().path());
+        }
+    }
+    if let Ok(f) = std::fs::File::open(path) {
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+    }
+}
+
+/// A held scan of `root` and the number of git processes it started.
+fn held_scan(dir: &Path, w: &Quiet, root: &Path, step: &str) -> (Vec<BranchScan>, usize) {
+    for p in ["refs", "HEAD", "packed-refs"] {
+        settle(&root.join(".git").join(p));
+    }
+    let trace = dir.join(format!("held-{step}"));
+    let guard = testkit::env(&[("GIT_TRACE2_EVENT", Some(trace.to_str().unwrap()))]);
+    let scan = hel::sweep::scan_repo_held(w, root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+    drop(guard);
+    assert!(scan.complete, "{step}");
+    let trace = std::fs::read_to_string(trace).unwrap_or_default();
+    (scan.branches, trace.lines().filter(|l| l.contains("\"event\":\"start\"")).count())
+}
+
+#[test_id(ttomfev)]
+#[test]
+fn an_unmoved_rescan_starts_no_git_and_a_new_worktree_registration_is_read() {
+    let t = testkit::TempDir::new("hel-scan-held");
+    let root = two_branches(t.path(), |i| format!("sp-u{i}"));
+    git(&root, &["branch", "spira/sp-m", "main"]);
+    let w = Quiet::default();
+
+    let (first, started) = held_scan(t.path(), &w, &root, "first");
+    assert!(started > 0, "the trace sees git");
+    let (again, started) = held_scan(t.path(), &w, &root, "unmoved");
+    assert_eq!(started, 0, "an unmoved rescan");
+    assert_eq!(again, first);
+
+    let tree = t.path().join("wt");
+    git(&root, &["worktree", "add", "-q", tree.to_str().unwrap(), "spira/sp-u0"]);
+    let (moved, started) = held_scan(t.path(), &w, &root, "registered");
+    assert!(started > 0, "a new registration is read");
+    assert!(moved.iter().any(|b| b.br == "spira/sp-u0" && b.worktree.is_some()), "{moved:?}");
+    assert_eq!(held_scan(t.path(), &w, &root, "after").1, 0);
+}

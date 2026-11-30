@@ -471,6 +471,11 @@ pub fn doubles(f: &Fixture, names: &[&'static str]) -> Arc<sim::doubles::Doubles
 }
 
 pub fn run_hours(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], between: &mut dyn FnMut(u64)) {
+    run_hours_seeing(f, names, late, until, &mut |t, _| between(t));
+}
+
+/// [`run_hours`], handing `between` the turns the journal has committed so far.
+pub fn run_hours_seeing(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], between: &mut dyn FnMut(u64, Vec<runtime::journal::Turn>)) {
     let mut sim = Sim::new(1);
     for r in registrations(&spira_runtime::Settings::load().expect("settings")) {
         sim.add_workflow(r);
@@ -484,7 +489,7 @@ pub fn run_hours(f: &Fixture, names: &[&'static str], late: (&[&'static str], u6
     }
     for t in until {
         sim.run_until(*t);
-        between(*t);
+        between(*t, sim.workflow_commits());
     }
 }
 
