@@ -167,7 +167,7 @@ fn a_healthy_flow_raises_no_stall() {
     assert_eq!(stalls(&r), Vec::<String>::new());
     let tables = |v: Vec<String>| v.into_iter().filter(|l| l.contains("[watch:transitions] WAIT ")).count();
     assert_eq!(tables(lines(&r)), 0, "a quiet pass publishes no table");
-    assert_eq!(tables(log_lines(&r)), 13, "one table line per period");
+    assert_eq!(tables(log_lines(&r)), 13, "this world's events move with the clock, so each period tables something new");
 }
 
 #[test_id(takgfwp)]
@@ -2387,4 +2387,122 @@ fn every_task_owner_is_a_registered_runtime_task() {
     for (edge, task) in TASK_OWNERS {
         assert!(spira_runtime::tasks::all().any(|t| t.name == task), "{edge}: owner `{task}` is not a registered runtime task, so its pulse is never stamped");
     }
+}
+
+fn table_lines(r: &TaskRig) -> Vec<String> {
+    log_lines(r).into_iter().filter(|l| l.contains("[watch:transitions] WAIT ")).collect()
+}
+
+#[test_id(tvta314)]
+#[test]
+fn a_pass_over_an_unmoved_world_logs_nothing() {
+    let mut r = standing_rig(Arc::new(Mutex::new(healthy(T0))));
+    r.advance(300_000).unwrap();
+    assert_eq!(table_lines(&r).len(), 1, "{:?}", log_lines(&r));
+}
+
+#[test_id(th1kplj)]
+#[test]
+fn events_ageing_out_of_the_dwell_answer_are_not_a_change() {
+    let (_, stream, kind) = WatchTransitions::boot();
+    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration())
+        .unwrap()
+        .double(OBSERVE, |input| {
+            let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"].as_u64().unwrap();
+            let mut s = healthy(T0);
+            s.beads.clear();
+            s.horizon = T0 - 24 * HOUR;
+            s.last.values_mut().for_each(|k| k.retain(|_, t| *t >= now - 6 * HOUR));
+            s.last.retain(|_, k| !k.is_empty());
+            Ok(serde_json::to_string(&s).unwrap())
+        })
+        .double(WATCH_PUBLISH, |_| Ok("published".into()))
+        .double(LOG_APPEND, |_| Ok("appended".into()));
+    r.advance(T0 * 1000).unwrap();
+    r.tick(stream, kind).unwrap();
+    r.advance(8 * HOUR * 1000).unwrap();
+    assert_eq!(table_lines(&r).len(), 1, "{:?}", log_lines(&r));
+}
+
+#[test_id(t48o7ne)]
+#[test]
+fn a_bead_moving_from_ready_to_working_logs_one_line() {
+    let w = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = standing_rig(w.clone());
+    w.lock().unwrap().beads.iter_mut().find(|b| b.id == "sp-r1").unwrap().state = "WORKING".into();
+    r.advance(2 * 300_000).unwrap();
+    let all = table_lines(&r);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all[1].contains("WAIT READY 0 | WORKING 4"), "{all:?}");
+}
+
+#[test_id(t18058j)]
+#[test]
+fn a_different_bead_at_the_same_count_or_a_newer_last_event_logs_a_line() {
+    let w = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = standing_rig(w.clone());
+    w.lock().unwrap().beads.iter_mut().find(|b| b.id == "sp-r1").unwrap().id = "sp-r2".into();
+    r.advance(300_000).unwrap();
+    assert_eq!(table_lines(&r).len(), 2, "{:?}", log_lines(&r));
+    *w.lock().unwrap().last.get_mut("spira").unwrap().get_mut("Claim").unwrap() += 1;
+    r.advance(300_000).unwrap();
+    assert_eq!(table_lines(&r).len(), 3, "{:?}", log_lines(&r));
+}
+
+#[test_id(t0296l5)]
+#[test]
+fn a_stall_found_on_the_second_pass_is_said_and_logs_the_table_again() {
+    let w = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = standing_rig(w.clone());
+    assert_eq!(stalls(&r), Vec::<String>::new());
+    w.lock().unwrap().landed_after.insert("spira".into(), T0 - 16 * MIN);
+    r.advance(300_000).unwrap();
+    assert!(stalls(&r).iter().any(|l| l.starts_with("P0 STALL LANDED→ACTIVATED (spira)")), "{:?}", lines(&r));
+    assert_eq!(table_lines(&r).len(), 2, "{:?}", log_lines(&r));
+}
+
+#[test_id(tyzdbas)]
+#[test]
+fn a_blind_condition_logs_once_until_its_text_changes_and_the_table_returns_after_it() {
+    let w = Arc::new(Mutex::new(healthy(T0)));
+    let mut r = standing_rig(w.clone());
+    *w.lock().unwrap() = blind("spira-lc dwell: locked");
+    r.advance(3 * 300_000).unwrap();
+    let blinds = |r: &TaskRig| log_lines(r).into_iter().filter(|l| l.contains("WAIT BLIND")).count();
+    assert_eq!(blinds(&r), 1, "{:?}", log_lines(&r));
+    *w.lock().unwrap() = blind("spira-lc dwell: refused");
+    r.advance(300_000).unwrap();
+    assert_eq!(blinds(&r), 2, "{:?}", log_lines(&r));
+    *w.lock().unwrap() = healthy(T0);
+    r.advance(300_000).unwrap();
+    assert_eq!(table_lines(&r).iter().filter(|l| l.contains("WAIT READY")).count(), 2, "{:?}", log_lines(&r));
+}
+
+#[test_id(tf41du3)]
+#[test]
+fn a_standing_maintenance_or_restart_wait_logs_once() {
+    let live = Snapshot { maintenance: Some(maintained(std::process::id())), ..blind("spira-lc dwell: deadline") };
+    let restarting = unreadable_during(Some(spira_runtime::watchers::Activation { sha: "0123456789abcdef".into(), since: T0 - 10 }));
+    for snap in [live, restarting] {
+        let (next, first) = decide(&Carry::default(), &snap, T0 * 1000, &config());
+        assert_eq!(first.iter().filter(|a| a.name == LOG_APPEND).count(), 1, "{first:?}");
+        let (_, again) = decide(&next, &snap, (T0 + 300) * 1000, &config());
+        assert_eq!(again.iter().filter(|a| a.name == LOG_APPEND).count(), 0, "{again:?}");
+    }
+}
+
+#[test_id(tz5ulpx)]
+#[test]
+fn a_line_the_append_failed_to_write_is_asked_for_again() {
+    let (_, stream, kind) = WatchTransitions::boot();
+    let world = healthy(T0);
+    let mut r = TaskRig::new(1, WatchTransitions::new(config()).registration())
+        .unwrap()
+        .double(OBSERVE, move |_| Ok(serde_json::to_string(&world).unwrap()))
+        .double(WATCH_PUBLISH, |_| Ok("published".into()))
+        .double(LOG_APPEND, |_| Err("disk full".into()));
+    r.clock.advance_to(T0 * 1000);
+    r.tick(stream, kind).unwrap();
+    r.advance(300_000).unwrap();
+    assert_eq!(table_lines(&r).len(), 2, "{:?}", log_lines(&r));
 }
