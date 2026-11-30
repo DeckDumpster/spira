@@ -378,6 +378,9 @@ impl<B: Backend> Store<B> {
         if !idx.started {
             (idx.low_rev, idx.high_rev, idx.started) = (head, head, true);
         }
+        if self.idle.nothing_new(idx.high_rev, head) {
+            idx.high_rev = idx.high_rev.max(head);
+        }
         while idx.high_rev < head && scanned < max_scanned {
             self.fold_forward(&mut idx, head, FORWARD_REVS, &mut known, &mut scanned)?;
         }

@@ -69,6 +69,7 @@ pub struct Store<B: Backend> {
     pub(super) dwell_forward_revs: u64,
     /// Revisions per chunk of [`Store::warm_dwell`]'s backward scan.
     pub(super) dwell_chunk_revs: u64,
+    pub(super) idle: super::idle::Idle,
     /// Where every applied transition is shipped once its txn commits.
     shipper: Option<spira_otel::vlogs::Shipper>,
     /// A bead's external reference, read when it reaches a terminal state; `None` reads none.
@@ -258,6 +259,7 @@ impl<B: Backend> Store<B> {
             dwell_index: Default::default(),
             dwell_forward_revs: super::dwell::FORWARD_REVS,
             dwell_chunk_revs: super::dwell::CHUNK_REVS,
+            idle: Default::default(),
             shipper: None,
             refs: None,
             bridge: Default::default(),

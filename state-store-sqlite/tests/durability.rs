@@ -861,8 +861,16 @@ fn an_idle_store_takes_no_second_snapshot_at_the_same_revision_and_another_histo
     .unwrap();
     assert!(tick(&mut s).snapshot.is_some());
     clock.advance(1_000);
+    let copies = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = copies.clone();
+    s.snapshotter().on_copy(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
     let idle = tick(&mut s);
     assert_eq!((idle.snapshot, idle.uploaded.len()), (None, 0), "{idle:?}");
+    assert_eq!(copies.load(std::sync::atomic::Ordering::SeqCst), 0, "a due step at an unchanged revision copies nothing");
+    let last = std::fs::read_to_string(dir.path().join("lc-ship").join("last-snapshot")).unwrap();
+    assert_eq!(last, "2000", "the step is still recorded for the off-box age check");
     assert_eq!(
         std::fs::read_dir(dir.path().join("off").join(SNAPSHOT))
             .unwrap()
@@ -1223,17 +1231,86 @@ fn a_forced_snapshot_during_a_scheduled_one_waits_and_then_stages_runs_after_its
         done_tx.send(()).unwrap();
         (s, t)
     });
-    assert!(entered.recv_timeout(Duration::from_millis(300)).is_err(), "the forced copy does not begin while the scheduled one is held");
+    assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "the forced snapshot waits while the scheduled copy is held");
     release.send(()).unwrap();
     let rev = stepper.join().unwrap().expect("the scheduled snapshot landed");
-    entered.recv_timeout(BOUND).expect("the forced copy began after the scheduled one finished");
-    release.send(()).unwrap();
     done.recv_timeout(BOUND).expect("the tick finished after the release");
+    assert!(entered.try_recv().is_err(), "the forced snapshot found its revision taken and copied nothing");
     let (mut s, t) = ticker.join().unwrap();
     assert_eq!(t.snapshot, None, "the forced snapshot was at the scheduled one's revision: dropped");
     put(&c, "c", Object::new(json!(3)), "3");
     let t = s.tick().unwrap();
     assert_eq!(t.staged.map(|(from, _)| from), Some(rev + 1), "{t:?}");
+}
+
+/// The disk, counting each file read.
+#[derive(Default)]
+struct CountedReads(Mutex<Vec<PathBuf>>);
+
+impl runtime::ports::Fs for CountedReads {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        self.0.lock().unwrap().push(path.to_path_buf());
+        RealFs.read(path)
+    }
+    fn append(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        RealFs.append(path, bytes)
+    }
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        RealFs.write(path, bytes)
+    }
+    fn create_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        RealFs.create_new(path, bytes)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> std::io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<String>> {
+        RealFs.list(dir)
+    }
+    fn create_dir(&self, dir: &Path) -> std::io::Result<()> {
+        RealFs.create_dir(dir)
+    }
+    fn metadata(&self, path: &Path) -> std::io::Result<runtime::ports::Meta> {
+        RealFs.metadata(path)
+    }
+    fn sync_file(&self, path: &Path) -> std::io::Result<()> {
+        RealFs.sync_file(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> std::io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+}
+
+#[test_id(tv8qqyw)]
+#[test]
+fn an_idle_shipper_and_snapshotter_read_no_file_and_still_see_what_another_process_drains() {
+    let dir = TempDir::new("ship-idle-no-read");
+    let clock = VirtualClock::new(1_000);
+    let c = suite::open(open(&dir.path().join("live.db")), &clock);
+    let fs = Arc::new(CountedReads::default());
+    let mut s = Shipper::open_staging_on(fs.clone(), c.backend().clone(), ship_cfg(dir.path(), 10_000), Arc::new(clock.clone())).unwrap();
+    let off = file_put(&dir.path().join("off"));
+    let drain = |s: &Shipper| assert!(ship::drain(&RealFs, s.dir(), off.as_ref()).unwrap().failed.is_none());
+    put(&c, "a", Object::new(json!(1)), "1");
+    tick(&mut s);
+    drain(&s);
+    tick(&mut s);
+    assert!(!std::mem::take(&mut *fs.0.lock().unwrap()).is_empty(), "the matcher can see a read");
+    for _ in 0..3 {
+        clock.advance(10_000);
+        tick(&mut s);
+    }
+    assert_eq!(*fs.0.lock().unwrap(), Vec::<PathBuf>::new());
+
+    let r = put(&c, "a", Object::new(json!(2)), "2");
+    let staged = tick(&mut s);
+    assert_eq!(staged.staged.map(|(_, to)| to), Some(r));
+    assert!(staged.shipped_through < r, "{staged:?}");
+    drain(&s);
+    assert_eq!(tick(&mut s).shipped_through, r);
 }
 
 fn sent_revlog_made_a_file(s: &Shipper) {

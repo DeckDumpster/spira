@@ -8,13 +8,13 @@ use serde_json::{json, Value};
 use state_store::{Backend, Compare, Object, Request, Result, Txn};
 
 use super::audits::move_of;
-use super::edges::{Folded, MINUTES_PAGE};
+use super::edges::{expires_at, Folded, MINUTES_PAGE};
+use super::idle::Mark;
 use super::keys;
 use super::stays::{Cursor, DAY_S};
 use super::store::Store;
 
 const MINUTES_PER_TXN: usize = 90;
-const STALE_PAGE: usize = 16;
 const EXAMPLES: usize = 5;
 
 /// Who asked, the event, the state it was asked in, and why it was refused.
@@ -111,10 +111,12 @@ impl<B: Backend> Store<B> {
     fn fold_refusals_chunk(&self, now: i64, max_revs: usize) -> Result<(Folded, bool)> {
         let head = self.contract().head()?;
         let floor = now - DAY_S;
-        let held = self.refusals_cursor()?;
-        let (mut cursor, guard) = match &held {
-            Some((c, rev)) => (c.clone(), Some(*rev)),
-            None => (self.first_fill(floor, head)?, None),
+        let Some(held) = self.fold_turn(&self.idle.refusals, head, now, Self::refusals_cursor)? else {
+            return Ok((Folded::default(), false));
+        };
+        let (mut cursor, guard, stored, held_due) = match held {
+            Some(m) => (m.cursor, Some(m.guard), m.stored, m.due),
+            None => (self.first_fill(floor, head)?, None, 0, Some(i64::MIN)),
         };
         let page = self.events_from(cursor.rev + 1, max_revs, head)?;
         let mut minutes: BTreeMap<i64, Minute> = BTreeMap::new();
@@ -148,14 +150,11 @@ impl<B: Backend> Store<B> {
         }
         cursor.rev = if capped || page.len() >= max_revs { last } else { head };
         let filling = cursor.rev < cursor.fill_to;
-        let floor_minute = floor.div_euclid(60);
-        let stale: Vec<String> = self
-            .contract()
-            .range_at(keys::REFUSALS, None, STALE_PAGE, head)?
-            .into_iter()
-            .map_while(|i| minute_of(&i.key).filter(|m| *m < floor_minute).map(|_| i.key))
-            .collect();
-        if guard.is_some() && done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() {
+        let (stale, due) = self.stale_minutes(keys::REFUSALS, minute_of, now, floor, held_due, head)?;
+        let due = due.into_iter().chain(minutes.keys().map(|m| expires_at(*m))).min();
+        let lags = cursor.rev.saturating_sub(stored) >= max_revs as u64;
+        if let Some(guard) = guard.filter(|_| done.edges == 0 && !capped && page.len() < max_revs && !filling && stale.is_empty() && !lags) {
+            self.idle.refusals.keep(Mark { cursor, guard, stored, due });
             return Ok((done, false));
         }
         let mut t = Txn::new().when(Compare::ModRev(keys::REFUSALS_CURSOR.into(), guard));
@@ -167,7 +166,11 @@ impl<B: Backend> Store<B> {
         }
         t = t.put(keys::REFUSALS_CURSOR, Object::new(cursor.stored()));
         let req = Request::new(&format!("refusals-{}-{}", guard.map_or(0, |g| g.main), cursor.rev), "spira-lc.refusals", "fold-refusals");
-        done.committed = self.contract().txn(&t, &req)?.succeeded;
+        let result = self.contract().txn(&t, &req)?;
+        done.committed = result.succeeded;
+        if done.committed {
+            self.fold_committed(&self.idle.refusals, result.rev, due, Self::refusals_cursor)?;
+        }
         Ok((done, capped))
     }
 

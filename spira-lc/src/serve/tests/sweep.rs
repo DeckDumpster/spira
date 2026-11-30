@@ -119,6 +119,138 @@ fn the_journal_sweep_finishes_over_many_steps_each_bounded() {
     }
 }
 
+mod idle {
+    use crate::control::store::counting::Counting;
+    use crate::control::store::Store;
+    use state_store::{events_key, Config, Contract, Ports, EVENTS_PREFIX};
+
+    const AT: i64 = 1_767_225_600;
+    const DAY: i64 = 86_400;
+
+    struct Rig {
+        store: Store<Counting>,
+        clock: runtime::ports::VirtualClock,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let clock = runtime::ports::VirtualClock::new(AT as u64 * 1_000);
+            let contract = Contract::open(Counting::default(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+            Rig { store: Store::new(contract, 1_000), clock }
+        }
+
+        fn run(&self, argv: &[&str], now: i64) {
+            let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            let request = crate::control::served::request_id();
+            let (code, out) = crate::control::state::run(&self.store, &args, &crate::control::state::Call { now, request: &request, inputs: &crate::control::claimable::FIXED });
+            assert_eq!(code, 0, "{argv:?}: {out}");
+        }
+
+        /// Audited commits the folds count: a claim, a submit and a refused claim.
+        fn busy(&self, id: &str, now: i64) {
+            self.run(&["create-bead", id, "--repo", "spira", "--ready"], now);
+            self.run(&["event", "bead", id, "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#], now);
+        }
+
+        fn sweep(&self, now: i64) {
+            super::super::sweep_tick(&self.store, now, Ok(DAY as u64));
+        }
+
+        fn calls(&self) -> Vec<(&'static str, String, usize)> {
+            self.store.contract().backend().take()
+        }
+
+        fn head(&self) -> u64 {
+            self.store.contract().head().unwrap()
+        }
+    }
+
+    #[test_id(t8gkv1f)]
+    #[test]
+    fn a_second_sweep_with_no_commit_between_asks_the_store_nothing() {
+        let rig = Rig::new();
+        rig.busy("sp-a", AT);
+        rig.calls();
+        rig.sweep(AT + 5);
+        assert!(!rig.calls().is_empty(), "the first sweep reads: the matcher can see a call");
+        rig.sweep(AT + 10);
+        assert_eq!(rig.calls(), vec![]);
+        rig.sweep(AT + 15);
+        assert_eq!(rig.calls(), vec![]);
+    }
+
+    #[test_id(t8agk8p)]
+    #[test]
+    fn a_commit_between_sweeps_is_read_only_past_the_cursor() {
+        let rig = Rig::new();
+        rig.busy("sp-a", AT);
+        rig.sweep(AT + 5);
+        rig.sweep(AT + 10);
+        let seen = rig.head();
+        rig.busy("sp-b", AT + 11);
+        rig.calls();
+        rig.store.contract().backend().afters.lock().unwrap().clear();
+        rig.sweep(AT + 15);
+        let events: Vec<Option<String>> = rig.store.contract().backend().afters.lock().unwrap().iter().filter(|(p, _)| p == EVENTS_PREFIX).map(|(_, a)| a.clone()).collect();
+        assert!(!events.is_empty(), "the new commit is read");
+        assert!(events.iter().all(|a| a.as_ref().is_some_and(|a| *a >= events_key(seen))), "an events/ read before revision {seen}: {events:?}");
+        match rig.store.edge_tally(AT + 15).unwrap() {
+            crate::control::edges::EdgeTally::Ready(c) => assert_eq!(c.applied.values().map(|v| v.1).sum::<u64>(), 2, "both claims counted once"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test_id(tt67c40)]
+    #[test]
+    fn what_ages_out_is_expired_when_it_falls_due_and_nothing_is_asked_before() {
+        let rig = Rig::new();
+        rig.busy("sp-a", AT);
+        rig.sweep(AT + 5);
+        rig.sweep(AT + 10);
+        rig.calls();
+        let minutes = || {
+            let held = rig.store.contract().list(&[crate::control::keys::EDGES], &state_store::Selector::Everything).unwrap().0;
+            held.iter().filter(|i| i.key != crate::control::keys::EDGES_CURSOR).count()
+        };
+        assert!(minutes() > 0, "there is a minute to age out");
+        rig.calls();
+        rig.sweep(AT + DAY - 60);
+        assert_eq!(rig.calls(), vec![], "nothing is due inside the day");
+        rig.sweep(AT + DAY + 120);
+        assert_eq!(minutes(), 0);
+        rig.sweep(AT + DAY + 125);
+        rig.calls();
+        rig.sweep(AT + DAY + 130);
+        assert_eq!(rig.calls(), vec![]);
+    }
+
+    #[test_id(tyu6xr5)]
+    #[test]
+    fn the_mending_sweep_asks_nothing_until_its_earliest_deadline_and_then_expires_the_row() {
+        let rig = Rig::new();
+        let tip = "1".repeat(40);
+        let run = |argv: &[&str]| rig.run(argv, AT);
+        run(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
+        run(&["event", "bead", "sp-a", "--expect", "READY", "--version", "0", "--actor", "t", "--kind", r#"{"Claim":{"holder":"dwarf-1","lease_until":1767229200}}"#]);
+        run(&["event", "bead", "sp-a", "--expect", "WORKING", "--version", "1", "--actor", "t", "--kind", &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#)]);
+        run(&["cut", "b-1", "--repo", "spira", "--head", "H", "--base", "B", "--members", &format!("sp-a:{tip}"), "--actor", "t"]);
+        let round = |expect: &str, v: u64, kind: &str| run(&["event", "batch", "b-1", "--expect", expect, "--version", &v.to_string(), "--actor", "t", "--kind", kind]);
+        round("OPEN", 1, r#"{"PassStarted":{"n":1,"head":"H"}}"#);
+        round("CI_RUNNING", 2, r#"{"SuitesStarted":{"n":1}}"#);
+        round("CI_RUNNING", 3, r#"{"Failed":{"suite":"test-a.sh","n":1}}"#);
+        run(&["mending", "pickup", "b-1", "--pass", "1", "--suite", "test-a.sh", "--deadline-secs", "60", "--actor", "mender"]);
+        let sweep = |now| super::super::store_sweep(&rig.store, now);
+        rig.calls();
+        assert_eq!(sweep(AT + 5), Ok(0));
+        assert!(!rig.calls().is_empty(), "the first sweep reads the rows");
+        assert_eq!(sweep(AT + 10), Ok(0));
+        assert_eq!(rig.calls(), vec![]);
+        rig.clock.advance(61_000);
+        assert_eq!(sweep(AT + 61), Ok(1));
+        assert_eq!(rig.store.mending("b-1", 1, "test-a.sh").unwrap().unwrap().row.state.as_str(), "RETURNED");
+    }
+}
+
 mod priced {
     use runtime::ports::VirtualClock;
     use state_store::{Backend, Config, Contract, Error, LogEntry, MemBackend, Object, Ports, Request, Result, Txn, Version, Write};

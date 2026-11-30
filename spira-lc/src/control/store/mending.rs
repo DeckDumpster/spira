@@ -76,6 +76,27 @@ impl<B: Backend> Store<B> {
         items.iter().map(|i| decode(&i.key, &i.value)).collect()
     }
 
+    /// Whether a sweep at `now` has a row to expire. Until the rows could differ or the earliest
+    /// deadline among them comes, this asks the store nothing.
+    pub fn mending_overdue(&self, now: i64) -> Result<bool> {
+        let head = self.contract().head()?;
+        if self.idle.mending_waits(head, now) {
+            return Ok(false);
+        }
+        let next = self
+            .live_mendings()?
+            .iter()
+            .filter(|m| m.row.state == MendingState::Mending && m.row.awaiting_ask.is_none())
+            .filter_map(|m| m.row.deadline)
+            .min();
+        let overdue = next.is_some_and(|d| d <= now);
+        // An overdue row is not remembered: an expiry that fails is tried again next turn.
+        if !overdue {
+            self.idle.mending_read(head, next);
+        }
+        Ok(overdue)
+    }
+
     /// Every mend of `bead`'s branch, in the order they landed.
     pub fn mends_of(&self, bead: &str) -> Result<Vec<MendRecord>> {
         let (items, _) = self

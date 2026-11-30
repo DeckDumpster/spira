@@ -899,16 +899,15 @@ mod tests {
     #[test_id(tobhjcv)]
     #[test]
     fn a_minute_older_than_a_day_is_not_counted_and_the_next_fold_deletes_it() {
-        use state_store::{Object, Txn};
         let now = 1_000_020;
-        let store = logged_store(&[audit("sp-old", "Claim", "READY", "WORKING", true, "d", now - DAY_S - 120), audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60)]);
+        let store = logged_store(&[audit("sp-old", "Claim", "READY", "WORKING", true, "d", now - DAY_S + 30), audit("sp-a", "Claim", "READY", "WORKING", true, "d", now - 60)]);
         store.fold_edges(now, 10_000).unwrap();
-        let stale = crate::control::keys::edge_minute((now - DAY_S).div_euclid(60) - 1);
-        let plant = json!({ "e": [[false, "READY", "WORKING", "Claim", 5, now - DAY_S - 60]] });
-        store.contract().txn(&Txn::new().put(&stale, Object::new(plant)), &Request::new("plant", "t", "t")).unwrap();
-        let rows = edge_rows(&store, now);
+        let stale = crate::control::keys::edge_minute((now - DAY_S + 30).div_euclid(60));
+        assert!(edge_keys(&store).iter().any(|(k, _)| *k == stale), "the minute is held while inside the day");
+        let later = now + 120;
+        let rows = edge_rows(&store, later);
         assert_eq!((rows[0]["n_24h"].as_str(), rows.as_array().unwrap().len()), (Some("1"), 1), "a minute outside the day is not counted");
-        store.fold_edges(now, 10_000).unwrap();
+        store.fold_edges(later, 10_000).unwrap();
         assert!(edge_keys(&store).iter().all(|(k, _)| *k != stale), "the stale minute is deleted by the next fold");
         assert_eq!(edge_keys(&store).len(), 1);
     }
@@ -1252,18 +1251,19 @@ mod tests {
     #[test_id(tnd2iqs)]
     #[test]
     fn a_landing_older_than_a_day_is_not_listed_and_the_next_fold_deletes_it() {
-        use state_store::{Object, Txn};
         let now = 2_000_000_000;
-        let s = logged_store(&[audit("sp-a", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 100)]);
+        let old = now - DAY_S + 30;
+        let s = logged_store(&[audit("sp-old", "FastForward", "CERTIFIED", "LANDED", true, "d", old), audit("sp-a", "FastForward", "CERTIFIED", "LANDED", true, "d", now - 100)]);
         s.fold_landed(now, 10_000).unwrap();
-        let stale = crate::control::keys::landed_entry(now - DAY_S - 5, "sp-old");
-        s.contract().txn(&Txn::new().put(&stale, Object::new(json!({ "at": now - DAY_S - 5 }))), &Request::new("plant", "t", "t")).unwrap();
-        let listed = || match s.landed_ids(now).unwrap() {
+        let stale = crate::control::keys::landed_entry(old, "sp-old");
+        assert!(landed_keys(&s).iter().any(|(k, _)| *k == stale), "the entry is held while inside the day");
+        let later = now + 120;
+        let listed = || match s.landed_ids(later).unwrap() {
             crate::control::landed::Landed::Ready(ids) => ids,
             other => panic!("{other:?}"),
         };
         assert_eq!(listed(), ["sp-a"], "an entry older than a day is not listed");
-        s.fold_landed(now, 10_000).unwrap();
+        s.fold_landed(later, 10_000).unwrap();
         assert!(landed_keys(&s).iter().all(|(k, _)| *k != stale), "the stale entry is deleted by the next fold");
         assert_eq!(listed(), ["sp-a"]);
     }
