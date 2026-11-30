@@ -706,6 +706,15 @@ mod tests {
         assert!(wake.polls, "it reads units, files and git too, so the cadence stays");
     }
 
+    #[test_id(tusxd19)]
+    #[test]
+    fn a_lifecycle_readiness_or_planning_change_wakes_the_sentinel_call_which_keeps_its_cadence() {
+        let row = all().find(|t| t.name == a::sentinel_call::NAME).unwrap();
+        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/"]);
+        let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_call::NAME).unwrap().wake.expect("woken by its reads");
+        assert!(wake.polls, "it reads units, files and the clock too, so the cadence stays");
+    }
+
     #[test_id(tgw04ey)]
     #[test]
     fn a_row_that_reads_only_the_store_stops_polling_and_one_that_reads_more_keeps_its_cadence() {

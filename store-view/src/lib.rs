@@ -177,6 +177,8 @@ struct State {
     batches: BTreeMap<String, Batch>,
     /// `None` after a batches-only refresh: no lifecycle row is held at the revision.
     beads: Option<BTreeMap<String, Bead>>,
+    /// The revision at which what a claim reads (lifecycle, readiness, planning) last changed.
+    claim_rev: Option<u64>,
 }
 
 /// The kinds of change that end a held answer, one bit each; [`ENDED_BY`] names the store keys
@@ -668,7 +670,7 @@ impl Projection {
         let mut s = self.lock();
         self.end_held(ALL);
         self.terminal().forget(None);
-        *s = State { rev: Some(rev), confirmed: Some((self.clock)()), watched, batches, beads: Some(beads.into_iter().collect()) };
+        *s = State { rev: Some(rev), confirmed: Some((self.clock)()), watched, batches, beads: Some(beads.into_iter().collect()), claim_rev: Some(rev) };
         Ok(rev)
     }
 
@@ -681,7 +683,7 @@ impl Projection {
         let mut s = self.lock();
         self.end_held(ALL);
         self.terminal().forget(None);
-        *s = State { rev: Some(rev), confirmed: Some((self.clock)()), watched: false, batches, beads: None };
+        *s = State { rev: Some(rev), confirmed: Some((self.clock)()), watched: false, batches, beads: None, claim_rev: None };
         Ok(())
     }
 
@@ -803,6 +805,9 @@ impl Projection {
             }
         }
         s.rev = Some(through.max(from));
+        if keys.iter().any(|k| [LIFECYCLE, READINESS, PLANNING].iter().any(|p| k.starts_with(p))) {
+            s.claim_rev = Some(through.max(from));
+        }
         s.confirmed = Some((self.clock)());
         s.watched = true;
         Ok(Polled::Applied { through: through.max(from), keys })
@@ -818,6 +823,16 @@ impl Projection {
                 Err(_) => std::thread::sleep(RETRY),
             }
         }
+    }
+
+    /// The applied revision at which lifecycle, readiness or planning rows last changed, for a
+    /// caller reusing what it derived from them; a write elsewhere does not move it. `None`
+    /// unless a watch holds the rows and is current: the caller then reads the store.
+    pub fn claim_rev(&self) -> Option<u64> {
+        if !self.watching() {
+            return None;
+        }
+        self.read(|s| Ok(s.claim_rev)).ok()?.value
     }
 
     fn read<T>(&self, f: impl FnOnce(&State) -> Result<T, LcError>) -> Result<Read<T>, LcError> {

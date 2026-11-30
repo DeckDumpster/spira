@@ -77,7 +77,7 @@ pub use spira_config::runes::{split_csv, Partition as RunePart};
 /// `bulk_ready_by_rune`'s bucketing (one ready-set fetch, counted per rune), in the input
 /// `parts` order. `queue_wait` is the shared exclusion; open-children is deliberately not.
 /// RFC3339 `YYYY-MM-DDTHH:MM:SS[.f][Z|±hh:mm]` to epoch seconds; None if unparseable.
-fn rfc3339_epoch(s: &str) -> Option<i64> {
+pub(crate) fn rfc3339_epoch(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 19 {
         return None;

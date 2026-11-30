@@ -12,7 +12,7 @@ use crate::decide::{AskedStamp, Inputs, Thresholds};
 use events::EventRow;
 use rank::{EpicLookup, LifecycleRow, ReadyRow, Verdict};
 use crate::verdicts;
-pub use store::TickView;
+pub use store::{readiness_publish_refused, TickView};
 use store::{Config, Store};
 
 pub const USAGE: i32 = 1;
@@ -1133,13 +1133,13 @@ fn publish_readiness(st: &Store, entries: &[verdicts::Entry], only: Option<&BTre
     if let Some(only) = only {
         lc.retain(|id, _| only.contains(id));
     }
-    let ids: Vec<String> = lc.keys().cloned().collect();
-    let bd = rank::index_rows(st.items_by_ids(&ids)?);
+    let mut live: Vec<String> = lc.keys().cloned().collect();
+    // The held view keys an answer by its argv: ids in map order would never ask it twice alike.
+    live.sort();
+    let bd = rank::index_rows(st.items_by_ids(&live)?);
     let blockers: Vec<String> = rank::all_blockers(&bd.values().cloned().collect::<Vec<_>>()).into_iter().filter(|b| !lc.contains_key(b)).collect();
-    let live: Vec<String> = lc.keys().cloned().collect();
     lc.extend(st.lifecycle_of(&blockers)?);
-    let mut records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
-    records.sort_by(|a, b| a.bead_id.cmp(&b.bead_id));
+    let records: Vec<&rank::LifecycleRow> = live.iter().filter_map(|id| lc.get(id)).collect();
     let body = readiness::payload(&records, &lc, &bd, entries, &verdicts::stamp(ready::now_epoch()), Some(&watermark));
     st.lc_publish_readiness(&body)
 }
@@ -1189,16 +1189,31 @@ fn retain_unstopped(rows: &mut Vec<rank::ReadyRow>, run: &std::path::Path) -> Ve
     dropped
 }
 
-/// Drops the beads whose worktree is some live process's working directory: a claim would
-/// put two sessions in one checkout. `/proc` is read once. Returns the ids dropped.
-fn retain_unoccupied(rows: &mut Vec<rank::ReadyRow>, proc_root: &std::path::Path, run: &std::path::Path) -> Vec<String> {
-    let cwds: Vec<std::path::PathBuf> = std::fs::read_dir(proc_root)
+fn process_cwds(proc_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(proc_root)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
         .filter_map(|e| std::fs::read_link(e.path().join("cwd")).ok())
-        .collect();
+        .collect()
+}
+
+/// The ids whose worktree under `run` is some live process's working directory: what
+/// [`retain_unoccupied`] withholds, for a caller that must notice it changing.
+pub fn occupied_worktrees(run: &std::path::Path) -> BTreeSet<String> {
+    let trees = run.join("worktree");
+    process_cwds(std::path::Path::new(system_paths::PROC))
+        .iter()
+        .filter_map(|c| c.strip_prefix(&trees).ok()?.components().next())
+        .map(|id| id.as_os_str().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Drops the beads whose worktree is some live process's working directory: a claim would
+/// put two sessions in one checkout. `/proc` is read once. Returns the ids dropped.
+fn retain_unoccupied(rows: &mut Vec<rank::ReadyRow>, proc_root: &std::path::Path, run: &std::path::Path) -> Vec<String> {
+    let cwds = process_cwds(proc_root);
     let mut dropped = Vec::new();
     rows.retain(|r| {
         let tree = run.join("worktree").join(&r.id);
@@ -1337,6 +1352,9 @@ fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: 
     Outcome::ok(mine.len().to_string())
 }
 
+/// What opens `bulk-ready-by-rune`'s warning when its readiness pass failed before publishing.
+pub const NOT_PUBLISHED: &str = "readiness not published";
+
 /// `bulk-ready-by-rune`'s answer.
 #[derive(Debug, Default)]
 pub struct ReadyByRune {
@@ -1404,7 +1422,7 @@ fn ready_by_rune_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, Stri
         withhold_full(&mut view, rune, labels, &env.config.home_repo);
     }
     if let Err(e) = machine_judged(a, env, &st, true) {
-        warnings.push(format!("readiness not published: {}", first_line(&e)));
+        warnings.push(format!("{NOT_PUBLISHED}: {}", first_line(&e)));
     }
     let counts = ready::bucket_taken(&view.rows, &view.runes, &parts);
     let lines = counts.into_iter().fold(String::new(), |mut s, (name, n)| {

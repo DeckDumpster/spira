@@ -27,11 +27,12 @@ pub mod sentinel_pass;
 pub mod sift;
 pub mod submission_provision;
 pub mod sweep_target;
+pub mod view_reads;
 
 pub static TASKS: &[Task] = &[
     Task {
         name: sentinel_call::NAME,
-        reads: Reads::None,
+        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
