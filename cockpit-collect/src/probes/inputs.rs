@@ -181,9 +181,7 @@ pub fn key_of(name: &str) -> Option<Key> {
         }
         "drift" => {
             i.tree(&install::unit_drift::default_unit_dir(), 2);
-            let home = crate::io::try_home_dir().ok()?;
-            let repo = super::drift_repo(std::env::var("SPIRA_REPO").ok(), &home);
-            i.value(spira_config::git_refs::worktree_digest(&repo));
+            i.value(spira_config::git_refs::worktree_digest(&super::drift_checkout()?));
         }
         "core_detail" => {
             i.file(&run.join("dwarf-ledger.log"));

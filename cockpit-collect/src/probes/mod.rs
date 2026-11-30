@@ -2525,9 +2525,14 @@ fn drift_answer(checkout: install::checkout_drift::Probe, units: install::unit_d
     (checkout != install::checkout_drift::Probe::NoAnswer).then(|| drift_kv(checkout, units))
 }
 
+/// The checkout the drift probe reads, when there is a home to find it from.
+fn drift_checkout() -> Option<PathBuf> {
+    io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home))
+}
+
 fn drift_read() -> (install::checkout_drift::Probe, install::unit_drift::UnitDrift) {
     use install::checkout_drift::Probe;
-    let repo = io::try_home_dir().ok().map(|home| drift_repo(std::env::var("SPIRA_REPO").ok(), &home));
+    let repo = drift_checkout();
     let checkout = repo.map_or(Probe::Unreadable, |r| install::checkout_drift::checkout(&r.to_string_lossy()));
     let units = install::unit_drift::units_drift(&install::unit_drift::default_unit_dir());
     if let Ok(run) = io::try_run_dir() {

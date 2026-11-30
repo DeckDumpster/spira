@@ -437,7 +437,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     for (name, input) in &inputs {
         let was = all();
         // The repo map is read by others too, and must stay one the registry reads.
-        if *input == PathBuf::from(&cfg.repo_map) {
+        if input == std::path::Path::new(&cfg.repo_map) {
             let mut map = std::fs::read_to_string(input).unwrap();
             map.push_str("# moved\n");
             std::fs::write(input, map).unwrap();

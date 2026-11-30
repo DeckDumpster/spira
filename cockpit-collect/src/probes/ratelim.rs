@@ -1012,7 +1012,7 @@ mod tests {
         for name in ["sp-abc.log", "sp-abc.2.1.log", "sweep-ops-12.log", "archivist-9b7a.log"] {
             assert!(is_followed(name, "sp"), "{name}");
         }
-        for name in ["lc-latency.log", "dwarf-ledger.log", "reap.log", "gate.log", "spx-abc.log", "sp-abc.jsonl"] {
+        for name in ["lc-latency.log", "dwarf-ledger.log", "reap.log", "sync.log", "spx-abc.log", "sp-abc.jsonl"] {
             assert!(!is_followed(name, "sp"), "{name}");
         }
     }
