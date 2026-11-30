@@ -70,7 +70,6 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("cockpit-tier-600s.publish", Host),
     ("cockpit-tier-60s.observe", Host),
     ("cockpit-tier-60s.publish", Host),
-    ("cockpit-tier-60s.slots_sample", Store),
     ("czar.file_base_red", Store),
     ("czar.file_incident", Store),
     ("czar.observe", Store),

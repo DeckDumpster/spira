@@ -544,87 +544,28 @@ fn mark(path: &Path, st: &mut state::State, part: &str, row: &Row, what: Mark) {
     }
 }
 
-/// lib.sh `spira_event`: one line in `$SPIRA_RUN/events.log`, with a per-key cooldown kept in
-/// `$SPIRA_RUN/events/<key>` ("<last> <suppressed>"). `bead::event::emit`
-/// (`bead/src/event.rs`, sp-ogu8x, wave 4.24, family Z) is the same algorithm's owning-crate
-/// home now, but THIS copy is not delegated to it: `bead` depends on `strand` already (for
-/// `strand::probe::dwarf_alive`), and a `strand` -> `bead` dependency the other way would be a
-/// cycle Cargo refuses to build. See `bead/DESIGN.md` "event" — "strand's own duplicate" for
-/// the full account and the follow-up this leaves (break the cycle with a third, lower crate
-/// before actually collapsing this copy).
-///
-/// One behavioural fix carried here independently of that consolidation: the LOGGED
-/// timestamp is the real wall clock (`wall_clock_now`), not `timefmt::now()` (which honours
-/// `$SPIRA_NOW`) — matching the bash's own fresh `date -u` call, which never read
-/// `$SPIRA_NOW` either. The cooldown *decision* and the cooldown file still use the
-/// (possibly injected) `now` the caller passes, exactly as the bash's own `now` variable did.
-pub fn spira_event(cfg: &Config, kind: &str, target: &str, title: &str, detail: &str) {
-    let Some(run_dir) = cfg.run.as_ref() else { return };
-    let dir = run_dir.join("events");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let target = if target == "-" { "" } else { target };
-    let key: String = format!("{kind}@{}", if target.is_empty() { "plan" } else { target })
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-') { c } else { '_' })
-        .collect();
-    let now = timefmt::now();
-    let cooldown = cfg.event_cooldown;
-    // Prune cooldown files well past their window — real wall-clock age, not `now`.
-    let max_age = std::time::Duration::from_secs((((cooldown * 2) / 60 + 1) * 60).max(60) as u64);
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let old = e
-                .metadata()
-                .ok()
-                .filter(|m| m.is_file())
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|el| el > max_age);
-            if old {
-                let _ = fs::remove_file(e.path());
-            }
-        }
-    }
-    let f = dir.join(&key);
-    let (last, supp) = fs::read_to_string(&f)
-        .ok()
-        .map(|s| {
-            let mut it = s.split_whitespace();
-            (
-                it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0),
-                it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0),
-            )
-        })
-        .unwrap_or((0, 0));
-    if last > 0 && now - last < cooldown {
-        let _ = fs::write(&f, format!("{} {}\n", last, supp + 1));
-        return;
-    }
-    let mut title = title.to_string();
-    if supp > 0 {
-        title.push_str(&format!(" (+{supp} more since {})", timefmt::utc_hhmm(last)));
-    }
-    let _ = fs::write(&f, format!("{now} 0\n"));
-    let mut line = format!(
-        "{}\tkind: {}\ttarget: {}\t{}",
-        timefmt::utc_stamp(wall_clock_now()),
-        kind,
-        if target.is_empty() { "-" } else { target },
-        title
-    );
+/// The sentinel-pass incident writer: one line in `$SPIRA_RUN/events.log`. No cooldown, because
+/// the pass asks once per finding (sp-xn852m) and one here could only drop lines;
+/// `bead::event::emit` stays the cooled-down writer. `Err` lets the pass ask again.
+pub fn spira_event(cfg: &Config, kind: &str, target: &str, title: &str, detail: &str) -> Result<(), String> {
+    let Some(run_dir) = cfg.run.as_ref() else { return Err("cannot write $SPIRA_RUN/events.log: SPIRA_RUN is empty".into()) };
+    let target = if target.is_empty() { "-" } else { target };
+    let mut line = format!("{}\tkind: {kind}\ttarget: {target}\t{title}", timefmt::utc_stamp(wall_clock_now()));
     if !detail.is_empty() {
         line.push('\t');
         line.push_str(detail);
     }
     line.push('\n');
-    if let Ok(mut fh) = fs::OpenOptions::new().create(true).append(true).open(run_dir.join("events.log")) {
-        let _ = fh.write_all(line.as_bytes());
-    }
+    let path = run_dir.join("events.log");
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut fh| fh.write_all(line.as_bytes()))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// The real wall clock, never `$SPIRA_NOW` — see `spira_event`'s doc comment.
+/// The real wall clock, never `$SPIRA_NOW`: a logged line says when it was really written.
 fn wall_clock_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -847,6 +788,13 @@ fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str,
 mod tests {
     use super::*;
     use crate::model::Row;
+
+    #[test_id(t9q8yye)]
+    #[test]
+    fn an_incident_line_with_no_run_directory_is_an_error() {
+        let said = spira_event(&Config::test_fixture(), "queue.starved", "-", "held", "");
+        assert!(said.as_ref().is_err_and(|e| e.contains("events.log")), "{said:?}");
+    }
 
     #[test_id(tclhklv)]
     #[test]

@@ -49,6 +49,13 @@ impl Env {
         }
     }
 
+    /// Rewrites every time the snapshot stores as its age at `now`.
+    pub fn age_forms(&mut self, now: i64) {
+        for (key, value) in self.0.iter_mut() {
+            *value = cockpit_ops::health::ages::age_form(key, value, now);
+        }
+    }
+
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
         self.0.insert(key.into(), value.into());
     }

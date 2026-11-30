@@ -787,8 +787,8 @@ pub(super) fn retire_menders(w: &World, c: &Ctx, batch: &str, why: &str) {
     sweep_menders(w, c);
 }
 
-/// Before a round's results directory is recreated, drops the old closed rounds' `*.results` of
-/// this repo from `rounds`. When the open rounds cannot be listed nothing is removed.
+/// Before a round's results directory is recreated, drops this repo's surplus and old closed
+/// rounds from `rounds`. When the open rounds cannot be listed nothing is removed.
 fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
     let mut open = match w.lc.open_batches(&c.r.name) {
         Ok(open) => open.into_iter().map(|b| b.id).collect::<Vec<_>>(),
@@ -798,12 +798,7 @@ fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
         }
     };
     open.push(batch.to_string());
-    c.s.results_retention.prune(
-        "queue.sh",
-        &rounds_dir(c),
-        spira_config::vtime::now_epoch(),
-        &spira_config::results_retention::rounds_keep(&c.r.name, &open),
-    );
+    c.s.results_retention.prune_rounds("queue.sh", &rounds_dir(c), &c.r.name, &open, spira_config::vtime::now_epoch());
 }
 
 pub(super) fn sweep_menders(w: &World, c: &Ctx) {

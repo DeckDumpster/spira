@@ -38,6 +38,7 @@ fn snap(drift: &str) -> Snapshot {
     let frag = |kv: &[(&str, &str)]| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
     Snapshot {
         supervised: true,
+        unpublished: false,
         fragments: [
             ("cockpit.livelock".to_string(), frag(&[("SP_LIVELOCK", "0"), ("SP_INVALID_CLOSED", "0"), ("SP_UNFILED_FOLLOW", "0")])),
             ("cockpit.drift".to_string(), frag(&[("SP_CHECKOUT_DRIFT", drift), ("SP_UNIT_DRIFT", "clean")])),

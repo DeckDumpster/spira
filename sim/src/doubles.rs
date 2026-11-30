@@ -134,7 +134,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("intake.kit_bump", &["intake.kit_bump.observe", "intake.kit_bump.file", "intake.kit_bump.amend"]),
     ("cockpit.ensure", &["cockpit.ensure.observe", "unit.start_installed"]),
     ("cockpit-tier-5s", &["cockpit-tier-5s.observe", "cockpit-tier-5s.publish"]),
-    ("cockpit-tier-60s", &["cockpit-tier-60s.observe", "cockpit-tier-60s.publish", "cockpit-tier-60s.slots_sample"]),
+    ("cockpit-tier-60s", &["cockpit-tier-60s.observe", "cockpit-tier-60s.publish"]),
     ("cockpit-tier-600s", &["cockpit-tier-600s.observe", "cockpit-tier-600s.publish"]),
     ("mail.wake", &["mail.wake.observe", "mail.wake.wake"]),
     ("concierge.ensure", &["concierge.ensure.observe", "unit.start_installed", "concierge.ensure.alert"]),

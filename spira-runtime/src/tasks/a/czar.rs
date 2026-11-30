@@ -702,22 +702,18 @@ fn detect(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, 
         let safe = czar_pass::repo_safe(repo);
         let key = format!("base-red:{safe}");
         match base {
-            Read::Observed(b) if b.no_runs => {
+            Read::Observed(b) if b.no_runs || b.conclusion.is_none() => {
                 p.judge(&key, RawStatus::Satisfied, 0);
             }
-            Read::Observed(b) if b.conclusion.is_some() => {
+            Read::Observed(b) => {
                 let raw = czar_pass::base_red(repo, "base", b.conclusion.as_deref());
                 let suites = czar_pass::suite_key(&b.red_suites);
                 let body = format!("{repo}'s own base gate run completed red.\n\nfailing suites   {suites}\nbase sha         {}\nrun url          {}\n", b.head_sha, b.run_url.as_deref().unwrap_or("(no run url)"));
                 p.run("base-red", &key, raw, 0, |_| Remedy::File(czar_pass::Filing::base_red(&format!("{repo}:{suites}"), &format!("QUEUE: {repo}'s base is red — {suites}"), &body, repo, "")));
             }
-            other => {
-                let why = match other {
-                    Read::Unobservable(w) => w.clone(),
-                    _ => format!("{repo}'s base CI status returned no run information"),
-                };
+            Read::Unobservable(why) => {
                 let body = format!("{repo}'s base CI status could not be read: {why}.\nA base whose status cannot be read is treated as failed, not green.\n");
-                p.run("base-red", &key, unobservable(why), policy.base_ci_unreadable_grace_secs, |_| Remedy::File(czar_pass::Filing::base_red(&format!("{repo}:unreadable"), &format!("QUEUE: {repo}'s base CI status could not be read"), &body, repo, "")));
+                p.run("base-red", &key, unobservable(why.clone()), policy.base_ci_unreadable_grace_secs, |_| Remedy::File(czar_pass::Filing::base_red(&format!("{repo}:unreadable"), &format!("QUEUE: {repo}'s base CI status could not be read"), &body, repo, "")));
             }
         }
     }
@@ -977,7 +973,13 @@ pub fn forge_reads(rows: &[RepoRow], batches: &BTreeMap<String, Read<Option<Batc
                     no_runs: false,
                 }),
                 Ok(out) if czar_pass::parse_field(&out, "runs").as_deref() == Some("0") => Read::Observed(BaseCi { no_runs: true, ..BaseCi::default() }),
-                Ok(_) => Read::Observed(BaseCi::default()),
+                Ok(out) => {
+                    let printed = match out.trim() {
+                        "" => "empty output".to_string(),
+                        text => format!("{text:?}"),
+                    };
+                    Read::Unobservable(format!("forge batch-ci-status printed neither a run-id nor `runs: 0`: {printed}"))
+                }
                 Err(err) => Read::Unobservable(err),
             };
             base_ci.insert(row.name.clone(), read);
@@ -1270,11 +1272,15 @@ mod tests {
     }
 
     fn base_read_decided(out: Result<String, String>) -> (BaseCi, Vec<Act>) {
+        base_read_decided_at(Stage::Act, out)
+    }
+
+    fn base_read_decided_at(stage: Stage, out: Result<String, String>) -> (BaseCi, Vec<Act>) {
         let rows = [row("fa", "queue")];
         let batches: BTreeMap<_, _> = [("fa".to_string(), Read::Observed(None))].into();
         let carry = Carry { base_pending: [("fa".to_string(), NOW)].into(), ..Carry::default() };
         let mut pol = policy();
-        pol.stages.insert("base-red".into(), Stage::Act);
+        pol.stages.insert("base-red".into(), stage);
         let read = forge_reads(&rows, &batches, &carry, &|_, _| out.clone()).1.remove("fa").unwrap();
         let first = Snapshot { now_ms: NOW + 1_000, open_batch: batches.clone(), base_ci: [("fa".to_string(), read.clone())].into(), ..Snapshot::default() };
         let (c1, _) = decide(&pol, &carry, &first);
@@ -1297,6 +1303,34 @@ mod tests {
         let (_, acts) = base_read_decided(Err("forge batch-ci-status exited 1: HTTP 403".into()));
         let filed = acts.iter().find(|a| a.effect == FILE_BASE_RED).expect("files");
         assert!(filed.input.contains("HTTP 403") && filed.input.contains("base CI status could not be read"), "{filed:?}");
+    }
+
+    const BASE_IN_PROGRESS: &str = "run-id: 42\nhead-sha: abc\nrun-url: https://x/runs/42\n";
+
+    #[test_id(t88x211)]
+    #[test]
+    fn a_base_run_still_in_progress_files_nothing() {
+        let (b, acts) = base_read_decided(Ok(BASE_IN_PROGRESS.into()));
+        assert_eq!(b.conclusion, None);
+        assert!(!acts.iter().any(|a| a.effect == FILE_BASE_RED), "{acts:?}");
+    }
+
+    #[test_id(t6d2y38)]
+    #[test]
+    fn a_base_run_still_in_progress_says_no_would_line_in_shadow() {
+        let would = |out| base_read_decided_at(Stage::Shadow, out).1.iter().any(|a| a.input.contains("CZAR-WOULD: base-red"));
+        assert!(would(Err("HTTP 403".into())), "a failed read must be seen to say its line");
+        assert!(!would(Ok(BASE_IN_PROGRESS.into())));
+    }
+
+    #[test_id(tce9pwp)]
+    #[test]
+    fn a_base_read_naming_neither_a_run_nor_zero_runs_files_unreadable() {
+        for (out, quoted) in [("", "empty output"), ("  head-sha: abc\n", "head-sha: abc")] {
+            let (_, acts) = base_read_decided(Ok(out.into()));
+            let filed = acts.iter().find(|a| a.effect == FILE_BASE_RED).expect("files");
+            assert!(["base CI status could not be read", "forge batch-ci-status", quoted].iter().all(|t| filed.input.contains(t)), "{filed:?}");
+        }
     }
 
     #[test_id(trl7yvh)]

@@ -564,22 +564,21 @@ pub fn proc_cmdline(pid: i64) -> Option<String> {
     Some(parts.join(" "))
 }
 
-/// Elapsed seconds since `pid` started, from procfs (`ps -o etimes=` without the `ps`). `None`
-/// when the pid is gone or procfs cannot be read.
-pub fn proc_etimes(pid: i64) -> Option<i64> {
+/// When `pid` started, in epoch seconds: the boot time plus its start offset. Both are fixed
+/// for the life of the process, so every read of one process answers the same second.
+pub fn proc_started(pid: i64) -> Option<i64> {
     let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    let uptime = std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?;
-    etimes_from(&stat, &uptime, clock_ticks()?)
+    let system = std::fs::read_to_string(format!("{}/stat", system_paths::PROC)).ok()?;
+    started_from(&stat, &system, clock_ticks()?)
 }
 
-/// `ps`'s etimes: system uptime less the process's start time (field 22 of `stat`, in clock
-/// ticks since boot). The command name in field 2 may hold spaces and parentheses, so fields
-/// are counted after its last `)`.
-fn etimes_from(stat: &str, uptime: &str, ticks: i64) -> Option<i64> {
-    let after = &stat[stat.rfind(')')? + 1..];
-    let start: i64 = after.split_whitespace().nth(19)?.parse().ok()?;
-    let up: f64 = uptime.split_whitespace().next()?.parse().ok()?;
-    Some((up as i64 - start / ticks.max(1)).max(0))
+fn start_ticks(stat: &str) -> Option<i64> {
+    stat[stat.rfind(')')? + 1..].split_whitespace().nth(19)?.parse().ok()
+}
+
+fn started_from(stat: &str, system_stat: &str, ticks: i64) -> Option<i64> {
+    let boot: i64 = system_stat.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    Some(boot + start_ticks(stat)? / ticks.max(1))
 }
 
 fn clock_ticks() -> Option<i64> {
@@ -622,14 +621,15 @@ mod tests {
         assert_eq!(window_end(hour + 3_600), hour + 3_600, "the next hour is a new read");
     }
 
-    #[test_id(tzzzsms)]
+    #[test_id(tnttjuj)]
     #[test]
-    fn etimes_is_uptime_less_the_start_tick_and_survives_a_spaced_command_name() {
+    fn a_start_time_is_the_boot_time_plus_the_start_tick_and_does_not_move_between_reads() {
         let stat = "4242 (a (weird) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 50000 1000 200";
-        assert_eq!(etimes_from(stat, "1000.42 3999.10\n", 100), Some(500));
-        assert_eq!(etimes_from("garbage", "1000.0 1", 100), None);
-        assert!(proc_etimes(std::process::id() as i64).is_some(), "this process has an age");
-        assert_eq!(proc_etimes(i32::MAX as i64), None);
+        assert_eq!(started_from(stat, "cpu 1 2\nbtime 1800000000\n", 100), Some(1_800_000_500));
+        assert_eq!(started_from(stat, "cpu 1 2\n", 100), None);
+        let me = std::process::id() as i64;
+        assert!(proc_started(me).is_some());
+        assert_eq!(proc_started(me), proc_started(me));
     }
 
     #[test_id(tjym4eo)]

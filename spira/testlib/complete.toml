@@ -512,6 +512,7 @@ metrics_flush_minutes = 60
 otel_day_max_mb = 2048
 results_keep_days = 7
 results_prune_max = 50
+rounds_keep = 100
 sendback_keep_days = 7
 victorialogs_url = "http://127.0.0.1:19428"
 beads_sql_host = "127.0.0.1"

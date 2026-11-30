@@ -116,9 +116,10 @@ fn claim_overlaid(content: &str, now: i64) -> String {
 fn build_inputs(run: &str) -> (FrameInputs<'static>, String) {
     let snap_path = Path::new(run).join("cockpit.env");
     let (content, exists) = read_snapshot(&snap_path);
-    let snap = Snapshot::parse(&content);
     let now = now_epoch();
-    let age_secs = snap.get("SP_AT").and_then(|v| v.parse::<i64>().ok()).map(|at| now - at);
+    let scheduler = spira_config::ticked::status().ok();
+    let (content, writer_age) = cockpit_ops::health::ages::with_scheduler(&content, scheduler.as_deref(), now);
+    let snap = Snapshot::parse(&content);
     let hhmm = cockpit_ops::layout::local_time(now).map(|t| t.hhmm()).unwrap_or_default();
     let snap_stale_s = spira_config::process::cfg_parse::<i64>("SPIRA_SNAP_STALE_S").unwrap_or(60);
     let deadman_secs = cockpit_ops::health::goodput::deadman_secs();
@@ -132,7 +133,7 @@ fn build_inputs(run: &str) -> (FrameInputs<'static>, String) {
         snapshot_exists: exists,
         cols: 0,
         hhmm,
-        age_secs,
+        writer_age,
         snap_stale_s,
         working: working_rows(),
         trace_lines,
@@ -248,7 +249,6 @@ fn main() {
                 let (content, exists) = read_snapshot(&path);
                 let frag_snap = Snapshot::parse(&content);
                 inputs.collector_rev = frag_snap.get("SP_COLLECTOR_REV").unwrap_or("").to_string();
-                inputs.age_secs = frag_snap.get("SP_AT").and_then(|v| v.parse::<i64>().ok()).map(|at| inputs.now - at);
                 inputs.snapshot_content = Box::leak(content.into_boxed_str());
                 inputs.snapshot_exists = exists;
                 inputs.mismatch_alt = if exists { None } else { mismatch_alt(&run) };

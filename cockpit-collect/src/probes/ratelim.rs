@@ -1,7 +1,7 @@
 //! `ratelim_keys` — the account's two rate-limit windows, each the highest reading of its
 //! latest window across the last `rate_limit_event` of the newest dwarf traces, plus an ETA
-//! extrapolated from the collector's own history CSV: the 5-hour one over the last hour, the
-//! 7-day one over the last 24 h or since that window last reset, if later. The history is held
+//! extrapolated from the collector's own history CSV: the 5-hour one over its last hour, the
+//! 7-day one over its last 24 h or since that window last reset, if later. The history is held
 //! in memory and each pass reads only the bytes appended since the one before. Ported from the
 //! `python3 /dev/fd/3` heredoc in `spira/cockpit.sh` (DESIGN.md "Design" — native
 //! `serde_json` in place of the embedded interpreter).
@@ -147,13 +147,19 @@ fn with_history<T>(path: &Path, now: i64, read: impl FnOnce(&VecDeque<Reading>) 
     if history.refresh(path).is_err() {
         *history = History::default();
     }
-    history.drop_before(now - DAY);
+    // The newest row is kept however old it is, so a quiet day does not empty the history.
+    if let Some(newest) = history.rows.back().map(|r| r.0) {
+        history.drop_before(newest.min(now) - DAY);
+    }
     read(&history.rows)
 }
 
-/// One window's `(ts, value)` readings at or after `from`, oldest first.
-fn since(rows: &VecDeque<Reading>, from: i64, value: impl Fn(&Reading) -> Option<f64>) -> Vec<(i64, f64)> {
-    let mut out: Vec<(i64, f64)> = rows.iter().filter(|r| r.0 >= from).filter_map(|r| Some((r.0, value(r)?))).collect();
+/// One window's `(ts, value)` readings, oldest first: the `length` seconds ending at the newest
+/// row, none once that row is older than `length`. The history gains a row only on change, so a
+/// window ending at `now` would shed rows, and move the estimate, on an idle box.
+fn window(rows: &VecDeque<Reading>, length: i64, now: i64, value: impl Fn(&Reading) -> Option<f64>) -> Vec<(i64, f64)> {
+    let Some(newest) = rows.iter().map(|r| r.0).max().filter(|n| *n >= now - length) else { return Vec::new() };
+    let mut out: Vec<(i64, f64)> = rows.iter().filter(|r| r.0 >= newest - length).filter_map(|r| Some((r.0, value(r)?))).collect();
     out.sort_by_key(|r| r.0);
     out
 }
@@ -179,7 +185,7 @@ fn eta_5h(rows: &VecDeque<Reading>, util: Option<f64>, reset: Option<i64>, now: 
     match util {
         None => "?".to_string(),
         Some(u) if u >= 1.0 => "0".to_string(),
-        Some(u) => extrapolate(&since(rows, now - HOUR, |r| r.1), 0.02 - HALF_POINT, u, reset, now),
+        Some(u) => extrapolate(&window(rows, HOUR, now, |r| r.1), 0.02 - HALF_POINT, u, reset, now),
     }
 }
 
@@ -190,7 +196,7 @@ fn eta_7d(rows: &VecDeque<Reading>, util: Option<f64>, reset: Option<i64>, now: 
         None => "?".to_string(),
         Some(u) if u >= 1.0 => "0".to_string(),
         Some(u) => {
-            let day = since(rows, now - DAY, |r| r.2);
+            let day = window(rows, DAY, now, |r| r.2);
             let start = day.windows(2).rposition(|w| w[1].1 < w[0].1).map_or(0, |i| i + 1);
             extrapolate(&day[start..], HALF_POINT, u, reset, now)
         }
@@ -253,7 +259,7 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
     let (w7, from7) = current(events.iter().filter_map(|e| Some((e.1.as_ref()?, e.2))), now);
     let read_at = from7.or(from5).unwrap_or(newest);
 
-    let mins_to = |epoch: Option<i64>| epoch.map(|e| ((e - now) / 60).max(0).to_string()).unwrap_or_else(|| "?".to_string());
+    let time = |epoch: Option<i64>| epoch.map(|e| e.to_string()).unwrap_or_else(|| "?".to_string());
 
     let (eta_5h, eta_7d) = with_history(&run.join("cockpit-history.csv"), now, |rows| {
         (eta_5h(rows, w5.util, w5.reset, now), eta_7d(rows, w7.util, w7.reset, now))
@@ -267,11 +273,11 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
     push(&mut out, "SP_RATELIM_7D", fmt_util(w7.util));
     push(&mut out, "SP_RATELIM_5H_PCT", fmt_pct(w5.util));
     push(&mut out, "SP_RATELIM_7D_PCT", fmt_pct(w7.util));
-    push(&mut out, "SP_RATELIM_5H_MIN", mins_to(w5.reset));
-    push(&mut out, "SP_RATELIM_7D_MIN", mins_to(w7.reset));
+    push(&mut out, "SP_RATELIM_5H_MIN", time(w5.reset));
+    push(&mut out, "SP_RATELIM_7D_MIN", time(w7.reset));
     push(&mut out, "SP_RATELIM_5H_ETA", eta_5h);
     push(&mut out, "SP_RATELIM_7D_ETA", eta_7d);
-    push(&mut out, "SP_RATELIM_AGE", (now - read_at).to_string());
+    push(&mut out, "SP_RATELIM_AGE", read_at.to_string());
     out
 }
 
@@ -349,6 +355,25 @@ mod tests {
         let secs: i64 = got.parse().unwrap_or_else(|_| panic!("ETA {got:?}, want about {want:.0}"));
         assert!(secs > 0 && (secs as f64 - want).abs() <= 1.0, "ETA {secs}, want about {want:.0}");
     }
+
+    /// The history gains a row only on change, so a quiet hour holds at most one: no ETA is
+    /// extrapolated from it. The windows end at the newest row, so rows do not age out of an
+    /// idle history, and the whole estimate goes only when the newest row itself does.
+    #[test_id(tq84iv6)]
+    #[test]
+    fn an_eta_needs_two_changed_rows_in_the_hour_and_does_not_move_with_the_clock() {
+        let run = testkit::TempDir::new("ratelim-eta");
+        let run = run.path();
+        trace(run, (0.5, NOW + 30 * DAY), (0.16, NOW + 30 * DAY));
+        let eta = |now: i64| get(&ratelim_in(run, now), "SP_RATELIM_5H_ETA").to_string();
+        history(run, &row(NOW - 3000, "0.4", "?"));
+        assert_eq!(eta(NOW), "?", "one row is no slope");
+        append(run, &row(NOW - 2000, "0.5", "?"));
+        let want = "5000".to_string();
+        assert_eq!((eta(NOW - 1995), eta(NOW), eta(NOW + 1500)), (want.clone(), want.clone(), want));
+        assert_eq!(eta(NOW + 1601), "?", "the newest row is over an hour old");
+    }
+
 
     // covers: UC-cockpit-observability-16
     #[test_id(t7gpwth)]
@@ -510,7 +535,7 @@ mod tests {
         let run = newer.path();
         trace(run, (0.1, NOW + 3600), (0.16, NOW + 365 * DAY));
         history(run, &(old("0.140") + &series(NOW - 25 * 3600, NOW - 7200, "?", "0.150") + &series(NOW - 7200, NOW, "?", "0.160")));
-        assert_eta(&eta_7d_at(run, NOW), 0.16, 0.01, DAY - 5);
+        assert_eta(&eta_7d_at(run, NOW), 0.16, 0.01, DAY);
     }
 
     // covers: UC-cockpit-observability-16
@@ -549,7 +574,7 @@ mod tests {
             serde_json::json!({"seven_day": window(0.07, later)}),
         );
         assert_eq!(get(&k, "SP_RATELIM_7D"), "0.080", "a stale trace written to last must not win");
-        assert_eq!(get(&k, "SP_RATELIM_AGE"), "900", "the age is the chosen reading's trace's");
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), (NOW - 900).to_string(), "the age is the chosen reading's trace's");
 
         let k = probe(
             serde_json::json!({"five_hour": window(0.30, NOW + 3600)}),
@@ -565,13 +590,13 @@ mod tests {
 
         let same = serde_json::json!({"seven_day": window(0.08, later)});
         let k = probe(same.clone(), same);
-        assert_eq!(get(&k, "SP_RATELIM_AGE"), "60", "among equal readings the newest trace dates it");
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), (NOW - 60).to_string(), "among equal readings the newest trace dates it");
 
         let k = probe(
             serde_json::json!({"five_hour": window(0.30, NOW + 3600)}),
             serde_json::json!({"five_hour": window(0.40, NOW - 1)}),
         );
-        assert_eq!(get(&k, "SP_RATELIM_AGE"), "900", "with no seven-day reading the five-hour one dates it");
+        assert_eq!(get(&k, "SP_RATELIM_AGE"), (NOW - 900).to_string(), "with no seven-day reading the five-hour one dates it");
     }
 
     #[test_id(t4pqp0k)]
