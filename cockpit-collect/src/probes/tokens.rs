@@ -5,11 +5,11 @@
 //! billed to the highest-precedence input that carries it (dwarf log, worktree transcript,
 //! archivist transcript, session transcript).
 
+use super::follow::FileState;
 use super::{push, Kv};
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -54,12 +54,6 @@ struct Turn {
     rank: Rank,
     at: i64,
     usage: [i64; 4],
-}
-
-struct FileState {
-    dev: u64,
-    ino: u64,
-    offset: u64,
 }
 
 #[derive(Default)]
@@ -187,37 +181,15 @@ impl Reader {
         if mtime < cut {
             return;
         }
-        let state = self.files.entry(path.to_path_buf()).or_insert(FileState { dev: meta.dev(), ino: meta.ino(), offset: 0 });
-        if (state.dev, state.ino) != (meta.dev(), meta.ino()) || meta.len() < state.offset {
-            *state = FileState { dev: meta.dev(), ino: meta.ino(), offset: 0 };
-        }
-        if meta.len() == state.offset {
-            return;
-        }
-        let Ok(mut f) = std::fs::File::open(path) else { return };
-        if f.seek(SeekFrom::Start(state.offset)).is_err() {
-            return;
-        }
+        let state = self.files.entry(path.to_path_buf()).or_insert_with(|| FileState::at(&meta, 0));
         let assistant_only = rank == Rank::DwarfLog;
-        let mut reader = std::io::BufReader::new(f.take(meta.len() - state.offset));
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let n = match reader.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            self.bytes_read += n as u64;
-            if line.last() != Some(&b'\n') {
-                break;
-            }
-            state.offset += n as u64;
-            if let Some((id, turn)) = parse_turn(&line, rank, assistant_only) {
+        state.read_appended(path, &meta, &mut self.bytes_read, |line| {
+            if let Some((id, turn)) = parse_turn(line, rank, assistant_only) {
                 if turn.at >= cut && self.turns.get(&id).is_none_or(|t| turn.rank < t.rank) {
                     self.turns.insert(id, turn);
                 }
             }
-        }
+        });
     }
 }
 

@@ -1,22 +1,26 @@
-//! `ratelim_keys` — the account's two rate-limit windows, each the highest reading of its
-//! latest window across the last `rate_limit_event` of the newest dwarf traces, plus an ETA
-//! extrapolated from the collector's own history CSV: the 5-hour one over its last hour, the
+//! `ratelim_keys` — the account's two rate-limit windows, each the last reading seen in the
+//! dwarf traces: the highest of its latest window, held with the time it was seen until a newer
+//! one or its reset, and kept across restarts in `cockpit.ratelim.json`. Each pass reads only
+//! the bytes appended to the traces since the one before. Plus an ETA extrapolated from the collector's own history CSV: the 5-hour one over its last hour, the
 //! 7-day one over its last 24 h or since that window last reset, if later. The history is held
 //! in memory and each pass reads only the bytes appended since the one before. Ported from the
 //! `python3 /dev/fd/3` heredoc in `spira/cockpit.sh` (DESIGN.md "Design" — native
 //! `serde_json` in place of the embedded interpreter).
 
+use super::follow::FileState;
 use super::{push, Kv};
 use crate::io;
+use ports::state::{replace_if_changed, Unchanged};
+use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-const TAIL: u64 = 131072;
+const STATE: &str = "cockpit.ratelim.json";
 const KEYS: &[&str] = &[
     "SP_RATELIM_5H", "SP_RATELIM_7D", "SP_RATELIM_5H_PCT", "SP_RATELIM_7D_PCT",
     "SP_RATELIM_5H_MIN", "SP_RATELIM_7D_MIN", "SP_RATELIM_5H_ETA", "SP_RATELIM_7D_ETA",
@@ -41,28 +45,172 @@ fn win_vals(w: &Value, now: i64) -> Window {
     }
 }
 
-/// A trace written to last may hold an old event, and events carry no time. Utilization only
-/// rises inside a window, so the current reading is the highest one of the latest window.
-/// Also returns the mtime of its trace: the first offered among equals.
-fn current<'a>(readings: impl Iterator<Item = (&'a Value, i64)>, now: i64) -> (Window, Option<i64>) {
-    let mut best = (Window { util: None, reset: None }, None);
-    for (raw, mtime) in readings {
-        let w = win_vals(raw, now);
-        if w.util.is_some() && (w.reset, w.util) > (best.0.reset, best.0.util) {
-            best = (w, Some(mtime));
-        }
-    }
-    best
+#[derive(Clone, Copy)]
+struct Held {
+    util: f64,
+    reset: i64,
+    observed_at: i64,
 }
 
-fn tail_file(path: &Path, max: u64) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let start = len.saturating_sub(max);
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
+impl Held {
+    fn to_json(self) -> Value {
+        serde_json::json!({"util": self.util, "resets_at": self.reset, "observed_at": self.observed_at})
+    }
+
+    fn from_json(v: &Value) -> Option<Held> {
+        Some(Held { util: v.get("util")?.as_f64()?, reset: v.get("resets_at")?.as_i64()?, observed_at: v.get("observed_at")?.as_i64()? })
+    }
+}
+
+/// A trace written to last may hold an old event, and events carry no time. Utilization only
+/// rises inside a window, so the current reading is the highest one of the latest window.
+/// Answers whether `raw` was a reading at all.
+fn offer(held: &mut Option<Held>, raw: &Value, observed_at: i64, now: i64) -> bool {
+    let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
+    match held {
+        Some(h) if (reset, util) < (h.reset, h.util) => {}
+        Some(h) if (reset, util) == (h.reset, h.util) => h.observed_at = h.observed_at.max(observed_at),
+        _ => *held = Some(Held { util, reset, observed_at }),
+    }
+    true
+}
+
+/// The `(five_hour, seven_day)` windows of one trace line that is a `rate_limit_event`.
+fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
+    const MARK: &[u8] = b"\"rate_limit_event\"";
+    if !line.windows(MARK.len()).any(|w| w == MARK) {
+        return None;
+    }
+    let d: Value = serde_json::from_slice(line.trim_ascii()).ok()?;
+    if d.get("type").and_then(Value::as_str) != Some("rate_limit_event") {
+        return None;
+    }
+    let uw = d.get("rate_limit_info")?.get("unifiedWindows")?;
+    Some((uw.get("five_hour").cloned(), uw.get("seven_day").cloned()))
+}
+
+/// The traces as followed so far, and the reading held for each window.
+#[derive(Default)]
+struct Follower {
+    run: PathBuf,
+    five: Option<Held>,
+    seven: Option<Held>,
+    files: HashMap<PathBuf, FileState>,
+    last_pass: Option<i64>,
+    /// The state file's content, less its write time, as last read or written.
+    saved: Option<Value>,
+    /// Bytes read from traces over this follower's life; what a test counts.
+    bytes_read: u64,
+}
+
+impl Follower {
+    /// Resumes from the state file; an absent or unreadable one is a cold start.
+    fn load(run: &Path) -> Follower {
+        let cold = || Follower { run: run.to_path_buf(), ..Follower::default() };
+        let Some(mut body) = std::fs::read(run.join(STATE)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return cold() };
+        let Some(saved_at) = body.as_object_mut().and_then(|o| o.remove("saved_at")).and_then(|v| v.as_i64()) else { return cold() };
+        let Some(entries) = body.get("files").and_then(Value::as_object) else { return cold() };
+        let files = entries
+            .iter()
+            .filter_map(|(name, v)| {
+                let n = |i: usize| v.get(i).and_then(Value::as_u64);
+                Some((run.join(name), FileState { dev: n(0)?, ino: n(1)?, offset: n(2)? }))
+            })
+            .collect();
+        Follower {
+            five: body.get("five_hour").and_then(Held::from_json),
+            seven: body.get("seven_day").and_then(Held::from_json),
+            files,
+            last_pass: Some(saved_at),
+            saved: Some(body),
+            ..cold()
+        }
+    }
+
+    /// One pass: read what grew, drop what is gone or has reset, write the state if it changed.
+    fn pass(&mut self, now: i64) {
+        if let Some(mut logs) = traces(&self.run) {
+            let present: HashSet<&PathBuf> = logs.iter().map(|(p, _)| p).collect();
+            self.files.retain(|p, _| present.contains(p));
+            match self.last_pass {
+                None => {
+                    logs.sort_by_key(|(_, m)| std::cmp::Reverse(m.mtime()));
+                    let mut found = false;
+                    for (path, meta) in &logs {
+                        if found {
+                            self.files.insert(path.clone(), FileState::at(meta, meta.len()));
+                        } else {
+                            found = self.read_new(path, meta, now);
+                        }
+                    }
+                }
+                Some(last) => {
+                    for (path, meta) in &logs {
+                        if meta.mtime() < last {
+                            self.files.entry(path.clone()).or_insert_with(|| FileState::at(meta, meta.len()));
+                        } else {
+                            self.read_new(path, meta, now);
+                        }
+                    }
+                }
+            }
+            self.last_pass = Some(now);
+            self.save(&logs, now);
+        }
+        for held in [&mut self.five, &mut self.seven] {
+            held.take_if(|h| h.reset <= now);
+        }
+    }
+
+    /// Takes in what was appended to one trace. Answers whether it held a reading.
+    fn read_new(&mut self, path: &Path, meta: &Metadata, now: i64) -> bool {
+        let state = self.files.entry(path.to_path_buf()).or_insert_with(|| FileState::at(meta, 0));
+        let mut found = false;
+        state.read_appended(path, meta, &mut self.bytes_read, |line| {
+            let Some((five, seven)) = event_windows(line) else { return };
+            for (held, raw) in [(&mut self.five, five), (&mut self.seven, seven)] {
+                if let Some(raw) = raw {
+                    found |= offer(held, &raw, meta.mtime(), now);
+                }
+            }
+        });
+        found
+    }
+
+    /// Follow entries are written only for traces modified in the last day, which bounds the file.
+    fn save(&mut self, logs: &[(PathBuf, Metadata)], now: i64) {
+        let files: serde_json::Map<String, Value> = logs
+            .iter()
+            .filter(|(_, m)| m.mtime() >= now - DAY)
+            .filter_map(|(p, _)| {
+                let s = self.files.get(p)?;
+                Some((p.file_name()?.to_str()?.to_string(), serde_json::json!([s.dev, s.ino, s.offset])))
+            })
+            .collect();
+        let body = serde_json::json!({"five_hour": self.five.map(Held::to_json), "seven_day": self.seven.map(Held::to_json), "files": files});
+        if self.saved.as_ref() == Some(&body) {
+            return;
+        }
+        let mut stamped = body.clone();
+        stamped["saved_at"] = now.into();
+        // A write that fails is retried by the next pass; the readings stay held in memory.
+        if replace_if_changed(&self.run.join(STATE), &stamped.to_string(), Unchanged::Leave).is_ok() {
+            self.saved = Some(body);
+        }
+    }
+}
+
+/// Every `*.log` file in `run`; none when the directory cannot be listed.
+fn traces(run: &Path) -> Option<Vec<(PathBuf, Metadata)>> {
+    let entries = std::fs::read_dir(run).ok()?;
+    Some(
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "log"))
+            .filter_map(|p| std::fs::metadata(&p).ok().filter(Metadata::is_file).map(|m| (p, m)))
+            .collect(),
+    )
 }
 
 const HOUR: i64 = 3600;
@@ -203,78 +351,44 @@ fn eta_7d(rows: &VecDeque<Reading>, util: Option<f64>, reset: Option<i64>, now: 
     }
 }
 
+static FOLLOWER: Mutex<Option<Follower>> = Mutex::new(None);
+
 pub fn ratelim_keys() -> Kv {
-    ratelim_in(&io::run_dir(), io::now())
+    ratelim_in(&FOLLOWER, &io::run_dir(), io::now())
 }
 
-fn ratelim_in(run: &Path, now: i64) -> Kv {
-    let mut logs: Vec<(std::path::PathBuf, i64)> = match std::fs::read_dir(run) {
-        Ok(rd) => rd
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path();
-                if p.extension().and_then(|x| x.to_str()) != Some("log") {
-                    return None;
-                }
-                let mtime = std::fs::metadata(&p).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-                Some((p, mtime))
-            })
-            .collect(),
-        Err(_) => return all_question_marks(),
+fn ratelim_in(held: &Mutex<Option<Follower>>, run: &Path, now: i64) -> Kv {
+    let (five, seven) = {
+        let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
+        if held.as_ref().is_some_and(|f| f.run != run) {
+            *held = None;
+        }
+        let follower = held.get_or_insert_with(|| Follower::load(run));
+        follower.pass(now);
+        (follower.five, follower.seven)
     };
-    logs.sort_by_key(|e| std::cmp::Reverse(e.1));
-
-    // Each trace's last event; newest file first.
-    let mut events: Vec<(Option<Value>, Option<Value>, i64)> = Vec::new();
-
-    for (path, mtime) in logs.iter().take(30) {
-        let Some(chunk) = tail_file(path, TAIL) else { continue };
-        let mut last: Option<(Option<Value>, Option<Value>)> = None;
-        for line in chunk.lines() {
-            if !line.contains("\"rate_limit_event\"") {
-                continue;
-            }
-            let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
-            if d.get("type").and_then(Value::as_str) != Some("rate_limit_event") {
-                continue;
-            }
-            let uw = d.get("rate_limit_info").and_then(|r| r.get("unifiedWindows"));
-            let Some(uw) = uw else { continue };
-            let fh = uw.get("five_hour").cloned();
-            let sd = uw.get("seven_day").cloned();
-            if fh.is_some() || sd.is_some() {
-                last = Some((fh, sd));
-            }
-        }
-        if let Some((fh, sd)) = last {
-            events.push((fh, sd, *mtime));
-        }
-    }
-
-    let Some(&(_, _, newest)) = events.first() else {
+    let Some(read_at) = seven.or(five).map(|h| h.observed_at) else {
         return all_question_marks();
     };
 
-    let (w5, from5) = current(events.iter().filter_map(|e| Some((e.0.as_ref()?, e.2))), now);
-    let (w7, from7) = current(events.iter().filter_map(|e| Some((e.1.as_ref()?, e.2))), now);
-    let read_at = from7.or(from5).unwrap_or(newest);
-
     let time = |epoch: Option<i64>| epoch.map(|e| e.to_string()).unwrap_or_else(|| "?".to_string());
+    let (util5, reset5) = (five.map(|h| h.util), five.map(|h| h.reset));
+    let (util7, reset7) = (seven.map(|h| h.util), seven.map(|h| h.reset));
 
     let (eta_5h, eta_7d) = with_history(&run.join("cockpit-history.csv"), now, |rows| {
-        (eta_5h(rows, w5.util, w5.reset, now), eta_7d(rows, w7.util, w7.reset, now))
+        (eta_5h(rows, util5, reset5, now), eta_7d(rows, util7, reset7, now))
     });
 
     let fmt_util = |u: Option<f64>| u.map(|v| format!("{v:.3}")).unwrap_or_else(|| "?".to_string());
     let fmt_pct = |u: Option<f64>| u.map(|v| (v * 100.0).round().to_string()).unwrap_or_else(|| "?".to_string());
 
     let mut out = Kv::new();
-    push(&mut out, "SP_RATELIM_5H", fmt_util(w5.util));
-    push(&mut out, "SP_RATELIM_7D", fmt_util(w7.util));
-    push(&mut out, "SP_RATELIM_5H_PCT", fmt_pct(w5.util));
-    push(&mut out, "SP_RATELIM_7D_PCT", fmt_pct(w7.util));
-    push(&mut out, "SP_RATELIM_5H_MIN", time(w5.reset));
-    push(&mut out, "SP_RATELIM_7D_MIN", time(w7.reset));
+    push(&mut out, "SP_RATELIM_5H", fmt_util(util5));
+    push(&mut out, "SP_RATELIM_7D", fmt_util(util7));
+    push(&mut out, "SP_RATELIM_5H_PCT", fmt_pct(util5));
+    push(&mut out, "SP_RATELIM_7D_PCT", fmt_pct(util7));
+    push(&mut out, "SP_RATELIM_5H_MIN", time(reset5));
+    push(&mut out, "SP_RATELIM_7D_MIN", time(reset7));
     push(&mut out, "SP_RATELIM_5H_ETA", eta_5h);
     push(&mut out, "SP_RATELIM_7D_ETA", eta_7d);
     push(&mut out, "SP_RATELIM_AGE", read_at.to_string());
@@ -303,16 +417,22 @@ mod tests {
             ),
         )
         .unwrap();
-        let k = ratelim_in(run, 1_000);
+        let k = probe(run, 1_000);
         assert_eq!((get(&k, "SP_RATELIM_5H_PCT"), get(&k, "SP_RATELIM_7D_PCT")), ("27", "21"));
         assert_ne!(get(&k, "SP_RATELIM_5H_MIN"), "?");
         assert_ne!(get(&k, "SP_RATELIM_AGE"), "?");
 
         let empty = testkit::TempDir::new("ratelim-empty");
-        let k = ratelim_in(empty.path(), 1_000);
+        let k = probe(empty.path(), 1_000);
         for key in ["SP_RATELIM_5H", "SP_RATELIM_7D", "SP_RATELIM_5H_PCT"] {
             assert_eq!(get(&k, key), "?", "{key}");
         }
+    }
+
+    /// One read of the traces as they stand, with nothing held from an earlier one.
+    fn probe(run: &Path, now: i64) -> Kv {
+        let _ = std::fs::remove_file(run.join(STATE));
+        ratelim_in(&Mutex::new(None), run, now)
     }
 
     const NOW: i64 = 1_800_000_000;
@@ -347,7 +467,7 @@ mod tests {
     }
 
     fn eta_7d_at(run: &Path, now: i64) -> String {
-        get(&ratelim_in(run, now), "SP_RATELIM_7D_ETA").to_string()
+        get(&probe(run, now), "SP_RATELIM_7D_ETA").to_string()
     }
 
     fn assert_eta(got: &str, util: f64, moved: f64, span: i64) {
@@ -365,7 +485,7 @@ mod tests {
         let run = testkit::TempDir::new("ratelim-eta");
         let run = run.path();
         trace(run, (0.5, NOW + 30 * DAY), (0.16, NOW + 30 * DAY));
-        let eta = |now: i64| get(&ratelim_in(run, now), "SP_RATELIM_5H_ETA").to_string();
+        let eta = |now: i64| get(&probe(run, now), "SP_RATELIM_5H_ETA").to_string();
         history(run, &row(NOW - 3000, "0.4", "?"));
         assert_eq!(eta(NOW), "?", "one row is no slope");
         append(run, &row(NOW - 2000, "0.5", "?"));
@@ -509,7 +629,7 @@ mod tests {
             let tmp = testkit::TempDir::new(name);
             history(tmp.path(), &body);
             trace(tmp.path(), (0.15, NOW + 30 * DAY), (0.16, NOW + 6 * DAY));
-            get(&ratelim_in(tmp.path(), NOW), "SP_RATELIM_5H_ETA").to_string()
+            get(&probe(tmp.path(), NOW), "SP_RATELIM_5H_ETA").to_string()
         };
         let within = series(NOW - 3600, NOW - 1800, "0.130", "?") + &series(NOW - 1800, NOW, "0.150", "?");
         assert_eta(&eta_5h("ratelim-5h-within", within), 0.15, 0.02, 3595);
@@ -563,9 +683,11 @@ mod tests {
         let window = |util: f64, reset: i64| serde_json::json!({"utilization": util, "resetsAt": reset});
         let probe = |old: Value, new: Value| {
             let tmp = testkit::TempDir::new("ratelim-traces");
+            let held = Mutex::new(None);
             write(tmp.path(), "old.log", NOW - 900, old);
+            ratelim_in(&held, tmp.path(), NOW - 600);
             write(tmp.path(), "new.log", NOW - 60, new);
-            ratelim_in(tmp.path(), NOW)
+            ratelim_in(&held, tmp.path(), NOW)
         };
         let later = NOW + 6 * DAY;
 
@@ -597,6 +719,202 @@ mod tests {
             serde_json::json!({"five_hour": window(0.40, NOW - 1)}),
         );
         assert_eq!(get(&k, "SP_RATELIM_AGE"), (NOW - 900).to_string(), "with no seven-day reading the five-hour one dates it");
+    }
+
+    /// A seven-day-only event, the shape an account with no five-hour window reports.
+    fn weekly(util: f64, reset: i64) -> String {
+        let line = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+            "seven_day": {"utilization": util, "resetsAt": reset},
+        }}});
+        format!("{line}\n")
+    }
+
+    fn set_mtime(path: &Path, at: i64) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at as u64);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    /// Appends `text` to the trace `name`, creating it, and dates the write `at`.
+    fn grow(run: &Path, name: &str, at: i64, text: &str) {
+        use std::io::Write;
+        let path = run.join(name);
+        std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap().write_all(text.as_bytes()).unwrap();
+        set_mtime(&path, at);
+    }
+
+    /// More than the 128 KiB a tail read would see.
+    fn chatter() -> String {
+        format!("{{\"type\":\"assistant\",\"text\":\"{}\"}}\n", "x".repeat(980)).repeat(200)
+    }
+
+    fn reading(k: &Kv) -> (&str, &str) {
+        (get(k, "SP_RATELIM_7D"), get(k, "SP_RATELIM_AGE"))
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tpd9bqc)]
+    #[test]
+    fn a_reading_is_held_with_its_age_once_its_event_is_far_from_the_end_of_the_trace() {
+        let tmp = testkit::TempDir::new("ratelim-held");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        grow(run, "a.log", NOW - 10, &weekly(0.16, NOW + DAY));
+        let first = (NOW - 10).to_string();
+        assert_eq!(reading(&ratelim_in(&held, run, NOW)), ("0.160", first.as_str()));
+
+        grow(run, "a.log", NOW + 590, &chatter());
+        assert_eq!(reading(&ratelim_in(&held, run, NOW + 600)), ("0.160", first.as_str()));
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(t470bqh)]
+    #[test]
+    fn a_higher_or_later_window_event_in_a_new_trace_replaces_the_held_reading() {
+        let tmp = testkit::TempDir::new("ratelim-newer");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        grow(run, "a.log", NOW - 10, &(weekly(0.16, NOW + DAY) + &chatter()));
+        assert_eq!(get(&ratelim_in(&held, run, NOW), "SP_RATELIM_7D"), "0.160");
+
+        grow(run, "b.log", NOW + 50, &weekly(0.17, NOW + DAY));
+        assert_eq!(reading(&ratelim_in(&held, run, NOW + 60)), ("0.170", (NOW + 50).to_string().as_str()));
+
+        grow(run, "c.log", NOW + 110, &weekly(0.01, NOW + 8 * DAY));
+        assert_eq!(reading(&ratelim_in(&held, run, NOW + 120)), ("0.010", (NOW + 110).to_string().as_str()));
+
+        grow(run, "a.log", NOW + 170, &weekly(0.30, NOW + DAY));
+        assert_eq!(reading(&ratelim_in(&held, run, NOW + 180)), ("0.010", (NOW + 110).to_string().as_str()), "an earlier window never returns");
+
+        grow(run, "a.log", NOW + 230, &weekly(0.01, NOW + 8 * DAY));
+        assert_eq!(reading(&ratelim_in(&held, run, NOW + 240)), ("0.010", (NOW + 230).to_string().as_str()), "a confirmed value does not age");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tt80yby)]
+    #[test]
+    fn a_held_reading_is_unknown_once_its_window_has_reset() {
+        let tmp = testkit::TempDir::new("ratelim-expired");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        grow(run, "a.log", NOW - 10, &weekly(0.16, NOW + 600));
+        assert_eq!(get(&ratelim_in(&held, run, NOW), "SP_RATELIM_7D"), "0.160");
+        grow(run, "a.log", NOW + 90, &chatter());
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 599), "SP_RATELIM_7D"), "0.160", "held until the reset");
+        for holder in [&held, &Mutex::new(None)] {
+            let k = ratelim_in(holder, run, NOW + 600);
+            assert_eq!((get(&k, "SP_RATELIM_7D"), get(&k, "SP_RATELIM_7D_MIN")), ("?", "?"));
+        }
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tahiwoj)]
+    #[test]
+    fn a_held_reading_survives_a_restart_and_without_the_state_file_is_read_again() {
+        let tmp = testkit::TempDir::new("ratelim-restart");
+        let run = tmp.path();
+        grow(run, "a.log", NOW - 10, &weekly(0.16, NOW + DAY));
+        grow(run, "quiet.log", NOW - 20, &chatter());
+        ratelim_in(&Mutex::new(None), run, NOW);
+        let observed = (NOW - 10).to_string();
+
+        grow(run, "a.log", NOW + 500, "{}\n");
+        let restarted = Mutex::new(None);
+        assert_eq!(reading(&ratelim_in(&restarted, run, NOW + 600)), ("0.160", observed.as_str()));
+        assert_eq!(restarted.lock().unwrap().as_ref().unwrap().bytes_read, 3, "the restart resumes at the saved offsets");
+
+        std::fs::remove_file(run.join(STATE)).unwrap();
+        let dated_by_the_trace = (NOW + 500).to_string();
+        assert_eq!(reading(&ratelim_in(&Mutex::new(None), run, NOW + 700)), ("0.160", dated_by_the_trace.as_str()));
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tpliucg)]
+    #[test]
+    fn a_pass_reads_only_what_was_appended_to_the_traces() {
+        let tmp = testkit::TempDir::new("ratelim-appended");
+        let run = tmp.path();
+        let held: Mutex<Option<Follower>> = Mutex::new(None);
+        let bytes = || held.lock().unwrap().as_ref().unwrap().bytes_read;
+        let older = chatter();
+        let newest = weekly(0.16, NOW + DAY) + &chatter();
+        grow(run, "older.log", NOW - 20, &older);
+        grow(run, "newest.log", NOW - 10, &newest);
+        ratelim_in(&held, run, NOW);
+        assert_eq!(bytes(), newest.len() as u64, "a cold start stops at the first trace that yields a reading");
+
+        let written = std::fs::metadata(run.join(STATE)).unwrap().ino();
+        ratelim_in(&held, run, NOW + 90);
+        assert_eq!(bytes(), newest.len() as u64, "nothing grew, nothing read");
+        assert_eq!(std::fs::metadata(run.join(STATE)).unwrap().ino(), written, "nothing changed, nothing written");
+
+        grow(run, "older.log", NOW + 100, "123456789\n");
+        ratelim_in(&held, run, NOW + 180);
+        assert_eq!(bytes(), newest.len() as u64 + 10);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(txc1vpz)]
+    #[test]
+    fn an_event_caught_half_written_is_read_once_its_line_is_whole() {
+        let tmp = testkit::TempDir::new("ratelim-half");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        let event = weekly(0.16, NOW + DAY);
+        let (head, tail) = event.split_at(event.len() / 2);
+        grow(run, "a.log", NOW - 10, head);
+        assert_eq!(get(&ratelim_in(&held, run, NOW), "SP_RATELIM_7D"), "?");
+        grow(run, "a.log", NOW + 50, tail);
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 90), "SP_RATELIM_7D"), "0.160");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(t2kxyox)]
+    #[test]
+    fn a_replaced_or_shortened_trace_is_read_again_from_its_start() {
+        let tmp = testkit::TempDir::new("ratelim-rewritten");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        grow(run, "a.log", NOW - 10, &(weekly(0.16, NOW + DAY) + "{}\n"));
+        ratelim_in(&held, run, NOW);
+
+        grow(run, "next", NOW + 50, &(weekly(0.17, NOW + DAY) + &chatter()));
+        std::fs::rename(run.join("next"), run.join("a.log")).unwrap();
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 90), "SP_RATELIM_7D"), "0.170", "replaced");
+
+        std::fs::write(run.join("a.log"), weekly(0.18, NOW + DAY)).unwrap();
+        set_mtime(&run.join("a.log"), NOW + 140);
+        assert_eq!(get(&ratelim_in(&held, run, NOW + 180), "SP_RATELIM_7D"), "0.180", "shortened");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tw6nua9)]
+    #[test]
+    fn an_event_with_only_a_weekly_window_leaves_the_five_hour_keys_unknown() {
+        let tmp = testkit::TempDir::new("ratelim-weekly-only");
+        let run = tmp.path();
+        grow(run, "a.log", NOW - 10, &weekly(0.17, NOW + DAY));
+        let k = probe(run, NOW);
+        assert_eq!(get(&k, "SP_RATELIM_7D"), "0.170");
+        for key in ["SP_RATELIM_5H", "SP_RATELIM_5H_PCT", "SP_RATELIM_5H_MIN", "SP_RATELIM_5H_ETA"] {
+            assert_eq!(get(&k, key), "?", "{key}");
+        }
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(t0lpym7)]
+    #[test]
+    fn the_state_file_follows_only_traces_that_exist_and_changed_in_the_last_day() {
+        let tmp = testkit::TempDir::new("ratelim-bounded");
+        let run = tmp.path();
+        let held = Mutex::new(None);
+        grow(run, "stale.log", NOW - DAY - 10, "{}\n");
+        grow(run, "gone.log", NOW - 20, "{}\n");
+        grow(run, "live.log", NOW - 30, &weekly(0.16, NOW + DAY));
+        ratelim_in(&held, run, NOW);
+        std::fs::remove_file(run.join("gone.log")).unwrap();
+        ratelim_in(&held, run, NOW + 90);
+        let state: Value = serde_json::from_slice(&std::fs::read(run.join(STATE)).unwrap()).unwrap();
+        assert_eq!(state["files"].as_object().unwrap().keys().collect::<Vec<_>>(), ["live.log"]);
     }
 
     #[test_id(t4pqp0k)]
