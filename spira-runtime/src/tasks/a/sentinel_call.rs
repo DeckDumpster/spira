@@ -608,18 +608,18 @@ pub fn fleet(unitp: &dyn units::Units, roster: &[String], rune_name: &dyn Fn(&st
     let mut fleet = Fleet::default();
     let mut seen = std::collections::BTreeSet::new();
     for glob in units::dwarf_globs() {
-        for d in unitp.list(&glob).map_err(|e| e.to_string())? {
-            if !units::is_live_dwarf(&d.name, d.state) || !seen.insert(d.name.clone()) {
+        for (name, state) in unitp.live_states(&glob).map_err(|e| e.to_string())? {
+            if !units::is_live_dwarf(&name, state) || !seen.insert(name.clone()) {
                 continue;
             }
-            let ran = UnitRan { handle: units::UnitHandle::named(&d.name), exit: units::Exit::Unknown, duration_ms: 0 };
+            let ran = UnitRan { handle: units::UnitHandle::named(&name), exit: units::Exit::Unknown, duration_ms: 0 };
             let rune = match ran.key_for(NAME) {
                 Some(key) => {
-                    fleet.live_units.push(d.name.clone());
+                    fleet.live_units.push(name.clone());
                     rune_of_key(&key).filter(|r| roster.contains(r))
                 }
                 None => {
-                    let rest = d.name.trim_start_matches(DWARF_PREFIX);
+                    let rest = name.trim_start_matches(DWARF_PREFIX);
                     roster.iter().find(|f| rest.starts_with(&format!("{}-", rune_name(f)))).cloned()
                 }
             };
