@@ -615,4 +615,105 @@ mod observe_store_calls {
             }
         });
     }
+
+    #[test_id(tkjl6wj)]
+    #[test]
+    fn a_claim_view_the_held_view_already_has_is_not_asked_again_on_a_moved_revision() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                rig.write("lifecycle/sp-a", 9);
+                rig.views.as_ref().unwrap().claim_view().expect("another reader asks first");
+                let sent = rig.pass().1;
+                assert!(!sent.iter().any(|v| v == "claimable"), "{sent:?}");
+            })
+        });
+    }
+
+    #[test_id(txi4oim)]
+    #[test]
+    fn a_held_view_that_still_calls_an_ended_snooze_snoozed_is_not_reused() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                *rig.fake.claimable.lock().unwrap() = vec![bead("sp-a", None), bead("sp-s", Some("snooze-until:1"))];
+                rig.write("lifecycle/sp-s", 9);
+                reads_again(rig);
+                reads_again(rig);
+            })
+        });
+    }
+
+    #[test_id(t699otm)]
+    #[test]
+    fn a_deferred_bead_ends_the_reuse_when_its_deferral_does() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                let mut later = bead("sp-d", None);
+                later["content"]["defer_until"] = json!("2100-01-01T00:00:00Z");
+                *rig.fake.claimable.lock().unwrap() = vec![bead("sp-a", None), later];
+                rig.write("planning/sp-d", 9);
+                reads_again(rig);
+                assert_eq!(rig.carry.reading.as_ref().and_then(|r| r.at.until_s), Some(4_102_444_800));
+            })
+        });
+    }
+
+    #[test_id(t8b6o6o)]
+    #[test]
+    fn a_stack_conflict_marker_or_an_occupied_worktree_changing_is_read_again() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                let run = rig.e.world.run_dir.clone();
+                spira_config::stack_conflict::record(&run, "sp-p", "t1");
+                reads_again(rig);
+                assert!(rig.pass().1.is_empty());
+                let marker = std::fs::File::options().write(true).open(run.join("stack-conflict/sp-p")).unwrap();
+                marker.set_modified(std::time::SystemTime::now() - spira_config::stack_conflict::MAX_AGE - Duration::from_secs(60)).unwrap();
+                reads_again(rig);
+                assert!(rig.pass().1.is_empty());
+
+                let tree = run.join("worktree/sp-a");
+                std::fs::create_dir_all(&tree).unwrap();
+                // Alive until its stdin closes; spawn returns once it runs in `tree`.
+                let mut shell = std::process::Command::new("/bin/sh").args(["-c", "read x"]).current_dir(&tree).stdin(std::process::Stdio::piped()).spawn().unwrap();
+                reads_again(rig);
+                assert!(rig.pass().1.is_empty());
+                drop(shell.stdin.take());
+                shell.wait().unwrap();
+                reads_again(rig);
+            })
+        });
+    }
+
+    #[test_id(tcwa7wp)]
+    #[test]
+    fn a_read_the_store_refused_in_part_is_tried_again_on_the_next_tick() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                *rig.fake.refused.lock().unwrap() = Some("publish-readiness");
+                rig.write("readiness/sp-a", 9);
+                reads_again(rig);
+                assert_eq!(rig.carry.reading, None, "a refused publish");
+                reads_again(rig);
+                *rig.fake.refused.lock().unwrap() = None;
+                reads_again(rig);
+                assert!(rig.carry.reading.is_some());
+
+                *rig.fake.refused.lock().unwrap() = Some("claimable");
+                rig.write("readiness/sp-a", 12);
+                assert_eq!(rig.pass().0.urgent, None);
+                assert_eq!(rig.carry.reading, None, "an unreadable claim view");
+            })
+        });
+    }
+
+    #[test_id(tukictr)]
+    #[test]
+    fn counts_another_run_of_the_service_read_are_read_again() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                rig.carry.reading.as_mut().expect("a read is carried").at.reader = 1;
+                reads_again(rig);
+            })
+        });
+    }
 }

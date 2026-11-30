@@ -745,11 +745,11 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         None => {
             // The held view answers only after a store change, which ends what it held. A change
             // in the local inputs alone ends nothing there, so that read goes to the store.
-            let moved = rev.is_some_and(|rev| req.carry.reading.as_ref().is_none_or(|r| r.at.rev != rev));
+            let moved = rev.is_some_and(|rev| req.carry.reading.as_ref().is_some_and(|r| r.at.rev != rev));
             let _held_reads = moved.then(|| ThreadReads::begin(view_reads::from_view));
             let _one_view = sentinel::claim::TickView::begin();
-            read_claims(pinned, &roster, &task, express_parts, &mut snap);
-            let answered = snap.urgent.is_some() && snap.ready_by_rune.values().all(Option::is_some) && !sentinel::claim::readiness_publish_refused();
+            let published = read_claims(pinned, &roster, &task, express_parts, &mut snap);
+            let answered = published && snap.urgent.is_some() && snap.ready_by_rune.values().all(Option::is_some);
             snap.read_at = rev.filter(|_| answered).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
         }
     }
@@ -757,8 +757,9 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
-/// The ready counts, the urgent list and whether express work waits, as spira-claim answers them.
-fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[String], express_parts: Vec<(String, sentinel::claim::Outcome)>, snap: &mut Snapshot) {
+/// The ready counts, the urgent list and whether express work waits, as spira-claim answers
+/// them. `false` when the pass did not publish readiness: the next tick must try again.
+fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[String], express_parts: Vec<(String, sentinel::claim::Outcome)>, snap: &mut Snapshot) -> bool {
     let bulk = claim(pinned, &["bulk-ready-by-rune".into()]);
     let counts: BTreeMap<String, usize> = if bulk.code == 0 { plan::parse_cache(&bulk.out).into_iter().collect() } else { BTreeMap::new() };
     for f in roster {
@@ -788,11 +789,13 @@ fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[Str
     };
     let express = express_parts.into_iter().any(|(labels, ex)| any_express(labels, ex, |args| claim(pinned, args)));
     snap.express_ready = Some(u32::from(express));
+    bulk.code == 0 && !bulk.err.contains(sentinel::claim::NOT_PUBLISHED) && !sentinel::claim::readiness_publish_refused()
 }
 
 /// What the claim reads turn on that no store change reports: the roster and its settings, the
-/// live dwarves (whose end frees a worktree and a build folder), each rune's exclusions (rune
-/// files, full build folders) and the scoped stops. The clock is [`ReadAt::until_s`].
+/// live dwarves (whose end frees a build folder), occupied worktrees, each rune's exclusions
+/// (rune files, full build folders), the scoped stops and the stack-conflict markers still
+/// young enough to block. Snoozes and deferrals are [`ReadAt::until_s`].
 fn local_inputs(run: &Path, snap: &Snapshot, express_parts: &[(String, sentinel::claim::Outcome)]) -> String {
     let mut stops: Vec<(String, Option<std::time::SystemTime>)> = std::fs::read_dir(spira_config::scoped_stop::dir(run))
         .into_iter()
@@ -805,7 +808,16 @@ fn local_inputs(run: &Path, snap: &Snapshot, express_parts: &[(String, sentinel:
     let dwarves: Vec<&str> = snap.live_dwarves.iter().map(|d| d.unit.as_str()).collect();
     let mut units = snap.live_units.clone();
     units.sort();
-    format!("{:?}", (&snap.roster, &snap.runes, &snap.live_by_rune, snap.other_live, units, dwarves, exclusions, stops))
+    let mut conflicts: Vec<(String, Option<(String, bool)>)> = spira_config::stack_conflict::marked(run)
+        .into_iter()
+        .map(|id| {
+            let marker = spira_config::stack_conflict::recorded(run, &id).map(|(tip, age)| (tip, age < spira_config::stack_conflict::MAX_AGE));
+            (id, marker)
+        })
+        .collect();
+    conflicts.sort();
+    let occupied = sentinel::claim::occupied_worktrees(run);
+    format!("{:?}", (&snap.roster, &snap.runes, &snap.live_by_rune, snap.other_live, units, dwarves, exclusions, stops, conflicts, occupied))
 }
 
 /// The live dwarves the pidfiles in `run` name, for each rune on `snap`'s roster.
@@ -963,6 +975,15 @@ mod tests {
             ..Snapshot::default()
         };
         assert_eq!(decide(&Carry::default(), &snap).0.task_limit.unwrap().holders, ["sp-b"]);
+    }
+
+    #[test_id(txm5snt)]
+    #[test]
+    fn the_carried_reading_is_a_stored_row() {
+        let carry = Carry { reading: Some(Reading { at: ReadAt { rev: 7, ..ReadAt::default() }, ..Reading::default() }), ..Carry::default() };
+        let rows = runtime::rows::split(&serde_json::to_string(&carry).unwrap(), ROW_PARTS);
+        let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
+        assert_eq!(back.reading, carry.reading);
     }
 
     #[test_id(teo12k6)]

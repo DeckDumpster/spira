@@ -421,12 +421,17 @@ impl TickView {
     }
 
     /// The earliest time after `now` at which a bead of the held view leaves a snooze or a
-    /// deferral: the clock alone then changes what is claimable. `None` without a held view.
+    /// deferral: the clock alone then changes what is claimable. `now` itself when the view
+    /// still calls a bead snoozed whose snooze is over. `None` without a held view.
     pub fn next_due(now: i64) -> Option<i64> {
         TICK.with(|t| {
             let held = t.borrow();
             let rows = held.as_ref()?.as_ref()?;
             let deferred = |r: &ViewRow| r.content.as_ref().ok()?.as_ref()?.defer_until.as_deref().and_then(crate::ready::rfc3339_epoch);
+            let overtaken = rows.iter().any(|r| r.verdict == crate::verdicts::Kind::Snoozed && r.lifecycle.snoozed_until.is_none());
+            if overtaken {
+                return Some(now);
+            }
             rows.iter().flat_map(|r| [r.lifecycle.snoozed_until, deferred(r)]).flatten().filter(|t| *t > now).min()
         })
     }

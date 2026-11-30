@@ -785,6 +785,8 @@ pub(crate) mod observe_store_calls {
         knobs: Mutex<serde_json::Map<String, Value>>,
         /// The beads `claimable` answers with.
         pub(crate) claimable: Mutex<Vec<Value>>,
+        /// The verb answered with exit 3.
+        pub(crate) refused: Mutex<Option<&'static str>>,
     }
 
     impl Fake {
@@ -823,7 +825,8 @@ pub(crate) mod observe_store_calls {
                     let argv: Vec<String> = serde_json::from_value(request.get("argv").cloned().unwrap_or(request)).unwrap();
                     fake.asked.lock().unwrap().push(argv.clone());
                     let out = fake.answer(&argv);
-                    let _ = (&conn).write_all(format!("{}\n{out}", json!({ "exit_code": 0, "len": out.len() })).as_bytes());
+                    let code = if *fake.refused.lock().unwrap() == Some(argv[0].as_str()) { 3 } else { 0 };
+                    let _ = (&conn).write_all(format!("{}\n{out}", json!({ "exit_code": code, "len": out.len() })).as_bytes());
                 });
             }
         });
