@@ -206,9 +206,10 @@ reference. Before any settlement is told to the issue (a landing through `gh_iss
 so both the drain and the hand run; a settled non-landing outcome; a broken trail),
 `Bd::by_ref` reads every bead on the reference; the siblings are all of them but the settling
 bead and the one labelled `SPIRA_SKULD_LABEL`. An item superseded by another on the
-reference is not counted beside it, and a superseded pair posts once: a settled non-landing
-outcome is not commented when a supersede partner on the reference (an item in the bead's
-trail, or one it superseded) has already posted. The silent row is marked as having posted and
+reference is not counted beside it, and a supersede group posts once: a settled non-landing
+outcome is not commented when a supersede partner (any item joined to it on the reference by
+supersedes, through any chain) has already posted. A chain that passes through an item off
+the reference joins nothing. The silent row is marked as having posted and
 still does its own close-or-leave-open step. A lookup that fails, or does not list the
 settling bead, says nothing, closes nothing, asks nothing and counts an attempt.
 
@@ -252,5 +253,6 @@ that settles first is silent and the later landing closes; a last unnamed drop b
 moot item closes with no empty comment; an unreadable lookup on a moot or unnamed-drop row
 says and asks nothing; items settling in one drain close once; a superseded pair is counted
 once and posts one comment, in flight, when last, and when the supersede follows its
-successor's settlement, which still closes the issue; a failed close of a last unnamed drop is retried without a second comment; unnamed
+successor's settlement, which still closes the issue; a supersede chain or fan-in of three
+posts one comment in every drain order; drops no supersede joins post one each; a failed close of a last unnamed drop is retried without a second comment; unnamed
 drops that nothing closes ask once. All against fakes.

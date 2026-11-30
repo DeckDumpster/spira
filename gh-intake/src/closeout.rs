@@ -259,8 +259,8 @@ fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<Strin
     (if done { Verdict::Done } else { Verdict::Failed }, log)
 }
 
-/// Comments the outcome of a settled, non-landing trail on the issue, once per bead and its
-/// supersede partners. The last item on the issue to settle closes it if any item's outcome
+/// Comments the outcome of a settled, non-landing trail on the issue, once per supersede
+/// group. The last item on the issue to settle closes it if any item's outcome
 /// means the reporter's problem is gone. True when nothing is left.
 fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOutcome, via: &[String]) -> (bool, Vec<String>) {
     let mut log = Vec::new();
@@ -276,8 +276,7 @@ fn report_outcome(d: &Deps, ctx: &Ctx, id: &str, ext: &str, outcome: &ExternalOu
         Siblings::InFlight { pairing, .. } => (false, true, pairing),
         Siblings::Settled { sibling_closes, shared, pairing, .. } => (outcome.closes_issue() || *sibling_closes, *shared, pairing),
     };
-    let successors = via.iter().skip(1).filter(|v| pairing.items.contains(v));
-    let partner_posted = successors.chain(&pairing.superseded).any(|p| run_state::reported_exists(&ctx.run, p));
+    let partner_posted = pairing.group.iter().any(|p| run_state::reported_exists(&ctx.run, p));
     // Another item settled in the same drain may have closed it, naming every commit.
     let already_closed = shared && closes && d.gh.issue_state(&gh_repo, &issue_n) == "CLOSED";
     if partner_posted {
@@ -366,10 +365,25 @@ enum Siblings {
 
 /// What joins a bead to its supersede partners on the issue.
 struct Pairing {
-    /// Every item on the reference.
-    items: Vec<String>,
-    /// The items the bead superseded.
-    superseded: Vec<String>,
+    /// The other items on the reference joined to the bead by supersedes, through any chain.
+    group: Vec<String>,
+}
+
+/// Every item connected to `id` through `edges`, in either direction; never `id` itself.
+fn joined_to(id: &str, edges: &[(&str, String)]) -> Vec<String> {
+    let mut seen = vec![id.to_string()];
+    let mut next = 0;
+    while next < seen.len() {
+        for (from, to) in edges {
+            for (here, there) in [(*from, to.as_str()), (to.as_str(), *from)] {
+                if here == seen[next] && !seen.iter().any(|s| s == there) {
+                    seen.push(there.to_string());
+                }
+            }
+        }
+        next += 1;
+    }
+    seen.split_off(1)
 }
 
 fn unreadable(id: &str, ext_ref: &str, why: &str) -> String {
@@ -387,15 +401,13 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
     let items: Vec<&str> = known.iter().filter(|k| k.id == id || !k.labels.contains(&ctx.skuld_label)).map(|k| k.id.as_str()).collect();
     let (mut unlanded, mut pending, mut sibling_closes) = (0, 0, false);
     let mut commits: Vec<(String, PathBuf)> = Vec::new();
-    let mut superseded: Vec<String> = Vec::new();
+    let mut edges: Vec<(&str, String)> = Vec::new();
     for &item in &items {
         // An item superseded by another on this issue is that other item, not one more. A
         // landing keeps its own commit, which the dedup below counts once.
         if item != id || own.is_none() {
             if let Some(b) = d.lc.bead(item)?.filter(|b| b.state == "SUPERSEDED" && items.contains(&b.reason.as_str())) {
-                if b.reason == id && item != id {
-                    superseded.push(item.to_string());
-                }
+                edges.push((item, b.reason));
                 continue;
             }
         }
@@ -430,7 +442,7 @@ fn siblings_of(d: &Deps, ctx: &Ctx, id: &str, ext_ref: &str, own: Option<(&str, 
         }
     }
     let total = commits.len() + unlanded;
-    let pairing = Pairing { items: items.iter().map(|i| i.to_string()).collect(), superseded };
+    let pairing = Pairing { group: joined_to(id, &edges) };
     Ok(if pending > 0 {
         Siblings::InFlight { landed: commits.len(), settled: total - pending, items: total, pairing }
     } else {
@@ -1150,6 +1162,47 @@ mod tests {
         assert_eq!(gh.closes.borrow().len(), 1);
         assert_eq!(bodies(&gh), [part]);
         assert!(w.rows.borrow().is_empty());
+    }
+
+    /// Three items on one issue, the last of `edges`' roles dropped as moot, drained in each of
+    /// the six orders: the fake drains rows in id order, so the ids spell the order.
+    fn assert_one_comment_in_every_drain_order(edges: [(char, char); 2]) {
+        for order in ["abc", "acb", "bac", "bca", "cab", "cba"] {
+            let tmp = testkit::TempDir::new("gh-intake-settle-supersede-three");
+            let (w, gh, mail) = (World::default(), FakeGh::default(), FakeMail::default());
+            let id = |role: char| format!("sp-{}", order.find(role).unwrap());
+            for (from, to) in edges {
+                w.bead(&id(from), SHARED, "SUPERSEDED", &id(to), "", "");
+            }
+            w.bead(&id('c'), SHARED, "DROPPED", "unwanted", "", "moot: the importer was removed");
+            drain_over(&w, &gh, &mail, tmp.path());
+            assert_eq!(bodies(&gh), ["No longer applicable: the importer was removed"], "order {order}");
+            assert_eq!(gh.closes.borrow().len(), 1, "order {order}");
+            assert!(w.rows.borrow().is_empty(), "order {order}");
+        }
+    }
+
+    #[test_id(tfmlzgu)]
+    #[test]
+    fn a_supersede_chain_of_three_posts_one_comment_in_every_drain_order() {
+        assert_one_comment_in_every_drain_order([('a', 'b'), ('b', 'c')]);
+    }
+
+    #[test_id(tmf2o3p)]
+    #[test]
+    fn a_supersede_fan_in_of_three_posts_one_comment_in_every_drain_order() {
+        assert_one_comment_in_every_drain_order([('a', 'c'), ('b', 'c')]);
+    }
+
+    #[test_id(thwyhtf)]
+    #[test]
+    fn drops_that_no_supersede_joins_each_post_their_own_comment() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-unjoined-drops");
+        let (w, gh, mail) = (World::default(), FakeGh::default(), FakeMail::default());
+        w.bead("sp-a", SHARED, "DROPPED", "unwanted", "", "moot: the importer was removed");
+        w.bead("sp-b", SHARED, "DROPPED", "unwanted", "", "moot: the exporter was removed");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert_eq!(bodies(&gh), ["No longer applicable: the importer was removed", "No longer applicable: the exporter was removed"]);
     }
 
     #[test_id(trnu059)]
