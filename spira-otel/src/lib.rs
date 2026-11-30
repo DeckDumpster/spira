@@ -508,6 +508,8 @@ mod tests {
         assert_eq!(list("service.pipelines.traces.exporters"), ["spanmetrics"]);
         assert!(list("service.pipelines.logs.receivers").contains(&"otlp".to_string()));
         assert_eq!(list("service.pipelines.logs.exporters"), ["otlphttp/victorialogs"]);
+        assert_eq!(list("service.pipelines.logs.processors"), ["batch/logs"]);
+        assert_eq!(at("processors.batch/logs.timeout"), "10s");
         assert_eq!(list("service.pipelines.metrics.receivers"), ["spanmetrics"]);
         assert_eq!(list("service.pipelines.metrics.exporters"), ["prometheusremotewrite"]);
         let tailing: Vec<&str> = paths.iter().filter_map(|(k, _)| k.strip_prefix("receivers.")?.strip_suffix(".include")).collect();
