@@ -551,6 +551,31 @@ fn read_snapshot(env: &mut Env, file: Option<&std::path::Path>, scheduler_socket
 mod tests {
     use super::*;
 
+    #[test_id(tdy6gxw)]
+    #[test]
+    fn the_snapshots_times_are_read_as_ages_and_its_staleness_is_the_cockpit_writers_last_fire() {
+        const NOW: i64 = 1_900_000_000;
+        let d = testkit::TempDir::new("wt-snap");
+        let file = d.path().join("cockpit.env");
+        std::fs::write(&file, format!("SP_AT='1000000000'
+SP_AWAITING_AGE='{}'
+SP_UNSENT_OLDEST_H='{}'
+", NOW - 7_200, NOW - 90_000)).unwrap();
+        let socket = d.path().join("c.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let fired = |task: &str, ago: i64| format!(r#"{{"name":"{task}","last_fired_at":{}}}"#, (NOW - ago) * 1000);
+        let reply = format!(r#"{{"tasks":[{},{}]}}"#, fired("cockpit-tier-5s", 4), fired("sentinel-pass", 33));
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(reply.clone())));
+
+        let mut env = Env::new();
+        assert_eq!(read_snapshot(&mut env, Some(&file), &socket, NOW), (Some(4), false), "fresh by the writer, however old SP_AT is");
+        assert_eq!((env.g("SP_AWAITING_AGE"), env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE"), env.g("SP_OPS_AGE")), ("2h", "25", "33", "?"));
+
+        let mut env = Env::new();
+        assert_eq!(read_snapshot(&mut env, Some(&file), &d.path().join("no.sock"), NOW), (None, true), "no reply is stale");
+        assert_eq!((env.g("SP_UNSENT_OLDEST_H"), env.g("SP_SENTINEL_AGE")), ("25", "?"));
+    }
+
     /// A counter whose branch never passed is never cleared, so the directory keeps it forever.
     /// Inside the window it is reported; a day older it is not — and the positive control is the
     /// SAME value planted fresh, which must still be reported, so a zero here cannot be a reader

@@ -154,6 +154,19 @@ fn but_clock(env: &str) -> Vec<&str> {
     env.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k != "SP_AT" && !k.starts_with("_PROBE_AT_"))).collect()
 }
 
+/// `snap` as a pass `secs` later reads it: every probe's read time and the pass's own time moved
+/// on. The passes of this test run within a second of each other, which would hide a write
+/// that only a newer read time causes.
+fn later(mut snap: Snapshot, secs: u64) -> Snapshot {
+    for f in snap.fragments.values_mut() {
+        f.at += secs;
+        if let Some(at) = f.kv.get_mut("SP_AT") {
+            *at = (at.parse::<u64>().unwrap() + secs).to_string();
+        }
+    }
+    snap
+}
+
 /// A first publish of both tiers, then two more passes as the scheduler runs them: the carry
 /// decides, and only what it asks for is published. Neither pass may write the tier files or
 /// the merged snapshot.
@@ -170,9 +183,9 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
     for f in &files {
         std::fs::File::open(f).unwrap().set_modified(long_ago).unwrap();
     }
-    for _ in 0..2 {
+    for minutes in 1..=2 {
         for (t, carry) in tiers.into_iter().zip(carried.iter_mut()) {
-            let (next, acts) = (t.decide)(carry, &observe(t)).unwrap();
+            let (next, acts) = (t.decide)(carry, &later(observe(t), minutes * 60)).unwrap();
             for publish in acts.iter().filter(|a| a.name == t.publish) {
                 r.publish(t.publish, &publish.input);
             }

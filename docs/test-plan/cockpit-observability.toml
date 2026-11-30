@@ -54,7 +54,7 @@ statement = "`SP_DUP_REFS`/`SP_DUP_BEADS` count external_refs shared by more tha
 [[use_case]]
 id = "UC-cockpit-observability-14"
 tier = "T1"
-statement = "SOP/sweep meters: never-fired and recurred counts respect the window, `held` and `check=fail`; `SP_SWEEP_AGE` is the newest applied-ledger entry's age; a missing, empty or unreadable ledger, or a broken shelf, gives `?`"
+statement = "SOP/sweep meters: never-fired and recurred counts respect the window, `held` and `check=fail`; `SP_SWEEP_AGE` is the newest applied-ledger entry's time; a missing, empty or unreadable ledger, or a broken shelf, gives `?`"
 
 [[use_case]]
 id = "UC-cockpit-observability-15"
