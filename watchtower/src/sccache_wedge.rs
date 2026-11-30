@@ -87,7 +87,6 @@ fn sccache(cfg: &Cfg, arg: &str) -> String {
 pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
     let s = scan(proc_root, now);
     if !wedged(&s, cfg.stale_secs) {
-        log(&format!("watchtower: sccache-wedge-check — ok ({} client(s), {} rustc)", s.clients.len(), s.rustc));
         // A process table that cannot be read scans as healthy, and ends nothing.
         if fs::read_dir(proc_root).is_ok() {
             incident::clear_ended(incident_sh, run_dir, |r| r == "incident:sccache-wedge");
@@ -146,5 +145,21 @@ mod tests {
         assert!(!wedged(&scan(&procr, 0), 600), "a fresh client is not stuck");
         fake(&procr, 12, &["x/rustc", "--crate-name", "a"]);
         assert!(!wedged(&scan(&procr, i64::MAX / 4), 600), "a running rustc means work is progressing");
+    }
+
+    #[test_id(t8fno8j)]
+    #[test]
+    fn a_healthy_pass_logs_nothing_and_a_wedge_is_named() {
+        let dir = testkit::TempDir::new("wt-sccache-lines");
+        let procr = dir.join("proc");
+        fake(&procr, 11, &["sccache"]);
+        let cfg = Cfg { sccache: "nonexistent/sccache".into(), stale_secs: 600, cmd_timeout_secs: 1 };
+        crate::log::capture::start();
+        run(0, &procr, &dir, "db", "spira", "", &cfg);
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        fake(&procr, 10, &["sccache", "rustc", "--crate-name", "a"]);
+        run(i64::MAX / 4, &procr, &dir, "db", "spira", "", &cfg);
+        let said = crate::log::capture::take();
+        assert!(matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (1 client(s), oldest ") && one.ends_with("s, 0 rustc); stopping server")), "{said:?}");
     }
 }

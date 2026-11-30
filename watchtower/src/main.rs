@@ -351,7 +351,9 @@ fn main() {
             };
             conditions::reconcile(n, &ctx, "content-drift", probes::content_drift(&drift_cfg));
             ctx.end_pass();
-            log::log(&pressure_topic::run_pass(pressure_topic::Pressure::configured(&run).as_ref(), std::path::Path::new(&cfg.psi_dir), &spira_config::process::cfg, n as u64));
+            if let Some(line) = pressure_topic::run_pass(pressure_topic::Pressure::configured(&run).as_ref(), std::path::Path::new(&cfg.psi_dir), &spira_config::process::cfg, n as u64) {
+                log::log(&line);
+            }
             match host_real::cfg_of(&run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| host_real::pass(n as u64, &c, &run)) {
                 Ok(m) => log::log(&m),
                 Err(e) => log::log(&format!("watchtower: host section refused — {e}")),

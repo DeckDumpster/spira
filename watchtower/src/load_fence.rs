@@ -119,7 +119,9 @@ pub fn run(proc_root: &Path, cfg: &Cfg) -> usize {
             ancestry(proc_root, p.pid, 6).join(" < ")
         ));
     }
-    log(&format!("watchtower: load-fence-check — {} watched process(es), {fenced} newly fenced", found.len()));
+    if fenced > 0 {
+        log(&format!("watchtower: load-fence-check — {} watched process(es), {fenced} newly fenced", found.len()));
+    }
     fenced
 }
 
@@ -165,5 +167,32 @@ mod tests {
         fake(&r, 8, "tmux", 0, 1, "x");
         assert_eq!(ancestry(&r, 10, 6), vec!["rustc", "cargo", "tmux"]);
         assert_eq!(ancestry(&r, 10, 2), vec!["rustc", "cargo"]);
+    }
+
+    #[test_id(t9465r9)]
+    #[test]
+    fn a_pass_that_fences_nothing_logs_nothing_and_one_that_fences_counts_it() {
+        let dir = testkit::TempDir::new("wt-fence-lines");
+        let procr = dir.join("proc");
+        let cfg = Cfg { comms: vec!["rustc".into()], owner_mark: "spira".into() };
+        // Past the kernel's largest pid, so there is nothing to lower.
+        fake(&procr, 2_000_000_000, "rustc", 19, 1, "x/spira.service");
+        crate::log::capture::start();
+        assert_eq!(run(&procr, &cfg), 0);
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        // A thread of this test is its own schedulable id: fencing it lowers nothing else.
+        let (tell, told) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let victim = std::thread::spawn(move || {
+            // SAFETY: gettid takes nothing and returns this thread's id.
+            tell.send(unsafe { libc::syscall(libc::SYS_gettid) } as u32).unwrap();
+            let _ = held.recv();
+        });
+        fake(&procr, told.recv().unwrap(), "rustc", 0, 1, "x/spira.service");
+        assert_eq!(run(&procr, &cfg), 1);
+        let said = crate::log::capture::take();
+        assert_eq!(said.last().map(String::as_str), Some("watchtower: load-fence-check — 2 watched process(es), 1 newly fenced"), "{said:?}");
+        drop(release);
+        victim.join().unwrap();
     }
 }

@@ -130,8 +130,9 @@ fn end(ctx: &Ctx, names: &[&str]) {
 /// guard are checked by the caller (`main.rs`) — shared by all four checks.
 pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
     if ctx.override_off {
-        let _ = std::fs::remove_file(ctx.stamp);
-        log("watchtower: throttle-check — override=off, admission not throttled");
+        if std::fs::remove_file(ctx.stamp).is_ok() {
+            log("watchtower: throttle-check — override=off, admission not throttled");
+        }
         end(ctx, &["engaged", "stall", "lifted"]);
         return;
     }
@@ -140,7 +141,11 @@ pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
         log("watchtower: throttle-check skipped — spira-lc is unreachable, depth unknown");
         return;
     };
-    let since_land = minutes_since_last_landed(now);
+    judge(depth, minutes_since_last_landed(now), cfg, ctx);
+}
+
+/// The verdict over the gathered depth and drain, with its side effects.
+fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
     let already_throttled = ctx.stamp.is_file();
 
     let decided = decide(depth, since_land, already_throttled, cfg);
@@ -256,10 +261,10 @@ pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
             }
             log("watchtower: throttle-lift escalation filed");
         }
-        Primary::NoAction { throttled } => {
+        Primary::NoAction { throttled: false } => {}
+        Primary::NoAction { throttled: true } => {
             log(&format!(
-                "watchtower: throttle-check — {} (depth={} since_land={}m)",
-                if throttled { "throttled" } else { "clear" },
+                "watchtower: throttle-check — throttled (depth={} since_land={}m)",
                 depth,
                 disp(since_land)
             ));
@@ -391,5 +396,34 @@ mod tests {
         };
         run(0, &cfg(), &ctx);
         assert!(!stamp.exists());
+    }
+
+    #[test_id(t3udhlb)]
+    #[test]
+    fn an_override_off_pass_logs_only_when_it_lifts_an_engaged_throttle() {
+        let dir = testkit::TempDir::new("throttle-off-log");
+        let stamp = dir.path().join("queue-throttled");
+        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", incident_sh: "", stamp: &stamp, override_off: true, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        crate::log::capture::start();
+        run(0, &cfg(), &ctx);
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        std::fs::write(&stamp, "since=x\n").unwrap();
+        run(0, &cfg(), &ctx);
+        assert_eq!(crate::log::capture::take(), ["watchtower: throttle-check — override=off, admission not throttled"]);
+    }
+
+    #[test_id(t8kbvzz)]
+    #[test]
+    fn a_clear_queue_logs_nothing_and_a_lift_says_so() {
+        let dir = testkit::TempDir::new("throttle-clear-log");
+        let stamp = dir.path().join("queue-throttled");
+        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", incident_sh: "", stamp: &stamp, override_off: false, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        crate::log::capture::start();
+        judge(3, Some(2), &cfg(), &ctx);
+        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
+        std::fs::write(&stamp, "since=x\n").unwrap();
+        judge(3, Some(2), &cfg(), &ctx);
+        let said = crate::log::capture::take();
+        assert!(said.contains(&"watchtower: throttle lifted — depth=3<8".to_string()), "{said:?}");
     }
 }

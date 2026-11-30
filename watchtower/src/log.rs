@@ -3,7 +3,35 @@
 //! adopting a Rust logging crate's own shape.
 
 pub fn log(msg: &str) {
+    #[cfg(test)]
+    if capture::took(msg) {
+        return;
+    }
     println!("{} spira: {}", now_iso(), msg);
+}
+
+/// A detector's unit test reads its lines here. Per thread, and only once [`capture::start`]
+/// has been called on it.
+#[cfg(test)]
+pub(crate) mod capture {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn start() {
+        LINES.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// The lines logged on this thread since the last `start` or `take`.
+    pub(crate) fn take() -> Vec<String> {
+        LINES.with(|l| std::mem::take(l.borrow_mut().as_mut().expect("capture::start was not called on this thread")))
+    }
+
+    pub(super) fn took(msg: &str) -> bool {
+        LINES.with(|l| l.borrow_mut().as_mut().map(|v| v.push(msg.to_string())).is_some())
+    }
 }
 
 pub fn now_iso() -> String {
