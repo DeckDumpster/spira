@@ -6,8 +6,9 @@ use crate::activate::lexical_join;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// `$SPIRA_HOME`, relative to a release root.
-const SPIRA_HOME_DIR: &str = "spira";
+/// How a script spells the harness directory, and that directory relative to a release root.
+const HARNESS_ANCHORS: [&str; 2] = ["$SPIRA_HOME", "${SPIRA_HOME}"];
+const HARNESS_DIR: &str = "spira";
 
 /// The input paths of `script` under `root`, both relative to it: files, or directories taken
 /// whole. A path `root` does not hold is kept. `Err` names what could not be resolved.
@@ -50,7 +51,7 @@ pub fn script_inputs(root: &Path, script: &Path) -> Result<BTreeSet<PathBuf>, St
 /// with that anchor's offset from the directory (`""`, `"/.."`).
 struct Reader<'a> {
     dir: &'a Path,
-    vars: BTreeMap<String, Vec<String>>,
+    vars: BTreeMap<String, String>,
 }
 
 struct Anchored<'t> {
@@ -62,15 +63,16 @@ struct Anchored<'t> {
 
 impl Reader<'_> {
     fn anchored<'t>(&self, text: &'t str) -> Option<Anchored<'t>> {
-        let (base, offset, rest) = if let Some((offset, rest)) = directory_substitution(text) {
+        let harness = HARNESS_ANCHORS.iter().find_map(|a| {
+            text.strip_prefix(a).filter(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        });
+        let (base, offset, rest) = if let Some(rest) = harness {
+            (PathBuf::from(HARNESS_DIR), String::new(), rest)
+        } else if let Some((offset, rest)) = directory_substitution(text) {
             (self.dir.to_path_buf(), offset, rest)
         } else {
             let (name, rest) = variable(text)?;
-            if name == "SPIRA_HOME" {
-                (PathBuf::from(SPIRA_HOME_DIR), String::new(), rest)
-            } else {
-                (self.dir.to_path_buf(), self.vars.get(name)?.first()?.clone(), rest)
-            }
+            (self.dir.to_path_buf(), self.vars.get(name)?.clone(), rest)
         };
         Some(Anchored { base, offset, rest: rest.strip_prefix('"').unwrap_or(rest) })
     }
@@ -164,12 +166,12 @@ fn assignment(word: &str) -> Option<(&str, &str)> {
     valid.then_some((name, value))
 }
 
-fn anchor_variables(commands: &[Command]) -> BTreeMap<String, Vec<String>> {
-    let mut vars: BTreeMap<String, Vec<String>> = BTreeMap::new();
+fn anchor_variables(commands: &[Command]) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
     for (name, value) in commands.iter().flat_map(|c| &c.words).filter_map(|w| assignment(w)) {
         let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
         if let Some((offset, "")) = directory_substitution(value) {
-            vars.entry(name.to_string()).or_default().push(offset);
+            vars.entry(name.to_string()).or_insert(offset);
         }
     }
     vars
