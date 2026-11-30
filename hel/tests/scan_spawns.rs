@@ -38,6 +38,8 @@ struct Quiet {
     past_builder: RefCell<BTreeSet<String>>,
     /// Beads that differ from the plain one: another record, or none.
     beads: RefCell<BTreeMap<String, Option<Value>>>,
+    /// Where orphaned worktrees are judged; nowhere when unset.
+    run_worktrees: RefCell<Option<PathBuf>>,
     /// Run once, when the scan reaches its first branch: after the tips are listed, before git is asked about it.
     mid_scan: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -82,7 +84,7 @@ impl World for Quiet {
         String::new()
     }
     fn worktrees(&self) -> PathBuf {
-        PathBuf::from("nonexistent-run/worktree")
+        self.run_worktrees.borrow().clone().unwrap_or_else(|| PathBuf::from("nonexistent-run/worktree"))
     }
 }
 
@@ -363,4 +365,38 @@ fn an_unmoved_rescan_starts_no_git_and_a_new_worktree_registration_is_read() {
     assert!(started > 0, "a new registration is read");
     assert!(moved.iter().any(|b| b.br == "spira/sp-u0" && b.worktree.is_some()), "{moved:?}");
     assert_eq!(held_scan(t.path(), &w, &root, "after").1, 0);
+}
+
+#[test_id(tgnuhoh)]
+#[test]
+fn a_git_read_with_no_answer_is_not_held_and_never_makes_an_orphan() {
+    let t = testkit::TempDir::new("hel-scan-held-unanswered");
+    let root = two_branches(t.path(), |i| format!("sp-u{i}"));
+    let trees = t.path().join("run");
+    let gone = trees.join("sp-gone");
+    git(&root, &["worktree", "add", "-q", "-b", "spira/sp-gone", gone.to_str().unwrap()]);
+    git(&root, &["update-ref", "-d", "refs/heads/spira/sp-gone"]);
+    let w = Quiet::default();
+    *w.run_worktrees.borrow_mut() = Some(trees);
+
+    // A git that gives no answer to the one verb the marker file names, for this repository only.
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("git")).find(|g| g.is_file()).unwrap();
+    let bin = t.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = t.path().join("fails");
+    testkit::write_exe(bin.join("git"), &format!("#!/bin/sh\ncase \"$*\" in *\"{}\"*) [ -e {m} ] && case \"$*\" in *\"$(cat {m})\"*) exit 128;; esac;; esac\nexec {} \"$@\"\n", root.display(), real.display(), m = marker.display()));
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let _guard = testkit::env(&[("PATH", Some(&path)), ("GIT_TRACE2_EVENT", None)]);
+    let held = || hel::sweep::scan_repo_held(&w, &root, "submitted", false, None, std::time::Duration::from_secs(600)).ok().unwrap();
+
+    for verb in ["worktree list", "show-ref"] {
+        std::fs::write(&marker, verb).unwrap();
+        let unanswered = held();
+        assert!(!unanswered.complete, "{verb}");
+        assert!(unanswered.orphans.is_empty(), "{verb}: {:?}", unanswered.orphans);
+        std::fs::remove_file(&marker).unwrap();
+    }
+    let answered = held();
+    assert!(answered.complete, "nothing moved, and the failed reads were asked again");
+    assert_eq!(answered.orphans.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["sp-gone"]);
 }

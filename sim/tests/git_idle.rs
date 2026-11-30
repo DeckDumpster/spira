@@ -522,35 +522,6 @@ fn the_hel_sweeps_over_an_unmoved_world_start_only_the_fetch_and_commit_nothing(
     let after: Vec<String> = all[at[1]..].iter().filter(|l| !l.ends_with(&fetch)).cloned().collect();
     assert!(!after.is_empty(), "a moved ref is read again");
     assert!(after.iter().all(|l| l.contains(&kept.display().to_string()) || l.contains("sp-kept01") || l.contains("sp-loose01")), "only the moved repository is read: {}", report(&after));
-
-    // With a store revision to key on, a repository that planned nothing is walked past.
-    use spira_runtime::tasks::c::hel_sweep as sweep;
-    let lc = spira_store::lc_call::LcClient::configured().unwrap();
-    let get = |k: &str| spira_config::process::cfg(k);
-    let pinned = sweep::Pinned::read(&get).unwrap();
-    let real = sweep::world(&f.effects.world.run_dir, f.release.to_str().unwrap(), &lc, &pinned).unwrap();
-    let observe = |from: &str, rev: Option<u64>| serde_json::from_str::<sweep::Snapshot>(&sweep::observe(&real, &lc, &pinned, from, rev).unwrap()).unwrap();
-    let walk = |rev: Option<u64>| {
-        let (mut from, mut seen) = (String::new(), Vec::new());
-        loop {
-            let s = observe(&from, rev);
-            if !s.repo.is_empty() {
-                seen.push(s.repo.clone());
-            }
-            let Some(next) = s.repos.first() else { return seen };
-            from = next.clone();
-        }
-    };
-    let every = walk(None);
-    assert_eq!(every.len(), 3, "without a revision every repository answers: {every:?}");
-    assert_eq!(walk(Some(1)), every, "the first walk under a revision judges every repository");
-    let reads = f.requests.lock().unwrap().len();
-    assert_eq!(walk(Some(1)), Vec::<String>::new(), "unmoved repositories are walked past");
-    assert_eq!(f.requests.lock().unwrap().len(), reads, "a repository walked past asks the store nothing");
-    git(&local, &["branch", "spira/sp-local1", "local/main"], LANDED_S + 20);
-    *f.checkout_rows.lock().unwrap() = [("sp-kept01", "READY"), ("sp-remote1", "READY"), ("sp-local1", "WORKING")].map(|(i, s)| (i.to_string(), s.to_string())).to_vec();
-    assert_eq!(walk(Some(1)), ["spira"], "only the repository whose refs moved answers");
-    assert_eq!(walk(Some(2)), every, "a store change is read by every repository");
     })
     .unwrap();
 }

@@ -353,6 +353,27 @@ fn a_pass_over_three_repositories_writes_its_pass_row_when_it_opens_and_when_it_
     assert_eq!(commits_of(&r, "pass"), 2);
 }
 
+/// An observe that walked half its slice names no repository, only those still to walk.
+#[test_id(tutiggo)]
+#[test]
+fn an_observe_that_yielded_part_way_is_followed_on_both_before_and_during_a_pass() {
+    let yielded = |after: &str| Snapshot { unread: true, repos: vec![after.to_string()], ..Snapshot::default() };
+    let kept = send_failed();
+    let (c, acts) = pass(&kept, yielded("two"));
+    assert_eq!(acts.iter().map(|a| (a.name.as_str(), a.input.as_str())).collect::<Vec<_>>(), [(task::OBSERVE, "two")]);
+    assert_eq!((c.pass.clone(), &c.refused), (None, &kept.refused));
+
+    let (c, _) = pass(&Carry::default(), Snapshot { repos: vec!["two".into()], ..same() });
+    let (c, acts) = step(&c, Input::Ran(leg_ran(1)));
+    assert!(acts.iter().any(|a| a.name == task::OBSERVE && a.input == "two"), "{acts:?}");
+    let (c, acts) = step(&c, Input::Observed(yielded("three")));
+    assert_eq!(acts.iter().map(|a| (a.name.as_str(), a.input.as_str())).collect::<Vec<_>>(), [(task::OBSERVE, "three")]);
+    assert!(c.pass.is_some() && c.refused.contains_key("spira:spira/sp-a"), "{c:?}");
+    let (c, acts) = step(&c, Input::Observed(Snapshot { unread: true, ..Snapshot::default() }));
+    assert!(acts.is_empty(), "{acts:?}");
+    assert_eq!((c.phase, c.pass), (Phase::Idle, None), "nothing left closes the pass");
+}
+
 fn real_in(run: &std::path::Path) -> hel::real::Real {
     hel::real::Real::minimal(run.to_path_buf(), run.to_path_buf(), None)
 }

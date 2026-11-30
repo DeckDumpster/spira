@@ -2319,6 +2319,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "state-store",
+ "store-view",
  "testkit",
  "toml",
 ]

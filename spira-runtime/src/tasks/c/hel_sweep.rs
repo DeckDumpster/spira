@@ -90,9 +90,10 @@
 //! what a restart keeps ([`persisted`]) changed; the walk through the repositories and the tally
 //! are noted in memory.
 //!
-//! One observe walks past, in the same run, every repository whose [`skip_key`] is the one under
-//! which it last planned nothing: no ref, worktree registration, store row, holder, registry
-//! entry or resume cursor moved. A repository with `spira/*` branches and a remote is fetched
+//! A repository's snapshot is held under its [`skip_key`]: while no ref, worktree registration,
+//! store row, holder, registry entry or resume cursor moves, the observe answers it with no git,
+//! store or forge read. One that plans nothing is walked past in the same run; one whose acts
+//! `refused` holds back is answered. A read git, the store or the forge did not answer is not held. A repository with `spira/*` branches and a remote is fetched
 //! first and the key taken after. Without a store revision to key on, nothing is skipped; the
 //! repository-wide git reads are held all the same ([`hel::sweep::scan_repo_held`]).
 //!
@@ -791,12 +792,16 @@ fn skip_key(real: &hel::real::Real, r: &hel::ports::Repo, root: &std::path::Path
     Some(format!("{git}|{}|{holders}|{r:?}|{base:?}|{label}|{:?}", store_rev?, real.resume_after(&r.name)))
 }
 
-const IDLE_QUESTION: &str = "hel.sweep planned nothing";
+const SNAPSHOT_QUESTION: &str = "hel.sweep snapshot";
+
+fn plans_nothing(label: &str, snap: &Snapshot) -> Result<bool, String> {
+    Ok(plan_labelled(label, snap, &BTreeMap::new(), &mut BTreeMap::new())?.0.is_empty())
+}
 
 /// The runner of [`OBSERVE`]: the reads of one repository (`hel::sweep::scan_repo_held`, git and
 /// the fetch in-process through hel; the store over the socket), starting at `repo`, the first
 /// registered one when it is empty, and the names of the repositories after the one answered.
-/// Repositories unmoved since they planned nothing are walked past; when every one left is, or the
+/// Repositories unmoved since a snapshot that plans nothing are walked past; when every one left is, or the
 /// walk has used half its slice, the answer is a snapshot naming no repository. `store_rev` is the
 /// revision the store's rows last changed at, `None` when it cannot be told.
 pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: &Pinned, repo: &str, store_rev: Option<u64>) -> Result<String, String> {
@@ -838,8 +843,9 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
     }
     // Taken before the reads, so a change that lands during them is read again.
     let key = skip_key(real, r, root, base.as_ref(), &p.submitted_label, store_rev);
-    if key.as_ref().is_some_and(|k| spira_config::git_refs::held::<()>(root, IDLE_QUESTION, k, || Err(String::new())).is_ok()) {
-        return Ok(None);
+    // A miss reads nothing here and holds nothing.
+    if let Some(held) = key.as_ref().and_then(|k| spira_config::git_refs::held::<Snapshot>(root, SNAPSHOT_QUESTION, k, || Err(String::new())).ok()) {
+        return Ok(if plans_nothing(&p.submitted_label, &held)? { None } else { Some(held) });
     }
     let cursor = real.resume_after(&r.name);
     let hel::sweep::Scan { base, branches, orphans, cut, complete } = match hel::sweep::scan_repo_held(real, root, &p.submitted_label, tips.is_none(), cursor.as_deref(), OBSERVE_SLICE) {
@@ -884,10 +890,10 @@ fn observe_repo(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, p: 
     if cursor.is_some() && !cut {
         clear_cursor_when_idle(real, &p.submitted_label, &snap)?;
     }
-    // Only a whole, answered read of the whole repository can say there is nothing to do.
-    if complete && !cut && cursor.is_none() && !snap.inputs_unread && plan_labelled(&p.submitted_label, &snap, &BTreeMap::new(), &mut BTreeMap::new())?.0.is_empty() {
+    // Only a whole read of the whole repository, with every question answered, is held.
+    if complete && !real.unanswered() && !cut && cursor.is_none() && !snap.inputs_unread {
         if let Some(k) = &key {
-            let _ = spira_config::git_refs::held(root, IDLE_QUESTION, k, || Ok(()));
+            let _ = spira_config::git_refs::held(root, SNAPSHOT_QUESTION, k, || Ok(snap.clone()));
         }
     }
     Ok(Some(snap))
