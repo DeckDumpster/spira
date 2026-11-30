@@ -177,3 +177,25 @@ fn each_container_gets_a_gomaxprocs_of_its_units_cpu_quota_rounded_up_before_the
         assert!(run[..img].windows(2).any(|w| w == set[0]), "{part}: after the image: {run:?}");
     }
 }
+
+#[test_id(ttsm7kj)]
+#[test]
+fn grafana_is_told_not_to_check_for_plugin_updates() {
+    let run = podman_run_with(&["grafana".to_string()], None).expect("podman run");
+    let img = run.iter().position(|a| a.starts_with("docker.io/grafana/grafana:")).unwrap_or_else(|| panic!("grafana image missing: {run:?}"));
+    let want = ["-e", "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false"];
+    assert!(run[..img].windows(2).any(|w| w == want), "{run:?}");
+}
+
+#[test_id(t0ng3tl)]
+#[test]
+fn every_shipped_gate_recompile_alert_group_is_evaluated_every_five_minutes() {
+    let path = root().join("spira/metrics/grafana/provisioning/alerting/gate-recompile.yaml");
+    let text = fs::read_to_string(path).unwrap();
+    let groups: Vec<&str> = text.split("\n  - ").skip(1).collect();
+    assert!(!groups.is_empty(), "no alert group found: {text}");
+    for group in groups {
+        let intervals: Vec<&str> = group.lines().filter_map(|l| l.strip_prefix("    interval:")).map(str::trim).collect();
+        assert_eq!(intervals, ["5m"], "{group}");
+    }
+}
