@@ -26,6 +26,7 @@ pub mod parse;
 pub mod publish;
 pub mod stopped;
 pub mod section;
+pub mod spawn_tally;
 pub mod ports;
 pub mod real;
 pub mod target;

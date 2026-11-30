@@ -70,10 +70,10 @@ pub trait Runnable {
 
 impl Runnable for Command {
     fn output(&mut self) -> io::Result<Output> {
-        Command::output(self.counted())
+        self.counted().output()
     }
     fn status(&mut self) -> io::Result<ExitStatus> {
-        Command::status(self.counted())
+        self.counted().status()
     }
 }
 
@@ -221,6 +221,7 @@ impl Bounded {
         }
         self.cmd.process_group(0);
         ports::count_start(self.cmd.get_program());
+        #[allow(clippy::disallowed_methods, reason = "bounded counts the start itself, above")]
         let mut child = self.cmd.spawn()?;
         let expired = Arc::new(AtomicBool::new(false));
         if let Some(limit) = deadline {

@@ -62,6 +62,7 @@ impl Deref for TempDir {
 
 /// Runs `git -C dir args` with a fixed identity; panics on failure. Returns trimmed stdout.
 pub fn git(dir: &Path, args: &[&str]) -> String {
+    #[allow(clippy::disallowed_methods, reason = "test scaffolding: no scheduler task starts it")]
     let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().expect("spawn git");
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8_lossy(&o.stdout).trim().to_string()
@@ -179,6 +180,7 @@ impl ChildGuard {
     pub fn spawn(cmd: &mut Command) -> ChildGuard {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        #[allow(clippy::disallowed_methods, reason = "test scaffolding: no scheduler task starts it")]
         let child = cmd.spawn().unwrap_or_else(|e| panic!("spawn {cmd:?}: {e}"));
         ChildGuard(child)
     }
@@ -228,6 +230,7 @@ pub fn write_exe(path: impl AsRef<Path>, body: &str) {
     // left the inner `cat` a bare word still resolved through that same mutated PATH, so the
     // race it was meant to remove kept firing, just one level deeper ("sh: 1: cat: not found",
     // sp-tuupa).
+    #[allow(clippy::disallowed_methods, reason = "test scaffolding: no scheduler task starts it")]
     let mut c = Command::new(system_paths::BIN_SH)
         .arg("-c")
         .arg(format!("{}/cat > \"$1\"", system_paths::BIN))
