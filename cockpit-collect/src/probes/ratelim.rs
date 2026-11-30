@@ -1,6 +1,8 @@
 //! `ratelim_keys` — the account's two rate-limit windows, read from the newest
 //! `rate_limit_event` across live dwarf traces, plus an ETA extrapolated from the collector's
-//! own history CSV. Ported from the `python3 /dev/fd/3` heredoc in `spira/cockpit.sh`
+//! own history CSV: the 5-hour one over the last hour, the 7-day one over the last 24 h or
+//! since that window last reset, if later. The history is held in memory and each pass reads
+//! only the bytes appended since the one before. Ported from the `python3 /dev/fd/3` heredoc in `spira/cockpit.sh`
 //! (DESIGN.md "Design" — native `serde_json` in place of the embedded interpreter).
 
 use super::{push, Kv};
@@ -8,6 +10,10 @@ use crate::io;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 const TAIL: u64 = 131072;
 const KEYS: &[&str] = &[
@@ -42,6 +48,138 @@ fn tail_file(path: &Path, max: u64) -> Option<String> {
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+const HOUR: i64 = 3600;
+const DAY: i64 = 86_400;
+/// Readings are whole percents; half a point keeps float error from hiding a step.
+const HALF_POINT: f64 = 0.005;
+
+/// `(ts, ratelim_5h, ratelim_7d)`.
+type Reading = (i64, Option<f64>, Option<f64>);
+
+struct Columns {
+    width: usize,
+    ts: usize,
+    five: Option<usize>,
+    seven: Option<usize>,
+}
+
+impl Columns {
+    fn parse(header: &str) -> Option<Self> {
+        let names: Vec<&str> = header.split(',').collect();
+        let at = |name: &str| names.iter().position(|c| *c == name);
+        Some(Columns { width: names.len(), ts: at("ts")?, five: at("ratelim_5h"), seven: at("ratelim_7d") })
+    }
+
+    fn reading(&self, line: &str) -> Option<Reading> {
+        let parts: Vec<&str> = line.split(',').collect();
+        // Two rows torn into one would otherwise yield a value that looks like a reset.
+        if parts.len() != self.width {
+            return None;
+        }
+        let value = |col: Option<usize>| col.and_then(|i| parts[i].parse::<f64>().ok());
+        Some((parts[self.ts].parse().ok()?, value(self.five), value(self.seven)))
+    }
+}
+
+#[derive(Default)]
+struct History {
+    file: (u64, u64),
+    offset: u64,
+    columns: Option<Columns>,
+    rows: VecDeque<Reading>,
+}
+
+impl History {
+    /// Takes in the whole lines appended since the last call; a replaced or shortened file is
+    /// read again from its start.
+    fn refresh(&mut self, path: &Path) -> std::io::Result<()> {
+        let mut f = std::fs::File::open(path)?;
+        let meta = f.metadata()?;
+        let file = (meta.dev(), meta.ino());
+        if file != self.file || meta.len() < self.offset {
+            *self = History { file, ..History::default() };
+        }
+        f.seek(SeekFrom::Start(self.offset))?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        let Some(end) = buf.iter().rposition(|b| *b == b'\n') else { return Ok(()) };
+        let text = String::from_utf8_lossy(&buf[..end]);
+        let mut lines = text.lines();
+        if self.offset == 0 {
+            self.columns = lines.next().and_then(Columns::parse);
+        }
+        if let Some(columns) = &self.columns {
+            self.rows.extend(lines.filter_map(|l| columns.reading(l)));
+        }
+        self.offset += end as u64 + 1;
+        Ok(())
+    }
+
+    fn drop_before(&mut self, cutoff: i64) {
+        while self.rows.front().is_some_and(|r| r.0 < cutoff) {
+            self.rows.pop_front();
+        }
+    }
+}
+
+/// Runs `read` over the last day of `path`'s readings; none if it cannot be read.
+fn with_history<T>(path: &Path, now: i64, read: impl FnOnce(&VecDeque<Reading>) -> T) -> T {
+    static HELD: OnceLock<Mutex<HashMap<PathBuf, History>>> = OnceLock::new();
+    let mut held = HELD.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    let history = held.entry(path.to_path_buf()).or_default();
+    if history.refresh(path).is_err() {
+        *history = History::default();
+    }
+    history.drop_before(now - DAY);
+    read(&history.rows)
+}
+
+/// One window's `(ts, value)` readings at or after `from`, oldest first.
+fn since(rows: &VecDeque<Reading>, from: i64, value: impl Fn(&Reading) -> Option<f64>) -> Vec<(i64, f64)> {
+    let mut out: Vec<(i64, f64)> = rows.iter().filter(|r| r.0 >= from).filter_map(|r| Some((r.0, value(r)?))).collect();
+    out.sort_by_key(|r| r.0);
+    out
+}
+
+/// Seconds until `util` reaches 1.0 at the slope from the first reading to the last: `?` for
+/// under ten minutes or a move under `min_move`, `-` if the window resets first.
+fn extrapolate(readings: &[(i64, f64)], min_move: f64, util: f64, reset: Option<i64>, now: i64) -> String {
+    let (Some(first), Some(last)) = (readings.first(), readings.last()) else { return "?".to_string() };
+    let span = last.0 - first.0;
+    let mv = last.1 - first.1;
+    if span < 600 || mv < min_move {
+        return "?".to_string();
+    }
+    let eta_secs = ((1.0 - util) / (mv / span as f64)) as i64;
+    if reset.is_some_and(|r| (r - now).max(0) < eta_secs) {
+        return "-".to_string();
+    }
+    eta_secs.to_string()
+}
+
+/// The 5-hour estimate: the last hour, and a move of two points.
+fn eta_5h(rows: &VecDeque<Reading>, util: Option<f64>, reset: Option<i64>, now: i64) -> String {
+    match util {
+        None => "?".to_string(),
+        Some(u) if u >= 1.0 => "0".to_string(),
+        Some(u) => extrapolate(&since(rows, now - HOUR, |r| r.1), 0.02 - HALF_POINT, u, reset, now),
+    }
+}
+
+/// The 7-day estimate: the last 24 h, or from the latest reading lower than the one before it
+/// (the window reset), so a reset is never read as negative burn. Any one-point step counts.
+fn eta_7d(rows: &VecDeque<Reading>, util: Option<f64>, reset: Option<i64>, now: i64) -> String {
+    match util {
+        None => "?".to_string(),
+        Some(u) if u >= 1.0 => "0".to_string(),
+        Some(u) => {
+            let day = since(rows, now - DAY, |r| r.2);
+            let start = day.windows(2).rposition(|w| w[1].1 < w[0].1).map_or(0, |i| i + 1);
+            extrapolate(&day[start..], HALF_POINT, u, reset, now)
+        }
+    }
 }
 
 pub fn ratelim_keys() -> Kv {
@@ -105,59 +243,9 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
 
     let mins_to = |epoch: Option<i64>| epoch.map(|e| ((e - now) / 60).max(0).to_string()).unwrap_or_else(|| "?".to_string());
 
-    let hist = run.join("cockpit-history.csv");
-    let eta_from_history = |col_name: &str, util: Option<f64>, reset: Option<i64>| -> String {
-        let Some(util) = util else { return "?".to_string() };
-        if util >= 1.0 {
-            return "0".to_string();
-        }
-        let Ok(content) = std::fs::read_to_string(&hist) else { return "?".to_string() };
-        let mut lines = content.lines();
-        let Some(header) = lines.next() else { return "?".to_string() };
-        let cols: Vec<&str> = header.split(',').collect();
-        let Some(col_idx) = cols.iter().position(|c| *c == col_name) else { return "?".to_string() };
-        let hour_ago = now - 3600;
-        let mut rows: Vec<(i64, f64)> = Vec::new();
-        for line in lines {
-            let parts: Vec<&str> = line.split(',').collect();
-            if parts.len() <= col_idx {
-                continue;
-            }
-            let Ok(ts) = parts[0].parse::<i64>() else { continue };
-            let val_s = parts[col_idx];
-            if val_s == "?" || val_s == "-" || val_s.is_empty() {
-                continue;
-            }
-            let Ok(val) = val_s.parse::<f64>() else { continue };
-            if ts >= hour_ago {
-                rows.push((ts, val));
-            }
-        }
-        if rows.len() < 2 {
-            return "?".to_string();
-        }
-        rows.sort_by_key(|r| r.0);
-        let span = rows[rows.len() - 1].0 - rows[0].0;
-        let mv = rows[rows.len() - 1].1 - rows[0].1;
-        if span < 600 || mv < 0.02 {
-            return "?".to_string();
-        }
-        let slope = mv / span as f64;
-        if slope <= 0.0 {
-            return "?".to_string();
-        }
-        let eta_secs = ((1.0 - util) / slope) as i64;
-        if let Some(reset_epoch) = reset {
-            let secs_to_reset = (reset_epoch - now).max(0);
-            if secs_to_reset < eta_secs {
-                return "-".to_string();
-            }
-        }
-        eta_secs.to_string()
-    };
-
-    let eta_5h = eta_from_history("ratelim_5h", w5.util, w5.reset);
-    let eta_7d = eta_from_history("ratelim_7d", w7.util, w7.reset);
+    let (eta_5h, eta_7d) = with_history(&run.join("cockpit-history.csv"), now, |rows| {
+        (eta_5h(rows, w5.util, w5.reset, now), eta_7d(rows, w7.util, w7.reset, now))
+    });
 
     let fmt_util = |u: Option<f64>| u.map(|v| format!("{v:.3}")).unwrap_or_else(|| "?".to_string());
     let fmt_pct = |u: Option<f64>| u.map(|v| (v * 100.0).round().to_string()).unwrap_or_else(|| "?".to_string());
@@ -207,6 +295,191 @@ mod tests {
         for key in ["SP_RATELIM_5H", "SP_RATELIM_7D", "SP_RATELIM_5H_PCT"] {
             assert_eq!(get(&k, key), "?", "{key}");
         }
+    }
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+    const HEADER: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ctx_now,ratelim_5h,ratelim_7d\n";
+
+    fn row(ts: i64, five: &str, seven: &str) -> String {
+        format!("{ts},1,1,1,1,1,?,{five},{seven}\n")
+    }
+
+    /// Rows at 5 s spacing over `from..to`.
+    fn series(from: i64, to: i64, five: &str, seven: &str) -> String {
+        (from..to).step_by(5).map(|ts| row(ts, five, seven)).collect()
+    }
+
+    fn trace(run: &Path, five: (f64, i64), seven: (f64, i64)) {
+        let line = serde_json::json!({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+            "five_hour": {"utilization": five.0, "resetsAt": five.1},
+            "seven_day": {"utilization": seven.0, "resetsAt": seven.1},
+        }}});
+        std::fs::write(run.join("a.log"), format!("{line}\n")).unwrap();
+    }
+
+    fn history(run: &Path, body: &str) {
+        std::fs::write(run.join("cockpit-history.csv"), format!("{HEADER}{body}")).unwrap();
+    }
+
+    fn append(run: &Path, text: &str) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(run.join("cockpit-history.csv")).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn eta_7d_at(run: &Path, now: i64) -> String {
+        get(&ratelim_in(run, now), "SP_RATELIM_7D_ETA").to_string()
+    }
+
+    fn assert_eta(got: &str, util: f64, moved: f64, span: i64) {
+        let want = (1.0 - util) / (moved / span as f64);
+        let secs: i64 = got.parse().unwrap_or_else(|_| panic!("ETA {got:?}, want about {want:.0}"));
+        assert!(secs > 0 && (secs as f64 - want).abs() <= 1.0, "ETA {secs}, want about {want:.0}");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(t7gpwth)]
+    #[test]
+    fn weekly_eta_has_a_value_after_one_whole_point_step_in_six_hours() {
+        let tmp = testkit::TempDir::new("ratelim-onestep");
+        let run = tmp.path();
+        let start = NOW - 6 * 3600;
+        history(run, &(series(start, NOW - 3 * 3600, "?", "0.150") + &series(NOW - 3 * 3600, NOW, "?", "0.160")));
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 30 * DAY));
+        assert_eta(&eta_7d_at(run, NOW), 0.16, 0.01, NOW - 5 - start);
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 6 * DAY));
+        assert_eq!(eta_7d_at(run, NOW), "-", "a window that resets first is never filled");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(thworg1)]
+    #[test]
+    fn weekly_eta_counts_two_points_taken_two_hours_apart() {
+        let tmp = testkit::TempDir::new("ratelim-twopoints");
+        let run = tmp.path();
+        let start = NOW - 7200;
+        history(
+            run,
+            &(series(start, NOW - 4800, "?", "0.130") + &series(NOW - 4800, NOW - 2400, "?", "0.140") + &series(NOW - 2400, NOW, "?", "0.150")),
+        );
+        trace(run, (0.1, NOW + 3600), (0.15, NOW + 6 * DAY));
+        assert_eta(&eta_7d_at(run, NOW), 0.15, 0.02, NOW - 5 - start);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(ttmeqii)]
+    #[test]
+    fn weekly_eta_starts_at_the_last_reset_instead_of_reading_negative_burn() {
+        let tmp = testkit::TempDir::new("ratelim-reset");
+        let run = tmp.path();
+        let reset_at = NOW - 4 * 3600;
+        history(
+            run,
+            &(series(NOW - 14 * 3600, reset_at, "?", "0.400") + &series(reset_at, NOW - 2 * 3600, "?", "0.020") + &series(NOW - 2 * 3600, NOW, "?", "0.030")),
+        );
+        trace(run, (0.1, NOW + 3600), (0.03, NOW + 30 * DAY));
+        assert_eta(&eta_7d_at(run, NOW), 0.03, 0.01, NOW - 5 - reset_at);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tihf9r7)]
+    #[test]
+    fn history_is_read_once_then_by_appended_whole_lines_and_again_after_a_cut() {
+        let tmp = testkit::TempDir::new("ratelim-incremental");
+        let run = tmp.path();
+        let start = NOW - 6 * 3600;
+        let first = series(start, NOW - 3 * 3600, "?", "0.150") + &series(NOW - 3 * 3600, NOW, "?", "0.160");
+        history(run, &first);
+        trace(run, (0.1, NOW + DAY), (0.17, NOW + 90 * DAY));
+        eta_7d_at(run, NOW);
+
+        // Same length, same inode: bytes already read must not be read again.
+        let hist = run.join("cockpit-history.csv");
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().write(true).open(&hist).unwrap();
+            f.write_all(format!("{HEADER}{}", first.replace("0.150", "0.100")).as_bytes()).unwrap();
+        }
+        let later = NOW + 2 * 3600;
+        append(run, &(series(NOW, NOW + 1800, "?", "0.160") + &series(NOW + 1800, later, "?", "0.170")));
+        let half = row(later, "?", "0.180");
+        append(run, &half[..half.len() - 3]);
+        assert_eta(&eta_7d_at(run, later), 0.17, 0.02, later - 5 - start);
+
+        append(run, &half[half.len() - 3..]);
+        assert_eta(&eta_7d_at(run, later), 0.17, 0.03, later - start);
+
+        let cut = NOW + 3600;
+        history(run, &(series(cut, cut + 1800, "?", "0.160") + &series(cut + 1800, later, "?", "0.170")));
+        assert_eta(&eta_7d_at(run, later), 0.17, 0.01, later - 5 - cut);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tlnj2m2)]
+    #[test]
+    fn a_replaced_history_file_is_read_from_its_start() {
+        let tmp = testkit::TempDir::new("ratelim-replaced");
+        let run = tmp.path();
+        history(run, &(series(NOW - 3600, NOW - 1800, "?", "0.150") + &series(NOW - 1800, NOW, "?", "0.160")));
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 90 * DAY));
+        eta_7d_at(run, NOW);
+        let hist = run.join("cockpit-history.csv");
+        std::fs::rename(&hist, run.join("cockpit-history.csv.1")).unwrap();
+        history(run, &series(NOW - 7200, NOW, "?", "0.160"));
+        assert_eq!(eta_7d_at(run, NOW), "?");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tlbpfr8)]
+    #[test]
+    fn a_torn_row_is_skipped_rather_than_read_as_a_reset() {
+        let tmp = testkit::TempDir::new("ratelim-torn");
+        let run = tmp.path();
+        let start = NOW - 7200;
+        let torn = row(NOW - 1800, "?", "0.160").trim_end().to_string() + &row(NOW - 1795, "?", "0.160");
+        history(run, &(series(start, NOW - 3600, "?", "0.150") + &series(NOW - 3600, NOW - 1800, "?", "0.160") + &torn + &series(NOW - 1790, NOW, "?", "0.160")));
+        trace(run, (0.1, NOW + 3600), (0.16, NOW + 90 * DAY));
+        assert_eta(&eta_7d_at(run, NOW), 0.16, 0.01, NOW - 5 - start);
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tmig31l)]
+    #[test]
+    fn weekly_eta_is_unknown_without_a_step_dash_past_the_reset_and_zero_when_full() {
+        let flat = testkit::TempDir::new("ratelim-flat");
+        history(flat.path(), &series(NOW - DAY, NOW, "?", "0.160"));
+        trace(flat.path(), (0.1, NOW + 3600), (0.16, NOW + 6 * DAY));
+        assert_eq!(eta_7d_at(flat.path(), NOW), "?", "flat");
+
+        let none = testkit::TempDir::new("ratelim-nohistory");
+        trace(none.path(), (0.1, NOW + 3600), (0.16, NOW + 6 * DAY));
+        assert_eq!(eta_7d_at(none.path(), NOW), "?", "no history file");
+
+        let step = testkit::TempDir::new("ratelim-dash");
+        history(step.path(), &(series(NOW - 1800, NOW - 900, "?", "0.150") + &series(NOW - 900, NOW, "?", "0.160")));
+        trace(step.path(), (0.1, NOW + 3600), (0.16, NOW + 600));
+        assert_eq!(eta_7d_at(step.path(), NOW), "-", "resets first");
+        trace(step.path(), (0.1, NOW + 3600), (1.0, NOW + 6 * DAY));
+        assert_eq!(eta_7d_at(step.path(), NOW), "0", "full");
+    }
+
+    // covers: UC-cockpit-observability-16
+    #[test_id(tqfvk8y)]
+    #[test]
+    fn five_hour_eta_keeps_its_one_hour_rule_and_sees_a_two_point_move() {
+        let eta_5h = |name: &str, body: String| {
+            let tmp = testkit::TempDir::new(name);
+            history(tmp.path(), &body);
+            trace(tmp.path(), (0.15, NOW + 30 * DAY), (0.16, NOW + 6 * DAY));
+            get(&ratelim_in(tmp.path(), NOW), "SP_RATELIM_5H_ETA").to_string()
+        };
+        let within = series(NOW - 3600, NOW - 1800, "0.130", "?") + &series(NOW - 1800, NOW, "0.150", "?");
+        assert_eta(&eta_5h("ratelim-5h-within", within), 0.15, 0.02, 3595);
+        let over = series(NOW - 5400, NOW - 3900, "0.130", "?")
+            + &series(NOW - 3900, NOW - 1800, "0.140", "?")
+            + &series(NOW - 1800, NOW, "0.150", "?");
+        assert_eq!(eta_5h("ratelim-5h-over", over), "?");
     }
 
     #[test_id(t4pqp0k)]
