@@ -29,7 +29,7 @@
 //! | `stills` | `$SPIRA_RUN/dwarf/<bead>.still` of each builder whose lease is live |
 //! | `broker` | one connect (`heimdall::broker::check`) |
 //!
-//! The write probe (`heimdall::alerts::maintain_probe`) writes `heimdall-write-probe` False on every pass whose list answered. It stays part of observe.
+//! The observe writes nothing to the store: whether it takes writes is known from the writes an effect needs.
 //!
 //! ## Decide
 //!
@@ -68,7 +68,7 @@
 //!
 //! A tick where nothing is firing and every counter is unchanged emits no store write.
 //!
-//! The write probe writes on every pass, by design, so the probe stays an unjournaled Probe. The pass's liveness is `scheduler status` (S13); no per-pass file is written.
+//! The pass's liveness is `scheduler status` (S13); no per-pass file is written.
 //!
 //! ## Settings
 //!
@@ -76,7 +76,7 @@
 //!
 //! ## Reverse
 //!
-//! Release rollback restores the unit. With the task in `Observe` mode, raise and clear are shadowed. The probe keeps running because it is observe. Conditions that are already raised stay raised until the task acts again.
+//! Release rollback restores the unit. With the task in `Observe` mode, raise and clear are shadowed. The observe probe keeps running. Conditions that are already raised stay raised until the task acts again.
 //!
 
 use std::collections::BTreeMap;
@@ -480,9 +480,9 @@ fn mirror(wiki: &str, now_ms: u64) -> (Option<u64>, bool) {
 }
 
 /// The observe probe: the sentinel task from `scheduler status` on `control`, the beads
-/// mirror's mtime under `wiki`, the store's heimdall conditions (and the write probe, which
-/// stays part of observe), the run dir's halt and drain stamps and its strands file. A store that answers removes a fallback
-/// file left by an outage. Restart counts wait on `NRestarts` in `UnitFacts` and are empty.
+/// mirror's mtime under `wiki`, the store's heimdall conditions, the run dir's halt and drain
+/// stamps and its strands file. It writes nothing to the store. A store that answers removes a
+/// fallback file left by an outage. Restart counts wait on `NRestarts` in `UnitFacts` and are empty.
 pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, wiki: &str, control: &str, broker: &heimdall::broker::Bus, now_ms: u64) -> Result<String, String> {
     use heimdall::conditions::{Conditions, Failure, LcConditions};
     let status: Option<serde_json::Value> = runtime::socket::lc_call(std::path::Path::new(control), &["scheduler", "status"]).ok().and_then(|t| serde_json::from_str(&t).ok());
@@ -500,7 +500,6 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, w
         Err(Failure::Other) => (false, false, vec![], BTreeMap::new()),
     };
     if db_reachable {
-        heimdall::alerts::maintain_probe(&ops);
         heimdall::fallback::remove(&run_dir.join("heimdall.alerts.json"));
     }
     let (strands, strands_unread) = match std::fs::read_to_string(run_dir.join("strands.json")) {

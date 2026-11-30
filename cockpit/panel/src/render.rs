@@ -764,10 +764,9 @@ pub fn frame(f: &Frame) -> Vec<String> {
         // is what this view holds.
         // AND AN EMPTY ALERTS TAB IS A CLAIM, so it says what it checked. "No alerts" and
         // "the reader could not see the database" are the same pixels otherwise, and the
-        // wrong one reads as all-clear (law-absence-needs-a-positive-control). `store::alerts`
-        // refuses to return an empty list at all unless it read beads — so reaching this line
-        // means the read is PROVED, and the wording is allowed to assert it. A reader that is
-        // actually broken lands in the error frame above, in red, naming what it could not do.
+        // wrong one reads as all-clear (law-absence-needs-a-positive-control). An unanswered
+        // condition read is an error, so the wording may assert the read; a broken reader
+        // lands in the error frame above, in red.
         let msg = match (f.view, f.dismissed) {
             (View::Decisions, _) => "nothing waiting on you",
             (View::Insights, true) => "nothing dismissed yet",
@@ -2021,8 +2020,8 @@ three")]);
 
     /// AN EMPTY ALERTS TAB IS A CLAIM AND SAYS WHAT IT CHECKED. "No alerts" and "the reader
     /// could not see the database" are the same pixels otherwise, and the wrong one reads as
-    /// all-clear (law-absence-needs-a-positive-control). The refusal is in `store::alerts`;
-    /// this is the half of it a reader actually sees.
+    /// all-clear (law-absence-needs-a-positive-control). The refusal is in `store`; this is
+    /// the half of it a reader actually sees.
     #[test_id(thnftzr)]
     #[test]
     fn an_empty_alerts_tab_is_distinguishable_from_a_broken_reader() {

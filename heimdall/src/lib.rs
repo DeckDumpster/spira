@@ -16,6 +16,3 @@ pub mod state;
 pub mod streak;
 pub mod util;
 
-#[cfg(test)]
-pub(crate) mod testing;
-

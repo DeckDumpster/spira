@@ -1,9 +1,7 @@
-//! Raising, re-raising and clearing one alert, and the write probe, against the `Conditions`
-//! port so the whole thing is testable with an in-memory fake. An alert is the control-plane
-//! condition `conditions/heimdall/<key>`, never a bd item.
+//! Raising, re-raising and clearing one alert against the `Conditions` port. An alert is the
+//! control-plane condition `conditions/heimdall/<key>`, never a bd item.
 
-use crate::conditions::{Conditions, Failure, ALERT, PROBE, PROBE_KEY};
-use crate::util;
+use crate::conditions::{Conditions, Failure, ALERT};
 
 /// The description, REGENERATED WHOLE on every write, never patched
 /// (law-regenerate-derived-summaries): a patched alert body accumulates the readings that
@@ -37,46 +35,13 @@ pub fn alert_write(ops: &dyn Conditions, key: &str, title: &str, body: &str) -> 
     Ok(key.to_string())
 }
 
-// ---- the write probe --------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbeOutcome {
-    pub id: Option<String>,
-    /// `None` when unattempted (the store unreachable, so the probe never ran at all).
-    pub write_ok: Option<bool>,
-    pub saturated: bool,
-}
-
-/// Exercises the write path on every pass: one fixed condition, written False with the time,
-/// so it never reads as firing and there is nothing to duplicate. A timeout is contention,
-/// not unavailability.
-pub fn maintain_probe(ops: &dyn Conditions) -> ProbeOutcome {
-    match ops.set(PROBE_KEY, PROBE, "Probe", &util::now_epoch().to_string(), false) {
-        Ok(()) => ProbeOutcome { id: Some(PROBE_KEY.into()), write_ok: Some(true), saturated: false },
-        Err(f) => ProbeOutcome { id: None, write_ok: Some(false), saturated: f == Failure::Saturated },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Fake, Mode};
 
     #[test_id(timh041)]
     #[test]
     fn the_message_leads_with_the_title() {
         assert_eq!(message_of("Loop stalled\nmore", "evidence"), "Loop stalled\n\nevidence");
-    }
-
-    #[test_id(t2dwaag)]
-    #[test]
-    fn the_probe_writes_a_condition_that_never_fires_and_a_timeout_is_saturation() {
-        let ops = Fake::default();
-        assert_eq!(maintain_probe(&ops), ProbeOutcome { id: Some(PROBE_KEY.into()), write_ok: Some(true), saturated: false });
-        assert_eq!(ops.status(PROBE_KEY).as_deref(), Some("False"));
-        let busy = Fake::in_mode(Mode::WriteFails(Failure::Saturated));
-        assert_eq!(maintain_probe(&busy), ProbeOutcome { id: None, write_ok: Some(false), saturated: true });
-        let down = Fake::in_mode(Mode::WriteFails(Failure::Other));
-        assert!(!maintain_probe(&down).saturated);
     }
 }
