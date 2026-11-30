@@ -124,8 +124,8 @@ lc-latency|log|@SPIRA_RUN@/lc-latency.log
 # quiet log means every mender is inside its bounds.
 mend-watch|log|@SPIRA_RUN@/mend-watch.log
 
-# TRANSITIONS: the watch.transitions task appends one status line per period — the wait at every
-# lifecycle state — and the log is read on demand with `watchd tail transitions`. It wakes
+# TRANSITIONS: the watch.transitions task appends a status line — the wait at every lifecycle
+# state — only when what it tables changes, and the log is read on demand with `watchd tail transitions`. It wakes
 # nobody; a state over its bound reaches the Concierge on its watch topic.
 transitions|log|@SPIRA_RUN@/transitions.log
 
