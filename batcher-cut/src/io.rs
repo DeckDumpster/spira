@@ -213,7 +213,7 @@ pub fn rebase_stale(env: &Env, repo_name: &str, id: &str) -> i32 {
     // rebase-stale finds lib.sh through SPIRA_HOME and refuses without it; this pass may have
     // been given --home rather than an exported SPIRA_HOME (conf.sh sets it unexported).
     cmd.arg(id).arg(repo_name).env("SPIRA_HOME", &env.home);
-    match cmd.status().ok().and_then(|s| s.code()) {
+    match crate::gitport::status(&mut cmd).ok().and_then(|s| s.code()) {
         Some(0) => 0,
         Some(1) => 1,
         Some(2) => 2,
@@ -2264,16 +2264,14 @@ fn patch_id(repo: &Repo, base_sha: &str, tip: &str) -> Option<String> {
     if !diff.status.success() {
         return None;
     }
-    crate::gitport::refuse_under_fake("patch-id");
-    let mut child = spira_config::bounded::bounded("git")
+    let (child, fed) = crate::gitport::start_fed(spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(&repo.path)
         .args(["patch-id", "--stable"])
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
+        .stdout(std::process::Stdio::piped()), &diff.stdout)
         .ok()?;
-    std::io::Write::write_all(child.stdin.as_mut()?, &diff.stdout).ok()?;
+    fed.ok()?;
     let out = child.wait_with_output().ok()?;
     out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
@@ -3128,11 +3126,10 @@ pub fn registry_row_beads(env: &Env) -> Result<Vec<String>, String> {
 
 fn registry_row_beads_read(env: &Env, bin: &Path) -> Result<Vec<String>, String> {
     // FORK-EDGE: machine leg test-registry (list --json: the registry's rows are read only through its binary)
-    let out = spira_config::bounded::bounded(bin)
+    let out = crate::gitport::output(spira_config::bounded::bounded(bin)
         .args(["list", "--json"])
         .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null()))
         .map_err(|e| format!("{} list: {e}", bin.display()))?;
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
     if !out.status.success() {
@@ -3155,11 +3152,10 @@ pub fn clear_landed_rows(env: &Env, beads: &[String]) -> Result<Vec<String>, Str
     for b in beads {
         cmd.args(["--bead", b]);
     }
-    let out = cmd
+    let out = crate::gitport::output(cmd
         .args(["--actor", "batcher"])
         .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null()))
         .map_err(|e| format!("{} clear-landed: {e}", bin.display()))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect());
@@ -3366,13 +3362,8 @@ pub fn integration_fix(
     ]);
     c.args(["commit", "-q", "-F", "-"])
         .stdin(std::process::Stdio::piped());
-    crate::gitport::refuse_under_fake("commit -F -");
-    let mut child = c.spawn().map_err(|e| format!("git commit: {e}"))?;
-    std::io::Write::write_all(
-        &mut child.stdin.take().ok_or("git commit: no stdin")?,
-        msg.as_bytes(),
-    )
-    .map_err(|e| e.to_string())?;
+    let (mut child, fed) = crate::gitport::start_fed(&mut c, msg.as_bytes()).map_err(|e| format!("git commit: {e}"))?;
+    fed.map_err(|e| e.to_string())?;
     if !child.wait().map_err(|e| e.to_string())?.success() {
         return Err("git commit of the integration fix failed".into());
     }
@@ -3474,13 +3465,12 @@ fn forge_run(repo: &Repo, verb: &str, args: &[&str]) -> Result<forge::client::Re
         forge::client::Route::InProcess => Ok(forge::client::call(verb, &repo.path, args, None)),
         forge::client::Route::Program(script) => {
             // FORK-EDGE: fixture stand-in — a declared SPIRA_FORGE script (suites only; production holds `forge`)
-            let o = spira_config::bounded::bounded("bash")
+            let o = crate::gitport::output(spira_config::bounded::bounded("bash")
                 .arg(&script)
                 .arg(verb)
                 .arg(&repo.path)
                 .args(args)
-                .stdin(std::process::Stdio::null())
-                .output()
+                .stdin(std::process::Stdio::null()))
                 .map_err(|e| format!("forge {verb}: {e}"))?;
             Ok(forge::client::Reply {
                 code: o.status.code().unwrap_or(-1),
@@ -3538,7 +3528,6 @@ fn queue_verb(
     stdin: &str,
     vars: &[(&str, &str)],
 ) -> Result<VerbRun, String> {
-    use std::io::Write;
     // batch-job: this runs whatever its caller names, as long as that takes
     // FORK-EDGE: machine leg queue (batch open/round verbs — the batcher's writes through the queue)
     let mut cmd = Command::new(&env.queue_bin);
@@ -3551,14 +3540,12 @@ fn queue_verb(
         "queue {}",
         args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
     );
-    let mut child = cmd.spawn().map_err(|e| format!("{what}: {e}"))?;
-    if let Some(mut si) = child.stdin.take() {
-        match si.write_all(stdin.as_bytes()) {
-            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
-                return Err(format!("{what}: stdin: {e}"));
-            }
-            _ => {}
+    let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes()).map_err(|e| format!("{what}: {e}"))?;
+    match fed {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            return Err(format!("{what}: stdin: {e}"));
         }
+        _ => {}
     }
     let o = child
         .wait_with_output()
@@ -4469,14 +4456,13 @@ pub fn abandon_hold(env: &Env, repo: &Repo) -> Option<String> {
 /// stall it. The staged round's two long verbs run this way: `stage` while the open round's
 /// suites run, `stage-test` while it lands.
 pub struct BgVerb {
-    child: std::process::Child,
+    child: crate::gitport::Child,
     what: String,
     out: PathBuf,
     err: PathBuf,
 }
 
 fn round_verb_bg(env: &Env, args: &[&str], stdin: &str) -> Result<BgVerb, String> {
-    use std::io::Write;
     let what = format!("queue round {}", args.first().copied().unwrap_or(""));
     let stem = env.run.join(format!(
         "round-bg-{}-{}",
@@ -4493,11 +4479,9 @@ fn round_verb_bg(env: &Env, args: &[&str], stdin: &str) -> Result<BgVerb, String
     cmd.stdin(Stdio::piped())
         .stdout(file(&out)?)
         .stderr(file(&err)?);
-    let mut child = cmd.spawn().map_err(|e| format!("{what}: {e}"))?;
-    if let Some(mut si) = child.stdin.take() {
-        si.write_all(stdin.as_bytes())
-            .map_err(|e| format!("{what}: stdin: {e}"))?;
-    }
+    let (child, fed) = crate::gitport::start_fed(&mut cmd, stdin.as_bytes()).map_err(|e| format!("{what}: {e}"))?;
+    fed.map_err(|e| format!("{what}: stdin: {e}"))?;
+    child.answer_into(&out, &err).map_err(|e| format!("{what}: {e}"))?;
     Ok(BgVerb {
         child,
         what,
@@ -4861,11 +4845,10 @@ pub fn deny_list_snapshot(env: &Env, at: u64) -> Result<String, String> {
 pub fn deny_list_from(bin: &str, env: &Env, at: u64) -> Result<String, String> {
     // batch-job: a registry read, bounded by the registry's own busy timeout
     // FORK-EDGE: machine leg test-registry (deny-list snapshot at the cut)
-    let out = Command::new(bin)
+    let out = crate::gitport::output(Command::new(bin)
         .args(["deny-list", "--at", &at.to_string()])
         .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null()))
         .map_err(|e| format!("{bin} deny-list: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -4891,7 +4874,7 @@ pub fn tsd_append(env: &Env, family: &str, fields: &[(&str, String)]) {
     for (k, v) in fields {
         cmd.arg("--field-str").arg(format!("{k}={v}"));
     }
-    let _ = cmd.status();
+    let _ = crate::gitport::status(&mut cmd);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -5009,14 +4992,14 @@ pub struct KeptRow {
 }
 
 fn file_batcher_bead(env: &Env, repo: &Repo, tag: &str, title: &str, body: &str) -> Result<String, String> {
-    gate::flip::file_bead(&env.run.join("tmp"), &repo.name, "batcher", tag, title, body)
+    gate::flip::file_bead_via(&|c| crate::gitport::output(c), &env.run.join("tmp"), &repo.name, "batcher", tag, title, body)
 }
 
 pub use gate::flip::{parse_disabled_row, DisabledRow};
 
 /// `test-registry disable` of `test` for the registry's own hold, as the batcher.
 pub fn registry_disable(bin: &str, env: &Env, test: &str, bead: &str, reason: &str) -> Result<DisabledRow, String> {
-    gate::flip::registry_disable(bin, &env.home, test, bead, reason, "batcher")
+    gate::flip::registry_disable_via(&|c| crate::gitport::output(c), bin, &env.home, test, bead, reason, "batcher")
 }
 
 /// `registry_disable` as the closure `disable_flips_with` takes.
@@ -5073,11 +5056,10 @@ pub fn member_claims(repo: &Repo, base_sha: &str, tip: &str, rows: &[String]) ->
 pub fn registry_activate(bin: &str, env: &Env, test: &str, reason: &str) -> Result<(), String> {
     // batch-job: a registry write, bounded by the registry's own busy timeout
     // FORK-EDGE: machine leg test-registry (activate a claimed row the round landed green)
-    let out = Command::new(bin)
+    let out = crate::gitport::output(Command::new(bin)
         .args(["activate", "--test", test, "--reason", reason, "--actor", "batcher"])
         .env("SPIRA_HOME", &env.home)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::null()))
         .map_err(|e| format!("{bin} activate: {e}"))?;
     if out.status.success() {
         return Ok(());
@@ -6730,24 +6712,71 @@ mod round_status_tests {
 }
 
 #[cfg(test)]
+mod port_start_tests {
+    use super::*;
+    use crate::gitport::Fake;
+
+    #[test_id(t03z3l7)]
+    #[test]
+    fn a_background_round_verb_is_fed_its_members_and_its_wait_reads_the_answer_from_its_files() {
+        let d = testkit::TempDir::new("io-bg-verb");
+        let env = lifecycle_tests_env(d.path());
+        let repo = Repo { name: "alpha".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let port = Fake::install(|c| match c.args[1].as_str() {
+            "stage" => Some(Ok("batch=r2\n".into())),
+            "stage-test" => Some(Err("refused: red\n".into())),
+            _ => None,
+        });
+        let member = Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
+        let files = || fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("round-bg-")).count();
+        let staged = round_stage_spawn(&env, &repo, Path::new("wt"), &[member]).unwrap();
+        assert_eq!(files(), 2);
+        let run = staged.wait().unwrap();
+        assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (Some(0), "batch=r2\n", ""));
+        let run = round_stage_test_spawn(&env, &repo).unwrap().wait().unwrap();
+        assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (Some(1), "", "refused: red\n"));
+        assert_eq!(files(), 0, "wait removes what it read");
+        let calls = port.calls();
+        assert_eq!(calls[0].line(), "round stage alpha --members-file - --worktree wt");
+        assert_eq!(calls[0].stdin, b"sp-a:t1\n");
+        assert_eq!((calls[1].line().as_str(), calls[1].stdin.len()), ("round stage-test alpha", 0));
+    }
+
+    #[test_id(txdmlmq)]
+    #[test]
+    fn a_flip_bead_is_filed_through_the_port_and_its_id_is_read_from_the_json() {
+        let d = testkit::TempDir::new("io-file-flip-bead");
+        let env = lifecycle_tests_env(d.path());
+        let repo = Repo { name: "alpha".into(), path: PathBuf::new(), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        // Filing puts the release's own tools on the child's PATH, which takes a config to name.
+        let toml = spira_config::process::fixture_toml(d.path(), &[]).display().to_string();
+        let release = d.path().join("release").display().to_string();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml)), (spira_config::RELEASE_ENV, Some(&release))]);
+        let port = Fake::install(|c| (c.program == "bead.sh").then(|| Ok("{\"id\":\"sp-new\"}\n".into())));
+        assert_eq!(file_flip_bead(&env, &repo, "test:t0aaaaa", "spira/queue/1", None), Ok("sp-new".to_string()));
+        let line = port.lines().join("\n");
+        assert!(line.starts_with("file alpha: test:t0aaaaa flipped in a batcher round") && line.contains("--for batcher --repo alpha --harness-title --body-file") && line.ends_with("--json"), "{line}");
+    }
+}
+
+#[cfg(test)]
 mod forge_release_tests {
     use super::*;
 
     #[test_id(tmh5ivt)]
     #[test]
     fn a_declared_forge_script_is_a_stand_in_run_with_bash_and_the_default_runs_in_process() {
-        let dir = testkit::TempDir::new("batcher-forge-stand-in");
-        let script = dir.path().join("forge-fixture.sh");
-        std::fs::write(&script, "echo \"$1 $2 $3\"\nexit 0\n").unwrap();
+        let port = crate::gitport::Fake::install(|c| (c.program == "bash").then(|| Ok("armed\n".into())));
         let repo = Repo {
             name: "r".into(),
             path: PathBuf::from("tmp/r"),
             base: "local/main".into(),
-            forge: script,
+            forge: "tmp/forge-fixture.sh".into(),
             land: Land::Forge,
         };
         let r = forge_run(&repo, "pr-arm-queue", &["merge"]).unwrap();
-        assert_eq!((r.code, r.out.as_str()), (0, "pr-arm-queue tmp/r merge\n"));
+        assert_eq!((r.code, r.out.as_str()), (0, "armed\n"));
+        assert_eq!(port.lines(), ["tmp/forge-fixture.sh pr-arm-queue tmp/r merge"]);
         assert_eq!(
             forge::client::route_of(Path::new("forge")),
             forge::client::Route::InProcess
@@ -6886,17 +6915,30 @@ mod ci_red_suites_tests {
 #[cfg(test)]
 mod abandon_hold_tests {
     use super::*;
-    /// A `queue` whose `round abandon` refuses while `refuse` exists, and whose `round status`
+    use crate::gitport::Fake;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    /// A `queue` whose `round abandon` refuses while `refuse` is set, and whose `round status`
     /// lists `r1` as open until an abandon has gone through.
-    fn queue_stub(d: &Path) -> Env {
-        let script = format!(
-            "#!/bin/sh\ncase \"$2\" in\n abandon) if [ -e {d}/refuse ]; then echo 'queue.sh round abandon: refused' >&2; exit 1; fi; rm -f {d}/live; exit 0;;\n status) if [ -e {d}/live ]; then echo 'round=open'; echo 'batch_id=r1'; echo 'phase=opened'; else echo 'round=none'; fi;;\nesac\n",
-            d = d.display()
-        );
-        testkit::write_exe(d.join("queue"), &script);
-        fs::write(d.join("live"), "").unwrap();
-        fs::write(d.join("refuse"), "").unwrap();
-        lifecycle_tests_env(d)
+    struct QueueFake {
+        _port: Fake,
+        live: Rc<Cell<bool>>,
+        refuse: Rc<Cell<bool>>,
+    }
+
+    fn fake_queue() -> QueueFake {
+        let (live, refuse) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
+        let (l, r) = (live.clone(), refuse.clone());
+        let port = Fake::install(move |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["round", "abandon", ..] if c.program == "queue" && r.get() => Some(Err("queue.sh round abandon: refused\n".into())),
+            ["round", "abandon", ..] if c.program == "queue" => {
+                l.set(false);
+                Some(Ok(String::new()))
+            }
+            ["round", "status", ..] if c.program == "queue" => Some(Ok(if l.get() { "round=open\nbatch_id=r1\nphase=opened\n".into() } else { "round=none\n".into() })),
+            _ => None,
+        });
+        QueueFake { _port: port, live, refuse }
     }
 
     fn repo(name: &str) -> Repo {
@@ -6913,10 +6955,9 @@ mod abandon_hold_tests {
     #[test]
     fn a_batcher_prune_keeps_each_registered_repos_open_round_and_the_one_being_written() {
         let d = testkit::TempDir::new("batcher-prune-scope");
-        testkit::write_exe(
-            d.path().join("queue"),
-            "#!/bin/sh\ncase \"$3\" in beta) printf 'round=open\\nbatch_id=hand-beta\\n';; *) echo 'round=none';; esac\n",
-        );
+        let _queue = Fake::install(|c| {
+            (c.program == "queue").then(|| Ok(if c.args[2] == "beta" { "round=open\nbatch_id=hand-beta\n".into() } else { "round=none\n".into() }))
+        });
         let rounds = d.path().join("rounds");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
         for n in ["hand-beta.results", "hand-writing.results", "beta-old.results", "alpha-old.results"] {
@@ -6949,12 +6990,13 @@ mod abandon_hold_tests {
     #[test]
     fn a_refused_abandon_holds_the_next_cut_until_the_round_is_abandoned() {
         let d = testkit::TempDir::new("abandon-hold");
-        let e = queue_stub(d.path());
+        let queue = fake_queue();
+        let e = lifecycle_tests_env(d.path());
         let r = repo("alpha");
         assert_eq!(abandon_hold(&e, &r), None, "control: nothing refused, nothing held");
         assert!(!round_abandon(&e, &r, "r1", "red", "ci-red"));
         assert_eq!(abandon_hold(&e, &r).as_deref(), Some("r1"), "still refused: the cut holds");
-        fs::remove_file(d.path().join("refuse")).unwrap();
+        queue.refuse.set(false);
         assert_eq!(abandon_hold(&e, &r), None, "the retry abandoned it: the cut proceeds");
         assert!(
             crate::pace::Files::new(&e.run, "alpha").abandon_refused().is_none(),
@@ -6966,16 +7008,13 @@ mod abandon_hold_tests {
     #[test]
     fn an_unconverged_abandon_carries_its_cause_and_the_probe_summary_as_considered() {
         let d = testkit::TempDir::new("abandon-considered");
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" > {d}/argv\necho \"$QUEUE_ABANDON_CONSIDERED\" > {d}/considered\nexit 0\n",
-            d = d.path().display()
-        );
-        testkit::write_exe(d.path().join("queue"), &script);
+        let port = Fake::install(|c| (c.program == "queue").then(|| Ok(String::new())));
         let e = lifecycle_tests_env(d.path());
         assert!(round_abandon_considered(&e, &repo("alpha"), "r1", "red", "attribution-not-converging", "8 probes named no member"));
-        let argv = fs::read_to_string(d.path().join("argv")).unwrap();
+        let abandon = port.calls().remove(0);
+        let argv = abandon.line();
         assert!(argv.contains("abandon r1 alpha") && argv.contains("--cause attribution-not-converging"), "{argv}");
-        assert_eq!(fs::read_to_string(d.path().join("considered")).unwrap().trim(), "8 probes named no member");
+        assert_eq!(abandon.var("QUEUE_ABANDON_CONSIDERED"), Some("8 probes named no member"));
     }
 
     struct Lc(std::sync::Mutex<Vec<(Vec<String>, Option<String>)>>);
@@ -7008,7 +7047,8 @@ mod abandon_hold_tests {
     #[test]
     fn an_already_ended_round_clears_its_refusal_record() {
         let d = testkit::TempDir::new("abandon-hold-ended");
-        let e = queue_stub(d.path());
+        let _queue = fake_queue();
+        let e = lifecycle_tests_env(d.path());
         let r = repo("alpha");
         assert!(!round_abandon(&e, &r, "r1", "red", "ci-red"));
         let files = crate::pace::Files::new(&e.run, "alpha");
@@ -7022,10 +7062,11 @@ mod abandon_hold_tests {
     #[test]
     fn a_refused_round_that_was_abandoned_by_hand_stops_holding() {
         let d = testkit::TempDir::new("abandon-hold-hand");
-        let e = queue_stub(d.path());
+        let queue = fake_queue();
+        let e = lifecycle_tests_env(d.path());
         let r = repo("alpha");
         assert!(!round_abandon(&e, &r, "r1", "red", "ci-red"));
-        fs::remove_file(d.path().join("live")).unwrap();
+        queue.live.set(false);
         assert_eq!(abandon_hold(&e, &r), None);
     }
     #[test_id(t5bmhli)]
@@ -7299,7 +7340,7 @@ mod ref_file_tests {
         c.to_string().repeat(40)
     }
 
-    /// A `.git` holding refs and no HEAD: git refuses it, so an answer here ran no git.
+    /// A `.git` holding refs and no HEAD.
     fn headless(branches: &[(&str, &str)], packed: &str, base: &str) -> (testkit::TempDir, Repo) {
         let d = testkit::TempDir::new("io-ref-files");
         for (name, sha) in branches {
@@ -7316,6 +7357,7 @@ mod ref_file_tests {
     #[test_id(twzryts)]
     #[test]
     fn the_base_sha_is_read_from_a_loose_or_a_packed_ref() {
+        let git = crate::gitport::FakeGit::install(|c| c.line().contains("local/gone").then(|| Err("fatal: Needed a single revision\n".into())));
         let packed = format!("# pack-refs\n{} refs/heads/local/packed\n", sha('b'));
         let (_d, loose) = headless(&[("local/main", &sha('a'))], &packed, "local/main");
         assert_eq!(resolve_base_sha(&loose), Ok(sha('a')));
@@ -7324,8 +7366,10 @@ mod ref_file_tests {
         assert_eq!(resolve_base_sha(&over), Ok(sha('a')), "a loose ref over a packed one");
         let (_d, packed_base) = headless(&[], &packed, "local/packed");
         assert_eq!(resolve_base_sha(&packed_base), Ok(sha('b')));
+        assert!(git.calls().is_empty(), "a ref in a file is read with no git: {:?}", git.calls());
         let (_d, absent) = headless(&[], &packed, "local/gone");
         assert!(resolve_base_sha(&absent).is_err(), "an absent base is git's to refuse");
+        assert_eq!(git.calls().len(), 1, "{:?}", git.calls());
     }
 
     #[test_id(tjw0hvz)]

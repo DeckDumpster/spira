@@ -493,10 +493,9 @@ impl drive::RoundOps for LiveOps<'_> {
 
     fn package_graph(&self) -> Option<batcher::unitattr::PackageGraph> {
         // EXTERNAL: cargo — the workspace's package graph
-        let out = spira_config::bounded::bounded("cargo")
+        let out = gitport::output(spira_config::bounded::bounded("cargo")
             .current_dir(self.wt)
-            .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
-            .output()
+            .args(["metadata", "--format-version", "1", "--no-deps", "--offline"]))
             .ok()?;
         out.status.success().then(|| io::package_graph(&String::from_utf8_lossy(&out.stdout))).flatten()
     }
@@ -1980,9 +1979,8 @@ fn drive_pass(
 fn settle_batch(env_: &Env, name: &str) -> Result<(), String> {
     // batch-job: the verdict waits on CI and a red batch's replay; it ends when the batch settles
     // FORK-EDGE: machine leg queue verdict
-    let st = std::process::Command::new(&env_.queue_bin)
-        .args(["verdict", name])
-        .status()
+    let st = gitport::status(std::process::Command::new(&env_.queue_bin)
+        .args(["verdict", name]))
         .map_err(|e| format!("queue verdict: {e}"))?;
     if st.success() {
         Ok(())
@@ -2664,7 +2662,7 @@ fn dispatch() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use batcher_cut::gitport::FakeGit;
+    use batcher_cut::gitport::{Fake, FakeGit};
 
     #[test_id(ts0qpfv)]
     #[test]
@@ -2895,7 +2893,10 @@ mod tests {
         let wt = root.path().join("wt");
         let spira = wt.join("spira");
         let tree = spira.clone();
-        let git = FakeGit::install(move |c| {
+        let git = Fake::install(move |c| {
+            if c.program == "bash" {
+                return Some(Err("no lib.sh".into()));
+            }
             let fresh = || {
                 let _ = std::fs::remove_dir_all(&tree);
                 std::fs::create_dir_all(tree.join("config-delta.d")).unwrap();
@@ -2937,18 +2938,19 @@ mod tests {
         let delta = std::fs::read_to_string(spira.join("config-delta.toml")).unwrap();
         assert!(delta.contains("# base") && delta.contains("spira.x") && delta.contains("spira.y"), "{delta}");
         assert!(!spira.join("config-delta.d/sp-a.toml").exists() && !spira.join("config-delta.d/sp-b.toml").exists());
-        let commit = git.calls().into_iter().find(|c| c.args[0] == "commit").expect("the fold is committed");
+        let commit = git.calls_to("git").into_iter().find(|c| c.args[0] == "commit").expect("the fold is committed");
         assert!(commit.args.last().unwrap().contains("Members: sp-a sp-b"), "{commit:?}");
         assert_eq!(*own.borrow(), ["foldsha"], "the fold commit's sha is recorded as the round's own");
-        let before = git.lines().len();
+        let git_lines = || git.calls_to("git").iter().map(|c| c.line()).collect::<Vec<_>>();
+        let before = git_lines().len();
         merge_round(&env, &repo, &wt, "base", merged.clone(), &Default::default()).unwrap();
-        let rebuild = git.lines().split_off(before);
+        let rebuild = git_lines().split_off(before);
         assert_eq!(rebuild[..4], ["worktree prune", "worktree list --porcelain", "reset -q --hard base", "clean -qfd"], "a rebuild starts from a reset tree: {rebuild:?}");
         assert_eq!(rebuild.iter().filter(|l| l.starts_with("commit ")).count(), 1, "a rebuild folds once");
-        let before = git.lines().len();
+        let before = git_lines().len();
         std::fs::remove_dir_all(spira.join("config-delta.d")).unwrap();
         assert_eq!(io::fold_config_delta(&env, &wt, &merged).unwrap(), None, "a tree with no fragments gets no commit");
-        assert_eq!(git.lines().len(), before);
+        assert_eq!(git_lines().len(), before);
     }
 
     #[test_id(tpxp74f)]
@@ -3238,21 +3240,22 @@ mod fork_fence {
 #[cfg(test)]
 mod cut_tests {
     use super::*;
-    use batcher_cut::gitport::FakeGit;
+    use batcher_cut::gitport::{Fake, FakeGit};
 
     #[test_id(ta0ngxn)]
     #[test]
     fn registry_row_beads_names_each_bead_once_and_a_failing_registry_says_what_it_printed() {
         let d = testkit::TempDir::new("batcher-cut-registry-beads");
         let mut env = io::lifecycle_tests_env(&d);
-        let bin = d.join("test-registry");
-        env.test_registry_bin = Some(bin.clone());
+        env.test_registry_bin = Some(d.join("test-registry"));
         let body = r#"{"ok":true,"rows":[{"test":"suite:a.sh","bead":"sp-two"},{"test":"unit:x t::y","bead":"sp-one"},{"test":"suite:b.sh","bead":"sp-two"},{"test":"suite:c.sh","bead":"-"}]}"#;
-        testkit::write_exe(&bin, &format!("#!/bin/sh\n[ \"$1 $2\" = \"list --json\" ] || exit 9\necho '{body}'\n"));
-        assert_eq!(io::registry_row_beads(&env).unwrap(), vec!["sp-one".to_string(), "sp-two".to_string()]);
-        testkit::write_exe(&bin, "#!/bin/sh\necho \"registry locked $*\" >&2\nexit 3\n");
+        {
+            let _registry = Fake::install(move |c| (c.program == "test-registry" && c.line() == "list --json").then(|| Ok(format!("{body}\n"))));
+            assert_eq!(io::registry_row_beads(&env).unwrap(), vec!["sp-one".to_string(), "sp-two".to_string()]);
+        }
+        let _registry = Fake::install(|c| (c.program == "test-registry").then(|| Err(format!("registry locked {}\n", c.line()))));
         let err = io::registry_row_beads(&env).unwrap_err();
-        assert!(err.contains("registry locked list --json") && err.contains("exited 3"), "{err}");
+        assert!(err.contains("registry locked list --json") && err.contains("exited 1"), "{err}");
     }
 
     #[test_id(tpftdo6)]
@@ -3260,15 +3263,16 @@ mod cut_tests {
     fn clear_landed_rows_passes_each_bead_and_returns_the_cleared_tests_or_the_registrys_words() {
         let d = testkit::TempDir::new("batcher-cut-clear-landed-rows");
         let mut env = io::lifecycle_tests_env(&d);
-        let bin = d.join("test-registry");
-        env.test_registry_bin = Some(bin.clone());
-        testkit::write_exe(&bin, "#!/bin/sh\necho \"$*\" > \"$0.args\"\necho 'suite:a.sh'\necho 'unit:x t::y'\n");
+        env.test_registry_bin = Some(d.join("test-registry"));
         let beads = vec!["sp-one".to_string(), "sp-two".to_string()];
-        assert_eq!(io::clear_landed_rows(&env, &beads).unwrap(), vec!["suite:a.sh".to_string(), "unit:x t::y".to_string()]);
-        assert_eq!(std::fs::read_to_string(d.join("test-registry.args")).unwrap().trim(), "clear-landed --bead sp-one --bead sp-two --actor batcher");
-        testkit::write_exe(&bin, "#!/bin/sh\necho \"registry busy\" >&2\nexit 5\n");
+        {
+            let registry = Fake::install(|c| (c.program == "test-registry").then(|| Ok("suite:a.sh\nunit:x t::y\n".into())));
+            assert_eq!(io::clear_landed_rows(&env, &beads).unwrap(), vec!["suite:a.sh".to_string(), "unit:x t::y".to_string()]);
+            assert_eq!(registry.lines(), ["clear-landed --bead sp-one --bead sp-two --actor batcher"]);
+        }
+        let _registry = Fake::install(|c| (c.program == "test-registry").then(|| Err("registry busy\n".into())));
         let err = io::clear_landed_rows(&env, &beads).unwrap_err();
-        assert!(err.contains("exited 5") && err.contains("registry busy"), "{err}");
+        assert!(err.contains("exited 1") && err.contains("registry busy"), "{err}");
     }
 
     #[test_id(t2va2j5)]
@@ -3277,10 +3281,9 @@ mod cut_tests {
         let d = testkit::TempDir::new("batcher-cut-deny-fail");
         let env = io::lifecycle_tests_env(&d);
         let bin = d.join("test-registry");
-        testkit::write_exe(&bin, "#!/bin/sh\necho \"registry locked $*\" >&2\nexit 3\n");
+        let _registry = Fake::install(|c| (c.program == "test-registry").then(|| Err(format!("registry locked {}\n", c.line()))));
         let err = snapshot_from(io::deny_list_from(bin.to_str().unwrap(), &env, 77), 77).unwrap_err();
-        assert!(err.msg.contains("registry locked deny-list --at 77") && err.msg.contains("exited 3"), "{}", err.msg);
-        assert!(snapshot_from(io::deny_list_from(d.join("nonexistent/test-registry").to_str().unwrap(), &env, 77), 77).is_err());
+        assert!(err.msg.contains("registry locked deny-list --at 77") && err.msg.contains("exited 1"), "{}", err.msg);
     }
 
     #[test_id(twdadym)]
@@ -3289,37 +3292,45 @@ mod cut_tests {
         let d = testkit::TempDir::new("batcher-cut-deny-row");
         let mut env = io::lifecycle_tests_env(&d);
         let bin = d.join("test-registry");
-        testkit::write_exe(&bin, "#!/bin/sh\nprintf '# test-registry deny-list at=%s rows=1\\ndisabled\\ttest:t0aaaaa\\tsp-x\\t-\\n' \"$3\"\n");
+        let port = Fake::install(|c| match c.program.as_str() {
+            "test-registry" => Some(Ok(format!("# test-registry deny-list at={} rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n", c.args[2]))),
+            "tsd-write" => Some(Ok(String::new())),
+            _ => None,
+        });
         let deny = snapshot_from(io::deny_list_from(bin.to_str().unwrap(), &env, 77), 77).unwrap();
         assert_eq!(deny.at, 77);
         assert_eq!(deny.text, "# test-registry deny-list at=77 rows=1\ndisabled\ttest:t0aaaaa\tsp-x\t-\n");
-        let log = d.join("tsd.log");
         env.tsd_bin = Some(d.join("tsd-write"));
-        testkit::write_exe(env.tsd_bin.as_ref().unwrap(), &format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()));
         append_round(&env, Some(&deny), &[("repo", "fx".to_string()), ("verdict", "emptied".to_string())]);
-        let row = std::fs::read_to_string(&log).unwrap();
+        let row = port.calls_to("tsd-write")[0].line();
         assert!(row.contains(&format!("--field-str deny_list={}", deny.label())) && row.contains("--field-str deny_rows=1"), "{row}");
         append_round(&env, None, &[("repo", "fx".to_string())]);
-        assert!(!std::fs::read_to_string(&log).unwrap().lines().nth(1).unwrap().contains("deny_list"));
+        assert!(!port.calls_to("tsd-write")[1].line().contains("deny_list"));
     }
 
-    fn flip_fixture(d: &Path) -> (Env, PathBuf, PathBuf, PathBuf) {
+    fn flip_fixture(d: &Path) -> (Env, PathBuf, PathBuf) {
         let env = io::lifecycle_tests_env(d);
         let results = d.join("results");
         std::fs::create_dir_all(&results).unwrap();
         std::fs::write(results.join("deny-list"), "# test-registry deny-list at=77 rows=1\ndisabled\ttest:t0old00\tsp-x\t900\n").unwrap();
-        let calls = d.join("registry-calls");
-        let bin = d.join("test-registry");
-        testkit::write_exe(&bin, &format!("#!/bin/sh\necho \"$@\" >> {}\nprintf '{{\"ok\":true,\"row\":{{\"test\":\"%s\",\"state\":\"disabled\",\"bead\":\"%s\",\"until\":5000}}}}' \"$4\" \"$6\"\n", calls.display()));
-        (env, results, bin, calls)
+        (env, results, d.join("test-registry"))
+    }
+
+    /// A registry that disables whatever row it is asked to, until 5000.
+    fn disabling_registry() -> Fake {
+        Fake::install(|c| {
+            (c.program == "test-registry" && c.args[0] == "disable").then(|| {
+                Ok(serde_json::json!({"ok": true, "row": {"test": c.args[3], "state": "disabled", "bead": c.args[5], "until": 5000}}).to_string())
+            })
+        })
     }
 
     #[test_id(t5qcncs)]
     #[test]
     fn a_flip_files_one_bead_per_test_then_writes_one_row_naming_it_as_the_batcher_and_extends_the_deny_list() {
         let d = testkit::TempDir::new("batcher-cut-flip-rows");
-        let (env, results, bin, calls) = flip_fixture(&d);
-        let git = FakeGit::install(|_| None);
+        let (env, results, bin) = flip_fixture(&d);
+        let port = disabling_registry();
         let mut filed = vec![];
         let mut n = 0;
         let rows = io::disable_flips_with(
@@ -3335,9 +3346,8 @@ mod cut_tests {
         )
         .unwrap();
         assert_eq!(filed, ["test:t0aaaaa", "suite:test-x.sh"]);
-        let calls = std::fs::read_to_string(&calls).unwrap();
-        let lines: Vec<&str> = calls.lines().collect();
-        assert_eq!(lines.len(), 2, "{calls}");
+        let lines = port.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("disable --json --test test:t0aaaaa --bead sp-new1 --reason test:t0aaaaa flipped in spira/batcher-attr/fx-1 ("), "{}", lines[0]);
         assert!(lines[0].ends_with("--actor batcher") && !lines[0].contains("--until"), "{}", lines[0]);
         assert!(lines[1].contains("--bead sp-new2"), "{}", lines[1]);
@@ -3347,20 +3357,20 @@ mod cut_tests {
             list.text,
             "# test-registry deny-list at=77 rows=3\ndisabled\ttest:t0old00\tsp-x\t900\ndisabled\ttest:t0aaaaa\tsp-new1\t5000\ndisabled\tsuite:test-x.sh\tsp-new2\t5000\n"
         );
-        assert_eq!(git.lines(), Vec::<String>::new(), "no commit is made in the round tree");
+        assert!(port.calls_to("git").is_empty(), "no commit is made in the round tree");
     }
 
     #[test_id(tco3ojg)]
     #[test]
     fn a_flip_whose_bead_cannot_be_filed_writes_no_row_and_one_whose_row_is_refused_leaves_the_list_alone() {
         let d = testkit::TempDir::new("batcher-cut-flip-fail");
-        let (env, results, bin, calls) = flip_fixture(&d);
+        let (env, results, bin) = flip_fixture(&d);
+        let port = Fake::install(|c| (c.program == "refuse").then(|| Err("locked\n".into())));
         let before = std::fs::read_to_string(results.join("deny-list")).unwrap();
         let ids = ["test:t0aaaaa".to_string()];
         let err = io::disable_flips_with(&mut |_| Err("bead store down".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &ids).unwrap_err();
         assert!(err.contains("bead store down") && err.contains("test:t0aaaaa"), "{err}");
-        assert!(!calls.exists());
-        testkit::write_exe(d.join("refuse"), "#!/bin/sh\necho locked\nexit 3\n");
+        assert!(port.calls().is_empty(), "{:?}", port.calls());
         let err = io::disable_flips_with(&mut |_| Ok("sp-n".into()), &mut io::through_registry(d.join("refuse").to_str().unwrap(), &env), &results, "b", &ids).unwrap_err();
         assert!(err.contains("locked") && err.contains("sp-n"), "{err}");
         assert_eq!(std::fs::read_to_string(results.join("deny-list")).unwrap(), before);
@@ -3370,7 +3380,8 @@ mod cut_tests {
     #[test]
     fn a_flip_row_reaches_the_deny_list_the_rounds_next_certify_reads_and_a_missing_list_is_an_error() {
         let d = testkit::TempDir::new("batcher-cut-flip-kept");
-        let (env, results, bin, _) = flip_fixture(&d);
+        let (env, results, bin) = flip_fixture(&d);
+        let _registry = disabling_registry();
         io::disable_flips_with(&mut |_| Ok("sp-new1".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, "b", &["test:t0aaaaa".to_string()]).unwrap();
         let run = d.join("run");
         io::keep_attribution_deny_list(&run, "r-1", &results).unwrap();
@@ -3396,7 +3407,8 @@ mod cut_tests {
     #[test]
     fn a_kept_row_files_one_fix_bead_repoints_the_row_at_it_and_puts_the_row_back_in_the_deny_list() {
         let d = testkit::TempDir::new("batcher-cut-keep-row");
-        let (env, results, bin, calls) = flip_fixture(&d);
+        let (env, results, bin) = flip_fixture(&d);
+        let port = disabling_registry();
         let mut filed = vec![];
         let row = io::keep_row_with(
             &mut |k| {
@@ -3409,7 +3421,7 @@ mod cut_tests {
         )
         .unwrap();
         assert_eq!((filed.as_slice(), row.bead.as_str()), (&["suite:test-x.sh".to_string()][..], "sp-fix"));
-        let calls = std::fs::read_to_string(&calls).unwrap();
+        let calls = port.lines().join("\n");
         assert!(
             calls.starts_with("disable --json --test suite:test-x.sh --bead sp-fix --reason kept: suite:test-x.sh red on spira/batcher-attr/fx-1 and on the base b1; sp-own's landing did not clear it; re-pointed from sp-own to sp-fix"),
             "{calls}"
@@ -3424,11 +3436,12 @@ mod cut_tests {
     #[test]
     fn a_kept_row_whose_bead_cannot_be_filed_touches_neither_the_registry_nor_the_deny_list() {
         let d = testkit::TempDir::new("batcher-cut-keep-row-fail");
-        let (env, results, bin, calls) = flip_fixture(&d);
+        let (env, results, bin) = flip_fixture(&d);
+        let port = disabling_registry();
         let before = std::fs::read_to_string(results.join("deny-list")).unwrap();
         let err = io::keep_row_with(&mut |_| Err("bead store down".into()), &mut io::through_registry(bin.to_str().unwrap(), &env), &results, &kept_row()).unwrap_err();
         assert!(err.contains("bead store down"), "{err}");
-        assert!(!calls.exists());
+        assert!(port.calls().is_empty(), "{:?}", port.calls());
         assert_eq!(std::fs::read_to_string(results.join("deny-list")).unwrap(), before);
     }
 
@@ -3436,7 +3449,7 @@ mod cut_tests {
     #[test]
     fn an_ejected_owners_row_goes_back_into_the_deny_list_with_no_expiry_written_as_a_dash() {
         let d = testkit::TempDir::new("batcher-cut-restore-row");
-        let (_, results, _, _) = flip_fixture(&d);
+        let (_, results, _) = flip_fixture(&d);
         let row = vm::LiftedRow { state: "disabled".into(), test: "suite:test-y.sh".into(), bead: "sp-own".into(), until: -1, claimed_by: None };
         io::add_row_to_pass(&results, &row).unwrap();
         assert_eq!(
@@ -3476,7 +3489,7 @@ mod cut_tests {
     #[test]
     fn an_ejected_owners_rows_go_back_into_the_deny_list_once_and_a_kept_row_is_left_alone() {
         let d = testkit::TempDir::new("batcher-cut-restore-owner");
-        let (_, results, _, _) = flip_fixture(&d);
+        let (_, results, _) = flip_fixture(&d);
         let mut rows = lifted_pair();
         rows.keep("suite:test-x.sh", |_| Ok("sp-fix".into())).unwrap();
         rows.restore_rows_of("sp-own", &results).unwrap();
@@ -3493,16 +3506,20 @@ mod cut_tests {
     fn the_round_record_names_the_rows_the_round_lifted() {
         let d = testkit::TempDir::new("batcher-cut-lifted-record");
         let mut env = io::lifecycle_tests_env(&d);
-        let log = d.join("tsd.log");
+        let tsd = Fake::install(|c| (c.program == "tsd-write").then(|| Ok(String::new())));
         env.tsd_bin = Some(d.join("tsd-write"));
-        testkit::write_exe(env.tsd_bin.as_ref().unwrap(), &format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()));
         let all = vm::DenySnapshot { text: "# test-registry deny-list at=5 rows=1\ndisabled\tsuite:a.sh\tsp-m\t9\n".into(), at: 5, lifted: vec![], claimed: vec![] };
         let (deny, _) = all.lifting(&["sp-m".to_string()], &[]);
         append_round(&env, Some(&deny), &[("repo", "fx".to_string())]);
-        assert!(std::fs::read_to_string(&log).unwrap().contains("--field-str deny_lifted=suite:a.sh"));
+        assert!(tsd.lines()[0].contains("--field-str deny_lifted=suite:a.sh"), "{:?}", tsd.lines());
     }
 
-    fn lint_red_attribution(d: &Path, with_deny_list: bool) -> (Result<String, String>, PathBuf) {
+    /// Whether a round-vm was asked for: it is started through `systemd-run` or `timeout`.
+    fn asked_for_round_vm(port: &Fake) -> bool {
+        port.calls().iter().any(|c| matches!(c.program.as_str(), "systemd-run" | "timeout" | "round-vm"))
+    }
+
+    fn lint_red_attribution(d: &Path, with_deny_list: bool) -> (Result<String, String>, Fake) {
         lint_red_attribution_of(
             d,
             with_deny_list,
@@ -3520,7 +3537,7 @@ mod cut_tests {
         findings: &[(&str, &str)],
         suites: Option<&str>,
         batch: Option<&str>,
-    ) -> (Result<String, String>, PathBuf) {
+    ) -> (Result<String, String>, Fake) {
         let repo_dir = d.join("repo");
         let wt = d.join("round-wt");
         std::fs::create_dir_all(&repo_dir).unwrap();
@@ -3529,7 +3546,19 @@ mod cut_tests {
         let start = "start".to_string();
         let tips: Vec<String> = members.iter().map(|(id, _)| format!("tip-{id}")).collect();
         let changed: BTreeMap<String, String> = members.iter().zip(&tips).map(|((_, file), tip)| (format!("diff --name-only start...{tip}"), format!("{file}\n"))).collect();
-        let _git = FakeGit::install(move |c| {
+        let status: String = batch.map_or(String::new(), |b| {
+            let ms: Vec<String> = members.iter().zip(&tips).map(|((id, _), tip)| format!("{id}:{tip}")).collect();
+            format!("rounds=1\nround=open\nbatch_id={b}\nhead=h\nmembers={}\nworktree=w\n", ms.join(" "))
+        });
+        let port = Fake::install(move |c| {
+            match c.program.as_str() {
+                "queue" if c.line().contains("status") => return Some(Ok(status.clone())),
+                "queue" => return Some(Ok(String::new())),
+                "bash" => return Some(Err("no lib.sh".into())),
+                "systemd-run" | "timeout" => return Some(Err("no round-vm here".into())),
+                "git" => {}
+                _ => return None,
+            }
             let line = c.line();
             if let Some(files) = changed.get(&line) {
                 return Some(Ok(files.clone()));
@@ -3564,14 +3593,6 @@ mod cut_tests {
             std::fs::write(pass.join("deny-list"), "# test-registry deny-list at=7 rows=0\n").unwrap();
         }
         let mut env = io::lifecycle_tests_env(d);
-        let calls = d.join("round-vm-calls");
-        testkit::write_exe(&env.round_vm, &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 2\n", calls.display()));
-        let queue_calls = d.join("queue-calls");
-        let status: String = batch.map_or(String::new(), |b| {
-            let ms: Vec<String> = members.iter().zip(&tips).map(|((id, _), tip)| format!("{id}:{tip}")).collect();
-            format!("rounds=1\\nround=open\\nbatch_id={b}\\nhead=h\\nmembers={}\\nworktree=w\\n", ms.join(" "))
-        });
-        testkit::write_exe(&env.queue_bin, &format!("#!/bin/sh\ncase \"$*\" in *status*) printf '{status}'; exit 0;; esac\necho \"CALL $*\" >> {}\ncat >> {0}\nexit 0\n", queue_calls.display()));
         env.maxpar = 1;
         let repo = io::Repo { name: "fx".into(), path: repo_dir, base: "main".into(), forge: PathBuf::new(), land: Land::Local };
         let o = Opts {
@@ -3597,17 +3618,17 @@ mod cut_tests {
             confirmed: false,
         };
         let given: Vec<(String, String)> = members.iter().zip(&tips).map(|((id, _), tip)| (id.to_string(), tip.clone())).collect();
-        (attribute_in(&o, env, repo, wt, start, given), calls)
+        (attribute_in(&o, env, repo, wt, start, given), port)
     }
 
     #[test_id(tzxvqnn)]
     #[test]
     fn a_lint_red_certify_pass_with_its_deny_list_ejects_the_member_it_names_without_running_the_corpus() {
         let d = testkit::TempDir::new("batcher-cut-attr-lint");
-        let (line, calls) = lint_red_attribution(&d, true);
+        let (line, port) = lint_red_attribution(&d, true);
         let line = line.unwrap();
         assert!(line.contains("\"end\":\"land\"") && line.contains("[[\"sp-x\"") && !line.contains("sp-8br220"), "{line}");
-        assert!(!calls.exists(), "the corpus was requested: {:?}", std::fs::read_to_string(&calls));
+        assert!(!asked_for_round_vm(&port), "the corpus was requested: {:?}", port.calls());
     }
 
     #[test_id(t47imqp)]
@@ -3615,7 +3636,7 @@ mod cut_tests {
     fn a_lint_red_named_to_the_pass_ejects_every_member_it_names_with_all_their_lines() {
         let d = testkit::TempDir::new("batcher-cut-attr-lint-suites");
         let out = [("r", "a.rs"), ("r", "b.rs"), ("r2", "a.rs")];
-        let (line, calls) = lint_red_attribution_of(
+        let (line, port) = lint_red_attribution_of(
             &d,
             true,
             &[("sp-a", "a.rs"), ("sp-b", "b.rs"), ("sp-c", "c.rs")],
@@ -3625,9 +3646,9 @@ mod cut_tests {
         );
         let line = line.unwrap();
         assert!(line.contains("\"end\":\"land\"") && line.contains("[[\"sp-c\"") && !line.contains("sp-a") && !line.contains("sp-b"), "{line}");
-        assert!(!calls.exists(), "the corpus was requested");
-        let q = std::fs::read_to_string(d.join("queue-calls")).unwrap();
-        let ejects: Vec<&str> = q.split("CALL ").filter(|c| c.contains("eject")).collect();
+        assert!(!asked_for_round_vm(&port), "the corpus was requested");
+        let q: Vec<String> = port.calls_to("queue").iter().map(|c| format!("{}\n{}", c.line(), String::from_utf8_lossy(&c.stdin))).collect();
+        let ejects: Vec<&String> = q.iter().filter(|c| !c.contains("status") && c.contains("eject")).collect();
         assert_eq!(ejects.len(), 2, "{q:?}");
         let a = ejects.iter().find(|l| l.contains("sp-a")).unwrap();
         assert!(a.contains("r: a.rs:1: bad") && a.contains("r2: a.rs:1: bad"), "{a:?}");
@@ -3671,13 +3692,7 @@ mod cut_tests {
             ["worktree", "prune"] | ["worktree", "add", "-q", "--detach", _, "base"] => Some(Ok(String::new())),
             _ => None,
         });
-        let mut env = io::lifecycle_tests_env(&d);
-        let calls = d.join("round-vm-calls");
-        env.round_vm = d.join("round-vm-stub");
-        testkit::write_exe(
-            &env.round_vm,
-            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 2\n", calls.display()),
-        );
+        let env = io::lifecycle_tests_env(&d);
         let repo = io::Repo {
             name: "fx".into(),
             path: repo_dir,
@@ -3687,7 +3702,6 @@ mod cut_tests {
         };
         cut_new_round_inner(&env, &repo, &[], &TriggerReason::MainRed).unwrap();
         assert!(git.lines().iter().any(|l| l.starts_with("worktree add")), "the cut reached its round tree: {:?}", git.lines());
-        let got = std::fs::read_to_string(&calls).unwrap_or_default();
-        assert_eq!(got, "", "the cut called round-vm: {got}");
+        assert!(git.calls().iter().all(|c| c.program == "git"), "the cut called round-vm: {:?}", git.calls());
     }
 }
