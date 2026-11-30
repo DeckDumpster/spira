@@ -116,8 +116,10 @@ use runtime::event::*;
 use runtime::units::{self, UnitRan, UnitSpec, UNIT_RAN};
 use sentinel::plan;
 use serde::{Deserialize, Serialize};
+use spira_store::lc_call::ThreadReads;
 
 use super::kit::{self, Act, Cadence, Shape};
+use super::view_reads;
 use crate::Effects;
 
 pub const NAME: &str = "sentinel-call";
@@ -237,6 +239,44 @@ pub struct Snapshot {
     pub live_units: Vec<String>,
     /// When the probe read the world; it names the units a call starts.
     pub now_ms: u64,
+    /// What the claim answers above were read at; `None` when they may not be reused.
+    pub read_at: Option<ReadAt>,
+}
+
+/// What the claim answers depend on: while all of it holds, they are what a new read would say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadAt {
+    /// The in-process copy's revision of lifecycle, readiness and planning.
+    pub rev: u64,
+    /// The inputs no store change reports ([`local_inputs`]).
+    pub local: String,
+    /// When the first snooze or deferral among the beads read ends, in epoch seconds.
+    pub until_s: Option<i64>,
+    /// The reader's [`reader_stamp`]: a new release judges the same rows by other code and runes.
+    pub reader: u64,
+}
+
+/// One value for this run of the service, taken at its first use.
+fn reader_stamp() -> u64 {
+    static STAMP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *STAMP.get_or_init(now_ms)
+}
+
+/// The claim answers of one read, carried to the next tick.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reading {
+    pub at: ReadAt,
+    pub ready_by_rune: BTreeMap<String, Option<u32>>,
+    pub urgent: Option<Vec<UrgentBead>>,
+    pub express_ready: Option<u32>,
+}
+
+impl Reading {
+    fn holds(&self, rev: u64, local: &str, now_s: i64) -> bool {
+        self.at.rev == rev && self.at.local == local && self.at.reader == reader_stamp() && self.at.until_s.is_none_or(|t| now_s < t)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -317,6 +357,7 @@ pub struct Carry {
     pub task_limit: Option<plan::TaskLimit>,
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
     pub uncalled: Option<BTreeMap<String, String>>,
+    pub reading: Option<Reading>,
 }
 
 fn moved<S: Copy + PartialEq + std::fmt::Debug, E: Copy + PartialEq + std::fmt::Debug>(table: &[(S, E, S)], state: S, event: E) -> Result<S, String> {
@@ -407,6 +448,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     next.bound = Some(p.bound.clone());
     next.task_limit = p.task_limit.clone();
     next.uncalled = Some(p.uncalled.clone());
+    next.reading = snap.read_at.clone().map(|at| Reading { at, ready_by_rune: snap.ready_by_rune.clone(), urgent: snap.urgent.clone(), express_ready: snap.express_ready });
     let mut acts = vec![];
     if let Some(x) = &p.preempt {
         let key = format!("{}:{}", x.bead, x.express);
@@ -463,7 +505,7 @@ impl SentinelCall {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Field("reading"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
 
 impl Handler for SentinelCall {
     fn interests(&self) -> &[EventKindTag] {
@@ -681,10 +723,45 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let rune_name = |f: &str| get(f, "RUNE_NAME", f);
     let fleet = fleet(unitp, &roster, &rune_name)?;
     (snap.live_by_rune, snap.other_live, snap.live_units) = (fleet.live_by_rune, fleet.other_live, fleet.live_units);
-    let _one_view = sentinel::claim::TickView::begin();
+    let task: Vec<String> = roster.iter().filter(|f| !snap.runes[*f].reactive).cloned().collect();
+    // Each labelled task rune with its exclusions, which read rune files and build folders only.
+    let express_parts: Vec<(String, sentinel::claim::Outcome)> = task
+        .iter()
+        .filter_map(|f| {
+            let p = spira_config::runes::rune_predicate(&home, f).ok().filter(|p| !p.labels.is_empty())?;
+            Some((p.labels, claim(pinned, &["rune-exclude".into(), f.clone(), p.exclude_labels])))
+        })
+        .collect();
+    scan_pidfiles(&run, &mut snap, &rune_name);
+    let local = local_inputs(&run, &snap, &express_parts);
+    // Taken before the reads, so a change that lands during them is read again.
+    let rev = store_view::shared().and_then(|v| v.claim_rev());
+    let now_s = (snap_ms / 1000) as i64;
+    match req.carry.reading.as_ref().filter(|r| rev.is_some_and(|rev| r.holds(rev, &local, now_s))) {
+        Some(r) => {
+            (snap.ready_by_rune, snap.urgent, snap.express_ready) = (r.ready_by_rune.clone(), r.urgent.clone(), r.express_ready);
+            snap.read_at = Some(r.at.clone());
+        }
+        None => {
+            // The held view answers only after a store change, which ends what it held. A change
+            // in the local inputs alone ends nothing there, so that read goes to the store.
+            let moved = rev.is_some_and(|rev| req.carry.reading.as_ref().is_none_or(|r| r.at.rev != rev));
+            let _held_reads = moved.then(|| ThreadReads::begin(view_reads::from_view));
+            let _one_view = sentinel::claim::TickView::begin();
+            read_claims(pinned, &roster, &task, express_parts, &mut snap);
+            let answered = snap.urgent.is_some() && snap.ready_by_rune.values().all(Option::is_some) && !sentinel::claim::readiness_publish_refused();
+            snap.read_at = rev.filter(|_| answered).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
+        }
+    }
+    snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// The ready counts, the urgent list and whether express work waits, as spira-claim answers them.
+fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[String], express_parts: Vec<(String, sentinel::claim::Outcome)>, snap: &mut Snapshot) {
     let bulk = claim(pinned, &["bulk-ready-by-rune".into()]);
     let counts: BTreeMap<String, usize> = if bulk.code == 0 { plan::parse_cache(&bulk.out).into_iter().collect() } else { BTreeMap::new() };
-    for f in &roster {
+    for f in roster {
         let n = match counts.get(f) {
             Some(n) => Some(*n as u32),
             None => {
@@ -694,7 +771,6 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         };
         snap.ready_by_rune.insert(f.clone(), n);
     }
-    let task: Vec<String> = roster.iter().filter(|f| !snap.runes[*f].reactive).cloned().collect();
     snap.urgent = if task.is_empty() {
         Some(vec![])
     } else {
@@ -710,18 +786,26 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
                 .collect()
         })
     };
-    let express = task.iter().any(|f| {
-        let Ok(p) = spira_config::runes::rune_predicate(&home, f) else { return false };
-        if p.labels.is_empty() {
-            return false;
-        }
-        let ex = claim(pinned, &["rune-exclude".into(), f.clone(), p.exclude_labels]);
-        any_express(p.labels, ex, |args| claim(pinned, args))
-    });
+    let express = express_parts.into_iter().any(|(labels, ex)| any_express(labels, ex, |args| claim(pinned, args)));
     snap.express_ready = Some(u32::from(express));
-    snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
-    scan_pidfiles(&run, &mut snap, &rune_name);
-    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// What the claim reads turn on that no store change reports: the roster and its settings, the
+/// live dwarves (whose end frees a worktree and a build folder), each rune's exclusions (rune
+/// files, full build folders) and the scoped stops. The clock is [`ReadAt::until_s`].
+fn local_inputs(run: &Path, snap: &Snapshot, express_parts: &[(String, sentinel::claim::Outcome)]) -> String {
+    let mut stops: Vec<(String, Option<std::time::SystemTime>)> = std::fs::read_dir(spira_config::scoped_stop::dir(run))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().and_then(|m| m.modified()).ok()))
+        .collect();
+    stops.sort();
+    let exclusions: Vec<(&str, i32, &str)> = express_parts.iter().map(|(labels, o)| (labels.as_str(), o.code, o.out.as_str())).collect();
+    let dwarves: Vec<&str> = snap.live_dwarves.iter().map(|d| d.unit.as_str()).collect();
+    let mut units = snap.live_units.clone();
+    units.sort();
+    format!("{:?}", (&snap.roster, &snap.runes, &snap.live_by_rune, snap.other_live, units, dwarves, exclusions, stops))
 }
 
 /// The live dwarves the pidfiles in `run` name, for each rune on `snap`'s roster.

@@ -783,6 +783,8 @@ pub(crate) mod observe_store_calls {
     pub(crate) struct Fake {
         pub(crate) asked: Mutex<Vec<Vec<String>>>,
         knobs: Mutex<serde_json::Map<String, Value>>,
+        /// The beads `claimable` answers with.
+        pub(crate) claimable: Mutex<Vec<Value>>,
     }
 
     impl Fake {
@@ -798,7 +800,7 @@ pub(crate) mod observe_store_calls {
                     self.knobs.lock().unwrap().insert(knob.to_string(), serde_json::from_str(value).unwrap());
                     "{}".into()
                 }
-                ["claimable"] => json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": [] }).to_string(),
+                ["claimable"] => json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": *self.claimable.lock().unwrap() }).to_string(),
                 // `sp-a` waits on a bead outside the live set that has no row.
                 ["content", "list", ..] => json!([{ "id": "sp-a", "title": "a", "status": "open", "issue_type": "task", "labels": ["spira", "spira-red-tracker"], "dependencies": [{ "issue_id": "sp-a", "depends_on_id": "sp-gone", "type": "blocks" }] }]).to_string(),
                 ["plan", ..] => json!({ "watermark": 1, "items": [], "edges": [] }).to_string(),
@@ -852,7 +854,7 @@ pub(crate) mod observe_store_calls {
         let timeout = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("timeout")).find(|p| p.is_file()).unwrap();
         std::os::unix::fs::symlink(timeout, path.join("timeout")).unwrap();
         let sock = dir.path().join("lc.sock");
-        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_LC_SOCKET", sock.to_str().unwrap()), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"), ("SPIRA_RUNES_DIR", testkit::manifest_dir().join("../spira/runes").to_str().unwrap())]);
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_LC_SOCKET", sock.to_str().unwrap()), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"), ("SPIRA_LC_STORE_PATH", dir.path().join("store").to_str().unwrap()), ("SPIRA_RUNES_DIR", testkit::manifest_dir().join("../spira/runes").to_str().unwrap())]);
         let name = test.split_once("::").unwrap().1;
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([&format!("{name}::"), "--nocapture"])

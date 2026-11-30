@@ -144,9 +144,10 @@ use std::collections::{BTreeMap, HashSet};
 use runtime::event::*;
 use runtime::units::{self, UnitRan, UNIT_RAN};
 use serde::{Deserialize, Serialize};
-use spira_store::lc_call::{LcClient, LcError, Reply, ThreadReads};
+use spira_store::lc_call::{LcClient, ThreadReads};
 
 use super::kit::{self, Act, Cadence, Shape};
+use super::view_reads;
 use crate::Effects;
 
 pub const NAME: &str = "sentinel-pass";
@@ -925,41 +926,6 @@ pub fn land_log_tail(run: &std::path::Path) -> String {
     }
 }
 
-/// The observe's read seam: a store read made on its thread, strand's and the watchtower's
-/// included, is answered by the held view when it holds it; any other is sent, and named the
-/// first time.
-fn from_view(argv: &[String]) -> Option<Result<Reply, LcError>> {
-    view_read(argv, || store_view::shared().is_some(), &mut std::io::stderr())
-}
-
-fn view_read(argv: &[String], viewing: impl FnOnce() -> bool, out: &mut dyn std::io::Write) -> Option<Result<Reply, LcError>> {
-    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let held = match words.as_slice() {
-        ["claimable"] => store_view::held_claim_view(),
-        _ => store_view::held_reply(&words),
-    };
-    if held.is_none() && viewing() {
-        note_miss(out, &words);
-    }
-    held
-}
-
-/// The verbs whose second word is a subverb; after any other it is an operand, such as an id.
-const VERB_FAMILIES: [&str; 3] = ["content", "journal", "section"];
-
-/// Names a view miss by the read's verb, once per name for this process.
-fn note_miss(out: &mut dyn std::io::Write, words: &[&str]) {
-    let depth = if words.first().is_some_and(|w| VERB_FAMILIES.contains(w)) { 2 } else { 1 };
-    let name: Vec<&str> = words.iter().take_while(|w| !w.starts_with('-') && !w.contains(['/', '{'])).take(depth).copied().collect();
-    let name = name.join(" ");
-    static SEEN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
-    if !SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.clone()) {
-        return;
-    }
-    // A diagnostic that cannot be written has nowhere else to go.
-    let _ = writeln!(out, "sentinel-pass: the store view does not hold `{name}`; asking the store");
-}
-
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
 /// ready count from spira-claim in-process, the holders from hel, the landing leg from the
 /// unit manager, and the world and release gates.
@@ -969,7 +935,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let list = |s: &str| s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect::<Vec<_>>();
     let _one_view = sentinel::claim::TickView::begin();
-    let _held_reads = ThreadReads::begin(from_view);
+    let _held_reads = ThreadReads::begin(view_reads::from_view);
     let lc = client(e, 5_000);
     let run = e.world.run_dir.clone();
     let mut snap = Snapshot {
@@ -1429,7 +1395,7 @@ mod land_ask_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, view_read, Bead, Carry, Row, Snapshot, CADENCE_MS, INCIDENT_EVENT, RECOMPUTE_BLOCKED, ROW_PARTS};
+    use super::{decide, Bead, Carry, Row, Snapshot, CADENCE_MS, INCIDENT_EVENT, RECOMPUTE_BLOCKED, ROW_PARTS};
     use crate::tasks::a::kit::Act;
 
     const NOW: u64 = 1_793_000_000_000;
@@ -1543,21 +1509,5 @@ mod tests {
         let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
         let (_, acts) = decide(&back, &later(starved(4)));
         assert!(of(&acts, INCIDENT_EVENT).is_empty() && of(&acts, RECOMPUTE_BLOCKED).is_empty(), "{acts:?}");
-    }
-
-    #[test_id(t9dgxmp)]
-    #[test]
-    fn a_view_miss_is_named_once_per_read_name() {
-        let mut said = Vec::new();
-        let mut miss = |words: &[&str]| {
-            let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            assert!(view_read(&argv, || true, &mut said).is_none(), "{words:?}");
-            String::from_utf8_lossy(&said).into_owned()
-        };
-        let line = |name: &str| format!("sentinel-pass: the store view does not hold `{name}`; asking the store\n");
-        miss(&["probe-read", "sp-a"]);
-        assert_eq!(miss(&["probe-read", "sp-b"]), line("probe-read"));
-        miss(&["content", "probe-ref", "incident:a/b"]);
-        assert_eq!(miss(&["content", "probe-ref", "incident:c/d"]), line("probe-read") + &line("content probe-ref"));
     }
 }

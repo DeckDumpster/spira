@@ -443,3 +443,176 @@ fn a_unit_start_lost_at_a_restart_is_not_counted_as_a_failed_start() {
     r.run_until_idle().unwrap();
     assert!(!r.requested().iter().any(|q| q.name == METRIC && q.input.contains("failed")), "{:?}", r.requested());
 }
+
+// ---------------------------------------------------------------------------------------------
+// What a real call observe sends the store.
+
+mod observe_store_calls {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
+    use serde_json::{json, Value};
+    use spira_runtime::tasks::a::sentinel_call::{decide, observe, Carry, ObserveIn, Snapshot};
+    use spira_store::lc_call::LcClient;
+
+    use crate::task_a_sentinel_pass::observe_store_calls::{in_own_process, serve, Fake};
+
+    const CLAIM_VERBS: [&str; 3] = ["plan", "claimable", "publish-readiness"];
+
+    /// A ready P0 builder bead as `claimable` answers it.
+    fn bead(id: &str, reason: Option<&str>) -> Value {
+        let holds = if reason.is_some() { r#"["wait"]"# } else { "[]" };
+        let verdict = if reason.is_some() { "snoozed" } else { "claimable" };
+        let row = json!({ "bead_id": id, "state": "READY", "version": "1", "holds": holds, "stack": "{}", "express": "0", "repo": "spira", "reason": reason });
+        let labels = json!(["spira", spira_config::process::cfg("SPIRA_PLAN_LABEL").unwrap()]);
+        let content = json!({ "id": id, "title": id, "status": "open", "issue_type": "task", "priority": 0, "labels": labels });
+        json!({ "bead_id": id, "verdict": verdict, "runes": ["builder"], "row": row, "content": content })
+    }
+
+    struct Rig {
+        fake: Arc<Fake>,
+        views: Option<Arc<store_view::Projection>>,
+        units: Arc<ScriptedUnits>,
+        e: spira_runtime::Effects,
+        carry: Carry,
+    }
+
+    impl Rig {
+        /// One ready bead; with `loaded`, a projection watching what the runtime's does.
+        fn new(dir: &Path, loaded: bool) -> Rig {
+            let fake = Arc::new(Fake::default());
+            *fake.claimable.lock().unwrap() = vec![bead("sp-a", None)];
+            let sock = dir.join("lc.sock");
+            serve(&sock, fake.clone());
+            let views = loaded.then(|| {
+                let projection = store_view::Projection::new(LcClient::socket(&sock), Duration::from_secs(600), Arc::new(Instant::now));
+                let views = store_view::install(Arc::new(projection.with_prefixes(&spira_runtime::tasks::watched_prefixes())));
+                views.load().unwrap();
+                views
+            });
+            let units = Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)));
+            let e = spira_runtime::Effects { world: spira_runtime::world::World { lc_socket: sock, run_dir: dir.join("run"), ..Default::default() }, units: Some(units.clone()), ..Default::default() };
+            Rig { fake, views, units, e, carry: Carry::default() }
+        }
+
+        /// One tick: the observe over the carried read, and the carry the decision keeps.
+        fn pass(&mut self) -> (Snapshot, Vec<String>) {
+            self.fake.asked.lock().unwrap().clear();
+            let input = serde_json::to_string(&ObserveIn { carry: self.carry.clone(), pinned: Default::default() }).unwrap();
+            let snap: Snapshot = serde_json::from_str(&observe(&self.e, &input).expect("the observe answers")).unwrap();
+            self.carry = serde_json::from_str(&serde_json::to_string(&decide(&self.carry, &snap).0).unwrap()).unwrap();
+            let sent = self.fake.asked.lock().unwrap().iter().map(|argv| argv[0].clone()).filter(|v| CLAIM_VERBS.contains(&v.as_str())).collect();
+            eprintln!("observe sent {:?}", self.fake.asked.lock().unwrap());
+            (snap, sent)
+        }
+
+        /// The watch delivering a write of `key` at `rev`.
+        fn write(&self, key: &str, rev: u64) {
+            let answer = json!({ "events": [{ "key": key, "rev": rev, "value": {} }], "through": rev }).to_string();
+            self.views.as_ref().expect("a loaded view").apply_watch(Some(Ok(answer))).expect("the event applies");
+        }
+    }
+
+    /// `body` over a loaded, watched view, after a first pass that read the store.
+    fn after_a_first_pass(dir: &Path, body: fn(&mut Rig, Snapshot)) {
+        let mut rig = Rig::new(dir, true);
+        let views = rig.views.clone().unwrap();
+        let _watching = views.hold_watching();
+        let (first, sent) = rig.pass();
+        assert!(sent.iter().any(|v| v == "claimable") && sent.iter().any(|v| v == "publish-readiness"), "the first pass reads: {sent:?}");
+        assert_eq!(first.ready_by_rune.get("builder"), Some(&Some(1)), "{first:?}");
+        assert_eq!(first.urgent.as_ref().map(Vec::len), Some(1), "{first:?}");
+        body(&mut rig, first);
+    }
+
+    fn reads_again(rig: &mut Rig) -> Snapshot {
+        let (snap, sent) = rig.pass();
+        assert!(sent.iter().any(|v| v == "claimable") && sent.iter().any(|v| v == "publish-readiness"), "{sent:?}");
+        snap
+    }
+
+    #[test_id(ta4bsdu)]
+    #[test]
+    fn a_second_call_observe_at_the_same_revision_asks_the_store_nothing_and_answers_the_same() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, first| {
+                let (second, sent) = rig.pass();
+                assert!(sent.is_empty(), "{sent:?}");
+                assert_eq!((&second.ready_by_rune, &second.urgent, second.express_ready), (&first.ready_by_rune, &first.urgent, first.express_ready));
+                assert!(rig.pass().1.is_empty(), "and so does the third");
+            })
+        });
+    }
+
+    #[test_id(tdqefad)]
+    #[test]
+    fn a_write_the_claim_does_not_read_leaves_the_counts_reused() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                rig.write("conditions/watcher/x", 9);
+                let sent = rig.pass().1;
+                assert!(sent.is_empty(), "{sent:?}");
+            })
+        });
+    }
+
+    #[test_id(tn1qg1x)]
+    #[test]
+    fn a_readiness_write_makes_the_next_call_observe_read_the_new_count() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                *rig.fake.claimable.lock().unwrap() = vec![bead("sp-a", None), bead("sp-b", None)];
+                rig.write("readiness/sp-b", 9);
+                let snap = reads_again(rig);
+                assert_eq!(snap.ready_by_rune.get("builder"), Some(&Some(2)), "{snap:?}");
+                assert_eq!(snap.urgent.map(|u| u.len()), Some(2));
+            })
+        });
+    }
+
+    #[test_id(t7n8iaz)]
+    #[test]
+    fn a_dwarf_arriving_or_a_scoped_stop_changing_is_read_again_with_no_store_write() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                *rig.fake.claimable.lock().unwrap() = vec![];
+                rig.units.install("spira-dwarf-builder-1794006550.service", UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(1) });
+                assert_eq!(reads_again(rig).ready_by_rune.get("builder"), Some(&Some(0)), "the held view's older answer is not reused");
+                assert!(rig.pass().1.is_empty());
+                spira_config::scoped_stop::reserve(&rig.e.world.run_dir, "sp-z", "o", "why", "later", 1).unwrap();
+                reads_again(rig);
+            })
+        });
+    }
+
+    #[test_id(tj7ggrs)]
+    #[test]
+    fn counts_read_beside_a_snoozed_bead_are_read_again_once_the_snooze_ends() {
+        in_own_process(module_path!(), |dir| {
+            after_a_first_pass(dir, |rig, _| {
+                *rig.fake.claimable.lock().unwrap() = vec![bead("sp-a", None), bead("sp-s", Some("snooze-until:9999999999"))];
+                rig.write("lifecycle/sp-s", 9);
+                reads_again(rig);
+                let at = &mut rig.carry.reading.as_mut().expect("a read is carried").at;
+                assert_eq!(at.until_s, Some(9_999_999_999));
+                assert!(rig.pass().1.is_empty(), "nothing is read while the snooze runs");
+                rig.carry.reading.as_mut().unwrap().at.until_s = Some(1);
+                reads_again(rig);
+            })
+        });
+    }
+
+    #[test_id(t89jh45)]
+    #[test]
+    fn with_no_view_loaded_each_call_observe_reads_the_store() {
+        in_own_process(module_path!(), |dir| {
+            let mut rig = Rig::new(dir, false);
+            for _ in 0..2 {
+                assert_eq!(reads_again(&mut rig).ready_by_rune.get("builder"), Some(&Some(1)));
+                assert_eq!(rig.carry.reading, None, "no revision, nothing to reuse");
+            }
+        });
+    }
+}
