@@ -186,12 +186,12 @@ fn list(body: &[u8]) -> Result<Vec<serde_json::Value>, String> {
     }
 }
 
-fn text_at<'a>(v: &'a serde_json::Value, path: &str) -> &'a str {
-    v.pointer(path).and_then(|t| t.as_str()).unwrap_or("")
+fn text_at<'a>(v: &'a serde_json::Value, keys: &[&str]) -> &'a str {
+    keys.iter().try_fold(v, |v, k| v.get(k)).and_then(|t| t.as_str()).unwrap_or("")
 }
 
 fn created_at(v: &serde_json::Value) -> Result<u64, String> {
-    let t = text_at(v, "/created_at");
+    let t = text_at(v, &["created_at"]);
     epoch(t).ok_or_else(|| format!("unreadable created_at {t:?}"))
 }
 
@@ -199,9 +199,9 @@ fn created_at(v: &serde_json::Value) -> Result<u64, String> {
 pub fn last_reopen(events_body: &[u8]) -> Result<Option<ReopenEvent>, String> {
     let (mut closed, mut reopen) = (None, None);
     for ev in list(events_body)? {
-        match text_at(&ev, "/event") {
+        match text_at(&ev, &["event"]) {
             "closed" => closed = Some(created_at(&ev)?),
-            "reopened" => reopen = Some(ReopenEvent { at: created_at(&ev)?, at_text: text_at(&ev, "/created_at").to_string(), actor: text_at(&ev, "/actor/login").to_string(), closed_at: closed }),
+            "reopened" => reopen = Some(ReopenEvent { at: created_at(&ev)?, at_text: text_at(&ev, &["created_at"]).to_string(), actor: text_at(&ev, &["actor", "login"]).to_string(), closed_at: closed }),
             _ => {}
         }
     }
@@ -216,7 +216,7 @@ pub fn comments_after(body: &[u8], since: u64) -> Result<Vec<Comment>, String> {
     let mut out = Vec::new();
     for c in list(body)? {
         if created_at(&c)? > since {
-            out.push((text_at(&c, "/user/login").to_string(), text_at(&c, "/created_at").to_string(), text_at(&c, "/body").to_string()));
+            out.push((text_at(&c, &["user", "login"]).to_string(), text_at(&c, &["created_at"]).to_string(), text_at(&c, &["body"]).to_string()));
         }
     }
     Ok(out)
