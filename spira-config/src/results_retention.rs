@@ -104,11 +104,14 @@ fn remove(p: &Path) -> bool {
     if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(p).is_ok() } else { fs::remove_file(p).is_ok() }
 }
 
+/// Each entry's name and path.
+type Members = Vec<(String, PathBuf)>;
+
 /// Whether a round's files still have a reader: a leg to reap, or a mender bead to retire.
-fn held(prefix: &str, members: &[(String, PathBuf)]) -> bool {
+fn held(members: &[(String, PathBuf)]) -> bool {
     let has = |wanted: &str| members.iter().any(|(n, _)| n == wanted);
     members.iter().any(|(name, _)| {
-        let Some(tail) = name.strip_prefix(prefix) else {
+        let Some(tail) = name.find('.').map(|dot| &name[dot..]) else {
             return false;
         };
         tail == ".running" || (tail.starts_with(".mender-") && !tail.ends_with(".retired") && !has(&format!("{name}.retired")))
@@ -123,7 +126,7 @@ pub fn prune_rounds(dir: &Path, repo: &str, open: &[String], retention: &Retenti
         return Pruned::default();
     };
     let owned = [format!("{repo}-"), format!("{repo}/")];
-    let mut rounds: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
+    let mut rounds: BTreeMap<String, Members> = BTreeMap::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some((prefix, _)) = name.split_once('.') else {
@@ -134,12 +137,9 @@ pub fn prune_rounds(dir: &Path, repo: &str, open: &[String], retention: &Retenti
             rounds.entry(batch).or_default().push((name, e.path()));
         }
     }
-    let mut closed: Vec<(u64, String, Vec<(String, PathBuf)>)> = rounds
+    let mut closed: Vec<(u64, String, Members)> = rounds
         .into_iter()
-        .filter(|(_, members)| {
-            let prefix = members[0].0.split('.').next().unwrap_or_default();
-            !held(prefix, members)
-        })
+        .filter(|(_, members)| !held(members))
         .filter_map(|(batch, members)| members.iter().filter_map(|(_, p)| age_stamp(p)).max().map(|t| (t, batch, members)))
         .collect();
     closed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
