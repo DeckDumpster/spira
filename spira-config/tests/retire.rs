@@ -8,9 +8,9 @@ use std::process::{Command, Output};
 const BASE_DELTA: &str = "removed_tasks = [\"gone\"]\nremoved = [\"spira.gone\"] # keep\n[spira]\nadded = 1\n";
 const KEY: &str = "TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_OLD_KNOB:=x}\"\nSPIRA_CONF_DEFAULT_EOF\n";
 const RETIRED: &str = "spira-config/src/retired_keys.rs";
-const LIST: &str = "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n    RetiredKey { key: \"gone\", bead: \"sp-g\" },\n    RetiredKey { key: \"gone_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"back_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"live_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"cockpit_live\", bead: \"sp-g\" },\n    RetiredKey { key: \"only_toml_back\", bead: \"sp-g\" },\n];\n";
+const LIST: &str = "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n    RetiredKey { key: \"gone\", bead: \"sp-g\" },\n    RetiredKey { key: \"gone_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"back_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"live_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"cockpit_live\", bead: \"sp-g\" },\n    RetiredKey { key: \"only_toml_back\", bead: \"sp-g\" },\n    RetiredKey { key: \"tree_knob\", bead: \"sp-g\" },\n];\n";
 const FIXTURE: &str = "spira/testlib/complete.toml";
-const SWEPT_FIXTURE: &str = "[spira]\nold_knob = \"x\"\ngone_knob = \"\"\"\nmany\nlines\"\"\"\n# about kept\nkept = \"x\"\nback_knob = \"x\"\nlive_knob = \"x\"\ncockpit_live = \"x\"\nonly_toml_back = \"x\"\ntask_modes = \"x\"\nonly_toml = \"x\"\n";
+const SWEPT_FIXTURE: &str = "[spira]\nold_knob = \"x\"\ngone_knob = \"\"\"\nmany\nlines\"\"\"\n# about kept\nkept = \"x\"\nback_knob = \"x\"\nlive_knob = \"x\"\ncockpit_live = \"x\"\nonly_toml_back = \"x\"\ntree_knob = \"x\"\ntask_modes = \"x\"\nonly_toml = \"x\"\n";
 const GONE_LINES: &str = "gone_knob = \"\"\"\nmany\nlines\"\"\"\n";
 const TASKS: &str = "TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODES:=alpha=act old.task=act omega=act}\"\nSPIRA_CONF_DEFAULT_EOF\n";
 
@@ -35,9 +35,14 @@ fn tree() -> testkit::TempDir {
     testkit::git(t.path(), &["checkout", "-q", "-b", "landing"]);
     w("spira/conf.d/SPIRA_BACK_KNOB", &KEY.replace("OLD_KNOB", "BACK_KNOB"));
     w("spira/conf.toml.d/SPIRA_ONLY_TOML_BACK", &KEY.replace("OLD_KNOB", "ONLY_TOML_BACK"));
+    std::fs::remove_file(t.path().join("spira/conf.d/SPIRA_OLD_KNOB")).unwrap();
     testkit::git(t.path(), &["add", "-A"]);
     testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "landing"]);
     testkit::git(t.path(), &["checkout", "-q", "main"]);
+    // Registered again here only: neither landed nor released yet.
+    w("spira/conf.d/SPIRA_TREE_KNOB", &KEY.replace("OLD_KNOB", "TREE_KNOB"));
+    testkit::git(t.path(), &["add", "-A"]);
+    testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tree only"]);
     t
 }
 
@@ -49,6 +54,7 @@ fn world(tree: &Path) -> testkit::TempDir {
     spira_config::process::fixture_toml(d.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "fx")]);
     let conf = d.path().join("release/spira/conf.d");
     std::fs::create_dir_all(&conf).unwrap();
+    std::fs::create_dir_all(d.path().join("release/spira/conf.toml.d")).unwrap();
     for key in ["SPIRA_LIVE_KNOB", "COCKPIT_LIVE"] {
         std::fs::write(conf.join(key), KEY).unwrap();
     }

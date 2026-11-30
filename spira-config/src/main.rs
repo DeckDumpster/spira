@@ -138,24 +138,11 @@ fn landing_fields(tree: &Path) -> Result<BTreeSet<String>, String> {
 
 fn release_fields() -> Result<BTreeSet<String>, String> {
     let release = spira_config::release_env::release_root_for_process()?;
-    let mut fields = BTreeSet::new();
-    for (i, dir) in spira_config::retire::REGISTRY_DIRS.iter().enumerate() {
-        let dir = release.join(dir);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            // A release may ship no toml-only keys; it always ships the first directory.
-            Err(e) if i > 0 && e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("{}: {e}", dir.display())),
-        };
-        for entry in entries {
-            let name = entry.map_err(|e| format!("{}: {e}", dir.display()))?.file_name();
-            fields.extend(spira_config::retire::key_field(&name.to_string_lossy()));
-        }
+    let registry = ConfRegistry::load(&release.join("spira"))?;
+    if registry.keys.is_empty() {
+        return Err(format!("{} registers no key", release.display()));
     }
-    if fields.is_empty() {
-        return Err(format!("{} holds no registry file", release.display()));
-    }
-    Ok(fields)
+    Ok(registry.keys.into_values().map(|k| k.field).collect())
 }
 
 /// Every field the landing ref or the active release registers; either one unreadable is an error.
