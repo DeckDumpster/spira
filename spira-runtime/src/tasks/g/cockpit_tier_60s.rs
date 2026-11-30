@@ -31,17 +31,17 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `cockpit-tier-60s.publish` | host | 1 s | digest of the merged `Kv` | not the supervised instance |
-//! | `cockpit-tier-60s.slots_sample` | store | 2 s | `slots/<minute>` | — |
 //!
-//! `publish` merges into the one `cockpit.env` writer shared with the other tiers. `slots_sample`
-//! replaces the `tsd-write --family slots` fork after every ok `slots` fragment with the
-//! in-process metrics push.
+//! `publish` merges into the one `cockpit.env` writer shared with the other tiers.
+//!
+//! The `slots` tsd sample is no effect: the observe runner takes it after every ok `slots`
+//! fragment, in place of the `tsd-write --family slots` fork, so an idle tick asks only for its
+//! observe. The sampler appends only a changed row. A gate on the snapshot would miss `ready`,
+//! which moves no key of it, and the first pass after a restart.
 //!
 //! # Silence
 //!
-//! Unchanged snapshot: no `publish`. `slots_sample` is the time series and fires every tick by
-//! design; the contract counts it as zero journal rows, which a journaled effect is not (see the
-//! T2 note in `tests/it/task_g_cockpit_tier_60s.rs`).
+//! Unchanged snapshot: no `publish`; unchanged `slots` fields: no row.
 //!
 //! # Replaces
 //!
@@ -51,7 +51,7 @@
 //!
 //! # Reverse
 //!
-//! Observe mode shadows both effects.
+//! Observe mode shadows the publish.
 
 use std::collections::BTreeMap;
 
@@ -68,8 +68,7 @@ pub const STATE: EventKindTag = "cockpit-tier-60s.state";
 
 pub const OBSERVE: &str = "cockpit-tier-60s.observe";
 pub const PUBLISH: &str = "cockpit-tier-60s.publish";
-pub const SLOTS_SAMPLE: &str = "cockpit-tier-60s.slots_sample";
-pub const EFFECTS: &[&str] = &[OBSERVE, PUBLISH, SLOTS_SAMPLE];
+pub const EFFECTS: &[&str] = &[OBSERVE, PUBLISH];
 
 /// The sub-probes [`OBSERVE`] runs, each with its own timeout.
 pub const PROBES: &[(&str, u64)] = &[
@@ -101,28 +100,10 @@ pub fn step(from: FragmentState, on: &str) -> Result<FragmentState, String> {
     super::cockpit::step(from, on)
 }
 
-/// The pure decision: the next carry and the acts (the publish when the merged `Kv` changed, the
-/// slots sample after an ok `slots` fragment); a refusal naming `may_write` when this is not the
-/// supervised instance.
+/// The pure decision: the next carry and the publish when the merged `Kv` changed; a refusal
+/// naming `may_write` when this is not the supervised instance.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> Result<(Carry, Vec<EffectSpec>), String> {
-    decide_with_sample(carry, snap)
-}
-
-/// The `slots` tsd fields an ok `slots` fragment carries, by the field names `tsd-write`
-/// wrote; `ready` is not among them, the sample runner reads it from the claim view.
-const SAMPLED: &[(&str, &str)] = &[("live", "SP_SLOTS_LIVE"), ("ceiling", "SP_SLOTS_CEILING"), ("capacity_paused", "SP_SLOTS_CAPACITY_PAUSED")];
-
-/// The tier decision plus the supervisor's `slots` tsd sample after an ok `slots` read that moved
-/// the snapshot (an idle tick asks for nothing beyond its observe), run by `cockpit::answer` as a
-/// probe, off the journal. The series records each change, not each minute.
-fn decide_with_sample(carry: &Carry, snap: &Snapshot) -> Result<(Carry, Vec<EffectSpec>), String> {
-    let (next, mut acts) = decide_tier(carry, snap, PUBLISH)?;
-    let moved = carry.digest != next.digest;
-    if let Some(slots) = snap.fragments.get("cockpit.slots").filter(|f| moved && f.status == FragmentState::Ok) {
-        let input: String = SAMPLED.iter().map(|(field, key)| format!("{field}={}\n", slots.kv.get(*key).map_or("?", String::as_str))).collect();
-        acts.push(EffectSpec::keyed(SLOTS_SAMPLE, format!("slots/{}", slots.at), input, 5_000));
-    }
-    Ok((next, acts))
+    decide_tier(carry, snap, PUBLISH)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

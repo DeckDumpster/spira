@@ -59,7 +59,7 @@ pub static TASKS: &[Task] = &[
         boot: cockpit_tier_60s::CockpitTier60s::boot,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_60s::CADENCE_KEY),
         effects: cockpit_tier_60s::EFFECTS,
-        runners: &[(cockpit_tier_60s::OBSERVE, cockpit::run_observe), (cockpit_tier_60s::PUBLISH, cockpit::run_publish), (cockpit_tier_60s::SLOTS_SAMPLE, cockpit::run_slots_sample)],
+        runners: &[(cockpit_tier_60s::OBSERVE, cockpit::run_observe), (cockpit_tier_60s::PUBLISH, cockpit::run_publish)],
         keys: &[cockpit_tier_60s::KEYS],
         build: |s| refuse(cockpit_tier_60s::NAME, cockpit_tier_60s::CockpitTier60s::from_settings(s)).registration(),
     },
@@ -285,21 +285,13 @@ pub mod cockpit {
         serde_json::json!({ "probes": probes.iter().map(|(n, t)| serde_json::json!({ "name": n, "timeout_ms": t })).collect::<Vec<_>>(), "config": config }).to_string()
     }
 
-    /// Whether `act` stays off the journal: a sample.
-    fn is_probe(act: &EffectSpec) -> bool {
-        act.name.ends_with(".slots_sample")
-    }
-
     /// The observe's answer through `decide`: a refusal is a wide-event field, never a write.
     pub fn answer(ctx: &Ctx, view: &Projection, ev: &Event, state: EventKindTag, body: &str, decide: Decide) -> Vec<Command> {
         let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
         let carry = carried::<Carry>(view, &ev.stream, state);
         match decide(&carry, &snap) {
             Ok((next, acts)) => {
-                let (probes, writes): (Vec<EffectSpec>, Vec<EffectSpec>) = acts.into_iter().partition(is_probe);
-                let mut out = commands(&carry, &next, state, writes);
-                out.extend(probes.into_iter().map(Command::Probe));
-                out
+                commands(&carry, &next, state, acts)
             }
             Err(refusal) => {
                 ctx.event().set("cockpit.refused", refusal.as_str());
@@ -353,12 +345,20 @@ pub mod cockpit {
                 eprintln!("cockpit: the ops document was not written: {why}");
             }
         }
-        if tier == Some(super::cockpit_tier_5s::NAME) && !e.world.run_dir.as_os_str().is_empty() {
+        if e.world.run_dir.as_os_str().is_empty() {
+            return;
+        }
+        if tier == Some(super::cockpit_tier_5s::NAME) {
             cockpit_collect::tiers::keep_status_alive(&e.world.run_dir, &e.world.ctx_status_dir);
+        }
+        if let Some(slots) = snap.fragments.get("cockpit.slots").filter(|f| f.status == FragmentState::Ok) {
+            if let Err(why) = sample_slots(e, &slots.kv) {
+                eprintln!("cockpit: the slots sample was not written: {why}");
+            }
         }
     }
 
-    /// The tier a `<tier>.publish` or `<tier>.slots_sample` effect belongs to.
+    /// The tier a `<tier>.publish` effect belongs to.
     fn tier_of(effect: &str) -> &str {
         effect.rsplit_once('.').map_or(effect, |(t, _)| t)
     }
@@ -487,14 +487,19 @@ pub mod cockpit {
         }
     }
 
-    /// The slots sample runner: one `slots` tsd row under the run dir.
-    pub fn run_slots_sample(e: &crate::Effects, _: &str, s: &EffectSpec) -> Result<String, String> {
-        if e.world.run_dir.as_os_str().is_empty() {
-            return Err("no run dir configured".into());
-        }
+    /// The `slots` tsd fields an ok `slots` fragment carries, by the field names `tsd-write`
+    /// wrote; `ready` is not among them, it is read from the claim view.
+    const SAMPLED: &[(&str, &str)] = &[("live", "SP_SLOTS_LIVE"), ("ceiling", "SP_SLOTS_CEILING"), ("capacity_paused", "SP_SLOTS_CAPACITY_PAUSED")];
+
+    fn sampled(slots: &BTreeMap<String, String>) -> String {
+        SAMPLED.iter().map(|(field, key)| format!("{field}={}\n", slots.get(*key).map_or("?", String::as_str))).collect()
+    }
+
+    /// One `slots` tsd row under the run dir, if a field changed.
+    fn sample_slots(e: &crate::Effects, slots: &BTreeMap<String, String>) -> Result<String, String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let claim = cockpit_ops::lcview::read_fresh_claim(&e.world.cockpit_view_dir, now);
-        cockpit_collect::tiers::slots_sample(&e.world.run_dir, &with_ready(&s.input, claim.as_ref()))
+        cockpit_collect::tiers::slots_sample(&e.world.run_dir, &with_ready(&sampled(slots), claim.as_ref()))
     }
 
     /// `input` plus the `ready` field as the claim view counts it; no claim view leaves it unwritten, which the row reads as `?`.
@@ -532,6 +537,13 @@ pub mod cockpit {
             let claim = cockpit_ops::lcview::Snapshot { claimable: Some(vec!["sp-a".into(), "sp-b".into()]), rows: ["sp-a", "sp-b"].iter().map(|id| cockpit_ops::lcview::Row { id: id.to_string(), state: "READY".into(), claim: Some(cockpit_ops::lcview::ClaimView { verdict: cockpit_ops::lcview::Kind::Claimable, blocker: None, runes: vec!["builder".into()] }), ..Default::default() }).collect(), ..Default::default() };
             assert_eq!(with_ready("live=1\n", Some(&claim)), "live=1\nready=2\n");
             assert_eq!(with_ready("live=1\n", None), "live=1\n");
+        }
+
+        #[test_id(txq02y8)]
+        #[test]
+        fn t5_parity_an_ok_slots_fragment_samples_live_and_ceiling() {
+            let kv = [("SP_SLOTS_LIVE", "3"), ("SP_SLOTS_CEILING", "4")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            assert_eq!(sampled(&kv), "live=3\nceiling=4\ncapacity_paused=?\n", "ready is the claim view's, read when the sample runs");
         }
 
         #[test_id(ttkswdi)]
@@ -618,7 +630,7 @@ pub mod cockpit {
             let cfg: BTreeMap<String, String> = [(WRITE_KEY.to_string(), "1".to_string())].into();
             let input: ObserveInput = serde_json::from_str(&probe_input(&[("cockpit.now", 30_000)], &cfg)).unwrap();
             assert_eq!((input.probes[0].name.as_str(), input.probes[0].timeout_ms, input.config[WRITE_KEY].as_str()), ("cockpit.now", 30_000, "1"));
-            assert_eq!(tier_of("cockpit-tier-60s.slots_sample"), "cockpit-tier-60s");
+            assert_eq!(tier_of("cockpit-tier-60s.publish"), "cockpit-tier-60s");
         }
     }
 }

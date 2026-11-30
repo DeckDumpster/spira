@@ -638,6 +638,17 @@ mod tests {
         assert_eq!(window_end(hour + 3_600), hour + 3_600, "the next hour is a new read");
     }
 
+    #[test_id(tnttjuj)]
+    #[test]
+    fn a_start_time_is_the_boot_time_plus_the_start_tick_and_does_not_move_between_reads() {
+        let stat = "4242 (a (weird) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 50000 1000 200";
+        assert_eq!(started_from(stat, "cpu 1 2\nbtime 1800000000\n", 100), Some(1_800_000_500));
+        assert_eq!(started_from(stat, "cpu 1 2\n", 100), None);
+        let me = std::process::id() as i64;
+        assert!(proc_started(me).is_some());
+        assert_eq!(proc_started(me), proc_started(me));
+    }
+
     #[test_id(tzzzsms)]
     #[test]
     fn etimes_is_uptime_less_the_start_tick_and_survives_a_spaced_command_name() {

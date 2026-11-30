@@ -53,6 +53,8 @@ enum Shape {
     Mail,
     /// `id=time` pairs.
     Pairs,
+    /// Every `(@time)` in a line, as whole minutes since, or hours from one.
+    Dwells,
 }
 
 fn indexed(key: &str, prefix: &str) -> bool {
@@ -77,6 +79,7 @@ fn shape(key: &str) -> Option<Shape> {
         "SP_AWAITING_AGE" | "SP_FUNNEL_DONE_AGE" | "SP_QUEUE_BATCH_AGE" => Short,
         "SP_FUNNEL_CERTIFY_AGE" | "SP_FUNNEL_RED_AGE" | "SP_FUNNEL_CERT_AGE" => ShortOrNow,
         "SP_BATCHED_STRANDED_AGES" => Pairs,
+        "SP_TSD_WHERE" => Dwells,
         _ if indexed(key, "SP_INFLOW") || indexed(key, "SP_EVENT") => Word(0),
         _ if indexed(key, "SP_AWAITING") => Word(1),
         _ if indexed(key, "SP_MAIL") => Mail,
@@ -106,6 +109,22 @@ fn row_word(value: &str, n: usize, now: i64) -> Option<String> {
     Some(format!("{}{:<4}{}", &value[..start], age((now - t).max(0)), &value[end..]))
 }
 
+fn dwells(value: &str, now: i64) -> String {
+    let mut parts = value.split("(@");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.split_once(')').and_then(|(at, rest)| Some((epoch(at)?, rest))) {
+            Some((at, rest)) => {
+                let secs = now - at;
+                let dwell = if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) };
+                out.push_str(&format!("({dwell}){rest}"));
+            }
+            None => out.push_str(&format!("(@{part}")),
+        }
+    }
+    out
+}
+
 /// `value` as today's age text for `key` at `now`.
 pub fn age_form(key: &str, value: &str, now: i64) -> String {
     let rendered = shape(key).and_then(|shape| match shape {
@@ -125,6 +144,7 @@ pub fn age_form(key: &str, value: &str, now: i64) -> String {
                 .collect::<Vec<_>>()
                 .join(" "),
         ),
+        Shape::Dwells => Some(dwells(value, now)),
         _ => {
             let t = epoch(value)?;
             Some(match shape {
@@ -137,7 +157,7 @@ pub fn age_form(key: &str, value: &str, now: i64) -> String {
                 Shape::Short => age((now - t).max(0)),
                 Shape::ShortOrNow if now - t < 90 => "now".to_string(),
                 Shape::ShortOrNow => age(now - t),
-                Shape::Word(_) | Shape::Mail | Shape::Pairs => return None,
+                Shape::Word(_) | Shape::Mail | Shape::Pairs | Shape::Dwells => return None,
             })
         }
     });
@@ -175,6 +195,7 @@ mod tests {
         ] {
             assert_eq!(age_form(key, &stored, NOW), shown, "{key}");
         }
+        assert_eq!(age_form("SP_TSD_WHERE", &format!("WORKING 3 (@{}) \u{b7} REWORK 1 (@{})", ago(720), ago(7_300)), NOW), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
         assert_eq!(age_form("SP_EVENT0", &format!("{} builder  claimed sp-a", ago(25)), NOW), "25s  builder  claimed sp-a");
         assert_eq!(age_form("SP_INFLOW12", &format!("{} task     P2 sp-b title", ago(2_220)), NOW), "37m  task     P2 sp-b title");
         assert_eq!(age_form("SP_AWAITING0", &format!("sp-gate    {} gate overdue", ago(7_200)), NOW), "sp-gate    2h   gate overdue");

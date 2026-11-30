@@ -187,7 +187,7 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
         r.publish(t.publish, &acts.iter().find(|a| a.name == t.publish).expect("a first snapshot is published").input);
         carried.push(next);
     }
-    let files = [r.run.join("cockpit.env"), r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"), r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"), r.run.join("cockpit-history.csv")];
+    let files = [r.run.join("cockpit.env"), r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"), r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"), r.run.join("cockpit-history.csv"), r.run.join("tsd").join("slots.jsonl")];
     let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
     let status = r.fx.world.ctx_status_dir.join("status").join("s1.json");
     std::fs::create_dir_all(status.parent().unwrap()).unwrap();

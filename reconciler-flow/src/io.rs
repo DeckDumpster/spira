@@ -280,13 +280,14 @@ pub fn append_backlog_sample_in_process(root: &Path, now: u64, count: u64) -> Re
     tsd::append_line(&family_path(root, "backlog"), &line)
 }
 
-/// The cadence of the tier that samples slots.
-const SLOTS_PASS_SECS: u64 = 60;
+/// How long a row stands before it is known to have held: two cadences of the 60 s tier that
+/// samples slots, since the next pass lands a cadence plus its probe time after the row.
+const SLOTS_HELD_SECS: u64 = 120;
 
 /// [`slots_samples`] read in-process.
 ///
-/// A row is written only when a field changes. One that has stood a whole pass at `now` is both
-/// samples: it was read the same at both ends of that pass.
+/// A row is written only when a field changes. One that has stood [`SLOTS_HELD_SECS`] at `now`
+/// is both samples: it was read the same at both ends of a pass.
 pub fn slots_samples_in_process(root: &Path, now: u64) -> Result<(crate::core::SlotsSample, crate::core::SlotsSample), String> {
     let path = family_path(root, "slots");
     let rows = match (tsd::query::Source { reader: None, root }).rows("slots", 0) {
@@ -296,7 +297,7 @@ pub fn slots_samples_in_process(root: &Path, now: u64) -> Result<(crate::core::S
     };
     let mut stamped: Vec<(u64, usize, &Value)> = rows.iter().enumerate().filter_map(|(i, r)| Some((tsd::query::ts_of(r)?, i, r))).collect();
     stamped.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
-    let held = stamped.first().is_some_and(|newest| now.saturating_sub(newest.0) >= SLOTS_PASS_SECS);
+    let held = stamped.first().is_some_and(|newest| now.saturating_sub(newest.0) >= SLOTS_HELD_SECS);
     let previous = usize::from(!held);
     if stamped.len() <= previous {
         return Err(format!("{}: fewer than two samples yet", path.display()));
@@ -475,6 +476,35 @@ mod waiting_tests {
             .map(|(state, hold)| Row { state: state.to_string(), holds: hold.iter().map(|h| h.to_string()).collect(), ..Default::default() })
             .collect();
         assert_eq!(waiting_unheld(&rows), 2);
+    }
+}
+
+#[cfg(test)]
+mod held_slots_tests {
+    use super::*;
+
+    const AT: u64 = 1_800_000_000;
+
+    fn samples(rows: &[(u64, u64)], now: u64) -> Result<(u64, u64), String> {
+        let t = testkit::TempDir::new("flow-held-slots");
+        for (ts, live) in rows {
+            let fields: Vec<_> = [format!("live={live}"), "ceiling=4".into(), "ready=2".into(), "capacity_paused=0".into()].iter().map(|f| tsd::parse_field(f).unwrap()).collect();
+            let line = tsd::build_row(&tsd::iso_utc(*ts), "host", "slots", &fields).unwrap();
+            tsd::append_line(&family_path(t.path(), "slots"), &line).unwrap();
+        }
+        slots_samples_in_process(t.path(), now).map(|(prev, current)| (prev.live, current.live))
+    }
+
+    /// A pass lands one cadence plus its probe time after the last, so a row is only known to
+    /// have held once a second cadence has gone by with no newer one.
+    #[test_id(t0whrux)]
+    #[test]
+    fn a_row_is_both_samples_only_once_it_has_stood_past_the_next_pass() {
+        let rows = [(AT - 600, 4), (AT, 1)];
+        assert_eq!(samples(&rows, AT + 90), Ok((4, 1)), "one blip must not be counted twice");
+        assert_eq!(samples(&rows, AT + 120), Ok((1, 1)));
+        assert!(samples(&[(AT, 1)], AT + 90).is_err(), "a single new row is one sample");
+        assert_eq!(samples(&[(AT, 1)], AT + 120), Ok((1, 1)));
     }
 }
 
