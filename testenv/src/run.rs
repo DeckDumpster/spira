@@ -96,7 +96,7 @@ impl Finish {
     fn in_session(self, session: &'static str) -> Self {
         Finish { session: Some(session), ..self }
     }
-    fn green(ran: usize) -> Self {
+    pub(crate) fn green(ran: usize) -> Self {
         Finish {
             rc: 0,
             ran,
@@ -333,10 +333,15 @@ pub fn execute(inv: Invocation, deps: &Deps) -> i32 {
         Invocation::Run(args) if args.share_publish.is_some() => publish_share(&args, deps),
         Invocation::Run(args) => {
             let subject = subject(&args, deps);
-            let fin = run(&args, deps, &subject);
+            let record = |fin: &Finish| crate::telemetry::push_run_verdict(&deps.settings.otlp_endpoint, fin, &subject);
+            // A panic has already printed its VERDICT line from `main`'s hook.
+            let fin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&args, deps, &subject))).unwrap_or_else(|panic| {
+                record(&Finish::fault(101, "exit-101", 0));
+                std::panic::resume_unwind(panic)
+            });
             crate::telemetry::push_finish(&crate::telemetry::sink(), fin.rc, fin.ran, fin.red, fin.skipped, fin.reason);
             (deps.out)(&fin.verdict_line_filtered(subject.tests.as_deref()));
-            crate::telemetry::push_run_verdict(&deps.settings.otlp_endpoint, &fin, &subject);
+            record(&fin);
             fin.rc
         }
     }
@@ -350,6 +355,7 @@ fn subject(args: &RunArgs, deps: &Deps) -> Subject {
         bead: bound_bead(deps).unwrap_or_default(),
         tests: args.tests.as_ref().map(|t| t.join(",")),
         suites: Default::default(),
+        sent: Default::default(),
     }
 }
 
@@ -1066,7 +1072,10 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     }
     let armed = cap::arm(cap, Some(cap::ledger_path(&deps.settings.run, std::process::id())));
     let (endpoint, cut_subject) = (deps.settings.otlp_endpoint.clone(), subject.clone());
-    armed.on_cut_off(move |reason| crate::telemetry::push_run_verdict(&endpoint, &Finish::fault(2, reason, 0), &cut_subject));
+    armed.on_cut_off(move |reason, timing| {
+        let fin = Finish { timing: Some(Box::new(timing)), ..Finish::fault(2, reason, 0) };
+        crate::telemetry::push_run_verdict(&endpoint, &fin, &cut_subject);
+    });
     let began = Instant::now();
     let mut fin = run_recorded(args, deps, subject, &results, &rec);
     let queued = armed.waited().as_secs();

@@ -398,6 +398,10 @@ impl Clock {
         self.limit.saturating_sub(self.counted())
     }
 
+    fn waited(&self) -> Duration {
+        self.excused().saturating_sub(self.compiled)
+    }
+
     fn counted(&self) -> Duration {
         self.start.elapsed().saturating_sub(self.excused())
     }
@@ -478,21 +482,58 @@ impl Drop for Held {
     }
 }
 
-type LastWords = Arc<Mutex<Option<Box<dyn FnOnce(&'static str) + Send>>>>;
+/// Given the trip's reason and the run's `(slot_wait, suite)` seconds at the cut.
+type LastWord = Box<dyn FnOnce(&'static str, (u64, u64)) + Send>;
+type LastWords = Arc<Mutex<Option<LastWord>>>;
+
+/// How the watchdog cuts off a run that did not unwind.
+struct CutOff {
+    unwind: Duration,
+    halt: Box<dyn FnOnce(&'static str) + Send>,
+    exit: Box<dyn FnOnce() + Send>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next cap armed here cuts off as soon as it trips, and signals this instead of exiting.
+    /// It halts nothing: the real halt would kill the test binary's other children.
+    pub static CUT_OFF_STAND_IN: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn cut_off_for_this_thread() -> CutOff {
+    #[cfg(test)]
+    if let Some(cut) = CUT_OFF_STAND_IN.with(|c| c.borrow_mut().take()) {
+        return CutOff { unwind: Duration::ZERO, halt: Box::new(|_| {}), exit: Box::new(move || drop(cut.send(()))) };
+    }
+    CutOff {
+        unwind: UNWIND,
+        halt: Box::new(|reason| {
+            kill_descendants(std::process::id());
+            remove_held(&|n| {
+                use crate::runtime::ContainerRuntime;
+                crate::runtime::Podman { exe: Default::default(), harness: Default::default() }.purge(n)
+            });
+            if reason == OVER_CAP {
+                crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self");
+            }
+        }),
+        // SAFETY: a watchdog thread has no caller to return to; _exit skips atexit handlers, stdout is line-buffered and already flushed.
+        exit: Box::new(|| unsafe { libc::_exit(2) }),
+    }
+}
 
 pub struct Armed(Arc<AtomicBool>, Trip, Arc<Mutex<Clock>>, LastWords);
 
 impl Armed {
-    /// What the watchdog runs, given the trip's reason, just before it cuts off a run that did
-    /// not unwind: nothing after `run` happens then.
-    pub fn on_cut_off(&self, f: impl FnOnce(&'static str) + Send + 'static) {
+    /// What the watchdog runs just before it cuts off a run that did not unwind: nothing after
+    /// `run` happens then.
+    pub fn on_cut_off(&self, f: impl FnOnce(&'static str, (u64, u64)) + Send + 'static) {
         *self.3.lock().unwrap() = Some(Box::new(f));
     }
 
     /// Time spent held for admission slots so far.
     pub fn waited(&self) -> Duration {
-        let k = self.2.lock().unwrap();
-        k.excused().saturating_sub(k.compiled)
+        self.2.lock().unwrap().waited()
     }
 
     /// Stops the watchdog; what was running when the cap fired, if it did.
@@ -551,6 +592,7 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
     let pin_under = PIN_UNDER.with(|p| p.borrow().clone());
     #[cfg(not(test))]
     let pin_under: Option<PathBuf> = None;
+    let cut_off = cut_off_for_this_thread();
     std::thread::spawn(move || {
         let wait = |more: &dyn Fn() -> bool| {
             while more() {
@@ -584,33 +626,26 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
         }
         // The unwind is timed on the wall clock: a hold taken after the trip must not delay it.
         let tripped = Instant::now();
-        if wait(&|| tripped.elapsed() < UNWIND) {
+        if wait(&|| tripped.elapsed() < cut_off.unwind) {
             // The units as cut, with their logs as they are now: a tier may since have dropped its guard.
             let report = with_verdict(explain(&cut, headline), reason);
-            kill_descendants(std::process::id());
-            remove_held(&|n| {
-                use crate::runtime::ContainerRuntime;
-                crate::runtime::Podman { exe: Default::default(), harness: Default::default() }.purge(n)
-            });
-            if reason == OVER_CAP {
-                crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self");
-            }
+            (cut_off.halt)(reason);
             for line in report {
                 println!("{line}");
             }
-            say_last_words(&said, reason);
-            // SAFETY: a watchdog thread has no caller to return to; _exit skips atexit handlers, stdout is line-buffered and already flushed.
-            unsafe { libc::_exit(2) };
+            let timing = {
+                let k = clock.lock().unwrap();
+                let waited = k.waited().as_secs();
+                (waited, k.start.elapsed().as_secs().saturating_sub(waited))
+            };
+            let last = said.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(say) = last {
+                say(reason, timing);
+            }
+            (cut_off.exit)();
         }
     });
     Armed(done, trip, shared, last_words)
-}
-
-fn say_last_words(said: &LastWords, reason: &'static str) {
-    let last = said.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(f) = last {
-        f(reason);
-    }
 }
 
 fn children(pid: u32) -> Vec<u32> {

@@ -22,6 +22,8 @@ pub struct Subject {
     pub tests: Option<String>,
     /// Filled by the run once it has selected; shared with the cap's watchdog.
     pub suites: Arc<Mutex<Vec<String>>>,
+    /// Held while the record is sent, so a loser of the race cannot exit under the winner.
+    pub sent: Arc<Mutex<bool>>,
 }
 
 impl Subject {
@@ -61,9 +63,12 @@ pub fn push_verdict(endpoint: &str, attrs: &[(String, Attr)]) {
     sink.close(VERDICT_BOUND);
 }
 
-/// The record of the run `of` that ended as `fin`.
+/// The record of the run `of` that ended as `fin`; a run has one, and the first call sends it.
 pub fn push_run_verdict(endpoint: &str, fin: &Finish, of: &Subject) {
-    push_verdict(endpoint, &verdict_attrs(fin, of));
+    let mut sent = of.sent.lock().unwrap_or_else(|e| e.into_inner());
+    if !std::mem::replace(&mut *sent, true) {
+        push_verdict(endpoint, &verdict_attrs(fin, of));
+    }
 }
 
 static QUEUE_WAITS: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
@@ -115,4 +120,29 @@ fn push_run(sink: &MetricsSink, rc: i32, ran: usize, red: usize, skipped: usize,
 /// An over-cap kill: `tier` is `suite` or `gate`, or `self` for a run that cancelled itself.
 pub fn push_over_cap(sink: &MetricsSink, tier: &str) {
     sink.push(&[Point::Count { name: "spira_testenv_over_cap_kills", value: 1 }], &[("component", "testenv"), ("tier", tier)]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tykf51z)]
+    #[test]
+    fn a_session_fault_under_a_test_filter_records_both() {
+        let of = Subject {
+            repo: "r".into(),
+            branch: "b".into(),
+            bead: String::new(),
+            tests: Some("a,b".into()),
+            suites: Default::default(),
+            sent: Default::default(),
+        };
+        let fin = Finish { rc: 3, reason: Some("container-up"), session: Some("sim"), ..Finish::green(0) };
+        let attrs = verdict_attrs(&fin, &of);
+        let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        for (key, want) in [("verdict", "FAULT"), ("reason", "container-up"), ("session", "sim"), ("tests", "a,b")] {
+            assert_eq!(get(key), Some(Attr::Str(want.into())), "{key}: {attrs:?}");
+        }
+        assert_eq!(get("suite_s"), None, "an untimed run names no seconds");
+    }
 }
