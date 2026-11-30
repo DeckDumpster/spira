@@ -478,9 +478,17 @@ impl Drop for Held {
     }
 }
 
-pub struct Armed(Arc<AtomicBool>, Trip, Arc<Mutex<Clock>>);
+type LastWords = Arc<Mutex<Option<Box<dyn FnOnce(&'static str) + Send>>>>;
+
+pub struct Armed(Arc<AtomicBool>, Trip, Arc<Mutex<Clock>>, LastWords);
 
 impl Armed {
+    /// What the watchdog runs, given the trip's reason, just before it cuts off a run that did
+    /// not unwind: nothing after `run` happens then.
+    pub fn on_cut_off(&self, f: impl FnOnce(&'static str) + Send + 'static) {
+        *self.3.lock().unwrap() = Some(Box::new(f));
+    }
+
     /// Time spent held for admission slots so far.
     pub fn waited(&self) -> Duration {
         let k = self.2.lock().unwrap();
@@ -532,6 +540,8 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
         tripped: false,
     }));
     let shared = clock.clone();
+    let last_words = LastWords::default();
+    let said = last_words.clone();
     if let Some(dir) = clock.lock().unwrap().ledger.as_ref().and_then(|l| l.parent()) {
         sweep_ledgers(dir);
     }
@@ -588,11 +598,19 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
             for line in report {
                 println!("{line}");
             }
+            say_last_words(&said, reason);
             // SAFETY: a watchdog thread has no caller to return to; _exit skips atexit handlers, stdout is line-buffered and already flushed.
             unsafe { libc::_exit(2) };
         }
     });
-    Armed(done, trip, shared)
+    Armed(done, trip, shared, last_words)
+}
+
+fn say_last_words(said: &LastWords, reason: &'static str) {
+    let last = said.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(f) = last {
+        f(reason);
+    }
 }
 
 fn children(pid: u32) -> Vec<u32> {

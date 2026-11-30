@@ -114,6 +114,8 @@ pub struct Settings {
     pub warm_shed_free_mib: u64,
     pub landing_containers: Option<PathBuf>,
     pub spira_db: Option<String>,
+    /// The Collector each run's `testenv.verdict` record is pushed to; empty sends none.
+    pub otlp_endpoint: String,
 }
 
 /// Every key [`Settings::load`] refuses to start without, each an absolute path. A config a
@@ -269,6 +271,7 @@ impl Settings {
             warm_shed_free_mib: src.num("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
             landing_containers: path("SPIRA_LANDING_CONTAINERS"),
             spira_db: Some(spira_db).filter(|v| !v.is_empty()),
+            otlp_endpoint: cfg("SPIRA_OTEL_COLLECTOR_ENDPOINT")?,
             run,
         })
     }

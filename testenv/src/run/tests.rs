@@ -252,6 +252,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         warm_shed_free_mib: num!("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
         landing_containers: get("SPIRA_LANDING_CONTAINERS").map(PathBuf::from),
         spira_db: get("SPIRA_DB"),
+        otlp_endpoint: get("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default(),
         run,
     }
 }
@@ -1230,6 +1231,76 @@ fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Dur
 
 fn unit_result(root: &Path) -> Option<String> {
     admission_wait::find_file(&root.join("run/batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap())
+}
+
+#[test_id(t2axxuc)]
+#[test]
+fn every_run_sends_one_verdict_record_naming_its_bead_suites_and_seconds() {
+    use spira_otel::logs::Attr;
+    let collector = spira_otel::fixture::Collector::start();
+    let endpoint = ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr());
+    let text = |v: &str| Some(Attr::Str(v.into()));
+
+    let cut = [endpoint, ("SPIRA_TESTENV_SUITE_CAP", "0"), ("SPIRA_WORK_BEAD_ID", "sp-fixture")];
+    let (lines, ..) = timed_unit_run(&cut, Duration::ZERO, Duration::from_secs(20));
+    assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
+    let got = collector.events();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let fault = &got[0];
+    assert_eq!((fault.service.as_str(), fault.body.as_str()), ("spira-testenv", "testenv.verdict"));
+    for (key, want) in [("verdict", "FAULT"), ("reason", "over-cap"), ("bead", "sp-fixture"), ("repo", "repo"), ("branch", "topic")] {
+        assert_eq!(fault.attr(key).cloned(), text(want), "{key}: {fault:?}");
+    }
+    assert_eq!(fault.attr("rc"), Some(&Attr::Int(2)), "{fault:?}");
+    assert_eq!(fault.attr("suites"), Some(&Attr::Strs(vec!["unit-tests.sh".into()])), "{fault:?}");
+    for key in ["suite_s", "slot_wait_s", "ran", "red", "skipped"] {
+        assert!(matches!(fault.attr(key), Some(Attr::Int(_))), "{key}: {fault:?}");
+    }
+    assert_eq!((fault.attr("session"), fault.attr("tests")), (None, None), "{fault:?}");
+
+    let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+    let (last, ..) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &[endpoint], &setup, &|| {});
+    assert!(last.starts_with("VERDICT GREEN ran=1"), "{last}");
+    let got = collector.events();
+    assert_eq!(got.len(), 2, "one record a run: {got:?}");
+    let green = &got[1];
+    for (key, want) in [("verdict", "GREEN"), ("reason", "-"), ("bead", "")] {
+        assert_eq!(green.attr(key).cloned(), text(want), "{key}: {green:?}");
+    }
+    assert_eq!(green.attr("ran"), Some(&Attr::Int(1)), "{green:?}");
+}
+
+#[test_id(turx5ec)]
+#[test]
+fn a_collector_that_is_unset_or_never_answers_changes_no_verdict_and_cannot_hold_the_run() {
+    let silent = spira_otel::fixture::Collector::hanging();
+    // The run's last line, and the time from its suite starting to the run being over.
+    let run = |endpoint: &str| {
+        let started = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let at_suite = started.clone();
+        let setup = move |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
+            let at_suite = at_suite.clone();
+            rt.on(
+                |r| r.argv.last().is_some_and(|a| a.ends_with("test-a.sh")),
+                move |_| {
+                    *at_suite.lock().unwrap() = Some(Instant::now()); // clock-safe: the bound under test is wall time on a real socket
+                    Default::default()
+                },
+            );
+        };
+        let took = std::cell::Cell::new(None);
+        let after = || took.set(started.lock().unwrap().map(|t: Instant| t.elapsed()));
+        let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", endpoint)];
+        let (last, ..) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &keys, &setup, &after);
+        (last.split(" slot_wait=").next().unwrap().to_string(), took.get().expect("the suite ran"))
+    };
+    let (unset, _) = run("");
+    assert!(silent.posts().is_empty());
+    let (unanswered, took) = run(silent.addr());
+    assert!(silent.wait_until(|p| !p.is_empty(), Duration::from_secs(30)), "positive control: the record is on the wire");
+    assert_eq!(unanswered, unset);
+    assert!(unset.starts_with("VERDICT GREEN ran=1"), "{unset}");
+    assert!(took < crate::telemetry::VERDICT_BOUND + Duration::from_secs(1), "{took:?}");
 }
 
 /// A unit run in the sandbox runner, with `stub` standing in for bwrap and all it runs: `$tree`
