@@ -323,6 +323,7 @@ name = "cockpit-ops"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "cockpit-collect",
  "crossterm",
  "ctx-meter",
  "hel",

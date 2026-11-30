@@ -1113,7 +1113,11 @@ mod mail_tests {
         assert_eq!((get("SP_MAIL_UNREAD").as_str(), get("SP_MAIL_N").as_str()), ("3", "5"));
         let modified = |file: &str| std::fs::metadata(concierge.join(file)).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         assert_eq!(get("SP_MAIL_OLDEST_AGE"), modified("cur/e1:2,").to_string(), "the time of the oldest unread");
-        assert_eq!(get("SP_MAIL0"), format!("'{}|NEW|New message'", modified("new/n1")), "a row leads with the time, not an age");
+        for i in 0..5 {
+            let row = get(&format!("SP_MAIL{i}"));
+            assert!(row.starts_with(|c: char| c.is_ascii_digit()) && !row.contains('\''), "the publish writer does the quoting: SP_MAIL{i}={row}");
+        }
+        assert_eq!(get("SP_MAIL0"), format!("{}|NEW|New message", modified("new/n1")), "a row leads with the time, not an age");
         // The probe reads no clock: whenever the next pass runs, the same mail is the same bytes.
         assert_eq!(render(&mail_keys(&cfg)), render(&kv));
         let rows: String = (0..5).map(|i| get(&format!("SP_MAIL{i}"))).collect();
@@ -2319,7 +2323,7 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
     push(&mut out, "SP_MAIL_OLDEST_AGE", oldest_t.map(|t| t.to_string()).unwrap_or_else(|| "-".to_string()));
     rows.sort_by_key(|e| std::cmp::Reverse(e.0));
     for (i, (mtime, state, subj)) in rows.iter().take(5).enumerate() {
-        push(&mut out, &format!("SP_MAIL{i}"), format!("'{mtime}|{state}|{subj}'"));
+        push(&mut out, &format!("SP_MAIL{i}"), format!("{mtime}|{state}|{subj}"));
     }
     push(&mut out, "SP_MAIL_N", rows.len().min(5).to_string());
     out

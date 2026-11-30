@@ -263,6 +263,26 @@ mod tests {
         }
     }
 
+    #[test_id(tnrhiy3)]
+    #[test]
+    fn a_published_mail_row_shows_a_short_age_and_a_subject_with_no_quote() {
+        let dir = testkit::TempDir::new("mail-pane");
+        let new = dir.path().join("concierge/new");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("n1"), "Subject: the gate is red\n\nbody\n").unwrap();
+        let sent = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        std::fs::File::options().write(true).open(new.join("n1")).unwrap().set_modified(sent).unwrap();
+        let cfg = cockpit_collect::probes::Cfg { mail: dir.path().display().to_string(), ..Default::default() };
+        let published: String = cockpit_collect::probes::mail_keys(&cfg).iter().map(|(k, v)| format!("{k}={}\n", cockpit_collect::quoting::self_quote(v))).collect();
+        let mut i = base_inputs();
+        i.snapshot_content = &published;
+        i.snapshot_exists = true;
+        i.now = 1_800_000_000 + 5 * 3600;
+        let out: Vec<String> = frame(0, 80, &i).iter().map(|l| strip(l)).collect();
+        let row = out.iter().find(|l| l.contains("the gate is red")).unwrap_or_else(|| panic!("no mail row in {out:?}"));
+        assert_eq!(row.split_whitespace().collect::<Vec<_>>().join(" "), "5h NEW the gate is red", "{row:?}");
+    }
+
     #[test_id(tv3gian)]
     #[test]
     fn slots_row_survives_a_mail_section_longer_than_the_pane() {
