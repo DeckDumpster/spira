@@ -7807,6 +7807,8 @@ fn prune_world(own_testenv: bool) -> (T, PathBuf) {
         fs::create_dir_all(rounds.join(n)).unwrap();
         fs::File::open(rounds.join(n)).unwrap().set_modified(old).unwrap();
     }
+    fs::write(rounds.join("spira-old.result"), "x").unwrap();
+    fs::File::open(rounds.join("spira-old.result")).unwrap().set_modified(old).unwrap();
     t.run(&["round", "certify", &batch]);
     (t, rounds)
 }
@@ -7816,6 +7818,7 @@ fn prune_world(own_testenv: bool) -> (T, PathBuf) {
 fn a_round_pass_prunes_the_repos_old_closed_round_results_and_keeps_open_ones() {
     let (t, rounds) = prune_world(false);
     assert!(!rounds.join("spira-old.results").exists(), "{}", t.err());
+    assert!(!rounds.join("spira-old.result").exists(), "{}", t.err());
     assert!(rounds.join("spira-open.results").exists());
     assert!(rounds.join("cubby-old.results").exists());
 }

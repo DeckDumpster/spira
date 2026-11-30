@@ -769,6 +769,7 @@ lc_history_ring_bytes
 batcher_stall_secs
 results_keep_days
 results_prune_max
+rounds_keep
 publish_no_run_secs
 runtime_gh_closeout_secs
 test_registry_path
