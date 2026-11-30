@@ -1122,6 +1122,22 @@ fn changed_after_lists_a_bead_whose_only_change_is_a_label_add_and_not_an_untouc
     assert!(rc == 0 && !out.contains(&labelled), "the label add left updated_at alone ({rc}): {out}");
 }
 
+#[test_id(t0ius1m)]
+#[test]
+fn changed_after_lists_a_bead_whose_only_change_is_a_comment_and_a_changed_bead_of_a_hidden_type() {
+    let Some(store) = Store::up() else { return };
+    let (commented, untouched, blocked) = (store.create_bead(), store.create_bead(), store.create_bead());
+    let gate = store.gate(&blocked, "human", "", 0);
+    store.sql("UPDATE issues SET created_at = '2026-01-01 00:00:00', updated_at = '2026-01-01 00:00:00'");
+    store.sql(&format!("UPDATE issues SET updated_at = '2026-07-01 00:00:00' WHERE id = '{gate}'"));
+    let lc = writer_lc(&store, "cc");
+    let (rc, out) = lc.settled(&["content", "comments", "add", &commented, "a word"], None);
+    assert_eq!(rc, 0, "{out}");
+    let (rc, out) = lc.settled(&["content", "list", "--changed-after", "2026-06-01T00:00:00Z", "--brief", "--all", "--limit", "0", "--json"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains(&commented) && out.contains(&gate) && !out.contains(&untouched), "{out}");
+}
+
 #[test_id(tu3jyzu)]
 #[test]
 fn a_planning_write_moves_the_kv_watermark_in_sql_and_starts_no_bd_kv() {
