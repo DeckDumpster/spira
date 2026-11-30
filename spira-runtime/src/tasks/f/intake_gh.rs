@@ -27,7 +27,7 @@
 //! else gets an untrusted record; one digest mail per slug; a rate-limit deferral alarms after
 //! 3 h. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
 //! and is asked for again each tick it stays open, with no second digest.
-//! Carried state is `intake.gh.state { seen, filing, digested, last_ok_hour }`. Fixtures port
+//! Carried state is `intake.gh.state { seen, filing, digested, refused, last_ok_hour }`. Fixtures port
 //! `gh-intake/src/tests.rs` (13 cases) and `spira/test-gh-intake.sh`.
 //!
 //! # Act
@@ -49,7 +49,9 @@
 //! A refusal is true again every tick, so it is a condition, retained
 //! on `watch/intake.gh/<repo>` for a bead repo that does not resolve (`<repo>` is the slug when
 //! the bead repo is empty) and on
-//! `watch/intake.gh/all` for the rate limit and the unclaimable beads.
+//! `watch/intake.gh/all` for the rate limit and the unclaimable beads. A refused `file_work` is
+//! held on `watch/intake.gh/<bead repo>`, naming each refused ref and the first refusal's text,
+//! from the next pass until the store shows the ref or the issue is no longer open.
 //!
 //! # Silence
 //!
@@ -76,7 +78,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{commands, Cycle, Transition};
 use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{carried, WATCH_PUBLISH};
+use crate::watchers::{answered_spec, carried, WATCH_PUBLISH};
 use crate::Effects;
 
 pub const NAME: &str = "intake.gh";
@@ -159,15 +161,24 @@ pub struct Snapshot {
 /// `intake.gh.state`: per slug, `seen` holds the numbers settled (the first read's baseline, a
 /// tracked ref, a filing the store shows), `filing` those asked for whose ref the store has
 /// not shown, and `digested` those of `filing` whose digest has been asked for; and the last
-/// good fetch, by hour.
+/// good fetch, by hour; and in `refused`, by ref, the work filings last answered with a failure.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub seen: BTreeMap<String, Vec<u64>>,
     pub filing: BTreeMap<String, Vec<u64>>,
     pub digested: BTreeMap<String, Vec<u64>>,
+    pub refused: BTreeMap<String, Refusal>,
     pub last_ok_hour: Option<u64>,
     pub watch: Watched,
+}
+
+/// Why a ref's work filing failed, as first heard, `at` ms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub bead_repo: String,
+    pub why: String,
+    pub at: u64,
 }
 
 /// One issue's life at intake.
@@ -294,6 +305,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         let told = next.digested.remove(&t.slug).unwrap_or_default();
         let mut filing = vec![];
         let mut digested = vec![];
+        let mut unfiled = vec![];
         let mut new_untrusted = vec![];
         let mut unverifiable: Vec<String> = vec![];
         let mut note_unverifiable = |login: &str, acts: &mut Vec<EffectSpec>| {
@@ -313,6 +325,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 handled.push(issue.number);
                 continue;
             }
+            unfiled.push(ext_ref.clone());
             let accept = snap.accept.iter().find(|a| a.slug == t.slug && a.number == issue.number);
             let becomes_work = accept.is_some_and(|a| a.has_access);
             let actor = accept.and_then(|a| a.actor.clone()).unwrap_or_default();
@@ -350,6 +363,8 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         if !new_untrusted.is_empty() {
             acts.push(act(DIGEST, format!("{}/{}", t.slug, new_untrusted.iter().map(|n| n.0.to_string()).collect::<Vec<_>>().join(",")), &Digest { slug: t.slug.clone(), items: new_untrusted }, NOTE_DEADLINE_MS));
         }
+        let ours = format!("github:{}#", t.slug);
+        next.refused.retain(|r, _| !r.starts_with(&ours) || unfiled.contains(r));
         handled.sort_unstable();
         handled.dedup();
         next.seen.insert(t.slug.clone(), handled);
@@ -371,7 +386,7 @@ pub fn unclaimable(snap: &Snapshot, scope: &str) -> Vec<String> {
 
 /// What the topics hold after a pass over `snap` whose decision `refused`, with `left` the
 /// unclaimable beads and the line that names them. A halted pass judges nothing, so it ends nothing.
-fn standing(watch: &Watched, snap: &Snapshot, refused: Option<&str>, left: Option<(&[String], &str)>) -> Vec<Standing> {
+fn standing(watch: &Watched, snap: &Snapshot, refused: Option<&str>, left: Option<(&[String], &str)>, unfiled: &BTreeMap<String, Refusal>) -> Vec<Standing> {
     if snap.halted {
         return watch.held.clone();
     }
@@ -387,8 +402,36 @@ fn standing(watch: &Watched, snap: &Snapshot, refused: Option<&str>, left: Optio
     if !fetched && !held.iter().any(|h| h.id == "rate-limit") {
         held.extend(watch.find("rate-limit", "all").cloned());
     }
+    held.extend(refused_filings(unfiled));
     held.extend(left.map(|(beads, line)| watch.kept(&crate::watch_topics::digest_id("unclaimable/", &beads.join(",")), "all", || line.to_string())));
     held
+}
+
+/// One condition per bead repo with refused filings. Built from carried facts alone, so it moves
+/// only when the set of refs does; `watch.kept` would go on naming the old set.
+fn refused_filings(unfiled: &BTreeMap<String, Refusal>) -> Vec<Standing> {
+    let mut by_repo: BTreeMap<&str, Vec<(&str, &Refusal)>> = BTreeMap::new();
+    for (ext_ref, r) in unfiled {
+        by_repo.entry(&r.bead_repo).or_default().push((ext_ref, r));
+    }
+    by_repo.into_iter().filter_map(|(repo, filings)| {
+        let (_, first) = filings.iter().min_by_key(|(ext_ref, r)| (r.at, *ext_ref))?;
+        let refs = filings.iter().map(|f| f.0).collect::<Vec<_>>().join(", ");
+        let line = keeping_the_end(refusal(&format!("cannot file {refs}: {}", first.why)));
+        Some(Standing { id: format!("refused/{repo}"), subject: repo.to_string(), line })
+    }).collect()
+}
+
+/// `line` inside the topics' line bound, losing its middle: a refusal names its exit last.
+fn keeping_the_end(line: String) -> String {
+    const END: usize = 400;
+    const GAP: &str = " … ";
+    if line.len() <= watch_topics::LINE_BYTES {
+        return line;
+    }
+    let head = line.floor_char_boundary(watch_topics::LINE_BYTES - END - GAP.len());
+    let tail = line.ceil_char_boundary(line.len() - END);
+    format!("{}{GAP}{}", &line[..head], &line[tail..])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -420,11 +463,11 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch")];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -434,6 +477,16 @@ impl Handler for IntakeGh {
                 return vec![Command::Effect(again)];
             }
         }
+        if ev.stream.0 == STREAM && ev.kind.tag == EFFECT_FAILED {
+            return match refused_filing(view, ev) {
+                Some((ext_ref, r)) => {
+                    let mut next = carry.clone();
+                    next.refused.entry(ext_ref).or_insert(r);
+                    commands(&carry, &next, STATE, vec![])
+                }
+                None => vec![],
+            };
+        }
         let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen }), NAME, &carry.watch.published);
         CYCLE.handle(self.interval_ms, view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
@@ -441,11 +494,18 @@ impl Handler for IntakeGh {
             let scope = self.config.get("SPIRA_SCOPE_LABEL").map(String::as_str).unwrap_or("");
             let left = if scope.is_empty() || snap.halted { vec![] } else { unclaimable(&snap, scope) };
             let unclaimed = (!left.is_empty()).then(|| refusal(&format!("{} work bead(s) carry no {scope} label and no rune can claim them: {}", left.len(), left.join(", "))));
-            let held = standing(&carry.watch, &snap, refused.as_deref(), unclaimed.as_deref().map(|line| (left.as_slice(), line)));
+            let held = standing(&carry.watch, &snap, refused.as_deref(), unclaimed.as_deref().map(|line| (left.as_slice(), line)), &next.refused);
             acts.extend(next.watch.pass(NAME, held, ev.at));
             commands(&carry, &next, STATE, acts.into_iter().map(|a| self.pinned(a)).collect())
         })
     }
+}
+
+/// The ref and refusal of the `file_work` that `ev` says failed, if it is one.
+fn refused_filing(view: &Projection, ev: &Event) -> Option<(String, Refusal)> {
+    let spec = answered_spec(view, ev).filter(|s| s.name == FILE_WORK)?;
+    let filing = parse::<Filing>(&spec.input).ok()?.act;
+    Some((spec.key, Refusal { bead_repo: filing.bead_repo, why: ev.kind.body.clone(), at: ev.at }))
 }
 
 // ── runners ─────────────────────────────────────────────────────────────────────────────────
@@ -753,7 +813,7 @@ mod tests {
         assert!(!acts.iter().any(|a| a.name == FILE_WORK), "{acts:?}");
         assert_eq!(next.seen, carry.seen);
         assert!(refused.as_deref().is_some_and(|l| l.contains("SPIRA_GH_INTAKE_BEAD_REPO is empty")), "{refused:?}");
-        let held = standing(&carry.watch, &snap, refused.as_deref(), None);
+        let held = standing(&carry.watch, &snap, refused.as_deref(), None, &next.refused);
         assert_eq!(held.iter().map(|h| h.subject.as_str()).collect::<Vec<_>>(), ["acme/widgets"], "the condition's topic needs a name");
     }
 
@@ -810,7 +870,7 @@ mod topic_tests {
         let pass = |watch: &mut Watched, carry: &Carry, pages: Pages| {
             let snap = snap(true, pages);
             let (_, _, refused) = decide(carry, &snap);
-            let held = standing(watch, &snap, refused.as_deref(), None);
+            let held = standing(watch, &snap, refused.as_deref(), None, &BTreeMap::new());
             watch.pass(NAME, held, 1);
         };
         let stale = Carry { last_ok_hour: Some(0), ..Carry::default() };
@@ -821,5 +881,136 @@ mod topic_tests {
         assert!(watch.published.contains_key("all"), "{watch:?}");
         pass(&mut watch, &stale, Pages::Issues(vec![]));
         assert!(watch.published.is_empty(), "{watch:?}");
+    }
+
+    const WHY: &str = "bead: refusing: r does not meet the landing contract\nnot met environment: flake.nix is not in the tree\nbead: bring it in line with `repo-contract scaffold r` filed as `bead.sh file ... --contract-fix`";
+
+    fn trusted(numbers: &[u64], filed: &[u64]) -> Snapshot {
+        let list = numbers.iter().map(|n| GhIssue { number: *n, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false }).collect();
+        let accept = numbers.iter().map(|n| Accept { slug: "o/r".into(), number: *n, actor: None, has_access: true, hidden: false }).collect();
+        let store = filed.iter().map(|n| KnownRef { id: format!("sp-{n}"), ext_ref: format!("github:o/r#{n}"), labels: vec![] }).collect();
+        Snapshot { accept, store, ..snap(true, Pages::Issues(list)) }
+    }
+
+    /// A rig past the baseline read, every `file_work` refused with `WHY`, over a settable world.
+    struct Refusing {
+        rig: runtime::taskrig::TaskRig,
+        world: std::sync::Arc<std::sync::Mutex<Snapshot>>,
+    }
+
+    impl Refusing {
+        fn new() -> Refusing {
+            let task = IntakeGh { interval_ms: 1000, config: BTreeMap::new() };
+            let baseline = trusted(&[], &[]);
+            let world = std::sync::Arc::new(std::sync::Mutex::new(baseline.clone()));
+            let read = world.clone();
+            let rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, serde_json::to_string(&baseline).unwrap())
+                .double(OBSERVE, move |_| Ok(serde_json::to_string(&*read.lock().unwrap()).unwrap()))
+                .double(FILE_WORK, |input| {
+                    let p: Pinned<Filing> = parse(input)?;
+                    Err(format!("could not create a bead for {}: {WHY}", p.act.ext_ref))
+                })
+                .double(WATCH_PUBLISH, |_| Ok(String::new()));
+            Refusing { rig, world }
+        }
+
+        /// `passes` further ticks that read `snap`, and the changes they published.
+        fn read(&mut self, snap: Snapshot, passes: u64) -> Vec<watch_topics::Change> {
+            *self.world.lock().unwrap() = snap;
+            let before = watch_topics::asked(&self.rig).len();
+            self.rig.advance(passes * 1000).unwrap();
+            watch_topics::asked(&self.rig).split_off(before)
+        }
+
+        fn filings(&self) -> usize {
+            self.rig.requested().iter().filter(|q| q.name == FILE_WORK).count()
+        }
+
+        /// A rig whose condition for #9 is published.
+        fn held() -> Refusing {
+            let mut r = Refusing::new();
+            assert_eq!(r.read(trusted(&[9], &[]), 2).len(), 1);
+            r
+        }
+    }
+
+    #[test_id(t4rhm3e)]
+    #[test]
+    fn a_refused_filing_publishes_one_condition_naming_the_ref_and_the_refusal() {
+        let mut r = Refusing::new();
+        let changes = r.read(trusted(&[9], &[]), 2);
+        let [change] = &changes[..] else { panic!("one publish: {changes:?}") };
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
+        let text = &change.set["r"].text;
+        assert!(text.contains("github:o/r#9") && text.contains(WHY), "{text}");
+        watch_topics::assert_next_observe_carries(&mut r.rig, OBSERVE, change);
+    }
+
+    #[test_id(t8xhptn)]
+    #[test]
+    fn a_repeat_refusal_publishes_nothing_and_the_filing_is_still_asked_every_tick() {
+        let mut r = Refusing::held();
+        let asked = r.filings();
+        assert_eq!(r.read(trusted(&[9], &[]), 3), vec![]);
+        assert_eq!(r.filings(), asked + 3);
+    }
+
+    #[test_id(t0hu4g5)]
+    #[test]
+    fn a_refused_filing_clears_once_the_store_holds_the_ref() {
+        let mut r = Refusing::held();
+        let changes = r.read(trusted(&[9], &[9]), 1);
+        assert_eq!(changes.iter().map(|c| c.clear.clone()).collect::<Vec<_>>(), [vec!["r".to_string()]]);
+    }
+
+    #[test_id(te32ndu)]
+    #[test]
+    fn a_refused_filing_clears_once_its_issue_is_no_longer_open() {
+        let mut r = Refusing::held();
+        let changes = r.read(trusted(&[], &[]), 1);
+        assert_eq!(changes.iter().map(|c| c.clear.clone()).collect::<Vec<_>>(), [vec!["r".to_string()]]);
+    }
+
+    #[test_id(tt1qdwm)]
+    #[test]
+    fn a_refused_filing_outlives_a_failed_page_fetch() {
+        let mut r = Refusing::held();
+        assert_eq!(r.read(snap(true, Pages::Error("502".into())), 2), vec![]);
+        assert_eq!(r.read(trusted(&[9], &[]), 2), vec![]);
+    }
+
+    #[test_id(tw2c6so)]
+    #[test]
+    fn refusals_answered_together_are_all_named_with_the_first_ones_text() {
+        let mut r = Refusing::new();
+        let changes = r.read(trusted(&[9, 10], &[]), 2);
+        let [change] = &changes[..] else { panic!("one publish: {changes:?}") };
+        let text = &change.set["r"].text;
+        assert!(text.contains("github:o/r#10, github:o/r#9"), "{text}");
+        assert_eq!(text.matches(WHY).count(), 1, "{text}");
+        assert_eq!(r.read(trusted(&[9, 10], &[]), 2), vec![]);
+    }
+
+    #[test_id(t3avbc8)]
+    #[test]
+    fn a_second_refused_ref_joins_the_held_condition() {
+        let mut r = Refusing::held();
+        let changes = r.read(trusted(&[9, 11], &[]), 3);
+        let [change] = &changes[..] else { panic!("one publish: {changes:?}") };
+        let text = &change.set["r"].text;
+        assert!(text.contains("github:o/r#11, github:o/r#9") && text.contains("could not create a bead for github:o/r#9: "), "{text}");
+    }
+
+    #[test_id(tmd2lc2)]
+    #[test]
+    fn a_long_refusal_keeps_its_exit_inside_the_line_bound() {
+        let exit = "bring it in line with `repo-contract scaffold r`";
+        let why = format!("bead: refusing: r does not meet the landing contract\n{}\nbead: {exit}", "é".repeat(2000));
+        let refused = BTreeMap::from([("github:o/r#9".to_string(), Refusal { bead_repo: "r".into(), why, at: 1 })]);
+        let mut watch = Watched::default();
+        let held = standing(&watch, &snap(true, Pages::Issues(vec![])), None, None, &refused);
+        watch.pass(NAME, held, 1);
+        let text = &watch.published["r"].text;
+        assert!(text.contains("github:o/r#9") && text.contains("does not meet the landing contract") && text.ends_with(exit), "{text}");
     }
 }
