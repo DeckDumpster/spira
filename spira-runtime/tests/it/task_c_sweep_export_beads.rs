@@ -137,8 +137,8 @@ impl spira_store::lc_call::Transport for Store {
                 format!("[{}]", rows.join(","))
             }
             ["event-seq", "--head"] => format!("{{\"seq\":{},\"keys\":[]}}", self.head),
-            ["event-seq", "--since", _] => serde_json::json!({"seq": self.head, "keys": self.moved.iter().map(|(i, _)| i).collect::<Vec<_>>()}).to_string(),
-            ["content", "list", "--changed-after", _, "--brief", "--all", "--limit", "0", "--json"] => format!("[{}]", self.retitled.iter().map(|(i, _)| self.row(i)).collect::<Vec<_>>().join(",")),
+            ["event-seq", "--since", _, "--through", through] => serde_json::json!({"seq": through.parse::<u64>().unwrap(), "keys": self.moved.iter().map(|(i, _)| i).collect::<Vec<_>>()}).to_string(),
+            ["content", "list", "--changed-after", _, "--brief", "--all", "--limit", "0", "--json"] | ["content", "list", "--changed-after", _, "--changed-before", _, "--brief", "--all", "--limit", "0", "--json"] => format!("[{}]", self.retitled.iter().map(|(i, _)| self.row(i)).collect::<Vec<_>>().join(",")),
             ["content", "list", "--id", ids, "--all", "--limit", "0", "--json"] => format!("[{}]", ids.split(',').filter(|i| !self.gone.iter().any(|g| g == i)).map(|i| self.row(i)).collect::<Vec<_>>().join(",")),
             ["content", "memories", ..] => "{}".into(),
             _ => String::new(),
@@ -494,7 +494,7 @@ fn a_pass_after_no_change_hydrates_nothing_and_only_touches() {
     let calls = store.calls();
     assert!(asked(&calls, &["content", "list", "--id"]).is_empty() && asked(&calls, &["list"]).is_empty(), "{calls:?}");
     assert_eq!(asked(&calls, &["content", "list", "--changed-after"])[0][3], "2026-01-02T03:04:05Z");
-    assert_eq!(asked(&calls, &["event-seq"]), [&["event-seq", "--since", "5"].map(String::from).to_vec()]);
+    assert_eq!(asked(&calls, &["event-seq", "--since"]), [&["event-seq", "--since", "5", "--through", "7"].map(String::from).to_vec()]);
     assert_eq!(snap.render_sha, snap.mirror_bytes_sha);
     assert_eq!((snap.content_read, snap.lifecycle_read, snap.seq), (0, 0, Some(7)));
     let h = t::handler::<H>(SET);
@@ -575,6 +575,47 @@ fn a_cursor_over_a_mirror_that_cannot_carry_it_reads_everything() {
         assert!(snap.full_read.is_some(), "the answer says why it read everything");
         assert!(!asked(&store.calls(), &["list", "--bare", "--limit"]).is_empty(), "{:?}", store.calls());
     }
+}
+
+#[test_id(tgdzk1l)]
+#[test]
+fn a_stale_cursor_is_caught_up_in_hour_windows_and_bounded_event_slices() {
+    use spira_runtime::tasks::c::sweep_archive::archive::{fmt_ts, parse_ts};
+    let now = spira_runtime::tasks::c::mail_tidy::wall_secs() as i64;
+    let since = fmt_ts(now - 11 * 3600 - 600);
+    let wiki = fully_mirrored("export-beads-stale", Store::new(3));
+    let head = 5 + 2 * task::EVENT_SEQ_SPAN + 3;
+    let store = std::sync::Arc::new(Store { head, retitled: vec![("sp-00001".into(), "renamed".into())], ..Store::new(3) });
+    let input = serde_json::json!({"seq": 5, "changed_after": since}).to_string();
+    let snap = probe_of(&store, &wiki, &ExportRender::default(), &input);
+    let calls = store.calls();
+    let windows = asked(&calls, &["content", "list", "--changed-after"]);
+    assert_eq!(windows.len(), 12, "{windows:?}");
+    let mut from = since;
+    for (n, call) in windows.iter().enumerate() {
+        assert_eq!(call[3], from, "the windows are contiguous: {windows:?}");
+        if n + 1 == windows.len() {
+            assert_ne!(call[4], "--changed-before", "the last window is open: {call:?}");
+        } else {
+            assert_eq!(call[4], "--changed-before", "{call:?}");
+            assert_eq!(parse_ts(&call[5]).unwrap() - parse_ts(&from).unwrap(), task::CHANGED_WINDOW_SECS as i64);
+            from = call[5].clone();
+        }
+    }
+    let slice = |a: u64, b: u64| ["event-seq", "--since", &a.to_string(), "--through", &b.to_string()].map(String::from).to_vec();
+    let (one, two) = (5 + task::EVENT_SEQ_SPAN, 5 + 2 * task::EVENT_SEQ_SPAN);
+    assert_eq!(asked(&calls, &["event-seq", "--since"]), [&slice(5, one), &slice(one, two), &slice(two, head)]);
+    assert_eq!((snap.seq, snap.content_read, snap.full_read), (Some(head), 1, None));
+}
+
+#[test_id(ty93mgh)]
+#[test]
+fn a_cursor_years_old_still_asks_a_bounded_number_of_windows() {
+    let wiki = fully_mirrored("export-beads-ancient", Store::new(3));
+    let store = std::sync::Arc::new(Store::new(3));
+    probe_of(&store, &wiki, &ExportRender::default(), CURSOR);
+    let windows = asked(&store.calls(), &["content", "list", "--changed-after"]).len();
+    assert!(windows > 1 && windows <= task::MAX_CHANGE_WINDOWS as usize, "{windows}");
 }
 
 #[test_id(tdeo6ui)]

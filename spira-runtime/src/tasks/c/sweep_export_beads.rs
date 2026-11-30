@@ -28,7 +28,9 @@
 //! ```
 //!
 //! - **Incremental** (cursors carried): the mirror's `sp-` lines are the rows. `content list
-//!   --changed-after <changed_after> --brief` and `event-seq --since <seq>` name what moved; only
+//!   --changed-after <changed_after> --brief` and `event-seq --since <seq>` name what moved, each
+//!   in slices that one request can answer however stale the cursor is ([`CHANGED_WINDOW_SECS`],
+//!   [`EVENT_SEQ_SPAN`]); only
 //!   those beads, and any new to the mirror, are read again: content by `--id` chunks, states by
 //!   `list --bare --ids` pages, as is a changed bead with no state. The render is byte-equal to a full read's. A bead removed by
 //!   `content delete` files no event and stays mirrored until a full pass.
@@ -418,6 +420,53 @@ fn mirrored_id(line: &str) -> Option<&str> {
 /// How far behind the probe's start the content cursor is left: a row stamped before the read
 /// and committed after it is read again.
 pub const CHANGED_OVERLAP_SECS: u64 = 60;
+/// The span one `content list --changed-after` names, widened only past [`MAX_CHANGE_WINDOWS`].
+pub const CHANGED_WINDOW_SECS: u64 = 3600;
+pub const MAX_CHANGE_WINDOWS: u64 = 168;
+/// The revisions one `event-seq --since` reads.
+pub const EVENT_SEQ_SPAN: u64 = 10_000;
+
+/// Contiguous `(after, before]` windows from `since` to `now`, the last one open.
+fn change_windows(since: &str, now: i64) -> Vec<(String, Option<String>)> {
+    use crate::tasks::c::sweep_archive::archive::{fmt_ts, parse_ts};
+    let (mut from, mut windows) = (since.to_string(), Vec::new());
+    if let Some(start) = parse_ts(since) {
+        let age = u64::try_from(now - start).unwrap_or(0);
+        let width = CHANGED_WINDOW_SECS.max(age.div_ceil(MAX_CHANGE_WINDOWS)) as i64;
+        let mut end = start + width;
+        while end < now {
+            let to = fmt_ts(end);
+            windows.push((std::mem::replace(&mut from, to.clone()), Some(to)));
+            end += width;
+        }
+    }
+    windows.push((from, None));
+    windows
+}
+
+fn changed_rows(lc: &LcClient, since: &str) -> Result<Vec<serde_json::Value>, String> {
+    let mut rows = Vec::new();
+    for (after, before) in change_windows(since, crate::tasks::c::mail_tidy::wall_secs() as i64) {
+        let mut argv = vec!["content", "list", "--changed-after", &after];
+        if let Some(before) = &before {
+            argv.extend(["--changed-before", before.as_str()]);
+        }
+        argv.extend(["--brief", "--all", "--limit", "0", "--json"]);
+        rows.extend(json_rows(lc, &argv, "content list --changed-after")?);
+    }
+    Ok(rows)
+}
+
+/// The beads with an event after `since` up to `head`.
+fn moved_between(lc: &LcClient, since: u64, head: u64) -> Result<Vec<String>, String> {
+    let (mut from, mut moved) = (since, Vec::new());
+    while from < head {
+        let through = head.min(from.saturating_add(EVENT_SEQ_SPAN));
+        moved.extend(event_seq(lc, &["--since", &from.to_string(), "--through", &through.to_string()])?.1);
+        from = through;
+    }
+    Ok(moved)
+}
 
 fn json_rows(lc: &LcClient, argv: &[&str], what: &str) -> Result<Vec<serde_json::Value>, String> {
     let page = lc.answer(argv).map_err(|e| format!("{what} failed: {e}"))?;
@@ -516,11 +565,12 @@ fn parse_mirror(text: &str) -> Option<Mirrored> {
 /// `held` with every bead the store says moved since `cursor` read again. `None` when the store's
 /// head is behind the cursor: it is not the store the mirror was read from.
 fn read_changed(lc: &LcClient, cursor: &Cursor, mut held: Mirrored) -> Result<Option<Beads>, String> {
-    let changed = json_rows(lc, &["content", "list", "--changed-after", &cursor.changed_after, "--brief", "--all", "--limit", "0", "--json"], "content list --changed-after")?;
-    let (seq, moved) = event_seq(lc, &["--since", &cursor.seq.to_string()])?;
+    let changed = changed_rows(lc, &cursor.changed_after)?;
+    let (seq, _) = event_seq(lc, &["--head"])?;
     if seq < cursor.seq {
         return Ok(None);
     }
+    let moved = moved_between(lc, cursor.seq, seq)?;
     let sp = |id: &&str| id.starts_with("sp-");
     let changed: BTreeSet<&str> = changed.iter().filter_map(|r| text_of(r, "id")).filter(sp).collect();
     let moved: BTreeSet<&str> = moved.iter().map(String::as_str).filter(sp).collect();

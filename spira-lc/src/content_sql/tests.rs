@@ -31,8 +31,11 @@ impl Sql for Fake {
         if sql.contains(".dependencies WHERE issue_id IN") {
             return Ok(self.deps.clone());
         }
-        if sql.starts_with("SELECT id FROM") && sql.contains("UNION SELECT issue_id FROM") {
+        if sql.contains("updated_at > '") && sql.ends_with("ORDER BY updated_at") {
             return Ok(self.changed.clone());
+        }
+        if sql.ends_with("ORDER BY created_at") && sql.starts_with("SELECT issue_id AS id FROM") {
+            return Ok(Vec::new());
         }
         if sql.contains(".issues") {
             return Ok(self.issues.iter().filter(|r| !self.by_named_id || sql.contains(&format!("'{}'", r["id"].as_str().unwrap()))).cloned().collect());
@@ -138,20 +141,41 @@ fn every_list_filter_the_call_sites_use_becomes_a_where_clause() {
     }
 }
 
-#[test_id(tq7778m)]
+#[test_id(tl1zaas)]
 #[test]
-fn changed_after_is_the_rows_rewritten_or_evented_since_the_instant() {
+fn changed_after_is_read_one_statement_per_source_each_ordered_by_its_window_column() {
     let args = ["list", "--changed-after", "2026-11-02T10:11:12Z", "--brief", "--all", "--limit", "0"];
     let f = Fake { issues: vec![issue("sp-a", "A")], changed: vec![json!({ "id": "sp-a" }), json!({ "id": "sp-b" })], ..Fake::default() };
     answer(&f, DB, &v(&args)).unwrap();
     let seen = f.seen.lock().unwrap().clone();
-    assert_eq!(seen[0], "SELECT id FROM `beads`.issues WHERE updated_at > '2026-11-02 10:11:12' UNION SELECT issue_id FROM `beads`.events WHERE created_at > '2026-11-02 10:11:12' UNION SELECT issue_id FROM `beads`.comments WHERE created_at > '2026-11-02 10:11:12'");
-    assert!(seen[1].contains("FROM `beads`.issues WHERE") && seen[1].contains("id IN ('sp-a','sp-b')") && !seen[1].contains("LIMIT"), "{}", seen[1]);
-    assert!(!seen[1].contains("SELECT id FROM") && !seen[1].contains("events"), "no subquery for the planner to scan under: {}", seen[1]);
+    assert_eq!(
+        seen[..3],
+        [
+            "SELECT id FROM `beads`.issues WHERE updated_at > '2026-11-02 10:11:12' ORDER BY updated_at",
+            "SELECT issue_id AS id FROM `beads`.events WHERE created_at > '2026-11-02 10:11:12' ORDER BY created_at",
+            "SELECT issue_id AS id FROM `beads`.comments WHERE created_at > '2026-11-02 10:11:12' ORDER BY created_at",
+        ]
+    );
+    assert!(seen[3].contains("FROM `beads`.issues WHERE") && seen[3].contains("id IN ('sp-a','sp-b')") && !seen[3].contains("LIMIT"), "{}", seen[3]);
+    assert!(!seen[3].contains("SELECT id FROM") && !seen[3].contains("events"), "no subquery for the planner to scan under: {}", seen[3]);
     let l = parsed_list(&[&args[..], &["--status", "open", "--parent", "sp-e"]].concat());
     let w = List { changed: Some(v(&["sp-a"])), children: Some(v(&["sp-c"])), ..l }.where_clause(DB);
     assert!(w.starts_with("status IN ('open') AND ") && w.contains(" AND id IN ('sp-c')") && w.ends_with(" AND id IN ('sp-a')"), "{w}");
     assert!(parse(&v(&["list", "--changed-after", "x' OR 1=1"])).unwrap_err().contains("--changed-after"));
+}
+
+#[test_id(tt6hqdo)]
+#[test]
+fn changed_before_closes_every_sources_window_and_needs_changed_after() {
+    let f = Fake::default();
+    answer(&f, DB, &v(&["list", "--all", "--limit", "0", "--changed-after", "2026-11-02T10:00:00Z", "--changed-before", "2026-11-02T11:00:00Z"])).unwrap();
+    let seen = f.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    for (q, col) in seen.iter().zip(["updated_at", "created_at", "created_at"]) {
+        assert!(q.ends_with(&format!("{col} > '2026-11-02 10:00:00' AND {col} <= '2026-11-02 11:00:00' ORDER BY {col}")), "{q}");
+    }
+    assert!(parse(&v(&["list", "--changed-before", "2026-11-02"])).unwrap_err().contains("--changed-after"));
+    assert!(parse(&v(&["list", "--changed-after", "2026-11-02", "--changed-before", "x' OR 1=1"])).unwrap_err().contains("--changed-before"));
 }
 
 #[test_id(tkfzxd6)]
@@ -167,7 +191,7 @@ fn an_empty_change_window_reads_no_issue() {
     let f = Fake { issues: vec![issue("sp-a", "A")], ..Fake::default() };
     assert_eq!(answer(&f, DB, &v(&["list", "--all", "--limit", "0", "--changed-after", "2026-11-02"])).unwrap(), "[]");
     let seen = f.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen.len(), 3, "{seen:?}");
 }
 
 #[test_id(tdyf70r)]
@@ -188,7 +212,7 @@ fn a_change_window_wider_than_a_chunk_keeps_the_lists_order_and_limit() {
         let out: Vec<Value> = serde_json::from_str(&out).unwrap();
         assert_eq!(out.iter().map(|b| b["id"].as_str().unwrap()).collect::<Vec<_>>(), want, "--limit {limit}");
         let seen = f.seen.lock().unwrap().clone();
-        let reads: Vec<&String> = seen[1..].iter().filter(|q| q.contains("FROM `beads`.issues WHERE")).collect();
+        let reads: Vec<&String> = seen[3..].iter().filter(|q| q.contains("FROM `beads`.issues WHERE")).collect();
         assert_eq!(reads.len(), 2, "{reads:?}");
         for (read, chunk) in reads.iter().zip([&first, &rest]) {
             let tail = if limit == "0" { "id ASC".to_string() } else { format!("id ASC LIMIT {limit}") };

@@ -159,6 +159,8 @@ pub struct List {
     /// The row was rewritten, or an event or comment filed, after this: a label change moves only
     /// an event, a comment only itself.
     pub changed_after: Option<String>,
+    /// Closes the window `changed_after` opens, at or before this.
+    pub changed_before: Option<String>,
     /// The ids that changed after `changed_after`, read before the list: what its WHERE selects by.
     pub changed: Option<Vec<String>>,
 }
@@ -280,11 +282,15 @@ fn parse_list(a: &[String]) -> Result<List, String> {
                     "--created-after" => l.times.push(("created_at", ">", instant(f, &v)?)),
                     "--created-before" => l.times.push(("created_at", "<", instant(f, &v)?)),
                     "--changed-after" => l.changed_after = Some(instant(f, &v)?),
+                    "--changed-before" => l.changed_before = Some(instant(f, &v)?),
                     other => return Err(format!("list takes no `{other}`: the content door reads the filters it serves as SQL")),
                 }
             }
         }
         i += 1;
+    }
+    if l.changed_before.is_some() && l.changed_after.is_none() {
+        return Err("--changed-before closes the window --changed-after opens: give --changed-after too".into());
     }
     Ok(l)
 }
@@ -534,10 +540,13 @@ fn bead_of(row: &Value, brief: bool) -> Option<Bead> {
     })
 }
 
-/// A UNION, not an OR across the tables, so each arm reads through its own index.
-fn changed_ids_sql(db: &str, at: &str) -> String {
-    let at = escape(at);
-    format!("SELECT id FROM {db}.issues WHERE updated_at > '{at}' UNION SELECT issue_id FROM {db}.events WHERE created_at > '{at}' UNION SELECT issue_id FROM {db}.comments WHERE created_at > '{at}'")
+/// One statement per source: joined by UNION, Dolt scans each table whole. The ORDER BY makes it
+/// take the window column's index on a table it holds no statistics for.
+fn changed_ids_sql(db: &str, after: &str, before: Option<&str>) -> [String; 3] {
+    [("id", "issues", "updated_at"), ("issue_id AS id", "events", "created_at"), ("issue_id AS id", "comments", "created_at")].map(|(id, table, at)| {
+        let end = before.map_or(String::new(), |b| format!(" AND {at} <= '{}'", escape(b)));
+        format!("SELECT {id} FROM {db}.{table} WHERE {at} > '{}'{end} ORDER BY {at}", escape(after))
+    })
 }
 
 /// The `issues` rows `l` selects. A change set is read a chunk at a time: the first `limit` of
@@ -610,12 +619,14 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
             }
             if let Some(at) = &l.changed_after {
                 // Read first for the same reason as the children.
-                let rows = sql.rows(&changed_ids_sql(db, at))?;
-                let changed: Vec<String> = rows.iter().filter_map(|r| present(r, "id")).collect();
+                let mut changed = BTreeSet::new();
+                for statement in changed_ids_sql(db, at, l.changed_before.as_deref()) {
+                    changed.extend(sql.rows(&statement)?.iter().filter_map(|r| present(r, "id")));
+                }
                 if changed.is_empty() {
                     return Ok("[]".to_string());
                 }
-                l.changed = Some(changed);
+                l.changed = Some(changed.into_iter().collect());
             }
             let brief = l.brief;
             let issues = list_rows(sql, db, *l)?;

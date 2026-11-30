@@ -239,8 +239,8 @@ fn backfill_history_audits<B: Backend>(store: &Store<B>, args: &[String]) -> Res
     Ok(lines.join("\n"))
 }
 
-/// `event-seq [--since N | --head]`: the revision read at and the bead ids with an applied event
-/// after N. `--head` names no ids and reads no events, for a caller that wants only the revision.
+/// `event-seq [--since N [--through M] | --head]`: the revision read to and the bead ids with an
+/// applied event after N up to it; `--through` bounds a stale cursor's read to one slice. `--head` names no ids and reads no events, for a caller that wants only the revision.
 fn event_seq<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, String> {
     if args.iter().any(|a| a == "--head") {
         if flag(args, "--since").is_some() {
@@ -250,8 +250,12 @@ fn event_seq<B: Backend>(store: &Store<B>, args: &[String]) -> Result<String, St
         return Ok(json!({ "seq": seq, "keys": [] }).to_string());
     }
     let since = number(args, "--since", 0).map_err(|e| format!("event-seq: {e}"))?;
+    let through = match flag(args, "--through") {
+        Some(_) => Some(number(args, "--through", 0).map_err(|e| format!("event-seq: {e}"))?),
+        None => None,
+    };
     let (seq, keys) = store
-        .event_seq(since)
+        .event_seq(since, through)
         .map_err(|e| format!("event-seq: {e}"))?;
     Ok(json!({ "seq": seq, "keys": keys }).to_string())
 }
