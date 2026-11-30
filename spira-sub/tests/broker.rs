@@ -82,10 +82,24 @@ impl World {
     }
 
     fn spawn_run(&self, broker: &Path, command: &mut Command) -> ChildGuard {
+        self.until_unlocked();
         let mut watching = Subscriber::to(broker, &["subscriber/concierge"]);
         let run = ChildGuard::spawn(command);
         until(&mut watching, "up");
         run
+    }
+
+    /// Until no earlier `run` holds the instance lock: a reaped leader and its `gone` do not
+    /// mean every process sharing the lock's open file has exited.
+    fn until_unlocked(&self) {
+        let Ok(file) = std::fs::File::open(self.dir.join("c/concierge.lock")) else { return };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            // SAFETY: flock on an fd this thread owns; closing it releases the lock.
+            let rc = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) };
+            tx.send(rc).ok();
+        });
+        assert_eq!(rx.recv_timeout(FAILSAFE), Ok(0), "an earlier run still holds the lock");
     }
 
     fn receive(&self) -> Receiving {

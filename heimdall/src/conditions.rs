@@ -1,6 +1,5 @@
 //! The control-plane conditions heimdall writes its alerts as: `spira-lc condition
-//! set|clear|list`, one `conditions/heimdall/<key>` per cause. A trait so the reconciliation
-//! logic (`alerts.rs`) can be driven by an in-memory fake in tests.
+//! set|clear|list`, one `conditions/heimdall/<key>` per cause.
 
 
 use serde::Deserialize;
@@ -11,9 +10,6 @@ use spira_store::lc_call::LcClient;
 
 /// The condition type every alert carries; the pane lists this type.
 pub const ALERT: &str = "Alert";
-/// The write probe's condition: written False on every pass, so it never reads as firing.
-pub const PROBE_KEY: &str = "heimdall-write-probe";
-pub const PROBE: &str = "WriteProbe";
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Condition {

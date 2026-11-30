@@ -27,7 +27,7 @@ run, no fetch. The observe and every effect carry a deadline.
 
 1. `reconcile.heimdall.observe`, a probe, takes one snapshot: the sentinel task from
    `scheduler status`, the beads mirror file's mtime under `SPIRA_WIKI`, the store's heimdall
-   conditions (the read probe, followed by the write probe), the gate rows, the world stamps, the strands file, each live builder's still
+   conditions (the read probe), the gate rows, the world stamps, the strands file, each live builder's still
    file, and one connect to the broker.
 2. `decide` classifies it (`hosted::classify`) and steps each key's debounce
    (`hosted::step`). It is pure: the clock and the snapshot go in; the next carry and the
@@ -89,13 +89,13 @@ condition per cause forever, re-raised and flap-counted.
 | `state.rs` | one key's debounce counters | **yes** |
 | `streak.rs` | the gate's shared-red and no-verdict streaks | **yes** |
 | `classify.rs` | the firing record | **yes** |
-| `alerts.rs` | an alert's body, its write and the write probe, against the `Conditions` port | no |
+| `alerts.rs` | an alert's body and its write, against the `Conditions` port | no |
 | `conditions.rs` | the `condition` verb over the lifecycle socket | no — the port |
 | `gather.rs` | the gate rows from the `Gate/gate` section | no |
 | `alarm.rs` | the alarms, their topics and the publisher | no — its step is pure |
 | `broker.rs` | one connect and the operator mail | no — its step is pure |
 | `fallback.rs` | the fallback-file write and remove | no — but its JSON shape is pure |
-| `util.rs` | the clock, and the trim of a store answer | no |
+| `util.rs` | the trim of a store answer | yes |
 
 ### 2.2 The store port (`conditions.rs`)
 
@@ -115,9 +115,13 @@ times out is saturation, not an unreachable store.
 ### 2.4 Control-plane conditions
 
 `condition list` (the read probe), `condition set <key> --type Alert --status True` (raise and
-re-raise), `condition clear <key>`, and `condition set heimdall-write-probe --type WriteProbe
---status False` on each pass whose list answered (the write probe: one key, never firing,
-nothing to duplicate).
+re-raise) and `condition clear <key>`. The observe writes nothing.
+
+**The write probe is retired.** It set `heimdall-write-probe` False on every pass. After the
+port to the scheduler nothing read its outcome, and each write was a store revision on an
+otherwise idle pass. Whether the store takes writes is known from a write something needs: a
+raise, refresh or clear that fails is that effect's failure. A row an earlier release stored is
+left to the condition tooling.
 
 ## 3. Decisions
 
@@ -126,8 +130,8 @@ nothing to duplicate).
    sentinel would be the watchdog housed inside what it watches.
 2. **Alerts are control-plane conditions, not bd items.** An alert's state is a fact the
    control plane owns; keeping it in bd made alerts most of bd's rows.
-3. **The write probe is one condition written False on every pass**, so there is no probe
-   bead to re-derive, adopt or duplicate.
+3. **There is no write probe** (§2.4): idle costs no store revision. A condition list that
+   answers, even with no rows, is the proof that the store was read.
 
 ## 4. Tests
 

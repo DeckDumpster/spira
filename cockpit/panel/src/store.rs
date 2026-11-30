@@ -231,15 +231,16 @@ fn fetch_beads_on(lc: &spira_store::lc_call::LcClient, now: i64) -> Result<Vec<V
     Ok(all)
 }
 
-/// Every condition the watchdog keeps, the write probe included: its presence is the positive
-/// control that the store was read at all.
+/// Every condition the watchdog keeps. An answer with no list is an error: the list is the
+/// positive control that the store was read, so an empty one can be believed.
 fn fetch_conditions(cfg: &Cfg) -> Result<Vec<Value>, String> {
     fetch_conditions_with(&crate::lcio::client(cfg)?)
 }
 
 fn fetch_conditions_with(client: &spira_store::lc_call::LcClient) -> Result<Vec<Value>, String> {
     let out = crate::lcio::read(client, &["condition", "list", "--owner", ALERT_OWNER])?;
-    rows(&out, "conditions")
+    let answer = out.find('{').and_then(|at| serde_json::from_str::<Value>(&out[at..]).ok());
+    answer.and_then(|v| v["conditions"].as_array().cloned()).ok_or_else(|| "no condition list in the store's answer".into())
 }
 
 /// Whose conditions the ALERTS tab shows, and the type it lists.
@@ -341,7 +342,7 @@ fn load_fixture(shared: &Shared, path: &str) {
         Err(e) => s.beads_err = Some(e),
         Ok(v) => {
             s.beads = Some(v["beads"].as_array().cloned().unwrap_or_default());
-            s.conditions = Some(v["conditions"].as_array().cloned().unwrap_or_default());
+            s.conditions = v["conditions"].as_array().cloned();
             s.conditions_err = None;
             s.threads = v["threads"]
                 .as_object()
@@ -545,18 +546,13 @@ fn oldest_first(mut t: Vec<(String, String, String)>) -> Vec<(String, String, St
 /// writer retracts its own statement, which is what makes the tab self-clearing. OLDEST FIRST,
 /// by first sighting: the one true longest is the one not fixing itself.
 ///
-/// The ALERTS tab: the watchdog's `Alert` conditions. An empty read is refused rather than
-/// rendered as all-clear: the write probe is always there once the watchdog has run, so no
-/// conditions at all means the store was not read, not that nothing fires.
+/// The ALERTS tab: the watchdog's `Alert` conditions.
 fn alerts(s: &Snapshot, dismissed: bool, now: i64) -> Result<Vec<Item>, String> {
     let all = match (&s.conditions, &s.conditions_err) {
         (_, Some(e)) => return Err(e.clone()),
         (None, _) => return Err("loading…".into()),
         (Some(all), _) => all,
     };
-    if all.is_empty() {
-        return Err("no conditions read at all — cannot say whether anything is firing".into());
-    }
     let mut out: Vec<(i64, Item)> = all
         .iter()
         .filter(|c| c["type"].as_str() == Some(ALERT_TYPE))
@@ -1290,7 +1286,7 @@ mod tests {
         cond(id, "True", created, 1)
     }
 
-    /// The write probe: always present once the watchdog has run, never an alert.
+    /// A row that is not an alert: the write probe, which a store may still hold.
     fn probe() -> Value {
         serde_json::json!({"key": "heimdall-write-probe", "owner": ALERT_OWNER, "type": "WriteProbe", "status": "False", "first_seen": 0, "flaps": 0})
     }
@@ -1321,15 +1317,35 @@ mod tests {
 
     /// THE POSITIVE CONTROL (law-absence-needs-a-positive-control). "No alerts" and "the
     /// reader read no store" are the same pixels, and the wrong one reads as all-clear. An
-    /// empty read is refused; a read holding only the probe is a genuine all-clear.
-    #[test_id(t3eftmd)]
+    /// answer with no condition list is refused; an empty list is a genuine all-clear.
+    #[test_id(tbm8hi5)]
     #[test]
-    fn an_empty_read_is_refused_and_a_proved_read_is_not() {
-        assert!(view_items(&conds(vec![]), View::Alerts, false, NOW, &Cfg::default()).is_err());
-        assert_eq!(view_items(&conds(vec![probe()]), View::Alerts, false, NOW, &Cfg::default()).unwrap().len(), 0);
+    fn only_an_answered_condition_list_reads_as_all_clear() {
+        let read = |out: &str| fetch_conditions_with(&crate::lcio::tests::scripted(0, out).1);
+        let empty = read(r#"{"rev":1,"conditions":[]}"#).unwrap();
+        assert_eq!(view_items(&conds(empty), View::Alerts, false, NOW, &Cfg::default()).unwrap().len(), 0);
+        for unproved in ["{}", r#"{"rev":1}"#, "[]", ""] {
+            assert!(read(unproved).is_err(), "{unproved:?}");
+        }
         let broken = Snapshot { conditions_err: Some("spira-lc: cannot tell".into()), ..Default::default() };
         assert!(view_items(&broken, View::Alerts, false, NOW, &Cfg::default()).is_err());
         assert!(view_items(&Snapshot::default(), View::Alerts, false, NOW, &Cfg::default()).is_err());
+    }
+
+    #[test_id(t49uw21)]
+    #[test]
+    fn a_fixture_with_no_condition_list_is_not_an_all_clear() {
+        let dir = testkit::TempDir::new("panel-fixture-conditions");
+        let load = |body: &str| {
+            let path = dir.join("fixture.json");
+            std::fs::write(&path, body).unwrap();
+            let shared = Shared::default();
+            load_fixture(&shared, path.to_str().unwrap());
+            let s = shared.lock().unwrap();
+            view_items(&s, View::Alerts, false, NOW, &Cfg::default()).map(|v| v.len())
+        };
+        assert!(load(r#"{"beads":[]}"#).is_err());
+        assert_eq!(load(r#"{"beads":[],"conditions":[]}"#), Ok(0));
     }
 
     /// Oldest first by first sighting: the condition true longest is not fixing itself.
