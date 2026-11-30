@@ -1216,7 +1216,8 @@ impl World {
         };
         let mut states = prerequisite_states(&live);
         let blocked = crate::watchers::dependency::store_blocks(&live);
-        let waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING").collect();
+        // No batcher cuts a held bead; it stays in `states` as a held prerequisite.
+        let mut waiting: Vec<Value> = live.into_iter().filter(|r| r["state"] != "WORKING" && strings(&r["holds"]).is_empty()).collect();
         let idle: BTreeSet<&str> = waiting.iter().filter_map(|r| blocked.get(r["bead_id"].as_str()?)).filter(|dep| !states.contains_key(*dep)).map(String::as_str).collect();
         if !idle.is_empty() {
             match self.listed_rows(&["list", "--ids", &idle.into_iter().collect::<Vec<_>>().join(",")]) { // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
@@ -1230,13 +1231,33 @@ impl World {
         };
         let Some(rows) = batches.as_array() else { return to_json(&store_down("batches: not a list".into())) };
         stamp_landings(&mut landings, rows);
-        stamp_waiting(&mut landings, &waiting);
+        if let Err(e) = self.stamp_cuttable_waits(&mut landings, &mut waiting, p.now, p.stall_s) {
+            return to_json(&store_down(format!("hold releases: {e}")));
+        }
         let batches = batches.as_array().map(Vec::as_slice).unwrap_or_default();
         let repos = round_counts(batches, p.now, p.abandon_window_s);
         let unlanded = unlanded_rounds(batches, p.now);
         let parts = self.round_record_partition();
         let records = Records { clear: parts.clear.iter().map(|f| f.display().to_string()).collect(), held: parts.held };
         to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, blocked, ..Default::default() })
+    }
+
+    /// [`stamp_waiting`], with a wait counted from the bead's last hold release when that is later
+    /// than its `since`: lifting a hold restamps nothing on the row. History is read only for a bead
+    /// that would otherwise stall its repo, until each such repo's oldest has been dated.
+    fn stamp_cuttable_waits(&self, landings: &mut [RepoLanding], waiting: &mut [Value], now: u64, stall_s: u64) -> Result<(), String> {
+        let mut dated = BTreeSet::new();
+        loop {
+            stamp_waiting(landings, waiting);
+            let stalled = landings.iter().filter(|l| waited_s(l, now * 1000).is_some_and(|w| w >= stall_s));
+            let Some(bead) = stalled.filter_map(|l| l.oldest.as_ref()).map(|o| o.bead.clone()).find(|b| !dated.contains(b)) else { return Ok(()) };
+            let history = self.lc_named(&["history", &bead, "--machine", "bead"])?;
+            let released = hold_released_at(&history).map_err(|e| format!("history {bead}: {e}"))?;
+            if let Some(row) = waiting.iter_mut().find(|r| r["bead_id"] == bead.as_str()) {
+                row["since"] = as_u64(&row["since"]).max(released).into();
+            }
+            dated.insert(bead);
+        }
     }
 
     /// Every checkout of the repo map, as the registry resolves it. An unreadable map is one
@@ -1459,6 +1480,9 @@ impl World {
 struct ThroughputParams {
     now: u64,
     abandon_window_s: u64,
+    /// Absent reads as 0, which dates every repo's oldest from history.
+    #[serde(default)]
+    stall_s: u64,
 }
 
 /// The phase an observe is in and how long each finished one took, seconds, as gauge names.
@@ -1521,7 +1545,7 @@ fn lc_bounded(client: &spira_store::lc_call::LcClient, total: std::time::Duratio
     })
 }
 
-use crate::tasks::e::watch_throughput::{RepoLanding, RepoRounds, Records, Snapshot as ThroughputSnapshot, Unlanded, Waiting};
+use crate::tasks::e::watch_throughput::{waited_s, RepoLanding, RepoRounds, Records, Snapshot as ThroughputSnapshot, Unlanded, Waiting};
 
 fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
     serde_json::to_string(s).map_err(|e| e.to_string())
@@ -1614,6 +1638,14 @@ pub fn unlanded_rounds(batches: &[Value], now: u64) -> Vec<Unlanded> {
             Some(Unlanded { repo: b["repo"].as_str()?.to_string(), batch: b["batch_id"].as_str()?.to_string(), state: state.to_string(), age_s: now.saturating_sub(last) })
         })
         .collect()
+}
+
+/// When a bead's `history` last shows a hold lifted: the newest applied event that removes one
+/// without changing the bead's state.
+fn hold_released_at(history: &str) -> Result<Option<u64>, String> {
+    let rows: Vec<Value> = serde_json::from_str(history).map_err(|e| e.to_string())?;
+    let lifts = |r: &&Value| r["applied"] == true && matches!(r["event"].as_str(), Some("Unhold" | "Reply" | "AskWithdrawn"));
+    Ok(rows.iter().filter(lifts).filter_map(|r| as_u64(&r["at"])).max())
 }
 
 fn as_u64(v: &Value) -> Option<u64> {

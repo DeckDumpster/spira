@@ -230,6 +230,7 @@ fn a_restarted_row_publishes_nothing_again_and_asks_its_observe_with_what_it_pub
     assert_eq!(input["prefix"], "watch/throughput");
     assert!(input["published"]["alpha"]["text"].as_str().unwrap().contains("landing stalled"), "{input}");
     assert_eq!(input["abandon_window_s"], 7_200, "{input}");
+    assert_eq!(input["stall_s"], 600, "{input}");
 }
 
 #[test_id(tln6msz)]
