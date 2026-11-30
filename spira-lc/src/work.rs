@@ -3079,9 +3079,14 @@ mod tests {
         assert_eq!(*edges.borrow(), vec![("sp-f1".to_string(), "sp-r1".to_string())]);
     }
 
-    /// Runs the review decision for a successful filing of `sp-f1`: its answer, the requests
-    /// filed and the edges added.
-    fn reviewed(f: &super::Filing, requires_skuld: bool) -> ((i32, String), Vec<String>, Vec<(String, String)>) {
+    struct Reviewed {
+        out: (i32, String),
+        titles: Vec<String>,
+        edges: Vec<(String, String)>,
+    }
+
+    /// Runs the review decision for a successful filing of `sp-f1`.
+    fn reviewed(f: &super::Filing, requires_skuld: bool) -> Reviewed {
         let (mut titles, mut edges) = (Vec::new(), Vec::new());
         let out = super::review_filed(
             f,
@@ -3096,7 +3101,7 @@ mod tests {
                 Ok(())
             },
         );
-        (out, titles, edges)
+        Reviewed { out, titles, edges }
     }
 
     #[test_id(tqzpdl0)]
@@ -3104,7 +3109,7 @@ mod tests {
     fn a_split_in_a_skuld_lane_files_one_skuld_request_and_the_piece_waits_on_it() {
         for prerequisite in [false, true] {
             let f = super::Filing { verb: "split", prerequisite, priority: None, ..filing() };
-            let ((code, out), titles, edges) = reviewed(&f, true);
+            let Reviewed { out: (code, out), titles, edges } = reviewed(&f, true);
             assert_eq!(code, 0, "{out}");
             assert_eq!(out.lines().next(), Some("sp-f1"));
             assert_eq!(titles, ["Draft sp-f1: Fix x"], "{out}");
@@ -3115,7 +3120,7 @@ mod tests {
     #[test_id(t3lhkbc)]
     #[test]
     fn a_split_in_a_lane_without_the_skuld_requirement_files_no_review() {
-        let (out, titles, edges) = reviewed(&super::Filing { verb: "split", priority: None, ..filing() }, false);
+        let Reviewed { out, titles, edges } = reviewed(&super::Filing { verb: "split", priority: None, ..filing() }, false);
         assert_eq!(out, (0, "sp-f1".to_string()));
         assert!(titles.is_empty() && edges.is_empty(), "{titles:?} {edges:?}");
     }
