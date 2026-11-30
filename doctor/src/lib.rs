@@ -983,17 +983,17 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
     let run = w.env("SPIRA_RUN").unwrap_or_default();
     let snap = Path::new(&run).join("cockpit.env");
     let hint = w.spira_unit("runtime", "service");
-    let Some(age) = w.file_age_secs(&snap) else {
+    if w.file_age_secs(&snap).is_none() {
         return vec![warn(format!("no cockpit snapshot at {} — collector may not have run yet", snap.display()), format!("Check: systemctl --user status {hint}"))];
-    };
-    let limit = w.env("SPIRA_SNAP_STALE_S").and_then(|v| v.parse::<u64>().ok()).unwrap_or(60);
-    if age > limit {
-        vec![fail(
-            format!("cockpit snapshot stale — last written {age}s ago (limit {limit}s)"),
-            format!("The collector is not writing. Check: systemctl --user status {hint}"),
-        )]
-    } else {
-        vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))]
+    }
+    // The file is written only when a value changes, so its own age says nothing.
+    let limit = w.env("SPIRA_SNAP_STALE_S").and_then(|v| v.parse::<i64>().ok()).unwrap_or(60);
+    let now = spira_config::vtime::now_epoch() as i64;
+    let stale = |why: String| vec![fail(format!("cockpit snapshot stale — {why} (limit {limit}s)"), format!("The collector is not writing. Check: systemctl --user status {hint}"))];
+    match spira_config::scheduler_link::cockpit_writer_age(w.scheduler_status().as_deref(), now) {
+        None => stale(format!("the scheduler gave no last fire of {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK)),
+        Some(age) if age > limit => stale(format!("last written {age}s ago")),
+        Some(age) => vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))],
     }
 }
 

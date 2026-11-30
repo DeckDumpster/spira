@@ -188,6 +188,9 @@ the diagnosis.
 
     grep -E 'SP_UNSENT_OLDEST_H|SP_UNADOPTED|SP_QUEUE_STALL' "$SPIRA_RUN/cockpit.env" 2>/dev/null
 
+`SP_UNSENT_OLDEST_H` holds the epoch second its age counts from (`0`: none); the age in hours
+is `($(date +%s) - value) / 3600`.
+
 Quote the current reading in the close reason. If the condition still holds:
 
 - **The cause is a peer bead (stranded branch, unlanded fix):** add the dependency and leave

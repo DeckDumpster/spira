@@ -48,6 +48,9 @@ pub struct Config {
     /// The runtime directory holding cockpit.env and the world stamps.
     /// From `SPIRA_RUN`. Empty means no ops endpoint data.
     pub run: String,
+    /// The scheduler's control socket, whose status says whether the cockpit is being written.
+    /// Empty reads as no answer: the cockpit is shown stale.
+    pub scheduler_socket: String,
     /// The user runtime directory the scheduler keeps the cockpit document under, from `XDG_RUNTIME_DIR`.
     pub runtime_dir: String,
     /// Spira instance name, used to construct the sentinel timer unit name.
@@ -87,6 +90,7 @@ impl Config {
             cache: Duration::from_secs(cfg_parse::<u64>("SPIRA_LOOM_CACHE_S").map_err(|e| format!("loom: {e}"))?),
             addr: cfg("SPIRA_LOOM_ADDR").map_err(|e| format!("loom: {e}"))?,
             run: cfg("SPIRA_RUN").map_err(|e| format!("loom: {e}"))?,
+            scheduler_socket: cfg("SPIRA_RUNTIME_SOCKET").unwrap_or_default(),
             runtime_dir: env.get("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).cloned().ok_or("loom: XDG_RUNTIME_DIR is unset; refusing to start without the runtime directory the cockpit document is read from")?,
             instance: spira_config::resolve::resolve_instance(&env, &home).map_err(|e| format!("loom: {e}"))?,
             // SPIRA_SYSTEMCTL is not a registered config key — test-only override, left as env.
@@ -126,6 +130,7 @@ impl Config {
             format!("SPIRA_LC_BIN={}\n", self.lc),
             format!("SPIRA_PATH={}\n", self.path),
             format!("SPIRA_RUN={}\n", self.run),
+            format!("SPIRA_RUNTIME_SOCKET={}\n", self.scheduler_socket),
             format!("SPIRA_INSTANCE={}\n", self.instance),
             format!("SPIRA_SYSTEMCTL={}\n", self.systemctl),
             format!("SPIRA_METRICS_ENDPOINT={}\n", self.metrics_endpoint.clone().unwrap_or_default()),
@@ -325,7 +330,10 @@ fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64
 fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
     use cockpit_ops::health::{inflight::Flight, model::Snapshot};
     let text = std::fs::read_to_string(std::path::Path::new(&loom.config().run).join("cockpit.env")).unwrap_or_default();
-    Flight::from_snapshot(&Snapshot::parse(&text), now_s(), LIFECYCLE_STALE_S)
+    let socket = loom.config().scheduler_socket.trim();
+    let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::call(std::path::Path::new(socket), &["scheduler", "status"]).ok()).flatten();
+    let writer_age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now_s());
+    Flight::from_snapshot(&Snapshot::parse(&text), writer_age, LIFECYCLE_STALE_S)
 }
 
 /// Older than this, the page says the collector has stopped rather than showing old numbers as live.
@@ -644,7 +652,7 @@ async fn dwarves_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapsh
     let path = std::path::Path::new(&loom.config().run).join("cockpit.env");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (working, note) = working_rows(loom).await;
-    Ok((cockpit_ops::health::model::Snapshot::parse(&text), working, note))
+    Ok((cockpit_ops::health::model::Snapshot::parse_at(&text, now_s()), working, note))
 }
 
 fn goodput_data(loom: &Loom) -> Result<(cockpit_ops::health::model::Snapshot, i64, i64), String> {
@@ -1107,6 +1115,7 @@ mod in_process_tests {
             cache: Duration::from_secs(60),
             addr: String::new(),
             run: "nonexistent-run".into(),
+            scheduler_socket: String::new(),
             runtime_dir: "nonexistent-runtime".into(),
             instance: "test".into(),
             systemctl: "systemctl".into(),

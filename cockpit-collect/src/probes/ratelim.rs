@@ -103,7 +103,7 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
     let w5 = five_h.as_ref().map(|w| win_vals(w, now)).unwrap_or(Window { util: None, reset: None });
     let w7 = seven_d.as_ref().map(|w| win_vals(w, now)).unwrap_or(Window { util: None, reset: None });
 
-    let mins_to = |epoch: Option<i64>| epoch.map(|e| ((e - now) / 60).max(0).to_string()).unwrap_or_else(|| "?".to_string());
+    let time = |epoch: Option<i64>| epoch.map(|e| e.to_string()).unwrap_or_else(|| "?".to_string());
 
     let hist = run.join("cockpit-history.csv");
     let eta_from_history = |col_name: &str, util: Option<f64>, reset: Option<i64>| -> String {
@@ -167,11 +167,11 @@ fn ratelim_in(run: &Path, now: i64) -> Kv {
     push(&mut out, "SP_RATELIM_7D", fmt_util(w7.util));
     push(&mut out, "SP_RATELIM_5H_PCT", fmt_pct(w5.util));
     push(&mut out, "SP_RATELIM_7D_PCT", fmt_pct(w7.util));
-    push(&mut out, "SP_RATELIM_5H_MIN", mins_to(w5.reset));
-    push(&mut out, "SP_RATELIM_7D_MIN", mins_to(w7.reset));
+    push(&mut out, "SP_RATELIM_5H_MIN", time(w5.reset));
+    push(&mut out, "SP_RATELIM_7D_MIN", time(w7.reset));
     push(&mut out, "SP_RATELIM_5H_ETA", eta_5h);
     push(&mut out, "SP_RATELIM_7D_ETA", eta_7d);
-    push(&mut out, "SP_RATELIM_AGE", file_mtime.map(|m| (now - m).to_string()).unwrap_or_else(|| "?".to_string()));
+    push(&mut out, "SP_RATELIM_AGE", time(file_mtime));
     out
 }
 
@@ -207,6 +207,23 @@ mod tests {
         for key in ["SP_RATELIM_5H", "SP_RATELIM_7D", "SP_RATELIM_5H_PCT"] {
             assert_eq!(get(&k, key), "?", "{key}");
         }
+    }
+
+    /// The history gains a row only on change, so a quiet hour holds at most one: no ETA is
+    /// extrapolated from it, and the newest row is not stretched to now.
+    #[test_id(tq84iv6)]
+    #[test]
+    fn an_eta_needs_two_changed_rows_in_the_hour_and_does_not_move_with_the_clock() {
+        let run = testkit::TempDir::new("ratelim-eta");
+        let run = run.path();
+        std::fs::write(run.join("a.log"), concat!(r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":9999999999}}}}"#, "\n")).unwrap();
+        let eta = |rows: &str, now: i64| {
+            std::fs::write(run.join("cockpit-history.csv"), format!("ts,ratelim_5h\n{rows}")).unwrap();
+            get(&ratelim_in(run, now), "SP_RATELIM_5H_ETA").to_string()
+        };
+        assert_eq!(eta("10000,0.5\n", 12_000), "?", "one row is no slope");
+        let two = "10000,0.4\n11000,0.5\n";
+        assert_eq!((eta(two, 11_005), eta(two, 12_800)), ("5000".to_string(), "5000".to_string()));
     }
 
     #[test_id(t4pqp0k)]

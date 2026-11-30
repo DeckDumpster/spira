@@ -111,9 +111,14 @@ impl Rig {
 
     /// One observe of a tier, every probe given a minute.
     fn observe(&self, probes: &[(&str, u64)]) -> Snapshot {
+        self.observe_as("observe", probes)
+    }
+
+    /// [`Rig::observe`] under the effect name a tier asks by, which names whose files it looks for.
+    fn observe_as(&self, effect: &str, probes: &[(&str, u64)]) -> Snapshot {
         let probes: Vec<(&str, u64)> = probes.iter().map(|(n, _)| (*n, 60_000)).collect();
         let cfg: BTreeMap<String, String> = [(WRITE_KEY.to_string(), "1".to_string())].into();
-        let spec = EffectSpec::probe("observe", cockpit::probe_input(&probes, &cfg), 60_000);
+        let spec = EffectSpec::probe(effect, cockpit::probe_input(&probes, &cfg), 60_000);
         serde_json::from_str(&cockpit::run_observe(&self.fx, "", &spec).unwrap()).unwrap()
     }
 
@@ -144,9 +149,39 @@ impl Rig {
     }
 }
 
-/// `env`'s lines but the keys that read the clock.
+/// `env`'s lines but the keys that say when the pass or a probe's last status move was.
 fn but_clock(env: &str) -> Vec<&str> {
-    env.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k != "SP_AT" && !k.starts_with("_PROBE_AT_") && !k.ends_with("_AGE") && !k.ends_with("_AGE_S") && !k.ends_with("_AGE_M"))).collect()
+    env.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k != "SP_AT" && !k.starts_with("_PROBE_AT_"))).collect()
+}
+
+/// A first publish of both tiers, then two more passes as the scheduler runs them: the carry
+/// decides, and only what it asks for is published. Neither pass may write the tier files or
+/// the merged snapshot.
+fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
+    let observe = |t: Tier| r.observe_as(t.observe, t.probes);
+    let mut carried: Vec<Carry> = Vec::new();
+    for t in tiers {
+        let (next, acts) = (t.decide)(&Carry::default(), &observe(t)).unwrap();
+        r.publish(t.publish, &acts.iter().find(|a| a.name == t.publish).expect("a first snapshot is published").input);
+        carried.push(next);
+    }
+    let files = [r.run.join("cockpit.env"), r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"), r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"), r.run.join("cockpit-history.csv")];
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
+    for f in &files {
+        std::fs::File::open(f).unwrap().set_modified(long_ago).unwrap();
+    }
+    for _ in 0..2 {
+        for (t, carry) in tiers.into_iter().zip(carried.iter_mut()) {
+            let (next, acts) = (t.decide)(carry, &observe(t)).unwrap();
+            for publish in acts.iter().filter(|a| a.name == t.publish) {
+                r.publish(t.publish, &publish.input);
+            }
+            *carry = next;
+        }
+    }
+    for f in &files {
+        assert_eq!(std::fs::metadata(f).unwrap().modified().unwrap(), long_ago, "an idle pass wrote {}: {}", f.display(), std::fs::read_to_string(f).unwrap());
+    }
 }
 
 /// Four beads, one of them landed, and a content list that also names one with no row at all.
@@ -187,11 +222,12 @@ struct Tier {
     probes: &'static [(&'static str, u64)],
     decide: Decide,
     publish: &'static str,
+    observe: &'static str,
 }
 
-const MINUTE: Tier = Tier { probes: t60::PROBES, decide: t60::decide, publish: t60::PUBLISH };
-const TEN_MINUTES: Tier = Tier { probes: t600::PROBES, decide: t600::decide, publish: t600::PUBLISH };
-const FIVE: Tier = Tier { probes: t5::PROBES, decide: t5::decide, publish: t5::PUBLISH };
+const MINUTE: Tier = Tier { probes: t60::PROBES, decide: t60::decide, publish: t60::PUBLISH, observe: t60::OBSERVE };
+const TEN_MINUTES: Tier = Tier { probes: t600::PROBES, decide: t600::decide, publish: t600::PUBLISH, observe: t600::OBSERVE };
+const FIVE: Tier = Tier { probes: t5::PROBES, decide: t5::decide, publish: t5::PUBLISH, observe: t5::OBSERVE };
 
 /// An unwatched observe reads each of `verbs`; two watched ones publish the same, the second
 /// asking the store nothing.
@@ -249,4 +285,6 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
     let after = published(&r, &r.observe(MINUTE.probes), MINUTE);
     assert_eq!(r.asked(), ["list-asks"], "and so does the minute tier");
     assert!(after.lines().any(|l| l == "SP_WAITING='2'"), "{after}");
+
+    two_idle_passes_write_nothing(&r, [FIVE, MINUTE]);
 }

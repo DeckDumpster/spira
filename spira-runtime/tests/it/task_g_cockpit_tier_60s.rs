@@ -41,6 +41,7 @@ fn snap(live: u32) -> Snapshot {
     let frag = |kv: Vec<(String, String)>| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.into_iter().collect() };
     Snapshot {
         supervised: true,
+        unpublished: false,
         fragments: [
             ("cockpit.slots".to_string(), frag(vec![("SP_SLOTS_LIVE".into(), live.to_string()), ("SP_SLOTS_CEILING".into(), "4".into())])),
             ("cockpit.reachable".to_string(), frag(vec![("SP_REACHABLE".into(), "0".into())])),
@@ -225,15 +226,12 @@ fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, St
     (r, turns, asked)
 }
 
-#[test_id(tmzn1ls)]
+#[test_id(t415u5u)]
 #[test]
-fn a_pass_differing_only_in_row_ages_commits_no_turn_and_publishes_the_new_ages_off_the_journal() {
-    let (r, turns, asked) = second_pass(age_rows("4m", "20218"), age_rows("5m", "20278"));
-    assert_eq!(r.trace().len(), turns, "an age ticking over journaled a turn");
-    let new = &r.requested()[asked..];
-    let publish = new.iter().find(|q| q.name == PUBLISH).expect("the ages are published as a probe");
-    assert!(!publish.journaled, "{publish:?}");
-    assert!(publish.input.contains("SP_INFLOW0=5m") && publish.input.contains("SP_EVENT0=5m") && publish.input.contains("SP_MAIL0='20278|READ"), "{}", publish.input);
+fn a_pass_over_the_same_rows_read_later_commits_no_turn_and_asks_for_no_publish() {
+    let (r, turns, asked) = second_pass(age_rows("1800000000", "1800000000"), age_rows("1800000000", "1800000000"));
+    assert_eq!(r.trace().len(), turns, "a read time moving journaled a turn");
+    assert!(!r.requested()[asked..].iter().any(|q| q.name == PUBLISH));
 }
 
 #[test_id(t9k2q4w)]

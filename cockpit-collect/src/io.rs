@@ -610,12 +610,28 @@ pub fn proc_etimes(pid: i64) -> Option<i64> {
     etimes_from(&stat, &uptime, clock_ticks()?)
 }
 
+/// When `pid` started, in epoch seconds: the boot time plus its start offset. Both are fixed
+/// for the life of the process, so every read of one process answers the same second.
+pub fn proc_started(pid: i64) -> Option<i64> {
+    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
+    let system = std::fs::read_to_string(format!("{}/stat", system_paths::PROC)).ok()?;
+    started_from(&stat, &system, clock_ticks()?)
+}
+
+fn start_ticks(stat: &str) -> Option<i64> {
+    stat[stat.rfind(')')? + 1..].split_whitespace().nth(19)?.parse().ok()
+}
+
+fn started_from(stat: &str, system_stat: &str, ticks: i64) -> Option<i64> {
+    let boot: i64 = system_stat.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    Some(boot + start_ticks(stat)? / ticks.max(1))
+}
+
 /// `ps`'s etimes: system uptime less the process's start time (field 22 of `stat`, in clock
 /// ticks since boot). The command name in field 2 may hold spaces and parentheses, so fields
 /// are counted after its last `)`.
 fn etimes_from(stat: &str, uptime: &str, ticks: i64) -> Option<i64> {
-    let after = &stat[stat.rfind(')')? + 1..];
-    let start: i64 = after.split_whitespace().nth(19)?.parse().ok()?;
+    let start = start_ticks(stat)?;
     let up: f64 = uptime.split_whitespace().next()?.parse().ok()?;
     Some((up as i64 - start / ticks.max(1)).max(0))
 }

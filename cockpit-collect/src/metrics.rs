@@ -76,8 +76,8 @@ fn unknown(keys: &[&str]) -> Keys {
     keys.iter().map(|k| (k.to_string(), "?".to_string())).collect()
 }
 
-/// Distinct beads with a `FAILED` line in `reap.log` inside the window, and minutes since the newest.
-pub fn reap_metrics(lines: &[&str], since: i64, now: i64) -> Keys {
+/// Distinct beads with a `FAILED` line in `reap.log` inside the window, and when the newest was.
+pub fn reap_metrics(lines: &[&str], since: i64) -> Keys {
     let mut failed = BTreeSet::new();
     let mut newest: Option<i64> = None;
     for line in lines {
@@ -87,7 +87,7 @@ pub fn reap_metrics(lines: &[&str], since: i64, now: i64) -> Keys {
         failed.insert(id);
         newest = Some(newest.map_or(t, |n| n.max(t)));
     }
-    let age = newest.map_or("?".to_string(), |n| ((now - n) / 60).to_string());
+    let age = newest.map_or("?".to_string(), |n| n.to_string());
     [("SP_SENT_FAILED", failed.len().to_string()), ("SP_SENT_FAILED_AGE_M", age)].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
@@ -97,7 +97,7 @@ pub fn collect(reap_log: &str, ledger_log: &str, hours: f64, now: i64) -> Keys {
     let ledger_text = read(ledger_log);
     let mut out = Keys::new();
     out.extend(match &reap_text {
-        Some(t) => reap_metrics(&t.lines().collect::<Vec<_>>(), since, now),
+        Some(t) => reap_metrics(&t.lines().collect::<Vec<_>>(), since),
         None => unknown(REAP_KEYS),
     });
     out.extend(match &ledger_text {
@@ -156,15 +156,15 @@ mod tests {
         assert_eq!((m["SP_DWARF_THRASH"].as_str(), m["SP_DWARF_WORKED"].as_str()), ("2", "1"));
     }
 
-    #[test_id(t1d107e)]
+    #[test_id(tbq1iq2)]
     #[test]
-    fn failed_deletes_count_distinct_beads_inside_the_window_and_age_from_the_newest() {
+    fn failed_deletes_count_distinct_beads_inside_the_window_and_name_when_the_newest_was() {
         let l = |off: i64, verb: &str, id: &str| format!("{} {verb:<9} {id:<22} branch b survived deletion: x [by hel]", ts(off));
         let lines = [l(-7200, "FAILED", "sp-a"), l(-3000, "FAILED", "sp-a"), l(-600, "FAILED", "sp-b"), l(-90000, "FAILED", "sp-old"), l(-60, "REMOVED", "sp-c")];
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let k = reap_metrics(&refs, NOW - 86400, NOW);
-        assert_eq!((k["SP_SENT_FAILED"].as_str(), k["SP_SENT_FAILED_AGE_M"].as_str()), ("2", "10"));
-        assert_eq!(reap_metrics(&[], NOW - 86400, NOW)["SP_SENT_FAILED_AGE_M"], "?");
+        let k = reap_metrics(&refs, NOW - 86400);
+        assert_eq!((k["SP_SENT_FAILED"].as_str(), k["SP_SENT_FAILED_AGE_M"].clone()), ("2", (NOW - 600).to_string()));
+        assert_eq!(reap_metrics(&[], NOW - 86400)["SP_SENT_FAILED_AGE_M"], "?");
     }
 
     #[test_id(tk2x1jt)]

@@ -265,9 +265,9 @@ impl Fuse<'_> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn minutes(&self, bead: &str, wt: &Path, run: &Path, commit_ahead_ts: Option<i64>) -> String {
+    fn since(&self, bead: &str, wt: &Path, run: &Path, commit_ahead_ts: Option<i64>) -> String {
         let now = (self.now)();
-        dwarf::trace::dwarf_fuse_minutes_walking(bead, wt, run, commit_ahead_ts, now, self.is_gate, |wt| {
+        dwarf::trace::dwarf_fuse_since_walking(bead, wt, run, commit_ahead_ts, self.is_gate, |wt| {
             if let Some((at, newest)) = self.held().get(wt) {
                 if (0..WALK_HELD_S).contains(&(now - at)) {
                     return *newest;
@@ -505,7 +505,7 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     push(&mut out, "SP_HOTFIX_ALERT", hotfix.alert);
 
     let markers = held_markers(held, src, &lc::cache_dir_in(&run));
-    push(&mut out, "SP_LC_STALE_S", markers.stale_age(start).to_string());
+    push(&mut out, "SP_LC_STALE_S", markers.stale_since.unwrap_or(0).to_string());
     if markers.not_running {
         push(&mut out, "SP_LC_NOT_RUNNING", "1");
     }
@@ -515,10 +515,10 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     push(&mut out, "SP_OVERRIDES_FAILED", ov_failed.to_string());
     push(&mut out, "SP_OVERRIDES_LIST", ov_list);
 
-    let (gate_rows, gate_n, gate_live) = gate_scan_with(&run, start, src.argv_of);
-    for (idx, (slug, age, phase, why)) in gate_rows.iter().enumerate() {
+    let (gate_rows, gate_n, gate_live) = gate_scan_with(&run, src.argv_of);
+    for (idx, (slug, started, phase, why)) in gate_rows.iter().enumerate() {
         push(&mut out, &format!("SP_GATE{idx}_SLUG"), slug.clone());
-        push(&mut out, &format!("SP_GATE{idx}_AGE"), age.clone());
+        push(&mut out, &format!("SP_GATE{idx}_AGE"), started.clone());
         push(&mut out, &format!("SP_GATE{idx}_PHASE"), phase.clone());
         if !why.is_empty() {
             push(&mut out, &format!("SP_GATE{idx}_WHY"), why.clone());
@@ -534,7 +534,7 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     match dwarf::capacity::pause_state(&capacity_pause_file(&run), cap_now) {
         dwarf::capacity::PauseState::Paused { until, why } => {
             push(&mut out, "SP_CAPACITY_PAUSED", "1");
-            push(&mut out, "SP_CAPACITY_LEFT", (until - cap_now).to_string());
+            push(&mut out, "SP_CAPACITY_LEFT", until.to_string());
             push(&mut out, "SP_CAPACITY_AT", fmt_hm(until));
             push(&mut out, "SP_CAPACITY_WHY", why);
         }
@@ -573,7 +573,7 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv,
         let rest = base.strip_prefix("dwarf-").unwrap_or("");
         let (fay, bead) = rest.split_once('-').unwrap_or(("", rest));
         let st = dwarf_static(run, &home, bead, fay, pf);
-        let secs = pid.and_then(io::proc_etimes).unwrap_or(0);
+        let started = pid.and_then(io::proc_started).map_or("0".to_string(), |t| t.to_string());
 
         push(&mut out, &format!("SP_DWARF{i}_PRI"), st.pri.clone());
         push(&mut out, &format!("SP_DWARF{i}_PARTITION"), st.partition.clone());
@@ -590,25 +590,28 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse) -> (Kv,
         push(&mut out, &format!("SP_DWARF{i}_MODEL_OVERRIDE"), if overridden { "1" } else { "0" }.to_string());
         push(&mut out, &format!("SP_DWARF{i}_RUNE_MODEL"), rune_model);
         push(&mut out, &format!("SP_DWARF{i}_BEAD"), bead);
-        push(&mut out, &format!("SP_DWARF{i}_MIN"), (secs / 60).to_string());
+        push(&mut out, &format!("SP_DWARF{i}_MIN"), started.clone());
 
         let wt = run.join("worktree").join(bead);
         let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
             .filter(|b| !b.is_empty())
             .and_then(|base| commit_ahead_ts(&wt, &base));
-        push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse.minutes(bead, &wt, run, commit_ahead_ts));
+        push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse.since(bead, &wt, run, commit_ahead_ts));
         walked.push(wt);
-        push(&mut out, &format!("SP_DWARF{i}_WALL"), (secs / 60).to_string());
+        push(&mut out, &format!("SP_DWARF{i}_WALL"), started);
 
-        let lease = dwarf::trace::dwarf_lease_minutes(bead, run, io::now());
+        let lease = dwarf::trace::dwarf_lease_deadline(bead, run).map_or("?".to_string(), |t| t.to_string());
         push(&mut out, &format!("SP_DWARF{i}_LEASE"), lease);
 
         let mark = spira_config::process::cfg("SPIRA_TRACE_MARK").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "=== spira attempt".to_string());
         let log_path = run.join(format!("{bead}.log"));
-        let stats = dwarf::trace::trace_stats(&log_path, &mark, io::now());
+        let read_at = io::now();
+        let stats = dwarf::trace::trace_stats(&log_path, &mark, read_at);
         for line in stats.lines() {
             if let Some((k, v)) = line.split_once('=') {
-                push(&mut out, &format!("SP_DWARF{i}_{k}"), v.to_string());
+                // QUIET is `read_at - mtime`; the snapshot stores the mtime.
+                let v = v.parse::<i64>().ok().filter(|_| k == "QUIET").map_or_else(|| v.to_string(), |quiet| (read_at - quiet).to_string());
+                push(&mut out, &format!("SP_DWARF{i}_{k}"), v);
             }
         }
         let tl: i64 = cfg.trace_lines;
@@ -775,7 +778,7 @@ fn overrides_summary(dir: &Path) -> (usize, usize, String) {
 
 #[allow(clippy::type_complexity)]
 pub(super) fn gate_run_scan(run: &Path) -> (Vec<(String, String, String, String)>, usize, usize) {
-    gate_scan_with(run, io::now(), &live_argv)
+    gate_scan_with(run, &live_argv)
 }
 
 fn live_argv(pid: i64) -> Option<String> {
@@ -784,7 +787,7 @@ fn live_argv(pid: i64) -> Option<String> {
 
 /// `argv_of` answers the process's command line, or `None` when no such process is alive.
 #[allow(clippy::type_complexity)]
-fn gate_scan_with(run: &Path, now: i64, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(String, String, String, String)>, usize, usize) {
+fn gate_scan_with(run: &Path, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(String, String, String, String)>, usize, usize) {
     let dir = run.join("gate-run");
     let mut rows = Vec::new();
     let mut n = 0;
@@ -808,7 +811,7 @@ fn gate_scan_with(run: &Path, now: i64, argv_of: &dyn Fn(i64) -> Option<String>)
             }
             live += 1;
             let started: Option<i64> = io::read_trim(&gd.join("started")).and_then(|s| s.parse().ok());
-            let age = started.map(|s| (now - s).to_string()).unwrap_or_else(|| "?".to_string());
+            let started = started.map_or("?".to_string(), |s| s.to_string());
             let out_file = gd.join("out");
             let out_has_content = std::fs::metadata(&out_file).map(|m| m.len() > 0).unwrap_or(false);
             let phase = if out_has_content { "running" } else { "waiting" };
@@ -822,31 +825,30 @@ fn gate_scan_with(run: &Path, now: i64, argv_of: &dyn Fn(i64) -> Option<String>)
                 }
             }
             n += 1;
-            rows.push((slug, age, phase.to_string(), why));
+            rows.push((slug, started, phase.to_string(), why));
         }
     }
     (rows, n, live)
 }
 
-/// Liveness keys the loop's readers consume, each fed by the runtime task that does the work.
-const LOOP_PULSE: [(&str, &str, &str); 3] = [
-    ("SP_SENTINEL_TIMER", "SP_SENTINEL_AGE", "sentinel-pass"),
-    ("SP_OPS_TIMER", "SP_OPS_AGE", "persona.ops"),
-    ("SP_HEIMDALL_TIMER", "SP_HEIMDALL_AGE", "reconcile.heimdall"),
+/// Whether each loop task is armed, which the loop's readers consume. When each last fired
+/// moves for as long as the scheduler runs, so a reader asks the scheduler
+/// (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
+const LOOP_TIMERS: [(&str, &str); 3] = [
+    ("SP_SENTINEL_TIMER", "sentinel-pass"),
+    ("SP_OPS_TIMER", "persona.ops"),
+    ("SP_HEIMDALL_TIMER", "reconcile.heimdall"),
 ];
 
-/// The loop tasks' keys from one `scheduler status` reply: TIMER is `1` armed / `0` not, AGE the
-/// seconds since the task last fired. Any key is `?` when the reply failed, did not parse or lacks the task.
+/// [`LOOP_TIMERS`] from one `scheduler status` reply: `1` armed, `0` not, `?` when the reply
+/// failed, did not parse or lacks the task.
 fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
     let doc = reply.ok().and_then(|r| serde_json::from_str::<Value>(&r).ok());
-    let at = doc.as_ref().and_then(|d| d["at"].as_u64());
-    LOOP_PULSE
+    LOOP_TIMERS
         .iter()
-        .flat_map(|(timer_key, age_key, task)| {
+        .map(|(key, task)| {
             let row = doc.as_ref().and_then(|d| d["tasks"].as_array()?.iter().find(|t| t["name"] == *task));
-            let timer = row.map_or("?", |t| if t["next_due_at"].is_null() { "0" } else { "1" });
-            let age = row.and_then(|t| Some(at?.saturating_sub(t["last_fired_at"].as_u64()?) / 1000)).map_or("?".to_string(), |n| n.to_string());
-            [(*timer_key, timer.to_string()), (*age_key, age)]
+            (*key, row.map_or("?", |t| if t["next_due_at"].is_null() { "0" } else { "1" }).to_string())
         })
         .collect()
 }
@@ -1046,7 +1048,7 @@ mod sop_tests {
         let none = probe(None, SHELF_FLAT);
         assert_eq!((get(&none, "SP_SOP_NEVER_FIRED").as_str(), get(&none, "SP_SOP_RECURRED").as_str(), get(&none, "SP_SWEEP_AGE").as_str()), ("2", "0", "?"));
         let held = probe(Some(&entry("sop-disk-full", "pass", "yes", NOW)), SHELF_FLAT);
-        assert_eq!((get(&held, "SP_SOP_NEVER_FIRED").as_str(), get(&held, "SP_SOP_RECURRED").as_str(), get(&held, "SP_SWEEP_AGE").as_str()), ("1", "0", "0"));
+        assert_eq!((get(&held, "SP_SOP_NEVER_FIRED").as_str(), get(&held, "SP_SOP_RECURRED").as_str(), get(&held, "SP_SWEEP_AGE")), ("1", "0", NOW.to_string()));
         let recurred = probe(Some(&entry("sop-disk-full", "pass", "no", NOW)), SHELF_FLAT);
         assert_eq!(get(&recurred, "SP_SOP_RECURRED"), "1");
         let outside = probe(Some(&(entry("sop-clock-skew", "pass", "no", NOW - 3 * 86400) + &entry("sop-disk-full", "pass", "yes", NOW))), SHELF_FLAT);
@@ -1056,13 +1058,13 @@ mod sop_tests {
     }
 
     // covers: UC-cockpit-observability-14
-    #[test_id(tf6ryeq)]
+    #[test_id(tfa60cl)]
     #[test]
-    fn the_sweep_age_is_the_newest_ledger_entry_and_unreadable_sources_are_unknown() {
+    fn the_sweep_time_is_the_newest_ledger_entrys_and_unreadable_sources_are_unknown() {
         let stale = probe(Some(&entry("sop-disk-full", "pass", "yes", NOW - 7200)), SHELF_FLAT);
-        assert_eq!(get(&stale, "SP_SWEEP_AGE"), "7200");
+        assert_eq!(get(&stale, "SP_SWEEP_AGE"), (NOW - 7200).to_string());
         let newest = probe(Some(&(entry("sop-disk-full", "pass", "yes", NOW - 7200) + &entry("sop-clock-skew", "pass", "yes", NOW))), SHELF_FLAT);
-        assert_eq!(get(&newest, "SP_SWEEP_AGE"), "0", "the newest entry wins");
+        assert_eq!(get(&newest, "SP_SWEEP_AGE"), NOW.to_string(), "the newest entry wins");
         let empty = probe(Some(""), SHELF_FLAT);
         assert_eq!(get(&empty, "SP_SWEEP_AGE"), "?");
         for broken in [None, Some(String::new()), Some("not json".to_string())] {
@@ -1080,7 +1082,7 @@ mod mail_tests {
     use super::*;
 
     // covers: UC-cockpit-observability-26
-    #[test_id(ti9bv0w)]
+    #[test_id(try7cj7)]
     #[test]
     fn mail_keys_count_unread_and_label_each_message_new_read_or_done() {
         let dir = testkit::TempDir::new("mail-keys");
@@ -1102,8 +1104,11 @@ mod mail_tests {
         let kv = mail_keys(&cfg);
         let get = |k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
         assert_eq!((get("SP_MAIL_UNREAD").as_str(), get("SP_MAIL_N").as_str()), ("3", "5"));
-        let age: i64 = get("SP_MAIL_OLDEST_AGE").parse().unwrap();
-        assert!((5000..6000).contains(&age), "the oldest unread is the 5000s one, got {age}");
+        let modified = |file: &str| std::fs::metadata(concierge.join(file)).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(get("SP_MAIL_OLDEST_AGE"), modified("cur/e1:2,").to_string(), "the time of the oldest unread");
+        assert_eq!(get("SP_MAIL0"), format!("'{}|NEW|New message'", modified("new/n1")), "a row leads with the time, not an age");
+        // The probe reads no clock: whenever the next pass runs, the same mail is the same bytes.
+        assert_eq!(render(&mail_keys(&cfg)), render(&kv));
         let rows: String = (0..5).map(|i| get(&format!("SP_MAIL{i}"))).collect();
         for state in ["|NEW|New message", "|NEW|Flagless message", "|NEW|Synced message", "|READ|Read message", "|DONE|Done message"] {
             assert!(rows.contains(state), "{state} missing from {rows}");
@@ -1128,6 +1133,10 @@ mod now_pass_tests {
     }
 
     /// A run directory, its unit manager, and what each expensive reader was asked.
+    fn secs_of(t: std::time::SystemTime) -> i64 {
+        t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
     struct World {
         _env: testkit::EnvGuard,
         dir: testkit::TempDir,
@@ -1268,7 +1277,7 @@ mod now_pass_tests {
         }
     }
 
-    #[test_id(tbsafak)]
+    #[test_id(tdmizln)]
     #[test]
     fn unchanged_passes_read_nothing_twice_and_each_change_shows_on_the_next_pass() {
         let w = World::new("cockpit-now-held");
@@ -1296,10 +1305,9 @@ mod now_pass_tests {
         assert!(last["SP_HOTFIX_LINE"].starts_with(&format!("RUNNING UNLANDED {SHA}: fix it")), "{last:?}");
         assert_eq!((last["SP_OVERRIDES_N"].as_str(), last["SP_GATE_N"].as_str(), last["SP_CAPACITY_PAUSED"].as_str()), ("1", "1", "0"));
         let num = |kv: &HashMap<String, String>, k: &str| kv[k].parse::<i64>().unwrap();
-        for k in ["SP_AT", "SP_LC_STALE_S"] {
-            assert_eq!(num(last, k) - num(first, k), 20, "{k} moves with the clock");
-        }
-        assert_eq!(num(first, "SP_LC_STALE_S"), 105, "the age runs from the last good read");
+        assert_eq!(num(last, "SP_AT") - num(first, "SP_AT"), 20, "the pass's own time moves");
+        assert_eq!(first["SP_LC_STALE_S"], last["SP_LC_STALE_S"], "the time of the last good read does not");
+        assert_eq!(num(first, "SP_LC_STALE_S"), secs_of(taken), "the time of the last good read");
 
         // A submit clears the holder while the dwarf runs on: the two keep their rows.
         w.clear_holders();
@@ -1317,7 +1325,7 @@ mod now_pass_tests {
         assert_eq!(w.pass()["SP_GATE_N"], "2");
         std::fs::write(w.run.join("capacity-pause"), format!("{} stamp out of capacity\n", w.clock.get() + 600)).unwrap();
         let kv = w.pass();
-        assert_eq!((kv["SP_CAPACITY_PAUSED"].as_str(), kv["SP_CAPACITY_LEFT"].as_str()), ("1", "595"));
+        assert_eq!((kv["SP_CAPACITY_PAUSED"].as_str(), kv["SP_CAPACITY_LEFT"].clone()), ("1", (w.clock.get() + 600 - 5).to_string()));
         std::fs::remove_file(snapshots.join("list-funnel.stale")).unwrap();
         assert_eq!(w.pass()["SP_LC_STALE_S"], "0", "a live read clears the age");
         assert_eq!(w.lists.get(), 0, "no pass lists the run directory");
@@ -1400,7 +1408,7 @@ mod now_pass_tests {
         assert_eq!(w.hotfix_reads.get(), 2);
     }
 
-    #[test_id(t0rbn9a)]
+    #[test_id(tx91bre)]
     #[test]
     fn a_stale_marker_caught_before_its_age_is_written_is_listed_again() {
         let w = World::new("cockpit-now-marker-race");
@@ -1413,7 +1421,7 @@ mod now_pass_tests {
         assert_eq!(w.pass()["SP_LC_STALE_S"], "0");
         // The age lands in place, which leaves the directory's mtime alone.
         std::fs::write(snapshots.join("k.stale"), "40").unwrap();
-        assert_eq!(w.pass()["SP_LC_STALE_S"], "110");
+        assert_eq!(w.pass()["SP_LC_STALE_S"], secs_of(taken).to_string());
         assert_eq!(w.marker_reads.get(), 2);
     }
 
@@ -1459,7 +1467,7 @@ mod now_pass_tests {
         std::fs::write(pf.with_extension("lease"), (io::now() + 3600).to_string()).unwrap();
     }
 
-    #[test_id(tj87tzd)]
+    #[test_id(terrp2s)]
     #[test]
     fn a_worktree_is_walked_once_a_minute_while_a_gate_shows_at_once() {
         const T: i64 = 1_000_000;
@@ -1494,8 +1502,9 @@ mod now_pass_tests {
         };
         let read = |v: &str| (Some(v.to_string()), 1);
 
-        assert_eq!(pass(T, &pids), read("10"));
-        assert_eq!(pass(T + 5, &pids), read("10"));
+        let at = |t: i64| read(&t.to_string());
+        assert_eq!(pass(T, &pids), at(T - 600));
+        assert_eq!(pass(T + 5, &pids), at(T - 600));
         newest.set(T + 10);
         let gate = run.join("gate-run/x.spira_sp-one");
         std::fs::create_dir_all(&gate).unwrap();
@@ -1504,20 +1513,20 @@ mod now_pass_tests {
         std::fs::remove_dir_all(&gate).unwrap();
         let at_55 = pass(T + 55, &pids);
         assert_eq!(walks.get(), 1, "one walk serves the first minute");
-        assert_eq!(at_55, read("10"), "the held reading ages by the clock");
-        assert_eq!(pass(T + 60, &pids), read("0"), "the file written at T+10 is in");
+        assert_eq!(at_55, at(T - 600), "the held reading names the same time, however late it is read");
+        assert_eq!(pass(T + 60, &pids), at(T + 10), "the file written at T+10 is in");
         assert_eq!(walks.get(), 2);
 
         newest.set(T - 600);
-        assert_eq!(pass(T + 120, &pids), read("12"));
+        assert_eq!(pass(T + 120, &pids), at(T - 600));
         std::fs::create_dir_all(&gate).unwrap();
         let rc = std::fs::File::create(gate.join("rc")).unwrap();
         rc.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(T as u64 + 120)).unwrap();
-        assert_eq!(pass(T + 125, &pids), read("0"), "a gate's own write shows over a held walk");
+        assert_eq!(pass(T + 125, &pids), at(T + 120), "a gate's own write shows over a held walk");
         std::fs::remove_dir_all(&gate).unwrap();
         let committed = Fuse { now: &|| T + 130, walk: &walk, is_gate: &|_| false, held: &held };
         let wt = run.join("worktree/sp-one");
-        assert_eq!(committed.minutes("sp-one", &wt, &run, Some(T + 70)), "1", "a commit shows over a held walk");
+        assert_eq!(committed.since("sp-one", &wt, &run, Some(T + 70)), (T + 70).to_string(), "a commit shows over a held walk");
         assert_eq!(walks.get(), 3);
 
         assert_eq!(pass(T + 135, &[]), (None, 0), "a worktree no longer live is dropped");
@@ -1571,9 +1580,9 @@ mod gate_scan_tests {
             33 => Some("bin/bash gate-run.sh spira/sp-x".to_string()),
             _ => None,
         };
-        let (rows, n, live) = gate_scan_with(run.path(), 1000, &argv_of);
+        let (rows, n, live) = gate_scan_with(run.path(), &argv_of);
         assert_eq!((n, live), (1, 1));
-        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()), ("live", "100", "running"));
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()), ("live", "900", "running"));
     }
 
     // covers: UC-cockpit-observability-15
@@ -1581,7 +1590,7 @@ mod gate_scan_tests {
     #[test]
     fn no_gate_run_directory_is_zero_gates() {
         let run = testkit::TempDir::new("gate-scan-none");
-        let (rows, n, live) = gate_scan_with(run.path(), 1000, &|_| Some("gate".into()));
+        let (rows, n, live) = gate_scan_with(run.path(), &|_| Some("gate".into()));
         assert_eq!((rows.len(), n, live), (0, 0, 0));
     }
 }
@@ -2140,7 +2149,7 @@ fn sop_keys_from(shelf_raw: Option<String>, ledger: &str, window_h: f64, now: i6
     let never_fired = sop_keys_set.iter().filter(|k| !ledger_sops.contains(**k)).count();
     push(&mut out, "SP_SOP_NEVER_FIRED", never_fired.to_string());
     push(&mut out, "SP_SOP_RECURRED", recurred.len().to_string());
-    push(&mut out, "SP_SWEEP_AGE", newest_epoch.map(|e| (now - e).max(0).to_string()).unwrap_or_else(|| "?".to_string()));
+    push(&mut out, "SP_SWEEP_AGE", newest_epoch.map(|e| e.to_string()).unwrap_or_else(|| "?".to_string()));
     out
 }
 
@@ -2236,7 +2245,6 @@ pub fn drift_keys() -> Kv {
 
 pub fn mail_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
-    let now = io::now();
     let mail_base = &cfg.mail;
     let dir = Path::new(mail_base).join("concierge");
     let new_dir = dir.join("new");
@@ -2278,10 +2286,10 @@ pub fn mail_keys(cfg: &Cfg) -> Kv {
         }
     }
     push(&mut out, "SP_MAIL_UNREAD", unread.to_string());
-    push(&mut out, "SP_MAIL_OLDEST_AGE", oldest_t.map(|t| (now - t).to_string()).unwrap_or_else(|| "-".to_string()));
+    push(&mut out, "SP_MAIL_OLDEST_AGE", oldest_t.map(|t| t.to_string()).unwrap_or_else(|| "-".to_string()));
     rows.sort_by_key(|e| std::cmp::Reverse(e.0));
     for (i, (mtime, state, subj)) in rows.iter().take(5).enumerate() {
-        push(&mut out, &format!("SP_MAIL{i}"), format!("'{}|{}|{}'", now - mtime, state, subj));
+        push(&mut out, &format!("SP_MAIL{i}"), format!("'{mtime}|{state}|{subj}'"));
     }
     push(&mut out, "SP_MAIL_N", rows.len().min(5).to_string());
     out
@@ -2477,23 +2485,17 @@ mod tests {
         assert_eq!(heimdall_alerts(Some("garbage".into())).0, "?");
     }
 
-    #[test_id(tltvb0a)]
+    #[test_id(t36sw7z)]
     #[test]
-    fn loop_keys_come_from_the_schedulers_own_record_of_each_task() {
+    fn each_loop_timer_is_read_from_the_schedulers_record_and_no_last_fire_is_stored() {
         let doc = r#"{"at":100000,"tasks":[
             {"name":"sentinel-pass","next_due_at":160000,"last_fired_at":95000},
-            {"name":"persona.ops","next_due_at":null,"last_fired_at":40000},
-            {"name":"reconcile.heimdall","next_due_at":1,"last_fired_at":null}]}"#;
-        let get = |reply: Result<String, String>, k: &str| loop_pulse(reply).into_iter().find(|(key, _)| *key == k).unwrap().1;
-        let ok = || Ok(doc.to_string());
-        assert_eq!((get(ok(), "SP_SENTINEL_TIMER").as_str(), get(ok(), "SP_SENTINEL_AGE").as_str()), ("1", "5"));
-        assert_eq!((get(ok(), "SP_OPS_TIMER").as_str(), get(ok(), "SP_OPS_AGE").as_str()), ("0", "60"));
-        assert_eq!((get(ok(), "SP_HEIMDALL_TIMER").as_str(), get(ok(), "SP_HEIMDALL_AGE").as_str()), ("1", "?"));
+            {"name":"persona.ops","next_due_at":null,"last_fired_at":40000}]}"#;
+        let armed: Vec<String> = loop_pulse(Ok(doc.to_string())).into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(armed, ["SP_SENTINEL_TIMER=1", "SP_OPS_TIMER=0", "SP_HEIMDALL_TIMER=?"]);
         let lacking = || Ok(r#"{"at":1,"tasks":[]}"#.to_string());
         for reply in [lacking as fn() -> Result<String, String>, || Err("down".into()), || Ok("not json".into())] {
-            for (t, a, _) in LOOP_PULSE {
-                assert_eq!((get(reply(), t).as_str(), get(reply(), a).as_str()), ("?", "?"));
-            }
+            assert!(loop_pulse(reply()).iter().all(|(_, v)| v == "?"));
         }
     }
 

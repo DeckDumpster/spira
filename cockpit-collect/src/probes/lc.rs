@@ -107,13 +107,6 @@ pub(super) struct Markers {
     pub unsettled: bool,
 }
 
-impl Markers {
-    /// Age in seconds of the stalest snapshot served in place of a failed read; 0 when every read was live.
-    pub fn stale_age(&self, now: i64) -> i64 {
-        self.stale_since.map_or(0, |at| (now - at).max(0))
-    }
-}
-
 fn mtime_secs(path: &std::path::Path) -> Option<i64> {
     let t = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)

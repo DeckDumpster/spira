@@ -40,42 +40,6 @@ pub fn sanitize_title(s: &str, max_len: usize) -> String {
     out.replace('=', "-")
 }
 
-/// now/Nm/Nh/Nd — the one relative-age format used everywhere on this pane (NEXT, RECENT,
-/// INFLOW, AWAITING CI, the queue funnel). `secs` must be >= 0; callers clamp.
-pub fn rel_age(secs: i64) -> String {
-    let secs = secs.max(0);
-    if secs < 90 {
-        format!("{secs}s")
-    } else if secs < 5400 {
-        format!("{}m", secs / 60)
-    } else if secs < 172800 {
-        format!("{}h", secs / 3600)
-    } else {
-        format!("{}d", secs / 86400)
-    }
-}
-
-/// `_epoch_to_age`: epoch seconds -> now/Nm/Nh/Nd, or `?` when the epoch is absent/non-numeric.
-/// Unlike [`rel_age`] this prints the literal `now` word for anything under 90s, matching the
-/// funnel's own `_epoch_to_age` rather than the NEXT/RECENT family's `%ds`.
-pub fn epoch_to_age(epoch: Option<i64>, now: i64) -> String {
-    match epoch {
-        None => "?".to_string(),
-        Some(ep) => {
-            let diff = now - ep;
-            if diff < 90 {
-                "now".to_string()
-            } else if diff < 5400 {
-                format!("{}m", diff / 60)
-            } else if diff < 172800 {
-                format!("{}h", diff / 3600)
-            } else {
-                format!("{}d", diff / 86400)
-            }
-        }
-    }
-}
-
 /// Parse an ISO-8601 UTC timestamp of the shapes bd emits: `YYYY-MM-DDTHH:MM:SSZ`, with or
 /// without fractional seconds, or with a `+00:00` offset in place of `Z` (Python's
 /// `fromisoformat` after `.replace("Z", "+00:00")`). Non-UTC offsets are not supported —
@@ -141,26 +105,6 @@ mod tests {
         assert_eq!(sanitize_title("a=b=c", 80), "a b c");
         let long = "x".repeat(100);
         assert_eq!(sanitize_title(&long, 5), "xxxxx");
-    }
-
-    #[test_id(tv38hpr)]
-    #[test]
-    fn rel_age_buckets() {
-        assert_eq!(rel_age(5), "5s");
-        assert_eq!(rel_age(89), "89s");
-        assert_eq!(rel_age(90), "1m");
-        assert_eq!(rel_age(5399), "89m");
-        assert_eq!(rel_age(5400), "1h");
-        assert_eq!(rel_age(172799), "47h");
-        assert_eq!(rel_age(172800), "2d");
-    }
-
-    #[test_id(t4k1jco)]
-    #[test]
-    fn epoch_to_age_now_bucket_and_missing() {
-        assert_eq!(epoch_to_age(None, 100), "?");
-        assert_eq!(epoch_to_age(Some(100), 150), "now");
-        assert_eq!(epoch_to_age(Some(0), 200), "3m");
     }
 
     #[test_id(tp7ur48)]

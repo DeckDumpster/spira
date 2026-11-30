@@ -37,6 +37,7 @@ fn snap(supervised: bool, round: &str) -> Snapshot {
     let frag = |kv: &[(&str, &str)]| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
     Snapshot {
         supervised,
+        unpublished: false,
         fragments: [("cockpit.now".to_string(), frag(&[("SP_DWARVES", "0")])), ("cockpit.round".to_string(), frag(&[("SP_ROUND", round)])), ("cockpit.inflight".to_string(), frag(&[("SP_INFLIGHT", "")]))].into(),
     }
 }
@@ -71,14 +72,14 @@ fn t2_an_unchanged_snapshot_publishes_nothing_and_journals_nothing() {
     running(&r);
 }
 
-#[test_id(tsn3a9g)]
+#[test_id(t9h0c8d)]
 #[test]
-fn a_tick_where_only_ages_moved_journals_nothing() {
+fn a_tick_where_only_the_pass_clock_and_read_times_moved_asks_for_no_publish() {
     let mut r = rig(1, |n| {
         let mut s = snap(true, "");
         let now = s.fragments.get_mut("cockpit.now").unwrap();
-        now.kv.insert("SP_SENTINEL_AGE".into(), (10 + n).to_string());
-        now.kv.insert("SP_DWARF0_MIN".into(), (3 + n).to_string());
+        now.at = 100 + n;
+        now.kv.insert("SP_AT".into(), (100 + n).to_string());
         s
     });
     assert_silent_tick(&mut r, STREAM);
@@ -237,10 +238,10 @@ mod document {
 
     /// One pass of both tiers and the 5 s tier's publish, as the scheduler runs them.
     fn pass(fx: &Effects) {
+        observe(fx, true, "cockpit.view_slow");
         let fast = observe(fx, true, "cockpit.view");
         assert_eq!(fast.fragments["cockpit.view"].status, FragmentState::Ok);
         assert!(fast.fragments["cockpit.view"].kv.is_empty(), "the view is not journaled: it answers no keys");
-        observe(fx, true, "cockpit.view_slow");
         let (_, acts) = decide(&Carry::default(), &fast).unwrap();
         assert!(acts.iter().all(|a| a.name == PUBLISH));
         let publish = EffectSpec::keyed(PUBLISH, "k", "", 1_000);

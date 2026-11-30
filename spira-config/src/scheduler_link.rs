@@ -48,6 +48,29 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
     if code == 0 { Ok(body) } else { Err(Fault::Refused(body)) }
 }
 
+/// The task whose last fire says the cockpit tiers are running.
+pub const COCKPIT_WRITER_TASK: &str = "cockpit-tier-5s";
+
+/// When `task` last fired, in epoch seconds, as a `scheduler status` reply states it.
+pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
+    let doc: serde_json::Value = serde_json::from_str(reply).ok()?;
+    let ms = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?["last_fired_at"].as_u64()?;
+    i64::try_from(ms / 1000).ok()
+}
+
+/// Seconds at `now` since [`COCKPIT_WRITER_TASK`] last fired. `None` (no reply, or no such
+/// fire in it) is a stale cockpit, never a fresh one. Measured against the caller's clock, not
+/// the document's `at`, which stands still when the engine does.
+pub fn cockpit_writer_age(reply: Option<&str>, now: i64) -> Option<i64> {
+    Some((now - last_fired_secs(reply?, COCKPIT_WRITER_TASK)?).max(0))
+}
+
+/// The configured scheduler's `scheduler status` reply.
+pub fn status() -> Result<String, String> {
+    let sock = crate::process::cfg("SPIRA_RUNTIME_SOCKET")?;
+    call(Path::new(sock.trim()), &["scheduler", "status"])
+}
+
 /// The registry key a dotted `spira.<field>` path names; `None` for a path outside `[spira]`.
 pub fn key_of_path(path: &str) -> Option<String> {
     let field = path.strip_prefix("spira.")?;
