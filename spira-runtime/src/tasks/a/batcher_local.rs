@@ -91,7 +91,7 @@
 //! | `batcher.local.withdraw` | store | 10 s | bead + version | state ≠ CERTIFIED (`io.rs:851-887`) |
 //! | `batcher.local.rebase_stale` | unit | 600 s (unverified) | bead + base sha | not due (`io.rs:178`) |
 //! | `batcher.local.image_build` | unit (class `image-build`) | `SPIRA_BATCHER_WALL_SECS` | `<repo>:image:<tag>` | a second build of the same tag |
-//! | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running |
+//! | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running (also asked by each tick's sweep of leftover checkouts) |
 //! | `batcher.local.certify` | unit | wall secs | batch | head ≠ worktree (`io.rs:1662`) |
 //! | `batcher.local.lc_certify` | store | 10 s | bead + `round:<key>` | state ≠ SUBMITTED (`io.rs:830-849`) |
 //! | `batcher.local.land` | host | 900 s (unverified) | batch | not certified; lock busy retried ×`LAND_LOCK_ATTEMPTS` (`io.rs:2002`) |
@@ -414,6 +414,9 @@ pub struct Repo {
     /// The carried image wants whose tag the host's container store holds.
     #[serde(default)]
     pub images_present: Vec<String>,
+    /// The image tags that have a build checkout on disk.
+    #[serde(default)]
+    pub image_trees: Vec<String>,
 }
 
 impl Repo {
@@ -2426,6 +2429,16 @@ impl Machine<'_> {
         }
     }
 
+    /// Asks to clean every checkout no build in flight owns; the clean itself spares a unit
+    /// that is still running.
+    fn sweep_image_trees(&mut self, repo: &Repo) {
+        for tag in &repo.image_trees {
+            if self.rc.images.get(tag).is_none_or(|w| w.unit.is_none()) {
+                self.acts.push(image_clean(self.repo, tag));
+            }
+        }
+    }
+
     /// `repo` without the members `queue round open` refused at their current tip and base, and
     /// a line naming each; a refusal whose tip or base has moved since is forgotten.
     fn without_refused(&mut self, repo: &Repo) -> (Repo, Vec<String>, Vec<batcher_cut::io::LeftOut>) {
@@ -2969,6 +2982,8 @@ fn decide_repo(policy: &Policy, name: &str, rc: &RepoCarry, repo: &Repo, now_ms:
         shared = m.rc;
     }
     let mut m = Machine { repo: name, rc: shared.holding(&RepoCarry { state: idle, ..RepoCarry::default() }), acts, now_ms, below: !live.is_empty() };
+    // Before the expiry, which cleans its own and leaves the want looking swept.
+    m.sweep_image_trees(repo);
     m.expire_image_builds(policy, repo);
     let lifts = m.rc.pace.pause_lifts;
     if !ended {
@@ -3047,7 +3062,7 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
     }
     if effect == IMAGE_CLEAN {
         if !ok {
-            eprintln!("{NAME} {}: the checkout of image {} was not removed; the next build of the tag clears it: {body}", leg.repo, leg.image);
+            eprintln!("{NAME} {}: the checkout of image {} was not removed; a later tick's sweep retries it: {body}", leg.repo, leg.image);
         }
         return (next, vec![]);
     }
@@ -3508,6 +3523,7 @@ pub mod edge {
             seen.live_legs = live_legs(e);
             seen.scoped_batches = scoped_batches(e, &name, &carried);
             seen.images_present = carried.repos.get(&name).map(|rc| super::images_held(rc, &host_holds_image)).unwrap_or_default();
+            seen.image_trees = image_trees(&env.run, &name);
             (seen.settled, seen.landed) = carried.repos.get(&name).map(|rc| settled_batches(&env, rc, &seen)).unwrap_or_default();
             snap.repos.insert(name.clone(), seen);
         }
@@ -3532,6 +3548,23 @@ pub mod edge {
 
     pub fn image_tree(run: &Path, repo: &str, tag: &str) -> PathBuf {
         run.join("worktree").join(format!(".image-{repo}-{tag}"))
+    }
+
+    /// The tags of `repo`'s build checkouts under `run`.
+    pub fn image_trees(run: &Path, repo: &str) -> Vec<String> {
+        let dir = run.join("worktree");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(why) => {
+                eprintln!("{}: cannot list the image checkouts in {}: {why}", super::NAME, dir.display());
+                return vec![];
+            }
+        };
+        let prefix = format!(".image-{repo}-");
+        let is_tag = |tag: &str| tag.len() == 12 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let mut tags: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.strip_prefix(&prefix).filter(|t| is_tag(t)).map(str::to_string)).collect();
+        tags.sort();
+        tags
     }
 
     /// Cuts the build's checkout and starts the build as its own unit, a scope so that what it
