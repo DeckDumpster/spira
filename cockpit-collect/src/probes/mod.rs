@@ -2029,10 +2029,15 @@ pub fn livelock_keys() -> Kv {
     let ll_out = strand::detectors::detect_livelocked(&cfg, &door);
     let ic = strand::detectors::invalid_closed_since(&cfg, &door, &week_ago);
     let store_silent = ll_out.is_empty() && io::contentjson(&["list", "--limit", "1"]).is_none();
-    let input = LivelockInput { week_ago, ll_out: ll_out.clone(), ic: ic.clone(), store_silent };
-    let moved = |was: &LivelockInput, is: &LivelockInput| invalid_closed_moved(was, is, |floor| strand::detectors::invalid_closed_since(&cfg, &door, floor));
+    let reread = |floor: &str| strand::detectors::invalid_closed_since(&cfg, &door, floor);
     static HELD: Mutex<windowed::Windowed<LivelockInput>> = Mutex::new(windowed::Windowed::new());
-    windowed::lock(&HELD).answer(input, moved, "SP_LIVELOCK_AT", now, || livelock_report(&ll_out, ic.as_deref(), || !store_silent))
+    livelock_held(&mut windowed::lock(&HELD), LivelockInput { week_ago, ll_out, ic, store_silent }, reread, now)
+}
+
+fn livelock_held(held: &mut windowed::Windowed<LivelockInput>, input: LivelockInput, reread: impl FnOnce(&str) -> Option<String>, now: i64) -> Kv {
+    let (ll_out, ic, store_silent) = (input.ll_out.clone(), input.ic.clone(), input.store_silent);
+    let moved = |was: &LivelockInput, is: &LivelockInput| invalid_closed_moved(was, is, reread);
+    held.answer(input, moved, "SP_LIVELOCK_AT", now, || livelock_report(&ll_out, ic.as_deref(), || !store_silent))
 }
 
 struct LivelockInput {
@@ -3116,6 +3121,7 @@ mod czar_held_tests {
         let first = pass(&mut held, &all, STATES, 10);
         assert_eq!((val(&first, "SP_CZAR_DEADLOCK_BY"), val(&first, "SP_CZAR_DEADLOCK_OUTCOME")), ("czar-sp-b", "no"));
         assert_eq!(val(&first, "SP_CZAR_AT"), "10");
+        assert!(COMPUTED_AT_KEYS.contains(&"SP_CZAR_AT"), "else the stamp alone republishes the tier");
         let newest_left = [all[0].clone(), all[2].clone()];
         assert_eq!(pass(&mut held, &newest_left, STATES, 20), first);
         assert_eq!(pass(&mut held, &all[2..], STATES, 30), first, "the whole class left");
@@ -3162,7 +3168,7 @@ mod czar_held_tests {
 
 #[cfg(test)]
 mod livelock_tests {
-    use super::{invalid_closed_moved, livelock_report, LivelockInput};
+    use super::{invalid_closed_moved, livelock_held, livelock_report, windowed, LivelockInput, COMPUTED_AT_KEYS};
 
     fn closes(week_ago: &str, ic: Option<&str>) -> LivelockInput {
         LivelockInput { week_ago: week_ago.into(), ll_out: String::new(), store_silent: false, ic: ic.map(str::to_string) }
@@ -3207,6 +3213,26 @@ mod livelock_tests {
 
     fn val(kv: &[(String, String)], k: &str) -> String {
         kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+
+    #[test_id(t60kug0)]
+    #[test]
+    fn the_held_livelock_rows_and_stamp_stand_while_a_line_only_ages_out() {
+        let mut held = windowed::Windowed::new();
+        let first = livelock_held(&mut held, closes("floor-1", Some(BOTH)), unread, 10);
+        assert_eq!((val(&first, "SP_INVALID_CLOSED"), val(&first, "SP_LIVELOCK_AT")), ("1".to_string(), "10".to_string()));
+        assert!(COMPUTED_AT_KEYS.contains(&"SP_LIVELOCK_AT"), "else the stamp alone republishes the tier");
+        assert_eq!(livelock_held(&mut held, closes("floor-2", Some(ONE)), |_| Some(BOTH.to_string()), 20), first);
+        let resolved = livelock_held(
+            &mut held,
+            closes("floor-3", Some("")),
+            |floor| {
+                assert_eq!(floor, "floor-2", "the last pass's floor");
+                Some(String::new())
+            },
+            30,
+        );
+        assert_eq!((val(&resolved, "SP_UNFILED_FOLLOW"), val(&resolved, "SP_LIVELOCK_AT")), ("0".to_string(), "30".to_string()));
     }
 
     // covers: UC-ops-detection-remediation-29

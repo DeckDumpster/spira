@@ -661,6 +661,9 @@ mod tests {
         assert_eq!(get(&later, "SP_TSD_REWORK"), get(&first, "SP_TSD_REWORK"));
         assert_eq!(later, first);
         assert_eq!(get(&first, "SP_TSD_FLOW_AT"), NOW.to_string());
+        for stamp in ["SP_TSD_FLOW_AT", "SP_TSD_TESTS_AT"] {
+            assert!(super::super::COMPUTED_AT_KEYS.contains(&stamp), "else {stamp} alone republishes the tier");
+        }
 
         push_move(&store, NOW + 2 * HOUR + 30, "sp-c", 1, "LANDED");
         let moved = pass(NOW + 2 * HOUR + 60);
@@ -740,6 +743,12 @@ mod tests {
         let late = NOW - 1200 + WINDOW + 1;
         headlines(&mut cache, late, from_on(&stored));
         assert_eq!(cache.rows.iter().map(|r| r.ts).collect::<Vec<_>>(), [(NOW - 600) as u64]);
+
+        stored.push(stage_value(late, "sp-d", 1, "READY"));
+        let recomputed = headlines(&mut cache, late + 1, from_on(&stored));
+        assert_eq!(cache.recomputes, 3);
+        assert_eq!(recomputed, headlines(&mut StageRows::default(), late + 1, from_on(&stored)));
+        assert_eq!(recomputed.1, "0 reopened / 0 landed");
     }
 
     #[test_id(tn37w6q)]
