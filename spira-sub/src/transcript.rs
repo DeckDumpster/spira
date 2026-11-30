@@ -31,7 +31,7 @@ pub fn read_record(run: &Path) -> Option<Record> {
 }
 
 /// The first file called `name` in `dir` or below it.
-pub fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut dirs = vec![];
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let path = e.path();

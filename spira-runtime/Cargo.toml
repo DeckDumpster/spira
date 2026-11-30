@@ -129,7 +129,7 @@ ports = { path = "../ports" }
 testkit = { path = "../testkit", optional = true }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
-# The Concierge session record and its transcript, which concierge.ensure observes.
+# The Concierge session record, which concierge.ensure observes.
 spira-sub = { path = "../spira-sub" }
 base64 = "0.22"
 sha2 = { version = "0.10", features = ["compress"] }
