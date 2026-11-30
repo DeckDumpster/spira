@@ -1768,7 +1768,12 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
         let first_attempt = (deps.env)("GITHUB_RUN_ATTEMPT").as_deref() == Some("1");
         let digests = suite_input_digests(&repo.path, &wt.path, &suite_dir, &tree);
         deps.log(&format!("resume: {} suite(s) keyed by their input closure as well as the tree", digests.len()));
-        crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt).with_inputs(digests)
+        let store = crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt).with_inputs(digests);
+        let removed = store.prune(s.results_retention.rounds_keep);
+        if removed > 0 {
+            deps.log(&format!("resume: removed {removed} tree and environment directories beyond the newest {}", s.results_retention.rounds_keep));
+        }
+        store
     });
     if let Some(store) = &resume {
         deps.log(&format!("resume: lookup took {} ms", store.lookup_time().as_millis()));
