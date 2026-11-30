@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
-/// The stamps [`Windowed::answer`] publishes: when each value was computed, never a change of it.
+/// When each held value was computed, never a change of it.
 pub const COMPUTED_AT_KEYS: &[&str] =
-    &["SP_TOK_AT", "SP_INFLOW_AT", "SP_THROUGHPUT_AT", "SP_RATELIM_ETA_AT", "SP_YIELD_AT", "SP_FUNNEL_AT", "SP_SOP_AT", "SP_HEL_AT"];
+    &["SP_TOK_AT", "SP_INFLOW_AT", "SP_THROUGHPUT_AT", "SP_RATELIM_ETA_AT", "SP_YIELD_AT", "SP_FUNNEL_AT", "SP_SOP_AT", "SP_HEL_AT", "SP_TSD_FLOW_AT", "SP_TSD_TESTS_AT", "SP_CZAR_AT", "SP_LIVELOCK_AT"];
 
 pub struct Windowed<I> {
     last: Option<(I, Kv)>,

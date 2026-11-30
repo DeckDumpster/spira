@@ -2024,12 +2024,38 @@ pub fn livelock_keys() -> Kv {
         eprintln!("cockpit-collect: {e}");
         std::process::exit(1)
     });
-    let week_ago = strand::timefmt::utc_stamp(io::window_end(strand::timefmt::now()) - 7 * 86_400);
-    livelock_report(
-        &strand::detectors::detect_livelocked(&cfg, &door),
-        strand::detectors::invalid_closed_since(&cfg, &door, &week_ago).as_deref(),
-        || io::contentjson(&["list", "--limit", "1"]).is_some(),
-    )
+    let now = strand::timefmt::now();
+    let week_ago = strand::timefmt::utc_stamp(io::window_end(now) - 7 * 86_400);
+    let ll_out = strand::detectors::detect_livelocked(&cfg, &door);
+    let ic = strand::detectors::invalid_closed_since(&cfg, &door, &week_ago);
+    let store_silent = ll_out.is_empty() && io::contentjson(&["list", "--limit", "1"]).is_none();
+    let input = LivelockInput { week_ago, ll_out: ll_out.clone(), ic: ic.clone(), store_silent };
+    let moved = |was: &LivelockInput, is: &LivelockInput| invalid_closed_moved(was, is, |floor| strand::detectors::invalid_closed_since(&cfg, &door, floor));
+    static HELD: Mutex<windowed::Windowed<LivelockInput>> = Mutex::new(windowed::Windowed::new());
+    windowed::lock(&HELD).answer(input, moved, "SP_LIVELOCK_AT", now, || livelock_report(&ll_out, ic.as_deref(), || !store_silent))
+}
+
+struct LivelockInput {
+    /// Where the window of `ic` started.
+    week_ago: String,
+    ll_out: String,
+    /// No LIVELOCK line, from a store that then answered nothing at all: a `?`, never held.
+    store_silent: bool,
+    ic: Option<String>,
+}
+
+/// A line that left `ic` moved only if it was resolved: one that merely aged out is still in
+/// `reread(floor)`, the read from the floor it was last seen under.
+fn invalid_closed_moved(was: &LivelockInput, is: &LivelockInput, reread: impl FnOnce(&str) -> Option<String>) -> bool {
+    let (Some(before), Some(after)) = (&was.ic, &is.ic) else { return true };
+    if was.ll_out != is.ll_out || was.store_silent || is.store_silent || after.lines().any(|l| !before.lines().any(|b| b == l)) {
+        return true;
+    }
+    let left: Vec<&str> = before.lines().filter(|l| !after.lines().any(|a| a == *l)).collect();
+    if left.is_empty() {
+        return false;
+    }
+    reread(&was.week_ago).is_none_or(|held| left.iter().any(|l| !held.lines().any(|h| h == *l)))
 }
 
 /// An empty LIVELOCK answer is "none" only when the store answers at all; otherwise `?`.
@@ -2158,47 +2184,79 @@ const CZAR_CLASSES: &[(&str, &str)] = &[
 ];
 
 pub fn czar_triggers_keys(cfg: &Cfg) -> Kv {
+    let raw = io::history_beads(cfg.czar_label.as_str(), io::ONLINE_WINDOW_SECS);
+    static HELD: Mutex<windowed::Windowed<Option<CzarInput>>> = Mutex::new(windowed::Windowed::new());
+    czar_held(&mut windowed::lock(&HELD), raw, lc::state_index_of, io::now())
+}
+
+/// The czar keys over one history read, held until [`czar_moved`]; `states` reads the lifecycle
+/// rows of each class's newest bead.
+fn czar_held(held: &mut windowed::Windowed<Option<CzarInput>>, raw: Option<String>, states: impl FnOnce(&[String]) -> Option<HashMap<String, lc::Row>>, now: i64) -> Kv {
+    let rows = io::json_rows(raw).filter(|r| !r.first().and_then(|b| b.get("_refused")).and_then(Value::as_bool).unwrap_or(false));
+    let newest_ids = rows.as_deref().map(czar_newest_ids).unwrap_or_default();
+    let lc_rows = rows.as_ref().and_then(|_| states(&newest_ids));
+    let input = rows.as_deref().zip(lc_rows.as_ref()).map(|(r, lc)| czar_input(r, lc));
+    held.answer(input, czar_moved, "SP_CZAR_AT", now, || czar_report(rows.as_deref(), lc_rows.as_ref()))
+}
+
+struct CzarInput {
+    /// `updated_at`, `closed_at` and `status` of each row, by id.
+    rows: HashMap<String, [Option<String>; 3]>,
+    /// The lifecycle state of each class's newest bead, `None` for one with no row.
+    states: HashMap<String, Option<String>>,
+}
+
+fn czar_input(rows: &[Value], lc: &HashMap<String, lc::Row>) -> CzarInput {
+    let text = |b: &Value, k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
+    CzarInput {
+        rows: rows.iter().filter_map(|b| Some((text(b, "id")?, ["updated_at", "closed_at", "status"].map(|k| text(b, k))))).collect(),
+        states: czar_newest_ids(rows).into_iter().map(|id| (id.clone(), lc.get(&id).map(|r| r.state.clone()))).collect(),
+    }
+}
+
+/// A row that only left is no move, and so neither is the older bead that becomes a class's
+/// newest by it. A pass that could not read its rows or states is never held.
+fn czar_moved(was: &Option<CzarInput>, is: &Option<CzarInput>) -> bool {
+    let (Some(was), Some(is)) = (was, is) else { return true };
+    is.rows.iter().any(|(id, fields)| was.rows.get(id) != Some(fields)) || is.states.iter().any(|(id, state)| was.states.get(id).is_some_and(|held| held != state))
+}
+
+fn czar_by_class(rows: &[Value]) -> HashMap<&str, Vec<&Value>> {
+    let mut by_ref: HashMap<&str, Vec<&Value>> = HashMap::new();
+    for b in rows {
+        by_ref.entry(b.get("external_ref").and_then(Value::as_str).unwrap_or("")).or_default().push(b);
+    }
+    for beads in by_ref.values_mut() {
+        beads.sort_by_key(|b| b.get("created_at").and_then(Value::as_str).and_then(crate::quoting::parse_iso8601).unwrap_or(0));
+    }
+    by_ref
+}
+
+fn czar_newest_ids(rows: &[Value]) -> Vec<String> {
+    let by_ref = czar_by_class(rows);
+    CZAR_CLASSES.iter().filter_map(|(r, _)| by_ref.get(r)?.last()?.get("id")?.as_str().map(str::to_string)).collect()
+}
+
+fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>>) -> Kv {
     let mut out = Kv::new();
-    let label = cfg.czar_label.as_str();
-    let raw = io::history_beads(label, io::ONLINE_WINDOW_SECS);
-    let rows = match &raw {
-        Some(s) if !s.trim().is_empty() => serde_json::from_str::<Value>(s.trim()).ok().map(|v| match v {
-            Value::Array(a) => a,
-            other => vec![other],
-        }),
-        _ => None,
-    };
-    let refused = rows.as_ref().map(|r| r.first().and_then(|b| b.get("_refused")).and_then(Value::as_bool).unwrap_or(false)).unwrap_or(true);
-    if rows.is_none() || refused {
+    let Some(rows) = rows else {
         for (_, tag) in CZAR_CLASSES {
             for sfx in ["FIRED", "BY", "OUTCOME"] {
                 push(&mut out, &format!("SP_CZAR_{tag}_{sfx}"), "?");
             }
         }
         return out;
-    }
-    let rows = rows.unwrap();
-    let mut by_ref: std::collections::HashMap<String, Vec<&Value>> = std::collections::HashMap::new();
-    for b in &rows {
-        let r = b.get("external_ref").and_then(Value::as_str).unwrap_or("").to_string();
-        by_ref.entry(r).or_default().push(b);
-    }
-    let newest_ids: Vec<String> = CZAR_CLASSES
-        .iter()
-        .filter_map(|(r, _)| by_ref.get(*r)?.iter().max_by_key(|b| b.get("created_at").and_then(Value::as_str).and_then(crate::quoting::parse_iso8601).unwrap_or(0)))
-        .filter_map(|b| b.get("id").and_then(Value::as_str).map(str::to_string))
-        .collect();
-    let lc_rows = lc::state_index_of(&newest_ids);
+    };
+    let by_ref = czar_by_class(rows);
     for (r, tag) in CZAR_CLASSES {
-        let mut beads: Vec<&&Value> = by_ref.get(*r).map(|v| v.iter().collect()).unwrap_or_default();
-        beads.sort_by_key(|b| b.get("created_at").and_then(Value::as_str).and_then(crate::quoting::parse_iso8601).unwrap_or(0));
+        let beads: &[&Value] = by_ref.get(r).map_or(&[], Vec::as_slice);
         if beads.is_empty() {
             push(&mut out, &format!("SP_CZAR_{tag}_FIRED"), "-");
             push(&mut out, &format!("SP_CZAR_{tag}_BY"), "-");
             push(&mut out, &format!("SP_CZAR_{tag}_OUTCOME"), "-");
             continue;
         }
-        let newest = *beads.last().unwrap();
+        let newest = beads[beads.len() - 1];
         let created = newest.get("created_at").and_then(Value::as_str).unwrap_or("");
         let fired = if created.is_empty() {
             "-".to_string()
@@ -2206,7 +2264,7 @@ pub fn czar_triggers_keys(cfg: &Cfg) -> Kv {
             format!("{}Z", created.get(..16).unwrap_or(created).trim_end_matches('T'))
         };
         let by = newest.get("assignee").and_then(Value::as_str).unwrap_or("-").split_whitespace().next().unwrap_or("-").to_string();
-        let outcome = match czar_progress(newest, lc_rows.as_ref()) {
+        let outcome = match czar_progress(newest, lc_rows) {
             CzarProgress::Pending => "pending".to_string(),
             CzarProgress::Unknown => "-".to_string(),
             CzarProgress::Finished => {
@@ -3015,8 +3073,137 @@ mod drift_tests {
 }
 
 #[cfg(test)]
+mod czar_held_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn bead(id: &str, class: &str, day: u32, closed_at: Option<&str>) -> Value {
+        let at = format!("2026-11-{day:02}T01:00:00Z");
+        let mut b = json!({"id": id, "external_ref": class, "created_at": at, "updated_at": at, "status": "open", "assignee": format!("czar-{id}")});
+        if let Some(closed) = closed_at {
+            b["closed_at"] = json!(closed);
+        }
+        b
+    }
+
+    const DEADLOCK: &str = "incident:queue-deadlock-batch-open";
+    const SORT: &str = "incident:queue-sort-failed-ranking";
+
+    /// `sp-a` closed before `sp-b` was filed, so the class's newest reads `no`.
+    fn three() -> Vec<Value> {
+        vec![bead("sp-a", DEADLOCK, 1, Some("2026-11-01T02:00:00Z")), bead("sp-b", DEADLOCK, 2, None), bead("sp-s", SORT, 3, None)]
+    }
+
+    fn pass(held: &mut windowed::Windowed<Option<CzarInput>>, rows: &[Value], states: &[(&str, &str)], now: i64) -> Kv {
+        let lc: HashMap<String, lc::Row> = states
+            .iter()
+            .map(|(id, state)| (id.to_string(), lc::Row { bead_id: id.to_string(), state: state.to_string(), ..Default::default() }))
+            .collect();
+        czar_held(held, Some(Value::from(rows.to_vec()).to_string()), |ids| Some(lc.iter().filter(|(id, _)| ids.contains(*id)).map(|(k, v)| (k.clone(), v.clone())).collect()), now)
+    }
+
+    fn val<'a>(kv: &'a Kv, k: &str) -> &'a str {
+        &kv.iter().find(|(n, _)| n == k).unwrap().1
+    }
+
+    const STATES: &[(&str, &str)] = &[("sp-a", "SUBMITTED"), ("sp-b", "SUBMITTED"), ("sp-s", "WORKING")];
+
+    #[test_id(tnzgjgq)]
+    #[test]
+    fn a_bead_that_only_leaves_the_rows_leaves_every_czar_key_standing() {
+        let mut held = windowed::Windowed::new();
+        let all = three();
+        let first = pass(&mut held, &all, STATES, 10);
+        assert_eq!((val(&first, "SP_CZAR_DEADLOCK_BY"), val(&first, "SP_CZAR_DEADLOCK_OUTCOME")), ("czar-sp-b", "no"));
+        assert_eq!(val(&first, "SP_CZAR_AT"), "10");
+        let newest_left = [all[0].clone(), all[2].clone()];
+        assert_eq!(pass(&mut held, &newest_left, STATES, 20), first);
+        assert_eq!(pass(&mut held, &all[2..], STATES, 30), first, "the whole class left");
+    }
+
+    #[test_id(tfdakol)]
+    #[test]
+    fn a_new_bead_or_a_changed_row_or_state_recomputes_the_czar_keys() {
+        let mut held = windowed::Windowed::new();
+        let mut rows = three();
+        pass(&mut held, &rows, STATES, 10);
+
+        rows.push(bead("sp-n", SORT, 4, None));
+        let new = pass(&mut held, &rows, STATES, 20);
+        assert_eq!((val(&new, "SP_CZAR_SORT_BY"), val(&new, "SP_CZAR_AT")), ("czar-sp-n", "20"));
+
+        rows[0]["closed_at"] = json!("2026-11-02T03:00:00Z");
+        let closed = pass(&mut held, &rows, STATES, 30);
+        assert_eq!((val(&closed, "SP_CZAR_DEADLOCK_OUTCOME"), val(&closed, "SP_CZAR_AT")), ("yes", "30"));
+
+        let reworked = pass(&mut held, &rows, &[("sp-b", "REWORK"), ("sp-n", "READY")], 40);
+        assert_eq!((val(&reworked, "SP_CZAR_DEADLOCK_OUTCOME"), val(&reworked, "SP_CZAR_AT")), ("pending", "40"));
+
+        rows[1]["updated_at"] = json!("2026-11-05T00:00:00Z");
+        assert_eq!(val(&pass(&mut held, &rows, &[("sp-b", "REWORK"), ("sp-n", "READY")], 50), "SP_CZAR_AT"), "50");
+    }
+
+    #[test_id(t5shsg3)]
+    #[test]
+    fn a_refused_czar_read_or_state_read_is_never_held() {
+        let mut held = windowed::Windowed::new();
+        pass(&mut held, &three(), STATES, 10);
+        for (raw, at) in [(None, 20), (Some("[{\"_refused\":true}]".to_string()), 30)] {
+            let refused = czar_held(&mut held, raw, |_| Some(HashMap::new()), at);
+            assert_eq!(val(&refused, "SP_CZAR_DEADLOCK_FIRED"), "?");
+        }
+        let raw = Value::from(three()).to_string();
+        let no_states = czar_held(&mut held, Some(raw), |_| None, 40);
+        assert_eq!(val(&no_states, "SP_CZAR_SORT_OUTCOME"), "-");
+        let answered = pass(&mut held, &three(), STATES, 50);
+        assert_eq!((val(&answered, "SP_CZAR_SORT_OUTCOME"), val(&answered, "SP_CZAR_AT")), ("pending", "50"));
+    }
+}
+
+#[cfg(test)]
 mod livelock_tests {
-    use super::livelock_report;
+    use super::{invalid_closed_moved, livelock_report, LivelockInput};
+
+    fn closes(week_ago: &str, ic: Option<&str>) -> LivelockInput {
+        LivelockInput { week_ago: week_ago.into(), ll_out: String::new(), store_silent: false, ic: ic.map(str::to_string) }
+    }
+
+    const BOTH: &str = "INVALID-CLOSED sp-c — r\nUNFILED-FOLLOW sp-d — r";
+    const ONE: &str = "UNFILED-FOLLOW sp-d — r";
+
+    fn unread(_: &str) -> Option<String> {
+        panic!("no line left")
+    }
+
+    #[test_id(tv56jka)]
+    #[test]
+    fn a_line_that_only_aged_out_of_the_week_is_no_move() {
+        let (was, is) = (closes("floor-1", Some(BOTH)), closes("floor-2", Some(ONE)));
+        let aged = invalid_closed_moved(&was, &is, |floor| {
+            assert_eq!(floor, "floor-1", "the held floor, which still reaches the aged line");
+            Some(BOTH.to_string())
+        });
+        assert!(!aged);
+        assert!(!invalid_closed_moved(&was, &closes("floor-2", Some(BOTH)), unread));
+    }
+
+    #[test_id(tif4zgz)]
+    #[test]
+    fn a_resolved_new_or_unreadable_invalid_close_is_a_move() {
+        let (was, is) = (closes("floor-1", Some(BOTH)), closes("floor-2", Some(ONE)));
+        assert!(invalid_closed_moved(&was, &is, |_| Some(ONE.to_string())), "gone from the held floor too: resolved");
+        assert!(invalid_closed_moved(&was, &is, |_| None), "cannot tell");
+        assert!(invalid_closed_moved(&is, &was, unread), "a new line");
+        let refused = closes("floor-2", None);
+        assert!(invalid_closed_moved(&was, &refused, unread));
+        assert!(invalid_closed_moved(&refused, &was, unread));
+        assert!(invalid_closed_moved(&refused, &refused, unread));
+        let livelocked = LivelockInput { ll_out: "LIVELOCK sp-a x".into(), ..closes("floor-1", Some(BOTH)) };
+        assert!(invalid_closed_moved(&was, &livelocked, unread));
+        let silent = LivelockInput { store_silent: true, ..closes("floor-1", Some(BOTH)) };
+        assert!(invalid_closed_moved(&was, &silent, unread));
+        assert!(invalid_closed_moved(&silent, &was, unread));
+    }
 
     fn val(kv: &[(String, String)], k: &str) -> String {
         kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default()
