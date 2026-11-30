@@ -522,6 +522,15 @@ mod tests {
         assert_eq!(expiry, Some("5m"));
     }
 
+    #[test_id(tq24z7x)]
+    #[test]
+    fn the_collector_batches_logs_for_ten_seconds_before_victorialogs() {
+        let paths = test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
+        let at = |p: &str| paths.iter().find(|(k, _)| k == p).map(|(_, v)| v.as_str()).unwrap_or_else(|| panic!("{p} is not in the collector config"));
+        assert_eq!(at("service.pipelines.logs.processors"), "[batch/logs]");
+        assert_eq!(at("processors.batch/logs.timeout"), "10s");
+    }
+
     #[test_id(tftbb0d)]
     #[test]
     fn a_utc_date_is_the_calendar_day_of_the_instant() {
