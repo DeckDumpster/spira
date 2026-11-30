@@ -1,8 +1,8 @@
 //! A round whose VM script ended with no verdict is named from what the script left behind:
 //! its phase marker ([`PHASE_FILE`], written by its EXIT trap on every exit) and its own
 //! stdout and stderr ([`SCRIPT_LOG_FILE`]). A helper of the script that died is named too: a
-//! copier the marker reports gone, or a panic only the launcher's stderr holds. The named fault goes to [`ROUND_FAULT_FILE`] in
-//! the results, where certify reads it.
+//! copier the marker reports gone, or a panic only the launcher's stderr holds. The named fault
+//! goes to [`ROUND_FAULT_FILE`] in the results, where certify reads it.
 
 use std::fs;
 use std::path::Path;
@@ -217,7 +217,7 @@ mod tests {
     #[test_id(tzg0bxz)]
     #[test]
     fn a_helpers_panic_that_only_the_launchers_stderr_holds_is_named_with_the_dead_copier() {
-        let disk = "round-vm: DISK build fs-home 304019238912 /home/u/spira/run/host-round";
+        let disk = "round-vm: DISK build fs-home 304019238912 host-round";
         let d = results(Some("phase=start rc=0 copier=dead:stderr\n"), Some(&format!("{disk}\n")));
         fs::write(
             d.path().join(LAUNCHER_ERR_FILE),
