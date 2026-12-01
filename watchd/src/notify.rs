@@ -332,7 +332,7 @@ mod tests {
             run: run.to_string(),
             watchers: String::new(),
             watchers_overlay: String::new(),
-            conf_file: "spira.conf".into(),
+            conf_file: "conf-file".into(),
             actionable: crate::filter::DEFAULT.to_string(),
             health_timeout: "10".into(),
             notify_age: "1800".into(),

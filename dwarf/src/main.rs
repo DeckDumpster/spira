@@ -41,7 +41,7 @@ pub struct Cli {
 }
 
 pub fn parse(args: &[String]) -> Result<Cli, String> {
-    let usage = "usage: dwarf.sh <rune> [--dry-run | --sweep [--prompt <text>|-]]".to_string();
+    let usage = "usage: dwarf <rune> [--dry-run | --sweep [--prompt <text>|-]]".to_string();
     let mut a: Vec<String> = args.to_vec();
     let mut home = None;
     if a.first().map(|s| s.as_str()) == Some("--home") {

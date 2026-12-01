@@ -60,7 +60,7 @@ pub fn resolve(w: &World, label: &str, repo: Option<&str>) -> Result<Ctx, i32> {
         Ok((s, r)) => Ok(Ctx { s, r }),
         Err(e) => {
             w.err(format!(
-                "queue.sh {label}: cannot resolve the harness configuration: {e}"
+                "queue {label}: cannot resolve the harness configuration: {e}"
             ));
             Err(FAIL)
         }
@@ -72,7 +72,7 @@ pub fn repo_path(w: &World, label: &str, c: &Ctx) -> Result<PathBuf, i32> {
     match &c.r.path {
         Some(p) => Ok(p.clone()),
         None => {
-            w.err(format!("queue.sh {label}: no such repo: {}", c.r.name));
+            w.err(format!("queue {label}: no such repo: {}", c.r.name));
             Err(FAIL)
         }
     }
@@ -90,7 +90,7 @@ pub fn require_lc(w: &World, label: &str) -> Result<(), i32> {
         None => Ok(()),
         Some(e) => {
             w.err(format!(
-                "queue.sh {label}: spira-lc is unreachable ({e}) — refused, nothing changed; fix the lifecycle machine"
+                "queue {label}: spira-lc is unreachable ({e}) — refused, nothing changed; fix the lifecycle machine"
             ));
             Err(FAIL)
         }
@@ -162,7 +162,7 @@ pub fn converge_orphans(w: &World) {
         if attempt > 0 {
             w.clock.sleep(u64::from(attempt));
         }
-        last = w.lc.requeue_orphans("queue.sh", &|repo, batch| {
+        last = w.lc.requeue_orphans("queue", &|repo, batch| {
             w.scripts.round_legs_live(repo, batch)
         });
         if !matches!(&last, Err(e) if timed_out(e)) {
@@ -171,7 +171,7 @@ pub fn converge_orphans(w: &World) {
     }
     if let Err((rc, out)) = last {
         w.err(format!(
-            "queue.sh: orphan sweep did not complete (rc={rc}): {out}"
+            "queue: orphan sweep did not complete (rc={rc}): {out}"
         ));
     }
 }
@@ -230,7 +230,7 @@ pub fn czar_ok(w: &World) -> bool {
     if w.var("SPIRA_RUNE").as_deref() == Some("czar") {
         if let Some(class) = w.var("SPIRA_CZAR_CLASS") {
             if let Err(e) = crate::ident::check("czar class", &class) {
-                w.err(format!("queue.sh: {e}"));
+                w.err(format!("queue: {e}"));
                 return false;
             }
             return w.scripts.czar_fence(&class);
@@ -259,14 +259,14 @@ pub fn take_lock(w: &World, label: &str, c: &Ctx, busy_suffix: &str) -> Result<O
                     held
                 };
                 w.err(format!(
-                    "queue.sh {label}: another queue operation holds the lock for {}{busy_suffix} (waited {waited}s; {held})",
+                    "queue {label}: another queue operation holds the lock for {}{busy_suffix} (waited {waited}s; {held})",
                     c.r.name
                 ));
                 return Err(LOCK_BUSY);
             }
             Acquire::Unopenable => {
                 w.err(format!(
-                    "queue.sh {label}: cannot open lock file for {}",
+                    "queue {label}: cannot open lock file for {}",
                     c.r.name
                 ));
                 return Err(FAIL);
@@ -311,7 +311,7 @@ pub fn read_text(w: &World, t: &Text) -> Result<String, String> {
 /// unresolvable or unreadable registry refuses; only an empty key is inert.
 pub fn statute_gate(w: &World, label: &str, reason: &str) -> Result<Option<String>, i32> {
     let refuse = |m: String| {
-        w.err(format!("queue.sh {label}: refusing: {m}"));
+        w.err(format!("queue {label}: refusing: {m}"));
         Err(FAIL)
     };
     let path = match w.env.config("SPIRA_STATUTE_GUARDS") {
@@ -339,7 +339,7 @@ pub fn statute_gate(w: &World, label: &str, reason: &str) -> Result<Option<Strin
 pub fn idents(w: &World, label: &str, pairs: &[(&str, &str)]) -> Result<(), i32> {
     for (k, v) in pairs {
         if let Err(e) = crate::ident::check(k, v) {
-            w.err(format!("queue.sh {label}: {e} — refused"));
+            w.err(format!("queue {label}: {e} — refused"));
             return Err(FAIL);
         }
     }

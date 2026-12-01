@@ -192,7 +192,7 @@ fn one_round_that_faulted_then_was_abandoned_undriven_counts_once() {
     rc.leg_at_ms = NOW;
     let carry = Carry { repos: [("spira".to_string(), rc)].into() };
     let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::of(NAME, "spira.c3").unwrap(), exit: runtime::units::Exit::Code(1), duration_ms: 1 };
-    let out = runtime::units::RanOutput::captured(b"queue.sh round certify: refused, nothing ran\n", b"");
+    let out = runtime::units::RanOutput::captured(b"queue round certify: refused, nothing ran\n", b"");
     let (carry, faulted) = on_ran_with(&carry, &ran, &out, NOW + TICK).unwrap();
     assert!(!names(&faulted).contains(&ABANDON), "{faulted:?}");
     assert_eq!(carry.repos["spira"].pace.infra, 1);
@@ -207,7 +207,7 @@ fn certify_faults(mut carry: Carry, id: &str, at: u64) -> (Carry, Vec<Act>) {
     let rc = RepoCarry { state: State::Certifying, round_key: Some("k".into()), batch: Some(id.into()), members: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), leg: Some(leg.clone()), run: 1, attributed: true, leg_at_ms: at, pace: carry.repos.get("spira").map(|r| r.pace.clone()).unwrap_or_default(), ..RepoCarry::default() };
     carry.repos.insert("spira".into(), rc);
     let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::of(NAME, &leg).unwrap(), exit: runtime::units::Exit::Code(1), duration_ms: 1 };
-    on_ran_with(&carry, &ran, &runtime::units::RanOutput::captured(b"queue.sh round certify: refused, nothing ran\n", b""), at + TICK).unwrap()
+    on_ran_with(&carry, &ran, &runtime::units::RanOutput::captured(b"queue round certify: refused, nothing ran\n", b""), at + TICK).unwrap()
 }
 
 #[test_id(tvqxvx3)]

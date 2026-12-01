@@ -326,7 +326,7 @@ impl Rebuild {
             out.push("  linked and synced".to_string());
         } else {
             out.push(format!("  no cockpit-remote at {} — brain:0 has its dashboards but nothing links them", self.view.display()));
-            out.push("  set SPIRA_VIEW in ~/.config/spira/spira.conf, or run its build step by hand".to_string());
+            out.push(format!("  set SPIRA_VIEW in ~/.config/spira/{}, or run its build step by hand", spira_config::FILE_NAME));
         }
 
         out.push("\n== verify".to_string());

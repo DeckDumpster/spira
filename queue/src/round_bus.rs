@@ -60,7 +60,7 @@ fn keep(run: &Path, k: &Kept) {
         .map_err(|e| e.to_string())
         .and_then(|()| crate::records::write_atomic(&kept_path(run, &k.batch), &text).map_err(|e| e.to_string()));
     if let Err(e) = written {
-        eprintln!("queue.sh: round {}'s event was not kept, so no reconnect republishes it: {e}", k.batch);
+        eprintln!("queue: round {}'s event was not kept, so no reconnect republishes it: {e}", k.batch);
     }
 }
 
@@ -105,12 +105,12 @@ impl RoundBus {
         let make = self.make.as_ref()?;
         self.publisher
             .get_or_init(|| {
-                let publisher = make().map_err(|e| eprintln!("queue.sh: no round is published: {e}")).ok()?;
+                let publisher = make().map_err(|e| eprintln!("queue: no round is published: {e}")).ok()?;
                 let run = run.to_path_buf();
                 publisher.on_connect(move |again| {
                     for k in kept(&run) {
                         if let Err(e) = again.publish(Class::State, &k.topic(), &k.event) {
-                            eprintln!("queue.sh: round {} was not republished: {e}", k.batch);
+                            eprintln!("queue: round {} was not republished: {e}", k.batch);
                         }
                     }
                 });

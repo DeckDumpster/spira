@@ -1015,7 +1015,7 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
     let agent = match agent_seed {
         Some(v) => v,
         None if !claude_val.is_empty() => {
-            warnings.push("spira: SPIRA_CLAUDE is deprecated; rename it to SPIRA_AGENT in spira.conf".to_string());
+            warnings.push("spira: SPIRA_CLAUDE is deprecated; rename it to SPIRA_AGENT in spira.toml".to_string());
             claude_val
         }
         None => "claude".to_string(),

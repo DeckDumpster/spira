@@ -170,7 +170,7 @@ fn a_red_lower_round_leaves_the_upper_cut_again_on_the_new_base() {
     let mut carry = certifying_two();
     carry.repos.get_mut("spira").unwrap().attributed = true;
     carry.repos.get_mut("spira").unwrap().confirmed = true;
-    let (carry, acts) = ran(&carry, "spira.lower.certify1", 1, "queue.sh round certify: round r1 is RED at abc: test-a.sh\nred=test-a.sh\n");
+    let (carry, acts) = ran(&carry, "spira.lower.certify1", 1, "queue round certify: round r1 is RED at abc: test-a.sh\nred=test-a.sh\n");
     assert!(names(&acts).contains(&ABANDON), "{acts:?}");
     assert_eq!(leg_of(&acts, ABANDON).batch, "r1");
     let rc = &carry.repos["spira"];
@@ -484,7 +484,7 @@ fn a_paused_repo_still_adopts_and_cuts_nothing() {
 fn a_red_adopted_stacked_round_is_attributed_against_the_head_below_it() {
     let carry = adopts_beside_ours(2);
     let upper = carry.repos["spira"].above[0].leg.clone().unwrap();
-    let (_, acts) = ran(&carry, &upper, 1, "queue.sh round certify: round rx is RED at hx: test-a.sh\nred=test-a.sh\n");
+    let (_, acts) = ran(&carry, &upper, 1, "queue round certify: round rx is RED at hx: test-a.sh\nred=test-a.sh\n");
     let leg = leg_of(&acts, CORPUS);
     assert_eq!((leg.why.as_str(), leg.batch.as_str(), leg.base.as_str()), (ATTRIBUTE, "rx", "h1"), "{acts:?}");
 }

@@ -315,7 +315,7 @@ pub enum Round {
     },
 }
 
-pub const USAGE: &str = "usage: queue.sh submit <branch> [<repo>] | queue.sh protect [<repo>] | queue.sh stats | queue.sh backfill-carriers [--apply] | queue.sh flush [<repo>] | queue.sh step <repo> | queue.sh step --all | queue.sh verdict <repo> | queue.sh eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue.sh abandon [<repo>] --reason <text> [--dry-run] | queue.sh batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue.sh batch sweep --repo <repo> | queue.sh batch show --repo <repo> [--ended <n>] | queue.sh claim [<repo>] --reason <text> [--force] | queue.sh release [<repo>] | queue.sh resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue.sh rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue.sh absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue.sh settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue.sh forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue.sh regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue.sh land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue.sh hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue.sh publish [<repo>] | queue.sh publish-settle [<repo>] | queue.sh to-forge [<repo>] | queue.sh to-local [<repo>] | queue.sh mode-switch <repo> <queue.forge|queue.local> | queue.sh rollback-local [<repo>] | queue.sh rebase-waiting [<repo>] | queue.sh round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue.sh round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue.sh round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue.sh round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue.sh round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue.sh round sweep-locks [--repo <repo> | --all] | queue.sh round pass-start <batch> [<repo>] [--resume] | queue.sh round suites-started <batch> [<repo>] | queue.sh round failed <batch> [<repo>] --suite <name> | queue.sh round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--ask <id>] [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue.sh round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue.sh round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue.sh round triage-ended <batch> <failure> [<repo>] | queue.sh round await-ask <batch> <failure> [<repo>] --ask <id> | queue.sh round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue.sh round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue.sh round start [<repo>] --by <owner> --reason <text> | queue.sh round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue.sh round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue.sh round stage-test [<repo>] --by <actor> | queue.sh round promote [<repo>] --by <actor> | queue.sh round discard [<repo>] --by <actor> --reason <text>";
+pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--ask <id>] [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round await-ask <batch> <failure> [<repo>] --ask <id> | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
 
 /// A usage error: the message queue.sh printed (without trailing newline) and exit 2.
 #[derive(Debug, PartialEq, Eq)]
@@ -366,7 +366,7 @@ impl<'a> Walk<'a> {
         } else {
             format!("--{name}")
         };
-        Usage(format!("queue.sh {}: unknown option: {shown}", self.cmd))
+        Usage(format!("queue {}: unknown option: {shown}", self.cmd))
     }
 }
 
@@ -445,11 +445,11 @@ fn parse_batch_open(cmd: &str, args: &[String]) -> Result<Cmd, Usage> {
     }
     if lease_token.is_some() && name.is_none() {
         return Err(Usage(format!(
-            "queue.sh {cmd}: --lease-token needs --name: the lease is on the batch it names"
+            "queue {cmd}: --lease-token needs --name: the lease is on the batch it names"
         )));
     }
     if head.is_some() && members.is_none() {
-        return Err(Usage(format!("queue.sh {cmd}: --head needs --members: the head is the merge of exactly the members named")));
+        return Err(Usage(format!("queue {cmd}: --head needs --members: the head is the merge of exactly the members named")));
     }
     Ok(Cmd::OpenBatch {
         repo,
@@ -519,7 +519,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
             Tok::Opt("rehead", v) => rehead = Some(w.value(v)),
             Tok::Opt("place", v) if verb == "certify" => match w.value(v).as_str() {
                 "host" => host_only = true,
-                other => return Err(Usage(format!("queue.sh {label}: --place takes `host`, not {other:?}"))),
+                other => return Err(Usage(format!("queue {label}: --place takes `host`, not {other:?}"))),
             },
             Tok::Opt("lease-token", v) if LEASED_VERBS.contains(&verb.as_str()) => {
                 lease_token = Some(w.value(v))
@@ -555,11 +555,11 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
         }
     }
     let need = |what: &str, v: Option<String>| {
-        v.ok_or_else(|| Usage(format!("queue.sh round {verb}: {what} required")))
+        v.ok_or_else(|| Usage(format!("queue round {verb}: {what} required")))
     };
     if ACTED_VERBS.contains(&verb.as_str()) && !spira_otel::rounds::ACTORS.contains(&by.as_str()) {
         return Err(Usage(format!(
-            "queue.sh round {verb}: --by {} is required — who is acting on the round",
+            "queue round {verb}: --by {} is required — who is acting on the round",
             spira_otel::rounds::ACTORS.join("|")
         )));
     }
@@ -567,7 +567,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
     match verb.as_str() {
         "open" => {
             if matches!(&members, Text::None) {
-                return Err(Usage("queue.sh round open: --members is required".into()));
+                return Err(Usage("queue round open: --members is required".into()));
             }
             Ok(Round::Open {
                 by,
@@ -617,7 +617,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
         "sweep-locks" => {
             if all == repo_opt.is_some() || pos.next().is_some() {
                 return Err(Usage(
-                    "queue.sh round sweep-locks: give exactly one of --repo <repo> or --all".into(),
+                    "queue round sweep-locks: give exactly one of --repo <repo> or --all".into(),
                 ));
             }
             Ok(Round::SweepLocks {
@@ -658,7 +658,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
         "pass-verdict" => {
             if !["green", "red", "incomplete"].contains(&verdict.as_str()) {
                 return Err(Usage(
-                    "queue.sh round pass-verdict: --verdict green|red|incomplete is required"
+                    "queue round pass-verdict: --verdict green|red|incomplete is required"
                         .into(),
                 ));
             }
@@ -666,7 +666,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
                 None => Ok(0),
                 Some(s) => s.parse::<u64>().map_err(|_| {
                     Usage(format!(
-                        "queue.sh round pass-verdict: {what} must be a whole number of seconds"
+                        "queue round pass-verdict: {what} must be a whole number of seconds"
                     ))
                 }),
             };
@@ -687,7 +687,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
                 ("--until", until.is_empty()),
             ] {
                 if empty {
-                    return Err(Usage(format!("queue.sh round stop: {flag} is required")));
+                    return Err(Usage(format!("queue round stop: {flag} is required")));
                 }
             }
             Ok(Round::Stop {
@@ -703,7 +703,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
                 ("--reason", matches!(&reason, Text::None)),
             ] {
                 if empty {
-                    return Err(Usage(format!("queue.sh round start: {flag} is required")));
+                    return Err(Usage(format!("queue round start: {flag} is required")));
                 }
             }
             Ok(Round::Start {
@@ -715,7 +715,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
         "status" => Ok(Round::Status { repo: pos.next() }),
         "stage" => {
             if matches!(&members, Text::None) {
-                return Err(Usage("queue.sh round stage: --members is required".into()));
+                return Err(Usage("queue round stage: --members is required".into()));
             }
             Ok(Round::Stage {
                 by,
@@ -752,7 +752,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
         "-h" | "--help" | "help" => Ok(Cmd::Help),
         "submit" => {
             let branch =
-                pos(0).ok_or_else(|| Usage("queue.sh submit: branch name required".into()))?;
+                pos(0).ok_or_else(|| Usage("queue submit: branch name required".into()))?;
             Ok(Cmd::Submit {
                 branch,
                 repo: pos(1),
@@ -774,7 +774,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                     Tok::Opt(k, _) => return Err(w.unknown(k)),
                     Tok::Pos(p) => {
                         return Err(Usage(format!(
-                            "queue.sh backfill-carriers: unexpected argument: {p}"
+                            "queue backfill-carriers: unexpected argument: {p}"
                         )))
                     }
                 }
@@ -783,29 +783,29 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
         }
         "flush" => Ok(Cmd::Flush { repo: pos(0) }),
         "step" => {
-            let repo = pos(0).ok_or_else(|| Usage("queue.sh step: repo required".into()))?;
+            let repo = pos(0).ok_or_else(|| Usage("queue step: repo required".into()))?;
             if repo == "--all" {
                 if args.len() > 1 {
-                    return Err(Usage("queue.sh step: --all takes no repository".into()));
+                    return Err(Usage("queue step: --all takes no repository".into()));
                 }
                 return Ok(Cmd::StepAll);
             }
             if repo.starts_with("--") {
-                return Err(Usage(format!("queue.sh step: unknown option: {repo}")));
+                return Err(Usage(format!("queue step: unknown option: {repo}")));
             }
             Ok(Cmd::Step { repo })
         }
         "verdict" => {
-            let repo = pos(0).ok_or_else(|| Usage("queue.sh verdict: repo required".into()))?;
+            let repo = pos(0).ok_or_else(|| Usage("queue verdict: repo required".into()))?;
             if repo.starts_with('-') || args.len() > 1 {
                 return Err(Usage(
-                    "queue.sh verdict: takes exactly one repository".into(),
+                    "queue verdict: takes exactly one repository".into(),
                 ));
             }
             Ok(Cmd::Verdict { repo })
         }
         "eject" => {
-            let id = pos(0).ok_or_else(|| Usage("queue.sh eject: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue eject: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "eject",
                 args: &args[1..],
@@ -874,7 +874,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                             let n = w.value(v);
                             ended = Some(n.parse::<usize>().map_err(|_| {
                                 Usage(format!(
-                                    "queue.sh batch show: --ended takes a count, not {n:?}"
+                                    "queue batch show: --ended takes a count, not {n:?}"
                                 ))
                             })?);
                         }
@@ -914,7 +914,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             repo: repo_only("release", args)?,
         }),
         "resubmit" => {
-            let id = pos(0).ok_or_else(|| Usage("queue.sh resubmit: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue resubmit: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "resubmit",
                 args: &args[1..],
@@ -936,10 +936,10 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 }
             }
             if tip.is_empty() {
-                return Err(Usage("queue.sh resubmit: --tip is required".into()));
+                return Err(Usage("queue resubmit: --tip is required".into()));
             }
             if by.is_empty() {
-                return Err(Usage("queue.sh resubmit: --by is required".into()));
+                return Err(Usage("queue resubmit: --by is required".into()));
             }
             Ok(Cmd::Resubmit {
                 id,
@@ -952,7 +952,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             })
         }
         "absolve" => {
-            let id = pos(0).ok_or_else(|| Usage("queue.sh absolve: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue absolve: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "absolve",
                 args: &args[1..],
@@ -972,7 +972,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 }
             }
             if by.is_empty() {
-                return Err(Usage("queue.sh absolve: --by is required".into()));
+                return Err(Usage("queue absolve: --by is required".into()));
             }
             Ok(Cmd::Absolve {
                 id,
@@ -984,7 +984,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             })
         }
         "settle-landed" => {
-            let id = pos(0).ok_or_else(|| Usage("queue.sh settle-landed: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue settle-landed: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "settle-landed",
                 args: &args[1..],
@@ -1000,10 +1000,10 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 }
             }
             if by.is_empty() {
-                return Err(Usage("queue.sh settle-landed: --by is required".into()));
+                return Err(Usage("queue settle-landed: --by is required".into()));
             }
             if evidence_tip.is_empty() {
-                return Err(Usage("queue.sh settle-landed: --evidence-tip is required".into()));
+                return Err(Usage("queue settle-landed: --evidence-tip is required".into()));
             }
             Ok(Cmd::SettleLanded {
                 id,
@@ -1014,7 +1014,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
         }
         "forced-suites" => {
             let id =
-                pos(0).ok_or_else(|| Usage("queue.sh forced-suites: bead id required".into()))?;
+                pos(0).ok_or_else(|| Usage("queue forced-suites: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "forced-suites",
                 args: &args[1..],
@@ -1033,7 +1033,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             }
             if clear && by.is_empty() {
                 return Err(Usage(
-                    "queue.sh forced-suites: --by is required with --clear".into(),
+                    "queue forced-suites: --by is required with --clear".into(),
                 ));
             }
             Ok(Cmd::ForcedSuites {
@@ -1060,21 +1060,21 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                     Tok::Opt(k, _) => return Err(w.unknown(k)),
                     Tok::Pos(p) => {
                         return Err(Usage(format!(
-                            "queue.sh regate: unexpected argument '{p}' — name the bead with --bead <id>"
+                            "queue regate: unexpected argument '{p}' — name the bead with --bead <id>"
                         )))
                     }
                 }
             }
             if id.is_empty() {
-                return Err(Usage("queue.sh regate: --bead is required".into()));
+                return Err(Usage("queue regate: --bead is required".into()));
             }
             if by.is_empty() {
-                return Err(Usage("queue.sh regate: --by is required".into()));
+                return Err(Usage("queue regate: --by is required".into()));
             }
             Ok(Cmd::Regate { id, repo, by, reason })
         }
         "rework" => {
-            let id = pos(0).ok_or_else(|| Usage("queue.sh rework: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue rework: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "rework",
                 args: &args[1..],
@@ -1090,7 +1090,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 }
             }
             if by.is_empty() {
-                return Err(Usage("queue.sh rework: --by is required".into()));
+                return Err(Usage("queue rework: --by is required".into()));
             }
             Ok(Cmd::Rework {
                 id,
@@ -1117,10 +1117,10 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 }
             }
             if head.is_empty() {
-                return Err(Usage("queue.sh land-local: --head is required".into()));
+                return Err(Usage("queue land-local: --head is required".into()));
             }
             if matches!(&members, Text::None) || matches!(&members, Text::Arg(s) if s.is_empty()) {
-                return Err(Usage("queue.sh land-local: --members is required".into()));
+                return Err(Usage("queue land-local: --members is required".into()));
             }
             Ok(Cmd::LandLocal {
                 repo,
@@ -1130,7 +1130,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             })
         }
         "hand-land" => {
-            let id = pos(0).ok_or_else(|| Usage("queue.sh hand-land: bead id required".into()))?;
+            let id = pos(0).ok_or_else(|| Usage("queue hand-land: bead id required".into()))?;
             let mut w = Walk {
                 cmd: "hand-land",
                 args: &args[1..],
@@ -1159,12 +1159,12 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
             }
             for (word, v) in [("--tip", &tip), ("--by", &by)] {
                 if v.is_empty() {
-                    return Err(Usage(format!("queue.sh hand-land: {word} is required")));
+                    return Err(Usage(format!("queue hand-land: {word} is required")));
                 }
             }
             if let Some(r) = &round {
                 if crate::ops::hand_land::Policy::parse(r).is_none() {
-                    return Err(Usage(format!("queue.sh hand-land: --round {r:?}: want wait or subvert")));
+                    return Err(Usage(format!("queue hand-land: --round {r:?}: want wait or subvert")));
                 }
             }
             Ok(Cmd::HandLand {
@@ -1193,7 +1193,7 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
         "mode-switch" => match (pos(0), pos(1), pos(2)) {
             (Some(repo), Some(mode), None) => Ok(Cmd::ModeSwitch { repo, mode }),
             _ => Err(Usage(
-                "queue.sh mode-switch: usage: mode-switch <repo> <queue.forge|queue.local>".into(),
+                "queue mode-switch: usage: mode-switch <repo> <queue.forge|queue.local>".into(),
             )),
         },
         "to-local" => Ok(Cmd::ToLocal {
@@ -1227,6 +1227,12 @@ mod tests {
         parse(&v)
     }
 
+    #[test_id(tv7f4ys)]
+    #[test]
+    fn usage_names_the_binary_that_ships() {
+        assert!(USAGE.starts_with("usage: queue submit "), "{USAGE}");
+    }
+
     #[test_id(tomw608)]
     #[test]
     fn unknown_subcommand_is_usage() {
@@ -1239,7 +1245,7 @@ mod tests {
     fn submit_needs_a_branch() {
         assert_eq!(
             p(&["submit"]),
-            Err(Usage("queue.sh submit: branch name required".into()))
+            Err(Usage("queue submit: branch name required".into()))
         );
         assert_eq!(
             p(&["submit", "spira/sp-a", "spira"]),
@@ -1272,11 +1278,11 @@ mod tests {
         );
         assert_eq!(
             p(&["eject", "sp-a", "--bogus"]),
-            Err(Usage("queue.sh eject: unknown option: --bogus".into()))
+            Err(Usage("queue eject: unknown option: --bogus".into()))
         );
         assert_eq!(
             p(&["eject"]),
-            Err(Usage("queue.sh eject: bead id required".into()))
+            Err(Usage("queue eject: bead id required".into()))
         );
     }
 
@@ -1285,11 +1291,11 @@ mod tests {
     fn land_local_requires_head_and_members() {
         assert_eq!(
             p(&["land-local", "spira", "--members", "a:1"]),
-            Err(Usage("queue.sh land-local: --head is required".into()))
+            Err(Usage("queue land-local: --head is required".into()))
         );
         assert_eq!(
             p(&["land-local", "--head", "x"]),
-            Err(Usage("queue.sh land-local: --members is required".into()))
+            Err(Usage("queue land-local: --members is required".into()))
         );
         let c = p(&[
             "land-local",
@@ -1482,7 +1488,7 @@ mod tests {
         );
         assert_eq!(
             p(&["round", "stage"]),
-            Err(Usage("queue.sh round stage: --members is required".into()))
+            Err(Usage("queue round stage: --members is required".into()))
         );
         assert_eq!(
             p(&["round", "stage-test"]),
@@ -1511,7 +1517,7 @@ mod tests {
     #[test_id(tqs6jhk)]
     #[test]
     fn a_round_verb_that_writes_events_needs_a_known_actor() {
-        let want = "queue.sh round eject: --by batcher|concierge|operator is required — who is acting on the round";
+        let want = "queue round eject: --by batcher|concierge|operator is required — who is acting on the round";
         let eject = ["round", "eject", "b1", "sp-a"];
         assert_eq!(bare(&eject), Err(Usage(want.into())));
         assert_eq!(bare(&[&eject[..], &["--by", "dwarf"]].concat()), Err(Usage(want.into())));
@@ -1523,19 +1529,19 @@ mod tests {
     fn round_verbs_refuse_what_they_need() {
         assert_eq!(
             p(&["round", "open"]),
-            Err(Usage("queue.sh round open: --members is required".into()))
+            Err(Usage("queue round open: --members is required".into()))
         );
         assert_eq!(
             p(&["round", "certify"]),
-            Err(Usage("queue.sh round certify: batch id required".into()))
+            Err(Usage("queue round certify: batch id required".into()))
         );
         assert_eq!(
             p(&["round", "eject", "b1"]),
-            Err(Usage("queue.sh round eject: bead id required".into()))
+            Err(Usage("queue round eject: bead id required".into()))
         );
         assert_eq!(
             p(&["round", "land", "b1", "--bogus"]),
-            Err(Usage("queue.sh round land: unknown option: --bogus".into()))
+            Err(Usage("queue round land: unknown option: --bogus".into()))
         );
         assert_eq!(p(&["round", "nope"]), Err(Usage(USAGE.into())));
         assert_eq!(p(&["round"]), Err(Usage(USAGE.into())));
@@ -1553,7 +1559,7 @@ mod tests {
     fn repo_only_commands_refuse_options() {
         assert_eq!(
             p(&["publish", "-x"]),
-            Err(Usage("queue.sh publish: unknown option: -x".into()))
+            Err(Usage("queue publish: unknown option: -x".into()))
         );
         assert_eq!(
             p(&["to-forge", "spira"]),

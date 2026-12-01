@@ -56,7 +56,7 @@ for c in zstd gzip; do command -v "$c" >/dev/null 2>&1 && { COMPRESS="$c"; break
 [ -n "$COMPRESS" ] || { echo "archive: neither zstd nor gzip is on PATH — one of them stores the bodies" >&2; exit 1; }
 
 mkdir -p "$SPIRA_ARCHIVE" 2>/dev/null || {
-    echo "archive: cannot create $SPIRA_ARCHIVE — set SPIRA_ARCHIVE in ${SPIRA_CONF_FILE:-spira.conf}" >&2
+    echo "archive: cannot create $SPIRA_ARCHIVE — set SPIRA_ARCHIVE in the Spira config file" >&2
     exit 1; }
 
 # THE LOCK, AND THE METER THAT SAYS WHEN IT STOPS BEING ENOUGH. Two writers exist by design —

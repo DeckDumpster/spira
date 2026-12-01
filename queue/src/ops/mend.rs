@@ -61,7 +61,7 @@ pub fn run(
     };
     let Some((pass, _)) = w.lc.batch_pass(batch) else {
         w.err(format!(
-            "queue.sh {label}: spira-lc cannot say which pass {batch} is on"
+            "queue {label}: spira-lc cannot say which pass {batch} is on"
         ));
         return FAIL;
     };
@@ -70,7 +70,7 @@ pub fn run(
     let hand_by = hand.by.trim().to_string();
     if !hand_by.is_empty() && !(outcome == "mended" && mending::may_settle_unpicked(&hand_by)) {
         w.err(format!(
-            "queue.sh {label}: --by is for a hand-built `round mended` and names concierge or operator"
+            "queue {label}: --by is for a hand-built `round mended` and names concierge or operator"
         ));
         return USAGE;
     }
@@ -80,7 +80,7 @@ pub fn run(
             || diagnosis.is_empty())
     {
         w.err(format!(
-            "queue.sh {label}: --by needs --reason, --evidence and --evidence-tip, as a resubmit does"
+            "queue {label}: --by needs --reason, --evidence and --evidence-tip, as a resubmit does"
         ));
         return USAGE;
     }
@@ -91,13 +91,13 @@ pub fn run(
     let report = |r: Result<(), (i32, String)>, did: &str| match r {
         Ok(()) => {
             w.out(format!(
-                "queue.sh {label}: {did} for {suite} in pass {pass} of {batch}"
+                "queue {label}: {did} for {suite} in pass {pass} of {batch}"
             ));
             OK
         }
         Err((rc, out)) => {
             w.err(format!(
-                "queue.sh {label}: spira-lc refused for {suite} (rc={rc}): {out}"
+                "queue {label}: spira-lc refused for {suite} (rc={rc}): {out}"
             ));
             FAIL
         }
@@ -116,7 +116,7 @@ pub fn run(
         "await-ask" => {
             let Some(a) = ask else {
                 w.err(format!(
-                    "queue.sh {label}: --ask <id> is required: the open ask the mend waits on"
+                    "queue {label}: --ask <id> is required: the open ask the mend waits on"
                 ));
                 return USAGE;
             };
@@ -131,7 +131,7 @@ pub fn run(
         "return" => {
             if diagnosis.is_empty() {
                 w.err(format!(
-                    "queue.sh {label}: --reason is required: a return carries its diagnosis"
+                    "queue {label}: --reason is required: a return carries its diagnosis"
                 ));
                 return USAGE;
             }
@@ -145,7 +145,7 @@ pub fn run(
             let strangers: Vec<&String> = named.iter().filter(|m| !round.contains(m)).collect();
             if named.is_empty() || !strangers.is_empty() {
                 w.err(format!(
-                    "queue.sh {label}: --members <id,...> must name the member(s) the return sends back, each one of round {batch}: {}",
+                    "queue {label}: --members <id,...> must name the member(s) the return sends back, each one of round {batch}: {}",
                     round.join(", ")
                 ));
                 return USAGE;
@@ -222,7 +222,7 @@ fn mended(
         .collect();
     if wanted.is_empty() {
         w.err(format!(
-            "queue.sh {label}: --tips <bead:tip,...> is required: the mended tips"
+            "queue {label}: --tips <bead:tip,...> is required: the mended tips"
         ));
         return USAGE;
     }
@@ -245,7 +245,7 @@ fn mended(
         Ok(t) => t,
         Err(e) => {
             w.err(format!(
-                "queue.sh {label}: cannot read the recorded mends: {e}"
+                "queue {label}: cannot read the recorded mends: {e}"
             ));
             return FAIL;
         }
@@ -259,7 +259,7 @@ fn mended(
             by,
         );
         w.err(format!(
-            "queue.sh {label}: {why} — the failure is returned with that diagnosis"
+            "queue {label}: {why} — the failure is returned with that diagnosis"
         ));
         FAIL
     };
@@ -270,13 +270,13 @@ fn mended(
     for (bead, tip) in &wanted {
         let Some(m) = members.iter().find(|m| m.id == *bead) else {
             w.err(format!(
-                "queue.sh {label}: {bead} is not a member of round {batch}"
+                "queue {label}: {bead} is not a member of round {batch}"
             ));
             return FAIL;
         };
         if !w.git.commit_exists(path, tip) {
             w.err(format!(
-                "queue.sh {label}: {tip} is not a commit in {}",
+                "queue {label}: {tip} is not a commit in {}",
                 path.display()
             ));
             return FAIL;
@@ -284,7 +284,7 @@ fn mended(
         let current = recorded.get(bead).cloned().unwrap_or_else(|| m.tip.clone());
         if current == *tip {
             w.err(format!(
-                "queue.sh {label}: {bead} at {tip} is not changed by this mend"
+                "queue {label}: {bead} at {tip} is not changed by this mend"
             ));
             return FAIL;
         }
@@ -295,7 +295,7 @@ fn mended(
             Ok(s) => s,
             Err(e) => {
                 w.err(format!(
-                    "queue.sh {label}: cannot diff {bead} {current}..{tip}: {e}"
+                    "queue {label}: cannot diff {bead} {current}..{tip}: {e}"
                 ));
                 return FAIL;
             }
@@ -325,7 +325,7 @@ fn mended(
             Ok(s) => member_files.extend(s.into_iter().map(|(p, _, _)| p)),
             Err(e) => {
                 w.err(format!(
-                    "queue.sh {label}: cannot diff the member {} against the base: {e}",
+                    "queue {label}: cannot diff the member {} against the base: {e}",
                     m.id
                 ));
                 return FAIL;
@@ -333,7 +333,7 @@ fn mended(
         }
     }
     let Some(fences) = w.git.file_at(path, &base, FENCE_LIST) else {
-        w.err(format!("queue.sh {label}: {FENCE_LIST} is not at the round's base — a mend cannot be assessed without the fence list, refused"));
+        w.err(format!("queue {label}: {FENCE_LIST} is not at the round's base — a mend cannot be assessed without the fence list, refused"));
         return FAIL;
     };
     let fences: Vec<String> = fences
@@ -390,7 +390,7 @@ fn mended(
     ) {
         Ok(()) => {
             w.out(format!(
-                "queue.sh {label}: mended {suite} in pass {pass} of {batch}: {}",
+                "queue {label}: mended {suite} in pass {pass} of {batch}: {}",
                 moves.join(" ")
             ));
             OK
@@ -400,7 +400,7 @@ fn mended(
                 escalate_cap(w, batch, suite, &out);
             }
             w.err(format!(
-                "queue.sh {label}: spira-lc refused the mend (rc={rc}): {out}"
+                "queue {label}: spira-lc refused the mend (rc={rc}): {out}"
             ));
             FAIL
         }

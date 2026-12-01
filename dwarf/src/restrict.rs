@@ -9,10 +9,8 @@
 //! else in this harness would leak through it by default. An allow-list leaks nothing new
 //! by construction.
 //!
-//! RETIRED RATHER THAN PORTED AS A WRAPPER PROCESS. work-env.sh's only caller was dwarf.sh
-//! itself (work/DESIGN.md §2: "only through dwarf.sh's work-env.sh wrap"; no harness script
-//! invoked it standalone) — so its general `<bead-id> [-- cmd args...]` CLI shape, built
-//! for a caller that never existed, is dropped. What is kept is the one property a test
+//! RETIRED RATHER THAN PORTED AS A WRAPPER PROCESS: nothing invoked work-env.sh standalone,
+//! so its `<bead-id> [-- cmd args...]` CLI shape is dropped. What is kept is the one property a test
 //! can hold it to: the exact set of variables the model's process sees.
 
 use std::collections::BTreeMap;

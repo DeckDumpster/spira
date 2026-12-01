@@ -356,7 +356,7 @@ fn plain_eject_of_a_round_member_refuses_naming_the_round_eject_and_changes_noth
     assert_eq!(t.run(&["eject", "sp-b", "spira"]), 1, "{}", t.err());
     assert!(
         t.err()
-            .contains(&format!("queue.sh round eject {batch} sp-b spira --by")),
+            .contains(&format!("queue round eject {batch} sp-b spira --by")),
         "{}",
         t.err()
     );

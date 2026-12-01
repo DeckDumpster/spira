@@ -116,7 +116,7 @@ pub fn conflict_foreign(instance: &str, installed_exec_dir: Option<&str>, our_di
 /// `/proc/*/cmdline` (never `pgrep -f`, which matches the caller's own command line —
 /// law-a-pattern-match-is-not-an-identity-check): each entry is `(pid, cmdline)`.
 pub fn conflict_dwarf<'a>(home: &str, cmdlines: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), Conflict> {
-    let needle = format!("{home}/dwarf.sh");
+    let needle = format!("{home}/dwarf");
     for (pid, cmd) in cmdlines {
         if cmd.split('\0').any(|a| a == needle) {
             return Err(Conflict::new(format!("live dwarf running under this installation (pid {pid})"), format!("wait for it to finish, or run: {home}/world.sh stop; then re-run install")));
@@ -246,7 +246,8 @@ pub fn db_git_guard(db: &str, own_repo_remotes: &[String], ancestor_git_dir: Opt
     if let Some(dir) = ancestor_git_dir {
         return Err(format!(
             "REFUSING database at {db} — it is inside a git checkout ({dir}). A git-tracked database accumulates internal notes and is one \"git add -A\" \
-             from publishing every bead body. Set SPIRA_DB outside any git checkout in spira.conf."
+             from publishing every bead body. Set SPIRA_DB outside any git checkout in {toml}.",
+            toml = spira_config::FILE_NAME
         ));
     }
     Ok(())
@@ -327,10 +328,10 @@ mod tests {
     #[test_id(thhl649)]
     #[test]
     fn conflict_dwarf_matches_the_full_argv_entry_only() {
-        assert!(conflict_dwarf("home", [("123", "bash\0home/dwarf.sh\0--foo")]).is_err());
+        assert!(conflict_dwarf("home", [("123", "bash\0home/dwarf\0--foo")]).is_err());
         // A caller whose OWN cmdline merely mentions the path (e.g. this grep's argv) must
         // not match — law-a-pattern-match-is-not-an-identity-check.
-        assert!(conflict_dwarf("home", [("999", "grep\0-alFf\0/dev/stdin\0looking for home/dwarf.sh")]).is_ok());
+        assert!(conflict_dwarf("home", [("999", "grep\0-alFf\0/dev/stdin\0looking for home/dwarf")]).is_ok());
     }
 
     #[test_id(tisn0z8)]

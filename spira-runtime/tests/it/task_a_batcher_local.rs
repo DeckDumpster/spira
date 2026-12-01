@@ -407,7 +407,7 @@ fn sp_z43b7y_a_red_certify_of_a_two_member_round_naming_no_member_still_pauses()
     assert!(names.contains(&PAUSE.to_string()) && !names.contains(&EJECT.to_string()), "{names:?}");
 }
 
-const THREE_REDS: &str = "queue.sh round certify: round r9 is RED at abc123: test-a.sh,test-b.sh,test-c.sh\nred=test-a.sh,test-b.sh,test-c.sh\n";
+const THREE_REDS: &str = "queue round certify: round r9 is RED at abc123: test-a.sh,test-b.sh,test-c.sh\nred=test-a.sh,test-b.sh,test-c.sh\n";
 
 /// A red that survived its attribution is attributed once more, by suspect, before anything pauses.
 #[test_id(td4ty8h)]
@@ -474,7 +474,7 @@ fn sp_mg27kj_a_red_after_the_confirmed_attribution_pauses_and_abandons() {
 fn sp_bk7p5o_a_one_member_rounds_second_red_is_attributed_again_not_ejected() {
     let mut r = carried(&attributed(sole_member(driving(State::Certifying, "spira.c3"))));
     let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue.sh round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
+    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
     kit::assert_unpoisoned(&r, STREAM);
     let after = asked_after(&r, n);
     assert!(!after.iter().any(|(e, _)| [EJECT, ABANDON, PAUSE].contains(&e.as_str())), "{after:?}");
@@ -541,7 +541,7 @@ fn sp_z43b7y_a_pause_without_a_culprit_carries_the_reason_a_person_acts_on() {
 fn sp_7yu70y_a_red_certify_abandons_naming_its_verdict_and_red_suites() {
     let mut r = carried(&confirmed(driving(State::Certifying, "spira.c3")));
     let n = r.requested().len();
-    let out = "queue.sh round certify: round r9 is RED at abc123: test-a.sh,test-b.sh\nred=test-a.sh,test-b.sh\n";
+    let out = "queue round certify: round r9 is RED at abc123: test-a.sh,test-b.sh\nred=test-a.sh,test-b.sh\n";
     r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), out)).unwrap();
     let after = asked_after(&r, n);
     let abandon = after.iter().find(|(e, _)| e == ABANDON).unwrap_or_else(|| panic!("no abandon: {after:?}")).1.clone();
@@ -569,7 +569,7 @@ fn sp_7yu70y_a_red_certify_with_only_a_red_line_still_says_what_it_had() {
 fn sp_7yu70y_2_an_unnamed_certify_red_attributes_once_then_faults_without_a_red() {
     let mut r = carried(&driving(State::Certifying, "spira.c3"));
     let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue.sh round certify: nothing useful\n")).unwrap();
+    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue round certify: nothing useful\n")).unwrap();
     kit::assert_unpoisoned(&r, STREAM);
     let after = asked_after(&r, n);
     assert_eq!(after.iter().map(|(e, l)| (e.as_str(), l.why.as_str())).collect::<Vec<_>>(), [(CORPUS, "attribute")], "{after:?}");
@@ -584,7 +584,7 @@ fn sp_7yu70y_2_an_unnamed_certify_red_attributes_once_then_faults_without_a_red(
     let certify_unit = after[0].1.unit.clone();
 
     let n = r.requested().len();
-    r.tick(STREAM, ended(&certify_unit, runtime::units::Exit::Code(1), "queue.sh round certify: refused, nothing ran\n")).unwrap();
+    r.tick(STREAM, ended(&certify_unit, runtime::units::Exit::Code(1), "queue round certify: refused, nothing ran\n")).unwrap();
     let after = asked_after(&r, n);
     let names: Vec<&str> = after.iter().map(|(e, _)| e.as_str()).collect();
     assert!(!names.contains(&ABANDON) && !names.contains(&PAUSE) && !names.contains(&EJECT), "a certify that judged nothing is no red: {names:?}");
@@ -600,7 +600,7 @@ fn sp_byw57t_a_certify_that_judged_nothing_keeps_its_output_and_names_it_in_the_
     c.repos.get_mut("spira").unwrap().attributed = true;
     let mut r = carried(&c);
     let n = r.requested().len();
-    let out = "queue.sh round certify: first line\nqueue.sh round certify: round r9 is already being certified (pid=7) — refused\n";
+    let out = "queue round certify: first line\nqueue round certify: round r9 is already being certified (pid=7) — refused\n";
     r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), out)).unwrap();
     kit::assert_unpoisoned(&r, STREAM);
     let after = asked_after(&r, n);
@@ -761,7 +761,7 @@ fn sp_b2azes_a_daemon_left_in_the_pass_scope_does_not_hold_certify() {
 fn sp_b0lhx6_a_named_suite_red_attributes_the_certify_pass_and_the_survivors_land() {
     let mut r = carried(&driving(State::Certifying, "spira.c3"));
     let n = r.requested().len();
-    let out = "queue.sh round certify: round r9 is RED at abc123: test-release-activate-config.sh\nred=test-release-activate-config.sh\n";
+    let out = "queue round certify: round r9 is RED at abc123: test-release-activate-config.sh\nred=test-release-activate-config.sh\n";
     r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), out)).unwrap();
     kit::assert_unpoisoned(&r, STREAM);
     let after = asked_after(&r, n);
@@ -792,7 +792,7 @@ fn a_first_red_certify_attributes_every_member_after_the_certify_pass() {
         let want = carry.repos["spira"].members.clone();
         let mut r = carried(&carry);
         let n = r.requested().len();
-        r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue.sh round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
+        r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
         kit::assert_unpoisoned(&r, STREAM);
         let after = asked_after(&r, n);
         assert_eq!(after.iter().map(|(e, l)| (e.as_str(), l.why.as_str())).collect::<Vec<_>>(), [(CORPUS, ATTRIBUTE)], "{after:?}");
@@ -810,7 +810,7 @@ fn a_certify_red_leads_the_pause_of_an_attribution_that_ends_with_no_outcome() {
     let refusal = "results holds no deny list of the round's pass; refusing to attribute with another";
     let mut r = carried(&driving(State::Certifying, "spira.c3"));
     let n = r.requested().len();
-    let certify = "queue.sh round certify: round r9 is RED at abc: spira-lint\nred-reason=spira-lint: member=sp-b r: g.rs:2: y\nred=spira-lint\n";
+    let certify = "queue round certify: round r9 is RED at abc: spira-lint\nred-reason=spira-lint: member=sp-b r: g.rs:2: y\nred=spira-lint\n";
     r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), certify)).unwrap();
     let leg = asked_after(&r, n).into_iter().find(|(e, _)| e == CORPUS).expect("attribution leg").1;
     let n = r.requested().len();
@@ -828,7 +828,7 @@ fn a_certify_red_leads_the_pause_of_an_attribution_that_ends_with_no_outcome() {
 fn a_certify_red_without_a_reason_line_leads_with_its_red_suites_and_no_red_leaves_the_reason() {
     let mut r = carried(&driving(State::Certifying, "spira.c3"));
     let n = r.requested().len();
-    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue.sh round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
+    r.tick(STREAM, ended("spira.c3", runtime::units::Exit::Code(1), "queue round certify: round r9 is RED at abc: test-a.sh\nred=test-a.sh\n")).unwrap();
     let leg = asked_after(&r, n).into_iter().find(|(e, _)| e == CORPUS).expect("attribution leg").1;
     let n = r.requested().len();
     r.tick(STREAM, ended(&leg.unit, runtime::units::Exit::Code(2), "boom\n")).unwrap();
@@ -1657,7 +1657,7 @@ fn sp_822b8l_an_open_refusing_every_member_abandons_nothing() {
 #[test_id(tvs8x8p)]
 #[test]
 fn sp_xmqd8k_a_refused_landing_leaves_the_green_round_open_and_keeps_its_output() {
-    let refusal = "queue.sh land-local: release c1ad5ddc failed to build or verify\nrelease: spira.task_modes names watch.perf_happy=observe, which this release does not register";
+    let refusal = "queue land-local: release c1ad5ddc failed to build or verify\nrelease: spira.task_modes names watch.perf_happy=observe, which this release does not register";
     let land = Leg { batch: "r9".into(), ..Leg::on("spira") };
     let (carry, acts) = on_outcome(&landing(), LAND, false, refusal, &land, NOW);
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();

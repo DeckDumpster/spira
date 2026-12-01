@@ -122,7 +122,7 @@ fn a_hand_move_of_the_landing_ref_is_stopped_once_and_shown_the_tool_and_logged_
     let first: serde_json::Value = serde_json::from_str(&hook(&d, &env, cmd)).unwrap();
     assert_eq!(first["decision"], "block");
     let reason = first["reason"].as_str().unwrap();
-    assert!(reason.contains("This touches landing-ref. Its tool is queue hand-land: queue.sh hand-land <id>"), "{reason}");
+    assert!(reason.contains("This touches landing-ref. Its tool is queue hand-land: queue hand-land <id>"), "{reason}");
     assert!(!hook(&d, &env, cmd).contains("\"block\""));
     let log = std::fs::read_to_string(d.join("doors.log")).unwrap();
     let events: Vec<Vec<&str>> = log.lines().map(|l| l.split('\t').collect()).collect();

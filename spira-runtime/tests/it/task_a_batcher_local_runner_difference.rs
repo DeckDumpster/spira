@@ -49,7 +49,7 @@ fn the_host_pin_is_for_one_certify_and_the_pass_after_it_uses_the_ordinary_rule(
     let (next, _) = attribution_ended(&attributing("spira.r9.attribute1"), &difference_line());
     let leg = next.repos["spira"].leg.clone().unwrap();
     let ran = UnitRan { handle: UnitHandle::of(NAME, &leg).unwrap(), exit: Exit::Code(75), duration_ms: 1 };
-    let (_, acts) = on_ran_with(&next, &ran, &RanOutput::captured(b"", b"queue.sh round certify: certify rc=75: INCOMPLETE reason=vm-lost\n"), NOW).unwrap();
+    let (_, acts) = on_ran_with(&next, &ran, &RanOutput::captured(b"", b"queue round certify: certify rc=75: INCOMPLETE reason=vm-lost\n"), NOW).unwrap();
     let certify: Vec<&Act> = acts.iter().filter(|a| a.effect == CERTIFY).collect();
     assert_eq!(certify.len(), 1, "{acts:?}");
     assert!(!argv_of(certify[0]).contains(&"--place".to_string()), "{:?}", argv_of(certify[0]));

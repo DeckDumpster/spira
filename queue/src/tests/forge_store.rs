@@ -920,7 +920,7 @@ fn a_queue_local_verdict_with_an_unparsable_lease_ttl_releases_nothing_and_says_
     assert_eq!(record(&t, "stale").0, "OPEN");
     assert!(
         t.err()
-            .contains("queue.sh verdict: SPIRA_ROUND_LEASE_TTL_SECS does not parse"),
+            .contains("queue verdict: SPIRA_ROUND_LEASE_TTL_SECS does not parse"),
         "{}",
         t.err()
     );

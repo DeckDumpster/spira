@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let Some(home) = harness_home() else {
-        eprintln!("queue.sh: cannot find the harness (lib.sh): set SPIRA_HOME or SPIRA_RELEASE");
+        eprintln!("queue: cannot find the harness (lib.sh): set SPIRA_HOME or SPIRA_RELEASE");
         return ExitCode::from(1);
     };
     let lib = RealLib {
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
             RealLc::configured(s.lc_bin.clone()),
         ),
         Err(e) => {
-            eprintln!("queue.sh: cannot resolve the harness configuration: {e}");
+            eprintln!("queue: cannot resolve the harness configuration: {e}");
             return ExitCode::from(1);
         }
     };

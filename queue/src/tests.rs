@@ -2313,7 +2313,7 @@ fn submit_red_gate_logs_caught_and_propagates_the_gate_code() {
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 75);
     assert!(t
         .err()
-        .contains("queue.sh submit: spira/sp-a failed the gate (NO_VERDICT)"));
+        .contains("queue submit: spira/sp-a failed the gate (NO_VERDICT)"));
     assert!(t.err().contains("gate says"));
     assert!(t.landing_log().contains("QUEUE CAUGHT 1000 branch=sp-a"));
     assert!(!t.lc.has("certify") && !t.lc.has("event"));
@@ -2365,7 +2365,7 @@ fn submit_pr_mode_certifies_and_names_the_mode() {
     let t = T::new(LandMode::Pr);
     t.git.set("refs/heads/topic", "t9");
     assert_eq!(t.run(&["submit", "topic"]), 0);
-    assert!(t.out().contains("queue.sh submit: certified topic (pr)"));
+    assert!(t.out().contains("queue submit: certified topic (pr)"));
 }
 
 #[test_id(t6i7qtt)]
@@ -2508,18 +2508,18 @@ fn step_all_parses_and_refuses_a_repository_beside_it() {
     assert_eq!(
         p(&["step", "--all", "spira"]),
         Err(cli::Usage(
-            "queue.sh step: --all takes no repository".into()
+            "queue step: --all takes no repository".into()
         ))
     );
     assert_eq!(
         p(&["step", "--bogus"]),
-        Err(cli::Usage("queue.sh step: unknown option: --bogus".into()))
+        Err(cli::Usage("queue step: unknown option: --bogus".into()))
     );
     assert_eq!(
         p(&["step"]),
-        Err(cli::Usage("queue.sh step: repo required".into()))
+        Err(cli::Usage("queue step: repo required".into()))
     );
-    assert!(cli::USAGE.contains("queue.sh step --all"));
+    assert!(cli::USAGE.contains("queue step --all"));
 }
 
 #[test_id(th9xu4w)]
@@ -2553,7 +2553,7 @@ fn step_all_steps_every_queue_mode_repo_in_order_and_skips_the_rest() {
     );
     let out = t.out();
     assert!(
-        out.contains("queue.sh step --all: spira\n") && out.contains("queue.sh step --all: svc\n")
+        out.contains("queue step --all: spira\n") && out.contains("queue step --all: svc\n")
     );
     assert!(!out.contains("step --all: pushy") && !out.contains("step --all: held"));
     // queue.local still publishes inside the step
@@ -2561,7 +2561,7 @@ fn step_all_steps_every_queue_mode_repo_in_order_and_skips_the_rest() {
     assert!(t
         .err()
         .contains("cannot resolve the harness configuration: seam exited 1"));
-    assert!(out.ends_with("queue.sh step --all: stepped=2 busy=0 unresolved=1 stepped:spira,svc unresolved:broken\n"), "{out}");
+    assert!(out.ends_with("queue step --all: stepped=2 busy=0 unresolved=1 stepped:spira,svc unresolved:broken\n"), "{out}");
 }
 
 #[test_id(tnr2bbu)]
@@ -2588,7 +2588,7 @@ fn step_all_without_a_repository_list_is_a_failure_not_an_empty_pass() {
     assert_eq!(t.run(&["step", "--all"]), 1);
     assert!(t
         .err()
-        .contains("queue.sh step --all: cannot list repositories: lib.sh repos seam exited 1"));
+        .contains("queue step --all: cannot list repositories: lib.sh repos seam exited 1"));
     assert!(t.verdicts().is_empty());
 }
 
@@ -2605,7 +2605,7 @@ fn step_all_skips_a_repo_another_stepper_holds_and_steps_the_others() {
     assert_eq!(t.verdicts(), vec!["verdict spira"]);
     assert!(t
         .err()
-        .contains("queue.sh step: another step holds the step lock for svc — skipped"));
+        .contains("queue step: another step holds the step lock for svc — skipped"));
     assert!(t
         .out()
         .ends_with("stepped=1 busy=1 unresolved=0 stepped:spira busy:svc\n"));
@@ -2719,10 +2719,10 @@ fn eject_member_records_the_harness_cause_and_returns_it_to_rework_on_spira_lc()
     assert!(!t.lib.has("bead_reopen"));
     assert!(t.forge.calls.borrow().contains(&"pr-close 12".to_string()));
     assert!(!t.qfile("open").exists());
-    assert!(t.lib.has("notify spira sp-a ejected (queue.sh eject)"));
+    assert!(t.lib.has("notify spira sp-a ejected (queue eject)"));
     assert!(t
         .out()
-        .contains("queue.sh eject: ejected sp-a from spira batch"));
+        .contains("queue eject: ejected sp-a from spira batch"));
 }
 
 #[test_id(tkaj389)]
@@ -2952,7 +2952,7 @@ fn eject_refuses_a_concierge_owned_batch_unless_overridden() {
     let t = T::new(LandMode::Queue);
     t.open_record("pr=12\nmembers=sp-a:ta\nowner=concierge\n");
     assert_eq!(t.run(&["eject", "sp-a"]), 1);
-    assert!(t.err().contains("queue.sh eject: refused — this batch is claimed by concierge; override with SPIRA_QUEUE_OWNER_OVERRIDE=1"));
+    assert!(t.err().contains("queue eject: refused — this batch is claimed by concierge; override with SPIRA_QUEUE_OWNER_OVERRIDE=1"));
     t.var("SPIRA_QUEUE_OWNER_OVERRIDE", "1");
     assert_eq!(t.run(&["eject", "sp-a"]), 0);
 }
@@ -3089,7 +3089,7 @@ fn eject_leaving_a_member_abandons_the_batch_row_so_the_survivor_is_not_stranded
         t.err()
     );
     let out = t.out();
-    assert!(out.contains("queue.sh eject: sp-b returned to SUBMITTED"), "{out}");
+    assert!(out.contains("queue eject: sp-b returned to SUBMITTED"), "{out}");
     assert!(!out.contains("CERTIFIED"), "{out}");
     let mails = format!("{:?}", t.lib.mails.borrow());
     assert!(mails.contains("Survivors requeued: sp-b:SUBMITTED"), "{mails}");
@@ -4761,7 +4761,7 @@ fn to_forge_waits_for_the_final_publish_then_refuses_if_the_forge_did_not_catch_
     assert_eq!(t.run(&["to-forge"]), 1);
     assert!(t.out().contains("running the final publish for spira"));
     assert!(
-        t.out().contains("queue.sh publish: PR 77 opened"),
+        t.out().contains("queue publish: PR 77 opened"),
         "the final publish's output is on stdout"
     );
     assert!(t
@@ -4808,7 +4808,7 @@ fn to_forge_happy_path_flips_archives_and_deletes_the_local_branch() {
     );
     assert_eq!(t.git.get("refs/archive/local/main").as_deref(), Some("m3"));
     assert!(t.git.get("refs/heads/local/main").is_none());
-    assert!(t.out().contains("queue.sh to-forge: spira is now queue.forge (base=origin/main); local/main archived at refs/archive/local/main"));
+    assert!(t.out().contains("queue to-forge: spira is now queue.forge (base=origin/main); local/main archived at refs/archive/local/main"));
 }
 
 #[test_id(tet9kz2)]
@@ -4952,7 +4952,7 @@ fn rollback_local_reactivates_the_previous_rounds_release_without_rebuilding() {
     assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("p1"));
     assert!(t
         .out()
-        .contains("queue.sh rollback-local: activated release p1, local/main reset to p1"));
+        .contains("queue rollback-local: activated release p1, local/main reset to p1"));
 }
 
 // ------------------------------------------------------------------------------- misc
@@ -5636,7 +5636,7 @@ fn submit_green_in_a_queue_mode_certifies_on_spira_lc_and_keeps_no_record_of_its
     assert!(t
         .landing_log()
         .contains("QUEUE GATE_COST 1000 branch=sp-a seconds=0"));
-    assert!(t.out().contains("queue.sh submit: certified spira/sp-a"));
+    assert!(t.out().contains("queue submit: certified spira/sp-a"));
 }
 
 // covers: UC-landing-merge-queue-27
@@ -5703,7 +5703,7 @@ fn an_eject_whose_abandon_did_not_complete_claims_no_requeue() {
             t.err()
         );
         let out = t.out();
-        assert!(out.contains("queue.sh eject: sp-b reads IN_DELIVERY (abandon-batch did not complete)"), "{out}");
+        assert!(out.contains("queue eject: sp-b reads IN_DELIVERY (abandon-batch did not complete)"), "{out}");
         assert!(!out.contains("returned to"), "{out}");
         let mails = format!("{:?}", t.lib.mails.borrow());
         assert!(mails.contains("Survivors not requeued (abandon-batch did not complete): sp-b:IN_DELIVERY"), "{mails}");
@@ -5720,10 +5720,10 @@ fn abandon_keeps_reworked_members_archives_and_audits() {
     t.lc_row("sp-a", "REWORK", "ta", 5);
     t.var("SPIRA_QUEUE_ACTOR", "op");
     assert_eq!(t.run(&["abandon", "--reason", "dirty\nPR"]), 0);
-    assert!(t.out().contains("queue.sh abandon: sp-a: left as REWORK"));
+    assert!(t.out().contains("queue abandon: sp-a: left as REWORK"));
     assert!(t
         .out()
-        .contains("queue.sh abandon: sp-b: state unknown (spira-lc could not say)"));
+        .contains("queue abandon: sp-b: state unknown (spira-lc could not say)"));
     assert!(t.lib.has("cancel_runs spira/queue/x"));
     assert!(t
         .forge
@@ -5775,7 +5775,7 @@ fn an_abandon_whose_abandon_batch_is_refused_claims_no_return() {
     t.var("SPIRA_QUEUE_ACTOR", "op");
     assert_eq!(t.run(&["abandon", "--reason", "x"]), 0, "{}", t.err());
     let (out, log) = (t.out(), t.landing_log());
-    assert!(out.contains("queue.sh abandon: sp-b: reads IN_DELIVERY (abandon-batch did not complete)"), "{out}");
+    assert!(out.contains("queue abandon: sp-b: reads IN_DELIVERY (abandon-batch did not complete)"), "{out}");
     assert!(out.contains("sp-a: left as REWORK"), "{out}");
     assert!(!out.contains("returned to"), "{out}");
     assert!(log.contains("members=sp-a:REWORK,sp-b:IN_DELIVERY"), "{log}");
@@ -5803,7 +5803,7 @@ fn land_local_lands_and_archives_and_delivers_on_spira_lc() {
     assert!(!t.git.calls.borrow().iter().any(|c| c.starts_with("fetch")));
     assert!(t.lc.has("event bead sp-a CERTIFIED 3 \"Deliver\""));
     assert!(t.lib.has("bead_close sp-b h1"));
-    assert!(t.out().contains("queue.sh land-local: local/main fast-forwarded to h1 (round 1, archived at refs/archive/rounds/1)"));
+    assert!(t.out().contains("queue land-local: local/main fast-forwarded to h1 (round 1, archived at refs/archive/rounds/1)"));
 }
 
 #[test_id(t9y2usn)]
@@ -5853,7 +5853,7 @@ fn publish_members_come_from_land_commits_even_when_lifecycle_rows_are_missing()
         .contains("QUEUE PUBLISH 1000 repo=spira pr=77 members=2"));
     assert!(t
         .out()
-        .contains("queue.sh publish: PR 77 opened — 2 bead(s) since last publish"));
+        .contains("queue publish: PR 77 opened — 2 bead(s) since last publish"));
 }
 
 fn hand_landed(t: &T, subjects: &[(&str, &str)]) {
@@ -6586,10 +6586,10 @@ fn backfill_carriers_refuses_an_unknown_option() {
     let p = |a: &[&str]| cli::parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert_eq!(
         p(&["backfill-carriers", "--bogus"]),
-        Err(cli::Usage("queue.sh backfill-carriers: unknown option: --bogus".into()))
+        Err(cli::Usage("queue backfill-carriers: unknown option: --bogus".into()))
     );
     assert_eq!(p(&["backfill-carriers", "--apply"]), Ok(Cmd::BackfillCarriers { apply: true }));
-    assert!(cli::USAGE.contains("queue.sh backfill-carriers"));
+    assert!(cli::USAGE.contains("queue backfill-carriers"));
 }
 
 #[test_id(t796ln3)]

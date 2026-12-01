@@ -107,7 +107,7 @@ enum ExpandErr {
 impl ExpandErr {
     fn message(&self) -> String {
         match self {
-            ExpandErr::Empty(k) => format!("@{k}@ is empty — set it in spira.conf or drop the row"),
+            ExpandErr::Empty(k) => format!("@{k}@ is empty — set it in {} or drop the row", spira_config::FILE_NAME),
             ExpandErr::Unknown(k) => format!("unknown placeholder @{k}@ (known: {})", KEYS.join(" ")),
             ExpandErr::TooDeep => "placeholders nest more than 20 deep".to_string(),
         }

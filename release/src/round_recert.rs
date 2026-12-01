@@ -208,7 +208,7 @@ fn verdict(text: &str) -> String {
 
 fn not_green_line(batch: &str, cert: &Out) -> String {
     let named = verdict(&cert.text);
-    let said = (named == UNNAMED).then(|| cert.text.lines().rev().find(|l| l.starts_with("queue.sh "))).flatten();
+    let said = (named == UNNAMED).then(|| cert.text.lines().rev().find(|l| l.starts_with("queue "))).flatten();
     format!(
         "round-recert: {batch} is not green: {named} (certify rc={}) — round left open{}",
         cert.code.map_or("signal".into(), |c| c.to_string()),
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(verdict("red=unit-tests\n"), "RED: unit-tests");
         assert_eq!(verdict("timed out waiting\n"), "incomplete, no red named");
         assert_eq!(
-            verdict("queue.sh round certify: FAULT settings-refused phase=suites rc=2: batch: K is not set\nfault=FAULT settings-refused phase=suites rc=2: batch: K is not set\n"),
+            verdict("queue round certify: FAULT settings-refused phase=suites rc=2: batch: K is not set\nfault=FAULT settings-refused phase=suites rc=2: batch: K is not set\n"),
             "FAULT settings-refused phase=suites rc=2: batch: K is not set"
         );
         assert_eq!(verdict("fault=infra-fault\n"), "incomplete, no red named", "only a named fault line");
@@ -480,12 +480,12 @@ mod tests {
     #[test_id(tqf470o)]
     #[test]
     fn a_pass_with_nothing_named_carries_certifys_own_last_explanation() {
-        let text = "queue.sh round certify: first\nqueue.sh round certify: the CI entry never ran; the round is not judged\nround-vm: stop VM\nround-vm: destroy VM\n";
+        let text = "queue round certify: first\nqueue round certify: the CI entry never ran; the round is not judged\nround-vm: stop VM\nround-vm: destroy VM\n";
         let line = not_green_line("r-1", &Out { code: Some(4), text: text.into() });
-        assert!(line.contains("incomplete, no red named") && line.contains("queue.sh round certify: the CI entry never ran") && !line.contains("first"), "{line}");
+        assert!(line.contains("incomplete, no red named") && line.contains("queue round certify: the CI entry never ran") && !line.contains("first"), "{line}");
         assert_eq!(line.lines().count(), 1, "{line}");
         let named = not_green_line("r-1", &Out { code: Some(4), text: format!("fault=capacity unreached=0,0\n{text}") });
-        assert!(!named.contains("queue.sh"), "{named}");
+        assert!(!named.contains("queue"), "{named}");
     }
 
     #[test_id(tl047q9)]

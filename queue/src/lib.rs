@@ -50,7 +50,7 @@ pub fn dispatch(w: &World, cmd: &Cmd) -> i32 {
             harness_fault: false,
             ..
         } if suites.trim().is_empty() => {
-            w.err("queue.sh eject: --red names no failing check — pass --suites <csv> naming the suite or step that failed, so the resubmit can be held to proving it");
+            w.err("queue eject: --red names no failing check — pass --suites <csv> naming the suite or step that failed, so the resubmit can be held to proving it");
             USAGE
         }
         Cmd::Eject {

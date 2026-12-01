@@ -169,7 +169,7 @@ if [ -z "$_prod_given" ]; then
         "SPIRA_PROD — the activated release directory systemd executes from.
   The default resolves to SPIRA_RELEASES/current, the symlink release install-tarball
   swaps on each deployment. No release is activated on a fresh install;
-  run release install-tarball before re-running install.sh." \
+  run release install-tarball before re-running spira-install." \
         SPIRA_PROD "$(_def SPIRA_PROD)")"
 fi
 
@@ -200,7 +200,7 @@ fi
 if [ -z "$_dolt_given" ]; then
     _dolt="$(_ask \
         "SPIRA_DOLT_DATA — the Dolt server's data directory.
-  install.sh creates this directory, writes dolt-server.yaml, and starts
+  spira-install creates this directory, writes dolt-server.yaml, and starts
   dolt-beads.service to manage the server. Empty is refused." \
         SPIRA_DOLT_DATA "$(_def SPIRA_DOLT_DATA)")"
 fi
