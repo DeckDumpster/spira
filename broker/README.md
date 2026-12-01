@@ -17,8 +17,6 @@ The program is `broker`. A usage error exits 2; a failure exits 1.
 |---|---|
 | `broker token` | print a short-lived installation token for the harness's GitHub App |
 | `broker read run-jobs <repo>/<id>` | per job of a CI run: conclusion, link, the failing step and its first error lines |
-| `broker read run-view <repo>/<id>` | the run's summary |
-| `broker read artifact-download <repo>/<id> [--artifact NAME] [--output-dir DIR]` | download a run's artifact |
 | `broker identity-login-code` | print a one-time login code for the test identity |
 
 | Key | Used by | Meaning |
@@ -34,7 +32,6 @@ The program is `broker`. A usage error exits 2; a failure exits 1.
 | Path | What it is |
 |---|---|
 | `<run>/broker/gh-token.json` | the cached installation token and its expiry, mode 600 |
-| `<run>/broker/artifacts/<id>/` | downloaded artifacts, when no output directory is given |
 | `<run>/broker/identity-login-code.log` | one line per use of `identity-login-code` |
 
 ## How it works
