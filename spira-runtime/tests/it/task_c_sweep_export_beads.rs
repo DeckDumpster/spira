@@ -840,6 +840,8 @@ struct Git {
     head: std::sync::Mutex<Option<Vec<u8>>>,
     head_manifest: std::sync::Mutex<Option<Vec<u8>>>,
     unpushed: std::sync::Mutex<usize>,
+    /// Another writer's uncommitted tracked file.
+    other: Option<&'static str>,
     ran: std::sync::Mutex<Vec<Vec<String>>>,
 }
 
@@ -859,6 +861,7 @@ impl Git {
             .into_iter()
             .filter(|(path, head)| head.lock().unwrap().as_ref().is_some_and(|h| std::fs::read(root.join(path)).ok().as_ref() != Some(h)))
             .map(|(path, _)| path)
+            .chain(self.other)
             .collect()
     }
 
@@ -1038,6 +1041,30 @@ fn a_cut_working_copy_of_the_committed_mirror_is_restored_and_the_next_pass_touc
     let mark = r.requested().len();
     r.advance(TICK).unwrap();
     assert_eq!(asked_since(&r, mark), [task::TOUCH]);
+}
+
+#[test_id(tpmfvtl)]
+#[test]
+fn a_publish_with_nothing_ahead_neither_pulls_nor_pushes() {
+    let git = Git::over(&testkit::TempDir::new("export-beads-nothing-ahead"), None);
+    task::publish(&*git, "wiki", "s1").unwrap();
+    assert_eq!((git.verbs("pull").len(), git.verbs("push").len()), (0, 0), "{:?}", git.ran.lock().unwrap());
+}
+
+#[test_id(t1q9d4v)]
+#[test]
+fn another_writers_dirty_file_beside_the_manifest_stops_the_push() {
+    let wiki = fully_mirrored("export-beads-two-dirty", Store::new(2));
+    let git = Git {
+        root: Some(wiki.path().to_path_buf()),
+        head_manifest: std::sync::Mutex::new(Some(b"older\n".to_vec())),
+        unpushed: std::sync::Mutex::new(1),
+        other: Some("log.md"),
+        ..Git::default()
+    };
+    let err = task::publish(&git, wiki.path().to_str().unwrap(), "s1").unwrap_err();
+    assert!(err.contains("cannot pull with rebase"), "{err}");
+    assert_eq!((git.verbs("push").len(), *git.unpushed.lock().unwrap()), (0, 1));
 }
 
 #[test_id(t924mr3)]
