@@ -8,7 +8,7 @@
   # same versions. Upgrades are reviewed changes to flake.lock (or a named override below).
   #
   # The host keeps only what nix cannot supply: claude (its vendor installs and updates it),
-  # journalctl and systemd-analyze (they must match the running systemd), the rustup toolchain
+  # systemd's own tools (they must match the running systemd), the rustup toolchain
   # rust-toolchain.toml pins, nix itself (it builds this env), podman and bwrap (only binaries an
   # AppArmor profile names may create user namespaces, and a /nix/store copy has no profile), and
   # /bin/bash and /usr/bin/env (reached by absolute path). spira/deps.toml says why, row by row.
