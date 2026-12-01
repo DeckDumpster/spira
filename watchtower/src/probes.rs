@@ -1690,6 +1690,19 @@ mod tests {
         assert_eq!(secs_to_empty(&samples, 6 * h, g(156), 6 * h, g(5)), None);
     }
 
+    #[test_id(t0xorqp)]
+    #[test]
+    fn a_rise_past_one_percent_of_the_filesystem_clears_a_fill_and_a_smaller_one_does_not() {
+        let d = testkit::TempDir::new("wt-disk-rise");
+        let gib = |m: i64, rise: i64| 1024 * (90 - m / 6 + if m >= 180 { rise } else { 0 });
+        let fires = |rise: i64| {
+            let series: Vec<(i64, i64)> = (0..=360).map(|m| (m * 60, gib(m, rise))).collect();
+            replay(&cfg(&d), &series).iter().any(|c| c.key.starts_with("disk-fill-"))
+        };
+        assert!(fires(3), "a 3 GiB recovery on a 540 GiB disk is noise");
+        assert!(!fires(10), "a 10 GiB recovery is an eviction");
+    }
+
     #[test_id(tm0ro39)]
     #[test]
     fn a_steady_decline_pages_with_the_hours_the_trend_leaves() {
