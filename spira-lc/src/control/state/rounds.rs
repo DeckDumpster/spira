@@ -224,13 +224,19 @@ fn land<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, Str
         actor: actor.clone(),
     };
     let req = Request::new(call.request, &actor, "lc.land");
-    let ran = store
-        .plan_land(batch_id, &ev, call.now, &req)
-        .and_then(|p| store.run_planned(p, &req, "land"));
-    answered(
-        ran,
-        |applied| json!({ "batch_id": batch_id, "steps": applied.len(), "applied": applied }),
-    )
+    let mut undelivered = Vec::new();
+    let ran = store.plan_land(batch_id, &ev, call.now, &req).and_then(|p| {
+        undelivered = p.undelivered().to_vec();
+        store.run_planned(p, &req, "land")
+    });
+    answered(ran, |applied| {
+        let mut answer = json!({ "batch_id": batch_id, "steps": applied.len(), "applied": applied });
+        // A cascade that lost its compares moved no one, so it names no one.
+        if !undelivered.is_empty() && applied.iter().all(|a| *a) {
+            answer["undelivered"] = json!(undelivered);
+        }
+        answer
+    })
 }
 
 /// `event batch|delivery <key> --expect S --version N --actor A --kind <json> [--round <json>]`,

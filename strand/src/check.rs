@@ -16,7 +16,10 @@ use crate::state::{self, Mark};
 use crate::timefmt;
 
 pub fn log(msg: &str) {
-    println!("{} spira: {}", timefmt::utc_stamp(timefmt::now()), msg);
+    println!("{}", stamped(msg));
+}
+fn stamped(msg: &str) -> String {
+    format!("{} spira: {}", timefmt::utc_stamp(timefmt::now()), msg)
 }
 pub fn warn(msg: &str) {
     eprintln!("{} spira: {}", timefmt::utc_stamp(timefmt::now()), msg);
@@ -427,13 +430,20 @@ pub fn check(cfg: &Config, c: Classified, dry: bool) -> i32 {
 
 /// [`check`] over a given store door and reporter.
 pub fn check_into(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool) -> i32 {
-    check_raising(cfg, door, reporter, c, dry, &mut |part, kind, id, detail, action| escalate(cfg, reporter, part, kind, id, detail, action))
+    check_saying(cfg, door, reporter, c, dry, &|line| println!("{line}"))
+}
+
+/// Where a pass says what it escalated, and what it could not.
+type Say<'a> = dyn Fn(&str) + 'a;
+
+fn check_saying(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool, say: &Say) -> i32 {
+    check_raising(cfg, door, reporter, c, dry, say, &mut |part, kind, id, detail, action| escalate(cfg, reporter, say, part, kind, id, detail, action))
 }
 
 /// `false` is an escalation that reached no one: the episode stays unescalated for the next pass.
 type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) -> bool + 'a;
 
-fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool, raise: &mut Raise) -> i32 {
+fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, String>, reporter: &Reporter, c: Classified, dry: bool, say: &Say, raise: &mut Raise) -> i32 {
     let Some(state_path) = cfg.state_path() else {
         warn("FATAL SPIRA_RUN is unknown — cannot keep episode state");
         return 2;
@@ -511,7 +521,7 @@ fn check_raising(cfg: &Config, door: &Result<spira_store::lc_call::LcClient, Str
                     continue;
                 }
                 mark(&state_path, &mut keep, &r.part, &r.row, Mark::Escalated);
-                println!("STRANDED {} {} — {}", r.row.kind, r.row.id, detail);
+                say(&format!("STRANDED {} {} — {}", r.row.kind, r.row.id, detail));
                 handled += 1;
             }
         }
@@ -749,7 +759,8 @@ pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
     c.rows.iter().filter(|r| r.row.disp != Disposition::Info).map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail)).chain(ended).collect()
 }
 
-fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn escalate(cfg: &Config, reporter: &Reporter, say: &Say, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
     let title = title_for(part, kind, id);
     if part == crate::unrostered::PART {
         let Some(state_path) = cfg.state_path() else { return false };
@@ -775,13 +786,17 @@ fn escalate(cfg: &Config, reporter: &Reporter, part: &str, kind: &str, id: &str,
     let body = escalation_body(&title, action, &why, &ctx);
     // mail, by name on the launcher's PATH (sp-gypjk).
     let condition = condition_key(part, kind, id);
-    let _ = probe::run(
-        "mail",
+    let sent = probe::run(
+        &cfg.mail_bin,
         &operator_send_args(&title, &condition),
         Some(body.as_bytes()),
         &[OPERATOR_CONSIDERED],
     );
-    true
+    if !sent.ok {
+        let status = sent.code.map_or_else(|| "no exit code".to_string(), |c| format!("exit {c}"));
+        say(&stamped(&format!("check: [{part}] escalation mail failed: {} ({status})", sent.stderr.trim())));
+    }
+    sent.ok
 }
 
 #[cfg(test)]
@@ -866,7 +881,7 @@ mod tests {
         let cfg = Config { run: Some(run.to_path_buf()), strand_grace: 0, ..Config::test_fixture() };
         let rows = vec![PartRow { part: "spira,plan".into(), row: Row::new("stale-blocked", "sp-x", Disposition::Act, "d".into(), "a".into()) }];
         let door = std::sync::Arc::new(Content::new(vec![]));
-        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None }, false, &mut |_, _, _, _, _| true);
+        let rc = check_raising(&cfg, &Ok(LcClient::over(door.clone(), true)), &no_bus(), Classified { rows, watching: Vec::new(), live: Vec::new(), unrostered_judged: true, scheduler: None }, false, &|_| {}, &mut |_, _, _, _, _| true);
         assert_eq!(rc, 0);
         assert_eq!(door.requests(), vec![vec!["content".to_string(), "recompute-blocked".to_string()]]);
     }
@@ -885,11 +900,11 @@ mod tests {
         let (cfg, c) = escalating_fixture(&run, Disposition::Escalate);
         let mut raised = 0;
         let mut inner_rc = None;
-        let rc = check_raising(&cfg, &no_door(), &no_bus(), c, false, &mut |_, _, _, _, _| {
+        let rc = check_raising(&cfg, &no_door(), &no_bus(), c, false, &|_| {}, &mut |_, _, _, _, _| {
             raised += 1;
             // The first runner is inside its critical section, holding the lock, right now.
             let (cfg2, c2) = escalating_fixture(&run, Disposition::Escalate);
-            inner_rc = Some(check_raising(&cfg2, &no_door(), &no_bus(), c2, false, &mut |_, _, _, _, _| panic!("a declined runner raised an escalation")));
+            inner_rc = Some(check_raising(&cfg2, &no_door(), &no_bus(), c2, false, &|_| {}, &mut |_, _, _, _, _| panic!("a declined runner raised an escalation")));
             true
         });
         assert_eq!(rc, 0);
@@ -897,8 +912,37 @@ mod tests {
         assert_eq!(raised, 1);
 
         let (cfg3, c3) = escalating_fixture(&run, Disposition::Escalate);
-        let rc = check_raising(&cfg3, &no_door(), &no_bus(), c3, false, &mut |_, _, _, _, _| panic!("the same episode escalated again"));
+        let rc = check_raising(&cfg3, &no_door(), &no_bus(), c3, false, &|_| {}, &mut |_, _, _, _, _| panic!("the same episode escalated again"));
         assert_eq!(rc, 0, "a later runner finds the episode already escalated");
+    }
+
+    // covers: UC-ops-detection-remediation-21
+    #[test_id(tzo74cq)]
+    #[test]
+    // Runs a mail script (§1.29): the program's exit status and stderr are the behaviour under test.
+    fn an_escalation_mail_that_fails_marks_nothing_says_why_and_is_sent_again_next_pass() {
+        let run = testkit::TempDir::new("strand-check-mail");
+        let mail = run.join("mail");
+        testkit::write_exe(&mail, "#!/bin/sh\ncat >/dev/null\necho 'mailbox is full' >&2\nexit 3\n");
+        let pass = || {
+            let (mut cfg, mut c) = escalating_fixture(&run, Disposition::Escalate);
+            cfg.mail_bin = mail.to_string_lossy().into_owned();
+            c.rows[0].row.id = "-".into();
+            let said = std::cell::RefCell::new(Vec::<String>::new());
+            let say = |line: &str| said.borrow_mut().push(line.to_string());
+            let rc = check_saying(&cfg, &no_door(), &no_bus(), c, false, &say);
+            assert_eq!(rc, 0);
+            let escalated = state::load(&cfg.state_path().unwrap()).values().filter(|e| e.escalated != 0).count();
+            (said.into_inner(), escalated)
+        };
+        let (said, escalated) = pass();
+        assert_eq!(escalated, 0, "an escalation that reached no one is not marked");
+        assert!(!said.iter().any(|l| l.starts_with("STRANDED")), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("check: [spira,plan] escalation mail failed: mailbox is full") && l.contains("exit 3")), "{said:?}");
+        testkit::write_exe(&mail, "#!/bin/sh\ncat >/dev/null\n");
+        let (said, escalated) = pass();
+        assert_eq!(escalated, 1);
+        assert!(said.iter().any(|l| l.starts_with("STRANDED stuck - ")), "{said:?}");
     }
 
     // covers: UC-ops-detection-remediation-21
@@ -907,7 +951,7 @@ mod tests {
     fn an_info_row_never_raises_an_escalation() {
         let run = testkit::TempDir::new("strand-check-info");
         let (cfg, c) = escalating_fixture(&run, Disposition::Info);
-        let rc = check_raising(&cfg, &no_door(), &no_bus(), c, false, &mut |_, _, _, _, _| panic!("an info row reached the escalation path"));
+        let rc = check_raising(&cfg, &no_door(), &no_bus(), c, false, &|_| {}, &mut |_, _, _, _, _| panic!("an info row reached the escalation path"));
         assert_eq!(rc, 0);
     }
 

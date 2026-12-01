@@ -19,10 +19,12 @@
 //!
 //! The pure core is `filings_collect::pass` with `apply`, `new_bead_body` and `append_body`, split
 //! into a decision over the snapshot plus a per-filing machine `seen → applied → acked`
-//! ([`TRANSITIONS`]). A filing already `applied` in the carry skips the apply and is only
-//! acknowledged, so an unacknowledged filing is never applied twice. `apply` appends when the
-//! carried bead for the host and class is open and files a new bead otherwise. Carried state is
-//! `intake.filings.state { beads, applied }`. Fixtures port `filings-collect/src/tests.rs`
+//! ([`TRANSITIONS`]). A filing is `applied` only once its file or append succeeds; until that
+//! answers it is `inflight` and not asked for again. A filing already `applied` in the carry skips
+//! the apply and is only acknowledged, so an unacknowledged filing is never applied twice. An
+//! apply that fails or times out alarms and is asked for again on the next tick. `apply` appends
+//! when the carried bead for the host and class is open and files a new bead otherwise. Carried
+//! state is `intake.filings.state { beads, applied, inflight }`. Fixtures port `filings-collect/src/tests.rs`
 //! (5 cases) and `spira/test-filings-collect-units.sh`.
 //!
 //! # Act
@@ -38,7 +40,8 @@
 //! when it lacks one, then `Collected from <host>: <name>`. append: `bead.sh amend <id>
 //! --append-body` with `## Filing <name> from <host>`. ack: move the file from `outbox/` to
 //! `acked/`.
-//! The order is file or append → Emit (`applied += name`) → ack → Emit (`applied -= name`).
+//! The order is Emit (`inflight += name`) → file or append → on success Emit (`applied += name`)
+//! → ack → Emit (`applied -= name`).
 //!
 //! # Topics
 //!
@@ -72,7 +75,7 @@ use filings_collect::World;
 use super::trigger_groom::walk;
 use super::{commands, Cycle, Transition};
 use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{answered_effect, carried, WATCH_PUBLISH};
+use crate::watchers::{answered_spec, carried, WATCH_PUBLISH};
 
 pub const NAME: &str = "intake.filings";
 pub const STREAM: &str = "task.intake.filings";
@@ -127,12 +130,15 @@ pub struct Snapshot {
 }
 
 /// `intake.filings.state`: the bead per `host/class`, the filings applied and not yet gone from
-/// the outbox (`host/name`), and the alarms already raised (`host` or `host/name`).
+/// the outbox (`host/name`), the filings whose apply has not answered (`host/name` to the
+/// `host/class` a file is making a bead for, empty for an append), and the alarms already raised
+/// (`host` or `host/name`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub beads: BTreeMap<String, String>,
     pub applied: BTreeSet<String>,
+    pub inflight: BTreeMap<String, String>,
     pub alarmed: BTreeSet<String>,
     pub watch: Watched,
 }
@@ -207,10 +213,11 @@ fn alarm(carry: &mut Carry, raised: &mut Raised, at: &str, reason: &str) {
 /// The pure decision over one snapshot: the next carry and the acts. Per host, in name order, as
 /// `filings_collect::pass` walks it: a filing already applied is only acknowledged; any other is
 /// parsed and applied, appended to the carried bead for its host and class when that bead is
-/// open, filed as a new bead otherwise. A filing stays in `applied` until it leaves the outbox,
+/// open, filed as a new bead otherwise. A requested apply is `inflight` until it answers; a
+/// filing stays in `applied` until it leaves the outbox,
 /// so it is never applied twice; the handler asks for its acknowledgement once (see
-/// [`already_acked`]). A second filing of a class whose bead is being filed this tick waits for
-/// the next tick, so one class never gets two beads. An unparsable filing alarms once per
+/// [`already_acked`]). A second filing of a class whose bead is being filed waits, so one class
+/// never gets two beads. An unparsable filing alarms once per
 /// `host/name`. An unreadable outbox is retried on the next tick and named in the tick's wide
 /// event (`filings.unreadable`), not an alarm: a flapping ssh link would cost one per outage, and
 /// the old per-pass alarm was the noise this task stops.
@@ -227,13 +234,16 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Raised
         let present: BTreeSet<String> = listed.iter().map(|o| format!("{prefix}{}", o.name)).collect();
         next.applied.retain(|k| !k.starts_with(&prefix) || present.contains(k));
         next.alarmed.retain(|k| !k.starts_with(&prefix) || present.contains(k));
-        let mut filing_now = BTreeSet::new();
+        let mut filing_now: BTreeSet<String> = next.inflight.iter().filter(|(at, _)| at.starts_with(&prefix)).map(|(_, key)| key.clone()).collect();
         let mut sorted: Vec<&Outboxed> = listed.iter().collect();
         sorted.sort_by(|a, b| a.name.cmp(&b.name));
         for o in sorted {
             let at = format!("{prefix}{}", o.name);
             if next.applied.contains(&at) {
                 acts.push(effect(ACK, at.clone(), serde_json::to_string(&Ack { host: h.clone(), name: o.name.clone() }).unwrap_or_default(), DEADLINE_MS));
+                continue;
+            }
+            if next.inflight.contains_key(&at) {
                 continue;
             }
             let f = match &o.filing {
@@ -260,7 +270,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Raised
                     (FILE, filings_collect::new_bead_body(&lib_host(h), &o.name, &lib), None)
                 }
             };
-            next.applied.insert(at.clone());
+            next.inflight.insert(at.clone(), if name == FILE { key.clone() } else { String::new() });
             let input = Apply { host: h.clone(), name: o.name.clone(), key, filing: f.clone(), bead, body };
             acts.push(effect(name, at, serde_json::to_string(&input).unwrap_or_default(), APPLY_DEADLINE_MS));
         }
@@ -288,6 +298,33 @@ pub fn already_acked(view: &Projection, stream: &StreamKey, spec: &EffectSpec) -
     }
     let events = view.events(stream);
     events.iter().filter(|e| e.kind.tag == EFFECT_REQUESTED && serde_json::from_str::<Body>(&e.kind.body).is_ok_and(|b| b.spec.name == spec.name && b.spec.input == spec.input)).any(|req| !events.iter().any(|o| o.kind.tag == EFFECT_FAILED && o.cause.as_ref() == Some(&req.id)))
+}
+
+/// The carry once the apply `spec` answered `ev`: applied on success, and otherwise alarmed with
+/// the failure and left to be asked for again.
+fn apply_answered(carry: &Carry, spec: &EffectSpec, ev: &Event) -> Vec<Command> {
+    let at = &spec.key;
+    let mut next = carry.clone();
+    next.inflight.remove(at);
+    if ev.kind.tag == EFFECT_SUCCEEDED {
+        next.applied.insert(at.clone());
+        if spec.name == FILE {
+            if let Ok(filed) = serde_json::from_str::<Filed>(&ev.kind.body) {
+                next.beads.insert(filed.key, filed.id);
+            }
+        }
+        return commands(carry, &next, STATE, vec![]);
+    }
+    let what = spec.name.rsplit('.').next().unwrap_or(&spec.name);
+    let why = match ev.kind.tag.as_str() {
+        EFFECT_TIMED_OUT if ev.kind.body.is_empty() => "timed out",
+        _ => ev.kind.body.as_str(),
+    };
+    let mut raised = vec![];
+    alarm(&mut next, &mut raised, at, &format!("the {what} failed: {why}"));
+    let held = standing(&carry.watch, &next, &raised);
+    let publish = next.watch.pass(NAME, held, ev.at);
+    commands(carry, &next, STATE, publish.into_iter().collect())
 }
 
 /// What the observe is handed: the pinned config, the filings it need not read (applied), and the carried beads whose openness it reads.
@@ -364,11 +401,15 @@ pub fn run_ack(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String,
 pub struct IntakeFilings {
     pub interval_ms: u64,
     pub config: BTreeMap<String, String>,
+    /// An observing task's applies are shadowed and never answer, so none is kept in flight. A
+    /// halted task's are held, not shadowed: they stay in flight until released and answered.
+    pub observing: bool,
 }
 
 impl IntakeFilings {
     pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        Ok(IntakeFilings { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
+        let observing = settings.task_modes.get(NAME) == Some(&runtime::Mode::Observe);
+        Ok(IntakeFilings { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)?, observing })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -380,20 +421,19 @@ impl IntakeFilings {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("applied"), runtime::rows::Part::Field("alarmed"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("applied"), runtime::rows::Part::Field("inflight"), runtime::rows::Part::Field("alarmed"), runtime::rows::Part::Field("watch")];
 
 impl Handler for IntakeFilings {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        if ev.stream.0 == STREAM && ev.kind.tag == EFFECT_SUCCEEDED && answered_effect(view, ev).as_deref() == Some(FILE) {
-            let Ok(filed) = serde_json::from_str::<Filed>(&ev.kind.body) else { return vec![] };
-            let carry = carried::<Carry>(view, &ev.stream, STATE);
-            let mut next = carry.clone();
-            next.beads.insert(filed.key, filed.id);
-            return commands(&carry, &next, STATE, vec![]);
+        let outcome = [EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT].contains(&ev.kind.tag.as_str());
+        if ev.stream.0 == STREAM && outcome {
+            if let Some(spec) = answered_spec(view, ev).filter(|s| s.name == FILE || s.name == APPEND) {
+                return apply_answered(&carried::<Carry>(view, &ev.stream, STATE), &spec, ev);
+            }
         }
         if ev.stream.0 == STREAM {
             if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {
@@ -413,6 +453,9 @@ impl Handler for IntakeFilings {
                 ctx.event().set("filings.unreadable", unreadable.join("; ").as_str());
             }
             let (mut next, mut acts, raised) = decide(&carry, &snap);
+            if self.observing {
+                next.inflight.clear();
+            }
             let held = standing(&carry.watch, &next, &raised);
             acts.extend(next.watch.pass(NAME, held, ev.at));
             acts.retain(|a| a.name != ACK || !already_acked(view, &ev.stream, a));
@@ -432,10 +475,20 @@ mod tests {
         Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]), open: BTreeMap::new() }
     }
 
+    #[test_id(t24x9w4)]
+    #[test]
+    fn the_row_observes_only_when_its_configured_task_mode_says_so() {
+        let mut settings = crate::settings::fixture();
+        for (mode, observing) in [(runtime::Mode::Observe, true), (runtime::Mode::Act, false)] {
+            settings.task_modes.insert(NAME.into(), mode);
+            assert_eq!(IntakeFilings::from_settings(&settings).map(|t| t.observing), Ok(observing));
+        }
+    }
+
     #[test_id(tu27wvi)]
     #[test]
     fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
-        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new() };
+        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new(), observing: false };
         let mut rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["h"]));

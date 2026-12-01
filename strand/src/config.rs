@@ -24,6 +24,9 @@ pub struct Config {
     /// The spira-claim program: `spira-claim`, by name on the launcher's PATH (sp-gypjk). A
     /// field only so a unit test can hand in a recorder.
     pub claim_bin: String,
+    /// The mail program an escalation is sent with: `mail`, by name on the launcher's PATH
+    /// (sp-gypjk). A field only so a unit test can hand in a stub.
+    pub mail_bin: String,
     pub instance: Option<String>,
     pub labels: Option<String>,
     pub exclude_labels: Option<String>,
@@ -104,6 +107,7 @@ impl Config {
             max_live_dwarves: 0,
             throttle_release_at: "8".into(),
             claim_bin: "spira-claim".into(),
+            mail_bin: "mail".into(),
             instance: Some("prod".into()),
             labels: None,
             exclude_labels: None,
@@ -181,6 +185,7 @@ impl Config {
             max_live_dwarves,
             throttle_release_at: cfg("SPIRA_QUEUE_THROTTLE_RELEASE_AT")?,
             claim_bin: "spira-claim".into(),
+            mail_bin: "mail".into(),
             instance: nonempty(cfg("SPIRA_INSTANCE")?),
             labels: src.env("SPIRA_LABELS").filter(|v| !v.is_empty()),
             exclude_labels: src.env("SPIRA_EXCLUDE_LABELS").filter(|v| !v.is_empty()),
