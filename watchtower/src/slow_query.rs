@@ -56,6 +56,33 @@ pub fn group(text: &str) -> Vec<Shape> {
     by.into_values().collect()
 }
 
+/// The verb a shape's `verbs:` line names: a brokered lane verb reads as `work`, which standing
+/// procedures match on. `work:open-items` is a read of its own and keeps its name.
+fn family(verb: &str) -> String {
+    match verb.strip_prefix("work:") {
+        Some(lane) if !lane.starts_with("open-items") => match lane.split_once('@') {
+            Some((_, phase)) => format!("work@{phase}"),
+            None => "work".to_string(),
+        },
+        _ => verb.to_string(),
+    }
+}
+
+fn verb_lines(s: &Shape) -> String {
+    let mut families: Vec<String> = Vec::new();
+    for f in s.verbs.iter().map(|v| family(v)) {
+        if !families.contains(&f) {
+            families.push(f);
+        }
+    }
+    let lanes: Vec<&str> = s.verbs.iter().filter(|v| family(v) != **v).map(String::as_str).collect();
+    let mut out = format!("verbs: {}\ncallers: {}\n", families.join(", "), s.callers.join(", "));
+    if !lanes.is_empty() {
+        out.push_str(&format!("lane verbs: {}\n", lanes.join(", ")));
+    }
+    out
+}
+
 fn is_host_bound(shape: &str) -> bool {
     let u = shape.trim().to_ascii_uppercase();
     u == "CONNECT" || u.starts_with("START TRANSACTION") || u.starts_with("BEGIN")
@@ -159,7 +186,7 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         ));
     }
     for s in &shapes {
-        body.push_str(&format!("shape: {}\nverbs: {}\ncallers: {}\ncount: {}\np50: {}ms\nmax: {}ms\n\n", s.shape, s.verbs.join(", "), s.callers.join(", "), s.count(), s.p50(), s.max()));
+        body.push_str(&format!("shape: {}\n{}count: {}\np50: {}ms\nmax: {}ms\n\n", s.shape, verb_lines(s), s.count(), s.p50(), s.max()));
     }
     let title = if !wal.is_empty() {
         format!("WAL PRESSURE: {} open; {} shape(s) in window", wal.iter().flat_map(|s| s.verbs.iter().cloned()).collect::<Vec<_>>().join("/"), wal.len())
@@ -281,6 +308,22 @@ mod tests {
         let got = filed_for("1\tcontent:list\tspira-runtime\t1900\tREQUEST-CUT\n2\tshow\td\t1100\tSELECT b\n");
         let want = "SLOW STORE: show by d 1100ms over 1000ms; 1 call(s) over in window; 1 call(s) cut at the deadline";
         assert!(got.contains(want), "{want} missing from {got}");
+    }
+
+    #[test_id(toqm18z)]
+    #[test]
+    fn work_lane_verbs_title_the_incident_and_leave_the_shapes_verbs_line_naming_work() {
+        let got = filed_for("1\twork:done\twork\t6535\tREQUEST\n2\twork:submit\twork\t1200\tREQUEST\n3\twork:open-items\twork\t1100\tREQUEST\n4\twork:note@commit\twork\t1000\tREQUEST-CUT\n");
+        for want in [
+            "SLOW STORE: work:done by work 6535ms",
+            "shape: REQUEST\nverbs: work, work:open-items\ncallers: work\nlane verbs: work:done, work:submit\ncount: 3\n",
+            "shape: REQUEST-CUT\nverbs: work@commit\ncallers: work\nlane verbs: work:note@commit\ncount: 1\n",
+            "Abandoned at the deadline: work:note@commit",
+        ] {
+            assert!(got.contains(want), "{want} missing from {got}");
+        }
+        let plain = filed_for("1\tlist\tc\t1300\tSELECT a\n");
+        assert!(!plain.contains("lane verbs"), "{plain}");
     }
 
     #[test_id(tg1bjip)]
