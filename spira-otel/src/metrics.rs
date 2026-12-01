@@ -287,11 +287,7 @@ pub fn verb(args: &[String]) -> Option<&str> {
 /// The sink for `component`'s runs, under the service name `spira-<component>`; disabled when
 /// the endpoint is unset.
 pub fn sink_for(endpoint: Option<&str>, component: &str) -> MetricsSink {
-    MetricsSink::new(endpoint, &service_of(component), RUN_DEADLINE)
-}
-
-fn service_of(component: &str) -> String {
-    format!("spira-{}", component.strip_prefix("spira-").unwrap_or(component))
+    MetricsSink::new(endpoint, &format!("spira-{component}"), RUN_DEADLINE)
 }
 
 /// A sink for tests: a local HTTP listener that records every metric pushed to it.
@@ -672,7 +668,7 @@ mod tests {
     #[test]
     fn every_dashboard_reads_only_run_series_spira_otel_emits() {
         assert_eq!(foreign_run_series(r#"{"expr":"sum(spira_component_nosuch{a=\"b\"})"}"#), ["spira_component_nosuch"]);
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spira/metrics/grafana/dashboards");
+        let dir = testkit::manifest_dir().join("../spira/metrics/grafana/dashboards");
         let mut reading = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();

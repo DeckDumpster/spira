@@ -23,7 +23,7 @@ fn main() -> std::process::ExitCode {
             None
         }
     };
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-pub", "run");
+    spira_otel::metrics::process::begin_with("spira-pub", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let code = args.map_or(REFUSED, publish);
     spira_otel::metrics::process::finish(i32::from(code));
     std::process::ExitCode::from(code)

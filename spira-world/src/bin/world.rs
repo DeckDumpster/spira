@@ -79,7 +79,7 @@ use spira_world::spira_prod_or_home;
 /// `SPIRA_RUN`.
 fn die(msg: &str) -> ! {
     eprintln!("spira: FATAL world: {msg}");
-    spira_otel::metrics::process::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 fn run_or_die() -> PathBuf {
@@ -1210,7 +1210,7 @@ fn main() {
     if rc == 0 && matches!(cmd.as_str(), "stop" | "start" | "drain" | "resume" | "cutover-mode") {
         spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
     }
-    spira_otel::metrics::process::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 #[cfg(test)]

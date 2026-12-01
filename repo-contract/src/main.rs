@@ -44,7 +44,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 fn main() {
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "repo-contract", "run");
+    spira_otel::metrics::process::begin_with("repo-contract", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let code = run();
     spira_otel::metrics::process::finish(code);
     std::process::exit(code);

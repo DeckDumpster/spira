@@ -40,7 +40,7 @@ fn real_seam() -> (RealSeam, PathBuf) {
 }
 
 fn main() {
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "archivist", "run");
+    spira_otel::metrics::process::begin_with("archivist", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `case "${1:-sweep}"` — no argument at all defaults to a sweep.
     let (cmd, rest): (String, Vec<String>) = match args.split_first() {

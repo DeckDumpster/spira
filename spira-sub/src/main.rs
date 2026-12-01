@@ -33,7 +33,7 @@ fn main() -> ExitCode {
         print!("{}", cli::HELP);
         return ExitCode::SUCCESS;
     }
-    spira_otel::metrics::process::begin(cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-sub", "run");
+    spira_otel::metrics::process::begin_with("spira-sub", || cfg("SPIRA_METRICS_ENDPOINT").ok());
     let code = match parsed {
         Ok(Parsed::Command { name, command }) => {
             spira_otel::metrics::process::operation(argv.first().map_or("run", String::as_str));

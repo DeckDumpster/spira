@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         eprintln!("sift: {e}");
         std::process::exit(2);
     }
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "sift", "run");
+    spira_otel::metrics::process::begin_with("sift", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     match run() {
         Ok(out) => {
             if !out.is_empty() {

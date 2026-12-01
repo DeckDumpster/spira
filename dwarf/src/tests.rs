@@ -1715,7 +1715,7 @@ pub(crate) mod verdict_run {
         let now = AtomicI64::new(T0);
         let launcher = ExitsAt(&now, T0 + 300);
         let (addr, sink) = sink_until_finish();
-        spira_otel::metrics::process::begin(Some(&addr), "dwarf", "run");
+        spira_otel::metrics::process::begin_with("dwarf", || Some(addr.clone()));
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
         let cwd = std::env::current_dir().unwrap();

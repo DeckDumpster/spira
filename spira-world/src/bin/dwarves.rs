@@ -63,7 +63,7 @@ fn reactive_caps(lib_sh: Option<&std::path::Path>) -> (u32, String) {
 
 fn die(msg: &str) -> ! {
     eprintln!("dwarves.sh: {msg}");
-    spira_otel::metrics::process::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 fn cmd_status() -> i32 {
@@ -213,5 +213,5 @@ fn main() {
         }
         other => die(&format!("unknown command '{other}' — try: status | set <n> | unset | pool <n> | usage")),
     };
-    spira_otel::metrics::process::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }

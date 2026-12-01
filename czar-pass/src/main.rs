@@ -7,7 +7,7 @@ use std::env;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "czar-pass", "run");
+    spira_otel::metrics::process::begin_with("czar-pass", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let code = run(&env::args().skip(1).collect::<Vec<_>>());
     spira_otel::metrics::process::finish(code);
     ExitCode::from(code as u8)

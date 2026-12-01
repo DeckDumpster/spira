@@ -175,7 +175,7 @@ fn run_bash_stdin() -> i32 {
 }
 
 fn main() {
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "dwarf", "run");
+    spira_otel::metrics::process::begin_with("dwarf", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let t0 = util::now_epoch();
     spira_otel::metrics::process::operation(&operation_of(&std::env::args().skip(1).collect::<Vec<_>>()));
     let args: Vec<String> = std::env::args().skip(1).collect();

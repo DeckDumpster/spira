@@ -21,7 +21,7 @@ use spira_world::{proc, sysctl};
 
 fn fatal(msg: &str) -> ! {
     eprintln!("{msg}");
-    spira_otel::metrics::process::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 fn epoch() -> u64 {
@@ -294,11 +294,11 @@ fn main() {
         Ok(Parsed::Run(a)) => a,
         Ok(Parsed::Help) => {
             print!("{}", slay::usage_text());
-            spira_otel::metrics::process::exit(0);
+            spira_otel::metrics::process::finish_and_exit(0);
         }
         Err(e) => {
             eprint!("{}", e.message());
-            spira_otel::metrics::process::exit(2);
+            spira_otel::metrics::process::finish_and_exit(2);
         }
     };
     spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-slay", "slay");
@@ -326,7 +326,7 @@ fn main() {
     if report.code == 0 {
         spira_otel::metrics::process::finish(0);
     }
-    spira_otel::metrics::process::exit(report.code);
+    spira_otel::metrics::process::finish_and_exit(report.code);
 }
 
 #[cfg(test)]

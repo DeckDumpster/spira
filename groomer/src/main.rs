@@ -53,7 +53,7 @@ fn die(msg: &str) -> ! {
 }
 
 fn main() {
-    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "groomer", "run");
+    spira_otel::metrics::process::begin_with("groomer", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, rest) = match args.split_first() {
         Some((c, r)) => (c.clone(), r.to_vec()),

@@ -132,22 +132,28 @@ extern "C" fn at_exit() {
     }
 }
 
-/// Starts this process's run; `None` or an empty `endpoint` disables the push.
+/// Starts this process's run for a `component` that is also its OTLP service name; `None` or
+/// an empty `endpoint` disables the push.
 pub fn begin(endpoint: Option<&str>, component: &str, operation: &str) {
-    begin_with(component, || endpoint.map(str::to_string));
+    start(component, component, || endpoint.map(str::to_string));
     self::operation(operation);
 }
 
-/// [`begin`], as operation `run`, for a caller that resolves the endpoint itself: `endpoint`
-/// runs after `main`'s entry is stamped, so the time it takes is the `config` phase.
+/// A run of operation `run`, under the service name `spira-<component>`, for a caller that
+/// resolves the endpoint itself: `endpoint` runs after `main`'s entry is stamped, so the time
+/// it takes is the `config` phase.
 pub fn begin_with(component: &str, endpoint: impl FnOnce() -> Option<String>) {
+    start(&format!("spira-{component}"), component, endpoint);
+}
+
+fn start(service: &str, component: &str, endpoint: impl FnOnce() -> Option<String>) {
     let main_us = epoch_micros();
     static ARMED: std::sync::Once = std::sync::Once::new();
     ARMED.call_once(|| {
         unsafe { atexit(at_exit) };
     });
     let endpoint = endpoint();
-    let sink = MetricsSink::new(endpoint.as_deref(), &super::service_of(component), DEADLINE);
+    let sink = MetricsSink::new(endpoint.as_deref(), service, DEADLINE);
     if phases_enabled() {
         let t0 = std::env::var(T0_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok());
         if let Some(t0) = t0 {
@@ -203,7 +209,7 @@ pub fn finish_exit(code: ExitCode) -> ExitCode {
 }
 
 /// [`finish`], flush the std streams, then exit the process with `code` (the one exit boundary for binaries whose helpers exit mid-run).
-pub fn exit(code: i32) -> ! {
+pub fn finish_and_exit(code: i32) -> ! {
     finish(code);
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();

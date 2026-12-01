@@ -19,7 +19,7 @@ No program. The modules, and what other crates use them for:
 | crate root | `Sink::buffered`, `Sink::emit(&Call)`, `Sink::flush`, `dropped`, `span_request`, `utc_date`, `dir_of`, `exit::ExitCode` | One span per served call, queued and pushed to the Collector. Used by the lifecycle controller. |
 | `metrics` | `MetricsSink::{new, for_component, push, try_push, try_push_series}`, `Point`, `Series`, `push_failed` | Metric samples pushed straight to the metrics store. |
 | `metrics` (runs) | `Run::{begin, on, end, end_with, finish, finish_exit, event, count, seconds, set_endpoint, set_operation}`, `sink_for`, `operation`, `verb`, `outcome_of`, `outcome_of_exit` | The one meter of a component's run or unit of work. |
-| `metrics::process` | `begin`, `begin_with`, `operation`, `event`, `count`, `seconds`, `phase`, `finish`, `finish_exit`, `exit`, `discard` | The one `Run` of a command-line process, with an `atexit` backstop and optional phase timing. |
+| `metrics::process` | `begin`, `begin_with`, `operation`, `event`, `count`, `seconds`, `phase`, `finish`, `finish_exit`, `finish_and_exit`, `discard` | The one `Run` of a command-line process, with an `atexit` backstop and optional phase timing. |
 | `logs` | `LogSink`, `LogQueue`, `LogPush`, `Attr`, `read_all`, `dropped`, `queue_dropped`, `push_failed` | Log records, appended to a file the Collector tails or pushed to the Collector. |
 | `vlogs` | `Shipper`, `Logs`, `LogsError`, `Stats`, `transition_record`, `transitions_filter`, `transitions_window`, `bead_id` | Ships JSON records to VictoriaLogs and runs LogsQL counts against it. |
 | `query` | `Store`, `Exported`, `QueryError` | Reads series back from the metrics store's export endpoint. |
@@ -43,8 +43,8 @@ Metric names a run emits:
 | `event` | `spira_component_events` | `component`, `operation`, `kind`, caller's |
 | `count`, `seconds` | the caller's name | `component`, `operation`, caller's |
 
-`outcome` is `ok` or `error`, except where a caller passes its own bounded class to `end`. The OTLP service
-name of a run built by `Run::begin` or `process::begin` is `spira-<component>`. A unit test reads every shipped
+`outcome` is `ok` or `error`, except where a caller passes its own bounded class to `end`. The OTLP service name is
+`spira-<component>` for `Run::begin` and `process::begin_with`, and the component itself for `process::begin`. A unit test reads every shipped
 dashboard and refuses a `spira_component_*` name outside these.
 
 ## State it owns

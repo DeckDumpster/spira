@@ -14,7 +14,7 @@ fn main() {
             if e.starts_with("usage") { 2 } else { 1 }
         }
     };
-    spira_otel::metrics::process::exit(code);
+    spira_otel::metrics::process::finish_and_exit(code);
 }
 
 fn run(args: &[String]) -> Result<(), String> {

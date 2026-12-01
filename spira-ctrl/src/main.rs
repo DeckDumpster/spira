@@ -23,7 +23,7 @@ use spira_ctrl::{self as ctrl, CtrlData};
 
 fn die(msg: &str) -> ! {
     eprintln!("ctrl: FATAL: {msg}");
-    spira_otel::metrics::process::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 /// `spira.instance`, resolved once through [`spira_config::process::cfg`] — the one door to
@@ -89,7 +89,7 @@ fn usage() -> ! {
     eprintln!("  ctrl list");
     eprintln!("  ctrl suspended     every suspended subject, `subject\\treason` per line");
     eprintln!("  ctrl divergence");
-    spira_otel::metrics::process::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 fn load_or_die() -> CtrlData {
@@ -97,7 +97,7 @@ fn load_or_die() -> CtrlData {
         Ok(d) => d,
         Err(e) => {
             eprintln!("ctrl: cannot read control file: {e}");
-            spira_otel::metrics::process::exit(1);
+            spira_otel::metrics::process::finish_and_exit(1);
         }
     }
 }

@@ -65,7 +65,7 @@ fn main() {
     if rc == 0 && matches!(cmd.as_str(), "enact" | "retire") {
         spira_otel::metrics::process::count("spira_statutes_changed", 1, &[("change", if cmd == "enact" { "enacted" } else { "retired" })]);
     }
-    spira_otel::metrics::process::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 fn configured_book() -> Result<Book, String> {

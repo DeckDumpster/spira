@@ -70,7 +70,7 @@ fn main() {
             2
         }
     };
-    spira_otel::metrics::process::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 // =========================================================================================
@@ -621,7 +621,7 @@ fn cfg_label(key: &str) -> String {
         Ok(v) => v,
         Err(e) => {
             eprintln!("bead: {e}");
-            spira_otel::metrics::process::exit(1);
+            spira_otel::metrics::process::finish_and_exit(1);
         }
     }
 }

@@ -79,7 +79,7 @@ fn ledger_path() -> PathBuf {
     let env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let run = harness_home().and_then(|home| spira_config::resolve::resolve_run_dir(&env_map, &home)).unwrap_or_else(|e| {
         eprintln!("sop: FATAL: {e}");
-        spira_otel::metrics::process::exit(1);
+        spira_otel::metrics::process::finish_and_exit(1);
     });
     run.join("sop").join("applied.jsonl")
 }
