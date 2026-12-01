@@ -704,7 +704,7 @@ pub trait Lc {
         actor: &str,
     ) -> Result<(), (i32, String)>;
     /// `mending tips`: each bead's latest mended tip, absent when it was never mended.
-    fn mend_tips(&self, beads: &[String]) -> Result<BTreeMap<String, String>, String>;
+    fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String>;
     /// `requeue-orphans --apply`: return every bead IN_DELIVERY that no open batch names, and
     /// abandon a batch that never began. `running(repo, batch)` says whether a leg unit or
     /// round-vm process of that round is live; such a round has begun and is left open.

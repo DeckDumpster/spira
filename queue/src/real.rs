@@ -2614,8 +2614,8 @@ impl Lc for RealLc {
             Err((rc, out.trim().to_string()))
         }
     }
-    fn mend_tips(&self, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
-        let out = self.stdout(&["mending", "tips", "--beads", &beads.join(",")])?;
+    fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
+        let out = self.stdout(&["mending", "tips", "--batch", batch, "--beads", &beads.join(",")])?;
         let v: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&out).map_err(|e| format!("spira-lc mending tips: {e}"))?;
         Ok(v.into_iter()

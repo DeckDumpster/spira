@@ -19,7 +19,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | tips --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -400,7 +400,11 @@ impl<B: Backend> Mender<'_, B> {
                     format!("refused: {cap:?}; the failure is returned"),
                 ));
             }
-            if let Some(current) = prior.last().map(|p| p.tip.clone()) {
+            if let Some(current) = prior
+                .iter()
+                .rfind(|p| p.batch_id == row.batch_id)
+                .map(|p| p.tip.clone())
+            {
                 if &current != from {
                     let why = format!("fix no longer applies: {bead} moved to {current} under this mend, which was built on {from}");
                     self.return_with(&row, &why, &actor)?;
@@ -449,8 +453,12 @@ impl<B: Backend> Mender<'_, B> {
         }
     }
 
-    /// Each bead's current mended tip, or null when it has none: what a second mender builds on.
+    /// Each bead's latest mended tip in this batch, or null: a mend of another round is history.
     fn tips(&self, args: &[String]) -> Reply {
+        let batch = flag(args, "--batch").ok_or((
+            CANNOT_TELL,
+            "mending tips: --batch <id> is required".to_string(),
+        ))?;
         let beads = flag(args, "--beads").ok_or((
             CANNOT_TELL,
             "mending tips: --beads a,b is required".to_string(),
@@ -461,7 +469,8 @@ impl<B: Backend> Mender<'_, B> {
                 .store
                 .mends_of(bead)
                 .map_err(cannot)?
-                .pop()
+                .into_iter()
+                .rfind(|m| m.batch_id == batch)
                 .map(|m| m.tip);
             out.insert(bead.to_string(), tip.map_or(Value::Null, Value::from));
         }

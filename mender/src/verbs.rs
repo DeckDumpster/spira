@@ -244,7 +244,7 @@ fn suites_naming(w: &dyn World, repo: &str, rev: &str, file: &str) -> Vec<String
 fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
     let beads: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
     let recorded: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&lc_ok(w, &["mending", "tips", "--beads", &beads.join(",")])?).map_err(|e| format!("spira-lc mending tips: {e}"))?;
+        serde_json::from_str(&lc_ok(w, &["mending", "tips", "--batch", &spec.batch, "--beads", &beads.join(",")])?).map_err(|e| format!("spira-lc mending tips: {e}"))?;
     let mut moves = Vec::new();
     let mut changes: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
     let mut required: Vec<String> = Vec::new();
@@ -425,7 +425,7 @@ mod tests {
 
     fn mend_world() -> Fake {
         let mut w = Fake::new();
-        w.lc_answers.insert("mending tips --beads sp-a,sp-b".into(), (0, "{}".into()));
+        w.lc_answers.insert("mending tips --batch b-1 --beads sp-a,sp-b".into(), (0, "{}".into()));
         w.git_out.insert("rev-parse --verify refs/heads/spira/sp-a^{commit}".into(), "a2\n".into());
         w.git_out.insert("rev-parse --verify refs/heads/spira/sp-b^{commit}".into(), "bbb\n".into());
         w.git_out.insert("merge-base --is-ancestor aaa a2".into(), String::new());

@@ -4963,11 +4963,22 @@ fn carry_mends(
 ) -> Result<Option<String>, ()> {
     let members = kv.members();
     let beads: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
-    let recorded = w.lc.mend_tips(&beads).map_err(|e| {
+    let recorded = w.lc.mend_tips(batch, &beads).map_err(|e| {
         w.err(format!(
             "queue {label}: cannot read the recorded mends: {e}"
         ));
     })?;
+    for m in &members {
+        if let Some(tip) = recorded.get(&m.id).filter(|t| **t != m.tip) {
+            if !w.git.is_ancestor(path, &m.tip, tip) {
+                w.err(format!(
+                    "queue {label}: {} would be tested at {tip}, which is not built on its round tip {} in round {batch} — nothing run",
+                    m.id, m.tip
+                ));
+                return Err(());
+            }
+        }
+    }
     let carried: Vec<Member> = members
         .iter()
         .map(|m| Member {
