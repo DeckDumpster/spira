@@ -234,7 +234,6 @@ pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) ->
         let event_id = format!("{bead}.{n}");
         let mut script = create_script(db, &env, &event, &event_id, &[], Some(&(bead.to_string(), n)), &[]);
         script.pop();
-        script.push(format!("UPDATE {db}.issues SET closed_at = UTC_TIMESTAMP() WHERE id = '{}'", escape(&event_id)));
         if let Some(was) = &old {
             script.extend(label_remove_sql(db, bead, &format!("{prefix}{was}")));
         }

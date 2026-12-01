@@ -702,6 +702,7 @@ const CREATES: &[(&str, &[&str], Option<&str>, &str)] = &[
     ("a child", &["a child", "--parent", "{B}"], None, r#"[{"id":"A","title":"a child","status":"open","priority":2,"issue_type":"task","created_by":"spira-lc","labels":["inherited:1"],"parent":"B","comment_count":0,"dependencies":[{"issue_id":"A","depends_on_id":"B","type":"parent-child"}]}]"#),
     ("a child that inherits no labels", &["a child", "--parent", "{B}", "--no-inherit-labels", "--labels", "own:1"], None, r#"[{"id":"A","title":"a child","status":"open","priority":2,"issue_type":"task","created_by":"spira-lc","labels":["own:1"],"parent":"B","comment_count":0,"dependencies":[{"issue_id":"A","depends_on_id":"B","type":"parent-child"}]}]"#),
     ("a discovered-from edge", &["found while", "--deps", "discovered-from:{B}", "-d", "by flag"], None, r#"[{"id":"A","title":"found while","description":"by flag","status":"open","priority":2,"issue_type":"task","created_by":"spira-lc","labels":[],"parent":null,"comment_count":0,"dependencies":[{"issue_id":"A","depends_on_id":"B","type":"discovered-from"}]}]"#),
+    ("a closed record", &["a finding", "--type", "chore", "--status", "closed", "-p", "4", "--labels", "x:1,insight", "--body-file", "-"], Some("the finding\n"), r#"[{"id":"A","title":"a finding","description":"the finding\n","status":"closed","priority":4,"issue_type":"chore","created_by":"spira-lc","labels":["insight","x:1"],"parent":null,"comment_count":0,"dependencies":[]}]"#),
 ];
 
 #[test_id(ty31y7m)]
@@ -1761,6 +1762,38 @@ fn filing_through_the_real_bead(lc: &Lc) {
     }
     let shim = format!("#!/bin/sh\nexec {} --home {} \"$@\"\n", testkit::bin_exe("bead").display(), lc.home.display());
     testkit::write_exe(lc.dir.join("release/bin/bead.sh"), &shim);
+}
+
+#[test_id(tut0k5f)]
+#[test]
+fn a_closed_create_sets_closed_at_and_files_no_lifecycle_row() {
+    let Some(store) = Store::up() else { return };
+    let writer = store.dir.join("insight.writer");
+    let map = spira_config::process::fixture_filing_repo_map(&store.dir, &["spira"]).display().to_string();
+    let mut lc = Lc::with_keys(&store, "insight", &writer.display().to_string(), &[("SPIRA_REPO_MAP", &map)]);
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    filing_through_the_real_bead(&lc);
+    lc.serve();
+    let args = ["work", "-", "file", "an insight worth keeping", "--kind", "insight", "--repo", "spira", "--body-file", "-", "--stdin", "what was learned\n", "--actor", "archivist"];
+    let (rc, out) = lc.settled(&args, None);
+    let (rc, out) = lc.finished(rc, out);
+    assert_eq!(rc, 0, "{out}");
+    let id = first_line(&out);
+    assert!(id.starts_with("sp-"), "{out}");
+    let row = store.sql_said(&format!("SELECT CONCAT_WS('|', status, closed_at IS NOT NULL, priority) AS row_is FROM issues WHERE id = '{id}'"));
+    assert!(row.contains("closed|1|4"), "{row}");
+    let labels = store.sql_said(&format!("SELECT label FROM labels WHERE issue_id = '{id}'"));
+    assert!(labels.contains("insight"), "{labels}");
+    let (rc, out) = lc.run(&["show", &id], None);
+    assert_ne!(rc, 0, "a closed record has no lifecycle row: {out}");
+
+    let open = first_line(&lc.run(&["content", "create", "an open one", "--silent"], None).1);
+    let (rc, out) = lc.run(&["content", "update", &open, "--status", "closed"], None);
+    assert_ne!(rc, 0, "{out}");
+    assert!(out.contains("not `--status`"), "{out}");
+    let held = store.sql_said(&format!("SELECT CONCAT_WS('|', status, closed_at IS NOT NULL) AS row_is FROM issues WHERE id = '{open}'"));
+    assert!(held.contains("open|0"), "a refused close writes nothing, and an open create has no closed_at: {held}");
 }
 
 #[test_id(t7up6y3)]
