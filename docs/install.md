@@ -16,27 +16,33 @@ for the account that will own the installation. Everything else falls into three
 **The harness's own programs.** These come with a release: `<release>/bin` holds the compiled programs and
 `<release>/spira` the scripts. Nothing is installed into system directories.
 
-**Pinned external programs.** `flake.nix` at the root of the tree defines one package, `spira-env`, pinned
-to a single nixpkgs revision. It carries the SQL server (`dolt`), the query engine (`duckdb`), the message
-broker (`mosquitto`), `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, the mail client, the linker and the
-other third-party tools the harness runs. The installer builds this environment with `nix` and every unit
-puts it on `PATH`, so `nix` must be installed first. `doctor` warns when a program the environment
-provides resolves from anywhere else.
+**Pinned external programs, supplied by `spira-env`.** `flake.nix` at the root of the tree defines one
+package, `spira-env`, pinned to a single nixpkgs revision. It supplies `dolt` (the SQL server), `duckdb`
+(the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`,
+`inotifywait`, `aerc` (the mail client), `hunk`, `go`, `tailscale`, `node`, `openssl`,
+`rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `clang` and `terraform`. The installer builds
+this environment with `nix` and every unit puts it on `PATH`, so `nix` must be installed first. `doctor`
+warns when a program `deps.toml` marks `provider = "spira-env"` resolves from anywhere else.
 
-**Programs the host supplies.** `spira/deps.toml` lists every external program the harness invokes, each
-with a tier, a purpose and a version probe.
+**Programs the host supplies.** `spira-env` does not carry these: `git`, `python3`, `flock`, `tar`,
+`gunzip`, `tmux`, `claude` (the agent client), `hostname`, `stty`, `nice`, `ionice`, and systemd's
+`journalctl` and `systemd-analyze`; to build or test the harness, also the Rust toolchain that
+`rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`. (Test fixtures also
+use `bd`, from `flake.nix`'s separate `spira-dev-env`.)
+
+**How much each is needed.** `spira/deps.toml` lists every external program the harness invokes, each with
+a tier, a purpose and a version probe. The tier does not say who supplies it.
 
 | Tier | Meaning | Examples |
 |---|---|---|
 | `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
-| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` (the agent client) |
+| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` |
 | `operator` | Needed by the person at the cockpit. | `aerc`, `hunk`, `inotifywait`, `sccache` |
 | `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `podman`, `bwrap`, `clang` |
 | `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
 
 `spira-config deps list [tier]` prints the list, and `spira-config deps absent <bin>` says whether one
-program is missing. To build releases on the machine itself you also need the Rust toolchain that
-`rust-toolchain.toml` pins.
+program is missing.
 
 `doctor` is the check that all of this is in order. It takes no arguments, prints one line per check tagged
 `ok`, `warn` or `FAIL`, and exits 0 when nothing is fatal, 1 on a fatal finding and 3 when it could not
@@ -55,7 +61,9 @@ one of two things.
 `cargo build --release --workspace` and leaves every program under `target/release/`. `make dist` does the
 same and then runs `spira/build-tarball.sh build --workspace .`, which packages the committed tree, the
 built programs under `bin/` and a `MANIFEST` as `./spira-<UTC timestamp>.tar.gz`. The first command of an
-install is then `target/release/release install-tarball <tarball>` (below).
+install is then `target/release/release install-tarball <tarball>` (below). Before the first release,
+`release` and `spira-config` are `target/release/release` and `target/release/spira-config` from that build;
+after install they are in `<releases>/current/bin`.
 
 **A release tarball built elsewhere.** The tarball unpacks to a directory `spira-<timestamp>/` whose `bin/`
 holds `release`. Unpack a copy into scratch space and run `spira-<timestamp>/bin/release install-tarball
@@ -126,8 +134,9 @@ Three optional answers register the home repository in the same step: `home_repo
 when omitted). Any other registered `[spira]` key may be given as an answer and is validated like the rest.
 
 A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
-`tools`, `labels`, `lane`, `system_prompt`, `escalation_model` and a `lease` sub-table. The model a running
-dwarf uses is the one in this table, not the one in the rune file. A `[publish.<name>]` table carries
+`tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model` and a `lease`
+sub-table. The model a running dwarf uses is the one in this table, not the one in the rune file. A
+`[publish.<name>]` table carries
 `remote` (`none` publishes nowhere), `branch` and `mode` (`pr` opens a pull request, `push` fast-forwards
 the green head and calls no forge API).
 

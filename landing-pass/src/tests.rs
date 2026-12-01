@@ -1,4 +1,4 @@
-//! Contract tests (DESIGN.md §9): the pass driven through recording fakes of bd, git, the
+//! Contract tests (README.md "How it is tested"): the pass driven through recording fakes of bd, git, the
 //! lib.sh seam, the harness programs, liveness and the clock. Push mode's merge-and-push is
 //! also run once against real temporary repositories.
 

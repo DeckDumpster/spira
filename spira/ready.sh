@@ -3,8 +3,8 @@
 # ready.sh — the postflight. Answers exactly one question: can this installation
 # receive work right now?
 #
-# doctor is the preflight and stays read-only; this is the armed check it does not
-# make. Run it after install, or after any state change that could prevent the loop
+# doctor is the preflight, read-only except one reserved probe event; this is the
+# armed check it does not make. Run it after install, or after any state change that could prevent the loop
 # from receiving work.
 #
 #   ready.sh     run all checks; exit 1 if any check FAILs or is unknown (?)
