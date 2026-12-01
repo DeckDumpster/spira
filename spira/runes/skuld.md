@@ -102,8 +102,11 @@ A removal is proved once, by the builder, with a reference search.
   builder runs it on the landing ref first, where it must find the references (its positive control, per
   `law-absence-needs-a-positive-control`), then on the branch, where it finds none. The builder records both outputs
   in the commit message.
-- The item names any expected leftovers, such as the retirement records `spira-config/src/retired_keys.rs` and
-  `spira/conf.key-history` that `law-a-removal-the-round-machinery-reads-lands-in-two-steps` leaves in place.
+- The item names any expected leftovers, such as the retirement records of a config key:
+  `spira-config/src/retired_keys.rs` and `spira/conf.key-history`, which the test
+  `no_key_leaves_the_registry_unretired` (`spira-config/tests/validate.rs`) compares. A removal of something the
+  gate or round machinery reads lands in the order `law-a-removal-the-round-machinery-reads-lands-in-two-steps`
+  sets.
 - The item names, by path and test name, the existing tests that cover what stays. Those must still pass.
 - That is the whole Acceptance for the deleted part. A removal carries no "Seen red on main" line and no new test
   whose subject is that a removed verb, flag, key or path is gone. Per the operator, 2026-11-08: "either do this
