@@ -90,8 +90,11 @@ Invariants that `apply` holds after every applied event:
   move `DROPPED` to `DONE`.
 - While an ask hold stands, the events that would end the bead (`Done`, `ContentOnBase`, `Supersede`, `Drop`) and
   a plain `Unhold` of the ask are refused as `AwaitingReply`. Only `Reply` or `AskWithdrawn` lifts an ask hold.
-- A bead delivered straight from `SUBMITTED` carries the reason `delivered-from-submitted`; it is a provisional
-  member of its round, and if requeued it returns to `SUBMITTED`, not `CERTIFIED`.
+- A bead delivered straight from `SUBMITTED` carries the reason `delivered-from-submitted`, or
+  `delivered-certifies-nothing` if it was marked `gate-certifies-nothing`. Either way it is a provisional member
+  of its round, and if requeued it returns to `SUBMITTED`, not `CERTIFIED`. A `delivered-certifies-nothing`
+  member requeued at its own tip returns marked `gate-certifies-nothing` again, so a later batch admits it
+  without a new gate run.
 
 ### The delivery machine
 

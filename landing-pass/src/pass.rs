@@ -673,7 +673,7 @@ impl<'a> Pass<'a> {
             self.gate_provisional(w, br, id, bead);
             return Flow::Next;
         }
-        // A move that rewrote the reason (a closed batch's requeue) took the mark: only a new verdict restores it.
+        // A same-tip requeue keeps the mark; a row that lost it any other way needs a new verdict to restore it.
         if self.files.marked(br, &tip) && !carries_nothing_mark(bead) {
             self.log(&format!("CHECK6 {id}: {br} at {tip} no longer carries its certifies-nothing mark — gating it again"));
             self.files.forget_marked(br);
