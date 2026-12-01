@@ -124,12 +124,15 @@ fn a_landing_sends_no_second_delivered_to_a_member_landed_by_content_on_base_at_
 #[test_id(t74du3f)]
 #[test]
 fn a_landing_names_a_member_landed_by_content_on_base_at_another_sha() {
-    let r = Rig::new();
-    green_round(&r);
-    land_by_content_on_base(&r, "sp-a", "merge-tree:M9");
-    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
-    assert_eq!(rc, 0, "{out}");
-    assert!(out.contains("member sp-a: bead row did not take Delivered: Terminal"), "{out}");
+    let settled_other_tip = format!("settle-landed:{T3} ancestor-of:local/main@X");
+    for proof in ["merge-tree:M9", settled_other_tip.as_str()] {
+        let r = Rig::new();
+        green_round(&r);
+        land_by_content_on_base(&r, "sp-a", proof);
+        let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+        assert_eq!(rc, 0, "{proof}: {out}");
+        assert!(out.contains("member sp-a: bead row did not take Delivered: Terminal"), "{proof}: {out}");
+    }
 }
 
 fn land_ahead_of_the_round(r: &Rig, id: &str, merge_sha: &str) {
