@@ -263,7 +263,7 @@ impl<B: Backend> Store<B> {
                 cut.batch_id
             ))));
         };
-        if let Err(Planned::Ran(early)) = self.admit_records(&mut c, cut.members, true)? {
+        if let Err(Planned::Ran(early)) = self.admit_records(&mut c, cut.members)? {
             return Ok(early);
         }
         let parent = cut.parent.unwrap_or_default();
@@ -312,7 +312,7 @@ impl<B: Backend> Store<B> {
             )));
         }
         let members = pairs(&rec.members);
-        let deliveries = match self.admitted(&mut c, &members, true)? {
+        let deliveries = match self.admitted(&mut c, &members)? {
             Ok(d) => d,
             Err(early) => return Ok(early),
         };

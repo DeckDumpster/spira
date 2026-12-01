@@ -31,6 +31,11 @@ path = "tests/serve_memory.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "ship_status"
+path = "tests/ship_status.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "store_bridge"
 path = "tests/store_bridge.rs"
 required-features = ["integration"]
