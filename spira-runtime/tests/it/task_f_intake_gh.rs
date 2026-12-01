@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use runtime::journal::Journal;
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::StreamKey;
+use gh_intake::ports::ExistingIssues;
 use spira_runtime::tasks::f::intake_gh::*;
 use spira_runtime::tasks::{self, f};
 
@@ -41,7 +42,7 @@ fn issue(n: u64, author: &str) -> GhIssue {
 fn snap(issues: Vec<GhIssue>, accept: Vec<Accept>) -> Snapshot {
     Snapshot {
         halted: false,
-        targets: vec![Target { slug: "o/r".into(), bead_repo: "spira".into(), root_ok: true }],
+        targets: vec![Target { slug: "o/r".into(), bead_repo: "spira".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }],
         store: vec![KnownRef { id: "sp-1".into(), ext_ref: "github:o/r#1".into(), labels: vec!["spira".into()], state: String::new(), updated_at: 0 }],
         now: 0,
         pages: [("o/r".to_string(), Pages::Issues(issues))].into(),
@@ -458,9 +459,9 @@ fn the_digest_record_is_kept_as_rows() {
     assert!(rows.iter().any(|k| k == "digested/o/r"), "{rows:?}");
 }
 
-/// A store on `path` that answers every ref lookup with `rows` and refuses every create with
-/// `why` on stderr; each request's argv goes to the returned log.
-fn refusing_store(path: &std::path::Path, rows: &'static str, why: &'static str) -> Arc<Mutex<Vec<Vec<String>>>> {
+/// A store on `path` that answers every ref lookup with `rows` and every create with exit
+/// `refusal` and `why` on stderr; each request's argv goes to the returned log.
+fn refusing_store(path: &std::path::Path, rows: &'static str, refusal: i32, why: &'static str) -> Arc<Mutex<Vec<Vec<String>>>> {
     let listener = UnixListener::bind(path).unwrap();
     let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let log = asked.clone();
@@ -473,7 +474,7 @@ fn refusing_store(path: &std::path::Path, rows: &'static str, why: &'static str)
             let argv: Vec<String> = serde_json::from_value(if head.is_array() { head.clone() } else { head["argv"].clone() }).unwrap();
             let mut body = vec![0; head["len"].as_u64().unwrap_or(0) as usize];
             reader.read_exact(&mut body).unwrap();
-            let (code, out, err) = if argv.get(1).map(String::as_str) == Some("create") { (1, "", why) } else { (0, rows, "") };
+            let (code, out, err) = if argv.get(1).map(String::as_str) == Some("create") { (refusal, "", why) } else { (0, rows, "") };
             log.lock().unwrap().push(argv);
             write!(reader.get_mut(), "{}\n{out}{err}", serde_json::json!({ "exit_code": code, "len": out.len(), "err_len": err.len() })).unwrap();
         }
@@ -481,21 +482,22 @@ fn refusing_store(path: &std::path::Path, rows: &'static str, why: &'static str)
     asked
 }
 
-#[test_id(tff5135)]
+#[test_id(tv3knwu)]
 #[test]
-fn a_refused_work_filing_fails_with_the_stores_reason_under_the_skuld_partition() {
+fn a_door_refused_work_filing_succeeds_saying_refused_under_the_skuld_partition() {
     let why = "bead: refusing: a bead for builder must name what to build";
     let dir = testkit::TempDir::new("intake-gh-refused");
     let mut e = spira_runtime::Effects::default();
     e.world.lc_socket = dir.path().join("lc.sock");
-    let asked = refusing_store(&e.world.lc_socket, "[]", why);
+    let asked = refusing_store(&e.world.lc_socket, "[]", bead::guard::REFUSED, why);
     let cfg = [("SPIRA_SCOPE_LABEL", "spira"), ("SPIRA_SKULD_LABEL", "scribe"), ("SPIRA_PLAN_LABEL", "plan"), ("SPIRA_GH_INTAKE_PRIORITY", "1")];
     let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into(), reopen_of: vec![] };
     let input = serde_json::json!({ "cfg": BTreeMap::from(cfg), "act": filing }).to_string();
 
     let got = run_file_work(&e, "github:o/r#2", &runtime::event::EffectSpec::keyed(FILE_WORK, "github:o/r#2", input, 1_000));
 
-    assert_eq!(got, Err(format!("could not create a bead for github:o/r#2: {why}")));
+    let answer: serde_json::Value = serde_json::from_str(&got.expect("a door refusal is an outcome")).unwrap();
+    assert_eq!(answer, serde_json::json!({ "refused": why }));
     let asked = asked.lock().unwrap();
     let create = asked.iter().find(|a| a.get(1).map(String::as_str) == Some("create")).unwrap_or_else(|| panic!("{asked:?}"));
     let labels = create.iter().position(|a| a == "--labels").map(|i| create[i + 1].as_str());
@@ -509,7 +511,7 @@ fn a_reopen_filing_goes_to_the_store_past_the_settled_beads_it_names() {
     let dir = testkit::TempDir::new("intake-gh-reopen");
     let mut e = spira_runtime::Effects::default();
     e.world.lc_socket = dir.path().join("lc.sock");
-    let asked = refusing_store(&e.world.lc_socket, r#"[{"id":"sp-a","external_ref":"github:o/r#2"}]"#, "no");
+    let asked = refusing_store(&e.world.lc_socket, r#"[{"id":"sp-a","external_ref":"github:o/r#2"}]"#, 3, "no");
     let filing = Filing { title: "t".into(), ext_ref: "github:o/r#2".into(), bead_repo: "widgets".into(), body: "b".into(), reopen_of: vec!["sp-a".into()] };
     let input = serde_json::json!({ "cfg": {}, "act": filing }).to_string();
 

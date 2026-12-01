@@ -78,9 +78,11 @@ For each target, `fetch_open_issues` pages `GET /repos/<slug>/issues?state=open`
 Pull requests are dropped, and an entry without a number is skipped. The page length that decides whether to
 keep paging is taken before pull requests are dropped.
 
-The first read of a repository files nothing. It records the open issue numbers as the baseline, so an existing
-backlog never enters the graph. A baseline issue is skipped on every later pass unless GitHub marks it reopened
-and a bead already carries its reference.
+The first read of a repository obeys `[repo.<bead repo>] existing_issues`, set by `spira-config repo set
+<name> existing-issues <file|from-now>`. `from-now` files nothing and records the open issue numbers as the
+baseline; a baseline issue is skipped on every later pass unless GitHub marks it reopened and a bead already
+carries its reference. `file` baselines nothing, so the open issues are triaged as below in that same pass.
+With no choice recorded, nothing is filed or recorded, and the pass says how to set one.
 
 Each remaining issue is triaged in number order:
 

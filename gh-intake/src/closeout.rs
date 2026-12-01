@@ -756,6 +756,9 @@ mod tests {
         fn all_names(&self) -> Vec<String> {
             vec!["fixture".to_string()]
         }
+        fn existing_issues(&self, _: &str) -> Result<Option<crate::ports::ExistingIssues>, String> {
+            Ok(None)
+        }
     }
 
     #[derive(Default)]

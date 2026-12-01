@@ -85,7 +85,7 @@ fn the_scan_catches_a_planted_site_and_passes_a_marked_one() {
 
 /// The body of `fn <name>(` in `text`: up to the next item at the same indent.
 fn body_of<'a>(text: &'a str, name: &str) -> &'a str {
-    let start = text.find(&format!("    fn {name}(")).unwrap_or_else(|| panic!("no fn {name}"));
+    let start = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no fn {name}"));
     let rest = &text[start + 1..];
     let end = rest.find("\n    fn ").or_else(|| rest.find("\n}")).unwrap_or(rest.len());
     &rest[..end]
@@ -97,7 +97,8 @@ fn body_of<'a>(text: &'a str, name: &str) -> &'a str {
 #[test]
 fn the_verbs_the_content_door_serves_never_fork_bdq() {
     let real = std::fs::read_to_string(testkit::manifest_dir().join("src/real.rs")).unwrap();
-    for f in ["create", "note", "show_json", "dep_remove", "dep_relate"] {
+    assert!(body_of(&real, "create").contains("self.create_or_refused("), "RealBd::create leaves the door's call");
+    for f in ["create_or_refused", "note", "show_json", "dep_remove", "dep_relate"] {
         let body = body_of(&real, f);
         assert!(!body.contains("self.cmd()") && body.contains("\"content\""), "RealBd::{f} forks bdq:\n{body}");
     }

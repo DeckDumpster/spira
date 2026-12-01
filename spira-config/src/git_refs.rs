@@ -197,6 +197,43 @@ fn remote_sections(config: &str) -> Option<Vec<String>> {
     Some(names)
 }
 
+/// `owner/name` of a GitHub remote URL (scp-style, `https://` or `ssh://`), `.git` dropped.
+pub fn github_slug(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = ["git@github.com:", "https://github.com/", "http://github.com/", "ssh://git@github.com/", "git://github.com/"]
+        .iter()
+        .find_map(|p| url.strip_prefix(p))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() || owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{name}"))
+}
+
+/// The GitHub slug of the checkout's `origin`, else of its first remote: from the ref files,
+/// and from git where they cannot say.
+pub fn forge_slug_of_checkout(repo: &Path) -> Option<String> {
+    fn preferred<'a>(mut names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+        names.clone().find(|r| *r == "origin").or_else(|| names.next())
+    }
+    if let Some(names) = remotes(repo) {
+        let remote = preferred(names.iter().map(String::as_str))?;
+        if let Some(url) = remote_url(repo, remote) {
+            return github_slug(&url);
+        }
+    }
+    let ask = |args: &[&str]| {
+        let out = crate::bounded::bounded_for("git", "5").arg("-C").arg(repo).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let names = ask(&["remote"])?;
+    let remote = preferred(names.lines())?;
+    github_slug(&ask(&["remote", "get-url", remote])?)
+}
+
 /// The remote's `url` from the common dir's `config`; `None` when the file cannot be read, the
 /// remote has no `url` there, or `include`, `insteadOf` or a per-worktree config could change what git answers.
 pub fn remote_url(repo: &Path, remote: &str) -> Option<String> {

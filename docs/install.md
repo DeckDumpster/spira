@@ -169,13 +169,19 @@ repository's `.spira/` directory:
 ```
 spira-config repo add <name> --path <checkout> --queue local|forge \
     [--remote URL] [--land-ref R] [--format CMD] \
-    [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]]
+    [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]] \
+    [--existing-issues file|from-now]
 ```
+
+`--existing-issues` says what issue intake does with the issues already open on a repository with a
+GitHub remote when it first reads it: `file` triages them like any new issue, `from-now` records them
+as seen and never files them. With no choice recorded, intake reads nothing from that repository and
+says so until one is set.
 
 `--publish` is required with `--queue local` (`--publish none` registers a repository that publishes
 nowhere) and refused with `--queue forge`, which deploys from the forge. For `push`, `pr` and `hold`, write
 the `[repo.<name>]` table in the document and run `spira-config validate`. Afterwards `spira-config repo set
-<name> <path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode> <value>` changes one field
+<name> <path|queue|land|format|lanes|existing-issues|publish-remote|publish-branch|publish-mode> <value>` changes one field
 (`queue` is the mode, `land` the landing ref), `spira-config repo publish <name>` (or `--all`) prints the
 publish target as JSON, and `spira-config repo rm <name>` removes the registration and its publish table.
 `spira-config repo check <name>` (or `--all`) walks the pieces a working registration needs (path, landing

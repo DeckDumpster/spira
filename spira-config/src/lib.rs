@@ -710,6 +710,44 @@ pub struct RepoSection {
     /// gate-unit-round-integration-2026-09-29, item 4, sp-2ghui). Absent means
     /// [`GateMode::Suites`], today's behaviour exactly. Read it with [`RepoSection::gate_mode`].
     pub gate_mode: Option<GateMode>,
+    /// What intake does with the issues already open at its first read of this repository.
+    /// Absent is no choice, and intake waits for one. Read it with [`repo_existing_issues`].
+    pub existing_issues: Option<ExistingIssues>,
+}
+
+/// `[repo.<name>] existing_issues`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExistingIssues {
+    /// They are triaged like any new issue.
+    File,
+    /// They are recorded as seen and never filed.
+    FromNow,
+}
+
+impl ExistingIssues {
+    /// The two words, as a usage line or a refusal names them.
+    pub const WORDS: &'static str = "file|from-now";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExistingIssues::File => "file",
+            ExistingIssues::FromNow => "from-now",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ExistingIssues> {
+        [ExistingIssues::File, ExistingIssues::FromNow].into_iter().find(|e| e.as_str() == s)
+    }
+}
+
+/// `[repo.<name>] existing_issues` of `doc`; `None` when the repository or the key is absent.
+pub fn repo_existing_issues(doc: &SpiraToml, repo: &str) -> Result<Option<ExistingIssues>, String> {
+    let path = format!("repo.{repo}.existing_issues");
+    if let Some(v) = doc.unknown_values.get(&path) {
+        return Err(format!("{path}: unknown value {v:?}; this release knows {}", ExistingIssues::WORDS));
+    }
+    Ok(doc.repo.get(repo).and_then(|r| r.existing_issues))
 }
 
 impl RepoSection {

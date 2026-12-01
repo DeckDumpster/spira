@@ -221,6 +221,14 @@ pub fn parse_show(code: Option<i32>, stdout: &[u8]) -> Result<Option<LcBead>, St
     Ok(Some(LcBead { state: text(bead.get("state")), sha, reason: text(bead.get("reason")), updated_at }))
 }
 
+/// How the content door answered a create.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filed {
+    Id(String),
+    /// The door answered `bead::guard::REFUSED`; its own text.
+    Refused(String),
+}
+
 #[derive(Default)]
 pub struct RealBd {
     /// The door's client; `None` is the configured one.
@@ -253,6 +261,14 @@ fn said_nothing(code: i32) -> String {
     format!("store replied rc={code} and said nothing")
 }
 
+/// A reply's stderr, else that it had none.
+fn said(r: &spira_store::lc_call::Reply) -> String {
+    match r.err.trim() {
+        "" => said_nothing(r.code),
+        why => why.to_string(),
+    }
+}
+
 impl RealBd {
     fn client(&self) -> Result<spira_store::lc_call::LcClient, String> {
         match &self.lc {
@@ -264,16 +280,33 @@ impl RealBd {
     /// One call through the store's content door, which writes a create's lifecycle row
     /// itself: its stdout when it applied; `Err` the store's stderr, else why no answer came.
     fn content<S: AsRef<str>>(&self, argv: &[S], body: Option<&str>) -> Result<String, String> {
+        let r = self.answered(argv, body)?;
+        match r.code {
+            0 => Ok(r.out),
+            _ => Err(said(&r)),
+        }
+    }
+
+    fn answered<S: AsRef<str>>(&self, argv: &[S], body: Option<&str>) -> Result<spira_store::lc_call::Reply, String> {
         let lc = self.client()?;
-        let r = match body {
+        match body {
             Some(b) => lc.call_stdin(argv, b),
             None => lc.call(argv),
         }
-        .map_err(String::from)?;
-        match r.err.trim() {
-            _ if r.code == 0 => Ok(r.out),
-            "" => Err(said_nothing(r.code)),
-            why => Err(why.to_string()),
+        .map_err(String::from)
+    }
+
+    /// [`Bd::create`] with the door's refusal apart from every other failure.
+    pub fn create_or_refused(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Result<Filed, String> {
+        let argv = ["content", "create", title, "--external-ref", external_ref, "--labels", labels, "-t", "bug", "-p", priority, "--body-file", "-", "--silent"];
+        let r = self.answered(&argv, Some(&String::from_utf8_lossy(body)))?;
+        match r.code {
+            0 => {
+                let id = r.out.trim().to_string();
+                (!id.is_empty()).then_some(Filed::Id(id)).ok_or_else(|| said_nothing(0))
+            }
+            bead::guard::REFUSED => Ok(Filed::Refused(said(&r))),
+            _ => Err(said(&r)),
         }
     }
 }
@@ -284,9 +317,10 @@ impl Bd for RealBd {
     }
 
     fn create(&self, title: &str, external_ref: &str, labels: &str, priority: &str, body: &[u8]) -> Result<String, String> {
-        let argv = ["content", "create", title, "--external-ref", external_ref, "--labels", labels, "-t", "bug", "-p", priority, "--body-file", "-", "--silent"];
-        let id = self.content(&argv, Some(&String::from_utf8_lossy(body)))?.trim().to_string();
-        (!id.is_empty()).then_some(id).ok_or_else(|| said_nothing(0))
+        match self.create_or_refused(title, external_ref, labels, priority, body)? {
+            Filed::Id(id) => Ok(id),
+            Filed::Refused(why) => Err(why),
+        }
     }
 
     fn note(&self, id: &str, text: &str) -> bool {
@@ -338,17 +372,7 @@ impl Repo for RealRepo {
 
     fn forge_slug(&self, name: &str) -> Option<String> {
         let root = self.root_with_git(name)?;
-        if let Some(names) = spira_config::git_refs::remotes(std::path::Path::new(&root)) {
-            let remote = if names.iter().any(|r| r == "origin") { "origin" } else { names.first()? };
-            if let Some(url) = spira_config::git_refs::remote_url(std::path::Path::new(&root), remote) {
-                return crate::model::github_slug(&url);
-            }
-        }
-        let remotes = Command::new("timeout").args(["5", "git", "-C", &root, "remote"]).stdin(Stdio::null()).counted().output().ok()?;
-        let remotes = String::from_utf8_lossy(&remotes.stdout).to_string();
-        let remote = if remotes.lines().any(|r| r == "origin") { "origin" } else { remotes.lines().next()? };
-        let url = Command::new("timeout").args(["5", "git", "-C", &root, "remote", "get-url", remote]).stdin(Stdio::null()).counted().output().ok()?;
-        crate::model::github_slug(&String::from_utf8_lossy(&url.stdout))
+        spira_config::git_refs::forge_slug_of_checkout(std::path::Path::new(&root))
     }
 
     /// `spira_repos` (sp-j3fim) — in-process, same registry construction as every other
@@ -358,6 +382,9 @@ impl Repo for RealRepo {
         reg.all()
     }
 
+    fn existing_issues(&self, name: &str) -> Result<Option<crate::ports::ExistingIssues>, String> {
+        spira_config::repos::existing_issues_of(std::env::vars().collect(), std::path::Path::new(&self.spira_home), name)
+    }
 }
 
 /// One operator mail, sent in-process through the `mail` library.
@@ -611,6 +638,31 @@ mod transport_tests {
             self.0.lock().unwrap().push(argv.to_vec());
             Ok(Reply { code: self.1, out: r#"[{"id":"sp-1"}]"#.into(), err: String::new(), read_ended: false })
         }
+    }
+
+    struct Door(i32, &'static str, &'static str);
+
+    impl Transport for Door {
+        fn exchange(&self, _: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            Ok(Reply { code: self.0, out: self.1.into(), err: self.2.into(), read_ended: false })
+        }
+    }
+
+    fn filed(code: i32, out: &'static str, err: &'static str) -> Result<Filed, String> {
+        let bd = RealBd { lc: Some(LcClient::over(Arc::new(Door(code, out, err)), true)) };
+        bd.create_or_refused("t", "github:o/r#9", "spira", "1", b"body")
+    }
+
+    #[test_id(tq1s96o)]
+    #[test]
+    fn only_the_doors_refusal_code_is_a_refused_filing_and_any_other_failure_is_an_error() {
+        let why = "bead: refusing: r does not meet the landing contract";
+        assert_eq!(filed(bead::guard::REFUSED, "", "bead: refusing: r does not meet the landing contract\n"), Ok(Filed::Refused(why.into())));
+        assert_eq!(filed(0, "sp-new\n", ""), Ok(Filed::Id("sp-new".into())));
+        for code in [2, 3, 4, 124] {
+            assert_eq!(filed(code, "", "store not running"), Err("store not running".into()), "{code}");
+        }
+        assert!(filed(0, "", "").is_err(), "an applied create names its bead");
     }
 
     #[test_id(t2m3sm3)]

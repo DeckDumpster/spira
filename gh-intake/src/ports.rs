@@ -86,6 +86,8 @@ pub trait Lifecycle {
 
 }
 
+pub use spira_config::ExistingIssues;
+
 /// `repo_root <name>` (family U) and the base-ref families (U/W), resolved in-process
 /// through `spira_config::repos` (sp-k6lku, "wave 4.13"; sp-j3fim extends this with the
 /// landref/landrefs/all-names calls the closeout family needs).
@@ -102,6 +104,9 @@ pub trait Repo {
 
     /// Every repo name the map carries, in map order.
     fn all_names(&self) -> Vec<String>;
+
+    /// `[repo.<name>] existing_issues`; `Ok(None)` is no recorded choice.
+    fn existing_issues(&self, name: &str) -> Result<Option<ExistingIssues>, String>;
 
 }
 

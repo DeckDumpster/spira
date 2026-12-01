@@ -65,7 +65,9 @@ label `spira:accept`. Every check fails closed: an error is "no access".
 
 | Situation | Effect | State change |
 |---|---|---|
-| First read of a slug | None | Every open number joins `seen`: an existing backlog is never filed. |
+| First read of a slug, `existing-issues = "from-now"` | None | Every open number joins `seen`: the backlog is never filed. |
+| First read of a slug, `existing-issues = "file"` | The rows below, in the same pass | As the rows below. |
+| First read of a slug, no choice recorded | None; a condition names `spira-config repo set <bead repo> existing-issues <file\|from-now>` | Nothing is carried for the slug until a choice exists. |
 | A bead already carries the reference | `intake.gh.note_seen` once | The number joins `seen`. |
 | Trusted | `intake.gh.file_work`; `intake.gh.close_promoted` if an untrusted record exists | The number waits in `filing`. |
 | Untrusted, no record yet | `intake.gh.file_untrusted`, and one `intake.gh.digest` per slug | The number waits in `filing` and `digested`. |
@@ -89,8 +91,10 @@ text, which is fenced as untrusted data, and drafts the builder items. An untrus
 
 **Conditions.** A refusal that stays true is retained as a condition rather than repeated: an unresolvable
 bead repository on `watch/intake.gh/<repo>`, a rate limit that has lasted more than 3 hours and work beads
-lacking the scope label on `watch/intake.gh/all`, and a refused filing on `watch/intake.gh/<bead repo>` until
-the store shows the reference or the issue is no longer open.
+lacking the scope label on `watch/intake.gh/all`, a slug waiting on its `existing-issues` choice, and a
+refused or failed filing on `watch/intake.gh/<bead repo>` until the store shows the reference or the issue is
+no longer open. A filing the store's content door refuses is a successful effect whose answer says
+`refused`, so it does not fail the pass; any other filing error fails the effect.
 
 **Issue transitions.** Separately from filing, each good read moves the slug's carried `open` set to the page
 just read. An issue entering the set is published as `OPEN` or `REOPENED`, and one leaving it as `CLOSED` with
