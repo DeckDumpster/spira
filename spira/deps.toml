@@ -7,8 +7,11 @@
 #   version_min   minimum acceptable version string (empty = any)
 #   version_probe shell command that emits the program's version on stdout
 # Optional:
-#   provider      "spira-env" when the pinned tool environment (flake.nix) supplies it;
-#                 doctor flags one that resolves from anywhere else
+#   provider      who supplies the program; required on every runtime, optional and operator
+#                 row. "spira-env" when the pinned tool environment (flake.nix) supplies it,
+#                 and doctor flags one that resolves from anywhere else; "host" when nix
+#                 cannot supply it
+#   host_reason   on a "host" row, why nix cannot supply it
 #   absent        what actually happens when the program is missing, if more
 #                 than one named feature going off — doctor.sh prints this
 #
@@ -33,6 +36,7 @@ version_probe = "bd --version"
 [[dep]]
 name = "git"
 tier = "runtime"
+provider = "spira-env"
 purpose = "every repository operation"
 version_min = ""
 version_probe = "git --version"
@@ -40,6 +44,7 @@ version_probe = "git --version"
 [[dep]]
 name = "hostname"
 tier = "optional"
+provider = "spira-env"
 purpose = "incident's systemd-unit evidence gathering names the host it ran on; missing it degrades to an empty host field, never a failure to file"
 version_min = ""
 version_probe = "hostname --version"
@@ -47,6 +52,8 @@ version_probe = "hostname --version"
 [[dep]]
 name = "journalctl"
 tier = "optional"
+provider = "host"
+host_reason = "it must match the running systemd"
 purpose = "incident's systemd-unit evidence gathering includes the failing unit's last 40 journal lines; missing it degrades to '(journal unavailable)', never a failure to file"
 version_min = ""
 version_probe = "journalctl --version"
@@ -54,6 +61,7 @@ version_probe = "journalctl --version"
 [[dep]]
 name = "gunzip"
 tier = "runtime"
+provider = "spira-env"
 purpose = "install unpacks the pinned duckdb download (duckdb_cli-linux-<arch>.gz) before preflight"
 version_min = ""
 version_probe = "gunzip --version"
@@ -61,6 +69,7 @@ version_probe = "gunzip --version"
 [[dep]]
 name = "tar"
 tier = "runtime"
+provider = "spira-env"
 purpose = "release build extracts git archive of the commit it builds (release crate)"
 version_min = ""
 version_probe = "tar --version"
@@ -68,6 +77,7 @@ version_probe = "tar --version"
 [[dep]]
 name = "python3"
 tier = "runtime"
+provider = "spira-env"
 purpose = "every JSON payload this harness parses"
 version_min = ""
 version_probe = "python3 --version"
@@ -75,6 +85,7 @@ version_probe = "python3 --version"
 [[dep]]
 name = "flock"
 tier = "runtime"
+provider = "spira-env"
 purpose = "serialising writers that share one path — the transcript archive, and the landing gate's per-repository tree"
 version_min = ""
 version_probe = "flock --version"
@@ -122,6 +133,7 @@ version_probe = "openssl version"
 [[dep]]
 name = "tmux"
 tier = "optional"
+provider = "spira-env"
 purpose = "the cockpit panes"
 version_min = ""
 version_probe = "tmux -V"
@@ -137,6 +149,8 @@ version_probe = "node --version"
 [[dep]]
 name = "cargo"
 tier = "optional"
+provider = "host"
+host_reason = "rustup installs the toolchain rust-toolchain.toml pins"
 purpose = "building the harness from source; not needed to run the loop"
 version_min = "1.78.0"
 version_probe = "cargo --version"
@@ -145,7 +159,7 @@ version_probe = "cargo --version"
 name = "sccache"
 tier = "operator"
 provider = "spira-env"
-purpose = "the box's one shared compilation cache (sp-z61hj): every Spira build (gate tree tools and unit phases, testenv, release build) compiles through it, so a dependency crate is compiled once per Cargo.lock and profile, not once per worktree. Since sp-xjnzl this cache is also shared with every ephemeral round-vm over a small WebDAV store (sccache-dav), which needs the `webdav` backend compiled in — `cargo install sccache --locked` alone (no feature flags) silently builds a binary that passes every ordinary check and never speaks WebDAV. `doctor`'s \"compilation cache\" section runs `sccache --help` and fails if its own \"Enabled features\" block says WebDAV: false, so presence on PATH is checked separately from this. install's phase -1 (sp-x6v17, law-install-installs-every-dependency) now fetches this itself when the sccache already on PATH lacks the webdav line: a fresh box has no cargo at all (acceptance run 37222619835), so `cargo install ... --features webdav` cannot be install's own provisioning path — it fetches mozilla/sccache's prebuilt release binary instead (built with default features, which include webdav)."
+purpose = "the box's one shared compilation cache (sp-z61hj): every Spira build (gate tree tools and unit phases, testenv, release build) compiles through it, so a dependency crate is compiled once per Cargo.lock and profile, not once per worktree. Since sp-xjnzl this cache is also shared with every ephemeral round-vm over a small WebDAV store (sccache-dav), which needs the `webdav` backend compiled in — `cargo install sccache --locked` alone (no feature flags) silently builds a binary that passes every ordinary check and never speaks WebDAV. `doctor`'s \"compilation cache\" section runs `sccache --help` and fails if its own \"Enabled features\" block says WebDAV: false, so presence on PATH is checked separately from this. Provided by spira-env (flake.nix). When the sccache on PATH lacks the webdav line, install's phase -1 fetches mozilla/sccache's prebuilt release binary (default features, which include webdav) rather than `cargo install`: a fresh box may have no cargo."
 version_min = ""
 version_probe = "sccache --version"
 absent = "every build tool refuses rather than compile every dependency cold: the gate is NO_VERDICT reason=no-build-cache, testenv faults rc=3 reason=no-build-cache, release build errors; a dwarf session runs with its builds uncached and says so. SPIRA_BUILD_CACHE=off opts out on purpose."
@@ -153,6 +167,8 @@ absent = "every build tool refuses rather than compile every dependency cold: th
 [[dep]]
 name = "rustup"
 tier = "dev"
+provider = "host"
+host_reason = "rust-toolchain.toml already pins the toolchain through rustup, which installs it"
 purpose = "acceptance-local.sh: pins the tarball build to release.yml's own Rust toolchain (the channel in rust-toolchain.toml)"
 version_min = ""
 version_probe = "rustup --version"
@@ -217,6 +233,8 @@ version_probe = "aws --version"
 [[dep]]
 name = "claude"
 tier = "optional"
+provider = "host"
+host_reason = "its vendor installs and updates it"
 purpose = "the agent a dwarf is a session of"
 version_min = ""
 version_probe = "claude --version"
@@ -232,6 +250,8 @@ absent = "test fixtures fall back to a shared Dolt server instead of a private e
 [[dep]]
 name = "podman"
 tier = "dev"
+provider = "host"
+host_reason = "only the binaries an AppArmor profile names may create user namespaces where unprivileged ones are restricted; a /nix/store copy has no profile"
 purpose = "container fixtures for the suites that need a whole machine"
 version_min = ""
 version_probe = "podman --version"
@@ -240,6 +260,8 @@ absent = "every suite that builds a container fixture cannot run; testenv.sh and
 [[dep]]
 name = "bwrap"
 tier = "dev"
+provider = "host"
+host_reason = "only the binaries an AppArmor profile names may create user namespaces where unprivileged ones are restricted; a /nix/store copy has no profile, so it cannot start the sandbox"
 purpose = "the sandbox every Rust test binary runs in (bubblewrap; tools/test-sandbox/runner, cargo's target runner)"
 version_min = ""
 version_probe = "bwrap --version"
@@ -248,6 +270,8 @@ absent = "cargo test runs nothing: the runner refuses every test binary rather t
 [[dep]]
 name = "rustc"
 tier = "dev"
+provider = "host"
+host_reason = "rustup installs the toolchain rust-toolchain.toml pins"
 purpose = "compiling the test-sandbox suite's probe, a real libtest binary started through cargo's runner"
 version_min = ""
 version_probe = "rustc --version"
@@ -257,7 +281,7 @@ absent = "the test-sandbox suite bails: it cannot build its probe, so nothing pr
 name = "inotifywait"
 tier = "operator"
 provider = "spira-env"
-purpose = "delivering mail the moment it arrives (inotify-tools); without it mail waits for the next session start. install's phase -1 (sp-x6v17, law-install-installs-every-dependency) fetches this itself when it is not already on PATH: install carries no sudo, so `apt install inotify-tools` cannot be the provisioning path, but inotify-tools' own release workflow publishes a verified-static inotifywait binary (`file -L $bin | grep -q static`, checked at publish time) for x86_64/aarch64 linux, which install vendors straight into ~/.local/bin instead."
+purpose = "delivering mail the moment it arrives (inotify-tools); without it mail waits for the next session start. Provided by spira-env (flake.nix). When none is on PATH, install's phase -1 vendors inotify-tools' own static release binary into ~/.local/bin: install carries no sudo, so apt cannot be the provisioning path."
 version_min = ""
 version_probe = "inotifywait --version"
 absent = "no mail is delivered to registered readers mid-session — escalations and verdict replies wait for the next session start."
@@ -266,7 +290,7 @@ absent = "no mail is delivered to registered readers mid-session — escalations
 name = "aerc"
 tier = "operator"
 provider = "spira-env"
-purpose = "the operator's mail client for reading and answering; any Maildir client works. Provided by install (sp-x6v17, operator ruling 2026-10-03: law-install-installs-every-dependency, no optional tier), but since sp-41so3 install never builds it: unlike duckdb/sccache/inotify-tools, aerc (git.sr.ht/~rjarry/aerc) publishes no prebuilt binary release, and its own tags (\"0.22.0\", no \"v\" prefix) are not a valid go module version query, so `go install git.sr.ht/~rjarry/aerc@<tag>` cannot resolve it either — but install-time `go install` (fetching ~95 of aerc's own module dependencies from proxy.golang.org on every host with no cached GOPATH) is exactly what made it fragile: on 2026-10-04 every one of those fetches hit a TLS handshake timeout under load, failing local acceptance on a build that had passed earlier the same day. `spira/build-tarball.sh` now builds aerc from the pinned tag's source archive (git.sr.ht/~rjarry/aerc/archive/<tag>.tar.gz) ONCE, at release-build time — same flags as before (`go install -trimpath -ldflags \"-X main.Version=<tag>\"`, GOTOOLCHAIN=local) — and ships the binary inside the release tarball at vendor/bin/aerc. install's phase -1 (`install_aerc` in install/src/bin/install.rs) only ever copies that binary to ~/.local/bin/aerc — no network, no Go toolchain — and fails closed, naming the missing file, if the running release carries no vendor/bin/aerc at all (a dev tree, or a tarball built before sp-41so3). Idempotent: skipped entirely when ~/.local/bin/aerc already reports the pinned version."
+purpose = "the operator's mail client for reading and answering; any Maildir client works. Provided by spira-env (flake.nix). install also copies the release's own static build (vendor/bin/aerc, built once by spira/build-tarball.sh) to ~/.local/bin/aerc, and never builds it: aerc publishes no prebuilt release, and an install-time `go install` depends on fetching its module dependencies from the network."
 version_min = ""
 version_probe = "aerc --version"
 
@@ -298,6 +322,8 @@ absent = "a repo whose format or gate command runs terraform fails, and the repo
 [[dep]]
 name = "nix"
 tier = "dev"
+provider = "host"
+host_reason = "it builds spira-env itself"
 purpose = "builds the pinned spira-env and spira-dev-env (flake.nix); build-aerc.sh takes go from spira-env at release-build time"
 version_min = ""
 version_probe = "nix --version"
@@ -706,6 +732,7 @@ version_probe = "readlink -f \"$(command -v reply)\""
 [[dep]]
 name = "stty"
 tier = "optional"
+provider = "spira-env"
 purpose = "health's terminal-size probe for its own pane (falls back to $LINES/$COLUMNS, then a fixed default when absent)"
 version_min = ""
 version_probe = "stty --version"
@@ -739,6 +766,8 @@ alias = "mail.sh"
 [[dep]]
 name = "systemd-analyze"
 tier = "optional"
+provider = "host"
+host_reason = "it must match the running systemd"
 purpose = "the escape-census timer suite parses the OnCalendar expression with it; absent, that one check is skipped"
 version_min = ""
 version_probe = "systemd-analyze --version"
@@ -746,6 +775,7 @@ version_probe = "systemd-analyze --version"
 [[dep]]
 name = "ionice"
 tier = "optional"
+provider = "spira-env"
 purpose = "runs the landing gate in the idle I/O class so its checkouts yield to production I/O"
 version_min = ""
 version_probe = "ionice --version"
@@ -754,6 +784,7 @@ absent = "the gate runs at normal I/O priority"
 [[dep]]
 name = "nice"
 tier = "optional"
+provider = "spira-env"
 purpose = "runs the landing gate at low CPU priority"
 version_min = ""
 version_probe = "nice --version"

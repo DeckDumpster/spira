@@ -33,6 +33,8 @@ struct RawDep {
     #[serde(default)]
     provider: Option<String>,
     #[serde(default)]
+    host_reason: Option<String>,
+    #[serde(default)]
     version_min: Option<String>,
 }
 
@@ -72,6 +74,8 @@ pub struct Dep {
     pub purpose: String,
     pub absent: String,
     pub provider: String,
+    /// Why nix cannot supply a `provider = "host"` program.
+    pub host_reason: String,
     pub version_min: String,
 }
 
@@ -99,6 +103,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
                 purpose: d.purpose.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_PURPOSE.to_string()),
                 absent: d.absent.unwrap_or_default(),
                 provider: d.provider.unwrap_or_default(),
+                host_reason: d.host_reason.unwrap_or_default(),
                 version_min: d.version_min.map(|v| v.trim().to_string()).unwrap_or_default(),
             })
             .collect(),
@@ -309,5 +314,70 @@ version_probe = ""
         assert_eq!(bad(&|d| probes[d.name.as_str()].is_empty()), Vec::<&str>::new(), "a program with no version probe");
         assert!(absent_of(&manifest.deps, "bd-embedded").contains("shared Dolt server"), "a silent downgrade names what it falls back to");
         assert_eq!(tier_of(&manifest.deps, "spira-no-such-program"), DEFAULT_TIER, "positive control: an undeclared program is untiered");
+    }
+
+    #[test_id(t94ded8)]
+    #[test]
+    fn host_reason_reads_back_and_defaults_to_empty() {
+        let m = parse("[[dep]]\nname = \"claude\"\nprovider = \"host\"\nhost_reason = \"vendor\"\n[[dep]]\nname = \"git\"\n").unwrap();
+        assert_eq!(m.deps.iter().map(|d| d.host_reason.as_str()).collect::<Vec<_>>(), ["vendor", ""]);
+    }
+
+    fn shipped() -> Vec<Dep> {
+        let text = std::fs::read_to_string(crate::process::fixture_home().join("deps.toml")).unwrap();
+        parse(&text).unwrap().deps
+    }
+
+    #[test_id(t34axfo)]
+    #[test]
+    fn every_shipped_program_names_its_provider() {
+        let supplied: Vec<Dep> = shipped().into_iter().filter(|d| ["runtime", "optional", "operator"].contains(&d.tier.as_str())).collect();
+        assert!(supplied.iter().any(|d| d.name == "git"), "positive control: the shipped manifest loaded");
+        for d in &supplied {
+            assert!(["spira-env", "host"].contains(&d.provider.as_str()), "{}: provider {:?}", d.name, d.provider);
+        }
+        for d in shipped().iter().filter(|d| d.provider == "host") {
+            assert!(!d.host_reason.trim().is_empty(), "{}: a host row says why nix cannot supply it", d.name);
+        }
+        let mut host = provided_by(&supplied, "host");
+        host.sort();
+        assert_eq!(host, ["cargo", "claude", "journalctl", "systemd-analyze"]);
+    }
+
+    /// The attributes `flake.nix` lists in `spira-env`'s `paths`.
+    fn spira_env_attrs(flake: &str) -> Vec<String> {
+        let code: String = flake.lines().map(|l| l.split('#').next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+        let env = code.split_once("spira-env = pkgs.buildEnv {").expect("flake.nix defines spira-env").1;
+        let list = env.split_once("paths =").expect("spira-env lists paths").1.split_once('[').unwrap().1;
+        list.split_once(';').unwrap().0.split(|c: char| c.is_whitespace() || "[]+".contains(c)).filter(|t| !t.is_empty()).map(str::to_string).collect()
+    }
+
+    fn attr_of(program: &str) -> &str {
+        match program {
+            "flock" | "ionice" => "util-linux",
+            "tar" => "gnutar",
+            "gunzip" => "gzip",
+            "nice" | "stty" | "timeout" => "coreutils",
+            "hostname" => "hostname-debian",
+            "aws" => "awscli2",
+            "node" => "nodejs",
+            "inotifywait" => "inotify-tools",
+            "clang" => "llvmPackages.clang-unwrapped",
+            "rust-code-analysis-cli" => "rust-code-analysis",
+            other => other,
+        }
+    }
+
+    #[test_id(t15mg4v)]
+    #[test]
+    fn every_program_marked_spira_env_has_its_package_in_the_flake() {
+        let flake = std::fs::read_to_string(crate::process::fixture_home().join("../flake.nix")).unwrap();
+        let attrs = spira_env_attrs(&flake);
+        assert!(attrs.iter().any(|a| a == "dolt") && attrs.iter().any(|a| a == "terraform"), "positive control: {attrs:?}");
+        let marked = provided_by(&shipped(), "spira-env");
+        assert!(!marked.is_empty());
+        for program in &marked {
+            assert!(attrs.iter().any(|a| a == attr_of(program)), "{program}: spira-env's paths hold no {}", attr_of(program));
+        }
     }
 }

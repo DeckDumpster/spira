@@ -68,13 +68,19 @@ Who supplies a program and how much the harness needs it are separate questions.
 supplier:
 
 - **`spira-env`** supplies these. `flake.nix` defines it, pinned to a single nixpkgs revision, and every
-  unit puts it on `PATH`: `dolt`, `duckdb`, `mosquitto`, `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`,
-  `aws`, `inotifywait`, `aerc`, `hunk`, `go`, `tailscale`, `node`, `openssl`, `rust-code-analysis-cli`,
-  `shellcheck`, `mold`, `clang` and `terraform`.
-- **The host** must supply `git`, `python3`, `flock`, `tar`, `gunzip`, `tmux`, `claude` (the agent client
-  that dwarves and the Concierge run), `hostname`, `stty`, `nice`, `ionice`, and systemd's `journalctl` and
-  `systemd-analyze`. To build or test the harness on the machine it also supplies the Rust toolchain that
-  `rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`.
+  unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
+  `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
+  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `aerc`, `hunk`, `go`, `tailscale`,
+  `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `clang` and `terraform`.
+- **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
+  `spira-config deps provided host` prints the programs `deps.toml` marks this way.
+  - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
+  - `claude`, the agent client that dwarves and the Concierge run: its vendor installs and updates it.
+  - systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
+  - The Rust toolchain (`rustup`, `cargo`, `rustc`), to build or test the harness: `rustup` installs the
+    toolchain `rust-toolchain.toml` pins.
+  - For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
+    profiles name may create them, and a `/nix/store` copy has no profile.
 - **Test fixtures only:** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a CGO build
   of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
 

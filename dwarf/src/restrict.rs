@@ -129,7 +129,8 @@ fn cargo_bin(base: &BTreeMap<String, String>) -> Option<String> {
 
 /// The child environment the model runs under, given the bead it is bound to, the
 /// dwarf's own (unrestricted) child environment, and the model's release PATH entry
-/// ([`model_bin_dir`] — never the release `bin/`).
+/// ([`model_bin_dir`] — never the release `bin/`). Its PATH is `$HOME`'s spira-env, the
+/// system directories, that entry, and the cargo toolchain.
 pub fn restricted_env(bead_id: &str, base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<String, String> {
     let mut env = unbound_env(base, work_dir);
     env.insert("SPIRA_WORK_BEAD_ID".to_string(), bead_id.to_string());
@@ -143,13 +144,14 @@ pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<
     for k in UNCONDITIONAL {
         env.insert(k.to_string(), base.get(*k).cloned().unwrap_or_default());
     }
-    // The cargo toolchain (cargo, rustc, sccache) and nothing else from the operator's tail
-    // (sp-tx6ot): without it the model cannot build with the cache or run testenv/gate
-    // (no-build-cache), and submits unverified work. ~/.local/bin stays out: it holds bd.
-    let path = match cargo_bin(base) {
-        Some(c) => format!("{}:{work_dir}:{c}", system_paths::SYSTEM_PATH_MIN),
-        None => format!("{}:{work_dir}", system_paths::SYSTEM_PATH_MIN),
-    };
+    // spira-env leads so host programs resolve to the pinned ones; it carries no bd. The cargo
+    // toolchain is the only other addition: without it the model cannot build or verify.
+    // ~/.local/bin stays out: it holds bd.
+    let env_bin = spira_config::spira_env_bin(base.get("HOME").map_or("", String::as_str));
+    let mut path = format!("{env_bin}:{}:{work_dir}", system_paths::SYSTEM_PATH_MIN);
+    if let Some(c) = cargo_bin(base) {
+        path = format!("{path}:{c}");
+    }
     env.insert("PATH".to_string(), path);
     for k in CONDITIONAL {
         if let Some(v) = base.get(*k).filter(|v| !v.is_empty()) {
@@ -279,11 +281,15 @@ mod tests {
         assert!(err.contains("no executable work"), "{err}");
     }
 
+    fn path_for(home: &str, rest: &str) -> String {
+        format!("{home}/.local/lib/spira-env/bin:{}:{rest}", system_paths::SYSTEM_PATH_MIN)
+    }
+
     #[test_id(tebc4kk)]
     #[test]
-    fn path_is_exactly_the_two_system_dirs_plus_work() {
-        let e = restricted_env("sp-x", &BTreeMap::new(), "rel/bin");
-        assert_eq!(e.get("PATH").unwrap(), &format!("{}:rel/bin", system_paths::SYSTEM_PATH_MIN));
+    fn path_is_exactly_spira_env_the_two_system_dirs_and_work() {
+        let e = restricted_env("sp-x", &base(&[("HOME", "")]), "rel/bin");
+        assert_eq!(e.get("PATH").unwrap(), &path_for("", "rel/bin"));
     }
 
     #[test_id(tvjbgu4)]
@@ -291,10 +297,19 @@ mod tests {
     fn path_adds_the_cargo_toolchain_and_never_the_inherited_path() {
         let b = base(&[("HOME", "h"), ("PATH", "h/.local/bin:elsewhere")]);
         let e = restricted_env("sp-x", &b, "rel/bin");
-        assert_eq!(e.get("PATH").unwrap(), &format!("{}:rel/bin:h/.cargo/bin", system_paths::SYSTEM_PATH_MIN));
+        assert_eq!(e.get("PATH").unwrap(), &path_for("h", "rel/bin:h/.cargo/bin"));
         let c = base(&[("HOME", "h"), ("CARGO_HOME", "opt/cargo")]);
-        assert_eq!(restricted_env("sp-x", &c, "rel/bin").get("PATH").unwrap(), &format!("{}:rel/bin:opt/cargo/bin", system_paths::SYSTEM_PATH_MIN));
+        assert_eq!(restricted_env("sp-x", &c, "rel/bin").get("PATH").unwrap(), &path_for("h", "rel/bin:opt/cargo/bin"));
         assert!(!e.get("PATH").unwrap().contains(".local/bin"), "bd lives in ~/.local/bin; it must stay out");
+    }
+
+    #[test_id(t0z5yr3)]
+    #[test]
+    fn the_model_resolves_host_programs_from_spira_env() {
+        let b = base(&[("HOME", "h"), ("PATH", "h/.local/bin:elsewhere")]);
+        let path = restricted_env("sp-x", &b, "rel/model-bin").get("PATH").unwrap().clone();
+        assert!(path.starts_with("h/.local/lib/spira-env/bin:"), "{path}");
+        assert!(!path.contains(".local/bin"), "{path}");
     }
 
     #[test_id(tn78fur)]
@@ -303,7 +318,7 @@ mod tests {
         let b = base(&[("HOME", "h"), ("CARGO_HOME", "vol/cargo"), ("SPIRA_CARGO_HOME", "vol/cargo")]);
         let e = restricted_env("sp-x", &b, "rel/bin");
         assert_eq!(e.get("CARGO_HOME").unwrap(), "vol/cargo");
-        assert_eq!(e.get("PATH").unwrap(), &format!("{}:rel/bin:h/.cargo/bin", system_paths::SYSTEM_PATH_MIN));
+        assert_eq!(e.get("PATH").unwrap(), &path_for("h", "rel/bin:h/.cargo/bin"));
         assert!(!e.contains_key("SPIRA_CARGO_HOME"));
     }
 
