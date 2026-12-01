@@ -10,7 +10,7 @@ use super::{
 use crate::cli::Text;
 use crate::ident::bounded_text;
 use crate::model::{EjectCause, LandMode, Member};
-use crate::ports::ref_branch;
+use crate::ports::{ref_branch, Arm};
 use crate::records::{self, one_line, write_atomic, Kv};
 
 /// A hand eject's walk on spira-lc: Deliver first when the row is still CERTIFIED or SUBMITTED (a requeue of a member delivered from SUBMITTED lands there; Returned is
@@ -1200,7 +1200,7 @@ fn publish(
     } else {
         open_with_file(w, c, &pr_req, &lc_id, &csv, base_sha, rec)
     };
-    let Ok((pr, armed)) = opened_pr else {
+    let Ok((pr, arm)) = opened_pr else {
         return FAIL;
     };
     let _ = fs::remove_file(c.s.run.join(format!("queue-stuck-{name}")));
@@ -1212,10 +1212,10 @@ fn publish(
     // For a caller that records them: never read off the line above.
     w.out(format!("batch_id={lc_id}"));
     w.out(format!("pr={pr}"));
-    if armed {
-        OK
-    } else {
-        FAIL
+    // An unprotected base leaves the PR unarmed on purpose: the verdict lands it on its own green.
+    match arm {
+        Arm::Armed | Arm::Unprotected(_) => OK,
+        Arm::Failed => FAIL,
     }
 }
 
@@ -1298,12 +1298,14 @@ impl PrRequest<'_> {
         Ok(pr)
     }
 
-    fn arm(&self, w: &World, c: &super::Ctx, pr: &str) -> bool {
-        let armed = w.forge.pr_automerge(&c.s.forge, self.path, pr);
-        if !armed {
-            w.err(format!("queue open-batch: PR {pr} for {} is open but auto-merge could not be armed — the reconciler arms it on the next pass", c.r.name));
+    fn arm(&self, w: &World, c: &super::Ctx, pr: &str) -> Arm {
+        let arm = w.forge.pr_automerge(&c.s.forge, self.path, pr);
+        match &arm {
+            Arm::Armed => {}
+            Arm::Unprotected(line) => w.err(format!("queue open-batch: PR {pr}: {line}")),
+            Arm::Failed => w.err(format!("queue open-batch: PR {pr} for {} is open but auto-merge could not be armed — the reconciler arms it on the next pass", c.r.name)),
         }
-        armed
+        arm
     }
 }
 
@@ -1324,7 +1326,7 @@ fn cut_failed(w: &World, p: &PrRequest, lc_id: &str, rc: i32, out: &str) {
 }
 
 /// `batch open` with the batch machine on the control store: the record first, then the PR, so
-/// no step leaves a PR the store holds no record of. Ok((PR, armed)).
+/// no step leaves a PR the store holds no record of. Ok((PR, arm)).
 fn open_on_store(
     w: &World,
     c: &super::Ctx,
@@ -1333,7 +1335,7 @@ fn open_on_store(
     csv: &str,
     base_sha: &str,
     mut rec: Kv,
-) -> Result<(String, bool), ()> {
+) -> Result<(String, Arm), ()> {
     use super::forge_batch::{ARMED, OPEN, OPENING, PHASE};
     let name = c.r.name.as_str();
     rec.push(PHASE, OPENING);
@@ -1379,13 +1381,13 @@ fn open_on_store(
         left_opening(&format!("PR {pr} is open but {e}"));
         return Err(());
     }
-    let armed = p.arm(w, c, &pr);
-    if armed {
+    let arm = p.arm(w, c, &pr);
+    if arm == Arm::Armed {
         if let Err(e) = step(OPEN, ARMED) {
             w.err(format!("queue open-batch: PR {pr} is armed but {e}"));
         }
     }
-    Ok((pr, armed))
+    Ok((pr, arm))
 }
 
 /// `batch open` while the open batch is the `open` file: the batch is cut, its PR opened and armed,
@@ -1398,7 +1400,7 @@ fn open_with_file(
     csv: &str,
     base_sha: &str,
     rec: Kv,
-) -> Result<(String, bool), ()> {
+) -> Result<(String, Arm), ()> {
     let open = c.queue_file("open");
     let version = match cut_settled(w, lc_id, &c.r.name, p.head, base_sha, csv, "queue", None) {
         Ok(v) => v,
@@ -1419,7 +1421,7 @@ fn open_with_file(
             return Err(());
         }
     };
-    let armed = p.arm(w, c, &pr);
+    let arm = p.arm(w, c, &pr);
     let mut rec = rec;
     rec.lines.insert(0, ("pr".into(), pr.clone()));
     if let Err(e) = write_atomic(&open, &rec.render()) {
@@ -1441,7 +1443,7 @@ fn open_with_file(
     w.out(format!(
         "queue open-batch: {lc_id} cut on spira-lc (version={version})"
     ));
-    Ok((pr, armed))
+    Ok((pr, arm))
 }
 
 /// `batch show`: the open batch's record as `key=value` lines, whatever its phase, and nothing when

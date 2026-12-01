@@ -1809,6 +1809,16 @@ pub(crate) fn forge_refusal(r: &forge::client::Reply, with_rc: bool) -> String {
     }
 }
 
+pub(crate) fn arm_of(r: forge::client::Reply) -> Arm {
+    if r.code == forge::cmds::PR_AUTOMERGE_UNPROTECTED {
+        return Arm::Unprotected(r.out.trim().to_string());
+    }
+    match shown(r).ok() {
+        true => Arm::Armed,
+        false => Arm::Failed,
+    }
+}
+
 /// `workflow-rerun`'s answer: 0 started, 3 the forge decided against it (its reason on stderr).
 pub(crate) fn rerun_of(r: &forge::client::Reply) -> Rerun {
     match r.code {
@@ -1861,15 +1871,8 @@ impl Forge for RealForge {
         }
         Ok(r.out.trim().to_string())
     }
-    fn pr_automerge(&self, forge: &Path, repo: &Path, pr: &str) -> bool {
-        shown(forge_call(
-            forge,
-            "pr-automerge",
-            repo,
-            &[pr, "merge"],
-            None,
-        ))
-        .ok()
+    fn pr_automerge(&self, forge: &Path, repo: &Path, pr: &str) -> Arm {
+        arm_of(forge_call(forge, "pr-automerge", repo, &[pr, "merge"], None))
     }
     fn pr_close(&self, forge: &Path, repo: &Path, pr: &str) {
         let _ = shown(forge_call(forge, "pr-close", repo, &[pr], None));

@@ -347,24 +347,32 @@ fn handle(s: &Stalled, repo_path: &str, facts: &PrFacts, act: &Acting, raise: &m
             ));
         }
         Action::ArmAutoMerge => {
-            if arm_auto_merge(cfg, repo_path, &s.id) {
+            let arm = forge::cmds::pr_automerge(&ConfiguredGh(cfg), Path::new(repo_path), &format!("spira/{}", s.id), "squash");
+            if arm.code == 0 {
                 log(&format!("watchtower: pr-stall-check: armed auto-merge for {} in {}", s.id, s.repo));
             } else {
-                log(&format!("watchtower: pr-stall-check: could not arm auto-merge for {} in {} (age {}s)", s.id, s.repo, s.age_secs));
+                let why: String = arm.lines.iter().map(|l| format!(": {l}")).collect();
+                log(&format!("watchtower: pr-stall-check: could not arm auto-merge for {} in {} (age {}s){why}", s.id, s.repo, s.age_secs));
             }
         }
     }
 }
 
-fn arm_auto_merge(cfg: &Cfg, repo_path: &str, bead_id: &str) -> bool {
-    Command::new("timeout")
-        .arg(format!("{}", cfg.gh_timeout.as_secs()))
-        .arg(&cfg.gh_bin)
-        .args(["pr", "merge", "--auto", "--squash", &format!("spira/{bead_id}")])
-        .current_dir(repo_path)
-        .counted().output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+/// The forge crate's port over this check's configured client and timeout.
+struct ConfiguredGh<'a>(&'a Cfg);
+
+impl forge::ports::Gh for ConfiguredGh<'_> {
+    fn call(&self, repo: Option<&Path>, args: &[&str]) -> forge::ports::GhOut {
+        let repo = repo.map_or_else(|| ".".into(), Path::to_string_lossy);
+        match gh_counted(self.0, "pr-stall-arm", &repo, args) {
+            Ok(o) => forge::ports::GhOut { code: o.status.code().unwrap_or(-1), stdout: o.stdout },
+            Err(_) => forge::ports::GhOut { code: -1, stdout: Vec::new() },
+        }
+    }
+
+    fn call_merged(&self, repo: Option<&Path>, args: &[&str], _input: Option<&[u8]>) -> forge::ports::GhOut {
+        self.call(repo, args)
+    }
 }
 
 #[cfg(test)]
@@ -434,14 +442,21 @@ mod tests {
         PrFacts { mergeable: mergeable.into(), concls: concls.into(), allow_auto_merge }
     }
 
-    /// A `gh` that logs its argv and answers the two reads `gh_pr_facts` makes.
+    const REQUIRES_A_CHECK: &str = r#"{"checks":[{"context":"gate"}]}"#;
+
+    /// A `gh` that logs its argv and answers the two reads `gh_pr_facts` makes, on a base that
+    /// requires a check and shows the arm.
     fn stub_gh(d: &std::path::Path, aam: &str, view: &str) -> Cfg {
+        stub_gh_on(d, aam, view, REQUIRES_A_CHECK)
+    }
+
+    fn stub_gh_on(d: &std::path::Path, aam: &str, view: &str, protection: &str) -> Cfg {
         let gh = d.join("gh");
         let log = d.join("gh.log");
         testkit::write_exe(
             &gh,
             &format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  *'api repos/'*) printf '%s\\n' '{aam}' ;;\n  *'pr view'*) printf '{view}\\n' ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  *required_status_checks*) printf '%s\\n' '{protection}' ;;\n  *baseRefName*) echo '{{\"baseRefName\":\"main\"}}' ;;\n  *autoMergeRequest,state*) echo '{{\"autoMergeRequest\":{{}},\"state\":\"OPEN\"}}' ;;\n  *'api repos/'*) printf '%s\\n' '{aam}' ;;\n  *'pr view'*) printf '{view}\\n' ;;\nesac\n",
                 log.display()
             ),
         );
@@ -501,7 +516,19 @@ mod tests {
         let cfg = stub_gh(&d, "true", "");
         let raised = acted(&stalled("sp-test2"), &facts("MERGEABLE", "SUCCESS", Some(true)), &no_store(), &cfg, d.to_str().unwrap());
         assert!(raised.is_empty());
-        assert_eq!(gh_calls(&d).trim(), "pr merge --auto --squash spira/sp-test2");
+        let merges: Vec<String> = gh_calls(&d).lines().filter(|l| l.starts_with("pr merge")).map(str::to_string).collect();
+        assert_eq!(merges, ["pr merge --auto --squash spira/sp-test2"]);
+    }
+
+    #[test_id(tid54c8)]
+    #[test]
+    fn a_stalled_pr_on_a_base_that_requires_no_check_is_never_merged() {
+        let d = testkit::TempDir::new("wt-prs-unprotected");
+        let cfg = stub_gh_on(&d, "true", "", "{}");
+        let raised = acted(&stalled("sp-test3"), &facts("MERGEABLE", "SUCCESS", Some(true)), &no_store(), &cfg, d.to_str().unwrap());
+        assert!(raised.is_empty());
+        assert!(gh_calls(&d).contains("required_status_checks"), "{}", gh_calls(&d));
+        assert!(!gh_calls(&d).contains("pr merge"), "{}", gh_calls(&d));
     }
 
     // covers: UC-ops-detection-remediation-28

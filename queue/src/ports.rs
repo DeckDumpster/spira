@@ -467,6 +467,15 @@ pub enum Rerun {
     Failed,
 }
 
+/// `pr-automerge`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Arm {
+    Armed,
+    /// No merge call was made: the forge's `unprotected:` line.
+    Unprotected(String),
+    Failed,
+}
+
 pub trait Forge {
     /// `pr-preflight <repo> <head>`: every check `pr-create` would refuse on, before anything is pushed.
     fn pr_preflight(&self, forge: &Path, repo: &Path, head: &str) -> Result<(), String>;
@@ -481,8 +490,8 @@ pub trait Forge {
         body: &str,
     ) -> Result<String, String>;
     fn pr_close(&self, forge: &Path, repo: &Path, pr: &str);
-    /// `pr-automerge <repo> <pr> merge` → armed?
-    fn pr_automerge(&self, forge: &Path, repo: &Path, pr: &str) -> bool;
+    /// `pr-automerge <repo> <pr> merge`.
+    fn pr_automerge(&self, forge: &Path, repo: &Path, pr: &str) -> Arm;
     /// `(pr, head branch)` of every open `spira/queue/*` PR; None when the forge cannot say.
     fn queue_prs(&self, forge: &Path, repo: &Path) -> Option<Vec<(String, String)>>;
     /// Open `spira/publish/*` PRs as `(number, branch)`; None when the forge cannot be listed.

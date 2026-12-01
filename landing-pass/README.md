@@ -89,7 +89,8 @@ The pass skips everything if `<run>/world.halted` exists. It takes the lock and 
 unreadable map exits 1. A repository whose `land` lane is stopped is skipped. For each `pr` repository and
 each `spira/*` branch whose bead has been handed on, it rebases the branch onto the landing ref, checks the
 branch touches only that repository's files (confinement), force-pushes with a lease, opens the pull request
-or refreshes the one that exists, and arms squash auto-merge. On later passes it observes the result: merged
+or refreshes the one that exists, and arms squash auto-merge, which `forge` does only on a base that
+requires a status check; otherwise the pull request stays open and the log says why. On later passes it observes the result: merged
 delivers the bead, closed returns it. The pull request's own CI is the gate; this pass runs none.
 
 ### The gated pass

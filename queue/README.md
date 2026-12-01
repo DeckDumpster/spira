@@ -132,7 +132,9 @@ The queue publishes one retained topic per round, `round/<repo>/<batch>`, carryi
 The round itself is a record in the control store at `batches/<repo>/<id>`, written only through `spira-lc`.
 The lifecycle machine owns the record's state; the queue owns a `round` map inside it (head, base, parent
 round, members, worktree, actor, time opened) and, for a forge batch, a `forge.phase` of `opening`, `open`
-or `armed`.
+or `armed`. A batch whose base branch requires no status check is never armed: `batch open` prints the
+forge's `unprotected:` line, succeeds and leaves it `open`, and the verdict lands it by fast-forward once its
+own CI run on the sealed head is green.
 
 | Path | What it is |
 |---|---|

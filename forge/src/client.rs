@@ -217,14 +217,31 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
     }
 }
 
+fn registered_name(repo: &Path) -> Result<Option<String>, String> {
+    let home = spira_config::resolve::locate_home_for_process()?;
+    let env = std::env::vars().collect();
+    Ok(name_in(&spira_config::repos::Registry::from_env(env, &home), repo))
+}
+
+pub(crate) fn name_in(registry: &spira_config::repos::Registry, repo: &Path) -> Option<String> {
+    registry.name_at(&repo.to_string_lossy())
+}
+
+/// The name `queue` knows the checkout at `repo` by; its directory name when no row says.
+pub(crate) fn repo_name(repo: &Path) -> String {
+    or_directory_name(registered_name(repo).ok().flatten(), repo)
+}
+
+pub(crate) fn or_directory_name(registered: Option<String>, repo: &Path) -> String {
+    registered.unwrap_or_else(|| repo.file_name().unwrap_or(repo.as_os_str()).to_string_lossy().into_owned())
+}
+
 fn workflow_of(repo: &Path) -> Result<String, String> {
     let default = spira_config::process::cfg("SPIRA_FORGE_WORKFLOW")?;
     let table = spira_config::process::cfg("SPIRA_FORGE_WORKFLOWS")?;
     if table.trim().is_empty() {
         return Ok(default);
     }
-    let home = spira_config::resolve::locate_home_for_process()?;
-    let env = std::env::vars().collect();
-    let name = spira_config::repos::Registry::from_env(env, &home).name_at(&repo.to_string_lossy());
+    let name = registered_name(repo)?;
     Ok(crate::cmds::workflow_for(&default, &table, name.as_deref()).to_string())
 }

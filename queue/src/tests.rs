@@ -1031,6 +1031,8 @@ struct FForge {
     /// What `fail-lines` answers.
     fails: RefCell<String>,
     arm_fails: std::cell::Cell<bool>,
+    /// pr-automerge answers that the base is unprotected, with this line.
+    arm_unprotected: RefCell<Option<String>>,
     /// variable-set refuses with this message.
     variable_err: RefCell<Option<String>>,
     /// pr-create makes this PR number upstream, then reports this error.
@@ -1071,9 +1073,16 @@ impl Forge for FForge {
             .clone()
             .ok_or_else(|| "rc=1: stub".to_string())
     }
-    fn pr_automerge(&self, _: &Path, _: &Path, pr: &str) -> bool {
+    fn pr_automerge(&self, _: &Path, _: &Path, pr: &str) -> Arm {
         self.calls.borrow_mut().push(format!("pr-automerge {pr}"));
-        !self.arm_fails.get()
+        if let Some(line) = self.arm_unprotected.borrow().clone() {
+            return Arm::Unprotected(line);
+        }
+        if self.arm_fails.get() {
+            Arm::Failed
+        } else {
+            Arm::Armed
+        }
     }
     fn pr_close(&self, _: &Path, _: &Path, pr: &str) {
         self.calls.borrow_mut().push(format!("pr-close {pr}"));
