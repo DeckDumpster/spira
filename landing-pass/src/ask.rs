@@ -105,7 +105,7 @@ pub fn rebase_loop_mail(
         extra.push_str(&format!("Branch: {tip} ({ahead} commit(s) ahead of {}).", base.unwrap_or("")));
     }
     let body = format!(
-        "## Note\n\n{subj}\n\n{id} has been reopened for a rebase conflict {n} times and the loop is not converging. This is\nmachinery cycling on itself, not a decision for Ryan (law-a-rebase-loop-is-sequenced-not-split)\n— rebase with explicit guidance and fast-track the bead into a round the moment it certifies.\n\nConflicting file(s):\n{files_note}\n{ctx_line}{decompose_line}\n\nSuggested action: {suggestion}\n\n{extra}\n"
+        "## Note\n\n{subj}\n\n{id} has been reopened for a rebase conflict {n} times and the loop is not converging. This is\nmachinery cycling on itself, not a decision for the operator (law-a-rebase-loop-is-sequenced-not-split)\n— rebase with explicit guidance and fast-track the bead into a round the moment it certifies.\n\nConflicting file(s):\n{files_note}\n{ctx_line}{decompose_line}\n\nSuggested action: {suggestion}\n\n{extra}\n"
     );
     (subj, body)
 }
