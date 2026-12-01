@@ -66,6 +66,7 @@ pub mod host_disk;
 pub mod input_hash;
 pub mod delta;
 pub mod deps;
+pub mod dirty_checkout;
 pub mod edges;
 pub mod ejection;
 pub mod sendback;

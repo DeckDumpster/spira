@@ -222,7 +222,7 @@ fn wiki_worktree_root(spira_wiki: &str) -> Option<String> {
 }
 
 /// Commits exactly the regenerated shelf page, then pulls --rebase and pushes when the
-/// repo has an upstream. `Ok(None)` when the page is not in a git repo or did not change.
+/// repo has an upstream and no other uncommitted changes. `Ok(None)` when the page is not in a git repo or did not change.
 pub fn commit_page(out_path: &str, subject: &str) -> Result<Option<String>, String> {
     let path = std::path::Path::new(out_path);
     if !path.is_file() {
@@ -232,32 +232,53 @@ pub fn commit_page(out_path: &str, subject: &str) -> Result<Option<String>, Stri
     let Some(top) = git_out(&["rev-parse", "--show-toplevel"], Some(dir)) else {
         return Ok(None);
     };
-    let run_env = |args: &[&str], envs: &[(&str, &str)]| -> Result<String, String> {
-        let out = spira_config::bounded::bounded("git")
-            .arg("-C")
-            .arg(&top)
-            .args(args)
-            .envs(envs.iter().copied())
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("git {}: {e}", args[0]))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err(format!("git {} failed: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()))
-        }
-    };
-    let run = |args: &[&str]| run_env(args, &[]);
     let abs = std::fs::canonicalize(path).map_err(|e| format!("{out_path}: {e}"))?;
     let abs = abs.to_string_lossy().into_owned();
+    commit_page_with(&mut |args| wiki_git(&top, args), out_path, &abs, subject)
+}
+
+const NETWORK_DEADLINE_SECS: &str = "60";
+
+/// One git call of [`commit_page`] in the checkout at `top`.
+fn wiki_git(top: &str, args: &[&str]) -> Result<String, String> {
+    // A pull or an abort killed while rewriting the tree leaves files half-written.
+    let mut cmd = if matches!(args[0], "pull" | "push" | "rebase") {
+        spira_config::bounded::bounded_for("git", NETWORK_DEADLINE_SECS)
+    } else {
+        spira_config::bounded::bounded("git")
+    };
     // A status killed at its deadline while refreshing the index would orphan index.lock.
-    if run_env(&["status", "--porcelain", "--", &abs], &[("GIT_OPTIONAL_LOCKS", "0")])?.trim().is_empty() {
+    if args[0] == "status" {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    let out = cmd.arg("-C").arg(top).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git {}: {e}", args[0]))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("git {} failed: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+fn commit_page_with(
+    run: &mut dyn FnMut(&[&str]) -> Result<String, String>,
+    out_path: &str,
+    abs: &str,
+    subject: &str,
+) -> Result<Option<String>, String> {
+    if run(&["status", "--porcelain", "--", abs])?.trim().is_empty() {
         return Ok(None);
     }
-    run(&["add", "--", &abs])?;
-    run(&["commit", "--only", "-m", subject, "--", &abs])?;
+    run(&["add", "--", abs])?;
+    run(&["commit", "--only", "-m", subject, "--", abs])?;
     if run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
-        run(&["pull", "--rebase", "--autostash"]).map_err(|e| format!("{e} (page committed locally, not pushed)"))?;
+        // --no-autostash overrides `rebase.autoStash`: another writer's files are never stashed.
+        if let Err(e) = run(&["pull", "--rebase", "--no-autostash"]) {
+            let _ = run(&["rebase", "--abort"]);
+            if spira_config::dirty_checkout::is_dirty_checkout_refusal(&e) {
+                return Ok(Some(format!("sop: committed {out_path} locally; not pushed: the checkout holds other writers' changes")));
+            }
+            return Err(format!("{e} (page committed locally, not pushed)"));
+        }
         run(&["push"]).map_err(|e| format!("{e} (page committed locally, not pushed)"))?;
         return Ok(Some(format!("sop: committed and pushed {out_path}")));
     }
@@ -282,6 +303,48 @@ mod tests {
         assert_eq!(fmt_iso(1790726400 + 13 * 3600 + 45 * 60 + 7), "2026-09-30T13:45:07Z");
     }
 
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+
+    #[test_id(t6b50tf)]
+    #[test]
+    fn a_dirty_checkout_leaves_the_page_committed_locally_and_stashes_nothing() {
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let mut run = |args: &[&str]| {
+            calls.push(args.iter().map(|a| a.to_string()).collect());
+            match args[0] {
+                "status" => Ok(" M shelf.md\n".to_string()),
+                "pull" => Err("git pull failed: error: cannot pull with rebase: You have unstaged changes.".to_string()),
+                "rebase" => Err("git rebase failed: fatal: no rebase in progress".to_string()),
+                _ => Ok(String::new()),
+            }
+        };
+        let said = commit_page_with(&mut run, "shelf.md", "shelf.md", "s");
+        assert!(!calls.iter().flatten().any(|a| a == "--autostash" || a == "stash"), "{calls:?}");
+        assert!(!calls.iter().any(|a| a[0] == "push"), "{calls:?}");
+        assert_eq!(calls.last().unwrap(), &["rebase", "--abort"]);
+        assert!(matches!(&said, Ok(Some(m)) if m.contains("committed shelf.md locally; not pushed")), "{said:?}");
+    }
+
+    #[test_id(tl1b56n)]
+    #[test]
+    fn a_pull_that_fails_for_any_other_reason_is_aborted_and_reported() {
+        let mut calls: Vec<String> = Vec::new();
+        let mut run = |args: &[&str]| {
+            calls.push(args[0].to_string());
+            match args[0] {
+                "status" => Ok(" M shelf.md\n".to_string()),
+                "pull" => Err("git pull failed: CONFLICT (content)".to_string()),
+                _ => Ok(String::new()),
+            }
+        };
+        let said = commit_page_with(&mut run, "shelf.md", "shelf.md", "s");
+        assert_eq!(said, Err("git pull failed: CONFLICT (content) (page committed locally, not pushed)".to_string()));
+        assert_eq!(calls.last().map(String::as_str), Some("rebase"), "{calls:?}");
+    }
 }
 
 #[cfg(test)]

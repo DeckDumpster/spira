@@ -773,7 +773,8 @@ pub fn publish(proc: &dyn Proc, wiki: &str, sha: &str) -> Result<String, String>
     }
     let mut last = String::new();
     for _ in 0..2 {
-        if let Err(e) = git(proc, wiki, &["pull", "--rebase", "--autostash"], 60) {
+        // --no-autostash overrides `rebase.autoStash`: another writer's files are never stashed.
+        if let Err(e) = git(proc, wiki, &["pull", "--rebase", "--no-autostash"], 60) {
             let _ = git(proc, wiki, &["rebase", "--abort"], 10);
             return Err(format!("git pull --rebase failed: {e}"));
         }
