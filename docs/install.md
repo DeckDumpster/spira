@@ -161,7 +161,7 @@ changes a `[repo.*]` table, and is never edited by hand.
 | `pr` | One pull request per branch with auto-merge; the pull request's CI is the gate. | The forge's CI is the authority. |
 | `hold` | Gated alone and recorded as held; a person lands it. | Nothing should land unattended. |
 | `queue.local` | Certified, batched into a round judged on this machine; a green round fast-forwards a local landing ref, and a publish pull request carries it to the forge later. | Branches must be tested together and the machine can run the tests. |
-| `queue.forge` | Certified, batched into one batch pull request judged by the forge's CI. | Branches must be tested together and CI runs the tests. `queue` is another spelling. |
+| `queue.forge` | Certified, batched into one batch pull request judged by the forge's CI. | Branches must be tested together and CI runs the tests. |
 
 For the two queued modes one command writes the table, regenerates the repo map and scaffolds the
 repository's `.spira/` directory:
