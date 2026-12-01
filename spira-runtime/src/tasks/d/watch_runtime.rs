@@ -21,7 +21,7 @@
 //! - **Repos:** the registry (`spira_config::repos`), in-process (`runtime-watch/src/real.rs:169-179`).
 //! - **Pin files:** `git ls-tree` / `git show <ref>:<file>` and `git grep -l -F` at the base ref (`real.rs:117-121,181-196`). The git class stays a child.
 //! - **Upstream support:** `curl` of four URLs (`real.rs:88-91,110-115,198-208`), parsed by `parse_rust_stable` / `parse_node` / `parse_python` (`lib.rs:104-160`). These are external and stay children (W1 allow-lists curl).
-//! - **Open bumps:** store verbs `show <id>` for the ledgered id, else `list --live --repo <name>` filtered by `names_bump` (`real.rs:144-158,210-226`, `lib.rs:77`). Both run over the in-process `LcClient` (S7a). The lifecycle state (`TERMINAL`, `real.rs:92`) is the store's answer.
+//! - **Open bumps:** store verbs `show <id>` for the ledgered id, else `list --live --repo <name>` filtered by `names_bump` (`real.rs:144-158,210-226`, `lib.rs:77`). A list or a pin grep that fails fails the probe, never an empty answer. Both run over the in-process `LcClient` (S7a). The lifecycle state (`TERMINAL`, `real.rs:92`) is the store's answer.
 //!
 //! The probe needs each pin's needle before it can grep, so it runs in two phases: pins (`rust_pins` / `node_pins` / `python_pins`, `lib.rs:177-250`), then `naming` for the stale ones. The observe stays one probe; the probe body calls the pin parsers (pure) between the reads.
 //!
@@ -268,9 +268,16 @@ const GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One child: the git and curl class stay processes (W1), run through the `Proc` port.
 fn child(prog: &str, args: &[&str], deadline: std::time::Duration) -> Result<String, String> {
+    answer_of(prog, run_child(prog, args, deadline)?)
+}
+
+fn run_child(prog: &str, args: &[&str], deadline: std::time::Duration) -> Result<runtime::ports::ProcOutput, String> {
     use runtime::ports::Proc;
     let spec = runtime::ports::ProcSpec { prog: prog.into(), args: args.iter().map(|a| a.to_string()).collect(), stdin: vec![], deadline };
-    let out = runtime::ports::SysProc.run(&spec)?;
+    runtime::ports::SysProc.run(&spec)
+}
+
+fn answer_of(prog: &str, out: runtime::ports::ProcOutput) -> Result<String, String> {
     if out.code == Some(0) {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -284,6 +291,31 @@ fn fetch(url: &str) -> Result<String, String> {
 
 fn git(path: &str, args: &[&str]) -> Result<String, String> {
     child("git", &[&["-C", path], args].concat(), GIT_DEADLINE)
+}
+
+/// The files at `ref_` naming `needle`. `git grep` exits 1 when none does, and exits 0 or 1
+/// over an object it could not read, saying so only on stderr.
+fn naming(path: &str, ref_: &str, needle: &str) -> Result<Vec<String>, String> {
+    let out = run_child("git", &["-C", path, "grep", "-l", "-F", "-e", needle, ref_], GIT_DEADLINE)?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if said.lines().any(|l| l.starts_with("error:") || l.starts_with("fatal:")) {
+        return Err(format!("git exited {:?}: {}", out.code, said.trim()));
+    }
+    if out.code == Some(1) && said.is_empty() {
+        return Ok(vec![]);
+    }
+    let prefix = format!("{ref_}:");
+    Ok(answer_of("git", out)?.lines().map(|l| l.strip_prefix(&prefix).unwrap_or(l).to_string()).collect())
+}
+
+/// The repository's live beads; a list that cannot be read is an error, never an empty one.
+fn live_beads(lc: &spira_store::lc_call::LcClient, repo: &str) -> Result<Vec<serde_json::Value>, String> {
+    let unread = |why: String| format!("{repo}: spira-lc list --live --repo {repo}: {why}");
+    let reply = store_view::call_held(lc, &["list", "--live", "--repo", repo]).map_err(unread)?;
+    if reply.code != 0 {
+        return Err(unread(format!("exit {}: {}", reply.code, reply.why())));
+    }
+    serde_json::from_str(&reply.out).map_err(|e| unread(e.to_string()))
 }
 
 /// A live bump for `(repo, rt)`: the ledgered id when the store shows it live, else the first
@@ -309,11 +341,15 @@ fn open_bump(lc: &spira_store::lc_call::LcClient, ledgered: Option<&String>, liv
 /// The probe (`input` is the carried ledger): the registry's repos, each pin file at the base
 /// ref, the files naming each pin, the four upstream documents, and each live bump.
 pub fn observe(input: &str) -> Result<String, String> {
-    use spira_config::repos::{Column, Registry};
-    let ledger: BTreeMap<String, String> = serde_json::from_str(input).unwrap_or_default();
     let home = spira_config::resolve::locate_home_for_process()?;
-    let registry = Registry::from_env(std::env::vars().collect(), &home);
-    let lc = spira_store::lc_call::LcClient::configured()?;
+    let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
+    observe_over(input, &registry, &spira_store::lc_call::LcClient::configured()?, &fetch)
+}
+
+/// [`observe`] over the registry, store client and upstream fetch it is handed.
+pub fn observe_over(input: &str, registry: &spira_config::repos::Registry, lc: &spira_store::lc_call::LcClient, fetch: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+    use spira_config::repos::Column;
+    let ledger: BTreeMap<String, String> = serde_json::from_str(input).unwrap_or_default();
     let mut repos = vec![];
     let mut open_bumps = BTreeMap::new();
     for name in registry.all() {
@@ -328,18 +364,14 @@ pub fn observe(input: &str) -> Result<String, String> {
         let w = SnapWorld { snap: &probe, persona: "", bumps: Default::default() };
         let r = runtime_watch::World::repos(&w).remove(0);
         let pins = [runtime_watch::rust_pins(&w, &r), runtime_watch::node_pins(&w, &r), runtime_watch::python_pins(&w, &r)].into_iter().flat_map(Result::unwrap_or_default);
-        let prefix = format!("{ref_}:");
         for p in pins {
-            let hits = git(&path, &["grep", "-l", "-F", "-e", &p.needle, &ref_]).unwrap_or_default().lines().map(|l| l.strip_prefix(&prefix).unwrap_or(l).to_string()).collect();
+            let hits = naming(&path, &ref_, &p.needle).map_err(|e| format!("{name}: git grep {:?} at {ref_}: {e}", p.needle))?;
             repo.naming.insert(p.needle, hits);
         }
-        let live: Vec<serde_json::Value> = match store_view::call_held(&lc, &["list", "--live", "--repo", &name]) {
-            Ok(r) if r.code == 0 => serde_json::from_str(&r.out).unwrap_or_default(),
-            _ => vec![],
-        };
+        let live = live_beads(lc, &name)?;
         for rt in runtime_watch::Runtime::ALL {
             let k = key(&r, rt);
-            if let Some(id) = open_bump(&lc, ledger.get(&k), &live, rt)? {
+            if let Some(id) = open_bump(lc, ledger.get(&k), &live, rt)? {
                 open_bumps.insert(k, id);
             }
         }
