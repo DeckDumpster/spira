@@ -942,6 +942,15 @@ mod tests {
         assert!(tools.contains("Bash(work open-items*)"), "{tools}");
     }
 
+    #[test_id(tqgi639)]
+    #[test]
+    fn skuld_drafts_a_removal_as_a_reference_search() {
+        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
+        assert!(p.contains("\n## An item that removes something\n"), "{p}");
+        assert!(p.contains("The submit checks and the round run the crates' suites"), "{p}");
+    }
+
     // Only `work` looks for `--help` before parsing; any other `<tool> * --help` row admits a call that acts.
     #[test_id(tytwlku)]
     #[test]

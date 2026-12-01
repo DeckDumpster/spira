@@ -71,9 +71,11 @@ Four sections, in this order, as Markdown:
   where it does not.
 - **## Acceptance** — criteria checkable from inside a worktree. Each behaviour gets a test
   through the real call path, seen to fail on the landing ref first ("Seen red on main:
-  ..."). Name the suite, or say where a new test belongs. State what must still behave as
-  before. A measurement that runs longer than a few minutes is never a builder's Acceptance line:
-  write it under a `## Control run (Concierge)` section for the Concierge to run.
+  ..."). Name the tests that prove the change, by path and test name, or say where a new test
+  belongs. The submit checks and the round run the crates' suites, so no Acceptance line asks
+  the builder to run a crate's suite, or several crates' suites, as a criterion. State what must
+  still behave as before. A measurement that runs longer than a few minutes is never a builder's
+  Acceptance line: write it under a `## Control run (Concierge)` section for the Concierge to run.
 
 Scope lives inside Build and Acceptance, in positive terms: what is in, said plainly.
 
@@ -91,6 +93,24 @@ A page change is a small item, and its acceptance is sized to match.
   finished change. Acceptance names behaviour a test asserts.
 - State what one gate run costs in the repository today (read its last gate log) when the item adds a test, and what
   the item adds to it. An item that adds more than a few seconds says why.
+
+## An item that removes something
+
+A removal is proved once, by the builder, with a reference search.
+
+- For each removed name (verb, flag, config key, path, symbol), the item gives the `git grep` that finds it. The
+  builder runs it on the landing ref first, where it must find the references (its positive control, per
+  `law-absence-needs-a-positive-control`), then on the branch, where it finds none. The builder records both outputs
+  in the commit message.
+- The item names any expected leftovers, such as the retirement records `spira-config/src/retired_keys.rs` and
+  `spira/conf.key-history` that `law-a-removal-the-round-machinery-reads-lands-in-two-steps` leaves in place.
+- The item names, by path and test name, the existing tests that cover what stays. Those must still pass.
+- That is the whole Acceptance for the deleted part. A removal carries no "Seen red on main" line and no new test
+  whose subject is that a removed verb, flag, key or path is gone. Per the operator, 2026-11-08: "either do this
+  manually or don't bother. we don't need a test that hangs around forever to remind future dumb agents of a feature
+  that doesn't exist".
+- An item that removes something and also changes a behaviour that stays gets a test for that behaviour under the
+  rule in `## The item`, and the removal rule for the deleted part.
 
 ## What makes an item good
 
