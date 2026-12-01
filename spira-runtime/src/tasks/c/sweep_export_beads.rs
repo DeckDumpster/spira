@@ -23,7 +23,8 @@
 //! ```text
 //! Snapshot { render_sha: String, render_beads: usize, newest: String, refused: Option<String>,
 //!            lifecycle: BTreeMap<id, state>, memories: BTreeMap<k, v>, watermarks: String,
-//!            mirrored_count: usize, mirror_bytes_sha: String, seq: u64, changed_after: String,
+//!            mirrored_count: usize, mirror_bytes_sha: String, committed: bool,
+//!            manifest_agrees: bool, seq: u64, changed_after: String,
 //!            content_read: usize, lifecycle_read: usize, full_read: Option<String> }
 //! ```
 //!
@@ -51,11 +52,16 @@
 //!   `watermarks` = `plane-watermarks --manifest` (`:32`, 5 s). All four through the in-process
 //!   `LcClient` (S7a), not the `spira-lc` CLI.
 //! - `mirrored_count` / sha: the current `$SPIRA_WIKI/raw/spira-beads/spira.jsonl` (`:35`).
+//! - `committed`: the mirror's blob id is HEAD's, read through the git effector without a lock;
+//!   true where the wiki is no git checkout. `manifest_agrees`: `manifest.md`'s `Snapshot:` line
+//!   names `mirrored_count` beads.
 //! - `SPIRA_WIKI` empty → the probe reports `disabled` (`:16-19`).
 //!
 //! ## Decide
 //!
-//! `decide(snap) -> Unchanged | Write(sha) | Refuse(reason)`, pure. [`render`] is ported from the
+//! `decide(snap) -> Unchanged | Write(sha) | Refuse(reason)`, pure. A render equal to the mirror is
+//! `Unchanged` only when the mirror is `committed` and `manifest_agrees`; otherwise it is written
+//! again, unless the commit or push in flight for it is the mend. [`render`] is ported from the
 //! embedded Python (`:37-55`). **Load-bearing properties, verified in the script:**
 //! 1. **sorted by id** — `sorted(issues, key=id)` (`:50`), `sort_keys` per line (`:52`); memories follow, sorted by key (`:53-54`). ✔
 //! 2. **commit only when the .jsonl changes** — an identical render exits before the manifest is
@@ -76,8 +82,10 @@
 //!
 //! `write`'s input is the sha. It writes the held render to `spira.jsonl` atomically (`:62`), then
 //! `manifest.md` (`:68-80`). A write that failed or timed out is asked for again by the next probe,
-//! also when the abandoned runner has since renamed the mirror. `commit` stages and
-//! commits both (`:97-99`); `publish` pull-rebases and pushes the brain remote. `touch` exists
+//! also when the abandoned runner has since renamed the mirror. Both files are renamed into place.
+//! `commit` stages and commits both (`:97-99`), and only when the mirror differs from HEAD's: a
+//! rewritten manifest alone stays uncommitted. `publish` pull-rebases and pushes the brain
+//! remote. `touch` exists
 //! because an unchanged pass still bumps the mirror's mtime (`:58`).
 //!
 //! ## Silence
@@ -145,6 +153,10 @@ pub struct Snapshot {
     pub watermarks: String,
     pub mirrored_count: usize,
     pub mirror_bytes_sha: String,
+    /// The mirror's bytes are HEAD's blob of [`REL`]. True where there is no git checkout.
+    pub committed: bool,
+    /// [`MANIFEST`] names the mirror's bead count.
+    pub manifest_agrees: bool,
     /// `SPIRA_WIKI` empty.
     pub disabled: bool,
     /// With `changed_after`, the cursors the pass after this render starts from.
@@ -170,7 +182,7 @@ pub enum Phase {
 }
 
 /// `state × event → state`. `publish` before `committed` is refused naming `written`.
-pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Rendered, "write:ok", Phase::Written), (Phase::Written, "commit:ok", Phase::Committed), (Phase::Committed, "publish:ok", Phase::Published), (Phase::Rendered, "refuse", Phase::Refused), (Phase::Published, "observed:changed", Phase::Rendered), (Phase::Refused, "observed:changed", Phase::Rendered)];
+pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[(Phase::Rendered, "write:ok", Phase::Written), (Phase::Written, "commit:ok", Phase::Committed), (Phase::Committed, "publish:ok", Phase::Published), (Phase::Rendered, "refuse", Phase::Refused), (Phase::Published, "observed:changed", Phase::Rendered), (Phase::Refused, "observed:changed", Phase::Rendered), (Phase::Written, "observed:damaged", Phase::Rendered), (Phase::Committed, "observed:damaged", Phase::Rendered), (Phase::Published, "observed:damaged", Phase::Rendered), (Phase::Refused, "observed:damaged", Phase::Rendered)];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -365,8 +377,16 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 let pending = carry.sha.as_deref() == Some(sha.as_str());
                 let mirrored = sha == s.mirror_bytes_sha;
                 let carry = &if mirrored { carry.committing(&sha, s.seq, s.changed_after.clone()) } else { carry.clone() };
+                let sound = s.committed && s.manifest_agrees;
+                // The commit of an uncommitted mirror, or the push of a sound one, still in flight.
+                let mending = pending
+                    && match carry.phase {
+                        Phase::Written => s.manifest_agrees,
+                        Phase::Committed => sound,
+                        _ => false,
+                    };
                 // `pending` and still `Rendered`: no write reported, though the mirror may hold the render.
-                if !mirrored || (pending && carry.phase == Phase::Rendered) {
+                if !mirrored || (pending && carry.phase == Phase::Rendered) || !(sound || mending) {
                     let (next_seq, next_changed_after) = (s.seq, s.changed_after.clone());
                     return Ok((Carry { phase: Phase::Rendered, sha: Some(sha.clone()), refused: None, next_seq, next_changed_after, ..carry.clone() }, vec![act(WRITE, format!("export/{sha}"), sha, 30_000)]));
                 }
@@ -638,7 +658,7 @@ fn read_changed(lc: &LcClient, cursor: &Cursor, mut held: Mirrored) -> Result<Op
 /// The runner of [`OBSERVE`]: the mirror brought up to the store from the cursors in `input`
 /// (empty reads everything), the memories and the planes' watermarks over the socket, and what
 /// is mirrored now. The render is left in `held`.
-pub fn observe(lc: &LcClient, wiki: &str, held: &ExportRender, input: &str) -> Result<String, String> {
+pub fn observe(lc: &LcClient, proc: &dyn Proc, wiki: &str, held: &ExportRender, input: &str) -> Result<String, String> {
     if wiki.trim().is_empty() {
         return serde_json::to_string(&Snapshot { disabled: true, ..Snapshot::default() }).map_err(|e| e.to_string());
     }
@@ -657,6 +677,9 @@ pub fn observe(lc: &LcClient, wiki: &str, held: &ExportRender, input: &str) -> R
     let mirrored: Vec<&str> = text.lines().filter_map(mirrored_id).collect();
     let mirrored_count = mirrored.len();
     let mirror_bytes_sha = if mirror.is_empty() { String::new() } else { sha_hex(&mirror) };
+    let committed = !is_checkout(proc, wiki) || matches_head(proc, wiki);
+    let manifest = std::fs::read_to_string(std::path::Path::new(wiki).join(MANIFEST));
+    let manifest_agrees = manifest.ok().and_then(|m| manifest_beads(&m)) == Some(mirrored_count);
     let incremental = match cursor {
         None => Err("no-cursor"),
         Some(c) if !c.mirrors.is_empty() && !c.mirrors.contains(&mirror_bytes_sha) => Err("mirror-moved"),
@@ -683,12 +706,27 @@ pub fn observe(lc: &LcClient, wiki: &str, held: &ExportRender, input: &str) -> R
         Err(e) => format!("Planning watermarks: unreadable ({e})."),
     };
     let snap = probed(Dump { content, lifecycle, memories, mirrored_count }, mirror_bytes_sha, watermarks, held);
-    let snap = Snapshot { seq: Some(seq), changed_after: Some(changed_after), content_read, lifecycle_read, full_read, ..snap };
+    let snap = Snapshot { committed, manifest_agrees, seq: Some(seq), changed_after: Some(changed_after), content_read, lifecycle_read, full_read, ..snap };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// The bead count of the manifest's `Snapshot:` line.
+fn manifest_beads(manifest: &str) -> Option<usize> {
+    let line = manifest.lines().find(|l| l.starts_with("Snapshot:"))?;
+    line.split_once("— ")?.1.split_once(" beads")?.0.parse().ok()
 }
 
 fn mirror_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(|l| l.contains("\"id\":\"sp-"))
+}
+
+/// `path` replaced through a rename, so a reader sees the old file or the new one, whole.
+fn replace(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The runner of [`WRITE`]: the mirror replaced atomically with the render held for `sha`, and
@@ -702,9 +740,7 @@ pub fn write(lc: &LcClient, wiki: &str, held: &ExportRender, sha: &str, now_secs
     let out = root.join(REL);
     let dir = out.parent().unwrap_or(root);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let tmp = out.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, &render.text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+    replace(&out, &render.text)?;
     held.release(sha);
     let Render { beads, newest, .. } = &*render;
     let watermarks = match lc.call(&["plane-watermarks", "--manifest"]) {
@@ -718,21 +754,33 @@ pub fn write(lc: &LcClient, wiki: &str, held: &ExportRender, sha: &str, now_secs
         &stamp[..10],
         &stamp[11..16]
     );
-    std::fs::write(root.join(MANIFEST), manifest).map_err(|e| format!("{MANIFEST}: {e}"))?;
+    replace(&root.join(MANIFEST), &manifest)?;
     Ok(sha.to_string())
 }
 
-/// `git -C <wiki> <args>` through `proc`: `Ok` on exit 0, else git's own words.
+/// `git -C <wiki> <args>` through `proc`: its stdout on exit 0, else git's own words.
 fn git(proc: &dyn Proc, wiki: &str, args: &[&str], secs: u64) -> Result<String, String> {
     let mut argv = vec!["-C".to_string(), wiki.to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
     let o = proc.run(&ProcSpec { prog: "git".into(), args: argv, stdin: vec![], deadline: Duration::from_secs(secs) })?;
-    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
     if o.code == Some(0) {
-        Ok(text)
+        Ok(out.into_owned())
     } else {
-        Err(text.trim().to_string())
+        Err(format!("{out}{}", String::from_utf8_lossy(&o.stderr)).trim().to_string())
     }
+}
+
+fn is_checkout(proc: &dyn Proc, wiki: &str) -> bool {
+    git(proc, wiki, &["rev-parse", "--git-dir"], 10).is_ok()
+}
+
+/// Whether [`REL`] on disk is the blob HEAD holds. Neither read takes `index.lock`. An answer git
+/// does not give is a no.
+fn matches_head(proc: &dyn Proc, wiki: &str) -> bool {
+    // `./` resolves against the wiki, which need not be the checkout's root.
+    let head = git(proc, wiki, &["rev-parse", "--verify", &format!("HEAD:./{REL}")], 10);
+    head.and_then(|head| Ok(head.trim() == git(proc, wiki, &["hash-object", REL], 30)?.trim())).unwrap_or(false)
 }
 
 /// A git step retried only on `index.lock` contention, three tries `wait` apart.
@@ -748,15 +796,18 @@ fn git_step(proc: &dyn Proc, wiki: &str, args: &[&str], wait: Duration) -> Resul
 }
 
 /// The runner of [`COMMIT`]: the mirror and manifest staged and committed, when the wiki is a
-/// git checkout (otherwise nothing to do). Answers the sha.
+/// git checkout and the mirror differs from HEAD's (otherwise nothing to do). Answers the sha.
 pub fn commit(proc: &dyn Proc, wiki: &str, retry_wait: &str, sha: &str, now_secs: u64) -> Result<String, String> {
-    if git(proc, wiki, &["rev-parse", "--git-dir"], 10).is_err() {
+    if !is_checkout(proc, wiki) {
         return Ok(sha.to_string());
     }
     let wait = Duration::from_secs(retry_wait.trim().parse().map_err(|_| format!("SPIRA_EXPORT_GIT_RETRY_WAIT must be seconds, got {retry_wait:?}"))?);
     let text = std::fs::read_to_string(std::path::Path::new(wiki).join(REL)).map_err(|e| format!("{REL}: {e}"))?;
     if sha_hex(text.as_bytes()) != sha {
         return Err(format!("the mirror is no longer render {sha} — refusing to commit it"));
+    }
+    if matches_head(proc, wiki) {
+        return Ok(sha.to_string());
     }
     let date = &crate::tasks::c::sweep_archive::archive::fmt_ts(now_secs as i64)[..10];
     let msg = format!("chore: spira beads JSONL mirror {date} ({} beads)", mirror_lines(&text).count());
@@ -768,7 +819,7 @@ pub fn commit(proc: &dyn Proc, wiki: &str, retry_wait: &str, sha: &str, now_secs
 /// The runner of [`PUBLISH`]: pull-rebase and push the brain remote, two attempts; a failed
 /// pull aborts its rebase. Nothing to do without a checkout or a remote. Answers the sha.
 pub fn publish(proc: &dyn Proc, wiki: &str, sha: &str) -> Result<String, String> {
-    if git(proc, wiki, &["rev-parse", "--git-dir"], 10).is_err() || git(proc, wiki, &["remote"], 10).map(|r| r.trim().is_empty()).unwrap_or(true) {
+    if !is_checkout(proc, wiki) || git(proc, wiki, &["remote"], 10).map(|r| r.trim().is_empty()).unwrap_or(true) {
         return Ok(sha.to_string());
     }
     let mut last = String::new();
