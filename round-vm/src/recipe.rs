@@ -183,7 +183,6 @@ mod tests {
         assert_eq!(super::super::tree_channel(d), None);
     }
 
-    // covers: UC-test-infrastructure-44
     #[test_id(tkz63th)]
     #[test]
     fn the_workspace_toolchain_declares_clippy_and_keeps_its_channel_readable() {
