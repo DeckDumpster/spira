@@ -14,7 +14,9 @@ mod shell;
 #[cfg(test)]
 mod cli_tests;
 
-use finding::{Class, Finding};
+#[cfg(test)]
+use finding::Class;
+use finding::Finding;
 use rules::GATE_CLASSES;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
