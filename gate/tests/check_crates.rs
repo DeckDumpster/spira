@@ -104,7 +104,8 @@ impl Fence {
     }
 }
 
-const SELECTOR: &str = "echo from-suite-select";
+// Drains stdin as the real tool does: a reader that exits first SIGPIPEs the fence's `printf |` under pipefail.
+const SELECTOR: &str = "cat >/dev/null; echo from-suite-select";
 
 #[test_id(tj5edtb)]
 #[test]
