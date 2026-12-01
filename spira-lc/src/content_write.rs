@@ -5,6 +5,7 @@
 //! comment). A write whose preconditions bd would refuse, or that the port does not cover, is
 //! left to bd, which refuses it in its own words.
 
+use crate::content_sql::Failure;
 use crate::rows::escape;
 
 mod ids;
@@ -421,7 +422,7 @@ fn dep_remove_sql(db: &str, from: &str, to: &str, reach: &[String]) -> Vec<Strin
 /// The ids `seeds` reach: the seeds, their dependents, and those beads' parent-child
 /// descendants two levels down. One flat lookup per level, so each is an index seek on
 /// `depends_on_issue_id`; a level with nothing new issues no statement.
-fn reach_with(db: &str, seeds: &[&str], mut query: impl FnMut(&str) -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+fn reach_with<E>(db: &str, seeds: &[&str], mut query: impl FnMut(&str) -> Result<Vec<String>, E>) -> Result<Vec<String>, E> {
     let mut reached: Vec<String> = Vec::new();
     for s in seeds {
         if !reached.iter().any(|r| r == s) {
@@ -448,7 +449,7 @@ fn reach_with(db: &str, seeds: &[&str], mut query: impl FnMut(&str) -> Result<Ve
 }
 
 /// Resolves the beads `seeds` reach, on the writer's session, for `settle_blocked`.
-fn reach_of(w: &Writer, seeds: &[&str]) -> Result<Vec<String>, String> {
+fn reach_of(w: &Writer, seeds: &[&str]) -> Result<Vec<String>, Failure> {
     if seeds.is_empty() {
         return Ok(Vec::new());
     }
@@ -787,10 +788,10 @@ pub(crate) fn writer() -> Option<Result<&'static Writer, String>> {
 
 /// Applies `m` to the beads database in one transaction. `None` when no writer is configured,
 /// or when the port does not cover the write.
-pub fn run(m: &Mutation) -> Option<Result<String, String>> {
+pub fn run(m: &Mutation) -> Option<Result<String, Failure>> {
     let w = match writer()? {
         Ok(w) => w,
-        Err(e) => return Some(Err(e)),
+        Err(e) => return Some(Err(Failure::Store(e))),
     };
     match serve(w, m) {
         Ok(Some(out)) => {
@@ -802,8 +803,8 @@ pub fn run(m: &Mutation) -> Option<Result<String, String>> {
     }
 }
 
-fn rows(w: &Writer, sql: &str) -> Result<Vec<serde_json::Value>, String> {
-    w.conn.query(sql).map_err(|e| format!("{e:?}"))
+fn rows(w: &Writer, sql: &str) -> Result<Vec<serde_json::Value>, Failure> {
+    w.conn.query(sql).map_err(|e| Failure::Store(format!("{e:?}")))
 }
 
 fn cell(row: &serde_json::Value, key: &str) -> String {
@@ -814,7 +815,7 @@ fn cell(row: &serde_json::Value, key: &str) -> String {
     }
 }
 
-fn count(w: &Writer, sql: &str) -> Result<u64, String> {
+fn count(w: &Writer, sql: &str) -> Result<u64, Failure> {
     Ok(rows(w, sql)?.first().map(|r| cell(r, "n")).and_then(|n| n.parse().ok()).unwrap_or(0))
 }
 
@@ -827,7 +828,7 @@ fn schema_of(w: &Writer) -> &str {
 }
 
 /// Which of the tables the statements write only when present the store has.
-fn env_of(w: &Writer) -> Result<Env, String> {
+fn env_of(w: &Writer) -> Result<Env, Failure> {
     static ENV: std::sync::OnceLock<Env> = std::sync::OnceLock::new();
     if let Some(e) = ENV.get() {
         return Ok(*e);
@@ -837,7 +838,7 @@ fn env_of(w: &Writer) -> Result<Env, String> {
     Ok(*ENV.get_or_init(|| Env { leases: has("leases"), local_metadata: has("local_metadata") }))
 }
 
-fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, String> {
+fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, Failure> {
     if let Some(c) = m.create() {
         return create(w, c);
     }
@@ -850,14 +851,14 @@ fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, String> {
     let found = rows(w, &format!("SELECT id, status, issue_type, status = 'closed' AS closed, status = 'in_progress' AS claimed, COALESCE(assignee, '') AS assignee, description, COALESCE(notes, '') AS notes, is_blocked, ephemeral FROM {db}.issues WHERE id IN ({})", in_list(&named)))?;
     let row_of = |id: &str| found.iter().find(|r| cell(r, "id") == id);
     let Some(me) = row_of(m.bead()) else {
-        return Err(format!("no issue found matching {:?}", m.bead()));
+        return Err(Failure::Request(format!("no issue found matching {:?}", m.bead())));
     };
     if let Some(Op::DepAdd { on, .. }) = m.ops.first() {
         if row_of(on).is_none() {
-            return Err(format!(
+            return Err(Failure::Request(format!(
                 "{on} is not a known item, so {} cannot depend on it: check the id",
                 m.bead()
-            ));
+            )));
         }
     }
     if m.others().iter().any(|o| row_of(o).is_none()) {
@@ -874,18 +875,18 @@ fn serve(w: &Writer, m: &Mutation) -> Result<Option<String>, String> {
     }
     let env = env_of(w)?;
     let reach = reach_of(w, &m.seeds())?;
-    w.conn.transaction(|tx| apply(&verb_of(&m.argv), &m.script_in(db, &env, &reach), tx)).and_then(|r| r)?;
+    verbs::transact(&verb_of(&m.argv), w, &m.script_in(db, &env, &reach))?;
     Ok(Some(m.stdout()))
 }
 
 /// The mutation with the edits bd would drop as no-ops removed, or `None` when bd would refuse
 /// it: the claim fence on an assignee, close policy, a dependency cycle or hierarchy conflict,
 /// a second edge between two beads.
-fn preflight(w: &Writer, m: &Mutation, me: &serde_json::Value) -> Result<Option<Mutation>, String> {
+fn preflight(w: &Writer, m: &Mutation, me: &serde_json::Value) -> Result<Option<Mutation>, Failure> {
     let db = &w.db;
     let id = escape(m.bead());
     let (status, holder) = (cell(me, "status"), cell(me, "assignee"));
-    let edge = |from: &str, to: &str| -> Result<Option<String>, String> { Ok(rows(w, &format!("SELECT type FROM {db}.dependencies WHERE issue_id = '{}' AND {TARGET} = '{}'", escape(from), escape(to)))?.first().map(|r| cell(r, "type"))) };
+    let edge = |from: &str, to: &str| -> Result<Option<String>, Failure> { Ok(rows(w, &format!("SELECT type FROM {db}.dependencies WHERE issue_id = '{}' AND {TARGET} = '{}'", escape(from), escape(to)))?.first().map(|r| cell(r, "type"))) };
     let mut kept = Vec::new();
     for op in &m.ops {
         match op {
@@ -911,7 +912,7 @@ fn preflight(w: &Writer, m: &Mutation, me: &serde_json::Value) -> Result<Option<
             Op::DepAdd { on, kind } => {
                 let me_id = m.bead();
                 if on == me_id {
-                    return Err(format!("{me_id} cannot depend on itself: a self edge is no dependency; name another item"));
+                    return Err(Failure::Request(format!("{me_id} cannot depend on itself: a self edge is no dependency; name another item")));
                 }
                 if let Some(t) = edge(me_id, on)?.filter(|t| t != kind) {
                     let way = if t == "parent-child" && kind == "blocks" {
@@ -919,18 +920,18 @@ fn preflight(w: &Writer, m: &Mutation, me: &serde_json::Value) -> Result<Option<
                     } else {
                         format!("`dep remove {me_id} {on}` first, then add the {kind} edge")
                     };
-                    return Err(format!("{me_id} already has a {t} edge onto {on}, and a pair holds one edge: {way}"));
+                    return Err(Failure::Request(format!("{me_id} already has a {t} edge onto {on}, and a pair holds one edge: {way}")));
                 }
                 if kind == "blocks" {
                     if hierarchy(w, me_id, on)? || is_descendant(me_id, on) {
-                        return Err(format!("{on} is an ancestor of {me_id} but not its direct parent: depend on the direct parent, or on an item outside {on}'s tree"));
+                        return Err(Failure::Request(format!("{on} is an ancestor of {me_id} but not its direct parent: depend on the direct parent, or on an item outside {on}'s tree")));
                     }
                     if hierarchy(w, on, me_id)? || is_descendant(on, me_id) {
-                        return Err(format!("{on} is a descendant of {me_id}: a parent waits on its children through them, not by an edge; depend on an item outside {me_id}'s tree"));
+                        return Err(Failure::Request(format!("{on} is a descendant of {me_id}: a parent waits on its children through them, not by an edge; depend on an item outside {me_id}'s tree")));
                     }
                 }
                 if BLOCKING.contains(&kind.as_str()) && cycle(w, me_id, on)? {
-                    return Err(format!("{me_id} -> {on} would close a dependency cycle ({on} already depends on {me_id}, directly or through its own edges): remove the edge that closes it, or depend on another item"));
+                    return Err(Failure::Request(format!("{me_id} -> {on} would close a dependency cycle ({on} already depends on {me_id}, directly or through its own edges): remove the edge that closes it, or depend on another item")));
                 }
             }
             Op::DepRelate { other } => {
@@ -958,7 +959,7 @@ fn is_descendant(child: &str, parent: &str) -> bool {
 }
 
 /// Whether `from` depending on `to` would close a loop through the blocking and parent-child edges.
-fn cycle(w: &Writer, from: &str, to: &str) -> Result<bool, String> {
+fn cycle(w: &Writer, from: &str, to: &str) -> Result<bool, Failure> {
     let db = &w.db;
     Ok(count(
         w,
@@ -967,7 +968,7 @@ fn cycle(w: &Writer, from: &str, to: &str) -> Result<bool, String> {
 }
 
 /// Whether `candidate` is an ancestor of `node` along parent-child edges.
-fn hierarchy(w: &Writer, node: &str, candidate: &str) -> Result<bool, String> {
+fn hierarchy(w: &Writer, node: &str, candidate: &str) -> Result<bool, Failure> {
     let db = &w.db;
     Ok(count(
         w,
@@ -999,20 +1000,21 @@ const ID_ATTEMPTS: usize = 6;
 /// A create: the id from the store's own rules, the row, its events, labels, edges and counters,
 /// as one transaction. The id is read for and then inserted, so a create that lost the id to
 /// another writer reads again.
-fn create(w: &Writer, c: &Create) -> Result<Option<String>, String> {
+fn create(w: &Writer, c: &Create) -> Result<Option<String>, Failure> {
     let db = &w.db;
     let config = rows(w, &format!("SELECT `key` AS k, value AS v FROM {db}.config WHERE `key` IN ('issue_prefix', 'issue_id_mode', 'max_collision_prob', 'min_hash_length', 'max_hash_length', 'types.custom', 'allowed_prefixes')"))?;
     let conf = |k: &str| config.iter().find(|r| cell(r, "k") == k).map(|r| cell(r, "v")).filter(|v| !v.is_empty());
     let Some(prefix) = conf("issue_prefix") else {
-        return Ok(None);
+        return Err(Failure::Store("no bead id can be allocated: the store has no issue_prefix".into()));
     };
     if conf("issue_id_mode").as_deref() == Some("counter") {
-        return Ok(None);
+        return Err(Failure::Store("no bead id can be allocated: the store counts its ids, which the SQL writer does not serve".into()));
     }
-    if !TYPES.contains(&c.issue_type.as_str()) {
-        let table = rows(w, &format!("SELECT name FROM {db}.custom_types")).unwrap_or_default().iter().map(|r| cell(r, "name")).collect::<Vec<_>>();
-        let listed = conf("types.custom").unwrap_or_default();
-        if !table.contains(&c.issue_type) && !listed.split(',').any(|t| t.trim() == c.issue_type) {
+    let listed = conf("types.custom").unwrap_or_default();
+    if !TYPES.contains(&c.issue_type.as_str()) && !listed.split(',').any(|t| t.trim() == c.issue_type) {
+        // A table that cannot be read settles nothing: the type is not refused on it.
+        let table = rows(w, &format!("SELECT name FROM {db}.custom_types"))?;
+        if !table.iter().any(|r| cell(r, "name") == c.issue_type) {
             return Ok(None);
         }
     }
@@ -1054,18 +1056,18 @@ fn create(w: &Writer, c: &Create) -> Result<Option<String>, String> {
         let blocking = c.parent.is_some() || c.deps.iter().any(|(k, _)| BLOCKING.contains(&k.as_str()));
         let reach = if blocking { reach_of(w, &[&id])? } else { Vec::new() };
         let script = create_script(db, &env, c, &id, &labels, child.as_ref(), &reach);
-        match w.conn.transaction(|tx| apply("create", &script, tx)).and_then(|r| r) {
+        match verbs::transact("create", w, &script) {
             Ok(()) => return Ok(Some(c.stdout(&id, &labels, made.as_secs()))),
-            Err(e) if c.id.is_none() && (e.to_lowercase().contains("duplicate") || e.contains("conflicted with another writer")) => continue,
+            Err(e) if c.id.is_none() && (e.text().to_lowercase().contains("duplicate") || e.text().contains("conflicted with another writer")) => continue,
             Err(e) => return Err(e),
         }
     }
-    Err("could not allocate an unused bead id".into())
+    Err(Failure::Store("could not allocate an unused bead id".into()))
 }
 
 /// bd's id for a new bead: the first of ten nonces, from the length the store's size calls for
 /// up to eight, whose candidate no bead holds.
-fn hash_id(w: &Writer, prefix: &str, c: &Create, nanos: i128, conf: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+fn hash_id(w: &Writer, prefix: &str, c: &Create, nanos: i128, conf: &dyn Fn(&str) -> Option<String>) -> Result<String, Failure> {
     let db = &w.db;
     let p = escape(prefix);
     let beads = count(w, &format!("SELECT COUNT(*) AS n FROM {db}.issues WHERE id LIKE CONCAT('{p}', '-%') AND INSTR(SUBSTRING(id, LENGTH('{p}') + 2), '.') = 0"))?;
@@ -1080,11 +1082,11 @@ fn hash_id(w: &Writer, prefix: &str, c: &Create, nanos: i128, conf: &dyn Fn(&str
             return Ok(free.clone());
         }
     }
-    Err(format!("failed to generate unique ID after trying lengths {}-8 with 10 nonces each", base))
+    Err(Failure::Store(format!("failed to generate unique ID after trying lengths {}-8 with 10 nonces each", base)))
 }
 
 /// bd's `GetNextChildID`: one past the higher of the parent's counter and its highest child.
-fn next_child(w: &Writer, parent: &str) -> Result<u64, String> {
+fn next_child(w: &Writer, parent: &str) -> Result<u64, Failure> {
     let db = &w.db;
     let p = escape(parent);
     let mut last = count(w, &format!("SELECT last_child AS n FROM {db}.child_counters WHERE parent_id = '{p}'"))?;
@@ -1767,6 +1769,19 @@ mod tests {
         let s = script(&["note", "sp-a", "--stdin"], Some("x'; DROP TABLE issues; --"));
         assert!(s[3].contains(r"'x\'; DROP TABLE issues; --'"), "{}", s[3]);
         assert!(!s[3].contains("x'; DROP"));
+    }
+
+    #[test_id(t2cevzq)]
+    #[test]
+    fn a_self_edge_is_typed_a_refused_request_before_the_store_is_asked() {
+        let dir = testkit::TempDir::new("content-write-self-edge");
+        let secret = dir.join("writer.pw");
+        std::fs::write(&secret, "x").unwrap();
+        let conn = crate::db::Conn::writer("127.0.0.1", 1, "u", &secret.display().to_string(), "d").unwrap();
+        let w = Writer { conn, db: "`d`".into() };
+        let m = Mutation::of(&v(&["dep", "add", "sp-a", "sp-a"]), None).unwrap();
+        let refused = preflight(&w, &m, &serde_json::json!({})).unwrap_err();
+        assert!(matches!(&refused, Failure::Request(t) if t.contains("cannot depend on itself")), "{refused:?}");
     }
 
     #[test_id(tv5rirn)]

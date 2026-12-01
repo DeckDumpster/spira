@@ -82,7 +82,7 @@ fn a_content_write_builds_the_writer_again_once_its_password_file_exists() {
 
     let reading = format!("reading {pw}");
     assert!(
-        first.code != 0 && first.err.contains(&reading),
+        first.code == spira_store::lc_call::CANNOT_TELL && first.err.contains(&reading),
         "first write: code {} out {:?} err {:?}",
         first.code,
         first.out,

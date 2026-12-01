@@ -4,6 +4,7 @@
 //! Writes are SQL too (`content_write`), taking bd's own argv; none forks. State is never served here: the machine's own verbs answer that. Anything outside the allowlist is refused.
 
 use crate::callers::Answer;
+use crate::content_sql::Failure;
 
 const REFUSED: i32 = 3;
 const CANNOT_TELL: i32 = 2;
@@ -148,7 +149,7 @@ pub fn refuse_whole_history(args: &[String], caller: &str) -> Option<Answer> {
 }
 
 /// A content write: bd's argv, and its stdin when the sub-verb takes the request body.
-pub type Write<'a> = &'a dyn Fn(&[String], Option<&str>) -> Result<String, String>;
+pub type Write<'a> = &'a dyn Fn(&[String], Option<&str>) -> Result<String, Failure>;
 
 /// Whether the client sends its stdin as the request body for `args` (after `content`).
 pub fn takes_body(args: &[String]) -> bool {
@@ -185,7 +186,8 @@ pub struct Forced {
 /// create-time fences, the ask-label write fence, the state-verb fence, the czar fence, the
 /// claimed-description check. The lifecycle row comes from the machine `m`; `body` is the
 /// request body a create judges as its description. A refusal is the guard's: exit 1 and its
-/// text.
+/// text. An input the guards cannot read (the ask label, the incident label, the filing
+/// policy) is no refusal: exit 2.
 /// `Ok` carries the lines to log (an overridden state write).
 pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &mut dyn crate::callers::Machine) -> Result<String, Answer> {
     let rows = std::cell::RefCell::new(m);
@@ -221,7 +223,7 @@ pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &
     if !filed_with_contract(args) {
         return Ok(log);
     }
-    let policy = (g.policy)().map_err(|e| Answer { code: bead::guard::REFUSED, stderr: format!("spira-lc content: the filing policy cannot be read: {}\n", e.trim_end()), ..Default::default() })?;
+    let policy = (g.policy)().map_err(|e| Answer { code: CANNOT_TELL, stderr: format!("spira-lc content: the filing policy cannot be read: {}\n", e.trim_end()), ..Default::default() })?;
     let shown = if bead::bdq::is_create(args) {
         bead::filing::create(args, body, &policy, &vars)
     } else if args.first().map(String::as_str) == Some("label") {
@@ -247,7 +249,7 @@ fn blocks_edge(args: &[String], g: &Guards) -> Result<(), Answer> {
         return Ok(());
     }
     let refuse = |text: String| Answer { code: bead::guard::REFUSED, stderr: format!("{text}\n"), ..Default::default() };
-    let incident = (g.incident_label)().map_err(|e| refuse(format!("spira-lc content: the incident label cannot be read: {}", e.trim_end())))?;
+    let incident = (g.incident_label)().map_err(|e| Answer { code: CANNOT_TELL, stderr: format!("spira-lc content: the incident label cannot be read: {}\n", e.trim_end()), ..Default::default() })?;
     let Some(target) = (g.target_of)(dep) else { return Ok(()) };
     if target.issue_type == "epic" {
         return Err(refuse(bead::epic_blocks_refusal(id, dep)));
@@ -397,6 +399,7 @@ pub type After<'a> = &'a mut dyn FnMut(&[String], &str) -> String;
 /// One content call. A read goes to `read`. A write reads its request body when the sub-verb
 /// takes one (refused, before bd runs, when none was sent), passes `guard` (the write
 /// guards), goes to `write`, and once bd has applied it, owes the lifecycle machine `after`.
+/// A write that fails answers 1 for a refused request and 2 for a store fault.
 pub fn run(
     args: &[String],
     stdin: &mut dyn FnMut() -> Result<String, String>,
@@ -435,7 +438,17 @@ pub fn run(
         Ok(out) => after(&args, out),
         Err(_) => String::new(),
     };
-    let mut ans = answer_of(res, format!("{log}{report}"));
+    let stderr = format!("{log}{report}");
+    let mut ans = match res {
+        Ok(out) => answer_of(Ok(out), stderr),
+        Err(f) => {
+            let code = match f {
+                Failure::Request(_) => bead::guard::REFUSED,
+                Failure::Store(_) => CANNOT_TELL,
+            };
+            Answer { code, ..answer_of(Err(f.text().to_string()), stderr) }
+        }
+    };
     if ans.code == 0 && report.contains(NOT_MIRRORED) {
         ans.code = CANNOT_TELL;
     }
@@ -1105,7 +1118,7 @@ mod tests {
         let shown = |_: &str| bead::parse_show_row(&target.to_string());
         let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &shown, incident_label: &incident, now: NOW, forced: Default::default() };
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(None));
-        let ran = |_: &[String], _: Option<&str>| -> Result<String, String> {
+        let ran = |_: &[String], _: Option<&str>| -> Result<String, Failure> {
             bd_ran.set(true);
             Ok(String::new())
         };
@@ -1145,7 +1158,7 @@ mod tests {
         };
         let mut gd = |a: &mut Vec<String>, b: &mut Option<String>| guard(a, b, &g, &mut Rows(None));
         let ran_args = std::cell::RefCell::new(Vec::new());
-        let ran = |a: &[String], _: Option<&str>| -> Result<String, String> {
+        let ran = |a: &[String], _: Option<&str>| -> Result<String, Failure> {
             ran_args.borrow_mut().push(a.to_vec());
             Ok(String::new())
         };
@@ -1286,7 +1299,7 @@ mod tests {
         let ask = || Ok::<_, String>(ASK.to_string());
         let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
         let wrote = std::cell::RefCell::new(Vec::<String>::new());
-        let write = |a: &[String], body: Option<&str>| -> Result<String, String> {
+        let write = |a: &[String], body: Option<&str>| -> Result<String, Failure> {
             wrote.borrow_mut().push(format!("{} <<{}", a.join(" "), body.unwrap_or("")));
             Ok(String::new())
         };
@@ -1343,7 +1356,7 @@ mod tests {
     #[test_id(tz0xzkq)]
     #[test]
     fn a_guard_refusal_is_the_answer_and_bd_never_runs() {
-        let never_w = |_: &[String], _: Option<&str>| -> Result<String, String> { panic!("bd must not run") };
+        let never_w = |_: &[String], _: Option<&str>| -> Result<String, Failure> { panic!("bd must not run") };
         let never = |_: &[String]| -> Result<String, crate::composed::ReadError> { panic!("bd must not run") };
         let env = caller(&[("SPIRA_RUNE", "czar"), ("SPIRA_CZAR_CLASS", "deadlock")]);
         let ask = || Ok::<_, String>(ASK.to_string());
@@ -1394,7 +1407,7 @@ mod tests {
         let ask = || Ok::<_, String>(ASK.to_string());
         let g = Guards { caller: &caller(&[]), ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident, now: NOW, forced: Default::default() };
         let ran: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
-        let write = |a: &[String], _: Option<&str>| -> Result<String, String> {
+        let write = |a: &[String], _: Option<&str>| -> Result<String, Failure> {
             ran.borrow_mut().push(a.to_vec());
             Ok(String::new())
         };
@@ -1474,23 +1487,57 @@ mod tests {
     #[test_id(t1jb2wl)]
     #[test]
     fn a_lifecycle_write_that_fails_after_bd_applied_is_reported_with_bds_answer() {
-        let w = |_: &[String], _: Option<&str>| Ok::<_, String>("sp-new\n".to_string());
+        let w = |_: &[String], _: Option<&str>| Ok::<_, Failure>("sp-new\n".to_string());
         let mut admit = |_: &mut Vec<String>, _: &mut Option<String>| Ok(String::new());
         let mut failed = |_: &[String], out: &str| format!("LIFECYCLE: {} has no row\n", out.trim());
         let mut body = || Err::<String, String>("none".into());
         let ans = run(&v(&["create", "T", "--silent"]), &mut body, &mut admit, &mut failed, &|_| panic!(), &w);
         assert_eq!((ans.code, ans.stdout.as_str(), ans.stderr.as_str()), (0, "sp-new\n", "LIFECYCLE: sp-new has no row\n"), "bd's write stands; the failure is on stderr");
-        let bad = |_: &[String], _: Option<&str>| Err::<String, String>("bd: down".into());
+        let bad = |_: &[String], _: Option<&str>| Err::<String, Failure>(Failure::Store("bd: down".into()));
         let mut never_after = |_: &[String], _: &str| -> String { panic!("bd did not apply it") };
         let ans = run(&v(&["create", "T", "--silent"]), &mut body, &mut admit, &mut never_after, &|_| panic!(), &bad);
-        assert_eq!((ans.code, ans.stderr.as_str()), (1, "bd: down\n"));
+        assert_eq!((ans.code, ans.stderr.as_str()), (CANNOT_TELL, "bd: down\n"));
+    }
+
+    #[test_id(tth9gpv)]
+    #[test]
+    fn a_guard_input_that_cannot_be_read_is_cannot_tell_and_not_a_refusal() {
+        let edge = verdict_with_unread_input(&["dep", "add", "sp-a", "sp-b", "--type", "blocks"], false, true);
+        assert_eq!((edge.code, edge.stderr.as_str()), (CANNOT_TELL, "spira-lc content: the incident label cannot be read: unset\n"));
+    }
+
+    #[test_id(tzozvp2)]
+    #[test]
+    fn an_unreadable_ask_label_is_cannot_tell_and_not_a_refusal() {
+        let label = verdict_with_unread_input(&["label", "add", "sp-a", "x"], true, false);
+        assert_eq!((label.code, label.stderr.as_str()), (CANNOT_TELL, "spira-lc content: unset\n"));
+    }
+
+    fn verdict_with_unread_input(args: &[&str], ask_down: bool, incident_down: bool) -> Answer {
+        let env = caller(&[]);
+        let down = || Err::<String, String>("unset".into());
+        let ask = || if ask_down { down() } else { Ok(ASK.to_string()) };
+        let incident_label = || if incident_down { down() } else { incident() };
+        let g = Guards { caller: &env, ask_label: &ask, registry: &registry, policy: &no_policy, repo_of: &|_| None, target_of: &|_| None, incident_label: &incident_label, now: NOW, forced: Default::default() };
+        guard(&mut v(args), &mut None, &g, &mut Rows(None)).unwrap_err()
+    }
+
+    #[test_id(tqzghof)]
+    #[test]
+    fn a_write_the_store_refuses_as_a_request_answers_the_refusal_code() {
+        let refused = |_: &[String], _: Option<&str>| Err::<String, Failure>(Failure::Request("sp-a cannot depend on itself".into()));
+        let mut admit = |_: &mut Vec<String>, _: &mut Option<String>| Ok(String::new());
+        let mut never_after = |_: &[String], _: &str| -> String { panic!("nothing was written") };
+        let mut body = || Err::<String, String>("none".into());
+        let ans = run(&v(&["dep", "add", "sp-a", "sp-a"]), &mut body, &mut admit, &mut never_after, &|_| panic!(), &refused);
+        assert_eq!((ans.code, ans.stderr.as_str(), ans.rejudge), (bead::guard::REFUSED, "sp-a cannot depend on itself\n", false));
     }
 
     #[test_id(t6zwirf)]
     #[test]
     fn run_refuses_before_calling_bd() {
         let never = |_: &[String]| -> Result<String, crate::composed::ReadError> { panic!("bd must not run") };
-        let never_w = |_: &[String], _: Option<&str>| -> Result<String, String> { panic!("bd must not run") };
+        let never_w = |_: &[String], _: Option<&str>| -> Result<String, Failure> { panic!("bd must not run") };
         let mut no_stdin = || Err::<String, String>("nothing was sent".into());
         let mut admit = |_: &mut Vec<String>, _: &mut Option<String>| Ok(String::new());
         let mut no_after = |_: &[String], _: &str| String::new();

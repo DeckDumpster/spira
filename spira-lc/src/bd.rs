@@ -27,7 +27,7 @@ pub(crate) fn record_call(args: &[&str], started: std::time::Instant, ok: bool) 
 }
 
 /// Every planning write this process makes moves the planning watermark once it has landed.
-pub(crate) fn stamped<S: AsRef<str>>(args: &[S], res: Result<String, String>) -> Result<String, String> {
+pub(crate) fn stamped<S: AsRef<str>, E>(args: &[S], res: Result<String, E>) -> Result<String, E> {
     if let (Ok(stdout), true) = (&res, spira_store::planning::is_planning_write(args)) {
         if let Some((bead, blocked_by)) = spira_store::planning::claim_input_change(args) {
             mark_rejudge(&bead, &blocked_by);
@@ -92,19 +92,23 @@ fn sync_claim_inputs(ids: &[String]) {
 
 fn run_write(args: &[&str]) -> Result<String, String> {
     let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    stamped(args, sql_only(&owned, None))
+    stamped(args, sql_only(&owned, None)).map_err(text_of_failure)
 }
 
 /// The one way a content write is made: the SQL writer. A store with no writer provisioned
 /// refuses the write by the key that provisions it; lc-serve has no bd to fall back on.
-fn sql_only(args: &[String], stdin: Option<&str>) -> Result<String, String> {
+fn sql_only(args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
     if let Some(res) = sql_write(args, stdin) {
         return res;
     }
-    if !crate::content_write::configured()? {
-        return Err(no_writer(args.first().map(String::as_str).unwrap_or("")));
+    if !crate::content_write::configured().map_err(Failure::Store)? {
+        return Err(Failure::Store(no_writer(args.first().map(String::as_str).unwrap_or(""))));
     }
-    Err(format!("`bd {}` is not a write the SQL writer serves", args.join(" ")))
+    Err(Failure::Request(format!("`bd {}` is not a write the SQL writer serves", args.join(" "))))
+}
+
+fn text_of_failure(f: Failure) -> String {
+    f.text().to_string()
 }
 
 /// The refusal of a write to a store with no writer provisioned.
@@ -114,7 +118,7 @@ pub(crate) fn no_writer(verb: &str) -> String {
 
 /// The write as one SQL transaction, when it is a verb the SQL writer serves and a writer is
 /// provisioned; `None` otherwise.
-fn sql_write(args: &[String], stdin: Option<&str>) -> Option<Result<String, String>> {
+fn sql_write(args: &[String], stdin: Option<&str>) -> Option<Result<String, Failure>> {
     let m = crate::content_write::Mutation::of(args, stdin)?;
     let started = std::time::Instant::now();
     let res = crate::content_write::run(&m)?;
@@ -126,7 +130,7 @@ fn sql_write(args: &[String], stdin: Option<&str>) -> Option<Result<String, Stri
 /// A write that is not a planning write: the watermark's own copy in bd's kv.
 pub fn write_unstamped(args: &[&str]) -> Result<String, String> {
     let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    sql_only(&owned, None)
+    sql_only(&owned, None).map_err(text_of_failure)
 }
 
 pub fn write(args: &[&str]) -> Result<String, String> {
@@ -135,7 +139,7 @@ pub fn write(args: &[&str]) -> Result<String, String> {
 
 /// A write with the request body (`note --stdin`, `create --body-file -`), stamped like every
 /// planning write.
-pub fn write_stdin(args: &[String], stdin: Option<&str>) -> Result<String, String> {
+pub fn write_stdin(args: &[String], stdin: Option<&str>) -> Result<String, Failure> {
     stamped(args, sql_only(args, stdin))
 }
 
@@ -497,7 +501,7 @@ fn ask_via((mail_sh, secs): (&str, &str), argv: &[String], body: &str) -> Result
 
 /// A content write in bd's argv with `stdin` piped in when given: the lane verbs' one door.
 pub fn run_stdin(args: &[String], stdin: Option<&str>) -> Result<String, String> {
-    stamped(args, sql_only(args, stdin))
+    write_stdin(args, stdin).map_err(text_of_failure)
 }
 
 /// A harness tool by bare name on the launcher's PATH (sp-gypjk), run under `timeout` with

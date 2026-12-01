@@ -96,13 +96,13 @@ fn a_label_added_through_the_content_door_is_on_the_record_in_the_same_request()
         fn write(&self, _: &[&str]) -> Result<String, String> {
             Ok(String::new())
         }
-        fn write_stdin(&self, args: &[String], _: Option<&str>) -> Result<String, String> {
+        fn write_stdin(&self, args: &[String], _: Option<&str>) -> Result<String, crate::content_sql::Failure> {
             if let ["label", "add", id, label] = args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 self.0.plan.borrow_mut().get_mut(*id).unwrap().labels.push(label.to_string());
             }
             Ok(String::new())
         }
-        fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, String> {
+        fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
             self.write_stdin(&m.argv, None)
         }
         fn delete(&self, _: &[String]) -> Result<(), String> {

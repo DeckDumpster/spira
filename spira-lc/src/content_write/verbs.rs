@@ -3,8 +3,8 @@
 
 use super::*;
 
-fn transact(what: &str, w: &Writer, script: &[String]) -> Result<(), String> {
-    w.conn.transaction(|tx| apply(what, script, tx)).and_then(|r| r)
+pub(super) fn transact(what: &str, w: &Writer, script: &[String]) -> Result<(), Failure> {
+    w.conn.transaction(|tx| apply(what, script, tx)).and_then(|r| r).map_err(Failure::Store)
 }
 
 fn begin(mut body: Vec<String>) -> Vec<String> {
@@ -13,7 +13,7 @@ fn begin(mut body: Vec<String>) -> Vec<String> {
     body
 }
 
-pub(super) fn standalone(w: &Writer, m: &Mutation) -> Result<Option<String>, String> {
+pub(super) fn standalone(w: &Writer, m: &Mutation) -> Result<Option<String>, Failure> {
     match m.ops.first() {
         Some(Op::RecomputeBlocked) => recompute_blocked(w).map(Some),
         Some(Op::GateCheck { kind }) => gate_check(w, kind),
@@ -33,7 +33,7 @@ fn config_delete(db: &str, key: &str) -> String {
     format!("DELETE FROM {db}.config WHERE `key` = '{}'", escape(key))
 }
 
-fn config_get(w: &Writer, key: &str) -> Result<Option<String>, String> {
+fn config_get(w: &Writer, key: &str) -> Result<Option<String>, Failure> {
     Ok(rows(w, &format!("SELECT value AS v FROM {}.config WHERE `key` = '{}'", w.db, escape(key)))?.first().map(|r| cell(r, "v")))
 }
 
@@ -43,7 +43,7 @@ fn kv_key_allowed(key: &str) -> bool {
     !key.trim().is_empty() && !RESERVED.iter().any(|p| key.starts_with(p)) && !key.starts_with("import.")
 }
 
-fn kv_set(w: &Writer, key: &str, value: &str) -> Result<Option<String>, String> {
+fn kv_set(w: &Writer, key: &str, value: &str) -> Result<Option<String>, Failure> {
     if !kv_key_allowed(key) {
         return Ok(None);
     }
@@ -51,7 +51,7 @@ fn kv_set(w: &Writer, key: &str, value: &str) -> Result<Option<String>, String> 
     Ok(Some(format!("Set {key} = {value}\n")))
 }
 
-fn kv_clear(w: &Writer, key: &str) -> Result<Option<String>, String> {
+fn kv_clear(w: &Writer, key: &str) -> Result<Option<String>, Failure> {
     if !kv_key_allowed(key) {
         return Ok(None);
     }
@@ -76,7 +76,7 @@ fn memory_key(key: &str) -> String {
     format!("kv.memory.{key}")
 }
 
-fn remember(w: &Writer, key: &str, text: &str) -> Result<Option<String>, String> {
+fn remember(w: &Writer, key: &str, text: &str) -> Result<Option<String>, Failure> {
     if key.trim().is_empty() || text.trim().is_empty() {
         return Ok(None);
     }
@@ -85,7 +85,7 @@ fn remember(w: &Writer, key: &str, text: &str) -> Result<Option<String>, String>
     Ok(Some(format!("{} [{key}]: {}\n", if held { "Updated" } else { "Remembered" }, memory_line(text))))
 }
 
-fn forget(w: &Writer, key: &str) -> Result<Option<String>, String> {
+fn forget(w: &Writer, key: &str) -> Result<Option<String>, Failure> {
     let Some(held) = config_get(w, &memory_key(key))?.filter(|v| !v.is_empty() && !key.trim().is_empty()) else {
         return Ok(None);
     };
@@ -95,11 +95,11 @@ fn forget(w: &Writer, key: &str) -> Result<Option<String>, String> {
 
 const RECOMPUTE_PASSES: usize = 8;
 
-fn blocked_flags(w: &Writer) -> Result<Vec<(String, String)>, String> {
+fn blocked_flags(w: &Writer) -> Result<Vec<(String, String)>, Failure> {
     Ok(rows(w, &format!("SELECT id, is_blocked FROM {}.issues ORDER BY id", w.db))?.iter().map(|r| (cell(r, "id"), cell(r, "is_blocked"))).collect())
 }
 
-fn recompute_blocked(w: &Writer) -> Result<String, String> {
+fn recompute_blocked(w: &Writer) -> Result<String, Failure> {
     let before = blocked_flags(w)?;
     transact("recompute-blocked", w, &begin(blocked_passes(&w.db, None, RECOMPUTE_PASSES)))?;
     let changed = blocked_flags(w)?.iter().zip(&before).filter(|(a, b)| a != b).count();
@@ -132,7 +132,7 @@ fn round_seconds(ns: i128) -> i128 {
 /// `gate check` as bd runs it over the gates that need no program to judge: timer gates and bead
 /// gates on a bead of this store. A gate that asks GitHub, or that bd would report an error for,
 /// leaves the whole check to bd.
-fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, String> {
+fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, Failure> {
     let db = &w.db;
     let open = rows(w, &format!("SELECT id, await_type, await_id, timeout_ns, TIMESTAMPDIFF(MICROSECOND, created_at, UTC_TIMESTAMP(6)) AS age_us FROM {db}.issues WHERE issue_type = 'gate' AND status <> 'closed' ORDER BY created_at LIMIT 101"))?;
     if open.len() > 100 {
@@ -201,7 +201,7 @@ fn gate_check(w: &Writer, kind: &str) -> Result<Option<String>, String> {
 
 /// `set-state`: a closed event bead under the bead, then the dimension's label swapped, as one
 /// transaction.
-pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) -> Result<Option<String>, String> {
+pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) -> Result<Option<String>, Failure> {
     let db = &w.db;
     let prefix = format!("{dimension}:");
     let labels = rows(w, &format!("SELECT label FROM {db}.labels WHERE issue_id = '{}' ORDER BY label", escape(bead)))?;
@@ -245,11 +245,11 @@ pub(super) fn set_state(w: &Writer, bead: &str, dimension: &str, value: &str) ->
                 let previous = old.as_ref().map(|was| format!("  Previous: {was}\n")).unwrap_or_default();
                 return Ok(Some(format!("✓ Set {dimension} = {value} on {bead}\n{previous}  Event: {event_id}\n")));
             }
-            Err(e) if e.to_lowercase().contains("duplicate") || e.contains("conflicted with another writer") => continue,
+            Err(e) if e.text().to_lowercase().contains("duplicate") || e.text().contains("conflicted with another writer") => continue,
             Err(e) => return Err(e),
         }
     }
-    Err("could not allocate an unused event id".into())
+    Err(Failure::Store("could not allocate an unused event id".into()))
 }
 
 /// The statements that delete `ids` and what hangs on them, then settle the beads that depended
@@ -275,7 +275,7 @@ pub fn delete(ids: &[String]) -> Option<Result<(), String>> {
         Err(e) => return Some(Err(e)),
     };
     let named: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let run = || -> Result<(), String> {
+    let run = || -> Result<(), Failure> {
         let db = &w.db;
         let env = env_of(w)?;
         let dependents: Vec<String> = rows(w, &format!("SELECT DISTINCT issue_id FROM {db}.dependencies WHERE depends_on_issue_id IN ({}) AND issue_id NOT IN ({})", in_list(&named), in_list(&named)))?.iter().map(|r| cell(r, "issue_id")).collect();
@@ -285,7 +285,7 @@ pub fn delete(ids: &[String]) -> Option<Result<(), String>> {
         COMMITTER.owe();
         Ok(())
     };
-    Some(if named.is_empty() { Ok(()) } else { run() })
+    Some(if named.is_empty() { Ok(()) } else { run().map_err(|f| f.text().to_string()) })
 }
 
 #[cfg(test)]

@@ -390,7 +390,7 @@ fn a_content_write_against_a_store_with_no_writer_key_is_refused_by_the_key_and_
     lc.serve();
     for args in [vec!["content", "note", id.as_str(), "refused note"], vec!["content", "label", "add", id.as_str(), "writes:refused"]] {
         let (rc, out, children) = lc.refused_of("content", &args, None);
-        assert_ne!(rc, 0, "{args:?} was accepted: {out}");
+        assert_eq!(rc, 2, "{args:?} was not answered as a store fault: {out}");
         assert!(out.contains("spira.beads_sql_writer_password_file"), "{args:?} did not name the key: {out}");
         assert_eq!(children, 0, "{args:?} started a process");
     }
@@ -458,6 +458,17 @@ fn a_create_gets_its_id_from_the_server_in_the_one_transaction_and_starts_no_pro
     assert_ne!(lc.run(&["show", &seed], None).0, 0, "a bead made outside the door has no lifecycle row");
     let (rc, row) = lc.run(&["show", &id], None);
     assert!(rc == 0 && row.to_lowercase().contains("ready"), "create-bead files the lifecycle row from the create's output ({rc}): {row}");
+}
+
+#[test_id(tw7d0m8)]
+#[test]
+fn a_create_the_store_can_allocate_no_id_for_is_cannot_tell() {
+    let Some(store) = Store::up() else { return };
+    let lc = writer_lc(&store, "i");
+    store.sql("DELETE FROM sptest.config WHERE `key` = 'issue_prefix'");
+    let (rc, out) = lc.run(&["content", "create", "T", "--type", "task", "--labels", "repo:spira", "--silent"], None);
+    assert_eq!(rc, 2, "{out}");
+    assert!(out.contains("issue_prefix"), "{out}");
 }
 
 #[test_id(txs80y6)]
@@ -1292,7 +1303,7 @@ fn a_write_the_writers_grants_deny_names_its_verb_the_missing_grant_and_the_prov
     let (a, b) = (store.create_bead(), store.create_bead());
     store.sql("REVOKE INSERT, UPDATE, DELETE ON sptest.dependencies FROM 'spira_lc'@'%'");
     let (rc, out) = lc.settled(&["content", "dep", "add", &a, &b, "--type", "blocks"], None);
-    assert_ne!(rc, 0, "{out}");
+    assert_eq!(rc, 2, "{out}");
     for part in ["dep add", "INSERT", "dependencies", "spira-lc admin-provision-writer"] {
         assert!(out.contains(part), "{part} is not in the answer: {out}");
     }

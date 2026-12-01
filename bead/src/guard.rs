@@ -20,7 +20,8 @@
 //!   `update` are refused: a bead's state is its lifecycle row's. `SPIRA_BDQ_STATE_WRITE=<reason>`
 //!   overrides, and the override is logged.
 //!
-//! All refuse with exit 1 and the text bdq printed, in bdq's order ([`write`]). Each reads the
+//! All refuse with exit 1 and the text bdq printed, in bdq's order ([`write`]); an ask label
+//! that cannot be read is exit 2. Each reads the
 //! caller's own context — its environment ([`Vars`]), the lifecycle row of the bead it names,
 //! the ask label and the repo map — through a port ([`Ctx`]), so the guard logic is one
 //! function whichever process holds the context. [`after`] is what a successful write owes
@@ -119,7 +120,7 @@ fn refused(text: String) -> Refusal {
 }
 
 fn ask_label(ctx: &Ctx) -> Result<String, Refusal> {
-    (ctx.ask_label)().map_err(|e| refused(format!("{}: {e}\n", ctx.who)))
+    (ctx.ask_label)().map_err(|e| Refusal { code: crate::filing::CANNOT_TELL, text: format!("{}: {e}\n", ctx.who) })
 }
 
 /// The create-time fences, short-circuiting on the first refusal as bdq does: repo label,
@@ -364,7 +365,7 @@ mod tests {
         assert_eq!(refused(&["note", "sp-a", "DELETE FROM schema_migrations"], None), Ok(()), "only a create");
         let down = || Err::<String, String>("SPIRA_ASK_LABEL is not declared".into());
         let c = ctx(&none, &down);
-        assert_eq!(create(&a(&["create", "T"]), None, &c), Err(Refusal { code: 1, text: "bdq: SPIRA_ASK_LABEL is not declared\n".into() }));
+        assert_eq!(create(&a(&["create", "T"]), None, &c), Err(Refusal { code: crate::filing::CANNOT_TELL, text: "bdq: SPIRA_ASK_LABEL is not declared\n".into() }));
     }
 
     #[test_id(t018yg7)]
