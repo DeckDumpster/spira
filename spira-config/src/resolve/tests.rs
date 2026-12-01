@@ -202,6 +202,21 @@
         assert!(refused.is_err(), "reading a config that leaves a key undeclared is refused, not defaulted");
     }
 
+    #[test_id(tfcnv7m)]
+    #[test]
+    fn a_declared_agent_wins_and_an_undeclared_one_is_claude_without_a_warning() {
+        let ws = testkit::TempDir::new("spira-config-agent");
+        let (_, repo) = fixture_home_repo(&ws);
+        let e = env(&[("HOME", "h")]);
+
+        let declared_wins = with_defaults(&repo, &declared(&[("spira.agent", "opt/new-agent")]), &e);
+        assert_eq!(declared_wins.get("SPIRA_AGENT"), "opt/new-agent");
+
+        let neither = with_defaults(&repo, &declared(&[]), &e);
+        assert_eq!(neither.get("SPIRA_AGENT"), "claude");
+        assert!(neither.warnings.is_empty(), "{:?}", neither.warnings);
+    }
+
     // covers: UC-config-store-preflight-03
     #[test_id(tbf12m9)]
     #[test]

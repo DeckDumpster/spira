@@ -214,7 +214,7 @@ bead = "sp-9wa2vm"
 [[use_case]]
 id = "UC-instance-lifecycle-29"
 tier = "T1"
-statement = "a non-prod install seeds `spira.instance = <inst>` into the typed config at `dirname(SPIRA_PROD)` once, preserving its other keys and converting a legacy `spira.conf` without appending to it; a prod install writes nothing"
+statement = "a non-prod install seeds `spira.instance = <inst>` into the typed config at `dirname(SPIRA_PROD)` once, preserving its other keys; a prod install writes nothing"
 
 [[use_case]]
 id = "UC-instance-lifecycle-30"
