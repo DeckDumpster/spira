@@ -40,7 +40,7 @@ struct Seen {
     waiting: Result<Waiting, String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Waiting {
     shipped: u64,
     /// The oldest revision not yet off-box and when it was first seen waiting.
@@ -55,13 +55,12 @@ impl Waiting {
 }
 
 impl Published {
-    fn new(shipper: &mut Shipper, clock: Arc<dyn Clock>, stale_after_ms: u64) -> Published {
-        let seen = Seen { waiting: Waiting::of(shipper), at_ms: clock.now_ms() };
+    fn new(waiting: Result<Waiting, String>, clock: Arc<dyn Clock>, stale_after_ms: u64) -> Published {
+        let seen = Seen { waiting, at_ms: clock.now_ms() };
         Published { clock, stale_after_ms, seen: Mutex::new(seen) }
     }
 
-    fn publish(&self, shipper: &mut Shipper) {
-        let mut waiting = Waiting::of(shipper);
+    fn publish(&self, mut waiting: Result<Waiting, String>) {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
         if let (Ok(new), Ok(Waiting { oldest: Some(said), .. })) = (&mut waiting, &seen.waiting) {
             // A wait `oldest_at` already reported keeps the start it was reported with.
@@ -102,7 +101,11 @@ pub fn serve_shipping(shipping: Shipping) -> Arc<Mutex<Shipping>> {
 /// `head`; `None` in a process that ships nothing, which is not the same as nothing waiting.
 /// It takes no lock a tick holds and reads no disk.
 pub fn served_oldest_unshipped(head: u64) -> Option<Result<Option<(u64, u64)>, String>> {
-    SERVED.get().map(|p| state_store::phases::time(state_store::phases::Phase::ShipPublished, || p.oldest_at(head)))
+    SERVED.get().map(|p| read_published(p, head))
+}
+
+fn read_published(published: &Published, head: u64) -> Result<Option<(u64, u64)>, String> {
+    state_store::phases::time(state_store::phases::Phase::ShipPublished, || published.oldest_at(head))
 }
 
 /// `SPIRA_LC_SHIP_DIR`, or `SPIRA_RUN/lc-ship` while it is unset.
@@ -147,7 +150,7 @@ fn staging(backend: SqliteBackend, dir: PathBuf, url: &str, (every, snapshot_sec
     let mut shipper = Shipper::open_staging(backend, cfg, clock.clone())?;
     let stale_after_ms = max_age_secs.max(every * 2).saturating_mul(1_000);
     Ok(Shipping {
-        published: Arc::new(Published::new(&mut shipper, clock, stale_after_ms)),
+        published: Arc::new(Published::new(Waiting::of(&mut shipper), clock, stale_after_ms)),
         snapshotter: shipper.snapshotter(),
         shipper,
         every: Duration::from_secs(every),
@@ -182,7 +185,7 @@ pub fn tick(s: &mut Shipping, metrics: &MetricsSink) {
             })
         }
     };
-    s.published.publish(&mut s.shipper);
+    s.published.publish(Waiting::of(&mut s.shipper));
     let age = oldest.unwrap_or(0) as f64 / 1_000.0;
     metrics.push(&[Point::Gauge { name: GAUGE, value: age }], &[]);
 }
@@ -430,46 +433,73 @@ mod tests {
         assert_eq!(status_json(7, None), json!({ "head": 7 }), "a process that ships nothing does not say nothing is waiting");
     }
 
-    /// A shipper over a new store on `clock`, its publication, and the store.
-    fn published(dir: &Path, clock: &VirtualClock) -> (Shipper, Published, state_store::Contract<SqliteBackend>) {
-        let b = SqliteBackend::open(&dir.join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
-        let c = suite::open(b.clone(), clock);
-        let cfg = ShipConfig { dir: dir.join("lc-ship"), max_mains: 100, snapshot_every_ms: u64::MAX, stage_every_ms: 0 };
-        let mut sh = Shipper::open_staging(b, cfg, Arc::new(clock.clone())).unwrap();
-        let p = Published::new(&mut sh, Arc::new(clock.clone()), 60_000);
-        (sh, p, c)
+    fn waiting(shipped: u64, oldest: Option<(u64, u64)>) -> Result<Waiting, String> {
+        Ok(Waiting { shipped, oldest })
+    }
+
+    fn published(clock: &VirtualClock, first: Result<Waiting, String>) -> Published {
+        Published::new(first, Arc::new(clock.clone()), 60_000)
     }
 
     #[test_id(t2jr1yv)]
     #[test]
     fn a_publication_older_than_the_bound_is_an_error_and_not_nothing_waiting() {
-        let dir = TempDir::new("lc-ship-stale");
         let clock = VirtualClock::new(1_000);
-        let (mut sh, p, c) = published(dir.path(), &clock);
-        let head = c.head().unwrap();
+        let p = published(&clock, waiting(3, None));
         clock.advance(60_000);
-        assert_eq!(p.oldest_at(head), Ok(None));
+        assert_eq!(p.oldest_at(3), Ok(None));
         clock.advance(1);
-        let why = p.oldest_at(head).unwrap_err();
+        let why = p.oldest_at(3).unwrap_err();
         assert!(why.contains("last published 60001 ms ago") && why.contains("tick is still running or stuck"), "{why}");
-        p.publish(&mut sh);
-        assert_eq!(p.oldest_at(head), Ok(None));
+        p.publish(waiting(3, None));
+        assert_eq!(p.oldest_at(3), Ok(None));
     }
 
     #[test_id(tu9gnx0)]
     #[test]
     fn a_commit_no_tick_has_seen_waits_from_the_first_ask_and_a_later_tick_keeps_that_start() {
-        let dir = TempDir::new("lc-ship-unticked");
         let clock = VirtualClock::new(1_000);
-        let (mut sh, p, c) = published(dir.path(), &clock);
-        let start = c.head().unwrap();
-        let t = Txn::new().put("lifecycle/sp-1", Object::new(json!(1)));
-        assert!(c.txn(&t, &Request::new("1", "t", "t.write")).unwrap().succeeded);
+        let p = published(&clock, waiting(3, None));
         clock.advance(500);
-        assert_eq!(p.oldest_at(c.head().unwrap()), Ok(Some((start + 1, 1_500))));
+        assert_eq!(p.oldest_at(4), Ok(Some((4, 1_500))));
+        p.publish(waiting(3, None));
+        assert_eq!(p.oldest_at(4), Ok(Some((4, 1_500))), "a tick that read the head before the commit");
         clock.advance(2_000);
-        p.publish(&mut sh);
-        assert_eq!(p.oldest_at(c.head().unwrap()), Ok(Some((start + 1, 1_500))));
+        p.publish(waiting(3, Some((4, 3_500))));
+        assert_eq!(p.oldest_at(5), Ok(Some((4, 1_500))));
+    }
+
+    #[test_id(t91v25z)]
+    #[test]
+    fn a_wait_that_has_shipped_is_dropped_and_the_next_commit_starts_its_own() {
+        let clock = VirtualClock::new(1_000);
+        let p = published(&clock, waiting(3, None));
+        assert_eq!(p.oldest_at(4), Ok(Some((4, 1_000))));
+        clock.advance(2_000);
+        p.publish(waiting(4, None));
+        assert_eq!(p.oldest_at(4), Ok(None));
+        clock.advance(500);
+        assert_eq!(p.oldest_at(5), Ok(Some((5, 3_500))));
+    }
+
+    #[test_id(t3u8rei)]
+    #[test]
+    fn a_tick_that_cannot_say_what_is_waiting_publishes_its_error() {
+        let clock = VirtualClock::new(1_000);
+        let p = published(&clock, waiting(3, Some((4, 900))));
+        p.publish(Err("shipped: not a number".into()));
+        assert_eq!(p.oldest_at(4), Err("shipped: not a number".into()));
+    }
+
+    #[test_id(t4y7f50)]
+    #[test]
+    fn a_read_of_the_publication_is_a_ship_published_phase_on_the_requests_span() {
+        let clock = VirtualClock::new(1_000);
+        let p = published(&clock, waiting(3, None));
+        let recorder = Arc::new(state_store::phases::Recorder::default());
+        let _tracking = state_store::phases::track_scoped(recorder.clone());
+        assert_eq!(read_published(&p, 3), Ok(None));
+        assert_eq!(recorder.snapshot().phases.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["ship_published"]);
     }
 
     #[test_id(txbjuqn)]
@@ -510,9 +540,14 @@ mod tests {
         tick(&mut s, &metrics);
         let t = Txn::new().put("lifecycle/sp-1", Object::new(json!(1)));
         assert!(c.txn(&t, &Request::new("1", "t", "t.write")).unwrap().succeeded);
+        s.published.publish(Err("replaced by the next tick".into()));
         tick(&mut s, &metrics);
+        assert_eq!(s.published.oldest_at(c.head().unwrap()).unwrap().map(|(rev, _)| rev), Some(1), "the tick publishes what it saw");
         assert!(!ship::names(&runtime::ports::RealFs, &s.shipper.dir().join("queue").join(REVLOG)).unwrap().is_empty());
         assert!(!off.exists(), "lc-serve uploads nothing");
+        assert_eq!(s.published.stale_after_ms, 60_000, "the freshness bound");
+        let short = staging(SqliteBackend::open(&dir.path().join("y.db"), Options::default()).unwrap(), dir.path().join("s3"), &url, (5, 1, 7)).unwrap();
+        assert_eq!(short.published.stale_after_ms, 10_000, "never less than two ticks");
         assert!(matches!(staging(SqliteBackend::open(&dir.path().join("x.db"), Options::default()).unwrap(), dir.path().join("s2"), &url, (9, 1, 60)), Err(e) if e.contains("1 to 5")));
     }
 
