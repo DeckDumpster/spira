@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::buildattr::MemberDiff;
 use crate::core::Id;
-use suite_select::readers::readers_of;
+use spira_config::readers::readers_of;
 
 /// The workspace's packages: each one's directory (repo-relative, no trailing slash; empty for
 /// the root) and the workspace packages it depends on.

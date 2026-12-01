@@ -159,7 +159,6 @@ dependencies = [
  "forge",
  "spira-config",
  "spira-test-id",
- "suite-select",
  "testkit",
 ]
 
@@ -830,7 +829,6 @@ dependencies = [
  "spira-config",
  "spira-otel",
  "spira-test-id",
- "suite-select",
  "test-plan",
  "testkit",
 ]
@@ -1282,7 +1280,6 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "suite-select",
 ]
 
 [[package]]
@@ -2480,7 +2477,6 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "suite-select",
  "system-paths",
  "test-plan",
  "testkit",

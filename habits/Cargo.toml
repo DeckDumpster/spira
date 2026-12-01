@@ -10,7 +10,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "suite-select/integration", "test-plan/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "test-plan/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 ports = { path = "../ports" }
 serde = { version = "1", features = ["derive"] }
@@ -19,7 +19,6 @@ libc = "0.2"
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 test-plan = { path = "../test-plan" }
-suite-select = { path = "../suite-select" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

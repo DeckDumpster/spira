@@ -36,10 +36,9 @@ A dwarf (worker session) has a branch for a bead (work item) and wants it certif
    depend on them, builds their test binaries, and runs both tiers with one process per test inside the test
    sandbox, leaving out tests on the deny list.
 7. A repository may also keep shell suites, scripts that declare in header comments which files they cover.
-   For those the last step of `gate.steps` calls [`suite-select`](../../suite-select/README.md) to map the
-   diff to suites and fit them to the time budget, and [`testenv`](../../testenv/README.md) to build the tree,
-   bring up the fixture container and run them. The harness's own tree has no such suites, so this step
-   selects nothing there. `testenv` is also how a dwarf runs the Rust tests of its diff before submitting
+   [`suite-select`](../../suite-select/README.md) maps a diff to suites, and
+   [`testenv`](../../testenv/README.md) builds the tree, brings up the fixture container and runs them. The
+   harness's own tree has no such suites, and its `gate.steps` has no suites step. `testenv` is also how a dwarf runs the Rust tests of its diff before submitting
    (`testenv --suites unit-tests`).
 8. On a red result the gate re-runs red unit tests once. A test that then passes is a flip; the gate records
    it in the registry as disabled and files a bead to fix it. For what remains red, the gate runs a base
@@ -55,8 +54,8 @@ use the same cargo invocation. A round also runs the fences, runs any shell suit
 the same deny list, uses the same flip handling from the `gate` library, and writes the same kind of tree
 certificate.
 
-Continuous integration uses them a third way. The workflow builds `suite-select` to choose suites for a pull
-request, runs `testenv` for them, runs selected `spira-lint` rules, and then runs
+Continuous integration uses them a third way. The workflow takes the tree's suite corpus as its list,
+runs `testenv` for them, runs selected `spira-lint` rules, and then runs
 [`gate-diag`](../../gate-diag/README.md) to turn the results into reports and annotations. Later,
 [`gate-check`](../../gate-check/README.md) reads those annotations and files beads for suites that flake and
 for a main branch that stays red. A separate workflow builds and publishes the `testenv` container image

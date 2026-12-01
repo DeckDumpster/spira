@@ -39,7 +39,7 @@ statement = "A queue-branch diff selects the union of its members' suites and fa
 [[use_case]]
 id = "UC-test-infrastructure-07"
 tier = "T0"
-statement = "The landing gate string (`suite-select gate`), the `testenv`, `batcher-cut` and `gate` crates, and gate.yml all select through the `suite-select` crate. There is one selector with no private copy."
+statement = "The `testenv`, `batcher-cut` and `gate` crates all select suites through the `suite-select` crate. There is one selector with no private copy."
 
 [[use_case]]
 id = "UC-test-infrastructure-08"

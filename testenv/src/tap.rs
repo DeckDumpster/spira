@@ -241,8 +241,8 @@ struct Pending {
 /// a missing file). `out_text` is `None` when the captured output is unreadable, which is
 /// the same "no TAP" case as output that does not open with a `TAP version 14` line.
 pub fn jsonl_rows(suite: &str, suite_source: &str, out_text: Option<&str>, fallback: &str, secs: &str) -> String {
-    let tier = suite_select::header::tier_of(suite_source).unwrap_or_default();
-    let uc: Vec<String> = suite_select::header::covers_of(suite_source)
+    let tier = spira_config::suite_header::tier_of(suite_source).unwrap_or_default();
+    let uc: Vec<String> = spira_config::suite_header::covers_of(suite_source)
         .unwrap_or_default()
         .into_iter()
         .filter(|t| is_uc_token(t))

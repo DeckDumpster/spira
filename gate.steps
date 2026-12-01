@@ -40,7 +40,6 @@ own round-vm/
 own spira-runtime/src/tasks/a/batcher_local.rs
 
 bin SPIRA_LINT_BIN spira-lint
-bin SPIRA_SELECT_BIN suite-select
 # The suite runner is the tree's own (sp-isom7): how a tree's suites are staged and launched —
 # the release layout testenv builds in the container and the PATH it sets from it — is part of
 # the tree under test, so a branch that changes it is judged by it. The release's testenv could
@@ -71,11 +70,6 @@ step "$SPIRA_FIXTURE_BIN" fixture-config --tree . --base "$SPIRA_GATE_BASE" && {
 step bash spira/round-image-preflight.sh
 # Every provisioned CI workflow spills to EC2 only; prints `fence: ci-spill-guard checked <n> provision steps`.
 step bash spira/ci-spill-guard.sh --gate .
-# README is rendered from spira/boundary; the suite selector runs the boundary suite only when a
-# boundary file is touched, so a change to what ships would otherwise land with a stale README.
+# README is rendered from spira/boundary, so a change to what ships is checked here or lands with a
+# stale README.
 step bash spira/boundary.sh check
-
-# The suite selector (suite-select, sp-wx2tw) and the budgeted suite run. The selector's exit 1
-# is an unclaimed source file (the branch's fault: FAIL); any other failure is a refusal
-# (NO_VERDICT) — an empty selection from a broken selector is not "nothing to run".
-step { _s="$("$SPIRA_SELECT_BIN" gate "$SPIRA_GATE_BASE" "${SPIRA_GATE_SELECT_HEAD:-$SPIRA_GATE_BRANCH}")" || { _r=$?; [ "$_r" = 1 ] && exit 1; exit 75; }; [ -n "$_s" ] || exit 0; _b=0; "$SPIRA_TESTENV_BIN" --deadline "${SPIRA_GATE_BUDGET:-300}" --suites "${_s//$'\n'/,}" "$SPIRA_GATE_BRANCH" "$SPIRA_GATE_REPO" || _b=$?; case "$_b" in 2|3|127) exit 75;; *) exit "$_b";; esac; }

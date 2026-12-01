@@ -255,7 +255,7 @@ mod tests {
         assert!(names.contains(&"lifecycle-guard") && names.contains(&"boundary"), "{names:?}");
         assert!(!names.contains(&LINT_PACKAGE) && !names.contains(&"build-fence"), "{names:?}");
         for f in &got {
-            assert!(!f.command.starts_with("bin ") && !f.command.contains("SPIRA_SELECT_BIN") && !f.command.contains("SPIRA_TESTENV_BIN"), "{f:?}");
+            assert!(!f.command.starts_with("bin ") && !f.command.contains("SPIRA_TESTENV_BIN"), "{f:?}");
         }
     }
 
@@ -263,9 +263,9 @@ mod tests {
     #[test]
     fn names_are_the_bin_package_or_the_script_stem() {
         let d = crate::def::parse(
-            "bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_GUARD_BIN lifecycle-guard\nbin SPIRA_SELECT_BIN suite-select\n\
+            "bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_GUARD_BIN lifecycle-guard\nbin SPIRA_TESTENV_BIN testenv\n\
              step \"$SPIRA_LINT_BIN\"\nstep \"${SPIRA_GUARD_BIN}\" --gate .\nstep bash spira/boundary.sh check\nstep true\n\
-             step { \"$SPIRA_SELECT_BIN\" gate; }\n",
+             step { \"$SPIRA_TESTENV_BIN\" gate; }\n",
         )
         .unwrap();
         let got = list(&d, Some("target/release")).unwrap();

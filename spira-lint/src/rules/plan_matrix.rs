@@ -17,7 +17,7 @@ use test_plan::{
     unknown_uc_violations, SuiteCoverage,
 };
 
-use suite_select::header::covers_of;
+use spira_config::suite_header::covers_of;
 use crate::{is_suite, Entry, Finding, LintError, Rule, Tree};
 
 const NAME: &str = "plan-matrix";
@@ -29,9 +29,9 @@ pub struct PlanMatrix {
     checked: Cell<Option<(usize, usize)>>,
 }
 
-/// `suite_tier_of`: the first `# tier:` value before `set -` — the selector crate's parser
-/// (sp-wx2tw).
-pub use suite_select::header::tier_of;
+/// `suite_tier_of`: the first `# tier:` value before `set -` — the one suite-header
+/// parser (sp-wx2tw).
+pub use spira_config::suite_header::tier_of;
 
 /// One suite's declared coverage, as `suite-coverage-json.sh` renders it.
 pub fn coverage(path: &str, text: &str) -> SuiteCoverage {
