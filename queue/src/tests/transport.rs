@@ -467,6 +467,18 @@ fn the_real_forge_adapter_asks_the_configured_forge_for_the_flip_rerun_by_its_fl
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "workflow-rerun repo 77 --flip\nworkflow-rerun repo 77\n");
 }
 
+#[test_id(t805pq1)]
+#[test]
+fn the_real_forge_adapter_hands_branch_protect_the_branch_then_each_check() {
+    let dir = testkit::TempDir::new("queue-branch-protect");
+    let log = dir.path().join("argv");
+    let forge = dir.path().join("forge");
+    testkit::write_exe(&forge, &format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()));
+    use crate::ports::Forge as _;
+    assert!(crate::real::RealForge.branch_protect(&forge, std::path::Path::new("repo"), "main", &["gate", "lint"]));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "branch-protect repo main gate lint\n");
+}
+
 #[test_id(tdqfuol)]
 #[test]
 fn the_real_forge_adapter_hands_variable_set_its_value_on_stdin_and_keeps_the_forges_refusal() {

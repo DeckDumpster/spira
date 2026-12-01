@@ -1212,7 +1212,11 @@ fn pr_automerge_on_a_base_that_requires_no_check_never_calls_pr_merge() {
         assert_eq!(merge_calls(&gh), 0, "{:?}", gh.calls.borrow());
     }
     let no_base = FakeGh::default();
-    assert_eq!(pr_automerge(&no_base, repo(), "7", "merge").code, 3);
+    let o = pr_automerge(&no_base, repo(), "7", "merge");
+    assert_eq!(
+        (o.code, o.lines),
+        (3, vec!["unprotected: the pull request's base could not be read — run forge branch-protect repo-does-not-need-to-exist <base> <check>, naming a check its CI reports".to_string()])
+    );
     assert_eq!(merge_calls(&no_base), 0);
     let contexts_only = FakeGh::default();
     based_on_trunk(&contexts_only, "7");
@@ -2242,6 +2246,23 @@ fn the_verb_table_routes_variable_set_with_its_stdin() {
     let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "variable-set", repo(), &["NAME".to_string()], Some(b"v\n"));
     assert_eq!(out.code, 0, "{:?}", crate::diag::take());
     assert_eq!(*gh.inputs.borrow(), [Some(b"v\n".to_vec())]);
+}
+
+#[test_id(tpkss4f)]
+#[test]
+fn the_verb_table_passes_every_argument_after_the_base_to_branch_protect_as_a_check() {
+    let dir = testkit::TempDir::new("forge-branch-protect-dispatch");
+    let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
+    env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
+    let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
+    let _env = testkit::env(&edits);
+    let gh = FakeGh::default();
+    gh.on(&["api", "repos/{owner}/{repo}/branches/main/protection", "--method", "PUT", "--input", "-"], 0, "{}");
+    let args: Vec<String> = ["main", "test", "infra"].iter().map(|s| s.to_string()).collect();
+    let out = crate::client::dispatch(&gh, &NoProc, &Finished::new(), "branch-protect", repo(), &args, None);
+    assert_eq!(out.code, 0, "{:?}", crate::diag::take());
+    let body = String::from_utf8(gh.inputs.borrow()[0].clone().unwrap()).unwrap();
+    assert!(body.contains(r#""context":"test""#) && body.contains(r#""context":"infra""#) && !body.contains("gate"), "{body}");
 }
 
 // ── finished-run memo ────────────────────────────────────────────────────────────────────
