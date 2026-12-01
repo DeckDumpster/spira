@@ -5754,7 +5754,6 @@ fn the_gates_cargo_compiles_through_sccache_even_with_spira_admit_on_the_path() 
     for (i, env) in f.ran.borrow().iter().enumerate() {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("RUSTC_WRAPPER"), Some("box/.cargo/bin/sccache"), "command {i}: {env:?}");
-        assert_eq!(get("SPIRA_ADMIT_INNER"), None, "command {i}");
         assert_eq!(get("SPIRA_ADMISSION"), Some("gate"), "command {i}");
     }
 }

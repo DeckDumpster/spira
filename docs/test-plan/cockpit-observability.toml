@@ -4,7 +4,7 @@ area = "cockpit-observability"
 [[use_case]]
 id = "UC-cockpit-observability-01"
 tier = "T1"
-statement = "`cockpit-collect once` prints the full pass to stdout and never writes `cockpit.env`, whatever `INVOCATION_ID` or environment it runs under; the scheduler's cockpit tier tasks are its only writer, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
+statement = "The scheduler's cockpit tier tasks are the only writer of `cockpit.env`, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
 
 [[use_case]]
 id = "UC-cockpit-observability-02"

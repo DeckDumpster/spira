@@ -196,8 +196,6 @@ impl World for Real {
         let (_, files) = self.git(repo, &["ls-tree", "-r", "--name-only", ref_]);
         pipe_through_exclude(&self.home, &files)
     }
-    // (harness_in/harness_in_ref above pass the raw multi-line `git` output straight through
-    // to `exclude.sh harness-in` on stdin, exactly as bash's pipeline did.)
 
     fn changed_files(&self, repo: &Path, base: &str, ref_: &str) -> Vec<String> {
         self.git_lines(repo, &["diff", "--name-only", &format!("{base}...{ref_}")])

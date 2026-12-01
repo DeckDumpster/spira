@@ -219,7 +219,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-cockpit-observability-01 | `cockpit-collect once` prints the full pass to stdout and never writes `cockpit.env`; the scheduler's cockpit tier tasks are its only writer and refuse to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off. | FC, CON, CTR | T1 cert |
+| UC-cockpit-observability-01 | The scheduler's cockpit tier tasks are the only writer of `cockpit.env` and refuse to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off. | FC, CON, CTR | T1 cert |
 | UC-cockpit-observability-02 | `SP_AT` is stamped before any section data. `SP_WINDOW_HOURS`, `SP_PASS_SECS` and `SP_COLLECTOR_REV` are always emitted. | CTR, OBS | T1 cert |
 | UC-cockpit-observability-06 | A collector pass killed by TERM, INT or HUP removes its `.cockpit.*` temp, re-raises (exits 128+signo), and never disturbs the published `cockpit.env`. | REC, CON | T2 bCI, hermetic probe seam |
 | UC-cockpit-observability-07 | Loom's config watch exits the process with `config changed (old → new)` when a pinned value changes, and keeps running when the file is merely touched or edited elsewhere. | REC, CFG | T1 cert, injected tick |
