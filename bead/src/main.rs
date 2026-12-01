@@ -107,6 +107,8 @@ thread_local! {
     /// Stands in for schema.sh, which sources an installed release's conf.sh.
     static TEST_SCHEMA_TYPE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     static TEST_KIND_LOOKUP: std::cell::RefCell<Option<KindLookup>> = const { std::cell::RefCell::new(None) };
+    static TEST_SCHEMA_NAME: std::cell::Cell<Option<Result<&'static str, &'static str>>> = const { std::cell::Cell::new(None) };
+    static TEST_SCHEMA_KINDS: std::cell::Cell<Option<Result<&'static str, &'static str>>> = const { std::cell::Cell::new(None) };
     static TEST_SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -575,26 +577,46 @@ fn kind_refusal(kind: &str, why: &KindLookup) -> (String, i32) {
     }
 }
 
-/// `schema.sh kinds` — passed straight through to stdout by `contract` (bash's own
-/// behaviour: the call sits inline between two of `_bead_contract`'s own `printf`s).
-fn schema_kinds_passthrough(home: &str) -> String {
-    spira_config::bounded::bounded(schema_sh(home))
-        .arg("kinds")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+/// What a `schema.sh <verb>` run answered: trimmed stdout on exit 0, otherwise the program, the
+/// verb, what was observed and its stderr. A deadline kill is exit 124 (`bounded`).
+fn schema_answer(program: &str, verb: &str, ran: std::io::Result<std::process::Output>) -> Result<String, String> {
+    use std::os::unix::process::ExitStatusExt;
+    let out = ran.map_err(|e| format!("{program} {verb}: spawn error: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    let seen = match (out.status.code(), out.status.signal()) {
+        (Some(n), _) => format!("exit {n}"),
+        (None, Some(n)) => format!("signal {n}"),
+        (None, None) => "no status".to_string(),
+    };
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(format!("{program} {verb}: {seen}: {}", err.trim()))
 }
 
-/// `schema.sh name <key>` — used for the two names (`scope`, `insight`) `bead.sh file`'s
-/// non-work path reads from the live schema rather than an inline bash default, so this
-/// bridges rather than duplicating `schema_name`'s own default table.
-fn schema_name(home: &str, key: &str) -> String {
-    spira_config::bounded::bounded(schema_sh(home))
-        .arg("name")
-        .arg(key)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+fn schema_run(home: &str, args: &[&str]) -> Result<String, String> {
+    let program = schema_sh(home);
+    let ran = spira_config::bounded::bounded(&program).args(args).output();
+    schema_answer(&program, args[0], ran)
+}
+
+/// `schema.sh kinds` — printed by `contract` between two of its own lines.
+fn schema_kinds_passthrough(home: &str) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(answer) = TEST_SCHEMA_KINDS.with(std::cell::Cell::get) {
+        return answer.map(str::to_string).map_err(str::to_string);
+    }
+    schema_run(home, &["kinds"])
+}
+
+/// `schema.sh name <key>` — the names (`scope`, `insight`) the non-work filing path reads from
+/// the live schema.
+fn schema_name(home: &str, key: &str) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(answer) = TEST_SCHEMA_NAME.with(std::cell::Cell::get) {
+        return answer.map(str::to_string).map_err(str::to_string);
+    }
+    schema_run(home, &["name", key])
 }
 
 // =========================================================================================
@@ -1076,9 +1098,13 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
             eprintln!("bead: --stack-after and --depends-on apply only to work beads");
             return 2;
         }
-        let scope_label = schema_name(home, "scope");
+        let name = |key: &str| {
+            schema_name(home, key).inspect_err(|seen| complain(&format!("bead: cannot read schema name {key}: {seen}; retry")))
+        };
+        let Ok(scope_label) = name("scope") else { return 75 };
         let insight_label = if kind == "insight" {
-            Some(schema_name(home, &kind))
+            let Ok(label) = name(&kind) else { return 75 };
+            Some(label)
         } else {
             None
         };
@@ -1674,6 +1700,13 @@ fn amend_enforce(aid: &str) -> i32 {
 // =========================================================================================
 
 fn cmd_contract(home: &str) -> i32 {
+    let kinds = match schema_kinds_passthrough(home) {
+        Ok(k) => k,
+        Err(seen) => {
+            complain(&format!("bead: cannot list kinds: {seen}; retry"));
+            return 75;
+        }
+    };
     println!("PERSONAS");
     for f in rune_names(home) {
         let labels = rune_label(home, &f);
@@ -1681,7 +1714,7 @@ fn cmd_contract(home: &str) -> i32 {
     }
     println!();
     println!("KINDS");
-    print!("{}", schema_kinds_passthrough(home));
+    println!("{kinds}");
     println!();
     println!("REPOS");
     print!("{}", repos_section(&load_repos()));
@@ -2576,7 +2609,10 @@ mod tests {
         let body = dir.join("body.md");
         std::fs::write(&body, "## Build\nthe thing").unwrap();
         TEST_SCHEMA_TYPE.with(|t| t.set(Some("task")));
-        let mut args = argv(&["T", "--for", "builder", "--repo", "home", "--body-file", &body.to_string_lossy()]);
+        let mut args = argv(&["T", "--repo", "home", "--body-file", &body.to_string_lossy()]);
+        if !extra.contains(&"--kind") {
+            args.extend(argv(&["--for", "builder"]));
+        }
         args.extend(argv(extra));
         spira_config::process::with_fresh(|| cmd_file(&spira_home, &args)).expect("the fixture resolves")
     }
@@ -2648,6 +2684,69 @@ mod tests {
         assert_eq!(code, 75);
         assert!(line.contains("cannot look up kind work") && line.contains("exit 124") && line.ends_with("retry") && !line.contains("unknown kind"), "{line}");
         assert_eq!(kind_refusal("wrok", &KindLookup::Undeclared), ("bead: unknown kind: wrok".to_string(), 2));
+    }
+
+    fn ended(raw: i32, stdout: &str, stderr: &str) -> std::io::Result<std::process::Output> {
+        use std::os::unix::process::ExitStatusExt;
+        Ok(std::process::Output { status: std::process::ExitStatus::from_raw(raw), stdout: stdout.into(), stderr: stderr.into() })
+    }
+
+    #[test_id(t60f03j)]
+    #[test]
+    fn a_schema_answer_is_the_trimmed_stdout_of_a_clean_exit() {
+        assert_eq!(schema_answer("h/schema.sh", "name", ended(0, " spira\n", "")), Ok("spira".to_string()));
+    }
+
+    #[test_id(ti2ztul)]
+    #[test]
+    fn a_schema_answer_that_did_not_run_names_the_program_verb_observation_and_stderr() {
+        let cases = [
+            (ended(124 << 8, "", "slow\n"), "h/schema.sh kinds: exit 124: slow"),
+            (ended(1 << 8, "partial", "boom"), "h/schema.sh kinds: exit 1: boom"),
+            (ended(9, "", ""), "h/schema.sh kinds: signal 9: "),
+            (Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")), "h/schema.sh kinds: spawn error: gone"),
+        ];
+        for (ran, want) in cases {
+            assert_eq!(schema_answer("h/schema.sh", "kinds", ran), Err(want.to_string()));
+        }
+    }
+
+    #[test_id(tbf1bua)]
+    #[test]
+    fn an_event_filing_whose_schema_name_lookup_failed_refuses_with_75_and_calls_no_door() {
+        let dir = testkit::TempDir::new("bead-file-name-fails");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        TEST_SCHEMA_NAME.with(|t| t.set(Some(Err("h/schema.sh name scope: exit 1: boom"))));
+        let rc = file_through_the_command(dir.path(), &["--kind", "event"]);
+        TEST_SCHEMA_NAME.with(|t| t.set(None));
+        assert_eq!(rc, 75);
+        assert!(d.sent.lock().unwrap().is_empty(), "{:?}", d.sent.lock().unwrap());
+        assert_eq!(said(), "bead: cannot read schema name scope: h/schema.sh name scope: exit 1: boom; retry");
+    }
+
+    #[test_id(tklanmf)]
+    #[test]
+    fn a_contract_whose_kinds_lookup_failed_refuses_with_75_before_printing_anything() {
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        TEST_SCHEMA_KINDS.with(|t| t.set(Some(Err("h/schema.sh kinds: exit 1: boom"))));
+        let rc = cmd_contract("nowhere");
+        TEST_SCHEMA_KINDS.with(|t| t.set(None));
+        assert_eq!(rc, 75);
+        assert_eq!(said(), "bead: cannot list kinds: h/schema.sh kinds: exit 1: boom; retry");
+    }
+
+    #[test_id(tm2wmfi)]
+    #[test]
+    fn an_insight_filing_whose_name_lookup_failed_refuses_with_75_and_calls_no_door() {
+        let dir = testkit::TempDir::new("bead-file-insight-name-fails");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        TEST_SCHEMA_NAME.with(|t| t.set(Some(Err("x"))));
+        let rc = file_through_the_command(dir.path(), &["--kind", "insight"]);
+        TEST_SCHEMA_NAME.with(|t| t.set(None));
+        assert_eq!(rc, 75);
+        assert!(d.sent.lock().unwrap().is_empty());
+        assert_eq!(said(), "bead: cannot read schema name scope: x; retry");
     }
 
     #[test_id(tt60o34)]
