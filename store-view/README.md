@@ -40,7 +40,7 @@ Reads on a projection. Each returns `Read<T> { rev, value }`, the answer and the
 | `rows_held(query)`, `ids_answer(ids)` | As `rows`, and for a query by ids alone also the terminal rows, fetched once and kept. |
 | `show(id)` | `{"bead": row}` from the held row; `None` when it is not held. |
 | `unheld(state, repo)` | Ids of rows in a state, for a repository, that hold nothing. |
-| `list_answer(argv)` | The text `spira-lc list …` would print, when the arguments are ones the projection understands (`--live`, `--express`, `--state`, `--repo`, `--hold`, `--ids`, `--batches`); otherwise `None`. |
+| `list_answer(argv)` | The text `spira-lc list …` would print, when the arguments are ones the projection understands (`--live`, `--express`, `--state`, `--repo`, `--hold`, `--ids`, `--batches`, `--delivery`); otherwise `None`. |
 | `answer(argv)` | A whole store answer, held until a change could alter it (see below). |
 | `claim_view()` | The `claimable` answer, held for up to 300 s. |
 | `claim_rev()` | The revision at which lifecycle, readiness or planning keys last changed; `None` unless a current watch holds the rows. |
@@ -98,7 +98,7 @@ error, and callers are required not to fall back to a store call on that error: 
 store is stale should stop answering, not answer from a different source.
 
 **Held answers.** `answer(argv)` serves reads that are costly whole answers: bead content and plan reads,
-`show-batch`, `list --batches`, `list-asks`, `mending list`, the `ops-view` tables, `ops-graph`,
+`show-batch`, `list --batches`, `list --delivery`, `list-asks`, `mending list`, the `ops-view` tables, `ops-graph`,
 `section snapshot`, `condition list`, `incidents list` and `claimable`. Each belongs to one or more classes of
 change, and each class maps to key prefixes:
 
@@ -108,6 +108,7 @@ change, and each class maps to key prefixes:
 | Rounds | `batches/`, and `history/` of a held round |
 | Conditions | `conditions/` |
 | Incidents | `incidents/` |
+| Deliveries | `deliveries/` |
 | Asks | `asks/` |
 | Mending | `mendings/` |
 | Records | `lifecycle/`, `readiness/` |
@@ -148,4 +149,5 @@ read is asked once while nothing it depends on changes, is asked again after a c
 prefixes, is never held when the watch does not name those prefixes, ages out only if the clock can move it,
 and stays within the bound of 256. The integration test `tests/store.rs` (feature `integration`) drives a
 projection against a scripted store: load, each watch answer, the dirty-row closure, staleness on both
-bounds, and reload on `too_old`. No test here runs a real store server.
+bounds, and reload on `too_old`. `tests/held_reply.rs` installs a projection, which a process does once, and
+proves a delivery list the store refuses keeps its exit code. No test here runs a real store server.

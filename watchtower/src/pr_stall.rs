@@ -131,13 +131,13 @@ pub struct Stalled {
 
 /// Every pr-mode delivery in PR_OPEN for longer than `stall_secs`, with the registry repo
 /// whose checkout carries its branch. A row no repo carries is skipped, as an unregistered
-/// repo always was. `None` is spira-lc unreachable.
-pub fn gather_stalled(reg: &spira_config::repos::Registry, lc: &LcClient, now: i64, cfg: &Cfg) -> Option<Vec<Stalled>> {
+/// repo always was. `None` is `open` unread: spira-lc unreachable.
+pub fn gather_stalled(reg: &spira_config::repos::Registry, open: Option<Vec<lc::DeliveryRow>>, now: i64, cfg: &Cfg) -> Option<Vec<Stalled>> {
     let repo_of = |id: &str| {
         let refname = format!("refs/heads/spira/{id}");
         reg.all().into_iter().find(|name| reg.root(name).map(|root| crate::git::ref_exists(Some(&root), &refname)).unwrap_or(false))
     };
-    Some(stalled_in(lc::pr_open_on(lc)?, &repo_of, now, cfg.stall_secs))
+    Some(stalled_in(open?, &repo_of, now, cfg.stall_secs))
 }
 
 /// The PR_OPEN rows that are pr-mode, older than `stall_secs`, and whose branch some repo carries.
@@ -208,11 +208,11 @@ impl Seen {
     }
 }
 
-fn escalate_unopened(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) -> Option<Vec<String>> {
+fn escalate_unopened(reg: &spira_config::repos::Registry, open: Option<&[lc::DeliveryRow]>, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) -> Option<Vec<String>> {
     let Acting { lc, cfg, db, home_repo } = *act;
-    let (Some(certified), Some(open)) = (lc::beads_in_on(lc, "CERTIFIED"), lc::pr_open_on(lc)) else { return None };
+    let open_ids: Vec<String> = open?.iter().map(|r| r.id.clone()).collect();
+    let certified = lc::beads_in_on(lc, "CERTIFIED")?;
     let mut standing = Vec::new();
-    let open_ids: Vec<String> = open.into_iter().map(|r| r.id).collect();
     let repo_of = |id: &str| {
         let refname = format!("refs/heads/spira/{id}");
         reg.all().into_iter().find(|n| reg.root(n).map(|r| crate::git::ref_exists(Some(&r), &refname)).unwrap_or(false))
@@ -255,8 +255,9 @@ pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
 /// One check pass over `reg`: certified-but-unopened escalations, then each stalled PR handled
 /// by its repo's facts. Nothing is filed, requeued or armed when the store cannot answer.
 fn pass(reg: &spira_config::repos::Registry, now: i64, act: &Acting, raise: &mut dyn FnMut(&Finding)) -> Seen {
-    let mut seen = Seen { unopened: escalate_unopened(reg, now, act, raise), ..Seen::default() };
-    let Some(stalled) = gather_stalled(reg, act.lc, now, act.cfg) else {
+    let open = lc::pr_open_on(act.lc);
+    let mut seen = Seen { unopened: escalate_unopened(reg, open.as_deref(), now, act, raise), ..Seen::default() };
+    let Some(stalled) = gather_stalled(reg, open, now, act.cfg) else {
         log("watchtower: pr-stall-check skipped — spira-lc is unreachable");
         return seen;
     };
@@ -618,6 +619,46 @@ mod tests {
         assert_eq!(with(30).stall_secs, 1800);
         assert_eq!(passed(&reg, &lc, &with(30)).len(), 1, "30 minutes old against a 30 minute threshold");
         assert!(passed(&reg, &lc, &with(31)).is_empty(), "and not against 31: the threshold is the configured one");
+    }
+
+    #[test_id(t0zjymw)]
+    #[test]
+    fn one_pass_reads_the_pr_open_deliveries_once() {
+        let reg = spira_config::repos::Registry::new(Some(""), &Default::default(), Path::new("no/such/home"));
+        let rows = r#"[{"bead_id":"sp-stale","mode":"pr","entered_at":4000,"version":"3"}]"#;
+        let (t, lc) = scripted_by(&[("list --delivery", 0, rows), ("list --state CERTIFIED", 0, "[]")]);
+        passed(&reg, &lc, &Cfg::default());
+        let asked = t.seen.lock().unwrap().iter().filter(|a| a[..] == ["list", "--delivery", "--state", "PR_OPEN"]).count();
+        assert_eq!(asked, 1);
+    }
+
+    // Spawns git through `world`: a certified bead is judged only if a checkout carries its branch.
+    #[test_id(tebyhk9)]
+    #[test]
+    fn a_pass_that_cannot_read_the_certified_rows_still_scans_for_stalls() {
+        let d = testkit::TempDir::new("wt-prs-nocert");
+        let reg = world(d.path(), &["sp-stale"]);
+        let cfg = stub_gh(&d, "false", "MERGEABLE\\tSUCCESS");
+        let rows = r#"[{"bead_id":"sp-stale","mode":"pr","entered_at":4000,"version":"3"}]"#;
+        let (_, lc) = scripted_by(&[("list --delivery", 0, rows), ("list --state CERTIFIED", 2, "cannot tell")]);
+        let mut raised = Vec::new();
+        let seen = pass(&reg, 10_000, &Acting { lc: &lc, cfg: &cfg, db: "db", home_repo: "spira" }, &mut |f| raised.push(f.clone()));
+        assert!(!seen.ended("incident:pr-stall-unopened:testrepo:sp-stale"), "unopened is unknown, so no alarm ends");
+        assert_eq!(raised.len(), 1, "{raised:?}");
+    }
+
+    // Spawns git through `world`, so the certified bead below would be reported if the pass judged it.
+    #[test_id(tam84t1)]
+    #[test]
+    fn a_pass_that_cannot_read_the_deliveries_reports_no_certified_bead_unopened() {
+        let d = testkit::TempDir::new("wt-prs-nodeliv");
+        let reg = world(d.path(), &["sp-stale"]);
+        let certified = r#"[{"bead_id":"sp-stale","tip":"t","since":1}]"#;
+        let (_, lc) = scripted_by(&[("list --delivery", 2, "cannot tell"), ("list --state CERTIFIED", 0, certified)]);
+        let mut raised = Vec::new();
+        let seen = pass(&reg, 10_000, &Acting { lc: &lc, cfg: &Cfg::default(), db: "db", home_repo: "spira" }, &mut |f| raised.push(f.clone()));
+        assert!(raised.is_empty(), "{raised:?}");
+        assert!(!seen.ended("incident:pr-stall-unopened:testrepo:sp-stale"), "unopened is unknown, so no alarm ends");
     }
 
     #[test_id(t1e6nnc)]

@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn a_lifecycle_readiness_or_planning_change_wakes_the_sentinel_pass_which_keeps_its_cadence() {
         let row = all().find(|t| t.name == a::sentinel_pass::NAME).unwrap();
-        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/"]);
+        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         assert!(wake.polls, "it reads units, files and git too, so the cadence stays");
     }
