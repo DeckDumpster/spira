@@ -25,9 +25,7 @@ activation, the readiness check and the watchtower call them; so does an operato
 | `status` | the state of the world, in words |
 | `scheduler-status [--json]` | the scheduler's status; exit 0 running, 1 not answering, 2 halted |
 | `cockpit-age` | seconds since the cockpit's writer task last ran |
-| `guard` | exit nonzero while the world is halted |
-| `keep-units` | print the units a stop never stops |
-| `freeze-store`, `thaw-store` | keep the control store's service (`spira-lc serve`) from starting; undo that |
+| `thaw-store` | release a hold on the control store's service (`spira-lc serve`) and start it |
 | `store-maintenance --owner O --why T -- COMMAND` | stop the store, run a command, start it again |
 
 **Program `dwarves`.**
@@ -76,7 +74,7 @@ selects exactly the planes named. With no flag `stop` halts the work plane only,
 through a halt and read the halt stamp as idle; `start` with no flag starts work and observability.
 `--hard` is work plus observability, and maintenance moves only when named. A keep list
 (`scheduler::KEEP`: the scheduler's service, the two stores' services and the watchdog's timer) is never
-stopped whatever plane a unit declares, and `keep-units` prints it.
+stopped whatever plane a unit declares, and `status` prints it.
 
 **Stop.** `stop` first reads `round-vm status` and names a round that is using the VM pool. The one signal
 it has is that command's `provisioning: pid <n>` line, which is present while a VM is being acquired or
@@ -114,9 +112,9 @@ of the world running. A reservation keeps specific beads unclaimed.
 stamp, so the scheduler can run while no work moves. It is entered only from a stopped world with no live
 dwarf, and `world stop` leaves it.
 
-**Store maintenance.** `freeze-store` writes a drop-in that gives the store's service a condition that can
-never be met, then stops the scheduler and the store. `store-maintenance` records its owner, stops the store
-for one command, forwards interrupts to it, and restarts the store.
+**Store maintenance.** `store-maintenance` records its owner, writes a drop-in that gives the store's service
+a condition that can never be met, stops the store for one command, forwards interrupts to it, and restarts
+the store. `thaw-store` releases a hold left behind and starts the store and the scheduler.
 
 **Slay.** `slay` confirms the bead exists, records the disposition, and stops the dwarf: it stops the unit,
 or sends TERM when there is none, and sends KILL after 60 seconds. It then releases the claim and deals with

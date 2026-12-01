@@ -16,7 +16,7 @@
 //! repository:
 //! `{halted, repos:[{name, root, landrefs, worktrees:[{id, path, branch, live_pid, bead_state, merged_into, idle_secs}]}]}`.
 //! - `halted` comes from `run/world.halted` and replaces `ExecStartPre=world guard`
-//!   (`spira-world/src/guard.rs:11`; in-process precedent `spira-runtime/src/world.rs:524`).
+//!   (`spira_world::halt_stamp_in`; in-process precedent `spira-runtime/src/world.rs:524`).
 //! - `repos` is the repository registry `spira_config::repos::Registry`, read in-process
 //!   (`hel/src/real.rs:58-67`). `Real::new` still forks the lib.sh context seam first
 //!   (`real.rs:47`, `hel/src/seam.rs:62-66`), only for `reaplog` and `gh_timeout`, which this pass

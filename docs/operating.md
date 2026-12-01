@@ -163,7 +163,7 @@ that would not stop; repeat the verb once the cause is gone.
 default for a stop), `--observability`, `--maintenance` or `--all`. `world stop --grace <seconds>` bounds
 the wait for units to stop and `--round-drain-timeout <seconds>` the wait for a round in flight.
 `world drain --deadline <seconds>` slays the dwarves still live at the end, where `--timeout` leaves them
-and reports. `world keep-units` lists the units a stop never stops. Every stop, drain, start, resume and
+and reports. `world status` lists the units a stop never stops. Every stop, drain, start, resume and
 pause is recorded as a typed row with a cause from a closed set (`operator`, `incident`, `deploy`,
 `reboot`, `drain`, `landing`); `--cause <word>` on `world stop` and `world pause` chooses it, and the
 goodput loop charges halted time from those rows.
