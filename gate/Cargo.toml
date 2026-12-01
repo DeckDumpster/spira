@@ -15,7 +15,7 @@ test = false
 test-bins = ["testenv"]
 
 [features]
-integration = ["incident/integration", "ports/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "suite-select/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "suite-select/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -33,7 +33,6 @@ system-paths = { path = "../system-paths" }
 runtime = { path = "../runtime" }
 
 [dev-dependencies]
-ports = { path = "../ports" }
 spira-test-id = { path = "../spira-test-id" }
 strand = { path = "../strand" }
 testkit = { path = "../testkit" }
@@ -46,4 +45,9 @@ required-features = ["integration"]
 [[test]]
 name = "input_trees"
 path = "tests/input_trees.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "stop_record"
+path = "tests/stop_record.rs"
 required-features = ["integration"]
