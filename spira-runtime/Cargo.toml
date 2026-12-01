@@ -245,3 +245,8 @@ required-features = ["integration"]
 name = "mail_topics"
 path = "tests/mail_topics.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "sweep_reclaim_runners"
+path = "tests/sweep_reclaim_runners.rs"
+required-features = ["integration"]
