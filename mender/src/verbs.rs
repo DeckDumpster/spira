@@ -47,7 +47,7 @@ fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
 
 fn suite_covers(w: &dyn World, spec: &Spec) -> Option<Vec<String>> {
     let text = w.read(&format!("{}/spira/{}", spec.repo, spec.suite)).ok()?;
-    suite_select::header::covers_of(&text)
+    spira_config::suite_header::covers_of(&text)
 }
 
 pub fn design_paths(description: &str) -> Vec<String> {

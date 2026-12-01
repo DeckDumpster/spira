@@ -321,7 +321,6 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.located(GATE, "the Select suites step", &sel);
     j.want(GATE, "select matches queue and publish PRs", "spira/(queue|publish)/", &sel);
     j.want(GATE, "queue and publish selection enumerates the corpus", "find spira -maxdepth 1 -name 'test-*.sh'", &sel);
-    j.want(GATE, "PR selection uses the selector's gate pipeline", "suite-select gate", &sel);
     j.want(GATE, "select has a dedicated push branch", "\"push\"", &sel);
     let push_branch = between(&sel, |l| l.contains("= \"push\""), |l| l == "          else");
     j.located(GATE, "the push branch of the select step", &push_branch);

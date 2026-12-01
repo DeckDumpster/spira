@@ -10,9 +10,10 @@ name = "gate"
 path = "src/main.rs"
 test = false
 
-# The stop test signals a real supervisor, to read back the record testenv writes.
+# The stop test signals a real supervisor, to read back the record testenv writes; the
+# check-crates test runs this crate's own binary.
 [package.metadata.spira]
-test-bins = ["testenv"]
+test-bins = ["testenv", "gate"]
 
 [features]
 integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "suite-select/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
@@ -50,4 +51,9 @@ required-features = ["integration"]
 [[test]]
 name = "stop_record"
 path = "tests/stop_record.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "check_crates"
+path = "tests/check_crates.rs"
 required-features = ["integration"]

@@ -6,10 +6,10 @@ covers; `suite-select` maps a diff to the suites whose coverage it touches. The 
 such script: its tests are Rust tests, run as the unit and integration tiers that the
 [`gate`](../gate/README.md) composes by crate, and for the harness the selection is therefore empty. The
 selector still decides for any repository that has a suite directory, and two of its parts are used
-regardless of suites: `check-crates`, which maps changed paths to cargo packages, and `readers`, which names
-the crates a config-registry edit must test. It is used as a program by `gate.steps` and by the
-continuous-integration workflow, and as a library by [`gate`](../gate/README.md),
-[`testenv`](../testenv/README.md), [`spira-lint`](../spira-lint/README.md) and the round's batcher. It calls
+regardless of suites: `check-crates`, which maps changed paths to cargo packages (the same answer as
+`gate check-crates`). The suite header parser, the `case` matcher, the registry readers and the workspace
+dependents graph live in [`spira-config`](../spira-config/README.md) and are re-exported here. It is used as a
+library by [`gate`](../gate/README.md), [`testenv`](../testenv/README.md) and the round's batcher. It calls
 only git. See [Gates and tests](../docs/components/gates-and-tests.md).
 
 ## Interface
@@ -50,8 +50,8 @@ The default plumbing patterns are `Makefile`, `Cargo.toml`, `Cargo.lock`, `*/Car
 `install/src/bin/install.rs`, `systemd/*`, `spira/conf.sh`, `spira/lib.sh`, `skew/src/*`, `spira/testenv*.sh`
 and `.github/*`. Patterns match as a shell `case` pattern does, so `*` crosses `/`.
 
-Library modules other crates use: `select`, `gate`, `header` (the one parser of suite headers), `closure`
-(a digest of everything a suite reads) and `readers` (which crates read the config registry).
+Library modules other crates use: `select`, `gate`, `header` (the one parser of suite headers) and `closure`
+(a digest of everything a suite reads).
 
 ## State it owns
 
@@ -132,9 +132,7 @@ directory.
   but cannot be read, or covered suites exceed the budget. The gate turns this into `NO_VERDICT`.
 - A missing timing file is not a refusal: every suite then costs its tier's cap. Unreadable timing rows are
   skipped and counted in a log line; they do not refuse the run either.
-- An empty corpus selects nothing and says so on stderr. This is the normal case for the harness's own tree;
-  the suites step of `gate.steps` then exits 0 without starting the runner. The same step passes the
-  selector's exit 1 on as a failure of the branch and turns every other non-zero exit into 75.
+- An empty corpus selects nothing and says so on stderr. This is the normal case for the harness's own tree.
 - `header` treats a file it cannot read as a suite with no header, so each field reads as undeclared.
 
 ## How it is tested

@@ -1,5 +1,5 @@
 //! `registry-readers` — the crates whose sources read the config registry or delta are exactly
-//! `suite_select::readers::REGISTRY_READERS`, the crates a registry edit selects.
+//! `spira_config::readers::REGISTRY_READERS`, the crates a registry edit selects.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -14,8 +14,8 @@ pub struct RegistryReaders {
 
 const NAME: &str = "registry-readers";
 const ROOT: &str = "Cargo.toml";
-const LIST_FILE: &str = "suite-select/src/readers.rs";
-const HINT: &str = "a crate whose tests read the registry or delta must be in suite_select::readers::REGISTRY_READERS, \
+const LIST_FILE: &str = "spira-config/src/readers.rs";
+const HINT: &str = "a crate whose tests read the registry or delta must be in spira_config::readers::REGISTRY_READERS, \
 or a registry edit does not select it; a listed crate that reads nothing is selected for nothing.";
 
 const MANIFEST_DIR: &str = concat!("CARGO_MANIFEST", "_DIR");
@@ -101,11 +101,11 @@ impl Rule for RegistryReaders {
         let finding = |path: &str, line: Option<usize>, message: String| Finding { rule: NAME, path: path.into(), line, message };
         let mut out = Vec::new();
         for (name, (path, line)) in &readers {
-            if !suite_select::readers::REGISTRY_READERS.contains(&name.as_str()) {
+            if !spira_config::readers::REGISTRY_READERS.contains(&name.as_str()) {
                 out.push(finding(path, Some(*line), format!("{name} reads the config registry or delta and is missing from REGISTRY_READERS ({LIST_FILE})")));
             }
         }
-        for name in suite_select::readers::REGISTRY_READERS {
+        for name in spira_config::readers::REGISTRY_READERS {
             if !readers.contains_key(*name) {
                 out.push(finding(LIST_FILE, None, format!("REGISTRY_READERS names {name}, whose sources read neither the registry nor the delta — remove it")));
             }

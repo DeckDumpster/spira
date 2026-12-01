@@ -1,8 +1,8 @@
 # suite-covers.sh — RETIRED (wave 4.36, sp-bobsp). Sourced, never executed. Nothing
 # sources this file any more:
-# the one Rust parser lives in suite-select/src/header.rs, read through the
+# the one Rust parser lives in spira-config/src/suite_header.rs, read through the
 # `suite-select header (covers|tier|uc|requires|exclusive|selects-on|testenv-unmet) <file>`
-# CLI. plan-lint.sh, suite-coverage-json.sh, escape-classify.sh, and testenv-guard.sh
+# CLI. plan-lint.sh, escape-classify.sh, and testenv-guard.sh
 # all call that binary now; lib.sh no longer sources this file either.
 #
 # LEFT ON DISK ON PURPOSE. A few dozen install/lib test fixtures still `cp`/`ln -s` this
@@ -13,7 +13,7 @@
 # sweep can drop both the copies and this file together.
 #
 # The functions below are DEAD CODE, kept only so a stray `. suite-covers.sh` in some
-# fixture does not explode; do not add a new caller. See suite-select/src/header.rs for
+# fixture does not explode; do not add a new caller. See spira-config/src/suite_header.rs for
 # the live parser and its own tests for the contract.
 
 suite_covers_of() {  # suite_covers_of <file-path> -> the # covers: globs, or empty

@@ -198,8 +198,6 @@ fn every_consumer_links_the_suite_select_crate_and_no_private_selector_remains()
         let manifest = std::fs::read_to_string(root.join(krate).join("Cargo.toml")).unwrap();
         assert!(links(&manifest), "{krate} must select through the suite-select crate");
     }
-    let gate_yml = std::fs::read_to_string(root.join(".github/workflows/gate.yml")).unwrap();
-    assert!(gate_yml.contains("cargo build --release -p suite-select"), "gate.yml must build and select with suite-select");
     for private in ["select.sh", "gate-touched.sh", "gate-budget-select.sh", "gate-spira.sh", "suite-select.sh"] {
         assert!(!root.join("spira").join(private).exists(), "private selector spira/{private} is back");
     }

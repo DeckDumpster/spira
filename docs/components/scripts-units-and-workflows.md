@@ -91,7 +91,7 @@ directive per line.
 
 The steps, in order: `spira/lint-staged.sh` running the tree's `spira-lint`; the tree's `lifecycle-guard`;
 `spira/build-fence.sh`; `gate fixture-config`; `spira/round-image-preflight.sh`;
-`spira/boundary.sh check`; and last the suite selection and the budgeted `testenv` run. Each fence prints a
+`spira/ci-spill-guard.sh`; and `spira/boundary.sh check`. Each fence prints a
 line `fence: <name> checked <n> <unit>` with a non-zero count, so a fence that examined nothing is visible.
 
 ### `rule.sh`
@@ -165,7 +165,7 @@ The composite action `.github/actions/release-toolchain` installs the Rust versi
 **Triggers.** A pull request against `main` (including its close, which only cancels the running gate); a
 push to `main`; a merge-group event; a manual dispatch with optional `suites`, `cut` and `sha` inputs.
 
-**Jobs.** `select` builds `suite-select` and derives the suite list: from the diff for a pull request,
+**Jobs.** `select` derives the suite list: the tree's suite corpus for a pull request,
 nothing for a push. `build` compiles the binaries. `provision` creates the machine. `suites` stages the
 build as a release, installs host dependencies with `spira/runner-deps.sh`, pulls the test image, runs the
 `spira-lint` rules and `spira/orphan-test.sh`, runs the suites through `testenv`, retries reds once with
@@ -249,7 +249,7 @@ anything when it does not. A red run creates no tag, release or note.
   `config-stage`, `acceptance` and `session-hook install`; and `install`, which renders the unit templates
   and decides which a host gets.
 - From [gates and tests](gates-and-tests.md): the binaries the shims run (`gate`, `gate-run`, `gate-diag`),
-  `suite-select` for selection and header parsing, and `testenv` to run suites in the container.
+  `suite-select` for suite header parsing, and `testenv` to run suites in the container.
 - From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the scheduler, which starts the
   on-demand units.
 - From [stores](stores.md): `spira-lc` and `store-persist`, which the store units run directly.

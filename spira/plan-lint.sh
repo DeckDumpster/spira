@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # plan-lint.sh — every suite declares its tier and UC coverage; every UC id
-# it names exists in the typed catalogue; every T0-T3 UC has a covering
-# suite; a suite deletion that orphans a UC's last cover is refused.
+# it names exists in the typed catalogue; every T0-T3 UC has a cover; deleting
+# a UC's last cover is refused. For --gaps and --orphans a cover is a Rust
+# source's `// covers: UC-…` line (suite-coverage-json.sh); no suite header counts.
 #
 #   plan-lint.sh                    check every suite; exit 1 naming each violation
 #   plan-lint.sh --check <file>     check one suite
@@ -15,17 +16,17 @@
 #     use case in any docs/test-plan/*.toml catalogue
 #   - a catalogue file itself: unknown field, bad tier, or an id declared
 #     twice across any two catalogues (test-plan validate's own refusal)
-#   - --orphans only: a UC whose last covering suite (at <ref>) is gone now,
+#   - --orphans only: a UC whose last cover (at <ref>) is gone now,
 #     with no [use_case.uncovered] marker and no new cover in this commit
 #
 #   - a launcher (a use case with a `launcher` table) whose site file is gone or no longer
 #     contains its needle
 #
-#   - a UC declared at tier T0-T3 with no suite naming it on a # covers: line and no
+#   - a UC declared at tier T0-T3 with no `// covers:` line naming it and no
 #     [use_case.uncovered] marker (`gap:` lines; also --gaps' exit 1)
 #
 # REPORTED, NOT FAILED (--gaps)
-#   - a launcher with no covering suite, marker or not (`launcher gap:` lines)
+#   - a launcher with no cover, marker or not (`launcher gap:` lines)
 # See docs/test-plan/README.md for the schema and the tier table.
 #
 # THE CATALOGUE IS TYPED (docs/test-plan/*.toml, test-plan/src/lib.rs), so id
