@@ -75,6 +75,8 @@ supplier:
   that dwarves and the Concierge run), `hostname`, `stty`, `nice`, `ionice`, and systemd's `journalctl` and
   `systemd-analyze`. To build or test the harness on the machine it also supplies the Rust toolchain that
   `rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`.
+- **Test fixtures only:** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a CGO build
+  of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
 
 `spira/deps.toml` gives each program a tier saying how much it is needed. Without a `runtime` program the
 loop cannot run: `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip` and `python3`. An

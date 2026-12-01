@@ -27,8 +27,10 @@ warns when a program `deps.toml` marks `provider = "spira-env"` resolves from an
 **Programs the host supplies.** `spira-env` does not carry these: `git`, `python3`, `flock`, `tar`,
 `gunzip`, `tmux`, `claude` (the agent client), `hostname`, `stty`, `nice`, `ionice`, and systemd's
 `journalctl` and `systemd-analyze`; to build or test the harness, also the Rust toolchain that
-`rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`. (Test fixtures also
-use `bd`, from `flake.nix`'s separate `spira-dev-env`.)
+`rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`. 
+
+**Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
+CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
 
 **How much each is needed.** `spira/deps.toml` lists every external program the harness invokes, each with
 a tier, a purpose and a version probe. The tier does not say who supplies it.
