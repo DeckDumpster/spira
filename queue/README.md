@@ -45,7 +45,7 @@ Verbs for submitting and for single beads:
 | `claim --reason T [--force]`, `release` | mark the open forge batch as owned by `concierge` for a hand edit, and restore its previous owner |
 | `hand-land <id> --tip SHA --by WHO --reason T --evidence F --evidence-tip SHA --round wait\|subvert [--evidence-full-suite] [--worktree DIR] [--dry-run]` | land one bead by hand with recorded evidence |
 | `forced-suites [--clear]` | suites every later round must run |
-| `protect` | set branch protection on a `queue.forge` repository's base branch and leave the receipt `<run>/queue-protected-<repo>` |
+| `protect` | set branch protection, requiring the `gate` check, on a `queue.forge` repository's base branch and leave the receipt `<run>/queue-protected-<repo>` |
 | `check-config`, `stats`, `backfill-carriers [--apply]` | config check, counters, a repair |
 
 `stats` reads `<run>/landing.log` and prints five lines: `caught`, `escaped`, `batches` with its member

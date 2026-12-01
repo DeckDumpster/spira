@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn a_pull_request_on_an_unprotected_base_stays_open_and_the_log_says_why() {
         let f = Fixture::new();
-        let line = "unprotected: main requires no status check — run queue protect spira";
+        let line = "unprotected: main requires no status check — run forge branch-protect spira main <check>, naming a check its CI reports";
         *f.tools.automerge_says.borrow_mut() = line.into();
         f.tools.pr_create_n.set(Some(9));
         f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());

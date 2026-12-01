@@ -498,7 +498,7 @@ pub trait Forge {
     fn publish_prs(&self, forge: &Path, repo: &Path) -> Option<Vec<(String, String)>>;
     /// One bounded line (DESIGN.md §5).
     fn pr_comment(&self, forge: &Path, repo: &Path, pr: &str, line: &str);
-    fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str) -> bool;
+    fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str, checks: &[&str]) -> bool;
     /// `variable-set <repo> <name>`, value on stdin: creates or replaces the repository
     /// variable, or the forge's own error.
     fn variable_set(&self, forge: &Path, repo: &Path, name: &str, value: &str) -> Result<(), String>;

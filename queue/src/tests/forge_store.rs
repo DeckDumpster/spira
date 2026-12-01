@@ -633,7 +633,7 @@ fn a_pr_whose_auto_merge_cannot_be_armed_stays_open_and_the_open_fails_naming_it
 #[test]
 fn a_batch_pr_on_an_unprotected_base_stays_open_unarmed_and_the_open_succeeds() {
     let t = forge_world();
-    let line = "unprotected: main requires no status check — run queue protect spira";
+    let line = "unprotected: main requires no status check — run forge branch-protect spira main <check>, naming a check its CI reports";
     *t.forge.arm_unprotected.borrow_mut() = Some(line.into());
     assert_eq!(t.run(&open_args()), 0, "{}", t.err());
     assert_eq!(

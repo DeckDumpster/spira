@@ -207,7 +207,8 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
                 Ok(v) => v,
                 Err(e) => return refused(e),
             };
-            branch_protect(gh, repo, arg(args, 0), &app_id)
+            let checks: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+            branch_protect(gh, repo, arg(args, 0), &checks, &app_id)
         }
         "branch-protection-status" => branch_protection_status(gh, repo, arg(args, 0)),
         other => {
@@ -225,15 +226,6 @@ fn registered_name(repo: &Path) -> Result<Option<String>, String> {
 
 pub(crate) fn name_in(registry: &spira_config::repos::Registry, repo: &Path) -> Option<String> {
     registry.name_at(&repo.to_string_lossy())
-}
-
-/// The name `queue` knows the checkout at `repo` by; its directory name when no row says.
-pub(crate) fn repo_name(repo: &Path) -> String {
-    or_directory_name(registered_name(repo).ok().flatten(), repo)
-}
-
-pub(crate) fn or_directory_name(registered: Option<String>, repo: &Path) -> String {
-    registered.unwrap_or_else(|| repo.file_name().unwrap_or(repo.as_os_str()).to_string_lossy().into_owned())
 }
 
 fn workflow_of(repo: &Path) -> Result<String, String> {
