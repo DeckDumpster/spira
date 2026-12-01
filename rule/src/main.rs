@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rule::{
-    book::{read_mirrored, Book, Memories, Renamed, Stop},
+    book::{read_mirrored, Book, Memories, Stop},
     code,
     audit::{audit, finding_title}, list_body, parse_enact_args, slugify, word_count, word_limit_refusal,
     hook::synth, CommitOutcome, EnactError, ToolDecl, USAGE,
@@ -50,7 +50,6 @@ fn main() {
     let rc = match cmd.as_str() {
         "enact" => with_book(|book| cmd_enact(book, &home, &rest)),
         "retire" => with_book(|book| cmd_retire(book, &home, &rest)),
-        "rename-vocabulary" => with_book(|book| cmd_rename_vocabulary(book, &home, &rest)),
         "list" => cmd_list(),
         "show" => cmd_show(&rest),
         "audit" => with_book(|book| cmd_audit(book, &home, &rest)),
@@ -847,102 +846,6 @@ fn retirement_record(from: &str, reason: &str, replaced_by: Option<&str>, before
         .unwrap_or_else(|| "unknown".to_string());
     let text = before.get(from).and_then(|v| v.as_str()).unwrap_or_default().to_string();
     sop::shelf::Retired { by, at, epoch, reason: reason.into(), text, replaced_by: replaced_by.map(String::from) }.to_json()
-}
-
-fn cmd_rename_vocabulary(book: &Book, home: &str, rest: &[String]) -> i32 {
-    use rule::vocab::{plan, Entry};
-    let dry_run = match rest {
-        [] => false,
-        [f] if f == "--dry-run" => true,
-        _ => {
-            println!("{USAGE}");
-            return 1;
-        }
-    };
-    let mut failed = false;
-    let outcome = book.rename(
-        |before| {
-            let refuse = |e: String| {
-                eprintln!("{e}");
-                ControlFlow::Break(1)
-            };
-            let law = match code::book_dir() {
-                Ok(d) => d,
-                Err(e) => return refuse(e),
-            };
-            let (toc, pointers) = match read_toc(&law).and_then(|t| read_pointers_for_write(&law, &strings(before)).map(|p| (t, p))) {
-                Ok(tp) => tp,
-                Err(e) => return refuse(e),
-            };
-            let entries = plan(&strings(before), &toc, &pointers);
-            for e in &entries {
-                match e {
-                    Entry::Unresolved { key, terms } => {
-                        eprintln!("rule: {key} holds {terms:?} with no replacement; rephrase it by hand with enact");
-                        failed = true;
-                    }
-                    Entry::Collision { from, to } => {
-                        eprintln!("rule: refusing to rename {from}: {to} is already a statute in force (or another rename's target)");
-                        failed = true;
-                    }
-                    _ => {}
-                }
-            }
-            if dry_run {
-                print!("{}", rule::vocab::dry_run_report(&strings(before), &entries));
-                let runbook = |e: &Entry| matches!(e, Entry::Amend { key, .. } if key.starts_with("sop-")) || matches!(e, Entry::Rename { from, .. } if from.starts_with("sop-"));
-                let written = entries.iter().filter(|e| matches!(e, Entry::Amend { .. } | Entry::Rename { .. }));
-                let runbooks = written.clone().filter(|e| runbook(e)).count();
-                let statutes = written.count() - runbooks;
-                println!("DRY RUN: {statutes} statute(s) and {runbooks} runbook(s) would be rewritten. Nothing written.");
-                return ControlFlow::Break(i32::from(failed));
-            }
-            ControlFlow::Continue((entries, (law, toc, pointers)))
-        },
-        |before, from, to| retirement_record(from, "renamed out of retired vocabulary", Some(to), before),
-    );
-    let (done, (law, toc, pointers)) = match outcome {
-        Ok(o) => o,
-        Err(Stop::Gate(rc)) => return rc,
-        Err(Stop::Unreachable(e) | Stop::Refused(e) | Stop::Duplicate(e)) => {
-            eprintln!("{e}");
-            return 1;
-        }
-    };
-    let Renamed { after, written, statutes: statutes_written, runbooks: runbooks_written, statute_renames: renamed, failed: write_failed } = done;
-    failed |= write_failed;
-    rm_memories_cache();
-    if written == 0 {
-        eprintln!("rule: nothing rewritten, nothing landed.");
-        return i32::from(failed);
-    }
-    if let Err(e) = mirror_book(&after) {
-        eprintln!("{e}");
-        return 1;
-    }
-    match resolve_hook(home) {
-        Ok(hook) if synth(&hook) => {
-            let _ = commit_common_law(home, "rename-vocabulary", "book");
-        }
-        Ok(hook) => eprintln!("rule: hook '{hook}' failed — wiki page NOT regenerated."),
-        Err(e) => eprintln!("rule: {e} — wiki page NOT regenerated."),
-    }
-    if statutes_written == 0 {
-        println!("law: no statute rewritten; nothing to commit.");
-        return i32::from(failed);
-    }
-    let texts = strings(&after);
-    let landed = rule::vocab::record_renames(&toc, &pointers, &renamed, &today()).and_then(|(toc, pointers)| code::catch_up(&toc, &pointers, &texts, None, &code::numbers_on_disk(&law), &today())).map_err(|e| format!("rule: {e}")).and_then(|(caught, pointers)| land_book(home, "rename-vocabulary", "book", &caught, &pointers, &texts));
-    match landed {
-        Ok(_) => println!("law: {statutes_written} statute(s) rewritten ({runbooks_written} runbook(s) in the store); committed and pushed to {}.", book_name()),
-        Err(e) => {
-            eprintln!("{e}");
-            log_law_book_failure("rename-vocabulary", "book", &e);
-            eprintln!("rule: the store is rewritten but the book was not committed — run `rule.sh code --land`.");
-            return 1;
-        }
-    }
-    i32::from(failed)
 }
 
 fn cmd_list() -> i32 {

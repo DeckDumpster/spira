@@ -25,14 +25,13 @@ without `law-`.
 | `code [--check] [--texts <dir>]` | regenerate the book in the wiki checkout, or report drift |
 | `code --land` | bring the book up to date with the store, commit and push it |
 | `audit [--file --for <persona> [--repo <name>] [--max <n>]]` | list statutes and rune files that name a tool, verb or path the release lacks; optionally file beads |
-| `rename-vocabulary [--dry-run]` | rewrite statutes and runbooks that use retired terms |
 | `render-memories [<prefixes> [<budget> [<core>]]]` | print the statute section of a session prompt |
 | `system-prompt-split <sysfile> <taskfile> <statutes> <prompt>` | split a rendered prompt at `<!-- task -->` into two files |
 
 All verbs exit 0 on success and 1 on any refusal or failure.
 
 **Library.** `code` (table of contents, pointers, generation, `resolve`), `book::Book` (store access),
-`mirror`, `audit`, `memories`, `vocab`, `hook`, and the argument and text helpers in `lib.rs`.
+`mirror`, `audit`, `memories`, `hook`, and the argument and text helpers in `lib.rs`.
 
 **Config keys.** `SPIRA_STATUTE_DIR` (the mirror; `<run>/statutes` when empty), `SPIRA_RUN`, `SPIRA_WIKI`
 (the wiki checkout), `SPIRA_LAW_BOOK` (the book's directory inside it), `SPIRA_STATUTE_PAGE`,
@@ -68,8 +67,8 @@ successor. It misses only for a name no record ever held. `rule show` and `work 
 
 `pointers.toml` is an input, like `toc.toml`: generation never deletes it. It carries `version = 1`; another
 version or an unknown field is refused. A `moved` row is appended by `code` for every committed slug whose
-section changed. A `merged` row is written by `retire --merged-into`. A `retired` row is written by `retire`
-and `rename-vocabulary`, and is also rebuilt from the store's `retired-law-*` records, so a retirement
+section changed. A `merged` row is written by `retire --merged-into`. A `retired` row is written by `retire`,
+and is also rebuilt from the store's `retired-law-*` records, so a retirement
 survives the loss of the checkout that carried it. A successor that the store holds and the table of
 contents does not yet list takes the old slug's section; otherwise the section is gone and later ones
 renumber. A pointer's target must be in `toc.toml` or be carried on by another pointer. A `toc.toml` that
@@ -139,20 +138,6 @@ backticks and placeholder paths, and looks each up in the release. A wrapper scr
 the program it hands over to. With `--file` it files one bead per finding not already named by an open bead,
 up to `--max`.
 
-**Vocabulary rename.** `rename-vocabulary` plans, for every statute and runbook that holds a retired term,
-an amendment (text changes) or a rename (slug changes). A term with no replacement and a rename onto an
-existing slug are reported and skipped. Each write is proved by a read-back; a renamed statute leaves a
-retirement record and a pointer to its successor, and its section number passes to the new slug. What
-could not be resolved is listed and left, with exit 1; the rest is applied and the book is committed once,
-and only when a statute was written (`law: no statute rewritten; nothing to commit.` otherwise).
-`--dry-run` writes nothing: it prints each statute and, under it, each changed sentence as a `-` old and a
-`+` new line, a rename as `old → new`, and a final line counting statutes and runbooks apart.
-
-A runbook whose name holds a retired term is written under the new name, then a `retired-<old>` record
-naming the new key is stored, then the old key is forgotten; if the forget fails the record is removed
-again. `sop show <old>` follows that record to the new text. A runbook rename is neither numbered nor
-pointed at in the book.
-
 ## How it fails
 
 | Trigger | What is printed | What clears it |
@@ -174,7 +159,7 @@ pointed at in the book.
 
 Unit tests cover argument parsing, the refusals, the mirror, the audit's extraction and the store protocol
 of `Book` against a scripted store. The integration tests (feature `integration`) are `tests/code.rs` for
-generation, drift, pointers and frontmatter; `tests/vocab.rs` for the rename plan; `tests/law_synth.rs` and
+generation, drift, pointers and frontmatter; `tests/law_synth.rs` and
 `tests/wiki_commit.rs`, which run the two scripts against temporary git repositories, including lock
 contention and a refused push; and `tests/prompt_paths.rs` for the rune audit. An end-to-end `enact` against
 a live store and a real wiki remote is not run here.

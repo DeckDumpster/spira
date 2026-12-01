@@ -73,7 +73,7 @@ pub const WORKSPACE: &str = system_paths::guest::WORKSPACE;
 /// Where every test database lives inside the container (sp-t26yx): the container's `/tmp`
 /// is a tmpfs (`podman run --systemd=true`), so a throwaway database's fsyncs never reach the
 /// host disk. On the overlay (`/var/tmp`) a `bd init`'s CREATE DATABASE queued behind the
-/// host's writeback and overran bd's 10 s read timeout (`[mysql] i/o timeout`).
+/// host's page flushing and overran bd's 10 s read timeout (`[mysql] i/o timeout`).
 pub const CONTAINER_TESTDB_ROOT: &str = system_paths::guest::TMP_SPIRA_TESTDB;
 /// Where the host's template cache is bound, read-only, inside the container: the template
 /// step copies a cached template from it instead of building one ([`Session::keep_template`]).

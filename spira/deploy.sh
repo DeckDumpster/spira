@@ -553,25 +553,9 @@ _rollback() {
 }
 
 # Write SPIRA_PROD to spira.toml before restarting services so they come up reading the
-# current release. Rollback restores the backup if activation fails.
-#
-# ALWAYS spira.toml, THROUGH THE ONE HELPER (conf.sh's spira_config_set) — never a hand-rolled
-# writer, and never spira.conf. spira_config_set resolves the toml to write to and, on a box
-# that has only ever known spira.conf (or neither file yet), CREATES it first via a full
-# auto-convert of any existing spira.conf, repo-map and every rune — so this never
-# regenerates a document holding only the one key just written, the "gutted spira.toml"
-# failure this bead retires.
+# current release, through conf.sh's spira_config_set. Rollback restores the backup if
+# activation fails.
 _new_prod="$SPIRA_RELEASES/current/spira"
-if [ -z "$(spira_toml_file)" ]; then
-    mapfile -t _runes < <(_spira_rune_paths)
-    _rune_args=(); for _f in "${_runes[@]}"; do _rune_args+=(--rune "$_f"); done
-    _converted="$(spira-config convert-legacy "$SPIRA_CONFIG_HOME" --home "$HOME" ${_rune_args[@]+"${_rune_args[@]}"})" \
-        || { _rollback "converting the pre-cutover config failed"; }
-    if [ -n "$_converted" ]; then
-        export SPIRA_TOML="$_converted"
-        log "deploy: pre-cutover config converted — SPIRA_TOML = $_converted"
-    fi
-fi
 _conf_path="$(spira_toml_write_target)"
 if [ -n "$_conf_path" ] && [ -f "$_conf_path" ]; then
     _conf_backup="${_conf_path}.pre-deploy.$$"

@@ -330,8 +330,8 @@ test-archivist.sh	-	0	1	0	0	0	0
 test-archivist.sh	SPIRA_ARCHIVIST_AT is absent from the key list	0	0	32	0	0	0
 test-archivist.sh	SPIRA_ARCHIVIST_EVERY is in the key list	0	0	32	0	0	0
 test-archivist.sh	SPIRA_ARCHIVIST_PER_PASS is in the key list	0	0	32	0	0	0
-test-archivist.sh	SPIRA_CLAUDE alias: deprecation warning is emitted	0	0	32	0	0	0
-test-archivist.sh	SPIRA_CLAUDE alias: sweep still runs via the alias	0	0	32	0	0	0
+test-archivist.sh	agent-key alias: deprecation warning is emitted	0	0	32	0	0	0
+test-archivist.sh	agent-key alias: sweep still runs via the alias	0	0	32	0	0	0
 test-archivist.sh	a capacity pause was raised from the refusal	0	0	32	0	0	0
 test-archivist.sh	a capacity-deferred session is still an archive candidate	0	0	32	0	0	0
 test-archivist.sh	a failed session would hold	0	0	32	0	0	0

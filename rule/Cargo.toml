@@ -33,11 +33,6 @@ name = "prompt_paths"
 path = "tests/prompt_paths.rs"
 required-features = ["integration"]
 
-[[test]]
-name = "vocab"
-path = "tests/vocab.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["bead/integration", "spira-config/integration", "spira-store/integration", "spira-lint/integration", "sop/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "release/integration"]
 
