@@ -2466,6 +2466,11 @@ mod tests {
             assert_eq!(back.row.round_red_tip.as_deref(), red.then_some(TIP));
         }
 
+        let mut stale_key = delivered.clone();
+        stale_key.gate_key = Some("k".into());
+        let back = go(&stale_key, BeadEventKind::Requeued { tip: TIP.into(), red: false });
+        assert_eq!((back.row.state, back.row.reason.as_deref()), (BeadState::Submitted, Some(CERTIFIES_NOTHING_MARK)), "an earlier certification's key must not certify it");
+
         let moved = go(&delivered, BeadEventKind::Requeued { tip: OTHER_TIP.into(), red: false });
         assert_eq!((moved.row.state, moved.row.reason.as_deref()), (BeadState::Submitted, None));
 
