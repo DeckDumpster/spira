@@ -1,11 +1,12 @@
 //! Gives every ask-held lifecycle record its `ask_since` from the audits in its history.
 //! Run in Rust after the day files are open, because SQL on the main file cannot see them.
+//! The scan runs once per store: it holds the writer for the whole of `lifecycle/`.
 
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use serde_json::Value;
 use state_store::{events_key, Backend, Result};
 
-use crate::{db, exec, SqliteBackend};
+use crate::{db, exec, meta, set_meta, SqliteBackend};
 
 const CANDIDATES: &str = "SELECT substr(CAST(key AS TEXT), 11) FROM latest
     WHERE key >= CAST('lifecycle/' AS BLOB) AND key < CAST('lifecycle0' AS BLOB)
@@ -18,11 +19,23 @@ const CANDIDATES: &str = "SELECT substr(CAST(key AS TEXT), 11) FROM latest
 
 const PAGE: usize = 500;
 
-fn candidates(b: &SqliteBackend) -> Result<Vec<String>> {
+/// Set in `meta` once a fill has committed.
+const FILLED: &str = "ask_since_filled";
+
+/// For a load that writes rows as given: the next open fills again.
+pub(crate) fn unmark(conn: &Connection) -> Result<()> {
+    exec(conn, "DELETE FROM meta WHERE name = ?1", [FILLED]).map(drop)
+}
+
+/// `None` once the store is marked filled, and then nothing is scanned.
+fn candidates(b: &SqliteBackend) -> Result<Option<Vec<String>>> {
     let w = b.0.writer.lock();
+    if meta(&w.conn, FILLED)?.is_some() {
+        return Ok(None);
+    }
     let mut stmt = w.conn.prepare(CANDIDATES).map_err(db)?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
-    rows.collect::<std::result::Result<_, _>>().map_err(db)
+    rows.collect::<std::result::Result<_, _>>().map(Some).map_err(db)
 }
 
 fn raised_at(a: &Value, id: &str) -> Option<i64> {
@@ -78,17 +91,16 @@ fn newest_raise(b: &SqliteBackend, id: &str, head: u64) -> Result<Option<(i64, u
 }
 
 /// Fills `ask_since` on each ask-held record lacking it, and returns the ids no applied Ask
-/// hold could be found for; those records stay as they were.
+/// hold could be found for; those records stay as they were. Does nothing on a store already
+/// filled.
 pub(crate) fn fill(b: &SqliteBackend) -> Result<Vec<String>> {
-    let ids = candidates(b)?;
-    if ids.is_empty() {
-        return Ok(ids);
-    }
+    let Some(ids) = candidates(b)? else { return Ok(Vec::new()) };
     let head = b.head()?;
-    let mut found = Vec::new();
+    let (mut found, mut unfilled) = (Vec::new(), Vec::new());
     for id in &ids {
-        if let Some((at, _)) = newest_raise(b, id, head)? {
-            found.push((id.as_str(), at));
+        match newest_raise(b, id, head)? {
+            Some((at, _)) => found.push((id.as_str(), at)),
+            None => unfilled.push(id.clone()),
         }
     }
     {
@@ -108,9 +120,10 @@ pub(crate) fn fill(b: &SqliteBackend) -> Result<Vec<String>> {
                 params![key.as_bytes()],
             )?;
         }
+        set_meta(&tx, FILLED, 1)?;
         tx.commit().map_err(db)?;
     }
-    candidates(b)
+    Ok(unfilled)
 }
 
 pub(crate) fn warning(unfilled: &[String]) -> Option<String> {
